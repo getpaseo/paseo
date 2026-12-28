@@ -13,6 +13,7 @@ import {
   createAgentMessageDelivery,
   createSqliteAgentMessageQueueStore,
   parseAgentMessages,
+  prepareAgentMessage,
 } from "../agent-messages/index.js";
 import type {
   AgentClient,
@@ -107,6 +108,11 @@ class ControllableSession implements AgentSession {
 
   push(event: AgentStreamEvent): void {
     for (const listener of this.subscribers) listener(event);
+  }
+
+  tryHandleOutOfBand(prompt: AgentPromptInput) {
+    if (prompt !== "/compact") return null;
+    return { settlesOnReturn: true, run: async () => {} };
   }
 
   async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
@@ -823,6 +829,48 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(daemon.notificationsReceived(parent.session)).toBe(2);
       expect(daemon.notificationsReceived(c1.session)).toBeLessThanOrEqual(1);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("agent compaction waits for background work without replaying the previous reply", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-compact-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { canSteer: false, manualTimers: true });
+    try {
+      const parent = await daemon.createAgent("Parent");
+      const child = await daemon.createAgent("Child");
+      await daemon.subscribeAndPrompt(parent.id, child.id, "First task", "queue");
+      await daemon.tickTimers();
+      await until(() => child.session.turns.length === 1);
+      child.session.completeTurn("Earlier reply");
+      await until(() => daemon.delivery.hasPending(parent.id));
+      await daemon.tickTimers();
+      await until(() => parent.session.turns.length === 1);
+      parent.session.completeTurn("Done");
+      const source = { kind: "agent-message" as const, agentId: parent.id };
+      const compact = prepareAgentMessage("/compact", source).prompt;
+      child.session.push({
+        type: "background_work",
+        provider: "codex",
+        items: [{ id: "task", kind: "shell", description: "build" }],
+      });
+      await until(() => daemon.manager.getAgentWaitingOn(child.id) === 1);
+      expect(await daemon.manager.tryRunOutOfBand(child.id, compact)).toBe(true);
+      await daemon.tickTimers();
+      expect(daemon.notificationsReceived(parent.session)).toBe(1);
+      child.session.push({ type: "background_work", provider: "codex", items: [] });
+      await until(() => daemon.delivery.hasPending(parent.id));
+      await daemon.tickTimers();
+      await until(() => parent.session.turns.length === 2);
+      expect(parent.session.turns[1]!.prompt).not.toContain("Earlier reply");
+      parent.session.completeTurn("Done again");
+      expect(await daemon.manager.tryRunOutOfBand(child.id, compact)).toBe(true);
+      await until(() => daemon.delivery.hasPending(parent.id));
+      await daemon.tickTimers();
+      await until(() => parent.session.turns.length === 3);
+      expect(parent.session.turns[2]!.prompt).not.toContain("Earlier reply");
     } finally {
       await daemon.close();
     }

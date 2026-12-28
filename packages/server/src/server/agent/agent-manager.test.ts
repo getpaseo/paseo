@@ -15682,8 +15682,9 @@ test("tryRunOutOfBand gives providers the command another agent sent, not its en
   class SlashCommandSession extends TestAgentSession {
     override tryHandleOutOfBand(prompt: AgentPromptInput) {
       seenPrompts.push(prompt);
-      return prompt === "/handled"
+      return prompt === "/handled" || prompt === "/start"
         ? {
+            settlesOnReturn: prompt === "/handled",
             run: async () => {
               acceptanceOrder.push("run");
             },
@@ -15701,6 +15702,17 @@ test("tryRunOutOfBand gives providers the command another agent sent, not its en
     workspaceId: undefined,
   });
 
+  const completions: number[] = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (
+        event.type === "out_of_band_completed" ||
+        (event.type === "agent_stream" && event.event.type === "turn_completed")
+      )
+        completions.push(acceptanceOrder.length);
+    },
+    { agentId: agent.id, replayState: false },
+  );
   try {
     const fromAgent = prepareAgentMessage("/handled", { kind: "agent-message", agentId: "sender" });
     expect(
@@ -15720,62 +15732,16 @@ test("tryRunOutOfBand gives providers the command another agent sent, not its en
     ).toBe(false);
     expect(acceptanceOrder).toEqual(["accepted", "run"]);
     expect(seenPrompts.at(-1)).toBe(pasted.prompt);
-  } finally {
-    await manager.closeAgent(agent.id);
-    rmSync(workdir, { recursive: true, force: true });
-  }
-});
-
-test("tryRunOutOfBand emits turn_completed when an agent command finishes while idle", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-agent-oob-settled-"));
-  const turnCompletedIds: Array<string | undefined> = [];
-  let ran = 0;
-
-  class SlashCommandSession extends TestAgentSession {
-    override tryHandleOutOfBand(prompt: AgentPromptInput) {
-      return prompt === "/compact"
-        ? {
-            run: async () => {
-              ran += 1;
-            },
-          }
-        : null;
+    await vi.waitFor(() => expect(completions).toHaveLength(1));
+    // The final agent command is a barrier for the human command and the start-only handler.
+    const start = prepareAgentMessage("/start", { kind: "agent-message", agentId: "sender" });
+    for (const prompt of ["/handled", start.prompt, fromAgent.prompt]) {
+      expect(await manager.tryRunOutOfBand(agent.id, prompt)).toBe(true);
     }
-  }
-  const client = new (class extends TestAgentClient {
-    override async createSession(config: AgentSessionConfig) {
-      return new SlashCommandSession(config);
-    }
-  })();
-  const manager = new AgentManager({ clients: { pi: client }, logger });
-  const agent = await manager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
-    workspaceId: undefined,
-  });
-  const unsubscribe = manager.subscribe(
-    (event) => {
-      if (event.type === "agent_stream" && event.event.type === "turn_completed") {
-        turnCompletedIds.push(event.event.turnId);
-      }
-    },
-    { agentId: agent.id, replayState: false },
-  );
-
-  try {
-    const fromAgent = prepareAgentMessage("/compact", {
-      kind: "agent-message",
-      agentId: "sender",
-    });
-    expect(await manager.tryRunOutOfBand(agent.id, fromAgent.prompt)).toBe(true);
-    await vi.waitFor(() => expect(turnCompletedIds).toHaveLength(1));
-    expect(ran).toBe(1);
-    expect(turnCompletedIds[0]).toMatch(/^oob-/);
-
-    // A person's own out-of-band command does not synthesize a turn_completed event.
-    expect(await manager.tryRunOutOfBand(agent.id, "/compact")).toBe(true);
-    await vi.waitFor(() => expect(ran).toBe(2));
-    expect(turnCompletedIds).toHaveLength(1);
+    await vi.waitFor(() => expect(completions).toEqual([2, 5]));
   } finally {
     unsubscribe();
+
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
   }

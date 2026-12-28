@@ -198,6 +198,7 @@ interface Watch {
   /** Latest observed snapshot/turnId while waiting for `waitingOn === 0`. */
   latestSnapshot: AgentSnapshotPayload | null;
   latestTurnId: string | undefined;
+  pendingCommandId?: string;
   /** Count of in-flight notification deliveries for this watch. */
   activeDeliveries: number;
   /** True while a local target's settlement event is in flight to this watch for handoff to subscriber. */
@@ -829,6 +830,19 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         if (input.snapshot) watch.remoteSnapshot = input.snapshot;
       }
 
+      if (watch.pendingCommandId) {
+        await notifySubscriber({
+          title: await watchTitle(input.snapshot?.title, input.localInfo),
+          reason: "finished",
+          messageId: `command:${watch.pendingCommandId}`,
+        });
+        watch.pendingCommandId = undefined;
+        watch.wasActive = !isTargetSettledForWatch(watch);
+        watch.awaitingInitialRun = false;
+        refreshAwaitedCounts([watch.record.subscriberAgentId]);
+        return;
+      }
+
       const token = input.turnId ?? watch.latestTurnId;
       if (await shouldSuppressSettledIdle({ ...input, token })) {
         return;
@@ -900,6 +914,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     }
 
     function handleActivityEvent(): void {
+      watch.pendingCommandId = undefined;
       watch.awaitingInitialRun = false;
       watch.latestTurnId = undefined;
       if (
@@ -1018,6 +1033,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     async function handleOutcomeEvent(
       event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
     ): Promise<void> {
+      watch.pendingCommandId = undefined;
       if (event.final) watch.latestSnapshot = event.final;
       if (event.turnId) {
         watch.latestTurnId = event.turnId;
@@ -1071,7 +1087,11 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         return true;
       }
 
-      if (event.kind === "activity") {
+      if (event.kind === "out_of_band_completed") {
+        watch.pendingCommandId = event.commandId;
+        watch.latestTurnId = undefined;
+        await handleSettledIdle({ snapshot: event.snapshot, turnId: undefined });
+      } else if (event.kind === "activity") {
         handleActivityEvent();
       } else if (event.kind === "state_change") {
         await handleStateChangeEvent(event);
