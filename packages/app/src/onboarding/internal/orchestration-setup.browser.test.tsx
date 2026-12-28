@@ -102,6 +102,7 @@ describe("setup's Default system prompt switch", () => {
     const labels = Array.from(document.querySelectorAll('[role="switch"]')).map((element) =>
       element.getAttribute("aria-label"),
     );
+    expect(labels).toContain("Enable tools");
     expect(labels[labels.indexOf("Enable tools") + 1]).toBe(DEFAULT_PROMPT);
     expect(patchDaemonConfig).not.toHaveBeenCalled();
   });
