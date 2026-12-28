@@ -40,10 +40,6 @@ describe("GPUI KeyboardRoot window sync", () => {
     emit({ tab: true, shiftTab: false });
     expect(events).toEqual(["acquire:1:T-"]);
 
-    // Duplicate state does not churn subscriptions.
-    emit({ tab: true, shiftTab: false });
-    expect(events).toEqual(["acquire:1:T-"]);
-
     // Transition acquires the new subscription before removing the old one so
     // the runtime's ref-count for Tab never dips to zero mid-transition.
     emit({ tab: true, shiftTab: true });

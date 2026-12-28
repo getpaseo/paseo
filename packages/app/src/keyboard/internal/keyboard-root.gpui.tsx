@@ -48,14 +48,10 @@ export function bindTabNavigationSuppression(
   subscribe: (listener: (next: TabNavigationSuppression) => void) => () => void,
 ): () => void {
   let active: { remove(): void } | null = null;
-  let activeKey = "0:0";
 
   const unsubscribe = subscribe((next) => {
-    const nextKey = `${next.tab ? 1 : 0}:${next.shiftTab ? 1 : 0}`;
-    if (nextKey === activeKey) return;
     const previous = active;
     active = next.tab || next.shiftTab ? window.suppressTabNavigation(next) : null;
-    activeKey = nextKey;
     previous?.remove();
   });
 
@@ -63,7 +59,6 @@ export function bindTabNavigationSuppression(
     unsubscribe();
     active?.remove();
     active = null;
-    activeKey = "0:0";
   };
 }
 

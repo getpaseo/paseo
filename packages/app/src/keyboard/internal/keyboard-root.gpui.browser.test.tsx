@@ -24,20 +24,26 @@ function createFakeWindow() {
 
 describe("GpuiWindowFocusRingSync", () => {
   let initialThemeName: ThemeName;
-  let initialDarkTheme: AppTheme;
-  let initialLightTheme: AppTheme;
+  let initialThemes: Record<"darkTeal" | "light" | "darkClaude", AppTheme>;
 
   beforeEach(() => {
     initialThemeName = UnistylesRuntime.themeName ?? "darkTeal";
-    initialDarkTheme = UnistylesRuntime.getTheme(initialThemeName);
-    initialLightTheme = UnistylesRuntime.getTheme("light");
+    initialThemes = {
+      darkTeal: UnistylesRuntime.getTheme("darkTeal"),
+      light: UnistylesRuntime.getTheme("light"),
+      darkClaude: UnistylesRuntime.getTheme("darkClaude"),
+    };
+    UnistylesRuntime.updateTheme("darkTeal", (theme) => withRingColor(theme, "#112233"));
+    UnistylesRuntime.updateTheme("light", (theme) => withRingColor(theme, "#112233"));
+    UnistylesRuntime.updateTheme("darkClaude", (theme) => withRingColor(theme, "#445566"));
     UnistylesRuntime.setTheme("darkTeal");
   });
 
   afterEach(() => {
     cleanup();
-    UnistylesRuntime.updateTheme("light", () => initialLightTheme);
-    UnistylesRuntime.updateTheme(initialThemeName, () => initialDarkTheme);
+    UnistylesRuntime.updateTheme("darkTeal", () => initialThemes.darkTeal);
+    UnistylesRuntime.updateTheme("light", () => initialThemes.light);
+    UnistylesRuntime.updateTheme("darkClaude", () => initialThemes.darkClaude);
     UnistylesRuntime.setTheme(initialThemeName);
   });
 
@@ -49,25 +55,22 @@ describe("GpuiWindowFocusRingSync", () => {
     };
 
     render(<GpuiWindowFocusRingSync windowHandle={fakeWindow.handle} />);
-    const darkTealRing = UnistylesRuntime.getTheme("darkTeal").colors.ring;
-    expect(fakeWindow.calls).toEqual([darkTealRing]);
+    expect(fakeWindow.calls).toEqual(["#112233"]);
 
     // Switching to another theme with the same ring color avoids redundant updates.
     act(() => {
       UnistylesRuntime.setTheme("light");
     });
-    expect(fakeWindow.calls).toEqual([darkTealRing]);
+    expect(fakeWindow.calls).toEqual(["#112233"]);
 
     // Switching to a theme with a different ring color updates the window immediately.
     act(() => {
       UnistylesRuntime.setTheme("darkClaude");
     });
-    const claudeRing = UnistylesRuntime.getTheme("darkClaude").colors.ring;
-    expect(claudeRing).not.toBe(darkTealRing);
-    expect(fakeWindow.calls).toEqual([darkTealRing, claudeRing]);
+    expect(fakeWindow.calls).toEqual(["#112233", "#445566"]);
 
     // Custom/plugin theme updates via updateTheme also propagate.
     act(applyCustomLightRing);
-    expect(fakeWindow.calls).toEqual([darkTealRing, claudeRing, "#ff5500"]);
+    expect(fakeWindow.calls).toEqual(["#112233", "#445566", "#ff5500"]);
   });
 });
