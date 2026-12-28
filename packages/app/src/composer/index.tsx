@@ -3027,6 +3027,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   queueItem: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: theme.spacing[3],
@@ -3038,12 +3039,13 @@ const styles = StyleSheet.create((theme: Theme) => ({
     gap: theme.spacing[2],
   },
   queueText: {
-    flex: 1,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
   },
   outboxDescription: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: 240,
+    minWidth: 0,
     gap: theme.spacing[1],
   },
   outboxStatus: {
@@ -3052,6 +3054,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   queueActions: {
     flexDirection: "row",
+    flexWrap: "wrap",
+    maxWidth: "100%",
+    marginLeft: "auto",
     alignItems: "center",
     gap: theme.spacing[2],
   },

@@ -1236,9 +1236,18 @@ test.describe("Agent message submission", () => {
       await page.getByRole("button", { name: "Send message", exact: true }).click();
       const first = await gate.waitForRequest();
       gate.reject({ outcome: "not_submitted" });
-      await expect(
-        page.getByText("Not delivered. Retry this saved message.", { exact: true }),
-      ).toBeVisible();
+      const failure = page.getByText("Not delivered. Retry this saved message.", { exact: true });
+      await expect(failure).toBeVisible();
+      if (width === 390) {
+        const retry = page.getByRole("button", { name: "Retry delivery", exact: true });
+        await expect
+          .poll(async () => {
+            const description = await failure.boundingBox();
+            const action = await retry.boundingBox();
+            return Boolean(description && action && action.y >= description.y + description.height);
+          })
+          .toBe(true);
+      }
       await page.screenshot({ path: testInfo.outputPath(`outbox-failed-${width}.png`) });
       await page.getByRole("button", { name: "Retry delivery", exact: true }).click();
       const second = await gate.waitForRequest(2);
