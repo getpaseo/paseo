@@ -1,8 +1,10 @@
 import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
+  type AgentMessageQueueStore,
 } from "../agent/agent-messages/index.js";
 import {
+  agentTakeoverHooks,
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
   waitForQueuedRunStart,
@@ -17,9 +19,11 @@ export function createTestAgentMessages(params: {
   agentStorage: AgentStorage;
   logger: Logger;
   schedule?: (delayMs: number, callback: () => void) => () => void;
+  /** Pass one that already holds messages to test a restored queue. */
+  store?: AgentMessageQueueStore;
 }) {
   return createAgentMessageDelivery({
-    store: createMemoryAgentMessageQueueStore(),
+    store: params.store ?? createMemoryAgentMessageQueueStore(),
     tryRunOutOfBand: (request, onAccepted) =>
       params.agentManager.tryRunOutOfBand(
         request.recipientId,
@@ -40,7 +44,7 @@ export function createTestAgentMessages(params: {
         },
         { replayState: false },
       ),
-    onStop: (notify) => params.agentManager.onStop(notify),
+    ...agentTakeoverHooks(params.agentManager),
     schedule:
       params.schedule ??
       ((delayMs, callback, kind) => {

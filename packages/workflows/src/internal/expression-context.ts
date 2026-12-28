@@ -20,7 +20,8 @@ export function buildExpressionContext(
   for (const attempt of run.attempts) {
     const prev = stepMap[attempt.stepId];
     const attemptsCount = Math.max(prev?.attempts ?? 0, attempt.attempt);
-    if (attempt.status === "completed") {
+    // A timed out attempt has no outcome or output, and still replaces an earlier attempt's.
+    if (attempt.status === "completed" || attempt.status === "timed_out") {
       stepMap[attempt.stepId] = {
         outcome: attempt.outcome ?? null,
         outputs: attempt.output ?? null,

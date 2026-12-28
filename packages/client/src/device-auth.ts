@@ -15,6 +15,8 @@ export interface DeviceKeypair {
 
 /** The saved keys of a store that keeps one per daemon. */
 export interface PerDaemonDeviceKeys {
+  /** A new key for one enrollment. It is stored once `saveKeypair` is given it. */
+  createKeypair(): DeviceKeypair;
   /** The saved key for a daemon. Never creates one. */
   getKeypair(serverId: string): Promise<DeviceKeypair | null>;
   /**

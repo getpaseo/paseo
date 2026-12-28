@@ -5,6 +5,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { resolveAutocompletePlacement } from "./autocomplete-placement.mjs";
@@ -15,7 +16,11 @@ const serverId = env("SERVER_ID");
 const agentId = env("AGENT_ID");
 const workspaceId = env("WORKSPACE_ID");
 const scenario = env("SCENARIO", "all");
-if (!serverId || !workspaceId || (scenario === "all" && !agentId)) {
+if (
+  !serverId ||
+  (scenario !== "send" && !workspaceId) ||
+  (["all", "send"].includes(scenario) && !agentId)
+) {
   throw new Error(
     "Set PASEO_COMPOSER_KEYBOARD_SERVER_ID, _AGENT_ID (an idle chat) and _WORKSPACE_ID (its workspace)",
   );
@@ -605,6 +610,82 @@ async function runFullscreenToggles(host) {
     },
   });
   await clearInput(`${host}-fullscreen-done`);
+}
+
+// Queue the entire tap while Hermes is busy. Otherwise Press In can commit the
+// native driver's latest JS value separately from the resize that clears the draft.
+async function sendWhileBusy() {
+  const stall = spawn(
+    process.execPath,
+    [
+      fileURLToPath(new URL("./stall-hermes.mjs", import.meta.url)),
+      env("METRO_PORT", "8082"),
+      "1200",
+      env("APP_ID", "sh.paseo.debug"),
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const finished = new Promise((resolve) => stall.once("exit", resolve));
+  let tap;
+  let stallInterval;
+  for await (const line of createInterface({ input: stall.stdout })) {
+    if (line === "sent") {
+      // Allow the debugger request to reach Hermes. The simulator and the test
+      // share the Mac's clock, so we can check the entire press below.
+      await sleep(150);
+      const start = Date.now();
+      ad("press", 'label="Send message"');
+      tap = { start, end: Date.now() };
+    } else {
+      stallInterval = JSON.parse(line);
+    }
+  }
+  if ((await finished) !== 0 || !stallInterval || !tap)
+    throw new Error("Could not stall Hermes during Send");
+  if (tap.start < stallInterval.start || tap.end > stallInterval.end) {
+    throw new Error(`Send missed the Hermes stall: ${JSON.stringify({ tap, stallInterval })}`);
+  }
+  process.stdout.write(
+    `Send at ${tap.start - stallInterval.start}–${tap.end - stallInterval.start} ms of ${stallInterval.end - stallInterval.start} ms stall\n`,
+  );
+}
+
+if (scenario === "send") {
+  ad("open", `paseo://h/${serverId}/agent/${agentId}`, "--platform", "ios", ...deviceArgs);
+  const composer = (snap) => nodeById(snap, "message-input-root")?.rect;
+  const idle = (snap) =>
+    composer(snap) &&
+    !keyboardShown(snap) &&
+    !composerText(snap) &&
+    !snap.data.nodes.some((node) => node.label === "Stop agent");
+  const baseline = await waitFor("send-resting", idle, 60_000);
+  const resting = composer(baseline);
+  const timeline = (snap) => nodeById(snap, "composer-dock-content").rect;
+  if (timeline(baseline).y !== nodeById(baseline, "composer-viewport").rect.y) {
+    throw new Error("Start with the keyboard closed and the chat at rest");
+  }
+  for (let round = 1; round <= 3; round += 1) {
+    ad("fill", "editable=true", "one\ntwo\nthree\nfour\nfive\nsix");
+    await waitFor(
+      `send-${round}-grown`,
+      (snap) => keyboardShown(snap) && sendButton(snap) && composer(snap)?.height > resting.height,
+    );
+    await sendWhileBusy();
+    const settled = await waitFor(`send-${round}-closed`, idle, 30_000);
+    const closed = composer(settled);
+    if (Math.abs(closed.y - resting.y) > 1 || Math.abs(closed.height - resting.height) > 1) {
+      throw new Error(
+        `Send ${round}: expected composer at ${resting.y} height ${resting.height}, got ${closed.y} height ${closed.height}`,
+      );
+    }
+    if (Math.abs(timeline(settled).y - timeline(baseline).y) > 1) {
+      throw new Error(`Send ${round}: chat stayed at ${timeline(settled).y}`);
+    }
+    process.stdout.write(
+      `PASS Send ${round}: composer returned to ${closed.y} height ${closed.height}\n`,
+    );
+  }
+  process.exit(0);
 }
 
 if (scenario !== "all") {

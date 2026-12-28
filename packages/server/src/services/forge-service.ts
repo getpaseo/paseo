@@ -31,6 +31,9 @@ export interface PullRequestSummary {
   updatedAt: string;
 }
 
+/** Whether workspace automation may run for a change request's head without the user asking. */
+export type ChangeRequestHeadTrust = { trusted: true } | { trusted: false; headRepository: string };
+
 export interface PullRequestCheckoutTarget {
   number: number;
   baseRefName: string;
@@ -42,6 +45,8 @@ export interface PullRequestCheckoutTarget {
   isCrossRepository: boolean;
   /** "pull-ref" when headRefName is a synthetic pull ref, not a real branch name (agit PRs, deleted branches); undefined means "branch" */
   headRefKind?: "branch" | "pull-ref";
+  /** Declared by each forge. The checkout fields above never decide it. */
+  headTrust: ChangeRequestHeadTrust;
 }
 
 export interface PullRequestCheckoutRef {

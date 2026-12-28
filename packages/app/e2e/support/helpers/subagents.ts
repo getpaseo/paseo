@@ -143,6 +143,11 @@ export async function seedParentWithCrossWorkspaceSubagent(
   };
 }
 
+/** The subagents pill on screen. Chats kept mounted in background tabs have their own. */
+export function visibleSubagentsPill(page: Page): Locator {
+  return page.getByTestId("subagents-track-header").filter({ visible: true });
+}
+
 /**
  * Opens the subagents panel, and leaves it open if it already is — the pill is a toggle, and a
  * second click would close the thing the caller is about to assert on. The panel also closes on
@@ -151,7 +156,7 @@ export async function seedParentWithCrossWorkspaceSubagent(
 export async function openSubagentsTrack(page: Page): Promise<void> {
   const panel = page.getByTestId("subagents-track-header-panel");
   if ((await panel.count()) === 0) {
-    await page.getByTestId("subagents-track-header").click();
+    await visibleSubagentsPill(page).click();
   }
   await expect(panel).toBeVisible({ timeout: 30_000 });
 }

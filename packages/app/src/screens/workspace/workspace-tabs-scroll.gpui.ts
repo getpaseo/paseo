@@ -1,16 +1,15 @@
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { ScrollView } from "react-native";
-import type { SortableInlineItemBounds } from "@/components/sortable-inline-list.types";
 import type { HorizontalViewportRange } from "@/components/ui/horizontal-scroll-boundary";
 import { getRevealScrollDelta } from "@/components/ui/scroll-reveal";
-import type { WorkspaceTabsScrollHandle } from "./workspace-tabs-scroll";
+import type { WorkspaceTabItemBounds, WorkspaceTabsScrollHandle } from "./workspace-tabs-scroll";
 
 const SETTLE_EPSILON = 1;
 
 export interface WorkspaceTabsScrollController {
   sync(input: { enabled: boolean; activeTabKey: string | null; itemKeys: readonly string[] }): void;
   setViewport(range: HorizontalViewportRange): void;
-  setItemBounds(key: string, bounds: SortableInlineItemBounds): void;
+  setItemBounds(key: string, bounds: WorkspaceTabItemBounds): void;
 }
 
 /** Owns tab bounds, observed viewport, and pending scroll target for GPUI overflow reveal. */
@@ -21,7 +20,7 @@ export function createWorkspaceTabsScrollController(
   let activeTabKey: string | null = null;
   let observedViewport: HorizontalViewportRange = { x: 0, width: 0 };
   let pendingTarget: { key: string; x: number } | null = null;
-  const itemBounds = new Map<string, SortableInlineItemBounds>();
+  const itemBounds = new Map<string, WorkspaceTabItemBounds>();
 
   function reveal(options: { force?: boolean } = {}): void {
     if (options.force) {
@@ -136,7 +135,7 @@ export function useWorkspaceTabsScroll(
   );
 
   const onItemLayout = useCallback(
-    (key: string, bounds: SortableInlineItemBounds) => {
+    (key: string, bounds: WorkspaceTabItemBounds) => {
       controller.setItemBounds(key, bounds);
     },
     [controller],

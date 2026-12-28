@@ -560,8 +560,9 @@ class FakeAgentSession implements AgentSession {
     }
 
     const turnId = `fake-turn-${this.nextTurnOrdinal++}`;
-    this.activeForegroundTurnId = turnId;
+    // A hook that throws stands for a provider refusing the turn, which leaves none active.
     this.onStartTurn?.(prompt, this.config);
+    this.activeForegroundTurnId = turnId;
 
     void this.emitTurnEvents(prompt);
 
@@ -769,16 +770,19 @@ class FakeAgentSession implements AgentSession {
     };
   }
 
+  private async emitCanceledTurn(reason: string): Promise<void> {
+    const canceled: AgentStreamEvent = {
+      type: "turn_canceled",
+      provider: this.providerName,
+      reason,
+    };
+    await this.appendHistoryEvent(canceled);
+    this.notifySubscribers(canceled);
+  }
+
   private async emitDeniedToolTurn(interrupted: boolean): Promise<void> {
     if (interrupted) {
-      const canceled: AgentStreamEvent = {
-        type: "turn_canceled",
-        provider: this.providerName,
-        reason: "permission denied",
-      };
-      await this.appendHistoryEvent(canceled);
-      this.notifySubscribers(canceled);
-      return;
+      return this.emitCanceledTurn("permission denied");
     }
 
     const deniedCompleted: AgentStreamEvent = {
@@ -914,6 +918,12 @@ class FakeAgentSession implements AgentSession {
 
       if (textPrompt === "Start background work") {
         await this.emitBackgroundWorkTurn();
+        return;
+      }
+
+      if (textPrompt.toLowerCase().includes("wait until interrupted")) {
+        await this.interruptSignal.promise;
+        await this.emitCanceledTurn("interrupted");
         return;
       }
 

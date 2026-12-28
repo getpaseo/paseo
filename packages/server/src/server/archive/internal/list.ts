@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { matchArchivedWorkspace } from "@getpaseo/protocol/search/archived-workspace-match";
 import type { ArchivedWorkspacePayload, WorkspaceArchiveListRequest } from "../../messages.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
@@ -22,7 +23,7 @@ const QUERY_PAGE_SIZE = 200;
 export interface WorkspaceArchiveListDependencies {
   workspaceRegistry: Pick<WorkspaceRegistry, "listArchived">;
   listProjects(): Promise<PersistedProjectRecord[]>;
-  agentStorage: Pick<AgentStorage, "listByWorkspaces">;
+  agentStorage: Pick<AgentStorage, "listHeadsByWorkspaces">;
 }
 
 export type WorkspaceArchiveListQuery = Pick<
@@ -88,6 +89,8 @@ export async function listArchivedWorkspaces({
       );
     }
     if (read.length < page.length) return { workspaces, hasMore: true };
+    // A query can walk the whole archive, so the daemon answers other requests between pages.
+    await yieldToEventLoop();
   }
   return { workspaces, hasMore: false };
 }

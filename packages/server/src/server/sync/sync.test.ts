@@ -10,7 +10,7 @@ import {
   type SyncUpdatePayload,
 } from "@getpaseo/protocol/sync/descriptor";
 import { afterEach, describe, expect, test } from "vitest";
-import type { SyncBackend, SyncLiveFrame } from "./handler.js";
+import { type SyncBackend, type SyncLiveFrame, SyncRefusedError } from "./handler.js";
 import { createMemoryCollectionBackend } from "./memory-collection.js";
 import {
   createDirectoryBackend,
@@ -386,6 +386,34 @@ describe("handleSyncRequest", () => {
     expect(response).toEqual({ requestId: expect.any(String), error: "Unknown counter 'x'" });
     expect(counter.reads).toBe(0);
     expect(counter.subscribers).toBe(0);
+  });
+
+  test("names a refusal in the response and leaves any other failure unnamed", async () => {
+    const counter = createGatedCounter();
+    let failure: Error = new SyncRefusedError("not_found", "Unknown counter 'x'");
+    const { connect } = hostWith<undefined>([
+      syncRoute({
+        resource: Counter,
+        backend: counter.backend,
+        authorize: () => {
+          throw failure;
+        },
+      }),
+    ]);
+    const wire = await connect(undefined);
+    const ask = () => wire.request("test.counter.sync.request", { args: { id: "x" } });
+
+    await expect(ask()).resolves.toEqual({
+      requestId: expect.any(String),
+      error: "Unknown counter 'x'",
+      errorCode: "not_found",
+    });
+
+    failure = new Error("SQLITE_BUSY: database is locked");
+    await expect(ask()).resolves.toEqual({
+      requestId: expect.any(String),
+      error: "SQLITE_BUSY: database is locked",
+    });
   });
 
   test("holds live frames during the read and relays only those after the response", async () => {

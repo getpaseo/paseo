@@ -1,0 +1,22 @@
+[package]
+name = "rn-gpui-ghostty-terminal"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# `@react-native-gpui/cli` autolink patches these to the installed core, and
+# scripts/test-desktop.mjs does the same for tests.
+[dependencies]
+async-channel = "2"
+gpui = "0.2"
+paseo-ghostty-vt = { path = "../crates/paseo-ghostty-vt" }
+react-native-gpui = "0.1"
+rn-gpui-module = "0.1"
+serde_json = "1"
+
+[build-dependencies]
+rn-gpui-module-build = "0.1"
+
+[dev-dependencies]
+futures = "0.3"
+gpui = { version = "0.2", features = ["test-support"] }

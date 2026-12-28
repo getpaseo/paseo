@@ -21,12 +21,11 @@ import { createTestLogger } from "../test-utils/test-logger.js";
 import { writeJsonFileAtomic } from "./atomic-file.js";
 import type { DaemonDatabase } from "./database/index.js";
 import type { SqliteWorkspaceRegistry } from "./sqlite-workspace-registry.js";
+import { interceptDatabase, type RecordedQuery } from "./test-utils/database.js";
 import {
   createTestWorkspaceRegistry,
   explainQuery,
-  interceptDatabase,
   openTestWorkspaceDatabase,
-  type RecordedQuery,
 } from "./test-utils/workspace-registry.js";
 import { findCheckoutWorkspace } from "./session/workspace-checkout/index.js";
 import {
@@ -1007,7 +1006,6 @@ describe("workspace registry in paseo.db", () => {
         peekNearDirectories: labelsById(registry.peekNearDirectories(directories) ?? []),
         listByDirectories: labelsById(await registry.listByDirectories(directories)),
         listActive: labelsById(await registry.listActive()),
-        listArchived: labelsById(await registry.listArchived({ limit: 5 })),
         listAll: labelsById(await registry.listAll()),
       };
     }
@@ -1019,7 +1017,6 @@ describe("workspace registry in paseo.db", () => {
         peekNearDirectories: both,
         listByDirectories: both,
         listActive: { wks_live: [live] },
-        listArchived: { wks_done: [done] },
         listAll: both,
       };
     }
@@ -1387,11 +1384,13 @@ describe("workspace registry import from JSON", () => {
   let home: string;
   let v1Path: string;
   let v2Path: string;
+  let markerPath: string;
   let database: DaemonDatabase;
 
   beforeEach(() => {
     home = mkdtempSync(path.join(os.tmpdir(), "workspace-registry-import-"));
     ({ filePath: v2Path, legacyFilePath: v1Path } = workspaceRegistryFiles(home));
+    markerPath = `${v2Path}.sqlite-migrated`;
     database = openTestWorkspaceDatabase();
   });
 
@@ -1416,7 +1415,8 @@ describe("workspace registry import from JSON", () => {
   }
 
   function expectTombstone(backupFile: string | null): void {
-    expect(JSON.parse(read(v2Path))).toMatchObject({
+    expect(existsSync(v2Path)).toBe(false);
+    expect(JSON.parse(read(markerPath))).toMatchObject({
       migratedToSqlite: true,
       database: "paseo.db",
       backupFile,
@@ -1439,16 +1439,16 @@ describe("workspace registry import from JSON", () => {
 
     expect(await registry.listAll()).toEqual([]);
     expectTombstone(null);
-    expect(readdirSync(path.dirname(v2Path))).toEqual(["workspaces.v2.json"]);
+    expect(readdirSync(path.dirname(v2Path))).toEqual(["workspaces.v2.json.sqlite-migrated"]);
     await expect(
       loadWorkspaceRecords({ filePath: v2Path, legacyFilePath: v1Path, schema }),
-    ).rejects.toMatchObject({ problem: "unreadable" });
+    ).resolves.toEqual({ found: false });
   });
 
   test("a home that once started stays known after its workspaces are gone", async () => {
     await open().initialize();
     // The database alone has to know: without the tombstone no file says so.
-    rmSync(v2Path);
+    rmSync(markerPath);
     expect([v2Path, v1Path].filter((filePath) => existsSync(filePath))).toEqual([]);
 
     expect(await open().hasPersistedState()).toBe(true);
@@ -1612,27 +1612,64 @@ describe("workspace registry import from JSON", () => {
       }),
     ).initialize();
     expect(marked).toBe(true);
-    const tombstone = read(v2Path);
+    const tombstone = read(markerPath);
 
     await open().initialize();
 
     expect(read(`${v2Path}.migrated`)).toBe(v2);
-    expect(read(v2Path)).toBe(tombstone);
+    expect(read(markerPath)).toBe(tombstone);
   });
 
-  test("a daemon from before the move refuses the tombstone", async () => {
+  test("a daemon from before the move finds neither registry after import", async () => {
     writeLegacy(v2Path, [active]);
     await open().initialize();
 
     await expect(
       loadWorkspaceRecords({ filePath: v2Path, legacyFilePath: v1Path, schema }),
-    ).rejects.toMatchObject({ name: "WorkspaceRegistryStorageError", problem: "unreadable" });
+    ).resolves.toEqual({ found: false });
+  });
+
+  test.each([
+    { migratedToSqlite: true },
+    {
+      migratedToSqlite: true,
+      database: "paseo.db",
+      backupFile: "workspaces.v2.json.migrated",
+      migratedAt: "2026-12-22T16:31:50.503Z",
+      message: "An older version starts only after the backup is copied over this file.",
+    },
+  ])("moves a Nightly tombstone after retirement: %j", async (marker) => {
+    await open().upsert(active);
+    rmSync(markerPath);
+    writeLegacy(v2Path, marker);
+
+    expect(await open().listAll()).toEqual([active]);
+    expect(existsSync(v2Path)).toBe(false);
+    expect(JSON.parse(read(markerPath))).toEqual({ ...marker, message: undefined });
+  });
+
+  test.each([
+    [[active]],
+    ["{bad"],
+    [{ migratedToSqlite: true, backupFile: null, records: [active] }],
+  ])("leaves other v2 contents alone after retirement: %j", async (content) => {
+    await open().initialize();
+    rmSync(markerPath);
+    const raw = writeLegacy(v2Path, content);
+    await open().initialize();
+    expect(read(v2Path)).toBe(raw);
+  });
+
+  test("an unhealed Nightly tombstone also guards a missing database", async () => {
+    const raw = writeLegacy(v2Path, { migratedToSqlite: true });
+    await expect(open().initialize()).rejects.toMatchObject({ problem: "already_migrated" });
+    expect(read(v2Path)).toBe(raw);
   });
 
   test("a moved home without its paseo.db fails closed and points at the backup", async () => {
     writeLegacy(v2Path, [active]);
     await open().initialize();
-    const tombstone = read(v2Path);
+    const tombstone = read(markerPath);
     const emptyDatabase = openTestWorkspaceDatabase();
 
     await expect(open(emptyDatabase).initialize()).rejects.toMatchObject({
@@ -1640,7 +1677,7 @@ describe("workspace registry import from JSON", () => {
       message: expect.stringContaining("workspaces.v2.json.migrated"),
     });
 
-    expect(read(v2Path)).toBe(tombstone);
+    expect(read(markerPath)).toBe(tombstone);
     emptyDatabase.close();
   });
 
@@ -1659,7 +1696,9 @@ describe("workspace registry import from JSON", () => {
     await open().initialize();
     const lost = await startWithoutDatabase();
 
+    expect(lost.message).toContain(markerPath);
     copyFileSync(`${v2Path}.migrated`, v2Path);
+    rmSync(markerPath);
     const recovered = open(lost.database);
 
     expect(await recovered.listAll()).toEqual([active]);

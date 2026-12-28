@@ -10,11 +10,7 @@ import type { DirectSendResult } from "./agent-messages/delivery.js";
 import type { Logger } from "pino";
 
 import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
-import type {
-  ActiveTurnBehavior,
-  AgentAttachment,
-  AgentMessageDisposition,
-} from "@getpaseo/protocol/messages";
+import type { ActiveTurnBehavior, AgentMessageDisposition } from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
 import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
@@ -50,8 +46,6 @@ export class AgentTurnStartRejectedError extends Error {}
 
 export interface StartAgentRunOptions {
   idleOnly?: boolean;
-  /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
-  skipPluginReload?: boolean;
   admit?: () => boolean;
   /** Called after selecting the run, before consuming its events. */
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
@@ -68,8 +62,6 @@ export interface StartAgentRunOptions {
   caller?: DaemonCaller;
   /** Ask the provider to deny permissions blocking this steer. */
   clearPendingPermissions?: boolean;
-  /** Exclusive switch reservation token handed off from `switchAgentProvider` into `streamAgent`. */
-  switchReservationToken?: string;
 }
 
 /** What the daemon records about a prompt's rows in the timeline; never forwarded to providers. */
@@ -110,6 +102,44 @@ export type PromptDispatchDisposition = AgentMessageDisposition;
 export type PromptDispatchResult =
   | { disposition: "turn_started"; started: Promise<void> }
   | { disposition: Exclude<PromptDispatchDisposition, "turn_started"> };
+
+/**
+ * Providers read a command from the raw start of the prompt: a slash and a name with no
+ * second slash in it. A path such as `/tmp/build.log` is plain text.
+ */
+export function isCommand(prompt: AgentPromptInput): boolean {
+  const first = typeof prompt === "string" ? prompt : prompt[0];
+  if (typeof first !== "string" && first?.type !== "text") return false;
+  const text = typeof first === "string" ? first : first.text;
+  return /^\/[^\s/]+(\s|$)/.test(text.trim());
+}
+
+interface DispatchedPrompt {
+  prompt: AgentPromptInput;
+  result: PromptDispatchResult;
+  takeOver(): void;
+}
+
+/**
+ * Call `takeOver` once the provider has accepted a prompt that asks for a turn. A queued restart
+ * resume stays owed after a refused turn or a command.
+ */
+export async function takeOverOnceAccepted({
+  prompt,
+  result,
+  takeOver,
+}: DispatchedPrompt): Promise<void> {
+  if (result.disposition === "out_of_band" || isCommand(prompt)) return;
+  if (result.disposition === "turn_started") {
+    try {
+      await result.started;
+    } catch {
+      // The sender reports the failed start.
+      return;
+    }
+  }
+  takeOver();
+}
 
 async function steerOrReplaceActiveRun(
   agentManager: AgentRunController,
@@ -189,9 +219,6 @@ async function startAgentRunWithPluginRecovery(
   options: StartAgentRunOptions | undefined,
   promptStart: ForegroundPromptStart,
 ): Promise<PromptDispatchResult> {
-  if (options?.skipPluginReload) {
-    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
-  }
   try {
     await agentManager.reloadStalePluginSession(agentId);
     return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
@@ -203,6 +230,14 @@ async function startAgentRunWithPluginRecovery(
     await agentManager.reloadAgentSession(agentId);
     return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
   }
+}
+
+/** How message delivery learns that a turn was stopped, and tells that a prompt got through. */
+export function agentTakeoverHooks(agentManager: AgentManager) {
+  return {
+    onStop: (notify: (agentId: string) => void) => agentManager.onStop(notify),
+    onPrompt: (agentId: string) => agentManager.supersedePendingResume(agentId),
+  };
 }
 
 export async function startAgentRun(
@@ -245,7 +280,7 @@ export async function startAgentRun(
     options?.onDispatch?.("out_of_band");
     return { disposition: "out_of_band" };
   }
-  const promptStart = new ForegroundPromptStart(agentId, admit, options?.switchReservationToken);
+  const promptStart = new ForegroundPromptStart(agentId, admit);
   try {
     return await startAgentRunWithPluginRecovery(
       agentManager,
@@ -273,12 +308,7 @@ async function startAgentRunInner(
   const steered = options?.idleOnly
     ? null
     : await steerOrReplaceActiveRun(agentManager, agentId, prompt, options, promptStart);
-  if (
-    options?.idleOnly &&
-    agentManager.hasInFlightRun(agentId, {
-      ignoreSwitchReservationToken: options.switchReservationToken,
-    })
-  ) {
+  if (options?.idleOnly && agentManager.hasInFlightRun(agentId)) {
     throw new AgentTurnBusyError(`Agent ${agentId} is running`);
   }
   if (steered?.disposition === "steered") {
@@ -396,13 +426,9 @@ export interface SendPromptToAgentParams {
 /** A prompt that does not wait its turn. */
 export interface SendDirectPromptParams extends Omit<SendPromptToAgentParams, "caller"> {
   agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
-  /** Single caller identity; delivery derives the persisted sender if the prompt queues. */
+  /** Single caller identity; delivery derives the prompt's author. */
   identity?: PromptCallerIdentity;
-  /** Raw message text when the caller has it, used if queueing behind a boundary. */
-  text?: string;
-  /** Raw message attachments when the caller has them, used if queueing behind a boundary. */
-  attachments?: readonly AgentAttachment[];
-  /** The sender's identity for retries of `messageId` when queued behind a boundary. */
+  /** The sender's identity for retries of `messageId`. */
   fingerprint?: string;
   /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
   resumesTurn?: boolean;
@@ -527,33 +553,18 @@ async function resolvePromptSource(
 export async function sendPromptToAgent(
   params: SendDirectPromptParams,
 ): Promise<SendDirectPromptResult> {
-  const {
-    agentMessages,
-    source,
-    identity,
-    messageId,
-    text,
-    attachments,
-    fingerprint,
-    resumesTurn,
-    ...send
-  } = params;
+  const { agentMessages, source, identity, messageId, fingerprint, resumesTurn, ...send } = params;
   return agentMessages.sendDirect(
     {
       recipientId: params.agentId,
       prompt: params.prompt,
-      text,
-      attachments,
       uploadedImages: params.uploadedImages,
       source: await resolvePromptSource(source, params.agentManager, params.agentStorage),
       identity,
       messageId,
       sessionMode: params.sessionMode,
-      activeTurnBehavior: params.activeTurnBehavior === "steer" ? "steer" : "interrupt",
-      clearPendingPermissions: params.clearPendingPermissions,
       fingerprint,
       unarchive: params.unarchive,
-      onDispatch: params.onDispatch,
       resumesTurn,
     },
     (joined) =>

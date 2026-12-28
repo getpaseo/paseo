@@ -179,6 +179,29 @@ test("a non-agent queued prompt waits behind a running turn without interrupting
   }
 });
 
+test("a retry of a delivered queued message is not delivered again", async () => {
+  const { client, runtime, recipient, close } = await createWorkingRecipient();
+  try {
+    const send = () =>
+      client.sendAgentMessage(recipient.id, "Decision approved", {
+        activeTurnBehavior: "queue",
+        messageId: "decision",
+      });
+    expect(await send()).toMatchObject({ deliveryStatus: "queued" });
+    runtime.finishExecution();
+    // The message leaves the queue once its delivery is recorded.
+    await expect
+      .poll(async () => (await client.listAgentQueue(recipient.id)).items, { timeout: 10_000 })
+      .toEqual([]);
+
+    expect(await send()).not.toHaveProperty("deliveryStatus");
+    expect((await client.listAgentQueue(recipient.id)).items).toEqual([]);
+    expect(runtime.prompts).toEqual(["Long work", "Decision approved"]);
+  } finally {
+    await close();
+  }
+});
+
 test("paseo.agents.ref().send with activeTurnBehavior queue works while running and starts immediately when idle", async () => {
   const { client, runtime, recipient, close } = await createWorkingRecipient();
   try {

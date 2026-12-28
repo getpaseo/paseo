@@ -1,6 +1,9 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { describe, expect, it } from "vitest";
-import { createMarkdownSourcePreparer } from "./source";
+import { toNativeLinkRecognition } from "react-native-enriched-markdown/src/utils/regexParser";
+import { describe, expect, it, vi } from "vitest";
+import { createForgeShorthand } from "@/git/forge-shorthand";
+import { compileMarkdownMatcherPattern } from "@/markdown-matchers/pattern";
+import { createMarkdownSourcePreparer, prepareMarkdownSource } from "./source";
 
 function createCountingPreparer(cacheSize?: number) {
   let parses = 0;
@@ -114,5 +117,163 @@ describe("prepared source cache", () => {
     const streaming = prepare("streaming", undefined, { cache: false });
     expect(prepare("streaming", undefined, { cache: false })).not.toBe(streaming);
     expect(prepare("settled")).toBe(settled);
+  });
+
+  it("looks up cached multi-KB sources without JSON.stringify copying the markdown", () => {
+    const { prepare } = createCountingPreparer();
+    const bigSource = "Paragraph with `src/app.ts` and text.\n\n".repeat(400);
+    const commands = new Set(["review", "commit"]);
+    const first = prepare(bigSource, "/repo", { commandNames: commands });
+
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    try {
+      expect(prepare(bigSource, "/repo", { commandNames: commands })).toBe(first);
+      expect(prepare(bigSource, "/repo", { commandNames: new Set(["commit", "review"]) })).toBe(
+        first,
+      );
+      expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it("avoids cache key collisions across delimiter characters and preserves matcher order", () => {
+    const { prepare } = createCountingPreparer();
+    const a = compileMarkdownMatcherPattern(/\bENG-\d+\b/);
+    const b = compileMarkdownMatcherPattern(/\bOPS-\d+\b/);
+    if (!a.ok || !b.ok) throw new Error("Expected valid matcher patterns");
+
+    const inputs: Parameters<typeof prepare>[] = [
+      [source, undefined, { forgeReferencePattern: "a|b" }],
+      [source, "a", { forgeReferencePattern: "b" }],
+      [source, "a|b", { forgeReferencePattern: undefined }],
+      [source, "", { forgeReferencePattern: undefined }],
+      [source, "/repo", { matcherPatterns: [a.pattern, b.pattern] }],
+      [source, "/repo", { matcherPatterns: [b.pattern, a.pattern] }],
+    ];
+    const results = inputs.map((input) => prepare(...input));
+    expect(new Set(results).size).toBe(inputs.length);
+  });
+
+  it("keeps the replacement variant cached when eviction deletes the same source's old bucket", () => {
+    const { prepare } = createCountingPreparer(2);
+    prepare(source, "/repo-a");
+    prepare("other", "/repo-a");
+    const repoBFirst = prepare(source, "/repo-b");
+    const repoBSecond = prepare(source, "/repo-b");
+    expect(repoBSecond).toBe(repoBFirst);
+  });
+});
+
+describe("markdown matcher patterns", () => {
+  const forgeReferencePattern = createForgeShorthand({
+    forge: "github",
+    remoteUrl: "https://github.com/getpaseo/paseo.git",
+  })!.pattern;
+
+  function compile(pattern: RegExp) {
+    const result = compileMarkdownMatcherPattern(pattern);
+    if (!result.ok) throw new Error(result.problem);
+    return result.pattern;
+  }
+
+  // Each of the first three also fits the start of one of Paseo's own links below.
+  const matcherPatterns = [/\bgroup\b/, /\bhttps\b/, /\bsrc\b/, /\bENG-\d+\b/].map(compile);
+  const prose =
+    "group/project#12 https://localhost/ENG-1 src/ENG-2.ts ENG-3 group src http://localhost/x";
+
+  function recognized(options: Parameters<typeof prepareMarkdownSource>[2]) {
+    const { text } = prepareMarkdownSource(prose, undefined, options).linkRecognition;
+    return Array.from(prose.matchAll(text), (match) => match[0]);
+  }
+
+  it("keeps Paseo's references, URLs and paths ahead of matchers", () => {
+    expect(recognized({ forgeReferencePattern, matcherPatterns })).toEqual([
+      "group/project#12",
+      "https://localhost/ENG-1",
+      "src/ENG-2.ts",
+      "ENG-3",
+      "group",
+      "src",
+      "http://localhost/x",
+    ]);
+  });
+
+  it("keeps https URLs and references ahead of matchers on https-only Markdown", () => {
+    expect(recognized({ forgeReferencePattern, matcherPatterns, destinations: "https" })).toEqual([
+      "group/project#12",
+      "https://localhost/ENG-1",
+      "src",
+      "ENG-2",
+      "ENG-3",
+      "group",
+      "src",
+    ]);
+  });
+
+  it.each([
+    ["host", undefined],
+    ["host", forgeReferencePattern],
+    ["https", undefined],
+    ["https", forgeReferencePattern],
+  ] as const)("reaches the native adapter enabled for %s destinations", (destinations, forge) => {
+    const { linkRecognition } = prepareMarkdownSource(prose, undefined, {
+      destinations,
+      forgeReferencePattern: forge,
+      matcherPatterns,
+    });
+    expect(toNativeLinkRecognition(linkRecognition).text).toMatchObject({
+      pattern: linkRecognition.text.source,
+      isDisabled: false,
+      isDefault: false,
+    });
+  });
+
+  it.each(["host", "https"] as const)(
+    "reuses one %s regex across streamed frames while the matchers are unchanged",
+    (destinations) => {
+      const frame = (text: string) =>
+        prepareMarkdownSource(text, undefined, {
+          destinations,
+          matcherPatterns: [compile(/\bENG-\d+\b/)],
+          cache: false,
+        }).linkRecognition.text;
+      expect(frame("ENG-4")).toBe(frame("ENG-41 and more"));
+    },
+  );
+
+  it("leaves Paseo's regex in place when there are no matchers", () => {
+    const own = prepareMarkdownSource("a", undefined, { forgeReferencePattern });
+    const empty = prepareMarkdownSource("b", undefined, {
+      forgeReferencePattern,
+      matcherPatterns: [],
+    });
+    expect(empty.linkRecognition.text).toBe(own.linkRecognition.text);
+  });
+
+  it("does not hand a cached source to a different list of matchers", () => {
+    const textFor = (patterns: RegExp[]) =>
+      prepareMarkdownSource("ENG-1 OPS-2", undefined, {
+        matcherPatterns: patterns.map(compile),
+      }).linkRecognition.text;
+    expect("ENG-1 OPS-2".match(textFor([/\bENG-\d+\b/]))).toEqual(["ENG-1"]);
+    expect("ENG-1 OPS-2".match(textFor([/\bOPS-\d+\b/]))).toEqual(["OPS-2"]);
+  });
+
+  it("tells Paseo's own links from the rest by the matched text", () => {
+    const check = (destinations?: "https") =>
+      prepareMarkdownSource(prose, undefined, {
+        destinations,
+        forgeReferencePattern,
+        matcherPatterns,
+      }).isBuiltInLink;
+    const host = check();
+    expect(host("group/project#12")).toBe(true);
+    expect(host("http://localhost/x")).toBe(true);
+    expect(host("src/ENG-2.ts:4")).toBe(true);
+    expect(host("ENG-3")).toBe(false);
+    expect(host("see src/ENG-2.ts")).toBe(false);
+    expect(check("https")("src/ENG-2.ts")).toBe(false);
+    expect(check("https")("http://localhost/x")).toBe(false);
   });
 });

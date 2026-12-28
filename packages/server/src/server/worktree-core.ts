@@ -32,7 +32,6 @@ import {
   type ResolveWorktreeCreationIntentInput,
   UnsupportedForgeCheckoutTargetError,
   type WorktreeCreationIntent,
-  worktreeUntrustedSource,
 } from "./resolve-worktree-creation-intent.js";
 import type { ChangeRequestCheckoutSource, FirstAgentContext } from "@getpaseo/protocol/messages";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
@@ -154,16 +153,16 @@ async function createWorktreeAtRepositoryRoot(
     slug: normalizedSlug,
     path: defaultPath,
   });
+  // Taken before plugin hooks can rewrite the request: the forge's verdict is not theirs to drop.
+  const forgeUntrustedSource = intent.untrustedSource;
   const transformed = deps.lifecycle
     ? await deps.lifecycle.before("worktree.create.before", request, input.caller)
     : request;
-  const originalUntrustedSource = worktreeUntrustedSource(intent);
   normalizedSlug = validateWorktreeSlug(transformed.slug);
   intent = creationIntentFromRequest(transformed, intent);
   const untrustedSource =
-    originalUntrustedSource ??
-    worktreeUntrustedSource(intent) ??
-    (await resolveIntentRefUntrustedSource(repoRoot, intent));
+    forgeUntrustedSource ?? (await resolveIntentRefUntrustedSource(repoRoot, intent));
+  intent = { ...intent, ...(untrustedSource ? { untrustedSource } : {}) };
 
   const { worktree: managedWorktree, preparedBranchOff } = await tryCreateWithWorktreeManager({
     repoRoot,
@@ -317,7 +316,7 @@ function describeCreationRequest(
     };
   if (intent.kind === "checkout-branch")
     return { ...placement, kind: intent.kind, branch: intent.branchName };
-  const { localBranchName, baseRefName, ...facts } = intent;
+  const { localBranchName, baseRefName, untrustedSource: _paseoOwned, ...facts } = intent;
   return {
     ...placement,
     ...facts,

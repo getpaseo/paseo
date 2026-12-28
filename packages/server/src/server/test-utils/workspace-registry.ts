@@ -3,14 +3,10 @@ import type { Logger } from "pino";
 
 import { readStoredWorkspaceJson } from "../../../../../scripts/copy-stored-workspaces.mjs";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import {
-  openDaemonDatabase,
-  type DaemonDatabase,
-  type ReadSql,
-  type SqlValue,
-} from "../database/index.js";
+import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import { SqliteWorkspaceRegistry, workspaceRegistrySchema } from "../sqlite-workspace-registry.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+import { queryPlan, type RecordedQuery } from "./database.js";
 
 /** In memory unless `databasePath` is given. A file database must be closed by the test. */
 export function openTestWorkspaceDatabase(databasePath = ":memory:"): DaemonDatabase {
@@ -34,58 +30,12 @@ export function createTestWorkspaceRegistry(options: {
   });
 }
 
-export interface RecordedQuery {
-  sql: string;
-  params: SqlValue[];
-}
-
-/** The same database with its reads observed and its writes open to faults. */
-export function interceptDatabase(
-  database: DaemonDatabase,
-  hooks: {
-    /** Throwing leaves the write undone. */
-    beforeWrite?: () => void;
-    /** Throwing leaves the write committed, as a crash right after it would. */
-    afterWrite?: () => void;
-    onQuery?: (query: RecordedQuery) => void;
-  },
-): DaemonDatabase {
-  function observe(sql: ReadSql): ReadSql {
-    return {
-      get: (query, ...params) => {
-        hooks.onQuery?.({ sql: query, params });
-        return sql.get(query, ...params);
-      },
-      all: (query, ...params) => {
-        hooks.onQuery?.({ sql: query, params });
-        return sql.all(query, ...params);
-      },
-      iterate: (query, ...params) => {
-        hooks.onQuery?.({ sql: query, params });
-        return sql.iterate(query, ...params);
-      },
-    };
-  }
-  return {
-    write: (fn) => {
-      hooks.beforeWrite?.();
-      const result = database.write(fn);
-      hooks.afterWrite?.();
-      return result;
-    },
-    read: (fn) => database.read((sql) => fn(observe(sql))),
-    close: () => database.close(),
-  };
-}
-
 /** The steps of a recorded query's plan that walk the whole workspaces table, and all its steps. */
 export function explainQuery(
   database: DaemonDatabase,
-  { sql, params }: RecordedQuery,
+  query: RecordedQuery,
 ): { steps: string[]; tableScans: string[] } {
-  const steps = database
-    .read((reader) => reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params))
-    .map((row) => row.detail);
+  const steps = queryPlan(database, query);
   return { steps, tableScans: steps.filter((step) => /^SCAN workspaces(?! USING)/.test(step)) };
 }
 

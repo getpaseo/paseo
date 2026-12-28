@@ -906,10 +906,6 @@ function translateGitAction(
   return {
     ...action,
     ...labels,
-    unavailableMessage: translateGitActionUnavailableMessage(action.unavailableMessage, {
-      baseRefLabel,
-      t,
-    }),
   };
 }
 
@@ -1025,76 +1021,6 @@ function getTranslatedGitActionLabels(
         successLabel: t("workspace.git.actions.archive.success"),
       };
   }
-}
-
-function translateGitActionUnavailableMessage(
-  message: string | undefined,
-  {
-    baseRefLabel,
-    t,
-  }: {
-    baseRefLabel: string;
-    t: (key: string, options?: Record<string, unknown>) => string;
-  },
-): string | undefined {
-  if (!message) return undefined;
-  const keyByMessage: Record<string, string> = {
-    "Pull isn't available here because this branch is not connected to a remote yet":
-      "workspace.git.actions.unavailable.pullNoRemote",
-    "Pull isn't available while you have local changes so commit or stash them first":
-      "workspace.git.actions.unavailable.pullDirty",
-    "Pull isn't available because this branch is already up to date":
-      "workspace.git.actions.unavailable.pullUpToDate",
-    "Push isn't available here because this branch is not connected to a remote yet":
-      "workspace.git.actions.unavailable.pushNoRemote",
-    "Push isn't available yet because there are newer changes to bring in first":
-      "workspace.git.actions.unavailable.pushBehind",
-    "Push isn't available because there is nothing new to send":
-      "workspace.git.actions.unavailable.pushNothing",
-    "Pull and push isn't available here because this branch is not connected to a remote yet":
-      "workspace.git.actions.unavailable.pullAndPushNoRemote",
-    "Pull and push isn't available while you have local changes so commit or stash them first":
-      "workspace.git.actions.unavailable.pullAndPushDirty",
-    "Pull and push isn't available because this branch is already in sync":
-      "workspace.git.actions.unavailable.pullAndPushInSync",
-    "Create PR isn't available because this branch doesn't have any new commits yet":
-      "workspace.git.actions.unavailable.createPrNoCommits",
-    "Merge isn't available because we couldn't determine the base branch":
-      "workspace.git.actions.unavailable.mergeNoBase",
-    "Merge isn't available while you have local changes so commit or stash them first":
-      "workspace.git.actions.unavailable.mergeDirty",
-    "Merge isn't available because this branch doesn't have anything new to merge yet":
-      "workspace.git.actions.unavailable.mergeNothing",
-    "Update isn't available because we couldn't determine the base branch":
-      "workspace.git.actions.unavailable.updateNoBase",
-    "Update isn't available while you have local changes so commit or stash them first":
-      "workspace.git.actions.unavailable.updateDirty",
-    "Merge PR isn't available right now because GitHub isn't connected":
-      "workspace.git.actions.unavailable.mergePrNoGithub",
-    "Archive isn't available here because this workspace was not created as a Paseo worktree":
-      "workspace.git.actions.unavailable.archiveNotWorktree",
-    "Merge PR isn't available because there isn't a pull request yet":
-      "workspace.git.actions.unavailable.mergePrMissing",
-    "Merge PR isn't available because the pull request is still a draft":
-      "workspace.git.actions.unavailable.mergePrDraft",
-    "Merge PR isn't available because the pull request is already merged":
-      "workspace.git.actions.unavailable.mergePrMerged",
-    "Merge PR isn't available because the pull request is closed":
-      "workspace.git.actions.unavailable.mergePrClosed",
-    "Merge PR isn't available because the pull request has conflicts":
-      "workspace.git.actions.unavailable.mergePrConflicts",
-    "Merge PR isn't available here because this repository uses a merge queue":
-      "workspace.git.actions.unavailable.mergePrQueue",
-    "Auto-merge is enabled, but this account can't disable it":
-      "workspace.git.actions.unavailable.autoMergeCannotDisable",
-  };
-  if (
-    message.startsWith("Update isn't available because this branch is already up to date with ")
-  ) {
-    return t("workspace.git.actions.unavailable.updateCurrent", { baseRef: baseRefLabel });
-  }
-  const key = keyByMessage[message];
-  return key ? t(key) : message;
 }
 
 function getWorktreeArchiveWarningLabels(

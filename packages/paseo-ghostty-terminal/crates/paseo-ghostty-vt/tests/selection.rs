@@ -109,6 +109,27 @@ fn dragging_extends_the_selection_by_what_was_clicked() {
 }
 
 #[test]
+fn a_shift_click_extends_from_the_last_press() {
+    let mut terminal = terminal(20, 3);
+    terminal.write(b"hello world\r\nsecond line");
+    assert!(!terminal.selection().extend(past(4, 0), &GEOMETRY));
+
+    click(&mut terminal, at(6, 0), Click::Single);
+    assert!(!terminal.selection().is_active());
+    assert!(terminal.selection().extend(past(5, 1), &GEOMETRY));
+    assert_eq!(selected(&mut terminal).as_deref(), Some("world\nsecond"));
+    assert!(terminal.selection().is_active());
+
+    // Again, from the same press.
+    assert!(terminal.selection().extend(past(9, 0), &GEOMETRY));
+    assert_eq!(selected(&mut terminal).as_deref(), Some("worl"));
+
+    terminal.selection().clear();
+    assert!(!terminal.selection().extend(past(5, 1), &GEOMETRY));
+    assert!(!terminal.selection().is_active());
+}
+
+#[test]
 fn a_rectangle_selects_a_block() {
     let mut terminal = terminal(20, 3);
     terminal.write(b"abcdef\r\nghijkl\r\nmnopqr");

@@ -1,6 +1,5 @@
 import { ComposerEditingScope } from "@/composer/editing-session";
-import React, { useMemo, useState } from "react";
-import equal from "fast-deep-equal";
+import React, { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
@@ -17,6 +16,7 @@ import {
   PaneProvider,
 } from "@/panels/pane-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useUnchangedValue } from "@/hooks/use-unchanged-value";
 import { getPanelRegistration } from "@/panels/panel-registry";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { RenderProfile } from "@/utils/render-profiler";
@@ -25,7 +25,7 @@ import { createPaneCommands } from "@/screens/workspace/pane-commands";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { supportsDesktopPaneSplits } from "@/constants/layout";
 import { useWorkspaceScreenModel } from "@/workspace/context";
-import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import { PluginMarkdownSurface } from "@/plugins/markdown-surface";
 
 export interface WorkspacePaneContentProps {
   tab: WorkspaceTabDescriptor;
@@ -36,6 +36,11 @@ export interface WorkspacePaneContentProps {
   panelRevision: number;
   paneId: string | null;
   host: PaneHost;
+  /**
+   * Keys the panel component. A host that rebinds one mounted panel to another tab passes a key
+   * that does not name the tab. The default remounts the panel per tab.
+   */
+  panelKey?: string;
   focusPaneBeforeOpen?: boolean;
   /** Replaces the guarded tab close, for a host that closes its tab another way. */
   onCloseCurrentTab?: () => void;
@@ -75,19 +80,6 @@ function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => vo
 }
 
 /**
- * The layout rebuilds a tab's target on every write to the tab. Panels get the one they already
- * have until its value differs.
- */
-function useUnchangedTarget(next: WorkspaceTabTarget): WorkspaceTabTarget {
-  const [held, setHeld] = useState(next);
-  if (held !== next && !equal(held, next)) {
-    setHeld(next);
-    return next;
-  }
-  return held;
-}
-
-/**
  * Mounts one panel with its pane context. A render error stays inside the panel, so every host
  * (explorer, split pane, compact center, sheet) keeps the rest of the app alive.
  */
@@ -96,6 +88,7 @@ export function WorkspacePaneContent({
   panelRevision,
   paneId,
   host,
+  panelKey,
   focusPaneBeforeOpen = false,
   onCloseCurrentTab,
   isWorkspaceFocused,
@@ -105,7 +98,8 @@ export function WorkspacePaneContent({
   const model = useWorkspaceScreenModel();
   const { workspace } = model;
   const { tabId, state } = tab;
-  const target = useUnchangedTarget(tab.target);
+  // The layout rebuilds a tab's target on every write to the tab.
+  const target = useUnchangedValue(tab.target);
   const registration = getPanelRegistration(tab.kind);
   invariant(registration, `No panel registration for kind: ${tab.kind}`);
   const Component = registration.component;
@@ -146,7 +140,8 @@ export function WorkspacePaneContent({
   );
   // One element for the life of the panel, so this component's renders stop here and the panel
   // re-renders only for the pane values it reads.
-  const panel = useMemo(() => <Component key={key} />, [Component, key]);
+  const componentKey = panelKey ?? key;
+  const panel = useMemo(() => <Component key={componentKey} />, [Component, componentKey]);
 
   return (
     <RenderProfile id={`WorkspacePaneContent:${target.kind}:${tabId}`}>
@@ -163,7 +158,12 @@ export function WorkspacePaneContent({
               onError={logPanelRenderError}
               renderError={renderPanelError}
             >
-              {panel}
+              <PluginMarkdownSurface
+                serverId={workspace.serverId}
+                workspaceId={workspace.workspaceId}
+              >
+                {panel}
+              </PluginMarkdownSurface>
             </RenderErrorBoundary>
           </ComposerEditingScope>
         </PaneFocusProvider>

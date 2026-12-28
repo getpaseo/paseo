@@ -1,4 +1,5 @@
 import pino from "pino";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import type {
 
 import { isPlatform } from "../../test-utils/platform.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
+import { onlyEnabledProviders } from "../../test-utils/provider-overrides.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type {
   AgentClient,
@@ -28,8 +30,10 @@ import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
   ProviderSnapshotManager,
   type ProviderSnapshot,
+  type ProviderSnapshotTransition,
   resolveSnapshotCwd,
 } from "./provider-snapshot-manager.js";
+import { resolveStructuredGenerationProviders } from "./structured-generation-providers.js";
 import { raceProviderRefreshAbort } from "./provider-refresh-deadline.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
@@ -3778,10 +3782,8 @@ test("result identity covers content, metadata and status while unchanged refres
     manager.destroy();
   }
 });
-const NO_BUILTINS = Object.fromEntries(
-  ["claude", "codex", "copilot", "opencode", "pi", "omp"].map((id) => [id, { enabled: false }]),
-);
-const PUBLICATION_PROVIDERS = { ...NO_BUILTINS, codex: { enabled: true } };
+const NO_BUILTINS = onlyEnabledProviders([]);
+const PUBLICATION_PROVIDERS = onlyEnabledProviders(["codex"]);
 
 test("reads retain the target snapshot and cold binding publishes only the resolved transition", async () => {
   const manager = new ProviderSnapshotManager({
@@ -4375,7 +4377,7 @@ test("isProviderActiveForUsage rechecks on forceRefresh and enforces a real time
     manager.destroy();
   }
 });
-test("listProviderEnvironments returns enabled env-configured providers with base ID and configuredEnvKeys", async () => {
+test("listUsageProviders returns enabled env-configured providers with base ID and configuredEnvKeys", async () => {
   const manager = new ProviderSnapshotManager({
     logger: createTestLogger(),
     providerOverrides: {
@@ -4430,7 +4432,7 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
     },
   });
   try {
-    const envs = await manager.listProviderEnvironments();
+    const envs = (await manager.listUsageProviders()).environments;
     expect(
       envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
         provider,
@@ -4478,7 +4480,7 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
     manager.destroy();
   }
 });
-test("listProviderEnvironments resolves registration.command asynchronously for plugin providers without override.command", async () => {
+test("listUsageProviders resolves registration.command asynchronously for plugin providers without override.command", async () => {
   const probeDir = mkdtempSync(join(tmpdir(), "paseo-usage-no-probe-"));
   const probeMarker = join(probeDir, "probed.marker");
   const unprobedCli = join(probeDir, isPlatform("win32") ? "plugin-cli.cmd" : "plugin-cli");
@@ -4520,7 +4522,7 @@ test("listProviderEnvironments resolves registration.command asynchronously for 
         },
       },
     ]);
-    const envs = await manager.listProviderEnvironments();
+    const envs = (await manager.listUsageProviders()).environments;
     expect(
       envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
         provider,
@@ -4551,7 +4553,28 @@ test("listProviderEnvironments resolves registration.command asynchronously for 
   }
 });
 
-test("listProviderEnvironments isolates per-provider resolveUsageLaunch failures", async () => {
+test("listUsageProviders reads an empty env as no launch settings of the provider's own", async () => {
+  const usageEnvironments = async (
+    providerOverrides: ConstructorParameters<
+      typeof ProviderSnapshotManager
+    >[0]["providerOverrides"],
+  ) => {
+    const manager = new ProviderSnapshotManager({ logger: createTestLogger(), providerOverrides });
+    try {
+      return (await manager.listUsageProviders()).environments.map(({ id }) => id);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  };
+
+  // What removing a provider's last variable in Settings leaves in config.json.
+  await expect(usageEnvironments({ copilot: { env: {} }, opencode: { env: {} } })).resolves.toEqual(
+    await usageEnvironments({}),
+  );
+});
+
+test("listUsageProviders isolates per-provider resolveUsageLaunch failures", async () => {
   const logger = createTestLogger();
   const warn = vi.spyOn(logger, "warn");
   const manager = new ProviderSnapshotManager({
@@ -4569,7 +4592,7 @@ test("listProviderEnvironments isolates per-provider resolveUsageLaunch failures
     },
   });
   try {
-    const envs = await manager.listProviderEnvironments();
+    const envs = (await manager.listUsageProviders()).environments;
     expect(envs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -5622,5 +5645,368 @@ describe.skipIf(isPlatform("win32"))("Claude catalog freshness", () => {
     expect(controlKeys).toContain("ultracode");
     expect(controlKeys).not.toContain("fast_mode");
     expect(await claude.fastModeSessionPatch("claude-opus-5-9")).toEqual({ fast_mode: false });
+  });
+});
+
+describe("change notification coalescing", () => {
+  const providerOverrides = onlyEnabledProviders(["claude", "codex", "copilot", "pi"]);
+
+  /** A provider whose catalogue arrives after `delayMs`, or never. */
+  function catalogAfter(provider: AgentProvider, delayMs: number | "never"): AgentClient {
+    return createExtraClient(provider, {
+      isAvailable: async () => true,
+      fetchCatalog: async () => {
+        await (delayMs === "never" ? new Promise(() => {}) : waitForDelay(delayMs));
+        return { models: [], modes: [] };
+      },
+    });
+  }
+
+  function createManager(extraClients: Partial<Record<AgentProvider, AgentClient>>) {
+    vi.useFakeTimers();
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides,
+      extraClients,
+    });
+    onTestFinished(() => {
+      manager.destroy();
+      vi.useRealTimers();
+    });
+    const changes: ProviderSnapshotTransition[] = [];
+    manager.on("change", (change) => changes.push(change));
+    return { manager, changes };
+  }
+
+  function ready(snapshot: ProviderSnapshot): AgentProvider[] {
+    return snapshot.records.flatMap(({ entry }) =>
+      entry.status === "ready" ? [entry.provider] : [],
+    );
+  }
+
+  function summarize(changes: ProviderSnapshotTransition[]) {
+    return changes.map(({ current }) => ({ cwd: current.cwd, ready: ready(current) }));
+  }
+
+  test("notifies once for providers settling together and again for a later one", async () => {
+    const { manager, changes } = createManager({
+      claude: catalogAfter("claude", 1),
+      codex: catalogAfter("codex", 8),
+      copilot: catalogAfter("copilot", 15),
+      pi: catalogAfter("pi", 1_000),
+    });
+    const cwd = resolveSnapshotCwd("/tmp/coalesce");
+    manager.getSnapshot(cwd);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(summarize(changes)).toEqual([{ cwd, ready: ["claude", "codex", "copilot"] }]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(summarize(changes.slice(1))).toEqual([
+      { cwd, ready: ["claude", "codex", "copilot", "pi"] },
+    ]);
+    expect(changes[1]!.previous).toBe(changes[0]!.current);
+  });
+
+  test("gives each target its own window", async () => {
+    const { manager, changes } = createManager({
+      claude: catalogAfter("claude", "never"),
+      codex: catalogAfter("codex", "never"),
+      copilot: catalogAfter("copilot", 10),
+      pi: catalogAfter("pi", 20),
+    });
+    const first = resolveSnapshotCwd("/tmp/coalesce-first");
+    const second = resolveSnapshotCwd("/tmp/coalesce-second");
+    manager.getSnapshot(first);
+    await vi.advanceTimersByTimeAsync(20);
+    manager.getSnapshot(second);
+    // The first window has closed and the second is still open.
+    await vi.advanceTimersByTimeAsync(16);
+    expect(summarize(changes)).toEqual([{ cwd: first, ready: ["copilot", "pi"] }]);
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(summarize(changes.slice(1))).toEqual([{ cwd: second, ready: ["copilot", "pi"] }]);
+  });
+
+  /** Codex is published as ready. `failOnce` then leaves an unpublished error behind. */
+  async function publishCodexWithUnstableKey(cwd: string) {
+    let keyFails = false;
+    const { manager, changes } = createManager({
+      claude: catalogAfter("claude", "never"),
+      codex: createExtraClient("codex", {
+        isAvailable: async () => true,
+        getCatalogCacheKey: async () => {
+          if (keyFails) throw new Error("key unavailable");
+          return "host";
+        },
+      }),
+      copilot: catalogAfter("copilot", "never"),
+      pi: catalogAfter("pi", "never"),
+    });
+    // The other providers never settle, so only the window can publish.
+    void manager.warmUpSnapshotForCwd({ cwd });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(summarize(changes)).toEqual([{ cwd, ready: ["codex"] }]);
+    changes.length = 0;
+    const failOnce = async () => {
+      keyFails = true;
+      void manager.warmUpSnapshotForCwd({ cwd });
+      await vi.advanceTimersByTimeAsync(0);
+      keyFails = false;
+    };
+    return { manager, changes, failOnce };
+  }
+
+  test("skips a change reverted within the window", async () => {
+    const cwd = resolveSnapshotCwd("/tmp/coalesce-revert");
+    const { manager, changes, failOnce } = await publishCodexWithUnstableKey(cwd);
+    await failOnce();
+    void manager.warmUpSnapshotForCwd({ cwd });
+    await vi.advanceTimersByTimeAsync(25);
+
+    expect(changes).toEqual([]);
+  });
+
+  test("publishes a change before a read returns it, so a revert reaches that reader", async () => {
+    const cwd = resolveSnapshotCwd("/tmp/coalesce-read");
+    const { manager, changes, failOnce } = await publishCodexWithUnstableKey(cwd);
+    await failOnce();
+    // This read also reloads, which brings codex back.
+    const seen = manager.getSnapshot(cwd);
+    expect(summarize(changes)).toEqual([{ cwd, ready: [] }]);
+    expect(changes[0]!.current).toBe(seen);
+
+    await vi.advanceTimersByTimeAsync(25);
+    expect(summarize(changes.slice(1))).toEqual([{ cwd, ready: ["codex"] }]);
+    expect(changes[1]!.previous).toBe(seen);
+  });
+
+  test("notifies an invalidation at once, carrying the pending change", async () => {
+    const { manager, changes } = createManager({
+      claude: catalogAfter("claude", "never"),
+      codex: catalogAfter("codex", 1),
+      copilot: catalogAfter("copilot", "never"),
+      pi: catalogAfter("pi", "never"),
+    });
+    const cwd = resolveSnapshotCwd("/tmp/coalesce-invalidate");
+    const initial = manager.getSnapshot(cwd);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(changes).toEqual([]);
+
+    manager.invalidateProviders(["claude"]);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toEqual({
+      previous: initial,
+      current: manager.getSnapshot(cwd),
+      invalidatedProviders: ["claude"],
+    });
+    expect(ready(changes[0]!.current)).toEqual(["codex"]);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(changes).toHaveLength(1);
+  });
+
+  test("shutdown cancels a pending notification", async () => {
+    const { manager, changes } = createManager({
+      claude: catalogAfter("claude", "never"),
+      codex: catalogAfter("codex", 1),
+      copilot: catalogAfter("copilot", "never"),
+      pi: catalogAfter("pi", "never"),
+    });
+    manager.getSnapshot("/tmp/coalesce-shutdown");
+    await vi.advanceTimersByTimeAsync(1);
+
+    const stopped = manager.shutdown();
+    // Past the window and the grace shutdown gives probes that ignore the abort.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await stopped;
+    expect(changes).toEqual([]);
+  });
+});
+
+describe("ProviderSnapshotManager provider order", () => {
+  const duplicate = (base: string, order?: number) => ({
+    extends: base,
+    label: `Another ${base}`,
+    enabled: false,
+    ...(order === undefined ? {} : { order }),
+  });
+
+  /** Every provider is off unless a test turns it on, so listing probes nothing. */
+  function createManager(
+    providerOverrides: ConstructorParameters<
+      typeof ProviderSnapshotManager
+    >[0]["providerOverrides"] = {},
+    extraClients: ConstructorParameters<typeof ProviderSnapshotManager>[0]["extraClients"] = {},
+  ): ProviderSnapshotManager {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: { ...onlyEnabledProviders([]), ...providerOverrides },
+      extraClients,
+    });
+    onTestFinished(() => manager.destroy());
+    return manager;
+  }
+
+  /** The built-ins as listed, each given duplicate directly after its original. */
+  function builtinsWith(duplicates: Record<string, string[]>): string[] {
+    return BUILTIN_PROVIDER_IDS.flatMap((id) => [id, ...(duplicates[id] ?? [])]);
+  }
+
+  function builtinsWithout(...moved: string[]): string[] {
+    return BUILTIN_PROVIDER_IDS.filter((id) => !moved.includes(id));
+  }
+
+  async function listedIds(manager: ProviderSnapshotManager): Promise<string[]> {
+    const entries = await manager.listProviders({ cwd: "/tmp/project", wait: true });
+    return entries.map((entry) => entry.provider);
+  }
+
+  function haikuClient(provider: string) {
+    const fetches = { count: 0 };
+    const client = createExtraClient(provider, {
+      isAvailable: async () => true,
+      fetchCatalog: async () => {
+        fetches.count += 1;
+        return {
+          models: [{ provider, id: "claude-haiku-test", label: "Haiku", isDefault: true }],
+          modes: [],
+        };
+      },
+    });
+    return { client, fetches };
+  }
+
+  test("a list with no order and no duplicate keeps built-ins first, then config file order", async () => {
+    const manager = createManager({
+      zed: { extends: "acp", label: "Zed", command: ["zed"], enabled: false },
+      aardvark: { extends: "acp", label: "Aardvark", command: ["aardvark"], enabled: false },
+    });
+
+    expect(await listedIds(manager)).toEqual([...BUILTIN_PROVIDER_IDS, "zed", "aardvark"]);
+  });
+
+  test("lists providers that have an order first, by that order", async () => {
+    const manager = createManager({
+      copilot: { enabled: false, order: 1 },
+      codex: { enabled: false, order: 2 },
+      zed: { extends: "acp", label: "Zed", command: ["zed"], enabled: false, order: 2 },
+    });
+
+    expect(await listedIds(manager)).toEqual([
+      "copilot",
+      "codex",
+      "zed",
+      ...builtinsWithout("copilot", "codex"),
+    ]);
+  });
+
+  test("lists a duplicate directly after its original", async () => {
+    const manager = createManager({
+      "claude-work": duplicate("claude"),
+      "my-agent": { extends: "acp", label: "Mine", command: ["mine"], enabled: false },
+      "codex-work": duplicate("codex"),
+      "claude-home": duplicate("claude"),
+    });
+
+    expect(await listedIds(manager)).toEqual([
+      ...builtinsWith({ claude: ["claude-work", "claude-home"], codex: ["codex-work"] }),
+      "my-agent",
+    ]);
+  });
+
+  test("an order places a duplicate, and one without an order still follows the original", async () => {
+    const manager = createManager({
+      codex: { enabled: false, order: 1 },
+      "claude-first": duplicate("claude", 0),
+      "claude-work": duplicate("claude"),
+      "codex-work": duplicate("codex"),
+    });
+
+    const unordered = builtinsWith({ claude: ["claude-work"], codex: ["codex-work"] }).filter(
+      (id) => id !== "codex" && id !== "codex-work",
+    );
+    expect(await listedIds(manager)).toEqual(["claude-first", "codex", "codex-work", ...unordered]);
+  });
+
+  // The id a lookup past the end of the list would read.
+  test("lists a duplicate named `undefined` after an original that is listed last", async () => {
+    const last = BUILTIN_PROVIDER_IDS.at(-1)!;
+    const manager = createManager({ undefined: duplicate(last) });
+
+    expect(await listedIds(manager)).toEqual(builtinsWith({ [last]: ["undefined"] }));
+  });
+
+  test("lists a plugin provider's duplicate after it once the plugin registers", async () => {
+    const manager = createManager({
+      "my-agent": { extends: "acp", label: "Mine", command: ["mine"], enabled: false },
+      "studio-work": duplicate("studio"),
+    });
+
+    manager.replacePluginProviders([
+      {
+        id: "studio",
+        label: "Studio",
+        async connect() {
+          throw new Error("not opened by this test");
+        },
+      },
+    ]);
+    const entries = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry.provider);
+
+    expect(entries).toEqual([...BUILTIN_PROVIDER_IDS, "studio", "studio-work", "my-agent"]);
+  });
+
+  test("a new order applies to every list without reloading a provider", async () => {
+    const claude = haikuClient("claude");
+    const codex = haikuClient("codex");
+    const manager = createManager(
+      { claude: { enabled: true }, codex: { enabled: true } },
+      { claude: claude.client, codex: codex.client },
+    );
+    await listedIds(manager);
+
+    const agentProviders = manager.applyMutableProviderConfig({
+      codex: { enabled: true, order: 0 },
+      claude: { enabled: true, order: 1 },
+    });
+
+    expect((await listedIds(manager)).slice(0, 2)).toEqual(["codex", "claude"]);
+    expect(Object.keys(agentProviders.clients)).toEqual(["codex", "claude"]);
+    expect([claude.fetches.count, codex.fetches.count]).toEqual([1, 1]);
+  });
+
+  test("automatic metadata generation stays on the same provider after a reorder", async () => {
+    const manager = createManager(
+      { claude: { enabled: true }, "claude-work": { ...duplicate("claude", 0), enabled: true } },
+      {
+        claude: haikuClient("claude").client,
+        "claude-work": haikuClient("claude-work").client,
+      },
+    );
+
+    const choices = await resolveStructuredGenerationProviders({
+      cwd: "/tmp/project",
+      providerSnapshotManager: manager,
+    });
+
+    expect((await listedIds(manager))[0]).toBe("claude-work");
+    expect(choices[0]).toEqual({ provider: "claude", model: "claude-haiku-test" });
+  });
+
+  test("automatic metadata generation stays on its provider when a duplicate lists before it", async () => {
+    const manager = createManager(
+      { copilot: { enabled: true }, "claude-work": { ...duplicate("claude"), enabled: true } },
+      {
+        copilot: haikuClient("copilot").client,
+        "claude-work": haikuClient("claude-work").client,
+      },
+    );
+
+    const choices = await resolveStructuredGenerationProviders({
+      cwd: "/tmp/project",
+      providerSnapshotManager: manager,
+    });
+
+    expect(choices[0]).toEqual({ provider: "copilot", model: "claude-haiku-test" });
   });
 });
