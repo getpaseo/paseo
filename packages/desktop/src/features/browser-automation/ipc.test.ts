@@ -124,6 +124,13 @@ class FakeWebContents {
   private consoleMessageListener: ConsoleMessageListener | null = null;
   public readonly destroyedListeners = new Set<() => void>();
   public destroyed = false;
+  public mainFrame:
+    | {
+        readonly framesInSubtree: ReadonlyArray<{
+          executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
+        }>;
+      }
+    | undefined;
 
   public constructor(private readonly webContentsId: number) {}
 
@@ -255,6 +262,36 @@ describe("browser automation IPC adapter", () => {
     ]);
   });
 
+  test("runs scripts across every frame in the subtree and skips disposed frames", async () => {
+    const contents = new FakeWebContents(2101);
+    const calls: string[] = [];
+    const frame = (name: string, result: unknown, fail = false) => ({
+      executeJavaScript: async (): Promise<unknown> => {
+        calls.push(name);
+        if (fail) throw new Error("Render frame was disposed");
+        return result;
+      },
+    });
+    contents.mainFrame = {
+      framesInSubtree: [frame("main", false), frame("child", true), frame("disposed", false, true)],
+    };
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScriptInAllFrames?.("probe")).resolves.toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(calls).toEqual(["main", "child", "disposed"]);
+  });
+
+  test("falls back to the main frame when no frame tree is exposed", async () => {
+    const contents = new FakeWebContents(2102);
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScriptInAllFrames?.("probe")).resolves.toEqual([true]);
+  });
+
   test("captures one rendered frame and releases the subscription", async () => {
     const contents = new FakeWebContents(20);
     const tab = adaptWebContents(contents);
@@ -382,7 +419,7 @@ describe("browser automation IPC adapter", () => {
   });
 
   test("attaches the debugger before sending a CDP command", async () => {
-    const contents = new FakeWebContents(22);
+    const contents = new FakeWebContents(2102);
     const tab = adaptWebContents(contents);
 
     const result = await tab.sendDebugCommand?.("Page.captureScreenshot", {

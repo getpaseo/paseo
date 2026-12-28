@@ -180,6 +180,10 @@ class FakeTab implements TabContents {
     return this.actionScriptResult;
   }
 
+  public async executeJavaScriptInAllFrames(code: string): Promise<unknown[]> {
+    return [await this.executeJavaScript(code)];
+  }
+
   public async loadURL(url: string): Promise<void> {
     this.loadedUrls.push(url);
   }
@@ -543,23 +547,40 @@ function browserWithTimingEntries(entries: { resource: unknown[]; navigation: un
 
 /**
  * A browser whose tab runs the contentful-paint probe the host injects against
- * `performance`, so the test sees what the probe reads from Chromium's paint entries.
+ * `performance`, so the test sees what the probe reads from Chromium's paint
+ * entries in the main frame and in child frames.
  */
-function browserWithPaintEntries(names: string[]) {
+function browserWithPaintEntries(names: string[], childFrameNames: string[][] = []) {
   const browser = new BrowserAutomationHarness();
   const fakeAnswer = browser.tab.executeJavaScript.bind(browser.tab);
   const entries = names.map((name) => ({ name }));
+  const childEntries = childFrameNames.map((frameNames) => frameNames.map((name) => ({ name })));
   const page = createContext({
     performance: {
       getEntriesByType: (type: string) => (type === "paint" ? entries : []),
     },
   });
+  const childPages = childEntries.map((frameEntries) =>
+    createContext({
+      performance: {
+        getEntriesByType: (type: string) => (type === "paint" ? frameEntries : []),
+      },
+    }),
+  );
   browser.tab.executeJavaScript = async (script: string) => {
     if (!script.includes('getEntriesByType("paint")')) return fakeAnswer(script);
     browser.tab.scripts.push(script);
     return runInContext(script, page);
   };
-  return { browser, entries };
+  browser.tab.executeJavaScriptInAllFrames = async (script: string) => {
+    if (!script.includes('getEntriesByType("paint")')) return [await fakeAnswer(script)];
+    browser.tab.scripts.push(script);
+    return [
+      runInContext(script, page),
+      ...childPages.map((childPage) => runInContext(script, childPage)),
+    ];
+  };
+  return { browser, entries, childEntries };
 }
 
 /**
@@ -2320,6 +2341,88 @@ describe("executeAutomationCommand", () => {
         },
       });
       expect(browser.tab.debugCommands).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("screenshot waits for a child frame's first-contentful-paint before capturing the viewport", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser, childEntries } = browserWithPaintEntries([], [["first-paint"]]);
+
+      const resultPromise = browser.execute({
+        command: "screenshot",
+        args: { browserId: BROWSER_A },
+      });
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(browser.tab.capturedViewports).toHaveLength(0);
+
+      childEntries[0].push({ name: "first-contentful-paint" });
+      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      await expect(resultPromise).resolves.toMatchObject({ ok: true });
+      expect(browser.tab.capturedViewports).toHaveLength(1);
+      expect(browser.tab.actions).toEqual(["invalidate", "capture"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("screenshot with fullPage waits for a child frame's first-contentful-paint before capturing", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser, childEntries } = browserWithPaintEntries([], [[]]);
+
+      const resultPromise = browser.execute({
+        command: "screenshot",
+        args: { browserId: BROWSER_A, fullPage: true },
+      });
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(
+        browser.tab.debugCommands.filter((entry) => entry.command === "Page.captureScreenshot"),
+      ).toHaveLength(0);
+
+      childEntries[0].push({ name: "first-contentful-paint" });
+      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      await expect(resultPromise).resolves.toMatchObject({
+        ok: true,
+        result: { command: "screenshot", dataBase64: "fullPagePng" },
+      });
+      expect(
+        browser.tab.debugCommands.filter((entry) => entry.command === "Page.captureScreenshot"),
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("screenshot returns no-frame when a child frame has not painted content", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser } = browserWithPaintEntries([], [["first-paint"]]);
+
+      const resultPromise = browser.execute({
+        command: "screenshot",
+        args: { browserId: BROWSER_A },
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      await expect(resultPromise).resolves.toMatchObject({
+        ok: false,
+        error: {
+          code: "screenshot_no_frame",
+          message: "The tab has not painted yet. Retry the screenshot.",
+          retryable: true,
+        },
+      });
+      expect(browser.tab.capturedViewports).toHaveLength(0);
+      expect(browser.tab.actions).toEqual([]);
     } finally {
       vi.useRealTimers();
     }

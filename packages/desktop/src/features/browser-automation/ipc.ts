@@ -95,10 +95,19 @@ interface ConsoleMessageEmitter {
   once(event: "destroyed", listener: () => void): void;
 }
 
+interface BrowserAutomationFrame {
+  executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
+}
+
+interface BrowserAutomationMainFrame {
+  readonly framesInSubtree: ReadonlyArray<BrowserAutomationFrame>;
+}
+
 interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   removeListener(event: "destroyed", listener: () => void): void;
   readonly id: number;
   readonly debugger: WebContentsDebugger;
+  readonly mainFrame?: BrowserAutomationMainFrame;
   getURL(): string;
   getTitle(): string;
   canGoBack(): boolean;
@@ -136,6 +145,13 @@ export function adaptWebContents(
     isLoading: () => contents.isLoading(),
     isDestroyed: () => contents.isDestroyed(),
     executeJavaScript: (code: string) => contents.executeJavaScript(code),
+    executeJavaScriptInAllFrames: async (code: string) => {
+      const frames = contents.mainFrame?.framesInSubtree;
+      if (!frames || frames.length === 0) {
+        return [await contents.executeJavaScript(code)];
+      }
+      return Promise.all(frames.map((frame) => frame.executeJavaScript(code).catch(() => false)));
+    },
     loadURL: (url: string) => contents.loadURL(url),
     goBack: () => contents.goBack(),
     goForward: () => contents.goForward(),

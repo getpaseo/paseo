@@ -34,6 +34,10 @@ export interface TabContents {
   isLoading(): boolean;
   isDestroyed(): boolean;
   executeJavaScript(code: string): Promise<unknown>;
+  // Runs the script in the tab's main frame and every subframe. A document that
+  // hosts only cross-origin iframes never records a first-contentful-paint entry
+  // of its own, so readiness checks have to look inside rendered child frames too.
+  executeJavaScriptInAllFrames?(code: string): Promise<unknown[]>;
   loadURL(url: string): Promise<void>;
   goBack(): void;
   goForward(): void;
@@ -82,8 +86,11 @@ const PIXEL_CAPTURE_RETRY_INTERVAL_MS = 200;
 const SCREENSHOT_NO_FRAME_MESSAGE = "The tab has not painted yet. Retry the screenshot.";
 // Guest webviews are opaque, so a page that has painted nothing yet (for example
 // a dev server hiding body until its JS boots) captures as solid white rather
-// than transparent pixels. Chromium records a paint entry only once the page
+// than transparent pixels. Chromium records a paint entry only once a document
 // paints; first-contentful-paint distinguishes painted content from a blank canvas.
+// Paint entries are scoped to their own document, and a document that only embeds
+// iframes does not record first-contentful-paint from its child frames' paints,
+// so the readiness check runs this in every frame.
 const CONTENTFUL_PAINT_ENTRY_SCRIPT =
   'performance.getEntriesByType("paint").some((entry) => entry.name === "first-contentful-paint")';
 const ALLOWED_PAGE_URL_PROTOCOLS = new Set(["http:", "https:"]);
@@ -224,7 +231,10 @@ async function waitForPaint(contents: TabContents, deadline: number): Promise<vo
 
 async function hasPaintedContent(contents: TabContents): Promise<boolean> {
   try {
-    return (await contents.executeJavaScript(CONTENTFUL_PAINT_ENTRY_SCRIPT)) === true;
+    const results = contents.executeJavaScriptInAllFrames
+      ? await contents.executeJavaScriptInAllFrames(CONTENTFUL_PAINT_ENTRY_SCRIPT)
+      : [await contents.executeJavaScript(CONTENTFUL_PAINT_ENTRY_SCRIPT)];
+    return results.some((result) => result === true);
   } catch {
     return false;
   }
