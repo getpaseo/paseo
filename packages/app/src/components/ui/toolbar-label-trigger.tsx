@@ -26,7 +26,7 @@ import { SPACING } from "@/styles/theme";
 export const TOOLBAR_LABEL_TRIGGER_END_PADDING = SPACING[1];
 
 /** The chevron beside a label of `fontSize.base`, as in every other labelled trigger. */
-export const TOOLBAR_LABEL_TRIGGER_CHEVRON_SIZE = controlIconSize.md;
+const CHEVRON_SIZE = controlIconSize.md;
 
 export type ToolbarLabelTriggerState = PressableStateCallbackType & {
   hovered?: boolean;
@@ -58,10 +58,6 @@ export function toolbarLabelTriggerTextStyle(highlighted: boolean): StyleProp<Te
 }
 
 /** Fixed geometry for the chevron beside a label. Text yields space; the chevron never does. */
-export function ToolbarLabelTriggerIcon({ children }: { children: ReactNode }) {
-  return <View style={styles.icon}>{children}</View>;
-}
-
 interface ToolbarLabelTriggerProps extends Omit<PressableProps, "children" | "style"> {
   children: ReactNode | ((highlighted: boolean) => ReactNode);
   /** Keeps the highlight while the surface this trigger opened is showing. */
@@ -94,6 +90,31 @@ export const ToolbarLabelTrigger = forwardRef<View, ToolbarLabelTriggerProps>(
   },
 );
 
+const ThemedChevronDown = withUnistyles(ChevronDown);
+
+/**
+ * What a trigger that opens a list of choices shows: the current choice and a chevron. Shared by
+ * every pressable that is such a trigger, whichever component owns its press.
+ */
+export function ToolbarLabelSelectContent({
+  label,
+  highlighted,
+}: {
+  label: string;
+  highlighted: boolean;
+}) {
+  return (
+    <>
+      <Text style={toolbarLabelTriggerTextStyle(highlighted)} numberOfLines={1}>
+        {label}
+      </Text>
+      <View style={styles.icon}>
+        <ThemedChevronDown size={CHEVRON_SIZE} uniProps={extraMutedIconColorMapping} />
+      </View>
+    </>
+  );
+}
+
 interface ToolbarLabelSelectTriggerProps extends Omit<PressableProps, "children" | "style"> {
   label: string;
   open?: boolean;
@@ -102,28 +123,16 @@ interface ToolbarLabelSelectTriggerProps extends Omit<PressableProps, "children"
   variant?: "label" | "title";
 }
 
-const ThemedChevronDown = withUnistyles(ChevronDown);
-
 /** The shared current/base branch geometry. Disabled keeps the frame but has no interaction. */
 export const ToolbarLabelSelectTrigger = forwardRef<View, ToolbarLabelSelectTriggerProps>(
   function ToolbarLabelSelectTrigger({ label, variant = "label", ...props }, ref) {
     return (
       <ToolbarLabelTrigger {...props} ref={ref}>
         {(highlighted) => (
-          <>
-            <Text
-              style={toolbarLabelTriggerTextStyle(highlighted || variant === "title")}
-              numberOfLines={1}
-            >
-              {label}
-            </Text>
-            <ToolbarLabelTriggerIcon>
-              <ThemedChevronDown
-                size={TOOLBAR_LABEL_TRIGGER_CHEVRON_SIZE}
-                uniProps={extraMutedIconColorMapping}
-              />
-            </ToolbarLabelTriggerIcon>
-          </>
+          <ToolbarLabelSelectContent
+            label={label}
+            highlighted={highlighted || variant === "title"}
+          />
         )}
       </ToolbarLabelTrigger>
     );

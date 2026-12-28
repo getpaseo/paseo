@@ -52,14 +52,27 @@ export function PullRequestRow({
     live: resolvedForge ? { status, forge: resolvedForge, error: payloadError } : null,
     saved,
   });
-  const externalLink = useMemo(
-    () =>
-      pullRequest ? <ExternalPullRequestLink pullRequest={pullRequest} compact={compact} /> : null,
-    [pullRequest, compact],
-  );
   if (!pullRequest) {
     return null;
   }
+  return <PullRequestTargets pullRequest={pullRequest} compact={compact} onOpen={onOpen} />;
+}
+
+/** The two places a pull request opens: its tab in Paseo, and its page on the web. */
+function PullRequestTargets({
+  pullRequest,
+  compact,
+  onOpen,
+}: {
+  pullRequest: BranchPullRequest;
+  compact: boolean;
+  onOpen: () => void;
+}) {
+  const { url, forge } = pullRequest;
+  const externalLink = useMemo(
+    () => <ExternalPullRequestLink url={url} forge={forge} compact={compact} />,
+    [url, forge, compact],
+  );
   return (
     <ChangesToolbarRow
       compact={compact}
@@ -121,14 +134,11 @@ function PullRequestLink({
 }
 
 function ExternalPullRequestLink({
-  pullRequest,
+  url,
+  forge,
   compact,
-}: {
-  pullRequest: BranchPullRequest;
-  compact: boolean;
-}) {
+}: Pick<BranchPullRequest, "url" | "forge"> & { compact: boolean }) {
   const { t } = useTranslation();
-  const { url, forge } = pullRequest;
   const handlePress = useCallback(() => {
     void openForgeUrl(url);
   }, [url]);
