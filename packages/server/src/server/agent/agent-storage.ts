@@ -414,14 +414,23 @@ export class AgentStorage {
 
   async listByWorkspaces(
     workspaceIds: Iterable<string>,
-    options?: { includeArchived?: boolean },
+    options?: { includeArchived?: boolean; workspaceOrder?: "storage" },
   ): Promise<StoredAgentRecord[]> {
     const table = await this.load();
-    const selected = Array.from(new Set(workspaceIds));
-    if (options?.includeArchived) return this.preferCached(table.readByWorkspaces(selected));
-    return selected.flatMap((workspaceId) =>
-      Array.from(this.activeIdsByWorkspace.get(workspaceId) ?? [], (id) => this.active.get(id)!),
-    );
+    const requested = workspaceIds instanceof Set ? workspaceIds : new Set(workspaceIds);
+    if (options?.includeArchived) {
+      return this.preferCached(table.readByWorkspaces(Array.from(requested)));
+    }
+    const records: StoredAgentRecord[] = [];
+    const sparse =
+      options?.workspaceOrder === "storage" && requested.size > this.activeIdsByWorkspace.size * 4;
+    for (const workspaceId of sparse ? this.activeIdsByWorkspace.keys() : requested) {
+      if (sparse && !requested.has(workspaceId)) continue;
+      for (const id of this.activeIdsByWorkspace.get(workspaceId) ?? []) {
+        records.push(this.active.get(id)!);
+      }
+    }
+    return records;
   }
 
   /** The agents of `workspaceIds`, archived too, without reading their records. */
