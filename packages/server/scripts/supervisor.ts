@@ -12,6 +12,15 @@ const WORKER_TERMINATION_GRACE_MS = 10_000;
 // it. Keep the deadline generous: large installs can take minutes to listen before the
 // worker sends paseo:ready.
 const WORKER_READY_TIMEOUT_MS = 10 * 60_000;
+// Bound the wait for a killed worker's exit so a worker that cannot be killed or never
+// reports its exit cannot keep the supervisor (and the daemon PID lock) alive forever.
+const WORKER_KILL_EXIT_TIMEOUT_MS = 5_000;
+
+function scheduleUnrefTimeout(callback: () => void, timeoutMs: number): () => void {
+  const timer = setTimeout(callback, timeoutMs);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
 
 interface SupervisorLogFileOptions {
   path: string;
@@ -79,6 +88,11 @@ interface SupervisorOptions {
   restartOnCrash?: boolean;
   // Override for the readiness deadline; defaults to WORKER_READY_TIMEOUT_MS.
   workerReadyTimeoutMs?: number;
+  // Test seam for the readiness deadline timer; defaults to an unref'd setTimeout.
+  scheduleReadinessTimeout?: (callback: () => void, timeoutMs: number) => () => void;
+  // Override for how long to wait for a killed worker's exit; defaults to
+  // WORKER_KILL_EXIT_TIMEOUT_MS.
+  workerKillExitTimeoutMs?: number;
   onSupervisorExit?: () => Promise<void> | void;
   // Closes every terminal the worker left. Runs after a kill-intent restart or stop once the
   // worker has exited (also after a forced kill), before a respawn, and on any supervisor
@@ -227,6 +241,8 @@ function ignoreClosedOutput(error: NodeJS.ErrnoException): void {
 export function runSupervisor(options: SupervisorOptions): SupervisorController {
   const restartOnCrash = options.restartOnCrash ?? false;
   const workerReadyTimeoutMs = options.workerReadyTimeoutMs ?? WORKER_READY_TIMEOUT_MS;
+  const workerKillExitTimeoutMs = options.workerKillExitTimeoutMs ?? WORKER_KILL_EXIT_TIMEOUT_MS;
+  const scheduleReadinessTimeout = options.scheduleReadinessTimeout ?? scheduleUnrefTimeout;
   const workerArgs = options.workerArgs ?? process.argv.slice(2);
   const workerEnv = options.workerEnv ?? process.env;
   const workerExecArgv = options.workerExecArgv ?? ["--import", "tsx"];
@@ -245,7 +261,8 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   let lifecycleFailed = false;
   let publication = Promise.resolve();
   let forceKillTimer: NodeJS.Timeout | null = null;
-  let readinessTimer: NodeJS.Timeout | null = null;
+  let cancelReadinessTimer: (() => void) | null = null;
+  let killedWorkerExitTimer: NodeJS.Timeout | null = null;
   const durableLog = createDurableLog(options.logFile, (message) => {
     process.stderr.write(`[${options.name}] ${message}\n`);
   });
@@ -289,9 +306,16 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   };
 
   const clearReadinessTimer = (): void => {
-    if (readinessTimer) {
-      clearTimeout(readinessTimer);
-      readinessTimer = null;
+    if (cancelReadinessTimer) {
+      cancelReadinessTimer();
+      cancelReadinessTimer = null;
+    }
+  };
+
+  const clearKilledWorkerExitTimer = (): void => {
+    if (killedWorkerExitTimer) {
+      clearTimeout(killedWorkerExitTimer);
+      killedWorkerExitTimer = null;
     }
   };
 
@@ -301,6 +325,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     }
     exiting = true;
     clearReadinessTimer();
+    clearKilledWorkerExitTimer();
     const cleanup =
       exitOptions.keepTerminals === true
         ? Promise.resolve()
@@ -391,8 +416,8 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     const currentChild = child;
     let reachedReady = false;
     clearReadinessTimer();
-    readinessTimer = setTimeout(() => {
-      readinessTimer = null;
+    cancelReadinessTimer = scheduleReadinessTimeout(() => {
+      cancelReadinessTimer = null;
       if (child !== currentChild) {
         return;
       }
@@ -406,16 +431,52 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       log(
         `Worker did not report ready within ${workerReadyTimeoutMs}ms (pid ${workerPid ?? "unknown"}). Killing worker and exiting.`,
       );
-      void signalProcessTree(currentChild, "SIGKILL").catch((error) => {
-        writeLifecycleLog("Failed to kill worker after readiness timeout", {
-          error: error instanceof Error ? error.message : String(error),
-          supervisorPid: process.pid,
-          workerPid,
-        });
-        exitSupervisor(1);
-      });
+      void signalProcessTree(currentChild, "SIGKILL").then(
+        (killed) => {
+          if (child !== currentChild) {
+            return undefined;
+          }
+          if (!killed) {
+            writeLifecycleLog("Failed to kill worker after readiness timeout", {
+              supervisorPid: process.pid,
+              workerPid,
+            });
+            log(
+              `Failed to kill worker after readiness timeout (pid ${workerPid ?? "unknown"}). Exiting supervisor.`,
+            );
+            exitSupervisor(1);
+            return undefined;
+          }
+          clearKilledWorkerExitTimer();
+          killedWorkerExitTimer = setTimeout(() => {
+            killedWorkerExitTimer = null;
+            if (child !== currentChild) {
+              return;
+            }
+            writeLifecycleLog(
+              "Worker did not exit after readiness timeout kill; exiting supervisor anyway",
+              { timeoutMs: workerKillExitTimeoutMs, supervisorPid: process.pid, workerPid },
+            );
+            log(
+              `Worker did not exit after readiness timeout kill (pid ${workerPid ?? "unknown"}). Exiting supervisor.`,
+            );
+            exitSupervisor(1);
+          }, workerKillExitTimeoutMs);
+          return undefined;
+        },
+        (error) => {
+          writeLifecycleLog("Failed to kill worker after readiness timeout", {
+            error: error instanceof Error ? error.message : String(error),
+            supervisorPid: process.pid,
+            workerPid,
+          });
+          log(
+            `Failed to kill worker after readiness timeout (pid ${workerPid ?? "unknown"}). Exiting supervisor.`,
+          );
+          exitSupervisor(1);
+        },
+      );
     }, workerReadyTimeoutMs);
-    readinessTimer.unref();
     // Serialize endpoint writes with exit/clear before allowing another worker to spawn.
     const heartbeat = setInterval(() => {
       const message: SupervisorHeartbeatMessage = { type: "paseo:supervisor-heartbeat" };
@@ -514,6 +575,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       clearInterval(heartbeat);
       clearForceKillTimer();
       clearReadinessTimer();
+      clearKilledWorkerExitTimer();
       child = null;
       publication = publication
         .then(() => options.onWorkerExit?.())

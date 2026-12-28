@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { terminateWithTreeKill } from "./tree-kill.js";
+import { signalProcessTree, terminateWithTreeKill } from "./tree-kill.js";
 
 const pollIntervalMs = 50;
 
@@ -135,6 +135,23 @@ afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true });
     tempDir = null;
   }
+});
+
+describe("signalProcessTree", () => {
+  test("reports failure when the direct kill fails", async () => {
+    const target = { pid: 0, kill: () => false };
+    await expect(signalProcessTree(target, "SIGKILL")).resolves.toBe(false);
+  });
+
+  test("reports success when the direct kill succeeds", async () => {
+    const target = { pid: 0, kill: () => true };
+    await expect(signalProcessTree(target, "SIGKILL")).resolves.toBe(true);
+  });
+
+  test("reports success when the target already exited", async () => {
+    const target = { pid: 0, exitCode: 0, kill: () => false };
+    await expect(signalProcessTree(target, "SIGKILL")).resolves.toBe(true);
+  });
 });
 
 describe("terminateWithTreeKill", () => {

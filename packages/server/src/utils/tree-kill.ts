@@ -112,32 +112,32 @@ async function waitForProcessGroupExit(groupId: number, timeoutMs: number): Prom
   return true;
 }
 
-export function signalProcessTree(child: TreeKillTarget, signal: NodeJS.Signals): Promise<void> {
+export function signalProcessTree(child: TreeKillTarget, signal: NodeJS.Signals): Promise<boolean> {
   if (isProcessExited(child)) {
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
 
   const pid = child.pid;
   if (typeof pid !== "number" || pid <= 0) {
-    signalDirectChild(child, signal);
-    return Promise.resolve();
+    return Promise.resolve(signalDirectChild(child, signal));
   }
 
   return new Promise((resolve) => {
     treeKill(pid, signal, (error) => {
-      if (error) {
-        signalDirectChild(child, signal);
+      if (!error) {
+        resolve(true);
+        return;
       }
-      resolve();
+      resolve(signalDirectChild(child, signal) || isProcessExited(child));
     });
   });
 }
 
-function signalDirectChild(child: TreeKillTarget, signal: NodeJS.Signals): void {
+function signalDirectChild(child: TreeKillTarget, signal: NodeJS.Signals): boolean {
   try {
-    child.kill(signal);
+    return child.kill(signal);
   } catch {
-    // Ignore cleanup races.
+    return false;
   }
 }
 
