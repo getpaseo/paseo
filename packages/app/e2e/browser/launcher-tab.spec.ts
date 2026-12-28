@@ -172,7 +172,7 @@ test.describe("Tab creation", () => {
     const terminal = panel.getByRole("button", { name: /^Terminal/ });
     const diff = panel.getByRole("button", { name: /Diff/ });
     const shortcutPrefix = process.platform === "darwin" ? /⇧⌘/ : /Ctrl.*Shift/;
-    const terminalShortcut = process.platform === "darwin" ? /⌃⇧`/ : /Ctrl.*Shift.*`/;
+    const terminalShortcut = process.platform === "darwin" ? /⌘J/ : /Ctrl\+J/;
     await expect(agent).toContainText(new RegExp(`${shortcutPrefix.source}.*A`));
     await expect(terminal).toContainText(terminalShortcut);
     await expect(diff).toContainText(new RegExp(`${shortcutPrefix.source}.*G`));

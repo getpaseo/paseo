@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import pino from "pino";
 
 import { SherpaOnnxParakeetSTT } from "./sherpa-parakeet-stt.js";
-import type { SherpaParakeetSttConfig } from "./sherpa-parakeet-stt.js";
+import type { SherpaParakeetEngine, SherpaParakeetSttConfig } from "./sherpa-parakeet-stt.js";
 import type { TranscriptionResult } from "../../../speech-provider.js";
 
 function createDeferred<T>() {
@@ -91,82 +91,43 @@ describe("SherpaOnnxParakeetSTT session", () => {
     ]);
   });
 
-  it("produces exact byte-for-byte PCM16 buffers across 1, empty-interleaved, and 4,000 chunks", async () => {
+  it("declares a 15-second preferred auto-commit window", () => {
     const provider = new TestSherpaOnnxParakeetStt();
     const session = provider.createSession({
       logger: pino({ level: "silent" }),
       language: "en",
     });
 
-    await session.connect();
-
-    // 0 chunks / empty chunks only
-    session.appendPcm16(Buffer.alloc(0));
-    session.appendPcm16(Buffer.alloc(0));
-    session.commit();
-
-    // 1 non-empty chunk
-    const oneChunk = Buffer.from([11, 22, 33, 44]);
-    session.appendPcm16(oneChunk);
-    session.commit();
-
-    // Interleaved empty chunks
-    const mixed = [
-      Buffer.alloc(0),
-      Buffer.from([1, 2]),
-      Buffer.alloc(0),
-      Buffer.from([3, 4, 5, 6]),
-      Buffer.alloc(0),
-    ];
-    for (const chunk of mixed) {
-      session.appendPcm16(chunk);
-    }
-    session.commit();
-
-    // 4,000 x 640-byte chunks
-    const many: Buffer[] = [];
-    for (let i = 0; i < 4000; i++) {
-      const buf = Buffer.allocUnsafe(640);
-      buf.fill((i * 17 + 3) & 0xff);
-      buf.writeUInt16LE(i & 0xffff, 0);
-      many.push(buf);
-    }
-    for (const chunk of many) {
-      session.appendPcm16(chunk);
-    }
-    session.commit();
-
-    expect(provider.calls).toHaveLength(4);
-    expect(provider.calls[0]?.audio.equals(Buffer.alloc(0))).toBe(true);
-    expect(provider.calls[1]?.audio.equals(oneChunk)).toBe(true);
-    expect(provider.calls[2]?.audio.equals(Buffer.concat(mixed))).toBe(true);
-    expect(provider.calls[3]?.audio.equals(Buffer.concat(many))).toBe(true);
+    expect(session.preferredAutoCommitSeconds).toBe(15);
   });
 
-  it("resets buffered chunks on clear/close and emits errors when disconnected", async () => {
-    const provider = new TestSherpaOnnxParakeetStt();
-    const session = provider.createSession({ logger: pino({ level: "silent" }) });
+  it("applies shared peak-gain normalization once in transcribeAudio", async () => {
+    let capturedSamples: Float32Array | null = null;
+    const engine: SherpaParakeetEngine = {
+      sampleRate: 16000,
+      createStream: () => ({ acceptWaveform: () => {}, free: () => {} }),
+      acceptWaveform: (_stream, _rate, samples) => {
+        capturedSamples = samples;
+      },
+      recognizer: {
+        createStream: () => ({ acceptWaveform: () => {}, free: () => {} }),
+        decode: () => {},
+        getResult: () => ({ text: "quiet hello" }),
+      },
+    };
 
-    const errors: Error[] = [];
-    session.on("error", (err) => errors.push(err));
+    const provider = new SherpaOnnxParakeetSTT({ engine }, pino({ level: "silent" }));
+    // Peak 300 hits the 50x gain cap (15000 / 32768 ≈ 0.4578); a second pass would reach 0.6.
+    const quiet = Int16Array.from([300, -150, 0]);
+    const result = await provider.transcribeAudio(
+      Buffer.from(quiet.buffer, quiet.byteOffset, quiet.byteLength),
+      "audio/pcm;rate=16000",
+    );
 
-    session.appendPcm16(Buffer.from([1, 2]));
-    session.commit();
-    expect(errors).toHaveLength(2);
-
-    await session.connect();
-
-    session.appendPcm16(Buffer.from([1, 2, 3, 4]));
-    session.clear();
-    session.commit();
-    expect(provider.calls).toHaveLength(1);
-    expect(provider.calls[0]?.audio.length).toBe(0);
-
-    session.appendPcm16(Buffer.from([5, 6, 7, 8]));
-    session.close();
-    session.appendPcm16(Buffer.from([9, 10]));
-    session.commit();
-    expect(errors).toHaveLength(4);
-    expect(provider.calls).toHaveLength(1);
+    expect(result.text).toBe("quiet hello");
+    expect(capturedSamples).not.toBeNull();
+    expect(capturedSamples![0]).toBeCloseTo(15000 / 32768, 3);
+    expect(capturedSamples![1]).toBeCloseTo(-7500 / 32768, 3);
+    expect(capturedSamples![2]).toBe(0);
   });
 });

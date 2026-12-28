@@ -1,6 +1,7 @@
 import type pino from "pino";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type { ScheduleService } from "../../schedule/service.js";
+import { toScheduleSummary } from "../../schedule/store.js";
 import { toScheduleScopeTarget, type ScheduleScopeTarget } from "../session-scope-guard.js";
 
 export interface ScheduleSessionHost {
@@ -11,17 +12,26 @@ export interface ScheduleSessionOptions {
   host: ScheduleSessionHost;
   scheduleService: ScheduleService;
   logger: pino.Logger;
+  /** Flushes pending live-heartbeat sync deltas before mutation RPC responses are emitted. */
+  flushLiveHeartbeats: () => Promise<void>;
 }
 
 export class ScheduleSession {
   private readonly host: ScheduleSessionHost;
   private readonly scheduleService: ScheduleService;
   private readonly logger: pino.Logger;
+  private readonly flushLiveHeartbeats: () => Promise<void>;
 
   constructor(options: ScheduleSessionOptions) {
     this.host = options.host;
     this.scheduleService = options.scheduleService;
     this.logger = options.logger;
+    this.flushLiveHeartbeats = options.flushLiveHeartbeats;
+  }
+
+  private async emitMutationResponse(message: SessionOutboundMessage): Promise<void> {
+    await this.flushLiveHeartbeats();
+    this.host.emit(message);
   }
 
   async inspectScheduleTarget(scheduleId: string): Promise<ScheduleScopeTarget | undefined> {
@@ -31,16 +41,6 @@ export class ScheduleSession {
     } catch {
       return undefined;
     }
-  }
-
-  private toScheduleSummary(
-    schedule: Awaited<ReturnType<ScheduleService["inspect"]>>,
-  ): Extract<
-    SessionOutboundMessage,
-    { type: "schedule/list/response" }
-  >["payload"]["schedules"][number] {
-    const { runs: _runs, ...summary } = schedule;
-    return summary;
   }
 
   private emitScheduleRpcError(
@@ -91,11 +91,11 @@ export class ScheduleSession {
         expiresAt: request.expiresAt,
         runOnCreate: request.runOnCreate,
       });
-      this.host.emit({
+      await this.emitMutationResponse({
         type: "schedule/create/response",
         payload: {
           requestId: request.requestId,
-          schedule: this.toScheduleSummary(schedule),
+          schedule: toScheduleSummary(schedule),
           error: null,
         },
       });
@@ -113,7 +113,7 @@ export class ScheduleSession {
         type: "schedule/list/response",
         payload: {
           requestId: request.requestId,
-          schedules: schedules.map((schedule) => this.toScheduleSummary(schedule)),
+          schedules: schedules.map((schedule) => toScheduleSummary(schedule)),
           error: null,
         },
       });
@@ -163,11 +163,11 @@ export class ScheduleSession {
   ): Promise<void> {
     try {
       const schedule = await this.scheduleService.pause(request.scheduleId);
-      this.host.emit({
+      await this.emitMutationResponse({
         type: "schedule/pause/response",
         payload: {
           requestId: request.requestId,
-          schedule: this.toScheduleSummary(schedule),
+          schedule: toScheduleSummary(schedule),
           error: null,
         },
       });
@@ -181,11 +181,11 @@ export class ScheduleSession {
   ): Promise<void> {
     try {
       const schedule = await this.scheduleService.resume(request.scheduleId);
-      this.host.emit({
+      await this.emitMutationResponse({
         type: "schedule/resume/response",
         payload: {
           requestId: request.requestId,
-          schedule: this.toScheduleSummary(schedule),
+          schedule: toScheduleSummary(schedule),
           error: null,
         },
       });
@@ -199,7 +199,7 @@ export class ScheduleSession {
   ): Promise<void> {
     try {
       await this.scheduleService.delete(request.scheduleId);
-      this.host.emit({
+      await this.emitMutationResponse({
         type: "schedule/delete/response",
         payload: {
           requestId: request.requestId,
@@ -217,7 +217,7 @@ export class ScheduleSession {
   ): Promise<void> {
     try {
       const schedule = await this.scheduleService.runOnce(request.scheduleId);
-      this.host.emit({
+      await this.emitMutationResponse({
         type: "schedule/run-once/response",
         payload: {
           requestId: request.requestId,
@@ -243,7 +243,7 @@ export class ScheduleSession {
         ...(request.maxRuns !== undefined ? { maxRuns: request.maxRuns } : {}),
         ...(request.expiresAt !== undefined ? { expiresAt: request.expiresAt } : {}),
       });
-      this.host.emit({
+      await this.emitMutationResponse({
         type: "schedule/update/response",
         payload: {
           requestId: request.requestId,

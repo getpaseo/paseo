@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { AgentStorage } from "../agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import { backfillWorkspaceIdForLegacyAgents } from "./backfill-workspace-id.migration.js";
