@@ -866,7 +866,7 @@ describe("fetchWorkspaceGitRemotes with several remotes", () => {
       const upstream = await addUpstreamRemote(fixture);
       const originHead = await advanceOrigin(fixture);
       const upstreamBefore = git(clone, ["rev-parse", "refs/remotes/upstream/main"]);
-      await upstream.advance();
+      const upstreamHead = await upstream.advance();
       const readBothRefs = async () => [
         git(clone, ["rev-parse", "refs/remotes/origin/main"]),
         git(clone, ["rev-parse", "refs/remotes/upstream/main"]),
@@ -884,6 +884,7 @@ describe("fetchWorkspaceGitRemotes with several remotes", () => {
       });
 
       await expect(waiting).resolves.toEqual([originHead, upstreamBefore]);
+      expect(git(clone, ["rev-parse", "refs/remotes/upstream/main"])).toBe(upstreamHead);
     });
   });
 });
@@ -909,6 +910,7 @@ describe.skipIf(process.platform === "win32")("background fetch SSH and credenti
     name: string;
     env: (program: string) => Record<string, string>;
     coreSshCommand?: (program: string) => string;
+    sshVariant?: string;
     /** The identity file that reaches ssh, showing which configured command ran. */
     identity: string | null;
     batchModeFlags: number;
@@ -937,6 +939,20 @@ describe.skipIf(process.platform === "win32")("background fetch SSH and credenti
       batchModeFlags: 1,
     },
     {
+      name: "a command that turns BatchMode off",
+      env: (program) => ({ GIT_SSH_COMMAND: `"${program}" -o BatchMode=no` }),
+      identity: null,
+      batchModeFlags: 1,
+    },
+    {
+      name: "a wrapper declared as a simple SSH variant",
+      env: () => ({}),
+      coreSshCommand: (program) => `"${program}"`,
+      sshVariant: "simple",
+      identity: null,
+      batchModeFlags: 0,
+    },
+    {
       name: "bare GIT_SSH",
       env: (program) => ({ GIT_SSH: program }),
       identity: null,
@@ -944,11 +960,13 @@ describe.skipIf(process.platform === "win32")("background fetch SSH and credenti
     },
   ];
 
-  test.each(cases)("$name", async ({ env, coreSshCommand, identity, batchModeFlags }) => {
+  test.each(cases)("$name", async (sshCase) => {
+    const { env, coreSshCommand, sshVariant, identity, batchModeFlags } = sshCase;
     await withLocalRemote(async ({ root, clone, remote, git, run }) => {
       const ssh = await createSshProgram(root);
       git(clone, ["remote", "set-url", "origin", `ssh://fixture.invalid${remote}`]);
       if (coreSshCommand) git(clone, ["config", "core.sshCommand", coreSshCommand(ssh.program)]);
+      if (sshVariant) git(clone, ["config", "ssh.variant", sshVariant]);
       const sshEnv = {
         // The test runner presets GIT_SSH_COMMAND; each case supplies its own.
         GIT_SSH_COMMAND: undefined,
@@ -966,6 +984,7 @@ describe.skipIf(process.platform === "win32")("background fetch SSH and credenti
       expect(result.failures).toEqual([]);
       const invocation = (await readFile(ssh.log, "utf8")).split("\n")[0];
       expect(invocation.split("BatchMode=yes").length - 1).toBe(batchModeFlags);
+      expect(invocation).not.toContain("BatchMode=no");
       expect(/-i (\S+)/.exec(invocation)?.[1] ?? null).toBe(identity);
     });
   });
@@ -978,12 +997,13 @@ describe.skipIf(process.platform === "win32")("background fetch SSH and credenti
         return run(args, options);
       };
 
-      await fetchWorkspaceGitRemotes(clone, { onRefSnapshot() {} }, capture, {
+      const result = await fetchWorkspaceGitRemotes(clone, { onRefSnapshot() {} }, capture, {
         remotes: ["origin"],
         env: { GIT_SSH_COMMAND: '"C:\\Program Files\\PuTTY\\plink.exe" -batch' },
       });
 
-      expect(overlays[0]).toBeUndefined();
+      expect(result.failures).toEqual([]);
+      expect(overlays).toEqual([undefined]);
     });
   });
 

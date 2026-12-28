@@ -30,6 +30,7 @@ import {
   workspaceFolderExists,
 } from "./workspace-git-service.js";
 import { FileObservationLimitError } from "./file-observer/index.js";
+import { parseGitConfigSections } from "./git-config-sections.js";
 
 const REPO_CWD = path.resolve("/tmp/repo");
 
@@ -382,6 +383,10 @@ interface FolderBackedGitOptions {
   heldWatch?: { directory: string; release: Promise<void> };
 }
 
+type RunGitFetch = NonNullable<
+  ConstructorParameters<typeof WorkspaceGitServiceImpl>[0]["deps"]
+>["runGitFetch"];
+
 function createFolderBackedGit(options?: FolderBackedGitOptions) {
   const watchCallbacks = new Map<string, WatchCallback>();
   const subscribe = vi.fn(async (directory: string, callback: WatchCallback) => {
@@ -442,7 +447,7 @@ function createFolderBackedGit(options?: FolderBackedGitOptions) {
     exitCode: 0,
     signal: null,
   }));
-  const runGitFetch = vi.fn(async (_cwd: string) => ({ changes: [], failures: [] }));
+  const runGitFetch = vi.fn<RunGitFetch>(async () => ({ changes: [], failures: [] }));
   const callsIn = (fake: ReturnType<typeof vi.fn>, cwd: string) =>
     fake.mock.calls.filter(([calledCwd]) => calledCwd === cwd).length;
 
@@ -3341,18 +3346,13 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     failing: Record<string, string> = {},
   ): string[][] {
     const fetched: string[][] = [];
-    git.deps.runGitFetch.mockImplementation((async (
-      _cwd: string,
-      _observer: unknown,
-      _run: unknown,
-      { remotes }: { remotes: readonly string[] },
-    ) => {
+    git.deps.runGitFetch.mockImplementation(async (_cwd, _observer, _run, { remotes }) => {
       fetched.push([...remotes]);
       const failures = remotes
         .filter((remote) => failing[remote])
         .map((remote) => ({ remote, error: new Error(failing[remote]) }));
       return { changes: [], failures };
-    }) as never);
+    });
     return fetched;
   }
 
@@ -3385,6 +3385,41 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
 
     firstSubscription.unsubscribe();
     secondSubscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test("retries a paused remote once its configuration is edited", async () => {
+    const workspace = await createTemporaryFolder();
+    const gitDir = join(workspace, ".git");
+    await mkdir(gitDir);
+    let upstreamUrl = "https://example.invalid/old.git";
+    const git = createFolderBackedGit();
+    git.deps.getCheckoutSnapshotFacts.mockImplementation(async (cwd: string) => ({
+      ...createCheckoutSnapshotFacts(cwd),
+      fetchRemotes: ["origin", "upstream"],
+    }));
+    const fetched = recordFetchedRemotes(git, { upstream: "fatal: Authentication failed" });
+    const service = createService({
+      ...git.deps,
+      readSharedGitConfig: async () =>
+        parseGitConfigSections(`[remote "upstream"]\n\turl = ${upstreamUrl}\n`),
+    });
+    const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
+    await settle(() => {
+      expect(fetched).toHaveLength(1);
+      expect(service.getMetrics().fetchInFlightCount).toBe(0);
+    });
+
+    upstreamUrl = "https://example.invalid/new.git";
+    git.watchCallbackFor(gitDir)(null, [{ path: join(gitDir, "config"), type: "update" }]);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await settle(() => {
+      expect(fetched.at(-1)).toEqual(["origin", "upstream"]);
+      expect(fetched).toHaveLength(2);
+    });
+
+    subscription.unsubscribe();
     await service.dispose();
   });
 

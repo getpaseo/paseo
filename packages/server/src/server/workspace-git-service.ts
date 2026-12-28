@@ -3750,7 +3750,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       const target = this.workspaceTargets.get(key);
       return target && this.isActiveObservedWorkspaceTarget(target) ? target.latestFacts : null;
     });
-    return planRemoteFetch(checkouts.flatMap((facts) => (facts?.isGit ? [facts] : [])));
+    return planRemoteFetch(
+      checkouts.flatMap((facts) => (facts?.isGit ? [facts] : [])),
+      repoTarget.sharedConfig,
+    );
   }
 
   private async startRepoMetadataObservation(

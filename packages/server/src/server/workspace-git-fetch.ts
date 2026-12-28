@@ -2,7 +2,7 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProcessEnvRecord } from "./paseo-env.js";
 import { runQuarantinedGitFetch } from "../utils/git-quarantined-fetch.js";
-import { runGitRepositoryOperation } from "../utils/git-repository-queue.js";
+import { runBackgroundGitRepositoryOperation } from "../utils/git-repository-queue.js";
 import type { RunGitCommand } from "../utils/run-git-command.js";
 
 const HEADLESS_DBUS_SESSION_BUS_ADDRESS = "unix:path=/dev/null";
@@ -10,7 +10,9 @@ const HEADLESS_DBUS_SESSION_BUS_ADDRESS = "unix:path=/dev/null";
 const NON_INTERACTIVE_FETCH_CONFIG = ["-c", "credential.interactive=false", "-c", "core.askPass="];
 // PuTTY's programs do not take OpenSSH's `-o` options.
 const PUTTY_SSH_PROGRAM = /(^|[\\/"'\s])(tortoise)?plink(\.exe)?["']?(\s|$)/i;
-const SSH_BATCH_MODE = /BatchMode\s*=\s*yes/i;
+const SSH_BATCH_MODE_SETTING = /(BatchMode(?:\s*=\s*|\s+))(?:yes|no)\b/gi;
+// Matches when the first BatchMode setting, the one OpenSSH keeps, is `yes`.
+const SSH_BATCH_MODE_ENABLED = /^(?:(?!BatchMode).)*BatchMode(?:\s*=\s*|\s+)yes\b/is;
 const GIT_FETCH_AUTH_ERROR_PATTERN =
   /\b(terminal prompts disabled|could not read (?:username|password)|unable to get password from user|authentication failed|invalid username or (?:password|token)|invalid credentials|bad credentials|logon failed|access denied|permission denied|host key verification failed|too many authentication failures|agent refused operation|returned error: (?:401|403)|http (?:401|403)|401 unauthorized|403 forbidden)\b/i;
 
@@ -115,6 +117,27 @@ async function findLinuxSessionBusSocket(
   return null;
 }
 
+async function readGitSshConfig(
+  cwd: string,
+  run: RunGitCommand,
+): Promise<{ command: string; variant: string }> {
+  const { stdout } = await run(["config", "--get-regexp", "^(core\\.sshcommand|ssh\\.variant)$"], {
+    cwd,
+    acceptExitCodes: [0, 1],
+  });
+  // Later lines come from more specific config files, so they win.
+  const values = new Map(
+    stdout.split("\n").map((line): [string, string] => {
+      const [key = "", ...value] = line.split(" ");
+      return [key, value.join(" ").trim()];
+    }),
+  );
+  return {
+    command: values.get("core.sshcommand") ?? "",
+    variant: values.get("ssh.variant") ?? "",
+  };
+}
+
 /**
  * Makes SSH fail instead of asking for a passphrase or host confirmation, on top of the command
  * Git would run anyway. Returns null to leave SSH as configured.
@@ -125,19 +148,22 @@ async function composeBatchModeSshCommand(input: {
   env: ProcessEnvRecord;
 }): Promise<string | null> {
   const { cwd, run, env } = input;
+  const fromEnv = env.GIT_SSH_COMMAND?.trim();
+  // Nothing to add, so spare the warm fetch a config read.
+  if (fromEnv && SSH_BATCH_MODE_ENABLED.test(fromEnv)) return fromEnv;
+  const config = await readGitSshConfig(cwd, run);
   // Git's precedence: GIT_SSH_COMMAND, then core.sshCommand, then GIT_SSH.
-  let configured = env.GIT_SSH_COMMAND?.trim();
-  if (!configured) {
-    const { stdout } = await run(["config", "--get", "core.sshCommand"], {
-      cwd,
-      acceptExitCodes: [0, 1],
-    });
-    configured = stdout.trim();
-  }
+  const configured = fromEnv || config.command;
   // GIT_SSH names a program, not a command line, so there is nowhere to add an option.
   if (!configured && env.GIT_SSH?.trim()) return null;
   const command = configured || "ssh";
-  if (PUTTY_SSH_PROGRAM.test(command) || SSH_BATCH_MODE.test(command)) return null;
+  // A declared variant other than OpenSSH does not take `-o`.
+  const variant = env.GIT_SSH_VARIANT || config.variant;
+  if (PUTTY_SSH_PROGRAM.test(command) || !["", "auto", "ssh"].includes(variant)) return null;
+  // OpenSSH keeps the first value it reads, so appending cannot override an existing setting.
+  if (command.search(SSH_BATCH_MODE_SETTING) !== -1) {
+    return command.replace(SSH_BATCH_MODE_SETTING, "$1yes");
+  }
   return `${command} -o BatchMode=yes`;
 }
 
@@ -259,7 +285,7 @@ export async function fetchWorkspaceGitRemotes(
   };
   for (const remote of options.remotes) {
     // One queue turn per remote, so a waiting user operation does not sit behind all of them.
-    await runGitRepositoryOperation(cwd, () => fetchRemote(remote));
+    await runBackgroundGitRepositoryOperation(cwd, () => fetchRemote(remote));
   }
 
   if (skipRefSnapshotsWhenNoOp && !beforeSnapshot.taken) {

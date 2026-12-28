@@ -4997,6 +4997,38 @@ async function commitChangesUnqueued(
   });
 }
 
+export function createAndSwitchBranch(
+  cwd: string,
+  options: { newBranchName: string; baseBranch: string },
+  context?: CheckoutContext,
+): Promise<void> {
+  // --no-track: a branch we create is not a continuation of its base, so it gets no
+  // upstream. Without it git hands the new branch `origin/<base>` whenever the base is a
+  // remote-tracking ref or branch.autoSetupMerge asks for inheritance, and every later
+  // push then reads that upstream and lands the work on the default branch. The worktree
+  // path makes the same promise with `git worktree add -b <branch> --no-track <base>`.
+  const args = ["checkout", "-b", options.newBranchName, "--no-track", options.baseBranch];
+  return runGitRepositoryOperation(cwd, async () => {
+    await getRunGitCommand(context)(args, { cwd, timeout: 120_000 });
+  });
+}
+
+export function pushStash(cwd: string, message: string, context?: CheckoutContext): Promise<void> {
+  const args = ["stash", "push", "--include-untracked", "-m", message];
+  return runGitRepositoryOperation(cwd, async () => {
+    await getRunGitCommand(context)(args, { cwd, timeout: 120_000 });
+  });
+}
+
+export function popStash(cwd: string, index: number, context?: CheckoutContext): Promise<void> {
+  return runGitRepositoryOperation(cwd, async () => {
+    await getRunGitCommand(context)(["stash", "pop", `stash@{${index}}`], {
+      cwd,
+      timeout: 120_000,
+    });
+  });
+}
+
 export async function commitAll(cwd: string, message: string): Promise<void> {
   await commitChanges(cwd, { message, addAll: true });
 }

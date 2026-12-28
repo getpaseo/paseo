@@ -1,10 +1,15 @@
+import type { GitConfigSections } from "./git-config-sections.js";
 import { isGitFetchAuthError, type GitRemoteFetchFailure } from "./workspace-git-fetch.js";
 
 /** What background fetch keeps fresh for one repository. */
 export interface RemoteFetchPlan {
   remotes: readonly string[];
-  /** A changed origin URL is a reason to retry, like a changed set of remotes. */
+  /**
+   * A changed origin URL, or an edit to a planned remote's configuration, is a reason to retry,
+   * like a changed set of remotes.
+   */
   originUrl: string | null;
+  remoteConfig: string;
 }
 
 /**
@@ -13,19 +18,28 @@ export interface RemoteFetchPlan {
  */
 export function planRemoteFetch(
   checkouts: readonly { fetchRemotes: readonly string[]; remoteUrl: string | null }[],
+  config: GitConfigSections | null,
 ): RemoteFetchPlan | null {
   const originUrl = checkouts.find((checkout) => checkout.remoteUrl !== null)?.remoteUrl ?? null;
   let remotes = [...new Set(checkouts.flatMap((checkout) => checkout.fetchRemotes))].sort();
   if (remotes.length === 0 && originUrl !== null) {
     remotes = ["origin"];
   }
-  return remotes.length > 0 ? { remotes, originUrl } : null;
+  if (remotes.length === 0) {
+    return null;
+  }
+  const remoteBlocks = config?.nonBranchBlocks.filter(
+    (block) =>
+      block.section === "remote" && block.subsection !== null && remotes.includes(block.subsection),
+  );
+  return { remotes, originUrl, remoteConfig: JSON.stringify(remoteBlocks ?? []) };
 }
 
 export function isSameRemoteFetchPlan(a: RemoteFetchPlan | null, b: RemoteFetchPlan): boolean {
   return (
     a !== null &&
     a.originUrl === b.originUrl &&
+    a.remoteConfig === b.remoteConfig &&
     a.remotes.length === b.remotes.length &&
     a.remotes.every((remote, index) => remote === b.remotes[index])
   );

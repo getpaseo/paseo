@@ -52,14 +52,11 @@ import {
   mergeToBase,
   pullCurrentBranch,
   pushCurrentBranch,
+  popStash,
+  pushStash,
   listCheckoutCommits,
 } from "../../../utils/checkout-git.js";
-import {
-  resolveManagedWorkspaceScopeAsync,
-  withManagedGitDiscoveryCeiling,
-} from "../../../utils/managed-workspace.js";
-import { runGitCommand } from "../../../utils/run-git-command.js";
-import { runGitRepositoryOperation } from "../../../utils/git-repository-queue.js";
+import { resolveManagedWorkspaceScopeAsync } from "../../../utils/managed-workspace.js";
 import { expandTilde } from "../../../utils/path.js";
 import { listGitWorktrees } from "../../../utils/worktree.js";
 import type { GitMetadataGenerator } from "./git-metadata-generator.js";
@@ -169,7 +166,6 @@ export class CheckoutSession {
   private readonly worktreesRoot: string | undefined;
   private readonly logger: pino.Logger;
   private readonly statusUpdateFingerprints = new Map<string, string>();
-  private readonly runGitWithCeiling: typeof runGitCommand;
 
   constructor(options: CheckoutSessionOptions) {
     this.host = options.host;
@@ -181,7 +177,6 @@ export class CheckoutSession {
     this.paseoHome = options.paseoHome;
     this.worktreesRoot = options.worktreesRoot;
     this.logger = options.logger;
-    this.runGitWithCeiling = withManagedGitDiscoveryCeiling(runGitCommand, options.paseoHome);
   }
 
   private async checkoutContextForCwd(cwd: string) {
@@ -771,12 +766,7 @@ export class CheckoutSession {
       const message = branchLabel
         ? `${CheckoutSession.PASEO_STASH_PREFIX} ${branchLabel}`
         : `${CheckoutSession.PASEO_STASH_PREFIX} unnamed`;
-      await runGitRepositoryOperation(cwd, () =>
-        this.runGitWithCeiling(["stash", "push", "--include-untracked", "-m", message], {
-          cwd,
-          timeout: 120_000,
-        }),
-      );
+      await pushStash(cwd, message, { paseoHome: this.paseoHome });
       await this.gitMutation.notifyGitMutation(cwd, "stash-push");
       await this.scheduleDiffRefresh(cwd);
       this.host.emit({
@@ -797,12 +787,7 @@ export class CheckoutSession {
     const { cwd, stashIndex, requestId } = msg;
     try {
       await this.ensureCheckoutGitRepository(cwd);
-      await runGitRepositoryOperation(cwd, () =>
-        this.runGitWithCeiling(["stash", "pop", `stash@{${stashIndex}}`], {
-          cwd,
-          timeout: 120_000,
-        }),
-      );
+      await popStash(cwd, stashIndex, { paseoHome: this.paseoHome });
       await this.gitMutation.notifyGitMutation(cwd, "stash-pop");
       await this.scheduleDiffRefresh(cwd);
       this.host.emit({

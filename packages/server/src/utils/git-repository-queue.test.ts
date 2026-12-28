@@ -1,11 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { chmod, readFile, realpath, writeFile } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { createTempDir } from "../test-utils/temp-dir.js";
-import { commitChanges } from "./checkout-git.js";
-import { createGitRepositoryQueue } from "./git-repository-queue.js";
+import { commitChanges, discardChanges } from "./checkout-git.js";
+import {
+  createGitRepositoryQueue,
+  runBackgroundGitRepositoryOperation,
+  runGitRepositoryOperation,
+} from "./git-repository-queue.js";
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -107,35 +111,46 @@ describe("git repository queue", () => {
 });
 
 describe("checkout mutations", () => {
-  test.skipIf(process.platform === "win32")(
-    "commits from sibling worktrees do not overlap",
-    async () => {
-      const repo = await createRepository();
-      const linked = join(repo, "..", "linked");
-      git(repo, ["worktree", "add", "-b", "feature", linked]);
-      const log = join(repo, "..", "hook.log");
-      const hook = join(repo, ".git", "hooks", "pre-commit");
-      // The hook keeps each commit open long enough that an unserialized sibling overlaps it.
-      await writeFile(
-        hook,
-        `#!/bin/sh\nbranch=$(git rev-parse --abbrev-ref HEAD)\necho "start $branch" >> "${log}"\nsleep 1\necho "end $branch" >> "${log}"\n`,
+  test("a commit waits for a sibling worktree's turn", async () => {
+    const repo = await createRepository();
+    const linked = join(repo, "..", "linked");
+    git(repo, ["worktree", "add", "-b", "feature", linked]);
+    await writeFile(join(linked, "a.txt"), "feature\n");
+    const release = deferred();
+
+    const holding = runGitRepositoryOperation(repo, () => release.promise);
+    const commit = commitChanges(linked, { message: "from feature", addAll: true });
+    const headOnNextTurn = runGitRepositoryOperation(repo, async () =>
+      git(linked, ["log", "-1", "--format=%s"]),
+    );
+    release.resolve();
+
+    await expect(headOnNextTurn).resolves.toBe("from feature");
+    await Promise.all([holding, commit]);
+  });
+
+  test("a discard that waited too long never runs, so later edits survive", async () => {
+    const repo = await createRepository();
+    const file = join(repo, "a.txt");
+    await writeFile(file, "discard me\n");
+    const release = deferred();
+    const holding = runBackgroundGitRepositoryOperation(repo, () => release.promise);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    try {
+      const discard = expect(discardChanges(repo, ["a.txt"])).rejects.toThrow(
+        "Another Git operation is still running",
       );
-      await chmod(hook, 0o755);
-      await writeFile(join(repo, "a.txt"), "main\n");
-      await writeFile(join(linked, "a.txt"), "feature\n");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await discard;
+    } finally {
+      vi.useRealTimers();
+    }
+    await writeFile(file, "keep me\n");
+    release.resolve();
+    await holding;
+    await runGitRepositoryOperation(repo, async () => {});
 
-      await Promise.all([
-        commitChanges(repo, { message: "from main", addAll: true }),
-        commitChanges(linked, { message: "from feature", addAll: true }),
-      ]);
-
-      expect((await readFile(log, "utf8")).trim().split("\n")).toEqual([
-        "start main",
-        "end main",
-        "start feature",
-        "end feature",
-      ]);
-    },
-    30_000,
-  );
+    expect(await readFile(file, "utf8")).toBe("keep me\n");
+  });
 });
