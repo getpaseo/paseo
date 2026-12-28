@@ -1,10 +1,11 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-export type CommandCenterTabName = "All" | "Workspaces" | "Actions";
+export type CommandCenterTabName = "All" | "Workspaces" | "Archived" | "Actions";
 
 const TAB_PLACEHOLDERS: Record<CommandCenterTabName, string> = {
   All: "Search workspaces and actions...",
   Workspaces: "Search workspaces...",
+  Archived: "Search archived...",
   Actions: "Search actions...",
 };
 
@@ -19,6 +20,17 @@ export async function openCommandCenter(page: Page): Promise<Locator> {
 export async function openCommandCenterWithShortcut(page: Page): Promise<void> {
   await page.keyboard.press("ControlOrMeta+k");
   await expect(page.getByTestId("command-center-panel")).toBeVisible();
+}
+
+/**
+ * Opens the Command Center from the sidebar, filters for `title`, clicks the exact-match button,
+ * and waits for the Command Center panel to close.
+ */
+export async function runCommand(page: Page, title: string): Promise<void> {
+  const panel = await openCommandCenter(page);
+  await panel.getByTestId("command-center-input").fill(title);
+  await panel.getByRole("button", { name: title, exact: true }).click();
+  await expect(panel).not.toBeVisible();
 }
 
 /**
@@ -43,6 +55,15 @@ export async function closeCommandCenter(page: Page): Promise<void> {
 
 function commandCenterTab(panel: Locator, name: CommandCenterTabName): Locator {
   return panel.getByTestId("command-center-tabs").getByRole("button", { name, exact: true });
+}
+
+export async function focusCommandCenterTab(
+  panel: Locator,
+  name: CommandCenterTabName,
+): Promise<void> {
+  const tab = commandCenterTab(panel, name);
+  await tab.focus();
+  await expect(tab).toBeFocused();
 }
 
 export async function selectCommandCenterTab(
@@ -137,4 +158,10 @@ export async function switchThemeViaCommandCenter(
 
 export function commandCenterSection(panel: Locator, title: string): Locator {
   return panel.getByTestId("command-center-results").getByText(title, { exact: true });
+}
+
+export function commandCenterWorkspaceRows(panel: Locator): Locator {
+  return panel.locator(
+    '[data-testid^="command-center-workspace-"]:not([data-testid="command-center-workspace-subtitle"]):not([data-testid="command-center-workspace-agent"])',
+  );
 }

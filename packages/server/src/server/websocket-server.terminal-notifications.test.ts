@@ -14,7 +14,6 @@ import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
-import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type {
   TerminalActivityListener,
@@ -23,7 +22,10 @@ import type {
 } from "../terminal/terminal-manager.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
-import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
+import {
+  asScheduleService,
+  createProviderSnapshotManagerStub,
+} from "./test-utils/session-stubs.js";
 import {
   createPushNotifications,
   type PushNotificationSender,
@@ -58,6 +60,7 @@ vi.mock("./session.js", () => ({
   },
 }));
 
+import { createTestServerAuth, createTestServerResources } from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 
 class RecordingPushNotificationSender implements PushNotificationSender {
@@ -125,6 +128,7 @@ function workspaceRecord(overrides?: Partial<PersistedWorkspaceRecord>): Persist
 function createWorkspaceRegistry(records: PersistedWorkspaceRecord[]): WorkspaceRegistry {
   return createStub<WorkspaceRegistry>({
     list: vi.fn(async () => records),
+    subscribeToMutations: () => () => {},
   });
 }
 
@@ -158,20 +162,21 @@ function createServer(
     onChange: vi.fn(() => () => {}),
   };
 
+  const serverResources = createTestServerResources();
   const server = new VoiceAssistantWebSocketServer(
     createStub<HTTPServer>({}),
     createStub<pino.Logger>(createLogger()),
     "srv-test",
     createStub<AgentManager>(agentManager),
-    createStub<AgentStorage>({}),
+    createStub<AgentStorage>({ onRecordChange: () => () => {} }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set() },
+    { allowedOrigins: new Set(), ...serverResources },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
-    undefined,
+    createTestServerAuth({ database: serverResources.database }),
     undefined,
     terminalManager,
     undefined,
@@ -179,7 +184,7 @@ function createServer(
     undefined,
     undefined,
     workspaceRegistry,
-    createStub<ScheduleService>({}),
+    asScheduleService(),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),

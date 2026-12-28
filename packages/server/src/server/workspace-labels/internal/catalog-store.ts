@@ -1,30 +1,29 @@
 import { promises as fs } from "node:fs";
 import { z } from "zod";
-import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labels";
+import {
+  WORKSPACE_LABEL_COLORS,
+  type WorkspaceLabelDefinition,
+} from "@getpaseo/protocol/workspace-labels";
 import { WorkspaceLabelDefinitionSchema } from "@getpaseo/protocol/messages";
 import { writeJsonFileAtomic } from "../../atomic-file.js";
-import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
-
-interface WorkspaceLabelCompoundRegistry {
-  blockAllMutationsUntilRestart(): void;
-  commitWorkspaceLabelMutation<TResult>(input: {
-    stage: (records: ReadonlyMap<string, PersistedWorkspaceRecord>) => {
-      updates: readonly PersistedWorkspaceRecord[];
-      result: TResult;
-      forcePersist: boolean;
-    };
-    beforeWorkspaceWrite: (records: readonly PersistedWorkspaceRecord[]) => Promise<void>;
-    afterWorkspaceWrite: () => Promise<void>;
-    afterCommit: () => void;
-    publish?: boolean;
-  }): Promise<TResult>;
-}
+import type {
+  PersistedWorkspaceRecord,
+  WorkspaceLabelRecords,
+  WorkspaceLabelRegistry,
+  WorkspaceLabelUpdate,
+} from "../../workspace-registry.js";
 
 interface WorkspaceLabelMutation<TResult> {
   labels: WorkspaceLabelDefinition[];
-  workspaceUpdates: PersistedWorkspaceRecord[];
+  workspaceUpdates: WorkspaceLabelUpdate[];
   result: TResult;
 }
+
+const StoredCatalogSchema = z.array(
+  WorkspaceLabelDefinitionSchema.extend({
+    color: WorkspaceLabelDefinitionSchema.shape.color.catch(WORKSPACE_LABEL_COLORS[0]),
+  }),
+);
 
 const WorkspaceLabelWorkspaceStateSchema = z.object({
   workspaceId: z.string(),
@@ -33,8 +32,8 @@ const WorkspaceLabelWorkspaceStateSchema = z.object({
 });
 const WorkspaceLabelTransactionSchema = z.object({
   phase: z.enum(["prepared", "committed"]),
-  beforeLabels: z.array(WorkspaceLabelDefinitionSchema),
-  afterLabels: z.array(WorkspaceLabelDefinitionSchema),
+  beforeLabels: StoredCatalogSchema,
+  afterLabels: StoredCatalogSchema,
   beforeWorkspaces: z.array(WorkspaceLabelWorkspaceStateSchema),
   afterWorkspaces: z.array(WorkspaceLabelWorkspaceStateSchema),
 });
@@ -59,7 +58,7 @@ export class WorkspaceLabelCatalogStore {
   constructor(
     private readonly filePath: string,
     private readonly transactionPath: string,
-    private readonly workspaces: WorkspaceLabelCompoundRegistry,
+    private readonly workspaces: WorkspaceLabelRegistry,
     private readonly writeCatalog: (
       filePath: string,
       labels: readonly WorkspaceLabelDefinition[],
@@ -89,7 +88,7 @@ export class WorkspaceLabelCatalogStore {
   async commit<TResult>(
     planner: (
       labels: readonly WorkspaceLabelDefinition[],
-      workspaces: ReadonlyMap<string, PersistedWorkspaceRecord>,
+      workspaces: WorkspaceLabelRecords,
     ) => WorkspaceLabelMutation<TResult>,
   ): Promise<TResult> {
     await this.initialize();
@@ -170,7 +169,7 @@ export class WorkspaceLabelCatalogStore {
   private async readCatalog(): Promise<WorkspaceLabelDefinition[]> {
     try {
       const raw = await fs.readFile(this.filePath, "utf8");
-      return z.array(WorkspaceLabelDefinitionSchema).parse(JSON.parse(raw));
+      return StoredCatalogSchema.parse(JSON.parse(raw));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
@@ -202,11 +201,12 @@ export class WorkspaceLabelCatalogStore {
     const labels = transaction.beforeLabels;
     const workspaceStates = transaction.beforeWorkspaces;
     await this.workspaces.commitWorkspaceLabelMutation({
-      stage: (workspaces) => ({
-        updates: workspaceStates.flatMap((state) => {
-          const current = workspaces.get(state.workspaceId);
-          return current ? [{ ...current, labels: state.labels, updatedAt: state.updatedAt }] : [];
-        }),
+      stage: () => ({
+        updates: workspaceStates.map((state) => ({
+          workspaceId: state.workspaceId,
+          labels: state.labels,
+          updatedAt: state.updatedAt,
+        })),
         result: undefined,
         forcePersist: true,
       }),
@@ -223,7 +223,7 @@ export class WorkspaceLabelCatalogStore {
 function transactionFor<TResult>(
   currentLabels: readonly WorkspaceLabelDefinition[],
   mutation: WorkspaceLabelMutation<TResult>,
-  workspaces: ReadonlyMap<string, PersistedWorkspaceRecord>,
+  workspaces: WorkspaceLabelRecords,
 ): WorkspaceLabelTransaction {
   const beforeWorkspaces = mutation.workspaceUpdates.flatMap((workspace) => {
     const current = workspaces.get(workspace.workspaceId);
@@ -238,7 +238,9 @@ function transactionFor<TResult>(
   };
 }
 
-function workspaceState(workspace: PersistedWorkspaceRecord) {
+function workspaceState(
+  workspace: Pick<PersistedWorkspaceRecord, "workspaceId" | "labels" | "updatedAt">,
+) {
   return {
     workspaceId: workspace.workspaceId,
     ...(workspace.labels ? { labels: [...workspace.labels] } : {}),

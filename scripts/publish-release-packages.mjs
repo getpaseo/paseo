@@ -21,23 +21,25 @@ export const PUBLISH_WORKSPACES = [
 
 const PUBLISH_ATTEMPTS = 4;
 const PUBLISH_BACKOFF_MS = 15_000;
-const VISIBILITY_ATTEMPTS = 121;
 const VISIBILITY_POLL_MS = 5_000;
+const VISIBILITY_TIMEOUT_MS = 20 * 60 * 1_000;
 const VIEW_ATTEMPTS = 3;
 
 function usageAndExit(code = 1) {
   process.stderr.write(
-    "Usage: node scripts/publish-release-packages.mjs [--beta] [--dry-run] [--tag <tag>] [--otp <code>]\n",
+    "Usage: node scripts/publish-release-packages.mjs [--nightly] [--dry-run] [--tag <tag>] [--otp <code>]\n",
   );
   process.exit(code);
 }
 
 function parseArgs(argv) {
-  const args = { beta: false, dryRun: false, otp: "", tag: "" };
+  const args = { beta: false, nightly: false, dryRun: false, otp: "", tag: "" };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--beta") {
       args.beta = true;
+    } else if (arg === "--nightly") {
+      args.nightly = true;
     } else if (arg === "--dry-run") {
       args.dryRun = true;
     } else if (arg === "--tag") {
@@ -177,9 +179,9 @@ async function waitForPackageVisibility(
     checkVersion,
     sleep,
     now = Date.now,
-    visibilityAttempts = VISIBILITY_ATTEMPTS,
     visibilityPollMs = VISIBILITY_POLL_MS,
-    visibilityTimeoutMs = 600_000,
+    visibilityTimeoutMs = VISIBILITY_TIMEOUT_MS,
+    visibilityAttempts = Math.floor(visibilityTimeoutMs / visibilityPollMs) + 1,
   },
 ) {
   const spec = `${pkg}@${version}`;
@@ -210,9 +212,10 @@ async function verifyVisibility(packages, version, dryRun, deps) {
 async function publishOnePackage(
   pkg,
   version,
-  { beta, canary, dryRun, otp },
+  { distTag, dryRun, otp },
   { runNpm, sleep, checkVersion, writeStdout, writeStderr },
 ) {
+  const canary = distTag === "canary";
   const spec = `${pkg}@${version}`;
   if (!dryRun && (await isPackageVersionPublished(pkg, version, { checkVersion, sleep }))) {
     if (canary) throw new Error(`Canary ${spec} is already published; choose a fresh suffix.`);
@@ -221,8 +224,8 @@ async function publishOnePackage(
   }
 
   const args = ["publish", `--workspace=${pkg}`, "--access", "public"];
-  if (canary || beta) {
-    args.push("--tag", canary ? "canary" : "beta");
+  if (distTag !== "latest") {
+    args.push("--tag", distTag);
   }
   if (dryRun) {
     // npm 11 rejects already published versions even in dry runs unless forced.
@@ -261,81 +264,8 @@ async function publishOnePackage(
   }
 }
 
-async function moveBetaDistTag(
-  pkg,
-  version,
-  otp,
-  {
-    runNpm,
-    sleep,
-    writeStdout,
-    writeStderr,
-    now = Date.now,
-    distTagTimeoutMs = 600_000,
-    distTagAttempts = VISIBILITY_ATTEMPTS,
-    distTagPollMs = VISIBILITY_POLL_MS,
-  },
-) {
-  const spec = `${pkg}@${version}`;
-  const distTagArgs = ["dist-tag", "add", spec, "beta"];
-  if (otp) {
-    distTagArgs.push(`--otp=${otp}`);
-  }
-  const deadline = now() + distTagTimeoutMs;
-  for (let attempt = 1; attempt <= distTagAttempts; attempt += 1) {
-    const result = runNpm(distTagArgs, {
-      interactive: true,
-      timeout: Math.max(1, deadline - now()),
-    });
-    if (result.status === 0) {
-      if (result.stdout) writeStdout(result.stdout);
-      if (result.stderr) writeStderr(result.stderr);
-      break;
-    }
-    const combined = outputOf(result);
-    const remaining = deadline - now();
-    if (
-      attempt < distTagAttempts &&
-      remaining > 0 &&
-      (isTransientNpmError(combined) || isNotFoundOutput(combined) || /\bE409\b/.test(combined))
-    ) {
-      await sleep(Math.min(distTagPollMs, remaining));
-      if (now() < deadline) continue;
-    }
-    throw new Error(`Failed to move beta dist-tag for ${spec}:\n${combined}`);
-  }
-}
-
-async function syncBetaDistTags(version, { otp }, deps) {
-  const { runNpm, sleep } = deps;
-  let distTags = {};
-  for (let attempt = 1; attempt <= VIEW_ATTEMPTS; attempt += 1) {
-    const result = runNpm(["view", "@getpaseo/cli", "dist-tags", "--json"]);
-    if (result.status === 0) {
-      distTags = JSON.parse(result.stdout.trim());
-      break;
-    }
-    const combined = outputOf(result);
-    if (attempt < VIEW_ATTEMPTS && isTransientNpmError(combined)) {
-      await sleep(attempt * 5_000);
-      continue;
-    }
-    throw new Error(`Failed to read @getpaseo/cli dist-tags:\n${combined}`);
-  }
-
-  const currentBeta = typeof distTags.beta === "string" ? distTags.beta.trim() : "";
-  if (currentBeta && compareReleaseVersions(version, currentBeta) <= 0) {
-    console.log(`Leaving npm beta dist-tag at ${currentBeta} (newer than or equal to ${version}).`);
-    return;
-  }
-
-  for (const pkg of PUBLISH_WORKSPACES) {
-    await moveBetaDistTag(pkg, version, otp, deps);
-  }
-  console.log(`Moved npm beta dist-tag to ${version} across all published packages.`);
-}
-
-async function assertBetaNotSuperseded(version, { runNpm, sleep }) {
+/** A retry of an older prerelease must not move its dist-tag backward. */
+async function assertDistTagNotSuperseded(version, distTag, { runNpm, sleep }) {
   for (const pkg of PUBLISH_WORKSPACES) {
     let result;
     for (let attempt = 1; attempt <= VIEW_ATTEMPTS; attempt += 1) {
@@ -347,9 +277,11 @@ async function assertBetaNotSuperseded(version, { runNpm, sleep }) {
       await sleep(attempt * 5_000);
     }
     if (result.status !== 0) continue;
-    const current = JSON.parse(result.stdout.trim()).beta;
+    const current = JSON.parse(result.stdout.trim())[distTag];
     if (current && compareReleaseVersions(current, version) > 0) {
-      throw new Error(`Refusing to publish ${version}: ${pkg} already has newer beta ${current}.`);
+      throw new Error(
+        `Refusing to publish ${version}: ${pkg} already has newer ${distTag} ${current}.`,
+      );
     }
   }
 }
@@ -405,9 +337,27 @@ async function publishCanary(options, version, { dryRun, otp }, deps) {
   }
   const packages = options.package === "all" ? PUBLISH_WORKSPACES : [options.package];
   for (const pkg of packages) {
-    await publishOnePackage(pkg, version, { canary: true, dryRun, otp }, deps);
+    await publishOnePackage(pkg, version, { distTag: "canary", dryRun, otp }, deps);
   }
   await verifyVisibility(packages, version, dryRun, deps);
+}
+
+/**
+ * Nightlies publish every workspace under the `nightly` dist-tag only, so
+ * `npm install -g @getpaseo/cli` keeps resolving Stable.
+ */
+async function publishNightly(version, { dryRun, otp, tag, beta }, deps) {
+  if (beta || tag) {
+    throw new Error("A nightly publish takes neither --beta nor --tag.");
+  }
+  if (!parseReleaseVersion(version).isNightly) {
+    throw new Error(`Refusing to publish ${version} with --nightly. Expected a nightly version.`);
+  }
+  if (!dryRun) await assertDistTagNotSuperseded(version, "nightly", deps);
+  for (const pkg of PUBLISH_WORKSPACES) {
+    await publishOnePackage(pkg, version, { distTag: "nightly", dryRun, otp }, deps);
+  }
+  await verifyVisibility(PUBLISH_WORKSPACES, version, dryRun, deps);
 }
 
 function validatePublishOptions(options) {
@@ -416,26 +366,22 @@ function validatePublishOptions(options) {
   }
 }
 
-function releaseIsBeta(version, options) {
-  let beta = Boolean(options.beta);
-  const parsed = parseReleaseVersion(version);
-  if (options.tag) {
-    if (options.tag !== `v${version}`)
-      throw new Error(`Release tag ${options.tag} does not match package version ${version}.`);
-    beta = parsed.isPrerelease;
+/**
+ * Stable releases publish to `latest`. npm Beta publication is retired (D1032):
+ * prereleases reach npm only as Nightlies under the `nightly` dist-tag.
+ */
+function assertStableRelease(version, options) {
+  if (options.beta) {
+    throw new Error("npm Beta publication is retired. Publish Nightlies with --nightly.");
   }
-  if (parsed.isPrerelease && !beta) {
+  if (options.tag && options.tag !== `v${version}`) {
+    throw new Error(`Release tag ${options.tag} does not match package version ${version}.`);
+  }
+  if (parseReleaseVersion(version).isPrerelease) {
     throw new Error(
-      `Refusing to publish prerelease version ${version} to latest. Pass --beta instead.`,
+      `Refusing to publish prerelease version ${version} to latest. npm only receives Stable and Nightly releases.`,
     );
   }
-  if (!parsed.isPrerelease && beta) {
-    throw new Error(
-      `Refusing to publish stable version ${version} with --beta. Omit --beta for stable releases.`,
-    );
-  }
-
-  return beta;
 }
 
 export async function publishReleasePackages(options = {}, deps = {}) {
@@ -450,7 +396,6 @@ export async function publishReleasePackages(options = {}, deps = {}) {
     writeStdout: deps.writeStdout ?? ((text) => process.stdout.write(text)),
     writeStderr: deps.writeStderr ?? ((text) => process.stderr.write(text)),
   };
-  let beta = Boolean(options.beta);
   const dryRun = Boolean(options.dryRun);
   const otp = typeof options.otp === "string" ? options.otp.trim() : "";
   const version =
@@ -460,16 +405,14 @@ export async function publishReleasePackages(options = {}, deps = {}) {
     return publishCanary(options, version, { dryRun, otp }, runtime);
   }
 
-  beta = releaseIsBeta(version, options);
-
-  if (beta && !dryRun) await assertBetaNotSuperseded(version, { runNpm, sleep });
-
-  for (const pkg of PUBLISH_WORKSPACES) {
-    await publishOnePackage(pkg, version, { beta, dryRun, otp }, runtime);
+  if (options.nightly) {
+    return publishNightly(version, { dryRun, otp, tag: options.tag, beta: options.beta }, runtime);
   }
 
-  if (!beta && !dryRun) {
-    await syncBetaDistTags(version, { otp }, runtime);
+  assertStableRelease(version, options);
+
+  for (const pkg of PUBLISH_WORKSPACES) {
+    await publishOnePackage(pkg, version, { distTag: "latest", dryRun, otp }, runtime);
   }
   await verifyVisibility(PUBLISH_WORKSPACES, version, dryRun, runtime);
 }

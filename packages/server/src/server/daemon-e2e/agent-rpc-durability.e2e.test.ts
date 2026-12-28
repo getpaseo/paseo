@@ -1,6 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import os from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -8,9 +6,10 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createPaseoApi } from "@getpaseo/client";
 import { WebSocket } from "ws";
 
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
 const CREATED_AT = "2026-06-29T11:12:42.000Z";
@@ -24,7 +23,7 @@ interface StaleAgentFixture {
   healthyAgentId: string;
   orphanAgentId: string;
   paseoHomeRoot: string;
-  cleanupPaths: string[];
+  workDir: string;
 }
 
 test("agent fetch RPCs tolerate an agent whose workspace project record is gone", async () => {
@@ -33,7 +32,11 @@ test("agent fetch RPCs tolerate an agent whose workspace project record is gone"
   let client: DaemonClient | null = null;
 
   try {
-    daemon = await createTestPaseoDaemon({ paseoHomeRoot: fixture.paseoHomeRoot, cleanup: false });
+    daemon = await createTestPaseoDaemon({
+      paseoHomeRoot: fixture.paseoHomeRoot,
+      workDir: fixture.workDir,
+      cleanup: false,
+    });
     client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     await client.connect();
 
@@ -85,7 +88,6 @@ test("agent fetch RPCs tolerate an agent whose workspace project record is gone"
   } finally {
     await client?.close().catch(() => undefined);
     await daemon?.close().catch(() => undefined);
-    await removeTempPaths(fixture.cleanupPaths);
   }
 });
 
@@ -111,7 +113,11 @@ test("history search filters before pagination and keeps newest matches first", 
         lastActivityAt: updatedAt,
       });
     }
-    daemon = await createTestPaseoDaemon({ paseoHomeRoot: fixture.paseoHomeRoot, cleanup: false });
+    daemon = await createTestPaseoDaemon({
+      paseoHomeRoot: fixture.paseoHomeRoot,
+      workDir: fixture.workDir,
+      cleanup: false,
+    });
     client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     await client.connect();
     const first = await client.fetchAgentHistory({ search: "bill", page: { limit: 1 } });
@@ -128,7 +134,6 @@ test("history search filters before pagination and keeps newest matches first", 
   } finally {
     await client?.close().catch(() => undefined);
     await daemon?.close().catch(() => undefined);
-    await removeTempPaths(fixture.cleanupPaths);
   }
 });
 
@@ -139,7 +144,11 @@ test("daemon WebSocket handles fetch_workspace_request and two-page filtered dis
   let rawPeer: RawSessionPeer | null = null;
 
   try {
-    daemon = await createTestPaseoDaemon({ paseoHomeRoot: fixture.paseoHomeRoot, cleanup: false });
+    daemon = await createTestPaseoDaemon({
+      paseoHomeRoot: fixture.paseoHomeRoot,
+      workDir: fixture.workDir,
+      cleanup: false,
+    });
     client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     await client.connect();
     rawPeer = await connectRawSessionPeer(daemon.port);
@@ -214,7 +223,6 @@ test("daemon WebSocket handles fetch_workspace_request and two-page filtered dis
     rawPeer?.close();
     await client?.close().catch(() => undefined);
     await daemon?.close().catch(() => undefined);
-    await removeTempPaths(fixture.cleanupPaths);
   }
 });
 
@@ -223,8 +231,9 @@ test(
   { timeout: 30_000 },
   async () => {
     const localFixture = seedDiscoveryFixture();
-    const remoteRepoRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-remote-scale-"));
-    const remoteHomeRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-remote-home-"));
+    const remoteRepoRoot = createTempDirSync("paseo-remote-scale-");
+    const remoteHomeRoot = createTempDirSync("paseo-remote-home-");
+    const remoteWorkDir = createTempDirSync("paseo-remote-work-");
     const remotePaseoHome = path.join(remoteHomeRoot, ".paseo");
     const remoteProjectsDir = path.join(remotePaseoHome, "projects");
     const remoteAgentsDir = path.join(remotePaseoHome, "agents");
@@ -315,11 +324,13 @@ test(
     try {
       localDaemon = await createTestPaseoDaemon({
         paseoHomeRoot: localFixture.paseoHomeRoot,
+        workDir: localFixture.workDir,
         agentClients: createTestAgentClients(),
         cleanup: false,
       });
       remoteDaemon = await createTestPaseoDaemon({
         paseoHomeRoot: remoteHomeRoot,
+        workDir: remoteWorkDir,
         agentClients: createTestAgentClients(),
         cleanup: false,
       });
@@ -348,14 +359,13 @@ test(
 
       // Connect as live caller agent in wks_alpha (different directory from wks_outside)
       mcp = new Client({ name: "phase2-e2e", version: "1.0.0" });
-      const localToken = readLocalCredential(localDaemon.paseoHome);
-      if (!localToken) {
-        throw new Error("Expected daemon local-credential to be written on startup");
-      }
+      const localRequest = ownerRequest(localDaemon.ownerEndpoint!);
       await mcp.connect(
         new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${localDaemon.port}/mcp/agents?callerAgentId=${liveCaller.id}`),
-          { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
+          new URL(
+            `http://127.0.0.1:${localDaemon.port}/_internal/mcp/agents?callerAgentId=${liveCaller.id}`,
+          ),
+          { requestInit: localRequest },
         ),
       );
 
@@ -467,15 +477,15 @@ test(
       await client?.close().catch(() => undefined);
       await localDaemon?.close().catch(() => undefined);
       await remoteDaemon?.close().catch(() => undefined);
-      await removeTempPaths([...localFixture.cleanupPaths, remoteRepoRoot, remoteHomeRoot]);
     }
   },
 );
 
 function seedStaleAgentFixture(): StaleAgentFixture {
-  const healthyCwd = mkdtempSync(path.join(os.tmpdir(), "paseo-healthy-agent-"));
-  const orphanCwd = mkdtempSync(path.join(os.tmpdir(), "paseo-orphan-agent-"));
-  const paseoHomeRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-orphan-agent-home-"));
+  const healthyCwd = createTempDirSync("paseo-healthy-agent-");
+  const orphanCwd = createTempDirSync("paseo-orphan-agent-");
+  const paseoHomeRoot = createTempDirSync("paseo-orphan-agent-home-");
+  const workDir = createTempDirSync("paseo-orphan-agent-work-");
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
   const projectsDir = path.join(paseoHome, "projects");
   const agentsDir = path.join(paseoHome, "agents");
@@ -569,20 +579,12 @@ function seedStaleAgentFixture(): StaleAgentFixture {
     healthyAgentId,
     orphanAgentId,
     paseoHomeRoot,
-    cleanupPaths: [healthyCwd, orphanCwd, paseoHomeRoot],
+    workDir,
   };
 }
 
 function writeJson(filePath: string, value: unknown): void {
   writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-}
-
-async function removeTempPaths(paths: readonly string[]): Promise<void> {
-  await Promise.all(
-    paths.map((target) =>
-      rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
-    ),
-  );
 }
 
 interface AgentDirectoryEntrySummaryInput {
@@ -688,18 +690,19 @@ function seedDiscoveryFixture(): {
   repoRoot: string;
   wsAlphaDir: string;
   paseoHomeRoot: string;
-  cleanupPaths: string[];
+  workDir: string;
 } {
-  const repoRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-discovery-"));
+  const repoRoot = createTempDirSync("paseo-ws-discovery-");
   const wsWordDir = path.join(repoRoot, "w1");
   const wsInsideDir = path.join(repoRoot, "w2");
   const wsAlphaDir = path.join(repoRoot, "alpha");
-  const wsOtherDir = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-other-"));
+  const wsOtherDir = createTempDirSync("paseo-ws-other-");
   mkdirSync(wsWordDir, { recursive: true });
   mkdirSync(wsInsideDir, { recursive: true });
   mkdirSync(wsAlphaDir, { recursive: true });
 
-  const paseoHomeRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-ws-discovery-home-"));
+  const paseoHomeRoot = createTempDirSync("paseo-ws-discovery-home-");
+  const workDir = createTempDirSync("paseo-ws-discovery-work-");
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
   const projectsDir = path.join(paseoHome, "projects");
   const agentsDir = path.join(paseoHome, "agents");
@@ -825,6 +828,6 @@ function seedDiscoveryFixture(): {
     repoRoot,
     wsAlphaDir,
     paseoHomeRoot,
-    cleanupPaths: [repoRoot, wsOtherDir, paseoHomeRoot],
+    workDir,
   };
 }

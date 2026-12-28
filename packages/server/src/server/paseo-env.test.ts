@@ -1,11 +1,14 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
+  applyWindowsNoDefaultCurrentDirectoryInExePath,
   buildSelfNodeCommand,
   createExternalCommandProcessEnv,
   createExternalProcessEnv,
   createPaseoInternalEnv,
+  mergeProcessEnv,
   resolvePaseoNodeEnv,
   stripAppImageRuntimeEnv,
+  stripAgentIdentityEnv,
 } from "./paseo-env.js";
 import { stripAppImageRuntimeEnv as stripFromProcess } from "../utils/spawn.js";
 
@@ -114,12 +117,60 @@ describe("paseo env contract", () => {
     expect(command.env.PASEO_SUPERVISED).toBeUndefined();
   });
 
+  test("builds self node command env from the given env, not the daemon env", () => {
+    vi.stubEnv("PASEO_TEST_DAEMON_ONLY", "daemon");
+    try {
+      const command = buildSelfNodeCommand(["script.js"], { CUSTOM: "value", REMOVED: undefined });
+
+      expect(command.env.PASEO_TEST_DAEMON_ONLY).toBeUndefined();
+      expect(command.env.REMOVED).toBeUndefined();
+      expect(command.env.CUSTOM).toBe("value");
+      expect(command.env[ELECTRON_RUN_AS_NODE]).toBe("1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("does not add Electron node mode for non-execPath commands", () => {
     const env = createExternalCommandProcessEnv("node", baseEnv, {
       ELECTRON_RUN_AS_NODE: "1",
     });
 
     expect(env[ELECTRON_RUN_AS_NODE]).toBeUndefined();
+  });
+
+  test("sets NoDefaultCurrentDirectoryInExePath=1 on win32 unless explicitly provided", () => {
+    const winDefault: Record<string, string | undefined> = { PATH: "C:\\Windows" };
+    applyWindowsNoDefaultCurrentDirectoryInExePath(winDefault, { platform: "win32" });
+    expect(winDefault.NoDefaultCurrentDirectoryInExePath).toBe("1");
+
+    const winExplicit: Record<string, string | undefined> = {
+      PATH: "C:\\Windows",
+      NoDefaultCurrentDirectoryInExePath: "0",
+    };
+    applyWindowsNoDefaultCurrentDirectoryInExePath(winExplicit, { platform: "win32" });
+    expect(winExplicit.NoDefaultCurrentDirectoryInExePath).toBe("0");
+
+    const winLowercase: Record<string, string | undefined> = {
+      PATH: "C:\\Windows",
+      nodefaultcurrentdirectoryinexepath: "0",
+    };
+    applyWindowsNoDefaultCurrentDirectoryInExePath(winLowercase, { platform: "win32" });
+    expect(winLowercase.nodefaultcurrentdirectoryinexepath).toBe("0");
+    expect(winLowercase.NoDefaultCurrentDirectoryInExePath).toBeUndefined();
+
+    const linuxEnv: Record<string, string | undefined> = { PATH: "/usr/bin" };
+    applyWindowsNoDefaultCurrentDirectoryInExePath(linuxEnv, { platform: "linux" });
+    expect(linuxEnv.NoDefaultCurrentDirectoryInExePath).toBeUndefined();
+  });
+
+  test("merges Windows PATH overlays case-insensitively so later overlays win", () => {
+    expect(
+      mergeProcessEnv({ Path: "C:\\daemon-bin" }, [{ PATH: "C:\\profile-bin" }], "win32"),
+    ).toEqual({ PATH: "C:\\profile-bin" });
+    expect(
+      mergeProcessEnv({ PATH: "C:\\daemon-bin" }, [{ Path: "C:\\profile-bin" }], "win32"),
+    ).toEqual({ Path: "C:\\profile-bin" });
   });
 
   test("does not use user NODE_ENV as Paseo runtime mode", () => {
@@ -321,5 +372,36 @@ describe("stripAppImageRuntimeEnv", () => {
     expect("APPDIR" in rootEnv).toBe(false);
     expect("ARGV0" in rootEnv).toBe(false);
     expect(rootEnv.PATH).toBe("/usr/local/bin:/usr/bin");
+  });
+});
+
+describe("stripAgentIdentityEnv", () => {
+  test("removes per-agent Paseo identity variables without mutating the input", () => {
+    const input = {
+      HOME: "/home/alice",
+      PASEO_AGENT_ID: "agent-1",
+      PASEO_AGENT_CWD: "/repo",
+      PASEO_WORKSPACE_ID: "ws-1",
+      PASEO_CUSTOM: "keep",
+    };
+    expect(stripAgentIdentityEnv(input, { platform: "linux" })).toEqual({
+      HOME: "/home/alice",
+      PASEO_CUSTOM: "keep",
+    });
+    expect(input.PASEO_AGENT_ID).toBe("agent-1");
+  });
+
+  test("matches identity variables case-insensitively on Windows", () => {
+    expect(
+      stripAgentIdentityEnv(
+        {
+          HOME: "C:\\Users\\alice",
+          paseo_agent_id: "agent-1",
+          Paseo_Agent_Cwd: "C:\\repo",
+          PASEO_WORKSPACE_ID: "ws-1",
+        },
+        { platform: "win32" },
+      ),
+    ).toEqual({ HOME: "C:\\Users\\alice" });
   });
 });

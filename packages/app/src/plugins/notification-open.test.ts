@@ -11,6 +11,7 @@ import {
 } from "./notification-open";
 import type { PluginCatalogStatus } from "./registry";
 import type { InstalledPlugin } from "./types";
+import { emptyPluginContributions } from "./empty-contributions";
 
 class FakePluginRegistry implements PluginNotificationOpenRegistry {
   private plugins: InstalledPlugin[] = [];
@@ -55,6 +56,7 @@ function makeInstalledPlugin(input: {
   handlers?: PluginNotificationOpenHandler[];
 }): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: input.pluginId,
     serverId: input.serverId,
     lifetime: new AbortController(),
@@ -82,25 +84,6 @@ function makeInstalledPlugin(input: {
       title: id,
       Component: () => null,
     })),
-    settingsScreens: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    chatFooterItems: [],
     notificationOpenHandlers: input.handlers ?? [],
   };
 }
@@ -344,5 +327,27 @@ describe("openPluginNotification", () => {
 
     expect(harness.errors).toHaveLength(1);
     expect(harness.agents).toEqual([{ serverId: "srv-1", agentId: "agent-fallback" }]);
+  });
+
+  it("falls back to host root when declarative open carries an unrecognized future type", async () => {
+    const harness = createHarness();
+    harness.registry.setCatalogStatus("srv-1", "ready");
+    harness.registry.install(
+      makeInstalledPlugin({
+        serverId: "srv-1",
+        pluginId: "future-plugin",
+        handlers: [],
+      }),
+    );
+
+    await harness.dispatch({
+      kind: "plugin",
+      serverId: "srv-1",
+      pluginId: "future-plugin",
+      notificationId: "n-future-open",
+      open: { type: "future_target", id: "x" } as never,
+    });
+
+    expect(harness.routes).toEqual(["/h/srv-1"]);
   });
 });

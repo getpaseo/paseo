@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import { isWeb } from "@/constants/platform";
 
 // A touch tablet running the desktop layout is still `isWeb === false || true`
@@ -46,9 +46,11 @@ export function createPointerCapabilitiesSource(
     subscribe(onChange) {
       finePointerQuery?.addEventListener("change", onChange);
       touchScreenQuery?.addEventListener("change", onChange);
+      touchPrimaryPointerQuery?.addEventListener("change", onChange);
       return () => {
         finePointerQuery?.removeEventListener("change", onChange);
         touchScreenQuery?.removeEventListener("change", onChange);
+        touchPrimaryPointerQuery?.removeEventListener("change", onChange);
       };
     },
   };
@@ -71,9 +73,14 @@ export function createNativePointerCapabilitiesSource(): PointerCapabilitiesSour
   };
 }
 
-const source = isWeb
+const defaultSource = isWeb
   ? createPointerCapabilitiesSource(browserMatchMedia())
   : createNativePointerCapabilitiesSource();
+const PointerCapabilitiesContext = createContext<PointerCapabilitiesSource>(defaultSource);
+
+/** Overrides the pointer capability source for subtrees under test. */
+export const PointerCapabilitiesProvider = PointerCapabilitiesContext.Provider;
+
 const SERVER_SNAPSHOT: PointerCapabilities = { finePointer: false, touchScreen: false };
 
 function getServerSnapshot(): PointerCapabilities {
@@ -81,12 +88,30 @@ function getServerSnapshot(): PointerCapabilities {
 }
 
 export function usePointerCapabilities(): PointerCapabilities {
-  return useSyncExternalStore(source.subscribe, source.getSnapshot, getServerSnapshot);
+  const activeSource = useContext(PointerCapabilitiesContext);
+  return useSyncExternalStore(activeSource.subscribe, activeSource.getSnapshot, getServerSnapshot);
 }
 
 /** True when a mouse-like pointer drives the UI, read at call time. */
 export function hasFinePointer(): boolean {
-  return source.getSnapshot().finePointer;
+  return defaultSource.getSnapshot().finePointer;
+}
+
+function getServerTouchPrimaryPointer(): boolean {
+  return false;
+}
+
+/**
+ * Reactive hook returning true when touch is the device's primary input.
+ * Updates when pointer capabilities change and honors `PointerCapabilitiesProvider` in tests.
+ */
+export function useIsTouchPrimaryPointer(): boolean {
+  const activeSource = useContext(PointerCapabilitiesContext);
+  return useSyncExternalStore(
+    activeSource.subscribe,
+    activeSource.hasTouchPrimaryPointer,
+    getServerTouchPrimaryPointer,
+  );
 }
 
 /**
@@ -95,5 +120,5 @@ export function hasFinePointer(): boolean {
  * pointer.
  */
 export function hasTouchPrimaryPointer(): boolean {
-  return source.hasTouchPrimaryPointer();
+  return defaultSource.hasTouchPrimaryPointer();
 }

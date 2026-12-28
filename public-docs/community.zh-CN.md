@@ -1,16 +1,18 @@
 ---
 title: 相关项目
-description: 与 Paseo 相关、由社区构建的项目。
+description: 由社区构建的 Paseo 插件、集成工具与托管部署方案。
 nav: 相关项目
 ---
 
 # 相关项目 {#related-projects}
 
-这些项目与 Paseo 相关，由社区构建。
+由社区构建的插件、编辑器集成与托管部署方案，用于扩展 Paseo。
 
 ## 插件 {#plugins}
 
-在[插件市场](/plugins)浏览经过审核的社区插件。想分享你自己的插件，请按照[发布插件](/docs/plugins/publishing)准备软件包并提交。插件不在沙箱中运行；安装前请阅读它的介绍页和源码。
+在[插件市场](/plugins)浏览经过审核的社区插件。如果你想开发并发布自己的插件，请参见[插件](/docs/plugins)。
+
+插件不在沙箱中运行，具有完整的本地访问权限。安装前请先阅读插件介绍页和源代码。
 
 ## 工具与集成 {#tools-and-integrations}
 

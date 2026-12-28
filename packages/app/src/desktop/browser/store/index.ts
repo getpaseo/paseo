@@ -95,7 +95,12 @@ export const useBrowserStore = create<BrowserStoreState>()(
       partialize: (state) => sanitizeBrowsersForPersist(state),
       merge: (persistedState, currentState) => ({
         ...currentState,
-        ...normalizeBrowserIndexState(persistedState),
+        // The first browser action can load this module and create a tab in the
+        // same turn, before AsyncStorage returns the previously saved tabs.
+        browsersById: {
+          ...normalizeBrowserIndexState(persistedState).browsersById,
+          ...currentState.browsersById,
+        },
       }),
     },
   ),

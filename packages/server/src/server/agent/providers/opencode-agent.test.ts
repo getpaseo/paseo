@@ -6,7 +6,7 @@ import path from "node:path";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
 import { createStoredAgentTimeline } from "../timeline/index.js";
-import { openTestTimelineDatabase } from "../timeline/testing.js";
+import { openTestTimelineDatabase, readAllAgentTimelineItems } from "../timeline/testing.js";
 import type { Event as OpenCodeEvent } from "@opencode-ai/sdk/v2/client";
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
 import type { OpenCodeEventSource } from "./opencode/event-consumer.js";
@@ -1030,6 +1030,40 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
     rmSync(cwd, { recursive: true, force: true });
   }, 60_000);
 
+  test("getAvailableModes and listCommands throw on SDK errors while preserving built-ins for drafts and /compact", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCodeClient = new TestOpenCodeClient();
+    openCodeClient.appAgentsResponse = { error: new Error("agents endpoint down") };
+    openCodeClient.commandListResponse = { error: new Error("commands endpoint down") };
+    openCodeClient.sessionSummarizeEvents = manualCompactEvents();
+    runtime.enqueueClient(openCodeClient);
+    runtime.enqueueClient(openCodeClient);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    const config = buildConfig(cwd);
+    const session = await client.createSession(config);
+    try {
+      await expect(session.getAvailableModes()).rejects.toThrow("Failed to list OpenCode agents");
+      await expect(session.listCommands()).rejects.toThrow("Failed to list OpenCode commands");
+
+      // Draft command menus still keep built-in /compact and /summarize on discovery failure.
+      const draftCommands = await client.listCommands(config);
+      expect(draftCommands.map((cmd) => cmd.name)).toEqual(["compact", "summarize"]);
+
+      // Executing /compact still routes through session.summarize, not promptAsync.
+      const result = await session.run("/compact");
+      expect(result.sessionId).toBe(session.id);
+      expect(openCodeClient.calls.sessionSummarize).toHaveLength(1);
+      expect(openCodeClient.calls.sessionPromptAsync).toHaveLength(0);
+    } finally {
+      await session.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("custom agents defined in opencode.json appear in available modes", async () => {
     const cwd = tmpCwd();
     const runtime = new TestOpenCodeHarness();
@@ -1497,7 +1531,7 @@ describe("OpenCode adapter startTurn error handling", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
           },
         },
       });
@@ -1510,7 +1544,7 @@ describe("OpenCode adapter startTurn error handling", () => {
           name: "paseo",
           config: {
             type: "remote",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
             enabled: true,
           },
         },
@@ -1548,7 +1582,7 @@ describe("OpenCode adapter startTurn error handling", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
           },
         },
       });
@@ -2559,7 +2593,7 @@ describe("OpenCode adapter startTurn error handling", () => {
       await manager.resumeAgentFromPersistence(handle, { cwd }, agentId);
 
       expect(await manager.hasStoredHistory(agentId)).toBe(true);
-      expect(await manager.getTimeline(agentId)).toEqual([
+      expect(await readAllAgentTimelineItems(manager, agentId)).toEqual([
         { type: "user_message", text: "hello opencode", messageId: "msg_user" },
         { type: "assistant_message", text: "recovered reply", messageId: "msg_assistant" },
       ]);
@@ -2703,11 +2737,9 @@ describe("OpenCode adapter startTurn error handling", () => {
     await session.close();
   });
 
-  test("reports a question rejected by a human steer as resolved", async () => {
+  test("refuses a steer that would dismiss an open question", async () => {
     const { parent: session, openCode } = await createParentSession("ses_steer_question");
     openCode.sessionPromptAsyncEvents = [];
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
     const { turnId } = await session.startTurn("first");
     openCode.emitEvent({
       type: "question.asked",
@@ -2724,20 +2756,195 @@ describe("OpenCode adapter startTurn error handling", () => {
         expectedTurnId: turnId,
         clearPendingPermissions: true,
       }),
+    ).resolves.toEqual({ status: "unavailable" });
+
+    expect(openCode.calls.sessionPromptAsync).toHaveLength(1);
+    expect(openCode.calls.questionReject).toHaveLength(0);
+    expect(session.getPendingPermissions()).toHaveLength(1);
+
+    // Interrupting clears the open question even if OpenCode drops it without a question.rejected event.
+    const interrupting = session.interrupt();
+    openCode.emitEvent({
+      type: "session.idle",
+      properties: { sessionID: "ses_steer_question" },
+    });
+    await interrupting;
+    expect(session.getPendingPermissions()).toHaveLength(0);
+    await session.close();
+  });
+
+  test("allows a non-clearing steer over an open question and clears the question on rejection", async () => {
+    const { parent: session, openCode } = await createParentSession("ses_steer_question_noclear");
+    openCode.sessionPromptAsyncEvents = [];
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const { turnId } = await session.startTurn("first");
+    openCode.emitEvent({
+      type: "question.asked",
+      properties: {
+        id: "question-keep",
+        sessionID: "ses_steer_question_noclear",
+        questions: [{ question: "Which color?", header: "Color", options: [] }],
+      },
+    });
+    await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
+
+    await expect(
+      session.steerActiveTurn?.("peer note", {
+        expectedTurnId: turnId,
+        clearPendingPermissions: false,
+      }),
     ).resolves.toEqual({ status: "accepted" });
 
-    expect(openCode.calls.questionReject).toContainEqual(
-      expect.objectContaining({ requestID: "question-steer" }),
-    );
+    expect(openCode.calls.sessionPromptAsync).toHaveLength(2);
+    expect(openCode.calls.questionReject).toHaveLength(0);
+    expect(session.getPendingPermissions()).toHaveLength(1);
+
+    openCode.emitEvent({
+      type: "question.rejected",
+      properties: {
+        sessionID: "ses_steer_question_noclear",
+        requestID: "question-keep",
+      },
+    });
+    await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(0));
     expect(events).toContainEqual(
       expect.objectContaining({
         type: "permission_resolved",
-        requestId: "question-steer",
+        requestId: "question-keep",
         resolution: expect.objectContaining({ behavior: "deny" }),
       }),
     );
     await session.close();
   });
+
+  test("forwards background child question rejection while the parent is idle", async () => {
+    const { parent: session, openCode } = await createParentSession("ses_idle_child_q");
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    openCode.emitEvent({
+      type: "session.created",
+      properties: {
+        info: {
+          id: "ses_child_q",
+          parentID: "ses_idle_child_q",
+          directory: "/workspace/repo",
+          title: "Helper",
+        },
+      },
+    });
+    openCode.emitEvent({
+      type: "question.asked",
+      properties: {
+        id: "child-question-bg",
+        sessionID: "ses_child_q",
+        questions: [{ question: "Proceed?", header: "Confirm", options: [] }],
+      },
+    });
+    await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
+
+    openCode.emitEvent({
+      type: "question.rejected",
+      properties: {
+        sessionID: "ses_child_q",
+        requestID: "child-question-bg",
+      },
+    });
+    await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(0));
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "permission_resolved",
+        requestId: "child-question-bg",
+        resolution: { behavior: "deny" },
+      }),
+    );
+    await session.close();
+  });
+
+  test.each(["before-http-resolves", "after-http-resolves"] as const)(
+    "preserves submitted answers in one permission_resolved event when question.replied arrives %s",
+    async (order) => {
+      const { parent: session, openCode } = await createParentSession(`ses_q_reply_${order}`);
+      openCode.sessionPromptAsyncEvents = [];
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      await session.startTurn("ask");
+      openCode.emitEvent({
+        type: "question.asked",
+        properties: {
+          id: `question-reply-${order}`,
+          sessionID: `ses_q_reply_${order}`,
+          questions: [{ question: "Which color?", header: "Color", options: [] }],
+        },
+      });
+      await vi.waitFor(() => expect(session.getPendingPermissions()).toHaveLength(1));
+
+      const sessionId = `ses_q_reply_${order}`;
+      const questionId = `question-reply-${order}`;
+      const barrierId = `question-barrier-${order}`;
+      const emitReplyAndBarrier = () => {
+        openCode.emitEvent({
+          type: "question.replied",
+          properties: {
+            sessionID: sessionId,
+            requestID: questionId,
+            answers: [["Blue"]],
+          },
+        });
+        openCode.emitEvent({
+          type: "question.asked",
+          properties: {
+            id: barrierId,
+            sessionID: sessionId,
+            questions: [{ question: "Next?", header: "Next", options: [] }],
+          },
+        });
+      };
+
+      let finishReply!: () => void;
+      const replyDone = new Promise<void>((resolve) => {
+        finishReply = resolve;
+      });
+      if (order === "before-http-resolves") {
+        openCode.questionReplyImplementation = async () => {
+          emitReplyAndBarrier();
+          await replyDone;
+          return {};
+        };
+      }
+
+      const hasPendingId = (id: string) =>
+        session.getPendingPermissions().some((request) => request.id === id);
+
+      const responding = session.respondToPermission(questionId, {
+        behavior: "allow",
+        updatedInput: { answers: { Color: "Blue" } },
+      });
+      if (order === "before-http-resolves") {
+        // Observing the sentinel queued after question.replied proves the early SSE event ran
+        // through the session ingress queue while the HTTP reply was still in flight.
+        await vi.waitFor(() => expect(hasPendingId(barrierId)).toBe(true));
+        expect(hasPendingId(questionId)).toBe(true);
+        finishReply();
+      }
+      await responding;
+      if (order === "after-http-resolves") {
+        emitReplyAndBarrier();
+        await vi.waitFor(() => expect(hasPendingId(barrierId)).toBe(true));
+      }
+
+      const resolutions = events.filter(
+        (event) => event.type === "permission_resolved" && event.requestId === questionId,
+      );
+      expect(resolutions).toHaveLength(1);
+      expect(resolutions[0]).toMatchObject({
+        type: "permission_resolved",
+        requestId: questionId,
+        resolution: { behavior: "allow", updatedInput: { answers: { Color: "Blue" } } },
+      });
+      await session.close();
+    },
+  );
 
   test("keeps multiple native steers correlated in admission order", async () => {
     const { parent: session, openCode } = await createParentSession("ses_native_steer_fifo");
@@ -4441,8 +4648,63 @@ describe("OpenCodeAgentClient env", () => {
 });
 
 describe("OpenCode persisted sessions", () => {
-  test("replay hides summaries produced by manual compact", () => {
-    const timeline = __openCodeInternals.buildOpenCodeSessionTimeline([
+  test("shows the screenshot after the tool summary live and in history", async () => {
+    const sessionID = "ses_screenshot";
+    const { parent, openCode } = await createParentSession(sessionID);
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const info = { id: "msg_capture", sessionID, role: "assistant" };
+    const part = {
+      type: "tool",
+      id: "part_capture",
+      sessionID,
+      messageID: info.id,
+      callID: "call_capture",
+      tool: "paseo_browser_screenshot",
+      state: {
+        status: "completed",
+        input: {},
+        output: "Captured browser screenshot.",
+        attachments: [{ type: "file", mime: "image/png", url: `data:image/png;base64,${png}` }],
+      },
+    };
+    openCode.sessionMessagesResponse = { data: [{ info, parts: [part] }] };
+    const live: AgentStreamEvent[] = [];
+    try {
+      openCode.sessionPromptAsyncEvents = [];
+      await parent.startTurn("Capture the page");
+      parent.subscribe((event) => {
+        if (event.type === "timeline") live.push(event);
+      });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part } });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part } });
+      const history = await Array.fromAsync(parent.streamHistory());
+      expect(history).toMatchObject([
+        { item: { type: "tool_call", detail: { output: part.state.output } } },
+        {
+          item: {
+            type: "assistant_message",
+            messageId: "tool-image:call_capture:0",
+            text: expect.stringMatching(/!\[Image\]\(file:.*paseo-attachments.*\.png\)/),
+          },
+        },
+      ]);
+      expect(JSON.stringify(history)).not.toContain(png);
+      const liveItemCount = (type: string) =>
+        live.filter((e) => e.type === "timeline" && e.item.type === type).length;
+      await vi.waitFor(() => expect(liveItemCount("tool_call")).toBe(2));
+      expect(liveItemCount("assistant_message")).toBe(1);
+      expect(live[0]).toMatchObject(history[0]);
+      expect(
+        live.find((e) => e.type === "timeline" && e.item.type === "assistant_message"),
+      ).toMatchObject(history[1]);
+    } finally {
+      await parent.close();
+    }
+  });
+
+  test("replay hides summaries produced by manual compact", async () => {
+    const timeline = await __openCodeInternals.buildOpenCodeSessionTimeline([
       {
         info: {
           id: "msg_compact_user",
@@ -4516,8 +4778,8 @@ describe("OpenCode persisted sessions", () => {
     ]);
   });
 
-  test("replay suppresses OpenCode compaction summary messages", () => {
-    const timeline = __openCodeInternals.buildOpenCodeSessionTimeline([
+  test("replay suppresses OpenCode compaction summary messages", async () => {
+    const timeline = await __openCodeInternals.buildOpenCodeSessionTimeline([
       {
         info: {
           id: "msg_compaction_user",

@@ -1,7 +1,6 @@
 import Plus from "lucide-react-native/icons/plus";
 import Server from "lucide-react-native/icons/server";
 import Trash2 from "lucide-react-native/icons/trash";
-import type { TFunction } from "i18next";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
@@ -20,17 +19,28 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
+import { SignedInAccountSection } from "@/devices/access";
 import type { EnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
-import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import {
+  useIsConfirmedNotLocalDaemon,
+  useIsLocalDaemon,
+  useLocalDaemonServerId,
+} from "@/hooks/use-is-local-daemon";
 import { resolveHostIcon } from "@/hosts/appearance";
-import { describeActiveConnection, describeHostConnection } from "@/hosts/connection-display";
+import { describeDisplayedConnection, describeHostConnection } from "@/hosts/connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
-import { useHostMutations, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
+import {
+  useHostMutations,
+  useHostRemovalRevokesAccess,
+  useHostRuntimeSnapshot,
+  useHosts,
+} from "@/runtime/host-runtime";
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
 import { HostConnectionError } from "@/screens/settings/host-page";
+import { HOST_REMOVAL_COPY, useHostRemovalConfirmation } from "@/screens/settings/host-removal";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -51,27 +61,6 @@ const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destruc
 const addRouteIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 const enableDaemonIcon = <ThemedServer size={ICON_SIZE.md} uniProps={mutedColorMapping} />;
 const removeHostIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiveColorMapping} />;
-
-function formatConnectionTitle(
-  connection: HostConnection,
-  isLocalHost: boolean,
-  t: TFunction,
-): string {
-  const described = describeHostConnection(connection, { isLocalHost });
-  return t(`settings.host.connectionKinds.${described.kind}`);
-}
-
-function formatConnectionEndpoint(
-  connection: HostConnection,
-  isLocalHost: boolean,
-  hosts: readonly HostProfile[],
-): string | undefined {
-  const described = describeHostConnection(connection, { isLocalHost });
-  if (described.kind === "routed" && described.endpoint) {
-    return hosts.find((host) => host.serverId === described.endpoint)?.label ?? described.endpoint;
-  }
-  return described.endpoint ?? undefined;
-}
 
 function formatDaemonVersion(version: string | null): string | undefined {
   const trimmed = version?.trim();
@@ -109,39 +98,25 @@ function ClientHostListRow({
   const latencyMs =
     status === "online" && activeProbe?.status === "available" ? activeProbe.latencyMs : null;
 
-  const fallbackConnection = useMemo(() => {
-    if (activeConnection || host.connections.length === 0) return null;
-    if (host.preferredConnectionId) {
-      const preferred = host.connections.find((c) => c.id === host.preferredConnectionId);
-      if (preferred) return preferred;
-    }
-    return host.connections[0] ?? null;
-  }, [activeConnection, host.connections, host.preferredConnectionId]);
-
   const hint = useMemo(() => {
-    let described: ReturnType<typeof describeHostConnection> | null = null;
-    if (activeConnection) {
-      described = describeActiveConnection(activeConnection, { isLocalHost });
-    } else if (fallbackConnection) {
-      described = describeHostConnection(fallbackConnection, { isLocalHost });
-    }
+    const described = describeDisplayedConnection({
+      host,
+      activeConnection,
+      isLocalHost,
+      hosts,
+    })?.compact;
     const parts: string[] = [];
     if (described) {
       parts.push(t(`settings.host.connectionKinds.${described.kind}`));
-      if (described.endpoint) {
-        const endpoint =
-          described.kind === "routed"
-            ? (hosts.find((candidate) => candidate.serverId === described.endpoint)?.label ??
-              described.endpoint)
-            : described.endpoint;
-        parts.push(endpoint);
+      if ("endpoint" in described) {
+        parts.push(described.endpoint);
       }
     }
     if (latencyMs !== null) {
       parts.push(formatLatency(latencyMs));
     }
     return parts.join(" · ") || undefined;
-  }, [activeConnection, fallbackConnection, hosts, isLocalHost, latencyMs, t]);
+  }, [activeConnection, host, hosts, isLocalHost, latencyMs, t]);
 
   let summary: string | undefined;
   if (status === "online") {
@@ -249,8 +224,8 @@ function ClientHostRouteRow({
   onRemove: (connection: HostConnection) => void;
 }) {
   const { t } = useTranslation();
-  const title = formatConnectionTitle(connection, isLocalHost, t);
-  const endpoint = formatConnectionEndpoint(connection, isLocalHost, hosts);
+  const { kind, endpoint } = describeHostConnection(connection, { isLocalHost, hosts }).detail;
+  const title = t(`settings.host.connectionKinds.${kind}`);
 
   const latencyText = (() => {
     if (latencyLoading) return "...";
@@ -311,11 +286,11 @@ function ClientHostRoutesSection({
 
   const handleRequestRemove = useCallback(
     (connection: HostConnection) => {
-      const kindLabel = formatConnectionTitle(connection, isLocalHost, t);
-      const endpoint = formatConnectionEndpoint(connection, isLocalHost, hosts);
+      const { kind, endpoint } = describeHostConnection(connection, { isLocalHost, hosts }).detail;
+      const kindLabel = t(`settings.host.connectionKinds.${kind}`);
       setPendingRemoveConnection({
         connectionId: connection.id,
-        title: endpoint ? `${kindLabel} (${endpoint})` : kindLabel,
+        title: `${kindLabel} (${endpoint})`,
       });
     },
     [hosts, isLocalHost, t],
@@ -435,26 +410,33 @@ function RemoveClientHostSection({
   const { removeHost } = useHostMutations();
   const { updateSettings } = useDesktopSettings();
   const { data: daemonStatusData, setStatus } = useDaemonStatus();
-  const [isConfirming, setIsConfirming] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
   const daemonStatus = daemonStatusData?.status ?? null;
-  const stopsOwnedDaemon = isLocalDaemon && daemonStatus?.ownedByDesktop === true;
+  const revokesAccess = useHostRemovalRevokesAccess(host.serverId);
+  const isConfirmedNotLocalDaemon = useIsConfirmedNotLocalDaemon(host.serverId);
+  const {
+    kind,
+    isOpen: isConfirming,
+    open: openConfirmation,
+    close: closeConfirmation,
+    confirm,
+  } = useHostRemovalConfirmation({
+    revokesAccess,
+    isLocalDaemon,
+    isConfirmedNotLocalDaemon,
+    stopsOwnedDaemon: isLocalDaemon && daemonStatus?.ownedByDesktop === true,
+  });
+  const copy = HOST_REMOVAL_COPY[kind];
 
   const removeHostHeader = useMemo<SheetHeader>(
-    () => ({
-      title: stopsOwnedDaemon
-        ? t("settings.host.daemon.remove.localConfirmTitle")
-        : t("settings.host.daemon.remove.title"),
-    }),
-    [stopsOwnedDaemon, t],
+    () => ({ title: t(copy.confirmTitle) }),
+    [copy.confirmTitle, t],
   );
 
-  const handleOpenConfirm = useCallback(() => setIsConfirming(true), []);
   const handleCloseConfirm = useCallback(() => {
     if (isRemoving) return;
-    setIsConfirming(false);
-  }, [isRemoving]);
-  const handleCancel = useCallback(() => setIsConfirming(false), []);
+    closeConfirmation();
+  }, [closeConfirmation, isRemoving]);
 
   const rollbackLocalhostRemoval = useCallback(
     async (shouldRestartDaemon: boolean) => {
@@ -466,6 +448,7 @@ function RemoveClientHostSection({
   );
 
   const handleConfirmRemove = useCallback(() => {
+    if (!confirm()) return;
     setIsRemoving(true);
     const remove = async () => {
       let didDisableDaemonManagement = false;
@@ -498,7 +481,7 @@ function RemoveClientHostSection({
     };
     void remove()
       .then(() => {
-        setIsConfirming(false);
+        closeConfirmation();
         onRemoved?.();
         return;
       })
@@ -513,6 +496,8 @@ function RemoveClientHostSection({
       })
       .finally(() => setIsRemoving(false));
   }, [
+    closeConfirmation,
+    confirm,
     daemonStatus,
     host.serverId,
     isLocalDaemon,
@@ -530,26 +515,15 @@ function RemoveClientHostSection({
       testID="host-page-remove-host-card"
     >
       <SettingsCard>
-        <SettingsRow
-          label={
-            isLocalDaemon
-              ? t("settings.host.daemon.remove.localTitle")
-              : t("settings.host.daemon.remove.title")
-          }
-          hint={
-            stopsOwnedDaemon
-              ? t("settings.host.daemon.remove.localHint")
-              : t("settings.host.daemon.remove.hint")
-          }
-        >
+        <SettingsRow label={t(copy.title)} hint={t(copy.hint)}>
           <Button
             variant="outline"
             leftIcon={removeHostIcon}
             textStyle={styles.destructiveText}
-            onPress={handleOpenConfirm}
+            onPress={openConfirmation}
             testID="host-page-remove-host-button"
           >
-            {t("settings.host.connections.removeAction")}
+            {t(copy.action)}
           </Button>
         </SettingsRow>
       </SettingsCard>
@@ -561,16 +535,12 @@ function RemoveClientHostSection({
           onClose={handleCloseConfirm}
           testID="remove-host-confirm-modal"
         >
-          <Text style={styles.confirmText}>
-            {stopsOwnedDaemon
-              ? t("settings.host.daemon.remove.localConfirmMessage")
-              : t("settings.host.daemon.remove.confirmMessage", { name: host.label })}
-          </Text>
+          <Text style={styles.confirmText}>{t(copy.confirmMessage, { name: host.label })}</Text>
           <View style={styles.confirmActions}>
             <Button
               variant="secondary"
               style={FLEX_1_STYLE}
-              onPress={handleCancel}
+              onPress={closeConfirmation}
               disabled={isRemoving}
             >
               {t("common.actions.cancel")}
@@ -582,7 +552,7 @@ function RemoveClientHostSection({
               disabled={isRemoving}
               testID="remove-host-confirm"
             >
-              {t("settings.host.connections.removeAction")}
+              {t(copy.action)}
             </Button>
           </View>
         </AdaptiveModalSheet>
@@ -657,6 +627,7 @@ export function ClientHostDetailPage({
         titleTestID="client-host-detail-title"
       />
       <HostConnectionError serverId={serverId} />
+      <SignedInAccountSection serverId={serverId} />
       <ClientHostRoutesSection host={host} isLocalHost={isLocalDaemon} onAddHost={onAddHost} />
       <HostAppearanceSection host={host} />
       <RemoveClientHostSection

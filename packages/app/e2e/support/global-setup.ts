@@ -1,5 +1,7 @@
-import { warmMetro } from "./metro-warmup.mjs";
+import { COLD_BUNDLE_TIMEOUT_MS, warmMetro } from "./metro-warmup.mjs";
 export { warmMetro } from "./metro-warmup.mjs";
+import { startStaticWebServer } from "./static-web-server";
+export { startStaticWebServer } from "./static-web-server";
 import { spawn, type ChildProcess } from "node:child_process";
 import { killProcessTree } from "./helpers/spawn-node";
 import { existsSync } from "node:fs";
@@ -157,6 +159,48 @@ async function loadHarnessEnvironment(repoRoot: string): Promise<void> {
   if (existsSync(envTestPath)) dotenv.config({ path: envTestPath });
 }
 
+const METRO_START_TIMEOUT_MS = 120_000;
+// Playwright starts its setup clock before Expo starts listening. Leave the cold
+// compile its full budget even when two other browser workers share the runner.
+export const DEV_METRO_SETUP_TIMEOUT_MS = METRO_START_TIMEOUT_MS + COLD_BUNDLE_TIMEOUT_MS;
+
+export interface MetroServerHandle {
+  port: number;
+  close(): Promise<void>;
+}
+
+export async function startMetroServer(options?: {
+  warm?: boolean;
+  includeLazyChunks?: boolean;
+}): Promise<MetroServerHandle> {
+  const { warm = true, includeLazyChunks = true } = options ?? {};
+  const metroPort = await getAvailableE2EPort();
+  const metroOutput = createLineBuffer();
+  let metroProcess: ChildProcess | null = null;
+
+  try {
+    metroProcess = startMetro(metroPort, metroOutput);
+    await waitForMetro(metroPort, {
+      label: "Metro web server",
+      timeoutMs: METRO_START_TIMEOUT_MS,
+      childProcess: metroProcess,
+      getRecentOutput: metroOutput.dump,
+    });
+    if (warm) {
+      await warmMetro(metroPort, { includeLazyChunks });
+    }
+    return {
+      port: metroPort,
+      close: async () => {
+        await killProcessTree(metroProcess);
+      },
+    };
+  } catch (error) {
+    await killProcessTree(metroProcess);
+    throw error;
+  }
+}
+
 export default async function globalSetup() {
   if (process.env.PASEO_REPLICA_CACHE_MEASUREMENT === "1") {
     if (!process.env.PASEO_REPLICA_CACHE_MEASUREMENT_URL) {
@@ -167,28 +211,24 @@ export default async function globalSetup() {
   const repoRoot = path.resolve(__dirname, "../../../..");
   await loadHarnessEnvironment(repoRoot);
 
-  const metroPort = await getAvailableE2EPort();
-  const metroOutput = createLineBuffer();
-  let metroProcess: ChildProcess | null = null;
-
-  try {
-    metroProcess = startMetro(metroPort, metroOutput);
-    await waitForMetro(metroPort, {
-      label: "Metro web server",
-      timeoutMs: 120_000,
-      childProcess: metroProcess,
-      getRecentOutput: metroOutput.dump,
-    });
-    await warmMetro(metroPort);
-    process.env.E2E_METRO_PORT = String(metroPort);
-    console.log(`[e2e] Metro warmed on port ${metroPort}`);
-
+  const staticWebDir = process.env.E2E_WEB_DIST_DIR?.trim();
+  if (staticWebDir) {
+    const resolvedDir = path.resolve(repoRoot, staticWebDir);
+    const server = await startStaticWebServer(resolvedDir);
+    process.env.E2E_METRO_PORT = String(server.port);
+    console.log(`[e2e] Static web export ready on port ${server.port} (${resolvedDir})`);
     return async () => {
-      await killProcessTree(metroProcess);
-      console.log("[e2e] Metro stopped");
+      await server.close();
+      console.log("[e2e] Static web server stopped");
     };
-  } catch (error) {
-    await killProcessTree(metroProcess);
-    throw error;
   }
+
+  const metro = await startMetroServer({ warm: true });
+  process.env.E2E_METRO_PORT = String(metro.port);
+  console.log(`[e2e] Metro warmed on port ${metro.port}`);
+
+  return async () => {
+    await metro.close();
+    console.log("[e2e] Metro stopped");
+  };
 }

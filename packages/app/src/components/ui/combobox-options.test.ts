@@ -46,6 +46,46 @@ describe("buildVisibleComboboxOptions", () => {
       { id: "/Users/me/project-a", label: "/Users/me/project-a", kind: "directory" },
     ]);
   });
+
+  it("deduplicates custom values case-sensitively so case-distinct IDs stay selectable", () => {
+    const modelOptions = [
+      { id: "tts-1", label: "tts-1" },
+      { id: "sensevoicesmall", label: "sensevoicesmall" },
+    ];
+
+    const ttsUpper = buildVisibleComboboxOptions({
+      options: modelOptions,
+      searchQuery: "TTS-1",
+      searchable: true,
+      allowCustomValue: true,
+      customValuePrefix: "Use",
+    });
+    expect(ttsUpper[0]).toEqual({
+      id: "TTS-1",
+      label: 'Use "TTS-1"',
+      description: undefined,
+      kind: undefined,
+    });
+    expect(ttsUpper.map((o) => o.id)).toEqual(["TTS-1", "tts-1"]);
+
+    const senseVoice = buildVisibleComboboxOptions({
+      options: modelOptions,
+      searchQuery: "SenseVoiceSmall",
+      searchable: true,
+      allowCustomValue: true,
+      customValuePrefix: "Use",
+    });
+    expect(senseVoice.map((o) => o.id)).toEqual(["SenseVoiceSmall", "sensevoicesmall"]);
+
+    const exact = buildVisibleComboboxOptions({
+      options: modelOptions,
+      searchQuery: "tts-1",
+      searchable: true,
+      allowCustomValue: true,
+      customValuePrefix: "Use",
+    });
+    expect(exact).toEqual([{ id: "tts-1", label: "tts-1" }]);
+  });
 });
 
 describe("filterAndRankComboboxOptions", () => {
@@ -87,6 +127,19 @@ describe("filterAndRankComboboxOptions", () => {
 
   it("returns empty when nothing matches", () => {
     expect(filterAndRankComboboxOptions(options, "zzz")).toEqual([]);
+  });
+
+  it("keeps a pinned option above better matches, and drops it when it does not match", () => {
+    const items = [
+      { id: "no-project", label: "No project", pinned: true },
+      { id: "projector", label: "projector" },
+      { id: "api", label: "api" },
+    ];
+    expect(filterAndRankComboboxOptions(items, "proj").map((o) => o.id)).toEqual([
+      "no-project",
+      "projector",
+    ]);
+    expect(filterAndRankComboboxOptions(items, "api").map((o) => o.id)).toEqual(["api"]);
   });
 
   it("ranks word-boundary matches above mid-word substring matches", () => {

@@ -22,6 +22,34 @@ test("retains, replaces, and removes snapshots by resolved workspace directory",
   expect(store.get(cwd)).toBeNull();
 });
 
+test("markStale flags a cwd for re-hydration without erasing the displayed snapshot", () => {
+  const store = createWorkspaceRuntimeStore();
+  const cwd = "./workspace-stale";
+  const snapshot = createNoGitWorkspaceRuntimeSnapshot(cwd);
+  store.set(snapshot);
+  expect(store.isStale(cwd)).toBe(false);
+
+  store.markStale(cwd);
+  expect(store.isStale(resolve(cwd))).toBe(true);
+  expect(store.get(cwd)).toBe(snapshot);
+
+  // A Forge-only poll update (`clearStale: false`) updates the displayed snapshot without clearing staleness.
+  const forgeOnlyUpdate = createNoGitWorkspaceRuntimeSnapshot(cwd);
+  store.set(forgeOnlyUpdate, { clearStale: false });
+  expect(store.isStale(cwd)).toBe(true);
+  expect(store.get(cwd)).toBe(forgeOnlyUpdate);
+
+  const refreshed = createNoGitWorkspaceRuntimeSnapshot(cwd);
+  store.set(refreshed);
+  expect(store.isStale(cwd)).toBe(false);
+  expect(store.get(cwd)).toBe(refreshed);
+
+  store.markStale(cwd);
+  store.remove(cwd);
+  expect(store.isStale(cwd)).toBe(false);
+  expect(store.get(cwd)).toBeNull();
+});
+
 test("retains refreshed Git changes without a workspace subscription", async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-runtime-store-")));
   const repo = path.join(root, "repo");
@@ -56,7 +84,10 @@ test("retains refreshed Git changes without a workspace subscription", async () 
     writeFileSync(path.join(repo, "README.md"), "# Temp\none\ntwo\n");
     await service.refresh(repo);
     expect(service.getMetrics().workspaceListenerCount).toBe(0);
-    expect((await service.getSnapshot(repo)).git.diffStat).toEqual({ additions: 2, deletions: 0 });
+    expect((await service.getGitSnapshot(repo)).git.diffStat).toEqual({
+      additions: 2,
+      deletions: 0,
+    });
     expect(store.get(repo)?.git.diffStat).toEqual({ additions: 2, deletions: 0 });
 
     now += 3_000;

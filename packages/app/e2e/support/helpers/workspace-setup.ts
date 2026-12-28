@@ -179,12 +179,7 @@ export async function waitForWorkspaceSetupDialogToClose(
 }
 
 export async function expectSetupPanel(page: Page): Promise<void> {
-  // If the setup panel is already visible (auto-opened), we're done.
   const panel = page.getByTestId("workspace-setup-panel");
-  if (await panel.isVisible().catch(() => false)) {
-    return;
-  }
-  // Otherwise open it manually via workspace header actions menu.
   // Use the specific testID to avoid matching the sidebar kebab which shares
   // the same "Workspace actions" accessibility label.
   const actionsButton = page.getByTestId("workspace-header-menu-trigger");
@@ -256,7 +251,7 @@ export async function findWorktreeWorkspaceForProject(
   return {
     id: workspace.id,
     name: workspace.name,
-    projectRootPath: workspace.projectRootPath,
+    projectRootPath: workspace.projectRootPath ?? "",
     workspaceDirectory: workspace.workspaceDirectory,
   };
 }
@@ -275,7 +270,10 @@ export async function fetchWorkspaceById(
   if (!workspace) {
     throw new Error(`Workspace not found: ${workspaceId}`);
   }
-  return workspace;
+  return {
+    ...workspace,
+    projectRootPath: workspace.projectRootPath ?? "",
+  };
 }
 
 export async function navigateToWorkspaceViaSidebar(

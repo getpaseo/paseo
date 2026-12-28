@@ -3,9 +3,10 @@ import {
   loadPersistedConfig,
   savePersistedConfigAsync,
   loadPersistedConfigAsync,
+  type DaemonMcpServerConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
-import { ProviderOverrideSchema } from "./agent/provider-launch-config.js";
+import { ProviderOverrideSchema, ProviderOverridesSchema } from "./agent/provider-launch-config.js";
 import {
   convertLegacyClaudeUltracode,
   convertLegacyOptions,
@@ -21,6 +22,13 @@ import {
 import type { AgentSkillSelection } from "@getpaseo/protocol/messages";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import { mergeSpeechSettingsPatch, type SpeechSettingsOwner } from "./speech/speech-settings.js";
+import {
+  applyRelaySettingsChange,
+  assertRelayChangeUnlocked,
+  assertRelayEnabledUnlocked,
+  type RelayLocks,
+  type RelaySettingsChange,
+} from "./relay-settings.js";
 import { resolveDaemonToolsFromMutableConfig } from "./tools-config.js";
 
 export type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
@@ -299,6 +307,10 @@ function isEqualValue(a: unknown, b: unknown): boolean {
 const RELOADABLE_PATHS = [
   "daemon.relay.enabled",
   "daemon.relay.requireProtectedSecurity",
+  "daemon.relay.endpoint",
+  "daemon.relay.publicEndpoint",
+  "daemon.relay.useTls",
+  "daemon.relay.publicUseTls",
   "daemon.mcp.enabled",
   "daemon.mcp.injectIntoAgents",
   "daemon.tools.enabled",
@@ -332,6 +344,10 @@ const RELOADABLE_PATHS = [
 const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.relay.enabled", "relay.enabled"],
   ["daemon.relay.requireProtectedSecurity", "relay.requireProtectedSecurity"],
+  ["daemon.relay.endpoint", "relay.endpoint"],
+  ["daemon.relay.publicEndpoint", "relay.publicEndpoint"],
+  ["daemon.relay.useTls", "relay.useTls"],
+  ["daemon.relay.publicUseTls", "relay.publicUseTls"],
   ["daemon.mcp.enabled", "mcp.enabled"],
   ["daemon.mcp.injectIntoAgents", "mcp.injectIntoAgents"],
   ["daemon.tools.enabled", "tools.enabled"],
@@ -371,6 +387,13 @@ const ALIASED_TOOL_RELOAD_PATHS = new Set<string>([
   "daemon.browserTools.enabled",
   "daemon.tools.enabled",
   "daemon.tools.groups.browser",
+]);
+
+// These follow another relay setting when unset, so they can change without anyone editing them.
+const INHERITED_RELAY_PATHS = new Set<string>([
+  "daemon.relay.publicEndpoint",
+  "daemon.relay.useTls",
+  "daemon.relay.publicUseTls",
 ]);
 
 function pathBelongsTo(path: string, owner: string): boolean {
@@ -603,6 +626,10 @@ function withNormalizedProvidersShownModels(
   );
 }
 
+type PersistedConfigEdit = (source: PersistedConfig) => PersistedConfig;
+
+type MutableRelayConfig = NonNullable<MutableDaemonConfig["relay"]>;
+
 export interface DaemonPasswordReloadOwner {
   reloadFromPersisted(persistedHash: string | undefined): { changed: boolean };
 }
@@ -615,7 +642,7 @@ export class DaemonConfigStore {
   private readonly changeListeners = new Set<ConfigListener>();
   private readonly applyListeners = new Set<ConfigApplyListener>();
   private readonly fieldChangeHandlers = new Map<string, Set<FieldChangeHandler>>();
-  private readonly relayEnabledMutable: boolean;
+  private readonly relayLocks: RelayLocks;
   private readonly reloadSource: DaemonConfigReloadSource | undefined;
   private readonly startupPersisted: PersistedConfig;
   private readonly speechOwner: SpeechSettingsOwner | undefined;
@@ -628,7 +655,7 @@ export class DaemonConfigStore {
     initial: MutableDaemonConfig,
     logger?: LoggerLike,
     options: {
-      relayEnabledMutable?: boolean;
+      relayLocks?: RelayLocks;
       reloadSource?: DaemonConfigReloadSource;
       startupPersisted?: PersistedConfig;
       speech?: SpeechSettingsOwner;
@@ -636,7 +663,7 @@ export class DaemonConfigStore {
   ) {
     this.paseoHome = paseoHome;
     this.logger = getLogger(logger);
-    this.relayEnabledMutable = options.relayEnabledMutable ?? true;
+    this.relayLocks = options.relayLocks ?? {};
     this.reloadSource = options.reloadSource;
     this.speechOwner = options.speech;
     this.startupPersisted = options.startupPersisted ?? loadPersistedConfig(paseoHome, this.logger);
@@ -678,25 +705,26 @@ export class DaemonConfigStore {
     return foldConfigProfiles({
       config: submittedPatch,
       // The provider graph this request will commit, so `extends` survives a partial edit.
-      providers: deepMerge(this.current.providers ?? {}, submittedPatch.providers ?? {}),
+      providers: applyMutableProviderConfigToOverrides(
+        this.current.providers,
+        submittedPatch.providers,
+      ),
       source: "client write",
       held: this.current.agentProfiles,
     });
   }
 
-  private async applySupportedPatch(
-    parsedPatch: SupportedMutableConfigPatch,
-  ): Promise<MutableDaemonConfig> {
-    if (parsedPatch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
-      throw new Error(
-        "Relay is controlled by a daemon launch override. Remove PASEO_RELAY_ENABLED or the relay CLI flag before changing it here.",
-      );
-    }
-    const { removeProviders = [], ...submittedPatch } = parsedPatch;
-    const patch = this.foldPatchProfiles(submittedPatch);
-    const { features: speechPatch, ...configPatch } = patch;
-    const removedProviders = Array.from(new Set(removeProviders));
+  private buildPatchedDaemonConfig(input: {
+    parsedPatch: SupportedMutableConfigPatch;
+    patch: SupportedMutableConfigPatch;
+    removedProviders: readonly string[];
+  }): MutableDaemonConfig {
+    const { parsedPatch, patch, removedProviders } = input;
+    const { features: speechPatch, providers: providersPatch, ...configPatch } = patch;
     const merged = deepMerge(this.current, configPatch);
+    if (providersPatch !== undefined) {
+      merged.providers = mergePatchedProviderOverrides(this.current.providers, providersPatch);
+    }
     merged.providers = withNormalizedProvidersShownModels(merged.providers);
     syncToolsConfigOnMerged(merged, this.current, patch);
     if (speechPatch !== undefined) Object.assign(merged, this.readPatchedSpeech(speechPatch));
@@ -712,6 +740,18 @@ export class DaemonConfigStore {
         ),
       ),
     );
+    assertPluginsDisableAllowed(next);
+    return next;
+  }
+
+  private async applySupportedPatch(
+    parsedPatch: SupportedMutableConfigPatch,
+  ): Promise<MutableDaemonConfig> {
+    if (parsedPatch.relay?.enabled !== undefined) assertRelayEnabledUnlocked(this.relayLocks);
+    const { removeProviders = [], ...submittedPatch } = parsedPatch;
+    const patch = this.foldPatchProfiles(submittedPatch);
+    const removedProviders = Array.from(new Set(removeProviders));
+    const next = this.buildPatchedDaemonConfig({ parsedPatch, patch, removedProviders });
 
     const configChanged = !isEqualValue(this.current, next);
 
@@ -723,27 +763,20 @@ export class DaemonConfigStore {
     if (
       !configChanged &&
       removedProviders.length === 0 &&
-      speechPatch === undefined &&
+      patch.features === undefined &&
       !profilesStaleOnDisk
     ) {
       return this.current;
     }
 
-    const { previous: persistedBeforePatch, knownNext } = await this.persistConfig(
-      patch,
-      removedProviders,
-    );
-    const speechChanged = this.speechPersistedChanged(this.lastKnownPersisted, knownNext);
-    if (configChanged) {
-      try {
-        this.applyReplacement(next, { removedProviders });
-      } catch (error) {
-        await savePersistedConfigAsync(this.paseoHome, persistedBeforePatch, this.logger);
-        throw error;
-      }
+    const knownBefore = this.lastKnownPersisted;
+    await this.commit(this.persistedPatch(patch, removedProviders), () => {
+      if (configChanged) this.applyReplacement(next, { removedProviders });
+      return true;
+    });
+    if (this.speechPersistedChanged(knownBefore, this.lastKnownPersisted)) {
+      this.speechOwner?.apply(this.lastKnownPersisted);
     }
-    this.lastKnownPersisted = knownNext;
-    if (speechChanged) this.speechOwner?.apply(knownNext);
 
     return this.current;
   }
@@ -760,7 +793,7 @@ export class DaemonConfigStore {
     if (!this.speechOwner) {
       throw new Error("Speech settings are unavailable for this daemon instance");
     }
-    return this.speechOwner.read(mergeSpeechSettingsPatch(this.lastKnownPersisted, speechPatch));
+    return this.speechOwner.read(this.speechOwner.merge(this.lastKnownPersisted, speechPatch));
   }
 
   private speechPersistedChanged(previous: PersistedConfig, next: PersistedConfig): boolean {
@@ -818,6 +851,40 @@ export class DaemonConfigStore {
     });
   }
 
+  /**
+   * Saves and applies a relay change as one queued step. `approve` sees the relay settings the
+   * daemon would run with, before the change is saved and again before it is applied. When it
+   * returns false nothing changes and this resolves to false.
+   */
+  public updateRelay(
+    change: RelaySettingsChange,
+    approve: (next: MutableRelayConfig) => boolean,
+  ): Promise<boolean> {
+    return this.enqueue(async () => {
+      assertRelayChangeUnlocked(change, this.relayLocks);
+      if (!this.reloadSource) {
+        throw new Error("Relay settings are unavailable for this daemon instance");
+      }
+      const edit: PersistedConfigEdit = (source) => ({
+        ...source,
+        daemon: {
+          ...source.daemon,
+          relay: applyRelaySettingsChange(source.daemon?.relay ?? {}, change),
+        },
+      });
+      const { mutable } = this.reloadSource.resolve(edit(this.lastKnownPersisted));
+      const relay = mutable.relay ?? { enabled: true };
+      const next = MutableDaemonConfigSchema.parse({ ...this.current, relay });
+      if (!approve(relay)) return false;
+      return this.commit(edit, () => {
+        // A client may have connected while the file was being written.
+        if (!approve(relay)) return false;
+        this.applyReplacement(next, { removedProviders: [] });
+        return true;
+      });
+    });
+  }
+
   public reload(): Promise<DaemonConfigReloadResult> {
     return this.enqueue(() => this.reloadPersisted());
   }
@@ -840,6 +907,7 @@ export class DaemonConfigStore {
       plugins: this.current.plugins,
       ...this.readSpeech(persisted),
     });
+    assertPluginsDisableAllowed(desired);
     const changedSinceLastApply = diffPaths(this.lastKnownPersisted, persisted);
     const overrideControlledPaths = compactOwnedPaths(
       changedSinceLastApply.filter((path) =>
@@ -852,7 +920,8 @@ export class DaemonConfigStore {
         return false;
       }
       if (
-        ALIASED_TOOL_RELOAD_PATHS.has(persistedPath) &&
+        (ALIASED_TOOL_RELOAD_PATHS.has(persistedPath) ||
+          INHERITED_RELAY_PATHS.has(persistedPath)) &&
         !changedSinceLastApply.some((path) => pathBelongsTo(path, persistedPath))
       ) {
         return false;
@@ -1022,6 +1091,30 @@ export class DaemonConfigStore {
     return result;
   }
 
+  /** MCP Server settings stay out of the mutable config: its own RPCs own them. */
+  public readMcpServer(): DaemonMcpServerConfig {
+    return this.lastKnownPersisted.daemon?.mcpServer ?? {};
+  }
+
+  /**
+   * Reads, changes, and saves the MCP Server settings as one queued step, so overlapping changes
+   * each apply to the result of the one before. A `change` that throws saves nothing.
+   */
+  public updateMcpServer(
+    change: (current: DaemonMcpServerConfig) => DaemonMcpServerConfig,
+  ): Promise<void> {
+    return this.enqueue(async () => {
+      const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+      const config = change(persisted.daemon?.mcpServer ?? {});
+      const withMcpServer = (source: PersistedConfig): PersistedConfig => ({
+        ...source,
+        daemon: { ...source.daemon, mcpServer: config },
+      });
+      await savePersistedConfigAsync(this.paseoHome, withMcpServer(persisted), this.logger);
+      this.lastKnownPersisted = withMcpServer(this.lastKnownPersisted);
+    });
+  }
+
   public readServicePorts(): Promise<NonNullable<PersistedConfig["worktrees"]>["servicePorts"]> {
     return this.enqueue(
       async () =>
@@ -1029,23 +1122,41 @@ export class DaemonConfigStore {
     );
   }
 
-  private async persistConfig(
+  /** The config.json edit that saves a client's patch. */
+  private persistedPatch(
     patch: Omit<SupportedMutableConfigPatch, "removeProviders">,
     removeProviders: readonly string[],
-  ): Promise<{ previous: PersistedConfig; knownNext: PersistedConfig }> {
-    const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
-    const merge = (source: PersistedConfig) =>
+  ): PersistedConfigEdit {
+    return (source) =>
       mergeMutablePatchIntoPersistedConfig({
         persisted: source,
         patch,
         removeProviders,
-        persistRelayEnabled: this.relayEnabledMutable,
+        persistRelayEnabled: this.relayLocks.enabled === undefined,
         pluginsBeforePatch: this.current.plugins ?? {},
+        mergeSpeech: this.speechOwner
+          ? (persistedSource, speechPatch) => this.speechOwner!.merge(persistedSource, speechPatch)
+          : undefined,
       });
-    const nextPersisted = merge(persisted);
-    const knownNext = merge(this.lastKnownPersisted);
+  }
+
+  /**
+   * Saves `edit` to config.json, then applies it. The file goes back to what it was when `apply`
+   * throws or returns false. Edits someone made to the file by hand stay pending until a reload.
+   */
+  private async commit(edit: PersistedConfigEdit, apply: () => boolean): Promise<boolean> {
+    const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+    const nextPersisted = edit(persisted);
+    const knownNext = edit(this.lastKnownPersisted);
     await savePersistedConfigAsync(this.paseoHome, nextPersisted, this.logger);
-    return { previous: persisted, knownNext };
+    let applied = false;
+    try {
+      applied = apply();
+    } finally {
+      if (!applied) await savePersistedConfigAsync(this.paseoHome, persisted, this.logger);
+    }
+    if (applied) this.lastKnownPersisted = knownNext;
+    return applied;
   }
 }
 
@@ -1076,12 +1187,20 @@ function mergeMutablePatchIntoPersistedConfig(params: {
   removeProviders: readonly string[];
   persistRelayEnabled: boolean;
   pluginsBeforePatch: PluginSources;
+  mergeSpeech?: (persisted: PersistedConfig, patch: SpeechSettingsPatch) => PersistedConfig;
 }): PersistedConfig {
-  const { persisted, patch, removeProviders, persistRelayEnabled, pluginsBeforePatch } = params;
+  const {
+    persisted,
+    patch,
+    removeProviders,
+    persistRelayEnabled,
+    pluginsBeforePatch,
+    mergeSpeech,
+  } = params;
   const daemon = mergeMutableDaemonPatch(persisted.daemon, patch, persistRelayEnabled);
   const agents = mergeMutableAgentPatch(persisted.agents, patch, removeProviders);
   const withSpeech = patch.features
-    ? mergeSpeechSettingsPatch(persisted, patch.features)
+    ? (mergeSpeech ?? mergeSpeechSettingsPatch)(persisted, patch.features)
     : persisted;
   return {
     ...withSpeech,
@@ -1101,6 +1220,24 @@ function mergeMutablePatchIntoPersistedConfig(params: {
 }
 
 type PluginSources = NonNullable<MutableDaemonConfig["plugins"]>;
+
+function enabledRequiredPluginIds(plugins: MutableDaemonConfig["plugins"]): string[] {
+  return Object.entries(plugins ?? {})
+    .filter(([, source]) => source.enabled !== false && source.required === true)
+    .map(([pluginId]) => pluginId)
+    .sort((left, right) => left.localeCompare(right));
+}
+
+function assertPluginsDisableAllowed(
+  config: Pick<MutableDaemonConfig, "pluginsEnabled" | "plugins">,
+): void {
+  if (config.pluginsEnabled === true) return;
+  const requiredIds = enabledRequiredPluginIds(config.plugins);
+  if (requiredIds.length === 0) return;
+  throw new Error(
+    `Cannot disable plugins while required plugins are enabled: ${requiredIds.join(", ")}. Clear their required flag or disable them first.`,
+  );
+}
 
 // The daemon never reloads plugin entries from config.json, so its copy can be stale. Writing only
 // the entries this patch changed keeps entries other writers put on disk until the next restart.
@@ -1233,4 +1370,24 @@ function restartRecoveryPatch(patch: SupportedMutableConfigPatch) {
     ...(patch.resumeOnStartup !== undefined ? { resumeOnStartup: patch.resumeOnStartup } : {}),
     ...(patch.resumePrompt !== undefined ? { resumePrompt: patch.resumePrompt } : {}),
   };
+}
+
+function mergePatchedProviderOverrides(
+  currentProviders: MutableDaemonConfig["providers"] | undefined,
+  providersPatch: NonNullable<SupportedMutableConfigPatch["providers"]>,
+): Record<string, ProviderOverride> {
+  const mergedProviders =
+    applyMutableProviderConfigToOverrides(currentProviders, providersPatch) ?? {};
+  // The wire patch is partial, so completeness rules apply to the merged entries. They are the
+  // same rules config.json is loaded with.
+  const patchedProviders: Record<string, ProviderOverride> = {};
+  for (const providerId of Object.keys(providersPatch)) {
+    const merged = mergedProviders[providerId];
+    if (merged) patchedProviders[providerId] = merged;
+  }
+  const validation = ProviderOverridesSchema.safeParse(patchedProviders);
+  if (!validation.success) {
+    throw new Error(validation.error.issues[0]?.message ?? "Invalid provider configuration.");
+  }
+  return mergedProviders;
 }

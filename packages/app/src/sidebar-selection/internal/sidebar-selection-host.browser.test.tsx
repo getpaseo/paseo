@@ -1,11 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, useCallback } from "react";
+import React, { act, useCallback, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { Pressable, Text } from "react-native";
+import { Dimensions, Pressable, Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarWorkspaceContextMenu } from "@/components/sidebar/sidebar-workspace-menu";
 import { ToastProvider, useToast } from "@/contexts/toast-context";
@@ -15,7 +15,6 @@ import { i18n } from "@/i18n/i18next";
 import { dispatchTopOverlayKeyDown } from "@/keyboard";
 import { ActionRegistryProvider, useActionHandler } from "@/actions";
 import { createCoreRegistries, type CoreRegistries } from "@/core-actions";
-import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import {
   registerSidebarVisibleWorkspaceKeysReader,
   SidebarSelectionHost,
@@ -24,7 +23,14 @@ import {
   useSidebarSelectionStore,
   useWorkspaceSelectionPress,
 } from "@/sidebar-selection";
-import { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, usePanelStore } from "@/stores/panel-store";
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  type LeftSidebarPresentation,
+} from "@/stores/panel-store";
+import { ShellLayoutProvider } from "@/shell-layout/provider";
+import type { ShellIntent } from "@/shell-layout/types";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useWorkspaceRowPress } from "../../../modules/paseo-press-feedback";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 
@@ -92,7 +98,14 @@ let archivedKeys: string[] = [];
 let disabledKeys = new Set<string>();
 const rowLongPressRefs = new Map<string, { current: boolean }>();
 
-function SelectableRowProbe({ entry }: { entry: SidebarWorkspaceEntry }) {
+let rowRenderCount = 0;
+
+const SelectableRowProbe = React.memo(function SelectableRowProbe({
+  entry,
+}: {
+  entry: SidebarWorkspaceEntry;
+}) {
+  rowRenderCount += 1;
   const isSelectionMode = useIsSidebarSelectionMode();
   const isBulkSelected = useIsWorkspaceBulkSelected(entry.workspaceKey);
   const handleNavigate = useCallback(() => {
@@ -101,11 +114,14 @@ function SelectableRowProbe({ entry }: { entry: SidebarWorkspaceEntry }) {
   const handleArchive = useCallback(() => {
     archivedKeys.push(entry.workspaceKey);
   }, [entry.workspaceKey]);
-  // The row's gesture state, wired the way sidebar rows wire it.
-  const interaction = useLongPressDragInteraction({ drag: noop, menuController: null });
-  rowLongPressRefs.set(entry.workspaceKey, interaction.didLongPressRef);
+  // The row's drag press guard, wired the way sidebar rows wire it.
+  const didDragRef = useRef(false);
+  const clearDidDrag = useCallback(() => {
+    didDragRef.current = false;
+  }, []);
+  rowLongPressRefs.set(entry.workspaceKey, didDragRef);
   const rowPress = useWorkspaceRowPress({
-    didLongPressRef: interaction.didLongPressRef,
+    didLongPressRef: didDragRef,
     onPress: handleNavigate,
     selected: false,
   });
@@ -113,7 +129,7 @@ function SelectableRowProbe({ entry }: { entry: SidebarWorkspaceEntry }) {
     workspaceKey: entry.workspaceKey,
     onNavigate: rowPress.onPress,
     onNavigatePressIn: rowPress.onPressIn,
-    onPressIn: interaction.handlePressIn,
+    onPressIn: clearDidDrag,
   });
   return (
     <SidebarWorkspaceContextMenu
@@ -142,10 +158,10 @@ function SelectableRowProbe({ entry }: { entry: SidebarWorkspaceEntry }) {
       </Pressable>
     </SidebarWorkspaceContextMenu>
   );
-}
+});
 
 /** The sidebar's toast region and selection host around the probe rows, as the list mounts them. */
-function SidebarProbe({
+const SidebarProbe = React.memo(function SidebarProbe({
   entries,
   entriesByKey,
 }: {
@@ -162,6 +178,38 @@ function SidebarProbe({
       </SidebarToastStage>
       <SidebarSelectionHost active workspaceEntriesByKey={entriesByKey} />
     </SidebarToastRegion>
+  );
+});
+
+let setHostSidebarPresentation: ((presentation: LeftSidebarPresentation) => void) | null = null;
+
+function intentForSidebarPresentation(presentation: LeftSidebarPresentation): ShellIntent {
+  return {
+    chromeEnabled: presentation !== "hidden",
+    focusMode: false,
+    leadingWantedDocked: presentation === "dock",
+    leadingPreferredWidth: DEFAULT_SIDEBAR_WIDTH,
+    trailingWantedOpen: false,
+    trailingPreferredWidth: 320,
+    trailingMinWidth: 240,
+    centerMinWidth: 0,
+    activeOverlay: presentation === "overlay" ? "leading" : "none",
+    floatingHeaderEligible: false,
+    hasTopLeftWindowControls: false,
+    leadingUsageItemShown: false,
+  };
+}
+
+function TestShellWrapper({ children }: { children: React.ReactNode }) {
+  const [presentation, setPresentation] = React.useState<LeftSidebarPresentation>("hidden");
+  setHostSidebarPresentation = setPresentation;
+  const intent = React.useMemo(() => intentForSidebarPresentation(presentation), [presentation]);
+  return (
+    <ViewportProvider>
+      <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+        {children}
+      </ShellLayoutProvider>
+    </ViewportProvider>
   );
 }
 
@@ -186,12 +234,14 @@ function mountHost(
       <QueryClientProvider client={queryClient}>
         <I18nextProvider i18n={i18n}>
           <SafeAreaProvider>
-            <ActionRegistryProvider actions={registries.actions} scopes={registries.scopes}>
-              <FallbackArchiveProbe />
-              <ToastProvider>
-                <SidebarProbe entries={entries} entriesByKey={entriesByKey} />
-              </ToastProvider>
-            </ActionRegistryProvider>
+            <TestShellWrapper>
+              <ActionRegistryProvider actions={registries.actions} scopes={registries.scopes}>
+                <FallbackArchiveProbe />
+                <ToastProvider>
+                  <SidebarProbe entries={entries} entriesByKey={entriesByKey} />
+                </ToastProvider>
+              </ActionRegistryProvider>
+            </TestShellWrapper>
           </SafeAreaProvider>
         </I18nextProvider>
       </QueryClientProvider>,
@@ -202,13 +252,14 @@ function mountHost(
 afterEach(() => {
   core = null;
   capturedSidebarToast = null;
+  setHostSidebarPresentation = null;
   fallbackArchiveCount = 0;
+  rowRenderCount = 0;
   navigatedKeys = [];
   archivedKeys = [];
   disabledKeys = new Set();
   rowLongPressRefs.clear();
   act(() => {
-    usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar: "hidden" });
     useSidebarSelectionStore.getState().exit();
   });
   releaseVisibleKeys?.();
@@ -397,7 +448,7 @@ function touchTap(element: HTMLElement) {
 
 function dockSidebar() {
   act(() => {
-    usePanelStore.getState().applyPanelLayout({ isCompact: false, leftSidebar: "dock" });
+    setHostSidebarPresentation?.("dock");
   });
 }
 
@@ -505,12 +556,44 @@ describe("sidebar workspace row presses on the docked sidebar", () => {
     expect(navigatedKeys).toEqual(["srv:a", "srv:a"]);
   });
 
+  it("does not rerender docked workspace rows on unrelated viewport height resizes and switches press behavior when narrowing below 600px", async () => {
+    await page.viewport(1280, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+    mountHost(["a"].map(makeEntry));
+    dockSidebar();
+
+    const rendersBeforeResize = rowRenderCount;
+    await page.viewport(1280, 920);
+    await expect.poll(() => Dimensions.get("window").height).toBe(920);
+    expect(rowRenderCount).toBe(rendersBeforeResize);
+
+    // Still docked after vertical resize: opens on mouse-down.
+    const dockedPress = mouse(row("a"));
+    act(() => dockedPress.down());
+    expect(navigatedKeys).toEqual(["srv:a"]);
+    act(() => dockedPress.up());
+    expect(navigatedKeys).toEqual(["srv:a"]);
+
+    // Narrowing below 600px switches leading to overlay: row waits for mouse-up.
+    navigatedKeys = [];
+    await page.viewport(480, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(480);
+    const compactPress = mouse(row("a"));
+    act(() => compactPress.down());
+    expect(navigatedKeys).toEqual([]);
+    act(() => compactPress.up());
+    expect(navigatedKeys).toEqual(["srv:a"]);
+
+    await page.viewport(1280, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+  });
+
   it("waits for mouse-up on the overlay sidebar and while the sidebar is hidden", () => {
     mountHost(["a"].map(makeEntry));
     for (const leftSidebar of ["overlay", "hidden"] as const) {
       navigatedKeys = [];
       act(() => {
-        usePanelStore.getState().applyPanelLayout({ isCompact: true, leftSidebar });
+        setHostSidebarPresentation?.(leftSidebar);
       });
       const press = mouse(row("a"));
       act(() => press.down());

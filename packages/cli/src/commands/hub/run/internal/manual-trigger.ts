@@ -2,19 +2,25 @@ import YAML from "yaml";
 import { z } from "zod";
 import type { HubTrigger } from "../../hub-client/index.js";
 
-const inputsSchema = z
-  .record(
-    z.string(),
-    z.object({
-      type: z.enum(["string", "number", "boolean"]),
-      required: z.boolean().optional(),
-      default: z.union([z.string(), z.number(), z.boolean()]).optional(),
-      choices: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
-    }),
-  )
-  .optional();
+const inputValueSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+const sendableChoiceSchema = z.union([z.string(), z.number(), z.boolean()]);
 
-const singleRunSchema = z.object({
+const rawInputSchema = z.object({
+  type: z.enum(["string", "number", "boolean"]),
+  required: z.boolean().optional(),
+  default: inputValueSchema.optional(),
+  choices: z.array(inputValueSchema).optional(),
+});
+
+const declaredInputSchema = rawInputSchema.extend({
+  name: z.string(),
+  choices: z.array(sendableChoiceSchema).optional(),
+});
+
+const inputsSchema = z.record(z.string(), rawInputSchema).optional();
+
+// Shared by `single_run`, `workflow_v2`, and forward-compatible trigger documents.
+const workflowDocumentSchema = z.object({
   on: z.record(z.string(), z.unknown()),
   inputs: inputsSchema,
 });
@@ -26,7 +32,7 @@ const legacyMultistepSchema = z.object({
   }),
 });
 
-export type DeclaredInput = NonNullable<z.infer<typeof inputsSchema>>[string] & { name: string };
+export type DeclaredInput = z.infer<typeof declaredInputSchema>;
 
 export interface ManualTrigger {
   name: string;
@@ -46,11 +52,23 @@ export function readManualTrigger(trigger: HubTrigger): ManualTrigger | null {
       name: trigger.name,
       enabled: trigger.enabled,
       manual,
-      inputs: Object.entries(inputs ?? {}).map(([name, input]) => Object.assign(input, { name })),
+      inputs: Object.entries(inputs ?? {}).map(([name, input]) => normalizeInput(name, input)),
     };
   } catch {
     return null;
   }
+}
+
+function normalizeInput(name: string, input: z.infer<typeof rawInputSchema>): DeclaredInput {
+  const { choices: rawChoices, ...rest } = input;
+  const choices = rawChoices?.filter(
+    (choice): choice is z.infer<typeof sendableChoiceSchema> => choice !== null,
+  );
+  return {
+    ...rest,
+    name,
+    ...(choices === undefined ? {} : { choices }),
+  };
 }
 
 export function isRunnable(trigger: ManualTrigger): boolean {
@@ -65,6 +83,6 @@ function readDocument(
     const { on, inputs } = legacyMultistepSchema.parse(document).legacy_multistep.trigger;
     return { manual: on === "manual.run", inputs };
   }
-  const { on, inputs } = singleRunSchema.parse(document);
+  const { on, inputs } = workflowDocumentSchema.parse(document);
   return { manual: Object.hasOwn(on, "manual.run"), inputs };
 }

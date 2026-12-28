@@ -94,6 +94,7 @@ const ClaudeProfileResponseSchema = z.object({
     uuid: z.string().min(1),
     organization_type: z.string().nullish(),
     rate_limit_tier: z.string().nullish(),
+    plan_display_name: z.string().nullish(),
   }),
 });
 
@@ -559,10 +560,18 @@ async function sessionRoutes(
   lookup: ClaudeCredentialLookup,
 ): Promise<UsageInput[]> {
   if (scope.provider === "claude") {
-    if (shouldSuppressLocalClaudeAuth(scope.env, scope.launch)) return [];
-    return [await claudeRoute(lookup)];
+    const claudeEnv = scope.launch ? { ...scope.env, ...scope.launch.env } : scope.env;
+    if (shouldSuppressLocalClaudeAuth(claudeEnv, scope.launch)) return [];
+    const claudeLookup = scope.launch
+      ? {
+          ...lookup,
+          env: claudeEnv,
+          home: claudeEnv.HOME || claudeEnv.USERPROFILE || lookup.home,
+        }
+      : lookup;
+    return [await claudeRoute(claudeLookup)];
   }
-  if (!scope.model?.startsWith("anthropic/")) return [];
+  if (scope.model && !scope.model.startsWith("anthropic/")) return [];
   if (scope.provider === "pi") return [{ route: { store: "pi", path: piAuthPath(lookup) } }];
   return [];
 }
@@ -966,10 +975,14 @@ async function readProfile(
     if (!response.ok) throw new Error(`Claude profile API returned ${response.status}`);
     const profile = ClaudeProfileResponseSchema.parse(await response.json());
     const account = profile.account;
-    const plan = buildClaudePlan(
-      subscriptionTypeFromOrganization(profile.organization.organization_type),
-      profile.organization.rate_limit_tier,
-    );
+    // Plans such as Ultra keep the organization_type and rate_limit_tier of the plan they build on
+    // (claude_max, default_claude_max_20x), so only plan_display_name names them correctly.
+    const plan =
+      profile.organization.plan_display_name?.trim() ||
+      buildClaudePlan(
+        subscriptionTypeFromOrganization(profile.organization.organization_type),
+        profile.organization.rate_limit_tier,
+      );
     return {
       key: `${account.uuid}.${profile.organization.uuid}`,
       ...(account.email ? { label: account.email } : {}),

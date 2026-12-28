@@ -4,7 +4,9 @@ import { useTranslation } from "react-i18next";
 import { View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { darkTheme, lightTheme, type Theme } from "@/styles/theme";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import type { Theme } from "@/styles/theme";
+import type { SystemThemePreview } from "./theme-catalog";
 import { useThemeOptions } from "./theme-options";
 
 const PREVIEW_ASPECT_RATIO = 16 / 9;
@@ -45,9 +47,9 @@ function ThemeTile({
   label: string;
   selected: boolean;
   onPress: () => void;
-  /** "system" follows the OS, so its preview shows both halves. */
-  previewTheme: Theme | "system";
+  previewTheme: Theme | SystemThemePreview;
 }) {
+  const isCompact = useIsCompactFormFactor();
   const accessibilityState = useMemo(() => ({ checked: selected }), [selected]);
   const tileStyle = useCallback(
     ({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
@@ -58,7 +60,7 @@ function ThemeTile({
     [selected],
   );
   return (
-    <View style={styles.cell}>
+    <View style={isCompact ? styles.cellCompact : styles.cellWide}>
       <PressHighlight
         style={tileStyle}
         onPress={onPress}
@@ -68,13 +70,13 @@ function ThemeTile({
         aria-checked={selected}
       >
         <View style={styles.previewFrame}>
-          {previewTheme === "system" ? (
-            <SystemThemePreview />
-          ) : (
+          {"colorScheme" in previewTheme ? (
             <ThemePreview theme={previewTheme} />
+          ) : (
+            <SplitThemePreview light={previewTheme.light} dark={previewTheme.dark} />
           )}
         </View>
-        <Text style={styles.label} numberOfLines={1}>
+        <Text style={styles.label} numberOfLines={2}>
           {label}
         </Text>
       </PressHighlight>
@@ -113,13 +115,13 @@ function ThemePreview({ theme }: { theme: Theme }) {
 }
 
 /** "System" follows the OS: light on the left half, dark on the right. */
-function SystemThemePreview() {
+function SplitThemePreview({ light, dark }: SystemThemePreview) {
   return (
     <View style={styles.preview}>
-      <ThemePreview theme={lightTheme} />
+      <ThemePreview theme={light} />
       <View style={styles.systemDarkHalf}>
         <View style={styles.systemDarkOffset}>
-          <ThemePreview theme={darkTheme} />
+          <ThemePreview theme={dark} />
         </View>
       </View>
     </View>
@@ -132,11 +134,15 @@ const styles = StyleSheet.create((theme) => ({
   grid: {
     flexDirection: "row",
     flexWrap: "wrap",
-    margin: -theme.spacing[3] / 2,
+    margin: -theme.spacing[2] / 2,
   },
-  cell: {
-    width: { xs: "50%", md: "25%" },
-    padding: theme.spacing[3] / 2,
+  cellCompact: {
+    width: "33.3333%",
+    padding: theme.spacing[2] / 2,
+  },
+  cellWide: {
+    width: "20%",
+    padding: theme.spacing[2] / 2,
   },
   tile: {
     padding: theme.spacing[1],
@@ -169,24 +175,24 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
   },
   previewSidebar: {
-    width: 36,
-    paddingHorizontal: 6,
-    paddingVertical: 8,
-    gap: 5,
+    width: 24,
+    paddingHorizontal: 4,
+    paddingVertical: 5,
+    gap: 3,
   },
   previewMain: {
     flex: 1,
-    padding: 8,
-    gap: 5,
+    padding: 5,
+    gap: 3,
   },
   previewLine: {
-    height: 4,
-    borderRadius: 2,
+    height: 3,
+    borderRadius: 1.5,
     opacity: 0.6,
   },
   previewTitle: {
     width: "55%",
-    height: 5,
+    height: 4,
     borderRadius: 2,
   },
   sidebarLineWide: { width: "100%" },
@@ -198,8 +204,8 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: "auto",
     alignSelf: "flex-end",
     width: "45%",
-    height: 10,
-    borderRadius: 5,
+    height: 7,
+    borderRadius: 3.5,
   },
   systemDarkHalf: {
     position: "absolute",

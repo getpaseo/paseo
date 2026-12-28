@@ -86,7 +86,8 @@ interface CachedRead<T> {
 /**
  * Calls provider installation callbacks for every provider, built-in or plugin, through
  * `AgentClient.installation`. Owns deadlines, in-flight sharing and result caching. Results are
- * keyed by client, so a provider configuration change, which replaces the client, starts fresh.
+ * keyed by client, so a provider configuration change, which replaces the client, starts fresh. A
+ * credential change keeps the client, so its owner calls `forget`.
  * An update check first reads the inspection and passes its version to the provider, so the
  * installed version never waits on an update check.
  */
@@ -173,6 +174,12 @@ export class ProviderInstallations {
       run: (context) => checkForUpdates.call(installation, { ...context, installedVersion }),
       failed: (message) => ({ status: "error" as const, message }),
     });
+  }
+
+  /** Drops what was read through this client, so the next read asks the provider again. */
+  forget(client: AgentClient): void {
+    this.inspections.delete(client);
+    this.updateChecks.delete(client);
   }
 
   /**
@@ -300,8 +307,7 @@ export class ProviderInstallations {
     }
     if (result.status === "succeeded") {
       // The installed version and update state are now stale; read them again on next request.
-      this.inspections.delete(client);
-      this.updateChecks.delete(client);
+      this.forget(client);
     }
     operation.settle(result, this.timestamp());
     if (result.status === "succeeded" && this.refreshProvider) {

@@ -10,13 +10,16 @@ import {
   type TerminalActivityTransition,
   type TerminalSession,
 } from "./terminal.js";
+import { createTerminalId } from "@getpaseo/protocol/terminal-id";
+import { TerminalIdInUseError } from "./terminal-id-in-use-error.js";
 import { type CaptureTerminalLinesResult } from "./terminal-capture.js";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { resolve, sep } from "node:path";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
+import type { DaemonCaller } from "../server/authorization/index.js";
 
 export interface TerminalListItem {
   id: string;
@@ -63,6 +66,7 @@ export type TerminalWorkspaceContributionChangedListener = (
 export interface TerminalOrigin {
   source: "client" | "agent" | "script" | "worktree";
   input?: string;
+  caller?: DaemonCaller;
 }
 
 export interface TerminalManager {
@@ -99,7 +103,7 @@ export interface TerminalManager {
     options: TerminalReplayOptions | undefined,
     sink: TerminalReplaySink,
   ): Promise<TerminalReplayMetadata | null>;
-  setTerminalTitle(id: string, title: string): boolean;
+  setTerminalTitle(id: string, title: string): Promise<boolean>;
   setTerminalActivity(id: string, state: TerminalActivityState): Promise<boolean>;
   clearTerminalAttention(id: string): Promise<boolean>;
   killTerminal(id: string): void;
@@ -221,6 +225,16 @@ export function createTerminalManager(
     }
 
     return bestMatchRoot ? defaultEnvByRootCwd.get(bestMatchRoot) : undefined;
+  }
+
+  // A token is held from the start of a creation until the terminal is removed, so this also
+  // sees a creation still in flight.
+  function resolveNewTerminalId(requestedId: string | undefined): string {
+    const terminalId = requestedId ?? createTerminalId();
+    if (terminalActivityTokenById.has(terminalId)) {
+      throw new TerminalIdInUseError();
+    }
+    return terminalId;
   }
 
   function registerSession(session: LocalTerminalSession): LocalTerminalSession {
@@ -369,7 +383,7 @@ export function createTerminalManager(
       const inheritedEnv = resolveDefaultEnvForCwd(options.cwd);
       const mergedEnv =
         inheritedEnv || options.env ? { ...inheritedEnv, ...options.env } : undefined;
-      const terminalId = options.id ?? randomUUID();
+      const terminalId = resolveNewTerminalId(options.id);
       const activityToken = options.activityToken ?? createActivityToken();
       const terminalActivityUrl =
         options.activityUrl === undefined
@@ -446,7 +460,7 @@ export function createTerminalManager(
       return session ? replayTerminal(session, options, sink) : null;
     },
 
-    setTerminalTitle(id: string, title: string): boolean {
+    async setTerminalTitle(id: string, title: string): Promise<boolean> {
       const session = terminalsById.get(id);
       if (!session) {
         return false;
