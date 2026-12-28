@@ -1149,7 +1149,6 @@
         "packages/app/src/desktop/components/integrations-section.tsx",
         "packages/app/src/desktop/components/pair-device-section.tsx",
         "packages/app/src/desktop/updates/update-callout-source.tsx",
-        "packages/app/src/git/actions-split-button.tsx",
         "packages/app/src/hooks/use-web-scrollbar-style.web.ts",
         "packages/app/src/screens/new-workspace-screen.tsx",
         "packages/app/src/screens/open-project-screen.tsx",

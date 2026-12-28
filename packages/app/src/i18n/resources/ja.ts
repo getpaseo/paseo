@@ -1043,6 +1043,7 @@ export const ja: TranslationResources = {
       actions: {
         moreOptions: "その他のオプション",
         moreActions: "その他のアクション",
+        gitActions: "Git 操作",
         commit: {
           label: "コミット",
           pending: "コミット中...",
@@ -1230,9 +1231,20 @@ export const ja: TranslationResources = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        upToDate: "最新",
+        notPublished: "未公開",
+        upstreamGone: "上流ブランチなし",
+        detached: "デタッチ状態",
+        signInFailed: "サインインに失敗",
+        fetchFailed: "フェッチに失敗",
+        fetchedAgo: "フェッチ: {{time}}",
+        lastFetched: "最終フェッチ: {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "ベースブランチ",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "変更タブを開く",
         openDiffTab: "差分タブを開く",
@@ -1248,7 +1260,6 @@ export const ja: TranslationResources = {
         split: "左右比較",
         switchToUnified: "ユニファイド差分に切り替え",
         switchToSplit: "左右比較差分に切り替え",
-        options: "差分オプション",
         inlineDiff: "インライン差分",
         hideWhitespace: "空白を非表示",
         showWhitespace: "空白を表示",
@@ -1270,7 +1281,8 @@ export const ja: TranslationResources = {
         all: "すべての変更",
         uncommitted: "未コミット",
         committed: "コミット済み",
-        branchUnknown: "不明",
+        conflicts_one: "{{count}} 件の競合",
+        conflicts_other: "{{count}} 件の競合",
         base: "ベース",
         newFile: "新規",
         deletedFile: "削除済み",
@@ -1361,6 +1373,11 @@ export const ja: TranslationResources = {
           noActivity: "まだアクティビティはありません",
         },
         approvals: "{{given}} / {{required}} 承認",
+        readyToMerge: "マージ可能",
+        mergeConflicts: {
+          title: "マージの競合",
+          hint: "{{baseRef}} から更新して解決してください",
+        },
         accessibility: {
           pullRequest: "プルリクエスト#{{number}}",
           pullRequest_mr: "マージリクエスト !{{number}}",
@@ -2004,6 +2021,8 @@ export const ja: TranslationResources = {
     failedToLoad: "ブランチを読み込めませんでした。選択画面を開き直してお試しください。",
     triggerTooltip: "ワークスペースのブランチを切り替え",
     currentBranch: "現在のブランチ: {{branchName}}。押してブランチを切り替えてください。",
+    detachedHead: "{{commit}} でデタッチ状態です。押してブランチを切り替えます。",
+    unknown: "不明なブランチ",
     placeholder: "ブランチを切り替え...",
     searchPlaceholder: "ブランチをフィルタ...",
     empty: "ブランチが見つかりません。",

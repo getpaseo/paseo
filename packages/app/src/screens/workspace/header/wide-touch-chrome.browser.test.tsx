@@ -296,7 +296,7 @@ describe("Wide touch top rows and workspace accessory collapse", () => {
     expect(document.querySelector('[data-testid="workspace-header-scripts"]')).not.toBeNull();
   });
 
-  it("keeps 32pt accessories inline on iPad landscape (890pt), folds on iPad portrait (514pt), and folds multi-plugin rows so title keeps >= 140pt", async () => {
+  it("keeps 32pt accessories inline on iPad landscape (890pt) and portrait (514pt), and folds multi-plugin rows so title keeps >= 140pt", async () => {
     const dockedIntent = makeIntent({ leadingWantedDocked: true });
     renderInShell(makeViewport(1210, 834, IPAD_INSETS), dockedIntent, TOUCH, HEADER_NODE, 890);
     expect(Number(byId("solved-header-height")!.textContent)).toBe(82);
@@ -307,8 +307,9 @@ describe("Wide touch top rows and workspace accessory collapse", () => {
 
     renderInShell(makeViewport(834, 1210, IPAD_INSETS), dockedIntent, TOUCH, HEADER_NODE, 514);
     expect(byId("header-sidebar-pill")).toBeNull();
-    expect(byId("workspace-header-accessories")).toBeNull();
+    expect(byId("workspace-header-accessories")).not.toBeNull();
     expect(byId("workspace-header-trailing-capsule")).not.toBeNull();
+    expect(box("workspace-header-title").width).toBeGreaterThanOrEqual(140);
 
     // 3 workspace plugin header buttons on a 650pt center (window >= 1100pt) fold into ⋯ instead of squeezing the title below 140pt.
     await page.viewport(1100, 834);

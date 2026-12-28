@@ -296,6 +296,8 @@ function useSheetSpaceKeyProps(
 
 export interface MenuItemProps {
   description?: string;
+  /** `warning` for a description that reports something wrong with the row's subject. */
+  descriptionTone?: "muted" | "warning";
   onSelect?: () => void;
   disabled?: boolean;
   muted?: boolean;
@@ -358,9 +360,27 @@ export function MenuCheckboxItem({
   );
 }
 
+function MenuRowDescription({
+  text,
+  tone,
+}: {
+  text: string;
+  tone: NonNullable<MenuItemProps["descriptionTone"]>;
+}): ReactElement {
+  return (
+    <Text
+      numberOfLines={2}
+      style={[styles.itemDescription, tone === "warning" ? styles.itemDescriptionWarning : null]}
+    >
+      {text}
+    </Text>
+  );
+}
+
 function MenuRow({
   children,
   description,
+  descriptionTone = "muted",
   onSelect,
   disabled,
   muted = false,
@@ -474,9 +494,7 @@ function MenuRow({
             {label}
           </Text>
           {description && !isPending && !isSuccess ? (
-            <Text numberOfLines={2} style={styles.itemDescription}>
-              {description}
-            </Text>
+            <MenuRowDescription text={description} tone={descriptionTone} />
           ) : null}
         </View>
       )}
@@ -645,6 +663,9 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: 2,
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
+  },
+  itemDescriptionWarning: {
+    color: theme.colors.statusWarning,
   },
   checkSlot: {
     width: 16,

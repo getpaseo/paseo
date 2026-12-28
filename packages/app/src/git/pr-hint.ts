@@ -18,6 +18,7 @@ export interface PrHintCheck extends PresentableCheck {
 }
 
 interface PrStatusLike {
+  number?: number;
   url: string;
   state: string;
   isMerged: boolean;
@@ -42,6 +43,16 @@ function parsePullRequestNumber(url: string): number | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The wire carries the number directly, so prefer it. A daemon that leaves it out still sends the
+ * page URL, which names it unless the forge's URLs are noncanonical.
+ */
+export function readPullRequestNumber(
+  pullRequest: Pick<PrStatusLike, "number" | "url">,
+): number | null {
+  return pullRequest.number ?? parsePullRequestNumber(pullRequest.url);
 }
 
 export function selectPrHintFromStatus(

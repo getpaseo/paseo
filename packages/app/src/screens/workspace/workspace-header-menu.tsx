@@ -27,7 +27,6 @@ import {
   useIconButtonChromeScope,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
-import { useWorkspaceGitMenuPage } from "@/git/workspace-actions";
 import { useVerticalBarOverflow } from "@/window-layout";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import { useWorkspaceOpenInEditorMenuPage } from "@/workspace/open-in-editor/button";
@@ -263,10 +262,6 @@ function WorkspaceHeaderMenuCollapsedDesktop({
 }: Omit<WorkspaceHeaderMenuDesktopProps, "collapsedAccessories"> & {
   collapsedAccessories: WorkspaceHeaderCollapsedAccessories;
 }) {
-  const gitMenu = useWorkspaceGitMenuPage({
-    serverId: workspace.serverId,
-    cwd: collapsedAccessories.cwd,
-  });
   const openInEditorMenu = useWorkspaceOpenInEditorMenuPage({
     serverId: workspace.serverId,
     cwd: collapsedAccessories.cwd,
@@ -276,18 +271,14 @@ function WorkspaceHeaderMenuCollapsedDesktop({
   const scriptsMenu = useWorkspaceScriptsMenuPages(collapsedAccessories.scripts);
   const pluginMenu = usePluginWorkspaceMenu(workspace.serverId, workspace.workspaceId);
   const extraPages = useMemo(
-    () => [...gitMenu.pages, ...scriptsMenu.pages, ...pluginMenu.pages, ...openInEditorMenu.pages],
-    [gitMenu.pages, openInEditorMenu.pages, pluginMenu.pages, scriptsMenu.pages],
+    () => [...scriptsMenu.pages, ...pluginMenu.pages, ...openInEditorMenu.pages],
+    [openInEditorMenu.pages, pluginMenu.pages, scriptsMenu.pages],
   );
   const hasAny = Boolean(
-    gitMenu.trigger ||
-    openInEditorMenu.trigger ||
-    scriptsMenu.trigger ||
-    pluginMenu.rows.length > 0,
+    openInEditorMenu.trigger || scriptsMenu.trigger || pluginMenu.rows.length > 0,
   );
   const extraItems = hasAny ? (
     <>
-      {gitMenu.trigger}
       {scriptsMenu.trigger}
       {pluginMenu.rows}
       {openInEditorMenu.trigger}
