@@ -402,18 +402,36 @@ describe("starting the built-in daemon", () => {
     mocks.createNodeEntrypointInvocation.mockReset();
   });
 
-  afterEach(() => {
-    const spawnedPidPath = path.join(home, "spawned.pid");
-    if (existsSync(spawnedPidPath)) {
-      process.kill(Number(readFileSync(spawnedPidPath, "utf8")), "SIGKILL");
-    }
+  afterEach(async () => {
     if (originalPaseoHome === undefined) {
       delete process.env.PASEO_HOME;
     } else {
       process.env.PASEO_HOME = originalPaseoHome;
     }
+    await killFakeSupervisor();
     rmSync(fixtureRoot, { recursive: true, force: true });
   });
+
+  // The fake records its PID before anything else, so cleanup finds it even when a start fails.
+  // Windows cannot remove its directory until it has exited.
+  async function killFakeSupervisor(): Promise<void> {
+    const pidPath = path.join(home, "spawned.pid");
+    if (!existsSync(pidPath)) return;
+    const pid = Number(readFileSync(pidPath, "utf8"));
+    while (isAlive(pid)) {
+      process.kill(pid, "SIGKILL");
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
+  function isAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   // Stands in for the supervisor: publishes a ready paseo.pid and keeps running.
   function useFakeSupervisor(input: { lockPid?: number } = {}): void {
