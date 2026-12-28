@@ -158,6 +158,12 @@ export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
 }
 
+/** Only streamHistory supplies this evidence. It never belongs to a stored timeline row. */
+export interface HistoryReply {
+  messageId: string;
+  status: "completed" | "unsuccessful" | "non_final";
+}
+
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
@@ -212,6 +218,7 @@ export type AgentStreamEvent =
   | {
       type: "timeline";
       item: AgentTimelineItem;
+      historyReply?: HistoryReply;
       provider: AgentProvider;
       turnId?: string;
       timestamp?: string;

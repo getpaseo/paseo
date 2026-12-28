@@ -265,7 +265,6 @@ function WorkspaceHeaderMenuCollapsedDesktop({
 }) {
   const gitMenu = useWorkspaceGitMenuPage({
     serverId: workspace.serverId,
-    workspaceId: workspace.workspaceId,
     cwd: collapsedAccessories.cwd,
   });
   const openInEditorMenu = useWorkspaceOpenInEditorMenuPage({

@@ -310,6 +310,8 @@ export default defineConfig({
       // Native only, and faked by the one test that loads the native text input. Bundling it fails
       // on its imports of React Native internals.
       "@mattermost/react-native-paste-input",
+      // GPUI-only package installed under packages/app/gpui, not app node_modules.
+      "@react-native-gpui/core/desktop",
       "react-native-enriched-markdown",
       "react-native-reanimated",
       "react-native-gesture-handler",

@@ -156,6 +156,8 @@ export interface WorkspaceCommandCenterSource {
     canPin: boolean;
     /** The workspace has setup commands or a setup error — same gate as the header menu. */
     canShowSetup: boolean;
+    /** The workspace is loaded and no archive of it is under way. */
+    canArchive: boolean;
   };
   activeTabKind: WorkspaceTabTarget["kind"] | null;
   activeTabIndex: number;
@@ -170,8 +172,6 @@ export interface WorkspaceCommandCenterSource {
   labelCatalog: readonly WorkspaceCommandCenterLabelChoice[] | null;
   dispatch(actionId: string): void;
   runGitAction(action: GitAction): void;
-  /** Null while the workspace cannot be archived. A Git workspace archives through `gitActions`. */
-  archiveWorkspace: (() => void) | null;
   copyPath(): void;
   copyBranchName(): void;
   toggleLabel(name: string, assigned: boolean): void | Promise<void>;
@@ -196,10 +196,7 @@ function buildGitContribution(
       title: action.label,
       sectionTitle: source.labels.section,
       icon: source.icons.git?.(action),
-      shortcutKeys:
-        action.id === "archive-workspace"
-          ? source.shortcutKeys("paseo.workspace.archive")
-          : undefined,
+      shortcutKeys: action.commandId ? source.shortcutKeys(action.commandId) : undefined,
     },
   };
 }
@@ -638,19 +635,15 @@ export function buildWorkspaceCommandCenterContributions(
     contributions.push(buildGitContribution(source, action, 100 + index, "query"));
   }
 
-  // A Git workspace lists archive among its Git actions; any other workspace archives here.
-  if (!source.capabilities.isGit && source.archiveWorkspace) {
+  if (source.capabilities.canArchive) {
     contributions.push(
-      buildWorkspaceCallback({
-        source,
+      buildQueryAction(source, {
         id: "workspace:archive",
         rank: 100,
         title: source.labels.archiveWorkspace,
         keywords: ["archive", "workspace"],
         icon: source.icons.archiveWorkspace,
-        shortcutKeys: source.shortcutKeys("paseo.workspace.archive"),
-        run: source.archiveWorkspace,
-        visibility: "query",
+        actionId: "paseo.workspace.archive",
       }),
     );
   }

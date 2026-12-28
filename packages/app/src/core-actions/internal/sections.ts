@@ -1,3 +1,4 @@
+import { GIT_COMMANDS } from "@/git/commands";
 import { visibleBindingsFor, type DisplayPlatform, type EffectiveKeybinding } from "@/keyboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { chordStringToShortcutKeys } from "@/keyboard/shortcut-string";
@@ -69,6 +70,11 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
       { actionId: "paseo.workspace.archive", labelKey: "settings.shortcuts.help.archiveWorkspace" },
       { actionId: "paseo.workspace.archive.undo", labelKey: "Undo archive workspace" },
     ],
+  },
+  {
+    id: "git",
+    titleKey: "settings.shortcuts.sections.git",
+    rows: GIT_COMMANDS.map(({ id, labelKey }) => ({ actionId: id, labelKey })),
   },
   {
     id: "tabs-panes",

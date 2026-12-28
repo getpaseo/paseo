@@ -46,6 +46,7 @@ Stored at `$PASEO_HOME/config.json` (`~/.paseo/config.json` by default). The dae
 | `daemon.autoArchiveAfterMerge`             | `boolean`            | `false`                                      | Automatically archive safe worktree workspaces after their branch is merged.                                                                                  |
 | `daemon.enableTerminalAgentHooks`          | `boolean`            | `false`                                      | Install and report terminal agent activity hooks for supported providers.                                                                                     |
 | `daemon.appendSystemPrompt`                | `string`             | `""`                                         | Extra text appended to the system prompt of launched agents.                                                                                                  |
+| `daemon.defaultSystemPrompt`               | `boolean`            | `false`                                      | Append Paseo's built-in prompt, which tells interactive agents they run in Paseo and which tools are on.                                                      |
 | `daemon.terminalProfiles`                  | `TerminalProfile[]`  | Built-in defaults                            | Named terminal launch commands. Each item accepts `{ id, name, command, args?, icon? }`. An explicit `[]` removes built-in defaults.                          |
 | `daemon.agentProfiles`                     | `AgentProfile[]`     | —                                            | Named agent launch bundles. Each item accepts `{ id, name, provider, icon?, color?, model?, modeId?, thinkingOptionId?, options?, systemPrompt?, notes? }`.   |
 | `daemon.cors.allowedOrigins`               | `string[]`           | `["https://app.paseo.sh"]`                   | Allowed CORS origins for browser requests.                                                                                                                    |
@@ -131,6 +132,7 @@ Running `paseo reload` (or `paseo daemon config set`) validates the entire `conf
 - `daemon.autoArchiveAfterMerge`
 - `daemon.enableTerminalAgentHooks`
 - `daemon.appendSystemPrompt`
+- `daemon.defaultSystemPrompt`
 - `daemon.hostnames`, `daemon.cors.allowedOrigins`, and `daemon.trustedProxies`
 - `daemon.agentProfiles` and `daemon.terminalProfiles`
 - `agents.providers`

@@ -246,7 +246,11 @@ describe("rendered fences in a streaming message", () => {
     { streaming }: { streaming: boolean },
   ): string[] {
     const mountedIn = (part: StreamingMarkdownPart, source: string, partStreams: boolean) =>
-      splitCodeFences(source, { registry, streaming: partStreams })
+      splitCodeFences(source, {
+        registry,
+        streaming: partStreams,
+        messagePhase: streaming ? "streaming" : "complete",
+      })
         .filter((segment) => segment.kind === "fence")
         .map((segment) => {
           expect(part.holdsFence, `${segment.key} of ${part.key}`).toBe(true);

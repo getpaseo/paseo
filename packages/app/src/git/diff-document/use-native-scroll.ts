@@ -34,6 +34,8 @@ export interface NativeDiffScroll {
   readDrawnTop: () => number;
   /** The line at the top of the laid-out diff, to hold still through the next layout. */
   captureAnchor: () => DiffScrollAnchor | null;
+  /** The offset `layOut` would draw a diff at, so the lines there can be readied first. */
+  offsetFor: (model: DiffDocumentModel) => number;
   /** Call in the commit that lays a diff out. Restores the saved offset, then keeps its line still. */
   layOut: (next: DiffLayout) => void;
   scrollTo: (offset: number) => void;
@@ -71,15 +73,18 @@ export function useNativeScroll({
     [request, scrollTop],
   );
 
-  const sendRequest = useCallback(() => {
-    const pending = request.get();
-    const layout = layoutRef.current;
-    if (!pending || pending.sent || !layout) return;
-    const reachable = mountedHeightRef.current - layout.viewportHeight;
-    if (pending.offset > reachable + NATIVE_ROUNDING) return;
-    request.set({ offset: pending.offset, sent: true });
-    scrollRef.current?.scrollTo({ y: pending.offset, animated: false });
-  }, [request, scrollRef]);
+  const canReach = useCallback((offset: number) => {
+    const viewportHeight = layoutRef.current?.viewportHeight ?? 0;
+    return offset <= mountedHeightRef.current - viewportHeight + NATIVE_ROUNDING;
+  }, []);
+
+  const sendRequest = useCallback(
+    (offset: number) => {
+      request.set({ offset, sent: true });
+      scrollRef.current?.scrollTo({ y: offset, animated: false });
+    },
+    [request, scrollRef],
+  );
 
   const scrollTo = useCallback(
     (offset: number) => {
@@ -95,22 +100,34 @@ export function useNativeScroll({
         request.set(null);
         return;
       }
-      request.set({ offset: target, sent: false });
-      sendRequest();
+      // Decides from the target, as a shared value reads back its old value until the UI thread runs.
+      if (canReach(target)) sendRequest(target);
+      else request.set({ offset: target, sent: false });
     },
-    [request, scrollTop, sendRequest],
+    [canReach, request, scrollTop, sendRequest],
+  );
+
+  const offsetFor = useCallback(
+    (model: DiffDocumentModel) => {
+      const previous = layoutRef.current?.model;
+      const top = readDrawnTop();
+      return previous ? resolveRelayoutScrollTop(previous, model, top) : top;
+    },
+    [readDrawnTop],
   );
 
   const layOut = useCallback(
     (next: DiffLayout) => {
       if (next.model.height === 0) return;
-      const previous = layoutRef.current?.model;
+      if (layoutRef.current?.model === next.model) {
+        layoutRef.current = next;
+        return;
+      }
+      const offset = offsetFor(next.model);
       layoutRef.current = next;
-      if (previous === next.model) return;
-      const top = readDrawnTop();
-      scrollTo(previous ? resolveRelayoutScrollTop(previous, next.model, top) : top);
+      scrollTo(offset);
     },
-    [readDrawnTop, scrollTo],
+    [offsetFor, scrollTo],
   );
 
   const captureAnchor = useCallback(() => {
@@ -126,10 +143,11 @@ export function useNativeScroll({
       mountFrameRef.current = requestAnimationFrame(() => {
         mountFrameRef.current = null;
         mountedHeightRef.current = height;
-        sendRequest();
+        const pending = request.get();
+        if (pending && !pending.sent && canReach(pending.offset)) sendRequest(pending.offset);
       });
     },
-    [sendRequest],
+    [canReach, request, sendRequest],
   );
   useEffect(
     () => () => {
@@ -165,6 +183,7 @@ export function useNativeScroll({
     drawnTop,
     readDrawnTop,
     captureAnchor,
+    offsetFor,
     layOut,
     scrollTo,
     onScroll,

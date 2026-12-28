@@ -61,7 +61,7 @@ function warnRenderFailed(error: unknown, componentStack: string | null | undefi
 /** A plugin's element under its installation. If it throws, the fence is a code block again. */
 function PluginCodeBlock({
   plugin,
-  fence: { code, language, phase },
+  fence: { code, language, phase, closed, messagePhase },
   children,
 }: {
   plugin: InstalledPlugin;
@@ -74,7 +74,7 @@ function PluginCodeBlock({
   );
   return (
     <RenderErrorBoundary
-      resetKeys={[plugin.lifetime, code, language, phase]}
+      resetKeys={[plugin.lifetime, code, language, phase, closed, messagePhase]}
       onError={warnRenderFailed}
       renderError={renderCodeBlock}
     >

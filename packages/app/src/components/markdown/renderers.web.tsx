@@ -35,9 +35,9 @@ import { FencedCodeBlock, useRenderedCodeFence } from "./fence";
 import { isRecognizedLink, markdownLinkSource } from "./source";
 import { WebBlockquote } from "./quote-block.web";
 
-function WebCodeBlock({ code, language, endsDocument }: CodeBlockRendererProps) {
-  const rendered = useRenderedCodeFence({ code, language, endsDocument });
-  return rendered ?? <FencedCodeBlock code={code} language={language} />;
+function WebCodeBlock(block: CodeBlockRendererProps) {
+  const rendered = useRenderedCodeFence(block);
+  return rendered ?? <FencedCodeBlock code={block.code} language={block.language} />;
 }
 
 // The library styles links inline, so a stylesheet :hover rule cannot underline them.

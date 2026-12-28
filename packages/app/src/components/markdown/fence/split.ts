@@ -1,9 +1,10 @@
-import { fromMarkdown } from "mdast-util-from-markdown";
 import { decodeString } from "micromark-util-decode-string";
-import type { Code, Definition, Root, RootContent } from "mdast";
+import type { Code, Definition, RootContent } from "mdast";
 import type { ReactElement } from "react";
+import type { MarkdownPhase } from "@/hooks/use-revealed-text";
 import { endsInOpenFence } from "../streaming-stabilize";
 import { markdownAfterFence, type CutFence, type FenceContainer } from "./after-fence";
+import { parseFences } from "./closing-lines";
 import { codeFencePhase, normalizeLanguage, type CodeFenceRegistry } from "./registry";
 
 export type CodeFenceSegment =
@@ -44,12 +45,17 @@ function isContainer(node: RootContent): node is FenceContainer {
  */
 export function splitCodeFences(
   markdown: string,
-  { registry, streaming }: { registry: CodeFenceRegistry; streaming: boolean },
-  parse: (source: string) => Root = fromMarkdown,
+  {
+    registry,
+    streaming,
+    messagePhase,
+  }: { registry: CodeFenceRegistry; streaming: boolean; messagePhase: MarkdownPhase },
+  parse: typeof parseFences = parseFences,
 ): CodeFenceSegment[] {
   const whole: CodeFenceSegment[] = [{ kind: "markdown", key: "markdown:start", source: markdown }];
   if (!opensFenceIn(markdown, registry.languages())) return whole;
 
+  const { tree, closingLines } = parse(markdown);
   const segments: CodeFenceSegment[] = [];
   const definitions = new Map<string, Definition>();
   const inOpenFence = streaming && endsInOpenFence(markdown);
@@ -62,7 +68,7 @@ export function splitCodeFences(
 
   function pushMarkdown(end: number): void {
     const source = previousCut
-      ? markdownAfterFence(markdown, previousCut, end)
+      ? markdownAfterFence(markdown, previousCut, end, closingLines)
       : markdown.slice(0, end);
     if (source.trim())
       segments.push({ kind: "markdown", key: `markdown:${previousFence}`, source });
@@ -84,6 +90,8 @@ export function splitCodeFences(
         inOpenFence,
         endsDocument: node.position!.end.offset! >= contentEnd,
       }),
+      closed: closingLines.get(node) === true,
+      messagePhase,
     });
     if (!element) return;
     pushMarkdown(endBefore(markdown, node));
@@ -92,7 +100,7 @@ export function splitCodeFences(
     previousCut = { node, containers };
   }
 
-  parse(markdown).children.forEach((node) => visit(node, []));
+  tree.children.forEach((node) => visit(node, []));
   if (segments.length === 0) return whole;
   pushMarkdown(markdown.length);
 

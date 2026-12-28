@@ -10,6 +10,7 @@ import {
 } from "@/keyboard";
 import { keyboardEventToComboString } from "@/keyboard/shortcut-string";
 import { UNASSIGNED_COMBO, type ShortcutOverrides } from "@/keyboard/shortcut-override-store";
+import { GIT_COMMANDS } from "@/git/commands";
 import { formatShortcut } from "@/utils/format-shortcut";
 import { createRecordingCoreRegistries } from "../testing";
 import { buildShortcutSections, type ShortcutSection } from "./sections";
@@ -2074,5 +2075,34 @@ describe("tab recovery and terminal shortcuts", () => {
     const reopenRow = findRow(sections, "paseo.workspace.tab.reopen-closed");
     expect(reopenRow?.label).toBe("t:settings.shortcuts.help.reopenClosedTab");
     expect(reopenRow?.chord).toEqual([["mod", "shift", "T"]]);
+  });
+});
+
+describe("git actions", () => {
+  const platform: DisplayPlatform = { isMac: true, usesDesktopBindings: true };
+
+  it("registers each one with a Git shortcut row that ships unassigned", () => {
+    const core = createRecordingCoreRegistries();
+    const registered = new Map(core.actions.listActions().map((action) => [action.id, action]));
+    const git = sectionsFor(platform).find((section) => section.id === "git");
+
+    expect(GIT_COMMANDS.filter(({ id }) => registered.get(id)?.context !== "workspace")).toEqual(
+      [],
+    );
+    expect(git?.rows.map((row) => row.id)).toEqual(GIT_COMMANDS.map(({ id }) => id));
+    expect(git?.rows.filter((row) => row.chord !== null)).toEqual([]);
+    core.keybindings.dispose();
+  });
+
+  it("runs a Git action from the keys the user gives it", () => {
+    const keys = createKeys({ "git-fetch": "Ctrl+Shift+Y" });
+
+    const pressed = keys.press(
+      { key: "Y", code: "KeyY", ctrlKey: true, shiftKey: true },
+      { isMac: false },
+    );
+
+    expect(pressed.match?.action).toBe("paseo.git.fetch");
+    keys.dispose();
   });
 });

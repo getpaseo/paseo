@@ -1,3 +1,4 @@
+import { GIT_COMMANDS } from "@/git/commands";
 import type { KeybindingInput } from "@/keyboard";
 
 /**
@@ -711,4 +712,12 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     combo: "Ctrl+0",
     when: { mac: false, commandCenter: false, focusScope: "browser" },
   },
+  // --- Git ---
+  // No default keys. Each one is listed so it can be given keys in Settings.
+  ...GIT_COMMANDS.map(({ id, bindingId }) => ({
+    id: bindingId,
+    actionId: id,
+    combo: "",
+    when: { commandCenter: false },
+  })),
 ];
