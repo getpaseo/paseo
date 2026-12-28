@@ -140,6 +140,46 @@ class FakeEditorTargets implements EditorTargetRuntime {
 }
 
 describe("editor target registry", () => {
+  it("prefers the OpenIDEA CLI and applies coordinates to the file", async () => {
+    const runtime = new FakeEditorTargets("darwin");
+    runtime.installCommand("openidea");
+    runtime.installMacApplication("OpenIDEA");
+    runtime.addPath("/Applications/OpenIDEA.app/Contents/Resources/bin/openidea");
+    const workspacePath = "/my repo";
+    const filePath = "/my repo/my file.ts";
+    runtime.addPath(workspacePath);
+    runtime.addPath(filePath);
+
+    await openEditorTarget(
+      { editorId: "openidea", workspacePath, filePath, line: 4, column: 2 },
+      runtime,
+    );
+    expect(runtime.launches).toEqual([
+      { command: "/bin/openidea", args: [workspacePath, "--line", "4", "--column", "2", filePath] },
+    ]);
+  });
+
+  it("offers OpenIDEA on macOS only when its bundled launcher exists without a CLI", async () => {
+    const runtime = new FakeEditorTargets("darwin");
+    runtime.installMacApplication("OpenIDEA");
+    runtime.addPath("/repo");
+    const command = "/Applications/OpenIDEA.app/Contents/Resources/bin/openidea";
+    const available = async () =>
+      (await listAvailableEditorTargets(runtime)).filter((target) => target.id === "openidea");
+
+    expect(await available()).toEqual([]);
+    runtime.addPath(command);
+    expect(await available()).toMatchObject([
+      {
+        label: "OpenIDEA",
+        kind: "editor",
+        icon: { kind: "image", dataUrl: "data:image/png;base64,openidea.png" },
+      },
+    ]);
+    await openEditorTarget({ editorId: "openidea", workspacePath: "/repo" }, runtime);
+    expect(runtime.launches).toEqual([{ command, args: ["/repo"] }]);
+  });
+
   it("lists installed target implementations in registration order", async () => {
     const runtime = new FakeEditorTargets();
     runtime.installCommand("code");
