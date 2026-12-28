@@ -3668,6 +3668,7 @@ export class VoiceAssistantWebSocketServer {
         ownedSubscriptions: true,
         providerOptionControls: true,
         entityMetadata: true,
+        agentPaseoTools: true,
         diffSubscription: true,
         binaryChunkingV1: true,
         ...(this.frameCodecs.length > 0

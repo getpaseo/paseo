@@ -220,6 +220,32 @@ describe("checkout-git-actions-store", () => {
     expect(statusOf("commit-push-and-create-pr")).toBe("success");
   });
 
+  it("names the workspace a commit or pull request comes from, alone and in a chain", async () => {
+    const client = {
+      ...checkoutOn("feature").reads,
+      checkoutCommit: vi.fn(async () => ({})),
+      checkoutPush: vi.fn(async () => ({})),
+      checkoutPrCreate: vi.fn(async () => ({})),
+    };
+    connect(client);
+    const store = useCheckoutGitActionsStore.getState();
+
+    await store.commit({ serverId, cwd, workspaceId: "wks_1" });
+    await store.createPr({ serverId, cwd, workspaceId: "wks_1" });
+    await store.commitPushAndCreatePr({ serverId, cwd, workspaceId: "wks_1" });
+    await store.commit({ serverId, cwd });
+
+    expect(client.checkoutCommit.mock.calls).toEqual([
+      [cwd, { addAll: true, workspaceId: "wks_1" }],
+      [cwd, { addAll: true, workspaceId: "wks_1" }],
+      [cwd, { addAll: true }],
+    ]);
+    expect(client.checkoutPrCreate.mock.calls).toEqual([
+      [cwd, { workspaceId: "wks_1" }],
+      [cwd, { workspaceId: "wks_1" }],
+    ]);
+  });
+
   it("stops at the failed step, keeps the earlier ones, and reports Git's output", async () => {
     const client = {
       ...checkoutOn("feature").reads,

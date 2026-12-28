@@ -36,6 +36,7 @@ export function buildConfigOverrides(record: StoredAgentRecord): Partial<AgentSe
     thinkingOptionId: record.config?.thinkingOptionId ?? undefined,
     providerOptions: record.config?.providerOptions ?? undefined,
     toolPolicy: record.config?.toolPolicy ?? undefined,
+    paseoTools: record.config?.paseoTools ?? undefined,
     systemPrompt: record.config?.systemPrompt ?? undefined,
     mcpServers: record.config?.mcpServers ?? undefined,
   });
@@ -57,6 +58,7 @@ export function buildSessionConfig(
     thinkingOptionId: overrides.thinkingOptionId,
     providerOptions: overrides.providerOptions,
     toolPolicy: overrides.toolPolicy,
+    paseoTools: overrides.paseoTools,
     systemPrompt: overrides.systemPrompt,
     mcpServers: overrides.mcpServers,
   });

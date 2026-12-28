@@ -31,7 +31,7 @@ Cross-cutting invariants for agent state, recovery, residency, parentage, settle
 
 ### Private daemon helpers
 
-Branch-name and commit-message generators use disposable unpersisted runtimes excluded from public discovery and plugin hooks. Exact-ID results remain briefly after archive to cover completion before a waiter attaches.
+Branch-name, commit-message, and pull-request generators use disposable unpersisted runtimes excluded from public discovery and from every plugin agent hook except `agent.open.before`, which a sandbox plugin needs to wrap them. They belong to no workspace; the open request's `helper` names the one they write for. Exact-ID results remain briefly after archive to cover completion before a waiter attaches.
 
 ## Archive
 

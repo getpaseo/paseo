@@ -124,7 +124,11 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
               activeFile={activeFile}
               hideLabels
             />
-            <WorkspaceGitActions serverId={serverId} cwd={workspaceDirectory} />
+            <WorkspaceGitActions
+              serverId={serverId}
+              workspaceId={workspaceId}
+              cwd={workspaceDirectory}
+            />
           </>
         ) : null}
       </>

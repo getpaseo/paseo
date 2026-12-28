@@ -50,11 +50,25 @@ interface GitPayload {
   error?: { message: string; output?: string } | null;
 }
 
-type GitStep = (client: DaemonClient, cwd: string) => Promise<GitPayload>;
+/** The checkout an operation runs on, and the workspace it was started from. */
+interface GitOperationTarget {
+  serverId: string;
+  cwd: string;
+  /** The workspace the host's commit-message and pull-request helpers write for. */
+  workspaceId?: string;
+}
 
-const commitChanges: GitStep = (client, cwd) => client.checkoutCommit(cwd, { addAll: true });
+type GitStep = (
+  client: DaemonClient,
+  cwd: string,
+  workspaceId: string | undefined,
+) => Promise<GitPayload>;
+
+const commitChanges: GitStep = (client, cwd, workspaceId) =>
+  client.checkoutCommit(cwd, { addAll: true, ...(workspaceId ? { workspaceId } : {}) });
 const pushBranch: GitStep = (client, cwd) => client.checkoutPush(cwd);
-const createPullRequest: GitStep = (client, cwd) => client.checkoutPrCreate(cwd, {});
+const createPullRequest: GitStep = (client, cwd, workspaceId) =>
+  client.checkoutPrCreate(cwd, workspaceId ? { workspaceId } : {});
 
 function throwOnGitError(payload: GitPayload) {
   if (payload.error) {
@@ -149,9 +163,9 @@ interface CheckoutGitActionsStoreState {
   /** Whether an operation is changing this checkout or its remote. */
   isBusy: (params: { serverId: string; cwd: string }) => boolean;
 
-  commit: (params: { serverId: string; cwd: string }) => Promise<void>;
-  commitAndPush: (params: { serverId: string; cwd: string }) => Promise<void>;
-  commitPushAndCreatePr: (params: { serverId: string; cwd: string }) => Promise<void>;
+  commit: (params: GitOperationTarget) => Promise<void>;
+  commitAndPush: (params: GitOperationTarget) => Promise<void>;
+  commitPushAndCreatePr: (params: GitOperationTarget) => Promise<void>;
   fetch: (params: { serverId: string; cwd: string }) => Promise<void>;
   pull: (params: { serverId: string; cwd: string }) => Promise<void>;
   pullRebase: (params: { serverId: string; cwd: string }) => Promise<void>;
@@ -159,7 +173,7 @@ interface CheckoutGitActionsStoreState {
   forcePush: (params: { serverId: string; cwd: string }) => Promise<void>;
   sync: (params: { serverId: string; cwd: string }) => Promise<void>;
   refresh: (params: { serverId: string; cwd: string }) => Promise<void>;
-  createPr: (params: { serverId: string; cwd: string }) => Promise<void>;
+  createPr: (params: GitOperationTarget) => Promise<void>;
   mergePr: (params: {
     serverId: string;
     cwd: string;
@@ -246,11 +260,11 @@ async function readCurrentBranch(serverId: string, cwd: string): Promise<string 
 
 /** Runs the steps in order and stops at the first that fails. Finished steps stay done. */
 function runGitSteps(
-  params: { serverId: string; cwd: string },
+  params: GitOperationTarget,
   actionId: CheckoutGitAsyncActionId,
   steps: readonly GitStep[],
 ): Promise<void> {
-  const { serverId, cwd } = params;
+  const { serverId, cwd, workspaceId } = params;
   return runCheckoutAction({
     serverId,
     cwd,
@@ -263,7 +277,7 @@ function runGitSteps(
         if (index > 0 && (await readCurrentBranch(serverId, cwd)) !== startBranch) {
           throw new Error(i18n.t("workspace.git.actions.unavailable.branchChanged"));
         }
-        throwOnGitError(await step(resolveClient(serverId), cwd));
+        throwOnGitError(await step(resolveClient(serverId), cwd, workspaceId));
       }
     },
   });

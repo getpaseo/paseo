@@ -1,4 +1,8 @@
-import type { AttachedAgentTool, PluginSessionsRuntime } from "../plugins/agent-tools.js";
+import type {
+  AttachedAgentTool,
+  PluginSessionsRuntime,
+  SessionOpenWireRequest,
+} from "../plugins/agent-tools.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import {
   prepareAgentMessage,
@@ -5108,6 +5112,87 @@ test("reloadAgentSession preserves the live session when its replacement cannot 
     expect(manager.getPaseoToolPolicy(created.id)).toEqual({
       disabledTools: ["list_agents"],
     });
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("an agent's own Paseo tools policy narrows its provider's and is saved with it", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const opened: Array<
+    Pick<SessionOpenWireRequest, "helper" | "workspaceId"> & { disabledTools: readonly string[] }
+  > = [];
+  const sessions = instructionPluginSessions(() => []);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+    resolvePaseoToolPolicy: () => ({ disabledTools: ["list_agents"] }),
+    pluginSessions: {
+      ...sessions,
+      openSession: async (request) => {
+        opened.push({
+          helper: request.helper,
+          workspaceId: request.workspaceId,
+          disabledTools: request.capabilities.disabledTools,
+        });
+        return sessions.openSession(request);
+      },
+    },
+  });
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, paseoTools: { disabledTools: ["create_agent"] } },
+      undefined,
+      { workspaceId: undefined, helper: { kind: "commit-message", workspaceId: "wks_1" } },
+    );
+    expect(manager.getPaseoToolPolicy(agent.id)).toEqual({
+      enabled: true,
+      disabledTools: ["list_agents", "create_agent"],
+    });
+    // A helper stays out of the workspace it works for, and plugins see the narrowed policy.
+    expect(opened).toEqual([
+      {
+        helper: { kind: "commit-message", workspaceId: "wks_1" },
+        workspaceId: null,
+        disabledTools: ["list_agents", "create_agent"],
+      },
+    ]);
+    await manager.flush();
+    expect((await storage.get(agent.id))?.config?.paseoTools).toEqual({
+      disabledTools: ["create_agent"],
+    });
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("an agent reopened after a daemon restart keeps its own Paseo tools policy", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const startDaemon = () =>
+    new AgentManager({ clients: { codex: new TestAgentClient() }, registry: storage, logger });
+  try {
+    const first = startDaemon();
+    const agent = await first.createAgent(
+      { provider: "codex", cwd: workdir, paseoTools: { enabled: false } },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await first.closeAgent(agent.id);
+    await first.flush();
+
+    const restarted = startDaemon();
+    await ensureAgentLoaded(agent.id, {
+      agentManager: restarted,
+      agentStorage: storage,
+      logger,
+    });
+
+    expect(restarted.getPaseoToolPolicy(agent.id)).toEqual({ enabled: false });
+    await restarted.flush();
+    expect((await storage.get(agent.id))?.config?.paseoTools).toEqual({ enabled: false });
   } finally {
     rmSync(workdir, { recursive: true, force: true });
   }

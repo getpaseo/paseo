@@ -193,6 +193,7 @@ import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import {
   isPaseoToolPolicyEnabled,
+  narrowPaseoToolPolicy,
   offersAnyAgentToolInGroup,
   offersBuiltinTool,
 } from "./paseo-tool-policy.js";
@@ -265,6 +266,7 @@ function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgen
     ...(config.thinkingOptionId ? { thinkingOptionId: config.thinkingOptionId } : {}),
     ...(config.providerOptions !== undefined ? { providerOptions: config.providerOptions } : {}),
     ...(config.toolPolicy ? { toolPolicy: structuredClone(config.toolPolicy) } : {}),
+    ...(config.paseoTools ? { paseoTools: structuredClone(config.paseoTools) } : {}),
     ...(config.systemPrompt ? { systemPrompt: config.systemPrompt } : {}),
     ...(config.mcpServers ? { mcpServers: config.mcpServers } : {}),
   };
@@ -800,6 +802,8 @@ export interface CreateAgentOptions {
   background?: boolean;
   /** Initiating caller context for create/open hooks; never pollutes active turn caller. */
   caller?: DaemonCaller;
+  /** One of Paseo's own helpers, and the workspace it works for; told to `agent.open.before`. */
+  helper?: NonNullable<PluginSessionOpenRequest["helper"]>;
 }
 
 /** A provider's first session belongs to a new agent, or to a stored one with none to resume. */
@@ -1245,6 +1249,7 @@ function normalizePersistenceForConfig(
           thinkingOptionId: _thinkingOptionId,
           providerOptions: _providerOptions,
           toolPolicy: _toolPolicy,
+          paseoTools: _paseoTools,
           systemPrompt: _systemPrompt,
           ...providerMetadata
         } = rest;
@@ -1291,8 +1296,16 @@ function createAbortError(signal: AbortSignal | undefined, fallbackMessage: stri
 }
 
 /** The user labels and plugin metadata an agent carries; both default to empty. */
-function agentEntityData(source?: { labels?: Record<string, string>; metadata?: AgentMetadata }) {
-  return { labels: source?.labels ?? {}, metadata: source?.metadata ?? {} };
+function agentEntityData(source?: {
+  labels?: Record<string, string>;
+  metadata?: AgentMetadata;
+  helper?: CreateAgentOptions["helper"];
+}) {
+  return {
+    labels: source?.labels ?? {},
+    metadata: source?.metadata ?? {},
+    ...(source?.helper ? { helper: source.helper } : {}),
+  };
 }
 
 // PASEO_WORKSPACE_ID lets an agent rename or archive its own workspace; several workspaces can
@@ -1537,6 +1550,7 @@ function buildSwitchTargetSessionConfig(
     ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
     ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
     ...(source.baseConfig?.toolPolicy ? { toolPolicy: source.baseConfig.toolPolicy } : {}),
+    ...(source.baseConfig?.paseoTools ? { paseoTools: source.baseConfig.paseoTools } : {}),
     ...(source.baseConfig?.systemPrompt ? { systemPrompt: source.baseConfig.systemPrompt } : {}),
     ...(source.baseConfig?.mcpServers ? { mcpServers: source.baseConfig.mcpServers } : {}),
     ...(source.internal ? { internal: true } : {}),
@@ -3111,6 +3125,7 @@ export class AgentManager {
         approveProjectResources: options.approveProjectResources === true,
         internal: storedConfig.internal === true,
         caller: options.caller,
+        helper: options.helper,
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(
@@ -10253,7 +10268,10 @@ export class AgentManager {
       resolveDefaultModel: options.resolveDefaultModel,
     });
     const paseoToolPolicy = this.paseoToolsEnabled
-      ? this.resolvePaseoToolPolicy(storedConfig.provider)
+      ? narrowPaseoToolPolicy(
+          this.resolvePaseoToolPolicy(storedConfig.provider),
+          storedConfig.paseoTools,
+        )
       : { enabled: false };
     return { storedConfig, paseoToolPolicy };
   }
@@ -10354,6 +10372,7 @@ export class AgentManager {
       approveProjectResources?: boolean;
       internal?: boolean;
       caller?: DaemonCaller;
+      helper?: CreateAgentOptions["helper"];
     },
   ): Promise<{ launchContext: AgentLaunchContext; toolSupport: SessionToolSupport }> {
     const { cwd } = storedConfig;

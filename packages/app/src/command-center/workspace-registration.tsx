@@ -227,7 +227,7 @@ function useWorkspaceGitCommands({
   workspaceId: string | null;
   cwd: string | null;
 }) {
-  const git = useGitActions({ serverId: serverId ?? "", cwd: cwd ?? "" });
+  const git = useGitActions({ serverId: serverId ?? "", workspaceId, cwd: cwd ?? "" });
   useGitCommandHandlers(git.gitActions, { serverId, workspaceId });
   return git;
 }
