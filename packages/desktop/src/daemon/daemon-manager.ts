@@ -28,6 +28,7 @@ import {
   installCli,
   uninstallCli,
 } from "../integrations/cli-install/index.js";
+import { createDaemonLifecycle } from "./daemon-lifecycle.js";
 import { windowTransport } from "./local-transport.js";
 import { createNodeEntrypointInvocation, resolveDaemonRunnerEntrypoint } from "./runtime-paths.js";
 import {
@@ -57,6 +58,7 @@ import { tailFile } from "../diagnostics/tail-file.js";
 
 const DAEMON_LOG_FILENAME = "daemon.log";
 let ownedLaunch: { home: string; instance: DaemonInstance } | null = null;
+const daemonLifecycle = createDaemonLifecycle(startDaemon);
 
 type DesktopDaemonState = "starting" | "running" | "stopped" | "errored";
 const DESKTOP_DAEMON_STOP_REASON_VALUES = [
@@ -279,10 +281,42 @@ function assertBuiltInDaemonManagementEnabled(settings: DesktopSettings): void {
   }
 }
 
-async function startDaemon(): Promise<DesktopDaemonStatus> {
+/**
+ * Starts the built-in daemon before the renderer loads and asks for it. The renderer's own
+ * request joins this start, or runs its own and reports the error if this one already failed.
+ *
+ * Only a home with no running daemon is started early. Reusing or replacing a running daemon
+ * needs a CLI status check, which would compete with creating the window. An unpackaged build
+ * waits too: only its renderer knows whether it was pointed at another local daemon.
+ */
+export async function prestartManagedDaemon(): Promise<void> {
+  if (!app.isPackaged) return;
+  try {
+    const settings = await getDesktopSettingsStore().get();
+    if (!settings.daemon.manageBuiltInDaemon) return;
+    if (await readDaemonInstance(getPaseoHome())) return;
+    await daemonLifecycle.start();
+  } catch (error) {
+    logDesktopDaemonLifecycle("early start failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export function isDesktopDaemonStarting(): boolean {
+  return daemonLifecycle.isStarting();
+}
+
+/** For quit: cancels a start in flight, waits for its process to exit, and allows no other. */
+export async function endDesktopDaemonStarts(): Promise<void> {
+  await daemonLifecycle.endStarts();
+}
+
+async function startDaemon(signal: AbortSignal): Promise<DesktopDaemonStatus> {
   assertBuiltInDaemonManagementEnabled(await getDesktopSettingsStore().get());
 
   const current = await resolveDesktopDaemonStatus();
+  signal.throwIfAborted();
   logDesktopDaemonLifecycle("initial status check before start", {
     status: current.status,
     pid: current.pid,
@@ -297,7 +331,7 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
         appVersion: normalizeVersion(resolveDesktopAppVersion()),
         daemonVersion: normalizeVersion(current.version),
       });
-      await stopDesktopDaemon("version_mismatch");
+      await stopCurrentDaemon("version_mismatch");
     } else {
       return current;
     }
@@ -315,6 +349,7 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
     const { instance, spawned } = await startDaemonInstance({
       home,
       timeoutMs: 30_000,
+      signal,
       ...invocation,
       env: { ...invocation.env, PASEO_CLI: getBundledCliShimPath() },
       mode: "managed",
@@ -351,6 +386,13 @@ function statusOfSpawnedDaemon(home: string, instance: DaemonInstance): DesktopD
 
 export async function stopDesktopDaemon(
   reason: DesktopDaemonStopReason = DEFAULT_DESKTOP_DAEMON_STOP_REASON,
+  confirmedInstance?: { pid: number; startedAt: string },
+): Promise<DesktopDaemonStatus> {
+  return daemonLifecycle.stop(() => stopCurrentDaemon(reason, confirmedInstance));
+}
+
+async function stopCurrentDaemon(
+  reason: DesktopDaemonStopReason,
   confirmedInstance?: { pid: number; startedAt: string },
 ): Promise<DesktopDaemonStatus> {
   const home = getPaseoHome();
@@ -530,7 +572,7 @@ export function createDaemonCommandHandlers(options: {
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
     }),
     desktop_daemon_status: () => resolveDesktopDaemonStatus(),
-    start_desktop_daemon: () => startDaemon(),
+    start_desktop_daemon: () => daemonLifecycle.start(),
     stop_desktop_daemon: (args) =>
       stopDesktopDaemon(
         parseDesktopDaemonStopReason(args),

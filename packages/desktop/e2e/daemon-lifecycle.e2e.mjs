@@ -194,6 +194,31 @@ try {
   assert.equal(await readDaemonInstance(home), null);
   captured = null;
   await closeDesktop();
+  // Quitting while the daemon boots ends the supervisor and its worker, and allows no new start.
+  await openDesktop();
+  const interrupted = desktop.evaluate(async () => {
+    const handlers = global.lifecycle.createDaemonCommandHandlers({
+      outputMute: { setWindowDesired: async () => {}, restoreAll: async () => {} },
+    });
+    return handlers.start_desktop_daemon().then(
+      () => "started",
+      (error) => error.message,
+    );
+  });
+  await expect
+    .poll(async () => (await readDaemonInstance(home))?.pid ?? null, {
+      timeout: 30_000,
+      intervals: [10],
+    })
+    .not.toBe(null);
+  captured = await readDaemonInstance(home);
+  await desktop.evaluate(() => global.lifecycle.endDesktopDaemonStarts());
+  assert.match(await interrupted, /cancelled because Paseo is quitting/);
+  assert.throws(() => process.kill(captured.pid, 0), "quit left a starting daemon running");
+  assert.equal(await readDaemonInstance(home), null);
+  captured = null;
+  await assert.rejects(command("start_desktop_daemon"), /quitting/);
+  await closeDesktop();
   if (process.platform === "linux") {
     const rendererLaunch = await startDaemonInstance({
       home,

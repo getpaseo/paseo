@@ -17,6 +17,13 @@ describe("desktop startup", () => {
         return true;
       }),
       inheritLoginShellEnv: vi.fn(() => calls.push("env")),
+      acquireSingleInstance: () => {
+        calls.push("lock");
+        return true;
+      },
+      prestartManagedDaemon: vi.fn(async () => {
+        calls.push("daemon");
+      }),
       bootstrapGui: vi.fn(async () => {
         calls.push("gui");
       }),
@@ -34,12 +41,19 @@ describe("desktop startup", () => {
         return false;
       }),
       inheritLoginShellEnv: vi.fn(() => calls.push("env")),
+      acquireSingleInstance: () => {
+        calls.push("lock");
+        return true;
+      },
+      prestartManagedDaemon: vi.fn(async () => {
+        calls.push("daemon");
+      }),
       bootstrapGui: vi.fn(async () => {
         calls.push("gui");
       }),
     });
 
-    expect(calls).toEqual(["cli", "env", "gui"]);
+    expect(calls).toEqual(["cli", "env", "lock", "daemon", "gui"]);
   });
 
   it("does not route open-project launches through CLI passthrough", async () => {
@@ -50,13 +64,42 @@ describe("desktop startup", () => {
       hasPendingGuiLaunchRequest: true,
       runCliPassthroughIfRequested,
       inheritLoginShellEnv: vi.fn(() => calls.push("env")),
+      acquireSingleInstance: () => {
+        calls.push("lock");
+        return true;
+      },
+      prestartManagedDaemon: vi.fn(async () => {
+        calls.push("daemon");
+      }),
       bootstrapGui: vi.fn(async () => {
         calls.push("gui");
       }),
     });
 
     expect(runCliPassthroughIfRequested).not.toHaveBeenCalled();
-    expect(calls).toEqual(["env", "gui"]);
+    expect(calls).toEqual(["env", "lock", "daemon", "gui"]);
+  });
+
+  it("starts neither a daemon nor a window when another instance holds the lock", async () => {
+    const calls: string[] = [];
+
+    await runDesktopStartup({
+      hasPendingGuiLaunchRequest: true,
+      runCliPassthroughIfRequested: vi.fn(async () => false),
+      inheritLoginShellEnv: vi.fn(() => calls.push("env")),
+      acquireSingleInstance: () => {
+        calls.push("lock");
+        return false;
+      },
+      prestartManagedDaemon: vi.fn(async () => {
+        calls.push("daemon");
+      }),
+      bootstrapGui: vi.fn(async () => {
+        calls.push("gui");
+      }),
+    });
+
+    expect(calls).toEqual(["env", "lock"]);
   });
 
   it("main entry does not statically pull heavy updater, tunnel, protocol, or zod graphs", async () => {

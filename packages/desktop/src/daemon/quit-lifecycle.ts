@@ -30,6 +30,9 @@ interface DeferredUpdateQuit {
 
 export interface StopOnQuitDeps {
   settingsStore: Pick<DesktopSettingsStore, "get">;
+  isDaemonStarting: () => boolean;
+  /** Cancels a start in flight and allows no other, so none can outlive the app. */
+  endDaemonStarts: () => Promise<void>;
   isDesktopManagedDaemonRunning: () => boolean;
   stopDaemon: () => Promise<unknown>;
   showShutdownFeedback: () => void;
@@ -64,11 +67,19 @@ export async function stopDesktopManagedDaemonOnQuitIfNeeded(
     return false;
   }
 
+  const wasStarting = deps.isDaemonStarting();
+  if (wasStarting) {
+    deps.showShutdownFeedback();
+  }
+  await deps.endDaemonStarts();
+
   if (!deps.isDesktopManagedDaemonRunning()) {
     return false;
   }
 
-  deps.showShutdownFeedback();
+  if (!wasStarting) {
+    deps.showShutdownFeedback();
+  }
   await deps.stopDaemon();
   return true;
 }

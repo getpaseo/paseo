@@ -255,6 +255,65 @@ describe("background daemon working directory", () => {
   });
 });
 
+describe("cancelling a start", () => {
+  let paseoHome: string;
+
+  beforeEach(async () => {
+    paseoHome = await mkdtemp(join(tmpdir(), "paseo-daemon-cancel-"));
+  });
+
+  afterEach(async () => {
+    await removeFixtureHome(paseoHome);
+  });
+
+  // Stops its worker on SIGTERM, as the supervisor does. Windows never delivers that signal.
+  const supervisorWithWorker = `
+    const { spawn } = require("node:child_process");
+    const { renameSync, writeFileSync } = require("node:fs");
+    const { join } = require("node:path");
+    const home = process.env.PASEO_HOME;
+    const worker = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "ignore" });
+    process.on("SIGTERM", () => {
+      worker.once("exit", () => process.exit(0));
+      worker.kill("SIGKILL");
+    });
+    writeFileSync(join(home, "spawned.pid"), String(worker.pid));
+    writeFileSync(join(home, "pids.tmp"), JSON.stringify([process.pid, worker.pid]));
+    renameSync(join(home, "pids.tmp"), join(home, "pids.json"));
+  `;
+
+  function isAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  test("ends the supervisor and its worker before paseo.pid exists", async () => {
+    const abort = new AbortController();
+    const started = startDaemonInstance({
+      home: paseoHome,
+      command: process.execPath,
+      args: ["-e", supervisorWithWorker],
+      env: process.env,
+      mode: "managed",
+      signal: abort.signal,
+    });
+    const cancelled = expect(started).rejects.toThrow();
+    const pids: number[] = await vi.waitFor(
+      async () => JSON.parse(await readFile(join(paseoHome, "pids.json"), "utf8")),
+      { timeout: 10_000 },
+    );
+
+    abort.abort();
+    await cancelled;
+
+    expect(pids.filter(isAlive)).toEqual([]);
+  });
+});
+
 describe("waiting for a started daemon to become ready", () => {
   let paseoHome: string;
   const originalWait = timersPromises.setTimeout;
