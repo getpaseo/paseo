@@ -1626,6 +1626,16 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
 const PROVIDER_AVAILABILITY_TTL_MS = 60_000;
 const PROVIDER_AVAILABILITY_ERROR_TTL_MS = 10_000;
 
+function hostResolversFrom(options: AgentManagerOptions): {
+  resolvePaseoToolPolicy: NonNullable<AgentManagerOptions["resolvePaseoToolPolicy"]>;
+  resolveAgentProfile: NonNullable<AgentManagerOptions["resolveAgentProfile"]>;
+} {
+  return {
+    resolvePaseoToolPolicy: options.resolvePaseoToolPolicy ?? (() => undefined),
+    resolveAgentProfile: options.resolveAgentProfile ?? (() => undefined),
+  };
+}
+
 export class AgentManager {
   private readonly pluginLifecycle: PluginLifecycle | undefined;
   private readonly retiredInternalAgents = new Map<
@@ -1753,8 +1763,9 @@ export class AgentManager {
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpTokenRegistry = options?.mcpTokenRegistry ?? new AgentMcpTokenRegistry();
     this.configurePaseoTools(options);
-    this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
-    this.resolveAgentProfile = options.resolveAgentProfile ?? (() => undefined);
+    const resolvers = hostResolversFrom(options);
+    this.resolvePaseoToolPolicy = resolvers.resolvePaseoToolPolicy;
+    this.resolveAgentProfile = resolvers.resolveAgentProfile;
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.defaultSystemPromptEnabled = options.defaultSystemPromptEnabled === true;
