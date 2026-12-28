@@ -8,7 +8,13 @@ import {
   type SessionAuthorization,
   type WorkspaceScopeTarget,
 } from "../authorization/index.js";
-import { isPathInsideRoot } from "../../utils/path.js";
+import {
+  expandTilde,
+  isPathInsideRoot,
+  looksLikeDefiniteWindowsPath,
+  selfAndAncestors,
+} from "../../utils/path.js";
+import { compareWorkspaceAge } from "../workspace-registry.js";
 
 export type ScheduleScopeTarget =
   | { readonly type: "agent"; readonly agentId: string }
@@ -54,7 +60,14 @@ export interface SessionScopeResolver {
 export interface SessionScopeResolverDeps {
   readonly authorization: SessionAuthorization;
   listProjects(): Promise<readonly ProjectScopeTarget[]>;
+  /** The workspaces that can grant access: the active ones and the ones the scope names. */
   listWorkspaces(): Promise<readonly WorkspaceScopeTarget[]>;
+  /**
+   * Workspaces saved at one of these directories, archived ones included: an archived workspace
+   * still owns its directory, which can put a path out of scope. Undefined when they cannot be
+   * looked up, which denies whatever depends on knowing the owner.
+   */
+  peekWorkspacesAtSync(directories: readonly string[]): readonly WorkspaceScopeTarget[] | undefined;
   peekWorkspaceSync?(workspaceId: string): WorkspaceScopeTarget | undefined;
   getAgent(agentId: string): Promise<ScopedLocationTarget | undefined>;
   getAgentSync(agentId: string): ScopedLocationTarget | undefined;
@@ -84,6 +97,13 @@ function bestMatchByPath<T>(
   return best;
 }
 
+/** The directories a workspace containing `candidatePath` can be saved at. */
+function enclosingSpellings(candidatePath: string): string[] {
+  const spelled = expandTilde(candidatePath);
+  const absolute = looksLikeDefiniteWindowsPath(spelled) ? spelled : nodePath.resolve(spelled);
+  return [...new Set([absolute, normalizeScopePath(spelled)].flatMap(selfAndAncestors))];
+}
+
 /** Creates the single shared ownership resolver used by requests, watches, downloads, and delivery. */
 export function createSessionScopeResolver(deps: SessionScopeResolverDeps): SessionScopeResolver {
   const projects = new Map<string, ProjectScopeTarget>();
@@ -104,8 +124,16 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     bestMatchByPath(projects.values(), (project) => project.path, candidatePath);
   const getWorkspace = (workspaceId: string) =>
     workspaces.get(workspaceId) ?? deps.peekWorkspaceSync?.(workspaceId);
-  const getWorkspaceForPath = (candidatePath: string) =>
-    bestMatchByPath(workspaces.values(), (workspace) => workspace.cwd, candidatePath);
+  /** The workspace that owns `candidatePath`: null if none does, undefined if it cannot be told. */
+  const getWorkspaceForPath = (candidatePath: string) => {
+    const saved = deps.peekWorkspacesAtSync(enclosingSpellings(candidatePath));
+    if (!saved) return undefined;
+    const age = ({ id, createdAt = "" }: WorkspaceScopeTarget) => ({ workspaceId: id, createdAt });
+    const oldestFirst = [...workspaces.values(), ...saved].sort((left, right) =>
+      compareWorkspaceAge(age(left), age(right)),
+    );
+    return bestMatchByPath(oldestFirst, (workspace) => workspace.cwd, candidatePath) ?? null;
+  };
   const withProjectWorkspaces = (project: ProjectScopeTarget): ProjectScopeTarget => {
     if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return project;
     let hasAllowedWorkspace = false;
@@ -139,31 +167,41 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     const workspace = getWorkspace(workspaceId);
     return workspace !== undefined && allowsWorkspace(workspace);
   };
-  const allowsRawPath = (candidatePath: string): boolean => {
-    if (!deps.authorization.allowsPath(candidatePath)) return false;
-    if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return true;
-    const workspace = getWorkspaceForPath(candidatePath);
-    if (workspace) return allowsWorkspace(workspace);
+  const allowsOwnedPath = (
+    candidatePath: string,
+    owner: WorkspaceScopeTarget | null | undefined,
+  ): boolean => {
+    if (owner === undefined) return false;
+    if (owner) return allowsWorkspace(owner);
     const project = getProjectForPath(candidatePath);
     return project !== undefined && allowsProject(project);
   };
+  const allowsRawPath = (candidatePath: string): boolean => {
+    if (!deps.authorization.allowsPath(candidatePath)) return false;
+    if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return true;
+    return allowsOwnedPath(candidatePath, getWorkspaceForPath(candidatePath));
+  };
   const allowsCwdAndOptionalRelative = (cwd: string, relativePath?: string): boolean => {
-    if (!allowsRawPath(cwd)) return false;
+    if (!deps.authorization.allowsPath(cwd)) return false;
+    const constrained = deps.authorization.hasProjectOrWorkspaceConstraint();
+    const ownerWs = constrained ? getWorkspaceForPath(cwd) : null;
+    if (constrained && !allowsOwnedPath(cwd, ownerWs)) return false;
     if (relativePath === undefined || relativePath === "") return true;
     const resolved = nodePath.resolve(cwd, relativePath);
     if (!deps.authorization.allowsPath(resolved)) return false;
-    if (!deps.authorization.hasProjectOrWorkspaceConstraint()) return true;
-    const ownerWs = getWorkspaceForPath(cwd);
-    if (ownerWs && !allowsWorkspace(ownerWs)) return false;
+    if (!constrained) return true;
     const targetWs = getWorkspaceForPath(resolved);
+    if (targetWs === undefined) return false;
     if (targetWs) return allowsWorkspace(targetWs);
-    return ownerWs !== undefined
+    return ownerWs
       ? !nodePath.relative(nodePath.resolve(ownerWs.cwd ?? cwd), resolved).startsWith("..")
       : allowsRawPath(resolved);
   };
   const resolveProjectIdForCwd = (cwd: string | undefined): string | null | undefined => {
     if (!cwd) return undefined;
-    return getWorkspaceForPath(cwd)?.projectId ?? getProjectForPath(cwd)?.id;
+    const owner = getWorkspaceForPath(cwd);
+    if (owner === undefined) return undefined;
+    return owner?.projectId ?? getProjectForPath(cwd)?.id;
   };
   const allowsLocationSync = (target: ScopedLocationTarget): boolean =>
     deps.authorization.allowsLocation({
@@ -518,6 +556,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "daemon.get_pairing_offer.request": "unrestricted",
   "daemon.get_status.request": "unrestricted",
   "daemon.tailscale.set.request": "unrestricted",
+  "daemon.relay.set.request": "unrestricted",
   "daemon.update.request": "unrestricted",
   delete_agent_request: loc,
   "diagnostics.request": "unrestricted",
@@ -557,6 +596,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "hub.management.daemon.disconnect.request": "unrestricted",
   "hub.management.daemon.get_status.request": "unrestricted",
   "hub.management.daemon.permissions.update.request": "unrestricted",
+  "heartbeat.live.sync.request": "unrestricted",
   import_agent_request: (msg, ctx) => checkTypedLocation(msg, ctx, true),
   kill_terminal_request: loc,
   list_available_editors_request: "unrestricted",
@@ -623,7 +663,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "provider.installation.update.subscribe.request": "unrestricted",
   "provider.instance.secrets.set.request": "unrestricted",
   "provider.usage.list.request": "unrestricted",
-  "usage.list_reports.request": "unrestricted",
+  "usage.list_reports.request": loc,
   provider_diagnostic_request: "unrestricted",
   pull_request_timeline_request: loc,
   "push.unregister.request": "unrestricted",
@@ -948,6 +988,7 @@ const OUTBOUND_FILTERS: {
   "daemon.get_pairing_offer.response": "unrestricted",
   "daemon.get_status.response": "unrestricted",
   "daemon.tailscale.set.response": "unrestricted",
+  "daemon.relay.set.response": "unrestricted",
   "daemon.update.progress": "unrestricted",
   "daemon.update.response": "unrestricted",
   "diagnostics.response": "unrestricted",
@@ -1013,6 +1054,8 @@ const OUTBOUND_FILTERS: {
   "hosts.route.frame": "unrestricted",
   "hosts.route.open.response": "unrestricted",
   "hosts.update.response": "unrestricted",
+  "heartbeat.live.sync.response": "handled_elsewhere",
+  "heartbeat.live.update": "handled_elsewhere",
   "hub.execution.agent.create.response": "unrestricted",
   "hub.execution.agent.stream": filterByAgentId,
   "hub.execution.agent.update": filterByAgentId,

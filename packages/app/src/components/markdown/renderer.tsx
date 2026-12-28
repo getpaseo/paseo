@@ -1,6 +1,22 @@
-import { useEffect, memo, useId, useMemo, useRef, useState, type ComponentProps } from "react";
+import {
+  Fragment,
+  useEffect,
+  memo,
+  useCallback,
+  useContext,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
+import { decodeString } from "micromark-util-decode-string";
+import {
+  EnrichedMarkdownText,
+  type LinkPressEvent,
+  type MarkdownStyle,
+} from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
 import {
   useAssistantFileLinkActions,
@@ -8,11 +24,13 @@ import {
   type AssistantFileLinkSource,
 } from "@/assistant-file-links";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useLeavePluginOverlay } from "@/plugins/overlay-leave";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
+import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { Theme } from "@/styles/theme";
@@ -28,24 +46,57 @@ import {
 } from "./link-menu";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
-import { PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
+import {
+  PENDING_MARKDOWN_IMAGE,
+  type MarkdownDestinations,
+  type PreparedMarkdownSource,
+} from "./source";
 import {
   createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
   PENDING_MARKDOWN_LINK,
 } from "./streaming";
-import { MarkdownStreamingContext } from "./streaming-context";
 import {
+  finalizeImageFreeMarkdownSource,
   retainEphemeralMarkdownOccurrence,
-  useMarkdownSource,
+  usePreparedMarkdownSource,
+  useResolvedMarkdownImages,
   type MarkdownImageContext,
+  type ResolvedMarkdownSource,
 } from "./images";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
-
-import { MermaidFence, splitMermaidFences } from "./fence/mermaid";
+import { CodeFenceDocument, useCodeFenceSegments } from "./fence";
+import { HostMarkdownMatchersContext } from "./host-matchers";
+import { LinkModeContext, type LinkMode } from "./link-mode";
 
 export type { MarkdownDestinations };
 export type MarkdownSoftBreaks = "break" | "join";
+
+/** Extra links in prose, supplied by whoever renders the Markdown. Paseo's own links win. */
+export interface MarkdownMatchers {
+  /** Recognized in this order. Pass a stable array. */
+  readonly patterns: readonly MarkdownMatcherPattern[];
+  /** What pressing `matchedText` does, or null when none of the matchers owns it. */
+  pressFor(matchedText: string): MarkdownMatcherPress | null;
+  /**
+   * Replaces the static `linkVariants`, whose entry would match any text first. Absent when every
+   * match looks like a link.
+   */
+  linkVariants?(options: MarkdownLinkVariantOptions): MarkdownLinkVariants;
+}
+
+/** `leave` closes the plugin overlay the pressed link is in, for a press that goes elsewhere. */
+export type MarkdownMatcherPress = (leave: () => void) => void | Promise<void>;
+
+export type MarkdownLinkVariants = NonNullable<MarkdownStyle["linkVariants"]>;
+
+export interface MarkdownLinkVariantOptions {
+  theme: Theme;
+  /** The color of the surrounding prose. */
+  proseColor: string;
+  /** From the prepared Markdown source. Paseo's own links keep the link look. */
+  builtInLinkPattern: string;
+}
 
 const ThemedMarkdown = withUnistyles(EnrichedMarkdownText);
 const MD4C_FLAGS = { latexMath: true, hardSoftBreaks: true, admonitions: true };
@@ -106,6 +157,33 @@ function pickMarkdownStyle({
   return isCompactLayout ? compactCompactLayoutStyle : compactWideLayoutStyle;
 }
 
+/** The caller's matchers, or else those the surface registered for this host. */
+function useActiveMatchers(matchers: MarkdownMatchers | undefined, serverId: string | undefined) {
+  const surface = useContext(HostMarkdownMatchersContext);
+  if (matchers) return matchers;
+  return surface && surface.serverId === serverId ? surface.matchers : undefined;
+}
+
+/** `style`, with its link variants replaced when a matcher draws its own. */
+function useMatcherStyle(
+  style: ReturnType<typeof pickMarkdownStyle>,
+  matchers: MarkdownMatchers | undefined,
+  builtInLinkPattern: string,
+) {
+  return useMemo(() => {
+    if (!matchers?.linkVariants) return style;
+    return (theme: Theme) => {
+      const styles = style(theme);
+      const linkVariants = matchers.linkVariants?.({
+        theme,
+        proseColor: styles.markdownStyle.paragraph.color,
+        builtInLinkPattern,
+      });
+      return { ...styles, markdownStyle: { ...styles.markdownStyle, linkVariants } };
+    };
+  }, [style, matchers, builtInLinkPattern]);
+}
+
 export interface MarkdownRendererProps extends MarkdownImageContext {
   text: string;
   compact?: boolean;
@@ -124,14 +202,21 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   forgeShorthand?: boolean;
   /** Whether single newlines inside a paragraph break the line (`"break"`, default) or join into one line (`"join"`). */
   softBreaks?: MarkdownSoftBreaks;
+  /**
+   * Matches get no link menu. Omit to use the matchers of the host's plugins, inside a
+   * `PluginMarkdownSurface`.
+   */
+  matchers?: MarkdownMatchers;
   /** Stable occurrence identity for workspace image acquisitions across virtualization remounts. */
   occurrenceKey?: string;
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
 export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRendererProps) {
-  const [split] = useState(createStreamingMarkdownSplitter);
-  const [stabilizeTail] = useState(() => createStreamingMarkdownStabilizer().stabilize);
+  const splitRef = useRef<ReturnType<typeof createStreamingMarkdownSplitter> | null>(null);
+  const stabilizeTailRef = useRef<
+    ReturnType<typeof createStreamingMarkdownStabilizer>["stabilize"] | null
+  >(null);
   // Head and tail are one message: an image keeps its acquisition when its block moves into the head.
   const ownOccurrence = useId();
   const occurrenceContext = useMarkdownOccurrenceContext();
@@ -143,13 +228,18 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
     [imageOccurrence, isEphemeral],
   );
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
-  const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
+  const { head, tail } = props.streaming
+    ? (splitRef.current ??= createStreamingMarkdownSplitter())(props.text)
+    : { head: [], tail: "" };
   // Without a head, the whole message is the first part.
   const parts =
     head.length === 0
       ? [{ text: props.text, streaming: props.streaming }]
       : head.map((text) => ({ text, streaming: false }));
-  const stableTail = head.length === 0 ? "" : stabilizeTail(tail);
+  const stableTail =
+    head.length === 0
+      ? ""
+      : (stabilizeTailRef.current ??= createStreamingMarkdownStabilizer().stabilize)(tail);
   // The first part stays mounted from the first streamed frame to the completed message, so
   // completion and every boundary move re-render it instead of replacing it. That needs the same
   // children shape in every render: the parts, then the tail slot. Sealed head parts keep their
@@ -177,6 +267,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
           key="tail"
           {...props}
           text={stableTail}
+          revealedText={props.text}
           streaming
           preStabilized
           imageOccurrence={imageOccurrence}
@@ -189,6 +280,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
 
 interface MarkdownPartProps extends MarkdownRendererProps {
   preStabilized?: boolean;
+  /** The message as it has arrived, for a part whose `text` was stabilized. */
+  revealedText?: string;
   /** Identity of the message's image acquisitions, shared by its parts. */
   imageOccurrence: string;
   ephemeralOccurrence?: boolean;
@@ -203,7 +296,13 @@ type ReadMarkdownLink =
   | { kind: "web"; url: string }
   | { kind: "command"; command: string }
   | { kind: "source"; source: AssistantFileLinkSource }
+  | { kind: "matcher"; press: MarkdownMatcherPress }
   | { kind: "inert" };
+
+function linkModeOf({ kind }: ReadMarkdownLink): LinkMode {
+  if (kind === "inert") return "inert";
+  return kind === "matcher" || kind === "command" ? "press" : "navigate";
+}
 
 /** The text view, with the link menu's native gestures. */
 function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown: string }) {
@@ -211,7 +310,20 @@ function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown:
   return <ThemedMarkdown {...props} {...linkMenuGestures} />;
 }
 
-function resolveHostImageContext(
+function resolveHostMarkdownWorkspaceRoot(
+  destinations: MarkdownDestinations,
+  imageContext: MarkdownImageContext,
+  environment: ReturnType<typeof useAssistantFileLinkEnvironment>,
+): string | undefined {
+  if (destinations === "https") return undefined;
+  const environmentMatchesHost =
+    !imageContext.serverId || imageContext.serverId === environment.serverId;
+  return (
+    imageContext.workspaceRoot ?? (environmentMatchesHost ? environment.workspaceRoot : undefined)
+  );
+}
+
+export function resolveHostImageContext(
   destinations: MarkdownDestinations,
   imageContext: MarkdownImageContext,
   environment: ReturnType<typeof useAssistantFileLinkEnvironment>,
@@ -219,6 +331,7 @@ function resolveHostImageContext(
   if (destinations === "https") return {};
   const environmentMatchesHost =
     !imageContext.serverId || imageContext.serverId === environment.serverId;
+  const workspaceRoot = resolveHostMarkdownWorkspaceRoot(destinations, imageContext, environment);
   const client =
     imageContext.client ??
     (environmentMatchesHost && environment.client?.readFileConditional
@@ -227,9 +340,9 @@ function resolveHostImageContext(
         }
       : undefined);
   return {
-    workspaceRoot: environmentMatchesHost ? environment.workspaceRoot : undefined,
-    serverId: environment.serverId,
     ...imageContext,
+    serverId: imageContext.serverId ?? environment.serverId,
+    workspaceRoot,
     client,
   };
 }
@@ -250,61 +363,88 @@ function resolveLinkMenuWorkspace(
   };
 }
 
-const MarkdownPart = memo(function MarkdownPart({
+interface MarkdownPartBodyProps {
+  source: ResolvedMarkdownSource;
+  text: string;
+  compact: boolean;
+  muted: boolean;
+  selectable: boolean;
+  streaming: boolean;
+  httpsOnly: boolean;
+  softBreaks: MarkdownSoftBreaks;
+  revealedText?: string;
+  commandHints: CommandHints | null;
+  activeForgeShorthand: ReturnType<typeof useForgeShorthand>;
+  activeMatchers: MarkdownMatchers | undefined;
+  environment: ReturnType<typeof useAssistantFileLinkEnvironment>;
+  onImagePress?: (event: { url: string }) => void;
+}
+
+function MarkdownPartBody({
+  source,
   text,
-  compact = false,
-  muted = false,
-  selectable = true,
-  streaming = false,
-  preStabilized = false,
-  agentCommands: _agentCommands,
-  destinations = "host",
-  forgeShorthand = true,
-  softBreaks = "break",
-  commandHints = null,
-  occurrenceKey: _occurrenceKey,
-  imageOccurrence,
-  ephemeralOccurrence,
-  ...imageContext
-}: MarkdownPartProps & { commandHints?: CommandHints | null }) {
-  const httpsOnly = destinations === "https";
-  const environment = useAssistantFileLinkEnvironment();
+  compact,
+  muted,
+  selectable,
+  streaming,
+  httpsOnly,
+  softBreaks,
+  revealedText,
+  commandHints,
+  activeForgeShorthand,
+  activeMatchers,
+  environment,
+  onImagePress,
+}: MarkdownPartBodyProps) {
+  const { markdown, imageSources, linkRecognition, linkSource, isBuiltInLink } = source;
+  const { builtInLinkPattern } = source;
   const actions = useAssistantFileLinkActions();
-  const workspaceForgeShorthand = useForgeShorthand();
-  const activeForgeShorthand = forgeShorthand ? workspaceForgeShorthand : null;
-  const stabilizerRef = useRef<ReturnType<typeof createStreamingMarkdownStabilizer> | null>(null);
-  const stabilizedText = useMemo(() => {
-    if (!streaming || preStabilized) return text;
-    return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
-  }, [streaming, preStabilized, text]);
-  const { markdown, imageSources, linkRecognition, linkSource } = useMarkdownSource(
-    stabilizedText,
-    resolveHostImageContext(destinations, imageContext, environment),
-    {
-      commandNames: commandHints?.names,
-      forgeReferencePattern: activeForgeShorthand?.pattern,
-      destinations,
-    },
-    imageOccurrence,
-    { ephemeral: ephemeralOccurrence, streaming },
-  );
   const { t } = useTranslation();
   const toast = useOptionalToast();
-  const [image, setImage] = useState<ImageLightboxSource | null>(null);
-  // What a link is, for pressing it and for its menu alike.
-  const readLink = useStableEvent(({ url, sourceType }: LinkPressEvent): ReadMarkdownLink => {
-    if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
-    const command = commandHints && matchCommandLink(url, sourceType, commandHints.names);
-    if (command) return { kind: "command", command };
-    const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
-    if (forgeUrl) return { kind: "web", url: forgeUrl };
-    if (httpsOnly) {
-      // The parser still autolinks bare http, www and email text; only https links open.
-      const safe = pluginOverviewUrl(url);
-      return safe ? { kind: "web", url: safe } : { kind: "inert" };
-    }
-    return { kind: "source", source: linkSource(url, sourceType) };
-  });
+  // Read where the link is drawn: an overlay can open inside the surface that owns the matchers.
+  const leaveOverlay = useLeavePluginOverlay();
+  // A match at the end of a live reply may still be arriving: `ENG-4`, then `ENG-412`. A match
+  // is rendered text, so it is compared with the source's escapes and references decoded.
+  const arriving = useMemo(
+    () => (streaming && activeMatchers ? decodeString(revealedText ?? text) : null),
+    [streaming, activeMatchers, revealedText, text],
+  );
+  // What a link is, for presenting it, pressing it and its menu alike. A new function whenever
+  // an answer can change, so that Web links are drawn again.
+  const readLink = useCallback(
+    ({ url, sourceType }: LinkPressEvent): ReadMarkdownLink => {
+      if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
+      const command = commandHints && matchCommandLink(url, sourceType, commandHints.names);
+      if (command) return { kind: "command", command };
+      const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
+      if (forgeUrl) return { kind: "web", url: forgeUrl };
+      const matcherPress =
+        activeMatchers && sourceType === "text" && !isBuiltInLink(url)
+          ? activeMatchers.pressFor(url)
+          : null;
+      if (matcherPress) {
+        if (arriving?.endsWith(url)) return { kind: "inert" };
+        return { kind: "matcher", press: matcherPress };
+      }
+      if (httpsOnly) {
+        // The parser still autolinks bare http, www and email text; only https links open.
+        const safe = pluginOverviewUrl(url);
+        return safe ? { kind: "web", url: safe } : { kind: "inert" };
+      }
+      return { kind: "source", source: linkSource(url, sourceType) };
+    },
+    [
+      streaming,
+      commandHints,
+      activeForgeShorthand,
+      activeMatchers,
+      isBuiltInLink,
+      arriving,
+      httpsOnly,
+      linkSource,
+    ],
+  );
+  const linkMode = useCallback((link: LinkPressEvent) => linkModeOf(readLink(link)), [readLink]);
   const pressLink = useStableEvent((event: LinkPressEvent) => {
     const link = readLink(event);
     if (link.kind === "web") {
@@ -316,6 +456,12 @@ const MarkdownPart = memo(function MarkdownPart({
       commandHints?.insert(link.command);
     } else if (link.kind === "source") {
       actions.open(link.source, "preferred");
+    } else if (link.kind === "matcher") {
+      // Pressed synchronously, so the matcher can still open a browser tab.
+      void (async () => link.press(leaveOverlay))().catch((error) => {
+        console.warn("[MarkdownRenderer] Markdown matcher press failed", error);
+        toast?.error(error instanceof Error ? error.message : String(error));
+      });
     }
   });
   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
@@ -338,46 +484,166 @@ const MarkdownPart = memo(function MarkdownPart({
     if (!inspection || !linkWorkspace) return null;
     return { kind: "path", source: link.source, inspection, workspace: linkWorkspace };
   });
+  const isCompactLayout = useIsCompactFormFactor();
+  const textStyle = useMatcherStyle(
+    pickMarkdownStyle({ compact, muted, isCompactLayout }),
+    activeMatchers,
+    builtInLinkPattern,
+  );
+  const segments = useCodeFenceSegments(markdown, streaming);
+  return (
+    <LinkModeContext.Provider value={linkMode}>
+      <CodeFenceDocument markdown={markdown} streaming={streaming}>
+        <LinkMenu describeLink={describeLink}>
+          <MarkdownBlockStack imageSources={imageSources}>
+            {segments.map((segment) =>
+              segment.kind === "fence" ? (
+                <Fragment key={segment.key}>{segment.element}</Fragment>
+              ) : (
+                <MarkdownText
+                  key={segment.key}
+                  markdown={segment.source}
+                  uniProps={textStyle}
+                  flavor="github"
+                  selectable={selectable}
+                  md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
+                  linkRecognition={linkRecognition}
+                  enableTaskListItemToggle={false}
+                  enableLinkPreview={false}
+                  enableBlockContextMenu={false}
+                  // JS reveal owns pacing; native fade animation is a separate experiment.
+                  streamingAnimation={false}
+                  onLinkPress={pressLink}
+                  onImagePress={onImagePress}
+                  renderers={isWeb ? WEB_RENDERERS : undefined}
+                />
+              ),
+            )}
+          </MarkdownBlockStack>
+        </LinkMenu>
+      </CodeFenceDocument>
+    </LinkModeContext.Provider>
+  );
+}
+
+function MarkdownPartWithImages({
+  prepared,
+  destinations,
+  imageContext,
+  imageOccurrence,
+  ephemeralOccurrence,
+  ...bodyProps
+}: Omit<MarkdownPartBodyProps, "source" | "onImagePress"> & {
+  prepared: PreparedMarkdownSource;
+  destinations: MarkdownDestinations;
+  imageContext: MarkdownImageContext;
+  imageOccurrence: string;
+  ephemeralOccurrence?: boolean;
+}) {
+  const source = useResolvedMarkdownImages(
+    prepared,
+    resolveHostImageContext(destinations, imageContext, bodyProps.environment),
+    destinations,
+    imageOccurrence,
+    { ephemeral: ephemeralOccurrence },
+  );
+  const [image, setImage] = useState<ImageLightboxSource | null>(null);
   const pressImage = useStableEvent(({ url }: { url: string }) => {
     if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });
   });
   const closeImage = useStableEvent(() => setImage(null));
-  const isCompactLayout = useIsCompactFormFactor();
-  const segments = useMemo(
-    () =>
-      isWeb ? [{ kind: "markdown", id: "0", source: markdown }] : splitMermaidFences(markdown),
-    [markdown],
-  );
   return (
-    <MarkdownStreamingContext.Provider value={streaming}>
-      <LinkMenu describeLink={describeLink}>
-        <MarkdownBlockStack imageSources={imageSources}>
-          {segments.map((segment) =>
-            segment.kind === "mermaid" ? (
-              <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />
-            ) : (
-              <MarkdownText
-                key={`${segment.kind}:${segment.id}`}
-                markdown={segment.source}
-                uniProps={pickMarkdownStyle({ compact, muted, isCompactLayout })}
-                flavor="github"
-                selectable={selectable}
-                md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
-                linkRecognition={linkRecognition}
-                enableTaskListItemToggle={false}
-                enableLinkPreview={false}
-                enableBlockContextMenu={false}
-                // JS reveal owns pacing; native fade animation is a separate experiment.
-                streamingAnimation={false}
-                onLinkPress={pressLink}
-                onImagePress={pressImage}
-                renderers={isWeb ? WEB_RENDERERS : undefined}
-              />
-            ),
-          )}
-        </MarkdownBlockStack>
-      </LinkMenu>
+    <>
+      <MarkdownPartBody {...bodyProps} source={source} onImagePress={pressImage} />
       {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
-    </MarkdownStreamingContext.Provider>
+    </>
+  );
+}
+
+const MarkdownPart = memo(function MarkdownPart({
+  text,
+  compact = false,
+  muted = false,
+  selectable = true,
+  streaming = false,
+  preStabilized = false,
+  agentCommands: _agentCommands,
+  destinations = "host",
+  forgeShorthand = true,
+  softBreaks = "break",
+  matchers,
+  revealedText,
+  commandHints = null,
+  occurrenceKey: _occurrenceKey,
+  imageOccurrence,
+  ephemeralOccurrence,
+  ...imageContext
+}: MarkdownPartProps & { commandHints?: CommandHints | null }) {
+  const httpsOnly = destinations === "https";
+  const environment = useAssistantFileLinkEnvironment();
+  const workspaceForgeShorthand = useForgeShorthand();
+  const activeForgeShorthand = forgeShorthand ? workspaceForgeShorthand : null;
+  const serverId = imageContext.serverId ?? environment.serverId;
+  const activeMatchers = useActiveMatchers(matchers, serverId);
+  const stabilizerRef = useRef<ReturnType<typeof createStreamingMarkdownStabilizer> | null>(null);
+  const stabilizedText = useMemo(() => {
+    if (!streaming || preStabilized) return text;
+    return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
+  }, [streaming, preStabilized, text]);
+  const workspaceRoot = resolveHostMarkdownWorkspaceRoot(destinations, imageContext, environment);
+  const prepared = usePreparedMarkdownSource(
+    stabilizedText,
+    workspaceRoot,
+    {
+      commandNames: commandHints?.names,
+      forgeReferencePattern: activeForgeShorthand?.pattern,
+      destinations,
+      matcherPatterns: activeMatchers?.patterns,
+    },
+    { streaming },
+  );
+  const imageFreeSource = useMemo(
+    () => (prepared.images.length === 0 ? finalizeImageFreeMarkdownSource(prepared) : null),
+    [prepared],
+  );
+  if (imageFreeSource) {
+    return (
+      <MarkdownPartBody
+        source={imageFreeSource}
+        text={text}
+        compact={compact}
+        muted={muted}
+        selectable={selectable}
+        streaming={streaming}
+        httpsOnly={httpsOnly}
+        softBreaks={softBreaks}
+        revealedText={revealedText}
+        commandHints={commandHints}
+        activeForgeShorthand={activeForgeShorthand}
+        activeMatchers={activeMatchers}
+        environment={environment}
+      />
+    );
+  }
+  return (
+    <MarkdownPartWithImages
+      prepared={prepared}
+      destinations={destinations}
+      imageContext={imageContext}
+      imageOccurrence={imageOccurrence}
+      ephemeralOccurrence={ephemeralOccurrence}
+      text={text}
+      compact={compact}
+      muted={muted}
+      selectable={selectable}
+      streaming={streaming}
+      httpsOnly={httpsOnly}
+      softBreaks={softBreaks}
+      revealedText={revealedText}
+      commandHints={commandHints}
+      activeForgeShorthand={activeForgeShorthand}
+      activeMatchers={activeMatchers}
+      environment={environment}
+    />
   );
 });

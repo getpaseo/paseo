@@ -353,6 +353,15 @@ export async function selectWorkspaceIsolation(
   await option.click();
 }
 
+export async function selectExistingWorktree(page: Page, branch: string): Promise<void> {
+  const trigger = page.getByTestId("new-workspace-worktree-picker-trigger");
+  const option = page.getByTestId(`new-workspace-worktree-picker-option-${branch}`);
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  await trigger.click();
+  await option.click();
+  await expect(trigger).toContainText(branch);
+}
+
 export async function submitNewWorkspaceEmpty(page: Page): Promise<void> {
   const createButton = page
     .getByTestId("message-input-root")
@@ -426,6 +435,14 @@ export async function openBranchPicker(page: Page): Promise<void> {
   const trigger = page.getByRole("button", { name: "Starting ref" });
   await expect(trigger).toBeVisible({ timeout: 30_000 });
   await trigger.click();
+}
+
+/** Switches Branch off to Check out and leaves the starting ref as it is. */
+export async function checkOutStartingRef(page: Page): Promise<void> {
+  await openBranchPicker(page);
+  await page.getByTestId("new-workspace-ref-picker-checkout").click();
+  await page.keyboard.press("Escape");
+  await expectPickerClosed(page);
 }
 
 export async function selectPickerOptionByKeyboard(page: Page, label: string): Promise<void> {

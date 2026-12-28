@@ -7,12 +7,12 @@
  */
 
 .understory {
-  --understory-ground: #131a19;
-  --understory-ink: #26322e;
-  --understory-far: #151c1b;
-  --understory-near: #161f1d;
+  --understory-ground: #030303;
+  --understory-ink: #2c2c2c;
+  --understory-far: #0b0b0b;
+  --understory-near: #111111;
   --understory-near-opacity: 0.5;
-  --understory-butterfly: #c3d0c8;
+  --understory-butterfly: #8c8c8c;
   --understory-butterfly-opacity: 0.72;
   --understory-fade-solid: 44px;
   --understory-fade-end: 176px;
@@ -29,12 +29,12 @@
 }
 
 :root[data-theme="light"] .understory {
-  --understory-ground: #f8faf9;
-  --understory-ink: #d2ddd7;
-  --understory-far: #f4f7f5;
-  --understory-near: #f0f4f2;
+  --understory-ground: #fbfbfb;
+  --understory-ink: #dadadd;
+  --understory-far: #f5f5f6;
+  --understory-near: #f1f1f2;
   --understory-near-opacity: 0.45;
-  --understory-butterfly: #3f544a;
+  --understory-butterfly: #5f5f66;
   --understory-butterfly-opacity: 0.66;
   --understory-fade-solid: 78px;
   --understory-fade-end: 210px;
@@ -185,6 +185,38 @@
   display: block;
   overflow: visible;
   translate: -50% -50%;
+}
+
+/* The still foliage behind a statement further down: as wide as the page, faded out above and below. */
+.understory-clearing {
+  position: absolute;
+  top: -40px;
+  left: 50%;
+  z-index: -1;
+  width: 100vw;
+  height: 560px;
+  overflow: hidden;
+  opacity: 0.9;
+  pointer-events: none;
+  translate: -50% 0;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 22%, #000 48%, transparent 84%);
+}
+
+.understory-clearing-mirrored {
+  scale: -1 1;
+}
+
+.understory-still-top {
+  top: -60px;
+}
+
+.understory-still-low {
+  top: -180px;
+}
+
+.understory-still .understory-spray {
+  will-change: auto;
+  animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
