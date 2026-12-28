@@ -29,11 +29,6 @@
       "source": "./src/utils/tool-call-parsers.ts",
       "default": "./dist/server/utils/tool-call-parsers.js"
     },
-    "./agent-hooks": {
-      "types": "./dist/server/terminal/agent-hooks/provider-registry.d.ts",
-      "source": "./src/terminal/agent-hooks/provider-registry.ts",
-      "default": "./dist/server/terminal/agent-hooks/provider-registry.js"
-    },
     "./daemon-control": {
       "types": "./dist/server/server/daemon-instance.d.ts",
       "source": "./src/server/daemon-instance.ts",

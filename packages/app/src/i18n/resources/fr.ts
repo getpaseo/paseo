@@ -4124,7 +4124,6 @@ export const fr: TranslationResources = {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connectez-vous à cet hôte pour gérer les espaces de travail",
       },
-      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connectez-vous à cet hôte pour gérer les profils de terminal",
         sectionTitle: "Profils de terminal",

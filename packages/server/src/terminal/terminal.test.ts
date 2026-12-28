@@ -913,7 +913,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
           APPIMAGE_LIBRARY_PATH: `${appDir}/usr/lib`,
         },
         paseoCliBinDir: null,
-        paseoHookCliPath: null,
       });
 
       expect("APPIMAGE" in env).toBe(false);
@@ -940,7 +939,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       env: {},
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(defaultEnv.COLORFGBG).toBe("15;0");
 
@@ -950,7 +948,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
       defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(lightEnv.COLORFGBG).toBe("0;15");
 
@@ -960,7 +957,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "0;15" },
       defaultColors: { foreground: "#fafafa", background: "#181b1a" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(darkEnv.COLORFGBG).toBe("15;0");
 
@@ -970,7 +966,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin" },
       defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(explicitEnv.COLORFGBG).toBe("7;0");
   });

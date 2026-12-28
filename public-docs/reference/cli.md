@@ -617,8 +617,8 @@ paseo auth disconnect <source-id>
 
 :::
 
-:::entry[`paseo hooks <agent> <event>` — Report terminal agent activity {#paseo-hooks}]
-Reports terminal agent lifecycle events back to the daemon for terminal activity indicators. Reads `PASEO_TERMINAL_ID`, `PASEO_ACTIVITY_TOKEN`, and `PASEO_TERMINAL_ACTIVITY_URL` from the environment (plus optional event JSON on stdin) and exits silently when those variables are unset.
+:::entry[`paseo hooks [agent] [event]` — Deprecated no-op {#paseo-hooks}]
+Retained as a silent exit-0 no-op so leftover terminal agent hook entries in uncleaned configs never fail an agent session. Terminal agent status is now reported natively via OSC 7501.
 
 ```bash
 paseo hooks claude stop
