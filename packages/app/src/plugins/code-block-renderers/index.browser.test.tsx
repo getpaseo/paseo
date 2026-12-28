@@ -1,4 +1,12 @@
-import React, { act, useContext, useState, type ReactElement, type ReactNode } from "react";
+import React, {
+  act,
+  useCallback,
+  useContext,
+  useState,
+  type ChangeEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { PortalProvider } from "@gorhom/portal";
@@ -6,6 +14,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { preloadMarkdownParser } from "react-native-enriched-markdown";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import type { PluginCleanup } from "@getpaseo/plugin";
 import {
   usePaseo,
@@ -13,7 +22,7 @@ import {
   type PluginCodeBlockRendererContribution,
   type PluginCodeBlockRenderInput,
 } from "@getpaseo/plugin/client";
-import { AgentStreamView } from "@/agent-stream/view";
+import { AgentStreamView, type AgentStreamViewProps } from "@/agent-stream/view";
 import { createElementClipboardContent } from "@/assistant-selection-copy/content.web";
 import { CodeFenceRegistryContext, type CodeFenceRegistry } from "@/components/markdown/fence";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
@@ -400,6 +409,175 @@ describe("plugin code block renderers", () => {
   });
 });
 
+/** A renderer whose card holds what the reader types into it, labelled with the fence's code. */
+function formRenderer(): PluginCodeBlockRendererContribution {
+  function Form({ label }: { label: string }): ReactElement {
+    const [value, setValue] = useState("");
+    const change = useCallback(
+      (event: ChangeEvent<HTMLInputElement>) => setValue(event.currentTarget.value),
+      [],
+    );
+    return <input aria-label={label} value={value} onChange={change} />;
+  }
+  return { id: "form", languages: ["form"], render: ({ code }) => <Form label={code} /> };
+}
+
+function field(label: string): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  if (!input) throw new Error(`No field labelled ${label}`);
+  return input;
+}
+
+async function typeInto(input: HTMLInputElement, text: string): Promise<void> {
+  await act(async () => {
+    await userEvent.click(input);
+    await userEvent.keyboard(text);
+  });
+  expect(input.value).toBe(text);
+  expect(document.activeElement).toBe(input);
+}
+
+const IMAGE = "![Shot](https://example.com/shot.png)";
+const LONG_PARAGRAPH = "word ".repeat(450).trim();
+
+describe("interactive plugin code blocks", () => {
+  beforeEach(() => install(plugin("alpha", [formRenderer()])));
+
+  it.each([
+    ["on its own", fence("name", "form")],
+    ["in a list item", `- Item\n\n  ${fence("name", "form").replaceAll("\n", "\n  ")}`],
+    ["after HTML", `<b>Note</b>\n\n${fence("name", "form")}`],
+  ])("keeps a field %s mounted and focused until the reply finishes", async (_name, card) => {
+    let reply = `Fill this in.\n\n${card}`;
+    renderOnHost(reply, { streaming: true });
+    const input = field("name");
+    await typeInto(input, "Ada");
+
+    const arriving = [
+      "\n\n",
+      `${IMAGE} arrives beside the field`,
+      ".\n\nA paragraph.\n",
+      `\n${LONG_PARAGRAPH}\n`,
+      `\n${LONG_PARAGRAPH}\n\nThe last`,
+      " paragraph.",
+    ];
+    for (const text of arriving) {
+      reply += text;
+      renderOnHost(reply, { streaming: true });
+      expect(field("name"), `after ${JSON.stringify(text.slice(0, 30))}`).toBe(input);
+    }
+    renderOnHost(reply);
+
+    expect(field("name")).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("Ada");
+  });
+
+  it("keeps each field of a reply with several cards", async () => {
+    const reply = [
+      fence("first", "form"),
+      fence("second", "form"),
+      "Between.",
+      fence("third", "form"),
+    ]
+      .join("\n\n")
+      .concat("\n\nAfter.");
+    const inputs: Record<string, HTMLInputElement> = {};
+    for (let end = 1; end <= reply.length; end++) {
+      renderOnHost(reply.slice(0, end), { streaming: true });
+      for (const label of ["first", "second", "third"]) {
+        const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+        if (input) inputs[label] ??= input;
+      }
+    }
+    renderOnHost(reply);
+
+    for (const label of ["first", "second", "third"]) expect(field(label)).toBe(inputs[label]);
+  });
+
+  it("lays out and copies a finished reply as if it had never streamed", () => {
+    install(plugin("alpha", [formRenderer(), renderer("alpha")]));
+    const reply = [
+      "Before.",
+      fence("one", "form"),
+      "Between.",
+      fence("decline:alpha"),
+      LONG_PARAGRAPH,
+      LONG_PARAGRAPH,
+      `- Item\n\n  ${fence("two", "form").replaceAll("\n", "\n  ")}\n- Next`,
+      "After.",
+    ].join("\n\n");
+    const measure = () => ({
+      height: container.getBoundingClientRect().height,
+      copied: createElementClipboardContent(container)?.plainText,
+    });
+    renderOnHost(reply);
+    const expected = measure();
+    act(() => root.unmount());
+    root = createRoot(container);
+
+    for (let end = 100; end < reply.length; end += 100) {
+      renderOnHost(reply.slice(0, end), { streaming: true });
+    }
+    renderOnHost(reply);
+
+    expect(measure()).toEqual(expected);
+  });
+
+  it.each([
+    ["blocks", (label: string) => fence(label, "form"), "\n\n"],
+    ["quoted", (label: string) => `> ${fence(label, "form").replaceAll("\n", "\n> ")}`, "\n>\n"],
+  ])("leaves values in their own cards when a paragraph appears above %s", async (_, card, gap) => {
+    const cards = [card("first"), card("second")].join(gap);
+    renderOnHost(cards);
+    await typeInto(field("first"), "Ada");
+    await typeInto(field("second"), "Grace");
+
+    renderOnHost(`A new paragraph.\n\n${cards}`);
+
+    expect(field("first").value).toBe("Ada");
+    expect(field("second").value).toBe("Grace");
+  });
+
+  it("leaves values in their own cards when a paragraph appears above a reply that streamed", async () => {
+    const cards = `${fence("first", "form")}\n\n${fence("second", "form")}`;
+    renderOnHost(cards, { streaming: true });
+    renderOnHost(cards);
+    await typeInto(field("first"), "Ada");
+    await typeInto(field("second"), "Grace");
+
+    // As long as the first card, so the second card's old place becomes the first card's.
+    const paragraph = "x".repeat(fence("first", "form").length);
+    renderOnHost(`${paragraph}\n\n${cards}`);
+
+    expect(field("first").value).toBe("Ada");
+    expect(field("second").value).toBe("Grace");
+  });
+
+  it("keeps the spaces that end an unfinished fence", () => {
+    install(plugin("alpha", [renderer("alpha")]));
+    const reply = "Intro.\n\n```chart\nvalue  ";
+    renderOnHost(reply, { streaming: true });
+    renderOnHost(reply);
+
+    expect(container.querySelector("output")?.textContent).toBe("value  ");
+  });
+
+  it("leaves values in their own cards when a paragraph appears above them in a quote", async () => {
+    const cards = ["first", "second"]
+      .map((label) => `> ${fence(label, "form").replaceAll("\n", "\n> ")}`)
+      .join("\n>\n");
+    renderOnHost(cards);
+    await typeInto(field("first"), "Ada");
+    await typeInto(field("second"), "Grace");
+
+    renderOnHost(`> A new paragraph.\n>\n${cards}`);
+
+    expect(field("first").value).toBe("Ada");
+    expect(field("second").value).toBe("Grace");
+  });
+});
+
 describe("plugin code block surface context", () => {
   it("tells a renderer whether it is in an agent, a workspace or only a host", () => {
     const inputs: PluginCodeBlockRenderInput[] = [];
@@ -565,7 +743,14 @@ describe("plugin code block surfaces", () => {
     });
   });
 
-  function renderStream(options: { readOnly?: boolean } = {}): void {
+  function renderStream(
+    options: Partial<
+      Pick<
+        AgentStreamViewProps,
+        "readOnly" | "streamItems" | "streamHead" | "pendingPermissions" | "turnPresentation"
+      >
+    > = {},
+  ): void {
     render(
       <PortalProvider>
         <CoreRegistriesProvider>
@@ -577,11 +762,11 @@ describe("plugin code block surfaces", () => {
                 agentId="agent-1"
                 serverId="host-a"
                 context={AGENT_CONTEXT}
-                readOnly={options.readOnly}
                 streamItems={STREAM_ITEMS}
                 pendingPermissions={PLAN_PERMISSIONS}
                 turnPresentation={IDLE_TURN}
                 isAuthoritativeHistoryReady
+                {...options}
               />
             </View>
           </PaneFocusProvider>
@@ -604,6 +789,45 @@ describe("plugin code block surfaces", () => {
       host: "host-a",
     };
     expect(distinctContexts(inputs)).toEqual({ message: inAgent, plan: inAgent });
+  });
+
+  it("keeps a field focused while its reply streams, finishes and joins the history", async () => {
+    install(plugin("alpha", [formRenderer()]));
+    const reply = (text: string): StreamItem => ({
+      kind: "assistant_message",
+      id: "message-1",
+      text,
+      timestamp: new Date("2026-12-01T00:00:00.000Z"),
+    });
+    const activeTurn = {
+      isActive: true,
+      isCancelling: false,
+      startedAt: new Date("2026-12-01T00:00:00.000Z"),
+      turnId: "turn-1",
+    };
+    const pendingPermissions = new Map();
+    const card = `Fill this in.\n\n${fence("name", "form")}\n`;
+    const live = (text: string) =>
+      renderStream({
+        streamItems: [],
+        streamHead: [reply(text)],
+        turnPresentation: activeTurn,
+        pendingPermissions,
+      });
+    live(card);
+    await expect.poll(() => container.querySelector("input")).not.toBeNull();
+    const input = field("name");
+    await typeInto(input, "Ada");
+
+    const paragraphs = "\nOne paragraph.\n\nAnother paragraph.\n\nThe last one.";
+    live(card + paragraphs);
+    await expect.poll(() => container.textContent).toContain("Another paragraph.");
+    renderStream({ streamItems: [reply(card + paragraphs)], streamHead: [], pendingPermissions });
+
+    expect(container.textContent).toContain("The last one.");
+    expect(field("name")).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("Ada");
   });
 
   it("puts a provider subagent's transcript in the workspace, as its ID names no agent", () => {

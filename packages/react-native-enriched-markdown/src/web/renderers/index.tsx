@@ -13,12 +13,21 @@ import { inlineRenderers } from './InlineRenderers';
 import { listRenderers } from './ListRenderers';
 import { tableRenderers } from './TableRenderers';
 
-function nodeKey(node: ASTNode, index: number): string | number {
-  if (node.type === 'ListItem' && node.attributes?.isTask === 'true') {
-    const taskId = node.attributes.taskIndex ?? index;
-    return `task-${taskId}-${node.attributes.taskChecked}`;
-  }
-  return index;
+/**
+ * Keys siblings by their type and their place among siblings of that type, so a custom code block
+ * keeps its state when a block of another type is inserted above it.
+ */
+export function siblingKeys(nodes: readonly ASTNode[]): string[] {
+  const counts = new Map<NodeType, number>();
+  return nodes.map((node) => {
+    const place = counts.get(node.type) ?? 0;
+    counts.set(node.type, place + 1);
+    if (node.type === 'ListItem' && node.attributes?.isTask === 'true') {
+      const taskId = node.attributes.taskIndex ?? place;
+      return `task-${taskId}-${node.attributes.taskChecked}`;
+    }
+    return `${node.type}-${place}`;
+  });
 }
 
 const RENDERERS: RendererMap = {
@@ -65,10 +74,12 @@ export function RenderNode({
   const ownStyle = endsDocument ? trailing.style : style;
   const ownStyles = endsDocument ? trailing.styles : styles;
 
-  const renderChildren = (childNode: ASTNode): ReactNode =>
-    childNode.children?.map((child, childIndex) => (
+  const renderChildren = (childNode: ASTNode): ReactNode => {
+    if (!childNode.children) return null;
+    const keys = siblingKeys(childNode.children);
+    return childNode.children.map((child, childIndex) => (
       <RenderNode
-        key={nodeKey(child, childIndex)}
+        key={keys[childIndex]}
         node={child}
         style={style}
         styles={styles}
@@ -78,7 +89,8 @@ export function RenderNode({
         parentType={childNode.type}
         index={childIndex}
       />
-    )) ?? null;
+    ));
+  };
 
   return (
     <Renderer
