@@ -51,6 +51,20 @@ function uri(text: string): DirectConnectionInput {
   return editUri(switchMode(openDirectConnection(), "uri"), text);
 }
 
+it.each([
+  "key=example&security=protected",
+  "invite=example&security=protected&%6bey=example",
+  "security=protected",
+  "key=example",
+])("keeps a protected TCP link intact and rejects it before submission (%s)", (query) => {
+  const link = `tcp://workstation.example:6767?${query}`;
+  for (const input of [uri(link), editHost(openDirectConnection(), link)]) {
+    expect(input).toMatchObject({ mode: "uri", uri: link });
+    expect(canSwitchToForm(input)).toBe(false);
+    expect(() => resolveConnection(input, LABELS)).toThrow("cannot import a protected TCP link");
+  }
+});
+
 describe("opening Direct connection", () => {
   it("opens as an empty form on the default port", () => {
     expect(openDirectConnection()).toEqual({

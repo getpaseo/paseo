@@ -62,6 +62,7 @@ import {
   decodeOfferFragmentPayload,
   normalizeHostPort,
   parseRelayConnectionUri,
+  protectedDirectLinkError,
   readDirectInviteLink,
   shouldUseTlsForDefaultHostedRelay,
 } from "@/utils/daemon-endpoints";
@@ -3156,6 +3157,9 @@ export class HostRuntimeStore {
     ): Promise<PairingOutcome> =>
       settlePairing(async () => {
         const directInvite = readDirectInviteLink(link);
+        if (directInvite.status === "invalid" && directInvite.reason === "protected") {
+          throw new Error(protectedDirectLinkError);
+        }
         if (directInvite.status === "valid") {
           // A link can launch the app, and a host saved before the saved ones load would be lost.
           await this.loadRegistry();

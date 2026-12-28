@@ -7996,6 +7996,21 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       store.syncHosts([]);
     });
 
+    it("rejects opened protected direct invitations before probing or saving the host", async () => {
+      const connectAttempts: string[] = [];
+      const store = createPairingStore({ connectAttempts });
+      const pairing = store.beginLinkPairing();
+      const outcome = await pairing.submitExternal(
+        "tcp://workstation.example:6767?invite=example&key=example&security=protected",
+      );
+      expect(outcome).toMatchObject({
+        status: "failed",
+        error: { message: expect.stringContaining("protected TCP link") },
+      });
+      expect(connectAttempts).toEqual([]);
+      expect(store.getHosts()).toEqual([]);
+    });
+
     it("saves a direct address that needs no invitation", async () => {
       const store = createPairingStore({ serverIdForHost: () => "srv_direct" });
 
