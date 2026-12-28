@@ -3,7 +3,6 @@ import path from "node:path";
 import { app, ipcMain, powerMonitor } from "electron";
 import log from "electron-log/main";
 import {
-  resolvePaseoHome,
   readDaemonInstance,
   isSameDaemonInstance,
   type DaemonInstance,
@@ -28,6 +27,8 @@ import {
   installCli,
   uninstallCli,
 } from "../integrations/cli-install/index.js";
+import { loginShellEnv } from "../login-shell-env.js";
+import { getPaseoHome } from "../paseo-home.js";
 import { createDaemonLifecycle } from "./daemon-lifecycle.js";
 import { windowTransport } from "./local-transport.js";
 import { createNodeEntrypointInvocation, resolveDaemonRunnerEntrypoint } from "./runtime-paths.js";
@@ -127,14 +128,6 @@ function parseDesktopDaemonStopReason(
 // Utilities
 // ---------------------------------------------------------------------------
 
-function getPaseoHome(): string {
-  return resolvePaseoHome(process.env);
-}
-
-function logFilePath(): string {
-  return path.join(getPaseoHome(), DAEMON_LOG_FILENAME);
-}
-
 export function isDesktopManagedDaemonRunningSync(): boolean {
   if (!ownedLaunch) return false;
   try {
@@ -226,7 +219,7 @@ function resolveDesktopAppVersion(): string {
 // ---------------------------------------------------------------------------
 
 export async function resolveDesktopDaemonStatus(): Promise<DesktopDaemonStatus> {
-  const home = getPaseoHome();
+  const home = await getPaseoHome();
 
   try {
     // The app polls this while no local daemon runs. Answer that case in-process,
@@ -294,7 +287,7 @@ export async function prestartManagedDaemon(): Promise<void> {
   try {
     const settings = await getDesktopSettingsStore().get();
     if (!settings.daemon.manageBuiltInDaemon) return;
-    if (await readDaemonInstance(getPaseoHome())) return;
+    if (await readDaemonInstance(await getPaseoHome())) return;
     await daemonLifecycle.start();
   } catch (error) {
     logDesktopDaemonLifecycle("early start failed", {
@@ -349,12 +342,12 @@ async function startDaemon(signal: AbortSignal): Promise<DesktopDaemonStatus> {
   }
 
   const { startDaemonInstance, DaemonInstanceError } = await loadDaemonControl();
-  const home = getPaseoHome();
+  const home = await getPaseoHome();
   const invocation = createNodeEntrypointInvocation({
     entrypoint: resolveDaemonRunnerEntrypoint(),
     argvMode: "node-script",
     args: [],
-    baseEnv: process.env,
+    baseEnv: await loginShellEnv.whenReady(),
   });
   try {
     const { instance, spawned } = await startDaemonInstance({
@@ -401,7 +394,7 @@ export async function stopDesktopDaemon(
 ): Promise<DesktopDaemonStatus> {
   // Checked before the stop cancels a start in flight, which may be a daemon the user never saw.
   if (confirmedInstance) {
-    const instance = await readDaemonInstance(getPaseoHome());
+    const instance = await readDaemonInstance(await getPaseoHome());
     if (!instance || !isConfirmedInstance(instance, confirmedInstance)) {
       throw new DaemonChangedSinceConfirmationError();
     }
@@ -428,7 +421,7 @@ async function stopCurrentDaemon(
   reason: DesktopDaemonStopReason,
   confirmedInstance?: { pid: number; startedAt: string },
 ): Promise<DesktopDaemonStatus> {
-  const home = getPaseoHome();
+  const home = await getPaseoHome();
   const instance = await readDaemonInstance(home);
   const launchedThisSession = Boolean(
     instance &&
@@ -542,12 +535,13 @@ export function keepsTerminalsOnStop(
 }
 
 async function restartDaemon(): Promise<DesktopDaemonStatus> {
-  await runExternalCliJsonCommand(["daemon", "restart", "--home", getPaseoHome(), "--json"]);
+  const home = await getPaseoHome();
+  await runExternalCliJsonCommand(["daemon", "restart", "--home", home, "--json"]);
   return resolveDesktopDaemonStatus();
 }
 
-function getDaemonLogs(): DesktopDaemonLogs {
-  const logPath = logFilePath();
+async function getDaemonLogs(): Promise<DesktopDaemonLogs> {
+  const logPath = path.join(await getPaseoHome(), DAEMON_LOG_FILENAME);
   return {
     logPath,
     contents: tailFile(logPath, 100),
@@ -555,7 +549,7 @@ function getDaemonLogs(): DesktopDaemonLogs {
 }
 
 async function getCliDaemonStatus(): Promise<string> {
-  return await runExternalCliTextCommand(["daemon", "status", "--home", getPaseoHome()]);
+  return await runExternalCliTextCommand(["daemon", "status", "--home", await getPaseoHome()]);
 }
 
 async function getLocalDaemonVersion(): Promise<{ version: string | null; error: string | null }> {

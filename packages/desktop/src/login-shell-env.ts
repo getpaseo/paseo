@@ -2,10 +2,9 @@
 // https://github.com/microsoft/vscode/blob/main/src/vs/platform/shell/node/shellEnv.ts
 // Licensed under the MIT License.
 
-import type { SpawnSyncReturns } from "node:child_process";
-import { spawnSync as defaultSpawnSync } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { userInfo as defaultUserInfo } from "node:os";
+import { userInfo } from "node:os";
 import { basename } from "node:path";
 import { stripLinuxDesktopRuntimeEnv } from "@getpaseo/server/process";
 import defaultLog from "electron-log/main";
@@ -13,6 +12,7 @@ import defaultLog from "electron-log/main";
 const DEFAULT_RESOLVE_TIMEOUT_MS = 30_000;
 const TIMEOUT_ENV_KEY = "PASEO_SHELL_ENV_TIMEOUT_MS";
 const STDERR_LOG_LIMIT = 2000;
+const MAX_OUTPUT_LENGTH = 1024 * 1024;
 
 type LoginShellEnvLogger = Pick<typeof defaultLog, "info" | "warn">;
 type ShellEnvAttemptKind = "interactive" | "non-interactive";
@@ -20,10 +20,21 @@ type ShellEnvAttemptKind = "interactive" | "non-interactive";
 interface LoginShellEnvDependencies {
   env?: NodeJS.ProcessEnv;
   logger?: LoginShellEnvLogger;
-  now?: () => number;
   platform?: NodeJS.Platform;
-  spawnSync?: typeof defaultSpawnSync;
-  userInfo?: typeof defaultUserInfo;
+}
+
+/** The one owner of the environment that the user's shell startup files set up. */
+export interface LoginShellEnv {
+  /** Begins the read and returns at once. There is nothing to read on Windows. */
+  start(): void;
+  /**
+   * The environment to read `PATH`, `PASEO_HOME` and other user variables from, once the read has
+   * finished. It is the inherited environment when the read failed or was never started, and
+   * rejects when the read was cancelled.
+   */
+  whenReady(): Promise<NodeJS.ProcessEnv>;
+  /** For quit: kills the shell and everything it started, and rejects everyone still waiting. */
+  cancel(): void;
 }
 
 function truncateForLog(value: string | undefined): string | undefined {
@@ -82,26 +93,42 @@ interface ResolvedShellEnv {
 interface AttemptTimeoutInput {
   totalTimeoutMs: number;
   attemptsStartedAt: number;
-  now: () => number;
   attempts: ShellEnvAttempt[];
   index: number;
 }
 
+interface ShellResult {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}
+
+interface RunShellInput {
+  shell: string;
+  args: string[];
+  argv0?: string;
+  env: NodeJS.ProcessEnv;
+  timeoutMs: number;
+  signal: AbortSignal;
+}
+
 interface ThrowIfShellFailedInput {
-  result: SpawnSyncReturns<string>;
+  result: ShellResult;
   regex: RegExp;
   shell: string;
   attempt: ShellEnvAttempt;
 }
 
 interface ShellEnvForAttemptInput {
-  deps: Required<LoginShellEnvDependencies>;
   shellEnv: NodeJS.ProcessEnv;
   shell: string;
   command: string;
   regex: RegExp;
   attempt: ShellEnvAttempt;
   timeoutMs: number;
+  signal: AbortSignal;
 }
 
 interface ShellAttemptErrorDetailsInput {
@@ -128,6 +155,7 @@ interface RestoreElectronEnvInput {
 interface ResolveShellEnvInput {
   deps: Required<LoginShellEnvDependencies>;
   timeoutMs: number;
+  signal: AbortSignal;
 }
 
 function timeoutMsFromEnv(env: NodeJS.ProcessEnv): number {
@@ -141,14 +169,13 @@ function timeoutMsFromEnv(env: NodeJS.ProcessEnv): number {
 function timeoutMsForAttempt({
   totalTimeoutMs,
   attemptsStartedAt,
-  now,
   attempts,
   index,
 }: AttemptTimeoutInput): number | null {
   if (attempts.length === 1) return totalTimeoutMs;
   if (index === 0) return Math.max(1, Math.floor(totalTimeoutMs / 2));
 
-  const remainingMs = totalTimeoutMs - (now() - attemptsStartedAt);
+  const remainingMs = totalTimeoutMs - (Date.now() - attemptsStartedAt);
   return remainingMs > 0 ? remainingMs : null;
 }
 
@@ -156,7 +183,7 @@ function errorCode(error: unknown): string | null {
   return error instanceof Error ? ((error as NodeJS.ErrnoException).code ?? null) : null;
 }
 
-function shellFailureReason(result: SpawnSyncReturns<string>): string {
+function shellFailureReason(result: ShellResult): string {
   if (errorCode(result.error) === "ETIMEDOUT") return "timeout";
   return result.error ? "spawn-error" : "signal";
 }
@@ -173,8 +200,8 @@ function throwIfShellFailed({ result, regex, shell, attempt }: ThrowIfShellFaile
         shellArgs: attempt.shellArgs,
         status: result.status,
         signal: result.signal,
-        stdoutLength: result.stdout?.length ?? 0,
-        markerFound: regex.test(result.stdout ?? ""),
+        stdoutLength: result.stdout.length,
+        markerFound: regex.test(result.stdout),
         stderr: result.stderr,
       },
       { cause: result.error },
@@ -189,8 +216,8 @@ function throwIfShellFailed({ result, regex, shell, attempt }: ThrowIfShellFaile
       shellArgs: attempt.shellArgs,
       status: result.status,
       signal: result.signal,
-      stdoutLength: result.stdout?.length ?? 0,
-      markerFound: regex.test(result.stdout ?? ""),
+      stdoutLength: result.stdout.length,
+      markerFound: regex.test(result.stdout),
       stderr: result.stderr,
     });
   }
@@ -205,7 +232,7 @@ function throwIfShellFailed({ result, regex, shell, attempt }: ThrowIfShellFaile
         shellArgs: attempt.shellArgs,
         status: result.status,
         signal: result.signal,
-        stdoutLength: result.stdout?.length ?? 0,
+        stdoutLength: result.stdout.length,
         markerFound: false,
         stderr: result.stderr,
       },
@@ -215,13 +242,13 @@ function throwIfShellFailed({ result, regex, shell, attempt }: ThrowIfShellFaile
 }
 
 function getSystemShell(
-  deps: Required<Pick<LoginShellEnvDependencies, "env" | "platform" | "userInfo">>,
+  deps: Required<Pick<LoginShellEnvDependencies, "env" | "platform">>,
 ): string {
   const shell = deps.env.SHELL;
   if (shell) return shell;
 
   try {
-    const info = deps.userInfo();
+    const info = userInfo();
     if (info.shell && info.shell !== "/bin/false") return info.shell;
   } catch {}
 
@@ -277,20 +304,102 @@ function shellEnvCommand({ shell, mark }: { shell: string; mark: string }): Shel
   };
 }
 
-function shellEnvForAttempt({
-  deps,
+function killWithChildren(child: ChildProcess): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    child.kill("SIGKILL");
+  }
+}
+
+/**
+ * Runs the shell without a terminal or input, so startup files that ask for either get an end of
+ * file. It leads its own process group because an interactive shell ignores SIGTERM and its
+ * children can outlive it: the deadline, too much output, and `signal` kill the whole group.
+ */
+function runShell({
+  shell,
+  args,
+  argv0,
+  env,
+  timeoutMs,
+  signal,
+}: RunShellInput): Promise<ShellResult> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const child: ChildProcess = spawn(shell, args, {
+      argv0,
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+
+    const stopListening = () => {
+      clearTimeout(deadline);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const kill = () => {
+      stopListening();
+      killWithChildren(child);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+    const onAbort = () => {
+      kill();
+      reject(signal.reason);
+    };
+    const killAndFail = (code: string, message: string) => {
+      kill();
+      const error = Object.assign(new Error(message), { code });
+      resolve({ status: null, signal: "SIGKILL", stdout, stderr, error });
+    };
+    const failOnTooMuchOutput = (output: string) => {
+      if (output.length <= MAX_OUTPUT_LENGTH) return;
+      killAndFail("ENOBUFS", `login shell printed more than ${MAX_OUTPUT_LENGTH} characters`);
+    };
+    const deadline = setTimeout(() => {
+      killAndFail("ETIMEDOUT", `login shell timed out after ${timeoutMs}ms`);
+    }, timeoutMs);
+    signal.addEventListener("abort", onAbort);
+
+    child.once("error", (error) => {
+      stopListening();
+      resolve({ status: null, signal: null, stdout, stderr, error });
+    });
+    child.once("close", (status, exitSignal) => {
+      stopListening();
+      resolve({ status, signal: exitSignal, stdout, stderr });
+    });
+    // Node creates no pipes when it is out of file descriptors; "error" reports that.
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+      failOnTooMuchOutput(stdout);
+    });
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+      failOnTooMuchOutput(stderr);
+    });
+  });
+}
+
+async function shellEnvForAttempt({
   shellEnv,
   shell,
   command,
   regex,
   attempt,
   timeoutMs,
-}: ShellEnvForAttemptInput): Record<string, string> {
-  const result = deps.spawnSync(shell, [...attempt.shellArgs, command], {
+  signal,
+}: ShellEnvForAttemptInput): Promise<Record<string, string>> {
+  const result = await runShell({
+    shell,
+    args: [...attempt.shellArgs, command],
     argv0: attempt.argv0,
-    encoding: "utf8",
-    timeout: timeoutMs,
-    windowsHide: true,
+    timeoutMs,
+    signal,
     env: {
       ...shellEnv,
       ELECTRON_RUN_AS_NODE: "1",
@@ -392,11 +501,11 @@ function restoreElectronEnv({ env, savedRunAsNode, savedNoAttach }: RestoreElect
   delete env.XDG_RUNTIME_DIR;
 }
 
-function resolveShellEnv({ deps, timeoutMs }: ResolveShellEnvInput): ResolvedShellEnv {
-  if (deps.platform === "win32") {
-    throw new ShellEnvError("login shell env is not resolved on Windows", { reason: "win32" });
-  }
-
+async function resolveShellEnv({
+  deps,
+  timeoutMs,
+  signal,
+}: ResolveShellEnvInput): Promise<ResolvedShellEnv> {
   const savedRunAsNode = deps.env.ELECTRON_RUN_AS_NODE;
   const savedNoAttach = deps.env.ELECTRON_NO_ATTACH_CONSOLE;
 
@@ -425,31 +534,30 @@ function resolveShellEnv({ deps, timeoutMs }: ResolveShellEnvInput): ResolvedShe
   });
 
   let lastError: unknown;
-  const attemptsStartedAt = deps.now();
+  const attemptsStartedAt = Date.now();
 
   for (const [index, attempt] of attempts.entries()) {
     const attemptTimeoutMs = timeoutMsForAttempt({
       totalTimeoutMs: timeoutMs,
       attemptsStartedAt,
-      now: deps.now,
       attempts,
       index,
     });
     if (attemptTimeoutMs === null) break;
 
-    const attemptStartedAt = deps.now();
+    const attemptStartedAt = Date.now();
 
     try {
-      const env = shellEnvForAttempt({
-        deps,
+      const env = await shellEnvForAttempt({
         shellEnv,
         shell,
         command,
         regex,
         attempt,
         timeoutMs: attemptTimeoutMs,
+        signal,
       });
-      const durationMs = deps.now() - attemptStartedAt;
+      const durationMs = Date.now() - attemptStartedAt;
       restoreElectronEnv({ env, savedRunAsNode, savedNoAttach });
 
       deps.logger.info("[login-shell-env] attempt applied", {
@@ -464,14 +572,14 @@ function resolveShellEnv({ deps, timeoutMs }: ResolveShellEnvInput): ResolvedShe
 
       return { env, attemptKind: attempt.kind };
     } catch (error) {
+      signal.throwIfAborted();
       const details = shellAttemptErrorDetails({ error, shell, attempt });
-      const durationMs = deps.now() - attemptStartedAt;
+      const durationMs = Date.now() - attemptStartedAt;
       const willRetry =
         index < attempts.length - 1 &&
         timeoutMsForAttempt({
           totalTimeoutMs: timeoutMs,
           attemptsStartedAt,
-          now: deps.now,
           attempts,
           index: index + 1,
         }) !== null;
@@ -498,25 +606,21 @@ function resolveShellEnv({ deps, timeoutMs }: ResolveShellEnvInput): ResolvedShe
  *
  * Approach borrowed from VS Code (src/vs/platform/shell/node/shellEnv.ts).
  */
-export function inheritLoginShellEnv(input: LoginShellEnvDependencies = {}): void {
-  const deps: Required<LoginShellEnvDependencies> = {
-    env: input.env ?? process.env,
-    logger: input.logger ?? defaultLog,
-    now: input.now ?? Date.now,
-    platform: input.platform ?? process.platform,
-    spawnSync: input.spawnSync ?? defaultSpawnSync,
-    userInfo: input.userInfo ?? defaultUserInfo,
-  };
+async function inheritLoginShellEnv(
+  deps: Required<LoginShellEnvDependencies>,
+  signal: AbortSignal,
+): Promise<NodeJS.ProcessEnv> {
   const beforePath = pathEnv(deps.env);
-  const startedAt = deps.now();
+  const startedAt = Date.now();
   const timeoutMs = timeoutMsFromEnv(deps.env);
 
   try {
-    const { env, attemptKind } = resolveShellEnv({ deps, timeoutMs });
+    const { env, attemptKind } = await resolveShellEnv({ deps, timeoutMs, signal });
+    signal.throwIfAborted();
     Object.assign(deps.env, env);
     deps.logger.info("[login-shell-env] applied", {
       attemptKind,
-      durationMs: deps.now() - startedAt,
+      durationMs: Date.now() - startedAt,
       timeoutMs,
       beforePath,
       afterPath: pathEnv(deps.env),
@@ -524,6 +628,7 @@ export function inheritLoginShellEnv(input: LoginShellEnvDependencies = {}): voi
       shell: deps.env.SHELL ?? null,
     });
   } catch (error) {
+    signal.throwIfAborted();
     const details: ShellEnvErrorDetails =
       error instanceof ShellEnvError
         ? error.details
@@ -531,7 +636,7 @@ export function inheritLoginShellEnv(input: LoginShellEnvDependencies = {}): voi
     const cause = error instanceof Error ? error.cause : undefined;
     deps.logger.warn("[login-shell-env] failed; keeping inherited env", {
       ...details,
-      durationMs: deps.now() - startedAt,
+      durationMs: Date.now() - startedAt,
       timeoutMs,
       error: error instanceof Error ? error.message : String(error),
       errorCode: (cause as NodeJS.ErrnoException | undefined)?.code ?? null,
@@ -542,4 +647,33 @@ export function inheritLoginShellEnv(input: LoginShellEnvDependencies = {}): voi
     });
     // Keep inherited environment if shell lookup fails.
   }
+  return deps.env;
 }
+
+export function createLoginShellEnv(input: LoginShellEnvDependencies = {}): LoginShellEnv {
+  const deps: Required<LoginShellEnvDependencies> = {
+    env: input.env ?? process.env,
+    logger: input.logger ?? defaultLog,
+    platform: input.platform ?? process.platform,
+  };
+  const cancellation = new AbortController();
+  let ready = Promise.resolve(deps.env);
+  let started = false;
+
+  return {
+    start() {
+      if (started || deps.platform === "win32") return;
+      started = true;
+      ready = inheritLoginShellEnv(deps, cancellation.signal);
+      // Cancelling must not raise an unhandled rejection when nobody is waiting.
+      ready.catch(() => undefined);
+    },
+    whenReady: () => ready,
+    cancel() {
+      cancellation.abort(new Error("Paseo is quitting, so its login shell was stopped."));
+    },
+  };
+}
+
+/** Startup begins this read before any window or IPC handler exists, so every reader waits. */
+export const loginShellEnv = createLoginShellEnv();
