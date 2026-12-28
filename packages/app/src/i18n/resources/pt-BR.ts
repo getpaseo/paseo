@@ -1156,6 +1156,7 @@ export const ptBR: TranslationResources = {
           syncUnpublished: "Publique a branch antes de sincronizar.",
           syncInSync: "A branch já está sincronizada.",
           busy: "Outra operação do Git ainda está em andamento.",
+          branchChanged: "A branch atual mudou, então as etapas restantes não foram executadas.",
           viewPrNoForge: "Conecte o {{brand}} para ver {{noun}}s.",
           pullNoRemote: "Nenhum remoto configurado para esta branch.",
           pullDirty: "Faça commit ou stash das alterações locais antes do pull.",

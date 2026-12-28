@@ -1,4 +1,5 @@
 import type { ActionContext } from "@/actions";
+import { GIT_COMMANDS } from "@/git/commands";
 
 interface CoreActionDefinition {
   id: string;
@@ -40,20 +41,7 @@ export const CORE_ACTIONS: readonly CoreActionDefinition[] = [
   { id: "paseo.workspace.focus.toggle", title: "Toggle focus mode", context: "workspace" },
 
   // Git, on the workspace's checkout
-  { id: "paseo.git.fetch", title: "Fetch", context: "workspace" },
-  { id: "paseo.git.pull", title: "Pull", context: "workspace" },
-  { id: "paseo.git.pull.rebase", title: "Pull (Rebase)", context: "workspace" },
-  { id: "paseo.git.push", title: "Push", context: "workspace" },
-  { id: "paseo.git.push.force", title: "Force Push", context: "workspace" },
-  { id: "paseo.git.sync", title: "Sync", context: "workspace" },
-  { id: "paseo.git.commit", title: "Commit", context: "workspace" },
-  { id: "paseo.git.commit.push", title: "Commit & Push", context: "workspace" },
-  { id: "paseo.git.commit.pr", title: "Commit, Push & Create PR", context: "workspace" },
-  { id: "paseo.git.pr.create", title: "Create PR", context: "workspace" },
-  { id: "paseo.git.pr.view", title: "View PR", context: "workspace" },
-  { id: "paseo.git.pr.merge", title: "Merge PR", context: "workspace" },
-  { id: "paseo.git.branch.merge", title: "Merge branch", context: "workspace" },
-  { id: "paseo.git.branch.update", title: "Update from base branch", context: "workspace" },
+  ...GIT_COMMANDS.map(({ id, title }) => ({ id, title, context: "workspace" as const })),
 
   // Tabs
   { id: "paseo.workspace.tab.menu.open", title: "New tab", context: "workspace" },

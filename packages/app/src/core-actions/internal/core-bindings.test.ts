@@ -10,7 +10,7 @@ import {
 } from "@/keyboard";
 import { keyboardEventToComboString } from "@/keyboard/shortcut-string";
 import { UNASSIGNED_COMBO, type ShortcutOverrides } from "@/keyboard/shortcut-override-store";
-import { GIT_COMMAND_IDS } from "@/git/policy";
+import { GIT_COMMANDS } from "@/git/commands";
 import { formatShortcut } from "@/utils/format-shortcut";
 import { createRecordingCoreRegistries } from "../testing";
 import { buildShortcutSections, type ShortcutSection } from "./sections";
@@ -2086,8 +2086,10 @@ describe("git actions", () => {
     const registered = new Map(core.actions.listActions().map((action) => [action.id, action]));
     const git = sectionsFor(platform).find((section) => section.id === "git");
 
-    expect(GIT_COMMAND_IDS.filter((id) => registered.get(id)?.context !== "workspace")).toEqual([]);
-    expect(git?.rows.map((row) => row.id)).toEqual([...GIT_COMMAND_IDS]);
+    expect(GIT_COMMANDS.filter(({ id }) => registered.get(id)?.context !== "workspace")).toEqual(
+      [],
+    );
+    expect(git?.rows.map((row) => row.id)).toEqual(GIT_COMMANDS.map(({ id }) => id));
     expect(git?.rows.filter((row) => row.chord !== null)).toEqual([]);
     core.keybindings.dispose();
   });

@@ -1,3 +1,4 @@
+import { GIT_COMMANDS } from "@/git/commands";
 import type { KeybindingInput } from "@/keyboard";
 
 /**
@@ -661,88 +662,10 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
   },
   // --- Git ---
   // No default keys. Each one is listed so it can be given keys in Settings.
-  {
-    id: "git-fetch",
-    actionId: "paseo.git.fetch",
+  ...GIT_COMMANDS.map(({ id, bindingId }) => ({
+    id: bindingId,
+    actionId: id,
     combo: "",
     when: { commandCenter: false },
-  },
-  {
-    id: "git-pull",
-    actionId: "paseo.git.pull",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-pull-rebase",
-    actionId: "paseo.git.pull.rebase",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-push",
-    actionId: "paseo.git.push",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-push-force",
-    actionId: "paseo.git.push.force",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-sync",
-    actionId: "paseo.git.sync",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-commit",
-    actionId: "paseo.git.commit",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-commit-push",
-    actionId: "paseo.git.commit.push",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-commit-pr",
-    actionId: "paseo.git.commit.pr",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-pr-create",
-    actionId: "paseo.git.pr.create",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-pr-view",
-    actionId: "paseo.git.pr.view",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-pr-merge",
-    actionId: "paseo.git.pr.merge",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-branch-merge",
-    actionId: "paseo.git.branch.merge",
-    combo: "",
-    when: { commandCenter: false },
-  },
-  {
-    id: "git-branch-update",
-    actionId: "paseo.git.branch.update",
-    combo: "",
-    when: { commandCenter: false },
-  },
+  })),
 ];

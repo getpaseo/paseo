@@ -1154,6 +1154,7 @@ export const en = {
           syncUnpublished: "Publish the branch before syncing.",
           syncInSync: "Branch is already in sync.",
           busy: "Another Git operation is still running.",
+          branchChanged: "The checked-out branch changed, so the remaining steps did not run.",
           viewPrNoForge: "Connect {{brand}} to view {{noun}}s.",
           pullNoRemote: "No remote configured for this branch.",
           pullDirty: "Commit or stash local changes before pulling.",

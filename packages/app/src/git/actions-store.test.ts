@@ -138,6 +138,47 @@ describe("checkout-git-actions-store", () => {
     expect(client.checkoutPush).toHaveBeenCalledWith(cwd, undefined, { forceWithLease: true });
   });
 
+  function statusOn(...branches: string[]) {
+    let read = 0;
+    return vi.fn(async () => ({
+      currentBranch: branches[Math.min(read++, branches.length - 1)],
+      error: null,
+    }));
+  }
+
+  it("stops a chain before the push when the branch changed after the commit", async () => {
+    const client = {
+      getCheckoutStatus: statusOn("feature", "main"),
+      checkoutCommit: vi.fn(async () => ({})),
+      checkoutPush: vi.fn(async () => ({})),
+    };
+    connect(client);
+
+    await expect(
+      useCheckoutGitActionsStore.getState().commitAndPush({ serverId, cwd }),
+    ).rejects.toThrow("The checked-out branch changed, so the remaining steps did not run.");
+
+    expect(client.checkoutCommit).toHaveBeenCalledTimes(1);
+    expect(client.checkoutPush).not.toHaveBeenCalled();
+  });
+
+  it("does not open a pull request for a branch switched to during the push", async () => {
+    const client = {
+      getCheckoutStatus: statusOn("feature", "feature", "main"),
+      checkoutCommit: vi.fn(async () => ({})),
+      checkoutPush: vi.fn(async () => ({})),
+      checkoutPrCreate: vi.fn(async () => ({})),
+    };
+    connect(client);
+
+    await expect(
+      useCheckoutGitActionsStore.getState().commitPushAndCreatePr({ serverId, cwd }),
+    ).rejects.toThrow("The checked-out branch changed");
+
+    expect(client.checkoutPush).toHaveBeenCalledTimes(1);
+    expect(client.checkoutPrCreate).not.toHaveBeenCalled();
+  });
+
   it("commits, pushes, then opens the pull request", async () => {
     const order: string[] = [];
     const step = (name: string) =>
@@ -146,6 +187,7 @@ describe("checkout-git-actions-store", () => {
         return {};
       });
     connect({
+      getCheckoutStatus: statusOn("feature"),
       checkoutCommit: step("commit"),
       checkoutPush: step("push"),
       checkoutPrCreate: step("create-pr"),
@@ -159,6 +201,7 @@ describe("checkout-git-actions-store", () => {
 
   it("stops at the failed step, keeps the earlier ones, and reports Git's output", async () => {
     const client = {
+      getCheckoutStatus: statusOn("feature"),
       checkoutCommit: vi.fn(async () => ({})),
       checkoutPush: vi.fn(async () => ({
         error: { message: "Push rejected.", output: "! [rejected] feature -> feature" },
@@ -188,6 +231,7 @@ describe("checkout-git-actions-store", () => {
 
   it("does not push when the commit of Commit & Push fails", async () => {
     const client = {
+      getCheckoutStatus: statusOn("feature"),
       checkoutCommit: vi.fn(async () => ({ error: { message: "hook failed" } })),
       checkoutPush: vi.fn(async () => ({})),
     };
@@ -203,6 +247,7 @@ describe("checkout-git-actions-store", () => {
   it("refuses a second Git operation on a checkout until the first one ends", async () => {
     const commit = createDeferred<unknown>();
     const client = {
+      getCheckoutStatus: statusOn("feature"),
       checkoutCommit: vi.fn(() => commit.promise),
       checkoutPush: vi.fn(async () => ({})),
       checkoutRefresh: vi.fn(async () => ({})),

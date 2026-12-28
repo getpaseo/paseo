@@ -1152,6 +1152,7 @@ export const zhCN: TranslationResources = {
           syncUnpublished: "同步前请先发布分支。",
           syncInSync: "分支已是同步状态。",
           busy: "另一个 Git 操作仍在运行。",
+          branchChanged: "当前检出的分支已更改，因此未执行其余步骤。",
           viewPrNoForge: "连接 {{brand}} 以查看 {{noun}}。",
           pullNoRemote: "此分支未配置远程仓库。",
           pullDirty: "拉取前请先提交或贮藏（stash）本地更改。",

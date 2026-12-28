@@ -1184,6 +1184,7 @@ export const ar: TranslationResources = {
           syncUnpublished: "انشر الفرع قبل المزامنة.",
           syncInSync: "الفرع متزامن بالفعل.",
           busy: "لا تزال عملية Git أخرى قيد التنفيذ.",
+          branchChanged: "تغيّر الفرع الحالي، لذلك لم تُنفَّذ الخطوات المتبقية.",
           viewPrNoForge: "اربط {{brand}} لعرض {{noun}}.",
           pullNoRemote: "لا يوجد مستودع بعيد مضبوط لهذا الفرع.",
           pullDirty: "التزم بالتغييرات المحلية أو خبّئها قبل السحب.",

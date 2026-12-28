@@ -1164,6 +1164,8 @@ export const fr: TranslationResources = {
           syncUnpublished: "Publiez la branche avant de synchroniser.",
           syncInSync: "La branche est déjà synchronisée.",
           busy: "Une autre opération Git est encore en cours.",
+          branchChanged:
+            "La branche active a changé, les étapes restantes n'ont donc pas été exécutées.",
           viewPrNoForge: "Connectez {{brand}} pour voir les {{noun}}.",
           pullNoRemote: "Aucun dépôt distant configuré pour cette branche.",
           pullDirty: "Commitez ou remisez les modifications locales avant le pull.",

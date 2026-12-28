@@ -5,6 +5,7 @@ import { queryClient as appQueryClient } from "@/data/query-client";
 import { useSessionStore } from "@/stores/session-store";
 import { invalidateCheckoutGitQueriesForClient } from "@/git/query-keys";
 import { i18n } from "@/i18n/i18next";
+import { generateMessageId } from "@/types/stream";
 import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 
 const SUCCESS_DISPLAY_MS = 1000;
@@ -123,11 +124,16 @@ function invalidateCheckoutGitQueries(serverId: string, cwd: string) {
 
 const successTimers = new Map<string, ReturnType<typeof setTimeout>>();
 // One operation runs per checkout at a time, because Git locks the index and each operation
-// decides from the state the previous one left. Refresh only reads, so it has a turn of its own.
+// decides from the state the previous one left.
 const inFlight = new Map<string, { actionId: CheckoutGitAsyncActionId; promise: Promise<void> }>();
 
+/** Whether an action takes the checkout's one turn. Refresh only reads, so it has its own. */
+function holdsCheckout(actionId: CheckoutGitAsyncActionId): boolean {
+  return actionId !== "refresh";
+}
+
 function inFlightSlot(key: CheckoutKey, actionId: CheckoutGitAsyncActionId): string {
-  return actionId === "refresh" ? `${key}::refresh` : key;
+  return holdsCheckout(actionId) ? key : `${key}::${actionId}`;
 }
 
 interface CheckoutGitActionsStoreState {
@@ -228,6 +234,15 @@ async function runCheckoutAction({
   await promise;
 }
 
+async function readCurrentBranch(serverId: string, cwd: string): Promise<string | null> {
+  // A request ID of its own keeps the client from answering with a read it started earlier.
+  const status = await resolveClient(serverId).getCheckoutStatus(cwd, {
+    requestId: generateMessageId(),
+  });
+  throwOnGitError(status);
+  return status.currentBranch;
+}
+
 /** Runs the steps in order and stops at the first that fails. Finished steps stay done. */
 function runGitSteps(
   params: { serverId: string; cwd: string },
@@ -240,7 +255,13 @@ function runGitSteps(
     cwd,
     actionId,
     run: async () => {
-      for (const step of steps) {
+      // The host runs each step on whatever is checked out when it arrives, so a chain ends
+      // once the branch it started on is no longer the current one.
+      const startBranch = steps.length > 1 ? await readCurrentBranch(serverId, cwd) : null;
+      for (const [index, step] of steps.entries()) {
+        if (index > 0 && (await readCurrentBranch(serverId, cwd)) !== startBranch) {
+          throw new Error(i18n.t("workspace.git.actions.unavailable.branchChanged"));
+        }
         throwOnGitError(await step(resolveClient(serverId), cwd));
       }
     },
@@ -260,8 +281,9 @@ export const useCheckoutGitActionsStore = create<CheckoutGitActionsStoreState>()
 
   isBusy: (params) => {
     const statuses = get().getStatuses(params);
-    return Object.entries(statuses).some(
-      ([actionId, status]) => actionId !== "refresh" && status === "pending",
+    const actionIds = Object.keys(statuses) as CheckoutGitAsyncActionId[];
+    return actionIds.some(
+      (actionId) => holdsCheckout(actionId) && statuses[actionId] === "pending",
     );
   },
 

@@ -47,6 +47,11 @@ function fetchAction(ran: string[], unavailableMessage?: string): GitAction {
   };
 }
 
+/** The policy lists every action in `secondary`, including the one it promotes. */
+function listing(action: GitAction): GitActions {
+  return { primary: action, secondary: [action], menu: [] };
+}
+
 /** Attaches the handlers for one workspace and returns the registry a shortcut would use. */
 function attach(input: {
   gitActions: GitActions;
@@ -91,12 +96,14 @@ describe("Git command handlers", () => {
   it("runs the listed action for its id and leaves unlisted ids alone", () => {
     const ran: string[] = [];
     const registry = attach({
-      gitActions: { primary: fetchAction(ran), secondary: [], menu: [] },
+      gitActions: listing(fetchAction(ran)),
       routeWorkspaceId: "one",
       workspaceId: "one",
     });
 
     expect(registry.dispatch("paseo.git.fetch")).toBe(true);
+    // A shortcut asks this before it takes the first key of a chord.
+    expect(registry.canDispatch("paseo.git.sync")).toBe(false);
     expect(registry.dispatch("paseo.git.sync")).toBe(false);
     expect(ran).toEqual(["fetch"]);
   });
@@ -104,7 +111,7 @@ describe("Git command handlers", () => {
   it("does not run on the workspace the user just left", () => {
     const ran: string[] = [];
     const registry = attach({
-      gitActions: { primary: fetchAction(ran), secondary: [], menu: [] },
+      gitActions: listing(fetchAction(ran)),
       routeWorkspaceId: "two",
       workspaceId: "one",
     });
@@ -116,11 +123,7 @@ describe("Git command handlers", () => {
   it("says why an action cannot run instead of running it", async () => {
     const ran: string[] = [];
     const registry = attach({
-      gitActions: {
-        primary: fetchAction(ran, "No remote configured for this branch."),
-        secondary: [],
-        menu: [],
-      },
+      gitActions: listing(fetchAction(ran, "No remote configured for this branch.")),
       routeWorkspaceId: "one",
       workspaceId: "one",
     });

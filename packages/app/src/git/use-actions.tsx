@@ -14,6 +14,7 @@ import { type CheckoutStatusPayload, useCheckoutStatusQuery } from "@/git/use-st
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import {
   buildGitActions,
+  getPushLabelKey,
   narrowPullRequestState,
   readBaseBranchRelation,
   readSyncRemotes,
@@ -121,12 +122,6 @@ type CheckoutFacts = Pick<
   | "aheadOfOrigin"
   | "behindOfOrigin"
 >;
-
-/** A push of a branch the remote does not have yet reports that it was published. */
-function readPushSuccessKey(gitStatus: CheckoutStatusPayload | null): string {
-  const upstream = gitStatus ? readUpstreamState(gitStatus) : "unknown";
-  return upstream === "none" || upstream === "gone" ? "publish.success" : "push.success";
-}
 
 type PullRequestFacts = Pick<
   BuildGitActionsInput,
@@ -271,7 +266,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
       s.sessions[serverId]?.serverInfo?.features?.checkoutGithubSetAutoMerge === true,
   );
 
-  const pushSuccessKey = readPushSuccessKey(gitStatus);
+  const pushSuccessKey = `${getPushLabelKey(readCheckoutFacts(gitStatus))}.success`;
 
   const handlers = useMemo(() => {
     const store = useCheckoutGitActionsStore.getState();

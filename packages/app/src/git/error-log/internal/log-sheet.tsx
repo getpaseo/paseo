@@ -21,11 +21,16 @@ export function GitErrorLogHost() {
   const visible = useGitErrorLogStore((state) => state.visible);
   const close = useGitErrorLogStore((state) => state.close);
 
-  const copy = useCallback(() => {
-    void Clipboard.setStringAsync(output)
-      .then(() => toast.copied(t("workspace.git.actions.log.copied")))
-      .catch(() => toast.error(t("workspace.git.actions.log.copyFailed")));
+  const copyOutput = useCallback(async () => {
+    // Resolves false, without throwing, when the browser refuses the write.
+    const copied = await Clipboard.setStringAsync(output).catch(() => false);
+    if (copied) {
+      toast.copied(t("workspace.git.actions.log.copied"));
+    } else {
+      toast.error(t("workspace.git.actions.log.copyFailed"));
+    }
   }, [output, t, toast]);
+  const copy = useCallback(() => void copyOutput(), [copyOutput]);
 
   const header = useMemo<SheetHeader>(
     () => ({

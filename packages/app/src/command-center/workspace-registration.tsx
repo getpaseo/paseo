@@ -62,6 +62,7 @@ import {
   buildWorkspaceFileSearchContribution,
   type WorkspaceCommandCenterLabelChoice,
 } from "./workspace-contributions";
+import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
 
 const WORKSPACE_COMMAND_CENTER_ICONS = {
   newAgent: getCommandCenterIcon(SquarePen),
@@ -260,7 +261,6 @@ export function useWorkspaceCommandCenterActions(): void {
     currentBranch: workspace.gitRuntime?.currentBranch ?? null,
     pinnedAt: workspace.pinnedAt ?? null,
     setupStatus: workspace.setupStatus ?? null,
-    archivingAt: workspace.archivingAt,
     labels: workspace.labels ?? [],
   }));
   const cwd = useWorkspaceDirectory(serverId, workspaceId);
@@ -273,7 +273,9 @@ export function useWorkspaceCommandCenterActions(): void {
     fields?.setupStatus ?? null,
     supportsSetupObservation,
   );
-  const canArchive = fields != null && fields.archivingAt === null;
+  const { canArchive } = useWorkspaceArchiveAction(
+    serverId && workspaceId ? { serverId, workspaceId } : null,
+  );
   const { gitActions, isGit } = useWorkspaceGitCommands({ serverId, workspaceId, cwd });
   const runGitAction = useGitActionRunner();
   const clipboard = useWorkspaceClipboardActions();

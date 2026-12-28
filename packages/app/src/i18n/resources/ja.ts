@@ -1159,6 +1159,8 @@ export const ja: TranslationResources = {
           syncUnpublished: "同期する前にブランチを公開してください。",
           syncInSync: "ブランチはすでに同期されています。",
           busy: "別の Git 操作がまだ実行中です。",
+          branchChanged:
+            "チェックアウト中のブランチが変わったため、残りの手順は実行されませんでした。",
           viewPrNoForge: "{{noun}}を表示するには{{brand}}を接続してください。",
           pullNoRemote: "このブランチにはリモートが設定されていません。",
           pullDirty: "プルする前にローカルの変更をコミットまたはスタッシュしてください。",

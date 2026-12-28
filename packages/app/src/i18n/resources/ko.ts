@@ -1157,6 +1157,7 @@ export const ko: TranslationResources = {
           syncUnpublished: "동기화하기 전에 브랜치를 게시하세요.",
           syncInSync: "브랜치가 이미 동기화되어 있습니다.",
           busy: "다른 Git 작업이 아직 실행 중입니다.",
+          branchChanged: "체크아웃한 브랜치가 변경되어 남은 단계는 실행되지 않았습니다.",
           viewPrNoForge: "{{noun}}을(를) 보려면 {{brand}}를 연결하세요.",
           pullNoRemote: "이 브랜치에 설정된 원격 저장소가 없습니다.",
           pullDirty: "풀하기 전에 로컬 변경 사항을 커밋하거나 스태시하세요.",

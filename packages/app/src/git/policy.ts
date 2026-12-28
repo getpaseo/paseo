@@ -8,6 +8,7 @@ import type {
   PullRequestMergeable,
 } from "@getpaseo/protocol/messages";
 
+import type { GitCommandId } from "./commands";
 import type { MergeCapability } from "./merge-capability";
 
 export type GitActionId =
@@ -31,26 +32,6 @@ export type GitActionId =
   | "disable-pr-auto-merge"
   | "merge-branch"
   | "merge-from-base";
-
-/** The Git actions the Action Registry exposes, for Command Center and keyboard shortcuts. */
-export const GIT_COMMAND_IDS = [
-  "paseo.git.fetch",
-  "paseo.git.pull",
-  "paseo.git.pull.rebase",
-  "paseo.git.push",
-  "paseo.git.push.force",
-  "paseo.git.sync",
-  "paseo.git.commit",
-  "paseo.git.commit.push",
-  "paseo.git.commit.pr",
-  "paseo.git.pr.create",
-  "paseo.git.pr.view",
-  "paseo.git.pr.merge",
-  "paseo.git.branch.merge",
-  "paseo.git.branch.update",
-] as const;
-
-export type GitCommandId = (typeof GIT_COMMAND_IDS)[number];
 
 export interface GitAction {
   id: GitActionId;
@@ -558,11 +539,13 @@ function presentDisableAutoMerge(input: BuildGitActionsInput): ActionPresentatio
   };
 }
 
-function hasUnpublishedBranch(input: BuildGitActionsInput): boolean {
+function hasUnpublishedBranch(input: Pick<BuildGitActionsInput, "upstream">): boolean {
   return input.upstream === "none" || input.upstream === "gone";
 }
 
-function getPushLabelKey(input: BuildGitActionsInput): "push" | "publish" | "republish" {
+export function getPushLabelKey(
+  input: Pick<BuildGitActionsInput, "hasPushRemote" | "upstream">,
+): "push" | "publish" | "republish" {
   if (!input.hasPushRemote || !hasUnpublishedBranch(input)) {
     return "push";
   }

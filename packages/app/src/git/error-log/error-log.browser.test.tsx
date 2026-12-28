@@ -13,6 +13,7 @@ import { GitOperationError } from "@/git/actions-store";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { refuseNextWrite } from "../../../test-stubs/expo-clipboard";
 import { GitErrorLogHost, useGitErrorToast } from "./index";
 
 const SAFE_AREA = {
@@ -98,6 +99,16 @@ describe("Git error log", () => {
     await expect.element(page.getByText(/failed to push some refs/)).toBeVisible();
     await page.getByRole("button", { name: "Copy log" }).click();
     await expect.poll(() => getStringAsync()).toBe(OUTPUT);
+  });
+
+  it("does not claim a copy the clipboard refused", async () => {
+    refuseNextWrite();
+    reportFailure(new GitOperationError("Push rejected.", OUTPUT));
+    await page.getByRole("button", { name: "View Log" }).click();
+
+    await page.getByRole("button", { name: "Copy log" }).click();
+
+    await expect.element(page.getByText("Couldn't copy the log")).toBeVisible();
   });
 
   it("offers no log for a failure that printed nothing", async () => {

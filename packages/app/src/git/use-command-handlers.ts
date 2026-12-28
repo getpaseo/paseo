@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { type ActionHandler, useActionHandler } from "@/actions";
 import { useGetCurrentRouteLocation } from "@/navigation/route-location";
-import { GIT_COMMAND_IDS, type GitActions } from "@/git/policy";
+import type { GitActions } from "@/git/policy";
 import { useGitActionRunner } from "@/git/use-actions";
 
 /**
@@ -18,9 +18,7 @@ export function useGitCommandHandlers(
 
   const handle = useCallback<ActionHandler>(
     ({ actionId }) => {
-      const action = [gitActions.primary, ...gitActions.secondary].find(
-        (candidate) => candidate?.commandId === actionId,
-      );
+      const action = gitActions.secondary.find((candidate) => candidate.commandId === actionId);
       if (!action) return { handled: false };
       runGitAction(action);
     },
@@ -34,5 +32,7 @@ export function useGitCommandHandlers(
     return active?.serverId === serverId && active?.workspaceId === workspaceId;
   }, [getRouteLocation, serverId, workspaceId]);
 
-  useActionHandler(GIT_COMMAND_IDS, handle, { enabled: isEnabled });
+  // Only what this checkout lists, so a shortcut for an absent action is never taken.
+  const commandIds = gitActions.secondary.flatMap((action) => action.commandId ?? []);
+  useActionHandler(commandIds, handle, { enabled: isEnabled });
 }

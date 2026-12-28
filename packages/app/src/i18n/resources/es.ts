@@ -1161,6 +1161,7 @@ export const es: TranslationResources = {
           syncUnpublished: "Publica la rama antes de sincronizar.",
           syncInSync: "La rama ya está sincronizada.",
           busy: "Todavía se está ejecutando otra operación de Git.",
+          branchChanged: "La rama activa cambió, así que no se ejecutaron los pasos restantes.",
           viewPrNoForge: "Conecta {{brand}} para ver los {{noun}}.",
           pullNoRemote: "No hay ningún remoto configurado para esta rama.",
           pullDirty: "Confirma o guarda en stash los cambios locales antes de hacer pull.",
