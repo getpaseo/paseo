@@ -163,6 +163,7 @@ export function toStoredAgentRecord(
     controls: normalizeControls(agent.controls),
     ...projectPersistedSessionTruth(agent),
     persistence,
+    ...projectLastUsage(agent.lastUsage),
     ...projectSessionMetrics(agent.sessionMetrics),
     lastError: agent.lastError ?? undefined,
     ...(agent.lastSettledTurnId ? { lastSettledTurnId: agent.lastSettledTurnId } : {}),
@@ -241,17 +242,13 @@ export function toAgentPayload(
     metadata: agent.metadata,
     archivedAt: options?.archivedAt ?? null,
     ...visibilityFlags(agent),
+    ...projectLastUsage(agent.lastUsage),
     ...projectSessionMetrics(agent.sessionMetrics),
   };
 
   const usageScopeKey = projectUsageScopeKey(agent);
   if (usageScopeKey !== undefined) {
     payload.usageScopeKey = usageScopeKey;
-  }
-
-  const usage = sanitizeUsage(agent.lastUsage);
-  if (usage !== undefined) {
-    payload.lastUsage = usage;
   }
 
   if (agent.lastError !== undefined) {
@@ -494,6 +491,7 @@ function buildStoredAgentPayload(
     labels: normalizeLabels(record.labels),
     metadata: record.metadata,
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
+    ...projectLastUsage(record.lastUsage),
     ...projectSessionMetrics(record.sessionMetrics),
     ...(resolved.providerAvailable ? {} : { providerUnavailable: true }),
   };
@@ -772,6 +770,12 @@ function sanitizeMetadataArray(value: unknown): AgentMetadata[] | undefined {
     .map((entry) => sanitizeMetadata(entry))
     .filter((entry): entry is AgentMetadata => entry !== undefined);
   return sanitized.length > 0 ? sanitized : undefined;
+}
+
+/** An agent with no valid usage carries no field, on the wire and on disk. */
+function projectLastUsage(value: AgentUsage | undefined): { lastUsage?: AgentUsage } {
+  const lastUsage = sanitizeUsage(value);
+  return lastUsage ? { lastUsage } : {};
 }
 
 /** A session with no metrics carries no field, on the wire and on disk. */
