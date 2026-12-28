@@ -24,6 +24,13 @@ export function projectWorkspaceChangeRequest(
   if (!remote || !snapshotHasForgeLookup(snapshot)) {
     return { status: "unavailable", reason: "no_remote" };
   }
+  if (forge.unrecognizedHost) {
+    return {
+      status: "error",
+      message: `Paseo does not recognize the Git forge at ${forge.unrecognizedHost}. If it is self-hosted, sign in to its CLI on the host.`,
+      last: null,
+    };
+  }
   if (forge.authState === "cli_missing" || forge.authState === "unauthenticated") {
     return { status: "unavailable", reason: forge.authState };
   }

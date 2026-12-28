@@ -16,9 +16,13 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { z } from "zod";
-import { createPaseoClient, type PaseoProviderSubagentEvent } from "@getpaseo/client";
+import {
+  createPaseoApi,
+  createPaseoClient,
+  type PaseoProviderSubagentEvent,
+} from "@getpaseo/client";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
-import type { ForgeService } from "../../services/forge-service.js";
+import type { CurrentPullRequestStatus, ForgeService } from "../../services/forge-service.js";
 import { defaultForgeRegistry } from "../../services/forge-registry.js";
 import { createGitFixture } from "../../test-utils/git-fixture.js";
 import { addGitRemote, checkoutNewBranch } from "../../test-utils/seed-git-repo.js";
@@ -1011,38 +1015,35 @@ export default function contribute(server) {
   }
 }, 60_000);
 
-test("a server plugin reads, refreshes and observes a workspace's change request", async () => {
+test("plugins and SDK clients refresh a change request and see each other's result", async () => {
   const source = `import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
-const run = defineRpc({
-  name: "run",
-  input: z.object({ workspaceId: z.string() }),
-  output: z.json(),
-});
+const input = z.object({ workspaceId: z.string() });
+const follow = defineRpc({ name: "follow", input: input.extend({ title: z.string() }), output: z.null() });
+const followed = defineRpc({ name: "followed", input: z.object({}), output: z.json() });
+const refresh = defineRpc({ name: "refresh", input, output: z.json() });
 
 ${WITHIN_SOURCE}
 
 export default function contribute(server) {
-  server.handle(run, async ({ workspaceId }, { paseo }) => {
-    let onChecked;
-    const checked = new Promise((resolve) => {
-      onChecked = resolve;
+  let arrival;
+  server.handle(follow, async ({ workspaceId, title }) => {
+    arrival = new Promise((resolve) => {
+      server.paseo.workspaces.ref(workspaceId).subscribe((update) => {
+        const changeRequest = update.kind === "upsert" && update.workspace.changeRequest;
+        if (changeRequest?.value?.title === title) resolve(changeRequest);
+      });
     });
-    const stopListening = paseo.workspaces.subscribe((update) => {
-      if (update.kind !== "upsert" || update.workspace.id !== workspaceId) return;
-      if (update.workspace.changeRequest?.status === "ready") {
-        onChecked(update.workspace.changeRequest);
-      }
-    });
-    const { subscription } = await paseo.workspaces.list({ subscribe: {} });
+    await server.paseo.workspaces.list({ subscribe: {} });
+    return null;
+  });
+  server.handle(followed, () => within(arrival, "the change request another session refreshed"));
+  server.handle(refresh, async ({ workspaceId }, { paseo }) => {
     const refreshed = await paseo.workspaces.ref(workspaceId).refreshChangeRequest();
-    const observed = await within(checked, "the refreshed change request");
-    stopListening();
-    await subscription.release();
     const { entries } = await paseo.workspaces.list();
     const listed = entries.find((entry) => entry.id === workspaceId).changeRequest;
-    return { refreshed, observed, listed };
+    return { refreshed, listed };
   });
   return () => {};
 }`;
@@ -1050,16 +1051,50 @@ export default function contribute(server) {
   const repo = await createGitFixture({ branch: "main" });
   checkoutNewBranch(repo.dir, "feature");
   addGitRemote(repo.dir, "origin", "https://forge.example.test/acme/app.git");
+  let current: CurrentPullRequestStatus | null = null;
+  const opened: CurrentPullRequestStatus = {
+    number: 42,
+    url: "https://forge.example.test/acme/app/pulls/42",
+    title: "Add the feature",
+    state: "open",
+    baseRefName: "main",
+    headRefName: "feature",
+    headSha: repo.headOid,
+    isMerged: false,
+    isDraft: true,
+    mergeable: "CONFLICTING",
+    reviewDecision: "changes_requested",
+    checksStatus: "failure",
+    checks: [{ name: "build", status: "failure", url: "https://ci.example.test/1" }],
+  };
   const unregisterForge = defaultForgeRegistry.register("example-forge", {
     matchesHost: (host) => host === "forge.example.test",
-    createService: () => createChangeRequestForge(repo.headOid),
+    createService: () => createChangeRequestForge(async () => current),
   });
   const { client, close } = await installServerPlugin({ id: "change-request-sdk", source });
   try {
     const created = await client.createWorkspace({
       source: { kind: "directory", path: repo.dir },
     });
-    const ready = {
+    const workspaceId = created.workspace!.id;
+    const app = createPaseoApi(client).workspaces;
+    const listed = async () =>
+      (await app.list()).entries.find((entry) => entry.id === workspaceId)?.changeRequest;
+    await expect.poll(listed, { timeout: 10_000 }).toMatchObject({
+      status: "ready",
+      value: null,
+    });
+
+    // Without an open change request, no session polls this checkout. The plugin can only
+    // learn about the new one from the refresh another session asks for.
+    await client.invokePluginRpc("change-request-sdk", "follow", {
+      workspaceId,
+      title: opened.title,
+    });
+    current = opened;
+    const refreshed = await app.ref(workspaceId).refreshChangeRequest();
+
+    expect(refreshed).toEqual({
       status: "ready",
       forge: "example-forge",
       host: "forge.example.test",
@@ -1080,12 +1115,13 @@ export default function contribute(server) {
           items: [{ name: "build", status: "failure", url: "https://ci.example.test/1" }],
         },
       },
-    };
-    await expect(
-      client.invokePluginRpc("change-request-sdk", "run", {
-        workspaceId: created.workspace!.id,
-      }),
-    ).resolves.toEqual({ refreshed: ready, observed: ready, listed: ready });
+    });
+    expect(await client.invokePluginRpc("change-request-sdk", "followed", {})).toEqual(refreshed);
+    expect(await listed()).toEqual(refreshed);
+    expect(await client.invokePluginRpc("change-request-sdk", "refresh", { workspaceId })).toEqual({
+      refreshed,
+      listed: refreshed,
+    });
   } finally {
     await close();
     unregisterForge();
@@ -1093,27 +1129,15 @@ export default function contribute(server) {
 }, 60_000);
 
 /** A forge that knows one change request and offers nothing else. */
-function createChangeRequestForge(headSha: string): ForgeService {
+function createChangeRequestForge(
+  getCurrentPullRequestStatus: () => Promise<CurrentPullRequestStatus | null>,
+): ForgeService {
   const unsupported = async () => {
     throw new Error("The example forge only reports the current change request");
   };
   return {
     isAuthenticated: async () => true,
-    getCurrentPullRequestStatus: async ({ headRef }) => ({
-      number: 42,
-      url: "https://forge.example.test/acme/app/pulls/42",
-      title: "Add the feature",
-      state: "open",
-      baseRefName: "main",
-      headRefName: headRef,
-      headSha,
-      isMerged: false,
-      isDraft: true,
-      mergeable: "CONFLICTING",
-      reviewDecision: "changes_requested",
-      checksStatus: "failure",
-      checks: [{ name: "build", status: "failure", url: "https://ci.example.test/1" }],
-    }),
+    getCurrentPullRequestStatus,
     invalidate: () => {},
     listPullRequests: async () => [],
     listIssues: async () => [],

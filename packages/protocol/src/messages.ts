@@ -5395,6 +5395,22 @@ const WorkspaceGitRuntimePayloadSchema = z
   .optional()
   .nullable();
 
+export const ChangeRequestCheckSchema = z.object({
+  name: z.string(),
+  status: z.enum(["success", "failure", "pending", "skipped", "cancelled"]),
+  /** The check's page on the forge. Null when the forge gives none. */
+  url: z.string().nullable(),
+  /** The workflow or pipeline the check belongs to. */
+  workflow: z.string().optional(),
+  /** How long the check ran, as the forge words it. */
+  duration: z.string().optional(),
+  /** Extra facts about the check, such as `manual`. New values can appear. */
+  traits: z.array(z.string()).optional(),
+});
+
+const ChangeRequestChecksStatusSchema = z.enum(["none", "pending", "success", "failure"]);
+const ChangeRequestReviewDecisionSchema = z.enum(["approved", "changes_requested", "pending"]);
+
 export const WorkspaceGitHubRuntimePayloadSchema = z
   .object({
     featuresEnabled: z.boolean().optional(),
@@ -5409,21 +5425,9 @@ export const WorkspaceGitHubRuntimePayloadSchema = z
         isMerged: z.boolean(),
         isDraft: z.boolean().optional(),
         mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]).catch("UNKNOWN").optional(),
-        checks: z
-          .array(
-            z.object({
-              name: z.string(),
-              status: z.enum(["success", "failure", "pending", "skipped", "cancelled"]),
-              url: z.string().nullable(),
-              workflow: z.string().optional(),
-              duration: z.string().optional(),
-              // Open so future forge-neutral refinements remain parse-compatible.
-              traits: z.array(z.string()).optional(),
-            }),
-          )
-          .optional(),
-        checksStatus: z.enum(["none", "pending", "success", "failure"]).optional(),
-        reviewDecision: z.enum(["approved", "changes_requested", "pending"]).nullable().optional(),
+        checks: z.array(ChangeRequestCheckSchema).optional(),
+        checksStatus: ChangeRequestChecksStatusSchema.optional(),
+        reviewDecision: ChangeRequestReviewDecisionSchema.nullable().optional(),
         repoOwner: z.string().optional(),
         repoName: z.string().optional(),
         github: z.unknown().optional(),
@@ -5440,19 +5444,6 @@ export const WorkspaceGitHubRuntimePayloadSchema = z
   })
   .optional()
   .nullable();
-
-export const ChangeRequestCheckSchema = z.object({
-  name: z.string(),
-  status: z.enum(["success", "failure", "pending", "skipped", "cancelled"]),
-  /** The check's page on the forge. Null when the forge gives none. */
-  url: z.string().nullable(),
-  /** The workflow or pipeline the check belongs to. */
-  workflow: z.string().optional(),
-  /** How long the check ran, as the forge words it. */
-  duration: z.string().optional(),
-  /** Extra facts about the check, such as `manual`. New values can appear. */
-  traits: z.array(z.string()).optional(),
-});
 
 /** A pull request or merge request, in the same shape for every forge. */
 export const ChangeRequestSchema = z.object({
@@ -5471,9 +5462,9 @@ export const ChangeRequestSchema = z.object({
   }),
   mergeable: z.enum(["mergeable", "conflicting", "unknown"]),
   /** Null when no review is required or the forge reports none. */
-  reviewDecision: z.enum(["approved", "changes_requested", "pending"]).nullable(),
+  reviewDecision: ChangeRequestReviewDecisionSchema.nullable(),
   checks: z.object({
-    status: z.enum(["none", "pending", "success", "failure"]),
+    status: ChangeRequestChecksStatusSchema,
     items: z.array(ChangeRequestCheckSchema),
   }),
 });

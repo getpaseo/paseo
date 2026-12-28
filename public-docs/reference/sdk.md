@@ -418,12 +418,12 @@ type WorkspaceChangeRequest =
   | { status: "error"; message: string; last: ChangeRequest | null };
 ```
 
-| Status        | Meaning                                                                                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loading`     | The host has no answer for this branch yet.                                                                                                             |
-| `ready`       | The forge answered at `checkedAt`. `value` is `null` when the branch has no change request.                                                             |
-| `unavailable` | The host cannot ask. `no_remote` means there is no branch on a hosted remote to look up. The other reasons mean the forge CLI is missing or signed out. |
-| `error`       | The last lookup failed. `last` is the most recent change request the host knows for this branch, or `null`.                                             |
+| Status        | Meaning                                                                                                                                                                 |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loading`     | The host has no answer for this branch yet.                                                                                                                             |
+| `ready`       | The forge answered at `checkedAt`. `value` is `null` when the branch has no change request.                                                                             |
+| `unavailable` | The host cannot ask. `no_remote` means there is no branch on a hosted remote to look up. The other reasons mean the forge CLI is missing or signed out.                 |
+| `error`       | The last lookup failed, or Paseo does not recognize the forge at the remote's host. `last` is the most recent change request the host knows for this branch, or `null`. |
 
 `ChangeRequest` has these fields:
 

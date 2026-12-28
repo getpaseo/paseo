@@ -2,6 +2,7 @@ import {
   connectWorkspaceGitToRuntimeStore,
   createWorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
+import { projectWorkspaceChangeRequest } from "./workspace-change-request/index.js";
 import { isSnapshotHydrated } from "./session/workspace-git-observer/active-workspace-policy.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
@@ -607,7 +608,8 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     });
 
     try {
-      await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toMatchObject({
+      const snapshot = await service.getSnapshot(REPO_CWD, { includeForge: true });
+      expect(snapshot).toMatchObject({
         forge: {
           featuresEnabled: false,
           authState: "unauthenticated",
@@ -615,6 +617,12 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
           pullRequest: null,
           error: null,
         },
+      });
+      // No sign-in was checked, so SDK clients must not be told that one is missing.
+      expect(projectWorkspaceChangeRequest("worktree", snapshot)).toEqual({
+        status: "error",
+        message: expect.stringContaining("git.internal"),
+        last: null,
       });
       expect(getPullRequestStatus).not.toHaveBeenCalled();
     } finally {

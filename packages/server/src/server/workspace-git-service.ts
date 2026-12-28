@@ -287,6 +287,8 @@ export interface WorkspaceGitRuntimeSnapshot {
      * correctly. The wire projection prefers this over the bare name heuristic.
      */
     forge?: string;
+    /** Set when no forge claims the remote's host, so nothing was looked up or signed in to. */
+    unrecognizedHost?: string;
     pullRequest: {
       number?: number;
       repoOwner?: string;
@@ -7318,8 +7320,7 @@ function buildForgeUnavailableSnapshot(): WorkspaceGitRuntimeSnapshot["forge"] {
  * GitLab/Gitea becomes resolvable the moment its CLI is authenticated for
  * that host — so "authenticate" is the actionable next step. The trade-off:
  * a genuinely unsupported host (e.g. Bitbucket) also reads as a login
- * problem; clients that want to distinguish can check the id against the
- * forge registry.
+ * problem there. `unrecognizedHost` keeps the two apart for the SDK.
  */
 function buildUnresolvedRemoteForgeSnapshot(
   remoteUrl: string | null,
@@ -7328,7 +7329,11 @@ function buildUnresolvedRemoteForgeSnapshot(
   if (!host) {
     return buildForgeUnavailableSnapshot();
   }
-  return { ...buildForgeSnapshot("unauthenticated", null, null), forge: host };
+  return {
+    ...buildForgeSnapshot("unauthenticated", null, null),
+    forge: host,
+    unrecognizedHost: host,
+  };
 }
 
 function toLocalWorkspaceGitSnapshot(
