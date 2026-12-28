@@ -7,15 +7,15 @@ const MAC = { isMac: true, usesDesktopBindings: true };
 
 function inboxHarness() {
   const core = createRecordingCoreRegistries();
-  core.actions.registerAction({ id: "plugin-inbox/answer", title: "Answer decision" });
+  core.actions.registerAction({ id: "inbox.answer", title: "Answer decision" });
   core.keybindings.registerBinding({
-    id: "plugin-inbox/answer",
-    actionId: "plugin-inbox/answer",
+    id: "inbox.answer",
+    actionId: "inbox.answer",
     combo: "L",
   });
   core.keybindings.registerBinding({
-    id: "plugin-inbox/answer-enter",
-    actionId: "plugin-inbox/answer",
+    id: "inbox.answer-enter",
+    actionId: "inbox.answer",
     combo: "Enter",
   });
   const sections = buildShortcutSections({
@@ -26,7 +26,7 @@ function inboxHarness() {
       {
         id: "plugin:inbox",
         title: "Inbox",
-        rows: [{ actionId: "plugin-inbox/answer", label: "Answer decision" }],
+        rows: [{ actionId: "inbox.answer", label: "Answer decision" }],
       },
     ],
   });
@@ -51,7 +51,7 @@ describe("collision notices in Settings → Shortcuts", () => {
   it("names an action that has no Settings row by its title, never its id", () => {
     const { notices } = inboxHarness();
 
-    const notice = notices.get("plugin-inbox/answer-enter");
+    const notice = notices.get("inbox.answer-enter");
 
     expect(notice).toEqual({
       kind: "collision",
@@ -67,7 +67,7 @@ describe("collision notices in Settings → Shortcuts", () => {
     const { sections, notices } = inboxHarness();
     const rowBindingIds = new Set(sections.flatMap(rowBindingIdsOf));
 
-    expect(rowBindingIds.has("plugin-inbox/answer-enter")).toBe(true);
-    expect(notices.has("plugin-inbox/answer-enter")).toBe(true);
+    expect(rowBindingIds.has("inbox.answer-enter")).toBe(true);
+    expect(notices.has("inbox.answer-enter")).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, useCallback } from "react";
+import React, { act, useCallback, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Dimensions, Pressable, Text } from "react-native";
@@ -15,7 +15,6 @@ import { i18n } from "@/i18n/i18next";
 import { dispatchTopOverlayKeyDown } from "@/keyboard";
 import { ActionRegistryProvider, useActionHandler } from "@/actions";
 import { createCoreRegistries, type CoreRegistries } from "@/core-actions";
-import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import {
   registerSidebarVisibleWorkspaceKeysReader,
   SidebarSelectionHost,
@@ -80,7 +79,7 @@ let capturedSidebarToast: ToastApi | null = null;
 let fallbackArchiveCount = 0;
 
 function FallbackArchiveProbe() {
-  useActionHandler("paseo/workspace.archive", () => {
+  useActionHandler("paseo.workspace.archive", () => {
     fallbackArchiveCount += 1;
   });
   return null;
@@ -115,11 +114,14 @@ const SelectableRowProbe = React.memo(function SelectableRowProbe({
   const handleArchive = useCallback(() => {
     archivedKeys.push(entry.workspaceKey);
   }, [entry.workspaceKey]);
-  // The row's gesture state, wired the way sidebar rows wire it.
-  const interaction = useLongPressDragInteraction({ drag: noop, menuController: null });
-  rowLongPressRefs.set(entry.workspaceKey, interaction.didLongPressRef);
+  // The row's drag press guard, wired the way sidebar rows wire it.
+  const didDragRef = useRef(false);
+  const clearDidDrag = useCallback(() => {
+    didDragRef.current = false;
+  }, []);
+  rowLongPressRefs.set(entry.workspaceKey, didDragRef);
   const rowPress = useWorkspaceRowPress({
-    didLongPressRef: interaction.didLongPressRef,
+    didLongPressRef: didDragRef,
     onPress: handleNavigate,
     selected: false,
   });
@@ -127,7 +129,7 @@ const SelectableRowProbe = React.memo(function SelectableRowProbe({
     workspaceKey: entry.workspaceKey,
     onNavigate: rowPress.onPress,
     onNavigatePressIn: rowPress.onPressIn,
-    onPressIn: interaction.handlePressIn,
+    onPressIn: clearDidDrag,
   });
   return (
     <SidebarWorkspaceContextMenu
@@ -752,7 +754,7 @@ describe("SidebarSelectionHost", () => {
 
     // Outside select mode, the global fallback receives workspace.archive.
     act(() => {
-      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(true);
+      expect(core?.actions.dispatch("paseo.workspace.archive")).toBe(true);
     });
     expect(fallbackArchiveCount).toBe(1);
 
@@ -767,7 +769,7 @@ describe("SidebarSelectionHost", () => {
 
     // The archive shortcut must be absorbed by select mode rather than archiving the open workspace.
     act(() => {
-      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(true);
+      expect(core?.actions.dispatch("paseo.workspace.archive")).toBe(true);
     });
     expect(fallbackArchiveCount).toBe(1);
 
@@ -777,7 +779,7 @@ describe("SidebarSelectionHost", () => {
       useSidebarSelectionStore.getState().setArchiving(true);
     });
     act(() => {
-      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(true);
+      expect(core?.actions.dispatch("paseo.workspace.archive")).toBe(true);
       expect(
         dispatchTopOverlayKeyDown({
           key: "Escape",
@@ -797,9 +799,9 @@ describe("SidebarSelectionHost", () => {
 
     // A dialog over select mode hides both select mode and the global fallback, so the archive
     // shortcut archives nothing rather than the open workspace.
-    const dialog = core?.scopes.activate("paseo/dialog", { covers: true });
+    const dialog = core?.scopes.activate("paseo.dialog", { covers: true });
     act(() => {
-      expect(core?.actions.dispatch("paseo/workspace.archive")).toBe(false);
+      expect(core?.actions.dispatch("paseo.workspace.archive")).toBe(false);
     });
     dialog?.release();
     expect(fallbackArchiveCount).toBe(1);

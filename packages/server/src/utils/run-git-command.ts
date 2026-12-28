@@ -13,11 +13,12 @@ import {
 } from "./git-command-trace.js";
 import {
   DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES,
+  toGitConfigArgs,
   readRepositoryRootGitDir,
   readSafeBareRepositorySupport,
   resolveGitDiscovery,
 } from "./git-repository-discovery.js";
-import { spawnProcess, waitForSpawnedPid } from "./spawn.js";
+import { spawnProcess } from "./spawn.js";
 import { terminateWithTreeKill, type ProcessTerminator } from "./tree-kill.js";
 import {
   GitProcessScheduler,
@@ -62,6 +63,8 @@ export interface GitCommandOptions {
   /** Raise it when a caller reads stderr as data. The default keeps only a diagnostic preview. */
   maxStderrBytes?: number;
   acceptExitCodes?: number[];
+  /** Aborting it before the process spawns rejects the command. A running process is left alone. */
+  signal?: AbortSignal;
 }
 
 export interface GitCommandResult<Output = string> {
@@ -70,6 +73,19 @@ export interface GitCommandResult<Output = string> {
   truncated: boolean;
   exitCode: number | null;
   signal: NodeJS.Signals | null;
+}
+
+/** Git ran and exited with a code the caller did not accept. */
+export class GitCommandError extends Error {
+  readonly stdout: string;
+  readonly stderr: string;
+
+  constructor(message: string, printed: { stdout: string; stderr: string }) {
+    super(message);
+    this.name = "GitCommandError";
+    this.stdout = printed.stdout;
+    this.stderr = printed.stderr;
+  }
 }
 
 export type RunGitCommand = (
@@ -460,6 +476,11 @@ function executeGitCommand<Output>(
         settle(() => reject(processError));
       };
 
+      if (options.signal?.aborted) {
+        rejectSpawnFailure(options.signal.reason);
+        return;
+      }
+
       let child: ReturnType<typeof spawnProcess>;
       try {
         child = spawnProcess("git", [...launch.configArgs, ...args], {
@@ -471,12 +492,8 @@ function executeGitCommand<Output>(
         });
         spawnGitCommandTrace(commandTrace, child.pid);
         if (commandTrace && child.pid === undefined) {
-          void waitForSpawnedPid(child).then((pid) => {
-            if (pid !== null) {
-              spawnGitCommandTrace(commandTrace, pid);
-            }
-            return undefined;
-          });
+          // A proxied child can close before a promise continuation runs, so listen for spawn.
+          child.once("spawn", () => spawnGitCommandTrace(commandTrace, child.pid));
         }
       } catch (error) {
         rejectSpawnFailure(error);
@@ -638,13 +655,15 @@ function executeGitCommand<Output>(
         });
 
         if (!truncated && !acceptExitCodes.includes(exitCode ?? -1)) {
-          const stderrPreview = result.stderr.trim() || "(no stderr)";
+          const stderrPreview =
+            result.stderr.slice(0, DEFAULT_STDERR_LIMIT).trim() || "(no stderr)";
           const truncationNote = result.truncated ? " (stdout truncated)" : "";
 
           settle(() =>
             reject(
-              new Error(
+              new GitCommandError(
                 `Git command failed: ${command}${truncationNote} (exit code: ${String(exitCode)}, signal: ${signal ?? "none"})\n${stderrPreview}`,
+                { stdout: String(result.stdout), stderr: result.stderr },
               ),
             ),
           );
@@ -692,10 +711,7 @@ async function resolveGitLaunch(
     safeBareRepositorySupported: await readSafeBareRepositorySupport(),
   });
   return {
-    configArgs: [
-      ...DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
-      ...discovery.configArgs,
-    ],
+    configArgs: [...toGitConfigArgs(DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES), ...discovery.configArgs],
     envOverlay: discovery.envOverlay,
   };
 }

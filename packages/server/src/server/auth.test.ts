@@ -1,4 +1,12 @@
+import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
+import path from "node:path";
+import pino from "pino";
 import { describe, expect, test } from "vitest";
+import { AccessService, accessSchema } from "./access/index.js";
+import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
+import { PasswordAttemptLimiter } from "./auth/password-attempt-limiter.js";
+import { OWNER_PERMISSIONS } from "./authorization/index.js";
+import { openDaemonDatabase } from "./database/index.js";
 import {
   createRequireBearerMiddleware,
   extractHttpBearerToken,
@@ -6,11 +14,51 @@ import {
   extractWsBearerToken,
   hashDaemonPassword,
   isBearerTokenValidAsync,
+  passwordSourceKeyForIp,
   resolveAgentMcpCaller,
+  separateUpgradePassword,
   shouldBypassBearerAuth,
 } from "./auth.js";
-import { resolveSessionAdmission } from "./session-admission-auth.js";
+import { createTestServerAuth } from "./test-utils/session-stubs.js";
+
 const CORRECT_PASSWORD_HASH = "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW";
+
+async function createSaturatedAccessService(passwordHash: string): Promise<{
+  accessService: AccessService;
+  release: () => Promise<void>;
+}> {
+  let enteredCompare!: () => void;
+  const inCompare = new Promise<void>((resolve) => {
+    enteredCompare = resolve;
+  });
+  let releaseCompare!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseCompare = resolve;
+  });
+  const passwordStore = new DaemonPasswordStore({
+    initialHash: passwordHash,
+    limiter: new PasswordAttemptLimiter({
+      maxConcurrent: 1,
+      maxQueued: 0,
+      maxPendingPerSource: 1,
+    }),
+    comparePassword: async () => {
+      enteredCompare();
+      await gate;
+      return false;
+    },
+  });
+  const { accessService } = createTestServerAuth({ passwordStore });
+  const blocker = passwordStore.verify("blocker-guess", { sourceKey: "blocker" });
+  await inCompare;
+  return {
+    accessService,
+    release: async () => {
+      releaseCompare();
+      await blocker;
+    },
+  };
+}
 
 describe("daemon bearer validator", () => {
   test("allows any token when no password is configured", async () => {
@@ -51,6 +99,21 @@ describe("daemon bearer validator", () => {
     expect(extractWsBearerToken("paseo.other.secret")).toBeNull();
   });
 
+  test("separates the password from the rest of an upgrade's headers, wherever it was sent", () => {
+    const host = "daemon.local";
+    const password = "secret";
+    const authorization = "Bearer secret";
+    const protocol = { "sec-websocket-protocol": "paseo.bearer.secret" };
+    const separated = { password, otherHeaders: { host } };
+
+    expect(separateUpgradePassword({ host, authorization })).toEqual(separated);
+    expect(separateUpgradePassword({ host, ...protocol })).toEqual(separated);
+    expect(separateUpgradePassword({ host, authorization, ...protocol })).toEqual(separated);
+
+    const without = { host, authorization: "Basic abc", "sec-websocket-protocol": "chat" };
+    expect(separateUpgradePassword(without)).toEqual({ password: null, otherHeaders: without });
+  });
+
   test("bypasses bearer auth for preflight, liveness, and capability-token routes", () => {
     // Preflight is always bypassed regardless of path.
     expect(shouldBypassBearerAuth("OPTIONS", "/api/status")).toBe(true);
@@ -67,35 +130,45 @@ describe("daemon bearer validator", () => {
   });
 
   test("returns 429 from HTTP bearer middleware when password verification is throttled", async () => {
-    const middleware = createRequireBearerMiddleware({
-      getPasswordHash: () => CORRECT_PASSWORD_HASH,
-      verifyPassword: async () => ({ ok: false, throttled: true }),
-    });
-    const req = {
-      method: "GET",
-      path: "/api/status",
-      header: (name: string) =>
-        name.toLowerCase() === "authorization" ? "Bearer guess" : undefined,
-    } as Parameters<typeof middleware>[0];
-    let statusCode: number | undefined;
-    let body: unknown;
-    const settled = new Promise<void>((resolve) => {
-      const res = {
-        status(code: number) {
-          statusCode = code;
-          return this;
-        },
-        json(payload: unknown) {
-          body = payload;
-          resolve();
-          return this;
-        },
-      } as unknown as Parameters<typeof middleware>[1];
-      middleware(req, res, () => resolve());
-    });
-    await settled;
-    expect(statusCode).toBe(429);
-    expect(body).toEqual({ error: "Too many authentication attempts" });
+    const saturated = await createSaturatedAccessService(CORRECT_PASSWORD_HASH);
+    try {
+      const middleware = createRequireBearerMiddleware({ accessService: saturated.accessService });
+      const req = {
+        method: "GET",
+        path: "/api/status",
+        socket: {},
+        header: (name: string) =>
+          name.toLowerCase() === "authorization" ? "Bearer guess" : undefined,
+      } as Parameters<typeof middleware>[0];
+      let statusCode: number | undefined;
+      let body: unknown;
+      const settled = new Promise<void>((resolve) => {
+        const res = {
+          status(code: number) {
+            statusCode = code;
+            return this;
+          },
+          json(payload: unknown) {
+            body = payload;
+            resolve();
+            return this;
+          },
+        } as unknown as Parameters<typeof middleware>[1];
+        middleware(req, res, () => resolve());
+      });
+      await settled;
+      expect(statusCode).toBe(429);
+      expect(body).toEqual({ error: "Too many authentication attempts" });
+    } finally {
+      await saturated.release();
+    }
+  });
+
+  test("normalizes IPv4, IPv4-mapped IPv6, and upper-case IPv6 into source keys", () => {
+    expect(passwordSourceKeyForIp("::ffff:192.0.2.10", "http")).toBe("ip:192.0.2.10");
+    expect(passwordSourceKeyForIp("[2001:DB8::1%eth0]", "direct")).toBe("ip:2001:db8::1");
+    expect(passwordSourceKeyForIp(undefined, "direct")).toBe("direct");
+    expect(passwordSourceKeyForIp("not-an-ip", "http")).toBe("http");
   });
 });
 
@@ -104,12 +177,13 @@ describe("agent MCP caller resolver", () => {
   const resolveAgentToken = (token: string) => (token === AGENT_TOKEN ? "agent-1" : null);
 
   test("fails closed when Authorization is missing or unknown even on passwordless daemons", async () => {
+    const { accessService } = createTestServerAuth();
     expect(
       await resolveAgentMcpCaller({
         authorizationHeader: undefined,
         queryCallerAgentId: undefined,
         resolveAgentToken,
-        passwordHash: undefined,
+        accessService,
       }),
     ).toEqual({ kind: "unauthorized" });
 
@@ -118,7 +192,7 @@ describe("agent MCP caller resolver", () => {
         authorizationHeader: "Basic dXNlcjpwYXNz",
         queryCallerAgentId: undefined,
         resolveAgentToken,
-        passwordHash: undefined,
+        accessService,
       }),
     ).toEqual({ kind: "unauthorized" });
 
@@ -127,7 +201,7 @@ describe("agent MCP caller resolver", () => {
         authorizationHeader: "Bearer unknown-token",
         queryCallerAgentId: "agent-1",
         resolveAgentToken,
-        passwordHash: undefined,
+        accessService,
       }),
     ).toEqual({ kind: "unauthorized" });
   });
@@ -138,7 +212,7 @@ describe("agent MCP caller resolver", () => {
         authorizationHeader: `Bearer ${AGENT_TOKEN}`,
         queryCallerAgentId: undefined,
         resolveAgentToken,
-        passwordHash: undefined,
+        accessService: createTestServerAuth().accessService,
       }),
     ).toEqual({ kind: "agent", agentId: "agent-1" });
 
@@ -147,18 +221,19 @@ describe("agent MCP caller resolver", () => {
         authorizationHeader: `Bearer ${AGENT_TOKEN}`,
         queryCallerAgentId: "agent-1",
         resolveAgentToken,
-        passwordHash: CORRECT_PASSWORD_HASH,
+        accessService: createTestServerAuth({ password: CORRECT_PASSWORD_HASH }).accessService,
       }),
     ).toEqual({ kind: "agent", agentId: "agent-1" });
   });
 
   test("forbids a per-agent capability token when query callerAgentId does not match", async () => {
+    const { accessService } = createTestServerAuth();
     expect(
       await resolveAgentMcpCaller({
         authorizationHeader: `Bearer ${AGENT_TOKEN}`,
         queryCallerAgentId: "agent-2",
         resolveAgentToken,
-        passwordHash: undefined,
+        accessService,
       }),
     ).toEqual({
       kind: "forbidden",
@@ -170,7 +245,7 @@ describe("agent MCP caller resolver", () => {
         authorizationHeader: `Bearer ${AGENT_TOKEN}`,
         queryCallerAgentId: "",
         resolveAgentToken,
-        passwordHash: undefined,
+        accessService,
       }),
     ).toEqual({
       kind: "forbidden",
@@ -185,7 +260,7 @@ describe("agent MCP caller resolver", () => {
         localIpc: true,
         queryCallerAgentId: undefined,
         resolveAgentToken,
-        passwordHash: undefined,
+        accessService: createTestServerAuth().accessService,
       }),
     ).toEqual({ kind: "owner", callerAgentId: undefined });
 
@@ -195,18 +270,21 @@ describe("agent MCP caller resolver", () => {
         localIpc: true,
         queryCallerAgentId: "agent-2",
         resolveAgentToken,
-        passwordHash: CORRECT_PASSWORD_HASH,
+        accessService: createTestServerAuth({ password: CORRECT_PASSWORD_HASH }).accessService,
       }),
     ).toEqual({ kind: "owner", callerAgentId: "agent-2" });
   });
 
   test("authenticates daemon password as owner and surfaces throttled verification", async () => {
+    const { accessService: withPassword } = createTestServerAuth({
+      password: CORRECT_PASSWORD_HASH,
+    });
     expect(
       await resolveAgentMcpCaller({
         authorizationHeader: "Bearer correct-password",
         queryCallerAgentId: "agent-2",
         resolveAgentToken,
-        passwordHash: CORRECT_PASSWORD_HASH,
+        accessService: withPassword,
       }),
     ).toEqual({ kind: "owner", callerAgentId: "agent-2" });
 
@@ -215,38 +293,102 @@ describe("agent MCP caller resolver", () => {
         authorizationHeader: "Bearer wrong-password",
         queryCallerAgentId: undefined,
         resolveAgentToken,
-        passwordHash: CORRECT_PASSWORD_HASH,
+        accessService: withPassword,
       }),
     ).toEqual({ kind: "unauthorized" });
 
-    expect(
-      await resolveAgentMcpCaller({
-        authorizationHeader: "Bearer guess",
-        queryCallerAgentId: undefined,
-        resolveAgentToken,
-        passwordHash: CORRECT_PASSWORD_HASH,
-        verifyPassword: async () => ({ ok: false, throttled: true }),
-      }),
-    ).toEqual({ kind: "throttled" });
+    const saturated = await createSaturatedAccessService(CORRECT_PASSWORD_HASH);
+    try {
+      expect(
+        await resolveAgentMcpCaller({
+          authorizationHeader: "Bearer guess",
+          queryCallerAgentId: undefined,
+          resolveAgentToken,
+          accessService: saturated.accessService,
+        }),
+      ).toEqual({ kind: "throttled" });
+    } finally {
+      await saturated.release();
+    }
   });
 });
 
-describe("hello admission", () => {
-  test("admits a stale local credential as unprotected when no password is configured", async () => {
-    expect(
-      await resolveSessionAdmission({
-        credential: { kind: "localCredential", token: "stale" },
-        passwordHash: undefined,
-      }),
-    ).toMatchObject({ admission: { principalId: "owner", authMethod: "unprotected" } });
-  });
+describe("unified HTTP & MCP admission with AccessService", () => {
+  test("fails closed on protected passwordless HTTP & MCP routes while permitting password or local IPC", async () => {
+    const dir = await createTempDir("paseo-auth-access-", { cleanup: "manual" });
+    const database = openDaemonDatabase({
+      path: path.join(dir, "paseo.db"),
+      modules: [accessSchema],
+      logger: pino({ level: "silent" }),
+    });
+    const passwordStore = new DaemonPasswordStore();
+    const accessService = new AccessService({
+      database,
+      paseoHome: dir,
+      serverId: "srv-auth-test",
+      daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
+      passwordStore,
+    });
+    try {
+      accessService.setPolicy(
+        { accountId: "owner", permissions: OWNER_PERMISSIONS, transport: "local_ipc" as const },
+        { mode: "protected" },
+      );
 
-  test("rejects a replayed localCredential", async () => {
-    expect(
-      await resolveSessionAdmission({
-        credential: { kind: "localCredential", token: "current" },
-        passwordHash: CORRECT_PASSWORD_HASH,
-      }),
-    ).toMatchObject({ rejection: "incorrect_password" });
+      const middleware = createRequireBearerMiddleware({ accessService });
+      const callHttp = async (authorization?: string) => {
+        let status = 200;
+        let calledNext = false;
+        await new Promise<void>((resolve) => {
+          const req = {
+            method: "GET",
+            path: "/api/status",
+            socket: {},
+            header: (name: string) =>
+              name.toLowerCase() === "authorization" ? authorization : undefined,
+          } as Parameters<typeof middleware>[0];
+          const res = {
+            status(code: number) {
+              status = code;
+              return this;
+            },
+            json() {
+              resolve();
+              return this;
+            },
+          } as unknown as Parameters<typeof middleware>[1];
+          middleware(req, res, () => {
+            calledNext = true;
+            resolve();
+          });
+        });
+        return { status, calledNext };
+      };
+
+      expect(await callHttp()).toEqual({ status: 401, calledNext: false });
+      expect(await callHttp("Bearer invalid")).toEqual({ status: 401, calledNext: false });
+
+      expect(
+        await resolveAgentMcpCaller({
+          authorizationHeader: "Bearer invalid",
+          queryCallerAgentId: undefined,
+          resolveAgentToken: () => null,
+          accessService,
+        }),
+      ).toEqual({ kind: "unauthorized" });
+
+      expect(
+        await resolveAgentMcpCaller({
+          authorizationHeader: undefined,
+          localIpc: true,
+          queryCallerAgentId: undefined,
+          resolveAgentToken: () => null,
+          accessService,
+        }),
+      ).toEqual({ kind: "owner", callerAgentId: undefined });
+    } finally {
+      database.close();
+      await removeTempDir(dir);
+    }
   });
 });

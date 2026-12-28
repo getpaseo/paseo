@@ -1,5 +1,6 @@
 import React from "react";
-import { Redirect, usePathname } from "expo-router";
+import { Redirect } from "expo-router";
+import { useRouteLocationSelector } from "@/navigation/route-location";
 import { StartupSplashScreen } from "@/screens/startup-splash-screen";
 import { useEarliestOnlineHostServerId, useHostRuntimeBootstrapState } from "@/app/_layout";
 import {
@@ -17,7 +18,7 @@ import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 const isDesktop = shouldUseDesktopDaemon();
 
 export default function Index() {
-  const pathname = usePathname();
+  const pathname = useRouteLocationSelector((location) => location.pathname);
   const bootstrapState = useHostRuntimeBootstrapState();
   const anyOnlineHostServerId = useEarliestOnlineHostServerId();
   const hosts = useHosts();

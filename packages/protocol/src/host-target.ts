@@ -17,6 +17,7 @@ export type HostTarget =
       url: string;
       socketPath?: string;
       password?: string;
+      invite?: string;
       offer?: ConnectionOffer;
       description: string;
     };
@@ -102,6 +103,7 @@ function relayTarget(offer: ConnectionOffer, password?: string): HostTarget {
     }),
     offer,
     password,
+    ...(offer.invite ? { invite: offer.invite } : {}),
     description: `relay://${endpoint}/${encodeURIComponent(offer.serverId)}`,
   };
 }
@@ -118,6 +120,7 @@ function tcpTarget(input: string): HostTarget {
     kind: "socket",
     url: buildDaemonWebSocketUrl(endpoint, { useTls: parts.useTls }),
     password: parts.password,
+    ...(parts.invite ? { invite: parts.invite } : {}),
     description: `tcp://${endpoint}`,
   };
 }
@@ -125,10 +128,18 @@ function websocketTarget(input: string): HostTarget {
   const url = new URL(input);
   if (!url.hostname || url.username || url.password || url.hash) throw new Error("invalid url");
   const password = url.searchParams.get("password") ?? undefined;
+  const invite = url.searchParams.get("invite") || undefined;
   // Unknown query parameters may themselves contain credentials; discovery shows only the origin.
   if (url.pathname === "/") url.pathname = "/ws";
   url.searchParams.delete("password");
-  return { kind: "socket", url: url.toString(), password, description: url.origin };
+  url.searchParams.delete("invite");
+  return {
+    kind: "socket",
+    url: url.toString(),
+    password,
+    ...(invite ? { invite } : {}),
+    description: url.origin,
+  };
 }
 
 function sshTarget(input: string): HostTarget {

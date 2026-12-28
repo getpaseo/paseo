@@ -83,4 +83,22 @@ describe("provider snapshot codec", () => {
 
     expect(compactBytes).toBeLessThan(legacyBytes * 0.5);
   });
+
+  it("preserves optional extends across compact and expand round-trips", () => {
+    const base = providerEntry();
+    const derived: ProviderSnapshotEntry = {
+      ...base,
+      provider: "pi-work",
+      extends: "pi",
+      models: base.models?.map((model) => ({ ...model, provider: "pi-work" })),
+    };
+
+    const compact = compactProviderSnapshot([base, derived]);
+    expect(CompactProviderSnapshotSchema.parse(compact)).toEqual(compact);
+
+    const expanded = expandProviderSnapshot(compact);
+    expect(expanded).toEqual([base, derived]);
+    expect(expanded[0]).not.toHaveProperty("extends");
+    expect(expanded[1]?.extends).toBe("pi");
+  });
 });

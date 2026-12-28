@@ -26,6 +26,23 @@ export function isRewindableMessage(messageId: string | undefined, hasContent: b
   return Boolean(messageId) && hasContent;
 }
 
+export function hasRewindCapabilities(
+  capabilities:
+    | Pick<
+        AgentCapabilityFlags,
+        "supportsRewindConversation" | "supportsRewindFiles" | "supportsRewindBoth"
+      >
+    | null
+    | undefined,
+): boolean {
+  return Boolean(
+    capabilities &&
+    (capabilities.supportsRewindConversation ||
+      capabilities.supportsRewindFiles ||
+      capabilities.supportsRewindBoth),
+  );
+}
+
 /**
  * Whether a user prompt belongs to the active provider segment (after the latest provider switch).
  * Prompts from earlier provider segments cannot be rewound.

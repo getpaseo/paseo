@@ -31,7 +31,11 @@ it("invalidates old reads on cancellation without skipping a later link", () => 
 it("dismisses the link's SSH session when a newer link targets a saved host", () => {
   const changes: Array<WorkspaceDeepLinkTarget | null> = [];
   const selection = createWorkspaceLinkSelection((next) => changes.push(next));
-  const flow = createAddHostFlow();
+  const flow = createAddHostFlow({
+    beginLinkPairing: () => {
+      throw new Error("Opening an SSH form must not begin link pairing");
+    },
+  });
   const unknown = { ...target, serverId: "srv_unknown" };
   selection.accept(unknown);
   const first = changes[0]!;

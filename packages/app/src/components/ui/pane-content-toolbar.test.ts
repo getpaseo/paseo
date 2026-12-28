@@ -4,6 +4,7 @@ import { smallIconButtonChromeFrameSize } from "@/components/ui/icon-button-chro
 import {
   paneContentToolbarIconSize,
   paneContentToolbarTrailingPadding,
+  paneContentToolbarTrailingStyle,
 } from "@/components/ui/pane-content-toolbar";
 
 /** Where the last control's painted edge lands, measured from the row's right edge. */
@@ -22,6 +23,17 @@ describe("pane content toolbar trailing rail", () => {
     expect(paneContentToolbarTrailingPadding(true, "glyph")).toBeLessThan(
       WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
     );
+  });
+
+  it("runs the row past its edge on touch, where the hitbox overhangs more than the rail", () => {
+    expect(paneContentToolbarTrailingStyle(true, "glyph")).toEqual({
+      paddingRight: 0,
+      marginRight: paneContentToolbarTrailingPadding(true, "glyph"),
+    });
+    expect(paneContentToolbarTrailingStyle(false, "glyph")).toEqual({
+      paddingRight: paneContentToolbarTrailingPadding(false, "glyph"),
+      marginRight: 0,
+    });
   });
 
   it("lands a framed control on the shared rail, because its frame is the ink", () => {

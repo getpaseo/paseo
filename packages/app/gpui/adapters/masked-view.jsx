@@ -1,15 +1,26 @@
-import { useMemo } from "react";
-import { View } from "react-native";
+import React from "react";
+import { StyleSheet, View } from "react-native";
+import RNCMaskedView from "../masked-view";
 
-const CLIP_STYLE = { overflow: "hidden" };
-
-// GPUI has no native RNCMaskedView component; render children in an
-// overflow-clipped container so splash and shimmer views never throw on lookup.
-export default function MaskedView({ style, maskElement: _maskElement, children, ...props }) {
-  const containerStyle = useMemo(() => (style ? [CLIP_STYLE, style] : CLIP_STYLE), [style]);
-  return (
-    <View style={containerStyle} {...props}>
-      {children}
-    </View>
+// Backed by rn-gpui's native `maskChildren: true` host component (BlendMode::DestinationIn):
+// the first child paints the alpha mask, and remaining children show only where it covers.
+export default function MaskedView({
+  maskElement,
+  children,
+  androidRenderingMode: _androidRenderingMode,
+  ...otherViewProps
+}) {
+  if (!React.isValidElement(maskElement)) {
+    return React.createElement(View, otherViewProps, children);
+  }
+  return React.createElement(
+    RNCMaskedView,
+    otherViewProps,
+    React.createElement(
+      View,
+      { pointerEvents: "none", style: StyleSheet.absoluteFill },
+      maskElement,
+    ),
+    children,
   );
 }
