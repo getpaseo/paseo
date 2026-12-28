@@ -1,7 +1,9 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import React, { useCallback, useMemo, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CircleCheck, ExternalLink } from "lucide-react-native";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import ExternalLink from "lucide-react-native/icons/external-link";
 import { useTranslation } from "react-i18next";
 import type { CheckoutPipelineJob, CheckoutPipelineStage } from "@getpaseo/protocol/messages";
 import { GitLabIcon } from "@/components/icons/gitlab-icon";
@@ -10,7 +12,7 @@ import {
   type ClientForgeViewModule,
   type PaneChecksSlotContext,
 } from "@/git/client-forge-module";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { openForgeUrl } from "@/git/open-forge-url";
 import { formatDuration } from "@/utils/time";
 import { COUNTED_CHECK_PRESENTATIONS } from "@/git/check-presentation";
 import { CheckPresentationIcon } from "@/git/check-presentation.view";
@@ -83,14 +85,6 @@ function GitlabApprovalsBadge({ approvals }: { approvals: GitlabApprovals }) {
   );
 }
 
-function rowPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [sectionKitStyles.checkRow, Boolean(hovered) && styles.hoverable];
-}
-
-function jobRowPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [styles.pipelineJobRow, Boolean(hovered) && styles.hoverable];
-}
-
 function formatPipelineDuration(seconds: number | null): string {
   if (seconds === null || seconds <= 0) {
     return "";
@@ -134,9 +128,17 @@ function GitLabPipelineSection({
   const showBreakdown = !isPlaceholderData && totalCounted > 0;
   const displayCounts = showBreakdown ? counts : countGitlabPipelineJobs([]);
 
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const rowPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      sectionKitStyles.checkRow,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const handleOpenPipeline = useCallback(() => {
     if (summary.url) {
-      void openExternalUrl(summary.url);
+      void openForgeUrl(summary.url);
     }
   }, [summary.url]);
 
@@ -220,9 +222,17 @@ function PipelineStageGroup({ stage }: { stage: CheckoutPipelineStage }) {
 
 function PipelineJobRow({ job }: { job: CheckoutPipelineJob }) {
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const jobRowPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.pipelineJobRow,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const handlePress = useCallback(() => {
     if (job.url) {
-      void openExternalUrl(job.url);
+      void openForgeUrl(job.url);
     }
   }, [job.url]);
   const duration = formatPipelineDuration(job.durationSeconds);
@@ -279,9 +289,6 @@ const styles = StyleSheet.create((theme) => ({
   approvalsText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
-  },
-  hoverable: {
-    backgroundColor: theme.colors.surface1,
   },
   pipelineStageHeader: {
     flexDirection: "row",

@@ -47,10 +47,8 @@ export function mergeSlashCommandSources<
 
 export function resolvePluginClientSlashCommand<Command extends SlashCommandDescriptor>(input: {
   text: string;
-  hasAttachments: boolean;
   commands: readonly Command[];
 }): { command: Command; args: string } | null {
-  if (input.hasAttachments) return null;
   const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(input.text.trim());
   if (!match) return null;
   const command = input.commands.find((candidate) => candidate.name === match[1]);

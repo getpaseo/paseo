@@ -31,6 +31,15 @@ export type PickerCheckoutRequest = Pick<
   "action" | "refName" | "checkoutSource" | "githubPrNumber"
 >;
 
+/** What a new worktree does with the picked ref: start a new branch from it, or work on it. */
+export type RefAction = "branch-off" | "checkout";
+
+/** A branch is a base to branch off by default; a pull request is checked out. */
+export const DEFAULT_REF_ACTION: Record<PickerItem["kind"], RefAction> = {
+  branch: "branch-off",
+  "github-pr": "checkout",
+};
+
 const BRANCH_OPTION_PREFIX = "branch:";
 const PR_OPTION_PREFIX = "github-pr:";
 const REMOTE_TRACKING_PREFIX = "refs/remotes/";
@@ -128,7 +137,11 @@ export function buildBranchPickerItems(details: readonly BranchPickerDetail[]): 
 export interface BaseRefCheckoutStatus {
   currentBranch: string | null;
   upstreamRef?: string | null;
+  defaultBaseRef?: string | null;
 }
+
+/** A fresh workspace starts from the repository default; a fork continues the source agent's branch. */
+export type WorkspaceStart = "fresh" | "fork";
 
 // Display only. The exact ref is what every request carries; this is just how a ref reads in
 // a row label, so "refs/remotes/origin/other-name" shows as "other-name".
@@ -157,39 +170,59 @@ function refQualifier(refName: string): string | null {
 // row, the trigger label, and the created ref all read this; computing it twice is how the
 // picker once showed local main while branching off something else.
 //
-// The upstream wins when the branch has one, because branching off the local ref silently
-// carries unpushed commits into the new workspace. The daemon sends the resolved ref rather
-// than a remote name, so a fork tracking upstream/main branches from upstream/main.
-export function defaultBasePickerItem(status: BaseRefCheckoutStatus): PickerItem | null {
+// A fresh workspace starts from the base the daemon creates worktrees from when none is named,
+// whatever branch the checkout happens to be on, so the app and MCP, CLI, and schedules agree. A
+// fork starts from the source agent's local branch, so it keeps the agent's unpushed commits.
+export function defaultBasePickerItem(
+  status: BaseRefCheckoutStatus,
+  start: WorkspaceStart,
+): PickerItem | null {
+  if (start === "fork") {
+    if (!status.currentBranch) return null;
+    return branchPickerItem(`refs/heads/${status.currentBranch}`, "local branch");
+  }
+  if (status.defaultBaseRef) {
+    return branchPickerItem(status.defaultBaseRef, "default branch");
+  }
+  return legacyDefaultBasePickerItem(status);
+}
+
+function branchPickerItem(refName: string, description: string): PickerItem {
+  // The row reads the ref, which can name a different branch than the one checked out.
+  const name = branchNameFromRef(refName);
+  return { kind: "branch", name, refName, accessibilityLabel: `${name}, ${description}` };
+}
+
+// COMPAT(checkoutDefaultBaseRef): added in v0.19.2, remove after 2027-06-05 once the daemon floor
+// sends defaultBaseRef. Older daemons report no default, so the base follows the current branch:
+// its upstream when it has one, because branching off the local ref silently carries unpushed
+// commits into the new workspace.
+function legacyDefaultBasePickerItem(status: BaseRefCheckoutStatus): PickerItem | null {
   const currentBranch = status.currentBranch;
   if (!currentBranch) return null;
   // COMPAT(checkoutUpstreamRef): added in v0.2.6, remove after 2027-02-01 once the daemon
   // floor sends upstreamRef. Daemons that predate it omit the field, which lands on the
   // local ref — the base those daemons always used.
-  const refName = status.upstreamRef ?? `refs/heads/${currentBranch}`;
-  // The upstream branch can be named differently from the local one, so the row reads the
-  // ref rather than the branch the user happens to be on.
-  const name = branchNameFromRef(refName);
-  return {
-    kind: "branch",
-    name,
-    refName,
-    accessibilityLabel: status.upstreamRef ? `${name}, upstream branch` : `${name}, local branch`,
-  };
+  if (status.upstreamRef) return branchPickerItem(status.upstreamRef, "upstream branch");
+  return branchPickerItem(`refs/heads/${currentBranch}`, "local branch");
 }
 
 export function pickerItemToCheckoutRequest(
   item: PickerItem | null,
+  action: RefAction = item ? DEFAULT_REF_ACTION[item.kind] : "branch-off",
 ): PickerCheckoutRequest | undefined {
   if (!item) return undefined;
   switch (item.kind) {
     case "branch":
-      return { action: "branch-off", refName: item.refName };
+      // A checkout works on the local branch; both the origin row and the local row stand for it.
+      return action === "checkout"
+        ? { action, refName: branchNameFromRef(item.refName) }
+        : { action, refName: item.refName };
     case "github-pr": {
       const headRefName = item.item.headRefName?.trim();
       const forge = item.item.forge ?? "github";
       return {
-        action: "checkout",
+        action,
         ...(headRefName ? { refName: headRefName } : {}),
         checkoutSource: {
           kind: "change_request",
@@ -211,14 +244,40 @@ export function pickerItemToCheckoutRequest(
 }
 
 /**
- * Whether creating a worktree from this request cuts a new branch, which is what the daemon does
- * for anything but a checkout. No request at all (a detached HEAD gives the screen no default
- * base) cuts one from the repository's default branch.
+ * Whether creating a worktree from this request cuts a new branch. No request at all (a detached
+ * HEAD gives the screen no default base) cuts one from the repository's default branch. A request
+ * with no action is read as the daemon reads it: a change request is checked out.
  */
 export function startsNewBranch(request: PickerCheckoutRequest | undefined): boolean {
   if (!request) return true;
-  if (request.action === "checkout") return false;
+  if (request.action) return request.action === "branch-off";
   return !request.checkoutSource && request.githubPrNumber === undefined;
+}
+
+/**
+ * The rows of one ref list. Checking out works on the local branch, so the origin and local rows
+ * of a branch are one choice there: one row per branch, named by the branch, keeping the selected
+ * row's id so its checkmark stays.
+ */
+export function refListOptions(input: {
+  options: readonly ComboboxOptionModel[];
+  itemById: ReadonlyMap<string, PickerItem>;
+  selectedOptionId: string;
+  kind: PickerItem["kind"];
+  action: RefAction;
+}): ComboboxOptionModel[] {
+  const { options, itemById, selectedOptionId, kind, action } = input;
+  const ofKind = options.filter((option) => itemById.get(option.id)?.kind === kind);
+  if (kind !== "branch" || action !== "checkout") return ofKind;
+  const rowByBranch = new Map<string, ComboboxOptionModel>();
+  for (const option of ofKind) {
+    const item = itemById.get(option.id);
+    if (item?.kind !== "branch") continue;
+    const branchName = branchNameFromRef(item.refName);
+    if (rowByBranch.has(branchName) && option.id !== selectedOptionId) continue;
+    rowByBranch.set(branchName, { ...option, label: branchName });
+  }
+  return [...rowByBranch.values()];
 }
 
 export function prPickerOptionId(number: number): string {

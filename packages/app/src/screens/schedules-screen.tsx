@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import {
   useCallback,
   useEffect,
@@ -8,7 +9,8 @@ import {
 } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { useIsFocused } from "expo-router/react-navigation";
-import { CalendarClock, Plus } from "lucide-react-native";
+import CalendarClock from "lucide-react-native/icons/calendar-clock";
+import Plus from "lucide-react-native/icons/plus";
 import { StyleSheet } from "react-native-unistyles";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { ExternalLink } from "@/components/ui/external-link";
@@ -19,13 +21,14 @@ import { SchedulesTable, type ScheduleRowView } from "@/components/schedules/sch
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useAggregatedAgents } from "@/hooks/use-aggregated-agents";
 import { useProjects } from "@/hooks/use-projects";
 import {
   useSchedules,
   type AggregateLoadState,
   type AggregatedSchedule,
-  type ScheduleHostError,
+  type ScheduleHostWarning,
 } from "@/hooks/use-schedules";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 import {
@@ -45,11 +48,6 @@ type FormState =
   | { mode: "create" }
   | { mode: "edit"; serverId: string; schedule: ScheduleSummary };
 
-const STATUS_FILTER_OPTIONS: { value: ScheduleBucket; label: string; testID: string }[] = [
-  { value: "runnable", label: "Active", testID: "schedules-filter-active" },
-  { value: "ended", label: "Ended", testID: "schedules-filter-ended" },
-];
-
 const EMPTY_SCHEDULES: AggregatedSchedule[] = [];
 
 export function SchedulesScreen(): ReactElement {
@@ -63,7 +61,8 @@ export function SchedulesScreen(): ReactElement {
 }
 
 function SchedulesScreenContent(): ReactElement {
-  const { loadState, hostErrors, isError, refetch } = useSchedules();
+  const { t } = useTranslation();
+  const { loadState, hostWarnings, isError, refetch } = useSchedules();
   const schedules = loadState.status === "loaded" ? loadState.data : EMPTY_SCHEDULES;
   const { agents } = useAggregatedAgents({ includeArchived: true });
   const { projects } = useProjects();
@@ -137,9 +136,10 @@ function SchedulesScreenContent(): ReactElement {
         agentsByKey,
         projectNameByCwd,
         agentDataLoaded: agentDirReadyHosts.has(schedule.serverId),
+        t,
       }),
     }));
-  }, [schedules, agentsByKey, projectNameByCwd, agentDirReadyHosts]);
+  }, [schedules, agentsByKey, projectNameByCwd, agentDirReadyHosts, t]);
 
   const visibleRows = useMemo<ScheduleRowView[]>(() => {
     const singleHost = hosts.length <= 1;
@@ -165,11 +165,11 @@ function SchedulesScreenContent(): ReactElement {
 
   return (
     <View style={styles.container}>
-      <MenuHeader title="Schedules" />
+      <MenuHeader title={t("schedules.title")} />
       <SchedulesScreenBody
         rows={visibleRows}
         loadState={loadState}
-        hostErrors={hostErrors}
+        hostWarnings={hostWarnings}
         showLoadError={showLoadError}
         statusFilter={statusFilter}
         onStatusFilterChange={setStatusFilter}
@@ -195,7 +195,7 @@ function SchedulesScreenContent(): ReactElement {
 function SchedulesScreenBody({
   rows,
   loadState,
-  hostErrors,
+  hostWarnings,
   showLoadError,
   statusFilter,
   onStatusFilterChange,
@@ -209,7 +209,7 @@ function SchedulesScreenBody({
 }: {
   rows: ScheduleRowView[];
   loadState: AggregateLoadState<AggregatedSchedule>;
-  hostErrors: ScheduleHostError[];
+  hostWarnings: ScheduleHostWarning[];
   showLoadError: boolean;
   statusFilter: ScheduleBucket;
   onStatusFilterChange: (value: ScheduleBucket) => void;
@@ -221,6 +221,15 @@ function SchedulesScreenBody({
   onCreate: () => void;
   onEdit: (schedule: AggregatedSchedule) => void;
 }): ReactElement {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
+  const statusOptions = useMemo<{ value: ScheduleBucket; label: string; testID: string }[]>(
+    () => [
+      { value: "runnable", label: t("schedules.active"), testID: "schedules-filter-active" },
+      { value: "ended", label: t("schedules.ended"), testID: "schedules-filter-ended" },
+    ],
+    [t],
+  );
   const bodyState = resolveSchedulesScreenBodyState({ loadState, showLoadError });
 
   if (bodyState.kind === "loading") {
@@ -234,9 +243,9 @@ function SchedulesScreenBody({
   if (bodyState.kind === "load-error") {
     return (
       <View style={styles.centered}>
-        <Text style={styles.message}>Unable to load schedules</Text>
+        <Text style={styles.message}>{t("schedules.loadFailed")}</Text>
         <Button variant="ghost" onPress={onRetry} testID="schedules-retry">
-          Try again
+          {t("schedules.retry")}
         </Button>
       </View>
     );
@@ -245,7 +254,7 @@ function SchedulesScreenBody({
   if (bodyState.kind === "empty") {
     return (
       <View style={styles.centered}>
-        {hostErrors.length > 0 ? <ScheduleHostErrorsBanner errors={hostErrors} /> : null}
+        {hostWarnings.length > 0 ? <ScheduleHostWarningsBanner warnings={hostWarnings} /> : null}
         <SchedulesEmptyState onCreate={onCreate} testID="schedules-empty" />
       </View>
     );
@@ -258,7 +267,12 @@ function SchedulesScreenBody({
     schedulesContent = <SchedulesEndedEmptyState />;
   } else {
     schedulesContent = (
-      <View style={styles.filterEmpty}>
+      <View
+        style={[
+          styles.filterEmpty,
+          isCompact ? styles.horizontalGutterCompact : styles.horizontalGutterWide,
+        ]}
+      >
         <SchedulesEmptyState onCreate={onCreate} testID="schedules-empty" />
       </View>
     );
@@ -266,7 +280,12 @@ function SchedulesScreenBody({
 
   return (
     <View style={styles.body}>
-      <View style={styles.filterRow}>
+      <View
+        style={[
+          styles.filterRow,
+          isCompact ? styles.horizontalGutterCompact : styles.horizontalGutterWide,
+        ]}
+      >
         <View style={styles.filterRowControls}>
           {showHostFilter ? (
             <HostFilter
@@ -279,12 +298,12 @@ function SchedulesScreenBody({
           <SegmentedControl
             value={statusFilter}
             onValueChange={onStatusFilterChange}
-            options={STATUS_FILTER_OPTIONS}
+            options={statusOptions}
             testID="schedules-status-filter"
           />
         </View>
         <Button variant="outline" leftIcon={Plus} onPress={onCreate} testID="schedules-new">
-          New schedule
+          {t("schedules.new")}
         </Button>
       </View>
       <ScrollView
@@ -294,7 +313,7 @@ function SchedulesScreenBody({
         keyboardShouldPersistTaps="handled"
         testID="schedules-list"
       >
-        {hostErrors.length > 0 ? <ScheduleHostErrorsBanner errors={hostErrors} /> : null}
+        {hostWarnings.length > 0 ? <ScheduleHostWarningsBanner warnings={hostWarnings} /> : null}
         {schedulesContent}
       </ScrollView>
     </View>
@@ -308,39 +327,53 @@ function SchedulesEmptyState({
   onCreate: () => void;
   testID?: string;
 }): ReactElement {
+  const { t } = useTranslation();
   return (
     <View style={styles.emptyState} testID={testID}>
       <CalendarClock size={styles.emptyIcon.width} color={styles.emptyIcon.color} />
       <View style={styles.emptyTextStack}>
-        <Text style={styles.emptyTitle}>No active schedules</Text>
-        <Text style={styles.emptyDescription}>Schedules run agents on a cadence.</Text>
-        <ExternalLink href="https://paseo.sh/docs/schedules" label="See docs" />
+        <Text style={styles.emptyTitle}>{t("schedules.empty")}</Text>
+        <Text style={styles.emptyDescription}>{t("schedules.emptyHint")}</Text>
+        <ExternalLink href="https://paseo.sh/docs/schedules" label={t("schedules.docs")} />
       </View>
       <Button variant="outline" leftIcon={Plus} onPress={onCreate} testID="schedules-empty-new">
-        New schedule
+        {t("schedules.new")}
       </Button>
     </View>
   );
 }
 
 function SchedulesEndedEmptyState(): ReactElement {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   return (
-    <View style={styles.filterEmpty}>
+    <View
+      style={[
+        styles.filterEmpty,
+        isCompact ? styles.horizontalGutterCompact : styles.horizontalGutterWide,
+      ]}
+    >
       <View style={styles.endedEmptyState}>
         <CalendarClock size={styles.emptyIcon.width} color={styles.emptyIcon.color} />
-        <Text style={styles.emptyTitle}>No ended schedules</Text>
+        <Text style={styles.emptyTitle}>{t("schedules.noEnded")}</Text>
       </View>
     </View>
   );
 }
 
-function ScheduleHostErrorsBanner({ errors }: { errors: ScheduleHostError[] }): ReactElement {
+function ScheduleHostWarningsBanner({
+  warnings,
+}: {
+  warnings: ScheduleHostWarning[];
+}): ReactElement {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   return (
-    <View style={styles.errorsBannerWrap}>
+    <View style={isCompact ? styles.horizontalGutterCompact : styles.horizontalGutterWide}>
       <View style={styles.errorsBanner} testID="schedules-host-errors">
-        {errors.map((error) => (
-          <Text key={error.serverId} style={styles.errorsBannerText}>
-            {`${error.serverName}: Could not load schedules`}
+        {warnings.map((warning) => (
+          <Text key={warning.serverId} style={styles.errorsBannerText}>
+            {`${warning.serverName}: ${warning.reason === "connecting" ? t("schedules.connecting") : t("schedules.hostLoadFailed")}`}
           </Text>
         ))}
       </View>
@@ -364,12 +397,18 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[6],
     padding: theme.spacing[6],
   },
+  horizontalGutterCompact: {
+    paddingHorizontal: theme.spacing[3],
+  },
+  horizontalGutterWide: {
+    paddingHorizontal: theme.spacing[6],
+  },
   filterRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: "wrap",
     gap: theme.spacing[3],
-    paddingHorizontal: { xs: theme.spacing[3], md: theme.spacing[6] },
     paddingTop: theme.spacing[4],
   },
   filterRowControls: {
@@ -389,9 +428,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.spacing[4],
     paddingBottom: theme.spacing[6],
   },
-  errorsBannerWrap: {
-    paddingHorizontal: { xs: theme.spacing[3], md: theme.spacing[6] },
-  },
   errorsBanner: {
     borderWidth: 1,
     borderColor: theme.colors.border,
@@ -405,7 +441,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   filterEmpty: {
     flexGrow: 1,
-    paddingHorizontal: { xs: theme.spacing[3], md: theme.spacing[6] },
     paddingVertical: theme.spacing[6],
     alignItems: "center",
     justifyContent: "center",

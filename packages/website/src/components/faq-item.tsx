@@ -1,16 +1,29 @@
+import { Plus } from "lucide-react";
 import type { ReactNode } from "react";
 
-export function FAQItem({ question, children }: { question: string; children: ReactNode }) {
+/** A question that opens to its answer. `className` sets its vertical padding within the list. */
+export function FAQItem({
+  question,
+  className = "py-5 first:pt-4 last:pb-4",
+  children,
+}: {
+  question: string;
+  className?: string;
+  children: ReactNode;
+}) {
   return (
-    <details className="group">
-      <summary className="font-medium text-sm cursor-pointer list-none grid grid-cols-[1.25rem_1fr] items-baseline">
-        <span className="font-mono text-lg leading-none text-white/40 group-open:hidden">+</span>
-        <span className="font-mono text-lg leading-none text-white/40 hidden group-open:inline">
-          −
-        </span>
-        {question}
+    <details className={`group ${className}`}>
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-6 rounded-sm text-[15px] font-medium text-foreground/90 transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring">
+        <span>{question}</span>
+        <Plus
+          aria-hidden="true"
+          strokeWidth={1.75}
+          className="size-3.5 shrink-0 text-extra-muted-foreground transition-[rotate,color] group-open:rotate-45 group-hover:text-foreground"
+        />
       </summary>
-      <div className="text-sm text-muted-foreground space-y-2 mt-2 pl-5 prose">{children}</div>
+      <div className="prose mt-3 max-w-2xl space-y-2.5 text-sm leading-relaxed text-muted-foreground">
+        {children}
+      </div>
     </details>
   );
 }

@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { errorMonitor, once } from "node:events";
 import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -8,6 +10,52 @@ import {
 import { CodexAppServerClient, CodexAppServerExitError } from "./app-server-transport.js";
 
 describe("Codex app-server transport", () => {
+  test.skipIf(process.platform === "win32")(
+    "keeps the provider exit diagnostic when initialization hits a closed stdin",
+    async () => {
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          [
+            'process.on("message", () => process.exit(86));',
+            'require("node:fs").closeSync(0);',
+            'process.stdout.write("ready");',
+          ].join("\n"),
+        ],
+        { stdio: ["pipe", "pipe", "pipe", "ipc"] },
+      );
+      const client = new CodexAppServerClient(child, createTestLogger());
+      try {
+        await once(child.stdout, "data");
+        // errorMonitor observes EPIPE without handling it on the transport's behalf.
+        child.stdin.once(errorMonitor, () => child.send("exit"));
+        await expect(client.request("initialize", {}, 2_000)).rejects.toMatchObject({
+          name: "CodexAppServerExitError",
+          exitCode: 86,
+        });
+      } finally {
+        await client.dispose();
+      }
+    },
+  );
+
+  test("closes an active transport once when stdin fails before the child exits", async () => {
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const terminated = vi.fn();
+    client.setUnexpectedTerminationHandler(terminated);
+    const failure = new Error("write EPIPE");
+    const first = expect(client.request("thread/read", {})).rejects.toBe(failure);
+    const second = expect(client.request("thread/loaded/list", {})).rejects.toBe(failure);
+    child.stdin.emit("error", failure);
+    child.stdin.emit("error", failure);
+    await Promise.all([first, second]);
+    expect(client.hasPendingRequests()).toBe(false);
+    expect(terminated).toHaveBeenCalledExactlyOnceWith(failure);
+    await expect(client.request("thread/read", {})).rejects.toThrow("client is closed");
+  });
+
   test("classifies startup diagnostics delivered after the child exits", async () => {
     const child = createCodexAppServerChildProcess();
     const client = new CodexAppServerClient(child, createTestLogger());

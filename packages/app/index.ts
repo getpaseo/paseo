@@ -1,6 +1,11 @@
 // Install runtime polyfills before any other module evaluates. Keep this the first import.
 // oxlint-disable-next-line import/no-unassigned-import -- Polyfills install on import.
 import "./src/polyfills/install-early";
+// Has to run before anything loads React Native's renderer.
+// oxlint-disable-next-line import/no-unassigned-import -- Loads the renderer on import.
+import "./src/view-preallocation";
+import { keepNativeSplash } from "./src/native-splash";
+keepNativeSplash();
 
 // Configure Unistyles before Expo Router pulls in any components using StyleSheet.
 import "./src/styles/unistyles";
@@ -12,5 +17,8 @@ import { renderRootComponent } from "expo-router/build/renderRootComponent";
 import { startWatchdog } from "./src/watchdog";
 import { RootApp } from "./src/root-app";
 
+import { startAppRuntime } from "./src/bootstrap-app-runtime";
+
 startWatchdog();
+startAppRuntime();
 renderRootComponent(RootApp);

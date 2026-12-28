@@ -25,7 +25,7 @@ export function useFilePanelChoice(input: {
   lineNavigation: number | null;
 }): { panel: FilePanel | null; choice: FilePanelChoice } {
   const { targetKey, path, fileKind, presentable, lineNavigation } = input;
-  const { serverId, workspaceId, tabId } = usePaneContext();
+  const { workspace, tabId } = usePaneContext();
   const candidates = useFilePanels(input.serverId);
   const { associations, remember } = useFilePanelAssociations();
   const [choice] = useState(() => new FilePanelChoiceModel<FilePanel>({ remember }));
@@ -48,8 +48,8 @@ export function useFilePanelChoice(input: {
     choice.observe({ targetKey, resolution, presentable, lineNavigation });
   }, [choice, lineNavigation, presentable, resolution, targetKey]);
   useEffect(
-    () => registerFilePanelChoice({ serverId, workspaceId, tabId }, choice),
-    [choice, serverId, tabId, workspaceId],
+    () => registerFilePanelChoice({ workspace, tabId }, choice),
+    [choice, tabId, workspace],
   );
 
   return { panel: resolution?.panel ?? null, choice };
@@ -57,6 +57,7 @@ export function useFilePanelChoice(input: {
 
 const NO_CHOICE_SNAPSHOT: FilePanelChoiceSnapshot<FilePanel> = {
   targetKey: null,
+  activePanel: null,
   chosenPanelId: null,
   picker: null,
   openWith: null,
@@ -65,11 +66,14 @@ const subscribeNothing = () => () => {};
 const getNoChoiceSnapshot = () => NO_CHOICE_SNAPSHOT;
 
 /** The choice of an open file tab, looked up by the tab's identity, for chrome outside its pane. */
-export function useTabFilePanelChoice(identity: PanelInstanceIdentity): FilePanelChoice | null {
-  const { serverId, workspaceId, tabId } = identity;
+export function useTabFilePanelChoice(
+  identity: PanelInstanceIdentity | null,
+): FilePanelChoice | null {
+  const workspace = identity?.workspace ?? null;
+  const tabId = identity?.tabId ?? null;
   const getSnapshot = useCallback(
-    () => getFilePanelChoice({ serverId, workspaceId, tabId }),
-    [serverId, tabId, workspaceId],
+    () => (workspace && tabId ? getFilePanelChoice({ workspace, tabId }) : null),
+    [tabId, workspace],
   );
   return useSyncExternalStore(subscribeFilePanelChoices, getSnapshot, getSnapshot);
 }

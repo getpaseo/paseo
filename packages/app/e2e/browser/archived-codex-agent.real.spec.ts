@@ -1,8 +1,8 @@
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { test, expect } from "../support/fixtures";
-import { openSessions } from "../support/helpers/archive-tab";
 import {
   assertChatTranscript,
   cleanupRewindFlow,
@@ -13,13 +13,6 @@ import {
 import type { SeedDaemonClient } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
-
-interface TimelineClient extends SeedDaemonClient {
-  fetchAgentTimeline(
-    agentId: string,
-    options: { direction: "tail"; projection: "projected"; limit: number },
-  ): Promise<unknown>;
-}
 
 const INITIAL_PROMPT = "Reply with exactly CODEX_ARCHIVE_TIMELINE_SENTINEL and nothing else.";
 const INITIAL_REPLY = "CODEX_ARCHIVE_TIMELINE_SENTINEL";
@@ -63,9 +56,8 @@ test.describe("archived Codex agent recovery", () => {
         )
         .not.toBeNull();
 
-      const timelineClient = handle.client as TimelineClient;
       await expect(
-        timelineClient.fetchAgentTimeline(handle.agentId, {
+        handle.client.fetchAgentTimeline(handle.agentId, {
           direction: "tail",
           projection: "projected",
           limit: 100,
@@ -79,8 +71,7 @@ test.describe("archived Codex agent recovery", () => {
 
       await page.reload();
       await waitForSidebarHydration(page);
-      await openSessions(page);
-      await page.getByTestId(`agent-row-${getServerId()}-${handle.agentId}`).click();
+      await page.goto(buildHostAgentDetailRoute(getServerId(), handle.agentId));
 
       await expect(
         page.getByTestId(`workspace-tab-agent_${handle.agentId}`).filter({ visible: true }).first(),

@@ -94,6 +94,18 @@ describe("desktop-daemon-transport", () => {
     });
   });
 
+  it("reports socket and pipe sessions as local and Remote SSH sessions as remote", () => {
+    const transportFactory = createDesktopDaemonTransportFactory(
+      createFakeLocalDaemonTransportRpc(),
+    );
+    const open = (target: Parameters<typeof buildDesktopDaemonTransportUrl>[0]) =>
+      transportFactory!({ url: buildDesktopDaemonTransportUrl(target) });
+
+    expect(open({ transportType: "socket", transportPath: "/tmp/paseo.sock" }).local).toBe(true);
+    expect(open({ transportType: "pipe", transportPath: "\\\\.\\pipe\\paseo" }).local).toBe(true);
+    expect(open({ transportType: "ssh", host: "deploy@example.com" }).local).toBe(false);
+  });
+
   it.each([0, 65536])("rejects an out-of-range Remote SSH port (%s)", (sshPort) => {
     const transportFactory = createDesktopDaemonTransportFactory(
       createFakeLocalDaemonTransportRpc(),

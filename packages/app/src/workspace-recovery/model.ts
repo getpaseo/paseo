@@ -5,7 +5,17 @@ type AuthoritativeRecoverableWorkspace = Extract<
   { kind: "recoverable" }
 >;
 
-export type SupportedWorkspaceRecoveryAction = "unarchive" | "restore";
+export type SupportedWorkspaceRecoveryAction = "unarchive" | "restore" | "recreate_directory";
+
+const SUPPORTED_RECOVERY_ACTIONS: readonly SupportedWorkspaceRecoveryAction[] = [
+  "unarchive",
+  "restore",
+  "recreate_directory",
+];
+
+function isSupportedRecoveryAction(action: string): action is SupportedWorkspaceRecoveryAction {
+  return SUPPORTED_RECOVERY_ACTIONS.some((supported) => supported === action);
+}
 
 type SupportedRecoverableWorkspace = Omit<AuthoritativeRecoverableWorkspace, "action"> & {
   action: SupportedWorkspaceRecoveryAction;
@@ -18,7 +28,7 @@ export type WorkspaceRecoveryModel =
   | {
       kind: "recoverable";
       recovery: SupportedRecoverableWorkspace;
-      phase: "ready" | "restoring" | "failed";
+      phase: "ready" | "unarchiving" | "failed";
       error: string | null;
     }
   | { kind: "unsupportedAction"; action: string }
@@ -30,16 +40,16 @@ export type WorkspaceRecoveryModel =
 
 export interface WorkspaceRecoveryController {
   state: WorkspaceRecoveryModel;
-  restore: () => void;
+  unarchive: () => void;
   retryInspection: () => void;
 }
 
 function resolveRecoveryPhase(input: {
   pending: boolean;
   error: string | null;
-}): "ready" | "restoring" | "failed" {
+}): "ready" | "unarchiving" | "failed" {
   if (input.pending) {
-    return "restoring";
+    return "unarchiving";
   }
   if (input.error) {
     return "failed";
@@ -53,7 +63,7 @@ function getSupportedRecovery(
   if (recovery?.kind !== "recoverable") {
     return null;
   }
-  if (recovery.action !== "restore" && recovery.action !== "unarchive") {
+  if (!isSupportedRecoveryAction(recovery.action)) {
     return null;
   }
   return { ...recovery, action: recovery.action };
@@ -70,14 +80,14 @@ export function resolveWorkspaceRecoveryModel(input: {
     error: string | null;
     data: AuthoritativeWorkspaceRecoveryState | undefined;
   };
-  restore: { pending: boolean; error: string | null };
+  unarchive: { pending: boolean; error: string | null };
 }): WorkspaceRecoveryModel {
   const supportedRecovery = getSupportedRecovery(input.inspection.data);
-  if (input.restore.pending && supportedRecovery) {
+  if (input.unarchive.pending && supportedRecovery) {
     return {
       kind: "recoverable",
       recovery: supportedRecovery,
-      phase: "restoring",
+      phase: "unarchiving",
       error: null,
     };
   }
@@ -106,8 +116,8 @@ export function resolveWorkspaceRecoveryModel(input: {
     return {
       kind: "recoverable",
       recovery: supportedRecovery,
-      phase: resolveRecoveryPhase(input.restore),
-      error: input.restore.error,
+      phase: resolveRecoveryPhase(input.unarchive),
+      error: input.unarchive.error,
     };
   }
   return { kind: "checking" };

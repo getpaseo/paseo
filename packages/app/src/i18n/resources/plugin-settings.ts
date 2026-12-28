@@ -24,6 +24,27 @@ export const pluginSettings = {
       backToPlugins: "العودة إلى الإضافات",
     },
     title: "الإضافات",
+    clientExecution: {
+      promptTitle: "السماح للإضافة بالعمل في هذا التطبيق؟",
+      promptDescription:
+        "تشغّل هذه الإضافة تعليمات برمجية غير معزولة داخل Paseo ويمكنها الوصول إلى المضيفين المتصلين. اسمح فقط بالإضافات التي تثق بها.",
+      changedPromptTitle: "السماح بتعليمات الإضافة المتغيّرة في هذا التطبيق؟",
+      changedPromptDescription:
+        "تعليمات التطبيق التي يرسلها هذا المضيف لهذه الإضافة تختلف عمّا سمحت به. يحدث هذا عند تحديث الإضافة، وأحيانًا عند تحديث Paseo على المضيف.",
+      pluginLabel: "الإضافة",
+      hostLabel: "المضيف",
+      queueProgress: "{{step}} من {{total}}",
+      allow: "سماح",
+      decline: "عدم السماح",
+      blockedBadge: "محظورة",
+      blockedTitle: "محظورة على هذا الجهاز",
+      blockedDescription: "تعمل هذه الإضافة على المضيف، لكن تعليماتها في التطبيق محظورة هنا.",
+      surfaceBlocked: "تعليمات التطبيق لهذه الإضافة محظورة على هذا الجهاز.",
+      allowAction: "السماح على هذا الجهاز",
+      blockAction: "الحظر على هذا الجهاز",
+      allowedToast: "تم السماح لـ {{name}} على هذا الجهاز",
+      blockedToast: "تم حظر {{name}} على هذا الجهاز",
+    },
     trustedTitle: "الإضافات تعليمات برمجية موثوقة",
     trustedDescription:
       "تعمل على هذا المضيف وداخل التطبيق دون عزل. ثبّت فقط التعليمات البرمجية التي تثق بها.",
@@ -34,7 +55,13 @@ export const pluginSettings = {
     docs: "الوثائق",
     install: "تثبيت الإضافة",
     installing: "جارٍ التثبيت…",
-    status: { running: "قيد التشغيل", disabled: "معطّلة", failed: "فشلت" },
+    status: { running: "قيد التشغيل", disabled: "معطّلة", failed: "فشلت", required: "مطلوبة" },
+    required: {
+      mark: "تحديد كمطلوبة",
+      unmark: "إلغاء تحديدها كمطلوبة",
+      description: "إيقاف الخادم إذا فشلت هذه الإضافة",
+      saving: "جارٍ الحفظ…",
+    },
     actions: {
       menu: "إجراءات {{name}}",
       settings: "الإعدادات",
@@ -53,6 +80,8 @@ export const pluginSettings = {
       enable: "تم تفعيل {{name}}",
       disable: "تم تعطيل {{name}}",
       remove: "تم إلغاء تثبيت {{name}}",
+      required: "تم تحديد {{name}} كإضافة مطلوبة",
+      unrequired: "لم تعد {{name}} إضافة مطلوبة",
       kept: "تم الإبقاء على {{name}}",
       globalEnabled: "تم تفعيل الإضافات",
       globalDisabled: "تم تعطيل الإضافات",
@@ -60,8 +89,14 @@ export const pluginSettings = {
     removeConfirmTitle: "إلغاء تثبيت {{name}}؟",
     removeConfirmMessage: "تُحذف نسختها المنزّلة وإعداداتها على هذا المضيف.",
     removeConfirmLocalMessage: "تُحذف إعداداتها. يبقى مجلدها على القرص.",
+    disableRequiredTitle: "تعطيل {{name}}؟",
+    disableRequiredMessage:
+      "الإضافة {{name}} محددة كمطلوبة. تعطيلها يلغي هذا التحديد، فيمكن تشغيل الوكلاء الجدد والمعاد فتحهم بدونها.",
+    disableRequiredHostsMessage:
+      "الإضافة {{name}} محددة كمطلوبة على {{hosts}}. تعطيلها يلغي هذا التحديد، فيمكن تشغيل الوكلاء الجدد والمعاد فتحهم بدونها.",
+    removeRequiredNote:
+      "الإضافة {{name}} محددة كمطلوبة. يمكن تشغيل الوكلاء الجدد والمعاد فتحهم بدونها.",
     states: {
-      offlineTitle: "مضيف الإضافات غير متصل",
       offlineDescription: "أعد الاتصال بهذا المضيف لإدارة إضافاته.",
       updateTitle: "حدّث هذا المضيف لإدارة الإضافات",
       sourceUpdateTitle: "حدّث هذا المضيف لتثبيت الإضافات",
@@ -82,6 +117,28 @@ export const pluginSettings = {
       backToPlugins: "Volver a plugins",
     },
     title: "Plugins",
+    clientExecution: {
+      promptTitle: "¿Permitir este plugin en la app?",
+      promptDescription:
+        "Este plugin ejecuta código sin aislamiento en Paseo y puede acceder a tus hosts conectados. Permite solo plugins de confianza.",
+      changedPromptTitle: "¿Permitir el código modificado del plugin en la app?",
+      changedPromptDescription:
+        "El código de la app que este host envía para este plugin es distinto del que permitiste. Esto ocurre cuando se actualiza el plugin y, a veces, cuando se actualiza Paseo en el host.",
+      pluginLabel: "Plugin",
+      hostLabel: "Host",
+      queueProgress: "{{step}} de {{total}}",
+      allow: "Permitir",
+      decline: "No permitir",
+      blockedBadge: "bloqueado",
+      blockedTitle: "Bloqueado en este dispositivo",
+      blockedDescription:
+        "Este plugin se ejecuta en el host, pero su código en la app está bloqueado aquí.",
+      surfaceBlocked: "El código de la app para este plugin está bloqueado en este dispositivo.",
+      allowAction: "Permitir en este dispositivo",
+      blockAction: "Bloquear en este dispositivo",
+      allowedToast: "{{name}} permitido en este dispositivo",
+      blockedToast: "{{name}} bloqueado en este dispositivo",
+    },
     trustedTitle: "Los plugins son código de confianza",
     trustedDescription:
       "Se ejecutan en este host y dentro de la app sin aislamiento. Instala solo código de confianza.",
@@ -92,7 +149,18 @@ export const pluginSettings = {
     docs: "Documentación",
     install: "Instalar plugin",
     installing: "Instalando…",
-    status: { running: "en ejecución", disabled: "desactivado", failed: "fallido" },
+    status: {
+      running: "en ejecución",
+      disabled: "desactivado",
+      failed: "fallido",
+      required: "obligatorio",
+    },
+    required: {
+      mark: "Marcar como obligatorio",
+      unmark: "Quitar obligatorio",
+      description: "Detiene el daemon si falla este plugin",
+      saving: "Guardando…",
+    },
     actions: {
       menu: "Acciones para {{name}}",
       settings: "Configuración",
@@ -111,6 +179,8 @@ export const pluginSettings = {
       enable: "{{name}} activado",
       disable: "{{name}} desactivado",
       remove: "{{name}} desinstalado",
+      required: "{{name}} marcado como obligatorio",
+      unrequired: "{{name}} ya no es obligatorio",
       kept: "Se conservó {{name}}",
       globalEnabled: "Plugins activados",
       globalDisabled: "Plugins desactivados",
@@ -118,8 +188,14 @@ export const pluginSettings = {
     removeConfirmTitle: "¿Desinstalar {{name}}?",
     removeConfirmMessage: "Se borran su descarga y sus ajustes en este host.",
     removeConfirmLocalMessage: "Se borran sus ajustes. Su carpeta se queda en el disco.",
+    disableRequiredTitle: "¿Desactivar {{name}}?",
+    disableRequiredMessage:
+      "{{name}} está marcado como obligatorio. Al desactivarlo se quita esa marca, y los agentes nuevos y reabiertos podrán ejecutarse sin él.",
+    disableRequiredHostsMessage:
+      "{{name}} está marcado como obligatorio en {{hosts}}. Al desactivarlo se quita esa marca, y los agentes nuevos y reabiertos podrán ejecutarse sin él.",
+    removeRequiredNote:
+      "{{name}} está marcado como obligatorio. Los agentes nuevos y reabiertos podrán ejecutarse sin él.",
     states: {
-      offlineTitle: "El host de plugins está sin conexión",
       offlineDescription: "Vuelve a conectar este host para gestionar sus plugins.",
       updateTitle: "Actualiza este host para gestionar plugins",
       sourceUpdateTitle: "Actualiza este host para instalar plugins",
@@ -131,6 +207,15 @@ export const pluginSettings = {
   },
   fr: {
     ...shared,
+    logs: {
+      action: "Journaux",
+      title: "Journaux : {{name}}",
+      loading: "Chargement des journaux…",
+      refresh: "Actualiser",
+      refreshing: "Actualisation…",
+      errorTitle: "Impossible de charger les journaux du plugin",
+      empty: "Aucune sortie du plugin pour l’instant",
+    },
     gallery: pluginGallery.fr,
     screens: {
       open: "Ouvrir",
@@ -140,6 +225,28 @@ export const pluginSettings = {
       backToPlugins: "Retour aux plugins",
     },
     title: "Plugins",
+    clientExecution: {
+      promptTitle: "Autoriser ce plugin dans l’app ?",
+      promptDescription:
+        "Ce plugin exécute du code sans isolation dans Paseo et peut atteindre vos hôtes connectés. N’autorisez que les plugins fiables.",
+      changedPromptTitle: "Autoriser le code modifié du plugin dans l’app ?",
+      changedPromptDescription:
+        "Le code d’application que cet hôte envoie pour ce plugin diffère de celui que vous avez autorisé. Cela arrive quand le plugin est mis à jour, et parfois quand Paseo est mis à jour sur l’hôte.",
+      pluginLabel: "Plugin",
+      hostLabel: "Hôte",
+      queueProgress: "{{step}} sur {{total}}",
+      allow: "Autoriser",
+      decline: "Refuser",
+      blockedBadge: "bloqué",
+      blockedTitle: "Bloqué sur cet appareil",
+      blockedDescription:
+        "Ce plugin s’exécute sur l’hôte, mais son code dans l’app est bloqué ici.",
+      surfaceBlocked: "Le code applicatif de ce plugin est bloqué sur cet appareil.",
+      allowAction: "Autoriser sur cet appareil",
+      blockAction: "Bloquer sur cet appareil",
+      allowedToast: "{{name}} autorisé sur cet appareil",
+      blockedToast: "{{name}} bloqué sur cet appareil",
+    },
     trustedTitle: "Les plugins sont du code de confiance",
     trustedDescription:
       "Ils s’exécutent sur cet hôte et dans l’app sans isolation. N’installez que du code fiable.",
@@ -150,7 +257,13 @@ export const pluginSettings = {
     docs: "Documentation",
     install: "Installer le plugin",
     installing: "Installation…",
-    status: { running: "actif", disabled: "désactivé", failed: "échec" },
+    status: { running: "actif", disabled: "désactivé", failed: "échec", required: "requis" },
+    required: {
+      mark: "Marquer comme requis",
+      unmark: "Ne plus marquer comme requis",
+      description: "Arrête le daemon si ce plugin échoue",
+      saving: "Enregistrement…",
+    },
     actions: {
       menu: "Actions pour {{name}}",
       settings: "Paramètres",
@@ -169,6 +282,8 @@ export const pluginSettings = {
       enable: "{{name}} activé",
       disable: "{{name}} désactivé",
       remove: "{{name}} désinstallé",
+      required: "{{name}} marqué comme requis",
+      unrequired: "{{name}} n’est plus requis",
       kept: "{{name}} conservé",
       globalEnabled: "Plugins activés",
       globalDisabled: "Plugins désactivés",
@@ -176,8 +291,14 @@ export const pluginSettings = {
     removeConfirmTitle: "Désinstaller {{name}} ?",
     removeConfirmMessage: "Son téléchargement et ses réglages sur cet hôte sont supprimés.",
     removeConfirmLocalMessage: "Ses réglages sont supprimés. Son dossier reste sur le disque.",
+    disableRequiredTitle: "Désactiver {{name}} ?",
+    disableRequiredMessage:
+      "{{name}} est marqué comme requis. Le désactiver retire cette marque : les agents nouveaux ou rouverts pourront s’exécuter sans lui.",
+    disableRequiredHostsMessage:
+      "{{name}} est marqué comme requis sur {{hosts}}. Le désactiver retire cette marque : les agents nouveaux ou rouverts pourront s’exécuter sans lui.",
+    removeRequiredNote:
+      "{{name}} est marqué comme requis. Les agents nouveaux ou rouverts pourront s’exécuter sans lui.",
     states: {
-      offlineTitle: "L’hôte des plugins est hors ligne",
       offlineDescription: "Reconnectez cet hôte pour gérer ses plugins.",
       updateTitle: "Mettez cet hôte à jour pour gérer les plugins",
       sourceUpdateTitle: "Mettez cet hôte à jour pour installer des plugins",
@@ -198,6 +319,28 @@ export const pluginSettings = {
       backToPlugins: "プラグインに戻る",
     },
     title: "プラグイン",
+    clientExecution: {
+      promptTitle: "このアプリでプラグインを許可しますか？",
+      promptDescription:
+        "このプラグインは Paseo 内で分離されずにコードを実行し、接続中のホストにアクセスできます。信頼できるプラグインのみ許可してください。",
+      changedPromptTitle: "このアプリで、変更されたプラグインコードを許可しますか？",
+      changedPromptDescription:
+        "このホストがこのプラグイン用に送るアプリコードは、許可したものと異なります。これはプラグインが更新されたときに起こり、ホストの Paseo が更新されたときに起こることもあります。",
+      pluginLabel: "プラグイン",
+      hostLabel: "ホスト",
+      queueProgress: "{{step}} / {{total}}",
+      allow: "許可",
+      decline: "許可しない",
+      blockedBadge: "ブロック中",
+      blockedTitle: "このデバイスでブロックされています",
+      blockedDescription:
+        "このプラグインはホストで動作していますが、アプリ側コードはここでブロックされています。",
+      surfaceBlocked: "このプラグインのアプリ側コードはこのデバイスでブロックされています。",
+      allowAction: "このデバイスで許可",
+      blockAction: "このデバイスでブロック",
+      allowedToast: "このデバイスで {{name}} を許可しました",
+      blockedToast: "このデバイスで {{name}} をブロックしました",
+    },
     trustedTitle: "プラグインは信頼済みコードです",
     trustedDescription:
       "ホストとアプリ内で分離されずに実行されます。信頼できるコードのみインストールしてください。",
@@ -208,7 +351,13 @@ export const pluginSettings = {
     docs: "ドキュメント",
     install: "プラグインをインストール",
     installing: "インストール中…",
-    status: { running: "実行中", disabled: "無効", failed: "失敗" },
+    status: { running: "実行中", disabled: "無効", failed: "失敗", required: "必須" },
+    required: {
+      mark: "必須に設定",
+      unmark: "必須設定を解除",
+      description: "このプラグインが失敗するとデーモンを停止",
+      saving: "保存中…",
+    },
     actions: {
       menu: "{{name}} のアクション",
       settings: "設定",
@@ -227,6 +376,8 @@ export const pluginSettings = {
       enable: "{{name}} を有効にしました",
       disable: "{{name}} を無効にしました",
       remove: "{{name}} をアンインストールしました",
+      required: "{{name}} を必須に設定しました",
+      unrequired: "{{name}} の必須設定を解除しました",
       kept: "{{name}} を保持しました",
       globalEnabled: "プラグインを有効にしました",
       globalDisabled: "プラグインを無効にしました",
@@ -234,8 +385,14 @@ export const pluginSettings = {
     removeConfirmTitle: "{{name}} をアンインストールしますか？",
     removeConfirmMessage: "このホスト上のダウンロードと設定が削除されます。",
     removeConfirmLocalMessage: "設定が削除されます。フォルダはディスクに残ります。",
+    disableRequiredTitle: "{{name}} を無効にしますか？",
+    disableRequiredMessage:
+      "{{name}} は必須に設定されています。無効にすると必須設定が解除され、新しいエージェントや再度開いたエージェントはこのプラグインなしで実行できるようになります。",
+    disableRequiredHostsMessage:
+      "{{name}} は {{hosts}} で必須に設定されています。無効にすると必須設定が解除され、新しいエージェントや再度開いたエージェントはこのプラグインなしで実行できるようになります。",
+    removeRequiredNote:
+      "{{name}} は必須に設定されています。新しいエージェントや再度開いたエージェントは、このプラグインなしで実行できるようになります。",
     states: {
-      offlineTitle: "プラグインホストはオフラインです",
       offlineDescription: "プラグインを管理するにはホストに再接続してください。",
       updateTitle: "プラグインを管理するにはホストを更新してください",
       sourceUpdateTitle: "プラグインをインストールするにはこのホストを更新してください",
@@ -256,6 +413,28 @@ export const pluginSettings = {
       backToPlugins: "플러그인으로 돌아가기",
     },
     title: "플러그인",
+    clientExecution: {
+      promptTitle: "이 앱에서 플러그인 실행을 허용할까요?",
+      promptDescription:
+        "이 플러그인은 Paseo 내에서 격리 없이 코드를 실행하며 연결된 호스트에 접근할 수 있습니다. 신뢰하는 플러그인만 허용하세요.",
+      changedPromptTitle: "이 앱에서 변경된 플러그인 코드를 허용할까요?",
+      changedPromptDescription:
+        "이 호스트가 이 플러그인에 대해 보내는 앱 코드가 허용했던 코드와 다릅니다. 플러그인이 업데이트되면 발생하며, 호스트의 Paseo가 업데이트될 때 발생하기도 합니다.",
+      pluginLabel: "플러그인",
+      hostLabel: "호스트",
+      queueProgress: "{{step}} / {{total}}",
+      allow: "허용",
+      decline: "허용 안 함",
+      blockedBadge: "차단됨",
+      blockedTitle: "이 기기에서 차단됨",
+      blockedDescription:
+        "이 플러그인은 호스트에서 실행 중이지만 앱 코드는 이 기기에서 차단되어 있습니다.",
+      surfaceBlocked: "이 플러그인의 앱 코드는 이 기기에서 차단되어 있습니다.",
+      allowAction: "이 기기에서 허용",
+      blockAction: "이 기기에서 차단",
+      allowedToast: "이 기기에서 {{name}} 실행을 허용했습니다",
+      blockedToast: "이 기기에서 {{name}} 실행을 차단했습니다",
+    },
     trustedTitle: "플러그인은 신뢰하는 코드입니다",
     trustedDescription: "호스트와 앱 안에서 격리 없이 실행됩니다. 신뢰하는 코드만 설치하세요.",
     globalTitle: "플러그인 활성화",
@@ -265,7 +444,13 @@ export const pluginSettings = {
     docs: "문서",
     install: "플러그인 설치",
     installing: "설치 중…",
-    status: { running: "실행 중", disabled: "비활성화", failed: "실패" },
+    status: { running: "실행 중", disabled: "비활성화", failed: "실패", required: "필수" },
+    required: {
+      mark: "필수로 설정",
+      unmark: "필수 설정 해제",
+      description: "이 플러그인이 실패하면 데몬 중지",
+      saving: "저장 중…",
+    },
     actions: {
       menu: "{{name}} 작업",
       settings: "설정",
@@ -284,6 +469,8 @@ export const pluginSettings = {
       enable: "{{name}} 활성화됨",
       disable: "{{name}} 비활성화됨",
       remove: "{{name}} 제거됨",
+      required: "{{name}}이(가) 필수로 설정됨",
+      unrequired: "{{name}}의 필수 설정이 해제됨",
       kept: "{{name}} 유지됨",
       globalEnabled: "플러그인 활성화됨",
       globalDisabled: "플러그인 비활성화됨",
@@ -291,8 +478,14 @@ export const pluginSettings = {
     removeConfirmTitle: "{{name}}을(를) 제거할까요?",
     removeConfirmMessage: "이 호스트의 다운로드와 설정이 삭제됩니다.",
     removeConfirmLocalMessage: "설정이 삭제됩니다. 폴더는 디스크에 남습니다.",
+    disableRequiredTitle: "{{name}}을(를) 비활성화할까요?",
+    disableRequiredMessage:
+      "{{name}}은(는) 필수로 설정된 플러그인입니다. 비활성화하면 필수 설정이 해제되어 새로 만들거나 다시 여는 에이전트가 이 플러그인 없이 실행될 수 있습니다.",
+    disableRequiredHostsMessage:
+      "{{name}}은(는) {{hosts}}에서 필수로 설정된 플러그인입니다. 비활성화하면 필수 설정이 해제되어 새로 만들거나 다시 여는 에이전트가 이 플러그인 없이 실행될 수 있습니다.",
+    removeRequiredNote:
+      "{{name}}은(는) 필수로 설정된 플러그인입니다. 새로 만들거나 다시 여는 에이전트가 이 플러그인 없이 실행될 수 있습니다.",
     states: {
-      offlineTitle: "플러그인 호스트가 오프라인입니다",
       offlineDescription: "플러그인을 관리하려면 호스트에 다시 연결하세요.",
       updateTitle: "플러그인을 관리하려면 호스트를 업데이트하세요",
       sourceUpdateTitle: "플러그인을 설치하려면 이 호스트를 업데이트하세요",
@@ -313,6 +506,27 @@ export const pluginSettings = {
       backToPlugins: "Voltar para plugins",
     },
     title: "Plugins",
+    clientExecution: {
+      promptTitle: "Permitir plugin neste app?",
+      promptDescription:
+        "Este plugin executa código sem isolamento no Paseo e pode acessar seus hosts conectados. Permita apenas plugins confiáveis.",
+      changedPromptTitle: "Permitir o código alterado do plugin neste app?",
+      changedPromptDescription:
+        "O código de app que este host envia para este plugin é diferente do que você permitiu. Isso acontece quando o plugin é atualizado e, às vezes, quando o Paseo é atualizado no host.",
+      pluginLabel: "Plugin",
+      hostLabel: "Host",
+      queueProgress: "{{step}} de {{total}}",
+      allow: "Permitir",
+      decline: "Não permitir",
+      blockedBadge: "bloqueado",
+      blockedTitle: "Bloqueado neste dispositivo",
+      blockedDescription: "Este plugin roda no host, mas o código no app está bloqueado aqui.",
+      surfaceBlocked: "O código do app para este plugin está bloqueado neste dispositivo.",
+      allowAction: "Permitir neste dispositivo",
+      blockAction: "Bloquear neste dispositivo",
+      allowedToast: "{{name}} permitido neste dispositivo",
+      blockedToast: "{{name}} bloqueado neste dispositivo",
+    },
     trustedTitle: "Plugins são código confiável",
     trustedDescription:
       "Eles rodam neste host e dentro do app sem isolamento. Instale apenas código confiável.",
@@ -323,7 +537,18 @@ export const pluginSettings = {
     docs: "Documentação",
     install: "Instalar plugin",
     installing: "Instalando…",
-    status: { running: "em execução", disabled: "desativado", failed: "falhou" },
+    status: {
+      running: "em execução",
+      disabled: "desativado",
+      failed: "falhou",
+      required: "obrigatório",
+    },
+    required: {
+      mark: "Marcar como obrigatório",
+      unmark: "Desmarcar como obrigatório",
+      description: "Para o daemon se este plugin falhar",
+      saving: "Salvando…",
+    },
     actions: {
       menu: "Ações para {{name}}",
       settings: "Configurações",
@@ -342,6 +567,8 @@ export const pluginSettings = {
       enable: "{{name}} ativado",
       disable: "{{name}} desativado",
       remove: "{{name}} desinstalado",
+      required: "{{name}} marcado como obrigatório",
+      unrequired: "{{name}} não é mais obrigatório",
       kept: "{{name}} mantido",
       globalEnabled: "Plugins ativados",
       globalDisabled: "Plugins desativados",
@@ -349,8 +576,14 @@ export const pluginSettings = {
     removeConfirmTitle: "Desinstalar {{name}}?",
     removeConfirmMessage: "O download e as configurações neste host são apagados.",
     removeConfirmLocalMessage: "As configurações são apagadas. A pasta continua no disco.",
+    disableRequiredTitle: "Desativar {{name}}?",
+    disableRequiredMessage:
+      "{{name}} está marcado como obrigatório. Desativar remove essa marca, e agentes novos e reabertos poderão rodar sem ele.",
+    disableRequiredHostsMessage:
+      "{{name}} está marcado como obrigatório em {{hosts}}. Desativar remove essa marca, e agentes novos e reabertos poderão rodar sem ele.",
+    removeRequiredNote:
+      "{{name}} está marcado como obrigatório. Agentes novos e reabertos poderão rodar sem ele.",
     states: {
-      offlineTitle: "O host de plugins está offline",
       offlineDescription: "Reconecte este host para gerenciar seus plugins.",
       updateTitle: "Atualize este host para gerenciar plugins",
       sourceUpdateTitle: "Atualize este host para instalar plugins",
@@ -371,6 +604,28 @@ export const pluginSettings = {
       backToPlugins: "Вернуться к плагинам",
     },
     title: "Плагины",
+    clientExecution: {
+      promptTitle: "Разрешить плагин в этом приложении?",
+      promptDescription:
+        "Этот плагин выполняет код в Paseo без изоляции и может обращаться к подключённым хостам. Разрешайте только доверенные плагины.",
+      changedPromptTitle: "Разрешить изменённый код плагина в этом приложении?",
+      changedPromptDescription:
+        "Код приложения, который этот хост присылает для этого плагина, отличается от разрешённого вами. Так бывает при обновлении плагина, а иногда и при обновлении Paseo на хосте.",
+      pluginLabel: "Плагин",
+      hostLabel: "Хост",
+      queueProgress: "{{step}} из {{total}}",
+      allow: "Разрешить",
+      decline: "Не разрешать",
+      blockedBadge: "заблокирован",
+      blockedTitle: "Заблокирован на этом устройстве",
+      blockedDescription:
+        "Этот плагин работает на хосте, но его код в приложении здесь заблокирован.",
+      surfaceBlocked: "Код этого плагина для приложения заблокирован на этом устройстве.",
+      allowAction: "Разрешить на этом устройстве",
+      blockAction: "Заблокировать на этом устройстве",
+      allowedToast: "{{name}} разрешён на этом устройстве",
+      blockedToast: "{{name}} заблокирован на этом устройстве",
+    },
     trustedTitle: "Плагины — доверенный код",
     trustedDescription:
       "Они выполняются на хосте и в приложении без изоляции. Устанавливайте только доверенный код.",
@@ -381,7 +636,18 @@ export const pluginSettings = {
     docs: "Документация",
     install: "Установить плагин",
     installing: "Установка…",
-    status: { running: "работает", disabled: "отключён", failed: "ошибка" },
+    status: {
+      running: "работает",
+      disabled: "отключён",
+      failed: "ошибка",
+      required: "обязательный",
+    },
+    required: {
+      mark: "Сделать обязательным",
+      unmark: "Снять обязательность",
+      description: "Остановить демон при сбое этого плагина",
+      saving: "Сохранение…",
+    },
     actions: {
       menu: "Действия для {{name}}",
       settings: "Настройки",
@@ -400,6 +666,8 @@ export const pluginSettings = {
       enable: "{{name}} включён",
       disable: "{{name}} отключён",
       remove: "{{name}} удалён",
+      required: "{{name}} отмечен как обязательный",
+      unrequired: "{{name}} больше не обязательный",
       kept: "{{name}} сохранён",
       globalEnabled: "Плагины включены",
       globalDisabled: "Плагины отключены",
@@ -407,8 +675,14 @@ export const pluginSettings = {
     removeConfirmTitle: "Удалить {{name}}?",
     removeConfirmMessage: "Загруженные файлы и настройки на этом хосте будут удалены.",
     removeConfirmLocalMessage: "Настройки будут удалены. Папка останется на диске.",
+    disableRequiredTitle: "Отключить {{name}}?",
+    disableRequiredMessage:
+      "Плагин {{name}} отмечен как обязательный. При отключении эта отметка снимается, и новые и повторно открытые агенты смогут работать без него.",
+    disableRequiredHostsMessage:
+      "Плагин {{name}} отмечен как обязательный на {{hosts}}. При отключении эта отметка снимается, и новые и повторно открытые агенты смогут работать без него.",
+    removeRequiredNote:
+      "Плагин {{name}} отмечен как обязательный. Новые и повторно открытые агенты смогут работать без него.",
     states: {
-      offlineTitle: "Хост плагинов не в сети",
       offlineDescription: "Подключите хост снова, чтобы управлять плагинами.",
       updateTitle: "Обновите хост для управления плагинами",
       sourceUpdateTitle: "Обновите этот хост для установки плагинов",
@@ -419,8 +693,16 @@ export const pluginSettings = {
     },
   },
   "zh-CN": {
-    ...shared,
     gallery: pluginGallery["zh-CN"],
+    logs: {
+      action: "日志",
+      title: "日志：{{name}}",
+      loading: "正在加载日志…",
+      refresh: "刷新",
+      refreshing: "正在刷新…",
+      errorTitle: "无法加载插件日志",
+      empty: "暂无插件输出",
+    },
     screens: {
       open: "打开",
       offline: "连接到此主机以打开插件设置。",
@@ -429,6 +711,27 @@ export const pluginSettings = {
       backToPlugins: "返回插件",
     },
     title: "插件",
+    clientExecution: {
+      promptTitle: "允许在此应用中运行此插件？",
+      promptDescription:
+        "此插件会在 Paseo 中以无隔离方式运行代码，并可访问你已连接的主机。仅允许你信任的插件。",
+      changedPromptTitle: "允许在此应用中运行已更改的插件代码？",
+      changedPromptDescription:
+        "此主机为该插件发送的应用代码与你之前允许的不同。插件更新时会出现这种情况，主机上的 Paseo 更新时有时也会出现。",
+      pluginLabel: "插件",
+      hostLabel: "主机",
+      queueProgress: "{{step}} / {{total}}",
+      allow: "允许",
+      decline: "不允许",
+      blockedBadge: "已阻止",
+      blockedTitle: "已在此设备上阻止",
+      blockedDescription: "此插件正在主机上运行，但其应用端代码已在此处被阻止。",
+      surfaceBlocked: "此插件的应用端代码已在此设备上被阻止。",
+      allowAction: "在此设备上允许",
+      blockAction: "在此设备上阻止",
+      allowedToast: "已在此设备上允许 {{name}}",
+      blockedToast: "已在此设备上阻止 {{name}}",
+    },
     trustedTitle: "插件是受信任的代码",
     trustedDescription: "它们会在此主机和应用内运行，且没有隔离。请仅安装你信任的代码。",
     globalTitle: "启用插件",
@@ -438,7 +741,13 @@ export const pluginSettings = {
     docs: "文档",
     install: "安装插件",
     installing: "正在安装…",
-    status: { running: "运行中", disabled: "已禁用", failed: "失败" },
+    status: { running: "运行中", disabled: "已禁用", failed: "失败", required: "必需" },
+    required: {
+      mark: "设为必需",
+      unmark: "取消必需",
+      description: "此插件失败时停止守护进程",
+      saving: "正在保存…",
+    },
     actions: {
       menu: "{{name}} 的操作",
       settings: "设置",
@@ -457,6 +766,8 @@ export const pluginSettings = {
       enable: "已启用 {{name}}",
       disable: "已禁用 {{name}}",
       remove: "已卸载 {{name}}",
+      required: "已将 {{name}} 设为必需",
+      unrequired: "已取消 {{name}} 的必需设置",
       kept: "已保留 {{name}}",
       globalEnabled: "插件已启用",
       globalDisabled: "插件已禁用",
@@ -464,8 +775,13 @@ export const pluginSettings = {
     removeConfirmTitle: "卸载 {{name}}？",
     removeConfirmMessage: "将删除此主机上的下载内容和设置。",
     removeConfirmLocalMessage: "将删除其设置。文件夹保留在磁盘上。",
+    disableRequiredTitle: "禁用 {{name}}？",
+    disableRequiredMessage:
+      "{{name}} 已设为必需。禁用会取消必需设置，之后新建和重新打开的智能体可以在没有它的情况下运行。",
+    disableRequiredHostsMessage:
+      "{{name}} 在 {{hosts}} 上已设为必需。禁用会取消必需设置，之后新建和重新打开的智能体可以在没有它的情况下运行。",
+    removeRequiredNote: "{{name}} 已设为必需。之后新建和重新打开的智能体可以在没有它的情况下运行。",
     states: {
-      offlineTitle: "插件主机离线",
       offlineDescription: "重新连接此主机以管理其插件。",
       updateTitle: "更新此主机以管理插件",
       sourceUpdateTitle: "更新此主机以安装插件",

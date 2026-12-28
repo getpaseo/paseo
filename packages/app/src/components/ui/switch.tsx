@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import {
   Pressable,
+  View,
   type GestureResponderEvent,
   type StyleProp,
   type ViewStyle,
@@ -19,7 +20,11 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
 
 interface SwitchProps {
-  value: boolean;
+  /**
+   * `null` when there is no value to show: while it loads from a host, or in a list row that has
+   * nothing to switch. The switch's space stays reserved and empty, so nothing beside it moves.
+   */
+  value: boolean | null;
   onValueChange?: (value: boolean) => void;
   disabled?: boolean;
   accessibilityLabel?: string;
@@ -28,6 +33,7 @@ interface SwitchProps {
 }
 
 const TIMING = { duration: 180, easing: Easing.inOut(Easing.ease) };
+const SWITCH_TRACK_DATASET = { switchTrack: "true" };
 
 interface SwitchTrackProps {
   value: boolean;
@@ -85,7 +91,7 @@ function SwitchTrack({
   );
 
   return (
-    <Animated.View style={trackStyle}>
+    <Animated.View dataSet={SWITCH_TRACK_DATASET} style={trackStyle}>
       <Animated.View style={thumbStyle} />
     </Animated.View>
   );
@@ -98,6 +104,17 @@ const ThemedSwitchTrack = withUnistyles(SwitchTrack, (theme: Theme) => ({
   thumbOnColor: theme.colors.accentForeground,
 }));
 
+function useSwitchGeometry(): SwitchGeometry {
+  const size = useContainedControlSize() ?? "md";
+  const isCompact = useIsCompactFormFactor();
+  return useMemo(() => switchGeometryForLayout(size, isCompact), [size, isCompact]);
+}
+
+/** A switch's look on a row that is itself the control, such as a menu item that toggles. */
+export function SwitchIndicator({ value }: { value: boolean }) {
+  return <ThemedSwitchTrack value={value} geometry={useSwitchGeometry()} />;
+}
+
 export function Switch({
   value,
   onValueChange,
@@ -109,26 +126,38 @@ export function Switch({
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
       event.stopPropagation();
-      if (disabled) return;
+      if (disabled || value === null) return;
       onValueChange?.(!value);
     },
     [disabled, onValueChange, value],
   );
 
-  const size = useContainedControlSize() ?? "md";
-  const isCompact = useIsCompactFormFactor();
-  const geometry = useMemo(() => switchGeometryForLayout(size, isCompact), [size, isCompact]);
+  const geometry = useSwitchGeometry();
 
-  const accessibilityState = useMemo(() => ({ checked: value, disabled }), [value, disabled]);
+  const accessibilityState = useMemo(
+    () => ({ checked: value === true, disabled }),
+    [value, disabled],
+  );
   const pressableStyle = useMemo(
     () => [
       styles.switchControl,
-      { minHeight: geometry.reservedHeight },
+      // The press area is a full control tall and grows out of the track; the layout only sees
+      // the track.
+      {
+        minHeight: geometry.hitHeight,
+        marginVertical: (geometry.trackHeight - geometry.hitHeight) / 2,
+      },
       disabled ? styles.disabled : null,
       style,
     ],
-    [disabled, geometry.reservedHeight, style],
+    [disabled, geometry.hitHeight, geometry.trackHeight, style],
   );
+  const unknownStyle = useMemo(
+    () => [{ width: geometry.trackWidth, minHeight: geometry.trackHeight }, style],
+    [geometry.trackWidth, geometry.trackHeight, style],
+  );
+
+  if (value === null) return <View style={unknownStyle} testID={testID} />;
 
   return (
     <Pressable
@@ -151,6 +180,8 @@ const styles = StyleSheet.create((theme) => {
   return {
     switchControl: {
       justifyContent: "center",
+      outlineWidth: 0,
+      outlineColor: "transparent",
     },
     switchTrack: {
       justifyContent: "center",

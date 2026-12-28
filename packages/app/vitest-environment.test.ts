@@ -14,6 +14,12 @@ const tsgoEntry = path.join(
   "bin/tsgo.js",
 );
 
+it("the test environment loads Expo Image", async () => {
+  const { Image } = await import("expo-image");
+
+  expect(Image).toEqual(expect.any(Function));
+});
+
 it("the test configuration typechecks with Expo's generated environment declaration", () => {
   const fixtureDir = mkdtempSync(path.join(appDir, ".vitest-expo-env-"));
   try {
@@ -43,12 +49,12 @@ it.each([
   {
     name: "root",
     cwd: rootDir,
-    args: ["packages/app/src/screens/workspace/use-mounted-tab-set.test.ts"],
+    args: ["packages/app/src/hooks/use-latched-boolean.test.tsx"],
   },
   {
     name: "app",
     cwd: appDir,
-    args: ["--project", "unit", "src/screens/workspace/use-mounted-tab-set.test.ts"],
+    args: ["--project", "unit", "src/hooks/use-latched-boolean.test.tsx"],
   },
 ])(
   "$name tests can render React when the shell exports NODE_ENV=production",

@@ -1,23 +1,25 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
-import { toErrorMessage } from "@/utils/error-messages";
+import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 
 export const schedulesQueryBaseKey = ["schedules"] as const;
 
-export const ALL_SCHEDULE_HOSTS_FAILED_MESSAGE = "No connected hosts could load schedules";
+/** One cached list per host, shared by every view that shows that host's schedules. */
+export function hostSchedulesQueryKey(serverId: string) {
+  return [...schedulesQueryBaseKey, serverId] as const;
+}
+
+export async function readHostSchedules(
+  client: Pick<DaemonClient, "scheduleList">,
+): Promise<ScheduleSummary[]> {
+  const payload = await client.scheduleList();
+  if (payload.error) throw new Error(payload.error);
+  return payload.schedules;
+}
 
 export interface ScheduleHostInput {
   serverId: string;
   serverName: string;
-}
-
-export interface ScheduleRuntimeSnapshot {
-  connectionStatus: string;
-}
-
-export interface ScheduleRuntime {
-  getClient(serverId: string): Pick<DaemonClient, "scheduleList"> | null;
-  getSnapshot(serverId: string): ScheduleRuntimeSnapshot | null | undefined;
 }
 
 /** A schedule tagged with the host it came from, so the flat list can render a
@@ -27,107 +29,74 @@ export interface AggregatedSchedule extends ScheduleSummary {
   serverName: string;
 }
 
-export interface ScheduleHostError {
-  serverId: string;
-  serverName: string;
-  message: string;
+export interface ScheduleHostWarning extends ScheduleHostInput {
+  reason: "connecting" | "request-failed";
 }
-
-export interface FetchAggregatedSchedulesConnectingResult {
-  status: "connecting";
-}
-
-export interface FetchAggregatedSchedulesResult {
-  status: "loaded";
-  data: AggregatedSchedule[];
-  hostErrors: ScheduleHostError[];
-}
-
-export type FetchAggregatedSchedulesState =
-  | FetchAggregatedSchedulesConnectingResult
-  | FetchAggregatedSchedulesResult;
 
 export type AggregateLoadState<T> =
   | { status: "connecting" }
   | { status: "loading" }
   | { status: "loaded"; data: T[] };
 
-export interface FetchAggregatedSchedulesInput {
-  hosts: readonly ScheduleHostInput[];
-  runtime: ScheduleRuntime;
+export interface HostScheduleList extends ScheduleHostInput {
+  connectionStatus: HostRuntimeConnectionStatus;
+  /** The host's last answer, kept while it is away. Undefined until it has answered once. */
+  schedules: readonly ScheduleSummary[] | undefined;
+  /** The last read of this host failed. */
+  failed: boolean;
+}
+
+export interface AggregatedScheduleList {
+  loadState: AggregateLoadState<AggregatedSchedule>;
+  hostWarnings: ScheduleHostWarning[];
+  /** Every host that could be asked failed to answer. */
+  isError: boolean;
 }
 
 /**
- * Fetch schedules across connected hosts and merge them into one flat list.
- * Connectivity is checked here at execution time, so explicit query refreshes
- * pick up the currently connected host set.
- *
- * Offline hosts are skipped. A connected host that fails contributes to
- * `hostErrors` (surfaced as a banner) while the rest still render; only when
- * every connected host fails do we throw so the screen shows a full error.
+ * Every host's schedules as one flat list. A host that is away still contributes its last answer.
+ * A host that is connecting with no answer yet, or that failed to answer, is named in a warning.
  */
-export async function fetchAggregatedSchedules(
-  input: FetchAggregatedSchedulesInput,
-): Promise<FetchAggregatedSchedulesState> {
-  const hasSettlingHost = input.hosts.some((host) =>
-    isScheduleHostConnectionSettling(input.runtime.getSnapshot(host.serverId)),
-  );
-  const hasAskableHost = input.hosts.some((host) => {
-    const snapshot = input.runtime.getSnapshot(host.serverId);
-    return snapshot?.connectionStatus === "online" && input.runtime.getClient(host.serverId);
-  });
-
-  if (!hasAskableHost && hasSettlingHost) {
-    return { status: "connecting" };
-  }
-
-  const schedules: AggregatedSchedule[] = [];
-  const hostErrors: ScheduleHostError[] = [];
-  let connectedAttempts = 0;
-
-  await Promise.all(
-    input.hosts.map(async (host) => {
-      const snapshot = input.runtime.getSnapshot(host.serverId);
-      const isOnline = snapshot?.connectionStatus === "online";
-      const client = input.runtime.getClient(host.serverId);
-      if (!client || !isOnline) {
-        return;
-      }
-      connectedAttempts += 1;
-      try {
-        const payload = await client.scheduleList();
-        if (payload.error) {
-          throw new Error(payload.error);
-        }
-        for (const schedule of payload.schedules) {
-          schedules.push({ ...schedule, serverId: host.serverId, serverName: host.serverName });
-        }
-      } catch (error) {
-        hostErrors.push({
-          serverId: host.serverId,
-          serverName: host.serverName,
-          message: toErrorMessage(error),
-        });
-      }
-    }),
-  );
-
-  if (connectedAttempts > 0 && schedules.length === 0 && hostErrors.length === connectedAttempts) {
-    throw new Error(ALL_SCHEDULE_HOSTS_FAILED_MESSAGE);
-  }
-
-  if (schedules.length === 0 && hasSettlingHost) {
-    return { status: "connecting" };
-  }
-
-  return { status: "loaded", data: schedules, hostErrors };
+export function aggregateSchedules(hosts: readonly HostScheduleList[]): AggregatedScheduleList {
+  const online = hosts.filter((host) => host.connectionStatus === "online");
+  const isError = online.length > 0 && online.every((host) => host.failed);
+  const loadState = resolveLoadState(hosts, isError);
+  const hostWarnings = loadState.status === "loaded" ? hosts.flatMap(warningFor) : [];
+  return { loadState, hostWarnings, isError };
 }
 
-function isScheduleHostConnectionSettling(
-  snapshot: ScheduleRuntimeSnapshot | null | undefined,
-): boolean {
-  if (!snapshot) {
-    return true;
+function resolveLoadState(
+  hosts: readonly HostScheduleList[],
+  isError: boolean,
+): AggregateLoadState<AggregatedSchedule> {
+  const data = hosts.flatMap(({ serverId, serverName, schedules = [] }) =>
+    schedules.map((schedule) => ({ ...schedule, serverId, serverName })),
+  );
+  if (data.length > 0) return { status: "loaded", data };
+
+  // An empty list is only the answer once no online host still owes one.
+  const online = hosts.filter((host) => host.connectionStatus === "online");
+  if (online.some((host) => host.schedules === undefined && !host.failed)) {
+    return { status: "loading" };
   }
-  return snapshot.connectionStatus === "connecting" || snapshot.connectionStatus === "idle";
+  if (hosts.some((host) => host.schedules !== undefined)) return { status: "loaded", data };
+  if (online.length === 0 && hosts.some(isSettling)) return { status: "connecting" };
+  // With nothing to show, the screen's full error takes over from the list.
+  if (isError) return { status: "loading" };
+  return { status: "loaded", data };
+}
+
+function warningFor(host: HostScheduleList): ScheduleHostWarning[] {
+  const { serverId, serverName } = host;
+  if (host.connectionStatus === "online" && host.failed) {
+    return [{ serverId, serverName, reason: "request-failed" }];
+  }
+  if (isSettling(host) && host.schedules === undefined) {
+    return [{ serverId, serverName, reason: "connecting" }];
+  }
+  return [];
+}
+
+function isSettling(host: HostScheduleList): boolean {
+  return host.connectionStatus === "connecting" || host.connectionStatus === "idle";
 }

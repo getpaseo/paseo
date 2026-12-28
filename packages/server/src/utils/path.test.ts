@@ -5,9 +5,14 @@ import { describe, expect, test } from "vitest";
 
 import {
   areEquivalentPaths,
+  createPathContainmentMatcher,
   createPathEquivalenceMatcher,
+  createPathIdentityNormalizer,
+  createPathIdentityResolver,
   getRealpathAwareRelativePath,
+  getRealpathAwareRelativePathAsync,
   isPathInsideRoot,
+  type SyncRealpath,
 } from "./path.js";
 
 describe("path equivalence", () => {
@@ -42,6 +47,16 @@ describe("path equivalence", () => {
     );
   });
 
+  test("accepts filesystem roots as parents", () => {
+    expect(isPathInsideRoot("/", "/")).toBe(true);
+    expect(isPathInsideRoot("/", "/repo")).toBe(true);
+    expect(isPathInsideRoot("/", "/repo/nested")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "C:\\")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "C:\\repo")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "c:/repo/nested")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "D:\\repo")).toBe(false);
+  });
+
   test.each([
     { root: "/repo", candidate: "/repo/..notes.txt", inside: true },
     { root: "/repo", candidate: "/repo/..drafts/notes.md", inside: true },
@@ -71,29 +86,141 @@ describe("path equivalence", () => {
     expect(isPathInsideRoot(root, candidate)).toBe(inside);
   });
 
-  test("preserves the casing of Windows relative suffixes", () => {
+  test("preserves the casing of Windows relative suffixes", async () => {
     expect(getRealpathAwareRelativePath("C:\\Repo\\.git", "c:\\repo\\.git\\HEAD")).toBe("HEAD");
     expect(
       getRealpathAwareRelativePath("C:\\Repo\\.git", "c:\\repo\\.git\\refs\\heads\\FeatureCase"),
+    ).toBe("refs\\heads\\FeatureCase");
+    expect(
+      await getRealpathAwareRelativePathAsync({
+        root: "C:\\Repo\\.git",
+        candidate: "c:\\repo\\.git\\refs\\heads\\FeatureCase",
+      }),
     ).toBe("refs\\heads\\FeatureCase");
   });
 
   test.skipIf(process.platform === "win32")(
     "derives the contained suffix from a realpath-equivalent root",
-    () => {
+    async () => {
       const tempDir = mkdtempSync(join(tmpdir(), "paseo-path-"));
       try {
         const realRoot = join(tempDir, "real-root");
         const nestedPath = join(realRoot, "packages", "app");
         const aliasRoot = join(tempDir, "root-alias");
+        const insideAlias = join(realRoot, "alias");
+        const outsideTarget = join(tempDir, "outside-target");
+        const escapeAlias = join(realRoot, "escape-alias");
         mkdirSync(nestedPath, { recursive: true });
+        mkdirSync(outsideTarget, { recursive: true });
         symlinkSync(realRoot, aliasRoot, "dir");
+        symlinkSync(nestedPath, insideAlias, "dir");
+        symlinkSync(outsideTarget, escapeAlias, "dir");
 
         expect(getRealpathAwareRelativePath(aliasRoot, nestedPath)).toBe(join("packages", "app"));
         expect(getRealpathAwareRelativePath(aliasRoot, tempDir)).toBeNull();
+        expect(
+          await getRealpathAwareRelativePathAsync({ root: aliasRoot, candidate: nestedPath }),
+        ).toBe(join("packages", "app"));
+        expect(
+          await getRealpathAwareRelativePathAsync({ root: realRoot, candidate: insideAlias }),
+        ).toBe(join("packages", "app"));
+        expect(
+          await getRealpathAwareRelativePathAsync({ root: realRoot, candidate: escapeAlias }),
+        ).toBeNull();
+        expect(
+          await getRealpathAwareRelativePathAsync({ root: aliasRoot, candidate: tempDir }),
+        ).toBeNull();
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
     },
   );
+});
+
+describe.each([
+  [
+    "createPathIdentityNormalizer",
+    (value: string, realpath: SyncRealpath) => createPathIdentityNormalizer(realpath)(value),
+  ],
+  [
+    "createPathIdentityResolver",
+    (value: string, realpath: SyncRealpath) => createPathIdentityResolver(realpath)(value),
+  ],
+])("%s realpath lookups", (_entryPoint, identify) => {
+  function recordingRealpath(native: (path: string) => string) {
+    const javascriptLookups: string[] = [];
+    const realpath = Object.assign(
+      (path: string) => {
+        javascriptLookups.push(path);
+        return "/javascript";
+      },
+      { native },
+    );
+    return { realpath, javascriptLookups };
+  }
+
+  test("skips the JavaScript resolver when the native one succeeds", () => {
+    const { realpath, javascriptLookups } = recordingRealpath(() => "/native");
+
+    expect(identify(tmpdir(), realpath)).toBe("/native");
+    expect(javascriptLookups).toEqual([]);
+  });
+
+  test("falls back to the JavaScript resolver when the native one fails", () => {
+    const { realpath } = recordingRealpath(() => {
+      throw Object.assign(new Error("unresolvable"), { code: "ENOENT" });
+    });
+
+    expect(identify(tmpdir(), realpath)).toBe("/javascript");
+  });
+});
+
+describe("indexed path containment", () => {
+  test("preserves POSIX case and component boundaries for ancestor and exact checks", () => {
+    const matcher = createPathContainmentMatcher({
+      roots: ["/repo/Build/", "/repo/cache"],
+      compareAsWindows: false,
+    });
+    expect(matcher.matches("/repo/Build/nested/file")).toBe(true);
+    expect(matcher.matches("/repo/cache")).toBe(true);
+    expect(matcher.matches("/repo/Build-sibling/file")).toBe(false);
+    expect(matcher.matches("/repo/build/file")).toBe(false);
+    expect(matcher.matches("/repo")).toBe(false);
+
+    expect(matcher.matchesExact("/repo/Build")).toBe(true);
+    expect(matcher.matchesExact("/repo/Build/")).toBe(true);
+    expect(matcher.matchesExact("/repo/cache")).toBe(true);
+    expect(matcher.matchesExact("/repo/Build/nested/file")).toBe(false);
+    expect(matcher.matchesExact("/repo/build")).toBe(false);
+  });
+
+  test("normalizes Windows case, separators and extended namespaces", () => {
+    const matcher = createPathContainmentMatcher({
+      roots: ["C:/Repo/Build", String.raw`\\server\share\cache`],
+      compareAsWindows: true,
+    });
+    expect(matcher.matches(String.raw`\\?\C:\REPO\build\file`)).toBe(true);
+    expect(matcher.matches(String.raw`\\?\UNC\SERVER\SHARE\Cache\file`)).toBe(true);
+    expect(matcher.matches("C:/Repo/Build-Sibling/file")).toBe(false);
+    expect(matcher.matches(String.raw`\\server\share\cache-sibling\file`)).toBe(false);
+
+    expect(matcher.matchesExact(String.raw`\\?\C:\REPO\build`)).toBe(true);
+    expect(matcher.matchesExact(String.raw`\\?\UNC\SERVER\SHARE\Cache`)).toBe(true);
+    expect(matcher.matchesExact(String.raw`\\?\C:\REPO\build\file`)).toBe(false);
+  });
+
+  test("handles filesystem roots and empty sets", () => {
+    const posixRoot = createPathContainmentMatcher({ roots: ["/"], compareAsWindows: false });
+    expect(posixRoot.matches("/repo/file")).toBe(true);
+    expect(posixRoot.matchesExact("/")).toBe(true);
+    expect(posixRoot.matchesExact("/repo")).toBe(false);
+
+    const winRoot = createPathContainmentMatcher({ roots: ["C:/"], compareAsWindows: true });
+    expect(winRoot.matches("c:/repo/file")).toBe(true);
+    expect(winRoot.matchesExact("c:\\")).toBe(true);
+
+    const empty = createPathContainmentMatcher({ roots: [], compareAsWindows: false });
+    expect(empty.matches("/repo/file")).toBe(false);
+    expect(empty.matchesExact("/repo/file")).toBe(false);
+  });
 });

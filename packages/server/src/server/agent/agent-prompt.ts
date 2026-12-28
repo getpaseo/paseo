@@ -1,14 +1,23 @@
-import { messageFingerprint } from "../message-receipts/fingerprint.js";
-import { prepareAgentMessage, type AgentPromptSource } from "./agent-messages/index.js";
+import { MessageDeliveryError } from "../message-receipts/outcome.js";
+import { resolveAgentTitle } from "./agent-projections.js";
+import {
+  prepareAuthoredMessage,
+  type AgentMessageDelivery,
+  type AgentPromptSource,
+  type PromptCallerIdentity,
+} from "./agent-messages/index.js";
+import type { DaemonCaller } from "../authorization/index.js";
+import type { DirectSendResult } from "./agent-messages/delivery.js";
 import type { Logger } from "pino";
 
+import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
+import type { ActiveTurnBehavior, AgentMessageDisposition } from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
-import type { AgentManager, ManagedAgent } from "./agent-manager.js";
+import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
-import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -27,23 +36,122 @@ export type AgentRunController = Pick<
 
 export class AgentTurnBusyError extends Error {}
 
+/** The turn a steer targeted ended or changed before the provider took the steer. */
+export class AgentTurnChangedError extends Error {}
+
+/** The agent's provider has no such session mode, so no retry can succeed. */
+export class AgentModeUnavailableError extends Error {}
+
+/** The provider took a queued prompt and then refused to start a turn with it. */
+export class AgentTurnStartRejectedError extends Error {}
+
+export class AgentTurnStartTimeoutError extends Error {
+  override name = "AbortError";
+}
+
 export interface StartAgentRunOptions {
   idleOnly?: boolean;
+  admit?: () => boolean;
   /** Called after selecting the run, before consuming its events. */
+  onProviderAccepted?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
   replaceRunning?: boolean;
   activeTurnBehavior?: ActiveTurnBehavior;
   runOptions?: AgentRunOptions;
+  /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
+  uploadedImages?: readonly UploadedImage[];
+  /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
+  uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
+  authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
+  /** Initiating caller context for lifecycle hooks; never forwarded to providers. */
+  caller?: DaemonCaller;
   /** Ask the provider to deny permissions blocking this steer. */
   clearPendingPermissions?: boolean;
 }
 
-export type PromptDispatchDisposition = "out_of_band" | "steered" | "turn_started";
+/** What the daemon records about a prompt's rows in the timeline; never forwarded to providers. */
+type TimelineMetadataOptions = Pick<
+  StartAgentRunOptions,
+  | "onProviderAccepted"
+  | "uploadedImages"
+  | "uploadedImagesByMessageId"
+  | "authorsByMessageId"
+  | "caller"
+>;
+
+function toSubmissionOptions(
+  runOptions: AgentRunOptions | undefined,
+  {
+    onProviderAccepted,
+    uploadedImages,
+    uploadedImagesByMessageId,
+    authorsByMessageId,
+    caller,
+  }: TimelineMetadataOptions,
+): AgentPromptSubmissionOptions | undefined {
+  const hasImages = Boolean(uploadedImages && uploadedImages.length > 0);
+  const hasPerMessageImages = Boolean(
+    uploadedImagesByMessageId && uploadedImagesByMessageId.size > 0,
+  );
+  const hasAuthors = Boolean(authorsByMessageId && authorsByMessageId.size > 0);
+  if (!hasImages && !hasPerMessageImages && !hasAuthors && !caller && !onProviderAccepted) {
+    return runOptions;
+  }
+  return {
+    ...runOptions,
+    ...(onProviderAccepted ? { onProviderAccepted } : {}),
+    ...(hasImages ? { uploadedImages } : {}),
+    ...(hasPerMessageImages ? { uploadedImagesByMessageId } : {}),
+    ...(hasAuthors ? { authorsByMessageId } : {}),
+    ...(caller ? { caller } : {}),
+  };
+}
+
+export type PromptDispatchDisposition = AgentMessageDisposition;
 
 /** A dispatched prompt. A started turn carries its sender's start outcome. */
 export type PromptDispatchResult =
   | { disposition: "turn_started"; started: Promise<void> }
   | { disposition: Exclude<PromptDispatchDisposition, "turn_started"> };
+
+/**
+ * Providers read a command from the raw start of the prompt: a slash and a name with no
+ * second slash in it. A path such as `/tmp/build.log` is plain text.
+ */
+export function isCommand(prompt: AgentPromptInput): boolean {
+  const first = typeof prompt === "string" ? prompt : prompt[0];
+  if (typeof first !== "string" && first?.type !== "text") return false;
+  const text = typeof first === "string" ? first : first.text;
+  return /^\/[^\s/]+(\s|$)/.test(text.trim());
+}
+
+interface DispatchedPrompt {
+  prompt: AgentPromptInput;
+  result: PromptDispatchResult;
+  takeOver(): void;
+}
+
+/**
+ * Call `takeOver` once the provider has accepted a prompt that asks for a turn. A queued restart
+ * resume stays owed after a refused turn or a command.
+ */
+export async function takeOverOnceAccepted({
+  prompt,
+  result,
+  takeOver,
+}: DispatchedPrompt): Promise<void> {
+  if (result.disposition === "out_of_band" || isCommand(prompt)) return;
+  if (result.disposition === "turn_started") {
+    try {
+      await result.started;
+    } catch {
+      // The sender reports the failed start.
+      return;
+    }
+  }
+  takeOver();
+}
 
 async function steerOrReplaceActiveRun(
   agentManager: AgentRunController,
@@ -62,9 +170,15 @@ async function steerOrReplaceActiveRun(
   if (options?.activeTurnBehavior !== "steer") {
     return null;
   }
-  const steerOptions = options.clearPendingPermissions
-    ? { ...options.runOptions, clearPendingPermissions: true }
-    : options.runOptions;
+  const submissionOptions = toSubmissionOptions(options.runOptions, options);
+  const steerOptions =
+    submissionOptions || options.clearPendingPermissions || options.replaceRunning === false
+      ? {
+          ...submissionOptions,
+          ...(options.clearPendingPermissions ? { clearPendingPermissions: true } : {}),
+          ...(options.replaceRunning === false ? { allowReplace: false } : {}),
+        }
+      : undefined;
   const result = await agentManager.steerOrReplaceActiveTurn(
     agentId,
     prompt,
@@ -73,6 +187,9 @@ async function steerOrReplaceActiveRun(
   );
   if (result.status === "steered") {
     return { disposition: "steered" };
+  }
+  if (result.status === "busy") {
+    throw new AgentTurnBusyError(`Agent ${agentId} is running`);
   }
   if (result.status === "replaced") {
     return { disposition: "turn_started", iterator: result.iterator };
@@ -90,10 +207,11 @@ async function startOrReplaceRun(
   iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
   replaced: boolean;
 }> {
+  const submissionOptions = toSubmissionOptions(options?.runOptions, options ?? {});
   const replaced = Boolean(options?.replaceRunning && agentManager.hasInFlightRun(agentId));
   const iterator = replaced
-    ? await agentManager.replaceAgentRun(agentId, prompt, options?.runOptions, promptStart)
-    : agentManager.streamAgent(agentId, prompt, options?.runOptions, promptStart);
+    ? await agentManager.replaceAgentRun(agentId, prompt, submissionOptions, promptStart)
+    : agentManager.streamAgent(agentId, prompt, submissionOptions, promptStart);
   return { iterator, replaced };
 }
 
@@ -103,6 +221,35 @@ async function drainAgentRunIterator(
   for await (const _ of iterator) {
     // Events are broadcast via AgentManager subscribers.
   }
+}
+
+async function startAgentRunWithPluginRecovery(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  logger: Logger,
+  options: StartAgentRunOptions | undefined,
+  promptStart: ForegroundPromptStart,
+): Promise<PromptDispatchResult> {
+  try {
+    await agentManager.reloadStalePluginSession(agentId);
+    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
+  } catch (error) {
+    if (!isStaleProviderSessionError(error)) throw error;
+    logger.info({ agentId, err: error }, "Provider session went stale; reopening from persistence");
+    // The live session belongs to a retired plugin runtime. Reload swaps in a
+    // fresh session on the current runtime while preserving history and labels.
+    await agentManager.reloadAgentSession(agentId);
+    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
+  }
+}
+
+/** How message delivery learns that a turn was stopped, and tells that a prompt got through. */
+export function agentTakeoverHooks(agentManager: AgentManager) {
+  return {
+    onStop: (notify: (agentId: string) => void) => agentManager.onStop(notify),
+    onPrompt: (agentId: string) => agentManager.supersedePendingResume(agentId),
+  };
 }
 
 export async function startAgentRun(
@@ -128,26 +275,33 @@ export async function startAgentRun(
   // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
   // in-flight turn — replaceAgentRun would interrupt the running turn. The
   // intercept lives at this layer so it covers every prompt entrypoint.
-  if (await agentManager.tryRunOutOfBand(agentId, prompt, options?.runOptions)) {
+  const admit = options?.admit;
+  const admitCommand = admit
+    ? () => {
+        if (!admit()) throw new Error("Queued agent message was withdrawn");
+      }
+    : undefined;
+  if (
+    await agentManager.tryRunOutOfBand(
+      agentId,
+      prompt,
+      toSubmissionOptions(options?.runOptions, options ?? {}),
+      admitCommand,
+    )
+  ) {
     options?.onDispatch?.("out_of_band");
     return { disposition: "out_of_band" };
   }
-  const promptStart = new ForegroundPromptStart(agentId);
+  const promptStart = new ForegroundPromptStart(agentId, admit);
   try {
-    try {
-      await agentManager.reloadStalePluginSession(agentId);
-      return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
-    } catch (error) {
-      if (!isStaleProviderSessionError(error)) throw error;
-      logger.info(
-        { agentId, err: error },
-        "Provider session went stale; reopening from persistence",
-      );
-      // The live session belongs to a retired plugin runtime. Reload swaps in a
-      // fresh session on the current runtime while preserving history and labels.
-      await agentManager.reloadAgentSession(agentId);
-      return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
-    }
+    return await startAgentRunWithPluginRecovery(
+      agentManager,
+      agentId,
+      prompt,
+      logger,
+      options,
+      promptStart,
+    );
   } catch (error) {
     promptStart.end();
     throw error;
@@ -245,17 +399,29 @@ export async function unarchiveAgentState(
 
 export interface SendPromptToAgentParams {
   idleOnly?: boolean;
+  admit?: StartAgentRunOptions["admit"];
   /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
   beforeDispatch?: () => Promise<void>;
+  onProviderAccepted?: () => void;
   onDispatch?: StartAgentRunOptions["onDispatch"];
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   agentId: string;
   /** Prompt to dispatch to the provider (may include image blocks or wrapped text). */
   prompt: AgentPromptInput;
+  /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
+  uploadedImages?: readonly UploadedImage[];
+  /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
+  uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
+  authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
+  /** Initiating caller context for lifecycle hooks; never forwarded to providers. */
+  caller?: DaemonCaller;
   source?: AgentPromptSource;
   messageId?: string;
   activeTurnBehavior?: ActiveTurnBehavior;
+  /** Override whether an active turn that cannot steer may be interrupted/replaced. */
+  replaceRunning?: boolean;
   runOptions?: AgentRunOptions;
   /** Optional mode to set on the agent before the run starts. */
   sessionMode?: string;
@@ -270,30 +436,41 @@ export interface SendPromptToAgentParams {
   logger: Logger;
 }
 
+/** A prompt that does not wait its turn. */
+export interface SendDirectPromptParams extends Omit<SendPromptToAgentParams, "caller"> {
+  agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
+  /** Single caller identity; delivery derives the prompt's author. */
+  identity?: PromptCallerIdentity;
+  /** The sender's identity for retries of `messageId`. */
+  fingerprint?: string;
+  /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
+  resumesTurn?: boolean;
+}
+
+export type SendDirectPromptResult = DirectSendResult<PromptDispatchResult>;
+
 export interface StartCreatedAgentInitialPromptParams {
   agentStorage: AgentStorage;
   agentManager: AgentManager;
   agentId: string;
   snapshot?: ManagedAgent;
   prompt: AgentPromptInput | null;
+  uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
+  /** The account that sent the initial prompt. Leave unset for agents and the daemon itself. */
+  author?: UserMessageAuthor;
+  /** Initiating caller context for lifecycle hooks. */
+  caller?: DaemonCaller;
   runOptions?: AgentRunOptions;
   logger: Logger;
 }
 
 /**
  * Outer bound on a run reaching "started" after dispatch.
- *
- * This wraps provider startup, so it MUST stay larger than the slowest provider's own
- * startup budget — otherwise it aborts a start the provider was still allowed to be
- * working on, and the provider's budget can never apply. OpenCode is the slowest today:
- * up to 30s for the server to boot (OPENCODE_SERVER_STARTUP_TIMEOUT_MS) and then a
- * session.create on the same budget, so this is deliberately set well above 30s.
- *
- * Not derived from the provider constant on purpose: this module is provider-agnostic
- * and must not depend on a specific provider's internals.
+ * Leave time for preparation and Codex's 90-second turn/start request.
+ * DaemonClient.sendAgentMessage waits longer so it can receive this error.
  */
-const AGENT_RUN_START_TIMEOUT_MS = 60_000;
+const AGENT_RUN_START_TIMEOUT_MS = 120_000;
 
 export async function waitForAgentRunStartWithTimeout(
   agentManager: Pick<AgentManager, "getAgent">,
@@ -306,7 +483,7 @@ export async function waitForAgentRunStartWithTimeout(
   const startTimeout = setTimeout(
     () =>
       startAbort.abort(
-        new Error(
+        new AgentTurnStartTimeoutError(
           `${provider} run did not start within ${AGENT_RUN_START_TIMEOUT_MS / 1000} seconds (phase: run start)`,
         ),
       ),
@@ -316,7 +493,12 @@ export async function waitForAgentRunStartWithTimeout(
   const abortSignal = signal ? AbortSignal.any([startAbort.signal, signal]) : startAbort.signal;
   let onAbort: (() => void) | null = null;
   const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(createStartAbortError(abortSignal.reason));
+    onAbort = () =>
+      reject(
+        startAbort.signal.aborted
+          ? startAbort.signal.reason
+          : createStartAbortError(abortSignal.reason),
+      );
     if (abortSignal.aborted) onAbort();
     else abortSignal.addEventListener("abort", onAbort, { once: true });
   });
@@ -335,15 +517,23 @@ function createStartAbortError(reason: unknown): Error {
   return Object.assign(new Error(message), { name: "AbortError" });
 }
 
+export async function resolveLocalSenderTitle(
+  agentId: string,
+  manager: Pick<AgentManager, "getAgent">,
+  storage: AgentStorage,
+): Promise<string | undefined> {
+  return (
+    resolveAgentTitle(await storage.get(agentId), manager.getAgent(agentId))?.trim() || undefined
+  );
+}
+
 async function resolvePromptSource(
   source: AgentPromptSource | undefined,
   manager: Pick<AgentManager, "getAgent">,
   storage: AgentStorage,
 ): Promise<AgentPromptSource | undefined> {
-  if (!source || source.title) return source;
-  const title = (
-    manager.getAgent(source.agentId)?.config.title ?? (await storage.get(source.agentId))?.title
-  )?.trim();
+  if (!source || source.kind === "change-request-update" || source.title) return source;
+  const title = await resolveLocalSenderTitle(source.agentId, manager, storage);
   return title ? { ...source, title } : source;
 }
 
@@ -355,30 +545,45 @@ async function resolvePromptSource(
  * chat mentions, notify-on-finish) MUST go through this so behavior can never
  * drift between them.
  *
+ * The prompt does not wait in the agent's message queue and does not sweep queued messages:
+ * existing queued items stay in the queue until the turn settles or are explicitly promoted.
+ *
  * When `unarchive` is false and the agent is archived, the call is a silent
  * no-op (returns the normal turn-start disposition) — the agent is not run.
  */
 export async function sendPromptToAgent(
-  params: SendPromptToAgentParams,
-): Promise<PromptDispatchResult> {
-  const source = await resolvePromptSource(params.source, params.agentManager, params.agentStorage);
-  const delivery = prepareAgentMessage(params.prompt, source, params.messageId);
-  return sendPreparedPromptToAgent({
-    ...params,
-    prompt: delivery.prompt,
-    runOptions: delivery.messageId
-      ? {
-          ...params.runOptions,
-          clientMessageId: delivery.messageId,
-          submittedMessages: [
-            {
-              clientMessageId: delivery.messageId,
-              promptFingerprint: messageFingerprint(params.prompt),
-            },
-          ],
-        }
-      : params.runOptions,
-  });
+  params: SendDirectPromptParams,
+): Promise<SendDirectPromptResult> {
+  const { agentMessages, source, identity, messageId, fingerprint, resumesTurn, ...send } = params;
+  return agentMessages.sendDirect(
+    {
+      recipientId: params.agentId,
+      prompt: params.prompt,
+      uploadedImages: params.uploadedImages,
+      source: await resolvePromptSource(source, params.agentManager, params.agentStorage),
+      identity,
+      messageId,
+      sessionMode: params.sessionMode,
+      fingerprint,
+      unarchive: params.unarchive,
+      resumesTurn,
+    },
+    (joined) =>
+      sendPreparedPromptToAgent({
+        ...send,
+        prompt: joined.prompt,
+        uploadedImages: joined.uploadedImages,
+        ...(joined.authorsByMessageId.size > 0
+          ? { authorsByMessageId: joined.authorsByMessageId }
+          : {}),
+        caller: identity?.caller,
+        sessionMode: joined.sessionMode,
+        unarchive: joined.unarchive,
+        runOptions: joined.messageId
+          ? { ...send.runOptions, clientMessageId: joined.messageId }
+          : send.runOptions,
+      }),
+  );
 }
 
 /** Dispatch daemon-prepared context without reclassifying it as human input. */
@@ -402,6 +607,8 @@ export async function sendPreparedPromptToAgent(
     await ensureAgentLoaded(params.agentId, {
       agentManager: params.agentManager,
       agentStorage: params.agentStorage,
+      purpose: "interactive",
+      caller: params.caller,
       logger: params.logger,
     });
   } catch (error) {
@@ -417,17 +624,34 @@ export async function sendPreparedPromptToAgent(
     throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
   }
   if (params.sessionMode) {
-    await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
+    try {
+      await params.agentManager.applyAgentConfig(params.agentId, { modeId: params.sessionMode });
+    } catch (error) {
+      // The provider refused the mode. If the session does not list it, no retry can succeed.
+      if (params.beforeDispatch)
+        throw new MessageDeliveryError({ outcome: "not_submitted", cause: error });
+      params.agentManager.assertModeAvailable(params.agentId, params.sessionMode);
+      throw error;
+    }
   }
 
   await params.beforeDispatch?.();
+  if (!params.idleOnly && params.admit?.() === false) {
+    throw new Error("Queued agent message was withdrawn");
+  }
   return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
-    replaceRunning: !params.idleOnly,
+    replaceRunning: params.replaceRunning ?? !params.idleOnly,
     idleOnly: params.idleOnly,
+    admit: params.admit,
+    onProviderAccepted: params.onProviderAccepted,
     onDispatch: params.onDispatch,
     activeTurnBehavior: params.activeTurnBehavior,
     clearPendingPermissions: params.clearPendingPermissions,
     runOptions: params.runOptions,
+    uploadedImages: params.uploadedImages,
+    uploadedImagesByMessageId: params.uploadedImagesByMessageId,
+    authorsByMessageId: params.authorsByMessageId,
+    caller: params.caller,
   });
 }
 
@@ -443,17 +667,23 @@ export async function startCreatedAgentInitialPrompt(
     return currentSnapshot;
   }
 
-  const delivery = prepareAgentMessage(
-    params.prompt,
-    await resolvePromptSource(params.source, params.agentManager, params.agentStorage),
-    params.runOptions?.clientMessageId,
-  );
+  const delivery = prepareAuthoredMessage({
+    prompt: params.prompt,
+    source: await resolvePromptSource(params.source, params.agentManager, params.agentStorage),
+    id: params.runOptions?.clientMessageId,
+    author: params.author,
+  });
   const dispatchResult = await startAgentRun(
     params.agentManager,
     params.agentId,
     delivery.prompt,
     params.logger,
-    { runOptions: { ...params.runOptions, clientMessageId: delivery.messageId } },
+    {
+      runOptions: { ...params.runOptions, clientMessageId: delivery.messageId },
+      uploadedImages: params.uploadedImages,
+      authorsByMessageId: delivery.authorsByMessageId,
+      caller: params.caller,
+    },
   );
 
   if (dispatchResult.disposition === "turn_started") {

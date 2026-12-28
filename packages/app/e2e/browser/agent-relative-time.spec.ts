@@ -3,9 +3,10 @@ import { openCommandCenter } from "../support/helpers/command-center";
 import { getServerId } from "../support/helpers/server-id";
 import { seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { openAgentRoute } from "../support/helpers/mock-agent";
-import { resetSeededPageState, openSessions } from "../support/helpers/archive-tab";
+import { resetSeededPageState } from "../support/helpers/archive-tab";
+import { gotoAppShell } from "../support/helpers/app";
 
-test("agent list age advances and command center says just now for a fresh workspace", async ({
+test("relative time advances across command center, tab tooltip and sidebar for a fresh workspace", async ({
   page,
 }) => {
   const session = await seedMockAgentWorkspace({
@@ -16,10 +17,7 @@ test("agent list age advances and command center says just now for a fresh works
     await session.client.waitForAgentUpsert(session.agentId, (agent) => agent.status === "idle");
     await resetSeededPageState(page);
     await page.clock.install({ time: Date.now() });
-    await openSessions(page);
-
-    const row = page.getByTestId(`agent-row-${getServerId()}-${session.agentId}`);
-    await expect(row).toContainText("just now", { timeout: 30_000 });
+    await gotoAppShell(page);
 
     const commandCenter = await openCommandCenter(page);
     await commandCenter.getByTestId("command-center-input").fill("Relative time agent");
@@ -32,7 +30,6 @@ test("agent list age advances and command center says just now for a fresh works
     await page.keyboard.press("Escape");
 
     await page.clock.fastForward("03:00");
-    await expect(row).toContainText("3m ago");
 
     await openAgentRoute(page, session);
     await page.getByTestId(`workspace-tab-agent_${session.agentId}`).first().hover();

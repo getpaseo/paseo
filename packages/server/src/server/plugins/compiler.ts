@@ -1,7 +1,5 @@
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
-import { Worker } from "node:worker_threads";
-import pLimit from "p-limit";
+import { type ChildProcess, fork } from "node:child_process";
+import pLimit, { type LimitFunction } from "p-limit";
 import { ZodError } from "zod";
 import type * as build from "./compiler-build.js";
 import type { PluginManifest } from "./manifest.js";
@@ -30,81 +28,159 @@ interface TaskResult {
 }
 
 const IDLE_TIMEOUT_MS = 1_000;
+// Each worker holds a TypeScript heap and daemons run under a memory cap: do not scale with CPUs.
+const DEFAULT_POOL_SIZE = 2;
 const source = import.meta.url.endsWith(".ts");
 const workerUrl = new URL(
   source ? "./compiler-worker.ts" : "./compiler-worker.js",
   import.meta.url,
 );
-// Resolve the development loader once at module initialization, never during a
-// compile request. Packaged workers execute ordinary JavaScript without tsx.
-const workerEntrypoint = source
-  ? `import(${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href)}).then(({ register }) => { register(); return import(${JSON.stringify(workerUrl.href)}); });`
-  : workerUrl;
+const workerExecArgv = source
+  ? [
+      "--experimental-strip-types",
+      "--import",
+      `data:text/javascript,${encodeURIComponent(
+        [
+          'import { register } from "node:module";',
+          'import { pathToFileURL } from "node:url";',
+          `register(${JSON.stringify(new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href)}, pathToFileURL("./"));`,
+        ].join(" "),
+      )}`,
+    ]
+  : [];
 
-// Reuse the isolate during a build batch (notably daemon bootstrap), then release
-// TypeScript's heap when idle. Only this owner admits work or stops the worker.
-class PluginCompiler {
-  private readonly queue = pLimit(1);
-  private worker: Worker | null = null;
+interface CompilerProcess {
+  child: ChildProcess;
+  exited: Promise<void>;
+}
+
+type CompilerLog = (data: Record<string, unknown>, message: string) => void;
+
+export class PluginCompiler {
+  private readonly limit: LimitFunction;
+  private readonly slots: CompilerSlot[];
+  /** Last released first, so tasks that do not overlap keep reusing one warm worker. */
+  private readonly freeSlots: CompilerSlot[];
+  private readonly accepted = new Set<Promise<unknown>>();
+
+  constructor(options: { forkWorker?: typeof fork; poolSize?: number } = {}) {
+    const poolSize = options.poolSize ?? DEFAULT_POOL_SIZE;
+    this.limit = pLimit(poolSize);
+    this.slots = Array.from(
+      { length: poolSize },
+      () => new CompilerSlot(options.forkWorker ?? fork),
+    );
+    this.freeSlots = [...this.slots];
+  }
+
+  run<T extends CompilerTask>(task: T, onLog?: CompilerLog): Promise<TaskResult[T["kind"]]> {
+    const result = this.limit(async () => {
+      const slot = this.freeSlots.pop()!;
+      try {
+        return await slot.run(task, onLog);
+      } finally {
+        this.freeSlots.push(slot);
+      }
+    });
+    this.accepted.add(result);
+    const forget = () => this.accepted.delete(result);
+    void result.then(forget, forget);
+    return result;
+  }
+
+  /** Finishes the tasks already accepted, then waits for every worker to exit. */
+  async close(): Promise<void> {
+    await Promise.allSettled(this.accepted);
+    await Promise.all(this.slots.map((slot) => slot.close()));
+  }
+}
+
+// One worker process and its lifetime. It is reused during a build batch, then released to free
+// TypeScript's heap. esbuild starts a native child. Terminating a worker thread closes its libuv
+// loop before it can reap that child, leaving a zombie under the daemon PID.
+class CompilerSlot {
+  private worker: CompilerProcess | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping: Promise<unknown> = Promise.resolve();
 
-  run<T extends CompilerTask>(
-    task: T,
-    onLog?: (data: Record<string, unknown>, message: string) => void,
-  ): Promise<TaskResult[T["kind"]]> {
-    return this.queue(async () => {
-      if (this.idleTimer) clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-      await this.stopping;
-      const worker = this.worker ?? this.startWorker();
-      worker.ref();
-      try {
-        return await this.request<T>(worker, task, onLog);
-      } finally {
-        if (this.worker === worker) {
-          worker.unref();
-          this.idleTimer = setTimeout(() => this.stopWorker(worker), IDLE_TIMEOUT_MS);
-          this.idleTimer.unref();
-        } else {
-          await this.stopping;
-        }
+  constructor(private readonly forkWorker: typeof fork) {}
+
+  async run<T extends CompilerTask>(task: T, onLog?: CompilerLog): Promise<TaskResult[T["kind"]]> {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    await this.stopping;
+    const worker = this.worker ?? this.startWorker();
+    worker.child.ref();
+    worker.child.channel?.ref();
+    try {
+      return await this.request<T>(worker, task, onLog);
+    } finally {
+      if (this.worker === worker) {
+        worker.child.unref();
+        worker.child.channel?.unref();
+        this.idleTimer = setTimeout(() => this.stopWorker(worker), IDLE_TIMEOUT_MS);
+        this.idleTimer.unref();
+      } else {
+        await this.stopping;
       }
-    });
+    }
   }
 
-  private startWorker(): Worker {
-    const worker = new Worker(workerEntrypoint, { eval: source, execArgv: [] });
-    this.worker = worker;
-    // Keep error/exit ownership while idle too. The next caller gets a fresh
-    // isolate after a crash; author build commands are never retried.
-    worker.on("error", () => this.stopWorker(worker));
-    worker.on("exit", () => {
-      if (this.worker === worker) this.stopWorker(worker);
+  async close(): Promise<void> {
+    if (this.worker) {
+      // The caller is waiting for the exit, so the event loop has to stay alive for it.
+      this.worker.child.ref();
+      this.stopWorker(this.worker);
+    }
+    await this.stopping;
+  }
+
+  private startWorker(): CompilerProcess {
+    const child = this.forkWorker(workerUrl, [], {
+      execArgv: workerExecArgv,
+      serialization: "advanced",
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+      windowsHide: true,
     });
+    const exited = new Promise<void>((resolve) => {
+      child.once("exit", () => resolve());
+      child.on("error", () => {
+        if (child.pid === undefined) resolve();
+      });
+    });
+    const worker = { child, exited };
+    this.worker = worker;
+    child.once("disconnect", () => this.stopWorker(worker));
+    void exited.then(() => this.stopWorker(worker));
     return worker;
   }
 
-  private stopWorker(worker: Worker): void {
+  private stopWorker(worker: CompilerProcess): void {
     if (this.worker !== worker) return;
     this.worker = null;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
-    this.stopping = worker.terminate();
+    this.stopping = worker.exited;
+    // Close IPC so the compiler can finish any in-flight work and exit. Its
+    // pipes close with it, ending esbuild's service.
+    if (worker.child.connected) worker.child.disconnect();
   }
 
   private async request<T extends CompilerTask>(
-    worker: Worker,
+    worker: CompilerProcess,
     task: T,
-    onLog?: (data: Record<string, unknown>, message: string) => void,
+    onLog?: CompilerLog,
   ): Promise<TaskResult[T["kind"]]> {
     let onMessage: (reply: CompilerReply) => void;
     let onError: (error: Error) => void;
     let onExit: (code: number) => void;
+    let onDisconnect: () => void;
+    const { child } = worker;
     try {
       return await new Promise<TaskResult[T["kind"]]>((resolve, reject) => {
         onError = reject;
         onExit = (code) => reject(new Error(`Plugin compiler worker exited (code ${code})`));
+        onDisconnect = () => reject(new Error("Plugin compiler worker disconnected"));
         onMessage = (reply) => {
           if (reply.kind === "log") {
             onLog?.(reply.data, reply.message);
@@ -115,21 +191,24 @@ class PluginCompiler {
             Object.assign(error, reply.properties);
             if (reply.errors) Object.assign(error, { errors: reply.errors });
             if (reply.warnings) Object.assign(error, { warnings: reply.warnings });
-            // Promise.all can reject while the other target is still compiling.
-            // Retire the isolate before another request can enter it.
-            this.stopWorker(worker);
             reject(error);
           }
         };
-        worker.on("error", onError);
-        worker.on("exit", onExit);
-        worker.on("message", onMessage);
-        worker.postMessage(task, []);
+        child.on("error", onError);
+        child.on("exit", onExit);
+        child.on("disconnect", onDisconnect);
+        child.on("message", onMessage);
+        child.send(task, (error) => {
+          if (!error) return;
+          this.stopWorker(worker);
+          reject(error);
+        });
       });
     } finally {
-      worker.off("message", onMessage!);
-      worker.off("error", onError!);
-      worker.off("exit", onExit!);
+      child.off("message", onMessage!);
+      child.off("error", onError!);
+      child.off("exit", onExit!);
+      child.off("disconnect", onDisconnect!);
     }
   }
 }
@@ -138,7 +217,7 @@ const compiler = new PluginCompiler();
 
 export function runCompilerTask<T extends CompilerTask>(
   task: T,
-  onLog?: (data: Record<string, unknown>, message: string) => void,
+  onLog?: CompilerLog,
 ): Promise<TaskResult[T["kind"]]> {
   return compiler.run(task, onLog);
 }

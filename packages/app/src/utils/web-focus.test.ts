@@ -1,38 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  installAnimationFrameDriver,
+  type AnimationFrameDriver,
+} from "@/test-utils/animation-frame-driver";
 import { focusWithRetries } from "./web-focus";
 
 describe("focusWithRetries", () => {
-  let frameQueue: FrameRequestCallback[] = [];
-  let originalRequestAnimationFrame: typeof requestAnimationFrame | undefined;
+  let frames: AnimationFrameDriver;
 
   beforeEach(() => {
-    frameQueue = [];
-    originalRequestAnimationFrame = globalThis.requestAnimationFrame;
-    globalThis.requestAnimationFrame = vi.fn((callback: FrameRequestCallback) => {
-      frameQueue.push(callback);
-      return frameQueue.length;
-    }) as typeof requestAnimationFrame;
+    frames = installAnimationFrameDriver();
   });
 
   afterEach(() => {
-    if (originalRequestAnimationFrame) {
-      globalThis.requestAnimationFrame = originalRequestAnimationFrame;
-      return;
-    }
-
-    delete (globalThis as { requestAnimationFrame?: typeof requestAnimationFrame })
-      .requestAnimationFrame;
+    frames.restore();
   });
-
-  function flushAnimationFrames(count: number): void {
-    for (let index = 0; index < count; index += 1) {
-      const callbacks = frameQueue;
-      frameQueue = [];
-      for (const callback of callbacks) {
-        callback(index);
-      }
-    }
-  }
 
   it("tries to focus immediately before waiting for animation frames", () => {
     let focused = false;
@@ -49,7 +31,7 @@ describe("focusWithRetries", () => {
 
     expect(focus).toHaveBeenCalledTimes(1);
     expect(onSuccess).toHaveBeenCalledTimes(1);
-    expect(frameQueue).toHaveLength(0);
+    expect(frames.pendingCount()).toBe(0);
   });
 
   it("can defer the first focus attempt until the next animation frame", () => {
@@ -63,7 +45,7 @@ describe("focusWithRetries", () => {
 
     expect(focus).not.toHaveBeenCalled();
 
-    flushAnimationFrames(1);
+    frames.flushFrames(1);
 
     expect(focus).toHaveBeenCalledTimes(1);
   });
@@ -77,7 +59,7 @@ describe("focusWithRetries", () => {
     });
 
     cancel();
-    flushAnimationFrames(1);
+    frames.flushFrames(1);
 
     expect(focus).not.toHaveBeenCalled();
   });
@@ -102,11 +84,11 @@ describe("focusWithRetries", () => {
     expect(focus).toHaveBeenCalledTimes(1);
     expect(onSuccess).not.toHaveBeenCalled();
 
-    flushAnimationFrames(2);
+    frames.flushFrames(2);
     expect(focus).toHaveBeenCalledTimes(2);
     expect(onSuccess).not.toHaveBeenCalled();
 
-    flushAnimationFrames(2);
+    frames.flushFrames(2);
     expect(focus).toHaveBeenCalledTimes(3);
     expect(onSuccess).toHaveBeenCalledTimes(1);
   });
@@ -122,8 +104,52 @@ describe("focusWithRetries", () => {
     expect(focus).toHaveBeenCalledTimes(1);
 
     cancel();
-    flushAnimationFrames(4);
+    frames.flushFrames(4);
 
     expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts before starting when shouldAbort is already true", () => {
+    const focus = vi.fn();
+    const onTimeout = vi.fn();
+
+    focusWithRetries({
+      focus,
+      isFocused: () => false,
+      deferInitialAttempt: true,
+      shouldAbort: () => true,
+      onTimeout,
+    });
+
+    frames.flushFrames(4);
+
+    expect(focus).not.toHaveBeenCalled();
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(frames.pendingCount()).toBe(0);
+  });
+
+  it("stops retrying without calling focus when shouldAbort becomes true mid-retry", () => {
+    let abort = false;
+    const focus = vi.fn();
+    const onSuccess = vi.fn();
+    const onTimeout = vi.fn();
+
+    focusWithRetries({
+      focus,
+      isFocused: () => false,
+      shouldAbort: () => abort,
+      onSuccess,
+      onTimeout,
+    });
+
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    abort = true;
+    frames.flushFrames(4);
+
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(frames.pendingCount()).toBe(0);
   });
 });

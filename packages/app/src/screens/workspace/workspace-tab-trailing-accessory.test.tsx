@@ -27,20 +27,6 @@ const { mockTheme } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("lucide-react-native", () => {
-  const StubIcon = () => null;
-  return {
-    ArrowLeftToLine: StubIcon,
-    ArrowRightToLine: StubIcon,
-    Copy: StubIcon,
-    CopyX: StubIcon,
-    Ellipsis: StubIcon,
-    Pencil: StubIcon,
-    RotateCw: StubIcon,
-    X: StubIcon,
-  };
-});
-
 vi.mock("react-native-unistyles", () => ({
   StyleSheet: {
     create: (factory: unknown) =>
@@ -143,7 +129,6 @@ function renderAccessory(
     onCopyResumeCommand: vi.fn(),
     onCopyAgentId: vi.fn(),
     onCopyTerminalId: vi.fn(),
-    onCopyFilePath: vi.fn(),
     onReloadAgent: vi.fn(),
     onRenameTab,
     onCloseTab: vi.fn(),

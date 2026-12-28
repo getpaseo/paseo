@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { AgentTurnStartCanceledError } from "../agent/agent-sdk-types.js";
 
 const FailureOutcome = z.enum(["not_submitted", "rejected", "unknown"]);
 export type DeliveryFailureOutcome = z.infer<typeof FailureOutcome>;
@@ -19,7 +18,6 @@ export function deliveryFailureOutcome(
   error: unknown,
   fallback: DeliveryFailureOutcome = "unknown",
 ): DeliveryFailureOutcome {
-  if (error instanceof AgentTurnStartCanceledError) return "not_submitted";
   if (error instanceof Error && "deliveryOutcome" in error) {
     const result = FailureOutcome.safeParse(error.deliveryOutcome);
     if (result.success) return result.data;
