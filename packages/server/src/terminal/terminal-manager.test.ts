@@ -678,7 +678,6 @@ it("refuses a second terminal under an id in use and leaves the first untouched"
     local.createTerminal(options),
   ]);
   if (first.status !== "fulfilled") throw first.reason;
-  const token = local.getTerminalActivityToken("terminal-a");
 
   await expect(local.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
 
@@ -687,6 +686,5 @@ it("refuses a second terminal under an id in use and leaves the first untouched"
     reason: { message: "terminal_id_in_use" },
   });
   expect(local.getTerminal("terminal-a")).toBe(first.value);
-  expect(local.getTerminalActivityToken("terminal-a")).toBe(token);
   expect(await local.getTerminals(cwd)).toEqual([first.value]);
 });

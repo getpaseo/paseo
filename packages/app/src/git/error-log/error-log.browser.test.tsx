@@ -101,6 +101,19 @@ describe("Git error log", () => {
     await expect.poll(() => getStringAsync()).toBe(OUTPUT);
   });
 
+  it("names the failed action and leaves Git's raw output to the log", async () => {
+    reportFailure(
+      new GitOperationError(
+        `Git command failed: git push origin feature (exit code: 1, signal: none)\n${OUTPUT}`,
+        OUTPUT,
+      ),
+    );
+
+    await expect.element(page.getByRole("alert")).toHaveTextContent(/^Failed to push\s*View Log$/);
+    await page.getByRole("button", { name: "View Log" }).click();
+    await expect.element(page.getByText(/failed to push some refs/)).toBeVisible();
+  });
+
   it("does not claim a copy the clipboard refused", async () => {
     refuseNextWrite();
     reportFailure(new GitOperationError("Push rejected.", OUTPUT));

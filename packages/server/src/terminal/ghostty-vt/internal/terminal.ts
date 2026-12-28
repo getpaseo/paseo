@@ -5,7 +5,14 @@ import {
   GhosttyRuntime,
   type GhosttyCallbackHandlers,
   type GhosttyCompiledModules,
+  type GhosttyProgramStatus,
+  type GhosttyProgramStatusKind,
+  type GhosttyProgramStatusState,
 } from "./runtime.js";
+
+export type GhosttyVtProgramStatus = GhosttyProgramStatus;
+export type GhosttyVtProgramStatusKind = GhosttyProgramStatusKind;
+export type GhosttyVtProgramStatusState = GhosttyProgramStatusState;
 
 export interface GhosttyVtRgb {
   readonly red: number;
@@ -28,6 +35,8 @@ export interface GhosttyVtCallbacks {
   onTitleChange(title: string): void;
   /** An OSC libghostty-vt does not implement, as the bytes between `ESC ]` and the terminator. */
   onUnknownOsc(content: string): void;
+  /** OSC 7501 Program Status Protocol report (and `clear` on terminal reset / RIS). */
+  onProgramStatus?(status: GhosttyVtProgramStatus): void;
   /**
    * The terminal's WASM instance trapped and was replaced with an empty terminal of the
    * same size and options. The bytes being written when it trapped are lost.
@@ -327,6 +336,9 @@ export class GhosttyVtTerminal {
       colorScheme: () => this.palette.colorScheme,
       reset: () => {
         this.cursorStyle.set(undefined);
+      },
+      programStatus: (status) => {
+        this.options.callbacks.onProgramStatus?.(status);
       },
     };
   }

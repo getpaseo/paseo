@@ -39,6 +39,8 @@ type NewWorkspaceDaemonClient = Pick<
   | "removeProject"
   | "removePlugin"
   | "reloadPlugin"
+  | "listPlugins"
+  | "setPluginRequired"
   | "setWorkspaceTitle"
   | "setWorkspaceLabel"
 >;

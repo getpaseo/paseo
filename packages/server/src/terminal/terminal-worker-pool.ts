@@ -241,14 +241,6 @@ export function createTerminalWorkerPool(options: TerminalWorkerPoolOptions): Te
       if (current) current.manager.registerCwdEnv(registration);
     },
 
-    validateTerminalActivityToken(terminalId, token) {
-      for (const member of members()) {
-        const result = member.manager.validateTerminalActivityToken(terminalId, token);
-        if (result !== "unknown") return result;
-      }
-      return "unknown";
-    },
-
     getTerminal(id) {
       for (const member of members()) {
         const session = member.manager.getTerminal(id);

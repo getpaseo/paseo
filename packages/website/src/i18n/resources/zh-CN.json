@@ -659,7 +659,13 @@
     "nightlyAndroidNote": "作为 Paseo Nightly 并行安装",
     "nightlyIosNote": "会覆盖 App Store 版 Paseo。可随时从 App Store 重新安装以切回稳定版。",
     "reportIssue": "报告问题",
-    "viewChanges": "查看更改"
+    "viewChanges": "查看更改",
+    "nativeDesktop": "原生桌面端（实验性）",
+    "nativeDesktopDescription": "使用 GPUI 而非 Electron 运行的桌面应用",
+    "nativeMacRequirement": "需要 macOS 15 或更高版本",
+    "nativeLinuxRequirement": "需要 Vulkan",
+    "nativeSetup": "请保持当前的 Paseo 应用打开，原生应用会连接到它。更新需要手动下载。",
+    "discussOnDiscord": "在 Discord 上讨论"
   },
   "thanks": {
     "metaTitle": "感谢下载 Paseo",

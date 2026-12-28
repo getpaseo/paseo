@@ -173,8 +173,8 @@ function removeAppShellChrome(id: symbol): void {
 }
 
 /**
- * Reports active desktop workspace chrome bounds (header/tab bar height and docked sidebars)
- * so app-shell toasts clear the tab strip and center over the active workspace pane.
+ * Reports the bounds of the chrome on screen (a tab bar or panel header, and docked sidebars) so
+ * app-shell toasts start below it and center over what is left.
  */
 export function useRegisterAppShellToastChrome(active: boolean, chrome: AppShellToastChrome): void {
   const idRef = useRef<symbol | null>(null);
@@ -798,6 +798,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   message: {
     flexShrink: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
