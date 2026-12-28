@@ -96,7 +96,7 @@ export function GitActionsSplitButton({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const runGitAction = useGitActionRunner();
-  const archiveShortcutKeys = useShortcutKeys("paseo/workspace.archive");
+  const archiveShortcutKeys = useShortcutKeys("paseo.workspace.archive");
 
   const getActionDisplayLabel = useCallback((action: GitAction): string => {
     if (action.status === "pending") return action.pendingLabel;

@@ -104,7 +104,7 @@ export function SplitPanes({
   // The pane to restore wins over the focused one, which pane-focus keys can move out of sight.
   const keyboardTogglePaneId = maximizedPaneId ?? layout.focusedPaneId;
   useActionHandler(
-    "paseo/workspace.pane.maximize.toggle",
+    "paseo.workspace.pane.maximize.toggle",
     () => {
       if (!keyboardTogglePaneId) return { handled: false };
       handleTogglePaneMaximized(keyboardTogglePaneId);

@@ -480,12 +480,12 @@ function attemptStartRealtimeVoice(args: AttemptStartRealtimeVoiceArgs): void {
 const DECLINED: ActionDeclined = { handled: false };
 
 const COMPOSER_KEYBOARD_ACTIONS = [
-  "paseo/agent.interrupt",
-  "paseo/message-input.focus",
-  "paseo/message-input.dictation-toggle",
-  "paseo/message-input.dictation-confirm",
-  "paseo/message-input.voice-toggle",
-  "paseo/message-input.voice-mute-toggle",
+  "paseo.agent.interrupt",
+  "paseo.message-input.focus",
+  "paseo.message-input.dictation-toggle",
+  "paseo.message-input.dictation-confirm",
+  "paseo.message-input.voice-toggle",
+  "paseo.message-input.voice-mute-toggle",
 ] as const;
 
 interface ComposerKeyboardActionArgs {
@@ -508,14 +508,14 @@ function runComposerKeyboardAction(
     focusMessageInputForKeyboardAction,
   } = args;
 
-  if (invocation.actionId === "paseo/agent.interrupt") {
+  if (invocation.actionId === "paseo.agent.interrupt") {
     if (messageInputRef.current?.runKeyboardAction("dictation-cancel")) return;
     if (!isAgentRunning || !isConnected) return DECLINED;
     handleCancelAgent();
     return;
   }
 
-  if (invocation.actionId === "paseo/message-input.focus") {
+  if (invocation.actionId === "paseo.message-input.focus") {
     focusMessageInputForKeyboardAction();
     return;
   }
@@ -543,13 +543,13 @@ function resolveMessageInputPassthroughAction(
   actionId: string,
 ): MessageInputKeyboardActionKind | null {
   switch (actionId) {
-    case "paseo/message-input.dictation-confirm":
+    case "paseo.message-input.dictation-confirm":
       return "dictation-confirm";
-    case "paseo/message-input.dictation-toggle":
+    case "paseo.message-input.dictation-toggle":
       return "dictation-toggle";
-    case "paseo/message-input.voice-toggle":
+    case "paseo.message-input.voice-toggle":
       return "voice-toggle";
-    case "paseo/message-input.voice-mute-toggle":
+    case "paseo.message-input.voice-mute-toggle":
       return "voice-mute-toggle";
     default:
       return null;
@@ -1106,8 +1106,8 @@ function ComposerContentImpl({
   toastErrorRef.current = toast.error;
   const lastDockHeightRef = useRef<number | null>(null);
   const voice = useVoiceOptional();
-  const voiceToggleKeys = useShortcutKeys("paseo/message-input.voice-toggle");
-  const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
+  const voiceToggleKeys = useShortcutKeys("paseo.message-input.voice-toggle");
+  const agentInterruptKeys = useShortcutKeys("paseo.agent.interrupt");
   const isDictationReady = useIsDictationReady({
     serverId,
   });

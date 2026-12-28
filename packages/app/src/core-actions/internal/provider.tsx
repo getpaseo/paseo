@@ -71,7 +71,7 @@ function registerCore(runs: RunsSlot, orderOwners?: OrderOwners): CoreRegistries
 }
 
 /**
- * The app's registries with every `paseo/*` action and default binding, for
+ * The app's registries with every `paseo.*` action and default binding, for
  * code that runs outside `CoreActionsProvider`. A core action with no entry in
  * `runs` and no mounted handler is declined.
  */
@@ -81,7 +81,7 @@ export function createCoreRegistries(runs: Partial<AppShellRuns> = {}): CoreRegi
 
 /**
  * Creates the app's action and keybinding registries and registers every
- * `paseo/*` action and default shortcut, so Settings and badges see them
+ * `paseo.*` action and default shortcut, so Settings and badges see them
  * before any surface mounts. Mount it once, at the app root. `orderOwners`
  * picks which owner's `run` an action with several owners tries first.
  */

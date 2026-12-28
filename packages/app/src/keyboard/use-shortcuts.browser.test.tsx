@@ -14,8 +14,8 @@ import {
 } from "./index";
 import { useKeyboardShortcuts } from "./use-shortcuts";
 
-const CHORD_ACTION = "plugin-demo/chord.run";
-const UNRELATED_ACTION = "plugin-demo/unrelated.run";
+const CHORD_ACTION = "demo.chord.run";
+const UNRELATED_ACTION = "demo.unrelated.run";
 
 let chordRuns = 0;
 
