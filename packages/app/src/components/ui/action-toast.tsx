@@ -5,33 +5,33 @@ import { Button } from "@/components/ui/button";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
 
-export interface ActionUndoToastProps {
+export interface ActionToastProps {
   message: string;
-  undoLabel: string;
+  actionLabel: string;
   shortcutActionId?: string | null;
-  undoTestID?: string;
-  onUndo: () => void;
+  actionTestID?: string;
+  onAction: () => void;
 }
 
-/** Shared toast row with an inline Undo button and optional keyboard shortcut hint. */
-export function ActionUndoToast({
+/** Shared toast row with one inline button and an optional keyboard shortcut hint. */
+export function ActionToast({
   message,
-  undoLabel,
+  actionLabel,
   shortcutActionId = null,
-  undoTestID,
-  onUndo,
-}: ActionUndoToastProps) {
-  const undoKeys = useShortcutKeys(shortcutActionId);
-  const undoShortcut = useMemo(
-    () => (undoKeys ? <Shortcut chord={undoKeys} style={styles.shortcut} /> : null),
-    [undoKeys],
+  actionTestID,
+  onAction,
+}: ActionToastProps) {
+  const shortcutKeys = useShortcutKeys(shortcutActionId);
+  const shortcut = useMemo(
+    () => (shortcutKeys ? <Shortcut chord={shortcutKeys} style={styles.shortcut} /> : null),
+    [shortcutKeys],
   );
 
   return (
     <View style={styles.row}>
       <Text style={styles.message}>{message}</Text>
-      <Button size="sm" onPress={onUndo} testID={undoTestID} trailing={undoShortcut}>
-        {undoLabel}
+      <Button size="sm" onPress={onAction} testID={actionTestID} trailing={shortcut}>
+        {actionLabel}
       </Button>
     </View>
   );

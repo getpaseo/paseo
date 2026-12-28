@@ -1,4 +1,5 @@
 import type { ActionContext } from "@/actions";
+import { GIT_COMMANDS } from "@/git/commands";
 
 interface CoreActionDefinition {
   id: string;
@@ -38,6 +39,9 @@ export const CORE_ACTIONS: readonly CoreActionDefinition[] = [
   { id: "paseo.workspace.rename", title: "Rename workspace", context: "workspace" },
   { id: "paseo.workspace.setup.show", title: "Show setup", context: "workspace" },
   { id: "paseo.workspace.focus.toggle", title: "Toggle focus mode", context: "workspace" },
+
+  // Git, on the workspace's checkout
+  ...GIT_COMMANDS.map(({ id, title }) => ({ id, title, context: "workspace" as const })),
 
   // Tabs
   { id: "paseo.workspace.tab.menu.open", title: "New tab", context: "workspace" },
