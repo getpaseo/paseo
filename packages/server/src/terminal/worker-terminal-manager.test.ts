@@ -619,6 +619,54 @@ it("refreshes cached terminal title after worker title changes", async () => {
   expect(session.getTitle()).toBe("Build Output");
 });
 
+it.skipIf(isPlatform("win32"))(
+  "propagates OSC 7501 activity transitions from a real worker PTY",
+  async () => {
+    const cwd = createTrackedTempDir("worker-terminal-manager-osc7501-");
+    const gatePath = join(cwd, "osc7501-gate");
+    manager = await startRealWorkerManager();
+    const session = trackTerminal(
+      await manager.createTerminal({
+        workspaceId: "ws-test",
+        cwd,
+        env: { PASEO_OSC7501_GATE: gatePath },
+        ...nodeTerminalCommand(`
+          const fs = require("node:fs");
+          const gatePath = process.env.PASEO_OSC7501_GATE;
+          const gate = setInterval(() => {
+            if (!gatePath || !fs.existsSync(gatePath)) return;
+            clearInterval(gate);
+            process.stdout.write("\\u001b]7501;state=working:app=test\\u001b\\\\");
+            process.stdout.write("\\u001b]7501;state=blocked:kind=permission:app=test\\u001b\\\\");
+            process.stdout.write("\\u001b]7501;state=done:app=test\\u001b\\\\");
+            process.stdout.write("\\u001b]7501;state=clear\\u001b\\\\");
+          }, 10);
+          setInterval(() => {}, 1000);
+        `),
+      }),
+    );
+
+    const transitions: Array<{ state: string | null; attentionReason: string | null }> = [];
+    session.onActivityChange(({ activity }) => {
+      transitions.push({
+        state: activity?.state ?? null,
+        attentionReason: activity?.attentionReason ?? null,
+      });
+    });
+
+    writeFileSync(gatePath, "go");
+    await waitForCondition(() => transitions.length >= 4, 10000);
+
+    expect(transitions.slice(0, 4)).toEqual([
+      { state: "working", attentionReason: null },
+      { state: "idle", attentionReason: "needs_input" },
+      { state: "idle", attentionReason: "finished" },
+      { state: null, attentionReason: null },
+    ]);
+    expect(session.getActivity()).toBeNull();
+  },
+);
+
 it("acknowledges a terminal rename only after the worker confirms it", async () => {
   const worker = new FakeTerminalWorker();
   manager = createWorkerTerminalManager({ worker });

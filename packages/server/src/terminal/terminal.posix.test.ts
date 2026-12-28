@@ -1482,4 +1482,124 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       session.send({ type: "input", data: "echo test\r" });
     });
   });
+
+  describe("OSC 7501 program status", () => {
+    it("answers OSC 7501;? over the real PTY and emits activity transitions", async () => {
+      const helper = writeHelper(
+        "osc-7501-pty-",
+        `process.stdin.setRawMode(true);
+process.stdin.resume();
+let buf = "";
+const timer = setTimeout(() => {
+  process.stdout.write("OSC7501_TIMEOUT\\n");
+  process.exit(2);
+}, 4000);
+process.stdin.on("data", (chunk) => {
+  buf += chunk.toString("binary");
+  const expected = "\\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\\x1b\\\\";
+  if (!buf.includes(expected)) return;
+  clearTimeout(timer);
+  process.stdout.write(
+    "OSC7501_QUERY_OK\\n" +
+      "\\x1b]7501;state=working:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=blocked:kind=permission:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=done:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=idle:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=clear\\x1b\\\\"
+  );
+  setTimeout(() => process.exit(0), 100);
+});
+process.stdout.write("\\x1b]7501;?\\x1b\\\\");
+`,
+      );
+
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          command: process.execPath,
+          args: [helper],
+        }),
+      );
+
+      const transitions: Array<{
+        state: string | null;
+        attentionReason: string | null;
+      }> = [];
+      session.onActivityChange(({ activity }) => {
+        transitions.push({
+          state: activity?.state ?? null,
+          attentionReason: activity?.attentionReason ?? null,
+        });
+      });
+
+      await waitForOutputLine(session, "OSC7501_QUERY_OK");
+      await waitForState(session, () => transitions.length >= 4);
+
+      expect(transitions.slice(0, 4)).toEqual([
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "needs_input" },
+        { state: "idle", attentionReason: "finished" },
+        { state: null, attentionReason: null },
+      ]);
+    });
+
+    it("clears stuck OSC 7501 working on 633;D / 633;A and ignores 133;A during 633;C", async () => {
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          command: process.execPath,
+          args: [
+            "-e",
+            `process.stdout.write("\\x1b]633;C\\x07\\x1b]7501;state=working\\x1b\\\\\\x1b]133;A\\x07");
+setTimeout(() => process.stdout.write("AFTER_133A\\n"), 50);
+setTimeout(() => process.stdout.write("\\x1b]633;D;137\\x07\\x1b]633;A\\x07CLEARED\\n"), 150);
+setTimeout(() => process.exit(0), 400);`,
+          ],
+        }),
+      );
+
+      await waitForOutputLine(session, "AFTER_133A");
+      expect(session.getActivity()).toMatchObject({ state: "working" });
+
+      await waitForOutputLine(session, "CLEARED");
+      expect(session.getActivity()).toBeNull();
+    });
+
+    it("suppresses a false finished mark when Ctrl-C precedes idle", async () => {
+      const helper = writeHelper(
+        "osc-7501-interrupt-",
+        `process.stdin.setRawMode(true);
+process.stdin.resume();
+process.stdout.write("\\x1b]7501;state=working\\x1b\\\\WORKING_READY\\n");
+process.stdin.on("data", (chunk) => {
+  if (chunk.includes(3)) {
+    process.stdout.write("\\x1b]7501;state=idle\\x1b\\\\INTERRUPTED_IDLE\\n");
+    setTimeout(() => process.exit(0), 100);
+  }
+});
+`,
+      );
+
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          command: process.execPath,
+          args: [helper],
+        }),
+      );
+
+      await waitForOutputLine(session, "WORKING_READY");
+      expect(session.getActivity()).toMatchObject({ state: "working" });
+
+      session.send({ type: "input", data: "\x03" });
+      await waitForOutputLine(session, "INTERRUPTED_IDLE");
+      await waitForState(session, () => session.getActivity()?.state === "idle");
+
+      expect(session.getActivity()).toMatchObject({ state: "idle" });
+      expect(session.getActivity()?.attentionReason).toBeUndefined();
+    });
+  });
 });
