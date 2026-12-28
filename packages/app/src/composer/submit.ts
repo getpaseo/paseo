@@ -55,6 +55,7 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
   getDraftRevision: () => number;
+  retainErrorOnQueue?: boolean;
   setSendError: (message: string | null, clientMessageId?: string) => void;
   setIsProcessing: (isProcessing: boolean) => void;
   onSubmitError?: (error: unknown) => void;
@@ -97,7 +98,7 @@ export async function submitAgentInput<TAttachment>(
       input.setAttachments([]);
     }
     const submittedRevision = shouldClearOnSubmit ? input.getDraftRevision() : null;
-    input.setSendError(null);
+    if (!shouldQueue || !input.retainErrorOnQueue) input.setSendError(null);
     input.setIsProcessing(true);
 
     try {
@@ -114,13 +115,7 @@ export async function submitAgentInput<TAttachment>(
         input.setUserInput(trimmedMessage);
         input.setAttachments(attachments);
       }
-      if (!(error instanceof SubmitErrorShownByCaller)) {
-        if (error instanceof ComposerMessageSubmissionError) {
-          input.setSendError(describeSendError(error.cause, error.message), error.clientMessageId);
-        } else {
-          input.setSendError(describeSendError(error, input.failedToSendMessage));
-        }
-      }
+      showSubmitError(input, error);
       input.setIsProcessing(false);
       return "failed";
     }
@@ -136,6 +131,19 @@ export async function submitAgentInput<TAttachment>(
  * composer restores the draft and keeps no copy of the message.
  */
 export class SubmitErrorShownByCaller extends Error {}
+
+function showSubmitError<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+  error: unknown,
+): void {
+  if (!(error instanceof SubmitErrorShownByCaller)) {
+    if (error instanceof ComposerMessageSubmissionError) {
+      input.setSendError(describeSendError(error.cause, error.message), error.clientMessageId);
+    } else {
+      input.setSendError(describeSendError(error, input.failedToSendMessage));
+    }
+  }
+}
 
 function describeSendError(error: unknown, fallback?: string): string {
   if (isDaemonConnectionLostError(error)) {

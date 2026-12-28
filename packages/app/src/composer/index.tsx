@@ -1789,6 +1789,7 @@ function ComposerContentImpl({
         setAttachments: (nextAttachments) => {
           setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
         },
+        retainErrorOnQueue: Boolean(sendError?.clientMessageId),
         setSendError,
         setIsProcessing,
         onSubmitError: (error) => {
@@ -1815,6 +1816,7 @@ function ComposerContentImpl({
       replaceUserInput,
       setIsProcessing,
       setSendError,
+      sendError?.clientMessageId,
       stagedSwitch,
       submitBehavior,
       submitMessage,
