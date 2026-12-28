@@ -30,6 +30,7 @@ type DaemonConnectionStore = Pick<
   | "upsertConnectionFromListen"
   | "getDesktopManagedConnectionId"
   | "setDesktopManagedConnectionId"
+  | "probeNowIfUnconnected"
 >;
 
 export interface DaemonStartServiceDeps {
@@ -57,7 +58,10 @@ export async function upsertDesktopDaemonConnection(
         existing.preferredConnectionId === connection.id &&
         existing.connections.some((c) => c.id === connection.id);
       if (alreadyPreferred) {
+        // Nothing to save, so nothing else would probe. Not awaited: a slow route on the same host
+        // must not hold the startup UI.
         await store.setDesktopManagedConnectionId(serverId, connection.id);
+        void store.probeNowIfUnconnected(serverId);
         return { ok: true };
       }
     } else {
@@ -69,6 +73,9 @@ export async function upsertDesktopDaemonConnection(
           (candidate) => candidate.id === managedConnectionId,
         );
         if (!managedConnection || managedConnection.id === connection.id) {
+          // Nothing to save, so nothing else would probe. Not awaited: a slow route on the same host
+          // must not hold the startup UI.
+          void store.probeNowIfUnconnected(serverId);
           return { ok: true };
         }
         replaceConnectionId = managedConnection.id;
@@ -80,10 +87,16 @@ export async function upsertDesktopDaemonConnection(
           (candidate) => candidate.id === existing.preferredConnectionId,
         );
         if (!preferred || !isLoopbackDirectConnection(preferred)) {
+          // Nothing to save, so nothing else would probe. Not awaited: a slow route on the same host
+          // must not hold the startup UI.
+          void store.probeNowIfUnconnected(serverId);
           return { ok: true };
         }
         if (preferred.id === connection.id) {
           await store.setDesktopManagedConnectionId(serverId, connection.id);
+          // Nothing to save, so nothing else would probe. Not awaited: a slow route on the same host
+          // must not hold the startup UI.
+          void store.probeNowIfUnconnected(serverId);
           return { ok: true };
         }
         replaceConnectionId = preferred.id;

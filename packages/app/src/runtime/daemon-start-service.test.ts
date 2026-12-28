@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { DaemonStartService, upsertDesktopDaemonConnection } from "./daemon-start-service";
+import {
+  DaemonStartService,
+  upsertDesktopDaemonConnection,
+  type DaemonStartServiceDeps,
+} from "./daemon-start-service";
 import { HostRuntimeStore } from "./host-runtime";
 import type { DesktopDaemonStatus } from "@/desktop/daemon/desktop-daemon";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -14,13 +18,7 @@ interface RecordedUpsert {
 }
 
 function createFakeStore(hosts: HostProfile[] = []): {
-  store: Pick<
-    HostRuntimeStore,
-    | "getHosts"
-    | "upsertConnectionFromListen"
-    | "getDesktopManagedConnectionId"
-    | "setDesktopManagedConnectionId"
-  >;
+  store: DaemonStartServiceDeps["store"];
   upserts: RecordedUpsert[];
 } {
   const upserts: RecordedUpsert[] = [];
@@ -32,6 +30,7 @@ function createFakeStore(hosts: HostProfile[] = []): {
     setDesktopManagedConnectionId: async (serverId: string, connectionId: string) => {
       managedConnectionIds.set(serverId, connectionId);
     },
+    probeNowIfUnconnected: async () => {},
     upsertConnectionFromListen: async (input: RecordedUpsert) => {
       upserts.push(input);
       return {} as Awaited<ReturnType<HostRuntimeStore["upsertConnectionFromListen"]>>;

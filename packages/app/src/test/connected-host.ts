@@ -4,6 +4,7 @@ import { expect, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { HostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { releasable } from "@/test/releasable";
 
 // For component tests that need a host runtime online with a fake client.
 
@@ -16,7 +17,7 @@ function observe<T>(subscriptionId: string, snapshot: T) {
     subscriptionId,
     ready: Promise.resolve({ subscriptionId, ...snapshot }),
     subscribe: () => noop,
-    release: async () => {},
+    ...releasable(),
   });
 }
 
@@ -35,6 +36,14 @@ export function createHostConnection() {
     },
     disconnect() {
       state = { status: "disconnected", reason: "offline" };
+      for (const listener of listeners) listener(state);
+    },
+    connecting(attempt = 1) {
+      state = { status: "connecting", attempt };
+      for (const listener of listeners) listener(state);
+    },
+    reconnect() {
+      state = { status: "connected" };
       for (const listener of listeners) listener(state);
     },
   };
@@ -90,6 +99,9 @@ export function createConnectedHostClient(input: {
     observeWorkspaces: observe("workspaces", workspaces),
     observeAgents: observe("agents", agents),
   } satisfies Partial<DaemonClient>;
+  Object.defineProperty(client, "isConnected", {
+    get: () => connection.getState().status === "connected",
+  });
   return Object.assign(client, emptyHost, input.answers);
 }
 

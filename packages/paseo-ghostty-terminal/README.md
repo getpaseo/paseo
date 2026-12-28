@@ -8,7 +8,8 @@ Native terminal views over the official, unpatched `libghostty-vt`.
 | `desktop`                 | The GPUI host, which the GPUI app autolinks                         |
 | `src`                     | The JavaScript bindings                                             |
 
-The GPUI app links the host. No screen uses it yet.
+The GPUI app's terminal pane draws with it, through
+[`terminal-emulator.gpui.tsx`](../app/src/components/terminal-emulator.gpui.tsx).
 
 ## Engine
 
@@ -19,6 +20,8 @@ let mut terminal = Terminal::new(TerminalOptions {
     character_widths: CharacterWidths::Graphemes,
     scrollback_lines: 10_000,
     palette: Palette::default(),
+    cursor_style: CursorStyle::Block,
+    cursor_blink: false,
 })?;
 
 terminal.write(pty_output);
@@ -42,8 +45,10 @@ the program has set.
 | Pasted text     | `Terminal::encode_paste`                                 |
 | A focus change  | `Terminal::encode_focus`                                 |
 | A find query    | `Terminal::search`, then paint `SearchResults::viewport` |
+| More history    | `Search::advance` until it returns false                 |
 | A pointer drag  | `Terminal::selection`, then paint `Row::selection`       |
 | A copy shortcut | `Terminal::selection`, then `Selection::text`            |
+| A hovered cell  | `Terminal::logical_line`                                 |
 
 ## GPUI host
 
@@ -57,11 +62,78 @@ the program has set.
   screen.
 - `fontFamily` takes a CSS font list. The first installed family sets the cell size and the others
   are its fallbacks. Unset, the view uses 13 px Menlo on macOS and DejaVu Sans Mono elsewhere.
-- The view takes keyboard focus to draw its cursor. It handles no keys, pointer or wheel, and does
-  not report its cell size.
+- The view reports the grid that fits it through `onTerminalResize`. It does not resize the
+  session; the caller does.
+- Keys, pasted text, mouse and wheel reports and focus reports come out of `onTerminalInput`,
+  encoded for the modes the program has set. Input crosses as UTF-8, so a mouse report in the legacy
+  encoding is dropped past column 95. SGR reports (`?1006h`) have no limit.
+- `onTerminalSelectionChange` says when something becomes selected or nothing is any more.
+  `getSelection` returns the text.
+
+### Keys and wheel
+
+- The view claims the keys it sends to the program, so React never sees them. The app's shortcuts
+  have to be in `appShortcuts` up front, because React cannot claim a key back.
+- Without the Kitty keyboard protocol, Ctrl+[ and Ctrl- or Shift-Enter send the bytes Paseo's web
+  terminal sends rather than Ghostty's CSI u.
+- The wheel scrolls the history on the normal screen, goes to the program when it tracks the mouse,
+  and becomes arrow keys on the alternate screen. Shift keeps it from the program.
+
+### Find
+
+- `search` starts a search or moves through its matches and `clearSearch` ends it. `onSearchResult`
+  reports how many there are, which is current counting from the oldest, and where that one ends on
+  screen.
+- A searched session has a thread of its own. It holds the session's lock for one bounded step of
+  the history at a time, and after output it looks again at most every 50 ms.
+- While something matches, output leaves the rows in view where they are, at the bottom too.
+- Matches are outlined in the theme's yellow. The current one is outlined in blue and selected.
+
+### Input methods and dead keys
+
+- What an input method is composing is underlined over the cells from the cursor, and sent only when
+  committed. Blur, hiding the view and `clear` drop it.
+- While composing, keys without Ctrl or Command are the input method's.
+- On macOS the keys that type a character are left to AppKit, which composes dead keys. A held key
+  repeats instead of offering accents.
+- Option is Alt on macOS, except on the keys the layout makes dead keys (Option+E, `` ` ``, I, U and
+  N on a US layout). Those compose.
+- GPUI cannot discard a composition the system holds, so one dropped here can still be committed to
+  the terminal that has the keyboard next.
+- On macOS with Caps Lock on, the repeats of a held key are lower case.
+- On Linux, a dead key followed by a key that does not compose with it, Backspace and Escape included,
+  sends the accent and then the key.
+
+### Pointer and selection
+
+- A program that tracks the mouse gets presses, drags, releases and motion. Shift takes the pointer
+  back, and so does Option on macOS.
+- Otherwise a drag selects characters, a double click a word and a triple click a line. Shift and a
+  click extends from the last press, and a drag past the top or bottom scrolls.
+- Typing, pasting, clicking once or a press that goes to the program clears the selection.
+- A right click, or Control and a click on macOS, opens Copy, Paste and Select All, unless the press
+  went to the program.
+
+### Links
+
+The view knows cells and the app knows what a link is.
+
+1. The pointer comes to a line. `onTerminalLinkLine` gives the line an id, its text with wrapped rows
+   joined, and the OSC 8 links in it. Offsets are in UTF-16 code units.
+2. The app answers with `setLinks`: a start and an end for each link in that text. It can answer
+   again, for links that take longer to find.
+3. The view underlines the link under the pointer and shows a pointing hand. A left click on it sends
+   `onTerminalLinkActivate`, with `side` set when Command, or Control outside macOS, was held.
+
+- An answer for a line that is no longer under the pointer, or whose text has changed, is ignored.
+- A drag selects instead. A program that tracks the mouse also gets the click.
+- A wrapped line is followed about 2,048 cells up and down from the pointer's row.
 
 ### Painting
 
+- The selection is a tint between the cell backgrounds and the glyphs. A theme that recolors
+  selected text draws the row a second time in that color and clips each to its side of the edge,
+  so no glyph moves when the selection does. Splitting the text runs at the edge would reshape them.
 - While a program is inside synchronized output (DEC 2026), a view shows the screen as it was when
   that frame began, for up to a second. The library reports each hold as it starts, so a finished
   frame is not lost when the next one begins before a repaint.
@@ -123,6 +195,6 @@ than reading a wrong offset.
 - Kitty graphics are disabled.
 - Option is Alt on macOS. When Option typed a symbol, the host lists Alt in
   `KeyEvent::consumed_mods`.
-- Search ignores the case of ASCII letters only.
+- Search ignores the case of ASCII letters only, and has no regular expression or case options.
 - Selecting a match, or a drag past the top or bottom edge, scrolls the viewport.
 - A highlighted range takes in a cell when the cell's first column is inside it.

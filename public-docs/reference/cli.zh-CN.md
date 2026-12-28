@@ -440,17 +440,17 @@ paseo ~/dev/my-app
 :::entry[`paseo daemon <start|run|stop|status|restart|reload|pair|config|set-password>` — 管理 Daemon {#paseo-daemon}]
 控制本地与远程 Paseo daemon。顶层别名包括 `paseo start`、`paseo status`、`paseo restart`、`paseo reload` 和 `paseo pair`（顶层 `paseo run` 与 `paseo stop` 仍为 Agent 操作）。
 
-| 子命令                                  | 作用域             | 参数与行为                                                                                                                                                                                                                |
-| --------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `paseo daemon start`                    | 仅本地（`--home`） | 根据 `config.json` 在后台启动受管 daemon。忽略继承的 daemon 配置环境变量覆盖（如 `PORT`、`PASEO_LISTEN`、中继、语音和 Web UI）。`--timeout <seconds>` 设置就绪超时（默认 `600`）。                                        |
-| `paseo daemon run`                      | 仅本地（`--home`） | 在前台运行部署模式的 daemon，接受 `PASEO_LISTEN`、`PASEO_RELAY_ENABLED` 等环境变量覆盖。若已有活跃 supervisor，返回 `already_running`。                                                                                   |
-| `paseo daemon stop`                     | 本地或 `--host`    | 停止 daemon。`--timeout <seconds>`（默认 `15`）、`--force`（仅本地 `--home`，允许强制清理进程树，不可与 `--keep-terminals` 组合）、`--keep-terminals`（保留终端供下次启动接管）、`--kill-timeout <seconds>`（默认 `3`）。 |
-| `paseo daemon status`                   | 本地或 `--host`    | 报告本地 supervisor 状态、已发布端点、配置监听地址及 RPC 可达性。                                                                                                                                                         |
-| `paseo daemon restart`                  | 本地或 `--host`    | 请求现有 supervisor 重启 worker 进程并保留原启动参数。`--timeout <seconds>`（默认 `600`）、`--kill-terminals`（重启时关闭所有终端而非保留）。                                                                             |
-| `paseo daemon reload`                   | 本地或 `--host`    | 校验并热加载运行时安全的 `config.json` 变更，不重启 daemon。报告 `appliedPaths`、`restartRequiredPaths` 与 `overrideControlledPaths`。                                                                                    |
-| `paseo daemon pair`                     | 本地或 `--host`    | 打印配对二维码、链接与中继连接 URI。中继关闭时返回 `RELAY_DISABLED`，除非传入 `--relay`。                                                                                                                                 |
-| `paseo daemon config <get\|set\|unset>` | 仅本地（`--home`） | 读写 `config.json` 并在 daemon 运行时自动重载：`get [path]`、`set <path> <value>`（`--string` 按字面字符串写入）、`unset <path>`。`get` 会脱敏敏感字段。                                                                  |
-| `paseo daemon set-password`             | 仅本地（`--home`） | 交互式设置或更改 daemon 密码；传入 `--remove` 移除密码。                                                                                                                                                                  |
+| 子命令                                  | 作用域             | 参数与行为                                                                                                                                                                                                                                                                                  |
+| --------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo daemon start`                    | 仅本地（`--home`） | 根据 `config.json` 在后台启动受管 daemon。忽略继承的 daemon 配置环境变量覆盖（如 `PORT`、`PASEO_LISTEN`、中继、语音和 Web UI）。`--timeout <seconds>` 设置就绪超时（默认 `600`）。                                                                                                          |
+| `paseo daemon run`                      | 仅本地（`--home`） | 在前台运行部署模式的 daemon，接受 `PASEO_LISTEN`、`PASEO_RELAY_ENABLED` 等环境变量覆盖。若已有活跃 supervisor，返回 `already_running`。                                                                                                                                                     |
+| `paseo daemon stop`                     | 本地或 `--host`    | 停止 daemon。`--timeout <seconds>`（默认 `15`）、`--force`（仅本地 `--home`，允许强制清理进程树，不可与 `--keep-terminals` 组合）、`--keep-terminals`（保留终端供下次启动接管）、`--kill-timeout <seconds>`（默认 `3`）。                                                                   |
+| `paseo daemon status`                   | 本地或 `--host`    | 报告本地 supervisor 状态、已发布端点、配置监听地址、RPC 可达性及中继的实时连接状态。                                                                                                                                                                                                        |
+| `paseo daemon restart`                  | 本地或 `--host`    | 请求现有 supervisor 重启 worker 进程并保留原启动参数。`--timeout <seconds>`（默认 `600`）、`--kill-terminals`（重启时关闭所有终端而非保留）。                                                                                                                                               |
+| `paseo daemon reload`                   | 本地或 `--host`    | 校验并热加载运行时安全的 `config.json` 变更，不重启 daemon。报告 `appliedPaths`、`restartRequiredPaths` 与 `overrideControlledPaths`。                                                                                                                                                      |
+| `paseo daemon pair`                     | 本地或 `--host`    | 打印配对二维码、链接与中继连接 URI。中继关闭时返回 `RELAY_DISABLED`，除非传入 `--relay`。                                                                                                                                                                                                   |
+| `paseo daemon config <get\|set\|unset>` | 仅本地（`--home`） | 读写 `config.json` 并在 daemon 运行时自动重载：`get [path]`、`set <path> <value>`（`--string` 按字面字符串写入）、`unset <path>`。`get` 会脱敏敏感字段。中继地址保存为 `host:port`；运行中的 daemon 从环境变量读取的[中继设置](/docs/server/remote-access#use-your-own-relay)会被拒绝修改。 |
+| `paseo daemon set-password`             | 仅本地（`--home`） | 交互式设置或更改主机密码；传入 `--remove` 移除密码。访问控制保持原状。                                                                                                                                                                                                                      |
 
 ```bash
 paseo daemon config set daemon.listen 127.0.0.1:6799 --home ~/paseo-test
@@ -488,18 +488,18 @@ paseo host rm hst_123
 
 :::
 
-:::entry[`paseo access <status|enable|disable|require-relay-invites|invite|ls|revoke>` — 管理 Daemon 访问控制 {#paseo-access}]
-开启或关闭访问控制，并管理账号、已配对设备和一次性邀请。既支持连接运行中的 daemon，也支持在本地 daemon 停止时直接操作 `paseo.db`。
+:::entry[`paseo access <status|enable|disable|require-relay-invites|invite|ls|revoke>` — 管理访问控制 {#paseo-access}]
+开启或关闭访问控制，并管理账号、已登录设备和一次性邀请。既支持连接运行中的 daemon，也支持在本地 daemon 停止时直接操作 `paseo.db`。
 
 | 子命令                               | 参数与行为                                                                                                                                                                                  |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `paseo access status`                | 显示访问控制是否开启、中继是否要求邀请，以及你当前的账号身份。                                                                                                                              |
-| `paseo access enable`                | 要求已配对设备、邀请或 daemon 密码。同时要求中继连接提供邀请。                                                                                                                              |
-| `paseo access disable`               | 允许直接网络客户端无需配对即可连接。设置了 daemon 密码时会失败。                                                                                                                            |
-| `paseo access require-relay-invites` | 要求中继连接提供邀请，直连保持开放。无法撤销。                                                                                                                                              |
+| `paseo access status`                | 显示访问控制是否开启、仅限邀请的中继是否开启，以及你当前的账号身份。                                                                                                                        |
+| `paseo access enable`                | 要求所有远程路由使用已保存的登录、邀请或主机密码。同时开启仅限邀请的中继。                                                                                                                  |
+| `paseo access disable`               | 允许直接连接无需登录。仅限邀请的中继保持开启；如果设置了主机密码，仍需要密码。                                                                                                              |
+| `paseo access require-relay-invites` | 开启仅限邀请的中继，直连保持原状。无法撤销。                                                                                                                                                |
 | `paseo access invite`                | 创建一次性邀请。`--account <name>` 邀请新成员；`--add-device <accountId>` 为已有账号添加设备；`--role <collaborator\|owner>`（默认 `collaborator`）；`--expires <duration>`（默认 `24h`）。 |
-| `paseo access ls`                    | 列出账号、已配对设备和待接受邀请。                                                                                                                                                          |
-| `paseo access revoke <id>`           | 吊销账号（`acc_`）、设备（`cred_`）或邀请（`inv_`），并立即断开对应活跃会话。                                                                                                               |
+| `paseo access ls`                    | 列出账号（角色为 `owner`、`collaborator` 或 `service`）、已登录设备和待使用邀请。                                                                                                           |
+| `paseo access revoke <id>`           | 移除账号（`acc_`）、登出设备（`cred_`）或撤销邀请（`inv_`），并立即断开对应活跃会话。                                                                                                       |
 
 ```bash
 paseo access enable
@@ -566,23 +566,24 @@ paseo usage inspect claude:default --json
 :::entry[`paseo plugin <init|ls|logs|install|update|reload|enable|disable|require|unrequire|remove>` — 管理插件 {#paseo-plugin}]
 在 daemon 上脚手架创建并管理受信任、非沙盒运行的插件。`install` 的别名为 `add`。
 
-| 子命令                          | 参数与行为                                                                                                                                                                                                               |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `paseo plugin init <directory>` | 创建可类型检查的本地插件模板。`--id <id>` 设置清单 ID（默认目录名）；`--server-only` 仅生成服务端插件，不包含客户端 UI 和 React 依赖。                                                                                   |
-| `paseo plugin ls [id]`          | 列出已配置插件（或按 ID 查看单个插件），不访问远端源。                                                                                                                                                                   |
-| `paseo plugin logs <id>`        | 显示插件最近的 daemon 侧 stdout 与 stderr 日志。                                                                                                                                                                         |
-| `paseo plugin install <source>` | 别名 `add`。信任并从插件仓库（`owner/slug`）、本地目录（`./plugin`）、Git（`git:owner/repo` 或 URL，可加 `:subdir`）或 `npm:` 安装。`--id <id>` 覆盖运行时 ID；`--ref <ref>` 指定 Git 引用；`--path <path>` 指定子目录。 |
-| `paseo plugin update [id]`      | 检查并应用更新。`--all` 检查所有插件；`--check` 仅展示可用更新；`--yes` 跳过确认直接应用；`--ref <ref>` 应用指定 Git 引用；`--version <version>` 应用指定 npm 版本、标签或范围。                                         |
-| `paseo plugin reload <id>`      | 停止并重启插件，排队等待未完成的插件操作。                                                                                                                                                                               |
-| `paseo plugin enable <id>`      | 启用已禁用的插件。                                                                                                                                                                                                       |
-| `paseo plugin disable <id>`     | 禁用插件，但保留配置。                                                                                                                                                                                                   |
-| `paseo plugin require <id>`     | 将插件标记为 daemon 启动和运行所必需。daemon 停止时传入 `--offline` 可直接编辑本地 `config.json`。                                                                                                                       |
-| `paseo plugin unrequire <id>`   | 取消插件的必需标记。本地 daemon 停止时可传入 `--offline`。                                                                                                                                                               |
-| `paseo plugin remove <id>`      | 从 daemon 移除插件配置。                                                                                                                                                                                                 |
+| 子命令                          | 参数与行为                                                                                                                                                                                                                                                                                                     |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo plugin init <directory>` | 创建可类型检查的本地插件模板。`--id <id>` 设置清单 ID（默认目录名）；`--server-only` 仅生成服务端插件，不包含客户端 UI 和 React 依赖。                                                                                                                                                                         |
+| `paseo plugin ls [id]`          | 列出已配置插件（或按 ID 查看单个插件），不访问远端源。                                                                                                                                                                                                                                                         |
+| `paseo plugin logs <id>`        | 显示插件最近的 daemon 侧 stdout 与 stderr 日志。                                                                                                                                                                                                                                                               |
+| `paseo plugin install <source>` | 别名 `add`。信任并从插件仓库（`owner/slug`）、本地目录（`./plugin`）、Git（`git:owner/repo` 或 URL，可加 `:subdir`）或 `npm:` 安装。`--id <id>` 覆盖运行时 ID；`--ref <ref>` 指定 Git 引用；`--path <path>` 指定子目录。`--require` 同时将安装的插件设为[必需插件](/docs/reference/plugins#required-plugins)。 |
+| `paseo plugin update [id]`      | 检查并应用更新。`--all` 检查所有插件；`--check` 仅展示可用更新；`--yes` 跳过确认直接应用；`--ref <ref>` 应用指定 Git 引用；`--version <version>` 应用指定 npm 版本、标签或范围。                                                                                                                               |
+| `paseo plugin reload <id>`      | 停止并重启插件，排队等待未完成的插件操作。                                                                                                                                                                                                                                                                     |
+| `paseo plugin enable <id>`      | 启用已禁用的插件。                                                                                                                                                                                                                                                                                             |
+| `paseo plugin disable <id>`     | 禁用插件，但保留配置。                                                                                                                                                                                                                                                                                         |
+| `paseo plugin require <id>`     | 将插件标记为 daemon 启动和运行所必需。daemon 停止时传入 `--offline` 可直接编辑本地 `config.json`。                                                                                                                                                                                                             |
+| `paseo plugin unrequire <id>`   | 取消插件的必需标记。本地 daemon 停止时可传入 `--offline`。                                                                                                                                                                                                                                                     |
+| `paseo plugin remove <id>`      | 从 daemon 移除插件配置。                                                                                                                                                                                                                                                                                       |
 
 ```bash
 paseo plugin init ./my-plugin --server-only
 paseo plugin install owner/slug
+paseo plugin install owner/slug --require
 paseo plugin update --all --check
 paseo plugin require my-plugin --offline
 ```
@@ -616,8 +617,8 @@ paseo auth disconnect <source-id>
 
 :::
 
-:::entry[`paseo hooks <agent> <event>` — 上报终端 Agent 活动状态 {#paseo-hooks}]
-将终端 Agent 生命周期事件上报给 daemon，用于驱动终端活动状态指示。从环境变量读取 `PASEO_TERMINAL_ID`、`PASEO_ACTIVITY_TOKEN` 和 `PASEO_TERMINAL_ACTIVITY_URL`（以及可选的 stdin 事件 JSON）；当这些变量未设置时静默退出。
+:::entry[`paseo hooks [agent] [event]` — 已弃用的空操作 {#paseo-hooks}]
+作为静默以退出码 0 返回的空操作保留，避免未清理的旧 Agent 配置文件中的遗留钩子导致会话失败。终端 Agent 状态现已通过原生 OSC 7501 上报。
 
 ```bash
 paseo hooks claude stop

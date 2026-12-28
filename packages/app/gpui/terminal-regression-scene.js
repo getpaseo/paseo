@@ -7,6 +7,8 @@ const DARK = {
   foreground: 0xd4d4d4,
   background: 0x181b1a,
   cursor: 0xffa500,
+  selectionBackground: 0x33ffffff,
+  selectionForeground: 0xffffff,
   ansi: [
     0x2e3436, 0xcc0000, 0x4e9a06, 0xc4a000, 0x3465a4, 0x75507b, 0x06989a, 0xd3d7cf, 0x555753,
     0xef2929, 0x8ae234, 0xfce94f, 0x729fcf, 0xad7fa8, 0x34e2e2, 0xeeeeec,
@@ -17,6 +19,8 @@ const LIGHT = {
   foreground: 0x1f2328,
   background: 0xffffff,
   cursor: 0x0969da,
+  selectionBackground: 0x26000000,
+  selectionForeground: 0x1f2328,
   ansi: [
     0x24292f, 0xcf222e, 0x116329, 0x4d2d00, 0x0969da, 0x8250df, 0x1b7c83, 0x6e7781, 0x57606a,
     0xa40e26, 0x1a7f37, 0x633c01, 0x218bff, 0xa475f9, 0x3192aa, 0x8c959f,
@@ -72,4 +76,35 @@ const LINES = [
 
 const OUTPUT = `${CSI}?25l${LINES.join("\r\n")}`;
 
-module.exports = { CSI, DARK, LIGHT, LINES, OUTPUT, GRADIENT_CELLS, gradient };
+// A 20x5 terminal to search for "needle": one match in the scrollback, one after
+// wide characters, and one that wraps.
+const FIND_GRID = { cols: 20, rows: 5 };
+const FIND_OUTPUT = `${CSI}?25l${[
+  "needle up here",
+  ...Array.from({ length: 6 }, () => "-"),
+  "日本needle ok",
+  "plain",
+  "0123456789012345 needle",
+  "$ ",
+].join("\r\n")}`;
+
+// Each kind of link for a 24x4 terminal: a URL in the text, an OSC 8 link, a
+// file, and a URL that wraps onto a second row.
+const LINK_OUTPUT = `${CSI}?25l${[
+  "see https://paseo.sh now",
+  "\x1b]8;;https://docs.example\x1b\\the docs\x1b]8;;\x1b\\ at src/app.ts:3",
+  "https://example.com/a/long/path",
+].join("\r\n")}`;
+
+module.exports = {
+  CSI,
+  DARK,
+  LIGHT,
+  LINES,
+  OUTPUT,
+  GRADIENT_CELLS,
+  gradient,
+  FIND_GRID,
+  FIND_OUTPUT,
+  LINK_OUTPUT,
+};

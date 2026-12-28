@@ -99,6 +99,18 @@ function selectSubagentBuckets(
   ]);
 }
 
+function isVisiblePaseoSubagent(
+  agent: Agent,
+  serverId: string,
+  pendingArchiveIds?: ReadonlySet<string>,
+): boolean {
+  return (
+    !agent.archivedAt &&
+    !agent.background &&
+    !(pendingArchiveIds && pendingArchiveIds.has(`${serverId}:${agent.id}`))
+  );
+}
+
 function toSubagentRows(
   buckets: Array<[string, SubagentBucket]>,
   pendingArchiveIds: ReadonlySet<string>,
@@ -106,8 +118,7 @@ function toSubagentRows(
   const rows: SubagentRow[] = [];
   for (const [serverId, bucket] of buckets) {
     for (const agent of bucket?.values() ?? []) {
-      if (agent.archivedAt || agent.background || pendingArchiveIds.has(`${serverId}:${agent.id}`))
-        continue;
+      if (!isVisiblePaseoSubagent(agent, serverId, pendingArchiveIds)) continue;
       rows.push(toSubagentRow(agent));
     }
   }
@@ -160,6 +171,29 @@ export function createSubagentsForParentSelector(
   };
 }
 
+function isVisibleProviderSubagent(
+  state: ProviderSubagentStoreSnapshot,
+  key: string,
+  subagent: ProviderSubagentDescriptorPayload,
+  params: SelectSubagentsParams,
+  nestingSupported: boolean,
+): boolean {
+  if (
+    subagent.archivedAt != null ||
+    state.pendingArchivedIds.has(key) ||
+    state.hiddenFromTrack.has(key)
+  ) {
+    return false;
+  }
+  if (
+    nestingSupported &&
+    (subagent.parentSubagentId ?? null) !== (params.providerParentSubagentId ?? null)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function selectProviderSubagentsForParent(
   state: ProviderSubagentStoreSnapshot,
   params: SelectSubagentsParams,
@@ -172,17 +206,7 @@ export function selectProviderSubagentsForParent(
   const bucket = state.descriptors.get(parentPrefix(params.serverId, params.parentAgentId));
   if (!bucket) return EMPTY_PROVIDER_SUBAGENT_ROWS;
   for (const [key, subagent] of bucket) {
-    if (
-      subagent.archivedAt != null ||
-      state.pendingArchivedIds.has(key) ||
-      state.hiddenFromTrack.has(key)
-    ) {
-      continue;
-    }
-    if (
-      nestingSupported &&
-      (subagent.parentSubagentId ?? null) !== (params.providerParentSubagentId ?? null)
-    ) {
+    if (!isVisibleProviderSubagent(state, key, subagent, params, nestingSupported)) {
       continue;
     }
     rows.push({
@@ -202,7 +226,79 @@ export function selectProviderSubagentsForParent(
   return rows;
 }
 
-export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRow[] {
+const ignoreProviderSubagentRefreshError = () => undefined;
+
+/** Schedules one post-switch provider subagent list refresh for `parentAgentId`. */
+export function useRefreshProviderSubagents({
+  serverId,
+  parentAgentId,
+  enabled = true,
+}: {
+  serverId: string;
+  parentAgentId: string;
+  enabled?: boolean;
+}): void {
+  const client = useSessionStore((state) => {
+    if (!enabled) return null;
+    const session = state.sessions[serverId];
+    return session?.serverInfo?.features?.providerSubagents === true
+      ? (session.client ?? null)
+      : null;
+  });
+  const runAfterSwitch = useRunAfterWorkspaceSwitch();
+
+  useEffect(() => {
+    if (!enabled || !client) return;
+    return runAfterSwitch(() => {
+      void refreshProviderSubagents(client, serverId, parentAgentId).catch(
+        ignoreProviderSubagentRefreshError,
+      );
+    });
+  }, [client, enabled, parentAgentId, runAfterSwitch, serverId]);
+}
+
+/** Lightweight presence check sharing the exact visibility rules of `useSubagentsForParent`. */
+export function useHasSubagentsForParent(params: SelectSubagentsParams): boolean {
+  const { serverId, parentAgentId, providerParentSubagentId } = params;
+  const hasPaseo = useSessionStore((state) => {
+    if (providerParentSubagentId) return false;
+    const parent = { serverId, agentId: parentAgentId };
+    for (const [hostId, session] of Object.entries(state.sessions)) {
+      const bucket = selectSubagentBucket(session.agentIndex, parent);
+      if (!bucket) continue;
+      for (const agent of bucket.values()) {
+        if (isVisiblePaseoSubagent(agent, hostId)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+  const supported = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.providerSubagents === true,
+  );
+  const nestingSupported = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.providerSubagentNesting === true,
+  );
+  const hasProvider = useProviderSubagentStore((state) => {
+    if (!supported) return false;
+    if (providerParentSubagentId && !nestingSupported) return false;
+    const bucket = state.descriptors.get(parentPrefix(serverId, parentAgentId));
+    if (!bucket || bucket.size === 0) return false;
+    for (const [key, subagent] of bucket) {
+      if (isVisibleProviderSubagent(state, key, subagent, params, nestingSupported)) {
+        return true;
+      }
+    }
+    return false;
+  });
+  return hasPaseo || hasProvider;
+}
+
+export function useSubagentsForParent(
+  params: SelectSubagentsParams,
+  options: { refresh?: boolean } = {},
+): SubagentRow[] {
   const { serverId, parentAgentId } = params;
   const pendingArchiveIds = usePendingArchiveAgentKeys();
   const selectPaseoRows = useMemo(
@@ -222,18 +318,12 @@ export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRo
     (state) => selectProviderSubagentsForParent(state, params, supported, nestingSupported),
     equal,
   );
-  const client = useSessionStore((state) => state.sessions[params.serverId]?.client ?? null);
 
-  const runAfterSwitch = useRunAfterWorkspaceSwitch();
-
-  useEffect(() => {
-    if (!client || !supported) return;
-    return runAfterSwitch(() => {
-      void refreshProviderSubagents(client, params.serverId, params.parentAgentId).catch(
-        () => undefined,
-      );
-    });
-  }, [client, params.parentAgentId, params.serverId, supported, runAfterSwitch]);
+  useRefreshProviderSubagents({
+    serverId: params.serverId,
+    parentAgentId: params.parentAgentId,
+    enabled: options.refresh !== false,
+  });
 
   return useMemo(() => {
     if (params.providerParentSubagentId) return providerRows;

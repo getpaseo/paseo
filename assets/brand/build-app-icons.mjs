@@ -30,9 +30,10 @@ const brandMarkPath = path.join(brandDir, "marks/paseo-white.svg");
 
 const CANVAS = 1024;
 const MACOS_TILE_ON_CANVAS = 824 / CANVAS;
-// Windows and Linux have no icon grid, and a tile with the macOS margin looks small next to their
-// other icons.
-const WINDOWS_LINUX_TILE_ON_CANVAS = 928 / CANVAS;
+// Windows taskbar neighbours fill their slot, so a margin makes the tile look small there.
+const WINDOWS_TILE_ON_CANVAS = 1;
+// The GNOME and KDE HIGs expect an outer margin around app icons.
+const LINUX_TILE_ON_CANVAS = 928 / CANVAS;
 
 // Artwork is drawn in the brand mark's own 700-unit box, which the tile fills.
 const TILE = 700;
@@ -412,7 +413,8 @@ function desktopIcon(artwork, finish, tileOnCanvas) {
 }
 
 async function buildDesktopIcons() {
-  const production = desktopIcon(PRODUCTION, "flat", WINDOWS_LINUX_TILE_ON_CANVAS);
+  const linux = desktopIcon(PRODUCTION, "flat", LINUX_TILE_ON_CANVAS);
+  const windows = desktopIcon(PRODUCTION, "flat", WINDOWS_TILE_ON_CANVAS);
   const assets = "packages/desktop/assets";
 
   const pngFiles = [
@@ -423,12 +425,12 @@ async function buildDesktopIcons() {
     ["128x128@2x.png", 256],
   ];
   for (const [file, size] of pngFiles) {
-    write(`${assets}/${file}`, await production.png(size));
+    write(`${assets}/${file}`, await linux.png(size));
   }
 
   const icoEntries = [];
   for (const size of [32, 16, 24, 48, 64, 256]) {
-    icoEntries.push({ size, png: await production.png(size) });
+    icoEntries.push({ size, png: await windows.png(size) });
   }
   write(`${assets}/icon.ico`, encodeIco(icoEntries));
   write(

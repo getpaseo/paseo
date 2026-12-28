@@ -14,6 +14,11 @@ import {
 import { withOutput, toCommandError, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-target.js";
+import type { DaemonRelayStatus } from "@getpaseo/protocol/messages";
+import { describeRelayStatus } from "./relay-status.js";
+
+/** Live fields of a status report. Only `relay` has its own human rendering. */
+type LiveStatus = Record<string, unknown> & { relay?: DaemonRelayStatus | null };
 
 export function daemonStatusCommand(): Command {
   return addJsonAndDaemonHostOptions(
@@ -31,11 +36,11 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
       ? await localStatus(target.home, instance)
       : { host: describeDaemonTarget(target) };
   const timeout = defaultConnectTimeout(target, target.kind === "endpoint" ? undefined : 1_500);
-  const observed =
+  const observed: LiveStatus =
     target.kind === "endpoint" || instance?.listen
       ? await probeDaemonStatus({ target, instance, local, timeout })
       : { connectedDaemon: "not_probed" };
-  const data: Record<string, unknown> = { ...local, ...observed };
+  const data: LiveStatus = { ...local, ...observed };
   return {
     type: "single" as const,
     data,
@@ -45,10 +50,10 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
       renderHuman: () =>
         Object.entries(data)
           .filter(([, value]) => value !== undefined)
-          .map(
-            ([key, value]) =>
-              `${key}: ${typeof value === "object" ? JSON.stringify(value) : value}`,
-          )
+          .map(([key, value]) => {
+            if (key === "relay" && data.relay) return describeRelayStatus(data.relay);
+            return `${key}: ${typeof value === "object" ? JSON.stringify(value) : value}`;
+          })
           .join("\n"),
     },
   };
@@ -67,7 +72,7 @@ async function probeDaemonStatus({
 }) {
   let connectedDaemon = "unreachable";
   let note: string | undefined;
-  let live: Record<string, unknown> = {};
+  let live: LiveStatus = {};
   let client: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
   try {
     client = await connectToDaemon({

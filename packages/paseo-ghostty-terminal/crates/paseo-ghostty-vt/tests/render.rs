@@ -1,7 +1,9 @@
 mod support;
 
-use paseo_ghostty_vt::{CellStyle, CursorStyle, Dirty, Palette, Rgb, RowId, Terminal, Underline};
-use support::{screen, terminal, write_lines};
+use paseo_ghostty_vt::{
+    CellStyle, CursorStyle, Dirty, Palette, Rgb, RowId, Terminal, TerminalOptions, Underline,
+};
+use support::{options, screen, terminal, write_lines};
 
 fn dirty_rows(terminal: &mut Terminal) -> (Dirty, Vec<u16>) {
     let mut frame = terminal.frame().unwrap();
@@ -191,6 +193,36 @@ fn cells_carry_their_style() {
         terminal.write(format!("\x1b[H\x1b[0;{sequence}ma").as_bytes());
         assert_eq!(first_cell(&mut terminal).2, style, "SGR {sequence}");
     }
+}
+
+#[test]
+fn the_cursor_starts_as_the_default_and_returns_to_it() {
+    let mut terminal = Terminal::new(TerminalOptions {
+        cursor_style: CursorStyle::Bar,
+        cursor_blink: true,
+        ..options(20, 3)
+    })
+    .unwrap();
+    let cursor = |terminal: &mut Terminal| {
+        let cursor = terminal.frame().unwrap().cursor();
+        (cursor.style, cursor.blinking)
+    };
+    assert_eq!(cursor(&mut terminal), (CursorStyle::Bar, true));
+
+    terminal.write(b"\x1b[2 q");
+    assert_eq!(cursor(&mut terminal), (CursorStyle::Block, false));
+    terminal.write(b"\x1b[0 q");
+    assert_eq!(cursor(&mut terminal), (CursorStyle::Bar, true));
+
+    terminal.write(b"\x1b[2 q\x1bc");
+    assert_eq!(cursor(&mut terminal), (CursorStyle::Bar, true), "after RIS");
+    terminal.write(b"\x1b[2 q");
+    terminal.reset();
+    assert_eq!(
+        cursor(&mut terminal),
+        (CursorStyle::Bar, true),
+        "after reset"
+    );
 }
 
 #[test]

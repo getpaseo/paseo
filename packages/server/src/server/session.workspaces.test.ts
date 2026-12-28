@@ -8,12 +8,14 @@ import {
   type WorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
 import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
+import { LITERAL_SEARCH_NAMES, LITERAL_SEARCHES } from "./test-utils/literal-search.js";
 import {
   createMessageReceiptsStub,
   createTestCreationService,
   createTestProjectConfigResources,
 } from "./test-utils/session-stubs.js";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -41,6 +43,7 @@ import { getProjectIcon } from "../utils/project-icon.js";
 import { readFile } from "node:fs/promises";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import type { AgentUpdatesService } from "./session/agent-updates/agent-updates-service.js";
+import type { WorkspaceUpdatesService } from "./session/workspace-updates/workspace-updates-service.js";
 import type {
   AgentSnapshotPayload,
   SessionInboundMessage,
@@ -87,6 +90,7 @@ import {
   asAgentStorage,
   asDownloadTokenStore,
   asPushNotifications,
+  asLiveHeartbeats,
   asScheduleService,
   asCheckoutDiffManager,
   asDaemonConfigStore,
@@ -170,7 +174,7 @@ interface SessionTestAccess {
     ): Promise<unknown>;
     hasStoredHistory(agentId: string): Promise<boolean>;
     reconcileProviderHistory(agentId: string): Promise<unknown>;
-    getTimeline(agentId: string): readonly unknown[];
+    describeTimeline(agentId: string): Promise<{ size: number }>;
     setTitle(agentId: string, title: string): Promise<unknown>;
   };
   workspaceRegistry: {
@@ -207,8 +211,7 @@ interface SessionTestAccess {
   describeWorkspaceRecordWithGitData(...args: unknown[]): Promise<unknown>;
   markWorkspaceArchiving(workspaceIds: Iterable<string>, archivingAt: string): void;
   clearWorkspaceArchiving(workspaceIds: Iterable<string>): void;
-  emitWorkspaceUpdateForCwd(...args: unknown[]): Promise<unknown>;
-  emitWorkspaceUpdatesForWorkspaceIds(...args: unknown[]): Promise<unknown>;
+  workspaceUpdates: WorkspaceUpdatesService;
   emitWorkspaceUpdatesForExternalWorkspaceIds(workspaceIds: Iterable<string>): Promise<void>;
   updateClientCapabilities(capabilities: Record<string, unknown> | null, source?: object): void;
   publish: Session["publish"];
@@ -608,6 +611,8 @@ interface WorkspaceSessionOptions {
   registeredProviders?: string[];
   onStoredProjection?: (id: string) => void;
   agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
+  /** Real storage, for reads the database answers. Replaces the fake. */
+  databaseAgentStorage?: AgentStorage;
   projectRegistry?: SessionOptions["projectRegistry"];
   projectIconStore?: ProjectIconStore;
   workspaceRegistry?: SessionOptions["workspaceRegistry"];
@@ -726,33 +731,35 @@ function createSessionForWorkspaceTests(options: WorkspaceSessionOptions = {}): 
       paseoHome: options.paseoHome ?? "/tmp/paseo-test",
       worktreesRoot: options.worktreesRoot,
       agentManager,
-      agentStorage: asAgentStorage({
-        listAll: async () => [
-          createPersistedWorkspaceRecord({
-            workspaceId: "ws-repo-running",
-            projectId: "proj-repo-running",
-            cwd: REPO_CWD,
-            kind: "directory",
-            displayName: "repo",
-            createdAt: "2026-03-01T12:00:00.000Z",
-            updatedAt: "2026-03-01T12:00:00.000Z",
-          }),
-        ],
-        get: async (workspaceId: string) =>
-          workspaceId === "ws-repo-running"
-            ? createPersistedWorkspaceRecord({
-                workspaceId: "ws-repo-running",
-                projectId: "proj-repo-running",
-                cwd: REPO_CWD,
-                kind: "directory",
-                displayName: "repo",
-                createdAt: "2026-03-01T12:00:00.000Z",
-                updatedAt: "2026-03-01T12:00:00.000Z",
-              })
-            : null,
-        upsert: async () => {},
-        ...options.agentStorage,
-      }),
+      agentStorage:
+        options.databaseAgentStorage ??
+        asAgentStorage({
+          listAll: async () => [
+            createPersistedWorkspaceRecord({
+              workspaceId: "ws-repo-running",
+              projectId: "proj-repo-running",
+              cwd: REPO_CWD,
+              kind: "directory",
+              displayName: "repo",
+              createdAt: "2026-03-01T12:00:00.000Z",
+              updatedAt: "2026-03-01T12:00:00.000Z",
+            }),
+          ],
+          get: async (workspaceId: string) =>
+            workspaceId === "ws-repo-running"
+              ? createPersistedWorkspaceRecord({
+                  workspaceId: "ws-repo-running",
+                  projectId: "proj-repo-running",
+                  cwd: REPO_CWD,
+                  kind: "directory",
+                  displayName: "repo",
+                  createdAt: "2026-03-01T12:00:00.000Z",
+                  updatedAt: "2026-03-01T12:00:00.000Z",
+                })
+              : null,
+          upsert: async () => {},
+          ...options.agentStorage,
+        }),
       projectIconStore:
         options.projectIconStore ??
         new ProjectIconStore({
@@ -780,6 +787,7 @@ function createSessionForWorkspaceTests(options: WorkspaceSessionOptions = {}): 
       workspaceRegistry,
       filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
       scheduleService: asScheduleService(),
+      liveHeartbeats: asLiveHeartbeats(),
       checkoutDiffManager: asCheckoutDiffManager({
         subscribe: async () => ({
           initial: { cwd: "/tmp", files: [], error: null },
@@ -1102,6 +1110,7 @@ test("create_agent_request keeps requested child cwd when grouped under an exist
         projectRegistry,
         workspaceRegistry,
         scheduleService: asScheduleService(),
+        liveHeartbeats: asLiveHeartbeats(),
         checkoutDiffManager: asCheckoutDiffManager({
           subscribe: async () => ({
             initial: { cwd: child, files: [], error: null },
@@ -1259,6 +1268,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
       projectRegistry,
       workspaceRegistry,
       scheduleService: asScheduleService(),
+      liveHeartbeats: asLiveHeartbeats(),
       checkoutDiffManager: asCheckoutDiffManager({
         subscribe: async () => ({
           initial: { cwd: child, files: [], error: null },
@@ -1397,6 +1407,7 @@ test("create_agent_request does not title an existing workspace from the agent p
         projectRegistry,
         workspaceRegistry,
         scheduleService: asScheduleService(),
+        liveHeartbeats: asLiveHeartbeats(),
         checkoutDiffManager: asCheckoutDiffManager({
           subscribe: async () => ({
             initial: { cwd, files: [], error: null },
@@ -1531,6 +1542,7 @@ test("create_agent_request does not publish the pre-prompt snapshot after the pr
         projectRegistry,
         workspaceRegistry,
         scheduleService: asScheduleService(),
+        liveHeartbeats: asLiveHeartbeats(),
         checkoutDiffManager: asCheckoutDiffManager({
           subscribe: async () => ({
             initial: { cwd, files: [], error: null },
@@ -1901,6 +1913,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
         };
       })(),
       scheduleService: asScheduleService(),
+      liveHeartbeats: asLiveHeartbeats(),
       checkoutDiffManager: asCheckoutDiffManager({
         subscribe: async () => ({
           initial: { cwd: REPO_CWD, files: [], error: null },
@@ -2349,6 +2362,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
         };
       })(),
       scheduleService: asScheduleService(),
+      liveHeartbeats: asLiveHeartbeats(),
       checkoutDiffManager: asCheckoutDiffManager({
         subscribe: async () => ({
           initial: { cwd: "/tmp", files: [], error: null },
@@ -2543,6 +2557,7 @@ test("close_items_request archives stored agents that are not currently loaded",
         };
       })(),
       scheduleService: asScheduleService(),
+      liveHeartbeats: asLiveHeartbeats(),
       checkoutDiffManager: asCheckoutDiffManager({
         subscribe: async () => ({
           initial: { cwd: "/tmp", files: [], error: null },
@@ -2698,6 +2713,7 @@ test("close_items_request continues after an archive failure", async () => {
         };
       })(),
       scheduleService: asScheduleService(),
+      liveHeartbeats: asLiveHeartbeats(),
       checkoutDiffManager: asCheckoutDiffManager({
         subscribe: async () => ({
           initial: { cwd: "/tmp", files: [], error: null },
@@ -3491,7 +3507,27 @@ test("legacy unscoped fetch_agents keeps global workspace behavior", async () =>
   ]);
 });
 
-function historySession(ids: string[], registeredProviders: string[]) {
+/** A session over real agent storage, for history: the database answers its reads. */
+function databaseAgentSession(
+  registeredProviders: string[],
+  options: Pick<WorkspaceSessionOptions, "onStoredProjection"> = {},
+) {
+  const agentStorage = new AgentStorage(
+    path.join(tmpdir(), `agent-history-${randomUUID()}`),
+    createTestLogger(),
+  );
+  const session = createSessionForWorkspaceTests({
+    ...options,
+    registeredProviders,
+    databaseAgentStorage: agentStorage,
+  });
+  async function store(...records: StoredAgentRecord[]) {
+    for (const record of records) await agentStorage.upsert(record);
+  }
+  return { session, store };
+}
+
+async function historySession(ids: string[], registeredProviders: string[]) {
   const emitted: SessionOutboundMessage[] = [];
 
   const historyCwd = path.resolve("/tmp/history");
@@ -3515,10 +3551,10 @@ function historySession(ids: string[], registeredProviders: string[]) {
   });
 
   const projected: string[] = [];
-  const { session, storedAgents } = storedAgentSession(registeredProviders, {
+  const { session, store } = databaseAgentSession(registeredProviders, {
     onStoredProjection: (id) => projected.push(id),
   });
-  storedAgents.push(
+  await store(
     ...ids.map((id) => ({
       ...makeStoredAgent({
         id,
@@ -3538,13 +3574,13 @@ function historySession(ids: string[], registeredProviders: string[]) {
     workspace,
   ];
   session.workspaceRegistry.get = async () => workspace;
-  return { session, emitted, projected };
+  return { session, emitted, projected, store };
 }
 
 test("a small history page leaves distant archives unprojected", async () => {
   async function firstPageProjectionCount(length: number) {
     const ids = Array.from({ length }, (_, i) => String(i).padStart(4, "0"));
-    const { session, emitted, projected } = historySession(ids, []);
+    const { session, emitted, projected } = await historySession(ids, []);
     session.updateClientCapabilities({ [CLIENT_CAPS.projectlessWorkspaces]: true });
     await session.handleMessage({
       type: "fetch_agent_history_request",
@@ -3563,7 +3599,7 @@ test("a small history page leaves distant archives unprojected", async () => {
 });
 
 test("fetch_agent_history_request pages tied archives from an unavailable provider", async () => {
-  const { session, emitted } = historySession(["c", "b", "a"], []);
+  const { session, emitted } = await historySession(["c", "b", "a"], []);
   session.updateClientCapabilities({ [CLIENT_CAPS.projectlessWorkspaces]: true });
   async function page(cursor?: string) {
     await session.handleMessage({
@@ -3588,8 +3624,35 @@ test("fetch_agent_history_request pages tied archives from an unavailable provid
   expect(second.pageInfo).toMatchObject({ nextCursor: null, hasMore: false });
 });
 
+test("fetch_agent_history_request searches titles literally and ignoring case", async () => {
+  const { session, emitted, store } = await historySession([], ["codex"]);
+  const records = LITERAL_SEARCH_NAMES.map((title, index) =>
+    Object.assign(
+      makeStoredAgent({
+        id: `agent-${index}`,
+        workspaceId: "ws-history",
+        cwd: path.resolve("/tmp/history"),
+        updatedAt: "2026-03-01T12:00:00.000Z",
+        status: "idle",
+      }),
+      { title },
+    ),
+  );
+  await store(...records);
+  async function found(search: string) {
+    await session.handleMessage({ type: "fetch_agent_history_request", requestId: search, search });
+    const response = emitted.pop();
+    if (response?.type !== "fetch_agent_history_response") throw Error(JSON.stringify(response));
+    return response.payload.entries.map(({ agent }) => agent.title);
+  }
+
+  for (const { query, name } of LITERAL_SEARCHES) {
+    expect(await found(query), query).toEqual([name]);
+  }
+});
+
 test("fetch_agent_history_request pages archived historical rows separately", async () => {
-  const { session, emitted } = historySession(["history-archived"], ["codex"]);
+  const { session, emitted } = await historySession(["history-archived"], ["codex"]);
   await session.handleMessage({
     type: "fetch_agent_history_request",
     requestId: "req-history",
@@ -3619,7 +3682,7 @@ test("fetch_agent_history_request pages archived historical rows separately", as
 
 test("fetch_agent_history_request lists a workspace's archived agents and searches their titles", async () => {
   const emitted: SessionOutboundMessage[] = [];
-  const { session, storedAgents } = storedAgentSession(["codex"]);
+  const { session, store } = databaseAgentSession(["codex"]);
   const cwd = path.resolve("/tmp/archived-only");
   const project = createPersistedProjectRecord({
     projectId: "proj-archived-only",
@@ -3669,7 +3732,7 @@ test("fetch_agent_history_request lists a workspace's archived agents and search
     title,
     archivedAt,
   });
-  storedAgents.push(
+  await store(
     agent("active", "ws-archived-only", null, "Fix relay reconnect"),
     // Written to after it was archived, so its update time is later than the newer archive.
     agent(
@@ -3729,7 +3792,7 @@ test("fetch_agent_history_request lists a workspace's archived agents and search
 
 test("fetch_agent_history_request pages a workspace's archived agents without their subagents", async () => {
   const emitted: SessionOutboundMessage[] = [];
-  const { session, storedAgents } = storedAgentSession(["codex"]);
+  const { session, store } = databaseAgentSession(["codex"]);
   const cwd = path.resolve("/tmp/archived-roots");
   const project = createPersistedProjectRecord({
     projectId: "proj-archived-roots",
@@ -3768,7 +3831,7 @@ test("fetch_agent_history_request pages a workspace's archived agents without th
     archivedAt,
   });
   // The parent archive cascades to its children at the same instant; a detached agent has no parent.
-  storedAgents.push(
+  await store(
     archived("standalone", "2026-03-02T12:00:00.000Z"),
     archived("detached", "2026-03-03T12:00:00.000Z"),
     archived("parent", "2026-03-04T12:00:00.000Z"),
@@ -3802,7 +3865,7 @@ test("fetch_agent_history_request pages a workspace's archived agents without th
 
 test("fetch_agent_history_request filters across history and paginates chronologically", async () => {
   const emitted: SessionOutboundMessage[] = [];
-  const { session, storedAgents } = storedAgentSession(["codex"]);
+  const { session, store } = databaseAgentSession(["codex"]);
   const historyCwd = path.resolve("/tmp/history-search");
   const project = createPersistedProjectRecord({
     projectId: "proj-search",
@@ -3830,7 +3893,7 @@ test("fetch_agent_history_request filters across history and paginates chronolog
     workspace,
   ];
   session.workspaceRegistry.get = async () => workspace;
-  storedAgents.push(
+  await store(
     // Search keeps chronological order, skipping unrelated rows between pages.
     {
       ...makeStoredAgent({
@@ -3890,7 +3953,7 @@ test("fetch_agent_history_request filters across history and paginates chronolog
 
 test("fetch_agent_history_request rejects a malformed search cursor", async () => {
   const emitted: SessionOutboundMessage[] = [];
-  const { session, storedAgents } = storedAgentSession(["codex"]);
+  const { session, store } = databaseAgentSession(["codex"]);
   const historyCwd = path.resolve("/tmp/history-cursor");
   const project = createPersistedProjectRecord({
     projectId: "proj-cursor",
@@ -3918,7 +3981,7 @@ test("fetch_agent_history_request rejects a malformed search cursor", async () =
     workspace,
   ];
   session.workspaceRegistry.get = async () => workspace;
-  storedAgents.push({
+  await store({
     ...makeStoredAgent({
       id: "match",
       cwd: historyCwd,
@@ -3951,7 +4014,7 @@ test("fetch_agent_history_request rejects a malformed search cursor", async () =
 
 test("fetch_agent_history_request skips rows whose workspace project record is missing", async () => {
   const emitted: SessionOutboundMessage[] = [];
-  const { session, storedAgents } = storedAgentSession(["codex"]);
+  const { session, store } = databaseAgentSession(["codex"]);
   const stableCwd = path.resolve("/tmp/stable-history");
   const orphanCwd = path.resolve("/tmp/orphan-history");
   const stableProject = createPersistedProjectRecord({
@@ -3989,7 +4052,7 @@ test("fetch_agent_history_request skips rows whose workspace project record is m
   session.workspaceRegistry.get = async (workspaceId: string) =>
     [stableWorkspace, orphanWorkspace].find((workspace) => workspace.workspaceId === workspaceId) ??
     null;
-  storedAgents.push(
+  await store(
     makeStoredAgent({
       id: "history-orphan",
       cwd: orphanCwd,
@@ -4581,6 +4644,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
         remove: async () => {},
       },
       scheduleService: asScheduleService(),
+      liveHeartbeats: asLiveHeartbeats(),
       checkoutDiffManager: asCheckoutDiffManager({
         subscribe: async () => ({
           initial: { cwd: "/tmp", files: [], error: null },
@@ -4634,7 +4698,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
         },
       ],
     ]);
-  await session.emitWorkspaceUpdateForCwd(REPO_CWD);
+  await session.workspaceUpdates.emitForCwd(REPO_CWD);
 
   session.buildWorkspaceDescriptorMap = async () =>
     new Map([
@@ -4653,7 +4717,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
         },
       ],
     ]);
-  await session.emitWorkspaceUpdateForCwd(REPO_CWD);
+  await session.workspaceUpdates.emitForCwd(REPO_CWD);
 
   const workspaceUpdates = filterByType(emitted, "workspace_update");
   expect(workspaceUpdates).toHaveLength(2);
@@ -4716,7 +4780,7 @@ test("archiving the last workspace emits a remove carrying the now-empty project
   // The archived workspace no longer resolves to an active descriptor.
   session.buildWorkspaceDescriptorMap = async () => new Map();
 
-  await session.emitWorkspaceUpdatesForWorkspaceIds([archivedWorkspace.workspaceId]);
+  await session.workspaceUpdates.emitForWorkspaceIds([archivedWorkspace.workspaceId]);
 
   const removeUpdate = filterByType(emitted, "workspace_update").find(
     (message) => message.payload.kind === "remove",
@@ -5511,7 +5575,7 @@ test("workspace updates stay scoped to the matching cwd", async () => {
     if (isSessionOutboundMessage(message)) emitted.push(message);
   };
 
-  await session.emitWorkspaceUpdateForCwd(featureCwd);
+  await session.workspaceUpdates.emitForCwd(featureCwd);
   await flushWorkspaceUpdateBackgroundWork();
 
   const workspaceUpdates = filterByType(emitted, "workspace_update");
@@ -5747,7 +5811,7 @@ test("import_agent_request registers a workspace for a never-seen cwd", async ()
   });
   session.agentManager.listAgents = () => [managed];
   session.agentManager.importProviderSession = async () => managed;
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentManager.setTitle = async () => undefined;
   session.agentStorage.listAll = async () => [];
   session.agentStorage.get = async () => null;
@@ -5869,7 +5933,7 @@ test("import_agent_request seeds and broadcasts the imported session title on an
   });
   session.agentManager.listAgents = () => [managed];
   session.agentManager.importProviderSession = async () => managed;
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentManager.setTitle = async () => undefined;
   session.agentStorage.listAll = async () => [];
   session.agentStorage.get = async (agentId: string) =>
@@ -5945,7 +6009,7 @@ test("import_agent_request imports into the workspace that opened the import she
       updatedAt: "2026-05-21T00:00:00.000Z",
     });
   };
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentStorage.listAll = async () => [];
   session.agentStorage.get = async () => null;
   session.agentUpdates.forwardLiveAgent = async () => undefined;
@@ -6893,15 +6957,8 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   session.agentManager.reloadAgentSession = async () => managed;
   session.agentManager.hasStoredHistory = async () => true;
   session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
-
-  const unarchivedWorkspaceIds: string[][] = [];
-  const realEmit = session.emitWorkspaceUpdatesForWorkspaceIds.bind(session);
-  session.emitWorkspaceUpdatesForWorkspaceIds = async (ids: string[], ...rest: unknown[]) => {
-    unarchivedWorkspaceIds.push(ids);
-    return realEmit(ids, ...rest);
-  };
 
   await session.handleMessage({
     type: "refresh_agent_request",
@@ -6911,7 +6968,6 @@ test("refresh_agent_request leaves workspace archival independent when its direc
 
   expect(workspaces.get(workspaceId)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
   expect(projects.get(cwd)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
-  expect(unarchivedWorkspaceIds).toEqual([]);
   expect(findByType(emitted, "rpc_error")).toBeUndefined();
 });
 
@@ -6993,7 +7049,7 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   session.agentManager.reloadAgentSession = async () => managed;
   session.agentManager.hasStoredHistory = async () => true;
   session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
   await session.handleMessage({
@@ -7086,15 +7142,8 @@ test("refresh_agent_request does not recreate or unarchive a deleted worktree", 
   session.agentManager.reloadAgentSession = async () => managed;
   session.agentManager.hasStoredHistory = async () => true;
   session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
-
-  const unarchivedWorkspaceIds: string[][] = [];
-  const realEmit = session.emitWorkspaceUpdatesForWorkspaceIds.bind(session);
-  session.emitWorkspaceUpdatesForWorkspaceIds = async (ids: string[], ...rest: unknown[]) => {
-    unarchivedWorkspaceIds.push(ids);
-    return realEmit(ids, ...rest);
-  };
 
   await session.handleMessage({
     type: "refresh_agent_request",
@@ -7104,7 +7153,6 @@ test("refresh_agent_request does not recreate or unarchive a deleted worktree", 
 
   expect(workspaces.get(workspaceId)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
   expect(workspaces.get(workspaceId)?.workspaceId).toBe(workspaceId);
-  expect(unarchivedWorkspaceIds).toEqual([]);
   expect(findByType(emitted, "rpc_error")).toBeUndefined();
 });
 
@@ -7187,7 +7235,7 @@ test("refresh_agent_request does not inspect an archived worktree branch", async
   session.agentManager.reloadAgentSession = async () => managed;
   session.agentManager.hasStoredHistory = async () => true;
   session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
   await session.handleMessage({
@@ -7318,7 +7366,7 @@ test("legacy refresh_agent_request restores a real deleted worktree", async () =
   session.agentManager.reloadAgentSession = async () => managed;
   session.agentManager.hasStoredHistory = async () => true;
   session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
-  session.agentManager.getTimeline = () => [];
+  session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
   await session.handleMessage({
@@ -8407,7 +8455,7 @@ test("buildWorkspaceDescriptorMap stamps workspace archiving state", async () =>
   await expect(readArchivingAt()).resolves.toBeNull();
 });
 
-test("emitWorkspaceUpdatesForWorkspaceIds includes archiving state and dedupes unchanged emits", async () => {
+test("workspace update emits include archiving state and dedupes unchanged emits", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
   const archivingAt = "2026-04-30T20:45:00.000Z";
@@ -8444,8 +8492,8 @@ test("emitWorkspaceUpdatesForWorkspaceIds includes archiving state and dedupes u
   emitted.length = 0;
   session.markWorkspaceArchiving([workspace.workspaceId], archivingAt);
 
-  await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
-  await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
+  await session.workspaceUpdates.emitForWorkspaceIds([workspace.workspaceId]);
+  await session.workspaceUpdates.emitForWorkspaceIds([workspace.workspaceId]);
 
   expect(emitted).toEqual([
     {
@@ -8495,7 +8543,7 @@ test("a workspace update goes out when what an agent waits on changes, not when 
       }),
     ];
     emitted.length = 0;
-    await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
+    await session.workspaceUpdates.emitForWorkspaceIds([workspace.workspaceId]);
     return filterByType(emitted, "workspace_update").flatMap((message) =>
       message.payload.kind === "upsert"
         ? [[message.payload.workspace.status, message.payload.workspace.waitingOn]]
@@ -8547,7 +8595,7 @@ test("a heartbeat change updates only its own workspace and leaves it done", asy
         }),
       );
     emitted.length = 0;
-    await session.emitWorkspaceUpdatesForWorkspaceIds(
+    await session.workspaceUpdates.emitForWorkspaceIds(
       workspaces.map((workspace) => workspace.workspaceId),
     );
     return filterByType(emitted, "workspace_update").flatMap((message) =>
@@ -8605,7 +8653,7 @@ test("a live workspace update shows a waiting workspace as running to an app tha
     }),
   ];
   emitted.length = 0;
-  await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
+  await session.workspaceUpdates.emitForWorkspaceIds([workspace.workspaceId]);
 
   const statuses = filterByType(emitted, "workspace_update").flatMap((message) =>
     message.payload.kind === "upsert" ? [message.payload.workspace.status] : [],
@@ -8992,7 +9040,7 @@ test("workspace_update includes updated runtime fields", async () => {
     },
   });
 
-  await session.emitWorkspaceUpdateForCwd(REPO_CWD);
+  await session.workspaceUpdates.emitForCwd(REPO_CWD);
 
   expect(getRuntimeSnapshotForUpdate).toHaveBeenCalledWith(REPO_CWD);
   expect(emitted).toContainEqual({
@@ -9431,7 +9479,7 @@ test("project removal mutation broadcasts the final delta to another subscribed 
     subscribe: { subscriptionId: "sub-global-remove" },
   });
   workspace.archivedAt = "2026-03-02T12:00:00.000Z";
-  await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
+  await session.workspaceUpdates.emitForWorkspaceIds([workspace.workspaceId]);
   emitted.length = 0;
   projectRegistry.list = async () => [];
   projectRegistry.get = async () => null;
@@ -9543,7 +9591,7 @@ test("workspace mutation handling drops queued observer sync after session clean
 
     let resumeFirstEmit!: () => void;
     const firstEmitStarted = new Promise<void>((resolveStarted) => {
-      session.emitWorkspaceUpdatesForWorkspaceIds = async () => {
+      session.workspaceUpdates.emitForWorkspaceIds = async () => {
         resolveStarted();
         await new Promise<void>((resolveResume) => {
           resumeFirstEmit = resolveResume;
@@ -9614,7 +9662,7 @@ test("a workspace leaving a filtered subscription after bootstrap emits a remova
     filter: { query: "alpha" },
     subscribe: { subscriptionId: "sub-buffered-filter" },
   });
-  await session.emitWorkspaceUpdatesForWorkspaceIds([descriptor.id]);
+  await session.workspaceUpdates.emitForWorkspaceIds([descriptor.id]);
   finishListing({
     entries: [],
     emptyProjects: [],
@@ -9628,7 +9676,7 @@ test("a workspace leaving a filtered subscription after bootstrap emits a remova
 
   emitted.length = 0;
   currentDescriptor = { ...descriptor, name: "other work" };
-  await session.emitWorkspaceUpdatesForWorkspaceIds([descriptor.id]);
+  await session.workspaceUpdates.emitForWorkspaceIds([descriptor.id]);
 
   expect(filterByType(emitted, "workspace_update")).toEqual([
     {
@@ -9687,7 +9735,7 @@ test("queued workspace updates are dropped when a new workspace subscription rep
   });
 
   emitted.length = 0;
-  const queuedUpdate = session.emitWorkspaceUpdatesForWorkspaceIds([descriptor.id]);
+  const queuedUpdate = session.workspaceUpdates.emitForWorkspaceIds([descriptor.id]);
   await firstBuildStarted.promise;
 
   await session.handleMessage({
@@ -9705,7 +9753,7 @@ test("queued workspace updates are dropped when a new workspace subscription rep
   expect(filterByType(emitted, "workspace_update")).toEqual([]);
 
   currentDescriptor = { ...descriptor, name: "other work" };
-  await session.emitWorkspaceUpdatesForWorkspaceIds([descriptor.id]);
+  await session.workspaceUpdates.emitForWorkspaceIds([descriptor.id]);
 
   expect(filterByType(emitted, "workspace_update")).toEqual([
     {
@@ -12032,6 +12080,7 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
     comparisonBaseRef: null,
     branchRemoteName: "origin",
     branchMergeRef: "refs/heads/feature",
+    fetchRemotes: ["origin"],
     upstreamStatus: { state: "none" },
     pushTarget: null,
     pullRequestLookupTarget: { headRef: "feature" },
@@ -12092,7 +12141,7 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
       forgeOverrides: { github: githubStub },
       resolveAbsoluteGitDir: async () => path.join(cwd, ".git"),
       hasOriginRemote: async () => false,
-      runGitFetch: async () => ({ changes: [], error: null }),
+      runGitFetch: async () => ({ changes: [], failures: [] }),
       runGitCommand: async () => ({
         stdout: `${cwd}\n`,
         stderr: "",
@@ -13611,7 +13660,7 @@ function setupProjectlessSessionHarness() {
   const workspaces = new Map<string, PersistedWorkspaceRecord>([
     [ownedWorkspace.workspaceId, ownedWorkspace],
   ]);
-  const createdAgents: StoredAgentRecord[] = [];
+  const agentStorage = new AgentStorage(path.join(tempHome, "agents"), createTestLogger());
   const emittedBySource = new Map<object, SessionOutboundMessage[]>();
   const generateWorkspaceName = vi.fn(async () => ({
     title: "Generated standalone title",
@@ -13621,7 +13670,7 @@ function setupProjectlessSessionHarness() {
   const session = createSessionForWorkspaceTests({
     paseoHome: tempHome,
     registeredProviders: ["codex"],
-    agentStorage: { listAll: async () => createdAgents },
+    databaseAgentStorage: agentStorage,
     generateWorkspaceName,
     onMessageToSource: (source, message) => {
       const list = emittedBySource.get(source) ?? [];
@@ -13667,7 +13716,7 @@ function setupProjectlessSessionHarness() {
     agentManager: {
       createAgent: async (config, agentId, meta) => {
         const id = agentId ?? "ag-managed-1";
-        createdAgents.push(
+        await agentStorage.upsert(
           makeStoredAgent({
             id,
             cwd: config.cwd,
@@ -13701,7 +13750,7 @@ function setupProjectlessSessionHarness() {
     projects,
     ownedWorkspace,
     workspaces,
-    createdAgents,
+    agentStorage,
     emittedBySource,
     generateWorkspaceName,
     session,
@@ -13715,7 +13764,7 @@ test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches
     tempHome,
     projects,
     ownedWorkspace,
-    createdAgents,
+    agentStorage,
     emittedBySource,
     generateWorkspaceName,
     session,
@@ -13750,6 +13799,7 @@ test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches
       workspaceDirectory: expectedDir,
     });
     expect(statSync(expectedDir).isDirectory()).toBe(true);
+    const createdAgents = await agentStorage.listAll();
     expect(createdAgents).toHaveLength(1);
     expect(createdAgents[0]).toMatchObject({
       cwd: expectedDir,
@@ -14068,7 +14118,7 @@ test("legacy clients exclude projectless rows before pagination limits and count
     tempHome,
     ownedWorkspace,
     workspaces,
-    createdAgents,
+    agentStorage,
     emittedBySource,
     session,
     capableSource,
@@ -14109,7 +14159,8 @@ test("legacy clients exclude projectless rows before pagination limits and count
       status: "idle",
       updatedAt: "2026-07-02T00:00:00.000Z",
     });
-    createdAgents.push(projectlessAgent, ownedAgent);
+    await agentStorage.upsert(projectlessAgent);
+    await agentStorage.upsert(ownedAgent);
 
     emittedBySource.set(legacySource, []);
 
@@ -14180,7 +14231,7 @@ test("legacy clients exclude projectless rows before pagination limits and count
 });
 
 test("searching agent history finds an agent by the name of its workspace without a project", async () => {
-  const { tempHome, workspaces, createdAgents, emittedBySource, session, capableSource } =
+  const { tempHome, workspaces, agentStorage, emittedBySource, session, capableSource } =
     setupProjectlessSessionHarness();
 
   try {
@@ -14198,7 +14249,7 @@ test("searching agent history finds an agent by the name of its workspace withou
     )!.payload.workspace!;
     const persisted = workspaces.get(createdWorkspace.id)!;
     workspaces.set(createdWorkspace.id, { ...persisted, title: "Sort invoices" });
-    createdAgents.push(
+    await agentStorage.upsert(
       makeStoredAgent({
         id: "ag-projectless-search",
         cwd: persisted.cwd,

@@ -13,6 +13,7 @@
 //   kind 3  device_attributes(terminal, userdata, out) -> bool
 //   kind 4  color_scheme(terminal, userdata, out) -> bool
 //   kind 5  reset(terminal, userdata)
+//   kind 6  program_status(terminal, userdata, status)
 //
 // `--check` verifies the committed file is exactly what this script emits.
 import fs from "node:fs/promises";
@@ -32,13 +33,13 @@ const funcType = (params, results) => [
   ...vec(results.map((r) => [r])),
 ];
 
-// Imported cb is function 0; the exported callbacks are functions 1..6.
+// Imported cb is function 0; the exported callbacks are functions 1..7.
 const CB = 0;
 const types = [
   funcType([I32, I32, I32, I32], [I32]), // 0: env.cb
   funcType([I32, I32, I32, I32], []), // 1: write_pty
   funcType([I32, I32], []), // 2: title_changed, reset
-  funcType([I32, I32, I32], []), // 3: unknown_sequence
+  funcType([I32, I32, I32], []), // 3: unknown_sequence, program_status
   funcType([I32, I32, I32], [I32]), // 4: device_attributes, color_scheme
 ];
 
@@ -52,6 +53,7 @@ const callbacks = [
   { export: "device_attributes", type: 4, args: [2, null, null], returns: true },
   { export: "color_scheme", type: 4, args: [2, null, null], returns: true },
   { export: "reset", type: 2, args: [null, null, null], returns: false },
+  { export: "program_status", type: 3, args: [2, null, null], returns: false },
 ];
 
 function body({ args, returns }, kind) {

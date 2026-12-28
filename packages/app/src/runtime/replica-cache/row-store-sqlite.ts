@@ -30,7 +30,7 @@ export interface ReplicaSqliteDriver {
 const CREATE_ROWS_SQL = `
   CREATE TABLE IF NOT EXISTS rows (
     server_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('agent', 'workspace', 'project', 'timeline', 'checkpoint')),
+    kind TEXT NOT NULL,
     id TEXT NOT NULL,
     payload TEXT NOT NULL,
     PRIMARY KEY (server_id, kind, id)
@@ -43,6 +43,25 @@ const CREATE_META_SQL = `
     value TEXT NOT NULL
   )
 `;
+
+// COMPAT(replicaRowKindCheck): added in v0.22.5, remove after 2027-06-24 together with a schema
+// version bump. Tables created before then list the row kinds they accept and reject every new one.
+// Rebuilding keeps their rows, which a version bump would drop.
+async function dropRowKindCheck(connection: ReplicaSqliteConnection): Promise<void> {
+  const [table] = await connection.all<{ sql: string }>(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'rows'",
+  );
+  if (!table?.sql.includes("CHECK")) return;
+  await connection.transaction(async (transaction) => {
+    await transaction.exec("ALTER TABLE rows RENAME TO checked_rows");
+    await transaction.exec(CREATE_ROWS_SQL);
+    await transaction.exec(
+      `INSERT INTO rows (server_id, kind, id, payload)
+       SELECT server_id, kind, id, payload FROM checked_rows`,
+    );
+    await transaction.exec("DROP TABLE checked_rows");
+  });
+}
 
 interface StoredMeta {
   value: string;
@@ -125,6 +144,7 @@ export function createSqliteReplicaRowStore(
           });
         } else {
           await openedConnection.exec(CREATE_ROWS_SQL);
+          await dropRowKindCheck(openedConnection);
         }
       } catch (error) {
         await openedConnection.close?.().catch(() => undefined);

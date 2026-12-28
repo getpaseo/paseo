@@ -74,6 +74,10 @@ export function createSubscriptionObservation(input: {
             } else if (event.type === "background_work" || event.type === "waiting_on") {
               const agent = observeLive();
               if (agent) handler({ kind: "waits_changed", agent });
+            } else if (event.type === "out_of_band_completed") {
+              const agent = observeLive();
+              if (agent)
+                handler({ kind: "out_of_band_completed", commandId: event.commandId, agent });
             } else if (event.type === "agent_stream") {
               const frame = streamEventFrame(event.event, observeLive);
               if (frame) handler(frame);

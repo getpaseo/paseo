@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve as resolvePath } from "node:path";
 
-// Where the Paseo CLI lives, for the PATH entry and PASEO_HOOK_CLI every terminal gets. Kept
-// apart from terminal.ts so the daemon can resolve it without loading node-pty.
+// Where the Paseo CLI lives, for the PATH entry every terminal gets. Kept apart from terminal.ts
+// so the daemon can resolve it without loading node-pty.
 
 const require = createRequire(import.meta.url);
 const PASEO_CLI_BIN_ENTRY = "@getpaseo/cli/bin/paseo";

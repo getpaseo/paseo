@@ -4,46 +4,61 @@ import path from "node:path";
 import { spawnProcess } from "@getpaseo/server/process";
 import { buildAgentDeepLink, type AgentDeepLinkTarget } from "@getpaseo/protocol/agent-deep-link";
 
-function findDesktopApp(): string | null {
-  if (process.platform === "darwin") {
-    const candidates = [
-      "/Applications/Paseo.app",
-      path.join(homedir(), "Applications", "Paseo.app"),
-    ];
-
-    for (const candidate of candidates) {
-      if (existsSync(candidate)) {
-        return candidate;
-      }
+function getWindowsDesktopAppCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (candidate: string): void => {
+    const normalized = candidate.toLowerCase();
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      candidates.push(candidate);
     }
+  };
 
-    return null;
+  if (env.LOCALAPPDATA) {
+    addCandidate(path.win32.join(env.LOCALAPPDATA, "Programs", "Paseo", "Paseo.exe"));
   }
 
-  if (process.platform === "linux") {
-    const candidates = [
+  for (const key of ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] as const) {
+    const programFilesDir = env[key];
+    if (programFilesDir) {
+      addCandidate(path.win32.join(programFilesDir, "Paseo", "Paseo.exe"));
+    }
+  }
+
+  return candidates;
+}
+
+export function findDesktopApp(
+  options: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    home?: string;
+    exists?: (candidate: string) => boolean;
+  } = {},
+): string | null {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const home = options.home ?? homedir();
+  const exists = options.exists ?? existsSync;
+
+  let candidates: string[] = [];
+  if (platform === "darwin") {
+    candidates = ["/Applications/Paseo.app", path.join(home, "Applications", "Paseo.app")];
+  } else if (platform === "linux") {
+    candidates = [
       "/usr/bin/Paseo",
       "/opt/Paseo/Paseo",
-      path.join(homedir(), "Applications", "Paseo.AppImage"),
+      path.join(home, "Applications", "Paseo.AppImage"),
     ];
-
-    for (const candidate of candidates) {
-      if (existsSync(candidate)) {
-        return candidate;
-      }
-    }
-
-    return null;
+  } else if (platform === "win32") {
+    candidates = getWindowsDesktopAppCandidates(env);
   }
 
-  if (process.platform === "win32") {
-    const localAppData = process.env.LOCALAPPDATA;
-    if (!localAppData) {
-      return null;
+  for (const candidate of candidates) {
+    if (exists(candidate)) {
+      return candidate;
     }
-
-    const candidate = path.join(localAppData, "Programs", "Paseo", "Paseo.exe");
-    return existsSync(candidate) ? candidate : null;
   }
 
   return null;

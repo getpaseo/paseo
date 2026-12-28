@@ -12,6 +12,7 @@ export interface WorkspaceTabLayoutMetrics {
   rowPaddingHorizontal: number;
   tabGap: number;
   minTabWidth: number;
+  maxTabWidth: number;
 }
 
 export interface WorkspaceTabLayoutInput {
@@ -29,16 +30,25 @@ export interface WorkspaceTabLayoutInput {
 export interface WorkspaceTabLayoutResult {
   closeButtonPolicy: WorkspaceTabCloseButtonPolicy;
   requiresHorizontalScrollFallback: boolean;
+  /**
+   * The widest any tab may draw. In a row that fits it is each tab's equal share, so the maximums
+   * already sum to the space available and nothing has to shrink. React Native's Yoga resolves
+   * `minWidth` during a shrink in one pass: with tabs of different widths it shrinks too little and
+   * the row overflows into the pane actions.
+   */
+  maxTabWidth: number;
 }
 
 export function computeWorkspaceTabLayout(
   input: WorkspaceTabLayoutInput,
 ): WorkspaceTabLayoutResult {
   const closeButtonPolicy: WorkspaceTabCloseButtonPolicy = input.compact ? "none" : "all";
+  const { maxTabWidth, minTabWidth } = input.metrics;
   if (input.tabCount === 0) {
     return {
       closeButtonPolicy,
       requiresHorizontalScrollFallback: false,
+      maxTabWidth,
     };
   }
 
@@ -48,6 +58,7 @@ export function computeWorkspaceTabLayout(
     return {
       closeButtonPolicy,
       requiresHorizontalScrollFallback: true,
+      maxTabWidth,
     };
   }
 
@@ -59,13 +70,17 @@ export function computeWorkspaceTabLayout(
   const rowOverhead =
     input.metrics.rowPaddingHorizontal * 2 + input.tabCount * input.metrics.tabGap;
   const availableTabsWidth = Math.max(0, availableWidth - rowOverhead);
-  const minimumTotalWidth = input.metrics.minTabWidth * input.tabCount;
+  const equalShare = Math.floor(availableTabsWidth / input.tabCount);
 
-  // Pointer layouts let Flexbox/Yoga shrink chips down to the clickable minimum and switch to
-  // horizontal scrolling once even the minimums do not fit.
+  // Pointer layouts cap chips at their equal share and switch to horizontal scrolling once the
+  // share drops below the clickable minimum.
+  if (equalShare < minTabWidth) {
+    return { closeButtonPolicy, requiresHorizontalScrollFallback: true, maxTabWidth };
+  }
   return {
     closeButtonPolicy,
-    requiresHorizontalScrollFallback: availableTabsWidth < minimumTotalWidth,
+    requiresHorizontalScrollFallback: false,
+    maxTabWidth: Math.min(maxTabWidth, equalShare),
   };
 }
 

@@ -3,7 +3,7 @@ use std::ptr;
 
 use crate::error::{check, expect, present, Error};
 use crate::ffi;
-use crate::render::{Frame, RenderState};
+use crate::render::{CursorStyle, Frame, RenderState};
 use crate::search::{Search, SearchHandle};
 use crate::selection::{Gesture, Selection};
 use crate::selectors::{TerminalData, TerminalOption};
@@ -93,6 +93,10 @@ pub struct TerminalOptions {
     /// only approximates this. Zero keeps none.
     pub scrollback_lines: usize,
     pub palette: Palette,
+    /// The cursor until a program picks one, and after it asks for the default
+    /// again.
+    pub cursor_style: CursorStyle,
+    pub cursor_blink: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +131,8 @@ pub struct InputModes {
     /// The most capable mouse format that is on.
     pub mouse_format: MouseFormat,
     pub alternate_screen: bool,
+    /// The wheel moves the cursor on the alternate screen (DEC mode 1007).
+    pub alternate_scroll: bool,
     /// Kitty keyboard protocol flags; zero means legacy encoding.
     pub kitty_keyboard_flags: u8,
 }
@@ -182,6 +188,42 @@ pub struct Terminal {
     pub(crate) gesture: Gesture,
 }
 
+/// A row the terminal keeps track of while output moves it.
+struct TrackedRow(ffi::GhosttyTrackedGridRef);
+
+impl TrackedRow {
+    fn top_of_viewport(terminal: &Terminal) -> Option<TrackedRow> {
+        let point = ffi::GhosttyPoint {
+            tag: ffi::GHOSTTY_POINT_TAG_VIEWPORT,
+            value: ffi::GhosttyPointValue {
+                coordinate: ffi::GhosttyPointCoordinate { x: 0, y: 0 },
+            },
+        };
+        let mut row = TrackedRow(ptr::null_mut());
+        // SAFETY: the handle is live.
+        check(unsafe { ffi::ghostty_terminal_grid_ref_track(terminal.raw, point, &mut row.0) })
+            .ok()?;
+        Some(row)
+    }
+
+    /// Rows from the top of the scrollback, or `None` once the row is gone.
+    fn row(&self) -> Option<u64> {
+        let mut point = ffi::GhosttyPointCoordinate::default();
+        // SAFETY: owned here.
+        present(unsafe {
+            ffi::ghostty_tracked_grid_ref_point(self.0, ffi::GHOSTTY_POINT_TAG_SCREEN, &mut point)
+        })
+        .then_some(u64::from(point.y))
+    }
+}
+
+impl Drop for TrackedRow {
+    fn drop(&mut self) {
+        // SAFETY: owned here. NULL is a no-op.
+        unsafe { ffi::ghostty_tracked_grid_ref_free(self.0) };
+    }
+}
+
 // SAFETY: libghostty-vt ties no object to a thread. It asks only that calls on
 // one terminal be serialized, which `&mut self` and the `!Sync` handles give.
 unsafe impl Send for Terminal {}
@@ -227,6 +269,7 @@ impl Terminal {
         };
         terminal.set(TerminalOption::MODE_DEFAULT, &graphemes)?;
         terminal.set_palette(&options.palette)?;
+        terminal.set_default_cursor(options.cursor_style, options.cursor_blink)?;
         Ok(terminal)
     }
 
@@ -234,6 +277,32 @@ impl Terminal {
     pub fn write(&mut self, output: &[u8]) {
         // SAFETY: the slice is valid for the duration of the call.
         unsafe { ffi::ghostty_terminal_vt_write(self.raw, output.as_ptr(), output.len()) };
+    }
+
+    /// Like [`Terminal::write`], but the output does not move what is in view:
+    /// a viewport at the bottom stays on the rows it shows instead of following.
+    /// A scrolled viewport stays put without this.
+    pub fn write_in_place(&mut self, output: &[u8]) {
+        let screen = self.active_screen();
+        let top = self
+            .is_at_bottom()
+            .then(|| TrackedRow::top_of_viewport(self));
+        self.write(output);
+        // A program that changed screens decides what is in view.
+        if screen != self.active_screen() {
+            return;
+        }
+        let row = top.flatten().and_then(|top| top.row());
+        if let Some(row) = row.filter(|row| *row < self.scrollbar().offset) {
+            self.scroll(
+                ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW,
+                ffi::GhosttyTerminalScrollViewportValue { row: row as usize },
+            );
+        }
+    }
+
+    fn active_screen(&self) -> ffi::GhosttyTerminalScreen {
+        self.get(TerminalData::ACTIVE_SCREEN)
     }
 
     /// Resizes the grid, reflowing the primary screen. Ends a render hold.
@@ -264,6 +333,14 @@ impl Terminal {
         ] {
             self.set(option, &ffi::GhosttyColorRgb::from(color))?;
         }
+        Ok(())
+    }
+
+    fn set_default_cursor(&mut self, style: CursorStyle, blink: bool) -> Result<(), Error> {
+        self.set(TerminalOption::DEFAULT_CURSOR_STYLE, &style.raw())?;
+        self.set(TerminalOption::DEFAULT_CURSOR_BLINK, &blink)?;
+        // The defaults take effect when a program asks for them (DECSCUSR 0).
+        self.write(b"\x1b[0 q");
         Ok(())
     }
 
@@ -367,6 +444,7 @@ impl Terminal {
                 .unwrap_or(MouseTracking::None),
             mouse_format: self.first_enabled(&formats).unwrap_or(MouseFormat::X10),
             alternate_screen: screen == ffi::GHOSTTY_TERMINAL_SCREEN_ALTERNATE,
+            alternate_scroll: self.mode(ffi::GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL),
             kitty_keyboard_flags: self.get(TerminalData::KITTY_KEYBOARD_FLAGS),
         }
     }

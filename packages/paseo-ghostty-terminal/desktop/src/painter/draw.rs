@@ -4,20 +4,25 @@
 use std::ops::Range;
 
 use gpui::{
-    fill, point, px, size, App, Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point, ShapedLine,
-    TextAlign, UnderlineStyle, Window,
+    fill, outline, point, px, rgba, size, App, BorderStyle, Bounds, ContentMask, Hsla, PathBuilder,
+    Pixels, Point, ShapedLine, TextAlign, UnderlineStyle, Window,
 };
 use paseo_ghostty_vt::{CursorStyle, Underline};
 
-use super::metrics::{baseline, Metrics};
-use super::row::{color, Content, Decoration, DecorationKind, RowLayout, RowShaper};
+use super::metrics::Metrics;
+use super::row::{
+    cell_colors, color, push_decoration, Content, Decoration, DecorationKind, RowLayout, RowShaper,
+};
 use super::sprites::{Corner, Rect, Shape, Sprite};
-use super::{CursorMark, Prepared};
+use super::{cursor_column, CursorMark, Prepared};
 
 impl Prepared {
+    /// `link` holds the cells of the link under the pointer, as `(line,
+    /// columns)`.
     pub fn paint(
         &self,
         bounds: Bounds<Pixels>,
+        link: &[(usize, Range<u16>)],
         cursor: Option<CursorMark>,
         window: &mut Window,
         cx: &mut App,
@@ -30,13 +35,50 @@ impl Prepared {
             window.paint_quad(fill(bounds, color(self.screen.background)));
             // All fills first, so none covers a glyph overhanging from above.
             for (line, row) in self.rows.iter().enumerate() {
-                for background in &row.backgrounds {
+                for background in &row.layout.backgrounds {
                     let rect = grid.cells(background.columns.clone(), line);
                     window.paint_quad(fill(grid.bounds(rect), color(background.color)));
                 }
             }
+            let highlight = argb(self.screen.highlight.background);
+            for (columns, line) in self.selection_quads() {
+                window.paint_quad(fill(grid.bounds(grid.cells(columns, line)), highlight));
+            }
+            // Outlines, so that a match keeps the colors of its text.
+            for found in &self.screen.matches {
+                let ink = color(if found.current {
+                    self.screen.highlight.current
+                } else {
+                    self.screen.highlight.found
+                });
+                let area = grid.bounds(grid.cells(found.columns.clone(), found.line));
+                window.paint_quad(outline(area, ink, BorderStyle::Solid));
+            }
             for (line, row) in self.rows.iter().enumerate() {
-                grid.paint_row(row, line, window, cx);
+                match (&self.screen.selected[line], &row.selected) {
+                    (Some(columns), Some(recolored)) => {
+                        // Each glyph is drawn in one color or the other by
+                        // where it falls; neither layout depends on where the
+                        // selection ends.
+                        let inside = grid.bounds(grid.cells(columns.clone(), line));
+                        for (area, layout) in grid
+                            .outside(inside, bounds)
+                            .into_iter()
+                            .map(|area| (area, &row.layout))
+                            .chain([(inside, recolored)])
+                        {
+                            let mask = ContentMask { bounds: area };
+                            window.with_content_mask(Some(mask), |window| {
+                                grid.paint_row(layout, line, window, cx);
+                            });
+                        }
+                    }
+                    _ => grid.paint_row(&row.layout, line, window, cx),
+                }
+            }
+            // Over the text, so that no row is laid out again for it.
+            for (line, underline) in self.link_underlines(link) {
+                grid.paint_decoration(&underline, line, window);
             }
             if let Some(mark) = cursor {
                 self.paint_cursor(&grid, mark, window, cx);
@@ -44,10 +86,36 @@ impl Prepared {
         });
     }
 
+    /// An underline in the text's color under each run of a link's cells.
+    fn link_underlines(&self, link: &[(usize, Range<u16>)]) -> Vec<(usize, Decoration)> {
+        let mut underlines = Vec::new();
+        for (line, row) in self.rows.iter().enumerate() {
+            let mut decorations = Vec::new();
+            for (_, columns) in link.iter().filter(|(of, _)| *of == line) {
+                if let Some(cell) = row.row.cell(columns.start) {
+                    let (text, _) = cell_colors(&cell, self.screen.background);
+                    let kind = DecorationKind::Underline(Underline::Single);
+                    push_decoration(&mut decorations, columns.clone(), kind, text);
+                }
+            }
+            underlines.extend(decorations.into_iter().map(|found| (line, found)));
+        }
+        underlines
+    }
+
+    /// The columns painted as selected, and on which line.
+    pub(super) fn selection_quads(&self) -> impl Iterator<Item = (Range<u16>, usize)> + '_ {
+        self.screen
+            .selected
+            .iter()
+            .enumerate()
+            .filter_map(|(line, columns)| Some((columns.clone()?, line)))
+    }
+
     fn paint_cursor(&self, grid: &Grid, mark: CursorMark, window: &mut Window, cx: &mut App) {
         let screen = &self.screen;
         let line = usize::from(mark.position.row);
-        let column = mark.position.column - u16::from(mark.position.on_wide_tail);
+        let column = cursor_column(mark.position);
         let Some(cell) = screen.rows.get(line).and_then(|row| row.cell(column)) else {
             return;
         };
@@ -98,6 +166,7 @@ impl Prepared {
                     metrics: grid.metrics,
                     text_system: window.text_system(),
                     default_background: screen.background,
+                    recolor: None,
                 };
                 let glyph = shaper.glyph(&cell, screen.background);
                 let mask = ContentMask {
@@ -109,6 +178,10 @@ impl Prepared {
             }
         }
     }
+}
+
+fn argb(color: u32) -> Hsla {
+    rgba(color.rotate_left(8)).into()
 }
 
 /// Where cells fall. `x` and `y` are in device pixels.
@@ -141,7 +214,7 @@ impl Grid<'_> {
         px(device as f32 / self.metrics.scale)
     }
 
-    fn bounds(&self, rect: Rect) -> Bounds<Pixels> {
+    pub fn bounds(&self, rect: Rect) -> Bounds<Pixels> {
         Bounds::new(
             point(self.length(rect.x0), self.length(rect.y0)),
             size(
@@ -149,6 +222,14 @@ impl Grid<'_> {
                 self.length(rect.y1 - rect.y0),
             ),
         )
+    }
+
+    /// What `clip` holds left and right of `inside`.
+    fn outside(&self, inside: Bounds<Pixels>, clip: Bounds<Pixels>) -> [Bounds<Pixels>; 2] {
+        [
+            Bounds::from_corners(clip.origin, point(inside.left(), clip.bottom())),
+            Bounds::from_corners(point(inside.right(), clip.top()), clip.bottom_right()),
+        ]
     }
 
     fn paint_row(&self, row: &RowLayout, line: usize, window: &mut Window, cx: &mut App) {
@@ -178,8 +259,7 @@ impl Grid<'_> {
         cx: &mut App,
     ) {
         let metrics = self.metrics;
-        // A fallback font has its own ascent; keep it on the row's baseline.
-        let drop = metrics.baseline - baseline(metrics.line_height, text.ascent, text.descent);
+        let drop = metrics.baseline_offset(text);
         let origin = point(
             self.origin.x + metrics.cell_width * f32::from(column),
             self.length(self.y(line)) + drop,

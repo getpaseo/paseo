@@ -1,9 +1,13 @@
 import path from "node:path";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
+import { onTestFinished } from "vitest";
 
+import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   createInProcessInstancePort,
   createProviderInstanceStorage,
+  providerInstancesSchema,
   type ProviderInstanceOverride,
   type ProviderInstancePort,
 } from "../agent/provider-instances/index.js";
@@ -32,19 +36,33 @@ export const CODEX_AMBIENT_AUTH = [
   "CODEX_ACCESS_TOKEN",
 ];
 
+/** Open a provider-instance database for the current test and close it when the test finishes. */
+export function openProviderInstanceTestDatabase(dbPath = ":memory:"): DaemonDatabase {
+  const database = openDaemonDatabase({
+    path: dbPath,
+    modules: [providerInstancesSchema],
+    logger: createTestLogger(),
+  });
+  onTestFinished(() => database.close());
+  return database;
+}
+
 /** One configured instance of `baseProvider`, saved under a temporary Paseo home. */
 export async function createInstanceFixture(baseProvider: string) {
   const id = `${baseProvider}-work`;
   const home = await createTempDir(`${baseProvider}-instance-`);
-  const storage = createProviderInstanceStorage({ paseoHome: home });
+  const database = openProviderInstanceTestDatabase();
+  const storage = createProviderInstanceStorage({ paseoHome: home, database });
   return {
     id,
     home,
     /** Stands for the user's own CLI home. */
     userHome: path.join(home, "user-home"),
-    instanceDir: storage.directoryPath(id),
+    managedPath: storage.directoryPath(id),
+    prepareHome: () => storage.forInstance(id, baseProvider).ensureDirectory(),
     port(override: ProviderInstanceOverride, hooks: ProviderInstanceHooks) {
-      return createInProcessInstancePort({ id, baseProvider, override, storage, hooks });
+      const label = () => id;
+      return createInProcessInstancePort({ id, baseProvider, label, override, storage, hooks });
     },
   };
 }

@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
 
-import { ensureSherpaOnnxModels, getSherpaOnnxModelDir } from "./model-downloader.js";
+import {
+  ensureSherpaOnnxModel,
+  isSherpaOnnxModelInstalled,
+  ensureSherpaOnnxModels,
+  getSherpaOnnxModelDir,
+} from "./model-downloader.js";
 import { createDaemonTestContext } from "../../../../test-utils/index.js";
 import { parsePcm16MonoWav, wordSimilarity } from "../../../../test-utils/dictation-e2e.js";
 import { getLocalSttEngine, getLocalTtsEngine } from "./model-catalog.js";
@@ -225,6 +230,21 @@ downloadTest(
       expect(wordSimilarity(rt.text, ttsText)).toBeGreaterThan(0.25);
     } finally {
       await ctx.cleanup();
+    }
+  },
+  15 * 60_000,
+);
+
+downloadTest.each(["parakeet-tdt-0.6b-v2-int8", "parakeet-tdt-0.6b-v3-int8"] as const)(
+  "installs %s from the published archive",
+  async (modelId) => {
+    const modelsDir = mkdtempSync(path.join(tmpdir(), "paseo-parakeet-"));
+    const logger = pino({ level: "silent" });
+    try {
+      await ensureSherpaOnnxModel({ modelsDir, modelId, logger });
+      expect(await isSherpaOnnxModelInstalled(modelsDir, modelId)).toBe(true);
+    } finally {
+      rmSync(modelsDir, { recursive: true, force: true });
     }
   },
   15 * 60_000,

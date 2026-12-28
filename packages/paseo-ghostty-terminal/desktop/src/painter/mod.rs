@@ -3,6 +3,7 @@
 
 mod draw;
 mod metrics;
+mod preedit;
 mod row;
 mod sprites;
 
@@ -14,7 +15,9 @@ use paseo_ghostty_vt::{Cursor, CursorPosition, CursorStyle, Rgb};
 
 pub use metrics::{FontSpec, Metrics};
 
-use crate::screen::{Row, Screen};
+use crate::screen::{Highlight, Row, Screen};
+#[cfg(test)]
+pub use row::color;
 use row::{RowLayout, RowShaper};
 
 /// Keeps the layouts of the rows it has painted.
@@ -23,10 +26,19 @@ pub struct Painter {
     font: FontSpec,
     metrics: Option<Rc<Metrics>>,
     /// By line. A layout holds for as long as its row is the same allocation.
-    rows: Vec<(Arc<Row>, Rc<RowLayout>)>,
+    rows: Vec<LaidOut>,
     /// The terminal's background when `rows` were laid out: inverse and faint
     /// text take their color from it.
     background: Option<Rgb>,
+    highlight: Highlight,
+}
+
+#[derive(Clone)]
+struct LaidOut {
+    row: Arc<Row>,
+    layout: Rc<RowLayout>,
+    /// The row in the selected text's color, laid out once it is first selected.
+    selected: Option<Rc<RowLayout>>,
 }
 
 /// One frame, ready to draw.
@@ -34,7 +46,7 @@ pub struct Painter {
 pub struct Prepared {
     screen: Arc<Screen>,
     metrics: Rc<Metrics>,
-    rows: Vec<Rc<RowLayout>>,
+    rows: Vec<LaidOut>,
 }
 
 /// The cursor to draw, and whether it blinks meanwhile.
@@ -61,9 +73,31 @@ pub fn cursor_mark(cursor: &Cursor, focused: bool) -> Option<CursorMark> {
     })
 }
 
+/// The column of the cell the cursor is on: the first of a wide character's two.
+fn cursor_column(position: CursorPosition) -> u16 {
+    position.column - u16::from(position.on_wide_tail)
+}
+
 impl Prepared {
     pub fn cursor(&self) -> Cursor {
         self.screen.cursor
+    }
+
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
+
+    pub fn screen(&self) -> &Arc<Screen> {
+        &self.screen
+    }
+
+    /// The lines of the grid.
+    pub fn lines(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.screen.has_selection
     }
 }
 
@@ -77,51 +111,73 @@ impl Painter {
         true
     }
 
-    pub fn prepare(&mut self, screen: &Arc<Screen>, window: &Window) -> Prepared {
+    /// The cell the font has on `window`.
+    pub fn metrics(&mut self, window: &Window) -> Rc<Metrics> {
         let scale = window.scale_factor();
-        let text_system = window.text_system();
-        let metrics = match &self.metrics {
+        match &self.metrics {
             Some(metrics) if metrics.scale == scale => metrics.clone(),
             _ => {
                 self.rows.clear();
+                let text_system = window.text_system();
                 let metrics = Rc::new(Metrics::measure(&self.font, scale, text_system));
                 self.metrics.insert(metrics).clone()
             }
-        };
-        if self.background != Some(screen.background) {
+        }
+    }
+
+    pub fn prepare(&mut self, screen: &Arc<Screen>, window: &Window) -> Prepared {
+        let metrics = self.metrics(window);
+        let text_system = window.text_system();
+        if self.background != Some(screen.background) || self.highlight != screen.highlight {
             self.rows.clear();
             self.background = Some(screen.background);
+            self.highlight = screen.highlight;
         }
 
         let shaper = RowShaper {
             metrics: &metrics,
             text_system,
             default_background: screen.background,
+            recolor: None,
         };
+        let recoloring = screen.highlight.foreground.map(|foreground| RowShaper {
+            recolor: Some(foreground),
+            ..shaper
+        });
         let previous = std::mem::take(&mut self.rows);
         self.rows = screen
             .rows
             .iter()
+            .zip(&screen.selected)
             .enumerate()
-            .map(|(line, row)| {
-                let same = |cached: &&(Arc<Row>, Rc<RowLayout>)| Arc::ptr_eq(&cached.0, row);
+            .map(|(line, (row, selected))| {
+                let same = |cached: &&LaidOut| Arc::ptr_eq(&cached.row, row);
                 // In place unless the screen scrolled.
                 let cached = previous
                     .get(line)
                     .filter(same)
                     .or_else(|| previous.iter().find(same));
-                let layout = match cached {
-                    Some((_, layout)) => layout.clone(),
-                    None => Rc::new(shaper.layout(row)),
+                let mut laid_out = match cached {
+                    Some(cached) => cached.clone(),
+                    None => LaidOut {
+                        row: row.clone(),
+                        layout: Rc::new(shaper.layout(row)),
+                        selected: None,
+                    },
                 };
-                (row.clone(), layout)
+                if let (Some(_), Some(recoloring), None) =
+                    (selected, &recoloring, &laid_out.selected)
+                {
+                    laid_out.selected = Some(Rc::new(recoloring.layout(row)));
+                }
+                laid_out
             })
             .collect();
 
         Prepared {
             screen: screen.clone(),
             metrics,
-            rows: self.rows.iter().map(|(_, layout)| layout.clone()).collect(),
+            rows: self.rows.clone(),
         }
     }
 }

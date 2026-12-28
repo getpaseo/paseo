@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Logger } from "pino";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
-import type { DaemonDatabase } from "../database/index.js";
+import { DatabaseClosedError, type DaemonDatabase } from "../database/index.js";
 import { moveToBackup } from "../file-backup.js";
 import {
   AgentFeatureSchema,
@@ -19,6 +19,9 @@ import {
   isMidTurn,
   type ImportHoldings,
   providerSessionHandles,
+  type AgentHead,
+  type AgentOrderBatch,
+  type AgentOrderQuery,
 } from "./agent-storage-table.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import {
@@ -189,6 +192,13 @@ function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord
 const STORED_AGENT_SCHEMA = RAW_STORED_AGENT_SCHEMA.transform(foldLegacyRecordFields);
 
 export { agentStorageSchema, isMidTurn, providerSessionHandles };
+export type {
+  AgentHead,
+  AgentListRow,
+  AgentOrderKey,
+  AgentOrderPosition,
+  AgentOrderQuery,
+} from "./agent-storage-table.js";
 
 export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
   return STORED_AGENT_SCHEMA.parse(value);
@@ -385,6 +395,12 @@ export class AgentStorage {
     return Array.from(this.active.values());
   }
 
+  /** A batch of agents in order, without reading their records. `get` reads one. */
+  async listOrdered(query: AgentOrderQuery): Promise<AgentOrderBatch> {
+    const table = await this.load();
+    return table.readOrdered(query);
+  }
+
   /** Archived records that still say a turn was under way, for startup to close. */
   async listArchivedMidTurn(): Promise<StoredAgentRecord[]> {
     const table = await this.load();
@@ -406,6 +422,12 @@ export class AgentStorage {
     return selected.flatMap((workspaceId) =>
       Array.from(this.activeIdsByWorkspace.get(workspaceId) ?? [], (id) => this.active.get(id)!),
     );
+  }
+
+  /** The agents of `workspaceIds`, archived too, without reading their records. */
+  async listHeadsByWorkspaces(workspaceIds: Iterable<string>): Promise<AgentHead[]> {
+    const table = await this.load();
+    return table.readHeadsByWorkspaces(Array.from(new Set(workspaceIds)));
   }
 
   async listByWorkspace(workspaceId: string): Promise<StoredAgentRecord[]> {
@@ -432,6 +454,17 @@ export class AgentStorage {
   async get(agentId: string): Promise<StoredAgentRecord | null> {
     const table = await this.load();
     return this.read(table, agentId);
+  }
+
+  /** A synchronous read, or undefined when the database is not loaded or has closed. */
+  peekSync(agentId: string): StoredAgentRecord | null | undefined {
+    if (!this.table) return undefined;
+    try {
+      return this.read(this.table, agentId);
+    } catch (error) {
+      if (error instanceof DatabaseClosedError) return undefined;
+      throw error;
+    }
   }
 
   async listByProviderSession(

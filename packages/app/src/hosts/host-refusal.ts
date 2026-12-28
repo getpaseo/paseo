@@ -221,7 +221,7 @@ function inviteCopy(rejection: DaemonHelloRejection, hostName: string, t: TFunct
 function refusedCopy(hostName: string, t: TFunction): LeadCopy {
   return {
     title: t("hostRefusal.refusedByHost.title", { hostName }),
-    description: t("hostRefusal.refusedByHost.description"),
+    description: t("hostRefusal.refusedByHost.description", { hostName }),
     shortStatus: t("hostRefusal.shortStatus.refused"),
   };
 }
@@ -261,6 +261,22 @@ function inviteActions(canScanQr: boolean, acceptsPassword: boolean): LeadAction
   return { primaryAction: { kind: "pair_link" }, secondaryActions: password };
 }
 
+// Password leads, and invite redemption stays reachable beside it so an invited person whose saved
+// sign-in was removed on a password host can redeem a fresh invite without knowing the password.
+function passwordActions(appTakesInvites: boolean, canScanQr: boolean): LeadActions {
+  if (!appTakesInvites) {
+    return { primaryAction: { kind: "enter_password" }, secondaryActions: [] };
+  }
+  const secondaryActions: HostRefusalAction[] = canScanQr
+    ? [{ kind: "scan_qr" }, { kind: "pair_link" }]
+    : [{ kind: "pair_link" }];
+  return { primaryAction: { kind: "enter_password" }, secondaryActions };
+}
+
+// Retry dials again with the same credentials, so it is offered only when something else can change
+// the answer: the host (a refusal that names no way in, or a version mismatch this app cannot update
+// away) or a sign-in page the refusal links to. A refusal fixed by a password or an invite,
+// revocation included, never offers it.
 function resolveActions(
   lead: RefusalLead,
   facts: RejectionFacts,
@@ -268,7 +284,7 @@ function resolveActions(
 ): LeadActions {
   switch (lead) {
     case "password":
-      return { primaryAction: { kind: "enter_password" }, secondaryActions: [] };
+      return passwordActions(facts.appTakesInvites, options.canScanQr);
     case "invite":
       return inviteActions(options.canScanQr, facts.acceptsPassword);
     case "update":
