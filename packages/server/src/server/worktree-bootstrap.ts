@@ -7,12 +7,13 @@ import {
   isServiceScript,
   paseoConfigParseError,
   processCarriageReturns,
-  readPaseoConfig,
   runWorktreeSetupCommands,
   type WorktreeConfig,
   type WorktreeSetupCommandResult,
   type WorktreeRuntimeEnv,
+  type PrepareWorktreeLifecycleCommand,
 } from "../utils/worktree.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { allocateWorkspaceServicePort } from "./workspace-service-port-allocator.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { closeServiceTunnel, type TunnelManager } from "./tunnels/index.js";
@@ -26,6 +27,7 @@ import {
   ensureWorkspaceServicePortPlan,
   requirePlannedWorkspaceServicePort,
   refreshWorkspaceServicePort,
+  type WorkspaceServicePortAllocationRequest,
 } from "./workspace-service-port-registry.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
 
@@ -319,12 +321,18 @@ export async function runWorktreeAutoTerminals(options: {
   workspaceCwd: string;
   runtimeEnv: WorktreeRuntimeEnv;
   terminalManager: TerminalManager | null;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   logger?: Logger;
 }): Promise<void> {
   if (!options.terminalManager) return;
   const terminalManager = options.terminalManager;
   await Promise.all(
-    (await getWorktreeTerminalSpecs(options.workspaceCwd)).map(async (spec) => {
+    (
+      await getWorktreeTerminalSpecs({
+        repoRoot: options.workspaceCwd,
+        projectConfigStore: options.projectConfigStore,
+      })
+    ).map(async (spec) => {
       try {
         const terminal = await terminalManager.createTerminal({
           origin: { source: "worktree", input: spec.command },
@@ -364,7 +372,10 @@ export interface SpawnWorkspaceScriptOptions {
   runtimeStore: WorkspaceScriptRuntimeStore;
   terminalManager: TerminalManager;
   tunnelManager?: Pick<TunnelManager, "close"> | null;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   globalServicePorts?: PaseoServicePortAllocation;
+  /** Lets plugins wrap or refuse a service's port script; see `command.run.before`. */
+  prepareCommand?: PrepareWorktreeLifecycleCommand;
   logger?: Logger;
   onLifecycleChanged?: () => void;
 }
@@ -384,6 +395,7 @@ async function setupServiceScript(params: {
   daemonListenHost: string | null | undefined;
   existingRuntimeEntry: ReturnType<WorkspaceScriptRuntimeStore["get"]>;
   servicePortAllocation: PaseoServicePortAllocation | undefined;
+  prepareCommand: PrepareWorktreeLifecycleCommand | undefined;
 }): Promise<ServiceScriptSetupResult> {
   const {
     scriptConfigs,
@@ -395,6 +407,7 @@ async function setupServiceScript(params: {
     daemonListenHost,
     existingRuntimeEntry,
     servicePortAllocation,
+    prepareCommand,
   } = params;
 
   const serviceDeclarations: Array<{ scriptName: string; port?: number }> = [];
@@ -410,33 +423,27 @@ async function setupServiceScript(params: {
     serviceDeclarations.map((serviceDeclaration) => serviceDeclaration.scriptName),
   );
 
+  const allocatePort = (request: WorkspaceServicePortAllocationRequest) =>
+    allocateWorkspaceServicePort({
+      allocation: servicePortAllocation,
+      prepareCommand,
+      cwd: repoRoot,
+      scriptName: request.scriptName,
+      workspaceId,
+      branchName,
+      reservedPorts: request.reservedPorts,
+    });
   const plannedPorts = await ensureWorkspaceServicePortPlan({
     workspaceId,
     services: serviceDeclarations,
-    allocatePort: ({ scriptName: serviceScriptName, reservedPorts }) =>
-      allocateWorkspaceServicePort({
-        allocation: servicePortAllocation,
-        cwd: repoRoot,
-        scriptName: serviceScriptName,
-        workspaceId,
-        branchName,
-        reservedPorts,
-      }),
+    allocatePort,
   });
   const port =
     existingRuntimeEntry?.lifecycle === "stopped"
       ? await refreshWorkspaceServicePort({
           workspaceId,
           service: { scriptName, port: config.port },
-          allocatePort: ({ scriptName: serviceScriptName, reservedPorts }) =>
-            allocateWorkspaceServicePort({
-              allocation: servicePortAllocation,
-              cwd: repoRoot,
-              scriptName: serviceScriptName,
-              workspaceId,
-              branchName,
-              reservedPorts,
-            }),
+          allocatePort,
         })
       : requirePlannedWorkspaceServicePort(plannedPorts, scriptName);
 
@@ -506,11 +513,13 @@ export async function spawnWorkspaceScript(
     runtimeStore,
     terminalManager,
     tunnelManager,
+    projectConfigStore,
     globalServicePorts,
+    prepareCommand,
     logger,
     onLifecycleChanged,
   } = options;
-  const configResult = await readPaseoConfig(repoRoot);
+  const configResult = await projectConfigStore.read(repoRoot);
   if (!configResult.ok) {
     throw paseoConfigParseError(configResult);
   }
@@ -545,6 +554,7 @@ export async function spawnWorkspaceScript(
         daemonListenHost,
         existingRuntimeEntry,
         servicePortAllocation: configResult.config?.worktree?.servicePorts ?? globalServicePorts,
+        prepareCommand,
       });
       port = serviceSetup.port;
       env = serviceSetup.env;

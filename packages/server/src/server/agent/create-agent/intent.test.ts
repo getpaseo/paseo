@@ -59,7 +59,7 @@ describe("resolveCreateAgentIntent", () => {
     const intent = await resolveCreateAgentIntent({
       caller: { id: "parent-agent", cwd: "/parent", workspaceId: "workspace-parent" },
       labels: { [PARENT_AGENT_ID_LABEL]: "spoofed-parent" },
-      legacyDetached: true,
+      detached: true,
       resolveWorkspace: async (workspaceId) => ({ workspaceId, cwd: "/unused" }),
       createWorkspace: async () => ({ workspaceId: "workspace-created", cwd: "/created" }),
     });

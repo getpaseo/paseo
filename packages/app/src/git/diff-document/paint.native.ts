@@ -21,24 +21,26 @@ import {
   fileNameForPath,
   formatDiffCount,
 } from "@/git/file-header-presentation";
-import { DIFF_BODY_BORDER_HEIGHT, expandedBodyBorderTop, visibleRowRange } from "./model";
+import { DIFF_BODY_BORDER_HEIGHT } from "./model";
 import { nativeTextRuns } from "./native-text-runs";
-import { horizontalOffsetForPath, type DiffHorizontalOffsets } from "./horizontal-offsets";
 import { codeLineNumberTone } from "./palette";
 import { reviewBackgroundPaint, reviewDividerHeight, reviewGapTop } from "./review-paint";
 import {
   shapeNativeHeaderText,
+  type NativeCodeText,
   type NativeHeaderTextLayout,
   type NativeShapedHeaderText,
-  type NativeTextLayout,
 } from "./text.native";
 import type {
   DiffCell,
-  DiffDocumentModel,
   DiffFileSection,
+  DiffFragment,
   DiffLineRow,
   DiffPalette,
+  DiffRow,
 } from "./types";
+import type { DiffChunk } from "./viewport-canvas/chunks";
+import type { ChunkPictures } from "./viewport-canvas/scene";
 
 const CODE_LEFT_PADDING = 8;
 
@@ -52,6 +54,7 @@ export interface NativePaints {
   additionBackground: SkPaint;
   deletionBackground: SkPaint;
   headerSurface: SkPaint;
+  headerActiveSurface: SkPaint;
   headerBorder: SkPaint;
   statusSuccess: SkPaint;
   statusDanger: SkPaint;
@@ -62,53 +65,53 @@ export interface NativePaints {
 
 export function createNativePaints(palette: DiffPalette): NativePaints {
   return {
-    surface: paint(palette.surface),
-    border: paint(palette.border),
-    foreground: paint(palette.foreground),
-    foregroundMuted: paint(palette.foregroundMuted),
-    addition: paint(palette.addition),
-    deletion: paint(palette.deletion),
-    additionBackground: paint(palette.additionBackground),
-    deletionBackground: paint(palette.deletionBackground),
-    headerSurface: paint(palette.headerSurface),
-    headerBorder: paint(palette.headerBorder),
-    statusSuccess: paint(palette.statusSuccess),
-    statusDanger: paint(palette.statusDanger),
-    statusWarning: paint(palette.statusWarning),
-    emptyBackground: paint(palette.emptyBackground),
+    surface: solidPaint(palette.surface),
+    border: solidPaint(palette.border),
+    foreground: solidPaint(palette.foreground),
+    foregroundMuted: solidPaint(palette.foregroundMuted),
+    addition: solidPaint(palette.addition),
+    deletion: solidPaint(palette.deletion),
+    additionBackground: solidPaint(palette.additionBackground),
+    deletionBackground: solidPaint(palette.deletionBackground),
+    headerSurface: solidPaint(palette.headerSurface),
+    headerActiveSurface: solidPaint(palette.headerActiveSurface),
+    headerBorder: solidPaint(palette.headerBorder),
+    statusSuccess: solidPaint(palette.statusSuccess),
+    statusDanger: solidPaint(palette.statusDanger),
+    statusWarning: solidPaint(palette.statusWarning),
+    emptyBackground: solidPaint(palette.emptyBackground),
     text: Object.fromEntries(
       [
         ...new Set([palette.foreground, palette.foregroundMuted, ...Object.values(palette.syntax)]),
-      ].map((color) => [color, paint(color)]),
+      ].map((color) => [color, solidPaint(color)]),
     ),
   };
 }
 
-export function recordNativeHeaderPicture(input: {
-  file: DiffFileSection;
-  viewportWidth: number;
-  textLayout: NativeHeaderTextLayout;
-  paints: NativePaints;
-}): SkPicture {
-  const recorder = Skia.PictureRecorder();
-  const canvas = recorder.beginRecording(
-    Skia.XYWHRect(0, 0, input.viewportWidth, DIFF_FILE_HEADER_HEIGHT),
+/** The header's content. Its background is painted with it, as pressing the header changes that. */
+export function recordNativeHeader(file: DiffFileSection, style: NativeDiffStyle): SkPicture {
+  return recordPicture(style.viewportWidth, DIFF_FILE_HEADER_HEIGHT, (canvas) =>
+    paintHeader(canvas, file, style),
   );
+}
+
+function paintHeader(canvas: SkCanvas, file: DiffFileSection, style: NativeDiffStyle): void {
+  const { viewportWidth, paints, headerText } = style;
   canvas.drawRect(
-    Skia.XYWHRect(0, DIFF_FILE_HEADER_HEIGHT - 1, input.viewportWidth, 1),
-    input.paints.headerBorder,
+    Skia.XYWHRect(0, DIFF_FILE_HEADER_HEIGHT - 1, viewportWidth, 1),
+    paints.headerBorder,
   );
-  const iconX = input.viewportWidth - DIFF_FILE_HEADER_RIGHT - DIFF_FILE_HEADER_ICON_SIZE;
-  const additions = `+${formatDiffCount(input.file.file.additions)}`;
-  const deletions = `-${formatDiffCount(input.file.file.deletions)}`;
+  const iconX = viewportWidth - DIFF_FILE_HEADER_RIGHT - DIFF_FILE_HEADER_ICON_SIZE;
+  const additions = `+${formatDiffCount(file.file.additions)}`;
+  const deletions = `-${formatDiffCount(file.file.deletions)}`;
   const additionsText = shapeNativeHeaderText({
-    layout: input.textLayout,
+    layout: headerText,
     text: additions,
     size: "stat",
     tone: "statusSuccess",
   });
   const deletionsText = shapeNativeHeaderText({
-    layout: input.textLayout,
+    layout: headerText,
     text: deletions,
     size: "stat",
     tone: "statusDanger",
@@ -118,16 +121,16 @@ export function recordNativeHeaderPicture(input: {
   paintNativeHeaderText(canvas, deletionsText, statX + additionsText.width + 4);
   paintNativeChangeIcon(
     canvas,
-    input.file,
+    file,
     iconX,
     (DIFF_FILE_HEADER_CONTENT_HEIGHT - DIFF_FILE_HEADER_ICON_SIZE) / 2,
-    input.paints,
+    paints,
   );
 
   const available = Math.max(0, statX - DIFF_FILE_HEADER_LEFT);
-  const name = fileNameForPath(input.file.path);
-  const directory = directorySuffix(input.file.path).trimStart();
-  const fitted = fitNativeHeaderText(input.textLayout, name, directory, available);
+  const name = fileNameForPath(file.path);
+  const directory = directorySuffix(file.path).trimStart();
+  const fitted = fitNativeHeaderText(headerText, name, directory, available);
   canvas.save();
   canvas.clipRect(
     Skia.XYWHRect(DIFF_FILE_HEADER_LEFT, 0, available, DIFF_FILE_HEADER_CONTENT_HEIGHT),
@@ -143,12 +146,10 @@ export function recordNativeHeaderPicture(input: {
     );
   }
   canvas.restore();
-  const picture = recorder.finishRecordingAsPicture();
   additionsText.paragraph.dispose();
   deletionsText.paragraph.dispose();
   fitted.name.paragraph.dispose();
   fitted.directory.paragraph.dispose();
-  return picture;
 }
 
 function paintNativeHeaderText(canvas: SkCanvas, text: NativeShapedHeaderText, x: number): void {
@@ -234,343 +235,233 @@ function paintNativeChangeIcon(
   stroke.dispose();
 }
 
-function paint(color: string): SkPaint {
+function solidPaint(color: string): SkPaint {
   const result = Skia.Paint();
   result.setColor(Skia.Color(color));
   return result;
 }
 
-export function paintNativeViewport(input: {
-  canvas: SkCanvas;
-  model: DiffDocumentModel;
+/** Everything the look of a recorded diff depends on besides the diff itself. */
+export interface NativeDiffStyle {
   viewportWidth: number;
-  viewportHeight: number;
-  scrollTop: number;
-  horizontalOffsets: Readonly<DiffHorizontalOffsets>;
-  textLayout: NativeTextLayout;
+  lineHeight: number;
   paints: NativePaints;
-}): void {
-  paintNativeRange({ ...input, layer: "all" });
+  codeText: NativeCodeText;
+  headerText: NativeHeaderTextLayout;
 }
 
-export function recordNativeSlabPictures(input: {
-  model: DiffDocumentModel;
-  fileIndex: number;
-  top: number;
-  height: number;
-  viewportWidth: number;
-  textLayout: NativeTextLayout;
-  paints: NativePaints;
-}): {
-  fixed: SkPicture;
-  gutter: SkPicture;
-  content: { unified: SkPicture; left: SkPicture; right: SkPicture };
-} {
-  const file = input.model.files[input.fileIndex];
-  const fixedRecorder = Skia.PictureRecorder();
-  const fixedCanvas = fixedRecorder.beginRecording(
-    Skia.XYWHRect(0, 0, input.viewportWidth, input.height),
-  );
-  paintNativeRange({
-    canvas: fixedCanvas,
-    model: input.model,
-    viewportWidth: input.viewportWidth,
-    viewportHeight: input.height,
-    scrollTop: input.top,
-    horizontalOffsets: {},
-    textLayout: input.textLayout,
-    paints: input.paints,
-    layer: "fixed",
-    fileIndex: input.fileIndex,
-  });
+/** `full` holds the rows that span the diff, which is every row of a unified one. */
+type CodeColumn = "full" | "left" | "right";
 
-  const recordContent = (contentCell: "unified" | "left" | "right") => {
-    const recorder = Skia.PictureRecorder();
-    const canvas = recorder.beginRecording(
-      Skia.XYWHRect(0, 0, Math.max(input.viewportWidth, file?.contentWidth ?? 0), input.height),
-    );
-    paintNativeRange({
-      canvas,
-      model: input.model,
-      viewportWidth: input.viewportWidth,
-      viewportHeight: input.height,
-      scrollTop: input.top,
-      horizontalOffsets: {},
-      textLayout: input.textLayout,
-      paints: input.paints,
-      layer: "content",
-      contentCell,
-    });
-    return recorder.finishRecordingAsPicture();
-  };
-  const gutterRecorder = Skia.PictureRecorder();
-  const gutterCanvas = gutterRecorder.beginRecording(
-    Skia.XYWHRect(0, 0, input.viewportWidth, input.height),
-  );
-  paintNativeGutter({
-    canvas: gutterCanvas,
-    model: input.model,
-    top: input.top,
-    height: input.height,
-    textLayout: input.textLayout,
-    paints: input.paints,
-  });
+interface ColumnBounds {
+  left: number;
+  width: number;
+}
+
+export function recordNativeChunk(
+  chunk: DiffChunk,
+  file: DiffFileSection,
+  style: NativeDiffStyle,
+): ChunkPictures<SkPicture> {
+  const columns = [...new Set(chunk.rows.flatMap(columnsOf))];
   return {
-    fixed: fixedRecorder.finishRecordingAsPicture(),
-    gutter: gutterRecorder.finishRecordingAsPicture(),
-    content: {
-      unified: recordContent("unified"),
-      left: recordContent("left"),
-      right: recordContent("right"),
-    },
+    fixed: recordPicture(style.viewportWidth, chunk.height, (canvas) =>
+      paintFixed(canvas, chunk, file, style),
+    ),
+    code: columns.map((column) => {
+      const bounds = columnBounds(column, style.viewportWidth);
+      const gutter = file.gutterWidth + CODE_LEFT_PADDING;
+      return {
+        left: bounds.left + gutter,
+        width: Math.max(0, bounds.width - gutter),
+        picture: recordPicture(
+          Math.max(style.viewportWidth, file.contentWidth),
+          chunk.height,
+          (canvas) => paintCode(canvas, chunk, column, bounds.left + gutter, style),
+        ),
+      };
+    }),
   };
 }
 
-function paintNativeGutter(input: {
-  canvas: SkCanvas;
-  model: DiffDocumentModel;
-  top: number;
-  height: number;
-  textLayout: NativeTextLayout;
-  paints: NativePaints;
-}): void {
-  const range = visibleRowRange(input.model.rows, input.top, input.height);
-  for (let index = range.start; index < range.end; index += 1) {
-    const row = input.model.rows[index];
-    if (!row || row.kind !== "line") continue;
-    const file = input.model.files[row.fileIndex];
-    if (!file) continue;
-    const y = row.top - input.top;
-    const columnWidth = input.model.viewportWidth / row.cells.length;
-    row.cells.forEach((cell, cellIndex) => {
-      if (!cell) return;
-      const columnX = cellIndex * columnWidth;
-      input.canvas.drawRect(
-        Skia.XYWHRect(columnX + file.gutterWidth, y, 1, reviewDividerHeight(row.height)),
-        input.paints.border,
-      );
-      const label = String(cell.lineNumber ?? "");
-      const font = input.textLayout.font;
-      input.canvas.drawText(
-        label,
-        columnX + file.gutterWidth - 7 - font.getTextWidth(label),
-        y + input.model.lineHeight * 0.78,
-        input.paints[codeLineNumberTone(cell)],
-        font,
-      );
-    });
-  }
-}
-
-interface PaintNativeRangeInput {
-  canvas: SkCanvas;
-  model: DiffDocumentModel;
-  viewportWidth: number;
-  viewportHeight: number;
-  scrollTop: number;
-  horizontalOffsets: Readonly<DiffHorizontalOffsets>;
-  textLayout: NativeTextLayout;
-  paints: NativePaints;
-  layer: "all" | "fixed" | "content";
-  contentCell?: "unified" | "left" | "right";
-  fileIndex?: number;
-}
-
-function paintNativeRange(input: PaintNativeRangeInput): void {
+export function recordPicture(
+  width: number,
+  height: number,
+  paintContent: (canvas: SkCanvas) => void,
+): SkPicture {
   "worklet";
-  const paintsFixedContent = input.layer !== "content";
-  const paintsCodeContent = input.layer !== "fixed";
-  if (paintsFixedContent) {
-    input.canvas.drawRect(
-      Skia.XYWHRect(0, 0, input.viewportWidth, input.viewportHeight),
-      input.paints.surface,
-    );
-  }
-  const backgroundPaints: Record<DiffCell["type"], SkPaint> = {
-    add: input.paints.additionBackground,
-    context: input.paints.surface,
-    empty: input.paints.emptyBackground,
-    header: input.paints.headerSurface,
-    remove: input.paints.deletionBackground,
-  };
-  const range = visibleRowRange(input.model.rows, input.scrollTop, input.viewportHeight);
-  for (let index = range.start; index < range.end; index += 1) {
-    const row = input.model.rows[index];
-    if (!row) continue;
-    const y = row.top - input.scrollTop;
+  const recorder = Skia.PictureRecorder();
+  paintContent(recorder.beginRecording({ x: 0, y: 0, width, height }));
+  const picture = recorder.finishRecordingAsPicture();
+  // A recorder reports a megabyte of native memory, which would force collections mid-scroll.
+  recorder.dispose();
+  return picture;
+}
+
+function columnsOf(row: DiffRow): CodeColumn[] {
+  if (row.kind === "status") return [];
+  return row.cells.length === 1 ? ["full"] : ["left", "right"];
+}
+
+function columnBounds(column: CodeColumn, viewportWidth: number): ColumnBounds {
+  if (column === "full") return { left: 0, width: viewportWidth };
+  const width = viewportWidth / 2;
+  return { left: column === "left" ? 0 : width, width };
+}
+
+function paintFixed(
+  canvas: SkCanvas,
+  chunk: DiffChunk,
+  file: DiffFileSection,
+  style: NativeDiffStyle,
+): void {
+  const { paints, viewportWidth } = style;
+  const bounds = { x: 0, y: 0, width: viewportWidth, height: chunk.height };
+  // A row taller than its chunk would otherwise paint over the neighbouring ones.
+  canvas.clipRect(bounds, ClipOp.Intersect, false);
+  canvas.drawRect(bounds, paints.surface);
+  for (const row of chunk.rows) {
+    const y = row.top - chunk.top;
     if (row.kind === "status") {
-      if (paintsFixedContent) {
-        input.canvas.drawText(
-          row.label,
-          12,
-          y + input.model.lineHeight,
-          input.paints.foregroundMuted,
-          input.textLayout.font,
-        );
-      }
+      canvas.drawText(
+        row.label,
+        12,
+        y + style.lineHeight,
+        paints.foregroundMuted,
+        style.codeText.font,
+      );
       continue;
     }
-    const file = input.model.files[row.fileIndex];
-    if (!file) continue;
-    const horizontalOffset = horizontalOffsetForPath(input.horizontalOffsets, row.path);
-    const columnWidth = input.viewportWidth / row.cells.length;
-    row.cells.forEach((cell, cellIndex) => {
-      const columnX = cellIndex * columnWidth;
-      if (paintsFixedContent) {
-        paintNativeFixedCell({ input, row, file, cell, columnX, columnWidth, y, backgroundPaints });
-      }
-      if (
-        paintsCodeContent &&
-        cell &&
-        paintsNativeContentCell(input, row.cells.length, cellIndex)
-      ) {
-        paintNativeCodeCell({
-          input,
-          row,
-          file,
-          cell,
-          cellIndex,
-          columnX,
-          columnWidth,
-          horizontalOffset,
-          y,
-        });
-      }
-    });
+    for (const [index, column] of columnsOf(row).entries()) {
+      paintFixedCell({
+        canvas,
+        row,
+        cell: row.cells[index] ?? null,
+        y,
+        column: columnBounds(column, viewportWidth),
+        gutterWidth: file.gutterWidth,
+        style,
+      });
+    }
   }
-  let borderFiles = input.model.files;
-  if (input.fileIndex !== undefined) {
-    const file = input.model.files[input.fileIndex];
-    borderFiles = file ? [file] : [];
-  }
-  for (const file of paintsFixedContent ? borderFiles : []) {
-    const borderTop = expandedBodyBorderTop(file);
-    const isVisible =
-      borderTop !== null &&
-      borderTop < input.scrollTop + input.viewportHeight &&
-      borderTop + DIFF_BODY_BORDER_HEIGHT > input.scrollTop;
-    if (!isVisible) continue;
-    input.canvas.drawRect(
-      Skia.XYWHRect(0, borderTop - input.scrollTop, input.viewportWidth, DIFF_BODY_BORDER_HEIGHT),
-      input.paints.border,
+  if (chunk.closesFile) {
+    canvas.drawRect(
+      {
+        x: 0,
+        y: chunk.height - DIFF_BODY_BORDER_HEIGHT,
+        width: viewportWidth,
+        height: DIFF_BODY_BORDER_HEIGHT,
+      },
+      paints.border,
     );
   }
 }
 
-function paintsNativeContentCell(
-  input: PaintNativeRangeInput,
-  columnCount: number,
-  cellIndex: number,
-): boolean {
-  if (input.layer !== "content") return true;
-  if (columnCount === 1) return input.contentCell === "unified";
-  return input.contentCell === (cellIndex === 0 ? "left" : "right");
-}
-
-function paintNativeFixedCell(input: {
-  input: PaintNativeRangeInput;
+function paintFixedCell(input: {
+  canvas: SkCanvas;
   row: DiffLineRow;
-  file: DiffFileSection;
   cell: DiffCell | null;
-  columnX: number;
-  columnWidth: number;
   y: number;
-  backgroundPaints: Record<DiffCell["type"], SkPaint>;
+  column: ColumnBounds;
+  gutterWidth: number;
+  style: NativeDiffStyle;
 }): void {
-  const backgroundPaint = input.cell
-    ? input.backgroundPaints[input.cell.type]
-    : input.input.paints.emptyBackground;
-  input.input.canvas.drawRect(
-    Skia.XYWHRect(input.columnX, input.y, input.columnWidth, input.row.height),
-    backgroundPaint,
+  const { canvas, row, cell, y, column, gutterWidth, style } = input;
+  const { paints } = style;
+  canvas.drawRect(
+    { x: column.left, y, width: column.width, height: row.height },
+    cell ? cellBackground(cell, paints) : paints.emptyBackground,
   );
-  input.input.canvas.drawRect(
-    Skia.XYWHRect(
-      input.columnX,
-      reviewGapTop(input.y, input.row.height, input.row.reviewHeight),
-      input.columnWidth,
-      input.row.reviewHeight,
-    ),
-    reviewBackgroundPaint(input.input.paints.surface),
+  canvas.drawRect(
+    {
+      x: column.left,
+      y: reviewGapTop(y, row.height, row.reviewHeight),
+      width: column.width,
+      height: row.reviewHeight,
+    },
+    reviewBackgroundPaint(paints.surface),
   );
-  if (!input.cell) return;
-  input.input.canvas.drawRect(
-    Skia.XYWHRect(
-      input.columnX + input.file.gutterWidth,
-      input.y,
-      1,
-      reviewDividerHeight(input.row.height),
-    ),
-    input.input.paints.border,
+  if (!cell) return;
+  canvas.drawRect(
+    { x: column.left + gutterWidth, y, width: 1, height: reviewDividerHeight(row.height) },
+    paints.border,
   );
-  const label = String(input.cell.lineNumber ?? "");
-  const font = input.input.textLayout.font;
-  input.input.canvas.drawText(
+  const { font } = style.codeText;
+  const label = String(cell.lineNumber ?? "");
+  canvas.drawText(
     label,
-    input.columnX + input.file.gutterWidth - 7 - font.getTextWidth(label),
-    input.y + input.input.model.lineHeight * 0.78,
-    input.input.paints[codeLineNumberTone(input.cell)],
+    column.left + gutterWidth - 7 - font.getTextWidth(label),
+    y + style.lineHeight * 0.78,
+    paints[codeLineNumberTone(cell)],
     font,
   );
 }
 
-function paintNativeCodeCell(input: {
-  input: PaintNativeRangeInput;
-  row: DiffLineRow;
-  file: DiffFileSection;
+function cellBackground(cell: DiffCell, paints: NativePaints): SkPaint {
+  switch (cell.type) {
+    case "add":
+      return paints.additionBackground;
+    case "remove":
+      return paints.deletionBackground;
+    case "header":
+      return paints.headerSurface;
+    case "empty":
+      return paints.emptyBackground;
+    case "context":
+      return paints.surface;
+  }
+}
+
+function paintCode(
+  canvas: SkCanvas,
+  chunk: DiffChunk,
+  column: CodeColumn,
+  x: number,
+  style: NativeDiffStyle,
+): void {
+  for (const row of chunk.rows) {
+    const index = columnsOf(row).indexOf(column);
+    const cell = row.kind === "line" && index >= 0 ? row.cells[index] : null;
+    if (!cell) continue;
+    const y = row.top - chunk.top;
+    for (const fragment of cell.fragments) {
+      const top = y + fragment.top;
+      // One wrapped line can cross many chunks.
+      if (top + style.lineHeight <= 0 || top >= chunk.height) continue;
+      paintFragment({ canvas, cell, fragment, x, y, style });
+    }
+  }
+}
+
+function paintFragment(input: {
+  canvas: SkCanvas;
   cell: DiffCell;
-  cellIndex: number;
-  columnX: number;
-  columnWidth: number;
-  horizontalOffset: number;
+  fragment: DiffFragment;
+  x: number;
   y: number;
+  style: NativeDiffStyle;
 }): void {
-  const textX = input.columnX + input.file.gutterWidth + CODE_LEFT_PADDING;
-  const clipsContent = input.input.layer === "all";
-  if (clipsContent) {
-    input.input.canvas.save();
-    input.input.canvas.clipRect(
-      Skia.XYWHRect(
-        textX,
-        input.y,
-        input.columnWidth - input.file.gutterWidth - CODE_LEFT_PADDING,
-        input.row.height,
-      ),
-      ClipOp.Intersect,
-      false,
+  const { canvas, cell, fragment, x, y, style } = input;
+  const { paints, codeText } = style;
+  const paragraph = codeText.shape(cell, fragment);
+  if (paragraph) {
+    paragraph.paint(canvas, x, y + fragment.top);
+    paragraph.dispose();
+    return;
+  }
+  const baseline = y + fragment.baseline;
+  if (cell.tokens.length === 0 || cell.type === "header") {
+    const paint = cell.type === "header" ? paints.foregroundMuted : paints.foreground;
+    canvas.drawText(fragment.text, x, baseline, paint, codeText.font);
+    return;
+  }
+  for (const run of nativeTextRuns(cell, fragment)) {
+    canvas.drawText(
+      run.text,
+      x + run.left,
+      baseline,
+      paints.text[run.color] ?? paints.foreground,
+      codeText.font,
     );
   }
-  const offset = input.input.model.wrapLines ? 0 : input.horizontalOffset;
-  for (const [fragmentIndex, fragment] of input.cell.fragments.entries()) {
-    const paragraph =
-      input.input.textLayout.paragraphs[input.row.index]?.[input.cellIndex]?.[fragmentIndex];
-    if (paragraph) {
-      paragraph.paint(input.input.canvas, textX - offset, input.y + fragment.top);
-      continue;
-    }
-    const fragmentX = textX - offset;
-    const baseline = input.y + fragment.baseline;
-    if (input.cell.tokens.length === 0 || input.cell.type === "header") {
-      input.input.canvas.drawText(
-        fragment.text,
-        fragmentX,
-        baseline,
-        input.cell.type === "header"
-          ? input.input.paints.foregroundMuted
-          : input.input.paints.foreground,
-        input.input.textLayout.font,
-      );
-      continue;
-    }
-    for (const run of nativeTextRuns(input.cell, fragment)) {
-      input.input.canvas.drawText(
-        run.text,
-        fragmentX + run.left,
-        baseline,
-        input.input.paints.text[run.color] ?? input.input.paints.foreground,
-        input.input.textLayout.font,
-      );
-    }
-  }
-  if (clipsContent) input.input.canvas.restore();
 }

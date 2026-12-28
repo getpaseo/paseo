@@ -28,10 +28,94 @@ index 73466dd..8440ac9 100644
  
    auto textSize = textLayoutManager_
 diff --git a/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt b/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt
-index 1794b53..eca5e57 100644
+index 1794b53f72..dbd0c050fc 100644
 --- a/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt
 +++ b/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt
-@@ -33,8 +33,8 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
+@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
+ import android.os.Build
+ import android.view.inputmethod.EditorInfo
+ import android.view.inputmethod.InputConnection
++import androidx.core.view.doOnPreDraw
+ import androidx.core.view.inputmethod.EditorInfoCompat
+ import androidx.core.view.inputmethod.InputConnectionCompat
+ import com.facebook.react.uimanager.ThemedReactContext
+@@ -18,6 +19,75 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
+   private lateinit var mPasteEventDispatcher: EventDispatcher
+   private var mDisabledCopyPaste: Boolean = false
+
++  internal var intrinsicMin = 0
++  internal var intrinsicMax = 0
++  private var mountedCount = 0
++  private var constrained = false
++  private var pendingHeight = 0
++  private var pendingFrom = 0
++
++  // ReactEditText scrolls against the old bounds, even before RN's text
++  // watcher sees a paste. Only defer overflow in a still-growing editor.
++  override fun bringPointIntoView(offset: Int): Boolean {
++    if (height < intrinsicMax && !constrained && selectionStart == selectionEnd &&
++        (layout?.height ?: 0) > height) {
++      if (pendingHeight == 0) {
++        pendingFrom = height
++        pendingHeight = layout.height
++      }
++      return false
++    }
++    return super.bringPointIntoView(offset)
++  }
++
++  override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
++    super.onLayout(changed, left, top, right, bottom)
++    if (!changed || intrinsicMax == 0) return
++    // If even the first outstanding request was clipped, the dock has
++    // limited growth. A height that fits that request but not the latest
++    // one can instead be an intermediate mount during a burst of edits.
++    val dockLimited = height < pendingHeight && height > pendingFrom
++    if (dockLimited || height >= intrinsicMax || (layout?.height ?: 0) <= height ||
++        mountedCount >= nativeEventCount) {
++      commitViewport()
++    }
++  }
++
++  internal fun onTextMounted(count: Int) {
++    mountedCount = count
++    // A dock can constrain the input below its maxHeight. Fabric then
++    // acknowledges the edit without changing bounds. Read the final viewport
++    // after mount, ignoring acknowledgements overtaken by a newer edit.
++    if (pendingHeight != 0) doOnPreDraw {
++      if (pendingHeight != 0 && count >= nativeEventCount) commitViewport()
++    }
++  }
++
++  private fun commitViewport() {
++    constrained = (layout?.height ?: 0) > height
++    if (pendingHeight == 0) return
++    pendingHeight = 0
++    if (isFocused && selectionStart == selectionEnd && selectionEnd >= 0) {
++      super.bringPointIntoView(selectionEnd)
++    }
++  }
++
++  // The dock grows upwards. Anchor shorter content at its final position
++  // even in stale tall bounds. Center only the minimum-height line, keeping
++  // its inset until the first expansion lands. This includes the hint.
++  override fun getExtendedPaddingTop(): Int {
++    val padding = super.getExtendedPaddingTop()
++    if (intrinsicMin == 0) return padding
++    val lines = layout ?: return padding
++    val viewport = height - padding - compoundPaddingBottom
++    val content = lines.height
++    val lineBox = if (viewport <= intrinsicMin && lines.lineCount > 1) {
++      lines.getLineBottom(0) + lines.bottomPadding
++    } else content
++    val inset = (minOf(viewport, intrinsicMin) - lineBox).coerceAtLeast(0) / 2
++    return padding + inset + (viewport - maxOf(intrinsicMin, content)).coerceAtLeast(0)
++  }
++
+   fun setDisableCopyPaste(disabled: Boolean) {
+     this.mDisabledCopyPaste = disabled
+   }
+@@ -33,8 +103,8 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
      return mOnPasteListener
    }
  
@@ -42,7 +126,7 @@ index 1794b53..eca5e57 100644
  
      EditorInfoCompat.setContentMimeTypes(outAttrs, arrayOf("*/*"))
  
-@@ -55,6 +55,6 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
+@@ -55,6 +125,6 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
        true
      }
  
@@ -50,6 +134,46 @@ index 1794b53..eca5e57 100644
 +    return InputConnectionCompat.createWrapper(ic, outAttrs, callback)
    }
  }
+diff --git a/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteTextInputManager.kt b/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteTextInputManager.kt
+index 3f504a035f..f8e72ac1bb 100644
+--- a/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteTextInputManager.kt
++++ b/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteTextInputManager.kt
+@@ -2,14 +2,17 @@ package com.mattermost.pasteinputtext
+
+ import com.facebook.react.bridge.ReactApplicationContext
+ import com.facebook.react.bridge.ReactContext
++import com.facebook.react.bridge.ReadableMap
+ import com.facebook.react.common.MapBuilder
+ import com.facebook.react.module.annotations.ReactModule
++import com.facebook.react.uimanager.PixelUtil
+ import com.facebook.react.uimanager.ThemedReactContext
+ import com.facebook.react.uimanager.UIManagerHelper
+ import com.facebook.react.uimanager.annotations.ReactProp
+ import com.facebook.react.uimanager.events.EventDispatcher
+ import com.facebook.react.views.textinput.ReactEditText
+ import com.facebook.react.views.textinput.ReactTextInputManager
++import kotlin.math.roundToInt
+
+ @ReactModule(name = "PasteTextInput")
+ class PasteTextInputManager(context: ReactApplicationContext) : ReactTextInputManager() {
+@@ -19,6 +22,17 @@ class PasteTextInputManager(context: ReactApplicationContext) : ReactTextInputMa
+
+   override fun getName(): String = NAME
+
++  @ReactProp(name = "androidIntrinsicHeight")
++  fun setIntrinsicHeight(view: PasteInputEditText, bounds: ReadableMap?) {
++    view.intrinsicMin = bounds?.let { PixelUtil.toPixelFromDIP(it.getDouble("minHeight")).roundToInt() } ?: 0
++    view.intrinsicMax = bounds?.let { PixelUtil.toPixelFromDIP(it.getDouble("maxHeight")).toInt() } ?: 0
++  }
++
++  @ReactProp(name = "mostRecentEventCount")
++  fun setMountedEventCount(view: PasteInputEditText, count: Int) {
++    view.onTextMounted(count)
++  }
++
+   @ReactProp(name = "disableCopyPaste", defaultBoolean = false)
+   fun setDisableCopyPaste(editText: PasteInputEditText, disabled: Boolean) {
+     disableCopyPaste = disabled
 diff --git a/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m b/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m
 index c1e1867..98d84e5 100644
 --- a/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m
@@ -427,6 +551,18 @@ index 39bd607..832dcc2 100644
      placeholder: placeholder,
      style: _style,
      text: text,
+diff --git a/node_modules/@mattermost/react-native-paste-input/lib/typescript/src/types.d.ts b/node_modules/@mattermost/react-native-paste-input/lib/typescript/src/types.d.ts
+index 68b4108751..94dc491ab2 100644
+--- a/node_modules/@mattermost/react-native-paste-input/lib/typescript/src/types.d.ts
++++ b/node_modules/@mattermost/react-native-paste-input/lib/typescript/src/types.d.ts
+@@ -40,6 +40,7 @@ export interface PasteInputProps extends TextInputProps {
+      * Disable copy, cut, and paste actions
+      */
+     disableCopyPaste?: boolean;
++    androidIntrinsicHeight?: Readonly<{minHeight: number; maxHeight: number}>;
+     /**
+      * Configure smart punctuation (iOS only)
+      */
 diff --git a/node_modules/@mattermost/react-native-paste-input/src/PasteInput.tsx b/node_modules/@mattermost/react-native-paste-input/src/PasteInput.tsx
 index 12befab..0d23ca5 100644
 --- a/node_modules/@mattermost/react-native-paste-input/src/PasteInput.tsx
@@ -576,3 +712,27 @@ index dcc4a2b..7d10e11 100644
              placeholder={placeholder}
              style={_style}
              text={text}
+diff --git a/node_modules/@mattermost/react-native-paste-input/src/PasteTextInputNativeComponent.ts b/node_modules/@mattermost/react-native-paste-input/src/PasteTextInputNativeComponent.ts
+index a75b3ddb10..9b077735e1 100644
+--- a/node_modules/@mattermost/react-native-paste-input/src/PasteTextInputNativeComponent.ts
++++ b/node_modules/@mattermost/react-native-paste-input/src/PasteTextInputNativeComponent.ts
+@@ -178,6 +178,7 @@ export interface NativeProps extends ViewProps {
+     contextMenuHidden?: boolean;
+     defaultValue?: string;
+     disableCopyPaste?: boolean;
++    androidIntrinsicHeight?: Readonly<{minHeight: Double; maxHeight: Double}>;
+     disableFullscreenUI?: boolean;
+     editable?: boolean;
+     enablesReturnKeyAutomatically?: boolean;
+diff --git a/node_modules/@mattermost/react-native-paste-input/src/types.ts b/node_modules/@mattermost/react-native-paste-input/src/types.ts
+index e73c463301..9c066a49ce 100644
+--- a/node_modules/@mattermost/react-native-paste-input/src/types.ts
++++ b/node_modules/@mattermost/react-native-paste-input/src/types.ts
+@@ -46,6 +46,7 @@ export interface PasteInputProps extends TextInputProps {
+      * Disable copy, cut, and paste actions
+      */
+     disableCopyPaste?: boolean;
++    androidIntrinsicHeight?: Readonly<{minHeight: number; maxHeight: number}>;
+
+     /**
+      * Configure smart punctuation (iOS only)

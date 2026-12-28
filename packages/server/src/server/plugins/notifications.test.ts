@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   MAX_PLUGIN_NOTIFICATION_BODY_CHARS,
   MAX_PLUGIN_NOTIFICATION_DATA_BYTES,
@@ -12,6 +12,7 @@ import {
   PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS,
   PLUGIN_NOTIFICATION_REFILL_INTERVAL_MS,
   PluginNotificationDispatcher,
+  type PluginNotificationDelivery,
   type ValidatedPluginNotification,
 } from "./notifications.js";
 
@@ -23,7 +24,7 @@ function createTestDispatcher(initialNowMs = 1_000_000) {
   const dispatcher = new PluginNotificationDispatcher({
     now: () => nowMs,
     createId: () => `notif-${++nextId}`,
-    deliver: (notification) => {
+    deliver: async (notification) => {
       if (notification.open?.type === "agent" && notification.open.agentId === watchedAgentId) {
         return { status: "suppressed", reason: "focused" };
       }
@@ -195,6 +196,64 @@ describe("PluginNotificationDispatcher", () => {
     ]);
   });
 
+  it("warns and strips unknown top-level and open-target keys and drops unknown open.type while keeping security limits strict", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { dispatcher, delivered } = createTestDispatcher();
+
+      await expect(
+        dispatcher.dispatch("plugin-a", {
+          title: "Build finished",
+          body: "Ready",
+          urgency: "high",
+          open: { type: "agent", agentId: "agent-1", focus: true },
+        }),
+      ).resolves.toEqual({ status: "sent", notificationId: "notif-1" });
+
+      await expect(
+        dispatcher.dispatch("plugin-a", {
+          title: "Future open",
+          body: "Tap opens host root",
+          open: { type: "terminal", terminalId: "term-1" },
+        }),
+      ).resolves.toEqual({ status: "sent", notificationId: "notif-2" });
+
+      expect(delivered).toEqual([
+        {
+          pluginId: "plugin-a",
+          notificationId: "notif-1",
+          title: "Build finished",
+          body: "Ready",
+          open: { type: "agent", agentId: "agent-1" },
+        },
+        {
+          pluginId: "plugin-a",
+          notificationId: "notif-2",
+          title: "Future open",
+          body: "Tap opens host root",
+        },
+      ]);
+      expect(warn).toHaveBeenCalledTimes(3);
+
+      // Security/size limits still reject even when unknown keys are present.
+      await expect(
+        dispatcher.dispatch("plugin-a", {
+          title: "Oversized",
+          body: "Too big",
+          urgency: "high",
+          open: {
+            type: "screen",
+            screenId: "main",
+            extraKey: "ignored",
+            params: { log: "z".repeat(MAX_PLUGIN_NOTIFICATION_OPEN_BYTES) },
+          },
+        }),
+      ).rejects.toThrow(`open must not exceed ${MAX_PLUGIN_NOTIFICATION_OPEN_BYTES} UTF-8 bytes`);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("enforces per-plugin token-bucket rate limit (burst 10, refill 1 per 6s)", async () => {
     const { dispatcher, delivered, advanceTime } = createTestDispatcher();
 
@@ -299,6 +358,40 @@ describe("PluginNotificationDispatcher", () => {
 
     expect(results.map((result) => result.status)).toEqual(["sent", "deduplicated"]);
     expect(delivered).toHaveLength(1);
+  });
+
+  it("a send waits to learn whether an earlier one with its key reached anyone", async () => {
+    const deliveries = [
+      Promise.withResolvers<PluginNotificationDelivery>(),
+      Promise.withResolvers<PluginNotificationDelivery>(),
+    ];
+    const pending = deliveries.map(({ promise }) => promise);
+    const dispatcher = new PluginNotificationDispatcher({ deliver: () => pending.shift()! });
+    const [first, second, third] = [1, 2, 3].map(() =>
+      dispatcher.dispatch("plugin-a", aboutAgent("agent-1")),
+    );
+
+    deliveries[0].resolve({ status: "suppressed", reason: "focused" });
+    await expect(first).resolves.toEqual({ status: "suppressed", reason: "focused" });
+    deliveries[1].resolve({ status: "delivered" });
+    await expect(second).resolves.toMatchObject({ status: "sent" });
+    await expect(third).resolves.toEqual({ status: "deduplicated" });
+  });
+
+  it("a send waiting for another is still a duplicate of it after the plugin is unloaded", async () => {
+    const delivery = Promise.withResolvers<PluginNotificationDelivery>();
+    const dispatcher = new PluginNotificationDispatcher({ deliver: () => delivery.promise });
+    const send = () => dispatcher.dispatch("plugin-a", aboutAgent("agent-1"));
+    const first = send();
+    const waiting = send();
+
+    dispatcher.clearPlugin("plugin-a");
+    delivery.resolve({ status: "delivered" });
+
+    await expect(first).resolves.toMatchObject({ status: "sent" });
+    await expect(waiting).resolves.toEqual({ status: "deduplicated" });
+    // What was sent before the unload does not count against the plugin once it is loaded again.
+    await expect(send()).resolves.toMatchObject({ status: "sent" });
   });
 
   it("keeps a noisy agent from spending another agent's or the plugin's rate limit", async () => {

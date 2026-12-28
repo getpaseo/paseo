@@ -1,55 +1,127 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { createRecordingCoreRegistries } from "@/core-actions/testing";
 import type { SwitcherWorkspaceCandidate } from "@/workspace-switcher/internal/candidates";
 import { createWorkspaceSwitcherSession } from "@/workspace-switcher/internal/session";
+import { focusSurfaces } from "./internal/focus-surfaces";
 import { createKeyboardPipeline } from "./internal/pipeline";
 import { overlays } from "./internal/overlays";
+import type { ClaimedShortcut } from "./internal/sources/hardware";
 import { createHardwareKeyboardSource } from "./internal/sources/native";
 import * as gpuiHardware from "./internal/sources/hardware.gpui";
+import type { ShortcutOverrides } from "./shortcut-override-store";
 
 // The `nativeEvent` GPUI gives a root view's `onKeyDown`: web key names, the
 // physical `code`, and `metaKey` for Command on macOS.
-function gpuiKey(key: string, code: string, modifiers: { metaKey?: boolean; ctrlKey?: boolean }) {
+function gpuiKey(
+  key: string,
+  code: string,
+  modifiers: { metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean },
+) {
   return {
     key,
     code,
     repeat: false,
     altKey: false,
-    shiftKey: false,
+    shiftKey: modifiers.shiftKey ?? false,
     metaKey: modifiers.metaKey ?? false,
     ctrlKey: modifiers.ctrlKey ?? false,
   };
 }
 
-function attachGpuiShortcuts(isMac: boolean) {
-  const core = createRecordingCoreRegistries();
+const gpuiKeySource = {
+  claimPolicy: gpuiHardware.hardwareKeyboardClaimPolicy,
+  subscribe: gpuiHardware.subscribeHardwareKeyboard,
+  setOverlayKeys: gpuiHardware.setHardwareKeyboardOverlayKeys,
+  setClaimedShortcuts: gpuiHardware.setHardwareKeyboardClaimedShortcuts,
+};
+
+function attachGpuiShortcuts(isMac: boolean, overrides: ShortcutOverrides = {}) {
+  const core = createRecordingCoreRegistries(overrides);
   const pipeline = createKeyboardPipeline({
     getContext: () => ({ isMac, usesDesktopBindings: true, commandCenterOpen: false }),
     keybindings: core.keybindings,
     isCapturing: () => false,
     overlays,
   });
-  const source = createHardwareKeyboardSource({
-    subscribe: gpuiHardware.subscribeHardwareKeyboard,
-    setOverlayKeys: gpuiHardware.setHardwareKeyboardOverlayKeys,
-    setClaimedShortcuts: gpuiHardware.setHardwareKeyboardClaimedShortcuts,
-  });
+  const source = createHardwareKeyboardSource(gpuiKeySource);
   const detach = source.attach({
     keyDown: (input) => pipeline.keyDown(input),
     keyUp: () => {},
     blur: () => {},
     commandCenterOpen: () => false,
     subscribeCommandCenter: () => () => {},
-    activeScopes: () => [],
-    subscribeScopes: () => () => {},
+    activeScopes: () => core.scopes.getActiveScopes(),
+    subscribeScopes: (listener) => core.scopes.subscribe(listener),
   });
+  const publishBindings = () =>
+    source.publishPolicy({
+      bindings: core.keybindings.getBindings(),
+      chordState: { step: 0, candidateIds: [] },
+      isMac,
+      usesDesktopBindings: true,
+      enabled: true,
+    });
+  publishBindings();
   return {
     ranIds: core.ranIds,
+    scopes: core.scopes,
+    bindInScope(scope: string, combo: string) {
+      const actionId = `${scope}.run` as const;
+      core.actions.registerAction({ id: actionId, title: actionId, run() {} });
+      core.keybindings.registerBinding({
+        id: actionId,
+        owner: scope,
+        actionId,
+        combo,
+        when: { scope },
+      });
+      publishBindings();
+    },
+    rebind(next: ShortcutOverrides) {
+      core.keybindings.setOverrides(next);
+      publishBindings();
+    },
     dispose() {
       detach();
       pipeline.dispose();
     },
   };
+}
+
+/** A native view's subscription to the shortcuts it has to leave to the app. */
+function watchClaims() {
+  let claims: readonly ClaimedShortcut[] = [];
+  const unsubscribe = gpuiHardware.subscribeHardwareKeyboardClaimedShortcuts((next) => {
+    claims = next;
+  });
+  return {
+    unsubscribe,
+    names: () =>
+      claims.map((claim) =>
+        [
+          claim.ctrl && "Ctrl",
+          claim.meta && "Meta",
+          claim.alt && "Alt",
+          claim.shift && "Shift",
+          claim.code,
+        ]
+          .filter(Boolean)
+          .join("+"),
+      ),
+  };
+}
+
+/** What a view is told while the terminal holds focus. */
+function terminalViewClaims(isMac: boolean) {
+  const releaseTerminal = focusSurfaces.declare("terminal");
+  const shortcuts = attachGpuiShortcuts(isMac);
+  const view = watchClaims();
+  const names = view.names();
+  shortcuts.dispose();
+  const afterDetach = view.names();
+  view.unsubscribe();
+  releaseTerminal();
+  return { names, afterDetach };
 }
 
 function workspaceCandidate(id: string): SwitcherWorkspaceCandidate {
@@ -59,10 +131,7 @@ function workspaceCandidate(id: string): SwitcherWorkspaceCandidate {
     workspaceKey: `host-a:${id}`,
     name: `Workspace ${id}`,
     title: `Workspace ${id}`,
-    projectViewKey: "proj-1",
-    projectName: "paseo",
-    projectId: "proj-1",
-    repoRoot: "/repo",
+    project: { viewKey: "proj-1", name: "paseo", id: "proj-1", repoRoot: "/repo" },
     currentBranch: `feat/${id}`,
     prHint: null,
     changeRequestNumber: null,
@@ -81,10 +150,36 @@ describe("GPUI keyboard shortcuts", () => {
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("2", "Digit2", { metaKey: true }), "down");
 
     expect(shortcuts.ranIds()).toEqual([
-      "paseo/command-center.toggle",
-      "paseo/workspace.navigate.index",
+      "paseo.command-center.toggle",
+      "paseo.workspace.navigate.index",
     ]);
     shortcuts.dispose();
+  });
+
+  it("dispatches Cmd+Shift+W to close the focused pane on macOS regardless of key case or focus scope", () => {
+    const shortcuts = attachGpuiShortcuts(true);
+    try {
+      gpuiHardware.forwardGpuiKeyEvent(
+        gpuiKey("W", "KeyW", { metaKey: true, shiftKey: true }),
+        "down",
+      );
+      const releaseComposerFocus = focusSurfaces.declare("message-input");
+      try {
+        gpuiHardware.forwardGpuiKeyEvent(
+          gpuiKey("w", "KeyW", { metaKey: true, shiftKey: true }),
+          "down",
+        );
+      } finally {
+        releaseComposerFocus();
+      }
+
+      expect(shortcuts.ranIds()).toEqual([
+        "paseo.workspace.pane.close",
+        "paseo.workspace.pane.close",
+      ]);
+    } finally {
+      shortcuts.dispose();
+    }
   });
 
   it("runs Ctrl shortcuts from the root view's key events on Linux and Windows", () => {
@@ -93,8 +188,98 @@ describe("GPUI keyboard shortcuts", () => {
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("k", "KeyK", { metaKey: true }), "down");
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("k", "KeyK", { ctrlKey: true }), "down");
 
-    expect(shortcuts.ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(shortcuts.ranIds()).toEqual(["paseo.command-center.toggle"]);
     shortcuts.dispose();
+  });
+
+  it("hands a focused terminal view the Cmd shortcuts on macOS", () => {
+    const { names, afterDetach } = terminalViewClaims(true);
+
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "Meta+KeyJ",
+        "Meta+KeyK",
+        "Meta+KeyW",
+        "Meta+Digit1",
+        "Ctrl+Backquote",
+        "Ctrl+Shift+Backquote",
+      ]),
+    );
+    expect(names).not.toContain("Meta+KeyC");
+    expect(names).not.toContain("Meta+KeyV");
+    expect(afterDetach).toEqual([]);
+  });
+
+  it("leaves a focused terminal view its Ctrl keys on Linux and Windows", () => {
+    const { names } = terminalViewClaims(false);
+
+    expect(names).toEqual(
+      expect.arrayContaining(["Ctrl+Backquote", "Ctrl+Shift+Backquote", "Alt+Digit1"]),
+    );
+    for (const terminalKey of ["Ctrl+KeyC", "Ctrl+KeyJ", "Ctrl+KeyK", "Ctrl+KeyW"]) {
+      expect(names).not.toContain(terminalKey);
+    }
+  });
+
+  it("keeps a subscribed view current as focus and bindings change", () => {
+    const shortcuts = attachGpuiShortcuts(false);
+    onTestFinished(shortcuts.dispose);
+    const view = watchClaims();
+    onTestFinished(view.unsubscribe);
+    expect(view.names()).toContain("Ctrl+KeyK");
+
+    const releaseTerminal = focusSurfaces.declare("terminal");
+    onTestFinished(releaseTerminal);
+    expect(view.names()).not.toContain("Ctrl+KeyK");
+
+    releaseTerminal();
+    expect(view.names()).toContain("Ctrl+KeyK");
+
+    shortcuts.rebind({ "command-center-toggle-ctrl-k-non-mac": "Ctrl+J" });
+    expect(view.names()).toContain("Ctrl+KeyJ");
+    expect(view.names()).not.toContain("Ctrl+KeyK");
+    gpuiHardware.forwardGpuiKeyEvent(gpuiKey("j", "KeyJ", { ctrlKey: true }), "down");
+    expect(shortcuts.ranIds()).toEqual(["paseo.command-center.toggle"]);
+  });
+
+  it("stops claiming the silent terminal Backquote aliases when New terminal is overridden", () => {
+    const releaseTerminal = focusSurfaces.declare("terminal");
+    onTestFinished(releaseTerminal);
+    const shortcuts = attachGpuiShortcuts(false);
+    onTestFinished(shortcuts.dispose);
+    const view = watchClaims();
+    onTestFinished(view.unsubscribe);
+
+    expect(view.names()).toEqual(
+      expect.arrayContaining(["Ctrl+Backquote", "Ctrl+Shift+Backquote"]),
+    );
+
+    shortcuts.rebind({ "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+Alt+Y" });
+    expect(view.names()).not.toContain("Ctrl+Backquote");
+    expect(view.names()).not.toContain("Ctrl+Shift+Backquote");
+  });
+
+  it("claims a scoped shortcut for a subscribed view only while its scope is visible", () => {
+    const shortcuts = attachGpuiShortcuts(false);
+    onTestFinished(shortcuts.dispose);
+    shortcuts.bindInScope("inbox.list", "Alt+J");
+    const view = watchClaims();
+    onTestFinished(view.unsubscribe);
+    expect(view.names()).not.toContain("Alt+KeyJ");
+
+    const list = shortcuts.scopes.activate("inbox.list");
+    onTestFinished(list.release);
+    expect(view.names()).toContain("Alt+KeyJ");
+
+    const dialog = shortcuts.scopes.activate("inbox.dialog", { covers: true });
+    onTestFinished(dialog.release);
+    expect(view.names()).not.toContain("Alt+KeyJ");
+
+    dialog.release();
+    expect(view.names()).toContain("Alt+KeyJ");
+
+    list.release();
+    expect(view.names()).not.toContain("Alt+KeyJ");
   });
 
   it("stops delivering keys once the shortcut source detaches", () => {
@@ -115,11 +300,7 @@ describe("GPUI keyboard shortcuts", () => {
     const session = createWorkspaceSwitcherSession({
       onCommit: (target) => committed.push(target.workspaceId),
     });
-    const detach = createHardwareKeyboardSource({
-      subscribe: gpuiHardware.subscribeHardwareKeyboard,
-      setOverlayKeys: gpuiHardware.setHardwareKeyboardOverlayKeys,
-      setClaimedShortcuts: gpuiHardware.setHardwareKeyboardClaimedShortcuts,
-    }).attach({
+    const detach = createHardwareKeyboardSource(gpuiKeySource).attach({
       keyDown: () => {},
       keyUp: (event) => session.handleKeyUp(event),
       blur: () => {},
@@ -143,5 +324,96 @@ describe("GPUI keyboard shortcuts", () => {
     expect(committed).toEqual(["b"]);
     expect(session.getSnapshot().phase).toBe("idle");
     detach();
+  });
+
+  it("derives Tab and Shift+Tab suppression from overlay keys and unmodified claims only", () => {
+    const states: Array<{ tab: boolean; shiftTab: boolean }> = [];
+    const unsubscribe = gpuiHardware.subscribeHardwareKeyboardTabSuppression((next) => {
+      states.push(next);
+    });
+    onTestFinished(unsubscribe);
+    onTestFinished(() => {
+      gpuiHardware.setHardwareKeyboardOverlayKeys([]);
+      gpuiHardware.setHardwareKeyboardClaimedShortcuts([]);
+    });
+
+    expect(states).toEqual([{ tab: false, shiftTab: false }]);
+
+    // Cmd+K root overlay claims Tab; switching to a sublist drops it.
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Escape", "Enter", "ArrowUp", "ArrowDown", "Tab"]);
+    expect(states.at(-1)).toEqual({ tab: true, shiftTab: false });
+
+    // Duplicate effective state must not notify again.
+    const countAfterTab = states.length;
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Tab"]);
+    expect(states).toHaveLength(countAfterTab);
+
+    // Overlay Shift+Tab suppresses Shift+Tab only.
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Shift+Tab"]);
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: true });
+
+    // Modified Tab shortcuts (Ctrl+Tab, Ctrl+Shift+Tab, Cmd+Tab, Alt+Tab, Alt+Shift+Tab)
+    // must never suppress plain Tab or Shift+Tab navigation.
+    gpuiHardware.setHardwareKeyboardOverlayKeys([]);
+    gpuiHardware.setHardwareKeyboardClaimedShortcuts([
+      { code: "Tab", shift: false, alt: false, ctrl: true },
+      { code: "Tab", shift: true, alt: false, ctrl: true },
+      { code: "Tab", shift: false, alt: false, meta: true },
+      { code: "Tab", shift: false, alt: true },
+      { code: "Tab", shift: true, alt: true },
+    ]);
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: false });
+
+    // Unmodified Shift+Tab claim (composer mode cycling) suppresses Shift+Tab only.
+    gpuiHardware.setHardwareKeyboardClaimedShortcuts([{ code: "Tab", shift: true, alt: false }]);
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: true });
+
+    // Combining Command Center Tab overlay + composer Shift+Tab suppresses both.
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Escape", "Tab"]);
+    expect(states.at(-1)).toEqual({ tab: true, shiftTab: true });
+
+    // Unmodified Tab claim alone suppresses Tab only.
+    gpuiHardware.setHardwareKeyboardOverlayKeys([]);
+    gpuiHardware.setHardwareKeyboardClaimedShortcuts([{ code: "Tab", shift: false, alt: false }]);
+    expect(states.at(-1)).toEqual({ tab: true, shiftTab: false });
+
+    // Unsubscribe stops further deliveries.
+    const countBeforeUnsub = states.length;
+    unsubscribe();
+    gpuiHardware.setHardwareKeyboardOverlayKeys([]);
+    gpuiHardware.setHardwareKeyboardClaimedShortcuts([]);
+    expect(states).toHaveLength(countBeforeUnsub);
+  });
+
+  it("suppresses Shift+Tab while the composer holds focus and Tab while an overlay owns it", () => {
+    const states: Array<{ tab: boolean; shiftTab: boolean }> = [];
+    const unsubscribe = gpuiHardware.subscribeHardwareKeyboardTabSuppression((next) => {
+      states.push(next);
+    });
+    onTestFinished(unsubscribe);
+
+    const shortcuts = attachGpuiShortcuts(true);
+    onTestFinished(shortcuts.dispose);
+
+    // Register a composer Shift+Tab binding (matching core-actions).
+    shortcuts.bindInScope("message-input", "Shift+Tab");
+    const releaseComposer = focusSurfaces.declare("message-input");
+    onTestFinished(releaseComposer);
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: true });
+
+    const releaseOverlay = overlays.register({
+      manageFocus: true,
+      getLayer: () => 10,
+      getKeys: () => ["Escape", "Tab"],
+      onKeyDown: () => false,
+    });
+    onTestFinished(releaseOverlay);
+    expect(states.at(-1)).toEqual({ tab: true, shiftTab: true });
+
+    releaseOverlay();
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: true });
+
+    releaseComposer();
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: false });
   });
 });

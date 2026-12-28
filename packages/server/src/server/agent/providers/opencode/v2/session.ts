@@ -9,7 +9,7 @@ import { SessionTurns } from "./turns.js";
 import { V2Timeline } from "./timeline.js";
 import { waitForLocationReady, awaitPaseoPlugin } from "./readiness.js";
 
-import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
+import type { SessionInfo, SessionMessageInfo, TokenUsageInfo } from "@opencode/client";
 
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -35,7 +35,7 @@ import { toDiagnosticErrorMessage } from "../../diagnostic-utils.js";
 
 import { runProviderTurn } from "../../provider-runner.js";
 
-import { composeSystemPromptParts } from "../../../system-prompt.js";
+import { composeAgentSystemPrompt } from "../../../system-prompt.js";
 import { raceProviderRefreshAbort } from "../../../provider-refresh-deadline.js";
 
 import { type V2Connection } from "./runtime.js";
@@ -44,15 +44,25 @@ import { modelRef, modesFromV2 } from "./mapping.js";
 import { V2_CAPABILITIES } from "./capabilities.js";
 import { controls } from "./configuration.js";
 import { commands } from "./commands.js";
-import { messages, syncTailMessages } from "./history.js";
+import { createLinkedAbort } from "./abort-scope.js";
+import { messages, retainParentHistory, syncTailMessages } from "./history.js";
 import { SessionPermissions } from "./permissions.js";
 import { SessionUsage } from "./usage.js";
 import { createSessionMetricsReporter } from "../../metrics.js";
-import { replayedTurnMetrics, sessionMetrics } from "./metrics.js";
+import { findLastReplyTokens, replayedTurnMetrics, sessionMetrics } from "./metrics.js";
 import type { SessionMcp } from "./session-mcp.js";
 
 /** Exceeds 3x OpenCode's 15s SSE keepalive heartbeat so half-open sockets reconnect without thrashing idle streams. */
 const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
+const MAX_TURN_ID_CACHE_ENTRIES = 1_000;
+
+function rememberBounded(map: Map<string, string>, key: string, value: string): void {
+  map.set(key, value);
+  if (map.size > MAX_TURN_ID_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
 
 export interface OpenCodeV2SessionOptions {
   connection: V2Connection;
@@ -96,6 +106,8 @@ export class OpenCodeV2Session implements AgentSession {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private history: SessionMessageInfo[] = [];
+  private lastReplyTokens: TokenUsageInfo | undefined;
+  private initialBackgroundSeed: SessionMessageInfo[] | null = null;
   private readonly background: OpenCodeBackgroundInventory;
   private modes: AgentMode[] = [];
   // Reconciliation runs after nearly every event; report only what changed.
@@ -158,6 +170,7 @@ export class OpenCodeV2Session implements AgentSession {
       id: info.id,
       emit: (event) => this.emit(event),
       reconcilePermissions: (id) => this.permissions.reconcile(id),
+      hasPendingPermissions: (id) => this.permissions.hasPendingForSession(id),
       adoptChild: async (id) => {
         bindChild?.(id);
         await this.adoptDescendant(id);
@@ -175,9 +188,7 @@ export class OpenCodeV2Session implements AgentSession {
       signal: this.abort.signal,
       logger: this.logger,
       sessionIdleTime: () => this.info.time.idle,
-      updateInfo: (next) => {
-        this.info = next;
-      },
+      refreshInfo: (isCurrent) => this.refreshInfo(isCurrent),
       emit: (event) => this.emit(event),
       reconcile: async () => {
         await this.reconcile();
@@ -190,13 +201,16 @@ export class OpenCodeV2Session implements AgentSession {
           "OpenCode turn reconciliation failed; retrying",
         ),
       clearPermissions: async () => {
-        for (const request of this.permissions.list())
+        for (const request of this.permissions.list()) {
+          if (this.permissions.isQuestionOwnedBy(request.id, info.id)) continue;
           await this.permissions.respondToPermission(request.id, {
             behavior: "deny",
             message:
               "The user answered with a message instead of approving. Their message follows.",
           });
+        }
       },
+      hasPendingQuestion: () => this.permissions.hasPendingQuestionForSession(info.id),
     });
     this.usage = new SessionUsage({
       client: () => this.client,
@@ -236,11 +250,16 @@ export class OpenCodeV2Session implements AgentSession {
     await this.configureConnection();
     const location = { directory: this.config.cwd };
     this.modes = modesFromV2((await this.client.agent.list({ location })).data);
-    const initialHistory = await messages(this.client, this.id);
-    this.history = initialHistory;
+    const initialHistory = await messages(this.client, this.id, { signal: this.abort.signal });
     await this.timeline.messages(initialHistory, () => {});
-    await this.startStream();
-    await this.children.reconcile(this.id);
+    this.lastReplyTokens = findLastReplyTokens(initialHistory);
+    this.history = retainParentHistory(initialHistory);
+    this.initialBackgroundSeed = initialHistory;
+    try {
+      await this.startStream();
+    } finally {
+      this.initialBackgroundSeed = null;
+    }
   }
   private watchExit(connection: V2Connection) {
     void connection.exited.then((error) => {
@@ -259,11 +278,7 @@ export class OpenCodeV2Session implements AgentSession {
     if (this.requiresPaseoPlugin)
       await awaitPaseoPlugin({ client: this.client, location, signal: this.abort.signal });
     if (this.historyOnly) return;
-    const system = composeSystemPromptParts(
-      this.config.systemPrompt,
-      this.config.daemonAppendSystemPrompt,
-      ...(this.config.pluginAppendSystemPrompt ?? []),
-    );
+    const system = composeAgentSystemPrompt(this.config);
     if (system) {
       await this.client.session.instructions.entry.put({
         sessionID: this.id,
@@ -290,10 +305,12 @@ export class OpenCodeV2Session implements AgentSession {
       fail = reject;
     });
     this.stream = this.consume(ready, fail);
-    await raceProviderRefreshAbort(
-      AbortSignal.any([this.abort.signal, AbortSignal.timeout(30_000)]),
-      first,
-    );
+    const startAbort = createLinkedAbort([this.abort.signal], 30_000);
+    try {
+      await raceProviderRefreshAbort(startAbort.signal, first);
+    } finally {
+      startAbort.dispose();
+    }
   }
   private async reconnectIfExited() {
     if (this.closed) throw new Error("OpenCode session is closed");
@@ -359,7 +376,7 @@ export class OpenCodeV2Session implements AgentSession {
         const existing = this.toolCallTurnIds.get(event.item.callId);
         if (existing) return existing;
         if (this.turns.id) {
-          this.toolCallTurnIds.set(event.item.callId, this.turns.id);
+          rememberBounded(this.toolCallTurnIds, event.item.callId, this.turns.id);
           return this.turns.id;
         }
         return undefined;
@@ -368,7 +385,7 @@ export class OpenCodeV2Session implements AgentSession {
         const existing = this.messageTurnIds.get(event.item.messageId);
         if (existing) return existing;
         if (this.turns.id) {
-          this.messageTurnIds.set(event.item.messageId, this.turns.id);
+          rememberBounded(this.messageTurnIds, event.item.messageId, this.turns.id);
           return this.turns.id;
         }
         return undefined;
@@ -411,7 +428,7 @@ export class OpenCodeV2Session implements AgentSession {
   }
   async getRuntimeInfo() {
     await this.reconnectIfExited();
-    this.info = await this.client.session.get({ sessionID: this.id });
+    await this.refreshInfo();
     return {
       provider: "opencode",
       sessionId: this.id,
@@ -420,6 +437,22 @@ export class OpenCodeV2Session implements AgentSession {
       thinkingOptionId: this.info.model?.variant ?? null,
     };
   }
+  private modeRevision = 0;
+
+  // A read started before a mode switch can finish after it, especially while paging history.
+  private async refreshInfo(isCurrent?: () => boolean) {
+    const revision = this.modeRevision;
+    const info = await this.client.session.get(
+      { sessionID: this.id },
+      { signal: this.abort.signal },
+    );
+    if (revision !== this.modeRevision || (isCurrent && !isCurrent())) return info;
+    const previous = this.info.agent;
+    this.info = info;
+    if (info.agent && info.agent !== previous) this.publishMode(info.agent);
+    return info;
+  }
+
   async getAvailableModes() {
     return this.modes;
   }
@@ -430,6 +463,10 @@ export class OpenCodeV2Session implements AgentSession {
     await this.reconnectIfExited();
     await this.client.session.switchAgent({ sessionID: this.id, agent: modeId });
     this.info.agent = modeId;
+    this.publishMode(modeId);
+  }
+  private publishMode(modeId: string) {
+    this.modeRevision++;
     this.config.modeId = modeId;
     this.emit({
       type: "mode_changed",
@@ -490,7 +527,7 @@ export class OpenCodeV2Session implements AgentSession {
     const nextModel = modelRef(`${model.providerID}/${model.id}`, variant);
     await this.client.session.switchModel({ sessionID: this.id, model: nextModel });
     this.config.thinkingOptionId = nextModel.variant;
-    this.info = await this.client.session.get({ sessionID: this.id });
+    await this.refreshInfo();
     this.emit({
       type: "thinking_option_changed",
       provider: "opencode",
@@ -598,16 +635,23 @@ export class OpenCodeV2Session implements AgentSession {
     if (deniesOwnRequest) this.turns.requestDenied();
   }
   private async reconcileSnapshot() {
-    const [info, synced] = await Promise.all([
-      this.client.session.get({ sessionID: this.id }),
+    const [, synced] = await Promise.all([
+      this.refreshInfo(),
       syncTailMessages(this.client, this.id, this.history, { signal: this.abort.signal }),
     ]);
-    this.info = info;
-    this.history = synced.history;
+    if (this.initialBackgroundSeed && synced.startIndex < synced.history.length) {
+      this.initialBackgroundSeed = [
+        ...this.initialBackgroundSeed,
+        ...synced.history.slice(synced.startIndex),
+      ];
+    }
     await this.timeline.messages(synced.history, (event) => this.emitTimeline(event), undefined, {
       startIndex: synced.startIndex,
     });
-    this.reportSessionMetrics(sessionMetrics(this.info, this.history));
+    const latestTokens = findLastReplyTokens(synced.history);
+    if (latestTokens) this.lastReplyTokens = latestTokens;
+    this.history = retainParentHistory(synced.history);
+    this.reportSessionMetrics(sessionMetrics(this.info, this.history, this.lastReplyTokens));
     await this.permissions.reconcile(this.id);
   }
   private async reconcile() {
@@ -710,14 +754,13 @@ export class OpenCodeV2Session implements AgentSession {
     state: { connected: boolean },
     ready: () => void,
   ) {
-    const attempt = new AbortController();
-    const attemptSignal = AbortSignal.any([signal, attempt.signal]);
+    const attempt = createLinkedAbort([signal]);
     let watchdog: ReturnType<typeof setTimeout> | null = null;
     let stalled = false;
     let attemptConnected = state.connected;
     const resetWatchdog = () => {
       if (watchdog) clearTimeout(watchdog);
-      if (!attemptConnected || this.closed || attemptSignal.aborted) return;
+      if (!attemptConnected || this.closed || attempt.signal.aborted) return;
       watchdog = setTimeout(() => {
         stalled = true;
         attempt.abort(new Error("OpenCode event stream stalled"));
@@ -726,8 +769,10 @@ export class OpenCodeV2Session implements AgentSession {
     };
     if (attemptConnected) resetWatchdog();
     try {
+      // Do not use session.wait (long turns hit Node's headers timeout). The live event feed has
+      // no replay, so reconnect reconciles state from history.
       for await (const event of this.client.event.subscribe({
-        signal: attemptSignal,
+        signal: attempt.signal,
         onActivity: resetWatchdog,
       })) {
         if (this.closed || signal.aborted) return;
@@ -748,6 +793,7 @@ export class OpenCodeV2Session implements AgentSession {
     } finally {
       if (watchdog) clearTimeout(watchdog);
       attempt.abort();
+      attempt.dispose();
     }
   }
   private async handleServerConnected(
@@ -756,10 +802,13 @@ export class OpenCodeV2Session implements AgentSession {
     ready: () => void,
   ) {
     this.timeline.resetStreams();
+    this.children.resetStreams();
     if (!state.connected) {
       await this.reconcileConnection(signal);
       signal.throwIfAborted();
-      this.background.start(this.client);
+      const seed = this.initialBackgroundSeed ?? undefined;
+      this.initialBackgroundSeed = null;
+      this.background.start(this.client, seed);
       state.connected = true;
       ready();
       return;
@@ -769,25 +818,30 @@ export class OpenCodeV2Session implements AgentSession {
     this.scheduleConnectionReconcile(signal);
   }
   private async consume(ready: () => void, fail: (error: unknown) => void) {
-    const signal = AbortSignal.any([this.abort.signal, this.streamAbort.signal]);
+    const consumeAbort = createLinkedAbort([this.abort.signal, this.streamAbort.signal]);
+    const signal = consumeAbort.signal;
     const state = { connected: false };
-    while (!this.closed && !signal.aborted) {
-      try {
-        await this.consumeAttempt(signal, state, ready);
-      } catch (error) {
-        if (this.closed || signal.aborted) return;
-        if (!state.connected) {
-          fail(error);
-          return;
+    try {
+      while (!this.closed && !signal.aborted) {
+        try {
+          await this.consumeAttempt(signal, state, ready);
+        } catch (error) {
+          if (this.closed || signal.aborted) return;
+          if (!state.connected) {
+            fail(error);
+            return;
+          }
+          this.logger.warn(
+            { error: toDiagnosticErrorMessage(error) },
+            "OpenCode event stream interrupted; reconciling on reconnect",
+          );
         }
-        this.logger.warn(
-          { error: toDiagnosticErrorMessage(error) },
-          "OpenCode event stream interrupted; reconciling on reconnect",
-        );
+        if (this.closed || signal.aborted) return;
+        this.background.disconnect();
+        await delay(100, undefined, { signal }).catch(() => undefined);
       }
-      if (this.closed || signal.aborted) return;
-      this.background.disconnect();
-      await delay(100, undefined, { signal }).catch(() => undefined);
+    } finally {
+      consumeAbort.dispose();
     }
   }
   async canStopRuntime(): Promise<boolean> {

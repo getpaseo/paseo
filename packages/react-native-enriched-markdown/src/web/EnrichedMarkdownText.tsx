@@ -14,9 +14,14 @@ import {
 } from './styles';
 import { parseMarkdown, parseMarkdownSync } from './parseMarkdown';
 import { recognizeTextLinks } from './recognizeTextLinks';
-import { RenderNode } from './renderers';
+import { RenderNode, siblingKeys } from './renderers';
 import type { ASTNode, RendererCallbacks, RenderCapabilities } from './types';
-import { hasMathNode, indexTaskItems, markInlineImages } from './utils';
+import {
+  hasMathNode,
+  indexTaskItems,
+  markInlineImages,
+  trailingNodes,
+} from './utils';
 import { getLoadedKaTeX, loadKaTeX } from './katex';
 import type { KaTeXInstance } from './katex';
 import { ENRM_TEXT_CLASS, ENRM_SELECTION_BG_VAR } from './globalStyles';
@@ -229,19 +234,16 @@ export const EnrichedMarkdownText = ({
     [activeKatex, enableTaskListItemToggle, renderers]
   );
 
-  const lastChildStyle = useMemo(
-    () =>
-      allowTrailingMargin
-        ? normalizedStyle
-        : zeroTrailingMargins(normalizedStyle),
-    [normalizedStyle, allowTrailingMargin]
+  const trailingStyle = useMemo(
+    () => zeroTrailingMargins(normalizedStyle),
+    [normalizedStyle]
   );
 
   const styles = useMemo(() => buildStyles(normalizedStyle), [normalizedStyle]);
 
-  const lastChildStyles = useMemo(
-    () => buildStyles(lastChildStyle),
-    [lastChildStyle]
+  const trailingStyles = useMemo(
+    () => buildStyles(trailingStyle),
+    [trailingStyle]
   );
 
   const wrapperStyle = useMemo<CSSProperties>(
@@ -275,7 +277,12 @@ export const EnrichedMarkdownText = ({
   }
 
   const children = visibleParsed?.ast?.children ?? [];
-  const lastIdx = children.length - 1;
+  const keys = siblingKeys(children);
+  const trailing = {
+    nodes: trailingNodes(children.at(-1)),
+    style: allowTrailingMargin ? normalizedStyle : trailingStyle,
+    styles: allowTrailingMargin ? styles : trailingStyles,
+  };
 
   return (
     <div
@@ -288,10 +295,11 @@ export const EnrichedMarkdownText = ({
     >
       {children.map((child, index) => (
         <RenderNode
-          key={`${child.type}-${index}`}
+          key={keys[index]}
           node={child}
-          style={index === lastIdx ? lastChildStyle : normalizedStyle}
-          styles={index === lastIdx ? lastChildStyles : styles}
+          style={normalizedStyle}
+          styles={styles}
+          trailing={trailing}
           callbacks={callbacks}
           capabilities={capabilities}
         />

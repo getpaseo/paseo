@@ -8,6 +8,7 @@ import { parseWsJsonFrame } from "./ws-frames";
 import { projectEquivalenceViewKey } from "./project-view-key";
 import { expectWorkspaceHeader } from "./workspace-ui";
 import { withProjectOwnership } from "./project-ownership";
+import { expectComposerText } from "./composer";
 
 type NewWorkspaceDaemonClient = Pick<
   InternalDaemonClient,
@@ -26,16 +27,20 @@ type NewWorkspaceDaemonClient = Pick<
   | "getDaemonConfig"
   | "installDirectoryPlugin"
   | "installPluginSource"
+  | "deleteWorkspaceLabel"
   | "disablePlugin"
   | "enablePlugin"
   | "inspectWorkspaceRecovery"
   | "listProjects"
   | "listTerminals"
+  | "listWorkspaceLabels"
   | "on"
   | "patchDaemonConfig"
   | "removeProject"
   | "removePlugin"
   | "reloadPlugin"
+  | "listPlugins"
+  | "setPluginRequired"
   | "setWorkspaceTitle"
   | "setWorkspaceLabel"
 >;
@@ -69,7 +74,7 @@ async function openedProjectFromWorkspace(
 ): Promise<OpenedProject> {
   const payload = await client.listProjects();
   const project = payload.projects.find((candidate) => candidate.projectId === workspace.projectId);
-  if (!project?.projectKey) {
+  if (!project?.projectKey || !workspace.projectId || !workspace.projectDisplayName) {
     throw new Error(`Project ${workspace.projectId} has no project key`);
   }
   return {
@@ -261,33 +266,6 @@ export async function expectNewWorkspaceProjectSelected(
   await expect(projectPicker).toContainText(projectDisplayName);
 }
 
-export async function expectNewWorkspaceTriggerLabelsAligned(
-  page: Page,
-  input: { projectLabel: string; hostLabel: string },
-): Promise<void> {
-  const projectTrigger = page.getByRole("button", { name: "Workspace project" });
-  const hostTrigger = page.getByRole("button", { name: "Host", exact: true });
-  const projectLabel = projectTrigger.getByText(input.projectLabel, { exact: true });
-  const hostLabel = hostTrigger.getByText(input.hostLabel, { exact: true });
-  await Promise.all([
-    expect(projectLabel).toBeVisible({ timeout: 30_000 }),
-    expect(hostLabel).toBeVisible({ timeout: 30_000 }),
-  ]);
-  const [projectTriggerBox, projectLabelBox, hostTriggerBox, hostLabelBox] = await Promise.all([
-    projectTrigger.boundingBox(),
-    projectLabel.boundingBox(),
-    hostTrigger.boundingBox(),
-    hostLabel.boundingBox(),
-  ]);
-  if (!projectTriggerBox || !projectLabelBox || !hostTriggerBox || !hostLabelBox) {
-    throw new Error("New Workspace trigger geometry could not be measured");
-  }
-
-  const projectLabelInset = projectLabelBox.x - projectTriggerBox.x;
-  const hostLabelInset = hostLabelBox.x - hostTriggerBox.x;
-  expect(hostLabelInset).toBeCloseTo(projectLabelInset, 0);
-}
-
 export async function fillNewWorkspaceDraft(page: Page, draft: string): Promise<void> {
   const composer = page.getByRole("textbox", { name: "Message agent..." });
   await expect(composer).toBeVisible({ timeout: 30_000 });
@@ -295,7 +273,7 @@ export async function fillNewWorkspaceDraft(page: Page, draft: string): Promise<
 }
 
 export async function expectNewWorkspaceDraft(page: Page, draft: string): Promise<void> {
-  await expect(page.getByRole("textbox", { name: "Message agent..." })).toHaveValue(draft);
+  await expectComposerText(page.getByRole("textbox", { name: "Message agent..." }), draft);
 }
 
 export async function selectNewWorkspaceHost(page: Page, hostLabel: string): Promise<void> {
@@ -377,6 +355,15 @@ export async function selectWorkspaceIsolation(
   await option.click();
 }
 
+export async function selectExistingWorktree(page: Page, branch: string): Promise<void> {
+  const trigger = page.getByTestId("new-workspace-worktree-picker-trigger");
+  const option = page.getByTestId(`new-workspace-worktree-picker-option-${branch}`);
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  await trigger.click();
+  await option.click();
+  await expect(trigger).toContainText(branch);
+}
+
 export async function submitNewWorkspaceEmpty(page: Page): Promise<void> {
   const createButton = page
     .getByTestId("message-input-root")
@@ -450,6 +437,14 @@ export async function openBranchPicker(page: Page): Promise<void> {
   const trigger = page.getByRole("button", { name: "Starting ref" });
   await expect(trigger).toBeVisible({ timeout: 30_000 });
   await trigger.click();
+}
+
+/** Switches Branch off to Check out and leaves the starting ref as it is. */
+export async function checkOutStartingRef(page: Page): Promise<void> {
+  await openBranchPicker(page);
+  await page.getByTestId("new-workspace-ref-picker-checkout").click();
+  await page.keyboard.press("Escape");
+  await expectPickerClosed(page);
 }
 
 export async function selectPickerOptionByKeyboard(page: Page, label: string): Promise<void> {
@@ -737,8 +732,10 @@ export async function delayBrowserWorkspaceCreatedResponse(
 
 export interface BranchSuggestionsControl {
   release(): void;
-  waitForRequest(): Promise<void>;
-  waitForResponse(): Promise<void>;
+  /** Queues responses again until the next `release()`. */
+  hold(): void;
+  /** Resolves once, when the daemon first replies. A later `hold()` does not re-arm it. */
+  waitForFirstResponse(): Promise<void>;
 }
 
 /**
@@ -754,12 +751,8 @@ export async function watchBrowserBranchSuggestions(
   const daemonPortPattern = daemonWsRoutePattern();
   const delayedForwards: Array<() => void> = [];
   let releaseRequested = !options.hold;
-  let resolveRequest: (() => void) | null = null;
   let resolveResponse: (() => void) | null = null;
-  const requestSeen = new Promise<void>((resolve) => {
-    resolveRequest = resolve;
-  });
-  const responseSeen = new Promise<void>((resolve) => {
+  const firstResponseSeen = new Promise<void>((resolve) => {
     resolveResponse = resolve;
   });
 
@@ -767,10 +760,6 @@ export async function watchBrowserBranchSuggestions(
     const server = ws.connectToServer();
 
     ws.onMessage((message) => {
-      const sessionMessage = frames.client(message);
-      if (sessionMessage?.type === "branch_suggestions_request") {
-        resolveRequest?.();
-      }
       server.send(message);
     });
 
@@ -794,8 +783,10 @@ export async function watchBrowserBranchSuggestions(
         forward();
       }
     },
-    waitForRequest: () => requestSeen,
-    waitForResponse: () => responseSeen,
+    hold() {
+      releaseRequested = false;
+    },
+    waitForFirstResponse: () => firstResponseSeen,
   };
 }
 

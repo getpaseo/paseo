@@ -35,6 +35,20 @@ const SCOPE_IDLE_MS = Math.max(
 );
 
 const ALLOWED_INPUT_KEYS = new Set(["title", "body", "key", "open", "data"]);
+const ALLOWED_AGENT_OPEN_KEYS = new Set(["type", "agentId"]);
+const ALLOWED_WORKSPACE_OPEN_KEYS = new Set(["type", "workspaceId"]);
+const ALLOWED_SCREEN_OPEN_KEYS = new Set(["type", "screenId", "params"]);
+
+function warnUnknownFields(
+  label: string,
+  value: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+): void {
+  const unknown = Object.keys(value).filter((key) => !allowedKeys.has(key));
+  if (unknown.length > 0) {
+    console.warn(`[Plugins] ${label} ignored unknown fields: ${unknown.join(", ")}`);
+  }
+}
 
 export interface NormalizedPluginNotificationInput {
   title: string;
@@ -114,28 +128,22 @@ function validateOpenTargetId(raw: unknown, field: string): string {
   return trimmed;
 }
 
-function validateOpenTarget(raw: unknown): PluginNotificationOpenTarget {
+function validateOpenTarget(raw: unknown): PluginNotificationOpenTarget | undefined {
   if (!isPlainObject(raw) || typeof raw.type !== "string") {
     throw new Error("Invalid plugin notification open target");
   }
   let target: PluginNotificationOpenTarget;
   if (raw.type === "agent") {
-    if (Object.keys(raw).some((key) => key !== "type" && key !== "agentId")) {
-      throw new Error("Plugin notification open.agentId must be a non-empty string");
-    }
+    warnUnknownFields("Plugin notification open (agent)", raw, ALLOWED_AGENT_OPEN_KEYS);
     target = { type: "agent", agentId: validateOpenTargetId(raw.agentId, "open.agentId") };
   } else if (raw.type === "workspace") {
-    if (Object.keys(raw).some((key) => key !== "type" && key !== "workspaceId")) {
-      throw new Error("Plugin notification open.workspaceId must be a non-empty string");
-    }
+    warnUnknownFields("Plugin notification open (workspace)", raw, ALLOWED_WORKSPACE_OPEN_KEYS);
     target = {
       type: "workspace",
       workspaceId: validateOpenTargetId(raw.workspaceId, "open.workspaceId"),
     };
   } else if (raw.type === "screen") {
-    if (Object.keys(raw).some((key) => key !== "type" && key !== "screenId" && key !== "params")) {
-      throw new Error("Plugin notification open.screenId must be a non-empty string");
-    }
+    warnUnknownFields("Plugin notification open (screen)", raw, ALLOWED_SCREEN_OPEN_KEYS);
     const screenId = validateOpenTargetId(raw.screenId, "open.screenId");
     if (raw.params === undefined) {
       target = { type: "screen", screenId };
@@ -153,7 +161,10 @@ function validateOpenTarget(raw: unknown): PluginNotificationOpenTarget {
       target = { type: "screen", screenId, params };
     }
   } else {
-    throw new Error(`Invalid plugin notification open target type: ${raw.type}`);
+    console.warn(
+      `[Plugins] Plugin notification open ignored unsupported target type "${raw.type}"`,
+    );
+    return undefined;
   }
   if (Buffer.byteLength(JSON.stringify(target), "utf8") > MAX_PLUGIN_NOTIFICATION_OPEN_BYTES) {
     throw new Error(
@@ -201,11 +212,7 @@ export function validatePluginNotificationSendInput(
   if (!isPlainObject(raw)) {
     throw new Error("Plugin notification input must be an object");
   }
-  for (const key of Object.keys(raw)) {
-    if (!ALLOWED_INPUT_KEYS.has(key)) {
-      throw new Error(`Unknown plugin notification field: ${key}`);
-    }
-  }
+  warnUnknownFields("Plugin notification input", raw, ALLOWED_INPUT_KEYS);
   if (typeof raw.title !== "string" || !raw.title.trim()) {
     throw new Error("Plugin notification title is required");
   }
@@ -252,6 +259,8 @@ interface PluginNotificationState {
   /** Bounded: only admitted sends add a scope, and the buckets limit how many of those occur. */
   readonly scopes: Map<string, NotificationScope>;
   readonly agentCeiling: TokenBucket;
+  /** The latest send under way for each key. */
+  readonly lastSends: Map<string, Promise<PluginNotificationSendResult>>;
 }
 
 type Admission =
@@ -271,7 +280,11 @@ function createScope(nowMs: number): NotificationScope {
 }
 
 function createPluginState(nowMs: number): PluginNotificationState {
-  return { scopes: new Map(), agentCeiling: createBucket(AGENT_CEILING_LIMIT, nowMs) };
+  return {
+    scopes: new Map(),
+    agentCeiling: createBucket(AGENT_CEILING_LIMIT, nowMs),
+    lastSends: new Map(),
+  };
 }
 
 function evictExpiredKeys(keys: Map<string, number>, nowMs: number): void {
@@ -317,11 +330,10 @@ export class PluginNotificationDispatcher {
   private readonly createId: () => string;
   private readonly deliver: (
     notification: ValidatedPluginNotification,
-  ) => PluginNotificationDelivery;
+  ) => Promise<PluginNotificationDelivery>;
 
   constructor(options: {
-    // Synchronous, so no other send can run between the dedup check and the key being recorded.
-    deliver: (notification: ValidatedPluginNotification) => PluginNotificationDelivery;
+    deliver: (notification: ValidatedPluginNotification) => Promise<PluginNotificationDelivery>;
     now?: () => number;
     createId?: () => string;
   }) {
@@ -332,13 +344,34 @@ export class PluginNotificationDispatcher {
 
   async dispatch(pluginId: string, rawInput: unknown): Promise<PluginNotificationSendResult> {
     const input = validatePluginNotificationSendInput(rawInput);
-    const admission = this.admit(pluginId, input);
+    // Held from here on: a send that waits belongs to the plugin as it was loaded when it was made.
+    const state = this.stateOf(pluginId);
+    const send = () => this.send(pluginId, state, input);
+    if (input.key === undefined) return send();
+
+    // One at a time per key: whether a send is a duplicate depends on what became of the last one.
+    const queue = JSON.stringify([notificationScopeId(input.open), input.key]);
+    const sending = state.lastSends.get(queue)?.then(send, send) ?? send();
+    state.lastSends.set(queue, sending);
+    try {
+      return await sending;
+    } finally {
+      if (state.lastSends.get(queue) === sending) state.lastSends.delete(queue);
+    }
+  }
+
+  private async send(
+    pluginId: string,
+    state: PluginNotificationState,
+    input: NormalizedPluginNotificationInput,
+  ): Promise<PluginNotificationSendResult> {
+    const admission = this.admit(state, input);
     if (admission.status !== "admitted") {
       return admission;
     }
 
     const notificationId = this.createId();
-    const delivery = this.deliver({
+    const delivery = await this.deliver({
       pluginId,
       notificationId,
       title: input.title,
@@ -367,10 +400,20 @@ export class PluginNotificationDispatcher {
     return this.stateByPlugin.get(pluginId)?.scopes.size ?? 0;
   }
 
+  private stateOf(pluginId: string): PluginNotificationState {
+    const existing = this.stateByPlugin.get(pluginId);
+    if (existing) return existing;
+    const created = createPluginState(this.now());
+    this.stateByPlugin.set(pluginId, created);
+    return created;
+  }
+
   /** Charges the send to its scope's rate limit, or says why it must not be delivered. */
-  private admit(pluginId: string, input: NormalizedPluginNotificationInput): Admission {
+  private admit(
+    state: PluginNotificationState,
+    input: NormalizedPluginNotificationInput,
+  ): Admission {
     const nowMs = this.now();
-    const state = this.stateByPlugin.get(pluginId) ?? createPluginState(nowMs);
     forgetIdleScopes(state.scopes, nowMs);
     const scopeId = notificationScopeId(input.open);
     const scope = state.scopes.get(scopeId) ?? createScope(nowMs);
@@ -389,7 +432,6 @@ export class PluginNotificationDispatcher {
 
     scope.lastAdmittedMs = nowMs;
     state.scopes.set(scopeId, scope);
-    this.stateByPlugin.set(pluginId, state);
     return {
       status: "admitted",
       recordKey: () => {

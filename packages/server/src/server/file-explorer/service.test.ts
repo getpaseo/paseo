@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   stat,
   truncate,
@@ -13,6 +14,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { createTempDir as createTestTempDir } from "../../test-utils/temp-dir.js";
 import { runGitCommand, snapshotGitCommandRuntimeMetrics } from "../../utils/run-git-command.js";
 import {
   createExplorerEntry,
@@ -20,11 +22,13 @@ import {
   duplicateExplorerEntry,
   getExplorerFileVersion,
   getDownloadableFileInfo,
+  listDirectoryEntries,
   readExplorerFileBytes,
   readExplorerFile,
   renameExplorerEntry,
   streamExplorerFile,
   writeExplorerFile,
+  type EntryFileSystem,
 } from "./service.js";
 
 async function createHomeTempDir(prefix: string): Promise<string> {
@@ -35,7 +39,51 @@ async function createTempDir(prefix: string): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
+async function createCrowdedDir(entryCount: number): Promise<string> {
+  const root = await createTestTempDir("paseo-file-explorer-crowded-");
+  await Promise.all(
+    Array.from({ length: entryCount }, (_, index) => writeFile(path.join(root, `${index}`), "")),
+  );
+  return root;
+}
+
 describe("file explorer service", () => {
+  it("looks up at most 16 entries of a directory at once", async () => {
+    const root = await createCrowdedDir(50);
+    let running = 0;
+    let peak = 0;
+    async function count<T>(lookup: Promise<T>): Promise<T> {
+      running += 1;
+      peak = Math.max(peak, running);
+      try {
+        return await lookup;
+      } finally {
+        running -= 1;
+      }
+    }
+    const entryFileSystem: EntryFileSystem = {
+      realpath: (target) => count(realpath(target)),
+      stat: (target) => count(stat(target)),
+    };
+    const listing = await listDirectoryEntries({ root, entryFileSystem });
+
+    expect(listing.entries).toHaveLength(50);
+    expect(peak).toBe(16);
+  });
+
+  it("fails the listing when entry lookups run out of file descriptors", async () => {
+    const root = await createCrowdedDir(50);
+    // Neither lookup reads the disk, so no queued entry is still running at cleanup.
+    const entryFileSystem: EntryFileSystem = {
+      realpath: async (target) => target,
+      stat: () =>
+        Promise.reject(Object.assign(new Error("too many open files"), { code: "EMFILE" })),
+    };
+    await expect(listDirectoryEntries({ root, entryFileSystem })).rejects.toMatchObject({
+      code: "EMFILE",
+    });
+  });
+
   it("atomically writes an existing text file at the expected revision", async () => {
     const root = await createTempDir("paseo-file-write-");
     try {
@@ -473,6 +521,20 @@ describe("file explorer service", () => {
           relativePath: "~/some/file.txt",
         }),
       ).rejects.toThrow("Access outside of workspace is not allowed");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("omits a literal ~ entry, whose listed path means the home directory", async () => {
+    const root = await createTempDir("paseo-file-explorer-");
+    try {
+      await mkdir(path.join(root, "~"));
+      await writeFile(path.join(root, "notes.txt"), "notes");
+
+      const listing = await listDirectoryEntries({ root });
+
+      expect(listing.entries.map((entry) => entry.path)).toEqual(["notes.txt"]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

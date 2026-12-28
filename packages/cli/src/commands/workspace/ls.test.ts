@@ -182,4 +182,27 @@ describe("workspace ls", () => {
       stderr.mockRestore();
     }
   });
+
+  it.each(["directory", "local_checkout"])(
+    "prints No project and managed isolation for a projectless %s workspace",
+    async (workspaceKind) => {
+      const id = "wks_1234567890abcdef";
+      fetchWorkspaces.mockResolvedValue(
+        page([
+          workspace(id, {
+            name: "Standalone",
+            projectId: null,
+            projectDisplayName: null,
+            projectRootPath: null,
+            projectKind: null,
+            workspaceKind,
+            workspaceDirectory: `/tmp/paseo-home/workspaces/${id}`,
+          }),
+        ]),
+      );
+      const output = await list();
+      expect(output).toMatch(/No project/);
+      expect(output).toMatch(/managed/);
+    },
+  );
 });

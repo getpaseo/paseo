@@ -1,30 +1,46 @@
-export { useOverlayRegistration, type OverlayHandle } from "./internal/overlay";
+export {
+  useOverlayKeyHandler,
+  useOverlayRegistration,
+  type OverlayHandle,
+  type OverlayKeyRegistration,
+} from "./internal/overlay";
+export { isRestoringOverlayFocus } from "./internal/overlay-registration";
 export type { KeyboardInputEvent } from "./internal/overlays";
 export {
   dispatchTopOverlayKeyDown,
   hasActiveOverlay,
+  hasFocusManagingOverlay,
   getTopOverlayKeys,
   getTopOverlayLayer,
   subscribeOverlays,
 } from "./internal/overlay-dispatch";
+export { getFocusedEditor } from "./focus-scope";
 export { hasFocusedTextInput, registerFocusedTextInput } from "./internal/focused-text-input";
 export { useKeyboardFocusSurface } from "./internal/use-focus-surface";
 export { KeyboardRoot } from "./internal/keyboard-root";
-export { subscribeHardwareKeyboard } from "./internal/sources/hardware";
-export type { HardwareKeyboardEvent } from "./internal/sources/hardware";
+export {
+  subscribeHardwareKeyboard,
+  subscribeHardwareKeyboardClaimedShortcuts,
+} from "./internal/sources/hardware";
+export type { ClaimedShortcut, HardwareKeyboardEvent } from "./internal/sources/hardware";
 export {
   hasSoftwareKeyboard,
   usesDesktopBindings,
   supportsConfigurableComposerSendKeys,
 } from "./internal/conventions";
 export type { BrowserKeyboardPolicy } from "./internal/sources/electron-browser";
-export { useHardwareKeyboardPresent } from "./availability";
+export {
+  HardwareKeyboardPresenceProvider,
+  useHardwareKeyboardPresent,
+  type HardwareKeyboardPresenceSource,
+} from "./availability";
 export { isMousePress, readPressModifiers } from "./internal/press-modifiers";
 export type { PressModifiers } from "./internal/press-modifiers";
 export {
   createKeybindingRegistry,
   displayKeysFor,
   DuplicateKeybindingError,
+  visibleBindingsFor,
 } from "./internal/keybinding-registry";
 export type {
   CaptureCheck,

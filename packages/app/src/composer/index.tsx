@@ -7,14 +7,21 @@ import type { ComposerTextSource } from "./text-source";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { hasPromptCommandCandidate, type PromptSelection } from "@/rich-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import type { PromptReplaceOptions } from "@/rich-text";
+import { buildComposerTargetKey } from "@/composer/target-key";
+import type { DictationTarget } from "@/dictation";
+import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
+import { parseWorkspaceRef } from "@/workspace/ref";
+import { clearReloadFailure, useReloadFailure } from "@/workspace/use-reload-agent";
 import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
   endStagedProviderSwitch,
-  getStagedProviderSwitch,
+  captureStagedProviderSwitch,
   isStagedProviderSwitchInFlight,
   settleCommittedProviderSwitch,
   settleStagedProviderSwitch,
@@ -49,7 +56,8 @@ import {
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
   controlSizingForLayout,
   TOOLBAR_CONTROL_GAP,
@@ -61,17 +69,19 @@ import {
   type ToolbarGlyph,
   toolbarSlot,
 } from "@/components/ui/control-geometry";
-import { usePanelStore, type MobilePanelView } from "@/stores/panel-store";
+import {
+  selectPresentedMobilePanel,
+  usePanelStore,
+  type MobilePanelView,
+} from "@/stores/panel-store";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useShallow } from "zustand/shallow";
 import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
 import Square from "lucide-react-native/icons/square";
 import AudioLines from "lucide-react-native/icons/audio-lines";
-import CircleDot from "lucide-react-native/icons/circle-dot";
-import FileText from "lucide-react-native/icons/file-text";
-import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import ImageIcon from "lucide-react-native/icons/image";
+import Camera from "lucide-react-native/icons/camera";
 import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
 import Paperclip from "lucide-react-native/icons/paperclip";
 import * as Clipboard from "expo-clipboard";
@@ -101,7 +111,12 @@ import type { ImageAttachment, MessagePayload, TextReplacement } from "./types";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandTarget } from "@/agent-commands";
 import { normalizePickedImageAssets } from "@/hooks/image-attachment-picker";
-import { focusWithRetries } from "@/utils/web-focus";
+import { supportsPhotoCapture } from "@/photo-capture";
+import {
+  focusComposerInput,
+  focusMessageInputWithPlatformStrategy,
+  takeMessageInputFocus,
+} from "./focus";
 import {
   cancelComposerAgent,
   dispatchComposerAgentMessage,
@@ -118,22 +133,19 @@ import { useToast } from "@/contexts/toast-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
-import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
-import type { AutocompleteOption } from "@/components/ui/autocomplete";
-import { useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
 import {
-  type PluginClientSlashCommand,
-  usePluginClientSlashCommands,
-} from "@/plugins/client-slash-commands";
+  AutocompleteAnchor,
+  AutocompletePopoverOverlay,
+} from "@/components/ui/autocomplete-popover";
+import type { AutocompleteOption } from "@/components/ui/autocomplete";
+import { useAgentAutocomplete, useComposerPromptLanguage } from "@/hooks/use-agent-autocomplete";
+import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
+import { useComposerPluginCommands } from "@/agent-commands";
 import {
   executePluginClientSlashCommand,
   resolvePluginClientSlashCommand,
 } from "@/plugins/client-slash-commands/model";
-import {
-  useHostRuntimeAgentDirectoryStatus,
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   deleteAttachments,
   persistAttachmentFromBlob,
@@ -168,7 +180,6 @@ import type {
   AttachmentMetadata,
   ComposerAttachment,
   UserComposerAttachment,
-  WorkspaceFileComposerAttachment,
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
 import { selectedFileFromWebFile, type SelectedFile } from "@/attachments/selected-file";
@@ -179,43 +190,34 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { insertAtSelection } from "@/composer/insert-text";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { forgeItemKey } from "@/composer/attachments/forge-item-key";
-import { RestoredAttachmentPill } from "@/composer/attachments/restored-pill";
+import { ComposerCompactAttachments } from "@/composer/attachments/compact-tray";
 import type { RestoredQueuedMessage } from "@/composer/queue/actions";
 import { ComposerQueueTrack } from "@/composer/queue/track";
 import { ComposerInputCap } from "@/composer/dock";
 import { useHostFeature } from "@/runtime/host-features";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
 import { droppedItemsToSelectedFiles } from "@/composer/attachments/drop";
-import { getFileTypeLabel } from "@/attachments/file-types";
 import { ComposerGithubPicker } from "./github-picker";
-import {
-  AttachmentFrame,
-  AttachmentLabel,
-  AttachmentPill,
-  AttachmentThumbnail,
-} from "@/components/attachment-pill";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useIsDictationReady } from "@/hooks/use-is-dictation-ready";
+import { useQueryClient } from "@tanstack/react-query";
 import { useForgeSearchQuery } from "@/git/use-forge-search-query";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
-import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
+import { getCachedCheckoutForge, useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import { getForgePresentation } from "@/git/forge";
 import { ForgeBrandIcon } from "@/git/forge-icon";
 import { useComposerForgeAutoAttach } from "./forge-auto-attach";
 import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
-import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
+import { usePluginAttachmentPicker } from "@/plugins";
+import { useKeyedObject, useKeyedState } from "@/hooks/use-keyed-state";
+import { useStableEvent } from "@/hooks/use-stable-event";
+import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
-import {
-  appendWorkspaceFileAttachment,
-  getWorkspaceFileAttachmentKey,
-  getWorkspaceFileAttachmentSubtitle,
-} from "@/attachments/workspace-file";
-import {
-  resolveWorkspaceFileDrop,
-  type WorkspaceFileDragPayload,
-} from "@/attachments/workspace-file-drag";
+import type { WorkspaceFileComposerAttachment } from "@/attachments/types";
+import { appendWorkspaceFileAttachment } from "@/attachments/workspace-file";
+import { useWorkspaceFileDrop } from "@/attachments/workspace-file-dnd";
 
 const composerImageAttachmentPersister: Pick<
   AttachmentPersister,
@@ -232,8 +234,6 @@ type AttachmentListUpdater =
 
 const EMPTY_ATTACHMENT_SCOPE_KEYS: readonly string[] = [];
 const NO_PLUGIN_CLIENT_SLASH_COMMANDS: PluginClientSlashCommand[] = [];
-
-const noopCallback = () => {};
 
 function resolveIsComposerLocked(
   submitBehavior: "clear" | "preserve-and-lock",
@@ -254,8 +254,13 @@ function resolveIsDesktopWebBreakpoint(isMobile: boolean): boolean {
   return !hasSoftwareKeyboard && !isMobile;
 }
 
-function resolveCompactLayout(override: boolean | undefined, formFactor: boolean): boolean {
-  return override ?? formFactor;
+function resolveCompactLayout(input: {
+  override: boolean | undefined;
+  formFactor: boolean;
+  viewportWidth: number;
+}): boolean {
+  if (input.viewportWidth < COMPACT_CONTENT_WIDTH) return true;
+  return input.override ?? input.formFactor;
 }
 
 function resolveMessagePlaceholder(
@@ -320,6 +325,19 @@ const EMPTY_AGENT_STATE = {
   model: null,
 };
 
+function captureComposerTarget(serverId: string, agentId: string) {
+  const session = useSessionStore.getState().sessions[serverId];
+  const agent = session?.agents.get(agentId);
+  const staged = session?.serverInfo?.features?.providerSwitching
+    ? captureStagedProviderSwitch(serverId, agentId)
+    : null;
+  return {
+    currentProvider: agent?.provider ?? null,
+    currentModel: agent?.model ?? null,
+    stagedProviderSwitch: staged && staged.snapshot.provider !== agent?.provider ? staged : null,
+  };
+}
+
 function buildAgentStateSelector(serverId: string, agentId: string) {
   return (state: ReturnType<typeof useSessionStore.getState>) => {
     const agent = state.sessions[serverId]?.agents?.get(agentId) ?? null;
@@ -373,9 +391,20 @@ function renderLeftContent(args: RenderLeftContentArgs): ReactElement | null {
   );
 }
 
+const createCursorStore = () => createStore<number>(() => 0);
+const createRecall = () => new ComposerRecall();
+
+/** `items` without the first occurrence of `item`. */
+function withoutOne(items: readonly string[], item: string): string[] {
+  const index = items.indexOf(item);
+  return items.filter((_, position) => position !== index);
+}
+
 interface PendingFileAttachment {
   id: number;
   file: SelectedFile;
+  /** The composer target that started the upload; only its tray shows it. */
+  targetKey: string;
 }
 
 interface RenderAttachmentTrayArgs {
@@ -406,131 +435,15 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
   } = args;
   if (selectedAttachments.length === 0 && pendingFiles.length === 0) return null;
   return (
-    <View style={styles.attachmentTray} testID="composer-attachment-tray">
-      {selectedAttachments.map((attachment, index) =>
-        renderComposerAttachmentPill({
-          serverId,
-          attachment,
-          index,
-          disabled: isComposerLocked,
-          onOpen: handleOpenAttachment,
-          onRemove: handleRemoveAttachment,
-          labels,
-        }),
-      )}
-      {pendingFiles.map(({ id, file }) => (
-        <AttachmentFrame key={id} testID="composer-pending-file-attachment">
-          <AttachmentLabel
-            icon={pendingFilePillIcon}
-            title={file.fileName}
-            subtitle={getFileTypeLabel(file.fileName) ?? ""}
-          />
-        </AttachmentFrame>
-      ))}
-    </View>
-  );
-}
-
-interface RenderComposerAttachmentPillArgs {
-  serverId: string;
-  attachment: ComposerAttachment;
-  index: number;
-  disabled: boolean;
-  onOpen: (attachment: ComposerAttachment) => void;
-  onRemove: (index: number) => void;
-  labels: RenderAttachmentTrayArgs["labels"];
-}
-
-function renderComposerAttachmentPill(args: RenderComposerAttachmentPillArgs): ReactElement {
-  const { attachment, index, disabled, onOpen, onRemove, labels } = args;
-  if (attachment.kind === "image") {
-    return (
-      <ImageAttachmentPill
-        key={attachment.metadata.id}
-        attachment={attachment}
-        index={index}
-        disabled={disabled}
-        onOpen={onOpen}
-        onRemove={onRemove}
-        openLabel={labels.openImage}
-        removeLabel={labels.removeImage}
-      />
-    );
-  }
-  if (attachment.kind === "file") {
-    return (
-      <FileAttachmentPill
-        key={attachment.attachment.id}
-        attachment={attachment}
-        index={index}
-        disabled={disabled}
-        onRemove={onRemove}
-        removeLabel={labels.removeFile}
-      />
-    );
-  }
-  if (attachment.kind === "workspace_file") {
-    return (
-      <WorkspaceFileAttachmentPill
-        key={`workspace-file:${getWorkspaceFileAttachmentKey(attachment)}`}
-        attachment={attachment}
-        index={index}
-        disabled={disabled}
-        onRemove={onRemove}
-        removeLabel={labels.removeFile}
-      />
-    );
-  }
-  if (composerWorkspaceAttachment.is(attachment)) {
-    return composerWorkspaceAttachment.renderPill({
-      attachment,
-      index,
-      disabled,
-      onOpen,
-      onRemove,
-    });
-  }
-  if (attachment.kind === "agent_attachment") {
-    const wire = attachment.attachment;
-    return (
-      <RestoredAttachmentPill
-        key={wire.type === "uploaded_file" ? wire.id : `${wire.type}:${index}`}
-        serverId={args.serverId}
-        attachment={attachment}
-        index={index}
-        disabled={disabled}
-        onOpen={onOpen}
-        onRemove={onRemove}
-        openImageLabel={labels.openImage}
-        removeImageLabel={labels.removeImage}
-      />
-    );
-  }
-  if (attachment.kind === "plugin_resource") {
-    return (
-      <PluginResourceAttachmentPill
-        serverId={args.serverId}
-        key={`${attachment.pluginId}:${attachment.sourceId}:${attachment.item.id}`}
-        attachment={attachment}
-        index={index}
-        disabled={disabled}
-        onOpen={onOpen}
-        onRemove={onRemove}
-        openLabel={labels.openGithub}
-        removeLabel={labels.removeGithub}
-      />
-    );
-  }
-  return (
-    <GithubAttachmentPill
-      key={`${attachment.item.kind}:${attachment.item.number}`}
-      attachment={attachment}
-      index={index}
-      disabled={disabled}
-      onOpen={onOpen}
-      onRemove={onRemove}
-      openLabel={labels.openGithub}
-      removeLabel={labels.removeGithub}
+    <ComposerCompactAttachments
+      serverId={serverId}
+      attachments={selectedAttachments}
+      pendingFiles={pendingFiles.map(({ id, file }) => ({ id, fileName: file.fileName }))}
+      pendingIcon={pendingFilePillIcon}
+      isComposerLocked={isComposerLocked}
+      onOpen={handleOpenAttachment}
+      onRemove={handleRemoveAttachment}
+      labels={labels}
     />
   );
 }
@@ -564,32 +477,15 @@ function attemptStartRealtimeVoice(args: AttemptStartRealtimeVoiceArgs): void {
   });
 }
 
-function focusMessageInputWithPlatformStrategy(messageInputRef: {
-  current: MessageInputRef | null;
-}): void {
-  if (isNative) {
-    messageInputRef.current?.focus();
-    return;
-  }
-  focusWithRetries({
-    focus: () => messageInputRef.current?.focus(),
-    isFocused: () => {
-      const el = messageInputRef.current?.getNativeElement?.() ?? null;
-      const active = typeof document !== "undefined" ? document.activeElement : null;
-      return Boolean(el) && active === el;
-    },
-  });
-}
-
 const DECLINED: ActionDeclined = { handled: false };
 
 const COMPOSER_KEYBOARD_ACTIONS = [
-  "paseo/agent.interrupt",
-  "paseo/message-input.focus",
-  "paseo/message-input.dictation-toggle",
-  "paseo/message-input.dictation-confirm",
-  "paseo/message-input.voice-toggle",
-  "paseo/message-input.voice-mute-toggle",
+  "paseo.agent.interrupt",
+  "paseo.message-input.focus",
+  "paseo.message-input.dictation-toggle",
+  "paseo.message-input.dictation-confirm",
+  "paseo.message-input.voice-toggle",
+  "paseo.message-input.voice-mute-toggle",
 ] as const;
 
 interface ComposerKeyboardActionArgs {
@@ -612,14 +508,14 @@ function runComposerKeyboardAction(
     focusMessageInputForKeyboardAction,
   } = args;
 
-  if (invocation.actionId === "paseo/agent.interrupt") {
+  if (invocation.actionId === "paseo.agent.interrupt") {
     if (messageInputRef.current?.runKeyboardAction("dictation-cancel")) return;
     if (!isAgentRunning || !isConnected) return DECLINED;
     handleCancelAgent();
     return;
   }
 
-  if (invocation.actionId === "paseo/message-input.focus") {
+  if (invocation.actionId === "paseo.message-input.focus") {
     focusMessageInputForKeyboardAction();
     return;
   }
@@ -638,192 +534,32 @@ function ComposerKeyboardRegistration(props: ComposerKeyboardActionArgs) {
   return null;
 }
 
-function ComposerAutocomplete(props: React.ComponentProps<typeof AutocompletePopover>) {
+function ComposerAutocomplete(props: React.ComponentProps<typeof AutocompletePopoverOverlay>) {
   const { isActiveComposer } = useComposerKeyboardScope();
-  return <AutocompletePopover {...props} visible={isActiveComposer && props.visible} />;
+  return <AutocompletePopoverOverlay {...props} visible={isActiveComposer && props.visible} />;
 }
 
 function resolveMessageInputPassthroughAction(
   actionId: string,
 ): MessageInputKeyboardActionKind | null {
   switch (actionId) {
-    case "paseo/message-input.dictation-confirm":
+    case "paseo.message-input.dictation-confirm":
       return "dictation-confirm";
-    case "paseo/message-input.dictation-toggle":
+    case "paseo.message-input.dictation-toggle":
       return "dictation-toggle";
-    case "paseo/message-input.voice-toggle":
+    case "paseo.message-input.voice-toggle":
       return "voice-toggle";
-    case "paseo/message-input.voice-mute-toggle":
+    case "paseo.message-input.voice-mute-toggle":
       return "voice-mute-toggle";
     default:
       return null;
   }
 }
 
-interface ImageAttachmentPillProps {
-  attachment: Extract<ComposerAttachment, { kind: "image" }>;
-  index: number;
-  disabled: boolean;
-  onOpen: (attachment: ComposerAttachment) => void;
-  onRemove: (index: number) => void;
-  openLabel: string;
-  removeLabel: string;
-}
-
-function ImageAttachmentPill({
-  attachment,
-  index,
-  disabled,
-  onOpen,
-  onRemove,
-  openLabel,
-  removeLabel,
-}: ImageAttachmentPillProps) {
-  const handleOpen = useCallback(() => {
-    onOpen(attachment);
-  }, [onOpen, attachment]);
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [onRemove, index]);
-  return (
-    <AttachmentPill
-      testID="composer-image-attachment-pill"
-      onOpen={handleOpen}
-      onRemove={handleRemove}
-      openAccessibilityLabel={openLabel}
-      removeAccessibilityLabel={removeLabel}
-      disabled={disabled}
-    >
-      <AttachmentThumbnail metadata={attachment.metadata} />
-    </AttachmentPill>
-  );
-}
-
-interface GithubAttachmentPillProps {
-  attachment: Extract<
-    ComposerAttachment,
-    { kind: "forge_change_request" | "forge_issue" | "github_pr" | "github_issue" }
-  >;
-  index: number;
-  disabled: boolean;
-  onOpen: (attachment: ComposerAttachment) => void;
-  onRemove: (index: number) => void;
-  openLabel: (kind: string, numberLabel: string) => string;
-  removeLabel: (kind: string, numberLabel: string) => string;
-}
-
-function GithubAttachmentPill({
-  attachment,
-  index,
-  disabled,
-  onOpen,
-  onRemove,
-  openLabel,
-  removeLabel,
-}: GithubAttachmentPillProps) {
-  const item = attachment.item;
-  const presentation = getForgePresentation(item.forge ?? "github");
-  const isChangeRequest = item.kind === "change_request";
-  const kindLabel = isChangeRequest ? presentation.changeRequestAbbrev : "issue";
-  const subtitleKind = isChangeRequest ? presentation.changeRequestAbbrev : "Issue";
-  const numberPrefix = isChangeRequest ? presentation.numberPrefix : presentation.issueNumberPrefix;
-  const handleOpen = useCallback(() => {
-    onOpen(attachment);
-  }, [onOpen, attachment]);
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [onRemove, index]);
-  return (
-    <AttachmentPill
-      testID="composer-github-attachment-pill"
-      onOpen={handleOpen}
-      onRemove={handleRemove}
-      openAccessibilityLabel={openLabel(kindLabel, `${numberPrefix}${item.number}`)}
-      removeAccessibilityLabel={removeLabel(kindLabel, `${numberPrefix}${item.number}`)}
-      disabled={disabled}
-    >
-      <AttachmentLabel
-        icon={isChangeRequest ? githubPrPillIcon : githubIssuePillIcon}
-        title={item.title}
-        subtitle={`${subtitleKind} ${numberPrefix}${item.number}`}
-      />
-    </AttachmentPill>
-  );
-}
-
-interface FileAttachmentPillProps {
-  attachment: Extract<ComposerAttachment, { kind: "file" }>;
-  index: number;
-  disabled: boolean;
-  onRemove: (index: number) => void;
-  removeLabel: string;
-}
-
-function FileAttachmentPill({
-  attachment,
-  index,
-  disabled,
-  onRemove,
-  removeLabel,
-}: FileAttachmentPillProps) {
-  const { t } = useTranslation();
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [onRemove, index]);
-  const fileName = attachment.attachment.fileName;
-  return (
-    <AttachmentPill
-      testID="composer-file-attachment-pill"
-      onOpen={noopCallback}
-      onRemove={handleRemove}
-      openAccessibilityLabel={fileName}
-      removeAccessibilityLabel={removeLabel}
-      disabled={disabled}
-    >
-      <AttachmentLabel
-        icon={filePillIcon}
-        title={fileName}
-        subtitle={getFileTypeLabel(fileName) ?? t("message.attachments.file")}
-      />
-    </AttachmentPill>
-  );
-}
-
-interface WorkspaceFileAttachmentPillProps {
-  attachment: WorkspaceFileComposerAttachment;
-  index: number;
-  disabled: boolean;
-  onRemove: (index: number) => void;
-  removeLabel: string;
-}
-
-function WorkspaceFileAttachmentPill({
-  attachment,
-  index,
-  disabled,
-  onRemove,
-  removeLabel,
-}: WorkspaceFileAttachmentPillProps) {
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [index, onRemove]);
-  const fileName = attachment.path.split("/").pop() ?? attachment.path;
-  return (
-    <AttachmentPill
-      testID="composer-workspace-file-attachment-pill"
-      onOpen={noopCallback}
-      onRemove={handleRemove}
-      openAccessibilityLabel={fileName}
-      removeAccessibilityLabel={removeLabel}
-      disabled={disabled}
-    >
-      <AttachmentLabel
-        icon={filePillIcon}
-        title={fileName}
-        subtitle={getWorkspaceFileAttachmentSubtitle(attachment)}
-      />
-    </AttachmentPill>
-  );
+/** A message for the composer's error slot, with the way to clear it from whoever holds it. */
+export interface ComposerError {
+  message: string;
+  dismiss: () => void;
 }
 
 interface ComposerProps {
@@ -831,6 +567,8 @@ interface ComposerProps {
   serverId: string;
   workspaceId?: string | null;
   isPaneFocused: boolean;
+  /** What dictating here writes to, also once this composer is gone. */
+  dictationTarget: DictationTarget;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
@@ -844,6 +582,8 @@ interface ComposerProps {
   submitIcon?: "arrow" | "return";
   /** Externally controlled loading state. When true, disables the submit button. */
   isSubmitLoading?: boolean;
+  /** Disables the submit button without locking the draft, so the text stays editable. */
+  isSubmitBlocked?: boolean;
   /** When true, waits for pasted forge links to resolve before enabling submit. */
   waitForForgeAutoAttachOnSubmit?: boolean;
   submitBehavior?: "clear" | "preserve-and-lock";
@@ -899,7 +639,7 @@ interface ComposerProps {
    */
   editingSession?: ComposerEditingSession;
   /** Caller-owned submission error rendered in the composer's shared error slot. */
-  error?: string | null;
+  error?: ComposerError | null;
 }
 
 const StableMessageInput = memo(MessageInput);
@@ -908,14 +648,12 @@ interface ComposerAutocompleteHandle {
   onKeyPress: (event: ComposerKeyPressEvent) => boolean;
 }
 
-function ComposerAutocompleteBinding({
+function ComposerAutocompleteBindingInner({
   text,
   cursor,
   recall,
   configuration,
   inputRef,
-  children,
-  anchorStyle,
   show,
   ref,
 }: {
@@ -927,8 +665,6 @@ function ComposerAutocompleteBinding({
     "userInput" | "cursorIndex" | "onAutocompleteApplied"
   >;
   inputRef: React.RefObject<MessageInputRef | null>;
-  children: React.ReactNode;
-  anchorStyle: React.ComponentProps<typeof View>["style"];
   show: boolean;
   ref: React.Ref<ComposerAutocompleteHandle>;
 }) {
@@ -949,42 +685,176 @@ function ComposerAutocompleteBinding({
   ]);
   const selectOption = autocomplete.onSelectOption;
   const onSelect = useCallback(
-    (option: AutocompleteOption) => selectOption(option, inputRef.current?.getInputSnapshot()),
+    (option: AutocompleteOption) => {
+      const input = inputRef.current;
+      const snapshot = input?.getInputSnapshot();
+      // The clicked suggestion takes focus. Restore it before applying the edit.
+      input?.focus();
+      selectOption(option, snapshot);
+    },
     [selectOption, inputRef],
   );
   return (
     <ComposerAutocomplete
       visible={autocomplete.isVisible && isShown}
-      anchorStyle={anchorStyle}
       options={autocomplete.options}
       selectedIndex={autocomplete.selectedIndex}
       onSelect={onSelect}
       status={autocomplete.status}
-    >
-      {children}
-    </ComposerAutocomplete>
+    />
   );
 }
 
-function ComposerForgeBinding({
+function ComposerAutocompleteBinding({
+  targetKey,
+  needed,
+  ...rest
+}: React.ComponentProps<typeof ComposerAutocompleteBindingInner> & {
+  targetKey: string;
+  needed: boolean;
+}) {
+  return (
+    <AfterWorkspaceSwitch key={targetKey} needed={needed}>
+      <ComposerAutocompleteBindingInner {...rest} />
+    </AfterWorkspaceSwitch>
+  );
+}
+
+function ComposerForgeBindingInner({
   text,
   configuration,
   ref,
   onResolvingChange,
 }: {
   text: ComposerTextSource;
-  configuration: Omit<Parameters<typeof useComposerForgeAutoAttach>[0], "text">;
+  configuration: Omit<Parameters<typeof useComposerForgeAutoAttach>[0], "text" | "remoteUrl">;
   ref: React.Ref<ReturnType<typeof useComposerForgeAutoAttach>>;
   onResolvingChange: (resolving: boolean) => void;
 }) {
+  const checkoutStatusQuery = useCheckoutStatusQuery({
+    serverId: configuration.serverId,
+    cwd: configuration.cwd,
+  });
   const value = useSyncExternalStore(text.subscribe, text.getSnapshot, text.getSnapshot);
-  const binding = useComposerForgeAutoAttach({ ...configuration, text: value });
+  const binding = useComposerForgeAutoAttach({
+    ...configuration,
+    remoteUrl: resolveCheckoutRemoteUrl(checkoutStatusQuery.status),
+    text: value,
+  });
   useImperativeHandle(ref, () => binding, [binding]);
-  useLayoutEffect(
-    () => onResolvingChange(binding.isResolving),
-    [binding.isResolving, onResolvingChange],
-  );
+  const lastReportedRef = useRef(false);
+  useEffect(() => {
+    if (lastReportedRef.current === binding.isResolving) return;
+    lastReportedRef.current = binding.isResolving;
+    onResolvingChange(binding.isResolving);
+  }, [binding.isResolving, onResolvingChange]);
   return null;
+}
+
+function ComposerForgeBinding({
+  targetKey,
+  needed,
+  ...rest
+}: React.ComponentProps<typeof ComposerForgeBindingInner> & {
+  targetKey: string;
+  needed: boolean;
+}) {
+  return (
+    <AfterWorkspaceSwitch key={targetKey} needed={needed}>
+      <ComposerForgeBindingInner {...rest} />
+    </AfterWorkspaceSwitch>
+  );
+}
+
+function ComposerGithubPickerHostInner({
+  client,
+  serverId,
+  cwd,
+  isConnected,
+  supportsForgeSearch,
+  searchQuery,
+  selectedAttachments,
+  hasGithubAttachment,
+  open,
+  anchorRef,
+  onOpenChange,
+  onSearchQueryChange,
+  onToggleItem,
+}: {
+  client: ReturnType<typeof useHostRuntimeClient>;
+  serverId: string;
+  cwd: string;
+  isConnected: boolean;
+  supportsForgeSearch: boolean;
+  searchQuery: string;
+  selectedAttachments: ComposerAttachment[];
+  hasGithubAttachment: boolean;
+  open: boolean;
+  anchorRef: React.RefObject<View | null>;
+  onOpenChange: (open: boolean) => void;
+  onSearchQueryChange: (query: string) => void;
+  onToggleItem: (item: ForgeSearchItem) => void;
+}) {
+  const { t } = useTranslation();
+  // Composer stays mounted for each focused agent, so avoid a forge CLI call
+  // until the forge-specific picker or attachment presentation is visible.
+  const { forge } = useCheckoutPrStatusQuery({
+    serverId,
+    cwd,
+    enabled: isConnected && cwd.trim().length > 0 && (open || hasGithubAttachment),
+  });
+  const forgePresentation = useMemo(() => getForgePresentation(forge), [forge]);
+  const githubSearchQueryTrimmed = searchQuery.trim();
+  const githubSearchResultsQuery = useForgeSearchQuery({
+    client,
+    serverId,
+    cwd,
+    query: githubSearchQueryTrimmed,
+    supportsForgeSearch,
+    enabled: resolveGithubSearchEnabled(open, isConnected, cwd),
+  });
+  const githubSearchItemsRaw = githubSearchResultsQuery.isPlaceholderData
+    ? undefined
+    : githubSearchResultsQuery.data?.items;
+  const githubSearchItems = useMemo(() => githubSearchItemsRaw ?? [], [githubSearchItemsRaw]);
+  const githubEmptyText = githubSearchResultsQuery.isFetching
+    ? t("composer.github.searching")
+    : t("composer.github.noResults");
+
+  return (
+    <ComposerGithubPicker
+      items={githubSearchItems}
+      searchQuery={searchQuery}
+      searchPending={
+        githubSearchResultsQuery.isPlaceholderData || githubSearchResultsQuery.isFetching
+      }
+      emptyText={githubEmptyText}
+      selectedAttachments={selectedAttachments}
+      open={open}
+      anchorRef={anchorRef}
+      changeRequestContext={forgePresentation.changeRequestContext}
+      onOpenChange={onOpenChange}
+      onSearchQueryChange={onSearchQueryChange}
+      onToggleItem={onToggleItem}
+    />
+  );
+}
+
+function ComposerGithubPickerHost({
+  targetKey,
+  open,
+  hasGithubAttachment,
+  ...rest
+}: React.ComponentProps<typeof ComposerGithubPickerHostInner> & { targetKey: string }) {
+  return (
+    <AfterWorkspaceSwitch key={targetKey} needed={open || hasGithubAttachment}>
+      <ComposerGithubPickerHostInner
+        open={open}
+        hasGithubAttachment={hasGithubAttachment}
+        {...rest}
+      />
+    </AfterWorkspaceSwitch>
+  );
 }
 
 interface ComposerCancelButtonProps {
@@ -1137,7 +1007,7 @@ export function Composer({ isPaneFocused, ...props }: ComposerProps) {
   // user's own pane: closing the panel does not bring focus back.
   const isCompact = useIsCompactFormFactor();
   const paneHost = usePaneHost();
-  const mobilePanelTarget = usePanelStore((state) => state.mobilePanel.target);
+  const mobilePanelTarget = usePanelStore(selectPresentedMobilePanel);
   const coveredByOverlayPanel = isCompact && isMobilePanelCoveringHost(mobilePanelTarget, paneHost);
   // Search from the sidebar uses the center pane as its context.
   const commandCenterPanel = mobilePanelTarget === "agent-list" ? "agent" : mobilePanelTarget;
@@ -1168,6 +1038,7 @@ const ComposerContent = memo(ComposerContentImpl);
 // oxlint-disable-next-line complexity
 function ComposerContentImpl({
   agentId,
+  dictationTarget,
   serverId,
   workspaceId,
   onSubmitMessage,
@@ -1178,6 +1049,7 @@ function ComposerContentImpl({
   submitButtonTestID,
   submitIcon = "arrow",
   isSubmitLoading = false,
+  isSubmitBlocked = false,
   waitForForgeAutoAttachOnSubmit = false,
   submitBehavior = "clear",
   blurOnSubmit = false,
@@ -1213,20 +1085,31 @@ function ComposerContentImpl({
 }: ComposerContentProps) {
   const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
+  // The composer stays mounted while its agent changes, so whatever it holds for one agent is
+  // keyed by this, and async work started for an earlier one must not reach the current one.
+  const targetKey = buildComposerTargetKey(serverId, agentId);
+  const isTargetShown = useCommittedKeyGuard(targetKey);
+  const [sendError, setKeyedSendError] = useKeyedState<string | null>(targetKey, null);
+  const reloadFailure = useReloadFailure(serverId, agentId);
+  // Whatever the composer reports next, a send starting included, replaces what Reload agent said.
+  const setSendError = useCallback(
+    (message: string | null) => {
+      clearReloadFailure(serverId, agentId);
+      setKeyedSendError(message);
+    },
+    [agentId, serverId, setKeyedSendError],
+  );
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const agentDirectoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
   const toast = useToast();
   const toastErrorRef = useRef(toast.error);
   toastErrorRef.current = toast.error;
   const lastDockHeightRef = useRef<number | null>(null);
   const voice = useVoiceOptional();
-  const voiceToggleKeys = useShortcutKeys("paseo/message-input.voice-toggle");
-  const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
+  const voiceToggleKeys = useShortcutKeys("paseo.message-input.voice-toggle");
+  const agentInterruptKeys = useShortcutKeys("paseo.agent.interrupt");
   const isDictationReady = useIsDictationReady({
     serverId,
-    isConnected,
-    agentDirectoryStatus,
   });
 
   const { settings: appSettings } = useAppSettings();
@@ -1267,21 +1150,27 @@ function ComposerContentImpl({
 
   const handleCancelStagedSwitch = useCallback(() => {
     clearStagedProviderSwitch(serverId, agentId);
-    setSendError(null);
-  }, [agentId, serverId]);
+    // Dropping the staged provider is not a new report, so what Reload agent said stays.
+    setKeyedSendError(null);
+  }, [agentId, serverId, setKeyedSendError]);
 
   const handleRetryFailedStartupSettings = useCallback(() => {
-    setSendError(null);
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "retry");
   }, [agentId, serverId]);
 
   const handleDismissFailedStartupSettings = useCallback(() => {
-    setSendError(null);
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "discard");
   }, [agentId, serverId]);
 
+  const dismissSendError = useCallback(() => setSendError(null), [setSendError]);
+
   const isCompactFormFactor = useIsCompactFormFactor();
-  const isCompactLayout = resolveCompactLayout(isCompactLayoutOverride, isCompactFormFactor);
+  const { width: viewportWidth } = useViewportSnapshot();
+  const isCompactLayout = resolveCompactLayout({
+    override: isCompactLayoutOverride,
+    formFactor: isCompactFormFactor,
+    viewportWidth,
+  });
   const controlSizing = controlSizingForLayout(isCompactFormFactor);
   const toolbarGlyph = toolbarGlyphsFor(controlSizing).icon;
   const discGlyphSize = TOOLBAR_DISC_GLYPH_SIZES[controlSizing];
@@ -1300,22 +1189,23 @@ function ComposerContentImpl({
     completeSubmit,
     resetSuppression,
   } = composerWorkspaceAttachment.useBinding({
+    // What is left out of the next message is a choice about this workspace's attachments.
+    scopeKey: parseWorkspaceRef({ serverId, workspaceId })?.key ?? serverId,
     normalAttachments: attachments,
     workspaceAttachments,
     onOpenWorkspaceAttachment,
   });
   const setSelectedAttachments = onChangeAttachments;
-  const checkoutStatusQuery = useCheckoutStatusQuery({ serverId, cwd });
+  const queryClient = useQueryClient();
   const supportsForgeSearch = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearch === true,
   );
   const forgeAutoAttachRef = useRef<ReturnType<typeof useComposerForgeAutoAttach>>(null);
-  const [isForgeResolving, setIsForgeResolving] = useState(false);
+  const [isForgeResolving, setIsForgeResolving] = useKeyedState(targetKey, false);
   const forgeConfiguration = useMemo(
     () => ({
       // A mode without attachments sends text as written, so links stay text.
       enabled: mode.showAttachments,
-      remoteUrl: resolveCheckoutRemoteUrl(checkoutStatusQuery.status),
       attachments,
       client,
       isConnected,
@@ -1328,7 +1218,6 @@ function ComposerContentImpl({
     }),
     [
       mode.showAttachments,
-      checkoutStatusQuery.status,
       attachments,
       client,
       isConnected,
@@ -1340,36 +1229,66 @@ function ComposerContentImpl({
       onForgeChangeRequestAutoAttach,
     ],
   );
-  const cursor = useMemo(() => createStore<number>(() => 0), []);
+  const hasLiveDraftText = useSyncExternalStore(
+    textSource.subscribe,
+    () => textSource.getSnapshot().trim().length > 0,
+    () => textSource.getSnapshot().trim().length > 0,
+  );
+  const [isInputFocused, setIsInputFocused] = useKeyedState(targetKey, false);
+  const cursor = useKeyedObject(targetKey, createCursorStore);
   const cursorPublication = useMemo(
     () => new AfterPaintPublication<number>((position) => cursor.setState(position)),
     [cursor],
   );
   useEffect(() => () => cursorPublication.cancel(), [cursorPublication]);
   const autocompleteRef = useRef<ComposerAutocompleteHandle>(null);
-  const recall = useMemo(() => new ComposerRecall(), []);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [pendingFiles, setPendingFiles] = useState<PendingFileAttachment[]>([]);
+  const recall = useKeyedObject(targetKey, createRecall);
+  // Sends, uploads and pastes outlive a switch, so each is tracked under the target that began it.
+  const [processingTargets, setProcessingTargets] = useState<ReadonlySet<string>>(() => new Set());
+  const isProcessing = processingTargets.has(targetKey);
+  const setIsProcessing = useCallback(
+    (processing: boolean) => {
+      setProcessingTargets((current) => {
+        const next = new Set(current);
+        if (processing) next.add(targetKey);
+        else next.delete(targetKey);
+        return next;
+      });
+    },
+    [targetKey],
+  );
+  const [uploads, setUploads] = useState<PendingFileAttachment[]>([]);
+  const pendingFiles = useMemo(
+    () => uploads.filter((upload) => upload.targetKey === targetKey),
+    [targetKey, uploads],
+  );
   const nextPendingFileId = useRef(0);
   const isUploadingFile = pendingFiles.length > 0;
-  const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
+  const [attachingImageTargets, setAttachingImageTargets] = useState<readonly string[]>([]);
+  const isAttachingImages = attachingImageTargets.includes(targetKey);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
-  const [githubSearchQuery, setGithubSearchQuery] = useState("");
-  const [lightboxMetadata, setLightboxMetadata] = useState<AttachmentMetadata | null>(null);
+  const trayOccupied = selectedAttachments.length > 0 || isUploadingFile || isAttachingImages;
+  useLayoutEffect(() => {
+    editingSession.setAttachmentTrayOccupied(trayOccupied);
+    return () => editingSession.setAttachmentTrayOccupied(false);
+  }, [editingSession, trayOccupied]);
+  const [isGithubPickerOpen, setIsGithubPickerOpen] = useKeyedState(targetKey, false);
+  const [githubSearchQuery, setGithubSearchQuery] = useKeyedState(targetKey, "");
+  const [lightboxMetadata, setLightboxMetadata] = useKeyedState<AttachmentMetadata | null>(
+    targetKey,
+    null,
+  );
   const attachButtonRef = useRef<View | null>(null);
   const messageInputRef = useRef<MessageInputRef>(null);
   const pluginAttachments = usePluginAttachmentPicker({
     serverId,
-    client,
-    connected: isConnected,
+    targetKey,
     attachments,
     onChangeAttachments: setSelectedAttachments,
     anchorRef: attachButtonRef,
   });
-  const installedPluginClientSlashCommands = usePluginClientSlashCommands({
+  const installedPluginClientSlashCommands = useComposerPluginCommands({
     serverId,
     workspaceId,
     agentId,
@@ -1380,21 +1299,44 @@ function ComposerContentImpl({
     ? installedPluginClientSlashCommands
     : NO_PLUGIN_CLIENT_SLASH_COMMANDS;
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
+  // Re-renders only when the draft gains or loses a `/` that could be a command.
+  const draftHasCommandCandidate = useSyncExternalStore(
+    textSource.subscribe,
+    () => hasPromptCommandCandidate(textSource.getSnapshot()),
+    () => hasPromptCommandCandidate(textSource.getSnapshot()),
+  );
+  const promptLanguage = useComposerPromptLanguage({
+    serverId,
+    agentId,
+    draft: commandDraft,
+    pluginClientSlashCommands,
+    // Native shows no pills, so its menu loads the commands it needs on its own.
+    listCommands: !isNative && mode.showAutocomplete && draftHasCommandCandidate,
+  });
+  // Pills are part of the same affordance as the menu: a prompt sent as written shows none.
+  const prompt = mode.showAutocomplete ? promptLanguage : undefined;
 
+  // The input shows whichever target is current. Work asked for an earlier one finds no input, so
+  // a failed send putting its text back reaches that target's draft alone.
+  const boundInput = useCallback(
+    () => (isTargetShown() ? messageInputRef.current : null),
+    [isTargetShown],
+  );
   const replaceUserInput = useCallback(
-    (text: string, selection?: { start: number; end: number }) => {
-      if (messageInputRef.current) {
-        messageInputRef.current.replaceText(text, selection);
+    (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
+      const input = boundInput();
+      if (input) {
+        input.replaceText(text, selection, options);
         return;
       }
       onChangeText(text);
     },
-    [onChangeText],
+    [boundInput, onChangeText],
   );
 
   const insertUserInput = useCallback(
     (text: string) => {
-      const input = messageInputRef.current;
+      const input = boundInput();
       if (!input) {
         onChangeText(textSource.getSnapshot() + text);
         return;
@@ -1402,7 +1344,7 @@ function ComposerContentImpl({
       const inserted = insertAtSelection(input.getInputSnapshot(), text);
       input.replaceText(inserted.text, inserted.selection);
     },
-    [onChangeText, textSource],
+    [boundInput, onChangeText, textSource],
   );
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
@@ -1418,10 +1360,10 @@ function ComposerContentImpl({
   const latestFocusRef = useRef<Promise<void> | null>(null);
   const takeInputFocus = useCallback(
     (options?: ComposerFocusOptions) => {
-      const isFocused = () => messageInputRef.current?.isFocused() ?? false;
+      const isFocused = () => boundInput()?.isFocused() ?? false;
       const place = () => {
-        messageInputRef.current?.focus();
-        if (options?.selection) messageInputRef.current?.setSelection(options.selection);
+        boundInput()?.focus();
+        if (options?.selection) boundInput()?.setSelection(options.selection);
       };
       // The sheets, menus and modals this composer opened would otherwise cover the cursor, or take
       // focus back as they close.
@@ -1430,26 +1372,13 @@ function ComposerContentImpl({
           // A newer request decides where the cursor goes, and this one ends with it.
           const latest = latestFocusRef.current;
           if (latest && latest !== request) return latest;
-          if (isNative) {
-            place();
-            // A native input refuses focus without saying so, such as while dictation holds it.
-            if (!isFocused()) throw new Error("The composer input could not take focus.");
-            return;
-          }
-          return new Promise<void>((resolve, reject) => {
-            focusWithRetries({
-              focus: place,
-              isFocused,
-              onSuccess: resolve,
-              onTimeout: () => reject(new Error("The composer input could not take focus.")),
-            });
-          });
+          return takeMessageInputFocus({ place, isFocused });
         },
       );
       latestFocusRef.current = request;
       return request;
     },
-    [dismissOverlays],
+    [boundInput, dismissOverlays],
   );
   const isComposerLockedRef = useRef(isComposerLocked);
   isComposerLockedRef.current = isComposerLocked;
@@ -1516,6 +1445,8 @@ function ComposerContentImpl({
       resetSuppression,
       setSelectedAttachments,
       replaceUserInput,
+      setIsProcessing,
+      setSendError,
     ],
   );
 
@@ -1545,7 +1476,15 @@ function ComposerContentImpl({
         },
       });
     },
-    [blurOnSubmit, clearDraft, replaceUserInput, resetSuppression, setSelectedAttachments, t],
+    [
+      blurOnSubmit,
+      clearDraft,
+      replaceUserInput,
+      resetSuppression,
+      setSelectedAttachments,
+      setSendError,
+      t,
+    ],
   );
 
   /** Runs `text` as a client command when it is one; false sends it to the agent. */
@@ -1564,7 +1503,7 @@ function ComposerContentImpl({
     [pluginClientSlashCommands, runClientSlashCommand, runPluginClientSlashCommand],
   );
 
-  const { pickImages } = useImageAttachmentPicker();
+  const { pickImages, takePhoto } = useImageAttachmentPicker();
   const { pickFiles } = useFilePicker();
   const agentIdRef = useRef(agentId);
   const sendAgentMessageRef = useRef<
@@ -1596,14 +1535,7 @@ function ComposerContentImpl({
   );
 
   const focusInput = useCallback(() => {
-    if (isNative) return;
-    focusWithRetries({
-      focus: () => messageInputRef.current?.focus(),
-      isFocused: () => {
-        const el = messageInputRef.current?.getNativeElement?.() ?? null;
-        return el != null && document.activeElement === el;
-      },
-    });
+    focusComposerInput(messageInputRef);
   }, []);
 
   const handleImagesDropped = useCallback(
@@ -1616,18 +1548,11 @@ function ComposerContentImpl({
   );
 
   const handleWorkspaceFileDropped = useCallback(
-    (payload: WorkspaceFileDragPayload) => {
-      if (!workspaceId) {
-        return;
-      }
-      const attachment = resolveWorkspaceFileDrop({ payload, serverId, workspaceId });
-      if (!attachment) {
-        return;
-      }
+    (attachment: WorkspaceFileComposerAttachment) => {
       setSelectedAttachments((current) => appendWorkspaceFileAttachment(current, attachment));
       focusInput();
     },
-    [focusInput, serverId, setSelectedAttachments, workspaceId],
+    [focusInput, setSelectedAttachments],
   );
 
   useEffect(() => {
@@ -1654,11 +1579,12 @@ function ComposerContentImpl({
     [appSettings.sendBehavior, cwd, onMessageSent, t],
   );
 
-  useEffect(() => {
+  // Send, Queue and Stop read these, so they move in the same commit as the composer's agent.
+  useLayoutEffect(() => {
     agentIdRef.current = agentId;
   }, [agentId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     sendAgentMessageRef.current = async (
       targetAgentId: string,
       text: string,
@@ -1668,12 +1594,10 @@ function ComposerContentImpl({
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      const sessionState = useSessionStore.getState().sessions[serverId];
-      const liveProvider = sessionState?.agents.get(targetAgentId)?.provider;
-      const canSwitch = sessionState?.serverInfo?.features?.providerSwitching === true;
-      const pendingSwitch = canSwitch ? getStagedProviderSwitch(serverId, targetAgentId) : null;
-      const stagedProviderSwitch =
-        pendingSwitch && pendingSwitch.provider !== liveProvider ? pendingSwitch : null;
+      const { currentProvider, currentModel, stagedProviderSwitch } = captureComposerTarget(
+        serverId,
+        targetAgentId,
+      );
       if (stagedProviderSwitch) {
         beginStagedProviderSwitch(serverId, targetAgentId);
       }
@@ -1687,9 +1611,11 @@ function ComposerContentImpl({
             supportsForgeAttachments: supportsForgeSearch,
           }),
           submission: createMessageSubmissionWriter(serverId),
-          currentProvider: liveProvider ?? null,
-          currentModel: sessionState?.agents.get(targetAgentId)?.model ?? null,
-          stagedProviderSwitch,
+          currentProvider,
+          currentModel,
+          stagedProviderSwitch: stagedProviderSwitch?.snapshot,
+          waitForAgentArchiveSettled: () =>
+            getHostRuntimeStore().whenAgentArchiveSettled(serverId, targetAgentId),
           onProviderSwitchCommitted: async (agent) => {
             if (agent) {
               getHostRuntimeStore().tryAcceptAgentSnapshot(
@@ -1698,16 +1624,14 @@ function ComposerContentImpl({
               );
             }
             if (stagedProviderSwitch) {
-              const settled = await settleCommittedProviderSwitch({
+              // A failure is kept as failed startup settings, which the error slot renders.
+              await settleCommittedProviderSwitch({
                 serverId,
                 agentId: targetAgentId,
                 sentDraft: stagedProviderSwitch,
                 committedProvider: agent?.provider ?? null,
                 client,
               });
-              if (!settled.applied) {
-                setSendError(settled.errorMessage);
-              }
             }
           },
           onProviderSwitchQueued: () => {
@@ -1716,13 +1640,6 @@ function ComposerContentImpl({
             }
           },
           activeTurnBehavior,
-          activeTurnId:
-            activeTurnBehavior === "steer"
-              ? (selectAgentTurnPresentation(
-                  useSessionStore.getState().sessions[serverId],
-                  targetAgentId,
-                ).turnId ?? undefined)
-              : undefined,
         });
       } finally {
         if (stagedProviderSwitch) {
@@ -1731,9 +1648,17 @@ function ComposerContentImpl({
       }
       onAttentionPromptSend?.();
     };
-  }, [appSettings.sendBehavior, client, onAttentionPromptSend, serverId, supportsForgeSearch, t]);
+  }, [
+    appSettings.sendBehavior,
+    client,
+    onAttentionPromptSend,
+    serverId,
+    setSendError,
+    supportsForgeSearch,
+    t,
+  ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onSubmitMessageRef.current = onSubmitMessage;
   }, [onSubmitMessage]);
 
@@ -1769,6 +1694,7 @@ function ComposerContentImpl({
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
       const targetAgentId = agentIdRef.current;
+      const { stagedProviderSwitch: sent } = captureComposerTarget(serverId, targetAgentId);
       await enqueueComposerAgentMessage({
         client,
         agentId: targetAgentId,
@@ -1777,14 +1703,16 @@ function ComposerContentImpl({
         attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
           supportsForgeAttachments: supportsForgeSearch,
         }),
-        stagedProviderSwitch: stagedSwitch,
+        stagedProviderSwitch: sent?.snapshot,
+        waitForAgentArchiveSettled: () =>
+          getHostRuntimeStore().whenAgentArchiveSettled(serverId, targetAgentId),
         // The host owns the switch now. A choice made since then stays staged.
         onProviderSwitchQueued: () => {
-          if (stagedSwitch) settleStagedProviderSwitch(serverId, targetAgentId, stagedSwitch);
+          if (sent) settleStagedProviderSwitch(serverId, targetAgentId, sent);
         },
       });
     },
-    [client, serverId, stagedSwitch, supportsForgeSearch, t],
+    [client, serverId, supportsForgeSearch, t],
   );
 
   const sendMessageWithContent = useCallback(
@@ -1846,6 +1774,8 @@ function ComposerContentImpl({
       supportsQueue,
       setSelectedAttachments,
       replaceUserInput,
+      setIsProcessing,
+      setSendError,
       stagedSwitch,
       submitBehavior,
       submitMessage,
@@ -1872,74 +1802,72 @@ function ComposerContentImpl({
     ],
   );
 
-  const handlePickImage = useCallback(async () => {
-    const newImages = await pickAndPersistImages({
-      pickImages,
-      persister: composerImageAttachmentPersister,
-    });
-    if (newImages.length === 0) return;
-    addImages(newImages);
-  }, [addImages, pickImages]);
-
-  const handlePasteImage = useCallback(async () => {
-    try {
-      const newImages = await pickAndPersistImages({
-        pickImages: async () => {
-          const image = await readClipboardImage(Clipboard);
-          return image ? [image] : null;
-        },
-        persister: composerImageAttachmentPersister,
-      });
-      if (newImages.length === 0) {
-        toastErrorRef.current(t("composer.errors.noClipboardImage"));
-        return;
+  /** Holds this chat's Send until the images are attached, so none miss the message or land in the next draft. */
+  const attachImages = useCallback(
+    async (
+      pickSource: Parameters<typeof pickAndPersistImages>[0]["pickImages"],
+      failureMessage: string,
+    ) => {
+      setAttachingImageTargets((targets) => [...targets, targetKey]);
+      try {
+        const newImages = await pickAndPersistImages({
+          pickImages: pickSource,
+          persister: composerImageAttachmentPersister,
+        });
+        if (newImages.length > 0) {
+          addImages(newImages);
+        }
+      } catch (error) {
+        console.error("[Composer] Failed to attach images:", error);
+        toastErrorRef.current(failureMessage);
+      } finally {
+        setAttachingImageTargets((targets) => withoutOne(targets, targetKey));
       }
-      addImages(newImages);
-    } catch (error) {
-      console.error("[Composer] Failed to paste clipboard image:", error);
-      toastErrorRef.current(t("composer.errors.pasteImageFailed"));
-    }
-  }, [addImages, t]);
+    },
+    [addImages, targetKey],
+  );
+
+  const handlePickImage = useCallback(() => {
+    void attachImages(pickImages, t("imageAttachmentPicker.failedToSelect"));
+  }, [attachImages, pickImages, t]);
+
+  const handleTakePhoto = useCallback(() => {
+    void attachImages(takePhoto, t("imageAttachmentPicker.failedToCapture"));
+  }, [attachImages, t, takePhoto]);
+
+  const handlePasteImage = useCallback(() => {
+    void attachImages(async () => {
+      const image = await readClipboardImage(Clipboard);
+      if (!image) {
+        toastErrorRef.current(t("composer.errors.noClipboardImage"));
+        return null;
+      }
+      return [image];
+    }, t("composer.errors.pasteImageFailed"));
+  }, [attachImages, t]);
 
   const handleNativePasteImages = useCallback(
     (files: readonly NativePastedFile[]) => {
-      setPendingNativeImagePastes((pending) => pending + 1);
-      void pickAndPersistImages({
-        pickImages: async () => {
-          const pasted = normalizeNativePastedImages(files);
-          const result = [];
-          for (const item of pasted) {
-            if (
-              item.source.kind === "file_uri" &&
-              (item.mimeType === "image/heic" || item.mimeType === "image/heif")
-            ) {
-              const converted = await normalizePickedImageAssets([
-                { uri: item.source.uri, mimeType: item.mimeType, fileName: item.fileName },
-              ]);
-              result.push(...converted);
-            } else {
-              result.push(item);
-            }
+      void attachImages(async () => {
+        const pasted = normalizeNativePastedImages(files);
+        const result = [];
+        for (const item of pasted) {
+          if (
+            item.source.kind === "file_uri" &&
+            (item.mimeType === "image/heic" || item.mimeType === "image/heif")
+          ) {
+            const converted = await normalizePickedImageAssets([
+              { uri: item.source.uri, mimeType: item.mimeType, fileName: item.fileName },
+            ]);
+            result.push(...converted);
+          } else {
+            result.push(item);
           }
-          return result;
-        },
-        persister: composerImageAttachmentPersister,
-      })
-        .then((newImages) => {
-          if (newImages.length > 0) {
-            addImages(newImages);
-          }
-          return undefined;
-        })
-        .catch((error) => {
-          console.error("[Composer] Failed to persist pasted image:", error);
-          toastErrorRef.current(t("composer.errors.pasteImageFailed"));
-        })
-        .finally(() => {
-          setPendingNativeImagePastes((pending) => Math.max(0, pending - 1));
-        });
+        }
+        return result;
+      }, t("composer.errors.pasteImageFailed"));
     },
-    [addImages, t],
+    [attachImages, t],
   );
 
   const uploadSelectedFiles = useCallback(
@@ -1950,8 +1878,12 @@ function ComposerContentImpl({
         return;
       }
 
-      const placeholders = files.map((file) => ({ id: nextPendingFileId.current++, file }));
-      setPendingFiles((pending) => [...pending, ...placeholders]);
+      const placeholders = files.map((file) => ({
+        id: nextPendingFileId.current++,
+        file,
+        targetKey,
+      }));
+      setUploads((pending) => [...pending, ...placeholders]);
       try {
         const uploaded = await uploadFileAttachments({ client, files });
         addFiles(uploaded);
@@ -1961,10 +1893,10 @@ function ComposerContentImpl({
           error instanceof Error ? error.message : t("composer.errors.uploadFailed"),
         );
       } finally {
-        setPendingFiles((pending) => pending.filter((entry) => !placeholders.includes(entry)));
+        setUploads((pending) => pending.filter((entry) => !placeholders.includes(entry)));
       }
     },
-    [addFiles, client, t],
+    [addFiles, client, t, targetKey],
   );
 
   const handlePasteFiles = useCallback(
@@ -2040,7 +1972,7 @@ function ComposerContentImpl({
         },
       });
     },
-    [openAttachment],
+    [openAttachment, setLightboxMetadata],
   );
 
   const handleCancelAgent = useCallback(() => {
@@ -2101,7 +2033,7 @@ function ComposerContentImpl({
     (error: unknown) => {
       setSendError(resolveErrorMessage(error) ?? t("composer.errors.failedToSend"));
     },
-    [t],
+    [setSendError, t],
   );
 
   const handleQueue = useCallback(
@@ -2122,7 +2054,8 @@ function ComposerContentImpl({
       );
       if (recalledText === null) return false;
       event.preventDefault();
-      replaceUserInput(recalledText);
+      // Browsing history is an edit the user can undo, back to the empty draft too.
+      replaceUserInput(recalledText, undefined, { undoable: true });
       return true;
     },
     [agentId, recall, replaceUserInput, serverId],
@@ -2141,12 +2074,22 @@ function ComposerContentImpl({
     [voiceButtonDisabled],
   );
 
+  const stableHandleCancelAgent = useStableEvent(handleCancelAgent);
+  const stableHandleToggleRealtimeVoice = useStableEvent(handleToggleRealtimeVoice);
+  const stableOnChangeText = useStableEvent(setUserInput);
+  const stableHandleSubmit = useStableEvent(handleSubmit);
+  const stableHandleQueue = useStableEvent(handleQueue);
+  const stableHandleCommandKeyPress = useStableEvent(handleCommandKeyPress);
+  const stableAddImages = useStableEvent(addImages);
+  const stableHandlePasteFiles = useStableEvent(handlePasteFiles);
+  const stableHandleNativePasteImages = useStableEvent(handleNativePasteImages);
+
   const activeActionContent = useMemo(
     () => (
       <ComposerCancelButton
         discGlyphSize={discGlyphSize}
         cancelButtonStyle={cancelButtonStyle}
-        handleCancelAgent={handleCancelAgent}
+        handleCancelAgent={stableHandleCancelAgent}
         isConnected={isConnected}
         isCancellingAgent={isCancellingAgent}
         agentInterruptKeys={agentInterruptKeys}
@@ -2157,7 +2100,7 @@ function ComposerContentImpl({
       agentInterruptKeys,
       discGlyphSize,
       cancelButtonStyle,
-      handleCancelAgent,
+      stableHandleCancelAgent,
       isCancellingAgent,
       isConnected,
       t,
@@ -2175,7 +2118,7 @@ function ComposerContentImpl({
         <View style={styles.rightControls}>
           <ComposerVoiceModeButton
             glyph={toolbarGlyph}
-            handleToggleRealtimeVoice={handleToggleRealtimeVoice}
+            handleToggleRealtimeVoice={stableHandleToggleRealtimeVoice}
             isConnected={isConnected}
             isVoiceSwitching={isVoiceSwitching}
             realtimeVoiceButtonStyle={realtimeVoiceButtonStyle}
@@ -2186,7 +2129,7 @@ function ComposerContentImpl({
       ) : null,
     [
       toolbarGlyph,
-      handleToggleRealtimeVoice,
+      stableHandleToggleRealtimeVoice,
       hasAgent,
       isAgentRunning,
       isConnected,
@@ -2232,49 +2175,33 @@ function ComposerContentImpl({
     () => selectedAttachments.some((attachment) => forgeItemKey(attachment) !== null),
     [selectedAttachments],
   );
-  // Composer stays mounted for each focused agent, so avoid a forge CLI call
-  // until the forge-specific picker or attachment presentation is visible.
-  const { forge } = useCheckoutPrStatusQuery({
-    serverId,
-    cwd,
-    enabled: isConnected && cwd.trim().length > 0 && (isGithubPickerOpen || hasGithubAttachment),
-  });
-  const forgePresentation = useMemo(() => getForgePresentation(forge), [forge]);
 
-  const githubSearchQueryTrimmed = githubSearchQuery.trim();
-  const githubSearchResultsQuery = useForgeSearchQuery({
-    client,
-    serverId,
-    cwd,
-    query: githubSearchQueryTrimmed,
-    supportsForgeSearch,
-    enabled: resolveGithubSearchEnabled(isGithubPickerOpen, isConnected, cwd),
-  });
-
-  const githubSearchItemsRaw = githubSearchResultsQuery.isPlaceholderData
-    ? undefined
-    : githubSearchResultsQuery.data?.items;
-  const githubSearchItems = useMemo(() => githubSearchItemsRaw ?? [], [githubSearchItemsRaw]);
-
-  const attachmentMenuItems = useMemo<AttachmentMenuItem[]>(() => {
+  const getAttachmentMenuItems = useStableEvent((): AttachmentMenuItem[] => {
+    const forgePresentation = getForgePresentation(
+      getCachedCheckoutForge(queryClient, serverId, cwd),
+    );
     const items: AttachmentMenuItem[] = [
       {
         id: "image",
         label: t("composer.attachments.addImage"),
         icon: <ThemedImageIcon size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />,
-        onSelect: () => {
-          void handlePickImage();
-        },
+        onSelect: handlePickImage,
       },
     ];
+    if (supportsPhotoCapture) {
+      items.push({
+        id: "take-photo",
+        label: t("composer.attachments.takePhoto"),
+        icon: <ThemedCamera size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />,
+        onSelect: handleTakePhoto,
+      });
+    }
     if (isNative) {
       items.push({
         id: "paste-image",
         label: t("composer.attachments.pasteImage"),
         icon: <ThemedClipboardPaste size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />,
-        onSelect: () => {
-          void handlePasteImage();
-        },
+        onSelect: handlePasteImage,
       });
     }
     items.push(
@@ -2299,14 +2226,7 @@ function ComposerContentImpl({
       },
     );
     return items;
-  }, [
-    forgePresentation,
-    handlePasteImage,
-    handlePickFile,
-    handlePickImage,
-    pluginAttachments.menuItems,
-    t,
-  ]);
+  });
 
   const handleToggleGithubItem = useCallback(
     (item: ForgeSearchItem) => {
@@ -2351,30 +2271,25 @@ function ComposerContentImpl({
     attachButtonRef.current = node;
   }, []);
 
-  const handleSelectionChange = useCallback(
-    (selection: { start: number; end: number }) => {
-      if (isWeb) {
-        cursorPublication.stage(selection.start);
-      } else {
-        cursor.setState(selection.start);
-      }
-    },
-    [cursorPublication, cursor],
-  );
+  const handleSelectionChange = useStableEvent((selection: { start: number; end: number }) => {
+    if (isWeb) {
+      cursorPublication.stage(selection.start);
+    } else {
+      cursor.setState(selection.start);
+    }
+  });
 
-  const handleFocusChange = useCallback(
-    (focused: boolean) => {
-      reportInputFocus(focused);
-      if (focused) {
-        onAttentionInputFocus?.();
-      }
-    },
-    [onAttentionInputFocus, reportInputFocus],
-  );
+  const handleFocusChange = useStableEvent((focused: boolean) => {
+    setIsInputFocused(focused);
+    reportInputFocus(focused);
+    if (focused) {
+      onAttentionInputFocus?.();
+    }
+  });
 
   const handleLightboxClose = useCallback(() => {
     setLightboxMetadata(null);
-  }, []);
+  }, [setLightboxMetadata]);
   const lightboxSource = useMemo<ImageLightboxSource | null>(
     () => (lightboxMetadata ? { type: "attachment", metadata: lightboxMetadata } : null),
     [lightboxMetadata],
@@ -2387,7 +2302,7 @@ function ComposerContentImpl({
         setGithubSearchQuery("");
       }
     },
-    [setGithubSearchQuery],
+    [setGithubSearchQuery, setIsGithubPickerOpen],
   );
 
   // Fullscreen fills the dock slot: the chain down to the input stretches and drops
@@ -2441,7 +2356,9 @@ function ComposerContentImpl({
 
   const autocompleteConfiguration = useMemo(
     () => ({
-      setUserInput: replaceUserInput,
+      // A picked suggestion joins the editor's Undo history.
+      setUserInput: (text: string, selection?: PromptSelection) =>
+        replaceUserInput(text, selection, { undoable: true }),
       serverId,
       agentId,
       draft: commandDraft,
@@ -2461,33 +2378,56 @@ function ComposerContentImpl({
     ],
   );
 
-  const isSubmitLoadingVisible =
-    isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
+  const isSubmitting = isProcessing || isSubmitLoading;
+  const isSubmitLoadingVisible = isSubmitting || isUploadingFile || isAttachingImages;
   const isSubmitDisabled =
-    isSubmitLoadingVisible || (waitForForgeAutoAttachOnSubmit && isForgeResolving);
+    isSubmitBlocked ||
+    isSubmitLoadingVisible ||
+    (waitForForgeAutoAttachOnSubmit && isForgeResolving);
 
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
   // backdrop and rejects the drop atomically, instead of accepting a drop with no feedback.
+  // A mode without attachments refuses files by any route, not only the button.
+  const isDropDisabled = isSubmitLoadingVisible || !mode.showAttachments;
   useFileDrop(
     {
       onFiles: handleImagesDropped,
       onGenericFiles: handleGenericFilesDropped,
-      onWorkspaceFile: handleWorkspaceFileDropped,
     },
-    // A mode without attachments refuses files by any route, not only the button.
-    { disabled: isSubmitLoadingVisible || !mode.showAttachments },
+    { disabled: isDropDisabled },
   );
+  useWorkspaceFileDrop({
+    serverId,
+    workspaceId,
+    onDrop: handleWorkspaceFileDropped,
+    disabled: isDropDisabled,
+  });
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
-  const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
-  const displayError = externalError || sendError || failedStartupSettings?.errorMessage;
+  // Send also shows loading while a file or image is being added. A tap then must not stop the agent.
+  const submitLoadingPressHandler =
+    isAgentRunning && isSubmitting ? stableHandleCancelAgent : undefined;
+  // The message and its buttons come from one source. A command error is shown first; dismissing
+  // it reveals any failed startup settings with their Retry and Dismiss.
+  const commandError = useMemo<ComposerError | null>(() => {
+    if (externalError) return externalError;
+    const message = reloadFailure ?? sendError;
+    return message ? { message, dismiss: dismissSendError } : null;
+  }, [dismissSendError, externalError, reloadFailure, sendError]);
+  const displayError = commandError?.message ?? failedStartupSettings?.errorMessage;
   const sendErrorNode = useMemo(
     () =>
       displayError ? (
-        <Alert variant="error" size="sm" description={displayError} testID="composer-error">
-          {failedStartupSettings ? (
+        <Alert
+          variant="error"
+          size="sm"
+          description={displayError}
+          onDismiss={commandError?.dismiss}
+          testID="composer-error"
+        >
+          {!commandError && failedStartupSettings ? (
             <>
               <Button
                 variant="secondary"
@@ -2510,6 +2450,7 @@ function ComposerContentImpl({
         </Alert>
       ) : null,
     [
+      commandError,
       displayError,
       failedStartupSettings,
       handleDismissFailedStartupSettings,
@@ -2517,10 +2458,6 @@ function ComposerContentImpl({
       t,
     ],
   );
-  const githubEmptyText = githubSearchResultsQuery.isFetching
-    ? t("composer.github.searching")
-    : t("composer.github.noResults");
-
   const stagedSwitchBannerNode = useMemo(() => {
     if (!stagedSwitch || !stagedProviderLabel || isStagedSwitchInFlight) return null;
     const message = isAgentRunning
@@ -2560,8 +2497,8 @@ function ComposerContentImpl({
         editingSession={editingSession}
         submissionError={sendErrorNode}
         value={textSource.getSnapshot()}
-        onChangeText={setUserInput}
-        onSubmit={handleSubmit}
+        onChangeText={stableOnChangeText}
+        onSubmit={stableHandleSubmit}
         hasExternalContent={hasExternalContent}
         allowEmptySubmit={allowEmptySubmit}
         submitButtonAccessibilityLabel={submitButtonAccessibilityLabel}
@@ -2569,19 +2506,19 @@ function ComposerContentImpl({
         submitIcon={submitIcon}
         isSubmitDisabled={isSubmitDisabled}
         isSubmitLoading={isSubmitLoadingVisible}
-        preserveHeightOnSubmit={submitBehavior === "preserve-and-lock"}
+        preserveTextOnSubmit={submitBehavior === "preserve-and-lock"}
         attachments={selectedAttachments}
         cwd={cwd}
-        attachmentMenuItems={attachmentMenuItems}
+        getAttachmentMenuItems={getAttachmentMenuItems}
         onAttachButtonRef={handleAttachButtonRef}
-        onAddImages={mode.showAttachments ? addImages : undefined}
-        onPasteFiles={mode.showAttachments ? handlePasteFiles : undefined}
-        onPasteImages={mode.showAttachments ? handleNativePasteImages : undefined}
+        onAddImages={mode.showAttachments ? stableAddImages : undefined}
+        onPasteFiles={mode.showAttachments ? stableHandlePasteFiles : undefined}
+        onPasteImages={mode.showAttachments ? stableHandleNativePasteImages : undefined}
         client={client}
         isReadyForDictation={isDictationReady}
         placeholder={messagePlaceholder}
         autoFocus={messageInputAutoFocus}
-        autoFocusKey={`${serverId}:${agentId}:${autoFocusKey ?? ""}`}
+        autoFocusKey={messageInputAutoFocus ? `${targetKey}:${autoFocusKey ?? ""}` : undefined}
         disabled={isSubmitLoading}
         leftContent={leftContent}
         beforeVoiceContent={beforeVoiceContent}
@@ -2589,12 +2526,14 @@ function ComposerContentImpl({
         activeActionContent={activeActionContent}
         voiceServerId={serverId}
         voiceAgentId={agentId}
+        dictationTarget={dictationTarget}
         isAgentRunning={isAgentRunning}
         defaultSendBehavior={activeSendBehavior}
         sendShortcut={appSettings.sendShortcut}
-        onQueue={supportsQueue ? handleQueue : undefined}
+        muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
+        onQueue={supportsQueue ? stableHandleQueue : undefined}
         onSubmitLoadingPress={submitLoadingPressHandler}
-        onKeyPress={handleCommandKeyPress}
+        onKeyPress={stableHandleCommandKeyPress}
         onSelectionChange={handleSelectionChange}
         onFocusChange={handleFocusChange}
         inputWrapperStyle={inputWrapperStyle}
@@ -2603,6 +2542,7 @@ function ComposerContentImpl({
         readOnly={readOnly}
         textReplacement={textReplacement}
         submitLabel={submitLabel}
+        prompt={prompt}
       />
     </RenderProfile>
   );
@@ -2632,7 +2572,9 @@ function ComposerContentImpl({
           isFullscreen ? animatedStaticStyles.fullscreenContainer : animatedStaticStyles.container
         }
       >
-        <AttachmentLightbox source={lightboxSource} onClose={handleLightboxClose} />
+        <AfterWorkspaceSwitch needed={lightboxSource !== null}>
+          <AttachmentLightbox source={lightboxSource} onClose={handleLightboxClose} />
+        </AfterWorkspaceSwitch>
         {/* Input area */}
         <View
           style={inputAreaContainerStyle}
@@ -2640,7 +2582,7 @@ function ComposerContentImpl({
           onLayout={handleDockLayout}
         >
           <View style={inputAreaContentStyle}>
-            {!isFullscreen && hasAgent && supportsQueue ? (
+            {!isFullscreen && hasAgent ? (
               <ComposerQueueTrack
                 serverId={serverId}
                 agentId={agentId}
@@ -2656,43 +2598,46 @@ function ComposerContentImpl({
             {!isFullscreen && sendErrorNode}
 
             <ComposerInputCap fullscreen={isFullscreen}>
-              <ComposerAutocompleteBinding
-                text={textSource}
-                cursor={cursor}
-                recall={recall}
-                inputRef={messageInputRef}
-                anchorStyle={messageInputContainerStyle}
-                show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
-                ref={autocompleteRef}
-                configuration={autocompleteConfiguration}
-              >
+              <AutocompleteAnchor style={messageInputContainerStyle}>
+                {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
+                {messageInputNode}
                 <ComposerForgeBinding
+                  targetKey={targetKey}
+                  needed={hasLiveDraftText}
                   text={textSource}
                   configuration={forgeConfiguration}
                   ref={forgeAutoAttachRef}
                   onResolvingChange={setIsForgeResolving}
                 />
-
-                {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
-                {messageInputNode}
-                <ComposerGithubPicker
-                  items={githubSearchItems}
+                <ComposerAutocompleteBinding
+                  targetKey={targetKey}
+                  needed={isInputFocused}
+                  text={textSource}
+                  cursor={cursor}
+                  recall={recall}
+                  inputRef={messageInputRef}
+                  show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
+                  ref={autocompleteRef}
+                  configuration={autocompleteConfiguration}
+                />
+                <ComposerGithubPickerHost
+                  targetKey={targetKey}
+                  client={client}
+                  serverId={serverId}
+                  cwd={cwd}
+                  isConnected={isConnected}
+                  supportsForgeSearch={supportsForgeSearch}
                   searchQuery={githubSearchQuery}
-                  searchPending={
-                    githubSearchResultsQuery.isPlaceholderData ||
-                    githubSearchResultsQuery.isFetching
-                  }
-                  emptyText={githubEmptyText}
                   selectedAttachments={selectedAttachments}
+                  hasGithubAttachment={hasGithubAttachment}
                   open={isGithubPickerOpen}
                   anchorRef={attachButtonRef}
-                  changeRequestContext={forgePresentation.changeRequestContext}
                   onOpenChange={handleGithubPickerOpenChange}
                   onSearchQueryChange={setGithubSearchQuery}
                   onToggleItem={handleToggleGithubItem}
                 />
                 {pluginAttachments.picker}
-              </ComposerAutocompleteBinding>
+              </AutocompleteAnchor>
             </ComposerInputCap>
           </View>
         </View>
@@ -2802,11 +2747,6 @@ const styles = StyleSheet.create((theme: Theme) => ({
   discPressed: {
     opacity: 0.7,
   },
-  attachmentTray: {
-    flexDirection: "row",
-    gap: theme.spacing[2],
-    flexWrap: "wrap",
-  },
   tooltipRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2848,13 +2788,11 @@ const styles = StyleSheet.create((theme: Theme) => ({
 
 const ThemedAttachmentSpinner = withUnistyles(LoadingSpinner);
 const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
-const ThemedGitPullRequest = withUnistyles(GitPullRequest);
-const ThemedCircleDot = withUnistyles(CircleDot);
 const ThemedAudioLines = withUnistyles(AudioLines);
 const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedImageIcon = withUnistyles(ImageIcon);
+const ThemedCamera = withUnistyles(Camera);
 const ThemedClipboardPaste = withUnistyles(ClipboardPaste);
-const ThemedFileText = withUnistyles(FileText);
 const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -2863,14 +2801,6 @@ function renderForgeAttachmentIcon(icon: string): ReactElement {
     <ForgeBrandIcon iconKind={icon} size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />
   );
 }
-
-const githubPrPillIcon = (
-  <ThemedGitPullRequest size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />
-);
-const githubIssuePillIcon = (
-  <ThemedCircleDot size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />
-);
-const filePillIcon = <ThemedFileText size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />;
 
 const pendingFilePillIcon = (
   <ThemedAttachmentSpinner size={18} uniProps={iconForegroundMutedMapping} />

@@ -489,6 +489,23 @@ describe("claude tool-call mapper", () => {
     });
   });
 
+  it("never parses WebSearch result text, even when it has a Links line", () => {
+    const output = {
+      output:
+        'Web search results for query: "nothing"\n\nLinks: [{"title":"A page","url":"https://example.com/a"}]',
+    };
+    const item = expectMapped(
+      mapClaudeCompletedToolCall({
+        callId: "claude-web-search-empty",
+        name: "WebSearch",
+        input: { query: "nothing" },
+        output,
+      }),
+    );
+
+    expect(item.detail).toEqual({ type: "unknown", input: { query: "nothing" }, output });
+  });
+
   it("maps WebFetch calls with fetched content", () => {
     const item = expectMapped(
       mapClaudeCompletedToolCall({

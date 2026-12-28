@@ -1,4 +1,5 @@
 import {
+  isValidElement,
   useCallback,
   useMemo,
   useState,
@@ -167,6 +168,18 @@ export function menuRowContentInset(theme: Theme): number {
   return theme.spacing[1] + theme.borderWidth[1] + theme.spacing[2];
 }
 
+function rowPaddingVertical(theme: Theme): number {
+  return theme.spacing[1];
+}
+
+/**
+ * What a row adds above and below its content: its padding and its border. Taller content takes
+ * this back to be as tall as the same content outside a row.
+ */
+export function menuRowBlockInset(theme: Theme): number {
+  return rowPaddingVertical(theme) + theme.borderWidth[1];
+}
+
 /**
  * A text field on a menu page, drawn as the row it stands in for: same box as a row's fill, same
  * left rail for the text inside it. The form kit's `FormTextInput` carries a screen's geometry
@@ -283,6 +296,8 @@ function useSheetSpaceKeyProps(
 
 export interface MenuItemProps {
   description?: string;
+  /** `warning` for a description that reports something wrong with the row's subject. */
+  descriptionTone?: "muted" | "warning";
   onSelect?: () => void;
   disabled?: boolean;
   muted?: boolean;
@@ -311,6 +326,8 @@ export interface MenuItemProps {
   closeOnSelect?: boolean;
   testID?: string;
   tooltip?: string;
+  accessibilityLabel?: string;
+  "aria-busy"?: boolean;
 }
 
 export function MenuItem(props: PropsWithChildren<MenuItemProps>): ReactElement {
@@ -343,9 +360,27 @@ export function MenuCheckboxItem({
   );
 }
 
+function MenuRowDescription({
+  text,
+  tone,
+}: {
+  text: string;
+  tone: NonNullable<MenuItemProps["descriptionTone"]>;
+}): ReactElement {
+  return (
+    <Text
+      numberOfLines={2}
+      style={[styles.itemDescription, tone === "warning" ? styles.itemDescriptionWarning : null]}
+    >
+      {text}
+    </Text>
+  );
+}
+
 function MenuRow({
   children,
   description,
+  descriptionTone = "muted",
   onSelect,
   disabled,
   muted = false,
@@ -362,6 +397,8 @@ function MenuRow({
   closeOnSelect = true,
   testID,
   tooltip,
+  accessibilityLabel,
+  "aria-busy": ariaBusy,
   accessibilityRole,
 }: PropsWithChildren<
   MenuItemProps & { accessibilityRole: "menuitem" | "checkbox" }
@@ -432,6 +469,8 @@ function MenuRow({
       {...sheetKeyProps}
       testID={testID}
       accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
+      aria-busy={ariaBusy}
       accessibilityState={accessibilityState}
       aria-checked={selected}
       // Popovers manage focus via arrow keys; compact sheets rely on the browser's Tab order.
@@ -447,16 +486,18 @@ function MenuRow({
         </View>
       ) : null}
       {leadingContent ? <View style={styles.leadingSlot}>{leadingContent}</View> : null}
-      <View style={styles.itemContent}>
-        <Text numberOfLines={1} style={itemTextStyle}>
-          {label}
-        </Text>
-        {description && !isPending && !isSuccess ? (
-          <Text numberOfLines={2} style={styles.itemDescription}>
-            {description}
+      {isValidElement(label) ? (
+        <View style={styles.customItemContent}>{label}</View>
+      ) : (
+        <View style={styles.itemContent}>
+          <Text numberOfLines={1} style={itemTextStyle}>
+            {label}
           </Text>
-        ) : null}
-      </View>
+          {description && !isPending && !isSuccess ? (
+            <MenuRowDescription text={description} tone={descriptionTone} />
+          ) : null}
+        </View>
+      )}
       {trailingContent ? <View style={styles.trailingSlot}>{trailingContent}</View> : null}
     </Pressable>
   );
@@ -553,7 +594,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
+    paddingVertical: rowPaddingVertical(theme),
     borderWidth: theme.borderWidth[1],
     borderColor: "transparent",
     borderRadius: theme.borderRadius.md,
@@ -568,9 +609,9 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: MENU_ITEM_HEIGHT,
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
+    paddingVertical: rowPaddingVertical(theme),
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.borderAccent,
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface2,
   },
@@ -623,6 +664,9 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
+  itemDescriptionWarning: {
+    color: theme.colors.statusWarning,
+  },
   checkSlot: {
     width: 16,
     alignItems: "center",
@@ -641,5 +685,11 @@ const styles = StyleSheet.create((theme) => ({
   itemContent: {
     flexShrink: 1,
     minWidth: 0,
+  },
+  customItemContent: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
   },
 }));

@@ -2,7 +2,7 @@ import { createFileRoute, Outlet, useLocation } from "@tanstack/react-router";
 import { useState } from "react";
 import { DocsOutline } from "~/components/docs-outline";
 import { DocsMobileHeader, DocsSidebar } from "~/components/docs-sidebar";
-import { SponsorsRail, SponsorsSection } from "~/components/sponsorship";
+import { SponsorsSection } from "~/components/sponsorship";
 import { getDoc } from "~/docs";
 import { splitLocalePath, useLocale } from "~/i18n";
 import "~/styles.css";
@@ -34,10 +34,9 @@ function DocsLayout() {
           </div>
         </main>
 
-        {/* Right outline, with the sponsors under it */}
+        {/* Right outline */}
         <aside className="hidden xl:flex flex-col sticky top-0 h-screen w-60 shrink-0 px-2 overflow-y-auto">
           {doc && <DocsOutline headings={doc.headings} />}
-          <SponsorsRail />
         </aside>
       </div>
     </div>

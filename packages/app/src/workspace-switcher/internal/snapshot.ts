@@ -2,13 +2,51 @@ import { selectPrHintFromStatus } from "@/git/pr-hint";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
-import { buildProjects } from "@/utils/projects";
+import { buildProjects, type WorkspaceSummary } from "@/utils/projects";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import {
   buildWorkspaceSwitcherCandidates,
   isWorkspaceCandidateEligible,
   type SwitcherWorkspaceCandidate,
+  type SwitcherWorkspaceProject,
 } from "./candidates";
+
+function toCandidate(input: {
+  serverId: string;
+  workspace: WorkspaceSummary;
+  project: SwitcherWorkspaceProject | null;
+}): SwitcherWorkspaceCandidate {
+  const { serverId, workspace } = input;
+  const descriptor = readWorkspaceDescriptor(serverId, workspace.id);
+  const prHint = descriptor?.githubRuntime?.pullRequest
+    ? selectPrHintFromStatus(descriptor.githubRuntime.pullRequest, descriptor.forge)
+    : null;
+  return {
+    serverId,
+    workspaceId: workspace.id,
+    workspaceKey: `${serverId}:${workspace.id}`,
+    name: workspace.title ?? workspace.name,
+    title: workspace.title ?? workspace.name,
+    project: input.project,
+    currentBranch: workspace.currentBranch,
+    prHint,
+    changeRequestNumber: workspace.changeRequestNumber,
+    activityAt:
+      workspace.statusEnteredAt ?? descriptor?.lastUserMessageAt ?? descriptor?.createdAt ?? null,
+    background: workspace.background,
+    archivingAt: workspace.archivingAt ?? null,
+  };
+}
+
+function readWorkspaceDescriptor(
+  serverId: string,
+  workspaceId: string,
+): WorkspaceDescriptor | undefined {
+  const workspaces = useSessionStore.getState().sessions[serverId]?.workspaces;
+  if (!workspaces) return undefined;
+  const mapKey = resolveWorkspaceMapKeyByIdentity({ workspaces, workspaceId });
+  return mapKey ? workspaces.get(mapKey) : undefined;
+}
 
 function readLiveWorkspaceCandidates(): SwitcherWorkspaceCandidate[] {
   const hostRuntime = getHostRuntimeStore();
@@ -26,52 +64,31 @@ function readLiveWorkspaceCandidates(): SwitcherWorkspaceCandidate[] {
     };
   });
 
-  const { projects } = buildProjects({ hosts: projectHosts });
+  const { projects, unownedWorkspaces } = buildProjects({ hosts: projectHosts });
   const candidates: SwitcherWorkspaceCandidate[] = [];
 
   for (const project of projects) {
     for (const host of project.hosts) {
-      const sessionWorkspaces = sessions[host.serverId]?.workspaces;
       for (const workspace of host.workspaces) {
-        const descriptor: WorkspaceDescriptor | undefined = sessionWorkspaces
-          ? (() => {
-              const mapKey = resolveWorkspaceMapKeyByIdentity({
-                workspaces: sessionWorkspaces,
-                workspaceId: workspace.id,
-              });
-              return mapKey ? sessionWorkspaces.get(mapKey) : undefined;
-            })()
-          : undefined;
-        const prHint = descriptor?.githubRuntime?.pullRequest
-          ? selectPrHintFromStatus(descriptor.githubRuntime.pullRequest, descriptor.forge)
-          : null;
-        const activityAt =
-          workspace.statusEnteredAt ??
-          descriptor?.lastUserMessageAt ??
-          descriptor?.createdAt ??
-          null;
-
-        candidates.push({
-          serverId: host.serverId,
-          workspaceId: workspace.id,
-          workspaceKey: `${host.serverId}:${workspace.id}`,
-          name: workspace.title ?? workspace.name,
-          title: workspace.title ?? workspace.name,
-          projectViewKey: project.viewKey,
-          projectName: project.projectName,
-          projectId: host.projectId,
-          repoRoot: host.repoRoot,
-          customIconRevision: host.customIconRevision,
-          iconRevision: host.iconRevision,
-          currentBranch: workspace.currentBranch,
-          prHint,
-          changeRequestNumber: workspace.changeRequestNumber,
-          activityAt,
-          background: workspace.background,
-          archivingAt: workspace.archivingAt ?? null,
-        });
+        candidates.push(
+          toCandidate({
+            serverId: host.serverId,
+            workspace,
+            project: {
+              viewKey: project.viewKey,
+              name: project.projectName,
+              id: host.projectId,
+              repoRoot: host.repoRoot,
+              customIconRevision: host.customIconRevision,
+              iconRevision: host.iconRevision,
+            },
+          }),
+        );
       }
     }
+  }
+  for (const { serverId, workspace } of unownedWorkspaces) {
+    candidates.push(toCandidate({ serverId, workspace, project: null }));
   }
 
   return candidates;

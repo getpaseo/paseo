@@ -47,8 +47,8 @@ jobs:
         with:
           nix_path: nixpkgs=channel:nixos-unstable
 
-      - name: Build Nix package
-        run: nix build .#default -o result
+      - name: Build Nix packages
+        run: nix build --max-jobs 2 -o result .#default .#desktop
 
       - name: Smoke Nix daemon
         run: |
@@ -83,7 +83,7 @@ jobs:
                 break
               fi
               TERMINAL_ID="$(jq -er '.id' <<<"$TERMINAL_JSON")"
-              ./result/bin/paseo terminal send-keys "$TERMINAL_ID" 'PATH= "$PASEO_HOOK_CLI" --version && printf "nix-terminal-%s\n" ok' Enter
+              ./result/bin/paseo terminal send-keys "$TERMINAL_ID" 'PASEO_BIN="$(command -v paseo)" && PATH= "$PASEO_BIN" --version && printf "nix-terminal-%s\n" ok' Enter
               deadline=$((SECONDS + 15))
               while (( SECONDS < deadline )); do
                 if ./result/bin/paseo terminal capture "$TERMINAL_ID" --json \
@@ -118,9 +118,6 @@ jobs:
           echo "::endgroup::"
 
           exit 1
-
-      - name: Build Nix desktop package
-        run: nix build .#desktop -o result-desktop
 
   build-desktop-darwin:
     if: ${{ github.event_name != 'pull_request' }}

@@ -12,6 +12,8 @@ export const DirectoryPluginSourceSchema = z.object({
   source: z.literal("directory"),
   path: z.string().min(1),
   enabled: z.boolean().optional(),
+  // COMPAT(pluginRequired): added in v0.20.4, older configs and daemons omit this field; remove compat note after 2027-06-09.
+  required: z.boolean().optional(),
 });
 
 export const PluginSourceSchema = z.discriminatedUnion("source", [DirectoryPluginSourceSchema]);

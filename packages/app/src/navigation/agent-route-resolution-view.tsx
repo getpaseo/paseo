@@ -108,7 +108,7 @@ export function AgentRouteResolutionView({
         <Text style={styles.title}>{title}</Text>
         <Text style={styles.description}>
           {isConnecting
-            ? t("agentPanel.unavailable.showWhenOnline")
+            ? t("agentPanel.unavailable.showWhenOnline", { serverLabel: hostName })
             : t("workspace.route.hostStatus", {
                 status: formatConnectionStatus(resolution.connectionStatus),
               })}

@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
-import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createAgentAttentionController } from "@/utils/agent-attention";
 import { getIsAppActivelyVisible } from "@/utils/app-visibility";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import { isWeb } from "@/constants/platform";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 
 type AttentionReason = "finished" | "error" | "permission" | null | undefined;
 
@@ -16,13 +18,23 @@ interface UseAgentAttentionClearParams {
   requiresAttention: boolean;
   attentionReason: AttentionReason;
   isScreenFocused: boolean;
-  focusRequest: object | null;
+  workspaceKey: string | null;
+  tabId: string;
   onError: (error: unknown) => void;
 }
 
 interface AgentAttentionClearController {
   clearOnInputFocus: () => void;
   clearOnPromptSend: () => void;
+}
+
+function matchFocusRequest(
+  request: { workspaceKey: string; tabId: string } | null,
+  workspaceKey: string | null,
+  tabId: string,
+): object | null {
+  if (workspaceKey === null) return null;
+  return request?.workspaceKey === workspaceKey && request.tabId === tabId ? request : null;
 }
 
 export function useAgentAttentionClear({
@@ -33,7 +45,8 @@ export function useAgentAttentionClear({
   requiresAttention,
   attentionReason,
   isScreenFocused,
-  focusRequest,
+  workspaceKey,
+  tabId,
   onError,
 }: UseAgentAttentionClearParams): AgentAttentionClearController {
   const [isAppVisible, setIsAppVisible] = useState<boolean>(() => getIsAppActivelyVisible());
@@ -42,7 +55,7 @@ export function useAgentAttentionClear({
   });
   const reportError = useStableEvent((error: unknown) => {
     // The timeline's reconnect status already explains a lost connection.
-    if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") return;
+    if (isDaemonConnectionLostError(error)) return;
     onError(error);
   });
   const controller = useMemo(
@@ -55,6 +68,7 @@ export function useAgentAttentionClear({
       }),
     [agentId, clearAttention, reportError],
   );
+  const lastFocusRequestRef = useRef<object | null>(null);
 
   useEffect(() => {
     const updateVisibility = () => {
@@ -82,12 +96,18 @@ export function useAgentAttentionClear({
   }, []);
 
   useEffect(() => {
+    const matchingRequest = matchFocusRequest(
+      useWorkspaceLayoutStore.getState().focusRequest,
+      workspaceKey,
+      tabId,
+    );
+    lastFocusRequestRef.current = matchingRequest;
     controller.update({
       focused: isScreenFocused && isAppVisible,
       ready: Boolean(client && agentId && isConnected && isAgentDataReady),
       requiresAttention,
       attentionReason,
-      focusRequest,
+      focusRequest: matchingRequest,
     });
   }, [
     controller,
@@ -99,8 +119,22 @@ export function useAgentAttentionClear({
     isAppVisible,
     requiresAttention,
     attentionReason,
-    focusRequest,
+    workspaceKey,
+    tabId,
   ]);
+
+  // Listen for deliberate re-focuses of this tab without subscribing ChatAgentContent to
+  // unrelated focusRequest transitions (which would otherwise re-render the outgoing chat during
+  // workspace switches).
+  useEffect(() => {
+    if (workspaceKey === null) return undefined;
+    return useWorkspaceLayoutStore.subscribe((state) => {
+      const matching = matchFocusRequest(state.focusRequest, workspaceKey, tabId);
+      if (matching === null || matching === lastFocusRequestRef.current) return;
+      lastFocusRequestRef.current = matching;
+      controller.focus();
+    });
+  }, [controller, tabId, workspaceKey]);
 
   return {
     clearOnInputFocus: controller.focus,

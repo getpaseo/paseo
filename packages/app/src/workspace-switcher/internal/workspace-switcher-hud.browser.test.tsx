@@ -14,10 +14,7 @@ function makeCandidate(id: string, title: string): SwitcherWorkspaceCandidate {
     workspaceKey: `srv-local:${id}`,
     name: title,
     title,
-    projectViewKey: "srv-local:proj-1",
-    projectName: "Paseo",
-    projectId: "proj-1",
-    repoRoot: "/tmp/paseo",
+    project: { viewKey: "srv-local:proj-1", name: "Paseo", id: "proj-1", repoRoot: "/tmp/paseo" },
     currentBranch: `feat/${id}`,
     prHint: null,
     changeRequestNumber: null,
@@ -78,6 +75,9 @@ describe("WorkspaceSwitcherHud focus and ARIA composite-widget behavior", () => 
     await nextFrame();
 
     const hud = document.querySelector<HTMLElement>('[data-testid="workspace-switcher-hud"]');
+    const backdrop = document.querySelector<HTMLElement>(
+      '[data-testid="workspace-switcher-backdrop"]',
+    );
     const row0 = document.querySelector<HTMLElement>(
       '[data-testid="workspace-switcher-row-srv-local:ws-1"]',
     );
@@ -89,6 +89,8 @@ describe("WorkspaceSwitcherHud focus and ARIA composite-widget behavior", () => 
     );
 
     expect(hud).toBeTruthy();
+    expect(backdrop).toBeTruthy();
+    expect(backdrop?.getAttribute("tabindex")).toBe("-1");
     expect(row0).toBeTruthy();
     expect(row1).toBeTruthy();
     expect(row2).toBeTruthy();
@@ -113,5 +115,25 @@ describe("WorkspaceSwitcherHud focus and ARIA composite-widget behavior", () => 
     expect(row2?.id).toBeTruthy();
     expect(hud?.getAttribute("aria-activedescendant")).toBe(row2?.id);
     expect(row0?.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("shows a workspace with no project without a project icon or name", async () => {
+    const scratch = { ...makeCandidate("ws-scratch", "Scratch notes"), project: null };
+    act(() => {
+      workspaceSwitcherSession.openSticky({
+        currentWorkspace: { serverId: "srv-local", workspaceId: "ws-1" },
+        getItems: () => [makeCandidate("ws-1", "Workspace One"), scratch],
+      });
+    });
+    await nextFrame();
+    await nextFrame();
+
+    const row = document.querySelector<HTMLElement>(
+      '[data-testid="workspace-switcher-row-srv-local:ws-scratch"]',
+    );
+    expect(row?.querySelector('[data-testid="workspace-switcher-no-project-icon"]')).toBeTruthy();
+    expect(row?.textContent).not.toContain("Paseo");
+    // The branch leads the meta line, with no separator before it.
+    expect(row?.textContent).toContain("Scratch notesfeat/ws-scratch");
   });
 });
