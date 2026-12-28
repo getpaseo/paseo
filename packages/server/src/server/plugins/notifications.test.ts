@@ -360,22 +360,22 @@ describe("PluginNotificationDispatcher", () => {
     expect(delivered).toHaveLength(1);
   });
 
-  it("holds a key while it is not known whether the send reached anyone", async () => {
-    const outcomes: Array<(delivery: PluginNotificationDelivery) => void> = [];
-    const dispatcher = new PluginNotificationDispatcher({
-      deliver: () => new Promise((resolve) => outcomes.push(resolve)),
-    });
+  it("a send waits to learn whether an earlier one with its key reached anyone", async () => {
+    const deliveries = [
+      Promise.withResolvers<PluginNotificationDelivery>(),
+      Promise.withResolvers<PluginNotificationDelivery>(),
+    ];
+    const pending = deliveries.map(({ promise }) => promise);
+    const dispatcher = new PluginNotificationDispatcher({ deliver: () => pending.shift()! });
+    const [first, second, third] = [1, 2, 3].map(() =>
+      dispatcher.dispatch("plugin-a", aboutAgent("agent-1")),
+    );
 
-    const first = dispatcher.dispatch("plugin-a", aboutAgent("agent-1"));
-    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
-      status: "deduplicated",
-    });
-    outcomes[0]({ status: "suppressed", reason: "focused" });
+    deliveries[0].resolve({ status: "suppressed", reason: "focused" });
     await expect(first).resolves.toEqual({ status: "suppressed", reason: "focused" });
-
-    const second = dispatcher.dispatch("plugin-a", aboutAgent("agent-1"));
-    outcomes[1]({ status: "delivered" });
+    deliveries[1].resolve({ status: "delivered" });
     await expect(second).resolves.toMatchObject({ status: "sent" });
+    await expect(third).resolves.toEqual({ status: "deduplicated" });
   });
 
   it("keeps a noisy agent from spending another agent's or the plugin's rate limit", async () => {

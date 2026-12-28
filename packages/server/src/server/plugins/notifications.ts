@@ -262,7 +262,7 @@ interface PluginNotificationState {
 }
 
 type Admission =
-  | { status: "admitted"; releaseKey: () => void }
+  | { status: "admitted"; recordKey: () => void }
   | Extract<PluginNotificationSendResult, { status: "deduplicated" | "rate_limited" }>;
 
 function notificationScopeId(open: PluginNotificationOpenTarget | undefined): string {
@@ -320,6 +320,8 @@ function forgetIdleScopes(scopes: Map<string, NotificationScope>, nowMs: number)
 
 export class PluginNotificationDispatcher {
   private readonly stateByPlugin = new Map<string, PluginNotificationState>();
+  /** The latest send of each key that is still under way. */
+  private readonly lastSends = new Map<string, Promise<PluginNotificationSendResult>>();
   private readonly now: () => number;
   private readonly createId: () => string;
   private readonly deliver: (
@@ -338,30 +340,44 @@ export class PluginNotificationDispatcher {
 
   async dispatch(pluginId: string, rawInput: unknown): Promise<PluginNotificationSendResult> {
     const input = validatePluginNotificationSendInput(rawInput);
+    if (input.key === undefined) return this.send(pluginId, input);
+
+    // One at a time per key: whether a send is a duplicate depends on what became of the last one.
+    const queue = JSON.stringify([pluginId, notificationScopeId(input.open), input.key]);
+    const send = () => this.send(pluginId, input);
+    const sending = this.lastSends.get(queue)?.then(send, send) ?? send();
+    this.lastSends.set(queue, sending);
+    try {
+      return await sending;
+    } finally {
+      if (this.lastSends.get(queue) === sending) this.lastSends.delete(queue);
+    }
+  }
+
+  private async send(
+    pluginId: string,
+    input: NormalizedPluginNotificationInput,
+  ): Promise<PluginNotificationSendResult> {
     const admission = this.admit(pluginId, input);
     if (admission.status !== "admitted") {
       return admission;
     }
 
     const notificationId = this.createId();
-    let delivered = false;
-    try {
-      const delivery = await this.deliver({
-        pluginId,
-        notificationId,
-        title: input.title,
-        body: input.body,
-        ...(input.open ? { open: input.open } : {}),
-        ...(input.data ? { data: input.data } : {}),
-      });
-      if (delivery.status === "suppressed") {
-        return delivery;
-      }
-      delivered = true;
-      return { status: "sent", notificationId };
-    } finally {
-      if (!delivered) admission.releaseKey();
+    const delivery = await this.deliver({
+      pluginId,
+      notificationId,
+      title: input.title,
+      body: input.body,
+      ...(input.open ? { open: input.open } : {}),
+      ...(input.data ? { data: input.data } : {}),
+    });
+    if (delivery.status === "suppressed") {
+      return delivery;
     }
+
+    admission.recordKey();
+    return { status: "sent", notificationId };
   }
 
   clearPlugin(pluginId: string): void {
@@ -377,10 +393,7 @@ export class PluginNotificationDispatcher {
     return this.stateByPlugin.get(pluginId)?.scopes.size ?? 0;
   }
 
-  /**
-   * Charges the send to its scope's rate limit, or says why it must not be delivered. An admitted
-   * send holds its key from here on, so that no other can run while it is being delivered.
-   */
+  /** Charges the send to its scope's rate limit, or says why it must not be delivered. */
   private admit(pluginId: string, input: NormalizedPluginNotificationInput): Admission {
     const nowMs = this.now();
     const state = this.stateByPlugin.get(pluginId) ?? createPluginState(nowMs);
@@ -403,15 +416,11 @@ export class PluginNotificationDispatcher {
     scope.lastAdmittedMs = nowMs;
     state.scopes.set(scopeId, scope);
     this.stateByPlugin.set(pluginId, state);
-    const expiresAt = nowMs + PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS;
-    if (key !== undefined) {
-      scope.keys.set(key, expiresAt);
-    }
     return {
       status: "admitted",
-      releaseKey: () => {
-        if (key !== undefined && scope.keys.get(key) === expiresAt) {
-          scope.keys.delete(key);
+      recordKey: () => {
+        if (key !== undefined) {
+          scope.keys.set(key, nowMs + PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS);
         }
       },
     };

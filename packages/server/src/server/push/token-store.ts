@@ -107,6 +107,14 @@ function parsePersistedSubscription(value: unknown): [string, StoredSubscription
  *
  * Tokens are persisted to disk so pushes still work after daemon restarts.
  */
+/** Thrown after a change that is in effect, but that a restart undoes unless a later write succeeds. */
+export class PushChangeNotSavedError extends Error {
+  constructor(cause: unknown) {
+    super("The change to the push tokens is in effect but could not be saved", { cause });
+    this.name = "PushChangeNotSavedError";
+  }
+}
+
 export class PushTokenStore {
   private readonly logger: pino.Logger;
   private subscriptions = new Map<string, StoredSubscriptionEntry>();
@@ -184,7 +192,8 @@ export class PushTokenStore {
 
   /**
    * Drops every subscription `matches` accepts. Unlike `revokeToken`, it holds in this process even
-   * when it throws because the file cannot be written. Later reads and changes write it again.
+   * when the file cannot be written, which throws `PushChangeNotSavedError`. Later reads and changes
+   * write it again.
    */
   revokeWhere(matches: (auth: PushSubscriptionAuth | null) => boolean): void {
     const next = new Map(this.subscriptions);
@@ -211,7 +220,11 @@ export class PushTokenStore {
   private applyNow(next: Map<string, StoredSubscriptionEntry>): void {
     this.subscriptions = next;
     this.unsaved = true;
-    this.persist(next);
+    try {
+      this.persist(next);
+    } catch (error) {
+      throw new PushChangeNotSavedError(error);
+    }
   }
 
   getActiveSubscriptions(): PushTokenSubscription[] {

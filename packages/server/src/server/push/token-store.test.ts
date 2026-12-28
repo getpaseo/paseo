@@ -10,7 +10,11 @@ import {
 
 import { OWNER_PUSH_AUTH } from "../test-utils/recording-push-notifications.js";
 import { PRIVATE_FILE_MODE } from "../private-files.js";
-import { createPushNotifications, type PushSubscriptionAuth } from "./index.js";
+import {
+  createPushNotifications,
+  PushChangeNotSavedError,
+  type PushSubscriptionAuth,
+} from "./index.js";
 import { PushTokenStore } from "./token-store.js";
 
 const MODE_MASK = 0o777;
@@ -330,11 +334,11 @@ describe("PushTokenStore ownership", () => {
     const isNobody = () => false;
     diskFull = true;
 
-    expect(() => store.revokeWhere(isOwner)).toThrow("disk full");
-    expect(() => store.updateAuth(narrowBob)).toThrow("disk full");
+    expect(() => store.revokeWhere(isOwner)).toThrow(PushChangeNotSavedError);
+    expect(() => store.updateAuth(narrowBob)).toThrow(PushChangeNotSavedError);
     expect(store.getActiveSubscriptions()).toMatchObject([{ token: "bob", auth: narrowed }]);
     // Trying again does not succeed quietly, though there is nothing left to change.
-    expect(() => store.revokeWhere(isNobody)).toThrow("disk full");
+    expect(() => store.revokeWhere(isNobody)).toThrow(PushChangeNotSavedError);
 
     diskFull = false;
     store.getActiveSubscriptions();

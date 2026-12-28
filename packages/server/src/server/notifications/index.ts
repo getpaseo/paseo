@@ -6,7 +6,12 @@ import type { SessionScope } from "@getpaseo/protocol/session-scope";
 import { AccessError } from "../access/index.js";
 import { computeNotificationPlan, type ClientPresenceState } from "../agent-attention-policy.js";
 import { intersectPermissions, toWireSessionScope } from "../authorization/index.js";
-import type { PushNotifications, PushRegistration, PushSubscriptionAuth } from "../push/index.js";
+import {
+  PushChangeNotSavedError,
+  type PushNotifications,
+  type PushRegistration,
+  type PushSubscriptionAuth,
+} from "../push/index.js";
 import { notificationContentOf, type NotificationEvent } from "./internal/notification-content.js";
 import {
   createPushAuthorizer,
@@ -228,7 +233,8 @@ export class Notifications {
   private saveForManager(change: () => void): void {
     try {
       change();
-    } catch {
+    } catch (error) {
+      if (!(error instanceof PushChangeNotSavedError)) throw error;
       throw new AccessError(
         "not_saved",
         "The change is in effect, but it could not be saved for phones that are offline. " +
@@ -237,12 +243,15 @@ export class Notifications {
     }
   }
 
-  /** For a change recorded elsewhere, which every push is checked against anyway. */
+  /**
+   * For a change recorded elsewhere, which every push is checked against anyway. The push store logs
+   * a failed save and tries again later.
+   */
   private tidyUp(change: () => void): void {
     try {
       change();
-    } catch {
-      // The push store logged it, and writes it again later.
+    } catch (error) {
+      if (!(error instanceof PushChangeNotSavedError)) throw error;
     }
   }
 

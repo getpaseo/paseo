@@ -9,8 +9,9 @@ import {
 import { PushService, type PushPayload } from "./push-service.js";
 import { redactPushPayload } from "./redact.js";
 import type { PushSubscriptionAuth } from "./subscription-auth.js";
-import { PushTokenStore, type PushTokenRenewal } from "./token-store.js";
+import { PushChangeNotSavedError, PushTokenStore, type PushTokenRenewal } from "./token-store.js";
 
+export { PushChangeNotSavedError };
 export type { PushPayload, PushSubscriptionAuth, PushTokenRenewal };
 
 const PUSH_TOKEN_LEASE_MS = 48 * 60 * 60 * 1000;
@@ -50,7 +51,7 @@ export interface PushNotifications {
   renew(renewal: PushTokenRenewal): void;
   revoke(token: string): void;
   registrations(): readonly PushRegistration[];
-  /** Holds until a restart even when it throws because the file could not be written. */
+  /** Throws `PushChangeNotSavedError` when it holds only until a restart. */
   revokeWhere(matches: (auth: PushSubscriptionAuth | null) => boolean): void;
   /** Holds like `revokeWhere`. */
   updateAuth(update: (auth: PushSubscriptionAuth) => PushSubscriptionAuth): void;

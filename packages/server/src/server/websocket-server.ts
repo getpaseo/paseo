@@ -4142,7 +4142,10 @@ export class VoiceAssistantWebSocketServer {
       }
       if (event.kind === "policy_changed") {
         this.latestPolicyEviction = this.evictInBackground(
-          this.evictSessionsForPolicy(event.policy, event.originSessionId),
+          this.alongWithPhones(
+            this.evictSessionsForPolicy(event.policy, event.originSessionId),
+            () => this.notifications.revokeLapsed({ exceptSessionId: event.originSessionId }),
+          ),
         );
       }
     });
@@ -4164,7 +4167,6 @@ export class VoiceAssistantWebSocketServer {
     const directNeedsInvite = this.accessService.isInviteMandatoryOn("direct", policy);
     const relayNeedsInvite = this.accessService.isInviteMandatoryOn("relay", policy);
     // Tunnels outlive the session that issued them, so they are revoked by how they were admitted.
-    this.notifications.revokeLapsed({ exceptSessionId });
     if (directNeedsInvite) {
       this.networkTunnel.revokeUnprotected({ relayOnly: false, exceptSessionId });
     } else if (relayNeedsInvite) {
@@ -4451,8 +4453,7 @@ export class VoiceAssistantWebSocketServer {
     this.networkTunnel.revokePasswordAndUnprotected({
       exceptSessionId: options.exceptSessionId,
     });
-    this.notifications.revokeLapsed({ exceptSessionId: options.exceptSessionId });
-    return this.evictSessionsMatching({
+    const eviction = this.evictSessionsMatching({
       shouldEvict: (connection) =>
         !this.shouldPreserveSessionOnPasswordChange(connection, options.exceptSessionId),
       shouldEvictPending: (ws, pending) => !this.isProtectedPendingExempt(ws, pending),
@@ -4461,6 +4462,9 @@ export class VoiceAssistantWebSocketServer {
       auditReason: "policy_changed",
       broadcastServerInfo: true,
     });
+    return this.alongWithPhones(eviction, () =>
+      this.notifications.revokeLapsed({ exceptSessionId: options.exceptSessionId }),
+    );
   }
 
   private snapshotSessionConnections(): SessionConnection[] {
@@ -4472,6 +4476,22 @@ export class VoiceAssistantWebSocketServer {
     ];
   }
 
+  /**
+   * Applies a change to live connections, already started as `live`, to registered phones as well.
+   * The live part always finishes. If both fail, its failure is the one reported.
+   */
+  private async alongWithPhones<Result>(
+    live: Promise<Result>,
+    changePhones: () => void,
+  ): Promise<Result> {
+    try {
+      changePhones();
+    } finally {
+      await live;
+    }
+    return live;
+  }
+
   private async evictAccountSessions(
     accountId: string,
     options: {
@@ -4481,7 +4501,6 @@ export class VoiceAssistantWebSocketServer {
     },
   ): Promise<number> {
     this.networkTunnel.revokePrincipal(accountId);
-    // Its connections end even if forgetting its phones cannot be saved.
     const eviction = this.evictSessionsMatching({
       shouldEvict: (connection) =>
         connection.accountId === accountId || connection.principalId === accountId,
@@ -4492,12 +4511,7 @@ export class VoiceAssistantWebSocketServer {
       auditReason: options.auditReason,
       broadcastServerInfo: true,
     });
-    try {
-      this.notifications.revokeAccount(accountId);
-    } finally {
-      await eviction;
-    }
-    return eviction;
+    return this.alongWithPhones(eviction, () => this.notifications.revokeAccount(accountId));
   }
 
   private async evictAccessSessions(
@@ -4527,12 +4541,7 @@ export class VoiceAssistantWebSocketServer {
       auditReason: "evicted",
       broadcastServerInfo: true,
     });
-    try {
-      this.notifications.revokeSession(target.sessionId);
-    } finally {
-      await eviction;
-    }
-    return eviction;
+    return this.alongWithPhones(eviction, () => this.notifications.revokeSession(target.sessionId));
   }
 
   private async setAccessSessionScope(
@@ -4559,11 +4568,9 @@ export class VoiceAssistantWebSocketServer {
     const applied = Promise.all(
       matched.map((connection) => connection.session.applyScope(normalized)),
     );
-    try {
-      this.notifications.setSessionScope(sessionId, normalized);
-    } finally {
-      await applied;
-    }
+    await this.alongWithPhones(applied, () =>
+      this.notifications.setSessionScope(sessionId, normalized),
+    );
     return { sessionId, updated: matched.length > 0 || hasPhones, scope: normalized };
   }
 
