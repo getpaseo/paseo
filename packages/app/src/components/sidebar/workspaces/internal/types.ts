@@ -113,6 +113,8 @@ export interface SidebarSection {
   rows: SectionRowVisibility | null;
   body: readonly Block[];
   layout: "section" | "group";
+  /** Indentation level of a project nested under its parent directory's project. */
+  depth?: number;
   bodySpacing?: SectionBodySpacing;
   accessibilityLabel?: string;
   testID?: string;
@@ -137,6 +139,8 @@ export interface SidebarProjectionInput {
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
+  /** Project mode only: place each project under the nearest project whose directory contains it. */
+  nestProjects: boolean;
   workspaceSort: SidebarSort;
   /** False when a host predates the Created and Last prompt times. */
   workspaceSortSupported: boolean;

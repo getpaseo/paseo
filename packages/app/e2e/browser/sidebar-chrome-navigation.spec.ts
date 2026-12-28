@@ -808,6 +808,7 @@ test.describe("Compact mobile sidebar sheets and help", () => {
         await expect(page.getByRole("menuitem")).toHaveText([
           /^Grouping/,
           /^Sort/,
+          "Nest projects by directory",
           /^Title/,
           "Show",
           "Project",

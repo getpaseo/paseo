@@ -441,6 +441,7 @@ function useSidebarFilteredData(options: {
   const list = useSidebarWorkspacesList({ enabled: true, demandEnabled: options.demandEnabled });
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
+  const nestProjects = useSidebarViewStore((state) => state.nestProjects);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
@@ -582,6 +583,7 @@ function useSidebarFilteredData(options: {
   return {
     list,
     groupMode,
+    nestProjects,
     workspaceSort,
     hasActiveHostFilter,
     hasActiveProjectFilter,
@@ -794,6 +796,7 @@ function SidebarVisualProducerCore({
           workspaceEntriesByKey: data.filteredWorkspaceEntriesByKey,
           projectNamesByViewKey: data.list.projectNamesByViewKey,
           groupMode: data.groupMode,
+          nestProjects: data.nestProjects,
           workspaceSort: data.workspaceSort,
           workspaceSortSupported: data.list.workspaceSortSupported,
           pinnedCollapsed: data.pinnedCollapsed,
@@ -828,6 +831,7 @@ function SidebarVisualProducerCore({
       data.list.isInitialLoad,
       data.list.projectNamesByViewKey,
       data.list.workspaceSortSupported,
+      data.nestProjects,
       data.pinnedCollapsed,
       data.pinnedKeys,
       data.pinnedWorkspaceOrder,
@@ -914,6 +918,7 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
           workspaceEntriesByKey: data.filteredWorkspaceEntriesByKey,
           projectNamesByViewKey: data.list.projectNamesByViewKey,
           groupMode: data.groupMode,
+          nestProjects: data.nestProjects,
           workspaceSort: data.workspaceSort,
           workspaceSortSupported: data.list.workspaceSortSupported,
           pinnedCollapsed: data.pinnedCollapsed,
@@ -933,6 +938,7 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
       data.groupMode,
       data.list.projectNamesByViewKey,
       data.list.workspaceSortSupported,
+      data.nestProjects,
       data.pinnedCollapsed,
       data.pinnedKeys,
       data.pinnedWorkspaceOrder,

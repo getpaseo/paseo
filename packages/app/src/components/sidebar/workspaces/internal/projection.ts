@@ -5,6 +5,7 @@ import {
   resolveSidebarGroupVisibility,
   type SidebarGroupVisibilityPolicy,
 } from "@/components/sidebar/sidebar-group-visibility";
+import { nestSidebarProjects } from "@/components/sidebar/sidebar-project-nesting";
 import { resolveUngroupedSortForHosts } from "@/components/sidebar/sidebar-sort";
 import { buildStatusGroups, type StatusGroup } from "@/hooks/sidebar-status-view-model";
 import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
@@ -343,6 +344,7 @@ function reuseSection(reuse: ProjectionReuseIndex, next: SidebarSection): Sideba
     prev.rows === rows &&
     prev.body === body &&
     prev.layout === next.layout &&
+    prev.depth === next.depth &&
     areBodySpacingsEqual(prev.bodySpacing, next.bodySpacing) &&
     prev.accessibilityLabel === next.accessibilityLabel &&
     prev.testID === next.testID
@@ -418,6 +420,31 @@ export function resolveNoProjectCreateServerId(
     return activeServerId;
   }
   return target.fallbackServerId;
+}
+
+interface ArrangedSidebarGroups {
+  pinnedGroups: PinnedSidebarGroups;
+  /** Null when projects are listed flat, in their stored order. */
+  projectDepthByViewKey: ReadonlyMap<string, number> | null;
+}
+
+/** Splits out pins, then nests the remaining projects and drops those folded into a parent. */
+function arrangeSidebarGroups(input: SidebarProjectionInput): ArrangedSidebarGroups {
+  const pinnedGroups = splitPinnedSidebarGroups({
+    projects: input.projects,
+    unownedWorkspaces: input.unownedWorkspaces,
+    keys: input.pinnedKeys,
+    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+  });
+  // A folded Workspaces section only peeks at the active workspace, which any project may hold.
+  if (input.groupMode !== "project" || !input.nestProjects || input.workspacesCollapsed) {
+    return { pinnedGroups, projectDepthByViewKey: null };
+  }
+  const nested = nestSidebarProjects(pinnedGroups.unpinnedProjects, input.collapsedProjectKeys);
+  return {
+    pinnedGroups: { ...pinnedGroups, unpinnedProjects: nested.map(({ project }) => project) },
+    projectDepthByViewKey: new Map(nested.map(({ project, depth }) => [project.viewKey, depth])),
+  };
 }
 
 interface DynamicGroupingResult {
@@ -509,12 +536,7 @@ export function buildSidebarShortcutsProjection(
 ): {
   shortcuts: SidebarShortcutModel;
 } {
-  const pinnedGroups = splitPinnedSidebarGroups({
-    projects: input.projects,
-    unownedWorkspaces: input.unownedWorkspaces,
-    keys: input.pinnedKeys,
-    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
-  });
+  const { pinnedGroups } = arrangeSidebarGroups(input);
   const dynamic = buildDynamicGrouping(input);
   const shortcuts = reuseShortcuts(
     previousShortcuts,
@@ -701,12 +723,7 @@ export function buildSidebarProjection(
   previous?: SidebarProjection,
 ): SidebarProjection {
   const reuse = buildReuseIndex(previous);
-  const pinnedGroups = splitPinnedSidebarGroups({
-    projects: input.projects,
-    unownedWorkspaces: input.unownedWorkspaces,
-    keys: input.pinnedKeys,
-    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
-  });
+  const { pinnedGroups, projectDepthByViewKey } = arrangeSidebarGroups(input);
   const dynamic = buildDynamicGrouping(input);
   const shortcuts = reuseShortcuts(
     previous?.shortcuts,
@@ -729,6 +746,7 @@ export function buildSidebarProjection(
       input,
       reuse,
       pinnedGroups,
+      projectDepthByViewKey,
       dynamic,
       hasPinnedSection: pinnedSection !== null,
       rows,
@@ -825,10 +843,11 @@ function buildProjectWorkspacesSection(args: {
   input: ProjectionInput;
   reuse: ProjectionReuseIndex;
   pinnedGroups: PinnedSidebarGroups;
+  projectDepthByViewKey: ReadonlyMap<string, number> | null;
   hasPinnedSection: boolean;
   rows: RowBuilders;
 }): SidebarSection {
-  const { input, reuse, pinnedGroups, hasPinnedSection, rows } = args;
+  const { input, reuse, pinnedGroups, projectDepthByViewKey, hasPinnedSection, rows } = args;
   const { unpinnedProjects, unpinnedUnownedWorkspaces } = pinnedGroups;
   const layout = resolveWorkspacesSectionLayout({
     projectCount: input.projects.length,
@@ -862,6 +881,7 @@ function buildProjectWorkspacesSection(args: {
       input,
       reuse,
       unpinnedProjects,
+      projectDepthByViewKey,
       unpinnedUnownedWorkspaces,
       makeRowFromPlacement: rows.fromPlacement,
     });
@@ -978,6 +998,7 @@ function buildWorkspacesSection(args: {
   input: ProjectionInput;
   reuse: ProjectionReuseIndex;
   pinnedGroups: PinnedSidebarGroups;
+  projectDepthByViewKey: ReadonlyMap<string, number> | null;
   dynamic: DynamicGroupingResult;
   hasPinnedSection: boolean;
   rows: RowBuilders;
@@ -996,6 +1017,7 @@ function buildProjectModeBody(args: {
   input: ProjectionInput;
   reuse: ProjectionReuseIndex;
   unpinnedProjects: SidebarProjectEntry[];
+  projectDepthByViewKey: ReadonlyMap<string, number> | null;
   unpinnedUnownedWorkspaces: SidebarWorkspacePlacement[];
   makeRowFromPlacement: (
     sectionKey: string,
@@ -1003,7 +1025,14 @@ function buildProjectModeBody(args: {
     projectSource: "none" | "placement" | "entry",
   ) => SidebarRowPlacement | null;
 }): readonly Block[] {
-  const { input, reuse, unpinnedProjects, unpinnedUnownedWorkspaces, makeRowFromPlacement } = args;
+  const {
+    input,
+    reuse,
+    unpinnedProjects,
+    projectDepthByViewKey,
+    unpinnedUnownedWorkspaces,
+    makeRowFromPlacement,
+  } = args;
   const blocks: Block[] = [];
   const workspacePolicy = createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(
     input.workspaceEntriesByKey,
@@ -1088,7 +1117,7 @@ function buildProjectModeBody(args: {
     blocks.push({ kind: "sections", items: [noProjectSection], order: null });
   }
 
-  // Draggable sibling project sections.
+  // Sibling project sections, draggable unless nesting decides their order.
   const projectSections: SidebarSection[] = unpinnedProjects.map((project) => {
     const projectKey = `project:${project.viewKey}`;
     const collapsed = input.collapsedProjectKeys.has(project.viewKey);
@@ -1141,9 +1170,10 @@ function buildProjectModeBody(args: {
 
     return reuseSection(reuse, {
       key: projectKey,
-      orderKey: project.viewKey,
+      orderKey: projectDepthByViewKey ? null : project.viewKey,
       expandKey: project.viewKey,
       layout: "group",
+      depth: projectDepthByViewKey?.get(project.viewKey),
       accessibilityLabel: project.projectName,
       header: {
         level: "group",
@@ -1176,7 +1206,7 @@ function buildProjectModeBody(args: {
   blocks.push({
     kind: "sections",
     items: projectSections.length > 0 ? projectSections : EMPTY_SECTIONS,
-    order: { kind: "projects" },
+    order: projectDepthByViewKey ? null : { kind: "projects" },
     testID: "sidebar-project-list",
   });
 
