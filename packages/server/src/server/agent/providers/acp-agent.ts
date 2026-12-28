@@ -22,7 +22,7 @@ import { setImmediate } from "node:timers/promises";
 import type { ProviderCatalogRefreshMode, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { resolveDaemonVersion } from "../../daemon-version.js";
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
-import type { ProcessTerminator } from "../../../utils/tree-kill.js";
+import type { ProcessTerminator, TreeKillTarget } from "../../../utils/tree-kill.js";
 import type {
   ReadableStream as NodeReadableStream,
   WritableStream as NodeWritableStream,
@@ -153,6 +153,20 @@ import {
   truncateForDiagnostic,
 } from "./diagnostic-utils.js";
 import { withTimeout } from "../../../utils/promise-timeout.js";
+import {
+  OUTPUT_OFFSET_KEY,
+  type AgentProcessHost,
+  type PreparedAgentProcess,
+} from "../agent-process/agent-process-host.js";
+import type { SurvivingCommand } from "../agent-process/surviving-command.js";
+import { InterruptedOutputGate } from "../agent-process/interrupted-output-gate.js";
+import { jsonRpcProcessProtocol } from "../agent-process/json-rpc-process.js";
+import {
+  AcpProcessWire,
+  EARLIER_PROMPT_RESPONSE_METHOD,
+  REPLAY_END_METHOD,
+  type AcpSessionState,
+} from "./acp/process-wire.js";
 
 const ACP_AUTO_ACCEPT_FEATURE_ID = "auto_accept";
 
@@ -413,9 +427,12 @@ export function createLoggedNdJsonStream(
     provider: string;
     closeOnStreamLimit?: boolean;
     onStreamLimit?: (error: ProviderStreamLimitError) => void;
+    /** Set when the process may outlive this daemon. */
+    wire?: AcpProcessWire;
   },
 ): ACPStream {
-  return createBoundedNdJsonStream<AnyMessage>(output, input, {
+  const { wire } = options;
+  const stream = createBoundedNdJsonStream<AnyMessage>(output, input, {
     closeOnStreamLimit: options.closeOnStreamLimit,
     onStreamLimit: options.onStreamLimit,
     onInvalidJson: ({ error }) => {
@@ -438,9 +455,18 @@ export function createLoggedNdJsonStream(
         );
         return undefined;
       }
-      return normalizeACPIncomingMessage(message as AnyMessage);
+      const normalized = normalizeACPIncomingMessage(message as AnyMessage);
+      return wire ? wire.incoming(normalized) : normalized;
     },
   }) as ACPStream;
+  if (!wire) return stream;
+  const writer = stream.writable.getWriter();
+  return {
+    readable: stream.readable,
+    writable: new WritableStream<AnyMessage>({
+      write: (message) => writer.write(wire.outgoing(message)),
+    }),
+  };
 }
 
 // Lets a provider that publishes its slash commands through a vendor-specific
@@ -551,6 +577,7 @@ interface ACPAgentSessionOptions {
   launchEnv?: Record<string, string>;
   /** Start the agent, and every terminal it asks for, as `[...wrap, command, ...args]`. */
   wrap?: AgentLaunchContext["wrap"];
+  processHost?: AgentProcessHost;
   waitForInitialCommands?: boolean;
   initialCommandsWaitTimeoutMs?: number;
   interruptGraceMs?: number;
@@ -689,6 +716,17 @@ interface PendingUserMessage {
 
 export type SessionStateResponse = NewSessionResponse | LoadSessionResponse | ResumeSessionResponse;
 
+interface ProcessTakeover {
+  /** The turn the process is working on, by the id the timeline has for it. */
+  turnId: string | null;
+  turnFrom: number;
+  /** The replay is past `turnFrom`. */
+  turnReached: boolean;
+  finish: () => void;
+}
+
+const PROCESS_TAKEOVER_TIMEOUT_MS = 30_000;
+
 interface TerminalExit {
   exitCode?: number | null;
   signal?: string | null;
@@ -697,7 +735,7 @@ interface TerminalExit {
 interface TerminalEntry {
   running: boolean;
   id: string;
-  child: ChildProcess;
+  process: TreeKillTarget;
   output: string;
   truncated: boolean;
   outputByteLimit: number | null;
@@ -705,6 +743,8 @@ interface TerminalEntry {
   waitForExit: Promise<TerminalExit>;
   resolveExit: (exit: TerminalExit) => void;
   rejectExit: (error: Error) => void;
+  /** Forgets what outlives this daemon of an ended command. */
+  release?: () => Promise<void>;
 }
 
 export interface ConfigOptionSelector {
@@ -1214,6 +1254,7 @@ export class ACPAgentClient implements AgentClient {
         agentId: launchContext?.agentId,
         launchEnv: launchContext?.env,
         wrap: launchContext?.wrap,
+        processHost: launchContext?.processHost,
         extensionCommandsParser: this.extensionCommandsParser,
         waitForInitialCommands: this.waitForInitialCommands,
         initialCommandsWaitTimeoutMs: this.initialCommandsWaitTimeoutMs,
@@ -1269,6 +1310,7 @@ export class ACPAgentClient implements AgentClient {
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
       wrap: launchContext?.wrap,
+      processHost: launchContext?.processHost,
       extensionCommandsParser: this.extensionCommandsParser,
       waitForInitialCommands: this.waitForInitialCommands,
       initialCommandsWaitTimeoutMs: this.initialCommandsWaitTimeoutMs,
@@ -2185,6 +2227,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly interruptGraceMs: number;
   private readonly interruptKillGraceMs: number;
   private readonly terminateProcess: ProcessTerminator;
+  private readonly processHost?: AgentProcessHost;
+  private processWire: AcpProcessWire | null = null;
+  private readonly outputGate = new InterruptedOutputGate();
+  /** Set while output an earlier daemon recorded is replayed. */
+  private takeover: ProcessTakeover | null = null;
+  private fallbackMessageCount = 0;
 
   constructor(config: AgentSessionConfig, options: ACPAgentSessionOptions) {
     this.provider = options.provider;
@@ -2213,6 +2261,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.agentId = options.agentId;
     this.launchEnv = options.launchEnv;
     this.wrap = options.wrap;
+    this.processHost = options.processHost;
     this.usageProvider = options.usageProvider;
     this.harnessEnvironment = createProviderEnv({
       runtimeSettings: options.runtimeSettings,
@@ -2277,6 +2326,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         await this.sessionUpdate(update);
       }
       await this.applyConfiguredOverrides();
+      this.saveProcessSession();
     } catch (error) {
       await this.closeAfterInitializationFailure(error);
     }
@@ -2294,6 +2344,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       const handle = this.initialHandle;
       if (!handle) {
         throw new Error("Resume requested without persistence handle");
+      }
+      if (this.processHost?.interrupted) {
+        await this.takeOverInterruptedProcess(this.processHost);
+        return;
       }
 
       const spawned = await this.spawnProcess();
@@ -2331,6 +2385,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       }
 
       await this.applyConfiguredOverrides();
+      this.saveProcessSession();
 
       if (this.resumePurpose === "history") {
         await this.releaseHistoryRuntime();
@@ -2338,6 +2393,105 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     } catch (error) {
       await this.closeAfterInitializationFailure(error);
     }
+  }
+
+  /**
+   * Continues with the process an earlier daemon left working. The session is still loaded there,
+   * so nothing is asked again: its recorded output is replayed to rebuild this session's state,
+   * then the turn under way goes on.
+   */
+  private async takeOverInterruptedProcess(host: AgentProcessHost): Promise<void> {
+    const interrupted = host.interrupted;
+    if (!interrupted) return;
+    const { turnId, turnFrom } = interrupted;
+    const replayed = new Promise<void>((resolve) => {
+      this.takeover = { turnId, turnFrom, turnReached: false, finish: resolve };
+    });
+    this.outputGate.startReplay();
+    for (const command of await host.interruptedCommands()) this.trackSurvivingTerminal(command);
+    const { processError } = await this.openProcess();
+    const session = this.processWire?.interruptedSession;
+    if (!session) throw new Error("The running ACP process has no saved session");
+    this.restoreProcessSession(session);
+    await withTimeout(
+      Promise.race([replayed, processError]),
+      PROCESS_TAKEOVER_TIMEOUT_MS,
+      "Timed out replaying the output of the running ACP process",
+    );
+  }
+
+  private reachInterruptedTurn(takeover: ProcessTakeover): void {
+    if (takeover.turnReached) return;
+    takeover.turnReached = true;
+    if (takeover.turnId) this.beginTurn(takeover.turnId);
+    // The daemon that sent the prompt recorded it, so the agent's echo is dropped.
+    this.submittedUserMessageTurnId = takeover.turnId;
+  }
+
+  private finishTakeover(): void {
+    const { takeover } = this;
+    if (!takeover) return;
+    this.reachInterruptedTurn(takeover);
+    this.takeover = null;
+    const turnId = this.activeForegroundTurnId;
+    if (turnId && this.connection) this.failTurnOnDisconnect(turnId, this.connection);
+    this.outputGate.endReplay(
+      turnId ? { type: "turn_started", provider: this.provider, turnId } : null,
+    );
+    takeover.finish();
+  }
+
+  private handleEarlierPromptResponse(params: Record<string, unknown>): void {
+    if (this.takeover) this.reachInterruptedTurn(this.takeover);
+    const turnId = this.activeForegroundTurnId;
+    if (!turnId || this.closed || this.retiringForInterrupt) return;
+    if (params.error === undefined) {
+      this.handlePromptResponse((params.result ?? {}) as PromptResponse, turnId);
+    } else {
+      this.failPrompt(params.error, turnId);
+    }
+  }
+
+  private saveProcessSession(): void {
+    if (!this.processWire || !this.sessionId) return;
+    this.processWire.saveSession({
+      sessionId: this.sessionId,
+      agentCapabilities: this.agentCapabilities,
+      modes: this.sessionModeState ?? null,
+      models: this.availableModels,
+      configOptions: this.configOptions,
+      mode: this.currentMode,
+      model: this.currentModel,
+      thinkingOptionId: this.thinkingOptionId,
+      title: this.currentTitle,
+      commands: this.cachedCommands,
+    });
+  }
+
+  private restoreProcessSession(session: AcpSessionState): void {
+    this.sessionId = session.sessionId;
+    this.agentCapabilities = session.agentCapabilities;
+    this.sessionModeState = session.modes;
+    this.availableModels = session.models;
+    this.configOptions = session.configOptions;
+    this.currentMode = session.mode;
+    this.currentModel = session.model;
+    this.thinkingOptionId = session.thinkingOptionId;
+    this.currentTitle = session.title;
+    this.cachedCommands = session.commands;
+    this.settleCommandsReady();
+    this.availableModes = this.modesFromConfig().modes;
+  }
+
+  private reportOutputDispatched(offset: number, change: { session: boolean }): void {
+    if (!this.processHost || this.takeover || this.closed) return;
+    if (change.session) this.saveProcessSession();
+    this.deliver(
+      this.processHost.handled(offset, {
+        turnId: this.activeForegroundTurnId,
+        settled: this.isRuntimeSafeToStop(),
+      }),
+    );
   }
 
   // History resumes exist to replay persisted events into the canonical
@@ -2424,18 +2578,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.deliverTranslatedEvents(this.flushPendingUserMessage());
     const turnId = randomUUID();
     const messageId = options?.clientMessageId ?? randomUUID();
-    this.activeForegroundTurnId = turnId;
-    this.activeTurn = this.createActiveTurnWaiter(turnId);
-    this.fallbackAssistantMessageId = null;
-    this.submittedUserMessageTurnId = null;
+    this.beginTurn(turnId);
     this.emitBootstrapThreadEvent();
     this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
     this.emitSubmittedUserMessage(prompt, messageId, turnId, options?.clientMessageId);
 
     const connection = this.connection;
-    const child = this.child;
-    const failOnDisconnect = () => void this.failDisconnectedTurn(turnId, child);
-    connection.signal.addEventListener("abort", failOnDisconnect, { once: true });
+    const stopWatching = this.failTurnOnDisconnect(turnId, connection);
+    this.processHost?.beginTurn(turnId);
     void connection
       .prompt({
         sessionId: this.sessionId,
@@ -2453,19 +2603,39 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         if (this.closed || this.retiringForInterrupt || this.activeForegroundTurnId !== turnId) {
           return;
         }
-        const summary = summarizeACPRequestError(error);
-        this.finishTurn({
-          type: "turn_failed",
-          provider: this.provider,
-          error: summary.message,
-          code: summary.code,
-          diagnostic: this.collectDiagnostic(summary.diagnostic ?? summary.message),
-          turnId,
-        });
+        this.failPrompt(error, turnId);
       })
-      .finally(() => connection.signal.removeEventListener("abort", failOnDisconnect));
+      .finally(stopWatching);
 
     return { turnId };
+  }
+
+  private beginTurn(turnId: string): void {
+    this.activeForegroundTurnId = turnId;
+    this.activeTurn = this.createActiveTurnWaiter(turnId);
+    this.fallbackAssistantMessageId = null;
+    this.fallbackMessageCount = 0;
+    this.submittedUserMessageTurnId = null;
+  }
+
+  private failPrompt(error: unknown, turnId: string): void {
+    const summary = summarizeACPRequestError(error);
+    this.finishTurn({
+      type: "turn_failed",
+      provider: this.provider,
+      error: summary.message,
+      code: summary.code,
+      diagnostic: this.collectDiagnostic(summary.diagnostic ?? summary.message),
+      turnId,
+    });
+  }
+
+  /** Returns the function that stops watching. */
+  private failTurnOnDisconnect(turnId: string, connection: ClientSideConnection): () => void {
+    const { child } = this;
+    const fail = () => void this.failDisconnectedTurn(turnId, child);
+    connection.signal.addEventListener("abort", fail, { once: true });
+    return () => connection.signal.removeEventListener("abort", fail);
   }
 
   // The SDK aborts the connection without rejecting the pending prompt, and before the child's
@@ -2500,6 +2670,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         sessionId: this.sessionId,
       });
     }
+    for (const event of this.outputGate.release()) this.deliver(event);
     return () => {
       this.subscribers.delete(callback);
     };
@@ -3215,16 +3386,18 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async terminateRunningTerminals(timeoutMs: number): Promise<void> {
-    const terminalTerminations = Array.from(this.terminalEntries.values())
+    const terminals = Array.from(this.terminalEntries.values());
+    const terminalTerminations = terminals
       .filter((terminal) => terminal.running)
       .map((terminal) =>
-        this.terminateProcess(terminal.child, {
+        this.terminateProcess(terminal.process, {
           gracefulTimeoutMs: timeoutMs,
           forceTimeoutMs: timeoutMs,
         }),
       );
     await Promise.all(terminalTerminations);
     this.terminalEntries.clear();
+    await Promise.all(terminals.map((terminal) => terminal.release?.()));
   }
 
   private async terminateChildWithStdioCleanup(
@@ -3244,6 +3417,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async canStopRuntime(): Promise<boolean> {
+    return this.isRuntimeSafeToStop();
+  }
+
+  private isRuntimeSafeToStop(): boolean {
     return (
       this.activeForegroundTurnId === null &&
       this.pendingPermissions.size === 0 &&
@@ -3366,6 +3543,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     if (params.sessionId !== this.sessionId) {
       return;
     }
+    const offset = params._meta?.[OUTPUT_OFFSET_KEY];
+    if (this.takeover && typeof offset === "number" && offset > this.takeover.turnFrom) {
+      this.reachInterruptedTurn(this.takeover);
+    }
 
     const events = this.translateSessionUpdate(params.update);
     this.logger.trace(
@@ -3398,6 +3579,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async extNotification(method: string, params: Record<string, unknown>): Promise<void> {
+    if (method === REPLAY_END_METHOD) {
+      this.finishTakeover();
+      return;
+    }
+    if (method === EARLIER_PROMPT_RESPONSE_METHOD) {
+      this.handleEarlierPromptResponse(params);
+      return;
+    }
     this.logger.trace(
       {
         agentId: this.agentId,
@@ -3488,7 +3677,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async createTerminal(params: CreateTerminalRequest): Promise<{ terminalId: string }> {
-    const terminalId = randomUUID();
     const env = Object.fromEntries(
       (params.env ?? []).map((entry: EnvVariable) => [entry.name, entry.value]),
     );
@@ -3500,38 +3688,35 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       terminalCommand.shell === false
         ? [this.launchEnv, env, createStringCommandShellEnvOverlay()]
         : [this.launchEnv, env];
-    // A terminal runs commands for the agent, so it runs behind the agent's wrap too.
-    const child = spawnProcess(terminalCommand.command, terminalCommand.args, {
-      wrap: this.wrap,
+    const outputByteLimit = params.outputByteLimit ?? null;
+    const options = {
       cwd: params.cwd ?? this.config.cwd,
       ...createProviderEnvSpec({
         runtimeSettings: this.runtimeSettings,
         overlays: commandEnvOverlays,
       }),
       shell: terminalCommand.shell,
+    };
+    const { command, args } = terminalCommand;
+    // A terminal runs commands for the agent, so it runs behind the agent's wrap too.
+    const { wrap } = this;
+    const surviving = await this.processHost?.runCommand({
+      command,
+      args,
+      wrap,
+      options,
+      outputByteLimit,
+    });
+    if (surviving) return { terminalId: this.trackSurvivingTerminal(surviving) };
+
+    const terminalId = randomUUID();
+    const child = spawnProcess(command, args, {
+      ...options,
+      wrap,
       stdio: ["ignore", "pipe", "pipe"],
     });
-
-    let resolveExit!: (exit: TerminalExit) => void;
-    let rejectExit!: (error: Error) => void;
-    const waitForExit = new Promise<TerminalExit>((resolve, reject) => {
-      resolveExit = resolve;
-      rejectExit = reject;
-    });
-    waitForExit.catch(() => undefined);
-
-    const entry: TerminalEntry = {
-      running: true,
-      id: terminalId,
-      child,
-      output: "",
-      truncated: false,
-      outputByteLimit: params.outputByteLimit ?? null,
-      exit: null,
-      waitForExit,
-      resolveExit,
-      rejectExit,
-    };
+    const entry = createTerminalEntry({ id: terminalId, process: child, outputByteLimit });
+    const { resolveExit, rejectExit } = entry;
 
     child.stdout!.on("data", (chunk: Buffer | string) =>
       appendTerminalOutput(entry, chunk.toString()),
@@ -3557,6 +3742,30 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     return { terminalId };
   }
 
+  /** Its command goes on when this daemon ends, and the next one finds it by the same id. */
+  private trackSurvivingTerminal(command: SurvivingCommand): string {
+    const entry = createTerminalEntry(command);
+    entry.truncated = command.truncated;
+    entry.release = () => command.release();
+    command.output.setEncoding("utf8");
+    command.output.on("data", (chunk: string) => appendTerminalOutput(entry, chunk));
+    void command.exited
+      .then((exit) => {
+        entry.exit = exit;
+        entry.resolveExit(exit);
+        return undefined;
+      })
+      .catch((error: Error) => {
+        appendTerminalOutput(entry, `${error.message}\n`);
+        entry.rejectExit(error);
+      })
+      .finally(() => {
+        entry.running = false;
+      });
+    this.terminalEntries.set(entry.id, entry);
+    return entry.id;
+  }
+
   async terminalOutput(params: TerminalOutputRequest): Promise<TerminalOutputResponse> {
     const entry = this.getTerminalEntry(params.terminalId);
     return {
@@ -3574,15 +3783,22 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   async releaseTerminal(params: { sessionId: string; terminalId: string }): Promise<void> {
     const entry = this.getTerminalEntry(params.terminalId);
     if (entry.running) {
-      await this.terminateProcess(entry.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 });
+      await this.terminateProcess(entry.process, {
+        gracefulTimeoutMs: 2_000,
+        forceTimeoutMs: 2_000,
+      });
     }
     this.terminalEntries.delete(params.terminalId);
+    await entry.release?.();
   }
 
   async killTerminal(params: KillTerminalRequest): Promise<Record<string, never>> {
     const entry = this.getTerminalEntry(params.terminalId);
     if (entry.running) {
-      await this.terminateProcess(entry.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 });
+      await this.terminateProcess(entry.process, {
+        gracefulTimeoutMs: 2_000,
+        forceTimeoutMs: 2_000,
+      });
     }
     return {};
   }
@@ -3595,6 +3811,31 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async spawnProcess(): Promise<SpawnedACPProcess> {
+    const { child, connection, processError } = await this.openProcess();
+    const { PROTOCOL_VERSION } = await loadAcpSdkModule();
+    const initialize = await this.runACPRequest(() =>
+      Promise.race([
+        connection.initialize({
+          protocolVersion: PROTOCOL_VERSION,
+          clientCapabilities: buildACPClientCapabilities(
+            this.clientCapabilityMeta,
+            this.clientCapabilities,
+          ),
+          clientInfo: resolveAcpClientInfo(),
+        }),
+        processError,
+      ]),
+    );
+    return { child, connection, initialize };
+  }
+
+  /** Starts the process, or takes over the one an earlier daemon left. */
+  private async openProcess(): Promise<{
+    child: ChildProcessWithoutNullStreams;
+    connection: ClientSideConnection;
+    /** Rejects when the process ends. */
+    processError: Promise<never>;
+  }> {
     const prefix = await resolveProviderLaunch({
       commandConfig: this.runtimeSettings?.command,
       defaultBinary: this.defaultCommand[0],
@@ -3606,15 +3847,27 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     const command = prefix.command;
     const args = [...prefix.args, ...this.defaultCommand.slice(1)];
-    const child = spawnProcess(command, args, {
+    const options = {
       wrap: this.wrap,
       cwd: await this.resolveProcessCwd(),
       ...createProviderEnvSpec({
         runtimeSettings: this.runtimeSettings,
         overlays: [this.launchEnv],
       }),
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    };
+    const { ClientSideConnection } = await loadAcpSdkModule();
+    const wire = this.processHost
+      ? new AcpProcessWire({
+          host: this.processHost,
+          onDispatched: (offset, change) => this.reportOutputDispatched(offset, change),
+        })
+      : null;
+    this.processWire = wire;
+    const prepared: PreparedAgentProcess | undefined = await this.processHost?.prepare();
+    const child = prepared
+      ? prepared.open({ command, args, options, protocol: jsonRpcProcessProtocol })
+      : spawnProcess(command, args, { ...options, stdio: ["pipe", "pipe", "pipe"] });
+    wire?.opened();
     assertChildWithPipes(child);
 
     const stderrChunks: string[] = [];
@@ -3668,6 +3921,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           rejectStreamFailure(error);
           void this.terminateSessionChildQuietly(child);
         },
+        wire: wire ?? undefined,
       },
     );
     const connection = new ClientSideConnection(() => this, stream);
@@ -3675,21 +3929,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     // close the process even when the ACP handshake itself rejects.
     this.child = child;
     this.connection = connection;
-    const initialize = await this.runACPRequest(() =>
-      Promise.race([
-        connection.initialize({
-          protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: buildACPClientCapabilities(
-            this.clientCapabilityMeta,
-            this.clientCapabilities,
-          ),
-          clientInfo: resolveAcpClientInfo(),
-        }),
-        processError,
-      ]),
-    );
-
-    return { child, connection, initialize };
+    processError.catch(() => undefined);
+    return { child, connection, processError };
   }
 
   private async terminateSessionChildQuietly(child: ChildProcessWithoutNullStreams): Promise<void> {
@@ -4071,8 +4312,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.fallbackAssistantMessageId = null;
       return messageId;
     }
-    this.fallbackAssistantMessageId ??= randomUUID();
+    this.fallbackAssistantMessageId ??= this.createFallbackMessageId();
     return this.fallbackAssistantMessageId;
+  }
+
+  /** The same ids again when the turn is replayed, so a reply the crash split stays one message. */
+  private createFallbackMessageId(): string {
+    const turnId = this.activeForegroundTurnId;
+    if (!turnId) return randomUUID();
+    this.fallbackMessageCount += 1;
+    return `${turnId}-${this.fallbackMessageCount}`;
   }
 
   private handleCurrentModeUpdate(update: CurrentModeUpdate): void {
@@ -4230,6 +4479,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       },
       "provider.acp.event_emit",
     );
+    this.deliver(event);
+  }
+
+  private deliver(event: AgentStreamEvent): void {
+    if (!this.outputGate.admit(event)) return;
     for (const subscriber of this.subscribers) {
       subscriber(event);
     }
@@ -5062,6 +5316,31 @@ function isACPChooserRequest(options: PermissionOption[]): boolean {
     allowKinds.add(option.kind);
   }
   return false;
+}
+
+function createTerminalEntry(
+  terminal: Pick<TerminalEntry, "id" | "process" | "outputByteLimit">,
+): TerminalEntry {
+  let resolveExit!: (exit: TerminalExit) => void;
+  let rejectExit!: (error: Error) => void;
+  const waitForExit = new Promise<TerminalExit>((resolve, reject) => {
+    resolveExit = resolve;
+    rejectExit = reject;
+  });
+  waitForExit.catch(() => undefined);
+  const { id, process, outputByteLimit } = terminal;
+  return {
+    running: true,
+    id,
+    process,
+    output: "",
+    truncated: false,
+    outputByteLimit,
+    exit: null,
+    waitForExit,
+    resolveExit,
+    rejectExit,
+  };
 }
 
 function appendTerminalOutput(entry: TerminalEntry, chunk: string): void {

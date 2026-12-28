@@ -136,6 +136,10 @@ export class SessionChildren {
     this.pendingChildren.clear();
     this.children.clear();
   }
+  /** Whether a child may still say something. */
+  isWorking(): boolean {
+    return this.pendingChildren.size > 0 || [...this.children.values()].some((c) => !c.settled);
+  }
   resetStreams() {
     for (const child of this.children.values()) {
       child.timeline?.resetStreams();

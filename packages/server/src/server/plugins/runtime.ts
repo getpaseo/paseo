@@ -111,6 +111,7 @@ import {
   BufferedPluginSubscription,
   type PluginRuntimeSubscription,
 } from "./runtime-subscription.js";
+import { isProviderProcessMessage, ServedProviderProcesses } from "./provider-process-tunnel.js";
 import { PluginSessionSocket } from "./session-socket.js";
 import { InternalPluginChild } from "./internal-child.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
@@ -318,6 +319,7 @@ interface PendingProviderSend {
 
 interface RemoteProviderConnection {
   request: ProviderConnectRequest;
+  processes: ServedProviderProcesses | null;
   capabilities: readonly string[];
   listeners: Set<(event: ProviderEvent) => void>;
   pendingSends: Map<string, PendingProviderSend>;
@@ -944,8 +946,19 @@ export class PluginRuntime {
       rejectClosed = reject;
     });
     void closed.catch(() => undefined);
+    const { openProcess, ...rest } = request;
+    const offer = openProcess
+      ? rest
+      : {
+          ...rest,
+          capabilities: rest.capabilities.filter((name) => name !== "session.host_process"),
+        };
+    const { child } = loaded;
     const state: RemoteProviderConnection = {
-      request,
+      request: offer,
+      processes: openProcess
+        ? new ServedProviderProcesses(connectionId, openProcess, (message) => send(child, message))
+        : null,
       capabilities: [],
       listeners: new Set(),
       pendingSends: new Map(),
@@ -972,7 +985,7 @@ export class PluginRuntime {
       type: "provider.connect",
       providerId,
       connectionId,
-      request,
+      request: offer,
     }).catch((error) => {
       clearTimeout(timeout);
       this.abandonProviderConnect(loaded, connectionId, state, error);
@@ -2246,6 +2259,10 @@ export class PluginRuntime {
       } else pending.reject(new Error(message.error));
       return;
     }
+    if (isProviderProcessMessage(message)) {
+      state.processes?.handle(message);
+      return;
+    }
     if (message.type === "provider.event") {
       this.publishProviderEvent(loaded, message.connectionId, state, message.event);
       return;
@@ -2257,6 +2274,7 @@ export class PluginRuntime {
         return;
       }
       state.closed = true;
+      state.processes?.end();
       this.rejectProviderSends(state, "Provider connection closed");
       state.resolveClosed();
     }
@@ -2481,6 +2499,7 @@ export class PluginRuntime {
 
   private failRemoteProviderConnection(state: RemoteProviderConnection, error: Error): void {
     if (state.closed) return;
+    state.processes?.end();
     for (const sessionId of state.sessions.keys()) {
       const event: ProviderEvent = {
         type: "session.runtime_failed",

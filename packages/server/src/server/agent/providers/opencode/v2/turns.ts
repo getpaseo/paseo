@@ -3,6 +3,7 @@ import type { OpenCodeEvent, SessionInfo, SessionMessageInfo } from "@opencode/c
 import type { Logger } from "pino";
 
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type {
   AgentPromptInput,
@@ -21,10 +22,13 @@ import { commands } from "./commands.js";
 import { prepareOpenCodePrompt } from "./prompt-input.js";
 
 import type { V2Api } from "./api.js";
+import type { TurnRecord } from "./takeover.js";
 
 const INTERRUPT_SETTLE_POLL_MS = 25;
 const INTERRUPT_SETTLE_MAX_POLLS = 80;
 const INTERRUPT_RECONCILE_TIMEOUT_MS = 250;
+const RESTORE_POLL_MS = 200;
+const RESTORE_MAX_POLLS = 10;
 const FALLBACK_EXECUTION_ERROR = "OpenCode execution failed";
 
 type ExecutionEvent = Extract<
@@ -167,6 +171,8 @@ interface TurnOptions {
   clearPermissions(): Promise<void>;
   hasPendingQuestion(): boolean;
   reportReconciliationError(error: unknown): void;
+  /** Resolves once a later daemon could continue the turn. */
+  recordTurn?(turn: TurnRecord): Promise<void>;
 }
 interface Turn {
   output?: ReturnType<typeof structuredOutput>;
@@ -218,16 +224,37 @@ export class SessionTurns {
   close() {
     if (this.turn) this.release(this.turn);
   }
+  /**
+   * Continues the turn an earlier daemon began, without reporting its start. Throws when OpenCode
+   * neither works on it nor finished it, so the prompt was lost or the execution was shut down.
+   */
+  async restore(record: TurnRecord): Promise<void> {
+    const turn: Turn = {
+      id: record.id,
+      ...settledSignal(),
+      submitted: Promise.resolve(),
+      accepted: true,
+      output: record.outputSchema === undefined ? undefined : structuredOutput(record.outputSchema),
+      requestDenied: false,
+      interruptRequested: false,
+      baselineIdleTime: record.baselineIdleTime,
+    };
+    const { client, id, signal } = this.options;
+    for (let poll = 0; ; poll += 1) {
+      if ((await client().session.active({ signal }))[id]) break;
+      if (isTurnFinalized(await this.options.refreshInfo(() => true), turn)) break;
+      if (poll === RESTORE_MAX_POLLS) throw new Error("OpenCode is not working on the turn");
+      await delay(RESTORE_POLL_MS, undefined, { signal });
+    }
+    this.turn = turn;
+    this.revision += 1;
+    this.scheduleRecovery();
+  }
   private createTurn(submitted: Promise<void>, accepted: boolean, output?: Turn["output"]): Turn {
-    let settle!: () => void;
-    const completion = new Promise<void>((resolve) => {
-      settle = resolve;
-    });
     const turn: Turn = {
       id: randomUUID(),
+      ...settledSignal(),
       submitted,
-      completion,
-      settle,
       accepted,
       output,
       requestDenied: false,
@@ -270,6 +297,10 @@ export class SessionTurns {
         turn.baselineIdleTime = info.time.idle;
       } catch {
         // Keep the cached baselineIdleTime if the pre-dispatch read fails transiently.
+      }
+      if (this.options.recordTurn) {
+        await this.options.recordTurn(describeTurn(turn));
+        if (this.turn !== turn) return;
       }
       await this.dispatch(turn, prompt, options, turn.output);
       if (this.turn !== turn) return;
@@ -592,6 +623,19 @@ export class SessionTurns {
   }
   private observeActiveTurn() {
     if (this.turn || this.options.signal.aborted) return;
-    this.createTurn(Promise.resolve(), true);
+    const turn = this.createTurn(Promise.resolve(), true);
+    void this.options.recordTurn?.(describeTurn(turn));
   }
+}
+
+function settledSignal(): Pick<Turn, "completion" | "settle"> {
+  let settle!: () => void;
+  const completion = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  return { completion, settle };
+}
+
+function describeTurn({ id, baselineIdleTime, output }: Turn): TurnRecord {
+  return { id, baselineIdleTime, ...(output ? { outputSchema: output.schema } : {}) };
 }

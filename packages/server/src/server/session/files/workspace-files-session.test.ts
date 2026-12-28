@@ -759,6 +759,7 @@ describe("WorkspaceFilesSession daemon state", () => {
     mkdirSync(join(home, "uploads", "upload-1"), { recursive: true });
     mkdirSync(join(home, "plans"));
     mkdirSync(join(home, "terminal-worker"));
+    mkdirSync(join(home, "runtime", "agent-processes", "one"), { recursive: true });
     mkdirSync(project);
     writeFileSync(join(home, "local-credential"), "secret-credential");
     writeFileSync(join(home, "local-credential.abc.tmp"), "secret-tmp");
@@ -772,6 +773,10 @@ describe("WorkspaceFilesSession daemon state", () => {
     writeFileSync(join(home, "hosts.json"), '{"hosts":[]}');
     writeFileSync(join(home, ".hosts-abc.tmp"), '{"hosts":[]}');
     writeFileSync(join(home, "terminal-worker", "worker.json"), '{"secret":"tw-secret"}');
+    writeFileSync(
+      join(home, "runtime", "agent-processes", "one", "process.json"),
+      '{"mcpToken":"agent-secret"}',
+    );
     writeFileSync(join(home, "config.json"), "{}");
     writeFileSync(join(home, "daemon.log"), "daemon started\n");
     writeFileSync(join(worktree, "README.md"), "worktree file");
@@ -1083,6 +1088,7 @@ describe("WorkspaceFilesSession daemon state", () => {
       [machine.home, "hosts.json"],
       [machine.home, ".hosts-abc.tmp"],
       [machine.home, "terminal-worker/worker.json"],
+      [machine.home, "runtime/agent-processes/one/process.json"],
       [machine.root, "project/credential-link"],
     ]) {
       const payload = await readFile(subsystem, emitted, cwd, secretPath);

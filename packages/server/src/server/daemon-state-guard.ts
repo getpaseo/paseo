@@ -25,10 +25,11 @@ const USER_CONTENT_DIRECTORIES = [
 ];
 
 /**
- * Top-level secret directories under `$PASEO_HOME` refused for every client,
- * including owners (e.g. terminal-worker holds per-worker secrets and sockets).
+ * Secret directories under `$PASEO_HOME` refused for every client, including
+ * owners: terminal-worker holds per-worker secrets and sockets, and
+ * runtime/agent-processes holds agent MCP tokens and server passwords.
  */
-const SECRET_TOP_LEVEL_DIRECTORIES = new Set(["terminal-worker"]);
+const SECRET_DIRECTORIES = ["terminal-worker", "runtime/agent-processes"];
 
 /**
  * Top-level secret files under `$PASEO_HOME` refused for every client,
@@ -47,9 +48,13 @@ const SECRET_TOP_LEVEL_PREFIXES = [
 ];
 
 function isBlanketBannedSecret(relativeToHome: string): boolean {
-  const firstSegment = relativeToHome.split(/[\\/]/)[0]?.toLowerCase() ?? "";
+  const segments = relativeToHome.toLowerCase().split(/[\\/]/);
+  const [firstSegment] = segments;
   if (!firstSegment) return false;
-  if (SECRET_TOP_LEVEL_DIRECTORIES.has(firstSegment)) return true;
+  const isSecretDirectory = SECRET_DIRECTORIES.some((directory) =>
+    `${segments.join("/")}/`.startsWith(`${directory}/`),
+  );
+  if (isSecretDirectory) return true;
   const normalized = firstSegment.startsWith(".") ? firstSegment.slice(1) : firstSegment;
   if (normalized.startsWith("hosts-")) return true;
   return SECRET_TOP_LEVEL_PREFIXES.some(

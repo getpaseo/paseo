@@ -14,6 +14,7 @@ import { daemonLogPath } from "../src/server/daemon-instance.js";
 import { withDefaultThreadpoolSize } from "../src/server/daemon-threadpool.js";
 import { PRIVATE_FILE_MODE } from "../src/server/private-files.js";
 import { loadPersistedConfig } from "../src/server/persisted-config.js";
+import { terminateAgentProcesses } from "../src/server/agent/agent-process/leftover-processes.js";
 import { reapTerminalWorkers } from "../src/terminal/terminal-worker-reaper.js";
 import { sourceLoaderExecArgv } from "../src/server/source-loader.js";
 import { runSupervisor } from "./supervisor.js";
@@ -191,6 +192,10 @@ async function main(): Promise<void> {
     cleanupTerminals: async (log) => {
       const result = await reapTerminalWorkers({ paseoHome, log });
       log("Terminal worker cleanup result", { ...result });
+    },
+    cleanupAgents: async (log) => {
+      const ended = await terminateAgentProcesses(paseoHome);
+      if (ended > 0) log("Ended agent processes the worker left running", { ended });
     },
   });
   requestSupervisorShutdown = supervisor.requestShutdown;

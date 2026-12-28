@@ -33,6 +33,18 @@ describe("AgentMcpTokenRegistry", () => {
     expect(registry.resolve(tampered)).toBeNull();
   });
 
+  test("accepts the token of a process an earlier daemon started", () => {
+    const earlier = new AgentMcpTokenRegistry().issue("agent-1");
+    const registry = new AgentMcpTokenRegistry();
+    const replaced = registry.issue("agent-1");
+
+    registry.restore("agent-1", earlier);
+
+    expect(registry.resolve(earlier)).toBe("agent-1");
+    expect(registry.issue("agent-1")).toBe(earlier);
+    expect(registry.resolve(replaced)).toBeNull();
+  });
+
   test("revokes an agent token immediately and mints a fresh token on subsequent issue", () => {
     const registry = new AgentMcpTokenRegistry();
     const tokenA = registry.issue("agent-a");

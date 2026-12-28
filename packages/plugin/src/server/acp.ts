@@ -230,6 +230,8 @@ export interface AcpSessionObserverContext extends AcpContext {
   wrap?: readonly [string, ...string[]];
   /** "replay" only when an existing native session was loaded; otherwise "skip". */
   history: "replay" | "skip";
+  /** The agent went on working while Paseo was gone, so what it has under way has not ended. */
+  stillRunning?: boolean;
   /**
    * Publishes an event. A `session.opened` beneath a session that is closed or did not advertise
    * `session.subsession` is dropped and logged, and closing a session closes its open descendants,

@@ -14,6 +14,7 @@ async function runSupervisorWith(workerScript: string, timeoutMs = 8_000) {
   const workerPath = path.join(home, "worker.mjs");
   const runnerPath = path.join(home, "runner.mjs");
   const eventsPath = path.join(home, "events.jsonl");
+  const agentCleanupsPath = path.join(home, "agent-cleanups");
   const supervisor = new URL("./supervisor.ts", import.meta.url).href;
   await writeFile(
     workerPath,
@@ -39,6 +40,7 @@ async function runSupervisorWith(workerScript: string, timeoutMs = 8_000) {
       cleanupTerminals: async () => {
         appendFileSync(${JSON.stringify(eventsPath)}, JSON.stringify("cleanup") + "\\n");
       },
+      cleanupAgents: async () => appendFileSync(${JSON.stringify(agentCleanupsPath)}, "."),
     });
   `,
   );
@@ -70,7 +72,8 @@ async function runSupervisorWith(workerScript: string, timeoutMs = 8_000) {
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as unknown);
-    return { code, output, events };
+    const agentCleanups = (await readFile(agentCleanupsPath, "utf8").catch(() => "")).length;
+    return { code, output, events, agentCleanups };
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -163,6 +166,15 @@ describe("supervisor terminal cleanup", () => {
       { graceful: 2, keepTerminals: true },
     ]);
   });
+
+  test("agent processes are ended when the daemon stops, not when its worker crashes", async () => {
+    const stopped = await runSupervisorWith(scriptedWorker(`process.exit(1);`, stopKeeping));
+    expect(stopped.agentCleanups, stopped.output).toBe(1);
+
+    const failed = await runSupervisorWith(`process.exit(1);`, 60_000);
+    expect(failed.code, failed.output).not.toBe(0);
+    expect(failed.agentCleanups).toBe(0);
+  }, 90_000);
 
   test("a kill stop cleans up when the supervisor exits", async () => {
     const result = await runSupervisorWith(

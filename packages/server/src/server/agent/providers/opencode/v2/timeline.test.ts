@@ -1,10 +1,12 @@
 import { lastAssistantMessageText } from "../../../assistant-message.js";
 import { projectTimelineRows } from "../../../timeline-projection.js";
 import { collectTimelineSnapshot } from "../test-utils/v2-timeline.js";
-import type { SessionMessageAssistant } from "@opencode/client";
+import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
+import type { AgentStreamEvent, AgentTimelineItem } from "../../../agent-sdk-types.js";
+import { PublishedMessagesSchema, type PublishedMessages } from "./takeover.js";
 import { V2Timeline } from "./timeline.js";
 import { isolatePaseoHome } from "../../../../../test-utils/isolated-paseo-home.js";
 
@@ -426,4 +428,95 @@ test("repeated tool-part snapshot polls deduplicate unchanged parts and detect n
       }),
     ]),
   ).toMatchObject([{ item: { type: "tool_call", status: "completed" } }]);
+});
+
+function userMessage(id: string): SessionMessageInfo {
+  return { id, type: "user", text: `prompt ${id}`, time: { created: 1 } };
+}
+
+function toolPart(
+  state: Extract<SessionMessageAssistant["content"][number], { type: "tool" }>["state"],
+): SessionMessageAssistant["content"][number] {
+  return {
+    type: "tool",
+    id: "call",
+    name: "shell",
+    executed: false,
+    state,
+    time: { created: 2, ran: 2 },
+  };
+}
+
+async function restoredEvents(
+  published: PublishedMessages,
+  history: SessionMessageInfo[],
+): Promise<AgentTimelineItem[]> {
+  const items: AgentTimelineItem[] = [];
+  await new V2Timeline().restore(history, PublishedMessagesSchema.parse(published), (event) => {
+    if (event.type === "timeline") items.push(event.item);
+  });
+  return items;
+}
+
+test("a later timeline publishes exactly what the earlier one did not", async () => {
+  const settled = { ...assistant([{ type: "text", text: "Earlier" }]), id: "earlier" };
+  settled.time = { created: 1, completed: 1 };
+  const input = { command: "build" };
+  const open = assistant([
+    { type: "text", text: "Hel" },
+    toolPart({ status: "running", input }),
+    { type: "text", text: "Wor" },
+  ]);
+  const earlier = new V2Timeline();
+  await collectTimelineSnapshot(earlier, [userMessage("one"), settled, userMessage("two"), open]);
+  const published = JSON.parse(JSON.stringify(earlier.published())) as PublishedMessages;
+
+  const done = assistant([
+    { type: "text", text: "Hello" },
+    toolPart({ status: "completed", input, content: [{ type: "text", text: "built" }] }),
+    { type: "text", text: "World" },
+  ]);
+  done.time = { created: 2, completed: 3 };
+  const last = { ...assistant([{ type: "text", text: "Bye" }]), id: "last" };
+  const history = [userMessage("one"), settled, userMessage("two"), done, last];
+
+  expect(await restoredEvents(published, history)).toMatchObject([
+    { type: "assistant_message", messageId: "answer", text: "lo" },
+    { type: "tool_call", callId: "call", status: "completed" },
+    { type: "assistant_message", messageId: "answer", text: "ld" },
+    { type: "assistant_message", messageId: "last", text: "Bye" },
+  ]);
+});
+
+test("streamed text the snapshot does not have yet is not published again", async () => {
+  const earlier = new V2Timeline();
+  const part = { assistantMessageID: "answer", type: "text", ordinal: 0 } as const;
+  await collectTimelineSnapshot(earlier, [userMessage("one"), assistant([])]);
+  earlier.startPart(part);
+  expect(earlier.delta({ ...part, delta: "Hello wor" })).not.toBeNull();
+
+  const later = new V2Timeline();
+  const items: AgentTimelineItem[] = [];
+  const publish = (event: AgentStreamEvent) => {
+    if (event.type === "timeline") items.push(event.item);
+  };
+  const lagging = [userMessage("one"), assistant([{ type: "text", text: "Hello" }])];
+  await later.restore(lagging, earlier.published(), publish);
+  expect(items).toEqual([]);
+  // A daemon that ends before the snapshot catches up leaves the same position to the next one.
+  expect(later.published()).toEqual(earlier.published());
+
+  await later.messages(
+    [userMessage("one"), assistant([{ type: "text", text: "Hello world" }])],
+    publish,
+  );
+  expect(items).toMatchObject([{ type: "assistant_message", text: "ld" }]);
+});
+
+test("a history without the messages Paseo recorded cannot be continued", async () => {
+  const earlier = new V2Timeline();
+  await collectTimelineSnapshot(earlier, [userMessage("reverted")]);
+  await expect(restoredEvents(earlier.published(), [userMessage("other")])).rejects.toThrow(
+    "no longer has the messages",
+  );
 });

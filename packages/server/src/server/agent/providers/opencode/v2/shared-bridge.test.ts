@@ -651,3 +651,30 @@ test("a refused connection is the only probe failure that clears a binding", asy
   expect(isRefused(inconclusive)).toBe(false);
   expect(isRefused(undefined)).toBe(false);
 });
+
+test("a session goes on without a daemon, and its tool call waits for the next one", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-shared-bridge-outage-"));
+  const crashed = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
+  const next = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
+  let location: Awaited<ReturnType<typeof registerAtLocation>> | undefined;
+  try {
+    await crashed.start();
+    addSession(crashed, "paseo", { echo: "echo" });
+    location = await registerAtLocation(crashed, home);
+    await location.bind(crashed, "paseo");
+    expect(await location.visible("paseo")).toHaveProperty("paseo_echo");
+    await crashed.close();
+
+    expect(await location.visible("paseo")).toHaveProperty("paseo_echo");
+    const call = location.execute("paseo_echo", { value: "ok" }, "paseo");
+    await next.start();
+    addSession(next, "paseo", { echo: "echo" });
+    await location.bind(next, "paseo");
+    await expect(call).resolves.toMatchObject({ metadata: { paseoTool: "echo" } });
+  } finally {
+    await location?.dispose();
+    await crashed.close();
+    await next.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});

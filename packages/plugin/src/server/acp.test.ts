@@ -2940,16 +2940,16 @@ describe("runAcpProvider streamed chunks without messageId (#4699)", () => {
         : [],
     );
     expect(items).toEqual([
-      { id: "agent_message_chunk:1", text: "- **Current tem" },
-      { id: "agent_message_chunk:1", text: "- **Current temperature**: 25°C" },
-      { id: "agent_message_chunk:2", text: "next turn" },
-      { id: "agent_thought_chunk:3", text: "think A" },
+      { id: "agent_message_chunk:acp:first:1", text: "- **Current tem" },
+      { id: "agent_message_chunk:acp:first:1", text: "- **Current temperature**: 25°C" },
+      { id: "agent_message_chunk:acp:second:1", text: "next turn" },
+      { id: "agent_thought_chunk:acp:third:1", text: "think A" },
       {
         id: JSON.stringify(["agent_message_chunk", "m-explicit"]),
         messageId: "m-explicit",
         text: "say",
       },
-      { id: "agent_thought_chunk:4", text: "think B" },
+      { id: "agent_thought_chunk:acp:third:2", text: "think B" },
     ]);
     await connection.close();
   });
@@ -3372,7 +3372,7 @@ describe("ACP session history replay", () => {
       );
       expect(timelineProjection(events)).toEqual([
         { type: "user_message", id: "echo-1", text: "hello" },
-        { type: "assistant_message", id: "agent_message_chunk:1", text: "Acknowledged" },
+        { type: "assistant_message", id: "agent_message_chunk:acp:echo-1:1", text: "Acknowledged" },
       ]);
     } finally {
       await connection.close();

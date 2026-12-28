@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { setImmediate } from "node:timers/promises";
+import type { AgentProcessStore } from "./agent-process/agent-process-store.js";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -821,6 +822,8 @@ export interface AgentManagerOptions {
   terminalManager?: TerminalManager | null;
   mcpBaseUrl?: string;
   mcpTokenRegistry?: AgentMcpTokenRegistry;
+  /** Runs provider processes so that they survive this daemon. */
+  agentProcesses?: AgentProcessStore;
   pluginSessions?: PluginSessionsRuntime;
   paseoToolsEnabled?: boolean;
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
@@ -1692,6 +1695,9 @@ export class AgentManager {
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private mcpBaseUrl: string | null;
   private readonly mcpTokenRegistry: AgentMcpTokenRegistry;
+  private readonly agentProcesses: AgentProcessStore | undefined;
+  /** Positions waiting for buffered stream output to be recorded; see `saveHandledOutput`. */
+  private readonly unsavedPositions = new Map<string, () => void>();
   private readonly launchingAgents = new Set<string>();
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
   private paseoToolsEnabled = true;
@@ -1729,6 +1735,7 @@ export class AgentManager {
     this.onWorkspaceStateMayHaveChanged = options?.onWorkspaceStateMayHaveChanged;
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpTokenRegistry = options?.mcpTokenRegistry ?? new AgentMcpTokenRegistry();
+    this.agentProcesses = options.agentProcesses;
     this.configurePaseoTools(options);
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
@@ -1755,6 +1762,7 @@ export class AgentManager {
           }),
         );
       },
+      onFlushed: (agentId) => this.saveFlushedPosition(agentId),
     });
     this.updateProviderRegistry({
       providerDefinitions: options.providerDefinitions ?? {},
@@ -3112,6 +3120,7 @@ export class AgentManager {
         approveProjectResources: options.approveProjectResources === true,
         internal: storedConfig.internal === true,
         caller: options.caller,
+        persistSession: options.persistSession,
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(
@@ -3335,12 +3344,14 @@ export class AgentManager {
       toolSupport,
     );
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
-    const session = await client.resumeSession(
-      resumeHandle,
-      providerLaunchConfig,
+    const session = await this.openResumedSession({
+      agentId: resolvedAgentId,
+      client,
+      handle: resumeHandle,
+      config: providerLaunchConfig,
       launchContext,
-      currentResumeOptions,
-    );
+      options: currentResumeOptions,
+    });
     if (purpose === "history") this.historySessions.add(session);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
@@ -8298,6 +8309,7 @@ export class AgentManager {
     cancelReason: string,
   ): Promise<ManagedAgentClosed> {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
+    this.unsavedPositions.delete(agent.id);
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
     this.agents.delete(agent.id);
@@ -8552,6 +8564,27 @@ export class AgentManager {
     }
   }
 
+  /**
+   * A daemon that takes the process over later starts after the saved position, so the position
+   * is saved only once the timeline holds everything the output before it said.
+   */
+  private async saveHandledOutput(agentId: string, save: () => void): Promise<void> {
+    if (this.agentStreamCoalescer.hasBuffered(agentId)) {
+      this.unsavedPositions.set(agentId, save);
+      return;
+    }
+    this.unsavedPositions.delete(agentId);
+    await this.timeline.settled({ agentId });
+    save();
+  }
+
+  private saveFlushedPosition(agentId: string): void {
+    const save = this.unsavedPositions.get(agentId);
+    if (!save) return;
+    this.unsavedPositions.delete(agentId);
+    this.trackBackgroundTask(this.timeline.settled({ agentId }).then(save, () => undefined));
+  }
+
   private async dispatchSessionEvent(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
@@ -8570,6 +8603,10 @@ export class AgentManager {
       }
       if (!update) return;
       this.publishProviderSubagent(update);
+      return;
+    }
+    if (event.type === "process_output_handled") {
+      await this.saveHandledOutput(agent.id, event.save);
       return;
     }
     if (event.type === "usage_observed") {
@@ -10363,6 +10400,7 @@ export class AgentManager {
       approveProjectResources?: boolean;
       internal?: boolean;
       caller?: DaemonCaller;
+      persistSession?: boolean;
     },
   ): Promise<{ launchContext: AgentLaunchContext; toolSupport: SessionToolSupport }> {
     const { cwd } = storedConfig;
@@ -10429,6 +10467,7 @@ export class AgentManager {
       toolSupport,
     });
     await this.attachProjectResourceApproval(launchContext, cwd, opening);
+    if (toolSupport.isInteractive) this.attachProcessHost(launchContext, client, opening);
     return { launchContext, toolSupport };
   }
 
@@ -10473,6 +10512,55 @@ export class AgentManager {
         ...(useNativeTools && voiceActive && !generalEnabled ? { voiceOnly: true } : {}),
       });
       if (useNativeTools) context.paseoTools = catalog;
+    }
+  }
+
+  /** An agent that must leave nothing behind keeps a process that ends with the daemon. */
+  private attachProcessHost(
+    launchContext: AgentLaunchContext,
+    client: AgentClient,
+    opening?: { internal?: boolean; persistSession?: boolean },
+  ): void {
+    const { agentId } = launchContext;
+    if (!this.agentProcesses || !agentId) return;
+    if (opening?.internal || opening?.persistSession === false) return;
+    const token = this.agentProcesses.interruptedMcpToken(agentId);
+    if (token) this.mcpTokenRegistry.restore(agentId, token);
+    launchContext.processHost = this.agentProcesses.host({
+      agentId,
+      provider: client.provider,
+      mcpToken: () => this.mcpTokenRegistry.get(agentId),
+    });
+  }
+
+  /**
+   * Opens the stored session, on the process an earlier daemon left running when there is one.
+   * A process that cannot be taken over is ended and the session starts a new one.
+   */
+  private async openResumedSession(input: {
+    agentId: string;
+    client: AgentClient;
+    handle: AgentPersistenceHandle;
+    config: AgentSessionConfig;
+    launchContext: AgentLaunchContext;
+    options: AgentResumeSessionOptions;
+  }): Promise<AgentSession> {
+    const { agentId, client, handle, config, launchContext, options } = input;
+    const host = launchContext.processHost;
+    const resume = () => client.resumeSession(handle, config, launchContext, options);
+    if (!host?.interrupted) return resume();
+    try {
+      const session = await resume();
+      if (host.interrupted) await host.discardInterrupted();
+      else this.agentProcesses?.confirmTakeover(agentId);
+      return session;
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId, provider: client.provider },
+        "Could not take over the running agent process; starting a new one",
+      );
+      await host.discardInterrupted();
+      return resume();
     }
   }
 
