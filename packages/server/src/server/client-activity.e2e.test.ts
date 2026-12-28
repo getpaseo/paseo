@@ -108,6 +108,10 @@ describe("client activity tracking", () => {
     });
   }
 
+  function waitForRunning(client: DaemonClient, agentId: string): Promise<AgentSnapshotPayload> {
+    return client.waitForAgentUpsert(agentId, (snapshot) => snapshot.status === "running");
+  }
+
   function waitForAssistantTimeline(
     client: DaemonClient,
     agentId: string,
@@ -264,6 +268,29 @@ describe("client activity tracking", () => {
       expect(attention.reason).toBe("finished");
       expect(attention.shouldNotify).toBe(false);
       expect(pushNotifications.sent).toHaveLength(1);
+    }, 120000);
+
+    test("no push when the user cancels a running turn", async () => {
+      client1 = await createClient();
+
+      const agent = await createAgent({
+        client: client1,
+        title: "Cancel Push Test",
+      });
+
+      await client1.sendMessage(agent.id, "Wait until interrupted");
+      await waitForRunning(client1, agent.id);
+      await client1.cancelAgent(agent.id);
+      expect((await client1.waitForFinish(agent.id, 10000)).status).toBe("idle");
+      expect((await client1.fetchAgent(agent.id))?.agent.requiresAttention).toBe(false);
+      expect(pushNotifications.sent).toHaveLength(0);
+
+      // A turn that runs to its end afterwards still pushes, and its push is the only one.
+      const attention = waitForAttentionRequired(client1, agent.id);
+      await client1.sendMessage(agent.id, "Say 'hello' and nothing else");
+      expect((await attention).reason).toBe("finished");
+      expect(pushNotifications.sent).toHaveLength(1);
+      expect((await client1.fetchAgent(agent.id))?.agent.attentionReason).toBe("finished");
     }, 120000);
   });
 

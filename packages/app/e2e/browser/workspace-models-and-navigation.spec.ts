@@ -12,6 +12,7 @@ import {
   decodeWorkspaceIdFromPathSegment,
 } from "@/utils/host-routes";
 import { expect, metroTest, test, type Page } from "../support/fixtures";
+import { blockDeveloperDaemon } from "../support/helpers/developer-daemon";
 import { gotoAppShell, openSettings, selectModel } from "../support/helpers/app";
 import {
   createMockIdleAgent,
@@ -19,9 +20,11 @@ import {
   expectWorkspaceTabVisible,
   openWorkspaceWithAgents,
 } from "../support/helpers/archive-tab";
+import { expectChatLoaded } from "../support/helpers/agent-stream";
 import { openCommandCenter } from "../support/helpers/command-center";
 import {
   chooseCommandCenterAgentControl,
+  type CommandCenterAgentSublist,
   submitDraftAgent,
   waitForDraftComposer,
 } from "../support/helpers/command-center-agent-controls";
@@ -32,6 +35,7 @@ import {
   submitMessage,
 } from "../support/helpers/composer";
 import { loadDaemonClientConstructor } from "../support/helpers/daemon-client-loader";
+import { createIsolatedTestDaemonEnv } from "../../../server/src/test-utils/isolated-daemon-env.mjs";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
@@ -91,6 +95,7 @@ import {
   waitForWorkspaceTabsVisible,
 } from "../support/helpers/workspace-tabs";
 import {
+  clickAgentNotification,
   expectHostConnectingOrOffline,
   expectMenuButtonVisible,
   expectReconnectingToastGone,
@@ -187,7 +192,7 @@ async function chooseDraftControl(
   page: Page,
   query: string,
   choice: string,
-  sublist?: "Switch model" | "Apply profile",
+  sublist?: CommandCenterAgentSublist,
 ): Promise<void> {
   await openCommandCenter(page);
   await chooseCommandCenterAgentControl({ page, sublist, query, choice });
@@ -609,10 +614,15 @@ async function startRestartDaemon(input: {
   }
 
   const serverDir = path.resolve(__dirname, "../../../server");
+  const daemonHome = mkdtempSync(path.join(tmpdir(), "paseo-e2e-restart-home-"));
+  const cleanup = async () => {
+    await killProcessTree(child);
+    rmSync(daemonHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  };
   const child = spawnTsx("scripts/supervisor-entrypoint.ts", ["--dev"], {
     cwd: serverDir,
     env: withDisabledE2ESpeechEnv({
-      ...process.env,
+      ...createIsolatedTestDaemonEnv(process.env, daemonHome),
       PASEO_HOME: input.paseoHome,
       PASEO_SERVER_ID: RESTART_SERVER_ID,
       PASEO_LISTEN: `127.0.0.1:${port}`,
@@ -633,7 +643,7 @@ async function startRestartDaemon(input: {
   try {
     await waitForServer(port, child);
   } catch (error) {
-    await killProcessTree(child);
+    await cleanup();
     throw new Error(
       `${error instanceof Error ? error.message : String(error)}\nDaemon stderr:\n${stderr}`,
       { cause: error },
@@ -642,7 +652,7 @@ async function startRestartDaemon(input: {
 
   return {
     port,
-    close: () => killProcessTree(child),
+    close: cleanup,
   };
 }
 
@@ -673,10 +683,7 @@ async function connectRestartDaemonClient(port: number): Promise<RestartDaemonCl
 }
 
 async function seedBrowserForDaemon(page: Page, input: { serverId: string; port: number }) {
-  await page.route(/:(6767)\b/, (route) => route.abort());
-  await page.routeWebSocket(/:(6767)\b/, async (ws) => {
-    await ws.close({ code: 1008, reason: "Blocked connection to localhost:6767 during e2e." });
-  });
+  await blockDeveloperDaemon(page);
   await page.route(
     "**/*",
     async (route) => {
@@ -744,20 +751,6 @@ async function waitForTwoAnimationFrames(page: Page): Promise<void> {
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
-}
-
-async function dispatchWebNotificationClick(
-  page: Page,
-  input: { serverId: string; workspaceId: string; agentId: string },
-): Promise<void> {
-  await page.evaluate((data) => {
-    globalThis.dispatchEvent(
-      new CustomEvent("paseo:web-notification-click", {
-        detail: { data: { ...data, reason: "finished" } },
-        cancelable: true,
-      }),
-    );
-  }, input);
 }
 
 function parseWorkspaceIdFromPageUrl(page: Page, serverId: string): string | null {
@@ -1422,7 +1415,7 @@ test.describe("Workspace navigation regression", () => {
       timeout: 30_000,
     });
 
-    await dispatchWebNotificationClick(page, target);
+    await clickAgentNotification(page, target);
 
     await expectAppRoute(page, buildHostAgentDetailRoute(target.serverId, target.agentId), {
       timeout: 30_000,
@@ -1504,6 +1497,7 @@ test.describe("Workspace navigation regression", () => {
       await waitForWorkspaceTabsVisible(page);
       await expectWorkspaceTabVisible(page, agent.id);
       await expectComposerVisible(page);
+      await expectChatLoaded(page, agent.id);
 
       await daemonGate.drop();
       await daemonGate.waitForBlockedConnection();
@@ -1746,7 +1740,7 @@ test.describe("Workspace navigation regression", () => {
       });
 
       await test.step("stale notification keeps the active workspace selected and tabs isolated across reload", async () => {
-        await dispatchWebNotificationClick(page, {
+        await clickAgentNotification(page, {
           agentId: secondAgent.id,
           serverId,
           workspaceId: firstWorkspace.workspaceId,

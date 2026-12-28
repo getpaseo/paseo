@@ -32,11 +32,22 @@ export interface PaseoToolResult {
 
 export type PaseoToolOutputSchema = z.ZodRawShape | z.ZodType<Record<string, unknown>>;
 
+export interface PaseoToolInlineImageOutput {
+  /** Schema advertised to hosts whose script runtime reads only structuredContent. */
+  outputSchema: PaseoToolOutputSchema;
+  /** Returns structuredContent with image content block(s) projected; cannot alter content or isError. */
+  projectStructuredContent(input: {
+    readonly content: ReadonlyArray<PaseoToolResult["content"][number]>;
+    readonly structuredContent: unknown;
+  }): unknown;
+}
+
 export interface PaseoToolConfig {
   title?: string;
   description?: string;
   inputSchema?: z.ZodRawShape | z.ZodType;
   outputSchema?: PaseoToolOutputSchema;
+  inlineImageOutput?: PaseoToolInlineImageOutput;
 }
 
 export interface PaseoToolDefinition extends PaseoToolConfig {

@@ -65,6 +65,8 @@ export class FakePi implements PiRuntime {
   private readonly command: [string, ...string[]];
   private readonly queuedCommands: PiRpcSlashCommand[][] = [];
   private readonly queuedSessionSetups: Array<(session: FakePiSession) => void> = [];
+  private sessionSetup: ((session: FakePiSession, input: PiStartSessionInput) => void) | null =
+    null;
   private readonly removedModels = new Set<string>();
 
   constructor(command: [string, ...string[]] = ["pi"]) {
@@ -83,6 +85,7 @@ export class FakePi implements PiRuntime {
     const session = new FakePiSession(launch, this.removedModels);
     session.commands = this.queuedCommands.shift() ?? [];
     this.queuedSessionSetups.shift()?.(session);
+    this.sessionSetup?.(session, input);
     const missingSessionCwd = launch.noSession ? null : readMissingSessionCwd(launch.session);
     if (missingSessionCwd !== null) {
       session.getStateError = new Error(
@@ -99,6 +102,10 @@ export class FakePi implements PiRuntime {
 
   queueSessionSetup(setup: (session: FakePiSession) => void): void {
     this.queuedSessionSetups.push(setup);
+  }
+
+  setSessionSetup(setup: (session: FakePiSession, input: PiStartSessionInput) => void): void {
+    this.sessionSetup = setup;
   }
 
   // Pi refuses to launch with, or switch to, a model it no longer knows.

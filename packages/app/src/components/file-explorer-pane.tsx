@@ -1,3 +1,4 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import {
   buildListRows,
   type ExplorerListRow,
@@ -14,7 +15,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
@@ -26,9 +26,7 @@ import {
   View,
   type NativeSyntheticEvent,
   type PressableStateCallbackType,
-  type StyleProp,
   type TextInputKeyPressEventData,
-  type ViewStyle,
 } from "react-native";
 import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
@@ -102,7 +100,7 @@ import {
   showHiddenFilesAndRestoreExpandedDirectories,
   type ExplorerTreeRow,
 } from "@/file-explorer/tree";
-import { useWorkspaceFileDragSource } from "@/attachments/use-workspace-file-drag-source";
+import { WorkspaceFileDraggable } from "@/attachments/workspace-file-dnd";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useToast } from "@/contexts/toast-context";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
@@ -188,13 +186,6 @@ function EntryIcon({
     return <ThemedFolder size={WORKSPACE_TREE_ICON_SIZE} uniProps={foregroundMutedColorMapping} />;
   }
   return <DirectoryChevronIcon loading={loading} expanded={isExpanded} />;
-}
-
-function sortTriggerStyle({
-  hovered,
-  pressed,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [styles.sortTrigger, (Boolean(hovered) || pressed) && styles.sortTriggerHovered];
 }
 
 function listRowKeyExtractor(row: ExplorerListRow) {
@@ -314,12 +305,6 @@ function TreeRowItem({
   const hideNameHover = useCallback(() => setIsHovered(false), []);
   const isDirectory = entry.kind === "directory";
   const isMatch = parentDirectory !== undefined;
-  const dragSourceRef = useWorkspaceFileDragSource({
-    enabled: !isDirectory,
-    serverId,
-    workspaceId,
-    path: entry.path,
-  });
 
   const handlePress = useCallback(() => {
     const selection = isWeb ? window.getSelection() : null;
@@ -333,14 +318,15 @@ function TreeRowItem({
     onSelectEntry(entry);
   }, [entry, onSelectEntry]);
   const accessibilityState = useMemo(() => ({ selected: isSelected }), [isSelected]);
+  const surfaceStyles = useSidebarSurfaceStyles();
 
   const pressableStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       workspaceTreeRowStyles.row,
       { paddingLeft: treeRowPaddingLeft(depth) },
-      (Boolean(hovered) || pressed || isSelected) && workspaceTreeRowStyles.active,
+      (Boolean(hovered) || pressed || isSelected) && surfaceStyles.hover,
     ],
-    [depth, isSelected],
+    [depth, isSelected, surfaceStyles.hover],
   );
 
   const handleCopy = useCallback(() => {
@@ -413,7 +399,13 @@ function TreeRowItem({
         testID={testID}
       >
         <TreeIndentGuides depth={depth} />
-        <View ref={dragSourceRef} style={styles.entryInfo}>
+        <WorkspaceFileDraggable
+          disabled={isDirectory}
+          serverId={serverId}
+          workspaceId={workspaceId}
+          path={entry.path}
+          style={styles.entryInfo}
+        >
           <View style={styles.entryIcon}>
             <EntryIcon entry={entry} loading={loading} isExpanded={isExpanded} isMatch={isMatch} />
           </View>
@@ -433,7 +425,7 @@ function TreeRowItem({
               {parentDirectory}
             </Text>
           ) : null}
-        </View>
+        </WorkspaceFileDraggable>
       </ContextMenuTrigger>
       <FileActionsContextMenuContent
         fileKind={entry.kind}
@@ -488,6 +480,7 @@ export function FileExplorerPane({
     revealDirectory,
     requestDirectoryListing,
     invalidateDirectoryListings,
+    reloadDirectoryBatch,
     createEntry,
     renameEntry,
     duplicateEntry,
@@ -930,19 +923,31 @@ export function FileExplorerPane({
         showHiddenFiles: usePanelStore.getState().explorerShowHiddenFiles,
         requestDirectoryListing,
         invalidateDirectoryListings,
+        reloadDirectoryBatch,
       }),
-    [invalidateDirectoryListings, expandedPaths, hasWorkspaceScope, requestDirectoryListing],
+    [
+      invalidateDirectoryListings,
+      expandedPaths,
+      hasWorkspaceScope,
+      requestDirectoryListing,
+      reloadDirectoryBatch,
+    ],
   );
-  const { refetch: refetchExplorer, isFetching: isRefreshFetching } = useQuery({
-    queryKey: ["fileExplorerRefresh", workspace.key],
-    queryFn: refreshExplorer,
-    enabled: false,
-  });
+  const [isRefreshFetching, setIsRefreshFetching] = useState(false);
+  const refreshInFlightRef = useRef(false);
 
   const handleRefresh = useCallback(() => {
-    void refetchExplorer();
     void refreshFilterResults();
-  }, [refetchExplorer, refreshFilterResults]);
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    setIsRefreshFetching(true);
+    void refreshExplorer()
+      .catch(() => undefined)
+      .finally(() => {
+        refreshInFlightRef.current = false;
+        setIsRefreshFetching(false);
+      });
+  }, [refreshExplorer, refreshFilterResults]);
 
   const sortLabels = useMemo(
     () => ({
@@ -1171,7 +1176,6 @@ export function FileExplorerPane({
         handleRefresh={handleRefresh}
         handleBackFromError={handleBackFromError}
         handleRetry={handleRetry}
-        sortTriggerStyle={sortTriggerStyle}
       />
     </View>
   );
@@ -1252,12 +1256,19 @@ interface FileExplorerPaneContentProps {
   handleRefresh: () => void;
   handleBackFromError: () => void;
   handleRetry: () => void;
-  sortTriggerStyle: (state: PressableStateCallbackType) => StyleProp<ViewStyle>;
 }
 
 function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const sortTriggerStyleProp = useCallback(
+    ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+      styles.sortTrigger,
+      (Boolean(hovered) || pressed) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const {
     error,
     isCompact,
@@ -1281,7 +1292,6 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
     handleRefresh,
     handleBackFromError,
     handleRetry,
-    sortTriggerStyle: sortTriggerStyleProp,
   } = props;
 
   const showHiddenFiles = usePanelStore((state) => state.explorerShowHiddenFiles);
@@ -1332,6 +1342,7 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
       <PaneContentToolbar
         style={[
           styles.paneHeader,
+          surfaceStyles.base,
           { paddingRight: paneContentToolbarTrailingPadding(isCompact, "glyph") },
         ]}
         testID="files-pane-header"
@@ -1738,7 +1749,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: theme.colors.surfaceSidebar,
   },
   sortTrigger: {
     flexDirection: "row",
@@ -1749,9 +1759,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[1],
     height: 24,
     borderRadius: theme.borderRadius.base,
-  },
-  sortTriggerHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   sortTriggerText: {
     fontSize: theme.fontSize.sm,

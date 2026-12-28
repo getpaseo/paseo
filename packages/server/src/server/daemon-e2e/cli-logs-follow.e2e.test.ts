@@ -1,11 +1,12 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
-import { mkdir, mkdtemp } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 
@@ -182,7 +183,7 @@ test("logs --follow preserves the same assistant text as one-shot logs", async (
   }
 }, 60_000);
 
-test("omitted after limit pages forward while explicit zero preserves complete CLI history", async () => {
+test("omitted and zero limits both return bounded timeline pages", async () => {
   const daemon = await createTestPaseoDaemon();
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
@@ -217,15 +218,18 @@ test("omitted after limit pages forward while explicit zero preserves complete C
     ).toEqual(
       Array.from({ length: 451 }, (_, index) => ({ type: "user_message", text: String(index) })),
     );
-    const allAfter = await client.fetchAgentTimeline(agent.id, {
+    const zeroAfter = await client.fetchAgentTimeline(agent.id, {
       direction: "after",
       cursor,
       limit: 0,
     });
-    const allTail = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 0 });
-    expect(allAfter.entries).toHaveLength(451);
-    expect(allAfter.hasNewer).toBe(false);
-    expect(allTail.entries).toHaveLength(initial.entries.length + 451);
+    const zeroTail = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 0 });
+    expect(zeroAfter.entries).toHaveLength(200);
+    expect(zeroAfter.hasNewer).toBe(true);
+    expect(zeroAfter.endCursor).toEqual({ epoch: cursor.epoch, seq: cursor.seq + 200 });
+    expect(zeroTail.entries).toHaveLength(200);
+    expect(zeroTail.hasOlder).toBe(true);
+    expect(zeroTail.totalCount).toBe(initial.entries.length + 451);
   } finally {
     await client.close();
     await daemon.close();
@@ -238,8 +242,7 @@ test.each([
 ])(
   "logs --follow $label keeps history, live items and notices on their channels",
   async ({ flags }) => {
-    await mkdir(".artifacts", { recursive: true });
-    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-json-"));
+    const paseoHomeRoot = await createTempDir("logs-follow-json-");
     const workDir = join(paseoHomeRoot, "static");
     await mkdir(workDir);
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir });
@@ -324,8 +327,7 @@ test.each([
 ])(
   "logs --follow $label exits when stdout closes before saved history is written",
   async ({ command, flags }) => {
-    await mkdir(".artifacts", { recursive: true });
-    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-closed-"));
+    const paseoHomeRoot = await createTempDir("logs-follow-closed-");
     const workDir = join(paseoHomeRoot, "static");
     await mkdir(workDir);
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir });
@@ -380,8 +382,7 @@ test.each([
 test.skipIf(process.platform === "win32")(
   "logs --follow stops on SIGINT while subscription startup is waiting",
   async () => {
-    await mkdir(".artifacts", { recursive: true });
-    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-startup-"));
+    const paseoHomeRoot = await createTempDir("logs-follow-startup-");
     const workDir = join(paseoHomeRoot, "static");
     await mkdir(workDir);
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir });

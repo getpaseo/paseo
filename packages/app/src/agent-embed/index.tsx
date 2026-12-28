@@ -1,6 +1,7 @@
 import { useCallback, useId, useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useClaimFocusProps } from "@/components/claim-focus";
 import { LocalComposerEditingScope } from "@/composer/editing-session";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
@@ -15,7 +16,6 @@ import { useViewedAgent } from "@/timeline/use-viewed-agent";
 import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import { parseWorkspaceRef } from "@/workspace/ref";
-import { useClaimFocusProps } from "./claim-focus";
 import { useEmbedFocus, useEmbedSurfaceActive } from "./focus";
 
 export type { EmbeddedComposer } from "@/panels/agent-panel";

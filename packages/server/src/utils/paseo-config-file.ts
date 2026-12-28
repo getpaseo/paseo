@@ -3,6 +3,7 @@ import { lstat, open, realpath, rename, rm, stat, writeFile } from "node:fs/prom
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import pLimit from "p-limit";
+import { parseConfigText } from "../server/daemon-config-layout.js";
 import { withTimeout } from "./promise-timeout.js";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
@@ -660,7 +661,7 @@ export class ProjectConfigStore {
         );
       }
       try {
-        return { ok: true, json: JSON.parse(bytes.toString("utf8", 0, length)) };
+        return { ok: true, json: parseConfigText(bytes.toString("utf8", 0, length)) };
       } catch (error) {
         return { ok: false, error };
       }

@@ -31,7 +31,7 @@ Paseo 启动的是你机器上已安装的 Agent CLI，本身不附带这些 CLI
 
 ### 查看 Paseo 看到的内容 {#inspect-what-paseo-sees}
 
-打开 **设置 → 你的主机 → Providers**，选择该 Provider，然后打开 **诊断报告**。重点检查以下几项：
+打开 **设置 → 你的主机 → Providers**，选择该 Provider，然后在它的 ⋮ 菜单中选择 **诊断报告**。重点检查以下几项：
 
 - **Resolved path**：Paseo 找到二进制文件的位置，或 `not found`。
 - **Daemon PATH**：daemon 搜索的 `PATH`。将它与全新终端中 `echo $PATH` 的输出进行对比。
@@ -69,6 +69,12 @@ paseo --host <host:port> provider diagnostic <provider> --json
 `command` 接受 `[binary, ...args]`，并替换该 Provider 的默认启动命令（参见[自定义二进制文件](/docs/providers/custom#custom-binary)）。运行 `which -a claude` 查找二进制路径；运行 `type -a claude` 检查 `claude` 是否只是 shell 别名或函数。别名和函数无法生效，因为 Paseo 直接运行二进制文件，所以需要将 `command` 指向实际的可执行文件。修改 `config.json` 后，请重新加载配置（参见[修改 config.json 后未生效](#changes-to-configjson-do-not-take-effect)）。
 
 更多关于自定义端点、别名、自定义二进制文件和 ACP Agent 的说明见[自定义 Provider](/docs/providers/custom)，各 Agent 的安装步骤见 [Provider](/docs/providers)。
+
+## 单独检查登录状态 {#check-sign-in-separately}
+
+即使 Provider 显示为 **Ready**（在 `paseo provider ls` 中显示为 **available**），发送提示词时仍可能出现登录错误。Paseo 会检查能否找到 Claude Code 和 Codex 的可执行文件。对于 Antigravity，Paseo 还会检查 `agy` 报告的版本。
+
+请在运行 daemon 的主机上，使用与 daemon 相同的用户和 Provider 环境检查登录状态。例如，使用 Claude Code 时，运行 `claude auth status`。只有当诊断程序从该命令获得结果时，报告中才会显示 **Auth** 行。
 
 ## Paseo 的环境为何可能与终端不同 {#why-the-paseo-environment-can-differ-from-your-terminal}
 

@@ -1008,9 +1008,23 @@ export class MockLoadTestAgentSession implements AgentSession {
     const heldToolCallMs = parseHeldToolCallMs(prompt);
     const backgroundShellMs = parseBackgroundShellMs(prompt);
     const providerSubagentMs = parseProviderSubagentMs(prompt);
+    const speakShortReply = () =>
+      this.assistantResponse !== null && promptToText(prompt) === "Speak a short reply.";
     const scheduleTurn = () => {
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
+      } else if (speakShortReply()) {
+        this.emitTurnStarted(turn);
+        this.emitTimeline(
+          turn.turnId,
+          createToolCall({
+            callId: `${turn.turnId}:speak`,
+            name: "speak",
+            status: "completed",
+            detail: { type: "unknown", input: this.assistantResponse, output: null },
+          }),
+        );
+        this.emitSettledAssistantTurn(turn, "Done.");
       } else if (promptToText(prompt) === "Stream separate Thinking paragraphs.") {
         this.emitTurnStarted(turn);
         this.emitTimeline(turn.turnId, { type: "reasoning", text: "Diagnostic first paragraph." });

@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent, ProviderLaunch } from "@getpaseo/plugin/server/provider";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMistralVibeProvider } from "./provider.js";
 
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   await Promise.all(
     directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
   );
@@ -30,8 +31,7 @@ interface FakeVibeScriptOptions {
   failVersion?: boolean;
   /** Exit when launched as an ACP agent, after `--version` has answered. */
   exitOnStartup?: boolean;
-  /** Never answer `_auth/status`, as a hung binary does. */
-  silentAuthStatus?: boolean;
+  pauseOn?: "initialize" | "_auth/status";
   modes?: unknown;
   configOptions?: unknown;
   logRequests?: boolean;
@@ -65,10 +65,18 @@ function createFakeVibeScript(options: FakeVibeScriptOptions = {}): string {
     const modes = ${JSON.stringify(options.modes ?? null)};
     const configOptions = ${JSON.stringify(options.configOptions ?? [])};
     const sessionNewError = ${JSON.stringify(options.sessionNewError ?? null)};
-    createInterface({ input: process.stdin }).on("line", (line) => {
+    createInterface({ input: process.stdin }).on("line", async (line) => {
       const message = JSON.parse(line);
       if (${JSON.stringify(Boolean(options.logRequests))}) {
         fs.appendFileSync(logFile, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+      }
+      if (message.method === ${JSON.stringify(options.pauseOn)}) {
+        process.stdin.once("end", () => process.exit(0));
+        fs.writeFileSync(path.join(__dirname, "pid"), String(process.pid));
+        while (!fs.existsSync(path.join(__dirname, "resume"))) {
+          if (!fs.existsSync(__dirname)) process.exit(0);
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
       }
       if (message.method === "initialize") {
         send({
@@ -80,7 +88,6 @@ function createFakeVibeScript(options: FakeVibeScriptOptions = {}): string {
           },
         });
       } else if (message.method === "_auth/status") {
-        if (${JSON.stringify(Boolean(options.silentAuthStatus))}) return;
         send({
           jsonrpc: "2.0",
           id: message.id,
@@ -782,14 +789,59 @@ describe("createMistralVibeProvider", () => {
     expect(status.diagnostic).toContain("exited before reporting sign-in status");
   });
 
-  it("reports an auth probe that never answers within the timeout", async () => {
-    const { launch } = await launchAgent(
-      createFakeVibeScript({ versionOutput: "vibe-acp 3.2.7", silentAuthStatus: true }),
+  async function waitForPausedProbe(directory: string) {
+    return vi.waitFor(
+      async () => {
+        const pid = Number(await readFile(path.join(directory, "pid"), "utf8"));
+        expect(pid).toBeGreaterThan(0);
+        return pid;
+      },
+      { timeout: 5_000 },
     );
-    const status = await createMistralVibeProvider({ authProbeTimeoutMs: 200 }).status!({
+  }
+
+  async function resumeAfterSlowStartup(directory: string) {
+    await waitForPausedProbe(directory);
+    vi.advanceTimersByTime(12_000);
+    await writeFile(path.join(directory, "resume"), "");
+  }
+
+  it("accepts sign-in after a 12-second Vibe startup", async () => {
+    const { directory, launch } = await launchAgent(
+      createFakeVibeScript({ pauseOn: "initialize" }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const status = createMistralVibeProvider().status!({ launch });
+    await resumeAfterSlowStartup(directory);
+    await expect(status).resolves.toMatchObject({ available: true, diagnostic: "Signed in" });
+  });
+
+  it("connects after a 12-second Vibe startup", async () => {
+    const { directory, launch } = await launchAgent(
+      createFakeVibeScript({ pauseOn: "initialize" }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const connection = createMistralVibeProvider().connect({
       launch,
+      versions: [1],
+      capabilities: ["prompt.message"],
     });
+    await resumeAfterSlowStartup(directory);
+    await (await connection).close();
+  });
+
+  it("terminates a hung sign-in probe", async () => {
+    const { directory, launch } = await launchAgent(
+      createFakeVibeScript({ pauseOn: "_auth/status" }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const pending = createMistralVibeProvider().status!({ launch });
+    const pid = await waitForPausedProbe(directory);
+    vi.advanceTimersByTime(20_000);
+    const status = await pending;
     expect(status.available).toBe(false);
     expect(status.diagnostic).toContain("Timed out checking Mistral Vibe sign-in status");
+    const checkAlive = () => process.kill(pid, 0);
+    await vi.waitFor(() => expect(checkAlive).toThrow(/ESRCH/), { timeout: 5_000 });
   });
 });

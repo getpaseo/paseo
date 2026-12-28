@@ -9,6 +9,8 @@ import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-v
 import { getProviderSubagentDescriptor } from "./provider-index";
 import { providerSubagentKey, useProviderSubagentStore } from "./provider-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { countFieldReads } from "@/test/count-field-reads";
+import { IterationCountingMap } from "@/test/iteration-counting-map";
 
 const SERVER_ID = "server-1";
 const AGENT_TIMESTAMP = new Date("2026-03-08T10:00:00.000Z");
@@ -599,22 +601,6 @@ describe("selectSubagentsForParent", () => {
 });
 
 describe("createSubagentsForParentSelector", () => {
-  class IterationCountingMap<K, V> extends Map<K, V> {
-    iterations = 0;
-    override values() {
-      this.iterations += 1;
-      return super.values();
-    }
-    override entries() {
-      this.iterations += 1;
-      return super.entries();
-    }
-    override [Symbol.iterator]() {
-      this.iterations += 1;
-      return super[Symbol.iterator]();
-    }
-  }
-
   const params = { serverId: SERVER_ID, parentAgentId: "parent" };
 
   function streamTick(text: string): void {
@@ -642,6 +628,7 @@ describe("createSubagentsForParentSelector", () => {
     useSessionStore.getState().setAgents(SERVER_ID, agents);
     const select = createSubagentsForParentSelector(params, EMPTY_PENDING_ARCHIVE_IDS);
     const before = select(useSessionStore.getState());
+    const reads = countFieldReads(agents.values());
     const iterationsAfterFirstSelect = agents.iterations;
 
     for (let tick = 0; tick < 100; tick += 1) {
@@ -651,6 +638,7 @@ describe("createSubagentsForParentSelector", () => {
 
     expect(useSessionStore.getState().sessions[SERVER_ID]?.agents).toBe(agents);
     expect(agents.iterations).toBe(iterationsAfterFirstSelect);
+    expect(reads()).toBe(0);
     expect(before.map((row) => row.id)).toEqual(["child"]);
   });
 
@@ -731,6 +719,7 @@ describe("createSubagentsForParentSelector", () => {
       selectChildren.forEach((selector) => selector(state));
     };
     select(useSessionStore.getState());
+    const reads = countFieldReads(agents.values());
     const before = agents.iterations;
     const unsubscribe = useSessionStore.subscribe(select);
     try {
@@ -748,6 +737,7 @@ describe("createSubagentsForParentSelector", () => {
       }
       expect(useSessionStore.getState().sessions[SERVER_ID]?.agents).toBe(agents);
       expect(agents.iterations - before).toBe(0);
+      expect(reads()).toBe(0);
     } finally {
       unsubscribe();
       useSessionStore.getState().clearSession(SERVER_ID);
