@@ -8,7 +8,7 @@ import {
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { NightlyDownloadContent } from "~/components/download-sections";
+import { NativeDesktopSection, NightlyDownloadContent } from "~/components/download-sections";
 import { testFlightBetaUrl, thanksPageHref } from "~/downloads";
 import { LocaleProvider } from "~/i18n";
 import { parseNightlyRecord, type NightlyRelease } from "~/nightly-release";
@@ -41,7 +41,18 @@ const FULL_NIGHTLY: NightlyRelease = {
   npm: "0.21.5-nightly.20261215.1",
   android: "0.21.5-nightly.20261215.1",
   ios: "0.21.5-nightly.20261215.1",
+  gpuiMacos: "0.21.5-nightly.20261215.1",
+  gpuiLinux: "0.21.5-nightly.20261215.1",
 };
+
+const OLDER_NATIVE_LINUX_NIGHTLY: NightlyRelease = {
+  ...FULL_NIGHTLY,
+  gpuiLinux: "0.21.5-nightly.20261214.1",
+};
+
+const NATIVE_MAC_ONLY_NIGHTLY: NightlyRelease = { ...FULL_NIGHTLY, gpuiLinux: null };
+
+const NO_NATIVE_NIGHTLY: NightlyRelease = { ...FULL_NIGHTLY, gpuiMacos: null, gpuiLinux: null };
 
 const IOS_ONLY_NIGHTLY: NightlyRelease = {
   ...FULL_NIGHTLY,
@@ -127,6 +138,45 @@ describe("NightlyDownloadContent mobile card", () => {
     expect(html).toContain(">移动端<");
     expect(html).toContain("作为 Paseo Nightly 并行安装");
     expect(html).toContain("会覆盖 App Store 版 Paseo");
+    expect(html).toContain("/zh-CN/download/thanks?");
+  });
+});
+
+describe("NativeDesktopSection", () => {
+  it("links each platform to its own native build", async () => {
+    const html = await renderOnPage(<NativeDesktopSection nightly={OLDER_NATIVE_LINUX_NIGHTLY} />);
+
+    expect(html).toContain("Native Desktop (Experimental)");
+    expect(html).toContain("v0.21.5-nightly.20261215.1");
+    expect(html).toContain("v0.21.5-nightly.20261214.1");
+    for (const file of [
+      "v0.21.5-nightly.20261215.1/Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-0.21.5-nightly.20261215.1.dmg",
+      "v0.21.5-nightly.20261214.1/Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-0.21.5-nightly.20261214.1.tar.gz",
+    ]) {
+      const href = thanksPageHref(
+        `https://github.com/getpaseo/paseo/releases/download/${file}`,
+        "en",
+      );
+      expect(html).toContain(`href="${href.replaceAll("&", "&amp;")}"`);
+    }
+  });
+
+  it("leaves out a platform with no native build, and the section when there are none", async () => {
+    const macOnly = await renderOnPage(<NativeDesktopSection nightly={NATIVE_MAC_ONLY_NIGHTLY} />);
+    expect(macOnly).toContain(">macOS<");
+    expect(macOnly).not.toContain(">Linux<");
+
+    const none = await renderOnPage(<NativeDesktopSection nightly={NO_NATIVE_NIGHTLY} />);
+    expect(none).toBe("");
+  });
+
+  it("is translated on /zh-CN", async () => {
+    const html = await renderOnPage(
+      <NativeDesktopSection nightly={FULL_NIGHTLY} />,
+      "/zh-CN/download",
+    );
+
+    expect(html).toContain("原生桌面端（实验性）");
     expect(html).toContain("/zh-CN/download/thanks?");
   });
 });

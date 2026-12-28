@@ -40,7 +40,7 @@ const REQUIRED_ASSET_PATTERNS = [
 ];
 
 const GITHUB_RELEASES_URL = "https://api.github.com/repos/getpaseo/paseo/releases?per_page=20";
-const RELEASE_CACHE_KEY = "github-release:v5";
+const RELEASE_CACHE_KEY = "github-release:v6";
 const RELEASE_CACHE_MAX_STALE_MS = 60 * 60 * 1000;
 const ANDROID_RELEASE_CACHE_KEY = "github-android-release:v1";
 

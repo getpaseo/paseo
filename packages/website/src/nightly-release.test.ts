@@ -23,9 +23,18 @@ function githubNightly(
   {
     desktop = true,
     android = true,
+    gpuiMacos = false,
+    gpuiLinux = false,
     prerelease = true,
     draft = false,
-  }: { desktop?: boolean; android?: boolean; prerelease?: boolean; draft?: boolean } = {},
+  }: {
+    desktop?: boolean;
+    android?: boolean;
+    gpuiMacos?: boolean;
+    gpuiLinux?: boolean;
+    prerelease?: boolean;
+    draft?: boolean;
+  } = {},
 ): NightlyGitHubRelease {
   const assets: { name: string }[] = [];
   if (desktop) {
@@ -41,6 +50,12 @@ function githubNightly(
   }
   if (android) {
     assets.push({ name: `Paseo-${version}-android.apk` });
+  }
+  if (gpuiMacos) {
+    assets.push({ name: `Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-${version}.dmg` });
+  }
+  if (gpuiLinux) {
+    assets.push({ name: `Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-${version}.tar.gz` });
   }
   return { tag_name: `v${version}`, assets, prerelease, draft };
 }
@@ -72,6 +87,8 @@ describe("selectNightlyRelease", () => {
       npm: "0.21.5-nightly.20261215.1",
       android: "0.21.4-nightly.20261214.1",
       ios: "0.21.5-nightly.20261215.1",
+      gpuiMacos: null,
+      gpuiLinux: null,
       windowsX64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-x64.exe",
       windowsArm64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-arm64.exe",
     });
@@ -96,6 +113,29 @@ describe("selectNightlyRelease", () => {
         "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261215.1/Paseo-0.21.5-nightly.20261215.1-x86_64.rpm",
       androidApk:
         "https://github.com/getpaseo/paseo/releases/download/v0.21.4-nightly.20261214.1/Paseo-0.21.4-nightly.20261214.1-android.apk",
+      gpuiMacAppleSilicon: null,
+      gpuiLinuxX64: null,
+    });
+  });
+
+  it("offers the newest native build of each platform, even from an older Nightly", () => {
+    const release = selectNightlyRelease([
+      githubNightly("0.21.5-nightly.20261216.1"),
+      githubNightly("0.21.5-nightly.20261215.1", { gpuiMacos: true }),
+      githubNightly("0.21.5-nightly.20261214.1", { gpuiMacos: true, gpuiLinux: true }),
+    ]);
+
+    expect(release).toMatchObject({
+      newest: "0.21.5-nightly.20261216.1",
+      gpuiMacos: "0.21.5-nightly.20261215.1",
+      gpuiLinux: "0.21.5-nightly.20261214.1",
+    });
+    expect(isNightlyRelease(release)).toBe(true);
+    expect(nightlyDownloadUrls(release!)).toMatchObject({
+      gpuiMacAppleSilicon:
+        "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261215.1/Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-0.21.5-nightly.20261215.1.dmg",
+      gpuiLinuxX64:
+        "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261214.1/Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-0.21.5-nightly.20261214.1.tar.gz",
     });
   });
 
@@ -110,6 +150,8 @@ describe("selectNightlyRelease", () => {
       npm: null,
       android: "0.21.5-nightly.20261215.1",
       ios: null,
+      gpuiMacos: null,
+      gpuiLinux: null,
       windowsX64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-x64.exe",
       windowsArm64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-arm64.exe",
     });
@@ -186,6 +228,8 @@ describe("parseNightlyRecord", () => {
       npm: "0.21.5-nightly.20261215.1",
       android: "0.21.5-nightly.20261215.1",
       ios: null,
+      gpuiMacos: null,
+      gpuiLinux: null,
     });
     expect(nightlyDownloadUrls(release!).androidApk).toBe(
       "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261215.1/Paseo-0.21.5-nightly.20261215.1-android.apk",
@@ -205,6 +249,8 @@ describe("parseNightlyRecord", () => {
       npm: null,
       android: "0.21.5-nightly.20261215.1",
       ios: null,
+      gpuiMacos: null,
+      gpuiLinux: null,
     });
 
     const iosOnly = parseNightlyRecord({
@@ -219,6 +265,8 @@ describe("parseNightlyRecord", () => {
       npm: null,
       android: null,
       ios: "0.21.5-nightly.20261215.1",
+      gpuiMacos: null,
+      gpuiLinux: null,
     });
     expect(nightlyDownloadUrls(iosOnly!).androidApk).toBeNull();
   });
