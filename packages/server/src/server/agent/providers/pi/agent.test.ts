@@ -4200,7 +4200,7 @@ describe("PiRpcAgentClient", () => {
     fakeSession.compactCompletion = compactionFinished.promise;
     const handler = session.tryHandleOutOfBand("/compact");
     const compaction = handler!.run({ emit: () => {} });
-    const { turnId } = await session.startTurn("continue after compaction");
+    const starting = session.startTurn("continue after compaction");
     await flushTurnScheduling();
 
     // A session_compact handler calling pi.sendMessage() while Pi is idle appends the message
@@ -4211,6 +4211,7 @@ describe("PiRpcAgentClient", () => {
     });
     compactionFinished.resolve();
     await compaction;
+    const { turnId } = await starting;
     await flushTurnScheduling();
     expect(fakeSession.prompts).toEqual([{ message: "continue after compaction", imageCount: 0 }]);
     expect(events.turnLifecycleEvents()).toEqual([]);
