@@ -5,7 +5,7 @@ import { normalizeMarkdownStyle } from "../normalizeMarkdownStyle.web.js";
 import { zeroTrailingMargins, parseErrorFallbackStyle, buildStyles } from "./styles.js";
 import { parseMarkdown, parseMarkdownSync } from "./parseMarkdown.js";
 import { recognizeTextLinks } from "./recognizeTextLinks.js";
-import { RenderNode } from "./renderers/index.js";
+import { RenderNode, siblingKeys } from "./renderers/index.js";
 import { hasMathNode, indexTaskItems, markInlineImages, trailingNodes } from "./utils.js";
 import { getLoadedKaTeX, loadKaTeX } from "./katex.js";
 import { ENRM_TEXT_CLASS, ENRM_SELECTION_BG_VAR } from "./globalStyles.js";
@@ -179,10 +179,11 @@ export const EnrichedMarkdownText = ({
     });
   }
   const children = visibleParsed?.ast?.children ?? [];
-  const trailing = allowTrailingMargin ? undefined : {
+  const keys = siblingKeys(children);
+  const trailing = {
     nodes: trailingNodes(children.at(-1)),
-    style: trailingStyle,
-    styles: trailingStyles
+    style: allowTrailingMargin ? normalizedStyle : trailingStyle,
+    styles: allowTrailingMargin ? styles : trailingStyles
   };
   return /*#__PURE__*/_jsx("div", {
     "aria-busy": visibleParsed?.markdown !== markdown,
@@ -198,7 +199,7 @@ export const EnrichedMarkdownText = ({
       trailing: trailing,
       callbacks: callbacks,
       capabilities: capabilities
-    }, `${child.type}-${index}`))
+    }, keys[index]))
   });
 };
 export default EnrichedMarkdownText;

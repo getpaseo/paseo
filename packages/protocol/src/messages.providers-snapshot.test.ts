@@ -58,6 +58,14 @@ describe("provider snapshot message schemas", () => {
     expect(ProviderSnapshotEntrySchema.parse(entry)).not.toHaveProperty("launchWrap");
   });
 
+  test("preserves optional extends and leaves it absent when omitted", () => {
+    const entry = { provider: "claude-work", status: "loading", label: "Claude (Work)" };
+    expect(ProviderSnapshotEntrySchema.parse({ ...entry, extends: "claude" }).extends).toBe(
+      "claude",
+    );
+    expect(ProviderSnapshotEntrySchema.parse(entry)).not.toHaveProperty("extends");
+  });
+
   test("defaults missing enabled state in providers snapshot response entries", () => {
     const parsed = GetProvidersSnapshotResponseMessageSchema.parse({
       type: "get_providers_snapshot_response",

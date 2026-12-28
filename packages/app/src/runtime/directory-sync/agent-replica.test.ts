@@ -5,6 +5,7 @@ import {
   selectAgentTimelineState,
   selectAgentTurnPresentation,
   useSessionStore,
+  type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
@@ -58,7 +59,104 @@ function entry(agent: AgentSnapshotPayload): FetchAgentsEntry {
   };
 }
 
+class CountingWorkspaces extends Map<string, WorkspaceDescriptor> {
+  reads = 0;
+
+  override *entries(): MapIterator<[string, WorkspaceDescriptor]> {
+    for (const row of super.entries()) {
+      this.reads++;
+      yield row;
+    }
+  }
+
+  override [Symbol.iterator]() {
+    return this.entries();
+  }
+
+  override *values(): MapIterator<WorkspaceDescriptor> {
+    for (const [, workspace] of this) yield workspace;
+  }
+
+  override *keys(): MapIterator<string> {
+    for (const [id] of this) yield id;
+  }
+
+  override forEach(
+    callback: (value: WorkspaceDescriptor, key: string, map: this) => void,
+    thisArg?: unknown,
+  ) {
+    for (const [id, workspace] of this) callback.call(thisArg, workspace, id, this);
+  }
+}
+
+function seedCountingWorkspaces(serverId: string): CountingWorkspaces {
+  const workspaces = new CountingWorkspaces();
+  for (const id of ["matching", "later"]) {
+    workspaces.set(id, {
+      id,
+      name: id,
+      workspaceDirectory: "/repo",
+      workspaceKind: "worktree",
+      projectId: "project",
+      projectDisplayName: "project",
+      projectRootPath: "/repo",
+      projectKind: "git",
+      createdAt: null,
+      lastUserMessageAt: null,
+      status: "done",
+      statusEnteredAt: null,
+      archivingAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+  }
+  // setWorkspaces copies entries into a plain Map, so seed the counting fixture directly.
+  useSessionStore.setState(({ sessions }) => ({
+    sessions: { ...sessions, [serverId]: { ...sessions[serverId]!, workspaces } },
+  }));
+  return workspaces;
+}
+
 describe("AgentDirectoryReplica", () => {
+  it.each([
+    { scenario: "explicit ID", modern: false, explicit: "given", expected: "given", reads: 0 },
+    { scenario: "known ID", modern: false, previous: "known", expected: "known", reads: 0 },
+    { scenario: "modern daemon", modern: true, expected: undefined, reads: 0 },
+    { scenario: "legacy first match", modern: false, expected: "matching", reads: 1 },
+  ])(
+    "reads $reads workspace entries for $scenario",
+    ({ scenario, modern, explicit, previous, expected, reads }) => {
+      const serverId = `agent-replica-workspace-fallback-${scenario}`;
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, null);
+      try {
+        store.updateSessionServerInfo(serverId, {
+          serverId,
+          hostname: null,
+          version: "test",
+          features: { workspaceMultiplicity: modern },
+        });
+        const workspaces = seedCountingWorkspaces(serverId);
+        const replica = new AgentDirectoryReplica(serverId, () => undefined);
+        if (previous) {
+          replica.applyDelta({
+            kind: "upsert",
+            ...entry({ ...payload("Initial"), workspaceId: previous }),
+          });
+          workspaces.reads = 0;
+        }
+        replica.applyDelta({
+          kind: "upsert",
+          ...entry({ ...payload("Update"), workspaceId: explicit }),
+        });
+        expect(workspaces.reads).toBe(reads);
+        expect(replica.snapshot().get("agent")?.workspaceId).toBe(expected);
+      } finally {
+        store.clearSession(serverId);
+      }
+    },
+  );
+
   it.each(["delta", "snapshot"] as const)(
     "preserves history and unsent drafts when the active directory removes an agent by %s",
     (removal) => {

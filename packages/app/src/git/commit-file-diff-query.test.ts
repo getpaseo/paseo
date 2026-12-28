@@ -1,6 +1,7 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import { fetchQueryOptions } from "@/data/query";
+import { hostQueryOptions } from "@/data/host-query";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { commitFileDiffQueryOptions } from "./commit-file-diff-query";
 
 const file = { path: "a.ts", isNew: true, isDeleted: false, additions: 0, deletions: 0, hunks: [] };
@@ -9,17 +10,21 @@ describe("commit file diff fetching", () => {
   it("reuses a cached commit body on remount and fetches on explicit refresh", async () => {
     const queryClient = new QueryClient();
     let calls = 0;
-    const options = fetchQueryOptions(
+    const options = hostQueryOptions(
       commitFileDiffQueryOptions({
         serverId: "host",
         cwd: "/repo",
         sha: "abc",
         path: "a.ts",
         enabled: true,
-        client: {
-          async getCommitFileDiff() {
-            calls++;
-            return { file };
+      }),
+      fakeHostRuntime({
+        host: {
+          client: {
+            async getCommitFileDiff() {
+              calls++;
+              return { file };
+            },
           },
         },
       }),
@@ -45,16 +50,20 @@ describe("commit file diff fetching", () => {
 
   it("retries a cached null result when reopened", async () => {
     const queryClient = new QueryClient();
-    const options = fetchQueryOptions(
+    const options = hostQueryOptions(
       commitFileDiffQueryOptions({
         serverId: "host",
         cwd: "/repo",
         sha: "abc",
         path: "a.ts",
         enabled: true,
-        client: {
-          async getCommitFileDiff() {
-            return { file };
+      }),
+      fakeHostRuntime({
+        host: {
+          client: {
+            async getCommitFileDiff() {
+              return { file };
+            },
           },
         },
       }),

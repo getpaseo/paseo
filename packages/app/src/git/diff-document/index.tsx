@@ -3,12 +3,7 @@ import { withUnistyles } from "react-native-unistyles";
 import { RenderProfile } from "@/utils/render-profiler";
 import { createDiffPalette, retainDiffPalette } from "./palette";
 import { DiffSurface } from "./surface";
-import type {
-  DiffDocumentProps,
-  DiffHeaderTypography,
-  DiffPalette,
-  DiffScrollState,
-} from "./types";
+import type { DiffDocumentProps, DiffHeaderTypography, DiffPalette } from "./types";
 
 export type {
   DiffDocumentProps,
@@ -16,30 +11,8 @@ export type {
   WorkingDiffMode,
   WorkingDiffWorkspaceFileDragScope,
 } from "./types";
-
-function createEmptyScrollState(): DiffScrollState {
-  return { verticalOffset: 0, horizontalOffsets: {} };
-}
-
-export function useDiffScrollStateRef(scopeKey: string): { current: DiffScrollState } {
-  const statesByScopeRef = useRef(new Map<string, DiffScrollState>());
-  return useMemo(
-    () => ({
-      get current() {
-        let entry = statesByScopeRef.current.get(scopeKey);
-        if (!entry) {
-          entry = createEmptyScrollState();
-          statesByScopeRef.current.set(scopeKey, entry);
-        }
-        return entry;
-      },
-      set current(value: DiffScrollState) {
-        statesByScopeRef.current.set(scopeKey, value);
-      },
-    }),
-    [scopeKey],
-  );
-}
+export { diffFocusRequestKey } from "./use-focus-request";
+export { useDiffScrollStateRef } from "./scroll-state";
 
 type ThemedDiffDocumentProps = DiffDocumentProps & {
   palette: DiffPalette;

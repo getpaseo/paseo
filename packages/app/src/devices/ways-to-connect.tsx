@@ -3,12 +3,42 @@ import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsDetailRow, SettingsSection } from "@/components/settings";
 import { PairDeviceModal } from "./pair-device-modal";
 import { CONNECTIVITY_DOCS_URL } from "./pair-device-section";
+import { RelayRow, type RelayRowProps } from "./relay-row";
 import { TailscaleRow } from "./tailscale-row";
 
 export interface WaysToConnectProps {
   serverId: string;
   /** When provided, tapping Relay delegates to the caller (e.g., to advance inside an existing sheet) instead of opening a stacked modal. */
   onOpenRelay?: () => void;
+}
+
+function useConnectivityDocsLink() {
+  const { t } = useTranslation();
+  return useMemo(
+    () => ({
+      href: CONNECTIVITY_DOCS_URL,
+      label: t("devices.docs"),
+      accessibilityLabel: t("devices.docsAccessibility"),
+    }),
+    [t],
+  );
+}
+
+/**
+ * The ways into a host and their switches, for the Devices screen of a host that pairs devices
+ * through `Pair or invite`.
+ */
+export function ConnectivitySection(props: RelayRowProps) {
+  const { t } = useTranslation();
+  const docsLink = useConnectivityDocsLink();
+  return (
+    <SettingsSection title={t("devices.waysToConnect")} link={docsLink}>
+      <SettingsCard testID="devices-connectivity-card">
+        <RelayRow {...props} />
+        <TailscaleRow serverId={props.serverId} />
+      </SettingsCard>
+    </SettingsSection>
+  );
 }
 
 /**
@@ -26,14 +56,7 @@ export function WaysToConnect({ serverId, onOpenRelay }: WaysToConnectProps) {
     setPairing(true);
   }, [onOpenRelay]);
   const closePairing = useCallback(() => setPairing(false), []);
-  const docsLink = useMemo(
-    () => ({
-      href: CONNECTIVITY_DOCS_URL,
-      label: t("devices.docs"),
-      accessibilityLabel: t("devices.docsAccessibility"),
-    }),
-    [t],
-  );
+  const docsLink = useConnectivityDocsLink();
 
   return (
     <SettingsSection title={t("devices.waysToConnect")} link={docsLink}>

@@ -1,62 +1,159 @@
-import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import FileText from "lucide-react-native/icons/file-text";
 import Layers from "lucide-react-native/icons/layers";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import Undo2 from "lucide-react-native/icons/undo-2";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
+  DropdownMenuTriggerButton,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { type RewindMode, useRewindMenuItems } from "./use-rewind-capabilities";
-import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import type { Theme } from "@/styles/theme";
+import type { UserMessageItem } from "@/types/stream";
+import { useRewindAgentMutation } from "./use-rewind-agent-mutation";
+import {
+  hasRewindCapabilities,
+  type RewindMode,
+  useRewindMenuItems,
+} from "./use-rewind-capabilities";
 
-interface RewindMenuProps {
+interface UserMessageRewindMenuProps {
+  serverId?: string;
+  agentId?: string;
+  messageId?: string;
+  client?: DaemonClient | null;
+  images: UserMessageItem["images"];
+  attachments: UserMessageItem["attachments"];
+  capabilities: AgentCapabilityFlags;
+  rewoundText: string;
+  testID?: string;
+}
+
+const ThemedUndo2 = withUnistyles(Undo2);
+const ThemedMessageSquare = withUnistyles(MessageSquare);
+const ThemedFileText = withUnistyles(FileText);
+const ThemedLayers = withUnistyles(Layers);
+
+const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
+const foregroundMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+function getIcon(mode: RewindMode): ReactElement {
+  switch (mode) {
+    case "conversation":
+      return <ThemedMessageSquare size={16} uniProps={foregroundColorMapping} />;
+    case "files":
+      return <ThemedFileText size={16} uniProps={foregroundColorMapping} />;
+    case "both":
+      return <ThemedLayers size={16} uniProps={foregroundColorMapping} />;
+  }
+}
+
+function RewindMenuTrigger({
+  triggerRef,
+  isOpen,
+  isLocked,
+  onPress,
+  testID,
+}: {
+  triggerRef: RefObject<View | null>;
+  isOpen: boolean;
+  isLocked: boolean;
+  onPress: () => void;
+  testID: string;
+}) {
+  const { t } = useTranslation();
+  const { finePointer } = usePointerCapabilities();
+  const [mountTooltip, setMountTooltip] = useState(finePointer);
+  if (finePointer && !mountTooltip) {
+    setMountTooltip(true);
+  }
+
+  const triggerStyle = useMemo(
+    () => [styles.trigger, isLocked ? styles.triggerDisabled : null],
+    [isLocked],
+  );
+
+  const triggerButton = (
+    <View style={styles.triggerSlot} collapsable={false}>
+      <DropdownMenuTriggerButton
+        ref={triggerRef}
+        accessibilityLabel={t("rewind.tooltip")}
+        accessibilityRole="button"
+        disabled={isLocked}
+        onPress={onPress}
+        open={isOpen}
+        style={triggerStyle}
+        testID={`${testID}-trigger`}
+      >
+        {({ hovered, open }) => (
+          <ThemedUndo2
+            size={16}
+            uniProps={hovered || open ? foregroundColorMapping : foregroundMutedColorMapping}
+          />
+        )}
+      </DropdownMenuTriggerButton>
+    </View>
+  );
+
+  if (!mountTooltip) {
+    return triggerButton;
+  }
+
+  return (
+    <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>{triggerButton}</TooltipTrigger>
+      <TooltipContent side="top" align="center" offset={8}>
+        <Text style={styles.tooltipText}>{t("rewind.tooltip")}</Text>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function RewindMenuPopover({
+  capabilities,
+  rewoundText,
+  onRewind,
+  isPending = false,
+  isOpen,
+  pendingMode,
+  setPendingMode,
+  setIsOpen,
+  onOpenChange,
+  triggerRef,
+  testID,
+}: {
   capabilities: AgentCapabilityFlags;
   rewoundText: string;
   onRewind: (input: { mode: RewindMode; rewoundText: string }) => Promise<void> | void;
   isPending?: boolean;
-  testID?: string;
-}
-
-function getIcon(mode: RewindMode, color: string): ReactElement {
-  switch (mode) {
-    case "conversation":
-      return <MessageSquare size={16} color={color} />;
-    case "files":
-      return <FileText size={16} color={color} />;
-    case "both":
-      return <Layers size={16} color={color} />;
-  }
-}
-
-export const RewindMenu = memo(function RewindMenu({
-  capabilities,
-  rewoundText,
-  onRewind,
-  isPending: isPendingProp = false,
-  testID = "rewind-menu",
-}: RewindMenuProps) {
-  const { theme } = useUnistyles();
+  isOpen: boolean;
+  pendingMode: RewindMode | null;
+  setPendingMode: (mode: RewindMode | null) => void;
+  setIsOpen: (open: boolean) => void;
+  onOpenChange: (next: boolean) => void;
+  triggerRef: RefObject<View | null>;
+  testID: string;
+}) {
   const { t } = useTranslation();
   const items = useRewindMenuItems(capabilities);
-  const [isOpen, setIsOpen] = useState(false);
-  const [pendingMode, setPendingMode] = useState<RewindMode | null>(null);
-  const isLocked = isPendingProp || pendingMode !== null;
-
-  const handleOpenChange = useCallback(
-    (next: boolean) => {
-      if (!next && pendingMode !== null) return;
-      setIsOpen(next);
-    },
-    [pendingMode],
-  );
+  const isLocked = isPending || pendingMode !== null;
 
   const handleSelect = useCallback(
     (mode: RewindMode) => async () => {
@@ -71,50 +168,11 @@ export const RewindMenu = memo(function RewindMenu({
         setIsOpen(false);
       }
     },
-    [isLocked, onRewind, rewoundText],
+    [isLocked, onRewind, rewoundText, setIsOpen, setPendingMode],
   );
-
-  const triggerStyle = useCallback(
-    () => [styles.trigger, isLocked ? styles.triggerDisabled : null],
-    [isLocked],
-  );
-
-  const tooltipContent = useMemo(
-    () => (
-      <TooltipContent side="top" align="center" offset={8}>
-        <Text style={styles.tooltipText}>{t("rewind.tooltip")}</Text>
-      </TooltipContent>
-    ),
-    [t],
-  );
-
-  if (items.length === 0) {
-    return null;
-  }
 
   return (
-    <DropdownMenu open={isOpen} onOpenChange={handleOpenChange}>
-      <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild>
-          <View style={styles.triggerSlot} collapsable={false}>
-            <DropdownMenuTrigger
-              accessibilityLabel={t("rewind.tooltip")}
-              accessibilityRole="button"
-              disabled={isLocked}
-              style={triggerStyle}
-              testID={`${testID}-trigger`}
-            >
-              {({ hovered, open }) => (
-                <Undo2
-                  size={16}
-                  color={hovered || open ? theme.colors.foreground : theme.colors.foregroundMuted}
-                />
-              )}
-            </DropdownMenuTrigger>
-          </View>
-        </TooltipTrigger>
-        {tooltipContent}
-      </Tooltip>
+    <DropdownMenu open={isOpen} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <DropdownMenuContent align="end" minWidth={220} side="bottom" testID={`${testID}-content`}>
         <View style={styles.warningHeader}>
           <Text style={styles.warningText}>{t("rewind.warning")}</Text>
@@ -125,7 +183,7 @@ export const RewindMenu = memo(function RewindMenu({
             key={item.mode}
             closeOnSelect={false}
             disabled={isLocked && pendingMode !== item.mode}
-            leading={getIcon(item.mode, theme.colors.foreground)}
+            leading={getIcon(item.mode)}
             onSelect={handleSelect(item.mode)}
             status={pendingMode === item.mode ? "pending" : undefined}
             testID={item.testID}
@@ -135,6 +193,126 @@ export const RewindMenu = memo(function RewindMenu({
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function UserMessageRewindPopover({
+  serverId,
+  agentId,
+  messageId,
+  client,
+  images,
+  attachments,
+  capabilities,
+  rewoundText,
+  isOpen,
+  pendingMode,
+  setPendingMode,
+  setIsOpen,
+  onOpenChange,
+  triggerRef,
+  testID,
+}: UserMessageRewindMenuProps & {
+  isOpen: boolean;
+  pendingMode: RewindMode | null;
+  setPendingMode: (mode: RewindMode | null) => void;
+  setIsOpen: (open: boolean) => void;
+  onOpenChange: (next: boolean) => void;
+  triggerRef: RefObject<View | null>;
+  testID: string;
+}) {
+  const rewindMutation = useRewindAgentMutation({
+    serverId,
+    agentId,
+    client,
+    messageId,
+    images,
+    attachments,
+  });
+
+  return (
+    <RewindMenuPopover
+      capabilities={capabilities}
+      rewoundText={rewoundText}
+      onRewind={rewindMutation.rewindAgent}
+      isPending={rewindMutation.isPending}
+      isOpen={isOpen}
+      pendingMode={pendingMode}
+      setPendingMode={setPendingMode}
+      setIsOpen={setIsOpen}
+      onOpenChange={onOpenChange}
+      triggerRef={triggerRef}
+      testID={testID}
+    />
+  );
+}
+
+/**
+ * Rewind trigger for a chat row. Keeps `useRewindAgentMutation`, menu items, and `DropdownMenu`
+ * unmounted until the user opens the menu.
+ */
+export const UserMessageRewindMenu = memo(function UserMessageRewindMenu({
+  serverId,
+  agentId,
+  messageId,
+  client,
+  images,
+  attachments,
+  capabilities,
+  rewoundText,
+  testID = "rewind-menu",
+}: UserMessageRewindMenuProps) {
+  const triggerRef = useRef<View>(null);
+  const [isOpen, setIsOpen] = useState(false);
+  const [pendingMode, setPendingMode] = useState<RewindMode | null>(null);
+  const isLocked = pendingMode !== null;
+
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (!next && pendingMode !== null) return;
+      setIsOpen(next);
+    },
+    [pendingMode],
+  );
+
+  const handleTriggerPress = useCallback(() => {
+    if (isLocked) return;
+    setIsOpen((open) => !open);
+  }, [isLocked]);
+
+  if (!hasRewindCapabilities(capabilities)) {
+    return null;
+  }
+
+  return (
+    <>
+      <RewindMenuTrigger
+        triggerRef={triggerRef}
+        isOpen={isOpen}
+        isLocked={isLocked}
+        onPress={handleTriggerPress}
+        testID={testID}
+      />
+      {isOpen ? (
+        <UserMessageRewindPopover
+          serverId={serverId}
+          agentId={agentId}
+          messageId={messageId}
+          client={client}
+          images={images}
+          attachments={attachments}
+          capabilities={capabilities}
+          rewoundText={rewoundText}
+          isOpen={isOpen}
+          pendingMode={pendingMode}
+          setPendingMode={setPendingMode}
+          setIsOpen={setIsOpen}
+          onOpenChange={handleOpenChange}
+          triggerRef={triggerRef}
+          testID={testID}
+        />
+      ) : null}
+    </>
   );
 });
 

@@ -2,11 +2,21 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProcessEnvRecord } from "./paseo-env.js";
 import { runQuarantinedGitFetch } from "../utils/git-quarantined-fetch.js";
-import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
+import { runBackgroundGitRepositoryOperation } from "../utils/git-repository-queue.js";
+import type { RunGitCommand } from "../utils/run-git-command.js";
 
 const HEADLESS_DBUS_SESSION_BUS_ADDRESS = "unix:path=/dev/null";
+// Stored credentials still come from `credential.helper`; these only stop Git and helpers asking.
+const NON_INTERACTIVE_FETCH_CONFIG = ["-c", "credential.interactive=false", "-c", "core.askPass="];
+// PuTTY's programs do not take OpenSSH's `-o` options.
+const PUTTY_SSH_PROGRAM = /(^|[\\/"'\s])(tortoise)?plink(\.exe)?["']?(\s|$)/i;
+// The `ssh.variant` values that do not take `-o`; Git treats any other value as OpenSSH.
+const NON_OPENSSH_VARIANTS = new Set(["plink", "putty", "tortoiseplink", "simple"]);
+const SSH_BATCH_MODE_SETTING = /(BatchMode(?:\s*=\s*|\s+))(?:yes|no)\b/gi;
+// Matches when the first BatchMode setting, the one OpenSSH keeps, is `yes`.
+const SSH_BATCH_MODE_ENABLED = /^(?:(?!BatchMode).)*BatchMode(?:\s*=\s*|\s+)yes\b/is;
 const GIT_FETCH_AUTH_ERROR_PATTERN =
-  /\b(terminal prompts disabled|could not read (?:username|password)|authentication failed|invalid username or (?:password|token)|invalid credentials|bad credentials|logon failed|access denied|permission denied|host key verification failed|too many authentication failures|agent refused operation|returned error: (?:401|403)|http (?:401|403)|401 unauthorized|403 forbidden)\b/i;
+  /\b(terminal prompts disabled|could not read (?:username|password)|unable to get password from user|authentication failed|invalid username or (?:password|token)|invalid credentials|bad credentials|logon failed|access denied|permission denied|host key verification failed|too many authentication failures|agent refused operation|returned error: (?:401|403)|http (?:401|403)|401 unauthorized|403 forbidden)\b/i;
 
 function extractGitFetchErrorText(error: unknown): string {
   if (typeof error === "string") {
@@ -109,7 +119,73 @@ async function findLinuxSessionBusSocket(
   return null;
 }
 
+async function readGitSshConfig(
+  cwd: string,
+  run: RunGitCommand,
+): Promise<{ command: string; variant: string }> {
+  const { stdout } = await run(["config", "--get-regexp", "^(core\\.sshcommand|ssh\\.variant)$"], {
+    cwd,
+    acceptExitCodes: [0, 1],
+  });
+  // Later lines come from more specific config files, so they win.
+  const values = new Map(
+    stdout.split("\n").map((line): [string, string] => {
+      const [key = "", ...value] = line.split(" ");
+      return [key, value.join(" ").trim()];
+    }),
+  );
+  return {
+    command: values.get("core.sshcommand") ?? "",
+    variant: values.get("ssh.variant") ?? "",
+  };
+}
+
+/**
+ * Makes SSH fail instead of asking for a passphrase or host confirmation, on top of the command
+ * Git would run anyway. Returns null to leave SSH as configured.
+ */
+async function composeBatchModeSshCommand(input: {
+  cwd: string;
+  run: RunGitCommand;
+  env: ProcessEnvRecord;
+}): Promise<string | null> {
+  const { cwd, run, env } = input;
+  const fromEnv = env.GIT_SSH_COMMAND?.trim();
+  // Nothing to add, so spare the warm fetch a config read.
+  if (fromEnv && SSH_BATCH_MODE_ENABLED.test(fromEnv)) return fromEnv;
+  const config = await readGitSshConfig(cwd, run);
+  // Git's precedence: GIT_SSH_COMMAND, then core.sshCommand, then GIT_SSH.
+  const configured = fromEnv || config.command;
+  // GIT_SSH names a program, not a command line, so there is nowhere to add an option.
+  if (!configured && env.GIT_SSH?.trim()) return null;
+  const command = configured || "ssh";
+  const variant = env.GIT_SSH_VARIANT || config.variant;
+  if (PUTTY_SSH_PROGRAM.test(command) || NON_OPENSSH_VARIANTS.has(variant)) return null;
+  // OpenSSH keeps the first value it reads, so appending cannot override an existing setting.
+  if (command.search(SSH_BATCH_MODE_SETTING) !== -1) {
+    return command.replace(SSH_BATCH_MODE_SETTING, "$1yes");
+  }
+  return `${command} -o BatchMode=yes`;
+}
+
+async function buildRemoteFetchEnvOverlay(input: {
+  cwd: string;
+  run: RunGitCommand;
+  options: BackgroundFetchEnvOptions;
+}): Promise<ProcessEnvRecord> {
+  const { cwd, run, options } = input;
+  const overlay = await buildBackgroundFetchEnvOverlay(options);
+  const sshCommand = await composeBatchModeSshCommand({
+    cwd,
+    run,
+    env: options.env ?? process.env,
+  });
+  return sshCommand ? { ...overlay, GIT_SSH_COMMAND: sshCommand } : overlay;
+}
+
 export interface WorkspaceGitFetchOptions extends BackgroundFetchEnvOptions {
+  /** Configured remote names, fetched in order. */
+  remotes: readonly string[];
   /** Pre-resolved `<commonDir>/objects` directory memoized on `RepoGitTarget`. */
   objectsDir?: string;
   /**
@@ -127,7 +203,13 @@ export interface WorkspaceGitFetchResult {
   remoteRefs?: ReadonlySet<string>;
   allRefs?: ReadonlyMap<string, string>;
   objectsDir?: string;
-  error: unknown | null;
+  /** The remotes that could not be refreshed; refs from the others are still published. */
+  failures: readonly GitRemoteFetchFailure[];
+}
+
+export interface GitRemoteFetchFailure {
+  remote: string;
+  error: unknown;
 }
 
 export interface WorkspaceGitFetchObserver {
@@ -139,61 +221,79 @@ export type WorkspaceGitRemoteRefChange =
   | { kind: "added"; ref: string; afterOid: string }
   | { kind: "deleted"; ref: string; beforeOid: string };
 
-export async function fetchWorkspaceGitRemote(
+export async function fetchWorkspaceGitRemotes(
   cwd: string,
   observer: WorkspaceGitFetchObserver,
-  run: RunGitCommand = runGitCommand,
-  options?: WorkspaceGitFetchOptions,
+  run: RunGitCommand,
+  options: WorkspaceGitFetchOptions,
 ): Promise<WorkspaceGitFetchResult> {
-  const skipRefSnapshotsWhenNoOp = options?.skipRefSnapshotsWhenNoOp === true;
-  const beforeSnapshot: { value: Map<string, string> | null } = { value: null };
+  const skipRefSnapshotsWhenNoOp = options.skipRefSnapshotsWhenNoOp === true;
+  const beforeSnapshot: { taken: boolean; refs: Map<string, string> | null } = {
+    taken: false,
+    refs: null,
+  };
   let after: Map<string, string> | null = null;
   let resolvedObjectsDir: string | undefined;
-  let error: unknown | null = null;
-  let didAttemptPublish = false;
+  let snapshotError: unknown | null = null;
+  const fetchFailures: GitRemoteFetchFailure[] = [];
 
   const captureBeforeSnapshot = async (): Promise<void> => {
+    if (beforeSnapshot.taken) return;
+    beforeSnapshot.taken = true;
     try {
-      beforeSnapshot.value = await readWorkspaceGitRefs(cwd, run);
+      beforeSnapshot.refs = await readWorkspaceGitRefs(cwd, run);
       observer.onRefSnapshot("before");
     } catch (caught) {
-      error = caught;
+      snapshotError = caught;
     }
   };
+  // Without both ref snapshots, no remote's result can be trusted.
+  const failures = (): GitRemoteFetchFailure[] => {
+    if (snapshotError === null) return fetchFailures;
+    return options.remotes.map(
+      (remote) =>
+        fetchFailures.find((failure) => failure.remote === remote) ?? {
+          remote,
+          error: snapshotError,
+        },
+    );
+  };
 
-  if (!skipRefSnapshotsWhenNoOp) {
-    await captureBeforeSnapshot();
+  const envOverlay = await buildRemoteFetchEnvOverlay({ cwd, run, options });
+  const fetchRemote = async (remote: string): Promise<void> => {
+    if (!skipRefSnapshotsWhenNoOp) {
+      await captureBeforeSnapshot();
+    }
+    try {
+      const fetched = await runQuarantinedGitFetch({
+        cwd,
+        remote,
+        prune: true,
+        config: NON_INTERACTIVE_FETCH_CONFIG,
+        // Terminal prompting and graphical credential prompting have separate controls.
+        // Keep cached credentials available, but never start a login or D-Bus autolaunch from a passive fetch.
+        envOverlay,
+        timeout: 120_000,
+        reflogMessage: `fetch ${remote} --prune (paseo background fetch)`,
+        run,
+        objectsDir: resolvedObjectsDir ?? options.objectsDir,
+        beforePublishRefs: skipRefSnapshotsWhenNoOp ? captureBeforeSnapshot : undefined,
+      });
+      resolvedObjectsDir = fetched.objectsDir;
+    } catch (error) {
+      fetchFailures.push({ remote, error });
+    }
+  };
+  for (const remote of options.remotes) {
+    // One queue turn per remote, so a waiting user operation does not sit behind all of them.
+    await runBackgroundGitRepositoryOperation(cwd, () => fetchRemote(remote));
   }
 
-  try {
-    const fetchResult = await runQuarantinedGitFetch({
-      cwd,
-      remote: "origin",
-      prune: true,
-      // Terminal prompting and graphical credential prompting have separate controls.
-      // Keep cached credentials available, but never start a login or D-Bus autolaunch from a passive fetch.
-      envOverlay: await buildBackgroundFetchEnvOverlay(options),
-      timeout: 120_000,
-      reflogMessage: "fetch origin --prune (paseo background fetch)",
-      run,
-      objectsDir: options?.objectsDir,
-      beforePublishRefs: skipRefSnapshotsWhenNoOp
-        ? async () => {
-            didAttemptPublish = true;
-            await captureBeforeSnapshot();
-          }
-        : undefined,
-    });
-    resolvedObjectsDir = fetchResult.objectsDir;
-  } catch (caught) {
-    error ??= caught;
-  }
-
-  if (skipRefSnapshotsWhenNoOp && !didAttemptPublish) {
+  if (skipRefSnapshotsWhenNoOp && !beforeSnapshot.taken) {
     const noOpResult: WorkspaceGitFetchResult = {
       changes: [],
       nonRemoteRefsChanged: false,
-      error,
+      failures: failures(),
     };
     if (resolvedObjectsDir) {
       noOpResult.objectsDir = resolvedObjectsDir;
@@ -204,13 +304,13 @@ export async function fetchWorkspaceGitRemote(
   try {
     after = await readWorkspaceGitRefs(cwd, run);
   } catch (caught) {
-    error ??= caught;
+    snapshotError ??= caught;
   }
-  const before = beforeSnapshot.value;
+  const before = beforeSnapshot.refs;
   if (!before || !after) {
     const unclassifiedResult: WorkspaceGitFetchResult = {
       changes: null,
-      error,
+      failures: failures(),
     };
     if (resolvedObjectsDir) {
       unclassifiedResult.objectsDir = resolvedObjectsDir;
@@ -223,7 +323,7 @@ export async function fetchWorkspaceGitRemote(
     nonRemoteRefsChanged: diff.nonRemoteRefsChanged,
     remoteRefs: collectWorkspaceGitRemoteRefs(after),
     allRefs: after,
-    error,
+    failures: failures(),
   };
   if (resolvedObjectsDir) {
     result.objectsDir = resolvedObjectsDir;

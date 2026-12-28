@@ -8,9 +8,10 @@ import {
 } from "./notification-preferences.js";
 
 describe("notification-preferences", () => {
-  it("defines default preferences with master, permission, error, terminalNeedsInput, and plugins on, and finished events off", () => {
+  it("defines default preferences with master, permission, error, terminalNeedsInput, and plugins on, and finished events and hidePreviews off", () => {
     expect(DEFAULT_NOTIFICATION_PREFERENCES).toEqual({
       enabled: true,
+      hidePreviews: false,
       events: {
         agentPermission: true,
         agentError: true,
@@ -35,6 +36,7 @@ describe("notification-preferences", () => {
 
     const normalized = normalizeNotificationPreferences({
       enabled: false,
+      hidePreviews: true,
       events: {
         agentFinished: true,
         agentError: "not-a-bool",
@@ -46,6 +48,7 @@ describe("notification-preferences", () => {
 
     expect(normalized).toEqual({
       enabled: false,
+      hidePreviews: true,
       events: {
         agentPermission: true,
         agentError: true,
@@ -58,6 +61,12 @@ describe("notification-preferences", () => {
         muted: ["ci-watcher", "review-bot"],
       },
     });
+
+    expect(
+      normalizeNotificationPreferences({
+        hidePreviews: "yes",
+      }).hidePreviews,
+    ).toBe(false);
   });
 
   it("canonicalizes plugins.muted order so reordered arrays normalize to identical structures", () => {
@@ -97,6 +106,7 @@ describe("notification-preferences", () => {
   it("blocks every built-in event and every plugin when master enabled is false", () => {
     const prefs: NotificationPreferences = {
       enabled: false,
+      hidePreviews: false,
       events: {
         agentPermission: true,
         agentError: true,
@@ -125,6 +135,7 @@ describe("notification-preferences", () => {
   it("allows unmuted plugins when master is on and all built-in events are turned off", () => {
     const prefs: NotificationPreferences = {
       enabled: true,
+      hidePreviews: false,
       events: {
         agentPermission: false,
         agentError: false,
@@ -154,6 +165,7 @@ describe("notification-preferences", () => {
   it("blocks all plugins when plugins.enabled is false while still respecting built-in event toggles", () => {
     const prefs: NotificationPreferences = {
       enabled: true,
+      hidePreviews: false,
       events: {
         agentPermission: true,
         agentError: false,

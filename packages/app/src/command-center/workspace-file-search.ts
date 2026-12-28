@@ -7,6 +7,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
+import { toErrorMessage } from "@/utils/error-messages";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import {
   describeWorkspaceFilePath,
@@ -36,12 +37,6 @@ const EMPTY_STATE: WorkspaceFileSearchState = {
   error: null,
 };
 
-function errorMessage(error: unknown): string {
-  if (!(error instanceof Error)) return String(error);
-  if (error.name !== "DaemonRpcError") return error.message;
-  return error.message.replace(/ requestType=\S+(?: code=\S+)?$/, "");
-}
-
 function describeFileEntries(
   entries: readonly DirectorySuggestionEntry[],
 ): WorkspaceFileSearchEntry[] {
@@ -67,13 +62,14 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
   const connectionStatus = useHostRuntimeConnectionStatus(serverId ?? "");
   const [state, setState] = useState<WorkspaceFileSearchState>(EMPTY_STATE);
   const sourceKey = useMemo(
-    () => (serverId && workspaceId && cwd && client ? `${serverId}\0${workspaceId}\0${cwd}` : null),
-    [client, cwd, serverId, workspaceId],
+    () => (serverId && workspaceId && cwd ? `${serverId}\0${workspaceId}\0${cwd}` : null),
+    [cwd, serverId, workspaceId],
   );
   const requestKey = useMemo(
     () => (input.enabled && sourceKey ? `${sourceKey}\0${input.query}` : null),
     [input.enabled, input.query, sourceKey],
   );
+  const canSearch = Boolean(requestKey && client && connectionStatus === "online");
   const waitingForDirectory = Boolean(
     input.enabled &&
     serverId &&
@@ -84,8 +80,15 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
   );
 
   useEffect(() => {
-    if (!requestKey || !client || !cwd) {
+    if (!requestKey || !cwd) {
       setState(EMPTY_STATE);
+      return;
+    }
+    if (!client || connectionStatus !== "online") {
+      setState((previous) => {
+        if (previous.sourceKey !== sourceKey) return EMPTY_STATE;
+        return previous.loading ? { ...previous, loading: false } : previous;
+      });
       return;
     }
     const activeClient = client;
@@ -123,7 +126,7 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
             requestKey,
             entries: [],
             loading: false,
-            error: errorMessage(error),
+            error: toErrorMessage(error),
           });
         }
       }
@@ -135,7 +138,7 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [client, cwd, input.query, requestKey, sourceKey]);
+  }, [client, connectionStatus, cwd, input.query, requestKey, sourceKey]);
 
   const openFile = useCallback(
     (path: string) => {
@@ -160,8 +163,7 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
   return {
     entries: requestKey && state.sourceKey === sourceKey ? state.entries : EMPTY_STATE.entries,
     loading:
-      waitingForDirectory ||
-      (Boolean(requestKey) && (state.requestKey !== requestKey || state.loading)),
+      waitingForDirectory || (canSearch && (state.requestKey !== requestKey || state.loading)),
     error: state.requestKey === requestKey ? state.error : null,
     openFile,
   };
