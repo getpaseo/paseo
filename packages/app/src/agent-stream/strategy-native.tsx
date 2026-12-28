@@ -602,6 +602,7 @@ function NativeStreamViewport(
   const scrollToMessage = useStableEvent((messageId: string) => {
     const index = rows.findIndex((item) => getStreamItemMessageId(item) === messageId);
     if (index < 0) return;
+    cancelDisclosureHold();
     bottomAnchorController.detachByUser();
     listRef.current?.cancelScroll();
     void listRef.current?.scrollToIndex({

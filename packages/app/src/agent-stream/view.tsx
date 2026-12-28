@@ -1461,6 +1461,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       !streamRenderStrategy.shouldDisableParentScrollOnInlineDetailsExpansion() ||
       expandedInlineToolCallIds.size === 0;
     const { nestedItemIds } = presentation.turns;
+    const liveHeadRowRevision = useMemo(
+      () => ({ expandedToolCallGroups, highlightedMessageId }),
+      [expandedToolCallGroups, highlightedMessageId],
+    );
     const historyRowRevision = useMemo(
       () => ({
         contentById: {
@@ -1515,7 +1519,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       agentId,
                       segments: renderModel.segments,
                       historyRowRevision,
-                      liveHeadRowRevision: expandedToolCallGroups,
+                      liveHeadRowRevision,
                       boundary,
                       renderers,
                       listEmptyComponent,
