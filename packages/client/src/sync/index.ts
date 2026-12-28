@@ -3,6 +3,12 @@ export {
   type CollectionReducer,
   createCollectionReducer,
 } from "./collection-reducer.js";
+export {
+  decodePersistedSyncState,
+  encodePersistedSyncState,
+  formatSyncPartitionKey,
+  parseSyncPartitionKey,
+} from "./partition-codec.js";
 export type { SyncReducer } from "./reducer.js";
 export {
   createMemorySyncPersistence,

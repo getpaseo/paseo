@@ -1,10 +1,13 @@
 import type { DaemonDatabase } from "../../database/index.js";
 import { AgentTimeline } from "./internal/agent-timeline.js";
-import { SqliteTimelineBackend } from "./internal/sqlite-backend.js";
+import { cancelRunningChildren, SqliteTimelineBackend } from "./internal/sqlite-backend.js";
 
 export {
   AgentTimeline,
+  type DeliveryEvidence,
+  type DeliveryKeys,
   TimelineClosedError,
+  TimelineHistoryChangedError,
   TimelineProviderSwitchPendingError,
   TimelineRewindBoundaryError,
   TimelineRewindPendingError,
@@ -27,11 +30,19 @@ export {
   type TimelineRewindIntent,
   type TimelineRewindVerdict,
   type TimelineScope,
+  type TimelineSearchLocation,
+  type TimelineSearchOptions,
+  type TimelineSearchResult,
   type TimelineSeed,
+  type TimelineWalkBackOptions,
 } from "./internal/agent-timeline.js";
 export { timelineSchema } from "./internal/sqlite-backend.js";
 
-/** The daemon's timeline, stored in the daemon database. Open the database with `timelineSchema`. */
+/**
+ * The daemon's timeline, stored in the daemon database. Open the database with `timelineSchema`.
+ * It opens with no child running: a child runs inside its agent's runtime, and none has started.
+ */
 export function createStoredAgentTimeline(database: DaemonDatabase): AgentTimeline {
+  cancelRunningChildren(database);
   return new AgentTimeline(new SqliteTimelineBackend(database));
 }

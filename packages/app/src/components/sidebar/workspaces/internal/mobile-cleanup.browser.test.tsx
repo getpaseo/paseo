@@ -12,6 +12,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { CoreActionsProvider } from "@/core-actions";
 import { SidebarModelProvider } from "@/components/sidebar/workspaces/model";
 import { ToastProvider } from "@/contexts/toast-context";
+import { DragProvider } from "@/dnd";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-runtime";
@@ -201,9 +202,11 @@ function SidebarChromeProviders({ compact, children }: { compact: boolean; child
         <CompactViewportContext.Provider value={compact}>
           <WindowChromeProvider>
             <PortalProvider>
-              <SidebarModelProvider active keyboardNavigationActive={false}>
-                {children}
-              </SidebarModelProvider>
+              <DragProvider>
+                <SidebarModelProvider active keyboardNavigationActive={false}>
+                  {children}
+                </SidebarModelProvider>
+              </DragProvider>
             </PortalProvider>
           </WindowChromeProvider>
         </CompactViewportContext.Provider>

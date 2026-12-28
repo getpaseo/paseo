@@ -17,6 +17,7 @@ import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import { useMountedOnceNeeded } from "@/hooks/use-mounted-once-needed";
 import { useAppSettings } from "@/hooks/use-settings";
 import { densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -35,6 +36,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Shortcut } from "@/components/ui/shortcut";
+import { useViewportWindowHold } from "@/components/viewport-window";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { resolveSidebarWorkspaceAccessibilityLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { bySizing } from "@/components/ui/control-geometry";
@@ -162,7 +164,9 @@ function WorkspaceMenuItem({
   children,
   ...props
 }: PropsWithChildren<
-  Omit<ComponentProps<typeof DropdownMenuItem>, "children"> & { surface: MenuSurface }
+  Omit<ComponentProps<typeof DropdownMenuItem>, "children"> & {
+    surface: MenuSurface;
+  }
 >) {
   if (surface === "context") {
     return <ContextMenuItem {...props}>{children}</ContextMenuItem>;
@@ -441,18 +445,8 @@ export function SidebarWorkspaceContextMenu({
     t,
   });
   const { finePointer } = usePointerCapabilities();
-  const workspaceTarget = useMemo<WorkspaceLabelTarget | null>(
-    () =>
-      finePointer
-        ? {
-            serverId: workspace.serverId,
-            workspaceId: workspace.workspaceId,
-            labels: workspace.labels ?? [],
-          }
-        : null,
-    [finePointer, workspace],
-  );
-  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const menuMounted = useMountedOnceNeeded(contextMenuOpen);
+  useViewportWindowHold(contextMenuOpen);
   const checkboxSpaceKeyProps = useMemo(() => {
     if (!isWeb || triggerProps.accessibilityRole !== "checkbox" || !triggerProps.onPress) {
       return {};
@@ -493,37 +487,59 @@ export function SidebarWorkspaceContextMenu({
       >
         {children}
       </ContextMenuTrigger>
-      {finePointer ? (
-        <ContextMenuContent
-          align="start"
-          width={260}
-          testID={`sidebar-workspace-context-menu-${workspaceKey}`}
-          pages={pages}
-        >
-          <SidebarWorkspaceMenuItems
-            surface="context"
-            workspaceKey={workspaceKey}
-            serverId={workspace.serverId}
-            workspaceId={workspace.workspaceId}
-            workspaceLabels={workspace.labels ?? []}
-            onCopyPath={onCopyPath}
-            onCopyBranchName={onCopyBranchName}
-            onRename={onRename}
-            onMarkAsRead={onMarkAsRead}
-            onMarkAsUnread={onMarkAsUnread}
-            onSelectWorkspace={onSelectWorkspace}
-            onArchive={onArchive}
-            archiveLabel={archiveLabel}
-            archiveStatus={archiveStatus}
-            archivePendingLabel={archivePendingLabel}
-            archiveShortcutKeys={archiveShortcutKeys}
-            isPinned={isPinned}
-            onTogglePin={onTogglePin}
-            openInFileManagerPath={openInFileManagerPath}
-          />
-        </ContextMenuContent>
+      {finePointer && menuMounted ? (
+        <SidebarWorkspaceContextMenuContent
+          workspace={workspace}
+          workspaceKey={workspaceKey}
+          onCopyPath={onCopyPath}
+          onCopyBranchName={onCopyBranchName}
+          onRename={onRename}
+          onMarkAsRead={onMarkAsRead}
+          onMarkAsUnread={onMarkAsUnread}
+          onSelectWorkspace={onSelectWorkspace}
+          onArchive={onArchive}
+          archiveLabel={archiveLabel}
+          archiveStatus={archiveStatus}
+          archivePendingLabel={archivePendingLabel}
+          archiveShortcutKeys={archiveShortcutKeys}
+          isPinned={isPinned}
+          onTogglePin={onTogglePin}
+          openInFileManagerPath={openInFileManagerPath}
+        />
       ) : null}
     </ContextMenu>
+  );
+}
+
+function SidebarWorkspaceContextMenuContent({
+  workspace,
+  workspaceKey,
+  ...items
+}: SidebarWorkspaceMenuItemsProps & { workspace: SidebarWorkspaceEntry }) {
+  const workspaceTarget = useMemo<WorkspaceLabelTarget>(
+    () => ({
+      serverId: workspace.serverId,
+      workspaceId: workspace.workspaceId,
+      labels: workspace.labels ?? [],
+    }),
+    [workspace],
+  );
+  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
+  return (
+    <ContextMenuContent
+      align="start"
+      width={260}
+      testID={`sidebar-workspace-context-menu-${workspaceKey}`}
+      pages={pages}
+    >
+      <SidebarWorkspaceMenuItems
+        {...items}
+        surface="context"
+        workspaceKey={workspaceKey}
+        serverId={workspace.serverId}
+        workspaceId={workspace.workspaceId}
+      />
+    </ContextMenuContent>
   );
 }
 
@@ -544,8 +560,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 4,
-    // Center the touch box on the 20px title line it is anchored to.
-    marginTop: bySizing({ touch: -6, pointer: 0 }),
     // The padded hit box grows out from the dots, which sit on the trailing glyph rail.
     marginRight: trailingRailMargin(KEBAB_BOX),
   },

@@ -81,6 +81,37 @@ describe("Pi extension host", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+  test("names one launching call for a nested child, at launch and in later reports", () => {
+    const upsert = { type: "upsert" as const, id: "child", toolCallId: "script/1" };
+    const host = new PiExtensionHost([
+      {
+        id: "nested-launch",
+        createSession: () => ({
+          mapToolCall: () => ({ subagents: [{ ...upsert, status: "running" }] }),
+          mapRuntimeNotification: () => ({ subagents: [{ ...upsert, status: "completed" }] }),
+        }),
+      },
+    ]);
+    const launch = host.mapToolCall({
+      callId: "script/1",
+      rowCallId: "script",
+      toolName: "spawn",
+      args: {},
+      status: "running",
+      result: null,
+    });
+    const report = host.mapRuntimeNotification("done");
+
+    const running = { ...upsert, toolCallId: "script", status: "running" };
+    const completed = { ...upsert, toolCallId: "script", status: "completed" };
+    expect(launch?.subagents).toEqual([running]);
+    expect(launch?.events).toEqual([{ type: "provider_subagent", provider: "pi", event: running }]);
+    expect(report?.subagents).toEqual([completed]);
+    expect(report?.events).toEqual([
+      { type: "provider_subagent", provider: "pi", event: completed },
+    ]);
+  });
+
   test("declines a throwing adapter and preserves generic history", async () => {
     const host = createPiExtensionHost(undefined, [throwingAdapter]);
     const mapper = new PiHistoryMapper("pi", [], {}, host);

@@ -56,6 +56,7 @@ interface OmpSessionHead {
 
 interface OmpSessionDescriptor {
   cwd: string;
+  explicitTitle: string | null;
   title: string | null;
   firstUserMessage: string | null;
   lastUserMessage: string | null;
@@ -82,6 +83,7 @@ interface OmpSessionDescriptorReadOptions {
 const sessionFileReader: OmpSessionFileReader = { readHead: readHeadChunk, readTail };
 
 export interface OmpImportSessionConfig {
+  title?: string;
   model?: string;
   thinkingOptionId?: string;
 }
@@ -142,7 +144,8 @@ export async function readOmpImportSessionConfig(
 /**
  * Resolves an import handle to a session file path. Returns the handle itself
  * when it already names a readable file; otherwise searches the sessions
- * directory for a file whose header `id` matches.
+ * directory for a file whose header `id` matches. Rewind writes a new session
+ * file, so the newest file is not authoritative.
  */
 export async function resolveOmpSessionFile(
   handle: string,
@@ -339,11 +342,9 @@ async function readOmpSessionDescriptor({
   const tail = await reader.readTail(filePath).catch(() => "");
   const tailInfo = parseSessionTail(tail);
   const headInfo = parseSessionHeadFromChunk(headChunk);
+  const explicitTitle = tailInfo.title ?? headInfo.title;
   const title =
-    tailInfo.title ??
-    headInfo.title ??
-    readReadableSessionTitleFromPath(filePath) ??
-    headInfo.firstUserMessage;
+    explicitTitle ?? readReadableSessionTitleFromPath(filePath) ?? headInfo.firstUserMessage;
   const model = tailInfo.model ?? headInfo.model;
   const thinkingOptionId = tailInfo.thinkingOptionId ?? headInfo.thinkingOptionId;
   const lastActivityAt =
@@ -351,6 +352,7 @@ async function readOmpSessionDescriptor({
 
   return {
     cwd: header.cwd,
+    explicitTitle,
     title,
     firstUserMessage: headInfo.firstUserMessage,
     lastUserMessage: tailInfo.lastUserMessage,
@@ -362,6 +364,7 @@ async function readOmpSessionDescriptor({
 
 function toOmpImportSessionConfig(descriptor: OmpSessionDescriptor): OmpImportSessionConfig {
   return {
+    ...(descriptor.explicitTitle ? { title: descriptor.explicitTitle } : {}),
     ...(descriptor.model ? { model: descriptor.model } : {}),
     ...(descriptor.thinkingOptionId ? { thinkingOptionId: descriptor.thinkingOptionId } : {}),
   };

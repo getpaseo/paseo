@@ -101,81 +101,47 @@ if (System.getenv("PASEO_FDROID_BUILD") == "1") {
     enableMath = false
 }
 
-// Default grammar set derived from the single source of truth,
-// vendor/grammar-versions.json (every grammar with default:true), so the compiled
-// grammars always match the registry gen-registry generates from the same
-// manifest. Resolved in both layouts like gen-registry.mjs below:
-// "../../../vendor" in the monorepo, "../cpp/highlight" when published.
-def grammarManifest = [
-  new File(projectDir, "../../../vendor/grammar-versions.json"),
-  new File(projectDir, "../cpp/highlight/grammar-versions.json"),
-].find { it.exists() }
-if (grammarManifest == null) {
-  throw new GradleException("[code-highlight] grammar-versions.json not found; cannot resolve the default language set. Build from the monorepo or a published tarball.")
+// Code-block syntax highlighting (tree-sitter). Which grammars compile is decided by
+// cpp/highlight/resolve-highlight-config.mjs, shared with iOS and desktop GPUI: it reads
+// the app's "enriched-markdown" block (package.json > deprecated gradle properties >
+// manifest defaults) and generates the registry for a custom language set. This module
+// owns no externalNativeBuild block: RN autolinking compiles src/main/jni/CMakeLists.txt
+// as part of the consumer app's native build, so the enable flag and selected grammars
+// reach CMake through a config file written here during configuration (before any native
+// build task runs) and include()d by CMakeLists.txt.
+def highlightConfigDir = new File(projectDir, "build/generated/highlight")
+highlightConfigDir.mkdirs()
+def highlightConfigFile = new File(highlightConfigDir, "highlight-config.cmake")
+def highlightResolverCmd = [
+  "node", new File(projectDir, "../cpp/highlight/resolve-highlight-config.mjs").canonicalPath,
+  "--app-package-json", consumerPackageJson.absolutePath,
+  // A custom language set generates its registry into a per-app dir (generated-<slug>),
+  // mirroring iOS, so two monorepo apps never share one.
+  "--custom-registry-dir", new File(highlightConfigDir, "generated-${consumerAppSlug}").absolutePath,
+  "--cmake-out", highlightConfigFile.absolutePath,
+]
+def legacyEnableCodeHighlight = rootProject.findProperty("enrichedMarkdown.enableCodeHighlight") ?: findProperty("enrichedMarkdown.enableCodeHighlight")
+if (legacyEnableCodeHighlight != null) {
+  highlightResolverCmd += ["--legacy-enable", legacyEnableCodeHighlight.toString()]
 }
-def defaultCodeHighlightLanguages = new groovy.json.JsonSlurper().parse(grammarManifest)
-  .grammars.findAll { id, spec -> spec['default'] }.collect { id, spec -> id }
-// Code highlight enable: package.json > gradle property (deprecated) > default on.
-// `codeHighlightExplicit` tracks an active opt-in (vs the implicit default), which
-// decides the missing-grammars behavior below.
-def codeHighlightProp = rootProject.findProperty("enrichedMarkdown.enableCodeHighlight") ?: findProperty("enrichedMarkdown.enableCodeHighlight")
-def codeHighlightStamp = new File(projectDir, "../cpp/highlight/vendor/grammars/.stamp")
-def codeHighlightRequested
-def codeHighlightExplicit
-if (consumerConfig.containsKey("enableCodeHighlight")) {
-    codeHighlightRequested = consumerConfig.enableCodeHighlight != false
-    codeHighlightExplicit = codeHighlightRequested
-    if (codeHighlightProp != null) {
-        logger.warn("[ReactNativeEnrichedMarkdown] DEPRECATED: enrichedMarkdown.enableCodeHighlight gradle property " +
-            "is ignored when \"enriched-markdown\".enableCodeHighlight is set in your package.json.")
-    }
-} else if (codeHighlightProp != null) {
-    logger.warn("[ReactNativeEnrichedMarkdown] DEPRECATED: enrichedMarkdown.enableCodeHighlight gradle property " +
-        "will be removed in a future version. Configure via \"enriched-markdown\".enableCodeHighlight in your package.json instead.")
-    codeHighlightRequested = codeHighlightProp.toString().toBoolean()
-    codeHighlightExplicit = codeHighlightRequested
-} else {
-    codeHighlightRequested = true
-    codeHighlightExplicit = false
+def legacyCodeHighlightLanguages = rootProject.findProperty("enrichedMarkdown.codeHighlightLanguages") ?: findProperty("enrichedMarkdown.codeHighlightLanguages")
+if (legacyCodeHighlightLanguages != null) {
+  highlightResolverCmd += ["--legacy-languages", legacyCodeHighlightLanguages.toString()]
 }
-
-// The grammars/.stamp marker is written only after every grammar source is fully vendored
-// at postinstall. An explicit opt-in with the grammars missing fails loud with the fix; on
-// by default but missing (a partial/failed download, or a monorepo root opt-out) falls back
-// to a clean no-op build. Gating on the stamp also keeps CMake from being fed missing sources.
-def enableCodeHighlight
-if (!codeHighlightRequested) {
-    enableCodeHighlight = false
-} else if (codeHighlightStamp.exists()) {
-    enableCodeHighlight = true
-} else if (codeHighlightExplicit) {
-    throw new GradleException("[ReactNativeEnrichedMarkdown] code highlighting is enabled but the tree-sitter " +
-        "grammars are not installed. Reinstall to fetch them: `npm rebuild react-native-enriched-markdown`. " +
-        "To disable, set \"enriched-markdown\".enableCodeHighlight = false in your app package.json. " +
-        "Troubleshooting: https://github.com/software-mansion/enriched-markdown/blob/main/docs-md/NATIVE_ASSETS.md")
-} else {
-    enableCodeHighlight = false
+// Run node directly via ProcessBuilder rather than Project.exec {}, which was removed in
+// Gradle 9. Runs at configuration time, before the native build.
+def highlightResolverProc = new ProcessBuilder(highlightResolverCmd).start()
+def highlightResolverOut = highlightResolverProc.inputStream.text
+def highlightResolverErr = highlightResolverProc.errorStream.text
+if (highlightResolverProc.waitFor() != 0) {
+  throw new GradleException(highlightResolverErr.trim())
 }
-
-// Languages: package.json > gradle property (deprecated) > manifest defaults. An explicit
-// empty array disables all languages (codeHighlightActive below); only the default/property
-// paths fall back to the manifest set.
-def codeHighlightLanguagesProp = rootProject.findProperty("enrichedMarkdown.codeHighlightLanguages") ?: findProperty("enrichedMarkdown.codeHighlightLanguages")
-def codeHighlightLanguages
-if (consumerConfig.get("codeHighlightLanguages") instanceof List) {
-    codeHighlightLanguages = consumerConfig.codeHighlightLanguages.collect { it.toString().trim() }.findAll { it }
-    if (codeHighlightLanguagesProp != null) {
-        logger.warn("[ReactNativeEnrichedMarkdown] DEPRECATED: enrichedMarkdown.codeHighlightLanguages gradle property " +
-            "is ignored when \"enriched-markdown\".codeHighlightLanguages is set in your package.json.")
-    }
-} else if (codeHighlightLanguagesProp) {
-    logger.warn("[ReactNativeEnrichedMarkdown] DEPRECATED: enrichedMarkdown.codeHighlightLanguages gradle property " +
-        "will be removed in a future version. Configure via \"enriched-markdown\".codeHighlightLanguages in your package.json instead.")
-    codeHighlightLanguages = codeHighlightLanguagesProp.toString().split(",").collect { it.trim() }.findAll { it }
-} else {
-    codeHighlightLanguages = defaultCodeHighlightLanguages
+if (highlightResolverErr.trim()) {
+  logger.warn(highlightResolverErr.trim())
 }
-def codeHighlightActive = enableCodeHighlight && !codeHighlightLanguages.isEmpty()
+def codeHighlightActive = new groovy.json.JsonSlurper().parseText(highlightResolverOut).enabled
+// The roles the highlighter returns indices into, for the styles that color them.
+def codeHighlightRoles = new groovy.json.JsonSlurper().parse(new File(projectDir, "../src/codeHighlightRoles.json"))
 
 android {
   namespace "com.swmansion.enriched.markdown"
@@ -189,6 +155,7 @@ android {
     buildConfigField "boolean", "ENABLE_MATH", "${enableMath}"
     buildConfigField "boolean", "ENABLE_VIDEO", "${enableVideo}"
     buildConfigField "boolean", "ENABLE_CODE_HIGHLIGHT", "${codeHighlightActive}"
+    buildConfigField "String[]", "CODE_HIGHLIGHT_ROLES", "{${codeHighlightRoles.collect { '"' + it + '"' }.join(', ')}}"
   }
 
   buildFeatures {
@@ -228,58 +195,6 @@ android {
       }
     }
   }
-}
-
-// Code-block syntax highlighting (tree-sitter) native wiring. This module owns
-// no externalNativeBuild block: RN autolinking compiles src/main/jni/CMakeLists.txt
-// as part of the consumer app's native build, so the app -- not this library --
-// owns the CMake arguments. The enable flag + selected grammars therefore reach
-// CMake through a config file written here during configuration (before any
-// native build task runs) and include()d by CMakeLists.txt.
-def highlightConfigDir = new File(projectDir, "build/generated/highlight")
-highlightConfigDir.mkdirs()
-def highlightConfigFile = new File(highlightConfigDir, "highlight-config.cmake")
-if (codeHighlightActive) {
-  def vendorDir = new File(projectDir, "../cpp/highlight/vendor").canonicalPath
-  def committedGenerated = new File(vendorDir, "generated")
-  def generatedDir
-  if (codeHighlightLanguages.toSorted() == defaultCodeHighlightLanguages.toSorted() && committedGenerated.exists()) {
-    // Common case: the committed default-set registry ships in-tree, no codegen.
-    generatedDir = committedGenerated
-  } else {
-    // Custom language set: regenerate the registry from the vendored .scm files into a
-    // per-app dir (generated-<slug>), mirroring iOS. Android rewrites this on every
-    // gradle configure so it never had iOS's persistent clash, but keying per app keeps
-    // the two platforms' artifact layout identical. (highlight-config.cmake itself stays
-    // at the CMakeLists-fixed shared path and is rewritten each configure.)
-    generatedDir = new File(highlightConfigDir, "generated-${consumerAppSlug}")
-    generatedDir.mkdirs()
-    def genScript = [
-      new File(projectDir, "../../../vendor/gen-registry.mjs"),
-      new File(projectDir, "../cpp/highlight/gen-registry.mjs"),
-    ].find { it.exists() }
-    if (genScript == null) {
-      throw new GradleException("enrichedMarkdown.codeHighlightLanguages is customized but vendor/gen-registry.mjs was not found. Use the default language set or build from the monorepo.")
-    }
-    // Run node directly via ProcessBuilder rather than Project.exec {}, which was
-    // removed in Gradle 9. Runs at configuration time (before the native build),
-    // and surfaces gen-registry's own stderr on failure.
-    def genCmd = ["node", genScript.canonicalPath, "--vendor-dir", vendorDir,
-                  "--languages", codeHighlightLanguages.join(","), "--out", generatedDir.canonicalPath]
-    def genProc = new ProcessBuilder(genCmd).redirectErrorStream(true).start()
-    def genOut = genProc.inputStream.text
-    def genExit = genProc.waitFor()
-    if (genExit != 0) {
-      throw new GradleException("[code-highlight] gen-registry.mjs failed (exit ${genExit}):\n${genOut}")
-    }
-  }
-  highlightConfigFile.text = """\
-set(ENRICHED_MARKDOWN_CODE_HIGHLIGHT ON)
-set(ENRICHED_MARKDOWN_HIGHLIGHT_LANGUAGES "${codeHighlightLanguages.join(';')}")
-set(ENRICHED_MARKDOWN_HIGHLIGHT_GENERATED_DIR "${generatedDir.canonicalPath.replace('\\', '/')}")
-"""
-} else {
-  highlightConfigFile.text = "set(ENRICHED_MARKDOWN_CODE_HIGHLIGHT OFF)\n"
 }
 
 repositories {

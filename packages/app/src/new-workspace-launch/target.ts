@@ -19,6 +19,21 @@ export function terminalLaunchTarget(profileId: string): LaunchTarget {
   return { kind: "terminal", profileId };
 }
 
+const TERMINAL_PREFIX = "terminal:";
+
+/** A launch target as one string, for a route parameter or a key. */
+export function formatLaunchTarget(target: LaunchTarget): string {
+  return target.kind === "chat" ? "chat" : `${TERMINAL_PREFIX}${target.profileId}`;
+}
+
+export function parseLaunchTarget(value: string | undefined): LaunchTarget | null {
+  if (value === "chat") {
+    return CHAT_LAUNCH_TARGET;
+  }
+  const profileId = value?.startsWith(TERMINAL_PREFIX) ? value.slice(TERMINAL_PREFIX.length) : "";
+  return profileId ? terminalLaunchTarget(profileId) : null;
+}
+
 /** The selected profile for a terminal target, or null for Chat and blank terminals. */
 export function resolveLaunchProfile(
   target: LaunchTarget,

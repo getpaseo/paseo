@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-context";
 import { ChangesSurface } from "@/git/diff-pane";
-import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
+import { WorkspaceScreenModelProvider } from "@/workspace/context";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { checkoutPrStatusQueryKey, checkoutStatusQueryKey } from "@/git/query-keys";
 import { i18n } from "@/i18n/i18next";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
@@ -53,6 +54,7 @@ afterEach(() => act(() => root?.unmount()));
 
 describe("Changes callout for an unrecognized host", () => {
   it("tells the user to run tea login add", () => {
+    const model = createTestWorkspaceScreenModel(workspaceRef("srv-1", "ws-1"));
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(checkoutStatusQueryKey("srv-1", CWD), {
       cwd: CWD,
@@ -76,9 +78,13 @@ describe("Changes callout for an unrecognized host", () => {
             <QueryClientProvider client={queryClient}>
               <ToastApiProvider api={SILENT_TOASTS}>
                 <PortalProvider>
-                  <DiffDocumentWorkspaceCacheProvider>
-                    <ChangesSurface workspace={workspaceRef("srv-1", "ws-1")} cwd={CWD} />
-                  </DiffDocumentWorkspaceCacheProvider>
+                  <WorkspaceScreenModelProvider model={model}>
+                    <ChangesSurface
+                      workspace={workspaceRef("srv-1", "ws-1")}
+                      tabId="changes-callout"
+                      cwd={CWD}
+                    />
+                  </WorkspaceScreenModelProvider>
                 </PortalProvider>
               </ToastApiProvider>
             </QueryClientProvider>
