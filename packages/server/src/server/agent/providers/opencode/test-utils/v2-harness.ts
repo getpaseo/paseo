@@ -188,6 +188,12 @@ export class V2Harness {
     skill: { list: unexpected },
     // Paseo hosts session MCP servers itself; OpenCode's location-wide MCP is never used.
     mcp: { add: unexpected, list: unexpected },
+    form: {
+      list: async () => ({
+        location: { directory: this.info.location.directory },
+        data: [],
+      }),
+    },
     message: {
       list: async (input) => {
         if (input.cursor && input.order) throw new Error("cursor cannot be combined with order");

@@ -9,7 +9,7 @@ import { OpenCodeV2AgentClient } from "./agent.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import { HttpMcpFixture } from "../test-utils/mcp-fixtures.js";
 import { OpenCodeBridge } from "../bridge.js";
-import { ClientError } from "@opencode/client";
+import { ClientError, type FormInfo, type SessionMessageInfo } from "@opencode/client";
 import { OpenCodeHttpError } from "../http-error.js";
 import type { AgentPermissionResponse } from "../../../agent-sdk-types.js";
 import { answerFromToolPolicy } from "../../../tool-policy.js";
@@ -575,6 +575,252 @@ describe("OpenCode v2 MCP tool identity", () => {
       await bridge.close();
       await mcpServer.close();
       await rm(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("OpenCode v2 global MCP elicitation forms", () => {
+  function form(overrides: Partial<FormInfo> = {}): FormInfo {
+    return {
+      id: "frm_global",
+      sessionID: "global",
+      title: "osmates is requesting input",
+      metadata: { kind: "mcp-elicitation", server: "osmates" },
+      fields: [
+        {
+          key: "choice",
+          title: "Choose",
+          description: "Pick one",
+          type: "string",
+          options: [
+            { value: "yes-id", label: "Yes" },
+            { value: "no-id", label: "No" },
+          ],
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  function toolMessage(status: "running" | "completed", name = "osmates_ask"): SessionMessageInfo {
+    return {
+      id: "answer",
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "test", id: "model" },
+      time: { created: 2 },
+      content: [
+        {
+          type: "tool",
+          id: "call-mcp",
+          name,
+          state:
+            status === "running"
+              ? { status, input: {}, metadata: {} }
+              : { status, input: {}, content: [], metadata: {} },
+          time: { created: 2, ran: 2 },
+        },
+      ],
+    };
+  }
+
+  function globalFormList(forms: FormInfo[]): V2Api["form"]["list"] {
+    return async () => ({ location: { directory: "/tmp/project" }, data: forms });
+  }
+
+  test("surfaces a global form for an agent with a running tool from its server and answers as global", async () => {
+    const harness = new V2Harness();
+    harness.history.push(toolMessage("running"));
+    const locations: Array<string | undefined> = [];
+    harness.api.form.list = async (input) => {
+      locations.push(input?.location?.directory);
+      return { location: { directory: "/tmp/project" }, data: [form()] };
+    };
+    const answers: Parameters<V2Api["session"]["form"]["reply"]>[0][] = [];
+    harness.api.session.form.reply = async (input) => {
+      answers.push(input);
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      expect(locations).toContain("/tmp/project");
+      const [request] = session.getPendingPermissions();
+      expect(request).toMatchObject({
+        id: "frm_global",
+        provider: "opencode",
+        kind: "question",
+        name: "question",
+        title: "osmates is requesting input",
+        input: {
+          questions: [
+            {
+              header: "Choose",
+              question: "Pick one",
+              options: [
+                { value: "yes-id", label: "Yes" },
+                { value: "no-id", label: "No" },
+              ],
+              multiSelect: false,
+              allowOther: false,
+            },
+          ],
+        },
+      });
+      await session.respondToPermission("frm_global", {
+        behavior: "allow",
+        updatedInput: { answers: { Choose: "Yes" } },
+      });
+      expect(answers).toEqual([
+        {
+          sessionID: "global",
+          formID: "frm_global",
+          answer: { choice: "yes-id" },
+        },
+      ]);
+      expect(session.getPendingPermissions()).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each(["no running tool", "a completed tool", "a running tool from another server"])(
+    "ignores a global form with %s",
+    async (scenario) => {
+      const harness = new V2Harness();
+      if (scenario === "a completed tool") harness.history.push(toolMessage("completed"));
+      if (scenario === "a running tool from another server") {
+        harness.history.push(toolMessage("running", "other_ask"));
+      }
+      harness.api.form.list = globalFormList([form()]);
+      const client = new OpenCodeV2AgentClient({
+        logger: createTestLogger(),
+        runtime: harness.runtime,
+      });
+      const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+      try {
+        expect(session.getPendingPermissions()).toEqual([]);
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("ignores a URL-mode global elicitation", async () => {
+    const harness = new V2Harness();
+    harness.history.push(toolMessage("running"));
+    harness.api.form.list = globalFormList([
+      form({
+        fields: [
+          {
+            key: "elicitation",
+            type: "external",
+            url: "https://osmates.com/approval/1",
+          },
+        ],
+      }),
+    ]);
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      expect(session.getPendingPermissions()).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("surfaces a global form created while its tool call runs and cancels it as global", async () => {
+    const harness = new V2Harness();
+    harness.autoComplete = false;
+    harness.history.push(toolMessage("running"));
+    let live: FormInfo[] = [];
+    harness.api.form.list = async () => ({
+      location: { directory: "/tmp/project" },
+      data: live,
+    });
+    const cancels: Parameters<V2Api["session"]["form"]["cancel"]>[0][] = [];
+    harness.api.session.form.cancel = async (input) => {
+      cancels.push(input);
+      live = [];
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      expect(session.getPendingPermissions()).toEqual([]);
+      live = [form()];
+      harness.push({
+        id: "form-created",
+        created: 2,
+        type: "form.created",
+        data: { form: form() },
+      });
+      await expect.poll(() => session.getPendingPermissions()).toHaveLength(1);
+      await session.respondToPermission("frm_global", { behavior: "deny" });
+      expect(cancels).toEqual([{ sessionID: "global", formID: "frm_global" }]);
+      expect(session.getPendingPermissions()).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("clears a pending global form when OpenCode cancels it", async () => {
+    const harness = new V2Harness();
+    harness.history.push(toolMessage("running"));
+    let live: FormInfo[] = [form()];
+    harness.api.form.list = async () => ({
+      location: { directory: "/tmp/project" },
+      data: live,
+    });
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      expect(session.getPendingPermissions()).toHaveLength(1);
+      live = [];
+      harness.push({
+        id: "form-cancelled",
+        created: 3,
+        type: "form.cancelled",
+        data: { id: "frm_global", sessionID: "global" },
+      });
+      await expect.poll(() => session.getPendingPermissions()).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("clears a pending global form when its tool call stops running", async () => {
+    const harness = new V2Harness();
+    harness.autoComplete = false;
+    harness.history.push(toolMessage("running"));
+    harness.api.form.list = globalFormList([form()]);
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      expect(session.getPendingPermissions()).toHaveLength(1);
+      harness.history.splice(0, harness.history.length, toolMessage("completed"));
+      harness.push({
+        id: "form-created-again",
+        created: 4,
+        type: "form.created",
+        data: { form: form() },
+      });
+      await expect.poll(() => session.getPendingPermissions()).toEqual([]);
+    } finally {
+      await session.close();
     }
   });
 });
