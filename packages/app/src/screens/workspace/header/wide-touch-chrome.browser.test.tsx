@@ -16,6 +16,7 @@ import {
   PointerCapabilitiesProvider,
   type PointerCapabilitiesSource,
 } from "@/hooks/pointer-capabilities";
+import { checkoutStatusQueryKey } from "@/git/query-keys";
 import { installTestPlugins, type InstalledTestPlugins } from "@/plugins/testing";
 import {
   ShellLayoutProvider,
@@ -49,6 +50,7 @@ const DUO_INSETS: EdgeInsets = { top: 26, right: 0, bottom: 26, left: 0 };
 const IPAD_INSETS: EdgeInsets = { top: 24, right: 0, bottom: 20, left: 0 };
 const DUO_TOP_BAND = { top: 26, trailingObstruction: { width: 144, height: 56 } };
 const WORKSPACE = workspaceRef("srv-t6", "ws-t6");
+const WORKSPACE_DIRECTORY = "/tmp/paseo-t6";
 const FIELDS: WorkspaceHeaderFields = {
   isLoading: false,
   title: "Fix cursor pagination ordering",
@@ -237,7 +239,7 @@ beforeEach(() => {
               id: WORKSPACE.workspaceId,
               name: "Fix cursor pagination ordering",
               projectId: "proj-1",
-              workspaceDirectory: "/tmp/paseo-t6",
+              workspaceDirectory: WORKSPACE_DIRECTORY,
               scripts: [
                 { name: "dev", command: "npm run dev", type: "service", status: "stopped" },
               ],
@@ -294,6 +296,32 @@ describe("Wide touch top rows and workspace accessory collapse", () => {
     await act(async () => byId("workspace-header-menu-trigger")!.click());
     expect(document.querySelector('[data-testid="workspace-header-menu"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="workspace-header-scripts"]')).not.toBeNull();
+  });
+
+  it("folds scripts but no Git actions into the workspace menu of a dirty checkout", async () => {
+    queryClient.setQueryData(checkoutStatusQueryKey(WORKSPACE.serverId, WORKSPACE_DIRECTORY), {
+      requestId: "status-1",
+      cwd: WORKSPACE_DIRECTORY,
+      isGit: true,
+      isDirty: true,
+      hasRemote: false,
+      repoRoot: WORKSPACE_DIRECTORY,
+      currentBranch: "feat/wide-touch",
+      baseRef: "main",
+      remoteUrl: null,
+      error: null,
+    });
+    renderInShell(
+      makeViewport(669, 951, DUO_INSETS, DUO_TOP_BAND),
+      makeIntent(),
+      TOUCH,
+      HEADER_NODE,
+    );
+    await act(async () => byId("workspace-header-menu-trigger")!.click());
+
+    const menu = page.getByTestId("workspace-header-menu");
+    await expect.element(menu.getByTestId("workspace-header-scripts")).toBeVisible();
+    await expect.element(menu.getByText("Commit")).not.toBeInTheDocument();
   });
 
   it("keeps 32pt accessories inline on iPad landscape (890pt) and portrait (514pt), and folds multi-plugin rows so title keeps >= 140pt", async () => {

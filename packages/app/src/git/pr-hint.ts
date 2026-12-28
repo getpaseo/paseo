@@ -63,7 +63,7 @@ export function selectPrHintFromStatus(
     return null;
   }
 
-  const number = parsePullRequestNumber(status.url);
+  const number = readPullRequestNumber(status);
   if (number === null) {
     return null;
   }

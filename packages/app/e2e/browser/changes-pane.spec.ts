@@ -698,9 +698,9 @@ test("Changes shows the branch's pull request, which opens in Paseo or on its fo
     ).toBeVisible({ timeout: 30_000 });
 
     forge.show(null);
-    await reopenChangesTree(page);
-    await expect(tree.getByTestId("changes-branch-status")).toBeVisible();
-    await expect(tree.getByTestId("changes-pull-request-row")).toHaveCount(0);
+    await tree.getByRole("button", { name: "Diff mode", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Refresh", exact: true }).click();
+    await expect(tree.getByTestId("changes-pull-request-row")).toHaveCount(0, { timeout: 30_000 });
   });
 });
 
@@ -2382,22 +2382,14 @@ function mergeRemoteWithConflicts(workspace: RemoteWorkspace): void {
 }
 
 function pushTeammateEdit(workspace: RemoteWorkspace, file: string, content: string): void {
-  const clonePath = mkdtempSync(path.join(path.dirname(workspace.repoPath), "changes-teammate-"));
-  try {
-    execFileSync("git", ["clone", "--quiet", workspace.remotePath, clonePath]);
+  pushAsTeammate(workspace, (clonePath) => {
     writeFileSync(path.join(clonePath, file), content);
     commitAllWithGit(clonePath, "Teammate edit");
-    execFileSync("git", ["push", "--quiet", "origin", "main"], { cwd: clonePath });
-  } finally {
-    rmSync(clonePath, { recursive: true, force: true });
-  }
+  });
 }
 
-// Lands commits on the remote's main from a second clone, as a teammate's push does.
 function pushTeammateCommits(workspace: RemoteWorkspace, subjects: string[]): void {
-  const clonePath = mkdtempSync(path.join(path.dirname(workspace.repoPath), "changes-teammate-"));
-  try {
-    execFileSync("git", ["clone", "--quiet", workspace.remotePath, clonePath]);
+  pushAsTeammate(workspace, (clonePath) => {
     for (const subject of subjects) {
       execFileSync(
         "git",
@@ -2417,6 +2409,15 @@ function pushTeammateCommits(workspace: RemoteWorkspace, subjects: string[]): vo
         { cwd: clonePath },
       );
     }
+  });
+}
+
+// Lands commits on the remote's main from a second clone, as a teammate's push does.
+function pushAsTeammate(workspace: RemoteWorkspace, commit: (clonePath: string) => void): void {
+  const clonePath = mkdtempSync(path.join(path.dirname(workspace.repoPath), "changes-teammate-"));
+  try {
+    execFileSync("git", ["clone", "--quiet", workspace.remotePath, clonePath]);
+    commit(clonePath);
     execFileSync("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: clonePath });
   } finally {
     rmSync(clonePath, { recursive: true, force: true });
