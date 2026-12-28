@@ -140,9 +140,31 @@ describe("server config", () => {
       "log.file.path",
     ]);
     expect(config.listen).toBe("127.0.0.1:7000");
+    expect(config.configReload?.listenOverrideSource).toBe("PASEO_LISTEN");
     expect(config.trustedProxies).toBe(true);
     expect(config.log?.file?.path).toBe("custom.log");
     expect(config.voiceLlmProvider).toBe("codex");
+  });
+
+  test("resolves listen address and override source with --listen taking precedence over PASEO_LISTEN", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-listen-precedence-"));
+    roots.push(paseoHome);
+
+    const both = loadConfig(paseoHome, {
+      env: { PASEO_LISTEN: "127.0.0.1:7000" },
+      cli: { listen: "127.0.0.1:7001" },
+    });
+    expect(both.listen).toBe("127.0.0.1:7001");
+    expect(both.configReload?.listenOverrideSource).toBe("--listen");
+
+    const envOnly = loadConfig(paseoHome, {
+      env: { PASEO_LISTEN: "127.0.0.1:7000" },
+    });
+    expect(envOnly.listen).toBe("127.0.0.1:7000");
+    expect(envOnly.configReload?.listenOverrideSource).toBe("PASEO_LISTEN");
+
+    const persistedOnly = loadConfig(paseoHome, { env: {} });
+    expect(persistedOnly.configReload?.listenOverrideSource).toBeUndefined();
   });
 
   test.each([

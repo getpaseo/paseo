@@ -117,12 +117,14 @@ const ALL_INLINE_FOOTER_ACTIONS = [
   "sidebar-hosts-trigger",
   "sidebar-schedules",
   "sidebar-archived",
+  "sidebar-plugins",
   "sidebar-help",
   "sidebar-settings",
 ];
+// Two 48pt capsules on 16pt rails consume 28pt overhead plus 40pt per action, so a 200pt sidebar
+// (199pt inner) has 3 slots: Add project, caret, and Settings.
 const NARROW_TOUCH_FOOTER_LINE = [
   "sidebar-add-project",
-  "sidebar-hosts-trigger",
   "sidebar-footer-overflow",
   "sidebar-settings",
 ];
@@ -747,8 +749,10 @@ test.describe("Sidebar footer on a touch screen", () => {
       await openFooterOverflow(page);
       await expectFooterOverflowActions(page, [
         "Usage",
+        "Hosts",
         "Schedules",
         "Archived",
+        "Plugins",
         "Help and support",
       ]);
       await chooseFooterOverflowAction(page, "Help and support");
@@ -777,8 +781,9 @@ test.describe("Sidebar footer on a touch screen", () => {
     });
   });
 
-  test("a wide-enough sidebar keeps all seven actions inline", async ({ page }) => {
-    await seedDockedSidebarWidth(page, 326);
+  test("a wide-enough sidebar keeps all eight actions inline", async ({ page }) => {
+    // Minimum inner width for 8 capsule actions is 32 + 28 + 8 * 40 = 380pt (+1pt divider).
+    await seedDockedSidebarWidth(page, 382);
     await gotoAppShell(page);
     await expectFooterActionsInline(page, ALL_INLINE_FOOTER_ACTIONS);
   });
@@ -857,7 +862,14 @@ test.describe("Phone More sheet and Hosts picker on narrow viewports", () => {
     await openCompactSidebar(page);
     await openPhoneMoreSheet(page);
     await expect(phoneMoreSheet(page)).toBeVisible();
-    const expectedRows = ["Usage", "Archived", "Schedules", "Add project", "Help and support"];
+    const expectedRows = [
+      "Usage",
+      "Archived",
+      "Schedules",
+      "Plugins",
+      "Add project",
+      "Help and support",
+    ];
     await expectPhoneMoreRows(page, expectedRows);
     for (const label of expectedRows) {
       const row = phoneMoreRow(page, label);

@@ -19,7 +19,11 @@ import {
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type { ConnectedHosts } from "../../connected-hosts/index.js";
-import { resolveRequiredProviderModel } from "../mcp-shared.js";
+import {
+  CreateAgentSettingsInputSchema,
+  normalizeSystemPrompt,
+  resolveRequiredProviderModel,
+} from "../mcp-shared.js";
 import {
   selectCompatAgentMcpList,
   selectCompatWorkspaceMcpList,
@@ -27,7 +31,7 @@ import {
   toWorkspaceMcpInspectPayload,
   toWorkspaceMcpListItem,
 } from "../discovery-projections.js";
-import { summarizeAgentActivity } from "../activity-curator.js";
+import { formatRecentAgentActivity, normalizeAgentActivityLimit } from "../activity-curator.js";
 import {
   inheritAgentBackground,
   inheritWorkspaceBackground,
@@ -282,13 +286,7 @@ const remoteCreate = z
     subscribe: z.boolean().optional(),
     background: z.boolean().optional(),
     idempotencyKey: z.string().optional(),
-    settings: z
-      .object({
-        modeId: z.string().optional(),
-        thinkingOptionId: z.string().optional(),
-        features: z.record(z.string(), z.unknown()).optional(),
-      })
-      .optional(),
+    settings: CreateAgentSettingsInputSchema.optional(),
   })
   .strict();
 const result = (structuredContent: unknown): PaseoToolResult => ({
@@ -497,6 +495,7 @@ export function createHostResolver(input: {
                 modeId,
                 thinkingOptionId: parsed.settings?.thinkingOptionId,
                 featureValues: parsed.settings?.features,
+                systemPrompt: normalizeSystemPrompt(parsed.settings?.systemPrompt),
               },
               workspaceId: parsed.workspaceId,
               // Older hosts reject any background with a workspaceId, so a visible create omits it.
@@ -579,19 +578,21 @@ export function createHostResolver(input: {
           },
           async getActivity(args) {
             const requestedId = args.agentId as string;
-            const limit = args.limit as number | undefined;
+            const effectiveLimit = normalizeAgentActivityLimit(args.limit as number | undefined);
             const agent = (await client.fetchAgent(requestedId))?.agent;
             if (!agent) throw new Error(`Agent ${requestedId} not found`);
-            const timeline = await client.fetchAgentTimeline(agent.id, {
-              direction: "tail",
-              limit: limit ?? 0,
+            const history = await client.fetchAllAgentTimeline(agent.id, {
+              maxEntries: effectiveLimit,
+              projection: "projected",
             });
             return result({
               agentId: agent.id,
-              ...summarizeAgentActivity(
-                timeline.entries.map((entry) => entry.item),
-                limit,
-              ),
+              ...formatRecentAgentActivity({
+                items: history.entries.map((entry) => entry.item),
+                hasOlder: history.hasOlder,
+                totalProjected: history.totalCount,
+                limit: effectiveLimit,
+              }),
               currentModeId: agent.currentModeId,
             });
           },

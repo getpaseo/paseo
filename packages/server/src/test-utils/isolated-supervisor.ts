@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createIsolatedTestDaemonEnv } from "./isolated-daemon-env.mjs";
 
 const SERVER_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const SUPERVISOR_ENTRY = path.join(SERVER_ROOT, "scripts/supervisor-entrypoint.ts");
@@ -22,15 +23,16 @@ export function spawnIsolatedSupervisor({
   home: string;
   env?: NodeJS.ProcessEnv;
 }): IsolatedSupervisor {
+  const withoutPaseo = Object.fromEntries(
+    Object.entries(env).filter(([key]) => !key.startsWith("PASEO_")),
+  );
   const supervisor = spawn(
     process.execPath,
     ["--import", "tsx", SUPERVISOR_ENTRY, "--dev", "--no-relay"],
     {
       cwd: SERVER_ROOT,
       env: {
-        ...Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("PASEO_"))),
-        HOME: home,
-        USERPROFILE: home,
+        ...createIsolatedTestDaemonEnv(withoutPaseo, home),
         PASEO_HOME: home,
         PASEO_LISTEN: "127.0.0.1:0",
         PASEO_RELAY_ENABLED: "false",

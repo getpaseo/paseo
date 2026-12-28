@@ -1,12 +1,6 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Keyboard,
-  Text,
-  View,
-  type LayoutChangeEvent,
-  type PressableStateCallbackType,
-} from "react-native";
+import { Keyboard, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile, AgentProfilePicker, AgentProfileSeed } from "@/agent-profiles";
@@ -18,14 +12,17 @@ import { useSelectedModelLabels } from "@/components/model-browser";
 import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
 import { resolveModelTriggerLabels } from "@/composer/agent-controls/layout";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
-import { readMeasuredWidth } from "@/hooks/use-container-width";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import {
   toolbarContentSlot,
   toolbarSlot,
   type ToolbarGlyphs,
 } from "@/components/ui/control-geometry";
 import { getAgentControlHintKey, shortModelLabel } from "./utils";
-import { createWidthMemory, useRememberedWidths } from "@/hooks/use-remembered-widths";
+import { useCombinedMeasuredWidthSelection, useMeasuredWidth } from "@/hooks/use-measured-width";
+import { readCurrentViewportSnapshot } from "@/shell-layout/viewport-context";
+import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
+import { LRUCache } from "@/utils/lru-cache";
 import { useShortcutKeys } from "@/keyboard";
 import { useKeyboardToggle } from "@/hooks/use-keyboard-toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -34,7 +31,126 @@ import { useModelPickerShortcut } from "./control-items";
 import { AgentSettingsDrawer } from "./agent-settings-drawer";
 import type { AgentSheetControls } from "./sheet-home";
 
+export interface CompactModelSheetRenderState {
+  visible: boolean;
+  isMounted: boolean;
+  onClose: () => void;
+  onDismiss: () => void;
+  toggleActionId: string | undefined;
+}
+
+export interface CompactModelSheetShellProps {
+  /** The agent or draft being configured. The sheet and its pages belong to it. */
+  targetKey: string;
+  selectedProvider: string;
+  triggerLabel: string;
+  selectedModelLabel: string;
+  thinkingLabel: string | null;
+  effortKeys: ReturnType<typeof useShortcutKeys>;
+  onOpen?: () => void;
+  onClose?: () => void;
+  disabled?: boolean;
+  serverId?: string | null;
+  glyphs: ToolbarGlyphs;
+  /** False when the toolbar is too narrow for labels: the trigger shows the provider glyph only. */
+  showLabels: boolean;
+  renderSheet: (state: CompactModelSheetRenderState) => ReactNode;
+}
+
+export function selectAvailableModelProviders(
+  providers: ProviderSelectorProvider[],
+  selectedProvider: string,
+  canSwitchProvider: boolean,
+): ProviderSelectorProvider[] {
+  if (canSwitchProvider) return providers;
+  const fixedProvider =
+    providers.find((entry) => entry.id === selectedProvider) ?? providers[0] ?? null;
+  return fixedProvider ? [fixedProvider] : [];
+}
+
+/**
+ * Shared compact model trigger and keyed sheet lifecycle owner. Keeps visibility, dismissal
+ * teardown, keyboard dismissal, and toggle shortcuts in one place while letting callers mount
+ * expensive sheet contents lazily.
+ */
+export function CompactModelSheetShell({
+  targetKey,
+  selectedProvider,
+  triggerLabel,
+  selectedModelLabel,
+  thinkingLabel,
+  effortKeys,
+  onOpen,
+  onClose,
+  disabled = false,
+  serverId = null,
+  glyphs,
+  showLabels,
+  renderSheet,
+}: CompactModelSheetShellProps) {
+  const { t } = useTranslation();
+  const toggleActionId = useModelPickerShortcut(disabled).action?.id;
+  const [isOpen, setIsOpen] = useKeyedState(targetKey, false);
+  const [isSheetMounted, setIsSheetMounted] = useKeyedState(targetKey, false);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  const ModelIcon = useProviderIcon(selectedProvider, serverId);
+  const hasSelectedProvider = selectedProvider.trim().length > 0;
+
+  const open = useCallback(() => {
+    Keyboard.dismiss();
+    setIsSheetMounted(true);
+    setIsOpen(true);
+    onOpen?.();
+  }, [onOpen, setIsOpen, setIsSheetMounted]);
+
+  const close = useCallback(() => {
+    setIsOpen(false);
+    onClose?.();
+  }, [onClose, setIsOpen]);
+
+  const handleDismiss = useCallback(() => {
+    setIsSheetMounted((current) => (isOpenRef.current ? current : false));
+  }, [setIsSheetMounted]);
+
+  const toggle = useCallback(() => {
+    if (isOpen) {
+      close();
+      return;
+    }
+    open();
+  }, [close, isOpen, open]);
+
+  return (
+    <>
+      <ModelSheetTrigger
+        ModelIcon={hasSelectedProvider ? ModelIcon : null}
+        modelLabel={shortModelLabel(triggerLabel)}
+        thinkingLabel={thinkingLabel}
+        glyphs={glyphs}
+        iconOnly={!showLabels && hasSelectedProvider}
+        isOpen={isOpen}
+        disabled={disabled}
+        onPress={toggle}
+        accessibilityLabel={t("modelSelector.selectedModel", {
+          model: selectedModelLabel,
+        })}
+        effortKeys={effortKeys}
+      />
+      {renderSheet({
+        visible: isOpen,
+        isMounted: isSheetMounted || isOpen,
+        onClose: close,
+        onDismiss: handleDismiss,
+        toggleActionId,
+      })}
+    </>
+  );
+}
+
 interface CompactModelSheetProps {
+  /** The agent or draft being configured. The sheet and its pages belong to it. */
+  targetKey: string;
   providers: ProviderSelectorProvider[];
   selectedProvider: string;
   selectedModel: string;
@@ -64,44 +180,8 @@ interface CompactModelSheetProps {
   pluginItems: ReactNode;
 }
 
-// The folded control's full-label widths, and the frame width each set of labels was drawn in.
-const measuredModelTriggers = createWidthMemory<number>();
-
-/**
- * Measures the folded model control and decides which labels it shows; see
- * `resolveModelTriggerLabels`. The full width is keyed by what was measured, so a new label is
- * `measuring` until its own width is known instead of reusing the previous label's.
- */
-function useModelTriggerLabels(input: {
-  modelLabel: string;
-  thinkingLabel: string | null;
-  glyphSize: number;
-}) {
-  const { modelLabel, thinkingLabel, glyphSize } = input;
-  const measuredKey = `${glyphSize}\n${modelLabel}\n${thinkingLabel ?? ""}`;
-  const {
-    box: availableWidth,
-    content: fullWidth,
-    onBoxLayout: onFrameLayout,
-    setContent: setFullWidth,
-  } = useRememberedWidths(measuredModelTriggers, measuredKey);
-
-  const onFullLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const width = readMeasuredWidth(event);
-      if (width !== null) setFullWidth(() => width);
-    },
-    [setFullWidth],
-  );
-
-  const labels = resolveModelTriggerLabels({
-    hasThinking: thinkingLabel !== null,
-    measurements: { availableWidth, fullWidth },
-  });
-  return { labels, measuredKey, onFrameLayout, onFullLayout };
-}
-
 export function CompactModelSheet({
+  targetKey,
   providers,
   selectedProvider,
   selectedModel,
@@ -127,84 +207,91 @@ export function CompactModelSheet({
   controls,
   pluginItems,
 }: CompactModelSheetProps) {
-  const { t } = useTranslation();
-  const toggleActionId = useModelPickerShortcut(disabled).action?.id;
-  const [isOpen, setIsOpen] = useState(false);
-  const availableProviders = useMemo(() => {
-    if (canSwitchProvider) return providers;
-    const fixedProvider =
-      providers.find((entry) => entry.id === selectedProvider) ?? providers[0] ?? null;
-    return fixedProvider ? [fixedProvider] : [];
-  }, [canSwitchProvider, providers, selectedProvider]);
+  const availableProviders = useMemo(
+    () => selectAvailableModelProviders(providers, selectedProvider, canSwitchProvider),
+    [canSwitchProvider, providers, selectedProvider],
+  );
   const labels = useSelectedModelLabels({
     providers: availableProviders,
     selectedProvider,
     selectedModel,
     isLoading,
   });
-  const ModelIcon = useProviderIcon(selectedProvider, serverId);
-  const hasSelectedProvider = selectedProvider.trim().length > 0;
 
-  const open = useCallback(() => {
-    Keyboard.dismiss();
-    setIsOpen(true);
-    onOpen?.();
-  }, [onOpen]);
-
-  const close = useCallback(() => {
-    setIsOpen(false);
-    onClose?.();
-  }, [onClose]);
-
-  const toggle = useCallback(() => {
-    if (isOpen) {
-      close();
-      return;
-    }
-    open();
-  }, [close, isOpen, open]);
+  const renderSheet = useCallback(
+    ({
+      visible,
+      isMounted,
+      onClose: handleClose,
+      onDismiss,
+      toggleActionId,
+    }: CompactModelSheetRenderState) =>
+      isMounted ? (
+        <AgentSettingsDrawer
+          key={targetKey}
+          visible={visible}
+          onClose={handleClose}
+          onDismiss={onDismiss}
+          toggleActionId={toggleActionId}
+          contextBridge={contextBridge}
+          providers={availableProviders}
+          selectedProvider={selectedProvider}
+          selectedModel={selectedModel}
+          selectedModelLabel={labels.selectedModelLabel}
+          canSwitchProvider={canSwitchProvider}
+          serverId={serverId}
+          disabled={disabled}
+          controls={controls}
+          pluginItems={pluginItems}
+          profiles={profiles}
+          onSelect={onSelect}
+          onApplyProfile={onApplyProfile}
+          onEditProfiles={onEditProfiles}
+          onCreateProfile={onCreateProfile}
+          onEditProfile={onEditProfile}
+          onRetryProvider={onRetryProvider}
+          isRetryingProvider={isRetryingProvider}
+        />
+      ) : null,
+    [
+      availableProviders,
+      canSwitchProvider,
+      contextBridge,
+      controls,
+      disabled,
+      isRetryingProvider,
+      labels.selectedModelLabel,
+      onApplyProfile,
+      onCreateProfile,
+      onEditProfile,
+      onEditProfiles,
+      onRetryProvider,
+      onSelect,
+      pluginItems,
+      profiles,
+      selectedModel,
+      selectedProvider,
+      serverId,
+      targetKey,
+    ],
+  );
 
   return (
-    <>
-      <ModelSheetTrigger
-        ModelIcon={hasSelectedProvider ? ModelIcon : null}
-        modelLabel={shortModelLabel(labels.triggerLabel)}
-        thinkingLabel={thinkingLabel}
-        glyphs={glyphs}
-        iconOnly={!showLabels && hasSelectedProvider}
-        isOpen={isOpen}
-        disabled={disabled}
-        onPress={toggle}
-        accessibilityLabel={t("modelSelector.selectedModel", {
-          model: labels.selectedModelLabel,
-        })}
-        effortKeys={effortKeys}
-      />
-
-      <AgentSettingsDrawer
-        visible={isOpen}
-        onClose={close}
-        toggleActionId={toggleActionId}
-        contextBridge={contextBridge}
-        providers={availableProviders}
-        selectedProvider={selectedProvider}
-        selectedModel={selectedModel}
-        selectedModelLabel={labels.selectedModelLabel}
-        canSwitchProvider={canSwitchProvider}
-        serverId={serverId}
-        disabled={disabled}
-        controls={controls}
-        pluginItems={pluginItems}
-        profiles={profiles}
-        onSelect={onSelect}
-        onApplyProfile={onApplyProfile}
-        onEditProfiles={onEditProfiles}
-        onCreateProfile={onCreateProfile}
-        onEditProfile={onEditProfile}
-        onRetryProvider={onRetryProvider}
-        isRetryingProvider={isRetryingProvider}
-      />
-    </>
+    <CompactModelSheetShell
+      targetKey={targetKey}
+      selectedProvider={selectedProvider}
+      triggerLabel={labels.triggerLabel}
+      selectedModelLabel={labels.selectedModelLabel}
+      thinkingLabel={thinkingLabel}
+      effortKeys={effortKeys}
+      onOpen={onOpen}
+      onClose={onClose}
+      disabled={disabled}
+      serverId={serverId}
+      glyphs={glyphs}
+      showLabels={showLabels}
+      renderSheet={renderSheet}
+    />
   );
 }
 
@@ -212,7 +299,7 @@ export function CompactModelSheet({
  * The folded model control in the toolbar: the provider glyph, then the model and thinking
  * labels for as long as they fit.
  */
-interface ModelSheetTriggerProps {
+export interface ModelSheetTriggerProps {
   /** The selected provider's glyph, or null before a provider is selected. */
   ModelIcon: ReturnType<typeof useProviderIcon> | null;
   modelLabel: string;
@@ -226,7 +313,73 @@ interface ModelSheetTriggerProps {
   effortKeys: ReturnType<typeof useShortcutKeys>;
 }
 
-function ModelSheetTrigger({
+const rememberedTriggerFullWidths = new LRUCache<string, number>(128);
+const rememberedTriggerFrameWidths = new LRUCache<string, number>(32);
+const MODEL_TRIGGER_BASE_PADDING = 16;
+const MODEL_TRIGGER_LABEL_GAP = 4;
+const MODEL_TRIGGER_GLYPH_WIDTH = 7.5;
+const MODEL_TRIGGER_TOOLBAR_SIBLINGS_WIDTH = 210;
+const MODEL_TRIGGER_MIN_FRAME_WIDTH = 80;
+
+function estimateModelTriggerFrameWidth(viewportWidth: number): number {
+  const columnWidth = Math.min(viewportWidth, DEFAULT_CONTENT_MAX_WIDTH);
+  return Math.max(
+    MODEL_TRIGGER_MIN_FRAME_WIDTH,
+    columnWidth - MODEL_TRIGGER_TOOLBAR_SIBLINGS_WIDTH,
+  );
+}
+
+function estimateModelTriggerFullWidth(input: {
+  hasIcon: boolean;
+  iconSize: number;
+  modelLabel: string;
+  thinkingLabel: string;
+  fontScale: number;
+}): number {
+  const iconChrome = input.hasIcon ? input.iconSize + 8 : 0;
+  const chars = input.modelLabel.length + input.thinkingLabel.length;
+  return (
+    MODEL_TRIGGER_BASE_PADDING +
+    iconChrome +
+    MODEL_TRIGGER_LABEL_GAP +
+    chars * MODEL_TRIGGER_GLYPH_WIDTH * input.fontScale
+  );
+}
+
+function resolveModelTriggerWidthSeeds(input: {
+  iconOnly: boolean;
+  hasIcon: boolean;
+  iconSize: number;
+  modelLabel: string;
+  thinkingLabel: string | null;
+}): {
+  frameKey: string;
+  initialFrameWidth: number;
+  measurerKey: string | undefined;
+  initialFullWidth: number | null;
+} {
+  const viewport = readCurrentViewportSnapshot();
+  const fontScale = viewport.fontScale || 1;
+  const frameKey = `${Math.round(viewport.width / 16)}:${input.iconOnly ? 1 : 0}`;
+  const initialFrameWidth =
+    rememberedTriggerFrameWidths.peek(frameKey) ?? estimateModelTriggerFrameWidth(viewport.width);
+  if (input.iconOnly || input.thinkingLabel === null) {
+    return { frameKey, initialFrameWidth, measurerKey: undefined, initialFullWidth: null };
+  }
+  const measurerKey = `${Math.round(fontScale * 100)}:${input.hasIcon ? 1 : 0}:${input.iconSize}:${input.modelLabel}\0${input.thinkingLabel}`;
+  const initialFullWidth =
+    rememberedTriggerFullWidths.peek(measurerKey) ??
+    estimateModelTriggerFullWidth({
+      hasIcon: input.hasIcon,
+      iconSize: input.iconSize,
+      modelLabel: input.modelLabel,
+      thinkingLabel: input.thinkingLabel,
+      fontScale,
+    });
+  return { frameKey, initialFrameWidth, measurerKey, initialFullWidth };
+}
+
+export function ModelSheetTrigger({
   ModelIcon,
   modelLabel,
   thinkingLabel,
@@ -250,11 +403,47 @@ function ModelSheetTrigger({
 
   const glyphRole = iconOnly ? "icon" : "label";
   const glyph = glyphs[glyphRole];
-  const triggerLabels = useModelTriggerLabels({
-    modelLabel,
-    thinkingLabel: iconOnly ? null : thinkingLabel,
-    glyphSize: glyph.size,
+  const frameRef = useRef<View>(null);
+  const measurerRef = useRef<View>(null);
+  const { frameKey, initialFrameWidth, measurerKey, initialFullWidth } =
+    resolveModelTriggerWidthSeeds({
+      iconOnly,
+      hasIcon: ModelIcon !== null,
+      iconSize: glyph.size,
+      modelLabel,
+      thinkingLabel,
+    });
+  const rememberFrameWidth = useCallback(
+    (width: number) => {
+      rememberedTriggerFrameWidths.set(frameKey, width);
+    },
+    [frameKey],
+  );
+  const rememberMeasurerWidth = useCallback(
+    (width: number) => {
+      if (measurerKey !== undefined) {
+        rememberedTriggerFullWidths.set(measurerKey, width);
+      }
+    },
+    [measurerKey],
+  );
+  const frame = useMeasuredWidth(frameRef, {
+    initialWidth: initialFrameWidth,
+    onMeasured: rememberFrameWidth,
   });
+  const measurer = useMeasuredWidth(measurerRef, {
+    contentKey: measurerKey,
+    initialWidth: initialFullWidth,
+    onMeasured: rememberMeasurerWidth,
+  });
+  const labels = useCombinedMeasuredWidthSelection(frame, measurer, (availableWidth, fullWidth) =>
+    resolveModelTriggerLabels({
+      hasThinking: !iconOnly && thinkingLabel !== null,
+      availableWidth,
+      fullWidth,
+    }),
+  );
+  const labelWidthScope = `${frameKey}:${labels}`;
   const providerIconColor =
     glyph.tone === "foreground" ? styles.providerIconForeground.color : styles.providerIcon.color;
   const triggerStyle = useCallback(
@@ -269,7 +458,7 @@ function ModelSheetTrigger({
   );
 
   const trigger = (
-    <View style={styles.triggerFrame} onLayout={triggerLabels.onFrameLayout}>
+    <View ref={frameRef} style={styles.triggerFrame} onLayout={frame.onLayout}>
       <ComboboxTrigger
         collapsable={false}
         disabled={disabled}
@@ -290,18 +479,14 @@ function ModelSheetTrigger({
           </ComposerToolbarGlyph>
         ) : null}
         {!iconOnly ? (
-          <View
-            style={[
-              styles.triggerLabels,
-              triggerLabels.labels === "measuring" && styles.triggerLabelsMeasuring,
-            ]}
-          >
+          <View style={styles.triggerLabels}>
             <TailEllipsisText
               text={modelLabel}
               style={styles.triggerText}
+              widthScope={labelWidthScope}
               testID="combined-model-selector-model-label"
             />
-            {thinkingLabel && triggerLabels.labels !== "model" ? (
+            {thinkingLabel && labels !== "model" ? (
               <Text
                 style={styles.triggerThinking}
                 numberOfLines={1}
@@ -315,11 +500,9 @@ function ModelSheetTrigger({
       </ComboboxTrigger>
       {!iconOnly && thinkingLabel ? (
         <View
-          // Keyed by what it measures: a retained node whose size does not change emits no new
-          // layout event, so new labels would never be measured.
-          key={triggerLabels.measuredKey}
+          ref={measurerRef}
           style={[styles.trigger, styles.triggerMeasurer]}
-          onLayout={triggerLabels.onFullLayout}
+          onLayout={measurer.onLayout}
           pointerEvents="none"
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
@@ -396,9 +579,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-  },
-  triggerLabelsMeasuring: {
-    opacity: 0,
   },
   /** The space the trigger may take; the trigger itself stays as wide as its content. */
   triggerFrame: {

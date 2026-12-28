@@ -67,7 +67,21 @@ fn one_package_registers_a_view_and_a_binary_module() {
 
     assert!(call("replayBegin", vec![session("a")]).is_empty());
     assert!(call("replayData", vec![session("a"), bytes(b"\x1b[?1049h")]).is_empty());
-    let replayed = call("replayEnd", vec![session("a")]);
+    let end_module = module.clone();
+    let end_index = index("replayEnd");
+    let (done, finished) = mpsc::channel();
+    queue.post(Box::new(move || {
+        Box::pin(async move {
+            end_module
+                .call_promise(end_index, vec![session("a")])
+                .unwrap()
+                .await
+                .unwrap();
+            done.send(()).unwrap();
+        })
+    }));
+    finished.recv().unwrap();
+    let replayed = mode_changes();
     assert_eq!(replayed.len(), 1);
     assert!(matches!(
         field(&replayed[0], "alternateScreen"),
@@ -104,6 +118,10 @@ fn theme(background: u32) -> Value {
         ("foreground", Value::Number(f64::from(0xff_ffff))),
         ("background", Value::Number(f64::from(background))),
         ("cursor", Value::Number(f64::from(0xff_ffff))),
+        (
+            "selectionBackground",
+            Value::Number(f64::from(0x33ff_ffff_u32)),
+        ),
         (
             "ansi",
             Value::Array((0..16).map(|_| Value::Number(0.0)).collect()),

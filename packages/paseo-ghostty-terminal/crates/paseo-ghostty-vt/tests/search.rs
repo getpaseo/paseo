@@ -12,13 +12,23 @@ fn span(row: u16, start_column: u16, end_column: u16, selected: bool) -> MatchSp
     }
 }
 
-/// Results with the highlights top to bottom.
+/// Results of the whole scrollback, with the highlights top to bottom.
 fn results(terminal: &mut Terminal) -> SearchResults {
+    finish(terminal);
     let mut results = terminal.search().results();
     results
         .viewport
         .sort_by_key(|span| (span.row, span.start_column));
     results
+}
+
+/// Runs the search to its end and returns how many steps that took.
+fn finish(terminal: &mut Terminal) -> usize {
+    let mut steps = 0;
+    while terminal.search().advance() {
+        steps += 1;
+    }
+    steps
 }
 
 fn find(terminal: &mut Terminal, query: &str) -> SearchResults {
@@ -122,4 +132,81 @@ fn reset_drops_the_matches_and_keeps_the_query() {
 
     terminal.write(b"needle again");
     assert_eq!(results(&mut terminal).total, 1);
+}
+
+#[test]
+fn a_restart_searches_the_same_text_afresh() {
+    let mut terminal = terminal(20, 3);
+    terminal.search().restart();
+    assert_eq!(results(&mut terminal), SearchResults::default());
+
+    terminal.write(b"needle needle");
+    find(&mut terminal, "needle");
+    terminal.search().select_older();
+
+    terminal.search().restart();
+    let found = results(&mut terminal);
+    assert_eq!((found.total, found.selected), (2, None));
+    assert_eq!(
+        found.viewport,
+        [span(0, 0, 5, false), span(0, 7, 12, false)]
+    );
+}
+
+#[test]
+fn the_scrollback_is_searched_a_step_at_a_time() {
+    let mut terminal = terminal(20, 3);
+    terminal.write(b"needle\r\n");
+    write_lines(&mut terminal, 5_000);
+    terminal.write(b"\r\nneedle");
+
+    terminal.search().set_query("needle").unwrap();
+    // What is on screen is found at once, the rest as the steps reach it.
+    assert_eq!(terminal.search().results().total, 1);
+    assert!(finish(&mut terminal) > 1);
+    assert_eq!(terminal.search().results().total, 2);
+}
+
+#[test]
+fn the_current_match_can_become_the_selection() {
+    let mut terminal = terminal(20, 3);
+    terminal.write(b"a Needle here");
+    find(&mut terminal, "needle");
+    terminal.search().select_older();
+
+    terminal.search().select_text();
+    assert_eq!(terminal.selection().text().as_deref(), Some("Needle"));
+
+    find(&mut terminal, "nothing");
+    terminal.search().select_text();
+    assert!(!terminal.selection().is_active());
+}
+
+#[test]
+fn output_written_in_place_leaves_the_rows_in_view() {
+    let mut terminal = terminal(20, 3);
+    write_lines(&mut terminal, 10);
+    let shown = screen(&mut terminal);
+    assert_eq!(shown, ["line 7", "line 8", "line 9"]);
+
+    // Output that scrolls nothing leaves the viewport following.
+    terminal.write_in_place(b"!");
+    assert!(terminal.is_at_bottom());
+
+    terminal.write_in_place(b"\r\nnext\r\nlast");
+    assert_eq!(screen(&mut terminal), ["line 7", "line 8", "line 9!"]);
+    assert!(!terminal.is_at_bottom());
+
+    terminal.write_in_place(b"\r\nmore");
+    assert_eq!(screen(&mut terminal), ["line 7", "line 8", "line 9!"]);
+}
+
+#[test]
+fn output_written_in_place_on_the_alternate_screen_follows_the_program() {
+    let mut terminal = terminal(20, 3);
+    write_lines(&mut terminal, 10);
+
+    terminal.write_in_place(b"\x1b[?1049h\x1b[Hfull screen\r\n\r\n\r\nbelow");
+    assert!(terminal.is_at_bottom());
+    assert_eq!(screen(&mut terminal)[2], "below");
 }

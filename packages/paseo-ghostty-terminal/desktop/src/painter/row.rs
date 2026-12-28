@@ -133,6 +133,9 @@ pub struct RowShaper<'a> {
     pub metrics: &'a Metrics,
     pub text_system: &'a WindowTextSystem,
     pub default_background: Rgb,
+    /// Draws every character in this color, whatever its own. Cells are still
+    /// batched by their own, so the glyphs come out where they would without it.
+    pub recolor: Option<Rgb>,
 }
 
 impl RowShaper<'_> {
@@ -167,7 +170,7 @@ impl RowShaper<'_> {
                     layout.sprites.push(Sprite {
                         column: cell.column,
                         shape,
-                        color: text_color,
+                        color: self.recolor.unwrap_or(text_color),
                     });
                 }
                 Content::Text(text) => {
@@ -214,6 +217,7 @@ impl RowShaper<'_> {
         decorations: &mut Vec<Decoration>,
     ) {
         let style = cell.style;
+        let text_color = self.recolor.unwrap_or(text_color);
         let underline = (style.underline != Underline::None).then(|| {
             let color = style.underline_color.unwrap_or(text_color);
             (DecorationKind::Underline(style.underline), color)
@@ -258,7 +262,7 @@ impl RowShaper<'_> {
         let run = TextRun {
             len: text.len(),
             font: self.metrics.font_for(style.bold, style.italic),
-            color: color(style.color),
+            color: color(self.recolor.unwrap_or(style.color)),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -292,7 +296,7 @@ fn push_fill(fills: &mut Vec<Fill>, columns: Range<u16>, color: Rgb) {
 
 /// Extends the decoration of the same kind and color that ends where this one
 /// starts, past any of other kinds.
-fn push_decoration(
+pub fn push_decoration(
     decorations: &mut Vec<Decoration>,
     columns: Range<u16>,
     kind: DecorationKind,

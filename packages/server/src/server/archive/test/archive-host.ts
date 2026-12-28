@@ -161,6 +161,10 @@ export async function archiveHost(
         reads += 1;
         return state.agents.listByWorkspaces(ids, filter);
       },
+      listHeadsByWorkspaces: (ids: Iterable<string>) => {
+        reads += 1;
+        return state.agents.listHeadsByWorkspaces(ids);
+      },
       onRecordChange: state.agents.onRecordChange.bind(state.agents),
     },
   });

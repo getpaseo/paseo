@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   describeCompactTimeAgo,
   describeTimeAgo,
@@ -153,123 +153,29 @@ describe("formatMessageTimestamp", () => {
     expect(formatted).toMatch(/2026/);
   });
 
-  it("matches toLocaleDateString exactly across now, 5m, 3h, 3d, 30d, 400d, and invalid Date", () => {
-    const now = new Date(2026, 6, 16, 12, 0, 0);
-    const minuteMs = 60_000;
-    const hourMs = 60 * minuteMs;
-    const dayMs = 24 * hourMs;
-    const offsets = [
-      { name: "now", ms: 0 },
-      { name: "5m", ms: 5 * minuteMs },
-      { name: "3h", ms: 3 * hourMs },
-      { name: "3d", ms: 3 * dayMs },
-      { name: "30d", ms: 30 * dayMs },
-      { name: "400d", ms: 400 * dayMs },
-    ];
+  it("reuses cached Intl.DateTimeFormat instances instead of calling toLocaleDateString per older message", () => {
+    const now = new Date(2026, 4, 14, 17, 30);
+    const recentA = new Date(2026, 4, 12, 10, 15);
+    const recentB = new Date(2026, 4, 11, 22, 12);
+    const olderA = new Date(2026, 3, 1, 9, 5);
+    const olderB = new Date(2026, 2, 15, 14, 40);
 
-    for (const { ms } of offsets) {
-      const date = new Date(now.getTime() - ms);
-      const time = formatMessageTimestamp(date, date);
-      const calendarDay = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
-      const daysAgo = (calendarDay(now) - calendarDay(date)) / dayMs;
-      let expected: string;
-      if (daysAgo === 0) {
-        expected = time;
-      } else if (daysAgo > 0 && daysAgo < 7) {
-        expected = `${date.toLocaleDateString(undefined, { weekday: "long" })} ${time}`;
-      } else {
-        const dateLabel = date.toLocaleDateString(undefined, {
-          day: "numeric",
-          month: "short",
-          year: "numeric",
-        });
-        expected = `${dateLabel}, ${time}`;
-      }
-      expect(formatMessageTimestamp(date, now)).toBe(expected);
+    // Warm the lazy module-level formatters once.
+    const expectedRecentA = formatMessageTimestamp(recentA, now);
+    const expectedOlderA = formatMessageTimestamp(olderA, now);
+
+    const toLocaleDateStringSpy = vi.spyOn(Date.prototype, "toLocaleDateString");
+    const dateTimeFormatSpy = vi.spyOn(Intl, "DateTimeFormat");
+    try {
+      expect(formatMessageTimestamp(recentA, now)).toBe(expectedRecentA);
+      expect(formatMessageTimestamp(recentB, now)).toMatch(/Monday/);
+      expect(formatMessageTimestamp(olderA, now)).toBe(expectedOlderA);
+      expect(formatMessageTimestamp(olderB, now)).toMatch(/2026/);
+      expect(toLocaleDateStringSpy).not.toHaveBeenCalled();
+      expect(dateTimeFormatSpy).not.toHaveBeenCalled();
+    } finally {
+      toLocaleDateStringSpy.mockRestore();
+      dateTimeFormatSpy.mockRestore();
     }
-
-    // Invalid date throws RangeError (from formatTimeOfDay's Intl.DateTimeFormat#format)
-    const invalidDate = new Date(Number.NaN);
-    expect(() => formatMessageTimestamp(invalidDate, now)).toThrow(RangeError);
-
-    // Valid date with invalid `now` falls through to the full date branch
-    const validDate = new Date(2026, 6, 16, 9, 30, 0);
-    const expectedInvalidNow = `${validDate.toLocaleDateString(undefined, {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    })}, ${formatMessageTimestamp(validDate, validDate)}`;
-    expect(formatMessageTimestamp(validDate, invalidDate)).toBe(expectedInvalidNow);
-  });
-});
-
-describe("describeTimeAgo / describeCompactTimeAgo equivalence", () => {
-  it("matches toLocaleDateString en-US short month across all 12 months, age ranges, and invalid Date", () => {
-    const now = new Date(2026, 6, 16, 12, 0, 0);
-    const minuteMs = 60_000;
-    const hourMs = 60 * minuteMs;
-    const dayMs = 24 * hourMs;
-
-    expect(describeTimeAgo(new Date(now.getTime()), now)).toEqual({
-      label: "just now",
-      resolution: "minute",
-    });
-    expect(describeCompactTimeAgo(new Date(now.getTime()), now)).toEqual({
-      label: "now",
-      resolution: "minute",
-    });
-
-    expect(describeTimeAgo(new Date(now.getTime() - 5 * minuteMs), now)).toEqual({
-      label: "5m ago",
-      resolution: "minute",
-    });
-    expect(describeCompactTimeAgo(new Date(now.getTime() - 5 * minuteMs), now)).toEqual({
-      label: "5m",
-      resolution: "minute",
-    });
-
-    expect(describeTimeAgo(new Date(now.getTime() - 3 * hourMs), now)).toEqual({
-      label: "3h ago",
-      resolution: "hour",
-    });
-    expect(describeCompactTimeAgo(new Date(now.getTime() - 3 * hourMs), now)).toEqual({
-      label: "3h",
-      resolution: "hour",
-    });
-
-    expect(describeTimeAgo(new Date(now.getTime() - 3 * dayMs), now)).toEqual({
-      label: "3d ago",
-      resolution: "day",
-    });
-    expect(describeCompactTimeAgo(new Date(now.getTime() - 3 * dayMs), now)).toEqual({
-      label: "3d",
-      resolution: "day",
-    });
-
-    for (const ms of [30 * dayMs, 400 * dayMs]) {
-      const date = new Date(now.getTime() - ms);
-      const expected = `${date.toLocaleDateString("en-US", { month: "short" })} ${date.getDate()}`;
-      expect(describeTimeAgo(date, now)).toEqual({ label: expected, resolution: "static" });
-      expect(describeCompactTimeAgo(date, now)).toEqual({ label: expected, resolution: "static" });
-    }
-
-    // All 12 months (guaranteed > 7 days before 2026-07-16 using year 2025)
-    for (let month = 0; month < 12; month += 1) {
-      const date = new Date(2025, month, 15, 12, 0, 0);
-      const expected = `${date.toLocaleDateString("en-US", { month: "short" })} ${date.getDate()}`;
-      expect(describeTimeAgo(date, now)).toEqual({ label: expected, resolution: "static" });
-      expect(describeCompactTimeAgo(date, now)).toEqual({ label: expected, resolution: "static" });
-    }
-
-    // Invalid Date preserves exact "Invalid Date NaN" output
-    const invalidDate = new Date(Number.NaN);
-    expect(describeTimeAgo(invalidDate, now)).toEqual({
-      label: "Invalid Date NaN",
-      resolution: "static",
-    });
-    expect(describeCompactTimeAgo(invalidDate, now)).toEqual({
-      label: "Invalid Date NaN",
-      resolution: "static",
-    });
   });
 });

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    font, hsla, px, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Pixels, TextRun,
-    WindowTextSystem,
+    font, hsla, px, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Pixels, ShapedLine,
+    Size, TextRun, WindowTextSystem,
 };
 
 /// The app's default terminal font size.
@@ -88,6 +88,22 @@ impl Metrics {
             font.style = FontStyle::Italic;
         }
         font
+    }
+
+    /// How far down to draw `line` in a row to put it on the row's baseline,
+    /// which a fallback font's own ascent would miss.
+    pub fn baseline_offset(&self, line: &ShapedLine) -> Pixels {
+        self.baseline - baseline(self.line_height, line.ascent, line.descent)
+    }
+
+    /// The columns and rows that fit whole in `size`.
+    pub fn whole_cells(&self, size: Size<Pixels>) -> (u16, u16) {
+        // A box sized to an exact number of cells must not lose one to rounding.
+        let count = |length: Pixels, cell: Pixels| (length / cell + 0.001) as u16;
+        (
+            count(size.width, self.cell_width),
+            count(size.height, self.line_height),
+        )
     }
 
     /// The thickness of a light line, in device pixels.

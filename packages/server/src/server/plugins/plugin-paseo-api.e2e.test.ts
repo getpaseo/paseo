@@ -16,6 +16,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { z } from "zod";
+import { createPaseoClient, type PaseoProviderSubagentEvent } from "@getpaseo/client";
+import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -743,6 +745,114 @@ export default function contribute(server: PluginServerContext) {
   }
 }, 60_000);
 
+test("server.paseo, ctx.paseo and the client SDK see the same provider subagent archive", async () => {
+  const pluginDirectory = await createTempDir("paseo-subagents-plugin-");
+  const workspaceDirectory = await createTempDir("paseo-subagents-workspace-");
+  await writeFile(
+    path.join(pluginDirectory, "paseo-plugin.json"),
+    JSON.stringify({
+      id: "subagents",
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  await writeFile(
+    path.join(pluginDirectory, "index.server.ts"),
+    `import { defineRpc } from "@getpaseo/plugin";
+import { type PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+
+const input = z.object({ agentId: z.string() });
+const follow = defineRpc({ name: "follow", input, output: z.null() });
+const followed = defineRpc({ name: "followed", input: z.object({}), output: z.array(z.unknown()) });
+const archive = defineRpc({ name: "archive", input, output: z.array(z.unknown()) });
+
+export default function contribute(server: PluginServerContext) {
+  const events: unknown[] = [];
+  server.handle(follow, async ({ agentId }) => {
+    const { providerSubagents } = server.paseo.agents.ref(agentId);
+    await providerSubagents.subscribe((event) => events.push(event)).ready;
+    return null;
+  });
+  server.handle(followed, () => events);
+  server.handle(archive, async ({ agentId }, { paseo }) => {
+    const { providerSubagents } = paseo.agents.ref(agentId);
+    const seen: unknown[] = [];
+    let arrived = () => {};
+    const first = new Promise<void>((resolve) => { arrived = resolve; });
+    await providerSubagents.subscribe((event) => {
+      seen.push(event);
+      arrived();
+    }).ready;
+    await providerSubagents.archive();
+    await first;
+    return seen;
+  });
+  return () => undefined;
+}`,
+  );
+
+  // The fake provider never spawns subagents, so the test reports one through its session.
+  const sessions: Array<{ emit: (event: AgentStreamEvent) => void }> = [];
+  const provider = createTestAgentClient("claude", {
+    onSession: (session) => sessions.push(session),
+  });
+  const daemon = await createTestPaseoDaemon({ agentClients: { claude: provider } });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const client = new DaemonClient({ url });
+  const sdk = createPaseoClient({ url });
+
+  try {
+    await client.connect();
+    await sdk.connect();
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(pluginDirectory);
+    const agent = await client.createAgent({
+      config: { provider: "claude", cwd: workspaceDirectory },
+    });
+    await client.sendMessage(agent.id, "spawn a subagent");
+    await client.waitForFinish(agent.id);
+    for (const session of sessions) {
+      session.emit({
+        type: "provider_subagent",
+        provider: "claude",
+        event: {
+          type: "upsert",
+          id: "researcher",
+          status: "completed",
+          timestamp: new Date().toISOString(),
+        },
+      });
+    }
+    const { providerSubagents } = sdk.agents.ref(agent.id);
+    await expect
+      .poll(async () => (await providerSubagents.list()).subagents.map((entry) => entry.id), {
+        timeout: 10_000,
+      })
+      .toEqual(["researcher"]);
+
+    const sdkEvents: PaseoProviderSubagentEvent[] = [];
+    await providerSubagents.subscribe((event) => sdkEvents.push(event)).ready;
+    await client.invokePluginRpc("subagents", "follow", { agentId: agent.id });
+    const callerEvents = await client.invokePluginRpc("subagents", "archive", {
+      agentId: agent.id,
+    });
+
+    const archived = {
+      type: "upsert",
+      subagent: expect.objectContaining({ id: "researcher", archivedAt: expect.any(String) }),
+    };
+    await expect.poll(() => sdkEvents, { timeout: 10_000 }).toEqual([archived]);
+    expect(callerEvents).toEqual(sdkEvents);
+    await expect
+      .poll(() => client.invokePluginRpc("subagents", "followed", {}), { timeout: 10_000 })
+      .toEqual(sdkEvents);
+  } finally {
+    await sdk.close();
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
+
 test("keeps reload and enable responsive while compiling a real plugin", async () => {
   const directory = await createTempDir("paseo-responsive-plugin-");
   const { stdout, stderr } = await promisify(execFile)(
@@ -762,3 +872,233 @@ test("keeps reload and enable responsive while compiling a real plugin", async (
     .parse(JSON.parse(stdout));
   for (const result of results) expect(result.blockingMs).toBeLessThan(20);
 });
+
+/** Plugin source for waiting on an event without polling. */
+const WITHIN_SOURCE = `/** Waits for an event that is already being recorded; a missing one is reported by name. */
+async function within(arrival, name) {
+  let timer;
+  const missing = new Promise((_, fail) => {
+    timer = setTimeout(() => fail(new Error("Never received: " + name)), 15_000);
+  });
+  try {
+    await Promise.race([arrival, missing]);
+  } finally {
+    clearTimeout(timer);
+  }
+}`;
+
+test("a server plugin manages scripts, labels, attention and recovery of a workspace", async () => {
+  const source = `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const run = defineRpc({
+  name: "run",
+  input: z.object({ workspaceId: z.string(), agentId: z.string() }),
+  output: z.json(),
+});
+
+${WITHIN_SOURCE}
+
+export default function contribute(server) {
+  server.handle(run, async ({ workspaceId, agentId }, { paseo }) => {
+    const workspace = paseo.workspaces.ref(workspaceId);
+    const agent = paseo.agents.ref(agentId);
+
+    const summarize = (script) => [script.scriptName, script.lifecycle];
+    const listed = (await workspace.scripts.list()).map(summarize);
+    const started = summarize(await workspace.scripts.start("greet"));
+    const stopped = summarize(await workspace.scripts.stop("greet"));
+
+    const updates = [];
+    let onRemoval;
+    const removal = new Promise((resolve) => {
+      onRemoval = resolve;
+    });
+    const subscription = paseo.workspaces.labels.subscribe((update) => {
+      updates.push(update);
+      if (update.type === "remove") onRemoval();
+    });
+    await subscription.ready;
+    await workspace.setLabel("Urgent", { assigned: true, color: "sky" });
+    await workspace.setLabel("urgent", { assigned: true, color: "red" });
+    const catalog = (await paseo.workspaces.labels.list()).labels;
+    const renamed = await paseo.workspaces.labels.update({
+      name: "Urgent",
+      newName: "Later",
+      color: "amber",
+    });
+    const inspected = await paseo.workspaces.labels.inspectDelete("Later");
+    const deleted = await paseo.workspaces.labels.delete("Later");
+    await within(removal, "the label remove update");
+    await subscription.release();
+
+    await workspace.markUnread();
+    const unread = (await agent.refresh()).agent.requiresAttention;
+    await workspace.clearAttention();
+    const cleared = (await agent.refresh()).agent.requiresAttention;
+
+    await workspace.archive();
+    const archived = (await paseo.workspaces.listArchived({ workspaceId })).workspaces.map(
+      (entry) => entry.workspaceId,
+    );
+    const recovery = await workspace.inspectRecovery();
+    await workspace.restore();
+    const afterRestore = await workspace.inspectRecovery();
+
+    return {
+      scripts: { listed, started, stopped },
+      labels: { catalog, renamed, inspected, deleted, updates },
+      attention: { unread, cleared },
+      recovery: { archived, recovery, afterRestore },
+    };
+  });
+  return () => {};
+}`;
+
+  const directory = await createTempDir("workspace-sdk-directory-");
+  await writeFile(
+    path.join(directory, "paseo.json"),
+    JSON.stringify({
+      scripts: { greet: { command: `node -e "setInterval(() => {}, 1000)"` } },
+    }),
+  );
+  const { client, close } = await installServerPlugin({ id: "workspace-sdk", source });
+  try {
+    const created = await client.createWorkspace({
+      source: { kind: "directory", path: directory },
+    });
+    const workspaceId = created.workspace!.id;
+    const agent = await client.createAgent({ workspaceId, provider: "codex", cwd: directory });
+
+    await expect(
+      client.invokePluginRpc("workspace-sdk", "run", { workspaceId, agentId: agent.id }),
+    ).resolves.toEqual({
+      scripts: {
+        listed: [["greet", "stopped"]],
+        started: ["greet", "running"],
+        stopped: ["greet", "stopped"],
+      },
+      labels: {
+        catalog: [{ name: "Urgent", color: "sky" }],
+        renamed: { label: { name: "Later", color: "amber" }, affectedWorkspaceCount: 1 },
+        inspected: { affectedWorkspaceCount: 1 },
+        deleted: { affectedWorkspaceCount: 1 },
+        updates: [
+          { type: "upsert", label: { name: "Urgent", color: "sky" } },
+          { type: "upsert", label: { name: "Later", color: "amber" }, previousName: "Urgent" },
+          { type: "remove", name: "Later" },
+        ],
+      },
+      attention: { unread: true, cleared: false },
+      recovery: {
+        archived: [workspaceId],
+        recovery: expect.objectContaining({ kind: "recoverable", action: "unarchive" }),
+        afterRestore: expect.objectContaining({
+          kind: "unavailable",
+          reason: "workspace_not_archived",
+        }),
+      },
+    });
+    expect((await client.fetchWorkspaces()).entries.map((entry) => entry.id)).toContain(
+      workspaceId,
+    );
+  } finally {
+    await close();
+  }
+}, 60_000);
+
+test("a server plugin renames a terminal and streams its output until it exits", async () => {
+  // Answers one line of input, then stays alive until it is killed.
+  const program = `process.stdin.once("data", (line) => process.stdout.write("echo:" + String(line).trim()));
+setInterval(() => {}, 1000);`;
+  const source = `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const run = defineRpc({
+  name: "run",
+  input: z.object({ workspaceId: z.string() }),
+  output: z.json(),
+});
+
+${WITHIN_SOURCE}
+
+function follow(terminal, options) {
+  const events = [];
+  const decoder = new TextDecoder();
+  let text = "";
+  let onEcho;
+  let onExit;
+  const echoed = new Promise((resolve) => {
+    onEcho = resolve;
+  });
+  const exited = new Promise((resolve) => {
+    onExit = resolve;
+  });
+  const stream = terminal.subscribe((event) => {
+    events.push(event);
+    if (event.type === "exit") onExit();
+    const bytes = event.type === "replay" ? event.replay.data : event.data;
+    if (!bytes) return;
+    text += decoder.decode(bytes, { stream: true });
+    if (text.includes("echo:hello")) onEcho();
+  }, options);
+  return { events, stream, echoed, exited };
+}
+
+export default function contribute(server) {
+  server.handle(run, async ({ workspaceId }, { paseo }) => {
+    const terminal = await paseo.terminals.create({
+      workspaceId,
+      command: process.execPath,
+      args: ["-e", ${JSON.stringify(program)}],
+    });
+    await terminal.rename("  build  ");
+    const renamed = terminal.current()?.title;
+    const listed = (await terminal.refresh())?.title;
+
+    const live = follow(terminal, { restore: { mode: "live" } });
+    await live.stream.ready;
+    terminal.write("hello\\r");
+    await within(live.echoed, "the live output");
+
+    const restored = follow(terminal);
+    await within(restored.echoed, "the replayed output");
+
+    await terminal.kill();
+    await within(Promise.all([live.exited, restored.exited]), "the terminal exit");
+    await live.stream.release();
+    await restored.stream.release();
+
+    return {
+      titles: { renamed, listed },
+      live: {
+        types: [...new Set(live.events.map((event) => event.type))],
+        keys: [...new Set(live.events.flatMap((event) => Object.keys(event)))].sort(),
+      },
+      restored: {
+        replayed: restored.events.some((event) => event.type === "replay"),
+        last: restored.events.at(-1),
+      },
+    };
+  });
+  return () => {};
+}`;
+
+  const directory = await createTempDir("terminal-sdk-directory-");
+  const { client, close } = await installServerPlugin({ id: "terminal-sdk", source });
+  try {
+    const created = await client.createWorkspace({
+      source: { kind: "directory", path: directory },
+    });
+
+    await expect(
+      client.invokePluginRpc("terminal-sdk", "run", { workspaceId: created.workspace!.id }),
+    ).resolves.toEqual({
+      titles: { renamed: "build", listed: "build" },
+      live: { types: ["output", "exit"], keys: ["data", "type"] },
+      restored: { replayed: true, last: { type: "exit" } },
+    });
+  } finally {
+    await close();
+  }
+}, 60_000);

@@ -1,4 +1,4 @@
-import { whenMatchesPlatform, type DisplayPlatform, type EffectiveKeybinding } from "@/keyboard";
+import { visibleBindingsFor, type DisplayPlatform, type EffectiveKeybinding } from "@/keyboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { chordStringToShortcutKeys } from "@/keyboard/shortcut-string";
 
@@ -140,6 +140,10 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
         actionId: "paseo/workspace.pane.move-tab.down",
         labelKey: "settings.shortcuts.help.moveTabDown",
       },
+      {
+        actionId: "paseo/workspace.pane.maximize.toggle",
+        labelKey: "settings.shortcuts.help.toggleMaximizePane",
+      },
       { actionId: "paseo/workspace.pane.close", labelKey: "settings.shortcuts.help.closePane" },
     ],
   },
@@ -235,21 +239,16 @@ function rowsFor(
   bindings: readonly EffectiveKeybinding[],
   platform: DisplayPlatform,
 ): ShortcutRow[] {
-  const rows: ShortcutRow[] = [];
-  for (const binding of bindings) {
-    if (binding.actionId !== definition.actionId || !whenMatchesPlatform(binding.when, platform)) {
-      continue;
-    }
+  return visibleBindingsFor(bindings, definition.actionId, platform).map((binding, index) => {
     const row: ShortcutRow = {
-      id: rows.length === 0 ? definition.actionId : `${definition.actionId}#${binding.id}`,
+      id: index === 0 ? definition.actionId : `${definition.actionId}#${binding.id}`,
       label: definition.label,
       binding,
       chord: binding.parsedChord.length === 0 ? null : chordStringToShortcutKeys(binding.combo),
     };
     if (definition.note) row.note = definition.note;
-    rows.push(row);
-  }
-  return rows;
+    return row;
+  });
 }
 
 /**

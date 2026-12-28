@@ -4,6 +4,9 @@
 //! The two meet only at a session id, in either order: a view can mount before
 //! its session is created and stays attached across a destroy and create.
 
+mod controller;
+mod input;
+mod menu;
 mod module;
 mod painter;
 mod screen;
@@ -13,6 +16,7 @@ mod view;
 
 use std::sync::{Arc, LazyLock};
 
+use menu::TerminalMenu;
 use module::GhosttyTerminalModule;
 use session::SessionRegistry;
 use view::TerminalView;
@@ -32,4 +36,8 @@ pub fn rn_gpui_register() {
     react_native_gpui::host_component::register_component(paseo_ghostty_terminal_view_component::<
         TerminalView,
     >());
+    react_native_gpui::extensions::register_component_renderer(
+        "PaseoGhosttyTerminalView",
+        Arc::new(TerminalMenu),
+    );
 }

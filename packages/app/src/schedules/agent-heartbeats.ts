@@ -1,7 +1,15 @@
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { i18n } from "@/i18n/i18next";
-import { compareText } from "@/utils/collation";
 import { formatTimeOfDay, localCalendarDaysBetween } from "@/utils/time";
-import type { AggregatedSchedule } from "./aggregated-schedules";
+
+/** Whether a schedule belongs to `agentId` as a live (non-completed) heartbeat pill. */
+export function isVisibleAgentHeartbeat(schedule: ScheduleSummary, agentId: string): boolean {
+  return (
+    schedule.target.type === "agent" &&
+    schedule.target.agentId === agentId &&
+    schedule.status !== "completed"
+  );
+}
 
 const MAX_FORMATTER_CACHE_SIZE = 32;
 
@@ -44,54 +52,67 @@ const DAY_MONTH_OPTIONS: Intl.DateTimeFormatOptions = {
 const weekdayFormatterCache = createLocaleCache<Intl.DateTimeFormat>();
 const dayMonthFormatterCache = createLocaleCache<Intl.DateTimeFormat>();
 
-interface DecoratedSchedule {
-  schedule: AggregatedSchedule;
-  nextRun: number;
-}
-
 /**
- * An agent's heartbeats: the schedules that send it prompts. They are part of how the agent is set
- * up, not work it is doing, so between runs the agent is idle and can be talked to.
+ * An agent's heartbeats within one host's schedules: the schedules that send it prompts. They are
+ * part of how the agent is set up, not work it is doing, so between runs the agent is idle and can
+ * be talked to.
  */
-export function selectAgentHeartbeats(
-  schedules: readonly AggregatedSchedule[],
-  target: { serverId: string; agentId: string },
-): AggregatedSchedule[] {
-  const { serverId, agentId } = target;
-  const matched: AggregatedSchedule[] = [];
-  for (let i = 0; i < schedules.length; i++) {
-    const schedule = schedules[i]!;
-    if (
-      schedule.serverId === serverId &&
-      schedule.target.type === "agent" &&
-      schedule.target.agentId === agentId &&
-      schedule.status !== "completed"
-    ) {
-      matched.push(schedule);
-    }
-  }
-  if (matched.length <= 1) return matched;
-
-  const decorated: DecoratedSchedule[] = Array.from({ length: matched.length }, (_, i) => {
-    const schedule = matched[i]!;
-    return { schedule, nextRun: nextRunTime(schedule) };
-  });
-  decorated.sort(compareDecoratedByNextRun);
-  for (let i = 0; i < decorated.length; i++) {
-    matched[i] = decorated[i]!.schedule;
-  }
-  return matched;
+export function selectAgentHeartbeats<T extends ScheduleSummary>(
+  schedules: readonly T[],
+  agentId: string,
+): T[] {
+  const matching = schedules
+    .filter((schedule) => isVisibleAgentHeartbeat(schedule, agentId))
+    .map((schedule) => ({ schedule, nextRun: nextRunTime(schedule) }));
+  matching.sort((left, right) =>
+    left.nextRun !== right.nextRun
+      ? left.nextRun - right.nextRun
+      : left.schedule.createdAt.localeCompare(right.schedule.createdAt) ||
+        left.schedule.id.localeCompare(right.schedule.id),
+  );
+  return matching.map(({ schedule }) => schedule);
 }
 
-function compareDecoratedByNextRun(left: DecoratedSchedule, right: DecoratedSchedule): number {
-  if (left.nextRun !== right.nextRun) return left.nextRun - right.nextRun;
-  return compareText(left.schedule.createdAt, right.schedule.createdAt);
-}
-
-function nextRunTime(schedule: AggregatedSchedule): number {
+function nextRunTime(schedule: ScheduleSummary): number {
   if (schedule.status !== "active" || !schedule.nextRunAt) return Number.POSITIVE_INFINITY;
   const time = Date.parse(schedule.nextRunAt);
   return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+}
+
+export function isPastHeartbeatRunTime(nextRunAt: string | null, now: Date = new Date()): boolean {
+  if (!nextRunAt) return false;
+  const time = Date.parse(nextRunAt);
+  return !Number.isNaN(time) && time <= now.getTime();
+}
+
+export function visibleHeartbeatNextRunAt(
+  nextRunAt: string | null,
+  options: { hidePast?: boolean; now?: Date } = {},
+): string | null {
+  if (!nextRunAt) return null;
+  if (options.hidePast && isPastHeartbeatRunTime(nextRunAt, options.now)) return null;
+  return nextRunAt;
+}
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Delay in milliseconds until the soonest future run time expires, capped to a 32-bit timer.
+ * Used while offline/stale so an idle pill re-renders once a cached run time passes.
+ */
+export function nextHeartbeatExpiryDelayMs(
+  heartbeats: readonly ScheduleSummary[],
+  now: Date = new Date(),
+): number | null {
+  const nowMs = now.getTime();
+  let soonest: number | null = null;
+  for (const heartbeat of heartbeats) {
+    const time = nextRunTime(heartbeat);
+    if (Number.isFinite(time) && time > nowMs && (soonest === null || time < soonest)) {
+      soonest = time;
+    }
+  }
+  return soonest === null ? null : Math.min(soonest - nowMs + 1, MAX_TIMEOUT_MS);
 }
 
 export interface AgentHeartbeatsSummary {
@@ -104,9 +125,14 @@ export interface AgentHeartbeatsSummary {
 
 /** Expects heartbeats from {@link selectAgentHeartbeats}, which puts the soonest run first. */
 export function summarizeAgentHeartbeats(
-  heartbeats: readonly AggregatedSchedule[],
+  heartbeats: readonly ScheduleSummary[],
+  options: { hidePastNextRun?: boolean; now?: Date } = {},
 ): AgentHeartbeatsSummary {
-  const soonest = heartbeats.find((heartbeat) => Number.isFinite(nextRunTime(heartbeat)));
+  const soonest = heartbeats.find(
+    (heartbeat) =>
+      Number.isFinite(nextRunTime(heartbeat)) &&
+      (!options.hidePastNextRun || !isPastHeartbeatRunTime(heartbeat.nextRunAt, options.now)),
+  );
   return {
     count: heartbeats.length,
     paused: heartbeats.every((heartbeat) => heartbeat.status === "paused"),
