@@ -106,6 +106,11 @@ export function createPluginAgentSnapshot(agent: Agent, workspaceId: string): Pl
     parentAgentId: agent.parentAgentId,
     labels: Object.freeze({ ...agent.labels }),
     metadata: cloneAndFreeze(agent.metadata ?? {}),
+    lastUsage: agent.lastUsage ? Object.freeze({ ...agent.lastUsage }) : null,
+    sessionMetrics: Object.freeze(
+      (agent.sessionMetrics ?? []).map((metric) => Object.freeze({ ...metric })),
+    ),
+    pendingPermissions: cloneAndFreeze(agent.pendingPermissions),
   });
   const byWorkspace = agentSnapshots.get(agent) ?? new Map<string, PluginAgentSnapshot>();
   byWorkspace.set(workspaceId, snapshot);

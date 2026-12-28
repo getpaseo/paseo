@@ -16,7 +16,6 @@ import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
   FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
   type PersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import {
@@ -26,6 +25,8 @@ import {
   type ReconciliationTimer,
   WorkspaceReconciliationService,
 } from "./workspace-reconciliation-service.js";
+import { SqliteWorkspaceRegistry } from "./sqlite-workspace-registry.js";
+import { openTestWorkspaceDatabase } from "./test-utils/workspace-registry.js";
 
 const TIMESTAMP = "2026-07-15T00:00:00.000Z";
 const DEBOUNCE_MS = 10;
@@ -73,7 +74,7 @@ class ObservedProjectRegistry extends FileBackedProjectRegistry {
   }
 }
 
-class ObservedWorkspaceRegistry extends FileBackedWorkspaceRegistry {
+class ObservedWorkspaceRegistry extends SqliteWorkspaceRegistry {
   private nextRead: ReturnType<typeof createGate> | null = null;
   private nextResult: ReturnType<typeof createGate> | null = null;
   private nextError: Error | null = null;
@@ -206,10 +207,11 @@ class ObservedPlacements {
       ? new WorkspaceGitServiceImpl({ logger, paseoHome: this.absolute("paseo-home") })
       : null;
     this.projects = new ObservedProjectRegistry(path.join(this.home, "projects.json"), logger);
-    this.workspaces = new ObservedWorkspaceRegistry(
-      path.join(this.home, "workspaces.json"),
+    this.workspaces = new ObservedWorkspaceRegistry({
+      database: openTestWorkspaceDatabase(),
+      paseoHome: this.home,
       logger,
-    );
+    });
     const watchProjectRoot: ProjectRootWatch = (rootPath, _options, onChange, onError) => {
       if (this.failedWatchRoots.delete(rootPath)) throw new Error("root unavailable");
       const watch = { rootPath, onChange, onError, closed: false };

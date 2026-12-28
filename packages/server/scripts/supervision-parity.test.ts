@@ -3,10 +3,7 @@ import { describe, expect, test } from "vitest";
 
 describe("supervision parity", () => {
   test("has exactly one runtime callsite for runSupervisor", () => {
-    const daemonRunner = readFileSync(
-      new URL("./supervisor-entrypoint.ts", import.meta.url),
-      "utf8",
-    );
+    const daemonRunner = readFileSync(new URL("./supervisor-main.ts", import.meta.url), "utf8");
     const devRunner = readFileSync(new URL("./dev-runner.ts", import.meta.url), "utf8");
 
     const daemonRunnerCalls = (daemonRunner.match(/\brunSupervisor\s*\(/g) ?? []).length;
@@ -16,10 +13,7 @@ describe("supervision parity", () => {
   });
 
   test("supervisor worker implementation is not server/index", () => {
-    const daemonRunner = readFileSync(
-      new URL("./supervisor-entrypoint.ts", import.meta.url),
-      "utf8",
-    );
+    const daemonRunner = readFileSync(new URL("./supervisor-main.ts", import.meta.url), "utf8");
 
     expect(daemonRunner).toContain("daemon-worker");
     expect(daemonRunner).not.toContain("server/server/index.js");

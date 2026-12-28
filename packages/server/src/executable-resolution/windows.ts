@@ -6,6 +6,7 @@ interface WindowsFindExecutableOptions {
   probeExecutable: (executablePath: string, timeoutMs: number) => Promise<boolean>;
   exists: (path: string) => boolean | Promise<boolean>;
   localAppData?: string;
+  fallbackDirs?: readonly string[];
   probeTimeoutMs: number;
 }
 
@@ -60,7 +61,15 @@ async function find(input: string, options: WindowsFindExecutableOptions): Promi
     input,
     options.localAppData ?? process.env.LOCALAPPDATA,
   );
-  return findFirstProbeable(wingetCandidates, options);
+  const wingetMatch = await findFirstProbeable(wingetCandidates, options);
+  if (wingetMatch || !options.fallbackDirs?.length) {
+    return wingetMatch;
+  }
+
+  const fallbackCandidates = options.fallbackDirs.flatMap((dir) =>
+    enumerateLiteralPathCandidates(join(dir, input)),
+  );
+  return findFirstProbeable(fallbackCandidates, options);
 }
 
 async function findFirstProbeable(
