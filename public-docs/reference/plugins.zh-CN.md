@@ -2903,15 +2903,15 @@ export default function contribute(client: PluginClientContext) {
 
 `render` 接收 `PluginCodeBlockRenderInput`：
 
-| 字段                      | 含义                                                                          |
-| ------------------------- | ----------------------------------------------------------------------------- |
-| `code`                    | 两行围栏之间的文本。                                                          |
-| `language`                | 代码块的语言（小写）。一个渲染器可以处理多种语言。                            |
-| `phase`                   | 该代码块仍在写入时为 `"streaming"`，否则为 `"complete"`。                     |
-| `closed`                  | Markdown 中是否有闭合围栏的那一行。                                           |
-| `messagePhase`            | 代码块所在的消息写完且文本全部显示之前为 `"streaming"`，之后为 `"complete"`。 |
-| `context`                 | Markdown 显示在哪里。见下表。                                                 |
-| `theme`、`host`、`layout` | 与 `PluginScreenProps` 相同。                                                 |
+| 字段                      | 含义                                                                              |
+| ------------------------- | --------------------------------------------------------------------------------- |
+| `code`                    | 两行围栏之间的文本。                                                              |
+| `language`                | 代码块的语言（小写）。一个渲染器可以处理多种语言。                                |
+| `phase`                   | 该代码块仍在写入时为 `"streaming"`，否则为 `"complete"`。                         |
+| `closed`                  | Markdown 中是否有闭合围栏的那一行。                                               |
+| `messagePhase`            | 代码块所在的消息写完且文本不再继续出现之前为 `"streaming"`，之后为 `"complete"`。 |
+| `context`                 | Markdown 显示在哪里。见下表。                                                     |
+| `theme`、`host`、`layout` | 与 `PluginScreenProps` 相同。                                                     |
 
 `phase` 和 `closed` 针对单个代码块，`messagePhase` 针对整条消息：
 
@@ -2922,7 +2922,7 @@ export default function contribute(client: PluginClientContext) {
 | 已闭合，消息已写完               | `"complete"`  | `true`   | `"complete"`   |
 | 没有闭合行，消息已写完           | `"complete"`  | `false`  | `"complete"`   |
 
-如果某个操作应当在整条回复之后进行（例如提交表单），请等 `messagePhase` 变为 `"complete"` 再提供它。代码块可能被截断时，先检查 `closed` 再处理。在不流式写入的 Markdown（例如文件预览）中，`messagePhase` 始终为 `"complete"`。
+如果某个操作应当在整条回复之后进行（例如提交表单），请等 `messagePhase` 变为 `"complete"` 再提供它。Paseo 可能会截短很长的消息，此时即使其余内容没有显示，`messagePhase` 也是 `"complete"`。代码块可能被截断时，先检查 `closed` 再处理。在不流式写入的 Markdown（例如文件预览）中，`messagePhase` 始终为 `"complete"`。
 
 `context` 决定你能拿到哪些 ID：
 

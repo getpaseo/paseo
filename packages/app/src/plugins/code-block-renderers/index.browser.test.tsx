@@ -523,6 +523,8 @@ describe("a fence's progress and its message's", () => {
     for (let end = 1; end <= reply.length; end += 5) {
       renderOnHost(reply.slice(0, end), { streaming: true });
     }
+    const settled = { phase: "complete", closed: true, messagePhase: "streaming" };
+    expect(progress(seen)).toEqual({ a: settled, b: settled });
     expect(new Set(seen.map((input) => input.messagePhase))).toEqual(new Set(["streaming"]));
 
     seen.length = 0;

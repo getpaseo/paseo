@@ -566,7 +566,8 @@ export type PluginCodeBlockRenderInput = PluginHostProps &
      */
     closed: boolean;
     /**
-     * `"streaming"` until the message around the block has finished and all its text is shown.
+     * `"streaming"` until the message around the block has finished and its text has stopped
+     * appearing. Paseo can shorten a very long message, and then the rest is not on screen.
      * Always `"complete"` in Markdown that does not stream, such as a file preview.
      */
     messagePhase: "streaming" | "complete";

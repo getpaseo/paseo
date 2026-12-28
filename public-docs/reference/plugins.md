@@ -3501,15 +3501,15 @@ export default function contribute(client: PluginClientContext) {
 
 `render` receives `PluginCodeBlockRenderInput`:
 
-| Field                     | Meaning                                                                                                          |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `code`                    | The text between the fence lines.                                                                                |
-| `language`                | The block's language in lowercase. One renderer can handle several.                                              |
-| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`.                                   |
-| `closed`                  | Whether the Markdown has the line that closes the fence.                                                         |
-| `messagePhase`            | `"streaming"` until the message around the block has finished and all its text is shown, otherwise `"complete"`. |
-| `context`                 | Where the Markdown is shown. See the next table.                                                                 |
-| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                                       |
+| Field                     | Meaning                                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `code`                    | The text between the fence lines.                                                                                         |
+| `language`                | The block's language in lowercase. One renderer can handle several.                                                       |
+| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`.                                            |
+| `closed`                  | Whether the Markdown has the line that closes the fence.                                                                  |
+| `messagePhase`            | `"streaming"` until the message around the block has finished and its text has stopped appearing, otherwise `"complete"`. |
+| `context`                 | Where the Markdown is shown. See the next table.                                                                          |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                                                |
 
 `phase` and `closed` are about one block, and `messagePhase` is about the whole message:
 
@@ -3520,7 +3520,7 @@ export default function contribute(client: PluginClientContext) {
 | Is closed in a finished message                    | `"complete"`  | `true`   | `"complete"`   |
 | Has no closing line in a finished message          | `"complete"`  | `false`  | `"complete"`   |
 
-Wait for `messagePhase` to be `"complete"` before you offer an action that should follow the whole reply, such as sending a form. Check `closed` before you act on a block that may have been cut off. In Markdown that does not stream, such as a file preview, `messagePhase` is always `"complete"`.
+Wait for `messagePhase` to be `"complete"` before you offer an action that should follow the whole reply, such as sending a form. Paseo can shorten a very long message, and `messagePhase` is then `"complete"` without the rest on screen. Check `closed` before you act on a block that may have been cut off. In Markdown that does not stream, such as a file preview, `messagePhase` is always `"complete"`.
 
 `context` decides which IDs you get:
 
