@@ -25,6 +25,7 @@ import { createWorktree, getPaseoWorktreesRoot } from "../utils/worktree.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../utils/path.js";
 import { deriveProjectKey } from "./project-key.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 
 const cleanupPaths: string[] = [];
 
@@ -832,8 +833,9 @@ test("does not mark checkout branch worktrees as eligible for first-agent rename
   expect(await readPaseoWorktreeMetadata(created.worktree.worktreePath)).toMatchObject({
     version: 1,
     baseRefName: "main",
+    baseRef: "refs/heads/main",
   });
-  expect(created.workspace.baseBranch).toBe("main");
+  expect(created.workspace.baseBranch).toBe("refs/heads/main");
   await expect(
     attemptFirstAgentBranchAutoName({
       cwd: created.worktree.worktreePath,
@@ -1109,6 +1111,7 @@ test("passes untrusted: true to worktree.create.after and workspace.create.after
     headRepositorySshUrl: null,
     headRepositoryUrl: "https://github.com/fork-owner/repo.git",
     isCrossRepository: true,
+    headTrust: { trusted: false, headRepository: "fork-owner/repo" },
     checkoutRefs: [{ remoteName: "origin", remoteRef: `refs/pull/${number}/head` }],
   });
 
@@ -1229,7 +1232,8 @@ function createDeps(options?: {
   };
   const workspaceRegistry: WorkspaceRegistry = {
     initialize: async () => {},
-    existsOnDisk: async () => true,
+    hasPersistedState: async () => true,
+    ...workspaceReadsFromListAll,
     listAll: async () => Array.from(workspaces.values()),
     listActive: async () => Array.from(workspaces.values()).filter((record) => !record.archivedAt),
     get: async (workspaceId) => workspaces.get(workspaceId) ?? null,
@@ -1346,6 +1350,7 @@ function createGitHubServiceStub(): ForgeService {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     getCurrentPullRequestStatus: async () => null,
     createPullRequest: async () => ({
@@ -1388,6 +1393,10 @@ function createWorkspaceGitServiceStub(): WorkspaceGitService {
         };
       }
     },
+    getGitSnapshot: async (cwd) => {
+      const { cwd: snapshotCwd, git, forgeWeb } = createWorkspaceGitSnapshot(cwd);
+      return { cwd: snapshotCwd, git, ...(forgeWeb ? { forgeWeb } : {}) };
+    },
     getSnapshot: async (cwd) => createWorkspaceGitSnapshot(cwd),
     resolveForge: async () => null,
     resolveRepoRoot: async (cwd) => {
@@ -1397,7 +1406,6 @@ function createWorkspaceGitServiceStub(): WorkspaceGitService {
         throw new Error("Create worktree requires a git repository");
       }
     },
-    resolveDefaultBranch: async () => "main",
     refresh: async () => {},
     requestWorkingTreeWatch: async (cwd) => ({
       repoRoot: cwd,

@@ -1,4 +1,4 @@
-import { Check } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -18,19 +18,35 @@ export function Checkbox({ checked }: { checked: boolean }) {
   );
 }
 
+/** React Native Web checkboxes need an explicit Space handler when built on Pressable. */
+export function useCheckboxSpaceKey(onToggle: () => void, disabled: boolean) {
+  return useMemo(() => {
+    if (!isWeb || disabled) return {};
+    return {
+      onKeyDown: (event: { key?: string; preventDefault?: () => void }) => {
+        if (event.key === " " || event.key === "Spacebar") {
+          event.preventDefault?.();
+          onToggle();
+        }
+      },
+    };
+  }, [disabled, onToggle]);
+}
+
 interface HoverState {
   hovered?: boolean;
 }
 
 /**
  * A row that toggles a checkbox: the whole row is the hit area, it announces its checked state,
- * and Space toggles it on web. The caller lays out the row and passes what follows the box.
+ * and Space toggles it on web. The caller lays out the row and passes what sits beside the box.
  */
 export function CheckboxRow({
   checked,
   onToggle,
   accessibilityLabel,
   disabled = false,
+  boxPosition = "leading",
   style,
   testID,
   children,
@@ -39,6 +55,8 @@ export function CheckboxRow({
   onToggle: () => void;
   accessibilityLabel: string;
   disabled?: boolean;
+  /** `trailing` in a list whose other rows end in a value instead of a box. */
+  boxPosition?: "leading" | "trailing";
   style?: StyleProp<ViewStyle>;
   testID?: string;
   children: ReactNode;
@@ -48,18 +66,7 @@ export function CheckboxRow({
     ({ hovered }: HoverState) => [style, hovered && !disabled ? styles.hovered : null],
     [disabled, style],
   );
-  const keyProps = useMemo(() => {
-    if (!isWeb || disabled) return {};
-    return {
-      // React Native Web's Pressable activates Space only for role="button", not checkbox.
-      onKeyDown: (event: { key?: string; preventDefault?: () => void }) => {
-        if (event.key === " " || event.key === "Spacebar") {
-          event.preventDefault?.();
-          onToggle();
-        }
-      },
-    };
-  }, [disabled, onToggle]);
+  const keyProps = useCheckboxSpaceKey(onToggle, disabled);
 
   return (
     <PressHighlight
@@ -74,8 +81,9 @@ export function CheckboxRow({
       testID={testID}
       {...keyProps}
     >
-      <Checkbox checked={checked} />
+      {boxPosition === "leading" ? <Checkbox checked={checked} /> : null}
       {children}
+      {boxPosition === "trailing" ? <Checkbox checked={checked} /> : null}
     </PressHighlight>
   );
 }
@@ -87,7 +95,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     borderRadius: theme.borderRadius.sm,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.borderAccent,
     alignItems: "center",
     justifyContent: "center",
   },

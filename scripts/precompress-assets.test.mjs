@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
-import { precompressAssets } from "./precompress-assets.mjs";
+import { parseBrotliQualityEnv, precompressAssets } from "./precompress-assets.mjs";
 
 async function exists(filePath) {
   return stat(filePath).then(
@@ -64,4 +64,13 @@ test("is idempotent and never compresses its own output", async () => {
     assert.equal(await exists(`${file}.gz.gz`), false);
     assert.equal(brotliDecompressSync(await readFile(`${file}.br`)).toString(), body);
   });
+});
+
+test("parseBrotliQualityEnv accepts unset or 0..11 and rejects invalid values", () => {
+  assert.equal(parseBrotliQualityEnv(undefined), undefined);
+  assert.equal(parseBrotliQualityEnv(""), undefined);
+  assert.equal(parseBrotliQualityEnv("1"), 1);
+  assert.equal(parseBrotliQualityEnv("11"), 11);
+  assert.throws(() => parseBrotliQualityEnv("12"), /Invalid PASEO_PRECOMPRESS_BROTLI_QUALITY/);
+  assert.throws(() => parseBrotliQualityEnv("fast"), /Invalid PASEO_PRECOMPRESS_BROTLI_QUALITY/);
 });

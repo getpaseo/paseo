@@ -15,7 +15,7 @@ interface ManifestEntry {
 
 const originalFdroidFlag = process.env.PASEO_FDROID_BUILD;
 
-async function resolveAndroidManifest() {
+async function resolveAndroidMods() {
   const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["android"] });
   await compileModsAsync(exp, {
     projectRoot: __dirname,
@@ -23,7 +23,7 @@ async function resolveAndroidManifest() {
     platforms: ["android"],
     assertMissingModProviders: false,
   });
-  return exp._internal.modResults.android.manifest.manifest;
+  return exp._internal.modResults.android;
 }
 
 interface StyleItem {
@@ -65,7 +65,7 @@ describe("Android app config", () => {
     "%s build installs on devices without a camera",
     async (_build, fdroidFlag) => {
       process.env.PASEO_FDROID_BUILD = fdroidFlag;
-      const manifest = await resolveAndroidManifest();
+      const manifest = (await resolveAndroidMods()).manifest.manifest;
       const permissions = (manifest["uses-permission"] ?? []).map(
         (entry: ManifestEntry) => entry.$["android:name"],
       );
@@ -87,10 +87,29 @@ describe("Android app config", () => {
     const appTheme = await resolveAndroidAppThemeItems();
     expect(appTheme["android:windowBackground"]).toBe("@color/splashscreen_background");
   }, 30_000);
+
+  it.each([
+    ["Google Play", "0"],
+    ["F-Droid", "1"],
+  ])(
+    "%s release enables code and resource shrinking through prebuild",
+    async (_build, fdroidFlag) => {
+      process.env.PASEO_FDROID_BUILD = fdroidFlag;
+      const android = await resolveAndroidMods();
+
+      expect(android.gradleProperties).toEqual(
+        expect.arrayContaining([
+          { type: "property", key: "android.enableMinifyInReleaseBuilds", value: "true" },
+          { type: "property", key: "android.enableShrinkResourcesInReleaseBuilds", value: "true" },
+        ]),
+      );
+    },
+    30_000,
+  );
 });
 
 it("follows system rotation on Android", async () => {
-  const manifest = await resolveAndroidManifest();
+  const manifest = (await resolveAndroidMods()).manifest.manifest;
   const activity = manifest.application[0].activity.find(
     (entry: ManifestEntry) => entry.$["android:name"] === ".MainActivity",
   );
@@ -228,5 +247,364 @@ describe("Android Bold text opt-out", () => {
     const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["android"] });
     // Expo records function plugins by name.
     expect(exp.plugins).toContain("withAndroidIgnoreBoldText");
+  }, 30_000);
+});
+
+describe("app icons", () => {
+  it("copies the iOS Icon Composer bundle during prebuild", async () => {
+    const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
+      await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join, resolve } = await import("node:path");
+    const prevCwd = process.cwd();
+    const root = mkdtempSync(join(tmpdir(), "paseo-ios-icons-"));
+    try {
+      symlinkSync(resolve(__dirname, "assets"), join(root, "assets"));
+      mkdirSync(join(root, "ios/Paseo.xcodeproj"), { recursive: true });
+      mkdirSync(join(root, "ios/Paseo"), { recursive: true });
+      writeFileSync(join(root, "ios/Paseo/AppDelegate.swift"), "import Expo\n");
+      writeFileSync(join(root, "ios/Paseo/Paseo-Bridging-Header.h"), "");
+      writeFileSync(join(root, "ios/Podfile"), "");
+      writeFileSync(join(root, "ios/Podfile.properties.json"), "{}");
+
+      const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["ios"] });
+      expect(exp.ios?.icon).toBe("./assets/images/Paseo.icon");
+      expect(exp.icon).toBe("./assets/images/icon.png");
+      exp.mods = { ios: { dangerous: exp.mods.ios.dangerous } };
+      process.chdir(root);
+      await compileModsAsync(exp, {
+        projectRoot: root,
+        platforms: ["ios"],
+        assertMissingModProviders: false,
+      });
+
+      const copiedBundle = join(root, "ios/Paseo/Paseo.icon");
+      const iconJson = JSON.parse(readFileSync(join(copiedBundle, "icon.json"), "utf8"));
+      const layer = iconJson.groups?.[0]?.layers?.[0]?.["image-name"];
+      expect(layer).toBe("butterfly.svg");
+      expect(existsSync(join(copiedBundle, "Assets", layer))).toBe(true);
+      expect(existsSync(resolve(__dirname, exp.icon as string))).toBe(true);
+    } finally {
+      process.chdir(prevCwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("generates Android adaptive foreground, monochrome, and background icon resources during prebuild", async () => {
+    const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
+      await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join, resolve } = await import("node:path");
+    const prevCwd = process.cwd();
+    const root = mkdtempSync(join(tmpdir(), "paseo-android-icons-"));
+    try {
+      symlinkSync(resolve(__dirname, "assets"), join(root, "assets"));
+      mkdirSync(join(root, "android/app/src/main/res/values"), { recursive: true });
+      mkdirSync(join(root, "android/app/src/main/java/sh/paseo"), { recursive: true });
+      writeFileSync(
+        join(root, "android/app/src/main/res/values/colors.xml"),
+        "<resources></resources>\n",
+      );
+      writeFileSync(join(root, "android/app/proguard-rules.pro"), "");
+      writeFileSync(
+        join(root, "android/app/src/main/java/sh/paseo/MainApplication.kt"),
+        "package sh.paseo\nclass MainApplication\n",
+      );
+
+      const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["android"] });
+      exp.mods = {
+        android: {
+          colors: exp.mods.android.colors,
+          dangerous: exp.mods.android.dangerous,
+        },
+      };
+      process.chdir(root);
+      await compileModsAsync(exp, {
+        projectRoot: root,
+        platforms: ["android"],
+        assertMissingModProviders: false,
+      });
+
+      const resDir = join(root, "android/app/src/main/res");
+      const colorsXml = readFileSync(join(resDir, "values/colors.xml"), "utf8");
+      expect(colorsXml).toContain('<color name="iconBackground">#000000</color>');
+
+      for (const file of ["ic_launcher.xml", "ic_launcher_round.xml"]) {
+        const xml = readFileSync(join(resDir, "mipmap-anydpi-v26", file), "utf8");
+        expect(xml).toContain('<background android:drawable="@color/iconBackground"/>');
+        expect(xml).toContain('<foreground android:drawable="@mipmap/ic_launcher_foreground"/>');
+        expect(xml).toContain('<monochrome android:drawable="@mipmap/ic_launcher_monochrome"/>');
+      }
+
+      expect(existsSync(join(resDir, "mipmap-xxxhdpi/ic_launcher_foreground.webp"))).toBe(true);
+      expect(existsSync(join(resDir, "mipmap-xxxhdpi/ic_launcher_monochrome.webp"))).toBe(true);
+    } finally {
+      process.chdir(prevCwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("declares separate any and maskable PWA icons that exist on disk", async () => {
+    const { existsSync, readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const manifest = JSON.parse(readFileSync(resolve(__dirname, "public/manifest.json"), "utf8"));
+    const purposes = manifest.icons.map((icon: { purpose: string }) => icon.purpose);
+    expect(purposes).toContain("any");
+    expect(purposes).toContain("maskable");
+    expect(purposes).not.toContain("any maskable");
+    for (const icon of manifest.icons) {
+      expect(existsSync(resolve(__dirname, "public", icon.src.replace(/^\//, "")))).toBe(true);
+    }
+  });
+});
+
+describe("F-Droid shared-root Android autolinking", () => {
+  const EXCLUDED_ANDROID_MODULES = [
+    "expo-camera",
+    "expo-notifications",
+    "expo-dev-client",
+    "expo-dev-launcher",
+    "expo-dev-menu",
+    "expo-dev-menu-interface",
+  ];
+
+  const SETTINGS_GRADLE_TEMPLATE = [
+    "plugins {",
+    '  id("com.facebook.react.settings")',
+    '  id("expo-autolinking-settings")',
+    "}",
+    "extensions.configure(com.facebook.react.ReactSettingsExtension) { ex ->",
+    "  ex.autolinkLibrariesFromCommand(expoAutolinking.rnConfigCommand)",
+    "}",
+    "expoAutolinking.useExpoModules()",
+    "",
+  ].join("\n");
+
+  const APP_BUILD_GRADLE_TEMPLATE = [
+    "android {",
+    '    namespace "sh.paseo"',
+    "    defaultConfig {",
+    "        versionCode 21003",
+    "    }",
+    "}",
+    "",
+  ].join("\n");
+
+  afterEach(() => {
+    if (originalFdroidFlag === undefined) {
+      delete process.env.PASEO_FDROID_BUILD;
+    } else {
+      process.env.PASEO_FDROID_BUILD = originalFdroidFlag;
+    }
+  });
+
+  async function createDisposableAppCopy() {
+    const { copyFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } =
+      await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join, resolve } = await import("node:path");
+
+    const workspaceRoot = mkdtempSync(join(tmpdir(), "paseo-fdroid-autolinking-"));
+    const appDir = join(workspaceRoot, "packages/app");
+    const androidDir = join(appDir, "android");
+    mkdirSync(join(androidDir, "app/src/main/res/values"), { recursive: true });
+    mkdirSync(join(androidDir, "app/src/main/java/sh/paseo"), { recursive: true });
+
+    symlinkSync(resolve(__dirname, "../../node_modules"), join(workspaceRoot, "node_modules"));
+    symlinkSync(resolve(__dirname, "node_modules"), join(appDir, "node_modules"));
+    symlinkSync(resolve(__dirname, "modules"), join(appDir, "modules"));
+    symlinkSync(resolve(__dirname, "assets"), join(appDir, "assets"));
+    symlinkSync(resolve(__dirname, "plugins"), join(appDir, "plugins"));
+    symlinkSync(resolve(__dirname, "app.config.js"), join(appDir, "app.config.js"));
+    symlinkSync(
+      resolve(__dirname, "native-release-version.js"),
+      join(appDir, "native-release-version.js"),
+    );
+    copyFileSync(resolve(__dirname, "package.json"), join(appDir, "package.json"));
+    writeFileSync(join(androidDir, "settings.gradle"), SETTINGS_GRADLE_TEMPLATE);
+    writeFileSync(join(androidDir, "app/build.gradle"), APP_BUILD_GRADLE_TEMPLATE);
+    writeFileSync(join(androidDir, "app/proguard-rules.pro"), "");
+    writeFileSync(
+      join(androidDir, "app/src/main/res/values/colors.xml"),
+      "<resources></resources>\n",
+    );
+    writeFileSync(
+      join(androidDir, "app/src/main/java/sh/paseo/MainApplication.kt"),
+      "package sh.paseo\nclass MainApplication\n",
+    );
+
+    return { workspaceRoot, appDir, androidDir };
+  }
+
+  async function runPrebuildAndroidAutolinkingMods(appDir: string, fdroidFlag: string | undefined) {
+    const { execFileSync } = await import("node:child_process");
+    const env = { ...process.env };
+    if (fdroidFlag === undefined) {
+      delete env.PASEO_FDROID_BUILD;
+    } else {
+      env.PASEO_FDROID_BUILD = fdroidFlag;
+    }
+
+    const script = `
+      const { createRequire } = require("node:module");
+      const requireFromExpo = createRequire(require.resolve("expo/package.json"));
+      const requireFromExpoCli = createRequire(requireFromExpo.resolve("@expo/cli/package.json"));
+      const { getPrebuildConfigAsync } = requireFromExpoCli("@expo/prebuild-config");
+      const { compileModsAsync } = requireFromExpoCli("@expo/config-plugins/build/plugins/mod-compiler.js");
+      (async () => {
+        const { exp } = await getPrebuildConfigAsync(process.argv[1], { platforms: ["android"] });
+        exp.mods = {
+          android: {
+            dangerous: exp.mods.android.dangerous,
+            settingsGradle: exp.mods.android.settingsGradle,
+            appBuildGradle: exp.mods.android.appBuildGradle,
+          },
+        };
+        await compileModsAsync(exp, {
+          projectRoot: process.argv[1],
+          platforms: ["android"],
+          assertMissingModProviders: false,
+        });
+      })().catch((err) => {
+        console.error(err);
+        process.exit(1);
+      });
+    `;
+
+    execFileSync(process.execPath, ["-e", script, appDir], {
+      cwd: appDir,
+      env,
+      stdio: "pipe",
+    });
+  }
+
+  async function resolveAndroidAutolinking(androidDir: string) {
+    const { execFileSync } = await import("node:child_process");
+    const stdout = execFileSync(
+      process.execPath,
+      [
+        "--no-warnings",
+        "--eval",
+        'require("expo/bin/autolinking")',
+        "expo-modules-autolinking",
+        "resolve",
+        "--platform",
+        "android",
+        "--json",
+      ],
+      { cwd: androidDir, encoding: "utf8" },
+    );
+    return JSON.parse(stdout) as {
+      modules: Array<{ packageName: string }>;
+      configuration?: { buildFromSource?: string[] };
+    };
+  }
+
+  it("uses packages/app as the shared Expo autolinking root with local modules, exclusions, source builds, and release gradle policy", async () => {
+    const { existsSync, readdirSync, readFileSync, rmSync } = await import("node:fs");
+    const { join, resolve } = await import("node:path");
+    const { workspaceRoot, appDir, androidDir } = await createDisposableAppCopy();
+
+    try {
+      const localModuleNames = readdirSync(resolve(__dirname, "modules"), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+      expect(localModuleNames.length).toBeGreaterThan(0);
+
+      const normalResolved = await resolveAndroidAutolinking(androidDir);
+      const expectedFdroidModules = normalResolved.modules
+        .map((m) => m.packageName)
+        .filter((name) => !EXCLUDED_ANDROID_MODULES.includes(name))
+        .sort();
+
+      await runPrebuildAndroidAutolinkingMods(appDir, "1");
+
+      expect(existsSync(join(androidDir, "fdroid-autolinking"))).toBe(false);
+      expect(readFileSync(join(androidDir, "settings.gradle"), "utf8")).toBe(
+        SETTINGS_GRADLE_TEMPLATE,
+      );
+
+      const fdroidPkg = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
+      expect(fdroidPkg.expo?.autolinking?.android).toEqual({
+        buildFromSource: [".*"],
+        exclude: EXCLUDED_ANDROID_MODULES,
+      });
+      expect(fdroidPkg.expo?.autolinking?.nativeModulesDir).toBeUndefined();
+      expect(fdroidPkg.expo?.autolinking?.android?.nativeModulesDir).toBeUndefined();
+
+      const appBuildGradle = readFileSync(join(androidDir, "app/build.gradle"), "utf8");
+      expect(appBuildGradle).toContain("includeInApk = false");
+      expect(appBuildGradle).toContain("includeInBundle = false");
+      expect(appBuildGradle).toContain("// Paseo F-Droid single-ABI version codes");
+
+      const fdroidResolved = await resolveAndroidAutolinking(androidDir);
+      const fdroidModuleNames = fdroidResolved.modules.map((m) => m.packageName).sort();
+      expect(fdroidModuleNames).toEqual(expectedFdroidModules);
+      for (const localModule of localModuleNames) {
+        expect(fdroidModuleNames).toContain(localModule);
+      }
+      for (const excluded of EXCLUDED_ANDROID_MODULES) {
+        expect(fdroidModuleNames).not.toContain(excluded);
+      }
+      expect(fdroidResolved.configuration?.buildFromSource).toEqual([".*"]);
+
+      // Repeated F-Droid prebuild stays identical.
+      const pkgAfterFirst = readFileSync(join(appDir, "package.json"), "utf8");
+      const gradleAfterFirst = readFileSync(join(androidDir, "app/build.gradle"), "utf8");
+      await runPrebuildAndroidAutolinkingMods(appDir, "1");
+      expect(readFileSync(join(appDir, "package.json"), "utf8")).toBe(pkgAfterFirst);
+      expect(readFileSync(join(androidDir, "app/build.gradle"), "utf8")).toBe(gradleAfterFirst);
+    } finally {
+      rmSync(workspaceRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("leaves the manifest and any pre-existing autolinking settings untouched on normal Android builds", async () => {
+    const { readFileSync, rmSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { workspaceRoot, appDir, androidDir } = await createDisposableAppCopy();
+
+    try {
+      const originalPackageJson = readFileSync(join(appDir, "package.json"), "utf8");
+      const baselineNormal = await resolveAndroidAutolinking(androidDir);
+      expect(baselineNormal.configuration?.buildFromSource).toBeUndefined();
+      expect(baselineNormal.modules.map((m) => m.packageName)).toEqual(
+        expect.arrayContaining(["expo-camera", "expo-notifications"]),
+      );
+
+      // Clean normal prebuild leaves package.json and settings.gradle untouched and omits F-Droid Gradle policy.
+      await runPrebuildAndroidAutolinkingMods(appDir, "0");
+      expect(readFileSync(join(appDir, "package.json"), "utf8")).toBe(originalPackageJson);
+      expect(readFileSync(join(androidDir, "settings.gradle"), "utf8")).toBe(
+        SETTINGS_GRADLE_TEMPLATE,
+      );
+      const normalAppBuildGradle = readFileSync(join(androidDir, "app/build.gradle"), "utf8");
+      expect(normalAppBuildGradle).not.toContain("dependenciesInfo");
+      expect(normalAppBuildGradle).not.toContain("// Paseo F-Droid single-ABI version codes");
+
+      const afterNormal = await resolveAndroidAutolinking(androidDir);
+      expect(afterNormal.modules.map((m) => m.packageName).sort()).toEqual(
+        baselineNormal.modules.map((m) => m.packageName).sort(),
+      );
+      expect(afterNormal.configuration?.buildFromSource).toBeUndefined();
+
+      // Pre-existing autolinking settings (including buildFromSource or exclude) survive untouched.
+      const customPkg = JSON.parse(originalPackageJson);
+      customPkg.expo.autolinking = {
+        android: {
+          searchPaths: ["../../node_modules"],
+          buildFromSource: [".*"],
+          exclude: ["expo-camera", "custom-excluded-module"],
+        },
+      };
+      const customRaw = `${JSON.stringify(customPkg, null, 2)}\n`;
+      writeFileSync(join(appDir, "package.json"), customRaw);
+
+      await runPrebuildAndroidAutolinkingMods(appDir, undefined);
+      expect(readFileSync(join(appDir, "package.json"), "utf8")).toBe(customRaw);
+    } finally {
+      rmSync(workspaceRoot, { recursive: true, force: true });
+    }
   }, 30_000);
 });

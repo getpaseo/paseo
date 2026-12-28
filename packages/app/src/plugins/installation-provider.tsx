@@ -10,6 +10,10 @@ import {
   type PluginClientStateSource,
 } from "@getpaseo/plugin/client/host";
 import React, { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
+import {
+  MarkdownOccurrenceContext,
+  useMarkdownOccurrenceContext,
+} from "@/components/markdown/occurrence-context";
 import { createPluginClientStateSource } from "./client-state/source";
 import { pluginComposersSource } from "./composer-items/source";
 import type { InstalledPlugin } from "./types";
@@ -57,6 +61,26 @@ function PluginHandleSources({
  * and the state the plugin state hooks read. That state is scoped to the installation's host
  * unless the surface passes its own, as a sidebar view does to span every connected host.
  */
+function PluginRuntimeProviders({
+  plugin,
+  state,
+  children,
+}: {
+  plugin: InstalledPlugin;
+  state: PluginClientStateSource;
+  children: ReactNode;
+}) {
+  return (
+    <PluginRpcProvider invoke={plugin.invoke} subscribe={plugin.subscribe}>
+      <PluginTranslationProvider runtime={plugin.i18n}>
+        <PluginHandleSources plugin={plugin}>
+          <PluginClientStateProvider source={state}>{children}</PluginClientStateProvider>
+        </PluginHandleSources>
+      </PluginTranslationProvider>
+    </PluginRpcProvider>
+  );
+}
+
 export function PluginInstallationProvider({
   plugin,
   state: surfaceState,
@@ -70,19 +94,25 @@ export function PluginInstallationProvider({
     () => surfaceState ?? createPluginClientStateSource(plugin.serverId),
     [plugin.serverId, surfaceState],
   );
+  const outerOccurrence = useMarkdownOccurrenceContext();
+  const occurrenceContext = useMemo(
+    () =>
+      outerOccurrence.occurrenceKey
+        ? outerOccurrence
+        : { occurrenceKey: `plugin:${plugin.serverId}:${plugin.id}`, ephemeral: true },
+    [outerOccurrence, plugin.id, plugin.serverId],
+  );
   return (
     <PluginInstallationServerIdContext.Provider value={plugin.serverId}>
-      <QueryClientProvider client={plugin.queryClient}>
-        <PaseoApiProvider paseo={getPluginClientApi(plugin).paseo}>
-          <PluginRpcProvider invoke={plugin.invoke} subscribe={plugin.subscribe}>
-            <PluginTranslationProvider runtime={plugin.i18n}>
-              <PluginHandleSources plugin={plugin}>
-                <PluginClientStateProvider source={state}>{children}</PluginClientStateProvider>
-              </PluginHandleSources>
-            </PluginTranslationProvider>
-          </PluginRpcProvider>
-        </PaseoApiProvider>
-      </QueryClientProvider>
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <QueryClientProvider client={plugin.queryClient}>
+          <PaseoApiProvider paseo={getPluginClientApi(plugin).paseo}>
+            <PluginRuntimeProviders plugin={plugin} state={state}>
+              {children}
+            </PluginRuntimeProviders>
+          </PaseoApiProvider>
+        </QueryClientProvider>
+      </MarkdownOccurrenceContext.Provider>
     </PluginInstallationServerIdContext.Provider>
   );
 }

@@ -1,6 +1,6 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { withAppBuildGradle, withDangerousMod, withSettingsGradle } = require("expo/config-plugins");
+const { withAppBuildGradle, withDangerousMod } = require("expo/config-plugins");
 const { FDROID_ABI_VERSION_CODE_SUFFIXES } = require("../native-release-version");
 
 const EXCLUDED_ANDROID_MODULES = [
@@ -38,6 +38,11 @@ if (paseoArchitectures.size() == 1) {
 }
 `;
 
+function mergeUniqueStrings(existing, additions) {
+  const base = Array.isArray(existing) ? existing.filter((item) => typeof item === "string") : [];
+  return [...base, ...additions.filter((item) => !base.includes(item))];
+}
+
 function configureFdroidAppBuildGradle(contents) {
   let configuredContents = contents;
 
@@ -60,16 +65,20 @@ function configureFdroidAppBuildGradle(contents) {
   return configuredContents;
 }
 
+// Expo autolinking reads Android buildFromSource only from package.json at the app root.
+// Write F-Droid settings into the build copy's packages/app/package.json so both builds
+// keep packages/app as the single Expo root and discover ./modules without a separate root.
 function withFdroidAutolinking(config) {
   config = withDangerousMod(config, [
     "android",
     async (modConfig) => {
       const packageJsonPath = path.join(modConfig.modRequest.projectRoot, "package.json");
-      const packageJson = JSON.parse(await fs.readFile(packageJsonPath, "utf8"));
+      const raw = await fs.readFile(packageJsonPath, "utf8");
+      const packageJson = JSON.parse(raw);
       const expo = packageJson.expo ?? {};
       const autolinking = expo.autolinking ?? {};
       const android = autolinking.android ?? {};
-      const fdroidPackageJson = {
+      const updated = {
         ...packageJson,
         expo: {
           ...expo,
@@ -77,41 +86,21 @@ function withFdroidAutolinking(config) {
             ...autolinking,
             android: {
               ...android,
-              buildFromSource: [".*"],
-              exclude: EXCLUDED_ANDROID_MODULES,
+              buildFromSource: mergeUniqueStrings(android.buildFromSource, [".*"]),
+              exclude: mergeUniqueStrings(android.exclude, EXCLUDED_ANDROID_MODULES),
             },
           },
         },
       };
-      const overlayRoot = path.join(modConfig.modRequest.platformProjectRoot, "fdroid-autolinking");
+      const nextRaw = `${JSON.stringify(updated, null, 2)}\n`;
 
-      await fs.mkdir(overlayRoot, { recursive: true });
-      await fs.writeFile(
-        path.join(overlayRoot, "package.json"),
-        `${JSON.stringify(fdroidPackageJson, null, 2)}\n`,
-      );
+      if (nextRaw !== raw) {
+        await fs.writeFile(packageJsonPath, nextRaw);
+      }
+
       return modConfig;
     },
   ]);
-
-  config = withSettingsGradle(config, (modConfig) => {
-    const fdroidProjectRoot =
-      'expoAutolinking.projectRoot = new File(rootDir, "fdroid-autolinking")';
-    if (modConfig.modResults.contents.includes(fdroidProjectRoot)) {
-      return modConfig;
-    }
-
-    const useExpoModules = "expoAutolinking.useExpoModules()";
-    if (!modConfig.modResults.contents.includes(useExpoModules)) {
-      throw new Error("Could not configure F-Droid Expo autolinking in settings.gradle");
-    }
-
-    modConfig.modResults.contents = modConfig.modResults.contents.replace(
-      useExpoModules,
-      `${fdroidProjectRoot}\n${useExpoModules}`,
-    );
-    return modConfig;
-  });
 
   return withAppBuildGradle(config, (modConfig) => {
     modConfig.modResults.contents = configureFdroidAppBuildGradle(modConfig.modResults.contents);

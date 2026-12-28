@@ -1,6 +1,6 @@
 {
   "id": "workspace-layout",
   "requirements": {
-    "paseo": ">=0.18.3"
+    "paseo": ">=0.19.0"
   }
 }

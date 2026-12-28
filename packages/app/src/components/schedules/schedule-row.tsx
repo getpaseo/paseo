@@ -1,4 +1,9 @@
-import { MoreVertical, Pause, Pencil, Play, RotateCw, Trash2 } from "lucide-react-native";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import Pause from "lucide-react-native/icons/pause";
+import Pencil from "lucide-react-native/icons/pencil";
+import Play from "lucide-react-native/icons/play";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Trash2 from "lucide-react-native/icons/trash";
 import { useCallback, useState, type ReactElement } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -11,6 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useProviderIcon } from "@/components/provider-icons";
+import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { isNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
@@ -137,7 +143,7 @@ function ScheduleMeta({
   const lastRunAgo = useTimeAgo(schedule.lastRunAt ? new Date(schedule.lastRunAt) : null);
   const meta = buildMeta({ schedule, state, createdAgo, lastRunAgo, serverName, singleHost });
   return (
-    <Text style={settingsStyles.rowHint} numberOfLines={1}>
+    <Text style={styles.meta} numberOfLines={1}>
       {meta}
     </Text>
   );
@@ -196,7 +202,6 @@ export function ScheduleRow({
 
   const rowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
-      settingsStyles.row,
       styles.row,
       !isFirst && settingsStyles.rowBorder,
       isHovered && !isCompact && styles.rowHovered,
@@ -223,7 +228,7 @@ export function ScheduleRow({
             <ProviderGlyph provider={provider} serverId={serverId} />
           </View>
           <View style={styles.textGroup}>
-            <Text style={settingsStyles.rowTitle} numberOfLines={1}>
+            <Text style={styles.title} numberOfLines={1}>
               {title}
             </Text>
             <Text style={styles.target} numberOfLines={1}>
@@ -406,7 +411,17 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
   },
   row: {
+    ...createCardRowGeometry(theme),
     gap: theme.spacing[3],
+  },
+  title: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
+  meta: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginTop: theme.spacing[1],
   },
   rowHovered: {
     backgroundColor: theme.colors.surface2,

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { PaseoToolDefinition, PaseoToolResult } from "./types.js";
+import type { PaseoToolDefinition, PaseoToolOutputSchema, PaseoToolResult } from "./types.js";
 
 const EMPTY_OBJECT_JSON_SCHEMA: Record<string, unknown> = {
   type: "object",
@@ -13,7 +13,7 @@ function formatStructuredContentForModel(structuredContent: unknown): string {
     typeof structuredContent !== "object" ||
     Array.isArray(structuredContent)
   ) {
-    return JSON.stringify(structuredContent, null, 2);
+    return JSON.stringify(structuredContent);
   }
 
   const record = structuredContent as Record<string, unknown>;
@@ -23,19 +23,9 @@ function formatStructuredContentForModel(structuredContent: unknown): string {
       continue;
     }
     summary.push(`${key}_count=${value.length}`);
-    const ids = value
-      .map((item) =>
-        item && typeof item === "object" && !Array.isArray(item)
-          ? (item as Record<string, unknown>).id
-          : null,
-      )
-      .filter((id): id is string => typeof id === "string" && id.length > 0);
-    if (ids.length === value.length && ids.length > 0) {
-      summary.push(`${key}_ids=${ids.join(",")}`);
-    }
   }
 
-  const json = JSON.stringify(structuredContent, null, 2);
+  const json = JSON.stringify(structuredContent);
   return summary.length > 0 ? `${summary.join("\n")}\n\n${json}` : json;
 }
 
@@ -70,4 +60,23 @@ export function serializePaseoToolInputParameters(
     type: "object",
     ...z.toJSONSchema(schema, { target: "draft-2020-12", io: "input" }),
   };
+}
+
+export function toPaseoToolOutputZodSchema(
+  outputSchema: PaseoToolOutputSchema,
+): z.ZodType<Record<string, unknown>> {
+  return outputSchema instanceof z.ZodType ? outputSchema : z.object(outputSchema);
+}
+
+export function serializePaseoToolOutputSchema(
+  tool: Pick<PaseoToolDefinition, "outputSchema">,
+): Record<string, unknown> | undefined {
+  if (tool.outputSchema === undefined) {
+    return undefined;
+  }
+  const json = z.toJSONSchema(toPaseoToolOutputZodSchema(tool.outputSchema), {
+    target: "draft-2020-12",
+    io: "output",
+  });
+  return json.type === undefined ? { type: "object", ...json } : json;
 }

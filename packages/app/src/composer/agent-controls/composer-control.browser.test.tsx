@@ -1,15 +1,21 @@
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Scan } from "lucide-react-native";
+import { cleanup, fireEvent, render as renderInDom, screen, waitFor } from "@testing-library/react";
+import Scan from "lucide-react-native/icons/scan";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentOptionControl } from "@getpaseo/protocol/agent-types";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ComposerControls, type ComposerControlItem } from "./composer-control";
 import { useAgentControlItems } from "./control-items";
 import { resolveComposerControlPresentation } from "./layout";
 
 beforeEach(() => vi.stubGlobal("React", React));
+
+/** Renders inside the app's registries, which every popover and sheet needs to cover the app. */
+function render(ui: React.ReactElement) {
+  return renderInDom(ui, { wrapper: CoreRegistriesProvider });
+}
 afterEach(cleanup);
 
 const base = { id: "x", title: "Context", icon: Scan };

@@ -126,7 +126,83 @@ describe("Claude spawn override", () => {
     expect(spawnOptions?.shell).toBe(false);
   });
 
-  test("keeps the Paseo MCP bearer token off the Claude Code command line", async () => {
+  test.each(["2.1.326", undefined])(
+    "keeps MCP credentials out of argv for Claude %s",
+    async (version) => {
+      let capturedOptions: Options | undefined;
+      const queryFactory = vi.fn(({ options }: ClaudeQueryInput) => {
+        capturedOptions = options;
+        return createQueryMock([]);
+      });
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        resolveVersion: async () => {
+          if (version === undefined) throw new Error("Unrecognized wrapper version");
+          return version;
+        },
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        mcpServers: {
+          paseo: {
+            type: "http",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
+            headers: { Authorization: "Bearer secret-token" },
+          },
+        },
+      });
+      await (session as unknown as { ensureQuery(): Promise<unknown> }).ensureQuery();
+      await session.close();
+      if (!capturedOptions) {
+        throw new Error("Claude query options were not captured");
+      }
+
+      // Feed Paseo's options to the real SDK and record the argv it would launch with.
+      let launchArgs: string[] | undefined;
+      let stdinText = "";
+      const stdin = new PassThrough();
+      stdin.on("data", (chunk: Buffer) => {
+        stdinText += chunk.toString("utf8");
+      });
+      const abortController = new AbortController();
+      const sdk = sdkQuery({
+        prompt: "hello",
+        options: {
+          ...capturedOptions,
+          abortController,
+          spawnClaudeCodeProcess: (spawnOptions: ClaudeSpawnOptions): SpawnedProcess => {
+            launchArgs = spawnOptions.args;
+            const child = new EventEmitter() as EventEmitter & SpawnedProcess;
+            Object.assign(child, {
+              stdin,
+              stdout: new PassThrough(),
+              killed: false,
+              exitCode: null,
+              kill: () => true,
+            });
+            return child;
+          },
+        },
+      });
+      // The fake process never answers, so the first message never arrives; only the launch matters.
+      void sdk.next().catch(() => undefined);
+      try {
+        await vi.waitFor(() => expect(launchArgs).toBeDefined());
+        expect(launchArgs?.includes("--mcp-config")).toBe(false);
+        expect(launchArgs?.some((arg) => arg.includes("secret-token"))).toBe(false);
+        await vi.waitFor(() => {
+          expect(stdinText).toContain("secret-token");
+        });
+      } finally {
+        abortController.abort();
+      }
+    },
+  );
+
+  test("omits --mcp-config and --await-initialize when only in-process Paseo SDK tools are attached", async () => {
     let capturedOptions: Options | undefined;
     const queryFactory = vi.fn(({ options }: ClaudeQueryInput) => {
       capturedOptions = options;
@@ -136,26 +212,24 @@ describe("Claude spawn override", () => {
       logger: createTestLogger(),
       queryFactory,
       resolveBinary: async () => "/test/claude/bin",
-      resolveVersion: async () => "2.1.326",
+      resolveVersion: async () => "2.1.300",
     });
-    const session = await client.createSession({
-      provider: "claude",
-      cwd: process.cwd(),
-      mcpServers: {
-        paseo: {
-          type: "http",
-          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
-          headers: { Authorization: "Bearer secret-token" },
+    const session = await client.createSession(
+      { provider: "claude", cwd: process.cwd() },
+      {
+        paseoTools: {
+          tools: new Map(),
+          getTool: () => undefined,
+          executeTool: async () => ({ content: [] }),
         },
       },
-    });
-    await (session as unknown as { ensureQuery(): Promise<unknown> }).ensureQuery();
+    );
+    await session.listCommands?.();
     await session.close();
     if (!capturedOptions) {
       throw new Error("Claude query options were not captured");
     }
 
-    // Feed Paseo's options to the real SDK and record the argv it would launch with.
     let launchArgs: string[] | undefined;
     let stdinText = "";
     const stdin = new PassThrough();
@@ -182,16 +256,156 @@ describe("Claude spawn override", () => {
         },
       },
     });
-    // The fake process never answers, so the first message never arrives; only the launch matters.
     void sdk.next().catch(() => undefined);
-    await vi.waitFor(() => {
-      expect(stdinText).toContain("secret-token");
-    });
-    abortController.abort();
+    try {
+      await vi.waitFor(() => expect(launchArgs).toBeDefined());
+      expect(launchArgs?.includes("--mcp-config")).toBe(false);
+      expect(launchArgs?.includes("--await-initialize")).toBe(false);
+      await vi.waitFor(() => {
+        expect(stdinText).toContain('"sdkMcpServers":["paseo"]');
+      });
+      expect(stdinText).not.toContain('"mcpServers"');
+    } finally {
+      abortController.abort();
+    }
+  });
 
-    expect(launchArgs).toBeDefined();
-    expect(launchArgs?.join(" ")).not.toContain("secret-token");
-    expect(launchArgs).not.toContain("--mcp-config");
+  test("falls back cleanly via real SDK query when a pre-2.1.326 binary omits mcp_servers_applied", async () => {
+    const spawnCalls: Array<{ args: string[]; initRequest: Record<string, unknown> | null }> = [];
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      resolveBinary: async () => "/test/claude/bin",
+      resolveVersion: async () => {
+        throw new Error("Unable to parse Claude Code version from --version output");
+      },
+      queryFactory: ({ prompt, options }) =>
+        sdkQuery({
+          prompt,
+          options: {
+            ...options,
+            spawnClaudeCodeProcess: (spawnOptions: ClaudeSpawnOptions): SpawnedProcess => {
+              const call: { args: string[]; initRequest: Record<string, unknown> | null } = {
+                args: [...spawnOptions.args],
+                initRequest: null,
+              };
+              spawnCalls.push(call);
+              const stdin = new PassThrough();
+              const stdout = new PassThrough();
+              const child = new EventEmitter() as EventEmitter & SpawnedProcess;
+              let killed = false;
+              let buffer = "";
+              stdin.on("data", (chunk: Buffer) => {
+                buffer += chunk.toString("utf8");
+                let newline = buffer.indexOf("\n");
+                while (newline >= 0) {
+                  const line = buffer.slice(0, newline).trim();
+                  buffer = buffer.slice(newline + 1);
+                  if (line) {
+                    const frame = JSON.parse(line) as {
+                      type?: string;
+                      request_id?: string;
+                      request?: Record<string, unknown>;
+                    };
+                    if (
+                      frame.type === "control_request" &&
+                      frame.request?.subtype === "initialize"
+                    ) {
+                      call.initRequest = frame.request;
+                      // Simulate pre-2.1.326 Claude Code: omits mcp_servers_applied and reports version 2.1.300.
+                      stdout.write(
+                        `${JSON.stringify({
+                          type: "control_response",
+                          response: {
+                            subtype: "success",
+                            request_id: frame.request_id,
+                            response: {
+                              commands: [{ name: "help", description: "Help" }],
+                              models: [],
+                              agents: [],
+                              claude_code_version: "2.1.300",
+                            },
+                          },
+                        })}\n`,
+                      );
+                    }
+                  }
+                  newline = buffer.indexOf("\n");
+                }
+              });
+              Object.assign(child, {
+                stdin,
+                stdout,
+                get killed() {
+                  return killed;
+                },
+                exitCode: null,
+                kill: () => {
+                  if (!killed) {
+                    killed = true;
+                    stdout.end();
+                    child.emit("exit", 0, null);
+                  }
+                  return true;
+                },
+              });
+              return child;
+            },
+          },
+        }),
+    });
+
+    const session = await client.createSession(
+      {
+        provider: "claude",
+        cwd: process.cwd(),
+        mcpServers: {
+          docs: {
+            type: "http",
+            url: "http://127.0.0.1:9999/mcp",
+            headers: { Authorization: "Bearer secret-token" },
+          },
+        },
+      },
+      {
+        paseoTools: {
+          tools: new Map(),
+          getTool: () => undefined,
+          executeTool: async () => ({ content: [] }),
+        },
+      },
+    );
+    const events: Array<{
+      type: string;
+      item?: { type: string; level?: string; message?: string };
+    }> = [];
+    session.subscribe((event) => {
+      events.push(event as (typeof events)[number]);
+    });
+    try {
+      const commands = await session.listCommands?.();
+      expect(commands).toEqual(expect.arrayContaining([expect.objectContaining({ name: "help" })]));
+      expect(spawnCalls).toHaveLength(2);
+      // First attempt: no secret in argv, external docs sent via initialize
+      expect(spawnCalls[0]?.args.includes("--mcp-config")).toBe(false);
+      expect(spawnCalls[0]?.args.some((arg) => arg.includes("secret-token"))).toBe(false);
+      expect(spawnCalls[0]?.initRequest?.mcpServers).toBeDefined();
+      // Second attempt: no --mcp-config, no --await-initialize, no external mcpServers, keeps sdkMcpServers: ["paseo"]
+      expect(spawnCalls[1]?.args.includes("--mcp-config")).toBe(false);
+      expect(spawnCalls[1]?.args.includes("--await-initialize")).toBe(false);
+      expect(spawnCalls[1]?.initRequest?.mcpServers).toBeUndefined();
+      expect(spawnCalls[1]?.initRequest?.sdkMcpServers).toEqual(["paseo"]);
+      expect(events).toContainEqual({
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "notification",
+          level: "warning",
+          message: expect.stringMatching(/docs.*2\.1\.300.*2\.1\.326/s),
+        },
+      });
+    } finally {
+      await session.close();
+    }
   });
 
   test("starts Claude Code behind the session's launch wrap", async () => {

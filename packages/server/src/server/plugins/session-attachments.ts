@@ -7,13 +7,14 @@ import type {
   SessionOpenAgentFacts,
   SessionOpenWireRequest,
 } from "./agent-tools.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
 /** A running plugin that declares `agent.open.before`. */
 export interface SessionOpenPlugin {
   id: string;
   instanceId: string;
   /** Runs this plugin's `agent.open.before` callback and returns its validated result. */
-  open(input: SessionOpenWireRequest): Promise<SessionOpenWireRequest>;
+  open(input: SessionOpenWireRequest, caller?: DaemonCaller): Promise<SessionOpenWireRequest>;
   /** Drops the agent's tool definitions inside this plugin's process. */
   detach(agentId: string): void;
 }
@@ -68,7 +69,10 @@ export class SessionAttachments {
     private readonly logger: pino.Logger,
   ) {}
 
-  async open(request: SessionOpenWireRequest): Promise<PluginSessionOpenResult> {
+  async open(
+    request: SessionOpenWireRequest,
+    caller?: DaemonCaller,
+  ): Promise<PluginSessionOpenResult> {
     return this.serialize(request.agentId, async () => {
       // Each plugin attaches its tools again below, and a plugin that left the chain keeps none. Until the launch
       // takes over, the running session's record stays, and its plugins attach again on its next refresh if the
@@ -83,7 +87,7 @@ export class SessionAttachments {
       for (const plugin of this.plugins.sessionOpenPlugins()) {
         const input: SessionOpenWireRequest = { ...current, tools: [], mcpServers: {} };
         try {
-          const output = await plugin.open(input);
+          const output = await plugin.open(input, caller);
           const tools = stampTools(plugin, output.tools);
           assertNoToolCollision(contributions, plugin.id, tools);
           contributions.push({

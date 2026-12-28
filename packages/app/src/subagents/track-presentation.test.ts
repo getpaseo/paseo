@@ -27,6 +27,7 @@ function row(
         : { phase: "idle", cancellationRequestId: null }),
     requiresAttention: overrides.requiresAttention ?? false,
     backgroundWork: overrides.backgroundWork,
+    waitingOn: overrides.waitingOn,
     createdAt: overrides.createdAt ?? new Date("2026-04-20T00:00:00.000Z"),
   };
 }
@@ -46,6 +47,22 @@ describe("buildSubagentPillPresentation", () => {
     expect(pill([row({ id: "a" }), row({ id: "b", status: "running" })])).toEqual({
       segments: [{ bucket: "running", text: "1 working" }],
       accessibilityLabel: "1 working",
+    });
+  });
+
+  it("counts a child that only waits on background work in its own segment after working", () => {
+    expect(
+      pill([
+        row({ id: "waits", status: "idle", backgroundWork: { count: 1 } }),
+        row({ id: "works", status: "running" }),
+        row({ id: "waits-too", status: "idle", backgroundWork: { count: 2 } }),
+      ]),
+    ).toEqual({
+      segments: [
+        { bucket: "running", text: "1 working" },
+        { bucket: "waiting", text: "2 waiting" },
+      ],
+      accessibilityLabel: "1 working, 2 waiting",
     });
   });
 
@@ -194,10 +211,24 @@ describe("buildSubagentRowPresentationData", () => {
     );
   });
 
-  it("shows a child with background work as running after its foreground turn ends", () => {
+  it("shows a child with background work as waiting after its foreground turn ends", () => {
     expect(
       buildSubagentRowPresentationData(
         row({ id: "a", status: "idle", backgroundWork: { count: 1 } }),
+      ).statusBucket,
+    ).toBe("waiting");
+  });
+
+  it("shows a child that ended its turn waiting on agents it started as waiting", () => {
+    expect(
+      buildSubagentRowPresentationData(row({ id: "a", status: "idle", waitingOn: 2 })).statusBucket,
+    ).toBe("waiting");
+  });
+
+  it("keeps a child that is running a turn as running while it has background work", () => {
+    expect(
+      buildSubagentRowPresentationData(
+        row({ id: "a", status: "running", backgroundWork: { count: 1 } }),
       ).statusBucket,
     ).toBe("running");
   });

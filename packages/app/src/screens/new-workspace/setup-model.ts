@@ -37,6 +37,14 @@ interface SetupState {
   refActions: Partial<Record<RefKind, RefAction>>;
 }
 
+/** What the screen creates the workspace in. */
+export type SetupPlacement =
+  | { kind: "project"; id: string; name: string }
+  /** A directory of its own that the host creates. */
+  | { kind: "no-project" }
+  /** The screen is still resolving it. */
+  | { kind: "unset" };
+
 /**
  * What the screen derives from its hooks, given at construction and kept current on every
  * commit, so a command reads it at the moment it runs rather than from the render that built it.
@@ -45,7 +53,7 @@ export interface SetupInputs {
   /** The host the screen creates on; a project id alone can repeat across hosts. */
   serverId: string;
   locked: boolean;
-  project: { id: string; name: string } | null;
+  placement: SetupPlacement;
   canCreateWorktree: boolean;
   supportsMetadata: boolean;
   /** Whether the host can branch off a pull request, so the user may pick either action. */
@@ -57,12 +65,29 @@ export interface SetupInputs {
 /** The project on the host a screen creates in; what an item is mounted for. */
 export interface SetupTarget {
   serverId: string;
-  /** Null while the screen is still resolving its project. */
+  /** Null for No project, and while the screen is still resolving what to create in. */
   projectId: string | null;
 }
 
-export function setupTargetOf(input: Pick<SetupInputs, "serverId" | "project">): SetupTarget {
-  return { serverId: input.serverId, projectId: input.project?.id ?? null };
+export function setupTargetOf(input: Pick<SetupInputs, "serverId" | "placement">): SetupTarget {
+  const projectId = input.placement.kind === "project" ? input.placement.id : null;
+  return { serverId: input.serverId, projectId };
+}
+
+/**
+ * What a branch and metadata are chosen for: a project, or No project, on one host. A project id
+ * can repeat across hosts (a remote repository keeps its key everywhere), so the host is part of
+ * it. Null while the screen is still resolving, which is not a switch.
+ */
+function choiceScopeOf(input: Pick<SetupInputs, "serverId" | "placement">): string | null {
+  switch (input.placement.kind) {
+    case "project":
+      return `${input.serverId}\nproject\n${input.placement.id}`;
+    case "no-project":
+      return `${input.serverId}\nno-project`;
+    case "unset":
+      return null;
+  }
 }
 
 export interface SetupCommands {
@@ -118,6 +143,37 @@ export function refActionOf(input: {
   return chosen ?? DEFAULT_REF_ACTION[input.kind];
 }
 
+/**
+ * Where the workspace would be created, as a value that changes whenever a choice moves it. What a
+ * new worktree starts from counts only when one is created.
+ */
+export function placementKeyOf(
+  { refActions, branch }: Pick<SetupState, "refActions" | "branch">,
+  screen: {
+    createsWorktree: boolean;
+    workingDirectory: string | null;
+    /** What a new worktree starts from: the user's pick, else the default. */
+    baseItem: PickerItem | null;
+    supportsRefActions: boolean;
+  },
+): string {
+  if (!screen.createsWorktree) {
+    return JSON.stringify({ directory: screen.workingDirectory });
+  }
+  const { baseItem } = screen;
+  const base =
+    baseItem &&
+    pickerItemToCheckoutRequest(
+      baseItem,
+      refActionOf({
+        refActions,
+        supportsRefActions: screen.supportsRefActions,
+        kind: baseItem.kind,
+      }),
+    );
+  return JSON.stringify({ newWorktreeOf: screen.workingDirectory, base, branch });
+}
+
 /** The worktree that has `branchName` checked out. Git keeps a branch in one worktree at a time. */
 export function worktreeHoldingBranch(
   worktrees: readonly CheckoutWorktree[],
@@ -163,7 +219,7 @@ export function createNewWorkspaceSetup(
     refActions: {},
   };
   let inputs = initial;
-  let screenTarget = initial.project ? `${initial.serverId}\n${initial.project.id}` : null;
+  let choiceScope = choiceScopeOf(initial);
   const listeners = new Set<() => void>();
   const update = (patch: Partial<SetupState>) => {
     state = { ...state, ...patch };
@@ -209,6 +265,7 @@ export function createNewWorkspaceSetup(
   };
   const commandsFor = (target: SetupTarget): SetupCommands => {
     const unlocked = (): SetupInputs => {
+      // A command from useLayoutEffect on mount after a project or host switch rejects as "moved".
       if (!sameTarget(target)) throw new Error(MOVED_MESSAGE);
       if (inputs.locked) throw new Error(LOCKED_MESSAGE);
       return inputs;
@@ -224,7 +281,7 @@ export function createNewWorkspaceSetup(
       async setBaseRef({ name }) {
         const current = unlocked();
         const refName = name.trim();
-        if (!current.project) throw new Error("Choose a project first.");
+        if (current.placement.kind !== "project") throw new Error("Choose a project first.");
         if (!refName) throw new Error("A base branch needs a name.");
         // A base is what a new worktree starts from, so the worktree branches off it.
         update({ refActions: { ...state.refActions, branch: "branch-off" } });
@@ -272,15 +329,12 @@ export function createNewWorkspaceSetup(
     },
     syncInputs: (next) => {
       inputs = next;
-      // A branch and metadata are chosen for one project on one host. A project id can repeat
-      // across hosts (a remote repository keeps its key everywhere), so the host is part of the
-      // target. An absent project is a screen that is still resolving, not a switch.
-      if (!next.project) return;
-      const nextTarget = `${next.serverId}\n${next.project.id}`;
-      if (screenTarget && screenTarget !== nextTarget) {
+      const nextScope = choiceScopeOf(next);
+      if (!nextScope) return;
+      if (choiceScope && choiceScope !== nextScope) {
         update({ branch: null, metadata: {}, existingWorktreePath: null });
       }
-      screenTarget = nextTarget;
+      choiceScope = nextScope;
     },
     commandsFor,
   };

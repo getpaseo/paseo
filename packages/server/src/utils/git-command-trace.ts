@@ -23,6 +23,8 @@ interface GitCommandTraceSettlement {
   exitCode?: number | null;
   signal?: NodeJS.Signals | null;
   truncated?: boolean;
+  spannedSuspend?: boolean;
+  suspendGapMs?: number;
 }
 
 let nextTraceId = 1;
@@ -82,7 +84,7 @@ export function spawnGitCommandTrace(
 ): void {
   if (!context) return;
 
-  context.spawnedAtMs = Date.now();
+  context.spawnedAtMs ??= Date.now();
   context.pid = pid ?? null;
 }
 

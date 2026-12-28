@@ -3,12 +3,14 @@ import { Animated, StyleSheet, Text, View } from "react-native";
 import MaskedView from "@react-native-masked-view/masked-view";
 import Svg, { Defs, Rect, Stop, LinearGradient as SvgLinearGradient } from "react-native-svg";
 import { useIndicatorMotion } from "@/components/indicator-motion";
+import { supportsMaskedEffects } from "@/constants/platform";
 import { sharedIndicatorClock, useRunningClock } from "@/components/indicator-motion/clock";
 import { type LabelShimmerProps, getRowSweep, getShimmerCycle } from "./sweep";
 
 export { useLabelMeasurements } from "./measurements";
 
 const MASK_TEXT = { color: "#000000", opacity: 1 };
+const maskIconMapping = () => ({ color: MASK_TEXT.color });
 
 // Plain React Native styles: the band is an `Animated.View` the native animation driver writes to,
 // and a theme-tracked style on the same node gives it two writers. See docs/unistyles.md.
@@ -57,10 +59,14 @@ export const LabelShimmer = memo(function LabelShimmer({
   secondaryLabel,
   labelStyle,
   secondaryLabelStyle,
+  renderQualifier,
+  qualifierStyle,
+  qualifierTextStyle,
   measurements,
 }: LabelShimmerProps) {
   const { rowSize } = measurements;
-  const measured = rowSize.width > 0 && rowSize.height > 0;
+  // Without an alpha-mask compositor the band would paint as a bare white bar.
+  const measured = supportsMaskedEffects && rowSize.width > 0 && rowSize.height > 0;
   const motion = useIndicatorMotion();
   // A held band stays on the clock, so it keeps its place and its pass.
   const sweeping = motion !== "resting" && measured;
@@ -100,6 +106,14 @@ export const LabelShimmer = memo(function LabelShimmer({
         <Text style={[labelStyle, MASK_TEXT]} numberOfLines={1}>
           {label}
         </Text>
+        {renderQualifier ? (
+          <View style={qualifierStyle}>
+            {renderQualifier({
+              textStyle: [qualifierTextStyle, MASK_TEXT],
+              iconColorMapping: maskIconMapping,
+            })}
+          </View>
+        ) : null}
         {secondaryLabel ? (
           <Text style={[secondaryLabelStyle, MASK_TEXT]} numberOfLines={1}>
             {secondaryLabel}
@@ -109,7 +123,17 @@ export const LabelShimmer = memo(function LabelShimmer({
         )}
       </View>
     ),
-    [height, label, labelStyle, secondaryLabel, secondaryLabelStyle, width],
+    [
+      height,
+      label,
+      labelStyle,
+      qualifierStyle,
+      qualifierTextStyle,
+      renderQualifier,
+      secondaryLabel,
+      secondaryLabelStyle,
+      width,
+    ],
   );
 
   if (!sweeping) {

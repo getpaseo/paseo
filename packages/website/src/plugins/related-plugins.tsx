@@ -11,9 +11,9 @@ import { PluginTile } from "./plugin-tile";
 import { getAuthor, type Plugin, pluginListing } from "./registry";
 
 const TONE_DOT_CLASS: Record<PluginMeterTone, string> = {
-  success: "bg-[#35c264]",
-  warning: "bg-[#db932e]",
-  danger: "bg-[#d8847b]",
+  success: "bg-dot-success",
+  warning: "bg-dot-warning",
+  danger: "bg-dot-danger",
 };
 
 export function RelatedPlugins({
@@ -29,7 +29,7 @@ export function RelatedPlugins({
   if (plugins.length === 0) return null;
 
   return (
-    <section className="mt-14 border-t border-white/[0.08] pt-10">
+    <section className="mt-14 border-t border-hairline pt-10">
       <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-lg font-semibold tracking-tight text-foreground">
           {t("plugins.detail.related.title")}
@@ -54,14 +54,12 @@ export function RelatedPlugins({
             <a
               key={plugin.id}
               href={localize(pluginHref(plugin.id))}
-              className="group flex min-w-0 flex-col gap-2.5 rounded-xl border border-white/[0.08] bg-card p-4 transition-colors hover:border-white/[0.18]"
+              className="group flex min-w-0 flex-col gap-2.5 rounded-xl border border-hairline bg-card p-4 transition-colors hover:border-hairline-strong"
             >
               <div className="flex items-center gap-2.5">
                 <PluginTile plugin={plugin} size="sm" />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-foreground group-hover:text-white">
-                    {listing.name}
-                  </p>
+                  <p className="truncate text-sm font-medium text-foreground">{listing.name}</p>
                   <p className="truncate text-xs text-extra-muted-foreground">@{author.github}</p>
                 </div>
               </div>

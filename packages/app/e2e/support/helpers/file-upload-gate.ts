@@ -1,16 +1,13 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 type WebSocketMessage = string | Buffer;
 
 function isFileUploadResponse(message: WebSocketMessage): boolean {
-  if (typeof message !== "string") return false;
-  try {
-    const envelope = JSON.parse(message) as { type?: unknown; message?: { type?: unknown } };
-    return (envelope.message ?? envelope).type === "file.upload.response";
-  } catch {
-    return false;
-  }
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: { type?: unknown } }>(message);
+  if (!envelope) return false;
+  return (envelope.message ?? envelope).type === "file.upload.response";
 }
 
 /**

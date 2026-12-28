@@ -8,6 +8,23 @@ function expectMapped<T>(item: T | null): T {
 }
 
 describe("codex tool-call mapper", () => {
+  it.each([
+    { server: "test_mcp", tool: "echo_ping", mcp: { server: "test_mcp", tool: "echo_ping" } },
+    { server: "paseo", tool: "speak", mcp: { server: "paseo", tool: "speak" } },
+    { server: undefined, tool: "echo_ping", mcp: undefined },
+  ])("keeps the MCP identity of $tool from server $server", ({ server, tool, mcp }) => {
+    const item = mapCodexToolCallFromThreadItem({
+      type: "mcpToolCall",
+      id: "codex-mcp-1",
+      status: "completed",
+      server,
+      tool,
+      arguments: {},
+    });
+
+    expect(expectMapped(item).mcp).toEqual(mcp);
+  });
+
   it("maps commandExecution start into running canonical call", () => {
     const item = expectMapped(
       mapCodexToolCallFromThreadItem({
@@ -148,6 +165,55 @@ describe("codex tool-call mapper", () => {
       output: '214  export type AgentPermissionRequestKind = "tool";',
       exitCode: 0,
     });
+  });
+
+  it.each([1, 127])("reports command exit code %i without changing failed status", (exitCode) => {
+    const item = expectMapped(
+      mapCodexToolCallFromThreadItem({
+        type: "commandExecution",
+        id: "failed-search",
+        status: "failed",
+        command: "rg missing existing.txt",
+        aggregatedOutput: "diagnostic output",
+        exitCode,
+      }),
+    );
+
+    expect(item).toMatchObject({
+      status: "failed",
+      error: { message: `Command exited with code ${exitCode}` },
+      detail: {
+        type: "shell",
+        command: "rg missing existing.txt",
+        output: "diagnostic output",
+        exitCode,
+      },
+    });
+  });
+
+  it.each([-1, null])("keeps generic failure for an invocation failure: %s", (exitCode) => {
+    expect(
+      mapCodexToolCallFromThreadItem({
+        type: "commandExecution",
+        id: "invocation-failure",
+        status: "failed",
+        command: "pwd",
+        exitCode,
+      }),
+    ).toMatchObject({ status: "failed", error: { message: "Tool call failed" } });
+  });
+
+  it("preserves an explicit command error even with an exit code", () => {
+    expect(
+      mapCodexToolCallFromThreadItem({
+        type: "commandExecution",
+        id: "invocation-failure",
+        status: "failed",
+        command: "pwd",
+        exitCode: 1,
+        error: { message: "Invocation denied", code: "DENIED" },
+      }),
+    ).toMatchObject({ status: "failed", error: { message: "Invocation denied", code: "DENIED" } });
   });
 
   it("maps running known tool variants with detail for early summaries", () => {
@@ -801,6 +867,103 @@ describe("codex tool-call mapper", () => {
     });
   });
 
+  it("maps Codex web search results to webResults", () => {
+    const opened = mapCodexToolCallFromThreadItem({
+      type: "webSearch",
+      id: "codex-open-page",
+      status: "completed",
+      query: "https://chatgpt.com/s/t_example",
+      action: { type: "openPage", url: "https://chatgpt.com/s/t_example" },
+      results: [
+        {
+          type: "text_result",
+          domain: "chatgpt.com",
+          ref_id: "turn0view0",
+          snippet: "Total lines: 40",
+          title: "ChatGPT - Example plan",
+          url: "https://chatgpt.com/s/t_example",
+        },
+      ],
+    });
+    expect(expectMapped(opened).detail).toEqual({
+      type: "search",
+      query: "https://chatgpt.com/s/t_example",
+      toolName: "web_search",
+      webResults: [{ title: "ChatGPT - Example plan", url: "https://chatgpt.com/s/t_example" }],
+    });
+
+    const searched = mapCodexToolCallFromThreadItem({
+      type: "webSearch",
+      id: "codex-search-results",
+      status: "completed",
+      query: "react native onLayout",
+      action: { type: "search", query: "react native onLayout", queries: null },
+      results: [
+        { type: "text_result", title: "View", url: "https://reactnative.dev/docs/view" },
+        { type: "text_result", title: "View (again)", url: "https://reactnative.dev/docs/view" },
+        { type: "text_result", title: null, url: "https://github.com/facebook/react-native" },
+        { type: "text_result", title: "Local", url: "file:///etc/hosts" },
+        { type: "image_result", thumbnail_url: "https://example.com/a.png" },
+        "plain text summary",
+      ],
+    });
+    expect(expectMapped(searched).detail).toEqual({
+      type: "search",
+      query: "react native onLayout",
+      toolName: "web_search",
+      webResults: [
+        { title: "View", url: "https://reactnative.dev/docs/view" },
+        {
+          title: "https://github.com/facebook/react-native",
+          url: "https://github.com/facebook/react-native",
+        },
+      ],
+    });
+    expect(expectMapped(searched).status).toBe("completed");
+
+    const noResults = mapCodexToolCallFromThreadItem({
+      type: "webSearch",
+      id: "codex-search-empty",
+      status: "completed",
+      query: "nothing here",
+      action: { type: "search", query: "nothing here" },
+      results: [],
+    });
+    expect(expectMapped(noResults).detail).toEqual({
+      type: "search",
+      query: "nothing here",
+      toolName: "web_search",
+    });
+  });
+
+  it("maps results for a page opened by reference ID without a display query", () => {
+    const mapped = expectMapped(
+      mapCodexToolCallFromThreadItem({
+        type: "webSearch",
+        id: "codex-open-by-reference",
+        status: "completed",
+        query: "",
+        action: { type: "other" },
+        results: [
+          {
+            type: "text_result",
+            ref_id: "turn0view0",
+            title: "Example page",
+            url: "https://example.com/page",
+          },
+        ],
+      }),
+    );
+
+    expect(mapped.detail).toEqual({
+      type: "search",
+      query: "",
+      toolName: "web_search",
+      webResults: [{ title: "Example page", url: "https://example.com/page" }],
+    });
+    expect(mapped.status).toBe("completed");
+  });
+
   it("maps failed tool calls with required error", () => {
     const item = expectMapped(
       mapCodexToolCallFromThreadItem({
@@ -819,6 +982,7 @@ describe("codex tool-call mapper", () => {
       type: "tool_call",
       callId: "codex-call-3",
       name: "custom.run",
+      mcp: { server: "custom", tool: "run" },
       status: "failed",
       error: { message: "boom" },
       detail: {
@@ -1099,6 +1263,7 @@ describe("codex tool-call mapper", () => {
       type: "tool_call",
       callId: "codex-browser-screenshot",
       name: "paseo.browser_screenshot",
+      mcp: { server: "paseo", tool: "browser_screenshot" },
       status: "completed",
       error: null,
       detail: {

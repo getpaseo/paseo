@@ -16,7 +16,7 @@ class MathInlineSpan(
   internal val latex: String,
   internal val fontSize: Float,
   private val textColor: Int,
-  private val onLatexError: LatexErrorReporter? = null,
+  var onLatexError: LatexErrorReporter? = null,
 ) : ReplacementSpan() {
   private var cachedBitmap: Bitmap? = null
   private var cachedWidth = 0
@@ -31,6 +31,7 @@ class MathInlineSpan(
     if (renderFailed) return
 
     try {
+      RaTeXFontLoader.ensureLoaded(context)
       val displayList = RaTeXEngine.parseBlocking(latex, displayMode = false, color = textColor)
       val renderer = RaTeXRenderer(displayList, fontSize) { RaTeXFontLoader.getTypeface(it) }
 
@@ -47,7 +48,7 @@ class MathInlineSpan(
 
       renderer.draw(Canvas(bitmap))
       cachedBitmap = bitmap
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       renderFailed = true
       fallbackText = "\$" + latex + "\$"
       onLatexError?.report(latex, e.message, false)

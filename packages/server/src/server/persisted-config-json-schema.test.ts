@@ -67,6 +67,9 @@ test("editors retain trustedProxies help and mark deprecated serviceProxy fields
   expect(daemon.serviceProxy.properties.publicBaseUrl.description).toBe(
     "Deprecated and ignored. Removed in favor of tunnel providers.",
   );
+  expect(daemon.enableTerminalAgentHooks.description).toBe(
+    "Deprecated and ignored. Terminal agent status is now reported natively via OSC 7501.",
+  );
 });
 
 test.each([

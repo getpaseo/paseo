@@ -1,23 +1,16 @@
 import Constants from "expo-constants";
 import { Platform } from "react-native";
-import type { HelloClientInfo, HelloClientPlatform } from "@getpaseo/protocol/daemon-clients";
+import {
+  resolveNativeClientIdentity,
+  type AppClientIdentity,
+  type NativePlatformConstantsInput,
+} from "./client-info-parsers";
 
-function mapNativePlatform(os: string): HelloClientPlatform {
-  if (os === "ios") return "ios";
-  if (os === "android") return "android";
-  return "unknown";
-}
-
-export function resolveAppClientIdentity(): {
-  clientType: "mobile" | "browser";
-  clientInfo: HelloClientInfo;
-} {
-  const deviceName = Constants.deviceName?.trim();
-  return {
-    clientType: "mobile",
-    clientInfo: {
-      platform: mapNativePlatform(Platform.OS),
-      ...(deviceName ? { name: deviceName.slice(0, 128) } : {}),
-    },
-  };
+export function resolveAppClientIdentity(): AppClientIdentity {
+  return resolveNativeClientIdentity({
+    os: Platform.OS,
+    version: Platform.Version,
+    constants: Platform.constants as NativePlatformConstantsInput | undefined,
+    deviceName: Constants.deviceName,
+  });
 }

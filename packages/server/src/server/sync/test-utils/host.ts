@@ -160,7 +160,7 @@ export function createSyncTestHost<TSession = undefined>(options: {
               serverId: "sync-test-host",
               hostname: null,
               version: null,
-              features: { ownedSubscriptions: true, ...options.features },
+              features: { ownedSubscriptions: true, syncErrorCodes: true, ...options.features },
             },
           } as SessionOutboundMessage);
         } else if (frame.type === "ping") {

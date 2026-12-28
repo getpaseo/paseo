@@ -82,12 +82,13 @@ function toPane(pane: SplitPane, kind: PluginPane["kind"]): PluginPane {
 }
 
 function toTab(workspace: Workspace, { tab, paneId }: OpenTab): PluginLayoutTab {
+  const attributes = getWorkspacePanelAttributes(workspace.key, tab.tabId);
   return {
     id: tab.tabId,
     paneId,
-    ...describePanel(tab.target),
+    ...describePanel(workspace.serverId, tab.target),
     locations: panelLocations(workspace.serverId, tab.target),
-    title: readTabTitle({ ...workspace, target: tab.target }),
-    modified: getWorkspacePanelAttributes(workspace.key, tab.tabId).modified,
+    title: attributes.title ?? readTabTitle({ ...workspace, target: tab.target }),
+    modified: attributes.modified,
   };
 }

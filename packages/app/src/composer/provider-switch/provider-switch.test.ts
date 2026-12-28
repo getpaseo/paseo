@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { AgentProviderSwitchError } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { dispatchComposerAgentMessage } from "@/composer/actions";
+import { mergeProviderPreferences } from "@/create-agent-preferences/preferences";
+import { dispatchComposerAgentMessage, type ComposerSendClient } from "@/composer/actions";
 import { isPromptInActiveSegment } from "@/components/rewind/use-rewind-capabilities";
 import { collapseTurns } from "@/agent-stream/turn-collapse/model";
 import {
@@ -26,7 +27,7 @@ import {
 import {
   clearStagedProviderSwitch,
   getFailedStartupSettings,
-  getStagedProviderSwitch,
+  captureStagedProviderSwitch,
   settleCommittedProviderSwitch,
   useStagedProviderSwitchStore,
 } from "./index";
@@ -113,108 +114,200 @@ describe("app provider switching integration", () => {
     useStagedProviderSwitchStore.setState({ stagedByKey: new Map() });
   });
 
-  it("dispatches switchAgentProvider when staged and handles pre-commit vs post-commit failures", async () => {
-    const committed: Array<AgentSnapshotPayload | undefined> = [];
-    const sendAgentMessage = vi.fn().mockResolvedValue(undefined);
-    const switchAgentProvider = vi.fn().mockResolvedValue({ agent: agentSnapshot("codex") });
-    const submission = {
-      begin: vi.fn(),
-      accept: vi.fn(),
-      reject: vi.fn(),
-    };
+  describe("submitting a staged switch to an idle chat", () => {
+    interface HostOptions {
+      imperativeProviderSwitch?: boolean;
+      queued?: unknown[];
+      switchError?: Error;
+      sendError?: Error;
+      sendResult?: unknown;
+    }
 
-    const staged = {
-      provider: "codex",
-      model: "gpt-5.4",
-      thinkingOptionId: "high",
-      modeId: "auto",
-      providerOptions: {},
-    };
+    /** Records what the host, the timeline and the staged draft each see, in order. */
+    async function submitStagedSwitch({
+      imperativeProviderSwitch = true,
+      queued = [],
+      switchError,
+      sendError,
+      sendResult,
+    }: HostOptions) {
+      const events: unknown[] = [];
+      const staged = stageCodex();
+      const target = { agent: agentSnapshot("codex") };
+      const client: ComposerSendClient = {
+        isRelayed: false,
+        uploadFile: async () => ({ requestId: "upload", file: null, error: null }),
+        getLastServerInfoMessage: () => ({ features: { imperativeProviderSwitch } }),
+        listAgentQueue: async () => ({ items: queued }),
+        switchAgentProvider: async (_agentId, options) => {
+          events.push(["switch", options]);
+          if (switchError) throw switchError;
+          return target;
+        },
+        switchAgentProviderAndSendLegacy: async (_agentId, options) => {
+          events.push(["switch and send", options]);
+          if (switchError) throw switchError;
+          return target;
+        },
+        sendAgentMessage: async (_agentId, text, options) => {
+          events.push(["send", { text, ...options }]);
+          if (sendError) throw sendError;
+          return sendResult;
+        },
+      };
+      let begun: ProviderSwitchItem | undefined;
+      const error = await dispatchComposerAgentMessage({
+        client,
+        agentId: "agent-1",
+        text: "Continue with Codex",
+        attachments: [],
+        submission: {
+          begin: (_agentId, _message, options) => {
+            begun = options?.providerSwitch;
+          },
+          accept: () => events.push(["accept"]),
+          reject: () => {
+            events.push(["reject"]);
+            return "rejected";
+          },
+        },
+        activeTurnBehavior: "interrupt",
+        currentProvider: "claude",
+        currentModel: "sonnet",
+        stagedProviderSwitch: staged,
+        onProviderSwitchCommitted: (agent) => {
+          events.push(["committed", agent?.provider]);
+        },
+        onProviderSwitchQueued: () => {
+          events.push(["queued"]);
+        },
+      }).then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+      return { events, error, staged, begun };
+    }
 
-    // Success path
-    await dispatchComposerAgentMessage({
-      client: {
-        sendAgentMessage,
-        switchAgentProvider,
-        uploadFile: vi.fn(),
-        getLastServerInfoMessage: () => null,
-      },
-      agentId: "agent-1",
+    function stageCodex() {
+      const preferences = mergeProviderPreferences({
+        preferences: {
+          providerPreferences: {
+            codex: { options: { sandbox_mode: "read-only", plan_mode: true } },
+          },
+        },
+        provider: "codex",
+        updates: { options: { sandbox_mode: null } },
+      });
+      const options = useStagedProviderSwitchStore.getState().stage("srv", "agent-1", {
+        provider: "codex",
+        model: "gpt-5.4",
+        thinkingOptionId: "high",
+        modeId: "full-access",
+        remembered: preferences.providerPreferences?.codex?.options ?? {},
+      });
+      options.applyResolved({
+        provider: "codex",
+        requestKey: "codex",
+        controls: [{ type: "toggle", key: "plan_mode", label: "Plan" }],
+        options: {},
+      });
+      return captureStagedProviderSwitch("srv", "agent-1")!.snapshot;
+    }
+
+    const sent = {
       text: "Continue with Codex",
+      messageId: expect.any(String),
       attachments: [],
-      submission,
-      currentProvider: "claude",
-      currentModel: "sonnet",
-      stagedProviderSwitch: staged,
-      onProviderSwitchCommitted: (agent) => {
-        committed.push(agent);
-      },
+    };
+
+    it("switches, settles the switch, then sends", async () => {
+      const { events, error, staged, begun } = await submitStagedSwitch({});
+
+      expect(error).toBeNull();
+      expect(staged).toEqual({
+        provider: "codex",
+        model: "gpt-5.4",
+        thinkingOptionId: "high",
+        modeId: "full-access",
+        providerOptions: { plan_mode: true },
+      });
+      expect(events).toEqual([
+        ["switch", staged],
+        ["committed", "codex"],
+        ["send", { ...sent, activeTurnBehavior: "interrupt" }],
+        ["accept"],
+      ]);
+      expect(begun).toMatchObject({
+        kind: "provider_switch",
+        fromProvider: "claude",
+        toProvider: "codex",
+        fromModel: "sonnet",
+        toModel: "gpt-5.4",
+      });
     });
 
-    expect(sendAgentMessage).not.toHaveBeenCalled();
-    expect(switchAgentProvider).toHaveBeenCalledTimes(1);
-    expect(submission.begin).toHaveBeenCalledWith(
-      "agent-1",
-      expect.objectContaining({ kind: "user_message", text: "Continue with Codex" }),
-      expect.objectContaining({
-        providerSwitch: expect.objectContaining({
-          kind: "provider_switch",
-          fromProvider: "claude",
-          toProvider: "codex",
-          fromModel: "sonnet",
-          toModel: "gpt-5.4",
-        }),
-      }),
-    );
-    expect(committed).toEqual([expect.objectContaining({ provider: "codex" })]);
-    expect(submission.accept).toHaveBeenCalledTimes(1);
+    it("keeps the switch staged when the host refuses it", async () => {
+      const switchError = new Error("Codex CLI unavailable");
+      const { events, error, staged } = await submitStagedSwitch({ switchError });
 
-    // Pre-commit failure: onProviderSwitchCommitted MUST NOT run
-    committed.length = 0;
-    switchAgentProvider.mockRejectedValueOnce(new Error("Codex CLI unavailable"));
-    await expect(
-      dispatchComposerAgentMessage({
-        client: {
-          sendAgentMessage,
-          switchAgentProvider,
-          uploadFile: vi.fn(),
-          getLastServerInfoMessage: () => null,
-        },
-        agentId: "agent-1",
-        text: "Retry",
-        attachments: [],
-        submission,
-        stagedProviderSwitch: staged,
-        onProviderSwitchCommitted: (agent) => {
-          committed.push(agent);
-        },
-      }),
-    ).rejects.toThrow("Codex CLI unavailable");
-    expect(committed).toEqual([]);
+      expect(error).toBe(switchError);
+      expect(events).toEqual([["switch", staged], ["reject"]]);
+    });
 
-    // Post-commit start failure (AgentProviderSwitchError with .agent): MUST commit live agent snapshot
-    switchAgentProvider.mockRejectedValueOnce(
-      new AgentProviderSwitchError("Rate limited", agentSnapshot("codex")),
-    );
-    await expect(
-      dispatchComposerAgentMessage({
-        client: {
-          sendAgentMessage,
-          switchAgentProvider,
-          uploadFile: vi.fn(),
-          getLastServerInfoMessage: () => null,
-        },
-        agentId: "agent-1",
-        text: "Retry 2",
-        attachments: [],
-        submission,
-        stagedProviderSwitch: staged,
-        onProviderSwitchCommitted: (agent) => {
-          committed.push(agent);
-        },
-      }),
-    ).rejects.toThrow("Rate limited");
-    expect(committed).toEqual([expect.objectContaining({ provider: "codex" })]);
+    it("leaves the chat on the new provider when only the send fails", async () => {
+      const sendError = new Error("Rate limited");
+      const { events, error } = await submitStagedSwitch({ sendError });
+
+      expect(error).toBe(sendError);
+      expect(events).toEqual([
+        ["switch", expect.anything()],
+        ["committed", "codex"],
+        ["send", expect.anything()],
+        ["reject"],
+      ]);
+    });
+
+    it("goes behind messages already waiting in the queue", async () => {
+      const { events, error, staged } = await submitStagedSwitch({
+        queued: [{ id: "earlier" }],
+        sendResult: { deliveryStatus: "queued" },
+      });
+
+      expect(error).toBeNull();
+      expect(events).toEqual([
+        ["send", { ...sent, activeTurnBehavior: "queue", providerSwitch: staged }],
+        ["queued"],
+        ["reject"],
+      ]);
+    });
+
+    it("switches and sends in one request on an older host", async () => {
+      const { events, error, staged } = await submitStagedSwitch({
+        imperativeProviderSwitch: false,
+      });
+
+      expect(error).toBeNull();
+      expect(events).toEqual([
+        ["switch and send", { ...staged, ...sent }],
+        ["committed", "codex"],
+        ["accept"],
+      ]);
+    });
+
+    it("adopts the switched agent when an older host switches but cannot start the turn", async () => {
+      const switchError = new AgentProviderSwitchError("Rate limited", agentSnapshot("codex"));
+      const { events, error } = await submitStagedSwitch({
+        imperativeProviderSwitch: false,
+        switchError,
+      });
+
+      expect(error).toBe(switchError);
+      expect(events).toEqual([
+        ["switch and send", expect.anything()],
+        ["reject"],
+        ["committed", "codex"],
+      ]);
+    });
   });
 
   it("advances activeSegmentStartSeq immediately on live provider_switch events and scopes rewind eligibility", () => {
@@ -396,13 +489,14 @@ describe("app provider switching integration", () => {
       ],
       isLatestTurnOpen: false,
       expandedHostIds: new Set(),
+      unfoldedCallIds: new Set(),
       getGroupedCalls: () => undefined,
       previousSummaryRowsByHostId: new Map(),
     });
     expect(collapsed.tail.some((item) => item.kind === "provider_switch")).toBe(true);
   });
 
-  const sentDraft = {
+  const target = {
     provider: "codex",
     model: "gpt-5.3",
     thinkingOptionId: "low",
@@ -417,14 +511,14 @@ describe("app provider switching integration", () => {
       (setting: string) => async (_agentId: string, value: unknown, opts?: unknown) => {
         applied.push({ setting, value, opts });
       };
-    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", sentDraft);
-    useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", (current) => ({
-      ...current,
+    const options = useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", target);
+    const sentDraft = captureStagedProviderSwitch(serverId, "agent-1")!;
+    useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", {
       model: "gpt-5.4",
       modeId: "full-auto",
       thinkingOptionId: "high",
-      providerOptions: { plan_mode: true },
-    }));
+    });
+    options.setOption("plan_mode", true);
 
     const settled = await settleCommittedProviderSwitch({
       serverId,
@@ -447,7 +541,24 @@ describe("app provider switching integration", () => {
       { setting: "thinking", value: "high", opts },
       { setting: "options", value: { plan_mode: true }, opts },
     ]);
-    expect(getStagedProviderSwitch(serverId, "agent-1")).toBeNull();
+    expect(captureStagedProviderSwitch(serverId, "agent-1")).toBeNull();
+  });
+
+  it("forwards a reset made during startup as a live patch only", async () => {
+    const store = useStagedProviderSwitchStore.getState();
+    const options = store.stage("srv", "agent-1", target);
+    const sentDraft = captureStagedProviderSwitch("srv", "agent-1")!;
+    options.setOption("plan_mode", null);
+    expect(captureStagedProviderSwitch("srv", "agent-1")?.snapshot.providerOptions).toEqual({});
+
+    const patches: unknown[] = [];
+    await settleCommittedProviderSwitch({
+      serverId: "srv",
+      agentId: "agent-1",
+      sentDraft,
+      client: { setAgentOptions: async (_, patch) => patches.push(patch) },
+    });
+    expect(patches).toEqual([{ plan_mode: null }]);
   });
 
   it("keeps rejected startup settings until the user retries or dismisses them", async () => {
@@ -470,11 +581,9 @@ describe("app provider switching integration", () => {
     });
     useSessionStore.getState().initializeSession(serverId, client, 1);
     const rejectEdit = async () => {
-      useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", sentDraft);
-      useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", (current) => ({
-        ...current,
-        providerOptions: { plan_mode: true },
-      }));
+      const options = useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", target);
+      const sentDraft = captureStagedProviderSwitch(serverId, "agent-1")!;
+      options.setOption("plan_mode", true);
       return await settleCommittedProviderSwitch({
         serverId,
         agentId: "agent-1",

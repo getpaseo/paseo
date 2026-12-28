@@ -1,3 +1,10 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
+import {
+  buildListRows,
+  type ExplorerListRow,
+  type ExplorerPendingEdit,
+  type ExplorerEntryRef,
+} from "@/file-explorer/list-rows";
 import {
   useCallback,
   useEffect,
@@ -8,7 +15,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
@@ -20,23 +26,19 @@ import {
   View,
   type NativeSyntheticEvent,
   type PressableStateCallbackType,
-  type StyleProp,
   type TextInputKeyPressEventData,
-  type ViewStyle,
 } from "react-native";
 import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import {
-  ChevronDown,
-  Eye,
-  EyeOff,
-  FilePlus,
-  Folder,
-  FolderPlus,
-  RotateCw,
-} from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Eye from "lucide-react-native/icons/eye";
+import EyeOff from "lucide-react-native/icons/eye-off";
+import FilePlus from "lucide-react-native/icons/file-plus";
+import Folder from "lucide-react-native/icons/folder";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import {
   TreeChevron,
@@ -51,7 +53,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   PaneContentToolbar,
   paneContentToolbarIconSize,
-  paneContentToolbarTrailingPadding,
+  paneContentToolbarTrailingStyle,
   ToolbarButton,
   ToolbarControls,
 } from "@/components/ui/pane-content-toolbar";
@@ -70,7 +72,6 @@ import { useHostRuntimeClient, useHostRuntimeConnectionStatus } from "@/runtime/
 import { FileActionsContextMenuContent } from "@/components/file-actions-menu";
 import { ContextMenu, ContextMenuTrigger, useContextMenu } from "@/components/ui/context-menu";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
-import { buildWorkspaceExplorerStateKey } from "@/hooks/use-file-explorer-actions";
 import {
   clearFileFilter,
   FileFilterField,
@@ -79,7 +80,12 @@ import {
   useRefreshFileFilterResults,
   type FileFilterMatch,
 } from "@/file-explorer/filter";
-import { usePanelStore, type ExpandedPathsUpdate, type SortOption } from "@/stores/panel-store";
+import {
+  selectExpandedPathsForWorkspace,
+  usePanelStore,
+  type ExpandedPathsUpdate,
+  type SortOption,
+} from "@/stores/panel-store";
 import {
   DIRECTORY_LISTING_INVALIDATED,
   type DirectoryListingResult,
@@ -94,13 +100,14 @@ import {
   showHiddenFilesAndRestoreExpandedDirectories,
   type ExplorerTreeRow,
 } from "@/file-explorer/tree";
-import { useWorkspaceFileDragSource } from "@/attachments/use-workspace-file-drag-source";
+import { WorkspaceFileDraggable } from "@/attachments/workspace-file-dnd";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useToast } from "@/contexts/toast-context";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useOpenDirectoryInEditor } from "@/workspace/open-in-editor/directory";
 import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { useScrollToRevealedEntry } from "@/file-explorer/use-scroll-to-revealed-entry";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 const SORT_OPTIONS: { value: SortOption }[] = [
   { value: "name" },
@@ -125,9 +132,6 @@ function DirectoryChevronIcon({ loading, expanded }: { loading: boolean; expande
   }
   return <TreeChevron expanded={expanded} />;
 }
-
-/** What a row needs to know about its entry; tree entries and filter matches both have it. */
-type ExplorerEntryRef = Pick<ExplorerEntry, "kind" | "name" | "path">;
 
 /** What every row can do with its entry, whether the tree or the filter lists it. */
 interface EntryRowActions {
@@ -184,27 +188,6 @@ function EntryIcon({
   return <DirectoryChevronIcon loading={loading} expanded={isExpanded} />;
 }
 
-function sortTriggerStyle({
-  hovered,
-  pressed,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [styles.sortTrigger, (Boolean(hovered) || pressed) && styles.sortTriggerHovered];
-}
-
-type ExplorerListRow =
-  | { type: "entry"; row: ExplorerTreeRow }
-  | { type: "draft"; parentPath: string; kind: "file" | "directory"; depth: number }
-  | { type: "rename"; entry: ExplorerEntryRef; depth: number };
-
-type ExplorerPendingEdit =
-  | { type: "create"; parentPath: string; kind: "file" | "directory" }
-  | { type: "rename"; entry: ExplorerEntryRef };
-
-function listRowPath(row: ExplorerListRow): string | null {
-  if (row.type === "entry") return row.row.entry.path;
-  return row.type === "rename" ? row.entry.path : null;
-}
-
 function listRowKeyExtractor(row: ExplorerListRow) {
   if (row.type === "entry") {
     return row.row.entry.path;
@@ -257,7 +240,7 @@ function EntryNameInputRow({
   return (
     <View style={[workspaceTreeRowStyles.row, { paddingLeft: treeRowPaddingLeft(depth) }]}>
       <TreeIndentGuides depth={depth} />
-      <View style={styles.entryInfo}>
+      <View style={styles.entryInfo} testID="file-explorer-draft-row">
         <View style={styles.entryIcon}>
           {kind === "directory" ? (
             <TreeChevron expanded={false} />
@@ -277,9 +260,9 @@ function EntryNameInputRow({
               ? t("workspace.fileExplorer.draft.folderPlaceholder")
               : t("workspace.fileExplorer.draft.filePlaceholder")
           }
+          placeholderTone="extraMuted"
           autoCapitalize="none"
           autoCorrect={false}
-          placeholderTextColor={styles.draftPlaceholder.color}
           style={styles.draftInput}
           selectTextOnFocus={Boolean(initialName)}
           testID="file-explorer-name-input"
@@ -322,12 +305,6 @@ function TreeRowItem({
   const hideNameHover = useCallback(() => setIsHovered(false), []);
   const isDirectory = entry.kind === "directory";
   const isMatch = parentDirectory !== undefined;
-  const dragSourceRef = useWorkspaceFileDragSource({
-    enabled: !isDirectory,
-    serverId,
-    workspaceId,
-    path: entry.path,
-  });
 
   const handlePress = useCallback(() => {
     const selection = isWeb ? window.getSelection() : null;
@@ -341,14 +318,15 @@ function TreeRowItem({
     onSelectEntry(entry);
   }, [entry, onSelectEntry]);
   const accessibilityState = useMemo(() => ({ selected: isSelected }), [isSelected]);
+  const surfaceStyles = useSidebarSurfaceStyles();
 
   const pressableStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       workspaceTreeRowStyles.row,
       { paddingLeft: treeRowPaddingLeft(depth) },
-      (Boolean(hovered) || pressed || isSelected) && workspaceTreeRowStyles.active,
+      (Boolean(hovered) || pressed || isSelected) && surfaceStyles.hover,
     ],
-    [depth, isSelected],
+    [depth, isSelected, surfaceStyles.hover],
   );
 
   const handleCopy = useCallback(() => {
@@ -421,7 +399,13 @@ function TreeRowItem({
         testID={testID}
       >
         <TreeIndentGuides depth={depth} />
-        <View ref={dragSourceRef} style={styles.entryInfo}>
+        <WorkspaceFileDraggable
+          disabled={isDirectory}
+          serverId={serverId}
+          workspaceId={workspaceId}
+          path={entry.path}
+          style={styles.entryInfo}
+        >
           <View style={styles.entryIcon}>
             <EntryIcon entry={entry} loading={loading} isExpanded={isExpanded} isMatch={isMatch} />
           </View>
@@ -441,7 +425,7 @@ function TreeRowItem({
               {parentDirectory}
             </Text>
           ) : null}
-        </View>
+        </WorkspaceFileDraggable>
       </ContextMenuTrigger>
       <FileActionsContextMenuContent
         fileKind={entry.kind}
@@ -468,8 +452,7 @@ function TreeRowItem({
 }
 
 interface FileExplorerPaneProps {
-  serverId: string;
-  workspaceId?: string | null;
+  workspace: WorkspaceRef;
   workspaceRoot: string;
   onOpenFile?: (filePath: string) => void;
   onOpenFileToSide?: (filePath: string) => void;
@@ -477,57 +460,42 @@ interface FileExplorerPaneProps {
 }
 
 export function FileExplorerPane({
-  serverId,
-  workspaceId,
+  workspace,
   workspaceRoot,
   onOpenFile,
   onOpenFileToSide,
   onAddToChat,
 }: FileExplorerPaneProps) {
+  const { serverId, workspaceId } = workspace;
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
 
   const normalizedWorkspaceRoot = useMemo(() => workspaceRoot.trim(), [workspaceRoot]);
-  const workspaceStateKey = useMemo(
-    () =>
-      buildWorkspaceExplorerStateKey({
-        workspaceId,
-        workspaceRoot: normalizedWorkspaceRoot,
-      }),
-    [normalizedWorkspaceRoot, workspaceId],
-  );
-  const hasWorkspaceScope = Boolean(workspaceStateKey && normalizedWorkspaceRoot);
+  const hasWorkspaceScope = normalizedWorkspaceRoot.length > 0;
   const explorerState = useSessionStore((state) =>
-    workspaceStateKey && state.sessions[serverId]
-      ? state.sessions[serverId]?.fileExplorer.get(workspaceStateKey)
-      : undefined,
+    state.sessions[serverId]?.fileExplorer.get(workspace.key),
   );
 
   const {
     revealDirectory,
     requestDirectoryListing,
     invalidateDirectoryListings,
+    reloadDirectoryBatch,
     createEntry,
     renameEntry,
     duplicateEntry,
     deleteEntry,
     selectExplorerEntry,
   } = useFileExplorerActions({
-    serverId,
-    workspaceId,
+    workspace,
     workspaceRoot: normalizedWorkspaceRoot,
   });
   const toast = useToast();
   const fileActions = useWorkspaceFileActions({
-    serverId,
-    workspaceId,
+    workspace,
     workspaceRoot: normalizedWorkspaceRoot,
   });
-  const projectId = useWorkspaceFields(
-    serverId,
-    workspaceId ?? null,
-    (workspace) => workspace.projectId,
-  );
+  const projectId = useWorkspaceFields(serverId, workspaceId, (record) => record.projectId);
   const openDirectoryInEditor = useOpenDirectoryInEditor({
     serverId,
     workspaceDirectory: normalizedWorkspaceRoot,
@@ -542,7 +510,7 @@ export function FileExplorerPane({
     (state) => state.sessions[serverId]?.serverInfo?.features?.fsEntryDuplicate === true,
   );
   const [pendingEdit, setPendingEdit] = useState<ExplorerPendingEdit | null>(null);
-  const filterQuery = useFileFilterQuery(workspaceStateKey);
+  const filterQuery = useFileFilterQuery(workspace);
   const refreshFilterResults = useRefreshFileFilterResults(serverId);
   const sortOption = usePanelStore((state) => state.explorerSortOption);
   const showHiddenFiles = usePanelStore((state) => state.explorerShowHiddenFiles);
@@ -551,7 +519,7 @@ export function FileExplorerPane({
     (state) => state.toggleExplorerShowHiddenFiles,
   );
   const expandedPathsArray = usePanelStore((state) =>
-    workspaceStateKey ? state.expandedPathsByWorkspace[workspaceStateKey] : undefined,
+    selectExpandedPathsForWorkspace(state, workspace),
   );
   const setExpandedPathsForWorkspace = usePanelStore((state) => state.setExpandedPathsForWorkspace);
   const expandedPaths = useMemo(
@@ -583,7 +551,7 @@ export function FileExplorerPane({
   useEffect(() => {
     hasInitializedRef.current = false;
     wasCanFetchRef.current = false;
-  }, [workspaceStateKey]);
+  }, [workspace]);
 
   useEffect(() => {
     const reconnected = !wasCanFetchRef.current && canFetch;
@@ -593,15 +561,14 @@ export function FileExplorerPane({
     }
     if (
       reconnected &&
-      workspaceStateKey &&
-      useSessionStore.getState().sessions[serverId]?.fileExplorer.get(workspaceStateKey)?.lastError
+      useSessionStore.getState().sessions[serverId]?.fileExplorer.get(workspace.key)?.lastError
     ) {
       hasInitializedRef.current = false;
     }
     void initializeExplorer({
       hasWorkspaceScope,
       hasInitializedRef,
-      workspaceStateKey,
+      workspace,
       persistedExpandedPaths: expandedPaths,
       showHiddenFiles,
       requestDirectoryListing,
@@ -616,26 +583,20 @@ export function FileExplorerPane({
     serverId,
     setExpandedPathsForWorkspace,
     showHiddenFiles,
-    workspaceStateKey,
+    workspace,
   ]);
 
   const handleToggleDirectory = useCallback(
     (entry: ExplorerEntryRef) =>
       toggleDirectory({
         entry,
-        workspaceStateKey,
+        workspace,
         expandedPaths,
         directories,
         requestDirectoryListing,
         setExpandedPathsForWorkspace,
       }),
-    [
-      workspaceStateKey,
-      expandedPaths,
-      directories,
-      requestDirectoryListing,
-      setExpandedPathsForWorkspace,
-    ],
+    [workspace, expandedPaths, directories, requestDirectoryListing, setExpandedPathsForWorkspace],
   );
 
   // Selection is intentionally separate from opening/expansion so future keyboard actions
@@ -675,14 +636,11 @@ export function FileExplorerPane({
 
   const handleCollapseDirectory = useCallback(
     (path: string) => {
-      if (!workspaceStateKey) {
-        return;
-      }
-      setExpandedPathsForWorkspace(workspaceStateKey, (currentPaths) =>
+      setExpandedPathsForWorkspace(workspace, (currentPaths) =>
         currentPaths.filter((expandedPath) => !isExplorerPathWithin(expandedPath, path)),
       );
     },
-    [setExpandedPathsForWorkspace, workspaceStateKey],
+    [setExpandedPathsForWorkspace, workspace],
   );
 
   const handleMatchPress = useCallback(
@@ -720,13 +678,10 @@ export function FileExplorerPane({
 
   const handleNewEntry = useCallback(
     (parentPath: string, kind: "file" | "directory") => {
-      if (!workspaceStateKey) {
-        return;
-      }
       // The name is typed into a draft row in the tree.
-      clearFileFilter(workspaceStateKey);
+      clearFileFilter(workspace);
       if (parentPath !== ".") {
-        setExpandedPathsForWorkspace(workspaceStateKey, (currentPaths) =>
+        setExpandedPathsForWorkspace(workspace, (currentPaths) =>
           setExpandedDirectoryPath({
             currentExpandedPaths: currentPaths,
             directoryPath: parentPath,
@@ -742,7 +697,7 @@ export function FileExplorerPane({
       }
       setPendingEdit({ type: "create", parentPath, kind });
     },
-    [directories, requestDirectoryListing, setExpandedPathsForWorkspace, workspaceStateKey],
+    [directories, requestDirectoryListing, setExpandedPathsForWorkspace, workspace],
   );
 
   const handleEditCancel = useCallback(() => {
@@ -807,13 +762,13 @@ export function FileExplorerPane({
 
         const renamedPath = payload.renamedPath;
         void refreshFilterResults();
-        if (workspaceStateKey && entry.kind === "directory") {
+        if (entry.kind === "directory") {
           const expandedRenamedPaths = Array.from(expandedPaths)
             .filter((expandedPath) => isExplorerPathWithin(expandedPath, entry.path))
             .map((expandedPath) =>
               replaceExplorerPathPrefix(expandedPath, entry.path, renamedPath),
             );
-          setExpandedPathsForWorkspace(workspaceStateKey, (currentPaths) =>
+          setExpandedPathsForWorkspace(workspace, (currentPaths) =>
             currentPaths.map((currentPath) =>
               isExplorerPathWithin(currentPath, entry.path)
                 ? replaceExplorerPathPrefix(currentPath, entry.path, renamedPath)
@@ -856,7 +811,7 @@ export function FileExplorerPane({
       setExpandedPathsForWorkspace,
       t,
       toast,
-      workspaceStateKey,
+      workspace,
     ],
   );
 
@@ -928,7 +883,7 @@ export function FileExplorerPane({
       return;
     }
     const rootDirectory = directories.get(".");
-    if (!rootDirectory || !workspaceStateKey) {
+    if (!rootDirectory) {
       toggleExplorerShowHiddenFiles();
       return;
     }
@@ -942,7 +897,7 @@ export function FileExplorerPane({
           setCurrentPath: false,
         }),
     }).then((restoredPaths) => {
-      setExpandedPathsForWorkspace(workspaceStateKey, (currentPaths) =>
+      setExpandedPathsForWorkspace(workspace, (currentPaths) =>
         reconcileRestoredExpandedPaths({
           persistedExpandedPaths: expandedPaths,
           currentExpandedPaths: new Set(currentPaths),
@@ -957,7 +912,7 @@ export function FileExplorerPane({
     requestDirectoryListing,
     setExpandedPathsForWorkspace,
     toggleExplorerShowHiddenFiles,
-    workspaceStateKey,
+    workspace,
   ]);
 
   const refreshExplorer = useCallback(
@@ -968,19 +923,31 @@ export function FileExplorerPane({
         showHiddenFiles: usePanelStore.getState().explorerShowHiddenFiles,
         requestDirectoryListing,
         invalidateDirectoryListings,
+        reloadDirectoryBatch,
       }),
-    [invalidateDirectoryListings, expandedPaths, hasWorkspaceScope, requestDirectoryListing],
+    [
+      invalidateDirectoryListings,
+      expandedPaths,
+      hasWorkspaceScope,
+      requestDirectoryListing,
+      reloadDirectoryBatch,
+    ],
   );
-  const { refetch: refetchExplorer, isFetching: isRefreshFetching } = useQuery({
-    queryKey: ["fileExplorerRefresh", serverId, workspaceStateKey],
-    queryFn: refreshExplorer,
-    enabled: false,
-  });
+  const [isRefreshFetching, setIsRefreshFetching] = useState(false);
+  const refreshInFlightRef = useRef(false);
 
   const handleRefresh = useCallback(() => {
-    void refetchExplorer();
     void refreshFilterResults();
-  }, [refetchExplorer, refreshFilterResults]);
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    setIsRefreshFetching(true);
+    void refreshExplorer()
+      .catch(() => undefined)
+      .finally(() => {
+        refreshInFlightRef.current = false;
+        setIsRefreshFetching(false);
+      });
+  }, [refreshExplorer, refreshFilterResults]);
 
   const sortLabels = useMemo(
     () => ({
@@ -997,37 +964,12 @@ export function FileExplorerPane({
     [directories, expandedPaths, showHiddenFiles, sortOption],
   );
 
-  const listRows = useMemo<ExplorerListRow[]>(() => {
-    const rows: ExplorerListRow[] = treeRows.map((row) =>
-      pendingEdit?.type === "rename" && pendingEdit.entry.path === row.entry.path
-        ? { type: "rename", entry: row.entry, depth: row.depth }
-        : { type: "entry", row },
-    );
-    if (pendingEdit?.type !== "create") {
-      return rows;
-    }
-    let insertionIndex = 0;
-    let depth = 0;
-    if (pendingEdit.parentPath !== ".") {
-      const parentIndex = treeRows.findIndex((row) => row.entry.path === pendingEdit.parentPath);
-      if (parentIndex >= 0) {
-        insertionIndex = parentIndex + 1;
-        depth = treeRows[parentIndex].depth + 1;
-      }
-    }
-    rows.splice(insertionIndex, 0, {
-      type: "draft",
-      parentPath: pendingEdit.parentPath,
-      kind: pendingEdit.kind,
-      depth,
-    });
-    return rows;
-  }, [pendingEdit, treeRows]);
+  const listRows = useMemo(() => buildListRows(treeRows, pendingEdit), [pendingEdit, treeRows]);
 
   const revealScroll = useScrollToRevealedEntry({
-    stateKey: workspaceStateKey,
+    workspace,
     listRef: treeListRef,
-    rowPaths: useMemo(() => listRows.map(listRowPath), [listRows]),
+    rows: listRows,
     onLayout: scrollbar.onLayout,
   });
 
@@ -1196,7 +1138,7 @@ export function FileExplorerPane({
     });
   }, [requestDirectoryListing]);
 
-  if (!workspaceStateKey || !hasWorkspaceScope) {
+  if (!hasWorkspaceScope) {
     return (
       <View style={styles.centerState}>
         <Text style={styles.errorText}>{t("workspace.fileExplorer.states.unavailable")}</Text>
@@ -1214,9 +1156,8 @@ export function FileExplorerPane({
       <FileExplorerPaneContent
         error={displayedError}
         isCompact={isCompact}
-        serverId={serverId}
+        workspace={workspace}
         workspaceRoot={normalizedWorkspaceRoot}
-        filterStateKey={workspaceStateKey}
         filterQuery={filterQuery}
         renderMatch={renderMatch}
         showInitialLoading={showInitialLoading}
@@ -1235,7 +1176,6 @@ export function FileExplorerPane({
         handleRefresh={handleRefresh}
         handleBackFromError={handleBackFromError}
         handleRetry={handleRetry}
-        sortTriggerStyle={sortTriggerStyle}
       />
     </View>
   );
@@ -1295,9 +1235,8 @@ function RootCreationContextTarget({
 interface FileExplorerPaneContentProps {
   error: string | null;
   isCompact: boolean;
-  serverId: string;
+  workspace: WorkspaceRef;
   workspaceRoot: string;
-  filterStateKey: string;
   /** While this is not empty, matches show in place of the tree. */
   filterQuery: string;
   renderMatch: (match: FileFilterMatch, index: number) => ReactElement;
@@ -1317,18 +1256,24 @@ interface FileExplorerPaneContentProps {
   handleRefresh: () => void;
   handleBackFromError: () => void;
   handleRetry: () => void;
-  sortTriggerStyle: (state: PressableStateCallbackType) => StyleProp<ViewStyle>;
 }
 
 function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const sortTriggerStyleProp = useCallback(
+    ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+      styles.sortTrigger,
+      (Boolean(hovered) || pressed) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const {
     error,
     isCompact,
-    serverId,
+    workspace,
     workspaceRoot,
-    filterStateKey,
     filterQuery,
     renderMatch,
     showInitialLoading,
@@ -1347,7 +1292,6 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
     handleRefresh,
     handleBackFromError,
     handleRetry,
-    sortTriggerStyle: sortTriggerStyleProp,
   } = props;
 
   const showHiddenFiles = usePanelStore((state) => state.explorerShowHiddenFiles);
@@ -1398,7 +1342,8 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
       <PaneContentToolbar
         style={[
           styles.paneHeader,
-          { paddingRight: paneContentToolbarTrailingPadding(isCompact, "glyph") },
+          surfaceStyles.base,
+          paneContentToolbarTrailingStyle(isCompact, "glyph"),
         ]}
         testID="files-pane-header"
       >
@@ -1490,12 +1435,12 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
         </ToolbarControls>
       </PaneContentToolbar>
       <View {...{ onContextMenu: keepBrowserContextMenu }} style={styles.filterRow}>
-        <FileFilterField key={filterStateKey} stateKey={filterStateKey} />
+        <FileFilterField key={workspace.key} workspace={workspace} />
       </View>
       {filterQuery ? (
         <FileFilterResults
-          key={filterStateKey}
-          serverId={serverId}
+          key={workspace.key}
+          serverId={workspace.serverId}
           workspaceRoot={workspaceRoot}
           query={filterQuery}
           showHiddenFiles={showHiddenFiles}
@@ -1606,27 +1551,24 @@ function resolveCurrentSortLabel(
 
 function toggleDirectory({
   entry,
-  workspaceStateKey,
+  workspace,
   expandedPaths,
   directories,
   requestDirectoryListing,
   setExpandedPathsForWorkspace,
 }: {
   entry: ExplorerEntryRef;
-  workspaceStateKey: string | null;
+  workspace: WorkspaceRef;
   expandedPaths: Set<string>;
   directories: Map<string, ExplorerDirectory>;
   requestDirectoryListing: (
     path: string,
     opts?: { recordHistory?: boolean; setCurrentPath?: boolean },
   ) => Promise<DirectoryListingResult>;
-  setExpandedPathsForWorkspace: (workspaceStateKey: string, paths: ExpandedPathsUpdate) => void;
+  setExpandedPathsForWorkspace: (workspace: WorkspaceRef, paths: ExpandedPathsUpdate) => void;
 }): void {
-  if (!workspaceStateKey) {
-    return;
-  }
   const isExpanded = expandedPaths.has(entry.path);
-  setExpandedPathsForWorkspace(workspaceStateKey, (currentPaths) =>
+  setExpandedPathsForWorkspace(workspace, (currentPaths) =>
     setExpandedDirectoryPath({
       currentExpandedPaths: currentPaths,
       directoryPath: entry.path,
@@ -1696,7 +1638,7 @@ function replaceExplorerPathPrefix(
 async function initializeExplorer({
   hasWorkspaceScope,
   hasInitializedRef,
-  workspaceStateKey,
+  workspace,
   persistedExpandedPaths,
   showHiddenFiles,
   requestDirectoryListing,
@@ -1704,14 +1646,14 @@ async function initializeExplorer({
 }: {
   hasWorkspaceScope: boolean;
   hasInitializedRef: RefObject<boolean>;
-  workspaceStateKey: string | null;
+  workspace: WorkspaceRef;
   persistedExpandedPaths: ReadonlySet<string>;
   showHiddenFiles: boolean;
   requestDirectoryListing: (
     path: string,
     opts?: { recordHistory?: boolean; setCurrentPath?: boolean },
   ) => Promise<DirectoryListingResult>;
-  setExpandedPathsForWorkspace: (workspaceStateKey: string, paths: ExpandedPathsUpdate) => void;
+  setExpandedPathsForWorkspace: (workspace: WorkspaceRef, paths: ExpandedPathsUpdate) => void;
 }): Promise<void> {
   if (!hasWorkspaceScope || hasInitializedRef.current) {
     return;
@@ -1724,9 +1666,6 @@ async function initializeExplorer({
   if (rootDirectory === DIRECTORY_LISTING_INVALIDATED) return;
   if (!rootDirectory) {
     hasInitializedRef.current = false;
-    return;
-  }
-  if (!workspaceStateKey) {
     return;
   }
 
@@ -1747,7 +1686,7 @@ async function initializeExplorer({
     restoredPaths === DIRECTORY_LISTING_INVALIDATED
       ? DIRECTORY_LISTING_INVALIDATED
       : [...restoredPaths, ...hiddenPersistedPaths];
-  setExpandedPathsForWorkspace(workspaceStateKey, (currentPaths) =>
+  setExpandedPathsForWorkspace(workspace, (currentPaths) =>
     reconcileRestoredExpandedPaths({
       persistedExpandedPaths,
       currentExpandedPaths: new Set(currentPaths),
@@ -1810,7 +1749,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: theme.colors.surfaceSidebar,
   },
   sortTrigger: {
     flexDirection: "row",
@@ -1821,9 +1759,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[1],
     height: 24,
     borderRadius: theme.borderRadius.base,
-  },
-  sortTriggerHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   sortTriggerText: {
     fontSize: theme.fontSize.sm,
@@ -1865,7 +1800,7 @@ const styles = StyleSheet.create((theme) => ({
   retryButton: {
     borderRadius: theme.borderRadius.full,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.borderAccent,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[1],
   },
@@ -1929,13 +1864,17 @@ const styles = StyleSheet.create((theme) => ({
   },
   draftInput: {
     flex: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.borderAccent,
     fontSize: theme.fontSize.base,
     paddingVertical: 0,
-    paddingHorizontal: 0,
-  },
-  draftPlaceholder: {
-    color: theme.colors.foregroundExtraMuted,
+    paddingHorizontal: theme.spacing[1.5],
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   previewHeaderText: {
     flex: 1,

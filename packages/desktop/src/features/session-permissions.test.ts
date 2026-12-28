@@ -53,6 +53,32 @@ function createFakeSession() {
     return checkHandler(webContents as never, permission as never, requestingOrigin, details);
   }
 
+  function requestAsync(
+    webContents: { getType: () => string },
+    permission: string,
+    details: {
+      isMainFrame: boolean;
+      requestingUrl: string;
+      securityOrigin?: string;
+      mediaTypes?: Array<"video" | "audio">;
+      externalURL?: string;
+    } = { isMainFrame: true, requestingUrl: "https://example.com/" },
+  ): Promise<boolean> {
+    if (!requestHandler) {
+      throw new Error("Permission request handler was not installed");
+    }
+    return new Promise<boolean>((resolve) => {
+      requestHandler!(
+        webContents as never,
+        permission as never,
+        (value) => {
+          resolve(value);
+        },
+        details as never,
+      );
+    });
+  }
+
   function request(
     webContents: { getType: () => string },
     permission: string,
@@ -61,6 +87,7 @@ function createFakeSession() {
       requestingUrl: string;
       securityOrigin?: string;
       mediaTypes?: Array<"video" | "audio">;
+      externalURL?: string;
     } = { isMainFrame: true, requestingUrl: "https://example.com/" },
   ): boolean {
     if (!requestHandler) {
@@ -96,6 +123,7 @@ function createFakeSession() {
     session,
     check,
     request,
+    requestAsync,
     checkDevice,
     getUsbProtectedClasses: (protectedClasses: string[]) => {
       if (!usbProtectedClassesHandler) {
@@ -433,5 +461,101 @@ describe("main app session permissions", () => {
     expect(fake.session.setPermissionCheckHandler).toHaveBeenCalledTimes(1);
     expect(fake.session.setPermissionRequestHandler).toHaveBeenCalledTimes(1);
     expect(fake.session.setDevicePermissionHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it("delegates trusted main-frame openExternal requests to externalProtocolPolicy and keeps subframes/webviews denied", async () => {
+    const fake = createFakeSession();
+    const appWindow = { getType: () => "window" };
+    const guest = { getType: () => "webview" };
+    const authorize = vi.fn(async (url: string) => url.startsWith("vscode://"));
+    const resolveParentWindow = vi.fn(() => ({ id: "main-win" }) as never);
+
+    installAppSessionPermissions(fake.session, {
+      trustedOrigin: "paseo://app",
+      externalProtocolPolicy: { authorize },
+      resolveParentWindow,
+    });
+
+    // Permission check handler stays false so openExternal always goes through the async policy.
+    expect(
+      fake.check(appWindow, "openExternal", "paseo://app/", {
+        isMainFrame: true,
+        requestingUrl: "paseo://app/chat",
+      }),
+    ).toBe(false);
+
+    // Trusted main frame delegates to the single externalProtocolPolicy owner.
+    expect(
+      await fake.requestAsync(appWindow, "openExternal", {
+        isMainFrame: true,
+        requestingUrl: "paseo://app/chat",
+        externalURL: "vscode://vscode-remote/ssh-remote+box/repo",
+      }),
+    ).toBe(true);
+    expect(authorize).toHaveBeenCalledWith("vscode://vscode-remote/ssh-remote+box/repo", {
+      parentWindow: { id: "main-win" },
+    });
+
+    // Denied URLs return false from the policy.
+    expect(
+      await fake.requestAsync(appWindow, "openExternal", {
+        isMainFrame: true,
+        requestingUrl: "paseo://app/chat",
+        externalURL: "file:///etc/passwd",
+      }),
+    ).toBe(false);
+
+    // Missing externalURL fails closed without calling policy.
+    authorize.mockClear();
+    expect(
+      await fake.requestAsync(appWindow, "openExternal", {
+        isMainFrame: true,
+        requestingUrl: "paseo://app/chat",
+      }),
+    ).toBe(false);
+    expect(authorize).not.toHaveBeenCalled();
+
+    // Sandboxed subframes (FileHtmlPreview, DocumentFrame, MermaidFence) are denied before policy.
+    expect(
+      await fake.requestAsync(appWindow, "openExternal", {
+        isMainFrame: false,
+        requestingUrl: "data:text/html,<h1>preview</h1>",
+        externalURL: "vscode://file/tmp/a.ts",
+      }),
+    ).toBe(false);
+    expect(
+      await fake.requestAsync(appWindow, "openExternal", {
+        isMainFrame: false,
+        requestingUrl: "paseo://app/chat",
+        externalURL: "vscode://file/tmp/a.ts",
+      }),
+    ).toBe(false);
+
+    // Embedded browser webviews and untrusted origins are denied before policy.
+    expect(
+      await fake.requestAsync(guest, "openExternal", {
+        isMainFrame: true,
+        requestingUrl: "paseo://app/chat",
+        externalURL: "vscode://file/tmp/a.ts",
+      }),
+    ).toBe(false);
+    expect(
+      await fake.requestAsync(appWindow, "openExternal", {
+        isMainFrame: true,
+        requestingUrl: "https://evil.example/",
+        externalURL: "vscode://file/tmp/a.ts",
+      }),
+    ).toBe(false);
+    expect(authorize).not.toHaveBeenCalled();
+
+    // Policy rejection fails closed instead of hanging the callback.
+    authorize.mockRejectedValueOnce(new Error("boom"));
+    expect(
+      await fake.requestAsync(appWindow, "openExternal", {
+        isMainFrame: true,
+        requestingUrl: "paseo://app/chat",
+        externalURL: "vscode://file/tmp/a.ts",
+      }),
+    ).toBe(false);
   });
 });
