@@ -369,6 +369,34 @@ describe("terminal-worker-frames neutral codec", () => {
       ),
     ).toThrow(TerminalWorkerFrameError);
 
+    // Invalid UTF-8 byte (0xff) inside a quoted JSON string under tag 0x01 must fail loudly
+    // instead of silently turning into U+FFFD replacement text.
+    const invalidUtf8Json = Buffer.concat([
+      Buffer.from([0x01]),
+      Buffer.from('{"type":"send","data":"', "utf8"),
+      Buffer.from([0xff]),
+      Buffer.from('"}', "utf8"),
+    ]);
+    expect(() =>
+      new FrameDecoder(NEUTRAL_FRAME_CODEC).push(frameWithLength(invalidUtf8Json)),
+    ).toThrow(TerminalWorkerFrameError);
+
+    // Invalid UTF-8 byte inside a tag 0x02 binary frame JSON header must also fail loudly.
+    const invalidUtf8Header = Buffer.concat([
+      Buffer.from('{"type":"terminalReplay","requestId":"', "utf8"),
+      Buffer.from([0xff]),
+      Buffer.from('","event":{"type":"data"}}', "utf8"),
+    ]);
+    const invalidUtf8HeaderLen = Buffer.allocUnsafe(4);
+    invalidUtf8HeaderLen.writeUInt32BE(invalidUtf8Header.length, 0);
+    expect(() =>
+      new FrameDecoder(NEUTRAL_FRAME_CODEC).push(
+        frameWithLength(
+          Buffer.concat([Buffer.from([0x02]), invalidUtf8HeaderLen, invalidUtf8Header]),
+        ),
+      ),
+    ).toThrow(TerminalWorkerFrameError);
+
     // Truncated tag 0x02 (fewer than 5 bytes)
     expect(() =>
       new FrameDecoder(NEUTRAL_FRAME_CODEC).push(frameWithLength(Buffer.from([0x02, 0x00, 0x01]))),

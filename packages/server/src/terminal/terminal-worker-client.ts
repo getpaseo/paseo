@@ -13,6 +13,7 @@ import {
   type TerminalWorkerRequest,
   type TerminalWorkerToParentMessage,
 } from "./terminal-worker-protocol.js";
+import type { TerminalWorkerRecord } from "./terminal-worker-record.js";
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 
@@ -78,16 +79,22 @@ function isHelloAck(message: unknown): message is TerminalWorkerHelloAck {
   );
 }
 
-/**
- * Connects to a worker's socket and authenticates with the record's secret. The worker closes
- * the socket on a wrong secret, so a rejected hello surfaces as a connect error.
- */
-export function connectTerminalWorker(input: {
-  socketPath: string;
-  secret: string;
-  protocolVersion?: number | string;
+export type ConnectTerminalWorkerInput = Pick<
+  TerminalWorkerRecord,
+  "socketPath" | "secret" | "protocolVersion"
+> & {
   timeoutMs?: number;
-}): Promise<TerminalWorkerConnection> {
+};
+
+/**
+ * Connects to a worker's socket and authenticates with the record's secret. Requiring the
+ * record's `protocolVersion` alongside `socketPath` and `secret` ensures callers never silently
+ * default to neutral framing when reaching a `<= v9` legacy worker. The worker closes the socket
+ * on a wrong secret, so a rejected hello surfaces as a connect error.
+ */
+export function connectTerminalWorker(
+  input: ConnectTerminalWorkerInput,
+): Promise<TerminalWorkerConnection> {
   const timeoutMs = input.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   const codec = frameCodecForProtocolVersion(input.protocolVersion);
   return new Promise((resolve, reject) => {

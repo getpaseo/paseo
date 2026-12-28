@@ -19,8 +19,20 @@ const FRAME_TAG_BINARY = 0x02;
 const BINARY_HEADER_LENGTH_BYTES = 4;
 const MAX_JSON_VALIDATION_DEPTH = 64;
 const EMPTY_BUFFER = Buffer.alloc(0);
+const FATAL_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 export const NEUTRAL_FRAME_PROTOCOL_VERSION = 10;
+
+function allocateFrameBuffer(payloadLength: number): Buffer {
+  if (payloadLength > MAX_FRAME_BYTES) {
+    throw new TerminalWorkerFrameError(
+      `Terminal worker frame of ${payloadLength} bytes is too large`,
+    );
+  }
+  const frame = Buffer.allocUnsafe(FRAME_HEADER_BYTES + payloadLength);
+  frame.writeUInt32BE(payloadLength, 0);
+  return frame;
+}
 
 export class TerminalWorkerFrameError extends Error {
   constructor(message: string) {
@@ -113,13 +125,7 @@ function encodeNeutralFrame(value: unknown): Buffer {
     const headerBytes = Buffer.byteLength(headerJson, "utf8");
     const data = value.event.data;
     const payloadLength = 1 + BINARY_HEADER_LENGTH_BYTES + headerBytes + data.byteLength;
-    if (payloadLength > MAX_FRAME_BYTES) {
-      throw new TerminalWorkerFrameError(
-        `Terminal worker frame of ${payloadLength} bytes is too large`,
-      );
-    }
-    const frame = Buffer.allocUnsafe(FRAME_HEADER_BYTES + payloadLength);
-    frame.writeUInt32BE(payloadLength, 0);
+    const frame = allocateFrameBuffer(payloadLength);
     frame[FRAME_HEADER_BYTES] = FRAME_TAG_BINARY;
     frame.writeUInt32BE(headerBytes, FRAME_HEADER_BYTES + 1);
     const headerOffset = FRAME_HEADER_BYTES + 1 + BINARY_HEADER_LENGTH_BYTES;
@@ -142,14 +148,7 @@ function encodeNeutralFrame(value: unknown): Buffer {
     );
   }
   const jsonBytes = Buffer.byteLength(json, "utf8");
-  const payloadLength = 1 + jsonBytes;
-  if (payloadLength > MAX_FRAME_BYTES) {
-    throw new TerminalWorkerFrameError(
-      `Terminal worker frame of ${payloadLength} bytes is too large`,
-    );
-  }
-  const frame = Buffer.allocUnsafe(FRAME_HEADER_BYTES + payloadLength);
-  frame.writeUInt32BE(payloadLength, 0);
+  const frame = allocateFrameBuffer(1 + jsonBytes);
   frame[FRAME_HEADER_BYTES] = FRAME_TAG_JSON;
   frame.write(json, FRAME_HEADER_BYTES + 1, jsonBytes, "utf8");
   return frame;
@@ -162,7 +161,7 @@ function decodeNeutralPayload(payload: Buffer): unknown {
   const tag = payload[0]!;
   if (tag === FRAME_TAG_JSON) {
     try {
-      return JSON.parse(payload.toString("utf8", 1));
+      return JSON.parse(FATAL_UTF8_DECODER.decode(payload.subarray(1)));
     } catch (error) {
       throw new TerminalWorkerFrameError(
         `Malformed JSON terminal worker frame: ${error instanceof Error ? error.message : String(error)}`,
@@ -183,7 +182,7 @@ function decodeNeutralPayload(payload: Buffer): unknown {
     }
     let header: unknown;
     try {
-      header = JSON.parse(payload.toString("utf8", headerStart, headerEnd));
+      header = JSON.parse(FATAL_UTF8_DECODER.decode(payload.subarray(headerStart, headerEnd)));
     } catch (error) {
       throw new TerminalWorkerFrameError(
         `Malformed binary terminal worker frame header: ${error instanceof Error ? error.message : String(error)}`,
@@ -223,13 +222,7 @@ export const LEGACY_V8_FRAME_CODEC: TerminalWorkerFrameCodec = {
   kind: "v8",
   encodeFrame(value: unknown): Buffer {
     const payload = serialize(value);
-    if (payload.length > MAX_FRAME_BYTES) {
-      throw new TerminalWorkerFrameError(
-        `Terminal worker frame of ${payload.length} bytes is too large`,
-      );
-    }
-    const frame = Buffer.allocUnsafe(FRAME_HEADER_BYTES + payload.length);
-    frame.writeUInt32BE(payload.length, 0);
+    const frame = allocateFrameBuffer(payload.length);
     frame.set(payload, FRAME_HEADER_BYTES);
     return frame;
   },

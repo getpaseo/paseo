@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { isPlatform } from "../test-utils/platform.js";
+import { workerFrameCodecSnippet } from "./test-utils/worker-frame-fixture.js";
 import { classifyTerminalProgramProcess } from "./terminal-worker-ownership.js";
 import { currentBootId } from "../server/pid-lock.js";
 import {
@@ -914,24 +915,7 @@ describe("terminal worker reaper without process identity", () => {
           "-e",
           `
             const net = require("node:net");
-            const v8 = require("node:v8");
-            const useNeutral = ${protocolVersion} >= 10;
-            function sendFrame(socket, value) {
-              const payload = useNeutral
-                ? Buffer.concat([Buffer.from([0x01]), Buffer.from(JSON.stringify(value), "utf8")])
-                : v8.serialize(value);
-              const hdr = Buffer.alloc(4);
-              hdr.writeUInt32BE(payload.length, 0);
-              socket.write(Buffer.concat([hdr, payload]));
-            }
-            function decodePayload(payload) {
-              if (!useNeutral) {
-                if (payload[0] !== 0xff) throw new Error("expected legacy v8 payload");
-                return v8.deserialize(payload);
-              }
-              if (payload[0] !== 0x01) throw new Error("expected neutral json payload");
-              return JSON.parse(payload.toString("utf8", 1));
-            }
+            ${workerFrameCodecSnippet(protocolVersion)}
             const server = net.createServer((socket) => {
               socket.on("error", () => {});
               let buf = Buffer.alloc(0);
@@ -965,6 +949,11 @@ describe("terminal worker reaper without process identity", () => {
         { detached: true, stdio: ["ignore", "pipe", "ignore"] },
       );
       children.push(worker);
+      const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolve) => {
+          worker.once("exit", (code, signal) => resolve({ code, signal }));
+        },
+      );
       await new Promise((resolve) => worker.stdout!.once("data", resolve));
       const recordPath = writeRecord(home, {
         pid: worker.pid!,
@@ -981,7 +970,8 @@ describe("terminal worker reaper without process identity", () => {
       });
 
       expect(result).toEqual({ records: 1, retired: 1, signaled: [] });
-      await waitUntilGone(worker.pid!);
+      // Only the authenticated shutdown handler exits with code 0 and no signal.
+      expect(await exited).toEqual({ code: 0, signal: null });
       expect(isAlive(worker.pid!)).toBe(false);
       expect(existsSync(recordPath)).toBe(false);
       expect(await readUnconfirmedTerminalCleanup(home)).toEqual([]);

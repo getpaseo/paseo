@@ -13,14 +13,15 @@ import {
 } from "./terminal-worker-frames.js";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { randomUUID } from "node:crypto";
-import { deserialize as v8Deserialize, serialize as v8Serialize } from "node:v8";
 import {
   connectTerminalWorker,
   probeTerminalWorkerSocket,
   TerminalWorkerConnectError,
+  type TerminalWorkerConnection,
 } from "./terminal-worker-client.js";
 import { launchTerminalWorker } from "./terminal-worker-launch.js";
 import { terminalWorkerRecordPath } from "./terminal-worker-record.js";
+import { attachLegacyV8Socket, trackWireFrameTags } from "./test-utils/worker-frame-fixture.js";
 
 const temporaryDirs: string[] = [];
 
@@ -38,48 +39,26 @@ async function waitUntil(predicate: () => boolean, timeoutMs: number): Promise<v
   }
 }
 
-function sendLegacyFrame(socket: Socket, value: unknown): void {
-  const raw = v8Serialize(value);
-  const hdr = Buffer.allocUnsafe(4);
-  hdr.writeUInt32BE(raw.length, 0);
-  socket.write(Buffer.concat([hdr, raw]));
-}
-
 function handleLegacyWorkerSocket(socket: Socket): void {
-  let buffered = Buffer.alloc(0);
-  socket.on("data", (chunk: Buffer) => {
-    buffered = Buffer.concat([buffered, chunk]);
-    while (buffered.length >= 4) {
-      const length = buffered.readUInt32BE(0);
-      if (buffered.length < 4 + length) break;
-      const payload = buffered.subarray(4, 4 + length);
-      // Prove the client emitted raw node:v8 bytes (0xFF prefix).
-      expect(payload[0]).toBe(0xff);
-      const msg = v8Deserialize(payload) as { type: string; requestId?: string };
-      buffered = buffered.subarray(4 + length);
-      if (msg.type === "hello") {
-        sendLegacyFrame(socket, { type: "helloAck", pid: 9999, protocolVersion: 8 });
-      } else if (msg.type === "replayTerminal") {
-        sendLegacyFrame(socket, {
-          type: "terminalReplay",
-          requestId: msg.requestId,
-          event: { type: "data", data: new Uint8Array([0x41, 0x42, 0x43]) },
-        });
-        sendLegacyFrame(socket, {
-          type: "response",
-          requestId: msg.requestId,
-          ok: true,
-          result: null,
-        });
-      }
+  attachLegacyV8Socket(socket, (value, firstByte, send) => {
+    // Prove the client emitted raw node:v8 bytes (0xFF prefix).
+    expect(firstByte).toBe(0xff);
+    const msg = value as { type: string; requestId?: string };
+    if (msg.type === "hello") {
+      send({ type: "helloAck", pid: 9999, protocolVersion: 8 });
+    } else if (msg.type === "replayTerminal") {
+      send({
+        type: "terminalReplay",
+        requestId: msg.requestId,
+        event: { type: "data", data: new Uint8Array([0x41, 0x42, 0x43]) },
+      });
+      send({ type: "response", requestId: msg.requestId, ok: true, result: null });
     }
   });
 }
 
 function attachNeutralWorkerSocket(socket: Socket, wireTags: number[]): void {
-  socket.on("data", (chunk: Buffer) => {
-    if (chunk.length >= 5) wireTags.push(chunk[4]!);
-  });
+  trackWireFrameTags(socket, wireTags);
   const framed = attachFramedSocket(
     socket,
     (value) => {
@@ -126,8 +105,9 @@ describe("terminal worker frames", () => {
       ? `\\\\.\\pipe\\paseo-tw-legacy-${randomUUID()}`
       : path.join(dir, "legacy.sock");
     await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+    let connection: TerminalWorkerConnection | null = null;
     try {
-      const connection = await connectTerminalWorker({
+      connection = await connectTerminalWorker({
         socketPath: sockPath,
         secret: "legacy-secret",
         protocolVersion: 8,
@@ -136,8 +116,9 @@ describe("terminal worker frames", () => {
       expect(connection.protocolVersion).toBe(8);
       const received: unknown[] = [];
       connection.on("message", (message) => received.push(message));
+      const connected = connection;
       await new Promise<void>((resolve, reject) => {
-        connection.send({ type: "replayTerminal", requestId: "req-1", terminalId: "t1" }, (error) =>
+        connected.send({ type: "replayTerminal", requestId: "req-1", terminalId: "t1" }, (error) =>
           error ? reject(error) : resolve(),
         );
       });
@@ -147,8 +128,8 @@ describe("terminal worker frames", () => {
         requestId: "req-1",
         event: { type: "data", data: new Uint8Array([0x41, 0x42, 0x43]) },
       });
-      connection.disconnect();
     } finally {
+      connection?.disconnect();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
@@ -162,8 +143,9 @@ describe("terminal worker frames", () => {
       ? `\\\\.\\pipe\\paseo-tw-neutral-${randomUUID()}`
       : path.join(dir, "neutral.sock");
     await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+    let connection: TerminalWorkerConnection | null = null;
     try {
-      const connection = await connectTerminalWorker({
+      connection = await connectTerminalWorker({
         socketPath: sockPath,
         secret: "neutral-secret",
         protocolVersion: 10,
@@ -172,8 +154,9 @@ describe("terminal worker frames", () => {
       expect(connection.protocolVersion).toBe(10);
       const received: unknown[] = [];
       connection.on("message", (message) => received.push(message));
+      const connected = connection;
       await new Promise<void>((resolve, reject) => {
-        connection.send({ type: "replayTerminal", requestId: "req-2", terminalId: "t1" }, (error) =>
+        connected.send({ type: "replayTerminal", requestId: "req-2", terminalId: "t1" }, (error) =>
           error ? reject(error) : resolve(),
         );
       });
@@ -183,11 +166,10 @@ describe("terminal worker frames", () => {
         requestId: "req-2",
         event: { type: "data", data: new Uint8Array([0x1b, 0x5b, 0x48]) },
       });
-      expect(wireTags.length).toBeGreaterThan(0);
-      expect(wireTags.every((tag) => tag === 0x01)).toBe(true);
+      expect(wireTags).toEqual([0x01, 0x01]);
       expect(LEGACY_V8_FRAME_CODEC.kind).toBe("v8");
-      connection.disconnect();
     } finally {
+      connection?.disconnect();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
@@ -208,12 +190,17 @@ describe("terminal worker authentication", () => {
     }
 
     await expect(
-      connectTerminalWorker({ socketPath: record.socketPath, secret: "wrong-secret" }),
+      connectTerminalWorker({
+        socketPath: record.socketPath,
+        secret: "wrong-secret",
+        protocolVersion: record.protocolVersion,
+      }),
     ).rejects.toBeInstanceOf(TerminalWorkerConnectError);
 
     const connection = await connectTerminalWorker({
       socketPath: record.socketPath,
       secret: record.secret,
+      protocolVersion: record.protocolVersion,
     });
     expect(connection.workerPid).toBe(record.pid);
     // With no terminals, a worker whose controller leaves exits and removes its record.

@@ -63,6 +63,7 @@ import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 import { recordAccessError } from "./test-utils/record-access-error.js";
 import { prepareTerminalWorkerRuntime } from "./terminal-worker-runtime.js";
 import { makeTerminalWorkerSources } from "./test-utils/terminal-worker-sources.js";
+import { workerFrameCodecSnippet } from "./test-utils/worker-frame-fixture.js";
 import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
 import { readUnconfirmedTerminalCleanup, reapTerminalWorkers } from "./terminal-worker-reaper.js";
 import {
@@ -966,7 +967,11 @@ it("adopts a detached worker's terminals and keeps them usable", async () => {
   expect(others).toEqual([]);
   // A connection with the wrong secret is refused and leaves the terminals alone.
   await expect(
-    connectTerminalWorker({ socketPath: record!.socketPath, secret: "not-the-secret" }),
+    connectTerminalWorker({
+      socketPath: record!.socketPath,
+      secret: "not-the-secret",
+      protocolVersion: record!.protocolVersion,
+    }),
   ).rejects.toThrow();
   const messages: string[] = [];
   adopted?.subscribe((message) => {
@@ -2681,6 +2686,7 @@ it.each(["replacement", "socket-overflow"] as const)(
         const competitor = await connectTerminalWorker({
           socketPath: record!.socketPath,
           secret: record!.secret,
+          protocolVersion: record!.protocolVersion,
         });
         await waitForCondition(() => !competitor.connected, 10000);
       } else {
@@ -3360,21 +3366,7 @@ async function spawnStrandableWorker(input: {
       "-e",
       `
         const net = require("node:net");
-        const v8 = require("node:v8");
-        const useNeutral = ${input.protocolVersion} >= 10;
-        function sendFrame(socket, value) {
-          const payload = useNeutral
-            ? Buffer.concat([Buffer.from([0x01]), Buffer.from(JSON.stringify(value), "utf8")])
-            : v8.serialize(value);
-          const header = Buffer.alloc(4);
-          header.writeUInt32BE(payload.length, 0);
-          socket.write(Buffer.concat([header, payload]));
-        }
-        function decodePayload(payload) {
-          if (!useNeutral) return v8.deserialize(payload);
-          if (payload[0] !== 0x01) throw new Error("unexpected tag " + payload[0]);
-          return JSON.parse(payload.toString("utf8", 1));
-        }
+        ${workerFrameCodecSnippet(input.protocolVersion)}
         let activeSocket = null;
         const server = net.createServer((socket) => {
           activeSocket = socket;
