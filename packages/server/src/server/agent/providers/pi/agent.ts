@@ -305,6 +305,8 @@ interface PiRpcAgentSessionOptions {
   config: AgentSessionConfig;
   initialState: PiSessionState;
   capabilities: AgentCapabilityFlags;
+  /** True when the launched model id is not in Pi's catalog and only works as --model. */
+  customModel?: boolean;
   currentModeId?: string | null;
   persistedSessionFile?: string;
   paseoToolNames?: ReadonlySet<string>;
@@ -472,6 +474,44 @@ function parsePersistenceMetadata(metadata: AgentMetadata | undefined): PiPersis
   };
 }
 
+// An explicit model id that Pi does not list in its catalog still starts as a custom
+// model via --model, but Pi falls back to its default when resuming the session. Mark
+// such ids so a resume can pass --model again; ids missing from the catalog afterwards
+// without the mark keep the default-model fallback for removed catalog models.
+async function detectCustomPiModel(
+  runtimeSession: PiRuntimeSession,
+  initialState: PiSessionState,
+): Promise<boolean> {
+  const stateModel = initialState.model;
+  if (!stateModel) {
+    return false;
+  }
+  let available: PiModel[];
+  try {
+    available = await runtimeSession.getAvailableModels();
+  } catch {
+    return false;
+  }
+  if (available.length === 0) {
+    return false;
+  }
+  return !available.some(
+    (model) => model.provider === stateModel.provider && model.id === stateModel.id,
+  );
+}
+
+function resolveResumedCustomModel(
+  metadata: AgentMetadata | undefined,
+  resumeConfig: AgentSessionConfig,
+  persistenceMetadata: PiPersistenceMetadata,
+): boolean {
+  return (
+    metadata?.customModel === true &&
+    resumeConfig.model !== undefined &&
+    resumeConfig.model === persistenceMetadata.model
+  );
+}
+
 function resolvePiProjectTrustArgs(
   launchContext: AgentLaunchContext | undefined,
   config: AgentSessionConfig,
@@ -489,12 +529,14 @@ function buildResumeStartInput(input: {
   mcpConfigFile: PiTempFile | null;
   paseoExtension: PiTempFile | null;
   authoritativeConfig?: boolean;
+  customModel?: boolean;
 }): PiStartSessionInput {
   return {
     cwd: input.processCwd,
     env: input.launchContext?.env,
     wrap: input.launchContext?.wrap,
     session: input.sessionFile,
+    ...(input.customModel && input.resumeConfig.model ? { model: input.resumeConfig.model } : {}),
     thinkingOptionId:
       normalizePiThinkingOption(input.resumeConfig.thinkingOptionId) ??
       (input.authoritativeConfig ? DEFAULT_PI_THINKING_LEVEL : undefined),
@@ -1273,6 +1315,7 @@ export class PiRpcAgentSession implements AgentSession {
   private commandCache: AgentSlashCommand[] | null = null;
   private extensionCommandNames = new Set<string>();
   private state: PiSessionState;
+  private customModel = false;
   private readonly currentModeId: string | null;
   private readonly logger: Logger;
   private readonly usagePoller: PiUsagePoller;
@@ -1309,6 +1352,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.config = options.config;
     this.state = options.initialState;
     this.config.thinkingOptionId = this.state.thinkingLevel;
+    this.customModel = options.customModel === true;
     this.capabilities = options.capabilities;
     this.provider = PI_PROVIDER;
     this.currentModeId = options.currentModeId ?? null;
@@ -1646,6 +1690,7 @@ export class PiRpcAgentSession implements AgentSession {
       metadata: {
         cwd: this.config.cwd,
         ...(this.config.model ? { model: this.config.model } : {}),
+        ...(this.customModel ? { customModel: true } : {}),
         ...(this.config.thinkingOptionId ? { thinkingOptionId: this.config.thinkingOptionId } : {}),
         ...(this.currentModeId ? { modeId: this.currentModeId } : {}),
       },
@@ -1895,6 +1940,7 @@ export class PiRpcAgentSession implements AgentSession {
     const model = await this.runtimeSession.setModel(parsedReference.provider, parsedReference.id);
     await this.refreshState();
     this.config.model = `${model.provider}/${model.id}`;
+    this.customModel = false;
     return { model: modelToId(this.state.model) };
   }
 
@@ -2946,11 +2992,15 @@ export class PiRpcAgentClient implements AgentClient {
         }),
     });
     try {
+      const customModel = config.model
+        ? await detectCustomPiModel(started.runtimeSession, started.initialState)
+        : false;
       return new PiRpcAgentSession({
         runtimeSession: started.runtimeSession,
         config,
         initialState: started.initialState,
         capabilities: capabilitiesForSession(started.supportsMcpServers),
+        customModel,
         paseoToolNames: started.paseoToolNames,
         cleanup: started.cleanup,
         extensionTimeoutMs: providerOptions.extensionTimeoutMs,
@@ -2988,6 +3038,7 @@ export class PiRpcAgentClient implements AgentClient {
     persistedSessionFile: string | undefined;
     closeAfterHistory: boolean;
     extensionTimeoutMs: number;
+    customModel: boolean;
   }): PiRpcAgentSession {
     return new PiRpcAgentSession({
       runtimeSession: input.started.runtimeSession,
@@ -2997,6 +3048,7 @@ export class PiRpcAgentClient implements AgentClient {
       },
       initialState: input.initialState,
       capabilities: capabilitiesForSession(input.started.supportsMcpServers),
+      customModel: input.customModel,
       persistedSessionFile: input.persistedSessionFile,
       paseoToolNames: input.started.paseoToolNames,
       cleanup: input.started.cleanup,
@@ -3027,6 +3079,11 @@ export class PiRpcAgentClient implements AgentClient {
       authoritativeConfig,
       fallbackCwd: process.cwd(),
     });
+    const resumeCustomModel = resolveResumedCustomModel(
+      handle.metadata,
+      resumeConfig,
+      persistenceMetadata,
+    );
     const processCwd = await resolveResumeProcessCwd(resumeConfig.cwd, options?.purpose);
 
     const providerOptions = PiProviderOptionsSchema.parse(resumeConfig.providerOptions ?? {});
@@ -3058,6 +3115,7 @@ export class PiRpcAgentClient implements AgentClient {
               mcpConfigFile,
               paseoExtension,
               authoritativeConfig,
+              customModel: resumeCustomModel,
             }),
           ),
       });
@@ -3088,6 +3146,7 @@ export class PiRpcAgentClient implements AgentClient {
         persistedSessionFile: sessionCopy ? sessionFile : undefined,
         closeAfterHistory: options?.purpose === "history",
         extensionTimeoutMs: providerOptions.extensionTimeoutMs,
+        customModel: resumeCustomModel,
       });
     } catch (error) {
       await started.runtimeSession.close().catch(() => undefined);

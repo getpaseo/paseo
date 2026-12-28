@@ -2407,10 +2407,73 @@ describe("PiRpcAgentSession", () => {
     });
     onTestFinished(() => session.close());
 
+    expect(pi.recordedLaunches[0]?.argv).not.toContain("--model");
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({
       model: "kimi-coding/kimi-k3",
     });
     expect(session.describePersistence()?.metadata?.model).toBe("kimi-coding/kimi-k3");
+  });
+
+  test("preserves an explicit custom Pi model id across a resume", async () => {
+    const customModel: PiModel = {
+      provider: "openrouter",
+      id: "anthropic/claude-sonnet-5-5",
+      name: "anthropic/claude-sonnet-5-5",
+    };
+    const pi = new FakePi();
+    pi.queueSessionSetup((session) => {
+      session.models = [RESTRICTED_THINKING_MODEL];
+      session.state = { ...session.state, model: customModel };
+    });
+    const created = await createClient(pi).createSession(
+      createConfig({ model: "openrouter/anthropic/claude-sonnet-5-5" }),
+    );
+    onTestFinished(() => created.close());
+    const persistence = created.describePersistence();
+    expect(persistence?.metadata).toMatchObject({
+      model: "openrouter/anthropic/claude-sonnet-5-5",
+      customModel: true,
+    });
+
+    const resumedPi = new FakePi();
+    resumedPi.queueSessionSetup((session) => {
+      session.models = [RESTRICTED_THINKING_MODEL];
+      session.state = { ...session.state, model: customModel };
+    });
+    const resumed = await createClient(resumedPi).resumeSession({
+      provider: "pi",
+      sessionId: "pi-session-1",
+      nativeHandle: "/tmp/native-pi-session",
+      metadata: persistence!.metadata,
+    });
+    onTestFinished(() => resumed.close());
+
+    expect(resumedPi.recordedLaunches[0]?.argv).toEqual(
+      expect.arrayContaining(["--model", "openrouter/anthropic/claude-sonnet-5-5"]),
+    );
+    expect(resumedPi.latestSession().setModelRequests).toEqual([]);
+    await expect(resumed.getRuntimeInfo()).resolves.toMatchObject({
+      model: "openrouter/anthropic/claude-sonnet-5-5",
+    });
+    expect(resumed.describePersistence()?.metadata).toMatchObject({
+      model: "openrouter/anthropic/claude-sonnet-5-5",
+      customModel: true,
+    });
+  });
+
+  test("does not mark a Pi catalog model as custom", async () => {
+    const pi = new FakePi();
+    pi.queueSessionSetup((session) => {
+      session.models = [RESTRICTED_THINKING_MODEL];
+      session.state = { ...session.state, model: RESTRICTED_THINKING_MODEL };
+    });
+    const session = await createClient(pi).createSession(
+      createConfig({ model: "kimi-coding/kimi-k3" }),
+    );
+    onTestFinished(() => session.close());
+
+    expect(session.describePersistence()?.metadata?.model).toBe("kimi-coding/kimi-k3");
+    expect(session.describePersistence()?.metadata?.customModel).toBeUndefined();
   });
 
   test("resumes a session on the requested model when it differs from the session's", async () => {
