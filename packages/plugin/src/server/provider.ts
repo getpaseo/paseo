@@ -100,18 +100,20 @@ export type ProviderRegistration = ProviderRegistrationBase &
       }
   );
 
+export interface ResolvedDirectoryField {
+  readonly mode: "managed" | "custom";
+  readonly path: string;
+}
+
 /** What Paseo hands every instance hook. One instance is one configured copy of a provider. */
 export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
   /** The ID the user's configuration gives this instance. */
   readonly id: string;
   /** The ID of the registered provider this instance extends. */
   readonly baseProvider: string;
-  /**
-   * The instance's own directory: absolute, no trailing slash, mode 0700. It keeps the daemon home's own spelling,
-   * so a consumer that needs one Unicode form (for example, to hash the path) normalizes it.
-   * Absent unless the user's configuration turns it on.
-   */
-  readonly instanceDir?: string;
+  /** Absolute paths by field. Managed fields share one private directory until instance deletion,
+   * even across mode changes. Custom paths belong to the user. Unset fields use CLI defaults. */
+  readonly directories: Readonly<Record<string, ResolvedDirectoryField | undefined>>;
   /** Non-secret values, already validated by `instanceSettings.schema`. */
   readonly settings: S;
   /**
@@ -155,12 +157,13 @@ export interface ProviderInstanceHooks<
    */
   prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
   /**
-   * Remove what the instance left outside `instanceDir`. Paseo then removes the directory and
+   * managedDirPath identifies the folder Paseo owns, even after switching to Default or Custom.
+   * Remove what the instance left outside its managed directory. Paseo then removes the directory and
    * secrets. It runs even when the instance can no longer launch, such as after its key was
    * cleared; `resolved` is then empty.
    */
   cleanupInstance?(
-    ctx: ProviderInstanceContext<S>,
+    ctx: ProviderInstanceContext<S> & { readonly managedDirPath?: string },
     resolved: ResolvedProviderInstance,
   ): Promise<void>;
   /**
@@ -1817,3 +1820,8 @@ export function parseProviderEvent(event: unknown): ProviderEvent | null {
   if (result.unknownVariant) return null;
   throw result.error;
 }
+
+export {
+  DirectoryFieldValueSchema,
+  type DirectoryFieldValue,
+} from "@getpaseo/protocol/provider-config";

@@ -24,6 +24,8 @@ import {
   openArchivedAgentFromMenu,
   openArchivedAgentsFromCommandCenter,
   openArchivedAgentsMenu,
+  reconnectWithFailingArchivedAgents,
+  reopenArchivedAgentsMenu,
   scrollArchivedAgentsUntil,
   searchArchivedAgents,
   seedArchivedAgents,
@@ -736,6 +738,35 @@ test.describe("Workspace archived agents", () => {
       const panel = await openArchivedAgentsFromCommandCenter(page);
       await expandArchivedAgents(panel, ARCHIVED_AGENTS_PREVIEW_LIMIT);
       await scrollArchivedAgentsUntil(panel, pelican.id);
+    });
+  });
+
+  test("the list stays through a failed refresh and catches up on the retry", async ({ page }) => {
+    const nonce = randomUUID().slice(0, 6);
+    const workspace = { cwd: repo.path, workspaceId };
+    const [heron, otter] = await seedArchivedAgents(client, {
+      ...workspace,
+      titles: [`Heron ${nonce}`, `Otter ${nonce}`],
+    });
+    const gate = await installDaemonWebSocketGate(page);
+    await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
+    await openArchivedAgentsMenu(page);
+    await expectArchivedAgentsMenu(page, [otter.title, heron.title]);
+
+    const refresh = await reconnectWithFailingArchivedAgents(page, gate);
+
+    await test.step("the rows stay, with no load error", async () => {
+      await reopenArchivedAgentsMenu(page, [otter.title, heron.title]);
+      expect(await refresh.sawLoadError()).toBe(false);
+    });
+
+    await test.step("the retry brings in what was archived meanwhile", async () => {
+      const [marmot] = await seedArchivedAgents(client, {
+        ...workspace,
+        titles: [`Marmot ${nonce}`],
+      });
+      await refresh.recover();
+      await reopenArchivedAgentsMenu(page, [marmot.title, otter.title, heron.title]);
     });
   });
 

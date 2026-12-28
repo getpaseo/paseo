@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { invalidateExecutableCache } from "../../../../executable-resolution/executable-resolution.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import type { ProviderProfileModel } from "@getpaseo/protocol/provider-config";
+import { buildProviderRegistry } from "../../provider-registry.js";
 import { ClaudeAgentClient } from "./agent.js";
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
@@ -17,6 +19,7 @@ import {
   type DiscoveredClaudeModel,
   discoverClaudeModels,
 } from "./model-discovery.js";
+import type { AgentModelDefinition } from "../../agent-sdk-types.js";
 import {
   findClaudeModel,
   getClaudeContextWindowMaxTokens,
@@ -330,6 +333,7 @@ const xhighThinkingOptions = [
   },
   { id: "max", label: "Max" },
 ];
+const unlistedModelThinkingOptions = [{ id: "off", label: "Off" }, ...xhighThinkingOptions];
 
 describe("ClaudeAgentClient.fetchCatalog", () => {
   beforeEach(() => {
@@ -748,14 +752,14 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         id: "openrouter/anthropic/claude-sonnet-4.5",
         label: "openrouter/anthropic/claude-sonnet-4.5",
         description: "From Claude settings.json env.ANTHROPIC_MODEL",
-        thinkingOptions: customModelThinkingOptions,
+        thinkingOptions: unlistedModelThinkingOptions,
       },
       {
         provider: "claude",
         id: "ollama/qwen3-coder",
         label: "ollama/qwen3-coder",
         description: "From Claude settings.json env.ANTHROPIC_SMALL_FAST_MODEL",
-        thinkingOptions: customModelThinkingOptions,
+        thinkingOptions: unlistedModelThinkingOptions,
       },
       {
         provider: "claude",
@@ -769,21 +773,21 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         id: "bedrock-opus-from-env",
         label: "bedrock-opus-from-env",
         description: "From Claude settings.json env.ANTHROPIC_DEFAULT_OPUS_MODEL",
-        thinkingOptions: customModelThinkingOptions,
+        thinkingOptions: unlistedModelThinkingOptions,
       },
       {
         provider: "claude",
         id: "glm-5.1",
         label: "glm-5.1",
         description: "From Claude settings.json env.ANTHROPIC_DEFAULT_SONNET_MODEL",
-        thinkingOptions: customModelThinkingOptions,
+        thinkingOptions: unlistedModelThinkingOptions,
       },
       {
         provider: "claude",
         id: "glm-5",
         label: "glm-5",
         description: "From Claude settings.json env.ANTHROPIC_DEFAULT_HAIKU_MODEL",
-        thinkingOptions: customModelThinkingOptions,
+        thinkingOptions: unlistedModelThinkingOptions,
       },
     ]);
     expect(models.filter((model) => model.id === "claude-fable-5-1[1M]")).toHaveLength(1);
@@ -954,6 +958,194 @@ describe("resolveConfiguredClaudeModel", () => {
       expect(
         resolveConfiguredClaudeModel({ provider: "claude", id, label: id }).thinkingOptions,
       ).toEqual(expected);
+    },
+  );
+});
+
+describe("configured Claude models in the provider registry", () => {
+  const ALL_OPTION_IDS = ["off", "low", "medium", "high", "xhigh", "max"];
+  const liveOpus = discoveredRow("default", "claude-opus-5-6", "Opus 5.6", {
+    ...FULL_EFFORT,
+    supportsThinkingOff: true,
+  });
+
+  async function buildCatalogs(
+    additionalModels: ProviderProfileModel[],
+    rows: DiscoveredClaudeModel[],
+    claudeCodeVersion = "2.1.354",
+  ) {
+    const configDir = await createClaudeConfigDir({});
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      discoverModels: async () => ({ claudeCodeVersion, apiProvider: "firstParty", models: rows }),
+    });
+    const discovered = await client.fetchCatalog({ scope: "global", force: false });
+    const registry = buildProviderRegistry(createTestLogger(), {
+      providerOverrides: { claude: { additionalModels } },
+    });
+    return { discovered, configured: registry.claude.applyCatalogConfig!(discovered) };
+  }
+
+  function optionIds(catalog: { models: AgentModelDefinition[] }, modelId: string) {
+    return catalog.models
+      .find((model) => model.id === modelId)
+      ?.thinkingOptions?.map((option) => option.id);
+  }
+
+  it("leaves a discovered model untouched when the added entry only repeats its ID", async () => {
+    const { discovered, configured } = await buildCatalogs(
+      [{ id: "claude-opus-5-6", label: "claude-opus-5-6" }],
+      [liveOpus],
+    );
+
+    expect(configured.models).toEqual(discovered.models);
+    expect(optionIds(configured, "claude-opus-5-6")).toEqual(ALL_OPTION_IDS);
+  });
+
+  it("applies the label and thinking options the user wrote over a discovered model", async () => {
+    const thinkingOptions = [
+      { id: "low", label: "Low" },
+      { id: "high", label: "High", isDefault: true },
+    ];
+    const { configured } = await buildCatalogs(
+      [{ id: "claude-opus-5-6", label: "My Opus", thinkingOptions }],
+      [liveOpus],
+    );
+
+    expect(configured.models.find((model) => model.id === "claude-opus-5-6")).toMatchObject({
+      label: "My Opus",
+      thinkingOptions,
+      defaultThinkingOptionId: "high",
+    });
+  });
+
+  it.each([
+    ["2.1.354", "claude-opus-5-7", ALL_OPTION_IDS],
+    ["2.1.354", "my-gateway/coder", ALL_OPTION_IDS],
+    ["2.1.280", "claude-opus-5-7", [...ALL_OPTION_IDS, "ultracode"]],
+    ["2.1.280", "my-gateway/coder", [...ALL_OPTION_IDS, "ultracode"]],
+  ])(
+    "offers every option Claude Code %s takes for the unknown model %s",
+    async (claudeCodeVersion, id, expected) => {
+      const { configured } = await buildCatalogs(
+        [{ id, label: id }],
+        [liveOpus],
+        claudeCodeVersion,
+      );
+
+      expect(optionIds(configured, id)).toEqual(expected);
+    },
+  );
+
+  it("offers every option for an unknown discovery row that reports no capabilities", async () => {
+    const { discovered } = await buildCatalogs(
+      [],
+      [
+        liveOpus,
+        discoveredRow("day0", "claude-opus-5-7", "Opus 5.7"),
+        discoveredRow("haiku", "claude-haiku-4-5", "Haiku 4.5"),
+      ],
+    );
+
+    expect(optionIds(discovered, "claude-opus-5-7")).toEqual(ALL_OPTION_IDS);
+    // A model Paseo knows keeps what Claude Code reports next to other rows' capabilities.
+    expect(optionIds(discovered, "claude-haiku-4-5")).toBeUndefined();
+  });
+
+  it.each([
+    ["effort levels", { supportsEffort: true, supportedEffortLevels: ["high"] as const }, ["high"]],
+    ["Thinking Off", { supportsThinkingOff: false }, undefined],
+  ])(
+    "adds nothing to an unknown discovery row that reports only its %s",
+    async (_reported, capabilities, expected) => {
+      const { discovered } = await buildCatalogs(
+        [],
+        [liveOpus, discoveredRow("day0", "claude-opus-5-7", "Opus 5.7", capabilities)],
+      );
+
+      expect(optionIds(discovered, "claude-opus-5-7")).toEqual(expected);
+    },
+  );
+
+  it("lets a configured model override or disable inferred thinking options", async () => {
+    const thinkingOptions = [{ id: "bespoke", label: "Bespoke", isDefault: true }];
+    const { configured } = await buildCatalogs(
+      [
+        { id: "claude-sonnet-5", label: "Known" },
+        { id: "claude-opus-5", label: "Disabled", thinkingOptions: [] },
+        { id: "custom-explicit", label: "Explicit", thinkingOptions },
+      ],
+      [liveOpus],
+    );
+
+    expect(optionIds(configured, "claude-sonnet-5")).toEqual(ALL_OPTION_IDS);
+    expect(optionIds(configured, "claude-opus-5")).toEqual([]);
+    expect(configured.models.find((model) => model.id === "custom-explicit")).toMatchObject({
+      thinkingOptions,
+      defaultThinkingOptionId: "bespoke",
+    });
+  });
+
+  // Opus 4.6 has no Extra High in Paseo's manifest.
+  function opus46(effort: string): ProviderProfileModel {
+    return {
+      id: "claude-opus-4-6",
+      label: "Opus 4.6",
+      thinkingOptions: [{ id: effort, label: effort }],
+    };
+  }
+
+  async function configureOpus46(
+    claudeCodeVersion: string,
+    lists: { models?: ProviderProfileModel[]; additionalModels?: ProviderProfileModel[] },
+  ) {
+    const configDir = await createClaudeConfigDir({});
+    const fakeClaude = path.join(configDir, "claude.js");
+    await fs.writeFile(fakeClaude, `console.log("${claudeCodeVersion} (Claude Code)");\n`);
+    const registry = buildProviderRegistry(createTestLogger(), {
+      providerOverrides: {
+        claude: {
+          command: [process.execPath, fakeClaude],
+          env: { CLAUDE_CONFIG_DIR: configDir },
+          ...lists,
+        },
+      },
+    });
+    const { controls } = await registry.claude.createClient(createTestLogger()).listControls!({
+      provider: "claude",
+      cwd: configDir,
+      model: "claude-opus-4-6",
+    });
+    return { registry, hasUltracode: controls.some((control) => control.key === "ultracode") };
+  }
+
+  it.each([
+    [
+      "a later additionalModels entry",
+      { models: [opus46("xhigh")], additionalModels: [opus46("high")] },
+    ],
+    ["a repeated ID in models", { models: [opus46("high"), opus46("xhigh")] }],
+  ])("ignores the thinking options discarded by %s", async (_case, lists) => {
+    const { registry, hasUltracode } = await configureOpus46("2.1.354", lists);
+    const catalog = registry.claude.applyCatalogConfig!({ models: [], modes: [] });
+
+    expect(optionIds(catalog, "claude-opus-4-6")).toEqual(["high"]);
+    expect(hasUltracode).toBe(false);
+  });
+
+  it.each([
+    ["2.1.354", "xhigh", true],
+    ["2.1.354", "max", false],
+    ["2.1.280", "xhigh", false],
+  ])(
+    "on Claude Code %s, a configured %s thinking option gives the Ultracode toggle: %s",
+    async (claudeCodeVersion, topEffort, expected) => {
+      const { hasUltracode } = await configureOpus46(claudeCodeVersion, {
+        additionalModels: [opus46(topEffort)],
+      });
+
+      expect(hasUltracode).toBe(expected);
     },
   );
 });

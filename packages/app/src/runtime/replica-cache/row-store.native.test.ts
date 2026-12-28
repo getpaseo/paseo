@@ -21,6 +21,39 @@ runReplicaRowStoreContract("SQLite", async () => {
   };
 });
 
+it("opens a database whose rows table lists the kinds it accepts, keeping its rows", async () => {
+  const driver = createNodeSqliteDriver();
+  const connection = await driver.open();
+  // The table as builds before the accounts row created it.
+  await connection.exec(`
+    CREATE TABLE rows (
+      server_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('agent', 'workspace', 'project', 'timeline', 'checkpoint')),
+      id TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      PRIMARY KEY (server_id, kind, id)
+    );
+    CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+    INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+    INSERT INTO rows VALUES ('server-a', 'timeline', 'agent-1', 'cached chat');
+  `);
+
+  const store = createSqliteReplicaRowStore(driver, 1);
+  await store.open();
+  const accounts = {
+    serverId: "server-a",
+    kind: "accounts",
+    id: "singleton",
+    payload: "{}",
+  } as const;
+  await store.apply({ upserts: [accounts], deletes: [] });
+
+  expect(await store.read("server-a", ["accounts", "timeline"])).toEqual([
+    accounts,
+    { serverId: "server-a", kind: "timeline", id: "agent-1", payload: "cached chat" },
+  ]);
+});
+
 describe("SQLite replica row store readSync", () => {
   it("returns undefined before open completes and while open is in flight", async () => {
     const gate = createDeferred();

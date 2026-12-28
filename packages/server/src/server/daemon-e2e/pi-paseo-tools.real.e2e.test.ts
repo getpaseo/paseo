@@ -35,6 +35,17 @@ type CanonicalToolCall = Extract<
   { type: "tool_call" }
 >;
 
+/** The text of every finished script card. A script's nested calls show only there. */
+function completedCodemodeCards(toolCalls: CanonicalToolCall[]): string {
+  return toolCalls
+    .flatMap((call) =>
+      call.name === "codemode" && call.status === "completed" && call.detail.type === "plain_text"
+        ? [call.detail.text ?? ""]
+        : [],
+    )
+    .join("\n\n");
+}
+
 let canRun = false;
 beforeAll(async () => {
   canRun = await canRunRealProvider("pi");
@@ -363,7 +374,6 @@ interface BrowserScenarioOptions {
     port: number;
     workspaceId: string;
     timeline: CanonicalTimeline;
-    toolCalls: readonly CanonicalToolCall[];
   }) => Promise<void>;
   afterStop?: (paseoHome: string) => Promise<void>;
 }
@@ -501,7 +511,6 @@ async function runRealPiScenario(
         port,
         workspaceId,
         timeline,
-        toolCalls,
       });
     }
     return {
@@ -627,26 +636,13 @@ test("Scenario C: Pi with codemode active calls Paseo tools as structured object
   expect(initialDeclared.declaredToolsJsonBytes).toBeLessThan(8_000);
   expect(initialDeclared.systemSections.codemode).toContain("paseo");
 
-  expect(toolCalls.some((call) => call.name === "codemode" && call.status === "completed")).toBe(
-    true,
-  );
-  expect(
-    toolCalls.some(
-      (call) =>
-        call.name === "list_profiles" &&
-        call.status === "completed" &&
-        call.mcp?.server === "paseo" &&
-        call.mcp?.tool === "list_profiles",
-    ),
-  ).toBe(true);
-  expect(
-    toolCalls.some(
-      (call) =>
-        call.name === "get_agent_status" &&
-        call.mcp?.server === "paseo" &&
-        call.mcp?.tool === "get_agent_status",
-    ),
-  ).toBe(true);
+  const card = completedCodemodeCards(toolCalls);
+  expect(card).toContain("await tools.list_profiles({})");
+  expect(card).toContain("2 calls, 1 failed");
+  expect(card).toMatch(/✓ list_profiles /);
+  expect(card).toMatch(/✗ get_agent_status .*Agent missing-agent-id not found/);
+  expect(toolCalls.map((call) => call.name)).not.toContain("list_profiles");
+  expect(toolCalls.map((call) => call.name)).not.toContain("get_agent_status");
 
   const { data: parsedResult } = findMarkedCodemodeResult<{
     isObject: boolean;
@@ -695,50 +691,9 @@ test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, time
       },
       browserScenario: {
         registerHost: registerStubBrowserHost,
-        inspect: async ({
-          daemon,
-          client,
-          agentCwd,
-          port,
-          workspaceId,
-          timeline,
-          toolCalls: inspectedToolCalls,
-        }) => {
+        inspect: async ({ daemon, client, agentCwd, port, workspaceId, timeline }) => {
           // Paseo's canonical timeline must never retain raw PNG base64.
           expect(JSON.stringify(timeline)).not.toContain(TEST_PNG_BASE64);
-
-          // Verify the canonical timeline keeps browser_screenshot's projected image scrubbed.
-          const screenshotStructuredContents = inspectedToolCalls
-            .filter((call) => call.name === "browser_screenshot" && call.status === "completed")
-            .map((call) => {
-              const detail = call.detail;
-              if (
-                detail?.type !== "unknown" ||
-                !detail.output ||
-                typeof detail.output !== "object" ||
-                !("structuredContent" in detail.output)
-              ) {
-                return null;
-              }
-              return detail.output.structuredContent;
-            });
-          expect(screenshotStructuredContents).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({
-                ok: true,
-                image: { type: "image", data: "[image]", mimeType: "image/png" },
-              }),
-              expect.objectContaining({
-                ok: false,
-                error: expect.objectContaining({ code: "browser_timeout" }),
-              }),
-            ]),
-          );
-          const failedTimelineShot = screenshotStructuredContents.find(
-            (item) =>
-              typeof item === "object" && item !== null && "ok" in item && item.ok === false,
-          );
-          expect(failedTimelineShot).not.toHaveProperty("image");
 
           // Real Streamable HTTP MCP check on the outside /mcp endpoint.
           const mcpStatus = await client.configureMcpServer({ enabled: true });
@@ -867,27 +822,11 @@ test("Scenario E: live Pi codemode api(), browser_screenshot image handoff, time
     ].join("\n"),
   );
 
-  expect(toolCalls.some((call) => call.name === "codemode" && call.status === "completed")).toBe(
-    true,
-  );
-  expect(
-    toolCalls.some(
-      (call) =>
-        call.name === "browser_list_tabs" &&
-        call.status === "completed" &&
-        call.mcp?.server === "paseo" &&
-        call.mcp?.tool === "browser_list_tabs",
-    ),
-  ).toBe(true);
-  expect(
-    toolCalls.some(
-      (call) =>
-        call.name === "browser_screenshot" &&
-        call.status === "completed" &&
-        call.mcp?.server === "paseo" &&
-        call.mcp?.tool === "browser_screenshot",
-    ),
-  ).toBe(true);
+  const card = completedCodemodeCards(toolCalls);
+  expect(card).toMatch(/✓ browser_list_tabs /);
+  expect(card).toMatch(/✓ browser_screenshot /);
+  expect(toolCalls.map((call) => call.name)).not.toContain("browser_list_tabs");
+  expect(toolCalls.map((call) => call.name)).not.toContain("browser_screenshot");
 
   const { data: parsed, images: markedResultImages } = findMarkedCodemodeResult<{
     apiListAgents: string;

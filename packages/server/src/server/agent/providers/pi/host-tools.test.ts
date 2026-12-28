@@ -9,7 +9,7 @@ import { createTestProjectConfigStore } from "../../../../test-utils/project-con
 import { createTempDirSync } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { AgentManager } from "../../agent-manager.js";
-import { AgentStorage } from "../../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../../test-utils/agent-storage.js";
 import type { ToolHosts } from "../../host-operations/index.js";
 import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { createPaseoToolCatalog } from "../../tools/paseo-tools.js";
