@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ShortcutOverrides } from "@/keyboard/shortcut-override-store";
 import {
   createShortcutOverrideStore,
+  ShortcutOverridesSchema,
   type ShortcutOverrideStore,
 } from "@/keyboard/shortcut-override-store";
 
@@ -179,5 +180,60 @@ describe("createShortcutOverrideStore", () => {
     await h.store.set("b", "Mod+2");
 
     expect(h.persisted()).toEqual({ b: "Mod+2" });
+  });
+});
+
+describe("reading saved shortcut overrides", () => {
+  it("moves plugin rebinds saved under slash ids to dot ids", () => {
+    expect(
+      ShortcutOverridesSchema.parse({
+        "plugin-linear/issue.next": "Mod+Shift+J",
+        "plugin-plugin-tools/open": "Mod+Shift+O",
+      }),
+    ).toEqual({
+      "linear.issue.next": "Mod+Shift+J",
+      "plugin-tools.open": "Mod+Shift+O",
+    });
+  });
+
+  it("keeps an unassigned plugin shortcut unassigned", () => {
+    expect(ShortcutOverridesSchema.parse({ "plugin-linear/open": null })).toEqual({
+      "linear.open": null,
+    });
+  });
+
+  it("keeps core rebinds as they were saved", () => {
+    const core = { "command-center-toggle-cmd-k-mac": "Enter", "theme-cycle": null };
+
+    expect(ShortcutOverridesSchema.parse(core)).toEqual(core);
+  });
+
+  it.each([
+    {
+      order: "after",
+      stored: { "plugin-linear/open": "Mod+1", "linear.open": "Mod+2" },
+    },
+    {
+      order: "before",
+      stored: { "linear.open": "Mod+2", "plugin-linear/open": "Mod+1" },
+    },
+  ])("prefers the dot id saved $order the slash id", ({ stored }) => {
+    expect(ShortcutOverridesSchema.parse(stored)).toEqual({ "linear.open": "Mod+2" });
+  });
+
+  it("prefers an unassigned dot id over the slash id's combo", () => {
+    expect(
+      ShortcutOverridesSchema.parse({ "plugin-linear/open": "Mod+1", "linear.open": null }),
+    ).toEqual({ "linear.open": null });
+  });
+
+  it("saves only dot ids on the next change", async () => {
+    const h = createHarness({
+      seed: ShortcutOverridesSchema.parse({ "plugin-linear/open": "Mod+1" }),
+    });
+
+    await h.store.set("theme-cycle", "Mod+2");
+
+    expect(h.persisted()).toEqual({ "linear.open": "Mod+1", "theme-cycle": "Mod+2" });
   });
 });

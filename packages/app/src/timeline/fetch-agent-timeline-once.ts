@@ -6,10 +6,20 @@ type TimelinePage = Awaited<ReturnType<TimelineClient["fetchAgentTimeline"]>>;
 
 const inFlightByClient = new WeakMap<object, Map<string, Promise<TimelinePage>>>();
 
+export interface TimelineReadOptions {
+  /**
+   * Send a new request even when an identical one is in flight. The host may have read the answer
+   * to that one before whatever this read is for.
+   */
+  fresh?: boolean;
+}
+
+/** Identical reads in flight share one answer. */
 export function fetchAgentTimelineOnce(
   client: TimelineClient,
   agentId: string,
   request: TimelineRequest,
+  options?: TimelineReadOptions,
 ): Promise<TimelinePage> {
   let inFlight = inFlightByClient.get(client);
   if (!inFlight) {
@@ -19,7 +29,7 @@ export function fetchAgentTimelineOnce(
 
   const key = `${agentId}:${JSON.stringify(request)}`;
   const existing = inFlight.get(key);
-  if (existing) return existing;
+  if (existing && !options?.fresh) return existing;
 
   const fetch = client.fetchAgentTimeline(agentId, request);
   inFlight.set(key, fetch);

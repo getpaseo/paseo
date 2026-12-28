@@ -28,38 +28,39 @@ nav: 配置
 
 ### daemon {#daemon}
 
-| 键                                         | 类型                 | 默认值                            | 说明                                                                                                                                               |
-| ------------------------------------------ | -------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `daemon.listen`                            | `string`             | `"127.0.0.1:6767"`                | 主监听地址，或以逗号分隔的多个 TCP `host:port` 地址。Unix 套接字或命名管道路径始终视为单个地址。                                                   |
-| `daemon.hostnames`                         | `true \| string[]`   | —                                 | 允许的 `Host` 请求头值（`true` 允许任意主机；前导 `.` 匹配子域名）。替代已弃用的 `daemon.allowedHosts`。                                           |
-| `daemon.trustedProxies`                    | `true \| string[]`   | `["loopback"]`                    | 用于 `X-Forwarded-*` 请求头的 Express `trust proxy` 设置。仅在最后一个受信任代理会覆盖客户端提供的转发头时设为 `true`。                            |
-| `daemon.tools.enabled`                     | `boolean`            | `true`                            | 向启动的 Agent 注入 Paseo 内置工具。替代已弃用的 `daemon.mcp.enabled` 和 `daemon.mcp.injectIntoAgents`。                                           |
-| `daemon.tools.groups.orchestration`        | `boolean`            | `true`                            | 为 Agent 启用编排工具组。                                                                                                                          |
-| `daemon.tools.groups.schedules`            | `boolean`            | `true`                            | 为 Agent 启用定时任务与 heartbeat 工具组。                                                                                                         |
-| `daemon.tools.groups.changeRequests`       | `boolean`            | `true`                            | 为 Agent 启用变更请求（PR/MR）工具组。                                                                                                             |
-| `daemon.tools.groups.browser`              | `boolean`            | `false`                           | 为 Agent 启用浏览器自动化工具组。替代已弃用的 `daemon.browserTools.enabled`。                                                                      |
-| `daemon.usage.enabled`                     | `boolean`            | `true`                            | 启用主机级的用量发现与供应商用量检查。                                                                                                             |
-| `daemon.git.maxProcessesPerSecond`         | `number`             | `64`                              | 每秒允许启动的 Git 进程数上限（正整数）。                                                                                                          |
-| `daemon.git.maxProcessConcurrency`         | `number`             | `8`                               | 允许并发运行的 Git 进程数上限（正整数）。                                                                                                          |
-| `daemon.autoArchiveAfterMerge`             | `boolean`            | `false`                           | 分支合并后自动归档可安全移除的 worktree 工作区。                                                                                                   |
-| `daemon.enableTerminalAgentHooks`          | `boolean`            | `false`                           | 为受支持的 Provider 安装并上报终端 Agent 活动钩子。                                                                                                |
-| `daemon.appendSystemPrompt`                | `string`             | `""`                              | 追加到所启动 Agent 系统提示词末尾的额外文本。                                                                                                      |
-| `daemon.terminalProfiles`                  | `TerminalProfile[]`  | 内置默认值                        | 命名的终端启动命令。每项接受 `{ id, name, command, args?, icon? }`。显式设为 `[]` 会移除内置默认值。                                               |
-| `daemon.agentProfiles`                     | `AgentProfile[]`     | —                                 | 命名的 Agent 启动配置组合。每项接受 `{ id, name, provider, icon?, color?, model?, modeId?, thinkingOptionId?, options?, systemPrompt?, notes? }`。 |
-| `daemon.cors.allowedOrigins`               | `string[]`           | `["https://app.paseo.sh"]`        | 允许浏览器访问的 CORS 来源列表。                                                                                                                   |
-| `daemon.relay.enabled`                     | `boolean`            | `false`（新建主目录）             | 启用到 Paseo 中继的出站连接。启动时未设置该字段的旧主目录在显式配置前保持旧版默认开启行为。                                                        |
-| `daemon.relay.requireProtectedSecurity`    | `boolean`            | `true`                            | 仅允许协商受保护端点安全模式（防重放保护）的中继客户端连接。仅在需要兼容旧版中继客户端时设为 `false`。                                             |
-| `daemon.relay.endpoint`                    | `string`             | `"relay.paseo.sh:443"`            | daemon 连接的中继服务器 `host:port`。                                                                                                              |
-| `daemon.relay.publicEndpoint`              | `string`             | `daemon.relay.endpoint`           | 在配对数据中向客户端通告的中继 `host:port`。                                                                                                       |
-| `daemon.relay.useTls`                      | `boolean`            | 默认端点为 `true`，其余为 `false` | daemon 连接 `daemon.relay.endpoint` 时是否使用 TLS。                                                                                               |
-| `daemon.relay.publicUseTls`                | `boolean`            | `daemon.relay.useTls`             | 在配对数据中是否向客户端通告 `daemon.relay.publicEndpoint` 使用 TLS。                                                                              |
-| `daemon.auth.password`                     | `string`             | —                                 | 保护网络 HTTP 和 WebSocket 访问的 bcrypt 哈希（`$2a$`、`$2b$` 或 `$2y$`）。请使用 `paseo daemon set-password` 管理。                               |
-| `daemon.mcpServer.enabled`                 | `boolean`            | `false`                           | 在 `/mcp` 通过 HTTP 向外部 MCP 客户端提供 Paseo 工具。                                                                                             |
-| `daemon.mcpServer.tunnelProviderId`        | `string \| null`     | `null`                            | 用于将 `/mcp` 暴露为 HTTPS 公网地址的隧道 Provider ID。要求 `auth.bearerTokens` 或 `auth.oauth` 保持为 `true`。                                    |
-| `daemon.mcpServer.publicUrl`               | `string \| null`     | `null`                            | 位于 `/mcp` 前方的反向代理或自定义域名公网 URL。                                                                                                   |
-| `daemon.mcpServer.auth.bearerTokens`       | `boolean`            | `true`                            | 接受在 Paseo 中创建的 Bearer 令牌。当 `bearerTokens` 和 `oauth` 同为 `false` 时，`/mcp` 接受无令牌请求并授予 `defaultPermissions`。                |
-| `daemon.mcpServer.auth.oauth`              | `boolean`            | `false`                           | 接受由已连接设备批准的 OAuth 2.1 登录。                                                                                                            |
-| `daemon.mcpServer.auth.defaultPermissions` | `DaemonPermission[]` | —                                 | 当 `bearerTokens` 和 `oauth` 同为 `false` 时授予未认证 `/mcp` 请求的权限列表。                                                                     |
+| 键                                         | 类型                 | 默认值                                   | 说明                                                                                                                                               |
+| ------------------------------------------ | -------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `daemon.listen`                            | `string`             | `"127.0.0.1:6767"`                       | 主监听地址，或以逗号分隔的多个 TCP `host:port` 地址。Unix 套接字或命名管道路径始终视为单个地址。                                                   |
+| `daemon.hostnames`                         | `true \| string[]`   | —                                        | 允许的 `Host` 请求头值（`true` 允许任意主机；前导 `.` 匹配子域名）。替代已弃用的 `daemon.allowedHosts`。                                           |
+| `daemon.trustedProxies`                    | `true \| string[]`   | `["loopback"]`                           | 用于 `X-Forwarded-*` 请求头的 Express `trust proxy` 设置。仅在最后一个受信任代理会覆盖客户端提供的转发头时设为 `true`。                            |
+| `daemon.tools.enabled`                     | `boolean`            | `true`                                   | 向启动的 Agent 注入 Paseo 内置工具。替代已弃用的 `daemon.mcp.enabled` 和 `daemon.mcp.injectIntoAgents`。                                           |
+| `daemon.tools.groups.orchestration`        | `boolean`            | `true`                                   | 为 Agent 启用编排工具组。                                                                                                                          |
+| `daemon.tools.groups.schedules`            | `boolean`            | `true`                                   | 为 Agent 启用定时任务与 heartbeat 工具组。                                                                                                         |
+| `daemon.tools.groups.changeRequests`       | `boolean`            | `true`                                   | 为 Agent 启用变更请求（PR/MR）工具组。                                                                                                             |
+| `daemon.tools.groups.browser`              | `boolean`            | `false`                                  | 为 Agent 启用浏览器自动化工具组。替代已弃用的 `daemon.browserTools.enabled`。                                                                      |
+| `daemon.usage.enabled`                     | `boolean`            | `true`                                   | 启用主机级的用量发现与供应商用量检查。                                                                                                             |
+| `daemon.git.maxProcessesPerSecond`         | `number`             | `64`                                     | 每秒允许启动的 Git 进程数上限（正整数）。                                                                                                          |
+| `daemon.git.maxProcessConcurrency`         | `number`             | `8`                                      | 允许并发运行的 Git 进程数上限（正整数）。                                                                                                          |
+| `daemon.autoArchiveAfterMerge`             | `boolean`            | `false`                                  | 分支合并后自动归档可安全移除的 worktree 工作区。                                                                                                   |
+| `daemon.enableTerminalAgentHooks`          | `boolean`            | `false`                                  | 为受支持的 Provider 安装并上报终端 Agent 活动钩子。                                                                                                |
+| `daemon.appendSystemPrompt`                | `string`             | `""`                                     | 追加到所启动 Agent 系统提示词末尾的额外文本。                                                                                                      |
+| `daemon.defaultSystemPrompt`               | `boolean`            | `false`                                  | 追加 Paseo 内置提示词，告知交互式 Agent 它运行在 Paseo 中以及启用了哪些工具。                                                                      |
+| `daemon.terminalProfiles`                  | `TerminalProfile[]`  | 内置默认值                               | 命名的终端启动命令。每项接受 `{ id, name, command, args?, icon? }`。显式设为 `[]` 会移除内置默认值。                                               |
+| `daemon.agentProfiles`                     | `AgentProfile[]`     | —                                        | 命名的 Agent 启动配置组合。每项接受 `{ id, name, provider, icon?, color?, model?, modeId?, thinkingOptionId?, options?, systemPrompt?, notes? }`。 |
+| `daemon.cors.allowedOrigins`               | `string[]`           | `["https://app.paseo.sh"]`               | 允许浏览器访问的 CORS 来源列表。                                                                                                                   |
+| `daemon.relay.enabled`                     | `boolean`            | `false`（新建主目录）                    | 启用到 Paseo 中继的出站连接。启动时未设置该字段的旧主目录在显式配置前保持旧版默认开启行为。                                                        |
+| `daemon.relay.requireProtectedSecurity`    | `boolean`            | `true`                                   | 仅允许协商受保护端点安全模式（防重放保护）的中继客户端连接。仅在需要兼容旧版中继客户端时设为 `false`。                                             |
+| `daemon.relay.endpoint`                    | `string`             | `"relay.paseo.sh:443"`                   | daemon 连接的中继服务器。可以填写 `host`、`host:port`，或以 `wss://`、`https://`、`ws://`、`http://` 开头的地址。                                  |
+| `daemon.relay.publicEndpoint`              | `string`             | `daemon.relay.endpoint`                  | 客户端与 daemon 使用不同地址访问中继时，配对数据中提供给客户端的中继地址。填写格式相同。                                                           |
+| `daemon.relay.useTls`                      | `boolean`            | 由地址决定                               | daemon 连接 `daemon.relay.endpoint` 时是否使用 TLS。未设置时由协议前缀决定；没有前缀时，443 端口使用 TLS，其他端口不使用。                         |
+| `daemon.relay.publicUseTls`                | `boolean`            | 由地址决定，其次为 `daemon.relay.useTls` | 是否让客户端通过 TLS 访问 `daemon.relay.publicEndpoint`。                                                                                          |
+| `daemon.auth.password`                     | `string`             | —                                        | 保护网络 HTTP 和 WebSocket 访问的 bcrypt 哈希（`$2a$`、`$2b$` 或 `$2y$`）。请使用 `paseo daemon set-password` 管理。                               |
+| `daemon.mcpServer.enabled`                 | `boolean`            | `false`                                  | 在 `/mcp` 通过 HTTP 向外部 MCP 客户端提供 Paseo 工具。                                                                                             |
+| `daemon.mcpServer.tunnelProviderId`        | `string \| null`     | `null`                                   | 用于将 `/mcp` 暴露为 HTTPS 公网地址的隧道 Provider ID。要求 `auth.bearerTokens` 或 `auth.oauth` 保持为 `true`。                                    |
+| `daemon.mcpServer.publicUrl`               | `string \| null`     | `null`                                   | 位于 `/mcp` 前方的反向代理或自定义域名公网 URL。                                                                                                   |
+| `daemon.mcpServer.auth.bearerTokens`       | `boolean`            | `true`                                   | 接受在 Paseo 中创建的 Bearer 令牌。当 `bearerTokens` 和 `oauth` 同为 `false` 时，`/mcp` 接受无令牌请求并授予 `defaultPermissions`。                |
+| `daemon.mcpServer.auth.oauth`              | `boolean`            | `false`                                  | 接受由已连接设备批准的 OAuth 2.1 登录。                                                                                                            |
+| `daemon.mcpServer.auth.defaultPermissions` | `DaemonPermission[]` | —                                        | 当 `bearerTokens` 和 `oauth` 同为 `false` 时授予未认证 `/mcp` 请求的权限列表。                                                                     |
 
 ### worktrees {#worktrees}
 
@@ -84,18 +85,18 @@ nav: 配置
 
 ### features {#features}
 
-| 键                                          | 类型                  | 默认值                        | 说明                                                                                                                                                                 |
-| ------------------------------------------- | --------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `features.dictation.enabled`                | `boolean`             | `false`                       | 启用语音听写。                                                                                                                                                       |
-| `features.dictation.stt`                    | `SpeechSttConfig`     | —                             | 听写语音转文字配置。本地：`{ provider: "local", model?, language? }`；OpenAI：`{ provider: "openai", apiKey?, baseUrl?, model?, language?, confidenceThreshold? }`。 |
-| `features.voiceMode.enabled`                | `boolean`             | `false`                       | 启用交互式语音模式。                                                                                                                                                 |
-| `features.voiceMode.llm.provider`           | `string`              | —                             | 语音模式使用的 Agent Provider ID。                                                                                                                                   |
-| `features.voiceMode.llm.model`              | `string`              | —                             | 语音模式使用的模型 ID。                                                                                                                                              |
-| `features.voiceMode.stt`                    | `SpeechSttConfig`     | —                             | 语音模式的语音转文字配置（结构与 `features.dictation.stt` 相同）。                                                                                                   |
-| `features.voiceMode.turnDetection.provider` | `"local" \| "openai"` | —                             | 语音模式的轮次检测 Provider。                                                                                                                                        |
-| `features.voiceMode.tts`                    | `SpeechTtsConfig`     | —                             | 语音模式的文字转语音配置。本地：`{ provider: "local", model?, speakerId?, speed? }`；OpenAI：`{ provider: "openai", apiKey?, baseUrl?, model?, voice? }`。           |
-| `features.webUi.enabled`                    | `boolean`             | `false`（Docker 中为 `true`） | 通过 daemon HTTP 服务器提供内置浏览器 Web 客户端。                                                                                                                   |
-| `features.webUi.distDir`                    | `string`              | 内置 Web UI                   | 静态 Web UI 资源目录。相对路径基于 `PASEO_HOME` 解析。                                                                                                               |
+| 键                                          | 类型                  | 默认值                        | 说明                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------- | --------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `features.dictation.enabled`                | `boolean`             | `false`                       | 启用语音听写。                                                                                                                                                                                                                                                                                                      |
+| `features.dictation.stt`                    | `SpeechSttConfig`     | —                             | 听写语音转文字配置。本地：`{ provider: "local", model?, language? }`；OpenAI：`{ provider: "openai", apiKey?, baseUrl?, model?, language?, confidenceThreshold? }`。                                                                                                                                                |
+| `features.voiceMode.enabled`                | `boolean`             | `false`                       | 启用交互式语音模式。                                                                                                                                                                                                                                                                                                |
+| `features.voiceMode.llm.provider`           | `string`              | —                             | 语音模式使用的 Agent Provider ID。                                                                                                                                                                                                                                                                                  |
+| `features.voiceMode.llm.model`              | `string`              | —                             | 语音模式使用的模型 ID。                                                                                                                                                                                                                                                                                             |
+| `features.voiceMode.stt`                    | `SpeechSttConfig`     | —                             | 语音模式的语音转文字配置（结构与 `features.dictation.stt` 相同）。                                                                                                                                                                                                                                                  |
+| `features.voiceMode.turnDetection.provider` | `"local" \| "openai"` | —                             | 语音模式的轮次检测 Provider。                                                                                                                                                                                                                                                                                       |
+| `features.voiceMode.tts`                    | `SpeechTtsConfig`     | —                             | 语音模式的文字转语音配置。本地：`{ provider: "local", model?, speakerId?, speed? }`；OpenAI 兼容：`{ provider: "openai", apiKey?, baseUrl?, model?, voice? }`（需要在此处或通过 `OPENAI_TTS_BASE_URL` / `OPENAI_BASE_URL` 配置自定义的非 OpenAI `baseUrl`；`api.openai.com` 托管 TTS 已于 2027 年 1 月 6 日停用）。 |
+| `features.webUi.enabled`                    | `boolean`             | `false`（Docker 中为 `true`） | 通过 daemon HTTP 服务器提供内置浏览器 Web 客户端。                                                                                                                                                                                                                                                                  |
+| `features.webUi.distDir`                    | `string`              | 内置 Web UI                   | 静态 Web UI 资源目录。相对路径基于 `PASEO_HOME` 解析。                                                                                                                                                                                                                                                              |
 
 ### log {#log}
 
@@ -123,12 +124,13 @@ nav: 配置
 - `daemon.auth.password`（未被 `PASEO_PASSWORD` 控制时）
 - `daemon.listen`：添加或移除第一个主地址之后的额外 TCP 监听地址
 - `daemon.tools.enabled` 与 `daemon.tools.groups.{orchestration,schedules,changeRequests,browser}`
-- `daemon.relay.enabled` 与 `daemon.relay.requireProtectedSecurity`
+- `daemon.relay.*`：关闭中继或更改其地址会断开通过中继连接的客户端
 - `daemon.usage.enabled`
 - `daemon.git.maxProcessesPerSecond` 与 `daemon.git.maxProcessConcurrency`
 - `daemon.autoArchiveAfterMerge`
 - `daemon.enableTerminalAgentHooks`
 - `daemon.appendSystemPrompt`
+- `daemon.defaultSystemPrompt`
 - `daemon.hostnames`、`daemon.cors.allowedOrigins` 与 `daemon.trustedProxies`
 - `daemon.agentProfiles` 与 `daemon.terminalProfiles`
 - `agents.providers`
@@ -144,7 +146,6 @@ nav: 配置
 ### 需要重启（`paseo daemon restart`） {#require-restart}
 
 - `daemon.listen`：修改第一个（主）监听地址
-- `daemon.relay.endpoint`、`daemon.relay.publicEndpoint`、`daemon.relay.useTls` 与 `daemon.relay.publicUseTls`
 - `daemon.mcpServer.*`（通过 MCP Server 设置与 RPC 可实时生效；直接编辑 `config.json` 需要重启）
 - `worktrees.*`（`worktrees.root`、`worktrees.servicePorts`）
 - `features.webUi.*`（`enabled`、`distDir`）
@@ -237,30 +238,30 @@ nav: 配置
 
 ### 语音与听写 {#speech-and-voice}
 
-| 变量                                        | 覆盖项或行为                                                                  |
-| ------------------------------------------- | ----------------------------------------------------------------------------- |
-| `PASEO_DICTATION_ENABLED`                   | 覆盖 `features.dictation.enabled`。                                           |
-| `PASEO_DICTATION_STT_PROVIDER`              | 覆盖 `features.dictation.stt.provider`（`local` 或 `openai`）。               |
-| `PASEO_DICTATION_LOCAL_STT_MODEL`           | 覆盖本地听写 STT 模型 ID。                                                    |
-| `PASEO_DICTATION_LANGUAGE`                  | 覆盖听写 STT 语言（同时作为语音模式 STT 语言的后备项）。                      |
-| `PASEO_VOICE_MODE_ENABLED`                  | 覆盖 `features.voiceMode.enabled`。                                           |
-| `PASEO_VOICE_LLM_PROVIDER`                  | 覆盖 `features.voiceMode.llm.provider`。                                      |
-| `PASEO_VOICE_STT_PROVIDER`                  | 覆盖 `features.voiceMode.stt.provider`（`local` 或 `openai`）。               |
-| `PASEO_VOICE_TTS_PROVIDER`                  | 覆盖 `features.voiceMode.tts.provider`（`local` 或 `openai`）。               |
-| `PASEO_VOICE_TURN_DETECTION_PROVIDER`       | 覆盖 `features.voiceMode.turnDetection.provider`（`local` 或 `openai`）。     |
-| `PASEO_VOICE_LOCAL_STT_MODEL`               | 覆盖本地语音模式 STT 模型 ID。                                                |
-| `PASEO_VOICE_LOCAL_TTS_MODEL`               | 覆盖本地语音模式 TTS 模型 ID。                                                |
-| `PASEO_VOICE_LOCAL_TTS_SPEAKER_ID`          | 覆盖本地 TTS 的 `features.voiceMode.tts.speakerId`。                          |
-| `PASEO_VOICE_LOCAL_TTS_SPEED`               | 覆盖本地 TTS 的 `features.voiceMode.tts.speed`。                              |
-| `PASEO_VOICE_LANGUAGE`                      | 覆盖语音模式 STT 语言。                                                       |
-| `PASEO_LOCAL_MODELS_DIR`                    | 覆盖 `providers.local.modelsDir`。                                            |
-| `STT_MODEL`                                 | 覆盖 OpenAI STT 模型 ID。                                                     |
-| `STT_CONFIDENCE_THRESHOLD`                  | 覆盖 OpenAI STT 置信度阈值。                                                  |
-| `TTS_MODEL`                                 | 覆盖 OpenAI TTS 模型 ID（默认 `"tts-1"`）。                                   |
-| `TTS_VOICE`                                 | 覆盖 OpenAI TTS 声音（默认 `"alloy"`）。                                      |
-| `OPENAI_API_KEY`、`OPENAI_BASE_URL`         | 当站点配置与端点专用变量均未设置时，作为 OpenAI API 密钥和基础 URL 的后备值。 |
-| `OPENAI_STT_API_KEY`、`OPENAI_STT_BASE_URL` | 未在 `config.json` 中保存时，作为 OpenAI STT API 密钥和基础 URL 的后备值。    |
-| `OPENAI_TTS_API_KEY`、`OPENAI_TTS_BASE_URL` | 未在 `config.json` 中保存时，作为 OpenAI TTS API 密钥和基础 URL 的后备值。    |
+| 变量                                        | 覆盖项或行为                                                                                                                                                                |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PASEO_DICTATION_ENABLED`                   | 覆盖 `features.dictation.enabled`。                                                                                                                                         |
+| `PASEO_DICTATION_STT_PROVIDER`              | 覆盖 `features.dictation.stt.provider`（`local` 或 `openai`）。                                                                                                             |
+| `PASEO_DICTATION_LOCAL_STT_MODEL`           | 覆盖本地听写 STT 模型 ID。                                                                                                                                                  |
+| `PASEO_DICTATION_LANGUAGE`                  | 覆盖听写 STT 语言（同时作为语音模式 STT 语言的后备项）。                                                                                                                    |
+| `PASEO_VOICE_MODE_ENABLED`                  | 覆盖 `features.voiceMode.enabled`。                                                                                                                                         |
+| `PASEO_VOICE_LLM_PROVIDER`                  | 覆盖 `features.voiceMode.llm.provider`。                                                                                                                                    |
+| `PASEO_VOICE_STT_PROVIDER`                  | 覆盖 `features.voiceMode.stt.provider`（`local` 或 `openai`）。                                                                                                             |
+| `PASEO_VOICE_TTS_PROVIDER`                  | 覆盖 `features.voiceMode.tts.provider`（`local` 或 `openai`）。                                                                                                             |
+| `PASEO_VOICE_TURN_DETECTION_PROVIDER`       | 覆盖 `features.voiceMode.turnDetection.provider`（`local` 或 `openai`）。                                                                                                   |
+| `PASEO_VOICE_LOCAL_STT_MODEL`               | 覆盖本地语音模式 STT 模型 ID。                                                                                                                                              |
+| `PASEO_VOICE_LOCAL_TTS_MODEL`               | 覆盖本地语音模式 TTS 模型 ID。                                                                                                                                              |
+| `PASEO_VOICE_LOCAL_TTS_SPEAKER_ID`          | 覆盖本地 TTS 的 `features.voiceMode.tts.speakerId`。                                                                                                                        |
+| `PASEO_VOICE_LOCAL_TTS_SPEED`               | 覆盖本地 TTS 的 `features.voiceMode.tts.speed`。                                                                                                                            |
+| `PASEO_VOICE_LANGUAGE`                      | 覆盖语音模式 STT 语言。                                                                                                                                                     |
+| `PASEO_LOCAL_MODELS_DIR`                    | 覆盖 `providers.local.modelsDir`。                                                                                                                                          |
+| `STT_MODEL`                                 | 覆盖 OpenAI STT 模型 ID（在 `api.openai.com` 上默认为 `"gpt-transcribe"`，在自定义基础 URL 上默认为 `"whisper-1"`）。                                                       |
+| `STT_CONFIDENCE_THRESHOLD`                  | 覆盖 OpenAI STT 置信度阈值。                                                                                                                                                |
+| `TTS_MODEL`                                 | 覆盖 OpenAI 兼容 TTS 模型 ID（默认 `"tts-1"`）。                                                                                                                            |
+| `TTS_VOICE`                                 | 覆盖 OpenAI 兼容 TTS 声音（默认 `"alloy"`）。                                                                                                                               |
+| `OPENAI_API_KEY`、`OPENAI_BASE_URL`         | 当站点配置与端点专用变量均未设置时，作为 OpenAI API 密钥和基础 URL 的后备值。不会被 `config.json` 中已保存的自定义 `baseUrl` 继承；自定义 URL 可省略密钥。                  |
+| `OPENAI_STT_API_KEY`、`OPENAI_STT_BASE_URL` | 未在 `config.json` 中保存时，作为 OpenAI STT API 密钥和基础 URL 的后备值。不会被已保存的自定义 `baseUrl` 继承；自定义 URL 可省略密钥。                                      |
+| `OPENAI_TTS_API_KEY`、`OPENAI_TTS_BASE_URL` | 未在 `config.json` 中保存时，作为 OpenAI 兼容 TTS API 密钥和基础 URL 的后备值。`api.openai.com` 托管 TTS 已停用，因此必须提供自定义的非 OpenAI URL；自定义 URL 可省略密钥。 |
 
 ### Hub CLI {#hub-cli}
 

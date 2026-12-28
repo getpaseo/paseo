@@ -7,7 +7,7 @@ import {
 } from "@/workspace-switcher";
 import { getWorkspaceIndexJumpModifierKey } from "./workspace-keys";
 
-const SIDEBAR_ACTION_PREFIX = "paseo/sidebar.";
+const SIDEBAR_ACTION_PREFIX = "paseo.sidebar.";
 
 function isEscape(event: KeyboardInputEvent): boolean {
   return event.key === "Escape" || event.code === "Escape";

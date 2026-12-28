@@ -166,6 +166,38 @@ describe("leanProtocolCodec", () => {
     }
   });
 
+  it("delivers future refusal actions and authentication variants like strictProtocolCodec", () => {
+    const frames = [
+      {
+        type: "hello.rejected",
+        reason: "auth_required",
+        action: { type: "future_action", foo: 1 },
+      },
+      {
+        type: "session",
+        message: {
+          type: "authentication.attempt.update",
+          payload: {
+            subscriptionId: "subscription-1",
+            attempt: {
+              id: "attempt-1",
+              sourceId: "source-1",
+              methodId: "browser",
+              state: "awaiting_approval",
+              deadline: "2099-01-01T00:00:00.000Z",
+              step: { message: "Approve", actions: [{ type: "future_action" }] },
+            },
+          },
+        },
+      },
+    ];
+    for (const frame of frames) {
+      for (const codec of [leanProtocolCodec, strictProtocolCodec]) {
+        expect(codec.validateOutbound(frame)).toMatchObject({ success: true, data: frame });
+      }
+    }
+  });
+
   it("validates outbound WS envelopes and matches strictProtocolCodec on open hello.rejected frames", () => {
     expect(leanProtocolCodec.validateOutbound({ type: "pong" }).success).toBe(true);
     const validHelloRejectedFrames: unknown[] = [

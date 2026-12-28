@@ -1,3 +1,4 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { Children, useCallback, useMemo, useState, type ReactNode } from "react";
 import { ScrollView, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -28,6 +29,7 @@ interface PullRequestPaneSplitProps {
  * back by docking its header to the bottom.
  */
 export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPaneSplitProps) {
+  const surfaceStyles = useSidebarSurfaceStyles();
   const [overview, activityHeader, activityTimeline] = Children.toArray(children);
   const insets = useSafeAreaInsets();
   const [overviewShare, setOverviewShare] = useState(DEFAULT_OVERVIEW_SHARE);
@@ -72,7 +74,10 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
   // The Activity header docks to the bottom edge, so it clears the home indicator the way the
   // Changes pane's docked Commits section does. The split is measured inside that padding: the
   // overview's percentage height resolves against this box, so the drag must use the same one.
-  const rootStyle = useMemo(() => [styles.root, { paddingBottom: insets.bottom }], [insets.bottom]);
+  const rootStyle = useMemo(
+    () => [styles.root, surfaceStyles.base, { paddingBottom: insets.bottom }],
+    [insets.bottom, surfaceStyles.base],
+  );
   const drawnShare = dragShare ?? overviewShare;
   const overviewStyle = useMemo(
     () =>
@@ -136,7 +141,6 @@ const styles = StyleSheet.create((theme) => ({
   root: {
     flex: 1,
     minHeight: 0,
-    backgroundColor: theme.colors.surfaceSidebar,
   },
   split: {
     flex: 1,

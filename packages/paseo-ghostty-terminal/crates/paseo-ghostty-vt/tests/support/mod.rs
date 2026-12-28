@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use paseo_ghostty_vt::{CharacterWidths, Palette, Terminal, TerminalOptions};
+use paseo_ghostty_vt::{CharacterWidths, CursorStyle, Palette, Terminal, TerminalOptions};
 
 pub fn options(cols: u16, rows: u16) -> TerminalOptions {
     TerminalOptions {
@@ -9,6 +9,8 @@ pub fn options(cols: u16, rows: u16) -> TerminalOptions {
         character_widths: CharacterWidths::Graphemes,
         scrollback_lines: 10_000,
         palette: Palette::default(),
+        cursor_style: CursorStyle::Block,
+        cursor_blink: false,
     }
 }
 

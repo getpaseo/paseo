@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { readFileStamp } from "../../utils/file-stamp.js";
+import { stripAgentIdentityEnv } from "../paseo-env.js";
 import { FORMER_ACP_PROVIDER_IDS } from "./former-acp-providers.js";
 import { PluginSessionHistory } from "./plugin-session-history.js";
 import { join, resolve as resolvePath } from "node:path";
@@ -91,6 +92,7 @@ import {
   type DiagnosticEntry,
 } from "./providers/diagnostic-utils.js";
 import { LaunchWrapUnsupportedError } from "./provider-options.js";
+import { composeAgentSystemPrompt } from "./system-prompt.js";
 import { preapprovedMcpTools } from "./tool-policy.js";
 import type { RegisteredProviderDefinition } from "./provider-registry.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
@@ -1579,7 +1581,7 @@ class PluginAgentClient implements AgentClient {
       this.runtime.connectedLaunch
         ? {
             ...this.runtime.connectedLaunch,
-            env: { ...this.runtime.connectedLaunch.env, ...config.env },
+            env: stripAgentIdentityEnv({ ...this.runtime.connectedLaunch.env, ...config.env }),
           }
         : undefined,
     );
@@ -2499,11 +2501,7 @@ function mapSessionConfig(
   return {
     cwd: config.cwd,
     env: sanitizeProviderEnvOverlay(launchContext?.env),
-    systemPrompt: combineSystemPrompts(
-      config.systemPrompt,
-      config.daemonAppendSystemPrompt,
-      ...(config.pluginAppendSystemPrompt ?? []),
-    ),
+    systemPrompt: composeAgentSystemPrompt(config),
     mcpServers: { ...config.mcpServers },
     toolPolicy: providerToolPolicy(config),
     model: config.model,
@@ -2516,17 +2514,6 @@ function mapSessionConfig(
     persist,
     ...(launchContext?.wrap ? { wrap: launchContext.wrap } : {}),
   };
-}
-
-function combineSystemPrompts(
-  systemPrompt: string | undefined,
-  daemonPrompt: string | undefined,
-  ...pluginPrompts: string[]
-): string | undefined {
-  const parts = [systemPrompt, daemonPrompt, ...pluginPrompts].filter(
-    (value): value is string => typeof value === "string" && value.trim().length > 0,
-  );
-  return parts.length > 0 ? parts.join("\n\n") : undefined;
 }
 
 function mapPromptInput(

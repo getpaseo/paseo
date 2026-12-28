@@ -3,7 +3,9 @@
 //! call site cannot pass storage of another type.
 
 use std::marker::PhantomData;
+use std::ptr;
 
+use crate::error::expect;
 use crate::ffi;
 
 macro_rules! selectors {
@@ -27,12 +29,15 @@ selectors!(TerminalOption(ffi::GhosttyTerminalOption) {
     SCROLLBACK_MAX_LINES: usize = GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
     SCROLLBACK_MAX_BYTES: usize = GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
     KITTY_IMAGE_STORAGE_LIMIT: u64 = GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
+    MODE: ffi::GhosttyTerminalModeConfig = GHOSTTY_TERMINAL_OPT_MODE,
     MODE_DEFAULT: ffi::GhosttyTerminalModeConfig = GHOSTTY_TERMINAL_OPT_MODE_DEFAULT,
     COLOR_PALETTE: [ffi::GhosttyColorRgb; 256] = GHOSTTY_TERMINAL_OPT_COLOR_PALETTE,
     COLOR_FOREGROUND: ffi::GhosttyColorRgb = GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
     COLOR_BACKGROUND: ffi::GhosttyColorRgb = GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
     COLOR_CURSOR: ffi::GhosttyColorRgb = GHOSTTY_TERMINAL_OPT_COLOR_CURSOR,
     SELECTION: ffi::GhosttySelection = GHOSTTY_TERMINAL_OPT_SELECTION,
+    DEFAULT_CURSOR_STYLE: ffi::GhosttyCursorStyle = GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE,
+    DEFAULT_CURSOR_BLINK: bool = GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK,
 });
 
 selectors!(TerminalData(ffi::GhosttyTerminalData) {
@@ -69,6 +74,19 @@ selectors!(RowOption(ffi::GhosttyRenderStateRowOption) {
 
 selectors!(CellData(ffi::GhosttyCellData) {
     WIDE: ffi::GhosttyCellWide = GHOSTTY_CELL_DATA_WIDE,
+    HAS_HYPERLINK: bool = GHOSTTY_CELL_DATA_HAS_HYPERLINK,
+});
+
+/// Reads what `data` selects from a cell.
+pub(crate) fn read_cell<T>(cell: ffi::GhosttyCell, data: CellData<T>, out: &mut T) {
+    let out = ptr::from_mut(out).cast();
+    // SAFETY: the selector fixes `T`.
+    expect(unsafe { ffi::ghostty_cell_get(cell, data.raw(), out) });
+}
+
+selectors!(GridRowData(ffi::GhosttyRowData) {
+    WRAPS: bool = GHOSTTY_ROW_DATA_WRAP,
+    CONTINUES: bool = GHOSTTY_ROW_DATA_WRAP_CONTINUATION,
 });
 
 selectors!(CellsData(ffi::GhosttyRenderStateRowCellsData) {
@@ -95,6 +113,8 @@ selectors!(SearchOption(ffi::GhosttySearchOption) {
 });
 
 selectors!(SearchData(ffi::GhosttySearchData) {
+    STATUS: ffi::GhosttySearchStatus = GHOSTTY_SEARCH_DATA_STATUS,
+    NEEDLE: ffi::GhosttyString = GHOSTTY_SEARCH_DATA_NEEDLE,
     TOTAL_MATCHES: usize = GHOSTTY_SEARCH_DATA_TOTAL_MATCHES,
     SELECTED_INDEX: usize = GHOSTTY_SEARCH_DATA_SELECTED_INDEX,
     SELECTED_MATCH: ffi::GhosttySelection = GHOSTTY_SEARCH_DATA_SELECTED_MATCH,
@@ -103,6 +123,7 @@ selectors!(SearchData(ffi::GhosttySearchData) {
 
 selectors!(GestureData(ffi::GhosttySelectionGestureData) {
     AUTOSCROLL: ffi::GhosttySelectionGestureAutoscroll = GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL,
+    ANCHOR: ffi::GhosttyGridRef = GHOSTTY_SELECTION_GESTURE_DATA_ANCHOR,
 });
 
 selectors!(GestureOption(ffi::GhosttySelectionGestureEventOption) {

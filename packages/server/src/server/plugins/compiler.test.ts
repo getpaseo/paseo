@@ -1,4 +1,5 @@
 import { type ChildProcess, execFile, fork, type ForkOptions } from "node:child_process";
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -1377,4 +1378,106 @@ process.on("message", (message) => {
     expect(observed.workers.map(hasExited)).toEqual([true, true]);
     expect(await results).toEqual([compiled, compiled, compiled]);
   }, 30_000);
+});
+
+// The app asks a user to allow a plugin again when its clientBundle hash changes, and the daemon
+// compiles from source. A change in compiled bytes therefore reaches users as a new prompt.
+describe("pinned client bundle hashes", () => {
+  const changedBundle =
+    "Unchanged plugin source now compiles to a different clientBundle, so users are asked to " +
+    "allow their plugins again when they upgrade Paseo. Avoid the output change. If it is " +
+    "intended, update the pinned hash and mention the new prompt in the release notes.";
+
+  // esbuild reads the nearest package.json and tsconfig.json. Each fixture brings its own so files
+  // above the temporary directory cannot change the output.
+  const pluginRoot = {
+    "package.json": '{ "name": "pinned-plugin" }',
+    "tsconfig.json": '{ "compilerOptions": {} }',
+  };
+
+  async function compileClientHash(directory: string, files: Record<string, string>) {
+    for (const [name, source] of Object.entries({ ...pluginRoot, ...files })) {
+      await mkdir(path.dirname(path.join(directory, name)), { recursive: true });
+      await writeFile(path.join(directory, name), source);
+    }
+    const client = path.join(directory, "index.client.tsx");
+    const { clientBundle } = await compilePlugin({ client, server: null });
+    return createHash("sha256").update(clientBundle!).digest("hex");
+  }
+
+  it.each([
+    {
+      shape: "a React and plugin SDK UI",
+      hash: "90ad850fe71626583c056d6dffacb4db3a94fd63abfba9c19f788cd24b08d4eb",
+      files: {
+        "index.client.tsx": `import { Counter } from "./client/counter";
+export default function contribute(client) {
+  client.addSurface("counter", Counter);
+  return () => undefined;
+}`,
+        "client/counter.tsx": `import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { useComposer } from "@getpaseo/plugin/client";
+
+export function Counter() {
+  const composer = useComposer();
+  const [count, setCount] = useState(0);
+  return (
+    <View>
+      <Pressable onPress={() => setCount((value) => value + 1)}>
+        <Text>Pressed {count} times</Text>
+      </Pressable>
+      <Pressable onPress={async () => await composer?.insert("count " + count)}>
+        <Text>Share — {count}</Text>
+      </Pressable>
+    </View>
+  );
+}`,
+      },
+    },
+    {
+      shape: "a bundled CommonJS dependency",
+      hash: "32abe17b1967bdf9f581e43fa224721cfc736f49f39bd3639733c7ddb3efa3fe",
+      files: {
+        "index.client.tsx": `import { formatTitle } from "format-title";
+export default function contribute(client) {
+  client.addCommandCenterItem({
+    id: "open",
+    title: formatTitle("open"),
+    icon: "Scan",
+    context: "global",
+    onSelect: () => undefined,
+  });
+  return () => undefined;
+}`,
+        "node_modules/format-title/package.json": '{ "name": "format-title", "main": "index.js" }',
+        "node_modules/format-title/index.js": `const capitalize = require("./capitalize");
+exports.formatTitle = (name) => "Plugin: " + capitalize(name);`,
+        "node_modules/format-title/capitalize.js": `module.exports = (name) =>
+  name.charAt(0).toUpperCase() + name.slice(1);`,
+      },
+    },
+    {
+      // These names make esbuild rename the variables in its CommonJS interop helper.
+      shape: "exports that shadow esbuild's interop variables",
+      hash: "8ed97d3efe91e7ec89c6be9ea280ff980d9d44f59d43f6bf9a1cb9ac1747e028",
+      files: {
+        "index.client.tsx": `import * as host from "react-native";
+export const key = "key";
+export const from = "from";
+export default function contribute() {
+  return [host.Platform, key, from];
+}`,
+      },
+    },
+  ])("keeps the compiled bytes of $shape", async ({ files, hash }) => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-pinned-plugin-"));
+    temporaryDirectories.push(root);
+
+    const bundleHash = await compileClientHash(path.join(root, "plugin"), files);
+    const copyHash = await compileClientHash(path.join(root, "copy", "nested", "plugin"), files);
+
+    expect(copyHash, "clientBundle depends on where the plugin directory is").toBe(bundleHash);
+    expect(bundleHash, changedBundle).toBe(hash);
+  });
 });

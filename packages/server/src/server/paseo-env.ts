@@ -105,6 +105,32 @@ export function stripLinuxDesktopRuntimeEnv(
   stripAppImageRuntimeEnv(env, { platform });
 }
 
+export const AGENT_IDENTITY_ENV = {
+  agentId: "PASEO_AGENT_ID",
+  agentCwd: "PASEO_AGENT_CWD",
+  workspaceId: "PASEO_WORKSPACE_ID",
+} as const;
+
+export const AGENT_IDENTITY_ENV_KEYS: ReadonlySet<string> = new Set(
+  Object.values(AGENT_IDENTITY_ENV),
+);
+
+/** Remove per-agent Paseo identity variables before sharing a launch env outside that agent. */
+export function stripAgentIdentityEnv(
+  env: Readonly<Record<string, string>>,
+  options?: { platform?: NodeJS.Platform },
+): Record<string, string> {
+  const caseInsensitive = (options?.platform ?? process.platform) === "win32";
+  const next: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    const normalized = caseInsensitive ? key.toUpperCase() : key;
+    if (!AGENT_IDENTITY_ENV_KEYS.has(normalized)) {
+      next[key] = value;
+    }
+  }
+  return next;
+}
+
 /**
  * Set `NoDefaultCurrentDirectoryInExePath=1` on Windows unless the environment
  * already defines it (under any case).

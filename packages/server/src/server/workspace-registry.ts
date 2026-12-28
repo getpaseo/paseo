@@ -139,7 +139,11 @@ export interface WorkspaceArchiveContext {
   caller?: DaemonCaller;
 }
 
-export type ArchivedWorkspaceRecord = PersistedWorkspaceRecord & { archivedAt: string };
+/** What an archive listing shows and searches, read without the rest of the record. */
+export type ArchivedWorkspaceRecord = Pick<
+  PersistedWorkspaceRecord,
+  "workspaceId" | "projectId" | "displayName" | "title" | "branch" | "background"
+> & { archivedAt: string };
 
 export interface ArchivedWorkspaceQuery {
   /** Omit to include both kinds. */
@@ -673,6 +677,8 @@ export function resolveWorkspaceName(input: {
   return input.title ?? input.derivedDisplayName;
 }
 
-export function resolveWorkspaceDisplayName(record: PersistedWorkspaceRecord): string {
+export function resolveWorkspaceDisplayName(
+  record: Pick<PersistedWorkspaceRecord, "title" | "displayName">,
+): string {
   return resolveWorkspaceName({ title: record.title, derivedDisplayName: record.displayName });
 }

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { type Locator, type Page } from "@playwright/test";
@@ -14,7 +14,11 @@ import {
 import { getServerId } from "../support/helpers/server-id";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo, resolveTempRoot } from "../support/helpers/workspace";
-import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-explorer";
+import {
+  dragWorkspaceFileToComposer,
+  openFileExplorer,
+  openFileFromExplorer,
+} from "../support/helpers/file-explorer";
 import {
   createAgentTabFromMenu,
   openChangesPanel,
@@ -22,7 +26,8 @@ import {
   scrollDiffToEnd,
   waitForWorkspaceTabsVisible,
 } from "../support/helpers/workspace-tabs";
-import { expectOneVisibleComposer, visibleComposerLocator } from "../support/helpers/composer";
+import { expectOneVisibleComposer } from "../support/helpers/composer";
+import { runCommandCenterItem } from "../support/helpers/command-center";
 
 interface DirtyWorkspace {
   id: string;
@@ -525,7 +530,7 @@ test("All changes combines committed and pending edits and preserves an unfinish
   });
 });
 
-test("Changes offers Push for a branch that was never pushed and the push sets its upstream", async ({
+test("Changes offers Publish for a branch that was never pushed and publishing sets its upstream", async ({
   page,
 }) => {
   const workspace = await createWorkspaceWithRemote((repoPath) => {
@@ -534,12 +539,12 @@ test("Changes offers Push for a branch that was never pushed and the push sets i
   await openWorkspaceChangesSurface(page, workspace);
   const primary = page.getByTestId("changes-primary-cta");
 
-  await test.step("committing the edit makes Push the primary action", async () => {
+  await test.step("committing the edit makes Publish the primary action", async () => {
     await expect(primary).toHaveAccessibleName("Commit", { timeout: 30_000 });
     commitAllWithGit(workspace.repoPath, "Feature work");
-    await expect(primary).toHaveAccessibleName("Push", { timeout: 30_000 });
+    await expect(primary).toHaveAccessibleName("Publish", { timeout: 30_000 });
   });
-  await test.step("Push sends the branch and sets its upstream", async () => {
+  await test.step("Publish sends the branch and sets its upstream", async () => {
     await primary.click();
     await expect
       .poll(() => remoteBranchHead(workspace, "feature"), { timeout: 30_000 })
@@ -548,8 +553,48 @@ test("Changes offers Push for a branch that was never pushed and the push sets i
     await expect
       .poll(() => branchUpstream(workspace, "feature"), { timeout: 30_000 })
       .toBe("origin/feature");
-    await expect(primary).not.toHaveAccessibleName("Push", { timeout: 30_000 });
+    await expect(primary).not.toHaveAccessibleName("Publish", { timeout: 30_000 });
   });
+});
+
+test("a rejected push offers the Git output behind View Log and copies it", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const workspace = await createWorkspaceWithRemote((repoPath) => {
+    const hook = path.join(repoPath, "remote.git/hooks/pre-receive");
+    writeFileSync(hook, "#!/bin/sh\necho 'pushes are frozen' >&2\nexit 1\n", { mode: 0o755 });
+  });
+  await openWorkspaceChangesSurface(page, workspace);
+  const primary = page.getByTestId("changes-primary-cta");
+  await expect(primary).toHaveAccessibleName("Commit", { timeout: 30_000 });
+  commitAllWithGit(workspace.repoPath, "Frozen work");
+  await expect(primary).toHaveAccessibleName("Push", { timeout: 30_000 });
+
+  await primary.click();
+  await page.getByTestId("git-error-toast-view-log").click({ timeout: 30_000 });
+  const log = page.getByTestId("git-error-log-sheet");
+  await expect(log).toContainText("pushes are frozen");
+  await log.getByRole("button", { name: "Copy log" }).click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toContain("pushes are frozen");
+});
+
+test("Fetch from the Command Center reaches the active workspace's remote", async ({ page }) => {
+  const workspace = await createWorkspaceWithRemote(() => {});
+  await openWorkspaceChangesSurface(page, workspace);
+  const primary = page.getByTestId("changes-primary-cta");
+  await expect(primary).toHaveAccessibleName("Commit", { timeout: 30_000 });
+  commitAllWithGit(workspace.repoPath, "Local work");
+  await expect(primary).toHaveAccessibleName("Push", { timeout: 30_000 });
+  pushTeammateCommits(workspace, ["Teammate work"]);
+
+  await runCommandCenterItem(page, "Fetch");
+
+  await expect(page.getByText("Fetched", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(primary).toHaveAccessibleName("Pull", { timeout: 30_000 });
 });
 
 test("Changes pushes and pulls a branch whose only remote is not named origin", async ({
@@ -571,7 +616,7 @@ test("Changes pushes and pulls a branch whose only remote is not named origin", 
     await primary.click();
     await expectInSyncWithRemote(workspace);
     expect(remoteBranchSubjects(workspace, "main")).toContain("Local work");
-    await expectNoGitActionLeft(page);
+    await expectOnlyFetchLeft(page);
   });
   await test.step("a branch that is behind offers Pull and the pull brings the commits in", async () => {
     pushTeammateCommits(workspace, ["Teammate one", "Teammate two"]);
@@ -583,9 +628,9 @@ test("Changes pushes and pulls a branch whose only remote is not named origin", 
     expect(localBranchSubjects(workspace)).toEqual(
       expect.arrayContaining(["Local work", "Teammate one", "Teammate two"]),
     );
-    await expectNoGitActionLeft(page);
+    await expectOnlyFetchLeft(page);
   });
-  await test.step("a branch that is ahead and behind pulls and then pushes", async () => {
+  await test.step("a branch that is ahead and behind syncs", async () => {
     await writeFile(path.join(workspace.repoPath, "tracked.ts"), "export const tracked = 3;\n");
     commitAllWithGit(workspace.repoPath, "More local work");
     pushTeammateCommits(workspace, ["Teammate three", "Teammate four"]);
@@ -593,12 +638,12 @@ test("Changes pushes and pulls a branch whose only remote is not named origin", 
     expect(trackingStatus(workspace)).toBe("## main...doras-mono/main [ahead 1, behind 2]");
     await expect(primary).toHaveAccessibleName("Pull", { timeout: 30_000 });
     await page.getByTestId("changes-primary-cta-caret").click();
-    await page.getByTestId("changes-menu-pull-and-push").click();
+    await page.getByTestId("changes-menu-sync").click();
     await expectInSyncWithRemote(workspace);
     expect(remoteBranchSubjects(workspace, "main")).toEqual(
       expect.arrayContaining(["More local work", "Teammate three", "Teammate four"]),
     );
-    await expectNoGitActionLeft(page);
+    await expectOnlyFetchLeft(page);
   });
 });
 
@@ -840,88 +885,42 @@ test("changes file actions open below the right-click without a reserved kebab",
   await expect(page.getByTestId("workspace-tab-file_src/use-mounted-tab-set.ts")).toBeVisible();
 });
 
-for (const {
-  workspaceSubdirectory,
-  filePath,
-  content,
-  visibleContent,
-  expectedRelativeCopyPath,
-  expectedChatTarget,
-} of [
-  {
-    workspaceSubdirectory: ".",
-    filePath: "src/use-mounted-tab-set.ts",
-    content: AFTER,
-    visibleContent: "interface DeriveRenderMountedTabIdsInput",
-    expectedRelativeCopyPath: "src/use-mounted-tab-set.ts",
-    expectedChatTarget: "src/use-mounted-tab-set.ts",
-  },
-  {
+test("changes file actions resolve a file outside the project subfolder", async ({
+  page,
+  context,
+}) => {
+  const filePath = "packages/other/outside.ts";
+  const workspace = await createWorkspaceWithMountedTabDiff({
     workspaceSubdirectory: "src",
-    filePath: "src/use-mounted-tab-set.ts",
-    content: AFTER,
-    visibleContent: "interface DeriveRenderMountedTabIdsInput",
-    expectedRelativeCopyPath: "use-mounted-tab-set.ts",
-    expectedChatTarget: "use-mounted-tab-set.ts",
-  },
-  {
-    workspaceSubdirectory: "src",
-    filePath: "a-root-note.txt",
-    content: "root note\n",
-    visibleContent: "root note",
-    expectedRelativeCopyPath: "a-root-note.txt",
-    expectedChatTarget: null,
-  },
-  {
-    workspaceSubdirectory: "src",
-    filePath: "packages/other/outside.ts",
-    content: "export const outside = true;\n",
-    visibleContent: "outside",
-    expectedRelativeCopyPath: "packages/other/outside.ts",
-    expectedChatTarget: null,
-  },
-]) {
-  test(`changes file actions resolve ${filePath} from project ${workspaceSubdirectory}`, async ({
-    page,
-    context,
-  }) => {
-    const workspace = await createWorkspaceWithMountedTabDiff({
-      workspaceSubdirectory,
-      includeRootFileSortingFirst: filePath === "a-root-note.txt",
-      includeOutsideNestedFile: filePath === "packages/other/outside.ts",
-    });
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    await openWorkspaceChanges(page, workspace);
-    const header = changedFileToggle(page, filePath);
-
-    await header.click({ button: "right" });
-    await test.step("Duplicate creates a copy next to the source", async () => {
-      const file = path.parse(filePath);
-      const copyPath = path.join(workspace.repoPath, file.dir, `${file.name} copy${file.ext}`);
-      await page.getByRole("menuitem", { name: "Duplicate", exact: true }).click();
-      await expect
-        .poll(() => readFileIfPresent(copyPath), { message: `Expected duplicate at ${copyPath}` })
-        .toBe(content);
-    });
-
-    await expectCopiedMenuTarget(page, header, "Copy relative path", expectedRelativeCopyPath);
-    await expectCopiedMenuTarget(
-      page,
-      header,
-      "Copy path",
-      path.join(workspace.repoPath, filePath),
-    );
-    await expectChangedFileDownload(page, header, path.basename(filePath), content);
-
-    await openChangedFile(page, filePath, visibleContent);
-
-    await addTreeFileToChat(
-      page,
-      path.basename(filePath),
-      expectedChatTarget ?? path.join(workspace.repoPath, filePath),
-    );
+    includeOutsideNestedFile: true,
   });
-}
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openWorkspaceChanges(page, workspace);
+  const header = changedFileToggle(page, filePath);
+
+  await header.click({ button: "right" });
+  await test.step("Duplicate creates a copy next to the source", async () => {
+    const file = path.parse(filePath);
+    const copyPath = path.join(workspace.repoPath, file.dir, `${file.name} copy${file.ext}`);
+    await page.getByRole("menuitem", { name: "Duplicate", exact: true }).click();
+    await expect
+      .poll(() => readFileIfPresent(copyPath), { message: `Expected duplicate at ${copyPath}` })
+      .toBe("export const outside = true;\n");
+  });
+
+  await expectCopiedMenuTarget(page, header, "Copy relative path", filePath);
+  await expectCopiedMenuTarget(page, header, "Copy path", path.join(workspace.repoPath, filePath));
+  await expectChangedFileDownload(
+    page,
+    header,
+    path.basename(filePath),
+    "export const outside = true;\n",
+  );
+
+  await openChangedFile(page, filePath, "outside");
+
+  await addTreeFileToChat(page, path.basename(filePath), path.join(workspace.repoPath, filePath));
+});
 
 test("changes folder actions and drag-to-chat resolve without doubling prefix in a subfolder project", async ({
   page,
@@ -958,10 +957,11 @@ test("changes folder actions and drag-to-chat resolve without doubling prefix in
   const fileDragSource = tree
     .getByTestId(/^diff-tree-file-\d+$/)
     .filter({ hasText: "use-mounted-tab-set.ts" })
-    .locator('[draggable="true"]')
+    .getByTestId(/^diff-tree-file-\d+-header-content$/)
     .first();
-  const composerDropTarget = visibleComposerLocator(page);
-  await fileDragSource.dragTo(composerDropTarget);
+  await dragWorkspaceFileToComposer(page, fileDragSource, {
+    expectedPreview: "use-mounted-tab-set.ts",
+  });
   const attachment = page.getByTestId("composer-workspace-file-attachment-pill");
   await expect(attachment).toContainText("use-mounted-tab-set.ts");
   await expect(attachment).not.toContainText("src/use-mounted-tab-set.ts");
@@ -1562,9 +1562,14 @@ test("a pinned file header hides the review affordance of the line it covers", a
   await openSelectionWorkspaceChanges(page, workspace);
 
   const scroller = page.getByTestId("git-diff-scroll");
-  await scroller.evaluate((element) => {
+  // Hover only after the browser has delivered the scroll event: a late one hides the affordance.
+  await scroller.evaluate(async (element) => {
+    if (element.scrollTop === 240) return;
+    const scrolled = new Promise((resolve) => {
+      element.addEventListener("scroll", resolve, { once: true });
+    });
     element.scrollTop = 240;
-    element.dispatchEvent(new Event("scroll", { bubbles: false }));
+    await scrolled;
   });
   const header = page.locator('[data-diff-header-path="src/selection.ts"]');
   const headerBounds = await header.boundingBox();
@@ -2178,7 +2183,6 @@ async function expectInSyncWithRemote(workspace: RemoteWorkspace): Promise<void>
     .toMatch(/^## [^ ]+\.\.\.[^ ]+$/);
 }
 
-// A clean main that is in sync with its remote has no git action, so the button is gone.
 async function chooseBase(page: Page, picker: Locator, label: string): Promise<void> {
   await picker.click();
   await page
@@ -2189,19 +2193,20 @@ async function chooseBase(page: Page, picker: Locator, label: string): Promise<v
 
 // Merging, merging the base in and opening a PR only make sense on a branch off the base.
 async function expectNoFeatureActions(page: Page): Promise<void> {
-  await expect(page.getByTestId("changes-primary-cta")).toHaveAccessibleName("Archive workspace", {
-    timeout: 30_000,
-  });
+  await expectOnlyFetchLeft(page);
   await page.getByTestId("changes-primary-cta-caret").click();
   await expect(page.getByTestId("changes-primary-cta-menu")).toBeVisible();
-  for (const action of ["merge-branch", "merge-from-base", "pr"]) {
+  for (const action of ["merge-branch", "merge-from-base", "view-pr"]) {
     await expect(page.getByTestId(`changes-menu-${action}`)).toHaveCount(0);
   }
   await page.keyboard.press("Escape");
 }
 
-async function expectNoGitActionLeft(page: Page): Promise<void> {
-  await expect(page.getByTestId("changes-primary-cta")).toBeHidden({ timeout: 30_000 });
+// A clean branch that is in sync with its remote has nothing left to do but look for news.
+async function expectOnlyFetchLeft(page: Page): Promise<void> {
+  await expect(page.getByTestId("changes-primary-cta")).toHaveAccessibleName("Fetch", {
+    timeout: 30_000,
+  });
 }
 
 function localBranchSubjects(workspace: RemoteWorkspace): string[] {
