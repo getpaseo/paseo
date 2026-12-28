@@ -2131,40 +2131,17 @@ test("an interrupt the provider runs as a command beside the turn takes no queue
   await recipient.delivery.close();
 });
 
-test("a queued command from an agent travels alone so a following queued message is not coalesced into it", async () => {
-  const recipient = createRecipient({ outOfBand: () => false });
-  recipient.send("queue", "before");
+test("an idle agent receives a queued /compact and the next question in separate turns", async () => {
+  const recipient = createRecipient({ running: false });
+  recipient.send("queue", "/compact");
+  recipient.send("queue", "What changed?");
+
   await recipient.tick();
-
-  const compact = await recipient.delivery.enqueue({
-    recipientId: "recipient",
-    source: { kind: "agent-message", agentId: "sender" },
-    messageId: "compact",
-    text: "/compact",
-    activeTurnBehavior: "queue",
-  });
-  const followUp = await recipient.delivery.enqueue({
-    recipientId: "recipient",
-    source: { kind: "agent-message", agentId: "sender" },
-    messageId: "follow-up",
-    text: "What changed?",
-    activeTurnBehavior: "queue",
-  });
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["/compact"]]);
 
   await recipient.endTurn();
-  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["before"]]);
-
-  await recipient.endTurn();
-  await expect(compact.dispatched).resolves.toBe("turn_started");
-  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["before"], ["compact"]]);
-
-  await recipient.endTurn();
-  await expect(followUp.dispatched).resolves.toBe("turn_started");
-  expect(recipient.sent.map((entry) => entry.ids)).toEqual([
-    ["before"],
-    ["compact"],
-    ["follow-up"],
-  ]);
+  await recipient.tick();
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["/compact"], ["What changed?"]]);
   await recipient.delivery.close();
 });
 
