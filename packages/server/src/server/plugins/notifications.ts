@@ -259,6 +259,8 @@ interface PluginNotificationState {
   /** Bounded: only admitted sends add a scope, and the buckets limit how many of those occur. */
   readonly scopes: Map<string, NotificationScope>;
   readonly agentCeiling: TokenBucket;
+  /** The latest send under way for each key. */
+  readonly lastSends: Map<string, Promise<PluginNotificationSendResult>>;
 }
 
 type Admission =
@@ -278,7 +280,11 @@ function createScope(nowMs: number): NotificationScope {
 }
 
 function createPluginState(nowMs: number): PluginNotificationState {
-  return { scopes: new Map(), agentCeiling: createBucket(AGENT_CEILING_LIMIT, nowMs) };
+  return {
+    scopes: new Map(),
+    agentCeiling: createBucket(AGENT_CEILING_LIMIT, nowMs),
+    lastSends: new Map(),
+  };
 }
 
 function evictExpiredKeys(keys: Map<string, number>, nowMs: number): void {
@@ -320,8 +326,6 @@ function forgetIdleScopes(scopes: Map<string, NotificationScope>, nowMs: number)
 
 export class PluginNotificationDispatcher {
   private readonly stateByPlugin = new Map<string, PluginNotificationState>();
-  /** The latest send of each key that is still under way. */
-  private readonly lastSends = new Map<string, Promise<PluginNotificationSendResult>>();
   private readonly now: () => number;
   private readonly createId: () => string;
   private readonly deliver: (
@@ -340,25 +344,28 @@ export class PluginNotificationDispatcher {
 
   async dispatch(pluginId: string, rawInput: unknown): Promise<PluginNotificationSendResult> {
     const input = validatePluginNotificationSendInput(rawInput);
-    if (input.key === undefined) return this.send(pluginId, input);
+    // Held from here on: a send that waits belongs to the plugin as it was loaded when it was made.
+    const state = this.stateOf(pluginId);
+    const send = () => this.send(pluginId, state, input);
+    if (input.key === undefined) return send();
 
     // One at a time per key: whether a send is a duplicate depends on what became of the last one.
-    const queue = JSON.stringify([pluginId, notificationScopeId(input.open), input.key]);
-    const send = () => this.send(pluginId, input);
-    const sending = this.lastSends.get(queue)?.then(send, send) ?? send();
-    this.lastSends.set(queue, sending);
+    const queue = JSON.stringify([notificationScopeId(input.open), input.key]);
+    const sending = state.lastSends.get(queue)?.then(send, send) ?? send();
+    state.lastSends.set(queue, sending);
     try {
       return await sending;
     } finally {
-      if (this.lastSends.get(queue) === sending) this.lastSends.delete(queue);
+      if (state.lastSends.get(queue) === sending) state.lastSends.delete(queue);
     }
   }
 
   private async send(
     pluginId: string,
+    state: PluginNotificationState,
     input: NormalizedPluginNotificationInput,
   ): Promise<PluginNotificationSendResult> {
-    const admission = this.admit(pluginId, input);
+    const admission = this.admit(state, input);
     if (admission.status !== "admitted") {
       return admission;
     }
@@ -393,10 +400,20 @@ export class PluginNotificationDispatcher {
     return this.stateByPlugin.get(pluginId)?.scopes.size ?? 0;
   }
 
+  private stateOf(pluginId: string): PluginNotificationState {
+    const existing = this.stateByPlugin.get(pluginId);
+    if (existing) return existing;
+    const created = createPluginState(this.now());
+    this.stateByPlugin.set(pluginId, created);
+    return created;
+  }
+
   /** Charges the send to its scope's rate limit, or says why it must not be delivered. */
-  private admit(pluginId: string, input: NormalizedPluginNotificationInput): Admission {
+  private admit(
+    state: PluginNotificationState,
+    input: NormalizedPluginNotificationInput,
+  ): Admission {
     const nowMs = this.now();
-    const state = this.stateByPlugin.get(pluginId) ?? createPluginState(nowMs);
     forgetIdleScopes(state.scopes, nowMs);
     const scopeId = notificationScopeId(input.open);
     const scope = state.scopes.get(scopeId) ?? createScope(nowMs);
@@ -415,7 +432,6 @@ export class PluginNotificationDispatcher {
 
     scope.lastAdmittedMs = nowMs;
     state.scopes.set(scopeId, scope);
-    this.stateByPlugin.set(pluginId, state);
     return {
       status: "admitted",
       recordKey: () => {

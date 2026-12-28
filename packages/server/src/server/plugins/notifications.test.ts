@@ -378,6 +378,22 @@ describe("PluginNotificationDispatcher", () => {
     await expect(third).resolves.toEqual({ status: "deduplicated" });
   });
 
+  it("a send waiting for another is still a duplicate of it after the plugin is unloaded", async () => {
+    const delivery = Promise.withResolvers<PluginNotificationDelivery>();
+    const dispatcher = new PluginNotificationDispatcher({ deliver: () => delivery.promise });
+    const send = () => dispatcher.dispatch("plugin-a", aboutAgent("agent-1"));
+    const first = send();
+    const waiting = send();
+
+    dispatcher.clearPlugin("plugin-a");
+    delivery.resolve({ status: "delivered" });
+
+    await expect(first).resolves.toMatchObject({ status: "sent" });
+    await expect(waiting).resolves.toEqual({ status: "deduplicated" });
+    // What was sent before the unload does not count against the plugin once it is loaded again.
+    await expect(send()).resolves.toMatchObject({ status: "sent" });
+  });
+
   it("keeps a noisy agent from spending another agent's or the plugin's rate limit", async () => {
     const { dispatcher } = createTestDispatcher();
 
