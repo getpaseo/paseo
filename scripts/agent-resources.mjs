@@ -2,6 +2,7 @@
 import { spawn, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
+import { constants } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -178,11 +179,17 @@ export async function superviseScope({ launch, stop, watchParent, signals }) {
   }
 }
 
+export function childExitCode(code, signal) {
+  if (code !== null) return code;
+  const number = constants.signals[signal];
+  return number === undefined ? 1 : 128 + number;
+}
+
 function launchCommand(command, args, env = process.env) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: "inherit", env });
     child.once("error", reject);
-    child.once("exit", (code, signal) => resolve(code ?? (signal === "SIGINT" ? 130 : 143)));
+    child.once("exit", (code, signal) => resolve(childExitCode(code, signal)));
   });
 }
 
@@ -353,7 +360,7 @@ async function launchQueuedCommand({ slots, command }) {
   );
   const workload = new Promise((resolve, reject) => {
     child.once("error", reject);
-    child.once("exit", (code, signal) => resolve(code ?? (signal === "SIGINT" ? 130 : 143)));
+    child.once("exit", (code, signal) => resolve(childExitCode(code, signal)));
   });
   return superviseScope({
     launch: () => workload,

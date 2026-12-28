@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertAggregateLimits,
+  childExitCode,
   parseRun,
   scopeArguments,
   workloadScopeName,
@@ -17,6 +18,14 @@ import {
   ownerIsAlive,
   processStartTicks,
 } from "./agent-resources.mjs";
+
+test("child exit status preserves the terminating signal", () => {
+  assert.equal(childExitCode(42, null), 42);
+  assert.equal(childExitCode(0, null), 0);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGKILL", "SIGSEGV"]) {
+    assert.equal(childExitCode(null, signal), 128 + os.constants.signals[signal]);
+  }
+});
 
 function scopeTestSkip() {
   if (process.platform !== "linux" || !process.env.XDG_RUNTIME_DIR)
