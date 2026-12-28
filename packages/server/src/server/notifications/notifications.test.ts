@@ -1,0 +1,534 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import type { PluginAccessAdmitDecision, PluginAccessAdmitRequest } from "@getpaseo/plugin/server";
+import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/access";
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  type NotificationPreferences,
+} from "@getpaseo/protocol/notification-preferences";
+import pino from "pino";
+import { beforeEach, describe, expect, test } from "vitest";
+import type { AccessService } from "../access/index.js";
+import type { ClientPresenceState } from "../agent-attention-policy.js";
+import { hashDaemonPassword } from "../auth.js";
+import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
+import { OWNER_PERMISSIONS } from "../authorization/index.js";
+import type { SessionOutboundMessage } from "../messages.js";
+import { combineAdmissionDecisions } from "../plugins/access-policy.js";
+import { createPushNotifications, type PushNotifications } from "../push/index.js";
+import { createSessionScopeResolver } from "../session/session-scope-guard.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
+import { createTestServerAuth, createTestServerResources } from "../test-utils/session-stubs.js";
+import { Notifications, type NotificationClient, type PushLogin } from "./index.js";
+
+const EVERY_NOTIFICATION: NotificationPreferences = {
+  ...DEFAULT_NOTIFICATION_PREFERENCES,
+  events: { ...DEFAULT_NOTIFICATION_PREFERENCES.events, agentFinished: true },
+};
+const OWNER_CALLER = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+const WORKSPACES = [
+  { id: "workspace-a", projectId: "project-a", cwd: "/work/a", createdAt: "2026-01-01" },
+  { id: "workspace-b", projectId: "project-b", cwd: "/work/b", createdAt: "2026-01-01" },
+];
+const AGENTS: Record<string, { workspaceId: string; cwd: string }> = {
+  "agent-a": { workspaceId: "workspace-a", cwd: "/work/a" },
+  "agent-b": { workspaceId: "workspace-b", cwd: "/work/b" },
+};
+
+type AdmitHook = (
+  request: PluginAccessAdmitRequest,
+) => PluginAccessAdmitDecision | Promise<PluginAccessAdmitDecision>;
+
+let home: string;
+let database: ReturnType<typeof createTestServerResources>["database"];
+let passwordHash: string | undefined;
+let passwordStore: DaemonPasswordStore;
+let access: AccessService;
+let push: PushNotifications;
+let notifications: Notifications;
+let pushedTo: string[];
+let admitHook: AdmitHook | null;
+let hasAuthenticator: boolean;
+
+/** Starts the daemon's side of notifications on what is stored: the database and the tokens. */
+function start(): void {
+  passwordStore = new DaemonPasswordStore({
+    initialHash: passwordHash,
+    persistHash: async (hash) => {
+      passwordHash = hash ?? undefined;
+    },
+    hashPassword: async (password) => hashDaemonPassword(password),
+  });
+  access = createTestServerAuth({ database, passwordStore, paseoHome: home }).accessService;
+  push = createPushNotifications({
+    logger: pino({ level: "silent" }),
+    filePath: path.join(home, "push-tokens.json"),
+    deliver: async (tokens) => {
+      pushedTo.push(...tokens);
+    },
+  });
+  notifications = new Notifications({
+    logger: pino({ level: "silent" }),
+    push,
+    access,
+    getAccessPlugins: () => ({
+      needsAdmissionCheck: () => admitHook !== null,
+      checkAccessAdmitBefore: async (request) =>
+        combineAdmissionDecisions(
+          {
+            permissions: request.permissions,
+            scope: request.scope,
+            expiresAt: request.expiresAt === undefined ? undefined : Date.parse(request.expiresAt),
+          },
+          [await admitHook!(request)],
+        ),
+      areAuthenticatorsInstalled: async () => hasAuthenticator,
+    }),
+    createScopeResolver: (authorization) =>
+      createSessionScopeResolver({
+        authorization,
+        listProjects: async () => [],
+        listWorkspaces: async () => WORKSPACES,
+        peekWorkspacesAtSync: () => [],
+        getAgent: async (agentId) => AGENTS[agentId],
+        getAgentSync: (agentId) => AGENTS[agentId],
+        getAgentsByHandle: async () => [],
+        listActiveWorkspaceIdsForProject: async () => [],
+        getTerminal: () => undefined,
+        getScheduleTarget: async () => undefined,
+      }),
+  });
+}
+
+function collaborator(name: string): string {
+  return access.upsertExternalAccount(OWNER_CALLER, {
+    provider: "test",
+    subject: name,
+    label: name,
+    permissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
+  }).account.id;
+}
+
+function loginOf(login: Partial<PushLogin> = {}): PushLogin {
+  return {
+    accountId: "owner",
+    sessionId: "session-1",
+    parentSessionId: null,
+    credentialId: null,
+    authMethod: "unprotected",
+    route: "direct",
+    transport: "direct",
+    permissionCeiling: null,
+    scope: null,
+    sessionExpiresAt: null,
+    sessionMetadata: null,
+    passwordEpoch: null,
+    ...login,
+  };
+}
+
+function registrarOf(login: Partial<PushLogin>, canManageAccess = false) {
+  return notifications.registrarFor({
+    getLogin: () => loginOf(login),
+    canManageAccess: () => canManageAccess,
+  });
+}
+
+function registerPhone(token: string, login: Partial<PushLogin> = {}): void {
+  registrarOf(login).register(token, EVERY_NOTIFICATION);
+}
+
+/** What a daemon that did not record who registered a token left behind. */
+function storeUnboundPhone(token: string): void {
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  writeFileSync(
+    path.join(home, "push-tokens.json"),
+    JSON.stringify({ subscriptions: [{ token, expiresAt, preferences: EVERY_NOTIFICATION }] }),
+  );
+}
+
+let finishes = 0;
+
+/** Finishes an agent and returns the phones that were told. */
+async function finish(
+  agentId: string,
+  options: { clients?: NotificationClient[]; at?: number } = {},
+): Promise<string[]> {
+  pushedTo = [];
+  const event = {
+    type: "agent_attention_required" as const,
+    payload: {
+      agentId,
+      reason: "finished" as const,
+      timestamp: new Date().toISOString(),
+      shouldNotify: false,
+    },
+  };
+  finishes += 1;
+  await notifications.notify({
+    event: event as Extract<SessionOutboundMessage, { type: "agent_attention_required" }>,
+    clients: options.clients ?? [],
+    focusTarget: { kind: "agent", id: agentId },
+    pushEligible: true,
+    push: { title: "Agent finished", body: "Done" },
+    kind: { kind: "agent", reason: "finished" },
+    unreadFinish: { agentId, at: options.at ?? finishes },
+  }).pushed;
+  return [...pushedTo].sort();
+}
+
+function clientOf(accountId: string, presence: Partial<ClientPresenceState>) {
+  const heard: boolean[] = [];
+  return {
+    heard,
+    accountId,
+    wantsNotification: true,
+    presence: {
+      appVisible: true,
+      focusedAgentId: null,
+      focusedTerminalId: null,
+      lastActivityAtMs: Date.now(),
+      ...presence,
+    },
+    deliver: (shouldNotify: boolean) => {
+      heard.push(shouldNotify);
+    },
+  };
+}
+
+beforeEach(() => {
+  home = createTempDirSync("paseo-notifications-");
+  database = createTestServerResources().database;
+  passwordHash = undefined;
+  admitHook = null;
+  hasAuthenticator = false;
+  pushedTo = [];
+  start();
+});
+
+describe("a host without sign-in", () => {
+  test("pushes to every phone that connected", async () => {
+    registerPhone("phone-1", { sessionId: "session-1" });
+    registerPhone("phone-2", { sessionId: "session-2", route: "relay", transport: "relay" });
+
+    expect(await finish("agent-a")).toEqual(["phone-1", "phone-2"]);
+  });
+
+  test("keeps pushing to phones registered before the daemon recorded logins", async () => {
+    storeUnboundPhone("old-phone");
+    start();
+
+    expect(await finish("agent-a")).toEqual(["old-phone"]);
+  });
+
+  test.each<[string, () => unknown]>([
+    ["a password is set", () => passwordStore.setPassword({ password: "secret", sourceKey: "t" })],
+    ["sign-in is required", () => access.setPolicy(localOwner(), { mode: "protected" })],
+    [
+      "the relay requires sign-in",
+      () => access.setPolicy(localOwner(), { relayRequiresAuth: true }),
+    ],
+    ["someone else has an account", () => collaborator("alice")],
+    ["a plugin signs people in", () => (hasAuthenticator = true)],
+    ["a plugin decides who gets in", () => (admitHook = () => ({ type: "allow" }))],
+  ])("stops pushing to those phones when %s", async (_name, protect) => {
+    storeUnboundPhone("old-phone");
+    start();
+    await protect();
+
+    expect(await finish("agent-a")).toEqual([]);
+
+    // Connecting again tells the daemon whose phone it is.
+    registerPhone("old-phone", { authMethod: "local_credential", route: "local" });
+    expect(await finish("agent-a")).toEqual(["old-phone"]);
+  });
+
+  test("stops pushing to a phone that never signed in once sign-in is required on its route", async () => {
+    registerPhone("lan-phone", { sessionId: "lan" });
+    registerPhone("relay-phone", { sessionId: "relay", route: "relay", transport: "relay" });
+
+    access.setPolicy(localOwner(), { relayRequiresAuth: true });
+    expect(await finish("agent-a")).toEqual(["lan-phone"]);
+    access.setPolicy(localOwner(), { mode: "protected" });
+    expect(await finish("agent-a")).toEqual([]);
+  });
+});
+
+function localOwner() {
+  return { ...OWNER_CALLER, transport: "local_ipc" as const };
+}
+
+describe("a host with a password", () => {
+  const byPassword = (): Partial<PushLogin> => ({
+    authMethod: "password",
+    passwordEpoch: passwordStore.getEpoch(),
+  });
+
+  beforeEach(() => {
+    passwordHash = hashDaemonPassword("first");
+    start();
+  });
+
+  test("keeps pushing across a restart, until the password changes", async () => {
+    registerPhone("phone", byPassword());
+    start();
+    expect(await finish("agent-a")).toEqual(["phone"]);
+
+    await passwordStore.setPassword({
+      password: "second",
+      isLocalCredential: true,
+      sourceKey: "t",
+    });
+    expect(await finish("agent-a")).toEqual([]);
+  });
+
+  test("a password changed while the daemon was stopped ends the old logins", async () => {
+    registerPhone("phone", byPassword());
+    registerPhone("signed-in-on-host", { authMethod: "local_credential", route: "local" });
+    passwordHash = hashDaemonPassword("second");
+    start();
+
+    expect(await finish("agent-a")).toEqual(["signed-in-on-host"]);
+  });
+
+  test("forgets lapsed logins, except those of the person who changed the password", async () => {
+    registerPhone("mine", { ...byPassword(), sessionId: "mine" });
+    registerPhone("theirs", { ...byPassword(), sessionId: "theirs" });
+
+    await passwordStore.setPassword({
+      password: "second",
+      isLocalCredential: true,
+      sourceKey: "t",
+    });
+    notifications.rebindSession(loginOf({ ...byPassword(), sessionId: "mine" }));
+    notifications.revokeLapsed({ exceptSessionId: "mine" });
+
+    expect(push.registrations().map(({ token }) => token)).toEqual(["mine"]);
+    expect(await finish("agent-a")).toEqual(["mine"]);
+  });
+});
+
+describe("a shared host", () => {
+  let alice: Partial<PushLogin>;
+  let bob: Partial<PushLogin>;
+
+  beforeEach(() => {
+    alice = {
+      accountId: collaborator("alice"),
+      sessionId: "alice-session",
+      authMethod: "plugin",
+      scope: { pathPrefixes: ["/work/a"] },
+    };
+    bob = {
+      accountId: collaborator("bob"),
+      sessionId: "bob-session",
+      authMethod: "plugin",
+      scope: { workspaceIds: ["workspace-b"] },
+    };
+    registerPhone("owner-phone", { authMethod: "local_credential", route: "local" });
+    registerPhone("alice-phone", alice);
+    registerPhone("bob-phone", bob);
+  });
+
+  test("tells only the people who can open the agent's workspace", async () => {
+    expect(await finish("agent-a")).toEqual(["alice-phone", "owner-phone"]);
+    expect(await finish("agent-b")).toEqual(["bob-phone", "owner-phone"]);
+  });
+
+  test("tells nobody who may no longer read workspaces", async () => {
+    registerPhone("bob-phone", { ...bob, permissionCeiling: ["daemon.read"] });
+    access.updateAccount(OWNER_CALLER, {
+      accountId: alice.accountId!,
+      permissions: ["daemon.read"],
+    });
+
+    expect(await finish("agent-a")).toEqual(["owner-phone"]);
+    expect(await finish("agent-b")).toEqual(["owner-phone"]);
+  });
+
+  test("follows a change to a session's scope after its phone went offline", async () => {
+    notifications.setSessionScope("bob-session", { workspaceIds: ["workspace-a"] });
+
+    expect(await finish("agent-b")).toEqual(["owner-phone"]);
+    expect(await finish("agent-a")).toEqual(["alice-phone", "bob-phone", "owner-phone"]);
+  });
+
+  test("a scope that changes while a push is being authorized stops that push", async () => {
+    admitHook = async () => {
+      notifications.setSessionScope("bob-session", { workspaceIds: ["workspace-a"] });
+      return { type: "allow" };
+    };
+
+    expect(await finish("agent-b")).toEqual(["owner-phone"]);
+  });
+
+  test("stops at a revoked account, an evicted session, and an expired login", async () => {
+    registerPhone("bob-plugin-phone", {
+      ...bob,
+      sessionId: "plugin-session",
+      parentSessionId: "bob-session",
+    });
+    registerPhone("bob-expired-phone", {
+      ...bob,
+      sessionId: "expired-session",
+      sessionExpiresAt: new Date(Date.now() - 1).toISOString(),
+    });
+    expect(await finish("agent-b")).toEqual(["bob-phone", "bob-plugin-phone", "owner-phone"]);
+
+    expect(notifications.accountsOfSession("bob-session")).toEqual([bob.accountId]);
+    notifications.revokeSession("bob-session");
+    expect(await finish("agent-b")).toEqual(["owner-phone"]);
+
+    await access.revokeAccount(OWNER_CALLER, alice.accountId!);
+    expect(await finish("agent-a")).toEqual(["owner-phone"]);
+    notifications.revokeAccount(alice.accountId!);
+    expect(push.registrations().some(({ token }) => token === "alice-phone")).toBe(false);
+  });
+
+  test("stops at a device that was signed out", async () => {
+    const credential = access.setPolicy(
+      {
+        ...OWNER_CALLER,
+        provenDevice: {
+          alg: "ed25519",
+          publicKeyB64: Buffer.alloc(32, 7).toString("base64"),
+          label: "Phone",
+          clientType: "mobile",
+        },
+      },
+      { mode: "protected" },
+    ).enrolledCredential!;
+    registerPhone("device-phone", { authMethod: "device_key", credentialId: credential.id });
+    expect(await finish("agent-a")).toContain("device-phone");
+
+    access.revokeCredential(OWNER_CALLER, credential.id);
+    expect(await finish("agent-a")).not.toContain("device-phone");
+    notifications.revokeCredential(credential.id);
+    expect(push.registrations().some(({ token }) => token === "device-phone")).toBe(false);
+  });
+
+  test("someone watching the agent silences only their own notifications", async () => {
+    const watching = clientOf(bob.accountId!, { focusedAgentId: "agent-b" });
+    expect(await finish("agent-b", { clients: [watching] })).toEqual(["owner-phone"]);
+    expect(watching.heard).toEqual([false]);
+
+    const present = clientOf("owner", {});
+    expect(await finish("agent-b", { clients: [watching, present] })).toEqual([]);
+    expect(present.heard).toEqual([true]);
+  });
+
+  test("says a notification was suppressed only when nobody was told", () => {
+    const watching = clientOf(bob.accountId!, { focusedAgentId: "agent-b" });
+    const notifyWatcher = () =>
+      notifications.notify({
+        event: {
+          type: "plugin.notification",
+          payload: {
+            serverId: "srv-test",
+            pluginId: "ci",
+            notificationId: "n-1",
+            title: "Deploy",
+            body: "Done",
+            shouldNotify: false,
+          },
+        },
+        clients: [watching],
+        focusTarget: { kind: "agent", id: "agent-b" },
+        pushEligible: true,
+        push: { title: "Deploy", body: "Done" },
+        kind: { kind: "plugin", pluginId: "ci" },
+      }).suppressedByFocus;
+
+    expect(notifyWatcher()).toBe(false);
+    push.revokeWhere((auth) => auth?.accountId !== bob.accountId);
+    expect(notifyWatcher()).toBe(true);
+  });
+
+  test("a phone keeps the last login that registered it", () => {
+    const ownerOf = (token: string) =>
+      push.registrations().find((registration) => registration.token === token)?.auth?.accountId;
+    registerPhone("alice-phone", bob);
+    registrarOf(alice).renew("alice-phone");
+    expect(ownerOf("alice-phone")).toBe(bob.accountId);
+
+    expect(() => registrarOf(alice).revoke("alice-phone")).toThrow(/another account/);
+    expect(ownerOf("alice-phone")).toBe(bob.accountId);
+    registrarOf(alice, true).revoke("alice-phone");
+    expect(ownerOf("alice-phone")).toBeUndefined();
+
+    registrarOf(bob).revoke("bob-phone");
+    expect(ownerOf("bob-phone")).toBeUndefined();
+  });
+
+  test("asks an access plugin before every push, and pushes no further than it allows", async () => {
+    const asked: PluginAccessAdmitRequest[] = [];
+    admitHook = (request) => {
+      asked.push(request);
+      return { type: "allow", scope: { workspaceIds: ["workspace-b"] } };
+    };
+
+    expect(await finish("agent-a")).toEqual(["owner-phone"]);
+    expect(await finish("agent-b")).toEqual(["bob-phone", "owner-phone"]);
+    expect(asked).toContainEqual(
+      expect.objectContaining({
+        sessionId: "bob-session",
+        authMethod: "plugin",
+        resumed: true,
+        scope: { workspaceIds: ["workspace-b"] },
+      }),
+    );
+    // Nobody can be locked out of their own machine.
+    expect(asked.map(({ authMethod }) => authMethod)).not.toContain("local_credential");
+  });
+
+  test.each<[string, AdmitHook]>([
+    ["refuses the login", () => ({ type: "deny" })],
+    ["withholds reading workspaces", () => ({ type: "allow", permissions: ["daemon.read"] })],
+    ["ends the session", () => ({ type: "allow", expiresAt: new Date(0).toISOString() })],
+    ["fails", () => Promise.reject(new Error("plugin crashed"))],
+  ])("does not push when an access plugin %s", async (_name, hook) => {
+    admitHook = hook;
+
+    expect(await finish("agent-a")).toEqual(["owner-phone"]);
+    expect(await finish("agent-b")).toEqual(["owner-phone"]);
+  });
+
+  test("a password changed while an access plugin decides stops the push", async () => {
+    registerPhone("visitor-phone", { authMethod: "unprotected" });
+    let passwordSet: Promise<unknown> | undefined;
+    admitHook = async () => {
+      passwordSet ??= passwordStore.setPassword({ password: "secret", sourceKey: "t" });
+      await passwordSet;
+      return { type: "allow" };
+    };
+
+    expect(await finish("agent-a")).toEqual(["alice-phone", "owner-phone"]);
+  });
+});
+
+describe("an unread finish", () => {
+  test("is announced once to each account", async () => {
+    const bob = collaborator("bob");
+    registerPhone("owner-phone");
+    expect(await finish("agent-a", { at: 1 })).toEqual(["owner-phone"]);
+    registerPhone("bob-phone", { accountId: bob, sessionId: "bob", authMethod: "plugin" });
+
+    expect(await finish("agent-a", { at: 1 })).toEqual(["bob-phone"]);
+    expect(await finish("agent-a", { at: 1 })).toEqual([]);
+    expect(await finish("agent-a", { at: 2 })).toEqual(["bob-phone", "owner-phone"]);
+  });
+
+  test("is announced again once the agent is forgotten, by name or for a newer one", async () => {
+    registerPhone("phone");
+    const seenAgents = 2048;
+    await finish("agent-a", { at: 1 });
+    notifications.forgetAgent("agent-a");
+    expect(await finish("agent-a", { at: 1 })).toEqual(["phone"]);
+
+    for (let index = 0; index < seenAgents; index += 1) {
+      await finish(`agent-${index}`, { at: 1 });
+    }
+    expect(await finish(`agent-${seenAgents - 1}`, { at: 1 })).toEqual([]);
+    expect(await finish("agent-a", { at: 1 })).toEqual(["phone"]);
+  });
+});

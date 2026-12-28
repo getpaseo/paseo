@@ -201,7 +201,7 @@ import { createRelayControl } from "./relay-control.js";
 import { createRelayRuntime } from "./relay-runtime.js";
 import { resolveRelayLocks, resolveRelayRuntimeConfig } from "./relay-settings.js";
 import { admitSecuredRelaySocket } from "./websocket/secure-relay-ingress.js";
-import type { PushNotifications, PushNotificationSender } from "./push/index.js";
+import type { PushNotifications } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
 import type { AgentClient, AgentProvider } from "./agent/agent-sdk-types.js";
@@ -476,7 +476,6 @@ export interface PaseoDaemonConfig {
   providerOverrides?: Record<string, ProviderOverride>;
   log?: PersistedConfig["log"];
   onLifecycleIntent?: (intent: DaemonLifecycleIntent) => void;
-  pushNotificationSender?: PushNotificationSender;
   pushNotifications?: PushNotifications;
   managedProcesses?: ManagedProcessRegistry;
   configReload?: {
@@ -2490,7 +2489,6 @@ async function assemblePaseoDaemon({
                 scriptHealthMonitor.getHealthForScript(workspaceId, scriptName),
               workspaceGitService,
               github,
-              config.pushNotificationSender,
               providerSnapshotManager,
               {
                 listen: formatListenTarget(boundListenTarget ?? listenTarget),

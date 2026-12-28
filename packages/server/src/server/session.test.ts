@@ -2280,12 +2280,14 @@ describe("project config RPC authorization", () => {
 });
 
 test("push token registration can be revoked by the connected client", async () => {
+  const registered: string[] = [];
   const renewed: string[] = [];
   const revoked: string[] = [];
   const messages: unknown[] = [];
   const session = createSessionForTest({
     messages,
     pushNotifications: asPushNotifications({
+      register: (token: string) => registered.push(token),
       renew: (token: string) => renewed.push(token),
       revoke: (token: string) => revoked.push(token),
     }),
@@ -2308,7 +2310,8 @@ test("push token registration can be revoked by the connected client", async () 
     appVisible: false,
   });
 
-  expect(renewed).toEqual(["ExponentPushToken[test-device]"]);
+  expect(registered).toEqual(["ExponentPushToken[test-device]"]);
+  expect(renewed).toEqual([]);
   expect(revoked).toEqual(["ExponentPushToken[test-device]"]);
   expect(messages).toEqual([
     {
@@ -2318,11 +2321,11 @@ test("push token registration can be revoked by the connected client", async () 
   ]);
 });
 
-test("push token registration forwards notification preferences to pushNotifications.renew", async () => {
-  const renewed: Array<{ token: string; preferences: unknown }> = [];
+test("push token registration forwards notification preferences", async () => {
+  const registered: Array<{ token: string; preferences: unknown }> = [];
   const session = createSessionForTest({
     pushNotifications: asPushNotifications({
-      renew: (token: string, preferences?: unknown) => renewed.push({ token, preferences }),
+      register: (token: string, preferences?: unknown) => registered.push({ token, preferences }),
     }),
   });
 
@@ -2347,7 +2350,7 @@ test("push token registration forwards notification preferences to pushNotificat
     preferences,
   });
 
-  expect(renewed).toEqual([
+  expect(registered).toEqual([
     {
       token: "ExponentPushToken[prefs-device]",
       preferences,
@@ -2356,11 +2359,13 @@ test("push token registration forwards notification preferences to pushNotificat
 });
 
 test("push token revocation only acknowledges durable removal", async () => {
+  const registered: string[] = [];
   const renewed: string[] = [];
   const messages: SessionOutboundMessage[] = [];
   const session = createSessionForTest({
     messages,
     pushNotifications: asPushNotifications({
+      register: (token: string) => registered.push(token),
       renew: (token: string) => renewed.push(token),
       revoke: () => {
         throw new Error("disk full");
@@ -2385,7 +2390,8 @@ test("push token revocation only acknowledges durable removal", async () => {
     appVisible: false,
   });
 
-  expect(renewed).toEqual(["ExponentPushToken[test-device]", "ExponentPushToken[test-device]"]);
+  expect(registered).toEqual(["ExponentPushToken[test-device]"]);
+  expect(renewed).toEqual(["ExponentPushToken[test-device]"]);
   expect(messages.some((message) => message.type === "push.unregister.response")).toBe(false);
   expect(messages).toContainEqual({
     type: "rpc_error",

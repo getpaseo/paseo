@@ -307,7 +307,8 @@ import type { HubRelationshipManagement } from "./hub/relationship-controller.js
 import { HubExecutionController } from "./hub/execution-controller.js";
 import type { HubExecutionAgents } from "./hub/daemon-executions.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
-import type { PushNotifications } from "./push/index.js";
+import type { NotificationPreferencesInput } from "@getpaseo/protocol/notification-preferences";
+import type { PushRegistrar } from "./notifications/index.js";
 import {
   archivePersistedWorkspaceRecord,
   archiveWorkspaceContents,
@@ -397,13 +398,13 @@ import {
   type DaemonPermission,
   type ScopedLocationTarget,
   type SessionScope,
-  type WorkspaceScopeTarget,
 } from "./authorization/index.js";
+import { createDaemonScopeResolver } from "./session/daemon-scope-resolver.js";
 import {
   allowsCreationSnapshot,
   checkInboundScope,
-  createSessionScopeResolver,
   filterOutboundScope,
+  mayReceiveEvent,
   type SessionScopeResolver,
 } from "./session/session-scope-guard.js";
 import type { PermissionRequirement } from "./authorization/operation-permissions.js";
@@ -676,7 +677,7 @@ export interface SessionOptions {
     ticket: string;
     expiresAtMs: number;
   };
-  pushNotifications: PushNotifications;
+  pushNotifications: PushRegistrar;
   paseoHome: string;
   worktreesRoot?: string;
   agentManager: AgentManager;
@@ -968,15 +969,6 @@ const pendingAgentRefreshes = new WeakMap<
   >
 >();
 
-function toScopeTarget(record: PersistedWorkspaceRecord): WorkspaceScopeTarget {
-  return {
-    id: record.workspaceId,
-    projectId: record.projectId,
-    cwd: record.cwd,
-    createdAt: record.createdAt,
-  };
-}
-
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
@@ -1071,7 +1063,7 @@ export class Session {
   private readonly workspaceRecovery: WorkspaceRecoveryService;
   private workspaceBaseBranch: WorkspaceBaseBranchService | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
-  private readonly pushNotifications: PushNotifications;
+  private readonly pushNotifications: PushRegistrar;
   private readonly pluginRuntime: SessionOptions["pluginRuntime"];
   // What worktree setup and teardown commands run through: the plugins' hooks, or none.
   private get commandLifecycle(): NonNullable<SessionOptions["pluginRuntime"]> | null {
@@ -1220,7 +1212,6 @@ export class Session {
     this.clientId = clientId;
     this.pluginId = options.pluginId;
     this.authorization = new SessionAuthorization(permissions, options.scope);
-    this.scopeResolver = this.createScopeResolver();
     this.accessService = options.accessService;
     this.getAccessCallerContext = options.getAccessCallerContext;
     this.getAuditOrigin = options.getAuditOrigin;
@@ -1306,6 +1297,7 @@ export class Session {
     this.agentStorage = agentStorage;
     this.projectRegistry = projectRegistry;
     this.workspaceRegistry = workspaceRegistry;
+    this.scopeResolver = this.createScopeResolver();
     this.directorySync = resolveDirectorySync(directorySync);
     this.workspaceLabelService = resolveWorkspaceLabelService(workspaceLabelService);
     this.filesystem = filesystem ?? nodeSessionFileSystem;
@@ -3341,77 +3333,12 @@ export class Session {
   }
 
   private createScopeResolver(): SessionScopeResolver {
-    return createSessionScopeResolver({
+    return createDaemonScopeResolver({
       authorization: this.authorization,
-      listProjects: async () =>
-        (await this.projectRegistry.list()).map((project) => ({
-          id: project.projectId,
-          path: project.rootPath,
-        })),
-      listWorkspaces: async () => {
-        const granted = this.authorization.getScope()?.workspaceIds ?? [];
-        const [active, named] = await Promise.all([
-          this.workspaceRegistry.listActive(),
-          Promise.all(granted.map((id) => this.workspaceRegistry.get(id))),
-        ]);
-        return [...active, ...named.filter((record) => record !== null)].map(toScopeTarget);
-      },
-      peekWorkspaceSync: (workspaceId) => {
-        const live = this.workspaceRegistry.peekSync?.(workspaceId);
-        return live ? toScopeTarget(live) : undefined;
-      },
-      peekWorkspacesAtSync: (directories) =>
-        this.workspaceRegistry.peekNearDirectories(directories)?.map(toScopeTarget),
-      getAgentSync: (agentId) => {
-        const live = this.agentManager.getAgent(agentId);
-        if (live) return { workspaceId: live.workspaceId, cwd: live.cwd };
-        const stored = this.agentStorage.peekSync?.(agentId);
-        return stored ? { workspaceId: stored.workspaceId, cwd: stored.cwd } : undefined;
-      },
-      getAgent: async (agentId) => {
-        const live = this.agentManager.getAgent(agentId);
-        if (live) return { workspaceId: live.workspaceId, cwd: live.cwd };
-        const stored = await this.agentStorage.get(agentId);
-        return stored ? { workspaceId: stored.workspaceId, cwd: stored.cwd } : undefined;
-      },
-      getAgentsByHandle: async (handle) => {
-        const matches = (candidate: {
-          provider: string;
-          persistence?: { sessionId?: string; nativeHandle?: string } | null;
-        }) =>
-          candidate.provider === handle.provider &&
-          (candidate.persistence?.sessionId === handle.sessionId ||
-            candidate.persistence?.nativeHandle === handle.sessionId ||
-            (handle.nativeHandle !== undefined &&
-              candidate.persistence?.nativeHandle === handle.nativeHandle));
-        const results: Array<{ workspaceId?: string | null; cwd: string }> = [];
-        for (const live of this.agentManager.listAgents()) {
-          if (matches(live)) results.push({ workspaceId: live.workspaceId, cwd: live.cwd });
-        }
-        // Match the exact storage lookup used by unarchiveAgentByHandle (including native aliases).
-        for (const stored of await this.agentStorage.listByProviderSession(
-          handle.provider,
-          handle.sessionId,
-        )) {
-          results.push({ workspaceId: stored.workspaceId, cwd: stored.cwd });
-        }
-        if (handle.nativeHandle !== undefined && handle.nativeHandle !== handle.sessionId) {
-          for (const stored of await this.agentStorage.listByProviderSession(
-            handle.provider,
-            handle.nativeHandle,
-          )) {
-            results.push({ workspaceId: stored.workspaceId, cwd: stored.cwd });
-          }
-        }
-        return results;
-      },
-      listActiveWorkspaceIdsForProject: async (projectId) => {
-        const project = await this.projectRegistry.get(projectId);
-        const resolvedProjectId = project?.projectId ?? projectId;
-        return (await this.workspaceRegistry.listActive())
-          .filter((ws) => ws.projectId === resolvedProjectId && !ws.archivedAt)
-          .map((ws) => ws.workspaceId);
-      },
+      projectRegistry: this.projectRegistry,
+      workspaceRegistry: this.workspaceRegistry,
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
       getTerminal: (terminalId) => {
         const terminal = this.terminalManager?.getTerminal(terminalId);
         return terminal ? { workspaceId: terminal.workspaceId, cwd: terminal.cwd } : undefined;
@@ -3526,6 +3453,11 @@ export class Session {
   public publishToSource(source: object, message: SessionOutboundMessage): void {
     if (!this.authorization.allowsOutbound(message)) return;
     this.emitSubscribedEvent(message, source);
+  }
+
+  /** Whether this session's permissions and scope let it hear of `event`, asked for or not. */
+  public mayReceive(event: SessionOutboundMessage): boolean {
+    return mayReceiveEvent(event, this.scopeResolver);
   }
 
   public wantsSourceEvent(source: object, event: SessionEventSubscription): boolean {
@@ -7120,12 +7052,9 @@ export class Session {
   /**
    * Handle push token registration
    */
-  private handleRegisterPushToken(
-    token: string,
-    preferences?: Parameters<PushNotifications["renew"]>[1],
-  ): void {
+  private handleRegisterPushToken(token: string, preferences?: NotificationPreferencesInput): void {
     this.currentClientMetadata().pushToken = token;
-    this.pushNotifications.renew(token, preferences);
+    this.pushNotifications.register(token, preferences);
     this.sessionLogger.info("Registered push token");
   }
 

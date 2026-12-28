@@ -4,14 +4,14 @@ import {
   shouldDeliverNotification,
   type NotificationKind,
   type NotificationPreferences,
-  type NotificationPreferencesInput,
 } from "@getpaseo/protocol/notification-preferences";
 
 import { PushService, type PushPayload } from "./push-service.js";
 import { redactPushPayload } from "./redact.js";
-import { PushTokenStore } from "./token-store.js";
+import type { PushSubscriptionAuth } from "./subscription-auth.js";
+import { PushTokenStore, type PushTokenRenewal } from "./token-store.js";
 
-export type { PushPayload };
+export type { PushPayload, PushSubscriptionAuth, PushTokenRenewal };
 
 const PUSH_TOKEN_LEASE_MS = 48 * 60 * 60 * 1000;
 
@@ -34,13 +34,34 @@ const LEGACY_PUSH_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   },
 };
 
-export interface PushNotifications {
-  renew(token: string, preferences?: NotificationPreferencesInput): void;
-  revoke(token: string): void;
-  send(payload: PushPayload, kind?: NotificationKind): Promise<void>;
+/** A registered phone and the login that registered it. */
+export interface PushRegistration {
+  readonly token: string;
+  /** Null for a token stored by a daemon that did not record who registered it. */
+  readonly auth: PushSubscriptionAuth | null;
 }
 
-export type PushNotificationSender = Pick<PushNotifications, "send">;
+/**
+ * Stores push tokens and delivers to them. It records each token's `auth` but never judges it: the
+ * caller names the recipients of every push.
+ */
+export interface PushNotifications {
+  /** Registers a token or extends its lease. The token belongs to the last login that did so. */
+  renew(renewal: PushTokenRenewal): void;
+  revoke(token: string): void;
+  registrations(): readonly PushRegistration[];
+  revokeWhere(matches: (auth: PushSubscriptionAuth | null) => boolean): void;
+  updateAuth(update: (auth: PushSubscriptionAuth) => PushSubscriptionAuth): void;
+  /**
+   * Delivers to `recipients`, as `registrations()` returned them. One that was revoked, or whose
+   * `auth` changed since, is skipped: the caller's decision was about a login that no longer holds.
+   */
+  send(
+    recipients: readonly PushRegistration[],
+    payload: PushPayload,
+    kind?: NotificationKind,
+  ): Promise<void>;
+}
 
 export function createPushNotifications(options: {
   logger: pino.Logger;
@@ -59,14 +80,27 @@ export function createPushNotifications(options: {
     ((tokens: string[], payload: PushPayload) => service.sendPush(tokens, payload));
 
   return {
-    renew(token, preferences) {
-      store.renewToken(token, preferences);
+    renew(renewal) {
+      store.renewToken(renewal);
     },
     revoke(token) {
       store.revokeToken(token);
     },
-    async send(payload, kind) {
-      const subscriptions = store.getActiveSubscriptions();
+    registrations() {
+      return store.getActiveSubscriptions().map(({ token, auth }) => ({ token, auth }));
+    },
+    revokeWhere(matches) {
+      store.revokeWhere(matches);
+    },
+    updateAuth(update) {
+      store.updateAuth(update);
+    },
+    async send(recipients, payload, kind) {
+      const authByToken = new Map(recipients.map(({ token, auth }) => [token, auth]));
+      const active = store.getActiveSubscriptions();
+      const subscriptions = active.filter(
+        ({ token, auth }) => authByToken.has(token) && authByToken.get(token) === auth,
+      );
       const fullTokens: string[] = [];
       const redactedTokens: string[] = [];
       for (const entry of subscriptions) {
@@ -87,7 +121,8 @@ export function createPushNotifications(options: {
           tokenCount: fullTokens.length + redactedTokens.length,
           fullTokenCount: fullTokens.length,
           redactedTokenCount: redactedTokens.length,
-          activeTokenCount: subscriptions.length,
+          recipientCount: recipients.length,
+          activeTokenCount: active.length,
           kind,
         },
         "Sending push notification",

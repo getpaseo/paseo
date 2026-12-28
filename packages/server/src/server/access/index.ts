@@ -36,6 +36,7 @@ import {
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AccessError, type AccessDenialRequirement } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
+import { loginStandingOf } from "./login-standing.js";
 import {
   AccessStore,
   resolveNextAccessPolicy,
@@ -48,6 +49,7 @@ import {
 // Only what code outside access/ needs. Everything else stays behind AccessService.
 export { AccessError, accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
 export type { AccessDenialRequirement, ResolvedAccountRecord };
+export { loginStandingOf, loginSurvivesPasswordChange } from "./login-standing.js";
 
 export const DEFAULT_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_INVITATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -365,6 +367,35 @@ export class AccessService {
     policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth"> = this.getPolicy(),
   ): boolean {
     return this.isInviteMandatoryOn("direct", policy) || this.isInviteMandatoryOn("relay", policy);
+  }
+
+  /**
+   * Whether the host still lets in a login like this one, for code that acts for a login after its
+   * connection is gone. A login with something of its own is `refreshAdmission`'s to judge.
+   * `passwordEpoch` is the host password it signed in with.
+   */
+  stillAcceptsLogin(login: {
+    authMethod: AccessAuthMethod;
+    credentialId: string | null;
+    route: AccessRoute;
+    passwordEpoch: string | null;
+  }): boolean {
+    const standing = loginStandingOf(login);
+    if (standing === "protected") return true;
+    const currentEpoch = this.passwordStore.getEpoch();
+    if (currentEpoch !== null) {
+      return standing === "password" && login.passwordEpoch === currentEpoch;
+    }
+    return login.passwordEpoch === null && !this.isInviteMandatoryOn(login.route);
+  }
+
+  /** Whether everyone who can reach this host is the Owner, and always has been. */
+  isOpenToOwnerAlone(): boolean {
+    return (
+      !this.hasHostPassword() &&
+      !this.isInviteMandatoryOnAnyRoute() &&
+      !this.store.hasEverHadCollaborator()
+    );
   }
 
   /** The credential kinds a client may retry with after a hello rejection. */

@@ -1,5 +1,6 @@
 import type pino from "pino";
 import { existsSync, readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import {
   normalizeNotificationPreferences,
   type NotificationPreferences,
@@ -7,16 +8,39 @@ import {
 } from "@getpaseo/protocol/notification-preferences";
 
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
+import { PushSubscriptionAuthSchema, type PushSubscriptionAuth } from "./subscription-auth.js";
 
 export interface PushTokenSubscription {
   token: string;
   expiresAt: number;
+  /** Null for a token stored by a daemon that did not record who registered it. */
+  auth: PushSubscriptionAuth | null;
   preferences?: NotificationPreferences;
+}
+
+export interface PushTokenRenewal {
+  token: string;
+  auth: PushSubscriptionAuth;
+  preferences?: NotificationPreferencesInput;
 }
 
 interface StoredSubscriptionEntry {
   expiresAt: number;
+  auth: PushSubscriptionAuth | null;
   preferences?: NotificationPreferences;
+}
+
+// COMPAT(pushNotificationHidePreviews): added in v0.22.0, remove after 2027-06-18. A client that does
+// not know the setting does not turn it off.
+function mergePreferences(
+  current: NotificationPreferences | undefined,
+  next: NotificationPreferencesInput,
+): NotificationPreferences {
+  const hidePreviews = next.hidePreviews ?? current?.hidePreviews;
+  return normalizeNotificationPreferences({
+    ...next,
+    ...(hidePreviews !== undefined ? { hidePreviews } : {}),
+  });
 }
 
 function areNotificationPreferencesEqual(
@@ -41,11 +65,13 @@ function areNotificationPreferencesEqual(
   return left.plugins.muted.every((pluginId, index) => pluginId === right.plugins.muted[index]);
 }
 
+/** Returns null for a subscription that must not be used, including one whose `auth` is unreadable. */
 function parsePersistedSubscription(value: unknown): [string, StoredSubscriptionEntry] | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as {
     token?: unknown;
     expiresAt?: unknown;
+    auth?: unknown;
     preferences?: unknown;
   };
   if (typeof candidate.token !== "string" || typeof candidate.expiresAt !== "string") {
@@ -56,6 +82,12 @@ function parsePersistedSubscription(value: unknown): [string, StoredSubscription
   if (!token || !Number.isFinite(expiresAt)) {
     return null;
   }
+  let auth: PushSubscriptionAuth | null = null;
+  if (candidate.auth !== undefined) {
+    const parsedAuth = PushSubscriptionAuthSchema.safeParse(candidate.auth);
+    if (!parsedAuth.success) return null;
+    auth = parsedAuth.data;
+  }
   const preferences =
     candidate.preferences && typeof candidate.preferences === "object"
       ? normalizeNotificationPreferences(candidate.preferences)
@@ -64,6 +96,7 @@ function parsePersistedSubscription(value: unknown): [string, StoredSubscription
     token,
     {
       expiresAt,
+      auth,
       ...(preferences !== undefined ? { preferences } : {}),
     },
   ];
@@ -97,39 +130,39 @@ export class PushTokenStore {
     this.loadFromDisk();
   }
 
-  renewToken(token: string, preferences?: NotificationPreferencesInput): void {
+  renewToken({ token, auth, preferences }: PushTokenRenewal): void {
     const normalized = token.trim();
     if (!normalized) return;
     const now = this.now();
     const current = this.subscriptions.get(normalized);
-    // COMPAT(pushNotificationHidePreviews): added in v0.22.0, remove after 2027-06-18.
     const normalizedPreferences =
-      preferences !== undefined
-        ? normalizeNotificationPreferences({
-            ...(current?.preferences?.hidePreviews !== undefined &&
-            preferences.hidePreviews === undefined
-              ? { hidePreviews: current.preferences.hidePreviews }
-              : {}),
-            ...preferences,
-          })
-        : undefined;
+      preferences && mergePreferences(current?.preferences, preferences);
     const nextPreferences = normalizedPreferences ?? current?.preferences;
     const preferencesChanged =
       normalizedPreferences !== undefined &&
       !areNotificationPreferencesEqual(current?.preferences, normalizedPreferences);
+    const authChanged = !isDeepStrictEqual(current?.auth, auth);
 
     if (
       current !== undefined &&
       current.expiresAt - now > this.leaseMs / 2 &&
-      !preferencesChanged
+      !preferencesChanged &&
+      !authChanged
     ) {
       return;
     }
     const next = new Map(this.subscriptions);
     next.set(normalized, {
       expiresAt: now + this.leaseMs,
+      auth: current && !authChanged ? current.auth : auth,
       ...(nextPreferences !== undefined ? { preferences: nextPreferences } : {}),
     });
+    if (current && authChanged) {
+      // If the write below fails, the phone belongs to nobody rather than to the previous login.
+      const withoutToken = new Map(this.subscriptions);
+      withoutToken.delete(normalized);
+      this.subscriptions = withoutToken;
+    }
     this.persist(next);
     this.subscriptions = next;
     this.logger.debug({ total: this.subscriptions.size }, "Renewed token");
@@ -144,6 +177,41 @@ export class PushTokenStore {
     this.persist(next);
     this.subscriptions = next;
     this.logger.debug({ total: this.subscriptions.size }, "Revoked token");
+  }
+
+  /**
+   * Drops every subscription `matches` accepts. Unlike `revokeToken`, it holds in this process even
+   * when the file cannot be written: the login is already gone.
+   */
+  revokeWhere(matches: (auth: PushSubscriptionAuth | null) => boolean): void {
+    const next = new Map(this.subscriptions);
+    for (const [token, entry] of this.subscriptions) {
+      if (matches(entry.auth)) next.delete(token);
+    }
+    if (next.size !== this.subscriptions.size) this.applyNow(next);
+  }
+
+  /** Replaces the `auth` of each bound subscription `update` changes. Holds like `revokeWhere`. */
+  updateAuth(update: (auth: PushSubscriptionAuth) => PushSubscriptionAuth): void {
+    const next = new Map(this.subscriptions);
+    let changed = false;
+    for (const [token, entry] of this.subscriptions) {
+      if (entry.auth === null) continue;
+      const auth = update(entry.auth);
+      if (isDeepStrictEqual(auth, entry.auth)) continue;
+      next.set(token, { ...entry, auth });
+      changed = true;
+    }
+    if (changed) this.applyNow(next);
+  }
+
+  private applyNow(next: Map<string, StoredSubscriptionEntry>): void {
+    this.subscriptions = next;
+    try {
+      this.persist(next);
+    } catch {
+      // `persist` logged it, and the next successful write stores these subscriptions.
+    }
   }
 
   getActiveSubscriptions(): PushTokenSubscription[] {
@@ -166,6 +234,7 @@ export class PushTokenStore {
     return Array.from(active, ([token, entry]) => ({
       token,
       expiresAt: entry.expiresAt,
+      auth: entry.auth,
       ...(entry.preferences !== undefined ? { preferences: entry.preferences } : {}),
     }));
   }
@@ -188,6 +257,8 @@ export class PushTokenStore {
         const parsedEntry = parsePersistedSubscription(value);
         if (parsedEntry) {
           loaded.set(parsedEntry[0], parsedEntry[1]);
+        } else {
+          this.logger.warn("Dropped an unreadable push subscription");
         }
       }
       this.subscriptions = loaded;
@@ -204,6 +275,7 @@ export class PushTokenStore {
             const existing = migrated.get(normalized);
             migrated.set(normalized, {
               expiresAt,
+              auth: existing?.auth ?? null,
               ...(existing?.preferences !== undefined ? { preferences: existing.preferences } : {}),
             });
           }
@@ -226,6 +298,7 @@ export class PushTokenStore {
             subscriptions: Array.from(subscriptions, ([token, entry]) => ({
               token,
               expiresAt: new Date(entry.expiresAt).toISOString(),
+              ...(entry.auth !== null ? { auth: entry.auth } : {}),
               ...(entry.preferences !== undefined ? { preferences: entry.preferences } : {}),
             })),
           },
