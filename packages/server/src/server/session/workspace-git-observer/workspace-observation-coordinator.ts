@@ -11,10 +11,8 @@ import {
   type WorkspaceObservationStatusSnapshot,
   type WorkspaceObservationTarget,
 } from "../../workspace-directory.js";
-import {
-  snapshotHasForgeLookup,
-  type WorkspaceGitRuntimeSnapshot,
-} from "../../workspace-git-service.js";
+import { snapshotHasForgeLookup } from "../../workspace-forge-lookup.js";
+import type { WorkspaceGitRuntimeSnapshot } from "../../workspace-git-service.js";
 import { expandTilde } from "../../../utils/path.js";
 import {
   ACTIVE_WORKSPACE_POLICY_DEFAULTS,

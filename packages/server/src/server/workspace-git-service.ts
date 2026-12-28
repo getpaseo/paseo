@@ -126,6 +126,7 @@ import {
   type RemoteFetchPlan,
 } from "./workspace-git-fetch-plan.js";
 import { WorkspaceForgeRefresher } from "./workspace-forge-refresh.js";
+import { snapshotHasForgeLookup } from "./workspace-forge-lookup.js";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
 import {
   type FileChange,
@@ -327,16 +328,6 @@ export type WorkspaceGitLocalSnapshot = Pick<
   WorkspaceGitRuntimeSnapshot,
   "cwd" | "git" | "forgeWeb" | "fetchState"
 >;
-
-export function snapshotHasForgeLookup(snapshot: WorkspaceGitRuntimeSnapshot): boolean {
-  const isGitRepo = snapshot.git.isGit;
-  const hasBranch = Boolean(snapshot.git.currentBranch);
-  const remoteUrl = snapshot.git.remoteUrl;
-  if (!isGitRepo || !hasBranch || !remoteUrl) {
-    return false;
-  }
-  return Boolean(parseGitRemoteLocation(remoteUrl)?.host);
-}
 
 /**
  * Returns true when `snapshot` carries an authoritative Forge result without a transient lookup

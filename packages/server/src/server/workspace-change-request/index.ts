@@ -1,10 +1,8 @@
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import type { ChangeRequest, WorkspaceChangeRequest } from "@getpaseo/protocol/messages";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
-import {
-  snapshotHasForgeLookup,
-  type WorkspaceGitRuntimeSnapshot,
-} from "../workspace-git-service.js";
+import { snapshotHasForgeLookup } from "../workspace-forge-lookup.js";
+import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
 
 type ForgePullRequest = NonNullable<WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"]>;
 
