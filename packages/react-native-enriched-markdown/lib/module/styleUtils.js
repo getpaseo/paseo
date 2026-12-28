@@ -55,6 +55,10 @@ function isSubStyleEqual(a, b) {
   }
   return true;
 }
+function isSameKeyOrder(a, b) {
+  const keys = Object.keys(b);
+  return Object.keys(a).every((key, index) => key === keys[index]);
+}
 export function isStyleEqual(a, b, referenceKeys) {
   for (const key of referenceKeys) {
     const subA = a[key];
@@ -64,6 +68,8 @@ export function isStyleEqual(a, b, referenceKeys) {
     if (!isSubStyleEqual(subA, subB)) {
       return false;
     }
+    // linkVariants applies its first matching key, so reordering changes the style.
+    if (key === 'linkVariants' && !isSameKeyOrder(subA, subB)) return false;
   }
   return true;
 }

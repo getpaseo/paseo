@@ -20,6 +20,8 @@ export interface CreationResult {
 interface Dependencies {
   supports: (feature: "creationLifecycle" | "agentRequestReceipts") => boolean;
   requestId: () => string;
+  /** Throws the transport error when there is no connected host. */
+  requireHost: () => void;
   request: (kind: Kind, input: Record<string, unknown>) => Promise<CreationResult>;
   observe: (
     kind: Kind,
@@ -60,8 +62,7 @@ export class CreationClient {
   createWorkspace(input: CreateWorkspaceRequestOptions): Promise<CreationResult> {
     const { onEvent, ...request } = input;
     return this.start("workspace", request, onEvent, async (operation) => {
-      if (request.workspaceId || request.agent?.agentId)
-        throw new Error("Update the host to use caller-selected creation IDs.");
+      if (request.workspaceId || request.agent?.agentId) this.rejectCallerSelectedIds();
       const { agent, ...workspaceInput } = request;
       let sourceCwd: string | undefined;
       if (request.source.kind === "directory") {
@@ -102,8 +103,13 @@ export class CreationClient {
     });
   }
 
+  private rejectCallerSelectedIds(): never {
+    this.deps.requireHost();
+    throw new Error("Update the host to use caller-selected creation IDs.");
+  }
+
   private async legacyAgent(input: CreateAgentRequestOptions): Promise<CreationResult> {
-    if (input.agentId) throw new Error("Update the host to use caller-selected creation IDs.");
+    if (input.agentId) this.rejectCallerSelectedIds();
     const { idempotencyKey: _key, ...unkeyed } = input;
     const hasPrompt = Boolean(
       input.initialPrompt || input.images?.length || input.attachments?.length,

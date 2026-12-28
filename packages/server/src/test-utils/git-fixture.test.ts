@@ -14,6 +14,7 @@ describe("git-fixture", () => {
     expect(existsSync(path.join(fixture.dir, "README.md"))).toBe(true);
 
     expect(await fixture.git(["symbolic-ref", "--short", "HEAD"])).toBe("main");
+    expect(fixture.headOid).toBe(await fixture.git(["rev-parse", "HEAD"]));
     expect(await fixture.git(["rev-list", "--count", "HEAD"])).toBe("1");
     expect(await fixture.git(["log", "-n", "1", "--format=%s"])).toBe("initial commit");
 
@@ -24,6 +25,15 @@ describe("git-fixture", () => {
     expect(await fixture.git(["config", "--get", "user.name"])).toBe("Paseo Test");
     expect(await fixture.git(["config", "--get", "user.email"])).toBe("test@paseo.invalid");
     expect(await fixture.git(["config", "--global", "--list"])).toBe("");
+  });
+
+  test("keeps an empty initial tree separate from the default template", async () => {
+    const dir = await createTempDir("empty-fixture-");
+    const fixture = await createGitFixture({ dir, initialCommit: "empty" });
+    expect(await fixture.git(["ls-tree", "--name-only", "HEAD"])).toBe("");
+    expect(await (await createGitFixture()).git(["ls-tree", "--name-only", "HEAD"])).toBe(
+      "README.md",
+    );
   });
 
   test("supports custom initial branch names", async () => {
@@ -258,6 +268,18 @@ describe("git-fixture", () => {
       expect(existsSync(fixture.dir)).toBe(true);
       expect(fixture.remoteDir && existsSync(fixture.remoteDir)).toBe(true);
     });
+  });
+
+  test("populates a caller-owned directory directly when dir is provided", async () => {
+    const parent = await createTempDir("paseo-git-caller-dir-");
+    const targetDir = path.join(parent, "nested", "repo");
+    const fixture = await createGitFixture({ dir: targetDir, branch: "feature" });
+
+    expect(fixture.dir).toBe(targetDir);
+    expect(fixture.headOid).toBe(await fixture.git(["rev-parse", "HEAD"]));
+    expect(await fixture.git(["symbolic-ref", "--short", "HEAD"])).toBe("feature");
+    await expect(fixture.cleanup()).resolves.toBeUndefined();
+    expect(existsSync(targetDir)).toBe(true);
   });
 });
 

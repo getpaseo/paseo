@@ -3,10 +3,11 @@ import type {
   AgentSessionConfig,
   ProviderOptions,
 } from "@getpaseo/protocol/agent-types";
+import { shallow } from "zustand/shallow";
 import { withoutLostControls } from "./lost-controls";
 
 /**
- * The options of one draft agent, as a plain model (see docs/forms.md). It owns which layers
+ * The options of one draft agent, as a plain TypeScript model. It owns which layers
  * make up the draft's options; the daemon owns what they mean. Every layer is sent to the daemon
  * (`ownDraftOptions`) and the UI draws what comes back (`viewDraftOptions`), so no alias,
  * default or legacy key is resolved here.
@@ -104,7 +105,10 @@ export function openDraftOptions(input: {
         resolved: current.provider === profile.provider ? current.resolved : null,
         drawn: current.provider === profile.provider ? current.drawn : new Set(),
       })),
-    setRemembered: (remembered) => publish((current) => ({ ...current, remembered })),
+    setRemembered: (remembered) =>
+      publish((current) =>
+        shallow(current.remembered, remembered) ? current : { ...current, remembered },
+      ),
     setOption: (key, value) => {
       if (input.currentProvider) observeProvider(input.currentProvider());
       publish((current) =>

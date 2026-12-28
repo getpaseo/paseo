@@ -1,4 +1,5 @@
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
+import { parseHelloRejectedAction } from "@getpaseo/protocol/access";
 import type { TFunction } from "i18next";
 
 export const SUPPORTED_CREDENTIAL_KINDS = ["password", "device_auth", "invite"] as const;
@@ -9,6 +10,7 @@ export type HostRefusalAction =
   | { kind: "pair_link" }
   | { kind: "scan_qr" }
   | { kind: "update_app" }
+  | { kind: "open_url"; url: string; label?: string }
   | { kind: "retry" };
 
 export interface HostRefusalPresentation {
@@ -52,8 +54,10 @@ const KNOWN_REASONS: ReadonlyMap<string, KnownReasonKind> = new Map([
   ["incompatible_protocol", "update"],
   ["account_revoked", "identity"],
   ["invalid_credential", "identity"],
+  ["credential_revoked", "identity"],
   ["invite_expired", "identity"],
   ["invalid_invite", "identity"],
+  ["invite_used", "identity"],
   ["auth_required", "auth_required"],
 ]);
 
@@ -169,10 +173,22 @@ function inviteCopy(rejection: DaemonHelloRejection, hostName: string, t: TFunct
         description: t("hostRefusal.accessRevoked.description"),
         shortStatus: t("hostRefusal.shortStatus.accessRevoked"),
       };
+    case "credential_revoked":
+      return {
+        title: t("hostRefusal.deviceRevoked.title"),
+        description: t("hostRefusal.deviceRevoked.description", { hostName }),
+        shortStatus: t("hostRefusal.shortStatus.accessRevoked"),
+      };
     case "invalid_credential":
       return {
-        title: t("hostRefusal.deviceNotRecognized.title"),
-        description: t("hostRefusal.deviceNotRecognized.description", { hostName }),
+        title: t("hostRefusal.deviceNotVerified.title"),
+        description: t("hostRefusal.deviceNotVerified.description", { hostName }),
+        shortStatus: inviteRequired,
+      };
+    case "invite_used":
+      return {
+        title: t("hostRefusal.inviteUsed.title"),
+        description: t("hostRefusal.inviteUsed.description"),
         shortStatus: inviteRequired,
       };
     case "invite_expired":
@@ -205,7 +221,7 @@ function inviteCopy(rejection: DaemonHelloRejection, hostName: string, t: TFunct
 function refusedCopy(hostName: string, t: TFunction): LeadCopy {
   return {
     title: t("hostRefusal.refusedByHost.title", { hostName }),
-    description: t("hostRefusal.refusedByHost.description"),
+    description: t("hostRefusal.refusedByHost.description", { hostName }),
     shortStatus: t("hostRefusal.shortStatus.refused"),
   };
 }
@@ -245,6 +261,22 @@ function inviteActions(canScanQr: boolean, acceptsPassword: boolean): LeadAction
   return { primaryAction: { kind: "pair_link" }, secondaryActions: password };
 }
 
+// Password leads, and invite redemption stays reachable beside it so an invited person whose saved
+// sign-in was removed on a password host can redeem a fresh invite without knowing the password.
+function passwordActions(appTakesInvites: boolean, canScanQr: boolean): LeadActions {
+  if (!appTakesInvites) {
+    return { primaryAction: { kind: "enter_password" }, secondaryActions: [] };
+  }
+  const secondaryActions: HostRefusalAction[] = canScanQr
+    ? [{ kind: "scan_qr" }, { kind: "pair_link" }]
+    : [{ kind: "pair_link" }];
+  return { primaryAction: { kind: "enter_password" }, secondaryActions };
+}
+
+// Retry dials again with the same credentials, so it is offered only when something else can change
+// the answer: the host (a refusal that names no way in, or a version mismatch this app cannot update
+// away) or a sign-in page the refusal links to. A refusal fixed by a password or an invite,
+// revocation included, never offers it.
 function resolveActions(
   lead: RefusalLead,
   facts: RejectionFacts,
@@ -252,7 +284,7 @@ function resolveActions(
 ): LeadActions {
   switch (lead) {
     case "password":
-      return { primaryAction: { kind: "enter_password" }, secondaryActions: [] };
+      return passwordActions(facts.appTakesInvites, options.canScanQr);
     case "invite":
       return inviteActions(options.canScanQr, facts.acceptsPassword);
     case "update":
@@ -284,10 +316,13 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
     canRecoverWithPassword(rejection, supportedCredentials);
   const lead = showsPasswordEntry ? "password" : ownLead;
 
-  // A reason the app knows renders only trusted client copy. Only an unknown reason may quote the host.
+  const safeOpenUrlAction = parseHelloRejectedAction(rejection.action);
+  // A reason the app knows renders only trusted client copy unless a valid open_url plugin refusal carries a message.
   const isKnownReason = KNOWN_REASONS.has(rejection.reason);
   const hostMessage =
-    !isKnownReason && !showsPasswordEntry && rejection.message
+    (!isKnownReason || safeOpenUrlAction?.type === "open_url") &&
+    !showsPasswordEntry &&
+    rejection.message
       ? t("hostRefusal.messageFromHost", { hostName, message: rejection.message })
       : null;
   const copy = resolveCopy(
@@ -297,14 +332,34 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
     t,
   );
 
-  return {
+  const base = {
     title: copy.title,
     // The host's message stands in for the description, except where the app must explain the update.
     description: hostMessage && lead !== "update" ? null : copy.description,
     hostMessage,
     shortStatus: copy.shortStatus,
-    ...resolveActions(lead, facts, { canUpdateApp, canScanQr }),
   };
+  if (safeOpenUrlAction?.type === "open_url" && !showsPasswordEntry) {
+    return {
+      ...base,
+      primaryAction: {
+        kind: "open_url",
+        url: safeOpenUrlAction.url,
+        ...(safeOpenUrlAction.label !== undefined ? { label: safeOpenUrlAction.label } : {}),
+      },
+      secondaryActions: [{ kind: "retry" }],
+    };
+  }
+
+  return { ...base, ...resolveActions(lead, facts, { canUpdateApp, canScanQr }) };
+}
+
+/** Why a password sign-in was refused, as the line under the password field. */
+export function describePasswordRejection(
+  options: Pick<ResolveHostRefusalOptions, "rejection" | "hostName" | "t">,
+): string {
+  const refusal = resolveHostRefusal(options);
+  return refusal.hostMessage ?? refusal.title;
 }
 
 export function getHostRefusalActionLabel(action: HostRefusalAction, t: TFunction): string {
@@ -317,6 +372,8 @@ export function getHostRefusalActionLabel(action: HostRefusalAction, t: TFunctio
       return t("hostRefusal.actions.scanQr");
     case "update_app":
       return t("hostRefusal.actions.checkForUpdates");
+    case "open_url":
+      return action.label?.trim() || t("hostRefusal.actions.openSignIn");
     case "retry":
       return t("common.actions.retry");
   }

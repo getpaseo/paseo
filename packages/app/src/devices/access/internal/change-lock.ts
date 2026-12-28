@@ -1,4 +1,5 @@
-import { messageOf } from "@/utils/message-of";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
+import { toErrorMessage } from "@/utils/error-messages";
 
 /** One change to the host's access settings runs at a time; a second one is told, not queued. */
 export type Exclusive = <T>(
@@ -32,20 +33,29 @@ export async function runConfirmed(
   });
 }
 
-/** What turning protection on came to, so the sheet that asked renders it without inferring. */
-export type TurnOnOutcome =
+/** What a change came to, so the sheet that asked renders it without inferring. */
+export type SheetOutcome =
   | { status: "done" }
   | { status: "busy" }
+  /** The host changed nothing: the sheet has to show whom the change disconnects first. */
+  | { status: "confirmation_required" }
+  /** The host may or may not have made the change. */
+  | { status: "connection_lost" }
   | { status: "failed"; message: string };
 
-export async function turnOnProtection(
+export async function runFromSheet<Answer>(
   exclusive: Exclusive,
-  setProtected: () => Promise<unknown>,
-): Promise<TurnOnOutcome> {
+  change: () => Promise<Answer>,
+  /** Reads a host's answer that is not simply "done". */
+  outcomeOf: (answer: Answer) => SheetOutcome = () => ({ status: "done" }),
+): Promise<SheetOutcome> {
   try {
-    const run = await exclusive(setProtected);
-    return run.status === "busy" ? run : { status: "done" };
+    const run = await exclusive(change);
+    return run.status === "busy" ? run : outcomeOf(run.value);
   } catch (error) {
-    return { status: "failed", message: messageOf(error) };
+    if (isDaemonConnectionLostError(error)) {
+      return { status: "connection_lost" };
+    }
+    return { status: "failed", message: toErrorMessage(error) };
   }
 }

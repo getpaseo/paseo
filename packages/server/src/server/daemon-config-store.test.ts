@@ -10,9 +10,10 @@ import {
 } from "./daemon-config-store.js";
 import { loadConfig } from "./config.js";
 import { loadPersistedConfig } from "./persisted-config.js";
-import { readSpeechSettings } from "./speech/speech-settings.js";
+import { mergeSpeechSettingsPatch, readSpeechSettings } from "./speech/speech-settings.js";
 import type { PersistedConfig } from "./persisted-config.js";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import { resolveRelayRuntimeConfig, type RelayLocks } from "./relay-settings.js";
 
 function usageEnabled(persisted: PersistedConfig): boolean {
   return persisted.daemon?.usage?.enabled !== false;
@@ -24,7 +25,10 @@ function relayConfig(
 ): MutableDaemonConfig["relay"] {
   const relay = persisted.daemon?.relay;
   return {
-    enabled: relay?.enabled ?? options.relayEnabledFallback ?? true,
+    ...resolveRelayRuntimeConfig({
+      ...relay,
+      enabled: relay?.enabled ?? options.relayEnabledFallback,
+    }),
     requireProtectedSecurity: relay?.requireProtectedSecurity ?? true,
   };
 }
@@ -203,7 +207,7 @@ describe("DaemonConfigStore", () => {
       },
       undefined,
       // A launch override owns relay.enabled; the security requirement is still editable.
-      { relayEnabledMutable: false },
+      { relayLocks: { enabled: "PASEO_RELAY_ENABLED" } },
     );
     const changes: unknown[] = [];
     store.onFieldChange("relay.requireProtectedSecurity", (value) => changes.push(value));
@@ -779,11 +783,11 @@ describe("DaemonConfigStore", () => {
         appendSystemPrompt: "",
       },
       undefined,
-      { relayEnabledMutable: false },
+      { relayLocks: { enabled: "PASEO_RELAY_ENABLED" } },
     );
 
     await expect(store.patch({ relay: { enabled: true } })).rejects.toThrow(
-      "Relay is controlled by a daemon launch override",
+      "Relay is set by PASEO_RELAY_ENABLED. Remove it and restart the daemon to change it here.",
     );
   });
 
@@ -811,7 +815,7 @@ describe("DaemonConfigStore", () => {
         appendSystemPrompt: "",
       },
       undefined,
-      { relayEnabledMutable: false },
+      { relayLocks: { enabled: "PASEO_RELAY_ENABLED" } },
     );
 
     await store.patch({ browserTools: { enabled: true } });
@@ -842,7 +846,7 @@ describe("DaemonConfigStore", () => {
         appendSystemPrompt: "",
       },
       undefined,
-      { relayEnabledMutable: false },
+      { relayLocks: { enabled: "PASEO_RELAY_ENABLED" } },
     );
 
     await store.patch({
@@ -1585,6 +1589,7 @@ describe("DaemonConfigStore reload", () => {
     options: {
       overrideControlledPaths?: string[];
       initialPersisted?: PersistedConfig;
+      relayLocks?: RelayLocks;
     } = {},
   ) {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-reload-"));
@@ -1599,10 +1604,11 @@ describe("DaemonConfigStore reload", () => {
     const relayEnabledFallback = persisted.daemon?.relay?.enabled === undefined;
     const initialMutable = reloadableConfig(persisted, { relayEnabledFallback });
     const store = new DaemonConfigStore(paseoHome, initialMutable, undefined, {
+      relayLocks: options.relayLocks,
       reloadSource: {
         resolve: (nextPersisted) => {
           const mutable = reloadableConfig(nextPersisted, { relayEnabledFallback });
-          if (options.overrideControlledPaths?.includes("daemon.relay.enabled")) {
+          if (options.overrideControlledPaths?.some((owner) => owner.startsWith("daemon.relay."))) {
             mutable.relay = initialMutable.relay;
           }
           return {
@@ -1808,8 +1814,8 @@ describe("DaemonConfigStore reload", () => {
     });
 
     expect(await store.reload()).toEqual({
-      appliedPaths: ["daemon.relay.enabled"],
-      restartRequiredPaths: ["daemon.relay.endpoint", "daemon.relay.useTls"],
+      appliedPaths: ["daemon.relay.enabled", "daemon.relay.endpoint"],
+      restartRequiredPaths: [],
       overrideControlledPaths: [],
     });
   });
@@ -1836,11 +1842,9 @@ describe("DaemonConfigStore reload", () => {
     writeConfig(paseoHome, { version: 1 });
 
     expect(await store.reload()).toEqual({
-      appliedPaths: ["daemon.browserTools.enabled"],
+      appliedPaths: ["daemon.browserTools.enabled", "daemon.relay.endpoint"],
       restartRequiredPaths: [
         "daemon.listen",
-        "daemon.relay.endpoint",
-        "daemon.relay.useTls",
         "daemon.serviceProxy.listen",
         "daemon.serviceProxy.publicBaseUrl",
       ],
@@ -1857,15 +1861,104 @@ describe("DaemonConfigStore reload", () => {
     writeConfig(paseoHome, {
       version: 1,
       daemon: {
-        relay: { enabled: false, endpoint: "relay.example.test:443" },
+        relay: { enabled: false },
+        mcpServer: { enabled: true },
       },
     });
 
     expect(await store.reload()).toEqual({
       appliedPaths: [],
-      restartRequiredPaths: ["daemon.relay.endpoint"],
+      restartRequiredPaths: ["daemon.mcpServer.enabled"],
       overrideControlledPaths: ["daemon.relay.enabled"],
     });
+  });
+
+  test("saves and applies a relay change, keeping unrelated relay settings", async () => {
+    const { paseoHome, store } = createReloadableStore({
+      initialPersisted: {
+        version: 1,
+        daemon: { relay: { enabled: true, requireProtectedSecurity: false } },
+      },
+    });
+
+    const applied = await store.updateRelay(
+      { endpoint: "wss://relay.example.test/ws" },
+      () => true,
+    );
+
+    expect(applied).toBe(true);
+    expect(store.get().relay).toEqual({
+      enabled: true,
+      endpoint: "relay.example.test:443",
+      publicEndpoint: "relay.example.test:443",
+      useTls: true,
+      publicUseTls: true,
+      requireProtectedSecurity: false,
+    });
+    expect(loadPersistedConfig(paseoHome).daemon?.relay).toEqual({
+      enabled: true,
+      endpoint: "relay.example.test:443",
+      useTls: true,
+      requireProtectedSecurity: false,
+    });
+  });
+
+  test("a refused relay change writes nothing", async () => {
+    const { paseoHome, store } = createReloadableStore({
+      initialPersisted: { version: 1, daemon: { relay: { enabled: true } } },
+    });
+    const before = store.get();
+
+    expect(await store.updateRelay({ enabled: false }, () => false)).toBe(false);
+
+    expect(store.get()).toEqual(before);
+    expect(loadPersistedConfig(paseoHome).daemon?.relay).toEqual({ enabled: true });
+  });
+
+  test("asks again once the relay change is saved, and puts the file back when refused", async () => {
+    const { paseoHome, store } = createReloadableStore({
+      initialPersisted: { version: 1, daemon: { relay: { enabled: true } } },
+    });
+    const before = store.get();
+    // A phone connects while the file is being written.
+    const answers = [true, false];
+
+    expect(await store.updateRelay({ enabled: false }, () => answers.shift()!)).toBe(false);
+
+    expect(answers).toEqual([]);
+    expect(store.get()).toEqual(before);
+    expect(loadPersistedConfig(paseoHome).daemon?.relay).toEqual({ enabled: true });
+  });
+
+  test("restores the saved relay settings when applying them fails", async () => {
+    const { paseoHome, store } = createReloadableStore({
+      initialPersisted: { version: 1, daemon: { relay: { enabled: true } } },
+    });
+    store.onApply(() => {
+      throw new Error("Apply failed");
+    });
+
+    await expect(store.updateRelay({ enabled: false }, () => true)).rejects.toThrow("Apply failed");
+
+    expect(store.get().relay?.enabled).toBe(true);
+    expect(loadPersistedConfig(paseoHome).daemon?.relay).toEqual({ enabled: true });
+  });
+
+  test("a launch override locks only the relay setting it controls", async () => {
+    const { store } = createReloadableStore({
+      initialPersisted: { version: 1, daemon: { relay: { enabled: true } } },
+      relayLocks: { endpoint: "PASEO_RELAY_ENDPOINT" },
+    });
+
+    await expect(
+      store.updateRelay({ endpoint: "relay.example.test" }, () => true),
+    ).rejects.toMatchObject({
+      code: "config_locked_by_launch",
+      message:
+        "The relay address is set by PASEO_RELAY_ENDPOINT. Remove it and restart the daemon to change it here.",
+    });
+    expect(await store.updateRelay({ enabled: false }, () => true)).toBe(true);
+    expect(store.get().relay?.enabled).toBe(false);
   });
 
   test("invalid JSON and invalid schema apply nothing", async () => {
@@ -2026,6 +2119,8 @@ describe("DaemonConfigStore speech settings", () => {
     const applied: PersistedConfig[] = [];
     const speech = {
       read: (next: PersistedConfig) => readSpeechSettings(next, env),
+      merge: (next: PersistedConfig, patch: Parameters<typeof mergeSpeechSettingsPatch>[1]) =>
+        mergeSpeechSettingsPatch(next, patch, env),
       apply: (next: PersistedConfig) => applied.push(next),
     };
     const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted), undefined, {
@@ -2085,7 +2180,11 @@ describe("DaemonConfigStore speech settings", () => {
       features: { dictation: { stt: { provider: "openai", apiKey: " sk-test " } } },
     });
 
-    expect(result.features?.dictation.stt).toEqual({ provider: "openai", hasApiKey: true });
+    expect(result.features?.dictation.stt).toEqual({
+      provider: "openai",
+      hasApiKey: true,
+      hasCustomBaseUrl: false,
+    });
     expect(JSON.stringify(result)).not.toContain("sk-test");
     expect(loadPersistedConfig(paseoHome).features?.dictation?.stt).toMatchObject({
       apiKey: "sk-test",
@@ -2114,7 +2213,11 @@ describe("DaemonConfigStore speech settings", () => {
 
     const result = await store.patch({ features: { dictation: { stt: { provider: "openai" } } } });
 
-    expect(result.features?.dictation.stt).toEqual({ provider: "openai", hasApiKey: false });
+    expect(result.features?.dictation.stt).toEqual({
+      provider: "openai",
+      hasApiKey: false,
+      hasCustomBaseUrl: false,
+    });
     expect(loadPersistedConfig(paseoHome).features?.dictation?.stt).toEqual({
       provider: "openai",
     });
@@ -2156,19 +2259,23 @@ describe("DaemonConfigStore speech settings", () => {
     await store.patch({ features: { voiceMode: { stt: { model: "second", baseUrl: null } } } });
     expect(loadPersistedConfig(paseoHome).features?.voiceMode?.stt).toEqual({
       provider: "openai",
-      apiKey: "secret",
       model: "second",
     });
     await store.patch({ features: { voiceMode: { stt: { provider: "openai", model: "third" } } } });
     expect(store.get().features?.voiceMode.stt).toEqual({
       provider: "openai",
       model: "third",
-      hasApiKey: true,
+      hasApiKey: false,
+      hasCustomBaseUrl: false,
     });
     await store.patch({ features: { voiceMode: { stt: { apiKey: "new-secret" } } } });
     await store.patch({ features: { voiceMode: { stt: { provider: "local" } } } });
     await store.patch({ features: { voiceMode: { stt: { provider: "openai" } } } });
-    expect(store.get().features?.voiceMode.stt).toEqual({ provider: "openai", hasApiKey: false });
+    expect(store.get().features?.voiceMode.stt).toEqual({
+      provider: "openai",
+      hasApiKey: false,
+      hasCustomBaseUrl: false,
+    });
   });
 
   test("keeps a saved OpenAI key when a full variant patch omits the write-only key", async () => {
@@ -2182,6 +2289,7 @@ describe("DaemonConfigStore speech settings", () => {
       provider: "openai",
       model: "whisper-1",
       hasApiKey: true,
+      hasCustomBaseUrl: false,
     });
     expect(loadPersistedConfig(paseoHome).features?.voiceMode?.stt).toEqual({
       provider: "openai",
@@ -2200,6 +2308,7 @@ describe("DaemonConfigStore speech settings", () => {
       provider: "openai",
       baseUrl: "https://old/v1",
       hasApiKey: true,
+      hasCustomBaseUrl: true,
     });
     expect(JSON.stringify(store.get())).not.toContain("legacy-secret");
     await store.patch({ autoArchiveAfterMerge: true });

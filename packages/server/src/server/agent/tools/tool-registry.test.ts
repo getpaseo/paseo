@@ -10,7 +10,10 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { BUILTIN_TOOL_METADATA, isToolAllowedInScope } from "./tool-metadata.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./paseo-tools.js";
-import { serializePaseoToolOutputSchema } from "./paseo-tool-serialization.js";
+import {
+  serializePaseoToolInputParameters,
+  serializePaseoToolOutputSchema,
+} from "./paseo-tool-serialization.js";
 
 function createMinimalDeps(
   overrides: Partial<PaseoToolHostDependencies> = {},
@@ -72,6 +75,35 @@ function createMinimalDeps(
 }
 
 describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
+  test("create_agent describes only agent-scoped creation for agent callers", () => {
+    const catalog = createPaseoToolCatalog(createMinimalDeps({ callerAgentId: "agent-1" }));
+    const tool = catalog.getTool("create_agent")!;
+    expect(tool.description).toContain("defaults to your workspace");
+    expect(tool.description).toContain("detached=true");
+    expect(tool.description).not.toContain("Top-level creation");
+    expect(tool.description).not.toContain("new local workspace");
+    expect(serializePaseoToolInputParameters(tool)).toMatchObject({
+      properties: {
+        workspaceId: { description: "Existing workspace id. Defaults to your workspace." },
+      },
+    });
+  });
+
+  test("create_agent describes only top-level creation for top-level callers", () => {
+    const catalog = createPaseoToolCatalog(createMinimalDeps());
+    const tool = catalog.getTool("create_agent")!;
+    expect(tool.description).toContain("without workspaceId creates a new local workspace");
+    expect(tool.description).not.toContain("Agent-scoped creation");
+    expect(tool.description).not.toContain("detached=true");
+    expect(serializePaseoToolInputParameters(tool)).toMatchObject({
+      properties: {
+        workspaceId: {
+          description: "Existing workspace id. Creates a new local workspace when omitted.",
+        },
+      },
+    });
+  });
+
   test("every registered tool declares a valid group, scope, and semantic permission", () => {
     const validPermissions = new Set<string>(DAEMON_PERMISSIONS);
     const catalog = createPaseoToolCatalog(
@@ -280,7 +312,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     }
   });
 
-  test("every typed built-in tool (including list_hosts) declares a serializable outputSchema while schema-less tools omit it", () => {
+  test("every built-in tool (including list_hosts and browser tools) declares a serializable outputSchema while plugin tools omit it", () => {
     const catalog = createPaseoToolCatalog(
       createMinimalDeps({
         callerAgentId: "agent-1",
@@ -298,11 +330,9 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       }),
     );
 
-    const typedBuiltins = [...catalog.tools.values()].filter(
-      (tool) => tool.group !== "plugin" && tool.group !== "browser",
-    );
+    const typedBuiltins = [...catalog.tools.values()].filter((tool) => tool.group !== "plugin");
     const expectedTypedBuiltinNames = Object.entries(BUILTIN_TOOL_METADATA)
-      .filter(([, meta]) => meta.group !== "browser" && isToolAllowedInScope(meta.scope, "agent"))
+      .filter(([, meta]) => isToolAllowedInScope(meta.scope, "agent"))
       .map(([name]) => name)
       .sort();
     expect(typedBuiltins.map((tool) => tool.name).sort()).toEqual(expectedTypedBuiltinNames);
@@ -321,10 +351,5 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     expect(pluginTool).toBeDefined();
     expect(pluginTool?.outputSchema).toBeUndefined();
     expect(serializePaseoToolOutputSchema(pluginTool!)).toBeUndefined();
-
-    const browserTool = catalog.getTool("browser_list_tabs");
-    expect(browserTool).toBeDefined();
-    expect(browserTool?.outputSchema).toBeUndefined();
-    expect(serializePaseoToolOutputSchema(browserTool!)).toBeUndefined();
   });
 });

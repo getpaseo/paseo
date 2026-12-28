@@ -1,0 +1,32 @@
+// Paseo's Android tests for patches/react-native-svg+*.patch. They join the library's own test
+// source sets, so they can reach its package-private classes. Run from packages/app/android:
+// ./gradlew --init-script ../native-tests/react-native-svg/tests.gradle :react-native-svg:testReleaseUnitTest
+def testRoot = initscript.sourceFile.parentFile
+
+gradle.beforeProject { project ->
+    if (project.name != 'react-native-svg') {
+        return
+    }
+    project.plugins.withId('com.android.library') {
+        project.android {
+            defaultConfig {
+                testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+            }
+            testOptions {
+                unitTests.includeAndroidResources = true
+            }
+            // Replace rather than add: the package ships no tests, and a checkout that applied an
+            // older patch can still hold copies of these classes under the package's src/.
+            sourceSets {
+                test.java.srcDirs = [new File(testRoot, 'src/test/java')]
+                androidTest.java.srcDirs = [new File(testRoot, 'src/androidTest/java')]
+            }
+        }
+        project.dependencies {
+            testImplementation 'junit:junit:4.13.2'
+            testImplementation 'org.robolectric:robolectric:4.14.1'
+            androidTestImplementation 'androidx.test:runner:1.6.2'
+            androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+        }
+    }
+}

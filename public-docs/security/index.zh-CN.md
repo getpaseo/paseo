@@ -12,7 +12,7 @@ Paseo 是本地优先的客户端-服务器系统。daemon 运行在你的机器
 
 ## 信任边界 {#trust-boundary}
 
-daemon 默认监听 `127.0.0.1:6767`，并以你的操作系统用户身份运行。未配置身份验证时，任何能访问该套接字的本地进程都可以控制 daemon。如果你将 daemon 暴露到 localhost 之外（例如绑定 `0.0.0.0`、发布 Docker 端口或置于反向代理后），请配置 [daemon 密码](/docs/server/access-and-permissions#daemon-password)或[受保护访问模式](/docs/server/access-and-permissions#access-modes)，并在直连前端终止 TLS。
+daemon 默认监听 `127.0.0.1:6767`，并以你的操作系统用户身份运行。未配置身份验证时，任何能访问该套接字的本地进程都可以控制 daemon。如果你将 daemon 暴露到 localhost 之外（例如绑定 `0.0.0.0`、发布 Docker 端口或置于反向代理后），请配置 [daemon 密码](/docs/server/access-and-permissions#daemon-password)或[访问控制](/docs/server/access-and-permissions#access-control)，并在直连前端终止 TLS。
 
 本地 CLI 命令和 Paseo 桌面端通过独立的用户私有 IPC 套接字（`ownerEndpoint`）连接本地 daemon：Unix 下是位于 `0700` 用户目录中的 `0600` 套接字，Windows 下是仅限当前用户、`Administrators` 和 `SYSTEM` 访问的 128 位随机命名管道。能够访问 `ownerEndpoint` 的进程会以 owner 身份认证，无需输入 daemon 密码。请妥善保护 `$PASEO_HOME`，切勿转发该套接字。
 

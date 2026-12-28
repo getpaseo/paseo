@@ -10,3 +10,4 @@ export {
 } from "./workspace-scripts-menu-pages";
 
 export { useWorkspaceScriptActions } from "./use-workspace-script-actions";
+export { hasUnhealthyScripts } from "./script-status";
