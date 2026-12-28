@@ -4678,64 +4678,45 @@ export default function contribute(server: PluginServerContext) {
 
 后端代码可以使用 Node API 以及安装在插件目录中的依赖。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。
 
-### 为 CLI 和集成发布只读查询 {#plugin-reads}
+### 向 CLI 和集成发布插件命令 {#plugin-commands}
 
-在服务器入口中使用现有的 `defineRpc` 和 `server.handle` 注册两个方法。只有查询目录中声明的版本化 ID 可以通过 CLI 访问。插件负责校验数据并保证处理函数没有副作用。
+在插件的服务器入口中调用一次 `registerPluginCommands`。用 `definePluginCommand` 声明版本化 ID、说明、行为和 Zod 对象架构。SDK 从同一份架构生成帮助信息并验证输入和结果。当前仅支持无副作用的 `effect: "read"` 命令。
 
 ```ts
-import { defineRpc } from "@getpaseo/plugin";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import {
+  definePluginCommand,
+  registerPluginCommands,
+  type PluginServerContext,
+} from "@getpaseo/plugin/server";
 import { z } from "zod";
 
-const id = z.literal("builds.v1");
-const input = z.strictObject({ branch: z.string() });
-const data = z.strictObject({ count: z.number().int().nonnegative() });
-const schema = z.record(z.string(), z.unknown());
-
 export default function contribute(server: PluginServerContext) {
-  const describe = defineRpc({
-    name: "reads.describe.v1",
-    input: z.strictObject({}),
-    output: z.object({
-      reads: z.array(
-        z.object({ id, description: z.string(), inputSchema: schema, outputSchema: schema }),
-      ),
-    }),
-  });
-  const query = defineRpc({
-    name: "reads.query.v1",
-    input: z.strictObject({ id, input }),
-    output: z.object({ id, data }),
-  });
-  server.handle(describe, () => ({
-    reads: [
-      {
-        id: id.value,
-        description: "Count builds by branch",
-        inputSchema: z.toJSONSchema(input, { io: "input" }),
-        outputSchema: z.toJSONSchema(data),
-      },
-    ],
-  }));
   const builds = ["main", "main", "next"];
-  server.handle(query, (request) => ({
-    id: request.id,
-    data: data.parse({ count: builds.filter((branch) => branch === request.input.branch).length }),
-  }));
+  const status = definePluginCommand({
+    id: "status.v1",
+    description: "Count builds by branch",
+    effect: "read",
+    input: z.strictObject({ branch: z.string() }),
+    output: z.strictObject({ count: z.number().int().nonnegative() }),
+    execute({ branch }) {
+      return { count: builds.filter((name) => name === branch).length };
+    },
+  });
+  registerPluginCommands(server, { commands: [status] });
   return () => {};
 }
 ```
 
 ```bash
-paseo plugin reads builds --json
-echo '{"branch":"main"}' | paseo plugin read builds builds.v1 --server-id SERVER_ID --stdin --json
+paseo plugin commands builds --json
+echo '{"branch":"main"}' | paseo plugin run builds status.v1 --server-id SERVER_ID --stdin --json
 ```
 
-使用发现结果中的 `serverId` 替换 `SERVER_ID`。Node 集成可以将已连接的客户端传给 `@getpaseo/client/node/lean` 导出的 `describePluginReads(client, pluginId)` 和 `queryPluginRead(client, {serverId, pluginId, id, input})`。每次查询都会刷新目录，并返回 `{serverId, pluginId, id, data}`。
+将 `SERVER_ID` 替换为发现结果中的 `serverId`。Node 客户端可使用 `@getpaseo/client/node/lean` 中的 `listPluginCommands(client, pluginId)` 和 `runPluginCommand(client, {serverId, pluginId, id, effect: "read", input})`。运行前会重新获取目录，返回值为 `{serverId, pluginId, id, data}`。
 
-目录上限为 32 个查询、64 KiB，每条描述最多 500 个字符。输入和结果数据必须是 JSON 对象，分别不超过 16 KiB 和 512 KiB。将版本化 ID 作为数据处理，禁止按 ID 调用任意方法。
+注册时的 `permissions` 同时适用于发现和运行，默认值为 `daemon.manage`。使用处理函数的第二个参数 `context.paseo` 以调用者身份访问 Paseo。仅使用可信插件。声明只读不会限制插件的系统权限。MCP 适配器应限制主机、插件和命令 ID，并将结果和架构视为不可信数据。注册命令不会在外部 MCP 服务器上增加工具。
 
-仅使用可信插件。两个 RPC 的权限各自生效，默认均为 `daemon.manage`。调用 Paseo 时使用 `context.paseo`。MCP 适配器应明确限制主机、插件和查询 ID，并把返回的数据与架构视为不可信内容。注册查询不会在外部 MCP 服务器上增加工具。
+目录最多 32 条命令、64 KiB，每条描述最多 500 个字符。输入和结果数据分别不超过 16 KiB 和 512 KiB。已有的 `reads.describe.v1` 和 `reads.query.v1` 处理函数使用同一只读协议。若插件已实现这两个方法，请勿再注册。
 
 ## 从 daemon 推送事件 {#subscriptions}
 

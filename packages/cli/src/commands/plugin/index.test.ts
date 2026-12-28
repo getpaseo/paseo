@@ -1,4 +1,4 @@
-import { listReads, readPluginInput, runRead } from "./reads.js";
+import { listCommands, readCommandInput, runCommand } from "./commands.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -118,12 +118,16 @@ describe("plugin management commands", () => {
     vi.clearAllMocks();
   });
 
-  it("discovers only the selected plugin and keeps read IDs out of the RPC method", async () => {
+  it("discovers only the selected plugin and keeps command IDs out of the RPC method", async () => {
     features.pluginManagement = true;
-    const catalog = await listReads("build", { daemonTarget });
-    expect(catalog.data).toEqual({ serverId: "srv", pluginId: "build", reads: [descriptor] });
+    const catalog = await listCommands("build", { daemonTarget });
+    expect(catalog.data).toEqual({
+      serverId: "srv",
+      pluginId: "build",
+      commands: [{ ...descriptor, effect: "read" }],
+    });
     expect(render(catalog)).toContain("builds.v1");
-    const result = await runRead("build", descriptor.id, { daemonTarget, serverId: "srv" });
+    const result = await runCommand("build", descriptor.id, { daemonTarget, serverId: "srv" });
     expect(JSON.parse(render(result, { format: "json" }))).toEqual({
       serverId: "srv",
       pluginId: "build",
@@ -142,12 +146,12 @@ describe("plugin management commands", () => {
   it("rejects a different host before discovery and undeclared IDs before dispatch", async () => {
     features.pluginManagement = true;
     await expect(
-      runRead("build", descriptor.id, { daemonTarget, serverId: "other" }),
+      runCommand("build", descriptor.id, { daemonTarget, serverId: "other" }),
     ).rejects.toThrow("Host changed");
     expect(invokePluginRpc).not.toHaveBeenCalled();
-    await expect(runRead("build", "delete.v1", { daemonTarget, serverId: "srv" })).rejects.toThrow(
-      "unavailable",
-    );
+    await expect(
+      runCommand("build", "delete.v1", { daemonTarget, serverId: "srv" }),
+    ).rejects.toThrow("unavailable");
     expect(invokePluginRpc).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(2);
   });
@@ -161,33 +165,51 @@ describe("plugin management commands", () => {
       Array(33).fill(descriptor),
     ]) {
       invokePluginRpc.mockResolvedValueOnce({ reads });
-      await expect(listReads("build", { daemonTarget })).rejects.toThrow("Invalid plugin read");
+      await expect(listCommands("build", { daemonTarget })).rejects.toThrow(
+        "Invalid plugin command",
+      );
     }
+  });
+
+  it("refuses non-read effects and rechecks registration before dispatch", async () => {
+    features.pluginManagement = true;
+    invokePluginRpc.mockResolvedValueOnce({ reads: [{ ...descriptor, effect: "read" }] });
+    const catalog = await listCommands("build", { daemonTarget });
+    expect(render(catalog)).toContain("[read]");
+    for (const effect of ["write", "unknown", null]) {
+      invokePluginRpc.mockResolvedValueOnce({ reads: [{ ...descriptor, effect }] });
+      await expect(
+        runCommand("build", descriptor.id, { daemonTarget, serverId: "srv" }),
+      ).rejects.toThrow("Invalid plugin command");
+    }
+    expect(invokePluginRpc.mock.calls.every(([, method]) => method === "reads.describe.v1")).toBe(
+      true,
+    );
   });
 
   it("rejects substituted or oversized responses and hides plugin error text", async () => {
     features.pluginManagement = true;
-    const read = () => runRead("build", descriptor.id, { daemonTarget, serverId: "srv" });
+    const read = () => runCommand("build", descriptor.id, { daemonTarget, serverId: "srv" });
     for (const result of [
       { id: "other.v1", data: {} },
       { id: descriptor.id, data: { huge: "a".repeat(524288) } },
     ]) {
       invokePluginRpc.mockResolvedValueOnce({ reads: [descriptor] }).mockResolvedValueOnce(result);
-      await expect(read()).rejects.toThrow("Invalid plugin read response");
+      await expect(read()).rejects.toThrow("Invalid plugin command response");
     }
     invokePluginRpc
       .mockResolvedValueOnce({ reads: [descriptor] })
       .mockRejectedValueOnce(new Error("private"));
-    await expect(read()).rejects.toThrow(/^Plugin read failed\. Check your access and input\.$/);
+    await expect(read()).rejects.toThrow(/^Plugin command failed\. Check your access and input\.$/);
   });
 
   it("accepts chunked input and rejects malformed or oversized stdin", async () => {
     async function* source(...chunks: string[]) {
       for (const chunk of chunks) yield Buffer.from(chunk);
     }
-    await expect(readPluginInput(source('{"limit":', "3}"))).resolves.toEqual({ limit: 3 });
-    await expect(readPluginInput(source("{"))).rejects.toThrow("Expected JSON");
-    await expect(readPluginInput(source("é".repeat(8193)))).rejects.toThrow("16 KiB");
+    await expect(readCommandInput(source('{"limit":', "3}"))).resolves.toEqual({ limit: 3 });
+    await expect(readCommandInput(source("{"))).rejects.toThrow("Expected JSON");
+    await expect(readCommandInput(source("é".repeat(8193)))).rejects.toThrow("16 KiB");
   });
 
   it("requires host support before attempting a management RPC", async () => {

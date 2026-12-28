@@ -3,7 +3,8 @@ import path from "node:path";
 import { isBuiltin } from "node:module";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import * as server from "./server/index.js";
 
 const sourceDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -116,10 +117,84 @@ describe("plugin SDK import boundaries", () => {
     expect(Object.keys(server).sort()).toEqual([
       "AuthenticationError",
       "defineAgentTool",
+      "definePluginCommand",
       "execCommand",
+      "registerPluginCommands",
       "spawnProcess",
       "terminateProcess",
     ]);
+  });
+
+  it("infers plugin command inputs and exposes the caller to the handler", () => {
+    expect(
+      typeErrors(`
+      import { definePluginCommand, registerPluginCommands, type PluginServerContext } from "@getpaseo/plugin/server";
+      import { z } from "zod";
+      declare const server: PluginServerContext;
+      const status = definePluginCommand({
+        id: "status.v1",
+        description: "Check status",
+        effect: "read",
+        input: z.strictObject({ branch: z.string() }),
+        output: z.strictObject({ label: z.string() }),
+        execute({ branch }, context) {
+          return { label: context.account.id + branch.toUpperCase() };
+        },
+      });
+      registerPluginCommands(server, { permissions: "workspace.read", commands: [status] });
+    `),
+    ).toEqual([]);
+  });
+
+  it("registers two caller-scoped methods and validates commands before invoking the handler", async () => {
+    const handle = vi.fn();
+    const context = { account: { id: "reader" } };
+    const execute = vi.fn(
+      ({ branch }: { branch: string }, caller: server.PluginHandlerContext) => ({
+        label: caller.account.id + "/" + branch,
+        internal: "private",
+      }),
+    );
+    const command = server.definePluginCommand({
+      id: "status.v1",
+      description: "Status",
+      effect: "read",
+      input: z.strictObject({ branch: z.string() }),
+      output: z.object({ label: z.string() }),
+      execute,
+    });
+    expect(() =>
+      server.registerPluginCommands({ handle }, { commands: [command, command] }),
+    ).toThrow("Duplicate");
+    expect(handle).not.toHaveBeenCalled();
+    server.registerPluginCommands(
+      { handle },
+      { commands: [command], permissions: "workspace.read" },
+    );
+    expect(handle.mock.calls.map(([rpc]) => [rpc.name, rpc.permissions])).toEqual([
+      ["reads.describe.v1", "workspace.read"],
+      ["reads.query.v1", "workspace.read"],
+    ]);
+    const [, describeCommands] = handle.mock.calls[0]!;
+    const [, run] = handle.mock.calls[1]!;
+    expect(describeCommands({})).toMatchObject({
+      reads: [
+        {
+          id: "status.v1",
+          effect: "read",
+          inputSchema: { type: "object" },
+          outputSchema: { type: "object" },
+        },
+      ],
+    });
+    await expect(run({ id: "delete.v1", input: {} }, context)).rejects.toThrow("Unknown");
+    await expect(run({ id: "status.v1", input: { extra: true } }, context)).rejects.toThrow();
+    expect(execute).not.toHaveBeenCalled();
+    await expect(run({ id: "status.v1", input: { branch: "main" } }, context)).resolves.toEqual({
+      id: "status.v1",
+      data: { label: "reader/main" },
+    });
+    expect(execute).toHaveBeenCalledWith({ branch: "main" }, context);
   });
 
   it("does not export DEFAULT_PLUGIN_RPC_PERMISSIONS from the public root", async () => {

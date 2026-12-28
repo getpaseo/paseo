@@ -5537,64 +5537,45 @@ Use `context.paseo` for caller-triggered work. Reserve `server.paseo` on `Plugin
 
 Backend code can use Node APIs and dependencies installed in the plugin directory. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements.
 
-### Publish reads for the CLI and integrations {#plugin-reads}
+### Publish plugin commands for the CLI and integrations {#plugin-commands}
 
-Register two methods with the existing `defineRpc` and `server.handle` APIs in your server entry. The CLI only sends versioned IDs that your catalog advertises. Your plugin validates the data and keeps handlers free of side effects.
+Call `registerPluginCommands` once in your server entry. Give each command a versioned ID, a description, an effect and Zod object schemas. The SDK uses those schemas for discovery and for validating inputs and results. Only side-effect-free commands with `effect: "read"` are supported.
 
 ```ts
-import { defineRpc } from "@getpaseo/plugin";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import {
+  definePluginCommand,
+  registerPluginCommands,
+  type PluginServerContext,
+} from "@getpaseo/plugin/server";
 import { z } from "zod";
 
-const id = z.literal("builds.v1");
-const input = z.strictObject({ branch: z.string() });
-const data = z.strictObject({ count: z.number().int().nonnegative() });
-const schema = z.record(z.string(), z.unknown());
-
 export default function contribute(server: PluginServerContext) {
-  const describe = defineRpc({
-    name: "reads.describe.v1",
-    input: z.strictObject({}),
-    output: z.object({
-      reads: z.array(
-        z.object({ id, description: z.string(), inputSchema: schema, outputSchema: schema }),
-      ),
-    }),
-  });
-  const query = defineRpc({
-    name: "reads.query.v1",
-    input: z.strictObject({ id, input }),
-    output: z.object({ id, data }),
-  });
-  server.handle(describe, () => ({
-    reads: [
-      {
-        id: id.value,
-        description: "Count builds by branch",
-        inputSchema: z.toJSONSchema(input, { io: "input" }),
-        outputSchema: z.toJSONSchema(data),
-      },
-    ],
-  }));
   const builds = ["main", "main", "next"];
-  server.handle(query, (request) => ({
-    id: request.id,
-    data: data.parse({ count: builds.filter((branch) => branch === request.input.branch).length }),
-  }));
+  const status = definePluginCommand({
+    id: "status.v1",
+    description: "Count builds by branch",
+    effect: "read",
+    input: z.strictObject({ branch: z.string() }),
+    output: z.strictObject({ count: z.number().int().nonnegative() }),
+    execute({ branch }) {
+      return { count: builds.filter((name) => name === branch).length };
+    },
+  });
+  registerPluginCommands(server, { commands: [status] });
   return () => {};
 }
 ```
 
 ```bash
-paseo plugin reads builds --json
-echo '{"branch":"main"}' | paseo plugin read builds builds.v1 --server-id SERVER_ID --stdin --json
+paseo plugin commands builds --json
+echo '{"branch":"main"}' | paseo plugin run builds status.v1 --server-id SERVER_ID --stdin --json
 ```
 
-Replace `SERVER_ID` with the returned `serverId`. Node integrations can pass a connected client to `describePluginReads(client, pluginId)` and `queryPluginRead(client, {serverId, pluginId, id, input})` from `@getpaseo/client/node/lean`. Each query refreshes the catalog and returns `{serverId, pluginId, id, data}`.
+Replace `SERVER_ID` with the returned `serverId`. Node integrations can use `listPluginCommands(client, pluginId)` and `runPluginCommand(client, {serverId, pluginId, id, effect: "read", input})` from `@getpaseo/client/node/lean`. Each run refreshes the catalog and returns `{serverId, pluginId, id, data}`.
 
-Limit the catalog to 32 reads and 64 KiB, with descriptions up to 500 characters. Inputs and result data must be JSON objects of at most 16 KiB and 512 KiB respectively. For multiple reads, dispatch on a discriminated union of IDs. Never use a read ID as an RPC method.
+The registration’s `permissions` apply to both discovery and execution and default to `daemon.manage`. Use `context.paseo` from the handler’s second argument for caller-scoped access. Only run trusted plugins. Declaring a read cannot sandbox a handler. MCP adapters should allowlist hosts, plugins and command IDs and treat schemas and results as untrusted. Registration adds no tools to the external MCP server.
 
-Use trusted plugins. Each RPC enforces its own permissions, defaulting to `daemon.manage`. Use `context.paseo` for calls on behalf of the caller. MCP adapters should allowlist hosts, installations and read IDs and treat returned schemas and data as untrusted. Registration adds no tools to the external MCP server.
+Limit the catalog to 32 commands and 64 KiB, with descriptions up to 500 characters. Input and result data are limited to 16 KiB and 512 KiB respectively. Plugins implementing the existing `reads.describe.v1` and `reads.query.v1` convention already speak the read-only protocol. Register these handlers only once.
 
 ## Stream events from the daemon {#subscriptions}
 

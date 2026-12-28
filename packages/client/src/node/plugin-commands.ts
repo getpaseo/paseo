@@ -1,10 +1,11 @@
 import type { DaemonClientCore } from "../daemon-client-core.js";
 
-type ReadClient = Pick<DaemonClientCore, "getLastServerInfoMessage" | "invokePluginRpc">;
+type CommandClient = Pick<DaemonClientCore, "getLastServerInfoMessage" | "invokePluginRpc">;
 type JsonObject = Record<string, unknown>;
 
-export interface PluginReadDescriptor {
+export interface PluginCommandDescriptor {
   id: string;
+  effect: "read";
   description: string;
   inputSchema: JsonObject;
   outputSchema: JsonObject;
@@ -23,17 +24,18 @@ function bounded(value: unknown, bytes: number): value is JsonObject {
   return isObject(value) && Buffer.byteLength(JSON.stringify(value)) <= bytes;
 }
 
-function identity(client: ReadClient): string {
+function identity(client: CommandClient): string {
   const id = client.getLastServerInfoMessage()?.serverId;
   if (typeof id !== "string" || !id.trim()) throw new Error("Missing host identity");
   return id;
 }
 
 /** Query only the selected installation, without enumerating other plugins. */
-export async function describePluginReads(client: ReadClient, pluginId: string) {
+export async function listPluginCommands(client: CommandClient, pluginId: string) {
   const serverId = identity(client);
+  // The read catalog predates explicit effect annotations. Only this RPC implies read access.
   const result = await client.invokePluginRpc(pluginId, "reads.describe.v1", {}).catch(() => {
-    throw new Error("Plugin read catalog unavailable. Check the installation and your access.");
+    throw new Error("Plugin command catalog unavailable. Check the installation and your access.");
   });
   if (
     identity(client) !== serverId ||
@@ -41,16 +43,17 @@ export async function describePluginReads(client: ReadClient, pluginId: string) 
     !Array.isArray(result.reads) ||
     result.reads.length > 32
   ) {
-    throw new Error("Invalid plugin read catalog");
+    throw new Error("Invalid plugin command catalog");
   }
-  const reads: PluginReadDescriptor[] = [];
+  const commands: PluginCommandDescriptor[] = [];
   for (const entry of result.reads) {
-    if (!isObject(entry)) throw new Error("Invalid plugin read descriptor");
+    if (!isObject(entry)) throw new Error("Invalid plugin command descriptor");
     const { id, description, inputSchema, outputSchema } = entry;
     if (
+      (entry.effect !== undefined && entry.effect !== "read") ||
       typeof id !== "string" ||
       !/^[a-z][a-z0-9_.-]{0,95}\.v[1-9]\d{0,3}$/.test(id) ||
-      reads.some((read) => read.id === id) ||
+      commands.some((read) => read.id === id) ||
       typeof description !== "string" ||
       description.length > 500 ||
       !isObject(inputSchema) ||
@@ -58,35 +61,41 @@ export async function describePluginReads(client: ReadClient, pluginId: string) 
       !isObject(outputSchema) ||
       outputSchema.type !== "object"
     ) {
-      throw new Error("Invalid plugin read descriptor");
+      throw new Error("Invalid plugin command descriptor");
     }
-    reads.push({ id, description, inputSchema, outputSchema });
+    commands.push({ id, effect: "read", description, inputSchema, outputSchema });
   }
-  return { serverId, pluginId, reads };
+  return { serverId, pluginId, commands };
 }
 
 /** Refresh on each call. A reload can remove reads or replace the installation. */
-export async function queryPluginRead(
-  client: ReadClient,
+export async function runPluginCommand(
+  client: CommandClient,
   request: {
     serverId: string;
     pluginId: string;
     id: string;
+    effect: "read";
     input?: unknown;
   },
 ) {
   const { serverId, pluginId, id, input = {} } = request;
-  if (identity(client) !== serverId) throw new Error("Host changed. Discover reads again.");
+  if (request.effect !== "read") throw new Error("Only read-only plugin commands are supported");
+  if (identity(client) !== serverId) throw new Error("Host changed. Discover commands again.");
   if (!bounded(input, 16384)) throw new Error("Expected a JSON object of at most 16 KiB");
-  const catalog = await describePluginReads(client, pluginId);
-  if (catalog.serverId !== serverId || !catalog.reads.some((read) => read.id === id)) {
-    throw new Error("Read unavailable. Discover reads again.");
+  const catalog = await listPluginCommands(client, pluginId);
+  if (
+    catalog.serverId !== serverId ||
+    !catalog.commands.some((command) => command.id === id && command.effect === request.effect)
+  ) {
+    throw new Error("Command unavailable. Discover commands again.");
   }
-  // The read ID is data. Never dispatch an RPC by its name.
+  // V1 uses the fixed read RPC even if a plugin reloads between discovery and dispatch.
+  // An effectful command must never share this entry point.
   const result = await client
     .invokePluginRpc(pluginId, "reads.query.v1", { id, input })
     .catch(() => {
-      throw new Error("Plugin read failed. Check your access and input.");
+      throw new Error("Plugin command failed. Check your access and input.");
     });
   if (
     identity(client) !== serverId ||
@@ -94,7 +103,7 @@ export async function queryPluginRead(
     result.id !== id ||
     !bounded(result.data, 524288)
   ) {
-    throw new Error("Invalid plugin read response");
+    throw new Error("Invalid plugin command response");
   }
   return { serverId, pluginId, id, data: result.data };
 }

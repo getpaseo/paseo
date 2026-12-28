@@ -1,15 +1,15 @@
 import type { Command } from "commander";
-import { describePluginReads, queryPluginRead } from "@getpaseo/client/node/lean";
+import { listPluginCommands, runPluginCommand } from "@getpaseo/client/node/lean";
 import { withOutput, type CommandOptions, type SingleResult } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { withPluginManagementClient } from "./shared.js";
 
-export async function readPluginInput(source: AsyncIterable<Buffer>): Promise<unknown> {
+export async function readCommandInput(source: AsyncIterable<Buffer>): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of source) {
     size += chunk.length;
-    if (size > 16384) throw new Error("Plugin read input exceeds 16 KiB");
+    if (size > 16384) throw new Error("Plugin command input exceeds 16 KiB");
     chunks.push(chunk);
   }
   try {
@@ -19,15 +19,15 @@ export async function readPluginInput(source: AsyncIterable<Buffer>): Promise<un
   }
 }
 
-type Catalog = Awaited<ReturnType<typeof describePluginReads>>;
-type Answer = Awaited<ReturnType<typeof queryPluginRead>>;
+type Catalog = Awaited<ReturnType<typeof listPluginCommands>>;
+type Answer = Awaited<ReturnType<typeof runPluginCommand>>;
 
-export async function listReads(
+export async function listCommands(
   pluginId: string,
   options: CommandOptions,
 ): Promise<SingleResult<Catalog>> {
   const data = await withPluginManagementClient(options.daemonTarget, (client) =>
-    describePluginReads(client, pluginId),
+    listPluginCommands(client, pluginId),
   );
   return {
     type: "single",
@@ -38,23 +38,29 @@ export async function listReads(
       renderHuman: () =>
         [
           `Server ${JSON.stringify(data.serverId)}`,
-          ...data.reads.map((read) => `${read.id}  ${JSON.stringify(read.description)}`),
-          data.reads.length ? "Use --json for input and output schemas." : "No reads registered.",
+          ...data.commands.map(
+            (command) =>
+              `${command.id}  [${command.effect}]  ${JSON.stringify(command.description)}`,
+          ),
+          data.commands.length
+            ? "Use --json for input and output schemas."
+            : "No commands registered.",
         ].join("\n"),
     },
   };
 }
 
-export async function runRead(
+export async function runCommand(
   pluginId: string,
   id: string,
   options: CommandOptions,
 ): Promise<SingleResult<Answer>> {
-  if (typeof options.serverId !== "string") throw new Error("Pass --server-id from plugin reads");
+  if (typeof options.serverId !== "string")
+    throw new Error("Pass --server-id from plugin commands");
   const serverId = options.serverId;
-  const input = options.stdin ? await readPluginInput(process.stdin) : {};
+  const input = options.stdin ? await readCommandInput(process.stdin) : {};
   const data = await withPluginManagementClient(options.daemonTarget, (client) =>
-    queryPluginRead(client, { serverId, pluginId, id, input }),
+    runPluginCommand(client, { serverId, pluginId, id, effect: "read", input }),
   );
   return {
     type: "single",
@@ -67,20 +73,20 @@ export async function runRead(
   };
 }
 
-export function addPluginReads(plugin: Command) {
+export function addPluginCommands(plugin: Command) {
   addJsonAndDaemonHostOptions(
     plugin
-      .command("reads")
-      .description("Discover reads published by a trusted plugin")
+      .command("commands")
+      .description("List read-only commands published by a trusted plugin")
       .argument("<plugin>"),
-  ).action(withOutput<Catalog, [string]>(listReads));
+  ).action(withOutput<Catalog, [string]>(listCommands));
   addJsonAndDaemonHostOptions(
     plugin
-      .command("read")
-      .description("Query a published read on the host where it was discovered")
+      .command("run")
+      .description("Run a published read-only command on the host where it was discovered")
       .argument("<plugin>")
-      .argument("<read-id>")
-      .requiredOption("--server-id <id>", "Server ID from plugin reads")
+      .argument("<command-id>")
+      .requiredOption("--server-id <id>", "Server ID from plugin commands")
       .option("--stdin", "Read a JSON object from stdin (default: {})"),
-  ).action(withOutput<Answer, [string, string]>(runRead));
+  ).action(withOutput<Answer, [string, string]>(runCommand));
 }
