@@ -6939,6 +6939,72 @@ test("requests directory suggestions via RPC", async () => {
   });
 });
 
+describe("checkout operations that wait on Git, hooks, or a credential prompt", () => {
+  async function connectClient() {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: { checkoutRemoteOps: true } });
+    await connected;
+    return { client, mock };
+  }
+
+  const operations: Record<string, (client: DaemonClient) => Promise<unknown>> = {
+    checkout_commit: (client) => client.checkoutCommit("/repo", { message: "Update" }),
+    checkout_merge: (client) => client.checkoutMerge("/repo", {}),
+    checkout_merge_from_base: (client) => client.checkoutMergeFromBase("/repo", {}),
+    checkout_pull: (client) => client.checkoutPull("/repo"),
+    checkout_push: (client) => client.checkoutPush("/repo"),
+    checkout_pr_create: (client) => client.checkoutPrCreate("/repo", {}),
+    "checkout.fetch": (client) => client.checkoutFetch("/repo"),
+    "checkout.sync": (client) => client.checkoutSync("/repo"),
+  };
+
+  test.each(Object.entries(operations))("%s waits five minutes", async (name, run) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { client, mock } = await connectClient();
+      let error: unknown = null;
+      const settled = run(client).catch((caught: unknown) => {
+        error = caught;
+      });
+      expect(parseSentFrame(mock.sent[0]).type).toMatch(new RegExp(`^${name}[_.]request$`));
+
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(error).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      await settled;
+      expect(String(error)).toContain("after 300000ms");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("asks for a rebase or a force push only when told to", async () => {
+    const { client, mock } = await connectClient();
+    const requests = [
+      client.checkoutPull("/repo", "pull-1"),
+      client.checkoutPull("/repo", undefined, { rebase: true }),
+      client.checkoutPush("/repo", "push-1"),
+      client.checkoutPush("/repo", undefined, { forceWithLease: true }),
+    ];
+    for (const request of requests) request.catch(() => {});
+
+    const [pull, rebase, push, force] = mock.sent.map((frame) => parseSentFrame(frame));
+    expect(pull).toEqual({ type: "checkout_pull_request", cwd: "/repo", requestId: "pull-1" });
+    expect(rebase).toMatchObject({ type: "checkout_pull_request", rebase: true });
+    expect(push).toEqual({ type: "checkout_push_request", cwd: "/repo", requestId: "push-1" });
+    expect(force).toMatchObject({ type: "checkout_push_request", forceWithLease: true });
+  });
+});
+
 test("requests checkout merge from base via RPC", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -13887,6 +13953,16 @@ const gatedCalls: Record<string, GatedCall> = {
     call: (c) => c.fetchAgentHistory({ filter: { includeBackground: true } }),
   },
   unarchiveAgent: { call: (c) => c.unarchiveAgent("a"), feature: "unarchiveAgent" },
+  checkoutFetch: { call: (c) => c.checkoutFetch("/repo"), feature: "checkoutRemoteOps" },
+  checkoutSync: { call: (c) => c.checkoutSync("/repo"), feature: "checkoutRemoteOps" },
+  "checkoutPull with rebase": {
+    call: (c) => c.checkoutPull("/repo", undefined, { rebase: true }),
+    feature: "checkoutRemoteOps",
+  },
+  "checkoutPush with a lease": {
+    call: (c) => c.checkoutPush("/repo", undefined, { forceWithLease: true }),
+    feature: "checkoutRemoteOps",
+  },
   setAgentMetadata: { call: (c) => c.setAgentMetadata("a", {}) },
   setWorkspaceMetadata: { call: (c) => c.setWorkspaceMetadata("w", {}) },
   "resumeAgent with a tool policy": {

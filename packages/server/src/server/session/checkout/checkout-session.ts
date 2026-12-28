@@ -23,7 +23,7 @@ import type {
   CheckoutDiffSubscription,
   CheckoutDiffSubscriptionRequest,
 } from "../../checkout-diff-manager.js";
-import { toCheckoutError } from "../../checkout-git-utils.js";
+import { toCheckoutError, type CheckoutErrorPayload } from "../../checkout-git-utils.js";
 import {
   buildCheckoutPrStatusPayloadFromSnapshot,
   buildCheckoutStatusPayloadFromSnapshot,
@@ -42,6 +42,7 @@ import type {
   SearchResult,
 } from "../../../services/forge-service.js";
 import {
+  type GitOperationSummary,
   NotGitRepoError,
   commitChanges,
   createPullRequest,
@@ -842,11 +843,7 @@ export class CheckoutSession {
         message,
         addAll: msg.addAll ?? true,
       };
-      if (context) {
-        await commitChanges(cwd, commitOptions, context);
-      } else {
-        await commitChanges(cwd, commitOptions);
-      }
+      const { output } = await commitChanges(cwd, commitOptions, context);
       await this.gitMutation.notifyGitMutation(cwd, "commit-changes");
       await this.scheduleDiffRefresh(cwd);
 
@@ -855,6 +852,7 @@ export class CheckoutSession {
         payload: {
           cwd,
           success: true,
+          ...(output ? { output } : {}),
           error: null,
           requestId,
         },
@@ -988,11 +986,7 @@ export class CheckoutSession {
     try {
       await this.ensureCheckoutGitRepository(cwd);
       const context = await this.checkoutContextForCwd(cwd);
-      if (context) {
-        await pullCurrentBranch(cwd, undefined, context);
-      } else {
-        await pullCurrentBranch(cwd);
-      }
+      const { output } = await pullCurrentBranch(cwd, { rebase: msg.rebase }, context);
       await this.gitMutation.notifyGitMutation(cwd, "pull", { invalidateForge: true });
       await this.scheduleDiffRefresh(cwd);
 
@@ -1001,6 +995,7 @@ export class CheckoutSession {
         payload: {
           cwd,
           success: true,
+          ...(output ? { output } : {}),
           error: null,
           requestId,
         },
@@ -1025,16 +1020,18 @@ export class CheckoutSession {
 
     try {
       await this.ensureCheckoutGitRepository(cwd);
-      await pushCurrentBranch(cwd, undefined, {
-        paseoHome: this.paseoHome,
-        worktreesRoot: this.worktreesRoot,
-      });
+      const { output } = await pushCurrentBranch(
+        cwd,
+        { forceWithLease: msg.forceWithLease },
+        { paseoHome: this.paseoHome, worktreesRoot: this.worktreesRoot },
+      );
       await this.gitMutation.notifyGitMutation(cwd, "push", { invalidateForge: true });
       this.host.emit({
         type: "checkout_push_response",
         payload: {
           cwd,
           success: true,
+          ...(output ? { output } : {}),
           error: null,
           requestId,
         },
@@ -1049,6 +1046,45 @@ export class CheckoutSession {
           requestId,
         },
       });
+    }
+  }
+
+  async handleCheckoutFetchRequest(
+    msg: Extract<SessionInboundMessage, { type: "checkout.fetch.request" }>,
+  ): Promise<void> {
+    const { cwd, requestId } = msg;
+    const result = await this.runRemoteOperation(cwd, "fetch", () =>
+      this.workspaceGitService.fetchRemotes(cwd),
+    );
+    this.host.emit({ type: "checkout.fetch.response", payload: { cwd, ...result, requestId } });
+  }
+
+  async handleCheckoutSyncRequest(
+    msg: Extract<SessionInboundMessage, { type: "checkout.sync.request" }>,
+  ): Promise<void> {
+    const { cwd, requestId } = msg;
+    const result = await this.runRemoteOperation(cwd, "sync", () =>
+      this.workspaceGitService.syncCurrentBranch(cwd),
+    );
+    this.host.emit({ type: "checkout.sync.response", payload: { cwd, ...result, requestId } });
+  }
+
+  private async runRemoteOperation(
+    cwd: string,
+    reason: "fetch" | "sync",
+    operation: () => Promise<GitOperationSummary>,
+  ): Promise<
+    | (GitOperationSummary & { success: true; error: null })
+    | { success: false; error: CheckoutErrorPayload }
+  > {
+    try {
+      await this.ensureCheckoutGitRepository(cwd);
+      const done = await operation();
+      await this.gitMutation.notifyGitMutation(cwd, reason, { invalidateForge: true });
+      await this.scheduleDiffRefresh(cwd);
+      return { success: true, ...done, error: null };
+    } catch (error) {
+      return { success: false, error: toCheckoutError(error) };
     }
   }
 

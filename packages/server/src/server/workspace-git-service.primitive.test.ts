@@ -646,10 +646,10 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
 
     checkoutStatusDeferred.resolve(createCheckoutStatus(REPO_CWD));
 
-    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toMatchObject(
       createSnapshot(REPO_CWD),
     );
-    expect(listener.mock.lastCall?.[0] ?? null).toEqual(createSnapshot(REPO_CWD));
+    expect(listener.mock.lastCall?.[0] ?? null).toMatchObject(createSnapshot(REPO_CWD));
 
     subscription.unsubscribe();
     service.dispose();

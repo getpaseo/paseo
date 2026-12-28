@@ -3125,7 +3125,7 @@ diff --git a/file.txt b/file.txt
     agentResponseMocks.generateStructuredAgentResponseWithFallback.mockResolvedValue({
       message: "Update file",
     });
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
     const session = createSessionForTest({ workspaceGitService });
 
     await session.handleMessage({
@@ -3150,7 +3150,7 @@ diff --git a/file.txt b/file.txt
     };
     const session = createSessionForTest({ checkoutDiffManager, workspaceGitService, messages });
 
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
 
     await session.handleMessage({
       type: "checkout_commit_request",
@@ -3160,10 +3160,11 @@ diff --git a/file.txt b/file.txt
       requestId: "request-commit",
     });
 
-    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith("/tmp/request-worktree", {
-      message: "Ship it",
-      addAll: true,
-    });
+    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { message: "Ship it", addAll: true },
+      undefined,
+    );
     expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledTimes(1);
     expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
@@ -3204,7 +3205,7 @@ diff --git a/file.txt b/file.txt
     agentResponseMocks.generateStructuredAgentResponseWithFallback.mockResolvedValue({
       message: "Update file",
     });
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
     const session = createSessionForTest({ workspaceGitService, messages });
 
     await session.handleMessage({
@@ -3229,10 +3230,11 @@ diff --git a/file.txt b/file.txt
         }),
       }),
     );
-    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith("/tmp/request-worktree", {
-      message: "Update file",
-      addAll: true,
-    });
+    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { message: "Update file", addAll: true },
+      undefined,
+    );
     expect(messages).toContainEqual({
       type: "checkout_commit_response",
       payload: {
@@ -3309,7 +3311,7 @@ diff --git a/file.txt b/file.txt
     agentResponseMocks.generateStructuredAgentResponseWithFallback.mockRejectedValue(
       new StructuredAgentFallbackError([]),
     );
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
     const session = createSessionForTest({ workspaceGitService, messages });
 
     await session.handleMessage({
@@ -3320,10 +3322,11 @@ diff --git a/file.txt b/file.txt
       requestId: "request-generated-commit-fallback",
     });
 
-    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith("/tmp/request-worktree", {
-      message: "Update files",
-      addAll: true,
-    });
+    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { message: "Update files", addAll: true },
+      undefined,
+    );
     expect(messages).toContainEqual({
       type: "checkout_commit_response",
       payload: {
@@ -4355,7 +4358,7 @@ describe("session checkout pull and push handling", () => {
     const github = { invalidate: vi.fn() };
     const workspaceGitService = { getSnapshot: vi.fn().mockResolvedValue({}) };
     const session = createSessionForTest({ github, workspaceGitService, messages });
-    checkoutGitMocks.pullCurrentBranch.mockResolvedValue(undefined);
+    checkoutGitMocks.pullCurrentBranch.mockResolvedValue({ output: "Fast-forward" });
 
     await session.handleMessage({
       type: "checkout_pull_request",
@@ -4363,7 +4366,11 @@ describe("session checkout pull and push handling", () => {
       requestId: "request-pull",
     });
 
-    expect(checkoutGitMocks.pullCurrentBranch).toHaveBeenCalledWith("/tmp/request-worktree");
+    expect(checkoutGitMocks.pullCurrentBranch).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { rebase: undefined },
+      undefined,
+    );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
       includeForge: true,
@@ -4375,6 +4382,7 @@ describe("session checkout pull and push handling", () => {
       payload: {
         cwd: "/tmp/request-worktree",
         success: true,
+        output: "Fast-forward",
         error: null,
         requestId: "request-pull",
       },
@@ -4386,7 +4394,7 @@ describe("session checkout pull and push handling", () => {
     const github = { invalidate: vi.fn() };
     const workspaceGitService = { getSnapshot: vi.fn().mockResolvedValue({}) };
     const session = createSessionForTest({ github, workspaceGitService, messages });
-    checkoutGitMocks.pushCurrentBranch.mockResolvedValue(undefined);
+    checkoutGitMocks.pushCurrentBranch.mockResolvedValue({ output: "main -> main" });
 
     await session.handleMessage({
       type: "checkout_push_request",
@@ -4396,7 +4404,7 @@ describe("session checkout pull and push handling", () => {
 
     expect(checkoutGitMocks.pushCurrentBranch).toHaveBeenCalledWith(
       "/tmp/request-worktree",
-      undefined,
+      { forceWithLease: undefined },
       { paseoHome: "/tmp/paseo-home", worktreesRoot: undefined },
     );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
@@ -4410,6 +4418,7 @@ describe("session checkout pull and push handling", () => {
       payload: {
         cwd: "/tmp/request-worktree",
         success: true,
+        output: "main -> main",
         error: null,
         requestId: "request-push",
       },
@@ -4520,6 +4529,7 @@ describe("session checkout status handling", () => {
         mainRepoRoot: null,
         currentBranch: "feature/service",
         isDirty: true,
+        headShortSha: null,
         baseRef: "main",
         aheadBehind: { ahead: 2, behind: 1 },
         aheadOfOrigin: 2,

@@ -46,8 +46,13 @@ export function isSameRemoteFetchPlan(a: RemoteFetchPlan | null, b: RemoteFetchP
 }
 
 type RemoteTrouble =
-  | { kind: "paused-auth" }
-  | { kind: "backoff"; consecutiveErrors: number; waitMs: number };
+  | { kind: "paused-auth"; error: unknown }
+  | { kind: "backoff"; error: unknown; consecutiveErrors: number; waitMs: number };
+
+/** Whether fetching works, and the error to show when it does not. */
+export type RemoteFetchHealth =
+  | { status: "idle"; error: null }
+  | { status: "paused-auth" | "error"; error: unknown };
 
 export type RemoteFetchSetback =
   | { kind: "paused-auth"; remote: string; error: unknown }
@@ -93,17 +98,35 @@ export class RemoteFetchSchedule {
       }
       const { error } = failure;
       if (isGitFetchAuthError(error)) {
-        this.troubled.set(remote, { kind: "paused-auth" });
+        this.troubled.set(remote, { kind: "paused-auth", error });
         setbacks.push({ kind: "paused-auth", remote, error });
         continue;
       }
       const previous = this.troubled.get(remote);
       const attempt = previous?.kind === "backoff" ? previous.consecutiveErrors + 1 : 1;
       const retryInMs = this.options.retryDelayMs(attempt);
-      this.troubled.set(remote, { kind: "backoff", consecutiveErrors: attempt, waitMs: retryInMs });
+      this.troubled.set(remote, {
+        kind: "backoff",
+        error,
+        consecutiveErrors: attempt,
+        waitMs: retryInMs,
+      });
       setbacks.push({ kind: "backoff", remote, error, attempt, retryInMs });
     }
     return setbacks;
+  }
+
+  /** A remote waiting for credentials comes first, since only a person can fix it. */
+  health(remotes: readonly string[]): RemoteFetchHealth {
+    const troubles = remotes.flatMap((remote) => this.troubled.get(remote) ?? []);
+    const paused = troubles.find((trouble) => trouble.kind === "paused-auth");
+    if (paused) {
+      return { status: "paused-auth", error: paused.error };
+    }
+    if (troubles.length > 0) {
+      return { status: "error", error: troubles[0].error };
+    }
+    return { status: "idle", error: null };
   }
 
   /** How long until a remote is due again, or null when every remote is paused. */

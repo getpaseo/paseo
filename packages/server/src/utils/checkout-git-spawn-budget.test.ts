@@ -321,7 +321,11 @@ describe("Checkout Git spawn budgets", () => {
     startGitCommandMetrics();
     const trackedOnly = await getCheckoutWorktreeState(repoDir, { paseoHome, facts });
     const trackedMetrics = stopGitCommandMetrics();
-    expect(trackedOnly).toEqual({ isDirty: true, diffStat: { additions: 1, deletions: 1 } });
+    expect(trackedOnly).toEqual({
+      isDirty: true,
+      conflictedCount: 0,
+      diffStat: { additions: 1, deletions: 1 },
+    });
     expect(trackedMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(0);
     expect(trackedMetrics.commands.length).toBeLessThanOrEqual(3);
 
@@ -329,7 +333,11 @@ describe("Checkout Git spawn budgets", () => {
     startGitCommandMetrics();
     const withUntracked = await getCheckoutWorktreeState(repoDir, { paseoHome, facts });
     const untrackedMetrics = stopGitCommandMetrics();
-    expect(withUntracked).toEqual({ isDirty: true, diffStat: { additions: 3, deletions: 1 } });
+    expect(withUntracked).toEqual({
+      isDirty: true,
+      conflictedCount: 0,
+      diffStat: { additions: 3, deletions: 1 },
+    });
     expect(untrackedMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(1);
     expect(untrackedMetrics.commands.length).toBeLessThanOrEqual(4);
   });
@@ -1030,7 +1038,11 @@ describe("Checkout Git spawn budgets", () => {
       facts,
     });
     const dirtyMetrics = stopGitCommandMetrics();
-    expect(dirtyWorktree).toEqual({ isDirty: true, diffStat: { additions: 2, deletions: 1 } });
+    expect(dirtyWorktree).toEqual({
+      isDirty: true,
+      conflictedCount: 0,
+      diffStat: { additions: 2, deletions: 1 },
+    });
     expect(dirtyMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(0);
     expect(dirtyMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(0);
     expect(dirtyMetrics.commands.length).toBeLessThanOrEqual(2);
@@ -1074,7 +1086,11 @@ describe("Checkout Git spawn budgets", () => {
       facts,
     });
     const trackedMetrics = stopGitCommandMetrics();
-    expect(trackedEdit).toEqual({ isDirty: true, diffStat: { additions: 3, deletions: 0 } });
+    expect(trackedEdit).toEqual({
+      isDirty: true,
+      conflictedCount: 0,
+      diffStat: { additions: 3, deletions: 0 },
+    });
     expect(trackedMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(0);
     expect(trackedMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(0);
     expect(trackedMetrics.commands.length).toBeLessThanOrEqual(2);
@@ -1088,7 +1104,11 @@ describe("Checkout Git spawn budgets", () => {
       facts,
     });
     const untrackedMetrics = stopGitCommandMetrics();
-    expect(untrackedEdit).toEqual({ isDirty: true, diffStat: { additions: 5, deletions: 0 } });
+    expect(untrackedEdit).toEqual({
+      isDirty: true,
+      conflictedCount: 0,
+      diffStat: { additions: 5, deletions: 0 },
+    });
     expect(untrackedMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(0);
     expect(untrackedMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(1);
     expect(untrackedMetrics.commands.length).toBeLessThanOrEqual(3);
@@ -1103,7 +1123,11 @@ describe("Checkout Git spawn budgets", () => {
       facts,
     });
     const coldMetrics = stopGitCommandMetrics();
-    expect(coldEdit).toEqual({ isDirty: true, diffStat: { additions: 5, deletions: 0 } });
+    expect(coldEdit).toEqual({
+      isDirty: true,
+      conflictedCount: 0,
+      diffStat: { additions: 5, deletions: 0 },
+    });
     expect(coldMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(1);
   });
 
@@ -1132,6 +1156,7 @@ describe("Checkout Git spawn budgets", () => {
     });
     expect(state).toEqual({
       isDirty: false,
+      conflictedCount: 0,
       diffStat: { additions: 3, deletions: 0 },
     });
   });

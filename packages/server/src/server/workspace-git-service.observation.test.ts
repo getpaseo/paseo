@@ -1222,7 +1222,11 @@ describe("WorkspaceGitService checkout observation", () => {
     });
 
     expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
-    expect(listener).toHaveBeenCalledTimes(1);
+    // The fetch finishing, then the refresh it caused.
+    expect(listener.mock.calls.map(([snapshot]) => snapshot.fetchState.status)).toEqual([
+      "idle",
+      "idle",
+    ]);
 
     subscription.unsubscribe();
     service.dispose();

@@ -6,7 +6,12 @@ import { CheckoutDiffCache } from "./checkout-diff-cache.js";
 import { readWorktreeAdminStamp, worktreeListCacheKey } from "./worktree-admin-stamp.js";
 import pLimit from "p-limit";
 import type pino from "pino";
-import type { ForgeWeb, ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
+import { getErrorMessage } from "@getpaseo/protocol/error-utils";
+import type {
+  CheckoutFetchState,
+  ForgeWeb,
+  ProjectCheckoutLitePayload,
+} from "@getpaseo/protocol/messages";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import {
   createGitMetadataReader,
@@ -15,10 +20,13 @@ import {
   type GitMetadataReader,
 } from "../git-metadata/index.js";
 import type { CheckoutReadSession } from "../utils/checkout-read-session.js";
+import { gitOutputFromError } from "../utils/git-command-output.js";
 import type {
   CheckoutContext,
   CheckoutCoverageState,
   CheckoutIdentity,
+  GitOperationSummary,
+  RemoteFetchOutcome,
   UpstreamState,
 } from "../utils/checkout-git.js";
 import {
@@ -29,6 +37,7 @@ import {
   type CheckoutDiffCompare,
   type CheckoutDiffResult,
   configuredUpstreamRef,
+  fetchCheckoutRemotes,
   getCheckoutDiff,
   getCheckoutRefDerivedState,
   getCheckoutSnapshotFacts,
@@ -46,6 +55,7 @@ import {
   readGitMetadataStatStamp,
   resolveBranchCheckout,
   resolveAbsoluteGitDir,
+  syncCurrentBranch,
 } from "../utils/checkout-git.js";
 import type {
   ForgeAuthState,
@@ -249,6 +259,8 @@ export interface WorkspaceGitRuntimeSnapshot {
     remoteUrl: string | null;
     isPaseoOwnedWorktree: boolean;
     isDirty: boolean | null;
+    /** Files with unresolved merge conflicts. Absent until the working tree has been read. */
+    conflictedCount?: number;
     baseRef: string | null;
     baseRefExact?: string | null;
     comparisonBaseRef?: string | null;
@@ -297,11 +309,13 @@ export interface WorkspaceGitRuntimeSnapshot {
   };
   /** Absent when the remote resolves to no forge. */
   forgeWeb?: ForgeWeb;
+  /** Shared by every checkout of the repository. Absent when it is not kept fetched. */
+  fetchState?: CheckoutFetchState;
 }
 
 export type WorkspaceGitLocalSnapshot = Pick<
   WorkspaceGitRuntimeSnapshot,
-  "cwd" | "git" | "forgeWeb"
+  "cwd" | "git" | "forgeWeb" | "fetchState"
 >;
 
 export function snapshotHasForgeLookup(snapshot: WorkspaceGitRuntimeSnapshot): boolean {
@@ -393,6 +407,16 @@ export interface WorkspaceGitService {
   resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string>;
   resolveRepoRemoteUrl(cwd: string, options?: WorkspaceGitReadOptions): Promise<string | null>;
   refresh(cwd: string, options?: { priority?: "normal" | "high" }): Promise<void>;
+  /**
+   * Fetches every remote for the user. Remotes that answer resume background fetching, and their
+   * checkouts are refreshed even when another remote fails.
+   */
+  fetchRemotes(cwd: string): Promise<GitOperationSummary>;
+  /**
+   * Fetches, then pulls and pushes the current branch, stopping before a known conflict. When it
+   * stops partway the repository's checkouts are refreshed.
+   */
+  syncCurrentBranch(cwd: string): Promise<GitOperationSummary>;
   requestWorkingTreeWatch(
     cwd: string,
     onChange: () => void,
@@ -746,6 +770,8 @@ interface WorkspaceGitServiceDependencies {
     runGitCommand: RunGitCommand,
     options: WorkspaceGitFetchOptions,
   ) => Promise<WorkspaceGitFetchResult>;
+  fetchCheckoutRemotes: typeof fetchCheckoutRemotes;
+  syncCurrentBranch: typeof syncCurrentBranch;
   runGitCommand: typeof runGitCommand;
   createRunGitCommand: typeof createRunGitCommand;
   readSharedGitConfig: typeof readSharedGitConfig;
@@ -884,6 +910,10 @@ interface RepoGitTarget {
   recovery: WatchRecoveryState;
   fetchState: RepoFetchState;
   remoteSchedule: RemoteFetchSchedule;
+  /** Fetches the user asked for that have not finished yet. */
+  userFetchCount: number;
+  /** When a fetch last reached every remote in the plan. */
+  lastFetchedAt: Date | null;
   bufferedFetchMetadataEvents: FileChange[];
   recentFetchRemoteRefChanges: Map<
     string,
@@ -1035,6 +1065,8 @@ function buildDefaultWorkspaceGitServiceDeps(
     resolveAbsoluteGitDir,
     hasOriginRemote,
     runGitFetch: fetchWorkspaceGitRemotes,
+    fetchCheckoutRemotes,
+    syncCurrentBranch,
     runGitCommand,
     createRunGitCommand,
     readSharedGitConfig,
@@ -3629,6 +3661,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     repoTarget.workspaceKeys.add(workspaceTarget.cwd);
     // This checkout was read before it joined, so its remotes may be new to the repository.
     this.syncRepoFetchPlan(workspaceTarget);
+    this.publishRepoFetchState(repoTarget);
   }
 
   private async ensureRepoTarget(workspaceTarget: WorkspaceGitTarget): Promise<void> {
@@ -3673,6 +3706,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         intervalMs: BACKGROUND_GIT_FETCH_INTERVAL_MS,
         retryDelayMs: computeBackgroundGitFetchDelayMs,
       }),
+      userFetchCount: 0,
+      lastFetchedAt: null,
       bufferedFetchMetadataEvents: [],
       recentFetchRemoteRefChanges: new Map(),
       knownRemoteRefs: null,
@@ -5242,6 +5277,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target.latestGit = {
       ...latestGit,
       isDirty: worktree.isDirty,
+      conflictedCount: worktree.conflictedCount,
       diffStat: worktree.diffStat,
     };
     const loadedAtMs = this.deps.now().getTime();
@@ -5361,6 +5397,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       isDirty: refreshWorktree
         ? checkoutStatus.isDirty
         : (target.latestGit?.isDirty ?? checkoutStatus.isDirty),
+      conflictedCount: refreshWorktree
+        ? checkoutStatus.conflictedCount
+        : target.latestGit?.conflictedCount,
       baseRef: checkoutStatus.baseRef,
       baseRefExact: checkoutStatus.baseRefExact,
       comparisonBaseRef: checkoutStatus.comparisonBaseRef,
@@ -5595,6 +5634,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return target.latestSnapshot ?? buildNotGitSnapshot(target.cwd);
     }
 
+    const fetchState = this.describeFetchState(target);
     return {
       cwd: target.cwd,
       git: target.latestGit,
@@ -5604,6 +5644,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       ...(target.latestForgeWeb?.remoteUrl === target.latestGit.remoteUrl
         ? { forgeWeb: target.latestForgeWeb.forgeWeb }
         : {}),
+      ...(fetchState ? { fetchState } : {}),
     };
   }
 
@@ -5756,9 +5797,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.latestFacts?.isGit && target.latestFacts.currentBranch === snapshot.git.currentBranch
         ? (target.latestFacts.pullRequestLookupTarget ?? null)
         : target.retainedPullRequestLookupTarget;
+    // Nothing keeps a retained snapshot up to date with the repository's fetches.
+    const { fetchState: _fetchState, ...retainedSnapshot } = snapshot;
     this.retainedSnapshots.set(target.cwd, {
       generation: target.generation,
-      snapshot,
+      snapshot: retainedSnapshot,
       forgeWeb: retainedForgeWeb,
       forgeLoaded: target.latestForgeLoadedAtMs !== null && snapshotHasLoadedForge(snapshot),
       pullRequestLookupTarget: retainedPullRequestLookupTarget,
@@ -5827,6 +5870,113 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     target.fetchState = { kind: "idle", plan: null };
+    this.publishRepoFetchState(target);
+  }
+
+  private findRepoTargetForCwd(cwd: string): RepoGitTarget | null {
+    const repoGitRoot = this.workspaceTargets.get(cwd)?.repoGitRoot;
+    return (repoGitRoot && this.repoTargets.get(repoGitRoot)) || null;
+  }
+
+  private describeFetchState(workspaceTarget: WorkspaceGitTarget): CheckoutFetchState | undefined {
+    const target = this.findRepoTargetForCwd(workspaceTarget.cwd);
+    if (!target) {
+      return undefined;
+    }
+    const { plan } = target.fetchState;
+    const isFetching = target.fetchState.kind === "in-flight" || target.userFetchCount > 0;
+    if (plan === null && !isFetching && target.lastFetchedAt === null) {
+      return undefined;
+    }
+    const health = target.remoteSchedule.health(plan?.remotes ?? ["origin"]);
+    return {
+      status: isFetching ? "fetching" : health.status,
+      lastFetchedAt: target.lastFetchedAt?.toISOString() ?? null,
+      lastError:
+        health.error === null
+          ? null
+          : (gitOutputFromError(health.error) ?? getErrorMessage(health.error)),
+    };
+  }
+
+  // Changes only the fetch state of what each checkout last published. A refresh may be halfway
+  // through, so the rest of the target can be ahead of it.
+  private publishRepoFetchState(repoTarget: RepoGitTarget): void {
+    for (const key of repoTarget.workspaceKeys) {
+      const target = this.workspaceTargets.get(key);
+      if (!target?.latestSnapshot?.git.isGit) {
+        continue;
+      }
+      const { fetchState: _previous, ...snapshot } = target.latestSnapshot;
+      const fetchState = this.describeFetchState(target);
+      this.rememberSnapshot(
+        target,
+        { ...snapshot, ...(fetchState ? { fetchState } : {}) },
+        { partial: true },
+      );
+    }
+  }
+
+  fetchRemotes(cwd: string): Promise<GitOperationSummary> {
+    return this.runUserFetch(cwd, this.deps.fetchCheckoutRemotes);
+  }
+
+  syncCurrentBranch(cwd: string): Promise<GitOperationSummary> {
+    return this.runUserFetch(cwd, this.deps.syncCurrentBranch);
+  }
+
+  /** Runs an operation that starts by fetching, showing that fetch and learning from its result. */
+  private async runUserFetch(
+    cwd: string,
+    operation: typeof fetchCheckoutRemotes | typeof syncCurrentBranch,
+  ): Promise<GitOperationSummary> {
+    this.assertNotDisposed();
+    cwd = resolve(cwd);
+    const context: CheckoutContext = {
+      paseoHome: this.paseoHome,
+      worktreesRoot: this.worktreesRoot,
+      logger: this.logger,
+    };
+    const target = this.findRepoTargetForCwd(cwd);
+    if (!target) {
+      return operation(cwd, {}, context);
+    }
+
+    let isFetching = true;
+    let hasRemoteAnswered = false;
+    const settleFetch = (outcome: RemoteFetchOutcome) => {
+      isFetching = false;
+      hasRemoteAnswered = outcome.failures.length < outcome.attempted.length;
+      target.userFetchCount -= 1;
+      this.applyUserFetchOutcome(target, outcome);
+    };
+    target.userFetchCount += 1;
+    this.publishRepoFetchState(target);
+    try {
+      return await operation(cwd, { onFetched: settleFetch }, context);
+    } catch (error) {
+      if (hasRemoteAnswered) {
+        this.scheduleRepoMetadataRefresh(target, "user-fetch-stopped-partway", true);
+      }
+      throw error;
+    } finally {
+      if (isFetching) {
+        settleFetch({ attempted: [], failures: [] });
+      }
+    }
+  }
+
+  private applyUserFetchOutcome(target: RepoGitTarget, outcome: RemoteFetchOutcome): void {
+    const { plan } = target.fetchState;
+    const isPlanned = (remote: string) => !plan || plan.remotes.includes(remote);
+    const attempted = outcome.attempted.filter(isPlanned);
+    const failures = outcome.failures.filter(({ remote }) => isPlanned(remote));
+    if (plan === null || target.fetchState.kind === "in-flight" || attempted.length === 0) {
+      this.recordRemoteFetch(target, attempted, failures);
+      this.publishRepoFetchState(target);
+      return;
+    }
+    this.scheduleNextRepoFetch(target, plan, attempted, failures);
   }
 
   private resumeRepoFetch(target: RepoGitTarget, planOverride?: RemoteFetchPlan): void {
@@ -5922,6 +6072,24 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
 
+    this.recordRemoteFetch(target, attempted, failures);
+    const delayMs = target.remoteSchedule.nextDelayMs(plan?.remotes ?? attempted);
+    if (delayMs === null) {
+      if (target.fetchState.kind === "scheduled") {
+        clearTimeout(target.fetchState.timer);
+      }
+      target.fetchState = { kind: "paused-auth", plan };
+    } else {
+      this.armRepoFetchTimer(target, plan, delayMs);
+    }
+    this.publishRepoFetchState(target);
+  }
+
+  private recordRemoteFetch(
+    target: RepoGitTarget,
+    attempted: readonly string[],
+    failures: readonly GitRemoteFetchFailure[],
+  ): void {
     for (const setback of target.remoteSchedule.record(attempted, failures)) {
       const details = {
         err: setback.error,
@@ -5938,13 +6106,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         );
       }
     }
-
-    const delayMs = target.remoteSchedule.nextDelayMs(plan?.remotes ?? attempted);
-    if (delayMs === null) {
-      target.fetchState = { kind: "paused-auth", plan };
-      return;
+    const expected = target.fetchState.plan?.remotes ?? attempted;
+    const reachedAll = expected.every((remote) => attempted.includes(remote));
+    if (reachedAll && attempted.length > 0 && failures.length === 0) {
+      target.lastFetchedAt = this.deps.now();
     }
-    this.armRepoFetchTimer(target, plan, delayMs);
   }
 
   private async runRepoFetch(target: RepoGitTarget): Promise<void> {
@@ -5962,6 +6128,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     const remotes = target.remoteSchedule.due(target.fetchState.plan?.remotes ?? ["origin"]);
     target.fetchState = { kind: "in-flight", plan: target.fetchState.plan, pendingRetry: "none" };
+    this.publishRepoFetchState(target);
     this.logger.debug(
       { repoGitRoot: target.repoGitRoot, cwd: target.cwd, remotes },
       "Running background git fetch",
@@ -6055,7 +6222,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.repoTargets.get(target.repoGitRoot) === target
     ) {
       void this.runRepoFetch(target);
+      return;
     }
+    this.publishRepoFetchState(target);
   }
 
   private recordRepoFetchKnownState(
@@ -7083,6 +7252,7 @@ function toLocalWorkspaceGitSnapshot(
     cwd: snapshot.cwd,
     git: snapshot.git,
     ...(snapshot.forgeWeb ? { forgeWeb: snapshot.forgeWeb } : {}),
+    ...(snapshot.fetchState ? { fetchState: snapshot.fetchState } : {}),
   };
 }
 

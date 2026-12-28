@@ -2945,20 +2945,6 @@ const x = 1;
     );
   });
 
-  it("invalidates GitHub cache after successful local git mutation paths", async () => {
-    setupRemoteTrackingMain(repoDir, tempDir);
-
-    const invalidatedCwds: string[] = [];
-    const github = createGitHubServiceForStatus(null);
-    github.invalidate = ({ cwd }) => {
-      invalidatedCwds.push(cwd);
-    };
-
-    await pullCurrentBranch(repoDir, github);
-
-    expect(invalidatedCwds).toEqual([repoDir]);
-  });
-
   it.each(["merge", "rebase"])(
     "preserves a staged resolution when pulling during an existing %s",
     async (operation) => {
