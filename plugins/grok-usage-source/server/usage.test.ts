@@ -327,6 +327,43 @@ it.each([401, 403])("reports an existing login rejected with HTTP %i", async (st
   }
 });
 
+const lapsed = { key: "fixture", refresh_token: "fixture", expires_at: "2026-01-01T00:00:00Z" };
+it.each([
+  [
+    "a lapsed login the CLI renews",
+    { "https://auth.x.ai::id": lapsed },
+    { kind: "expired", expiresAt: "2026-01-01T00:00:00.000Z", refreshedBy: "grok" },
+  ],
+  [
+    "a login that has not lapsed",
+    { "https://auth.x.ai::id": { ...lapsed, expires_at: "2999-01-01T00:00:00Z" } },
+    { kind: "rejected", status: 401 },
+  ],
+  [
+    "a login without a refresh token",
+    { "https://auth.x.ai::id": { ...lapsed, refresh_token: undefined } },
+    { kind: "rejected", status: 401 },
+  ],
+  [
+    "a unified login, which the CLI does not renew",
+    { "https://auth.x.ai::id": lapsed, "cursor::session": { key: "fixture" } },
+    { kind: "rejected", status: 401 },
+  ],
+])("explains HTTP 401 for %s", async (_name, auth, problem) => {
+  const directory = mkdtempSync(join(tmpdir(), "grok-expired-"));
+  try {
+    const locator = join(directory, "auth.json");
+    writeFileSync(locator, JSON.stringify(auth));
+    const report = await fetchUsage(
+      { store: "file", locator },
+      async () => new Response(null, { status: 401 }),
+    );
+    expect(report).toEqual({ status: "unavailable", problem });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it.each([undefined, "USAGE_PERIOD_TYPE_DAILY", "USAGE_PERIOD_TYPE_UNKNOWN_WEEKLY"])(
   "does not invent a monthly period for %s",
   async (type) => {

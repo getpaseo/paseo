@@ -132,8 +132,11 @@ export async function fetchUsage(
     },
   });
 
-  if (res.status === 401 || res.status === 403)
+  if (res.status === 401 || res.status === 403) {
+    const expiresAt = await readRefreshableExpiry(input);
+    if (expiresAt) return unavailable({ kind: "expired", expiresAt, refreshedBy: "grok" });
     return unavailable({ kind: "rejected", status: res.status });
+  }
   if (!res.ok) throw new Error(`Grok usage API returned ${res.status}`);
 
   const resp = GrokUsageResponseSchema.parse(await res.json());
@@ -159,6 +162,28 @@ async function readToken(input: UsageInput): Promise<string | undefined> {
     return undefined;
   }
 }
+
+const RefreshableLoginSchema = z.object({
+  refresh_token: z.string().min(1),
+  expires_at: z.string().datetime({ offset: true }),
+});
+
+/** Expiry of a lapsed xAI login that the Grok CLI renews by itself on its next start. */
+async function readRefreshableExpiry(input: UsageInput): Promise<string | undefined> {
+  if (input.store !== "file") return undefined;
+  try {
+    const auth: Record<string, unknown> = JSON.parse(await fs.readFile(input.locator, "utf8"));
+    // With a unified Cursor session the CLI leaves the xAI entry expired, so running it is no remedy.
+    if ("cursor::session" in auth) return undefined;
+    const entry = Object.entries(auth).find(([key]) => key.startsWith("https://auth.x.ai::"));
+    const login = RefreshableLoginSchema.parse(entry?.[1]);
+    const expires = new Date(login.expires_at);
+    return expires.getTime() <= Date.now() ? expires.toISOString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const OPENCODE_GROK_PROVIDERS = new Set(["xai", "grok"]);
 
 async function discoverFromEnv(
