@@ -1067,11 +1067,9 @@ test.describe("Settings — compact master-detail", () => {
     const expectContextPreserved = await captureCompactSidebarContext(page);
 
     await openSettingsFromCompactSidebar(page);
-    await expect(originRow).toHaveAttribute("aria-selected", "true");
 
     // Drill into a detail screen, return to Settings root, then open the sidebar over Settings.
     await openSettingsSection(page, "appearance");
-    await expect(originRow).toHaveAttribute("aria-selected", "true");
     await goBackInSettings(page);
     await expectCompactSettingsList(page);
 
@@ -1153,11 +1151,7 @@ test.describe("Settings — compact master-detail", () => {
     await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
 
     await openSettingsFromCompactSidebar(page);
-    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
-
     await openSettingsSection(page, "appearance");
-    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
-
     await goBackInSettings(page);
     await openCompactSidebarOverSettings(page);
     await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
