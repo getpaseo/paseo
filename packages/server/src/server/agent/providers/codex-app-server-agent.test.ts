@@ -263,15 +263,7 @@ describe("Codex prompt hook rejection", () => {
     "fails a fully $status manager run and permits a corrected submission",
     async ({ status, entryKind }) => {
       const appServer = createFakeCodexAppServer();
-      const provider = createProviderWithFakeAppServer(appServer);
-      const client: AgentClient = {
-        provider: "codex",
-        capabilities: provider.capabilities,
-        isAvailable: async () => true,
-        fetchCatalog: async () => ({ models: [], modes: [] }),
-        createSession: (...args) => provider.createSession(...args),
-        resumeSession: (...args) => provider.resumeSession(...args),
-      };
+      const client = asInstalledClient(createProviderWithFakeAppServer(appServer));
       const manager = new AgentManager({ clients: { codex: client }, logger: createTestLogger() });
       const agent = await manager.resumeAgentFromPersistence(
         { provider: "codex", sessionId: "thread-1" },
@@ -663,6 +655,18 @@ function createSession(
   ).instructionSnapshot.recordNewThread("test-thread");
   session.activeForegroundTurnId = "test-turn";
   return session;
+}
+
+/** The manager checks for a `codex` binary, which a fake app server has no use for. */
+function asInstalledClient(provider: CodexAppServerAgentClient): AgentClient {
+  return {
+    provider: "codex",
+    capabilities: provider.capabilities,
+    isAvailable: async () => true,
+    fetchCatalog: async () => ({ models: [], modes: [] }),
+    createSession: (...args) => provider.createSession(...args),
+    resumeSession: (...args) => provider.resumeSession(...args),
+  };
 }
 
 function createProviderWithFakeAppServer(
@@ -2929,7 +2933,7 @@ describe("Codex app-server provider", () => {
 
   test("a host opting into the default system prompt injects it on the next resume", async () => {
     let server = createFakeCodexAppServer();
-    const client = createProviderWithFakeAppServer(() => server);
+    const client = asInstalledClient(createProviderWithFakeAppServer(() => server));
     const manager = new AgentManager({ clients: { codex: client }, logger: createTestLogger() });
     const agent = await manager.createAgent(createConfig({ cwd: process.cwd() }), undefined, {
       workspaceId: undefined,
