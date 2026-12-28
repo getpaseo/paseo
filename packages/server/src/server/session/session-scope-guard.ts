@@ -1,5 +1,6 @@
 import nodePath from "node:path";
 import type { AgentPersistenceHandle } from "@getpaseo/protocol/agent-types";
+import type { PluginNotificationOpenTarget } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import {
   normalizeScopePath,
@@ -864,6 +865,21 @@ const filterAgentList = <
   },
 });
 
+/**
+ * A plugin notification belongs to what it opens. One that opens neither an agent nor a workspace is
+ * about the whole host, which a scoped session does not have.
+ */
+function allowsNotificationTarget(
+  open: PluginNotificationOpenTarget | undefined,
+  ctx: SessionScopeResolver,
+): boolean {
+  if (open?.type === "agent" && "agentId" in open) return ctx.allowsAgentIdSync(open.agentId);
+  if (open?.type === "workspace" && "workspaceId" in open) {
+    return ctx.allowsWorkspaceId(open.workspaceId);
+  }
+  return false;
+}
+
 type OutboundScopePolicy<T extends SessionOutboundMessage["type"]> =
   | "unrestricted"
   | "handled_elsewhere"
@@ -1139,7 +1155,8 @@ const OUTBOUND_FILTERS: {
   "plugin.enable.response": "unrestricted",
   "plugin.list.response": "unrestricted",
   "plugin.logs.get.response": "unrestricted",
-  "plugin.notification": "unrestricted",
+  "plugin.notification": (msg, ctx) =>
+    allowsNotificationTarget(msg.payload.open, ctx) ? msg : null,
   "plugin.registry.get.response": "unrestricted",
   "plugin.registry.list.response": "unrestricted",
   "plugin.reload.response": "unrestricted",
@@ -1343,4 +1360,9 @@ export function filterOutboundScope(
     | "handled_elsewhere"
     | ((m: SessionOutboundMessage, c: SessionScopeResolver) => SessionOutboundMessage | null);
   return typeof handler === "string" ? msg : handler(msg, ctx);
+}
+
+/** Whether a login may hear of an event at all: its permissions and its scope both allow it. */
+export function mayReceiveEvent(event: SessionOutboundMessage, ctx: SessionScopeResolver): boolean {
+  return ctx.authorization.allowsOutbound(event) && filterOutboundScope(event, ctx) !== null;
 }

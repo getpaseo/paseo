@@ -1047,6 +1047,8 @@ export default function contribute(server: PluginServerContext) {
 - `{ type: "workspace", workspaceId: string }` 打开该工作区。
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` 携带 URL 参数打开插件界面。
 
+在多人共用的主机上，`open` 目标还决定谁会收到通知。带 `agent` 或 `workspace` 目标的通知只会发给能打开该目标的人。带 `screen` 目标或没有目标的通知，不会发给只能访问部分项目、工作区或文件夹的人。
+
 去重和速率限制按作用域计算。带 `agent` 目标的通知计入该 Agent，其他通知计入你的插件。两个 Agent 可以发送相同的 `key`，一个 Agent 的突发发送也不会限制另一个 Agent。所有带 `agent` 目标的通知还共用一个总上限：突发容量 60，每秒补充 1 个。
 
 `server.notifications.send()` 会解析为以下结果之一：

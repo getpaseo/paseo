@@ -349,6 +349,16 @@ export class AccessStore {
     });
   }
 
+  /** Whether anyone but the Owner has had an account here, including one since revoked. */
+  hasEverHadCollaborator(): boolean {
+    return this.database.read(
+      (sql) =>
+        sql.get<{ id: string }>(
+          "SELECT id FROM accounts WHERE service = 0 AND id <> 'owner' LIMIT 1",
+        ) !== undefined,
+    );
+  }
+
   getActiveAccountSummary(accountId: string): AccessAccountSummary | null {
     return this.database.read((sql) => {
       const row = sql.get<AccountRow>(
