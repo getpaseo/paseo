@@ -24,6 +24,7 @@ export type TunnelProvidersLoadStatus = "idle" | "loading" | "ready" | "error";
 
 export interface WorkspaceScriptActions {
   serverId?: string;
+  workspaceId?: string;
   start: (scriptName: string) => void;
   stop: (script: ScriptTarget) => void;
   /** Stops the script, then starts it again once the daemon reports it stopped. */
@@ -52,6 +53,7 @@ export interface UseWorkspaceScriptActionsInput {
   operationsState: ScriptOperationsState;
   client: Pick<DaemonClient, "listTunnelProviders"> | null;
   serverId: string;
+  workspaceId: string;
 }
 
 const TUNNEL_PROVIDERS_STALE_MS = 15_000;
@@ -65,6 +67,7 @@ export function useWorkspaceScriptActions({
   operationsState: state,
   client,
   serverId,
+  workspaceId,
 }: UseWorkspaceScriptActionsInput): WorkspaceScriptActions {
   const { t } = useTranslation();
   const toast = useToast();
@@ -161,6 +164,7 @@ export function useWorkspaceScriptActions({
   return useMemo(
     () => ({
       serverId,
+      workspaceId,
       start: operations.start,
       stop: operations.stop,
       restart: operations.restart,
@@ -182,6 +186,7 @@ export function useWorkspaceScriptActions({
     }),
     [
       serverId,
+      workspaceId,
       operations,
       copyUrl,
       resolveLocalLink,

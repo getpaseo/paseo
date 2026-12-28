@@ -1,3 +1,4 @@
+import { useWorkspacePortForwardLifetime } from "@/desktop/workspace-port-forward";
 import { useCallback, useMemo } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useWorkspaceSwitchDestination } from "@/mobile-panels/switch-cover";
@@ -46,6 +47,12 @@ export function useWorkspaceScreenState(isFocused: boolean) {
   const agentVisibility = useWorkspaceAgentVisibility(workspace);
   const gate = useWorkspaceGate(workspace, isFocused, { layoutTabs, agentVisibility });
   const descriptor = useWorkspace(serverId, workspaceId);
+  useWorkspacePortForwardLifetime({
+    serverId,
+    workspaceId,
+    workspace: descriptor,
+    focused: isFocused,
+  });
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const workspaceDirectory = getWorkspaceDirectory(descriptor);

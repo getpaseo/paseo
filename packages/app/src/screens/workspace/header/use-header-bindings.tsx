@@ -113,6 +113,7 @@ export function useHeaderScriptsForWorkspace({
     operationsState,
     client,
     serverId,
+    workspaceId,
   });
   const workspaceScripts = getWorkspaceScripts(useWorkspace(serverId, workspaceId));
   return useMemo(

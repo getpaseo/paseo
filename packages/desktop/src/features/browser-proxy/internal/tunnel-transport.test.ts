@@ -11,6 +11,7 @@ import { createPaseoApi } from "@getpaseo/client";
 import { serializeRelayConnectionUri } from "@getpaseo/protocol/daemon-endpoints";
 import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { workspacePortForwardRequestSchema } from "@getpaseo/protocol/workspace-port-forward";
 import {
   decodeNetworkTunnelFrame,
   encodeNetworkTunnelFrame,
@@ -27,7 +28,6 @@ import { createBrowserProxyManager, type BrowserProxySessionLike } from "./proxy
 import {
   openTunnelWireConnection,
   resolveTunnelTarget,
-  TunnelHandshakeError,
   type TunnelWireConnection,
 } from "./tunnel-transport.js";
 
@@ -324,13 +324,50 @@ describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => 
     expect(await httpGetThroughWire(wire, port)).toMatch(/local origin ok$/);
   });
 
+  test("forwards a service through the local daemon's owner socket", async () => {
+    const port = await httpTarget("owner socket service");
+    const pair = await routedPair({ originPassword: "origin-secret" });
+    const manager = createBrowserProxyManager({
+      requestTicket: pair.mintTicket,
+      getSessionForPartition: fakeElectronSession,
+    });
+    cleanup.push(() => manager.disposeAll());
+    const scope = {
+      serverId: pair.serverId,
+      workspaceId: "workspace",
+      terminalId: "terminal",
+      port,
+    };
+    const localPort = await manager.workspacePortForward(1, {
+      ...scope,
+      action: "start",
+      target: { via: pair.a.ownerEndpoint!, serverId: pair.serverId },
+    });
+    if (!localPort) throw new Error("Expected a local forwarding port");
+    const url = `http://127.0.0.1:${localPort}`;
+    const response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
+    expect(await response.text()).toBe("owner socket service");
+    await manager.workspacePortForward(1, { ...scope, action: "stop" });
+    await expect(fetch(url, { signal: AbortSignal.timeout(5_000) })).rejects.toMatchObject({
+      cause: { code: "ECONNREFUSED" },
+    });
+  });
+
   test("routed: refreshes a rotated Windows owner pipe for a matching origin identity", async () => {
     const oldPipe = "\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const newPipe = "\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    const refreshed = await resolveTunnelTarget(
-      { via: `pipe://${oldPipe}`, serverId: "srv_dest", originServerId: "srv_origin" },
-      async (target) => (target.serverId === "srv_origin" ? newPipe : target.transportPath),
+    const request = workspacePortForwardRequestSchema.parse({
+      action: "start",
+      serverId: "srv_dest",
+      workspaceId: "workspace",
+      terminalId: "terminal",
+      port: 3000,
+      target: { via: `pipe://${oldPipe}`, serverId: "srv_dest", originServerId: "srv_origin" },
+    });
+    if (request.action !== "start") throw new Error("Expected a forward start request");
+    const refreshed = await resolveTunnelTarget(request.target, async (target) =>
+      target.serverId === "srv_origin" ? newPipe : target.transportPath,
     );
     expect(refreshed).toEqual({
       via: `pipe://${newPipe}`,
@@ -359,8 +396,7 @@ describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => 
       target: { ...target, via: `tcp://${forwarder.endpoint}` },
       ticket: "not-a-valid-ticket",
     }).catch((error: unknown) => error);
-    expect(rejected).toBeInstanceOf(TunnelHandshakeError);
-    expect(rejected).toMatchObject({ code: "invalid_ticket" });
+    expect(rejected).toMatchObject({ name: "TunnelHandshakeError", code: "invalid_ticket" });
     await expect.poll(() => forwarder.live()).toBe(0);
     const wire = await open(target, await pair.mintTicket());
     expect(wire.ready.maxFramePayloadBytes).toBe(64 * 1024);

@@ -5126,7 +5126,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(defaultSystemPrompt): added in v0.23.0, remove gate after 2027-06-28.
         defaultSystemPrompt: z.boolean().optional(),
-        // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
+        // COMPAT(networkTunnel): added in v0.18.0, remove gate after 2027-05-26.
         networkTunnel: z.boolean().optional(),
         // COMPAT(routedNetworkTunnel): added in v0.18.3, remove gate after 2027-06-01.
         // Daemons without it reject `tunnel_hello` on routed host channels.

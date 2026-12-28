@@ -73,6 +73,7 @@ function Harness({ serverId, client }: TunnelHost) {
     operationsState: scripts.getSnapshot(),
     client,
     serverId,
+    workspaceId: "ws",
   });
   return null;
 }
