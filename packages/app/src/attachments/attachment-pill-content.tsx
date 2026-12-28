@@ -1,19 +1,22 @@
 import type { ReactNode } from "react";
 import type { TFunction } from "i18next";
 import React from "react";
-import {
-  CircleDot,
-  FileText,
-  GitPullRequest,
-  MessageSquareCode,
-  MousePointer2,
-} from "lucide-react-native";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import FileText from "lucide-react-native/icons/file-text";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import MessageSquareCode from "lucide-react-native/icons/message-square-code";
+import MousePointer2 from "lucide-react-native/icons/mouse-pointer-2";
 import { withUnistyles } from "react-native-unistyles";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import type { WorkspaceComposerAttachment } from "@/attachments/types";
+import type {
+  WorkspaceComposerAttachment,
+  WorkspaceFileComposerAttachment,
+} from "@/attachments/types";
+import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
 import { getFileTypeLabel } from "@/attachments/file-types";
 import { isPullRequestContextAttachment } from "@/attachments/workspace-attachment-utils";
 import { getForgePresentation } from "@/git/forge";
+import { getWorkspaceFileAttachmentSubtitle } from "@/attachments/workspace-file";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 export interface AttachmentPillContent {
@@ -137,6 +140,52 @@ export function getWorkspaceAttachmentPillContent(
     icon: attachmentReviewIcon,
     title: t("message.attachments.review"),
     subtitle: getReviewSubtitle(attachment.commentCount, t),
+  };
+}
+
+/** An uploaded file: its name over its type. */
+export function getFilePillContent(fileName: string, t: TFunction): AttachmentPillContent {
+  return {
+    icon: attachmentFileIcon,
+    title: fileName,
+    subtitle: getFileTypeLabel(fileName) ?? t("message.attachments.file"),
+  };
+}
+
+/** A file of the workspace: its name over where it is, and which lines. */
+export function getWorkspaceFilePillContent(
+  attachment: WorkspaceFileComposerAttachment,
+): AttachmentPillContent {
+  return {
+    icon: attachmentFileIcon,
+    title: attachment.path.split("/").pop() ?? attachment.path,
+    subtitle: getWorkspaceFileAttachmentSubtitle(attachment),
+  };
+}
+
+/** How a forge item is named: "PR" and "#12", or "issue" and "#12". */
+export function getForgeItemReference(item: ForgeSearchItem): {
+  isChangeRequest: boolean;
+  kindLabel: string;
+  numberLabel: string;
+} {
+  const presentation = getForgePresentation(item.forge ?? "github");
+  const isChangeRequest = item.kind === "change_request";
+  const numberPrefix = isChangeRequest ? presentation.numberPrefix : presentation.issueNumberPrefix;
+  return {
+    isChangeRequest,
+    kindLabel: isChangeRequest ? presentation.changeRequestAbbrev : "issue",
+    numberLabel: `${numberPrefix}${item.number}`,
+  };
+}
+
+/** An issue or change request picked from a forge: its title over "PR #12" or "Issue #12". */
+export function getForgeItemPillContent(item: ForgeSearchItem): AttachmentPillContent {
+  const { isChangeRequest, kindLabel, numberLabel } = getForgeItemReference(item);
+  return {
+    icon: isChangeRequest ? attachmentGithubPrIcon : attachmentGithubIssueIcon,
+    title: item.title,
+    subtitle: `${isChangeRequest ? kindLabel : "Issue"} ${numberLabel}`,
   };
 }
 

@@ -1,18 +1,25 @@
+import { parseSafeInteger } from "../../utils/integer.js";
 import { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
-import { waitForStop } from "../../utils/wait-for-stop.js";
-import type { CommandError, CommandOptions } from "../../output/index.js";
 import {
+  awaitSubscriptionReadyOrStop,
+  createStopWatcher,
+  rethrowCommandOrDisconnectError,
+} from "../../utils/wait-for-stop.js";
+import type { CommandError, CommandOptions } from "../../output/index.js";
+import { createJsonLineWriter, usesJsonOutput } from "../../output/json-lines.js";
+import {
+  fetchLiveTimelineHistory,
   fetchProjectedTimelineItems,
   LIVE_HISTORY_FETCH_TIMEOUT_MS,
 } from "../../utils/timeline.js";
-import type {
-  DaemonClient,
-  FetchAgentTimelineCursor,
-  FetchAgentTimelinePayload,
-} from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import { curateAgentActivity } from "@getpaseo/server/agent-activity";
+import {
+  curateAgentActivity,
+  curateProjectedActivityEntries,
+} from "@getpaseo/server/agent-activity";
+import { matchesFilter, readLogHistory, selectLogTail, type LogView } from "./logs-history.js";
 
 export function addLogsOptions(cmd: Command): Command {
   return cmd
@@ -37,98 +44,34 @@ export type AgentLogsResult = void;
 export const NO_ACTIVITY_MESSAGE = "No activity to display.";
 
 interface FetchAgentTimelineItemsOptions {
+  limit?: number;
   timeoutMs?: number;
-  sinceTimestampMs?: number;
 }
 
-interface FollowModeInput {
-  client: DaemonClient;
+export type FollowLogsClient = Pick<
+  DaemonClient,
+  "subscribeConnectionStatus" | "fetchAgentTimelinePages" | "subscribeAgentTimeline" | "close"
+>;
+
+export interface FollowModeInput {
+  client: FollowLogsClient;
   agentId: string;
   options: AgentLogsOptions;
   sinceTimestampMs: number | undefined;
+  signal?: AbortSignal;
 }
 
 export async function fetchAgentTimelineItems(
-  client: DaemonClient,
+  client: Pick<DaemonClient, "fetchAgentTimeline">,
   agentId: string,
   options?: FetchAgentTimelineItemsOptions,
 ): Promise<AgentTimelineItem[]> {
   return fetchProjectedTimelineItems({
     client,
     agentId,
+    limit: options?.limit,
     timeoutMs: options?.timeoutMs,
-    sinceTimestampMs: options?.sinceTimestampMs,
   });
-}
-
-function validateTimelinePage(
-  page: FetchAgentTimelinePayload,
-  cursor?: FetchAgentTimelineCursor,
-): void {
-  const start = page.startCursor;
-  if (
-    (page.hasOlder && !start) ||
-    (start &&
-      (start.epoch !== page.epoch ||
-        !Number.isSafeInteger(start.seq) ||
-        start.seq <= 0 ||
-        (page.entries[0] !== undefined && start.seq > page.entries[0].seqStart) ||
-        (cursor && start.seq >= cursor.seq)))
-  ) {
-    throw new Error("Invalid timeline cursor while reading history.");
-  }
-}
-
-export async function fetchOneShotTimelineItems(
-  client: Pick<DaemonClient, "fetchAgentTimeline">,
-  agentId: string,
-  sinceTimestampMs: number | undefined,
-  tailCount: number | undefined,
-): Promise<AgentTimelineItem[]> {
-  if (tailCount === 0) return [];
-  const pages: AgentTimelineItem[][] = [];
-  let cursor: FetchAgentTimelineCursor | undefined;
-  let epoch: string | undefined;
-  let count = 0;
-  let pageLimit = 200;
-  for (;;) {
-    const limit = Math.min(pageLimit, tailCount === undefined ? pageLimit : tailCount - count);
-    let page: FetchAgentTimelinePayload;
-    try {
-      page = await client.fetchAgentTimeline(agentId, {
-        direction: cursor ? "before" : "tail",
-        ...(cursor ? { cursor } : {}),
-        limit,
-        projection: "projected",
-      });
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== "Logical message too large") throw error;
-      if (limit === 1)
-        throw new Error("A timeline page exceeds the transport size limit even at limit 1.", {
-          cause: error,
-        });
-      pageLimit = Math.max(1, Math.floor(limit / 2));
-      continue;
-    }
-    if (
-      page.reset ||
-      page.staleCursor ||
-      page.gap ||
-      (epoch !== undefined && page.epoch !== epoch)
-    ) {
-      throw new Error("Timeline changed while reading history; retry the command.");
-    }
-    epoch = page.epoch;
-    validateTimelinePage(page, cursor);
-    const entries = page.entries.filter(
-      (entry) => sinceTimestampMs === undefined || Date.parse(entry.timestamp) >= sinceTimestampMs,
-    );
-    pages.push(entries.map((entry) => entry.item));
-    count += entries.length;
-    if (!page.hasOlder || (tailCount !== undefined && count >= tailCount)) break;
-    cursor = page.startCursor ?? undefined;
-  }
-  return pages.toReversed().flat();
 }
 
 export function formatAgentActivityTranscript(
@@ -138,39 +81,10 @@ export function formatAgentActivityTranscript(
   if (tailCount === 0) {
     return "";
   }
-  return curateAgentActivity(
-    timelineItems,
-    tailCount !== undefined ? { maxItems: tailCount } : undefined,
-  );
-}
-
-/**
- * Picks the items `--tail` keeps, the same way the transcript does: the last n
- * timeline items, before any of them are dropped from the curated view.
- */
-function selectTailItems(
-  timelineItems: AgentTimelineItem[],
-  tailCount?: number,
-): AgentTimelineItem[] {
-  if (tailCount === undefined) {
-    return timelineItems;
-  }
-  if (tailCount === 0) {
-    return [];
-  }
-  return timelineItems.slice(-tailCount);
-}
-
-function formatAgentLogsJson(
-  agentId: string,
-  timelineItems: AgentTimelineItem[],
-  tailCount?: number,
-): string {
-  return JSON.stringify({ agentId, items: selectTailItems(timelineItems, tailCount) }, null, 2);
-}
-
-function usesJsonOutput(options: AgentLogsOptions): boolean {
-  return options.json === true || options.format?.trim().toLowerCase() === "json";
+  return curateAgentActivity(timelineItems, {
+    maxItems: tailCount,
+    includeErrorNotifications: true,
+  });
 }
 
 type StreamingTextType = "assistant_message" | "reasoning";
@@ -199,6 +113,10 @@ function lastNonWhitespaceIndex(text: string): number {
   return -1;
 }
 
+function curateHistory(items: readonly AgentTimelineItem[]) {
+  return curateProjectedActivityEntries(items, { includeErrorNotifications: true });
+}
+
 /**
  * Follow mode receives one streaming fragment per event, while the one-shot
  * transcript sees the whole timeline and merges consecutive assistant and
@@ -211,7 +129,22 @@ function lastNonWhitespaceIndex(text: string): number {
 export function createFollowTranscriptWriter(
   write: (chunk: string) => void = (chunk) => void process.stdout.write(chunk),
   filter?: string,
+  /** Projected entries to print first, so deduplication remembers the tool rows it printed. */
+  historyItems: readonly AgentTimelineItem[] = [],
 ): FollowTranscriptWriter {
+  const historyTranscript = curateHistory(historyItems)
+    .map((entry) => entry.text)
+    .join("\n");
+  if (historyTranscript && historyTranscript !== NO_ACTIVITY_MESSAGE) {
+    write(`${historyTranscript}\n`);
+  }
+
+  const toolRows = new Map<string, string>();
+  for (const item of historyItems) {
+    if (item.type === "tool_call") {
+      toolRows.set(item.callId, formatAgentActivityTranscript([item]));
+    }
+  }
   let pending: PendingStreamingText | null = null;
 
   const emit = (chain: PendingStreamingText, text: string): void => {
@@ -292,10 +225,15 @@ export function createFollowTranscriptWriter(
       closePending();
       const transcript = formatAgentActivityTranscript([item]);
       if (transcript && transcript !== NO_ACTIVITY_MESSAGE) {
+        if (item.type === "tool_call") {
+          if (toolRows.get(item.callId) === transcript) return;
+          toolRows.set(item.callId, transcript);
+        }
         write(`${transcript}\n`);
       }
     },
     end() {
+      toolRows.clear();
       closePending();
     },
   };
@@ -306,11 +244,10 @@ export function createFollowJsonWriter(
   filter?: string,
   write: (chunk: string) => void = (chunk) => void process.stdout.write(chunk),
 ): FollowTranscriptWriter {
+  const lines = createJsonLineWriter(write);
   return {
     push(item) {
-      if (matchesFilter(item, filter)) {
-        write(`${JSON.stringify(item)}\n`);
-      }
+      if (matchesFilter(item, filter)) lines.push(item);
     },
     end() {},
   };
@@ -318,11 +255,7 @@ export function createFollowJsonWriter(
 
 function parseTailCount(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
-  const parsed = Number.parseInt(raw, 10);
-  if (Number.isNaN(parsed) || parsed < 0) {
-    return undefined;
-  }
-  return parsed;
+  return parseSafeInteger(raw);
 }
 
 function parseSinceTimestamp(raw: string | undefined): number | undefined {
@@ -336,31 +269,6 @@ function parseSinceTimestamp(raw: string | undefined): number | undefined {
     } satisfies CommandError;
   }
   return timestampMs;
-}
-
-/**
- * Check if a timeline item matches the filter type
- */
-function matchesFilter(item: AgentTimelineItem, filter?: string): boolean {
-  if (!filter) return true;
-
-  const filterLower = filter.toLowerCase();
-  const type = item.type.toLowerCase();
-
-  switch (filterLower) {
-    case "tools":
-      return type === "tool_call";
-    case "text":
-      return type === "user_message" || type === "assistant_message" || type === "reasoning";
-    case "errors":
-      return type === "error";
-    case "permissions":
-      // Permissions might be in tool_call status or a separate event type
-      return type.includes("permission");
-    default:
-      // If filter doesn't match predefined types, match against the actual type
-      return type.includes(filterLower);
-  }
 }
 
 export async function runLogsCommand(
@@ -386,15 +294,16 @@ export async function runLogsCommand(
       process.exit(1);
     }
     const resolvedId = fetchResult.agent.id;
+    const tailCount = parseTailCount(options.tail);
+    if (options.tail !== undefined && tailCount === undefined) {
+      console.error(`Error: Invalid --tail value: ${options.tail}`);
+      console.error("Usage: --tail <n> (where n is >= 0)");
+      await client.close().catch(() => {});
+      process.exit(1);
+    }
 
     // For follow mode, we stream events continuously
     if (options.follow) {
-      if (options.tail !== undefined && parseTailCount(options.tail) === undefined) {
-        console.error(`Error: Invalid --tail value: ${options.tail}`);
-        console.error("Usage: --tail <n> (where n is >= 0)");
-        await client.close().catch(() => {});
-        process.exit(1);
-      }
       await runFollowMode({
         client,
         agentId: resolvedId,
@@ -404,113 +313,117 @@ export async function runLogsCommand(
       return;
     }
 
-    const tailCount = parseTailCount(options.tail);
-    if (options.tail !== undefined && tailCount === undefined) {
-      console.error(`Error: Invalid --tail value: ${options.tail}`);
-      console.error("Usage: --tail <n> (where n is >= 0)");
-      await client.close().catch(() => {});
-      process.exit(1);
-    }
-
-    // Filtered output must inspect every page: timestamps can be non-monotonic,
-    // and text curation can merge entries after applying a filter.
-    let fetchTailCount = tailCount;
-    if (
-      tailCount !== 0 &&
-      (!usesJsonOutput(options) || options.filter || sinceTimestampMs !== undefined)
-    ) {
-      fetchTailCount = undefined;
-    }
-    let timelineItems = await fetchOneShotTimelineItems(
-      client,
-      resolvedId,
-      sinceTimestampMs,
-      fetchTailCount,
-    );
-    if (options.filter) {
-      timelineItems = timelineItems.filter((item) => matchesFilter(item, options.filter));
-    }
-
-    await client.close();
-
-    if (usesJsonOutput(options)) {
-      console.log(formatAgentLogsJson(resolvedId, timelineItems, tailCount));
-      return;
-    }
-
-    // Use curateAgentActivity to format the transcript
-    if (tailCount === 0) {
-      return;
-    }
-
-    const transcript = formatAgentActivityTranscript(timelineItems, tailCount);
-    console.log(transcript);
+    await runOneShotMode({ client, agentId: resolvedId, options, sinceTimestampMs });
   } catch (err) {
     await client.close().catch(() => {});
-    if (err && typeof err === "object" && "code" in err) throw err;
+    rethrowCommandOrDisconnectError(err);
     const message = err instanceof Error ? err.message : String(err);
     console.error(`Error: Failed to get logs: ${message}`);
     process.exit(1);
   }
 }
 
-/**
- * Follow mode: stream logs in real-time until interrupted
- */
-async function runFollowMode({
+export type OneShotLogsClient = Pick<DaemonClient, "fetchAgentTimelinePages" | "close">;
+
+export interface OneShotModeInput {
+  client: OneShotLogsClient;
+  agentId: string;
+  options: AgentLogsOptions;
+  sinceTimestampMs: number | undefined;
+}
+
+/** One-shot mode: print the history that exists now, then close. */
+export async function runOneShotMode({
   client,
   agentId,
   options,
   sinceTimestampMs,
+}: OneShotModeInput): Promise<void> {
+  const tailCount = parseTailCount(options.tail);
+  const json = usesJsonOutput(options);
+
+  const timelineItems = await readLogHistory(client, agentId, {
+    tail: tailCount,
+    filter: options.filter,
+    sinceTimestampMs,
+    view: json ? "items" : "transcript",
+  });
+
+  await client.close();
+
+  if (json) {
+    const items = selectLogTail(timelineItems, tailCount, "items");
+    console.log(JSON.stringify({ agentId, items }, null, 2));
+    return;
+  }
+
+  // Use curateAgentActivity to format the transcript
+  if (tailCount === 0) {
+    return;
+  }
+
+  const transcript = formatAgentActivityTranscript(timelineItems, tailCount);
+  console.log(transcript);
+}
+
+/**
+ * Follow mode: stream logs in real-time until interrupted
+ */
+export async function runFollowMode({
+  client,
+  agentId,
+  options,
+  sinceTimestampMs,
+  signal,
 }: FollowModeInput): Promise<void> {
   // Observe shutdown before history writes can encounter a closed reader.
   // Keep an early stop resolved while subscription setup is in flight.
-  const stopController = new AbortController();
-  const stopped = waitForStop(stopController.signal);
+  const stopWatcher = createStopWatcher({ signal, client });
+  const { stopped } = stopWatcher;
   let unsubscribe: (() => void) | undefined;
   const json = usesJsonOutput(options);
-  const writer = json
-    ? createFollowJsonWriter(options.filter)
-    : createFollowTranscriptWriter(undefined, options.filter);
+  let finishTranscript: (() => void) | undefined;
   try {
+    if (stopWatcher.isSettled()) {
+      await stopped;
+      return;
+    }
+
     const DEFAULT_FOLLOW_TAIL = 10;
     const tailCount = parseTailCount(options.tail) ?? DEFAULT_FOLLOW_TAIL;
 
     // First, get existing timeline.
-    let existingItems: AgentTimelineItem[] = [];
-    try {
-      const history = await Promise.race([
-        fetchAgentTimelineItems(client, agentId, {
-          timeoutMs: LIVE_HISTORY_FETCH_TIMEOUT_MS,
-          sinceTimestampMs,
-        }),
-        stopped,
-      ]);
-      if (!history) return;
-      existingItems = history;
-    } catch (error) {
-      console.warn("Warning: failed to fetch existing timeline", error);
-    }
-    // Apply filter to existing items
-    if (options.filter) {
-      existingItems = existingItems.filter((item) => matchesFilter(item, options.filter));
-    }
+    const view: LogView = json ? "items" : "transcript";
+    const existingItems = await fetchLiveTimelineHistory(
+      () =>
+        readLogHistory(
+          client,
+          agentId,
+          { tail: tailCount, filter: options.filter, sinceTimestampMs, view },
+          { timeoutMs: LIVE_HISTORY_FETCH_TIMEOUT_MS, catchUp: true },
+        ),
+      stopped,
+    );
+    if (existingItems === null) return;
+    const shownItems = selectLogTail(existingItems, tailCount, view);
 
-    // Print existing transcript (tail-like behavior)
+    const writer = json
+      ? createFollowJsonWriter(options.filter)
+      : createFollowTranscriptWriter(undefined, options.filter, shownItems);
+    finishTranscript = writer.end;
+
     if (json) {
-      for (const item of selectTailItems(existingItems, tailCount)) {
+      for (const item of shownItems) {
         console.log(JSON.stringify(item));
-      }
-    } else if (tailCount > 0) {
-      const existingTranscript = formatAgentActivityTranscript(existingItems, tailCount);
-      if (existingTranscript !== NO_ACTIVITY_MESSAGE) {
-        console.log(existingTranscript);
       }
     }
 
     // Subscribe to new events
-    const tailLabel =
-      tailCount === 0 ? "no history" : `last ${tailCount} entr${tailCount === 1 ? "y" : "ies"}`;
+    // The transcript leaves some entries out, such as notices that are not errors.
+    const shown = json
+      ? shownItems.length
+      : shownItems.filter((item) => curateHistory([item]).length > 0).length;
+    const tailLabel = shown === 0 ? "no history" : `last ${shown} entr${shown === 1 ? "y" : "ies"}`;
 
     // Keep stdout parseable in JSON mode: one timeline item per line, notices on stderr.
     const notice = json ? console.error : console.log;
@@ -556,15 +469,15 @@ async function runFollowMode({
     });
 
     unsubscribe = subscription;
-    const ready = await Promise.race([subscription.ready.then(() => true), stopped]);
+    const ready = await awaitSubscriptionReadyOrStop(subscription.ready, stopped);
     if (!ready) return;
     notice(`\n--- Following logs (${tailLabel}; Ctrl+C to stop) ---\n`);
 
     await stopped;
   } finally {
-    stopController.abort();
-    writer.end();
+    stopWatcher.dispose();
+    finishTranscript?.();
     unsubscribe?.();
-    await client.close();
+    await client.close().catch(() => {});
   }
 }

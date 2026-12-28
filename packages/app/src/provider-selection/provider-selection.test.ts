@@ -371,6 +371,38 @@ describe("combined model selector data", () => {
     ).toBe("Select model");
   });
 
+  it("keeps a known selected model visible instead of flashing Loading... while snapshots load", () => {
+    expect(
+      resolveSelectedModelLabel({
+        providers: [],
+        selectedProvider: "claude",
+        selectedModel: "claude-opus-4-6",
+        isLoading: true,
+      }),
+    ).toBe("claude-opus-4-6");
+
+    const loadingProviders = buildSelectableProviderSelectorProviders(
+      [
+        snapshotEntry({
+          provider: "claude",
+          label: "Claude",
+          status: "loading",
+          models: [],
+        }),
+      ],
+      { selectedProvider: "claude" },
+    );
+
+    expect(
+      resolveSelectedModelLabel({
+        providers: loadingProviders,
+        selectedProvider: "claude",
+        selectedModel: "claude-opus-4-6",
+        isLoading: true,
+      }),
+    ).toBe("claude-opus-4-6");
+  });
+
   it("keeps a stored selected model visible when current snapshot rows no longer offer it", () => {
     const providers = buildSelectableProviderSelectorProviders(
       [
@@ -498,7 +530,7 @@ describe("combined model selector data", () => {
           workspaceDirectory: "/repo",
           isConnected: true,
         }),
-      ).toEqual({ ok: false, reason: "初始 prompt 必填" });
+      ).toEqual({ ok: false, reason: "初始提示词必填" });
     } finally {
       await i18n.changeLanguage("en");
     }

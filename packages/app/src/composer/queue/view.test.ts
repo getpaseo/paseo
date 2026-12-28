@@ -153,4 +153,46 @@ describe("presentQueue", () => {
     expect(present([item("a")]).notice).toBeNull();
     expect(present([], { held: true }).notice).toBeNull();
   });
+
+  it("hides only dispatching rows whose ids are in deliveredIds and never hides handed-back queued rows", () => {
+    // Dispatching row already committed to the live timeline hides together with the paused notice.
+    const dispatchingDelivered = presentQueue(
+      {
+        status: "ready",
+        held: true,
+        items: [
+          item("a", { state: "dispatching", held: true }),
+          item("b", { seq: 2, state: "queued", held: true }),
+        ],
+        busy: new Set(),
+      },
+      {
+        t: i18n.t,
+        agentTitle: () => null,
+        providerLabel: (provider) => provider.toUpperCase(),
+        deliveredIds: new Set(["a"]),
+      },
+    );
+    expect(dispatchingDelivered.rows.map((row) => row.id)).toEqual(["b"]);
+    expect(dispatchingDelivered.notice).toBeNull();
+
+    // A row handed back to `state: "queued"` after a failed or stopped startTurn stays visible
+    // with the paused notice even if its id appeared in the timeline.
+    const handedBack = presentQueue(
+      {
+        status: "ready",
+        held: true,
+        items: [item("a", { state: "queued", held: true })],
+        busy: new Set(),
+      },
+      {
+        t: i18n.t,
+        agentTitle: () => null,
+        providerLabel: (provider) => provider.toUpperCase(),
+        deliveredIds: new Set(["a"]),
+      },
+    );
+    expect(handedBack.rows.map((row) => row.id)).toEqual(["a"]);
+    expect(handedBack.notice).toBe("Queue paused until you send a message");
+  });
 });

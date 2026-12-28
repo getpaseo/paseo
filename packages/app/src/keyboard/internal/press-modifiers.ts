@@ -100,6 +100,21 @@ export function readPressModifiers(
   };
 }
 
+/**
+ * Whether a press-in came from a mouse button. react-native-web reports the DOM event type
+ * (`mousedown`, `touchstart`, `keydown`, and it starts a press only for the primary button); GPUI
+ * reports no type for its left-button press.
+ */
+export function isMousePress(event: unknown): boolean {
+  if (typeof event !== "object" || event === null || isTouchPressEvent(event)) return false;
+  const nativeEvent = Reflect.get(event, "nativeEvent");
+  const type =
+    typeof nativeEvent === "object" && nativeEvent !== null
+      ? Reflect.get(nativeEvent, "type")
+      : undefined;
+  return type === undefined || type === "mousedown";
+}
+
 function resolveModifierFlag(
   event: unknown,
   flag: "shiftKey" | "metaKey" | "ctrlKey",

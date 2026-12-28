@@ -264,7 +264,7 @@ const MAX_INACTIVE_PER_PROJECT = 5;
  * - Recently active (within grace period but not truly active) are limited to MAX_INACTIVE_PER_PROJECT
  */
 function activityStatus(agent: AggregatedAgent): AggregatedAgent["status"] {
-  if (agent.turn.phase === "open") return "running";
+  if (agent.turn.phase !== "idle") return "running";
   return agent.status === "running" ? "idle" : agent.status;
 }
 
@@ -272,6 +272,7 @@ function isAgentTrulyActive(agent: AggregatedAgent): boolean {
   return isSidebarActiveAgent({
     status: activityStatus(agent),
     backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
     requiresAttention: agent.requiresAttention,
     attentionReason: agent.attentionReason,
     pendingPermissionCount: agent.pendingPermissionCount,

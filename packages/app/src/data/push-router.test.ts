@@ -9,7 +9,7 @@ import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { providersSnapshotQuery, providersSnapshotQueryKey } from "@/data/providers-snapshot";
-import { replicaQueryOptions } from "@/data/query";
+import { withFreshness } from "@/data/query";
 import { createProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import { draftAgentCommandsQueryKey } from "@/agent-commands/cache";
 import {
@@ -19,6 +19,7 @@ import {
   mountServerDataPushRouter,
   workspaceTerminalsPushRoute,
 } from "@/data/push-router";
+import { releasable } from "@/test/releasable";
 
 type ProvidersSnapshotUpdateMessage = Extract<
   SessionOutboundMessage,
@@ -110,6 +111,10 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
   ): OwnedSubscription<T> {
     const observers = new Set<SubscriptionObserver<T>>();
     let active = true;
+    let settleClosed!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      settleClosed = resolve;
+    });
     const cleanups = types.map((type) =>
       on(type, (message) => {
         if (!matches(message)) return;
@@ -123,6 +128,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
     return {
       subscriptionId: snapshot.subscriptionId,
       ready: Promise.resolve(snapshot),
+      closed,
       subscribe: (observer) => {
         observers.add(observer);
         observer.snapshot(snapshot);
@@ -136,6 +142,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
         cleanups.forEach((cleanup) => cleanup());
         observers.clear();
         released();
+        settleClosed();
       },
     };
   }
@@ -249,7 +256,7 @@ function createDiffStreamClient() {
     subscriptionId: "none",
     ready: Promise.resolve(undefined as never),
     subscribe: () => () => {},
-    release: async () => {},
+    ...releasable(),
   };
   const client: RouterClient = {
     async getProvidersSnapshot() {
@@ -274,9 +281,9 @@ function createDiffStreamClient() {
           observers.add(observer);
           return () => observers.delete(observer);
         },
-        release: async () => {
+        ...releasable(() => {
           released = true;
-        },
+        }),
       };
     },
   };
@@ -596,8 +603,12 @@ describe("server data push router", () => {
     const queryClient = new QueryClient();
     const fake = createFakeClient();
     const serverId = "server-1";
-    const pairingOfferKey = daemonPairingOfferQueryKey(serverId);
-    queryClient.setQueryData(pairingOfferKey, { relayEnabled: true, url: "https://pairing" });
+    const connectivityKeys = [
+      ["daemon-pairing-offer", serverId],
+      ["host-status", serverId],
+      ["invite-endpoints-status", serverId],
+    ];
+    for (const key of connectivityKeys) queryClient.setQueryData(key, {});
     const snapshotKey = providersSnapshotQueryKey(serverId);
     queryClient.setQueryData(snapshotKey, { entries: [], generatedAt: "seed", requestId: "seed" });
     const unsubscribeSnapshot = new QueryObserver(queryClient, {
@@ -621,7 +632,9 @@ describe("server data push router", () => {
         requestId: "providers_snapshot_update",
       });
     expect(queryClient.getQueryData(daemonConfigQueryKey(serverId))).toEqual(daemonConfig);
-    expect(queryClient.getQueryState(pairingOfferKey)?.isInvalidated).toBe(true);
+    for (const key of connectivityKeys) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, key[0]).toBe(true);
+    }
 
     unmount();
     fake.emit(providerUpdate("2026-01-01T00:00:01.000Z"));
@@ -713,6 +726,72 @@ describe("server data push router", () => {
 
     expect(fake.unsubscribeCheckoutDiffCalls).toEqual([serverSubscriptionId]);
 
+    unmount();
+  });
+
+  it("routes diff updates for Windows paths even when fallback query-key matching is used", () => {
+    const queryClient = new QueryClient();
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const rawCwd = "f:\\repo\\";
+    const queryKey = checkoutDiffQueryKey(serverId, rawCwd, "uncommitted", undefined, false);
+    const subscriptionId = `checkoutDiff:${JSON.stringify(queryKey)}`;
+    const observer = new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: skipToken,
+      enabled: true,
+      gcTime: Infinity,
+      staleTime: Infinity,
+      meta: checkoutDiffPushRoute({
+        enabled: true,
+        serverId,
+        subscriptionId,
+        cwd: rawCwd,
+        compare: { mode: "uncommitted", ignoreWhitespace: false },
+      }),
+    });
+    const unsubscribeObserver = observer.subscribe(() => undefined);
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+
+    const serverSubscriptionId = fake.subscribeCheckoutDiffCalls[0]!.subscriptionId;
+    const plainObserver = new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: skipToken,
+      enabled: true,
+      gcTime: Infinity,
+      staleTime: Infinity,
+    });
+    const unsubscribePlainObserver = plainObserver.subscribe(() => undefined);
+    const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+    query?.setOptions({ ...query.options, meta: undefined });
+    unsubscribeObserver();
+
+    expect(fake.unsubscribeCheckoutDiffCalls).toEqual([]);
+
+    fake.emit({
+      type: "checkout_diff_update",
+      payload: {
+        subscriptionId: serverSubscriptionId,
+        cwd: rawCwd,
+        files: [],
+        error: null,
+        diffTooLarge: false,
+      },
+    });
+
+    expect(
+      queryClient.getQueryData(
+        checkoutDiffQueryKey(serverId, "F:/repo", "uncommitted", undefined, false),
+      ),
+    ).toEqual({
+      cwd: rawCwd,
+      files: [],
+      error: null,
+      diffTooLarge: false,
+      requestId: "diff:2:ready",
+    });
+
+    unsubscribePlainObserver();
     unmount();
   });
 
@@ -1056,9 +1135,12 @@ describe("applyProvidersSnapshotUpdate by observation", () => {
     const observe = () =>
       new QueryObserver(
         queryClient,
-        replicaQueryOptions(
-          providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
-        ),
+        withFreshness({
+          ...providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
+          dataShape: "value",
+          staleTimeMs: "untilInvalidated",
+          gcTime: Infinity,
+        }),
       );
     const announce = () =>
       applyProvidersSnapshotUpdate({

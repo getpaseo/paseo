@@ -1,16 +1,10 @@
 import { useMemo, useRef } from "react";
-import { useTranslation } from "react-i18next";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import type { ProjectIcon } from "@getpaseo/protocol/messages";
+import { useHostQueries, useHostQuery } from "@/data/host-query";
 import { useHostFeatureAvailabilityMap } from "@/runtime/host-features";
 import { projectIconCache } from "@/projects/icon-cache";
 import type { ProjectIconTarget } from "@/projects/icon-target";
-import {
-  getHostRuntimeStore,
-  isHostRuntimeConnected,
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-} from "@/runtime/host-runtime";
 
 /**
  * Daemons without custom-icon support only answer the legacy cwd lookup, which
@@ -44,25 +38,18 @@ function useStableIconData(data: (string | null)[], signature: string): readonly
 }
 
 export function useProjectIcon({ serverId, cwd }: { serverId: string; cwd: string }) {
-  const { t } = useTranslation();
-  const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeIsConnected(serverId);
-
-  const query = useQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey: legacyIconQueryKey(serverId, cwd),
-    queryFn: async (): Promise<ProjectIcon | null> => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      const result = await client.requestProjectIcon(cwd);
+    read: async (hostClient): Promise<ProjectIcon | null> => {
+      const result = await hostClient.requestProjectIcon(cwd);
       return result.icon;
     },
-    enabled: Boolean(client && isConnected && cwd),
-    staleTime: Infinity,
+    enabled: Boolean(cwd),
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
     gcTime: 1000 * 60 * 60,
     refetchOnMount: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
   });
 
   return {
@@ -72,9 +59,45 @@ export function useProjectIcon({ serverId, cwd }: { serverId: string; cwd: strin
   };
 }
 
+function areIconMapsEqual(
+  left: ReadonlyMap<string, string | null>,
+  right: ReadonlyMap<string, string | null>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, value] of right) {
+    if (!left.has(key) || !Object.is(left.get(key), value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** A workspace with no project has no project icon. */
+export function projectIconForViewKey(
+  iconByProjectViewKey: ReadonlyMap<string, string | null>,
+  projectViewKey: string | null,
+): string | null {
+  if (projectViewKey === null) {
+    return null;
+  }
+  return iconByProjectViewKey.get(projectViewKey) ?? null;
+}
+
+export function stabilizeProjectIconMap(
+  previous: Map<string, string | null> | null,
+  next: Map<string, string | null>,
+): Map<string, string | null> {
+  if (previous && areIconMapsEqual(previous, next)) {
+    return previous;
+  }
+  return next;
+}
+
 export function useProjectIcons(input: {
   projects: readonly ProjectIconTarget[];
+  queryClient?: QueryClient;
 }): Map<string, string | null> {
+  const previousResultRef = useRef<Map<string, string | null> | null>(null);
   const serverIds = useMemo(
     () => [...new Set(input.projects.map((project) => project.serverId))],
     [input.projects],
@@ -89,19 +112,13 @@ export function useProjectIcons(input: {
     return Array.from(unique.values());
   }, [input.projects]);
 
-  const queries = useQueries({
-    queries: requests.map((request) => {
-      return {
-        ...projectIconCache.query(
-          request,
-          supportsCustomIcons.get(request.serverId) ?? null,
-          () => getHostRuntimeStore().getClient(request.serverId),
-          isHostRuntimeConnected(getHostRuntimeStore().getSnapshot(request.serverId)),
-        ),
-        select: projectIconDataUri,
-      };
-    }),
-  });
+  const queries = useHostQueries<ProjectIcon | null, string | null>(
+    requests.map((request) => ({
+      ...projectIconCache.query(request, supportsCustomIcons.get(request.serverId) ?? null),
+      select: projectIconDataUri,
+    })),
+    input.queryClient,
+  );
 
   const signature = queries.map((query) => query.data ?? "").join("\u0000");
   const data = useStableIconData(
@@ -122,6 +139,8 @@ export function useProjectIcons(input: {
         byTarget.get(`${project.serverId}:${project.projectId}`) ?? null,
       );
     }
-    return byProject;
+    const stabilized = stabilizeProjectIconMap(previousResultRef.current, byProject);
+    previousResultRef.current = stabilized;
+    return stabilized;
   }, [data, input.projects, requests]);
 }

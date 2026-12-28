@@ -8,6 +8,9 @@
  *
  * Returns `true` (emit) when ANY of:
  *   - the status changed from the snapshot
+ *   - the waitingOn count changed (a counted job ended or started without
+ *     moving the status or its entry time)
+ *   - the heartbeat count changed (heartbeats never move the status)
  *   - the statusEnteredAt changed from the snapshot (including the
  *     null↔value transition that the unmask case produces)
  *   - the update's activityAtMs is strictly newer than the snapshot's
@@ -22,6 +25,10 @@ export interface BootstrapUpdateSnapshot {
   status: string;
   statusEnteredAt: string | null;
   activityAtMs: number | null;
+  /** What the workspace waits on; absent from a daemon-less snapshot means none. */
+  waitingOn?: number;
+  /** The workspace's active heartbeats; absent means none. */
+  heartbeatCount?: number;
 }
 
 export interface BootstrapUpdateCheckInput {
@@ -39,6 +46,14 @@ export function shouldEmitPendingBootstrapUpdate(input: BootstrapUpdateCheckInpu
   }
 
   if (snapshot.status !== update.status) {
+    return true;
+  }
+
+  if ((snapshot.waitingOn ?? 0) !== (update.waitingOn ?? 0)) {
+    return true;
+  }
+
+  if ((snapshot.heartbeatCount ?? 0) !== (update.heartbeatCount ?? 0)) {
     return true;
   }
 

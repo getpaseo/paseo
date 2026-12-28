@@ -45,6 +45,26 @@ describe("buildProviderSwitchHandoff", () => {
     });
   });
 
+  it("hands over nothing when the history only holds provider switches", () => {
+    const handoff = buildProviderSwitchHandoff({
+      rows: [
+        row(1, {
+          type: "provider_switch",
+          fromProvider: "claude",
+          toProvider: "opencode",
+          context: { includedItems: 0, truncated: false, charCount: 0, budgetChars: 100_000 },
+        }),
+      ],
+      hasOlder: false,
+      fromProvider: "opencode",
+      toProvider: "codex",
+      agentTitle: null,
+      cwd: "/repo",
+    });
+
+    expect(handoff.attachment).toBeNull();
+  });
+
   it("curates user messages, assistant messages, tool calls, and prior provider switches while omitting reasoning and errors", () => {
     const handoff = buildProviderSwitchHandoff({
       rows: [

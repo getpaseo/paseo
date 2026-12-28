@@ -3,10 +3,11 @@ import type {
   AgentSessionConfig,
   ProviderOptions,
 } from "@getpaseo/protocol/agent-types";
+import { shallow } from "zustand/shallow";
 import { withoutLostControls } from "./lost-controls";
 
 /**
- * The options of one draft agent, as a plain model (see docs/forms.md). It owns which layers
+ * The options of one draft agent, as a plain TypeScript model. It owns which layers
  * make up the draft's options; the daemon owns what they mean. Every layer is sent to the daemon
  * (`ownDraftOptions`) and the UI draws what comes back (`viewDraftOptions`), so no alias,
  * default or legacy key is resolved here.
@@ -104,7 +105,10 @@ export function openDraftOptions(input: {
         resolved: current.provider === profile.provider ? current.resolved : null,
         drawn: current.provider === profile.provider ? current.drawn : new Set(),
       })),
-    setRemembered: (remembered) => publish((current) => ({ ...current, remembered })),
+    setRemembered: (remembered) =>
+      publish((current) =>
+        shallow(current.remembered, remembered) ? current : { ...current, remembered },
+      ),
     setOption: (key, value) => {
       if (input.currentProvider) observeProvider(input.currentProvider());
       publish((current) =>
@@ -142,12 +146,21 @@ export function openDraftOptions(input: {
  * and always applies.
  */
 export function ownDraftOptions(state: DraftOptionsState): ProviderOptions | undefined {
-  const controlKeys = new Set((state.resolved?.controls ?? []).map((control) => control.key));
-  const remembered = Object.fromEntries(
-    Object.entries(state.remembered).filter(
-      ([key]) => controlKeys.has(key) && !(key in state.seed),
-    ),
-  );
+  const controls = state.resolved?.controls ?? [];
+  const controlKeys = new Set(controls.map((control) => control.key));
+  const remembered: ProviderOptions = {};
+  for (const control of controls) {
+    if (control.key in state.seed) continue;
+    const value = state.remembered[control.key];
+    // The host resolves select aliases such as a saved "fast" tier.
+    if (
+      control.type === "toggle"
+        ? typeof value === "boolean"
+        : typeof value === "string" && value.length > 0
+    ) {
+      remembered[control.key] = value;
+    }
+  }
   const edits = withoutLostControls(state.edits, state.drawn, controlKeys);
   const own = withoutRemovals({ ...state.seed, ...remembered, ...edits });
   return Object.keys(own).length > 0 ? own : undefined;

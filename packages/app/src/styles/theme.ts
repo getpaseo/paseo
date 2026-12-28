@@ -1,7 +1,13 @@
 import { Platform, type ViewStyle } from "react-native";
 import { isWeb } from "@/constants/platform";
-import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
-import { deriveSurfaceStates, deriveTreeGuide } from "./derive-colors";
+import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight/themes";
+import {
+  deriveBorderLadder,
+  derivePageSurfaceStates,
+  deriveSurfaceStates,
+  deriveTreeGuide,
+} from "./derive-colors";
+import { hexColorWithAlpha } from "../utils/color";
 
 export const baseColors = {
   // Base colors
@@ -175,6 +181,13 @@ function statusTints(colors: typeof lightStatusColors, alphaHex: string) {
 const lightStatusTints = statusTints(lightStatusColors, "1f"); // 12%
 const darkStatusTints = statusTints(darkStatusColors, "29"); // 16%
 
+// The pill of a command or skill in a prompt: an accent and a tint of that same accent, as strong
+// as a status badge's. Its own pair, because Light reads better on a tint in `accent` while links
+// and floating buttons stay `accentBright`. A plugin accent may be short or translucent hex.
+function promptAccentColors(accent: string, tintAlpha: number) {
+  return { promptAccent: accent, promptAccentFill: hexColorWithAlpha(accent, tintAlpha) };
+}
+
 // Status *dot* colors — the small filled discs on a sidebar row, and the glyphs that stand in
 // for them. Same four hues and the same generation rule as the status colors above, but its
 // own band, because a dot is doing a different job than a check icon or a host badge.
@@ -225,6 +238,8 @@ export interface LightThemeConfig {
   surface2: string;
   surface3: string;
   surface4: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
   surfaceSidebar: string;
   surfaceSidebarHover?: string;
   surfaceSidebarSelected?: string;
@@ -233,8 +248,8 @@ export interface LightThemeConfig {
   foreground: string;
   foregroundMuted: string;
   foregroundExtraMuted: string;
-  border: string;
-  borderAccent: string;
+  border?: string;
+  borderAccent?: string;
   accent: string;
   accentBright: string;
   accentForeground?: string;
@@ -264,13 +279,29 @@ const lightTerminalAnsi = {
 } as const;
 
 export function buildLightSemanticColors(tint: LightThemeConfig) {
+  const surfaceStates = derivePageSurfaceStates({
+    surface: tint.surface0,
+    foreground: tint.foreground,
+    scheme: "light",
+  });
   const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, tint.foreground, "light");
+  const borders = deriveBorderLadder({
+    surface0: tint.surface0,
+    surface1: tint.surface1,
+    surface2: tint.surface2,
+    foreground: tint.foreground,
+    scheme: "light",
+    border: tint.border,
+    borderAccent: tint.borderAccent,
+  });
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
+    surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
+    surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surfaceSidebarHover ?? sidebarStates.hover,
     surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
@@ -278,14 +309,15 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
     treeGuide: deriveTreeGuide(tint.surfaceSidebar, tint.foreground, "light"),
     surfaceWorkspace: tint.surface0,
+    surfaceSegmentThumb: tint.surface0,
+    borderSegmentThumb: "transparent",
     interactionHighlight: "rgba(0, 0, 0, 0.06)",
 
     foreground: tint.foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
 
-    border: tint.border,
-    borderAccent: tint.borderAccent,
+    ...borders,
 
     accent: tint.accent,
     accentBright: tint.accentBright,
@@ -294,6 +326,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     destructive: tint.destructive,
     destructiveForeground: tint.surface0,
     success: tint.accent,
+    ...promptAccentColors(tint.accent, 0.12),
 
     background: tint.surface0,
     popover: tint.surface0,
@@ -332,8 +365,6 @@ const lightSemanticColors = buildLightSemanticColors({
   foreground: "#1a1a1e",
   foregroundMuted: "#71717a",
   foregroundExtraMuted: "#a1a1aa",
-  border: "#e4e4e7",
-  borderAccent: "#ececf1",
   accent: "#20744A",
   accentBright: "#239956",
   accentForeground: "#ffffff",
@@ -354,6 +385,8 @@ export interface DarkThemeConfig {
   surface2: string;
   surface3: string;
   surface4: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
   surfaceSidebar: string;
   surfaceSidebarHover?: string;
   surfaceSidebarSelected?: string;
@@ -361,8 +394,8 @@ export interface DarkThemeConfig {
   foregroundSidebarSelected?: string;
   foregroundMuted: string;
   foregroundExtraMuted: string;
-  border: string;
-  borderAccent: string;
+  border?: string;
+  borderAccent?: string;
   accent: string;
   accentBright: string;
   accentForeground?: string;
@@ -393,13 +426,29 @@ const darkTerminalAnsi = {
 export function buildDarkSemanticColors(tint: DarkThemeConfig) {
   const foreground = tint.foreground ?? "#fafafa";
   const ring = tint.ring ?? tint.accent;
+  const surfaceStates = derivePageSurfaceStates({
+    surface: tint.surface0,
+    foreground,
+    scheme: "dark",
+  });
   const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, foreground, "dark");
+  const borders = deriveBorderLadder({
+    surface0: tint.surface0,
+    surface1: tint.surface1,
+    surface2: tint.surface2,
+    foreground,
+    scheme: "dark",
+    border: tint.border,
+    borderAccent: tint.borderAccent,
+  });
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
+    surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
+    surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surfaceSidebarHover ?? sidebarStates.hover,
     surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
@@ -407,14 +456,15 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
     treeGuide: deriveTreeGuide(tint.surfaceSidebar, foreground, "dark"),
     surfaceWorkspace: tint.surface1,
+    surfaceSegmentThumb: tint.surface3,
+    borderSegmentThumb: "rgba(255, 255, 255, 0.08)",
     interactionHighlight: "rgba(255, 255, 255, 0.08)",
 
     foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
 
-    border: tint.border,
-    borderAccent: tint.borderAccent,
+    ...borders,
 
     accent: tint.accent,
     accentBright: tint.accentBright,
@@ -423,6 +473,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     destructive: tint.destructive,
     destructiveForeground: "#ffffff",
     success: tint.accent,
+    ...promptAccentColors(tint.accentBright, 0.16),
 
     // Legacy aliases (for gradual migration)
     background: tint.surface0,
@@ -466,8 +517,6 @@ const paseoDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#141716",
   foregroundMuted: "#A1A5A4",
   foregroundExtraMuted: "#717574",
-  border: "#252B2A",
-  borderAccent: "#2F3534",
   accent: "#20744A",
   accentBright: "#7ccba0",
   destructive: "#c64f43", // warm red, hue ~7 — reads as red (not pink) against the green tint
@@ -485,8 +534,6 @@ const zincDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#131316",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",
-  border: "#27272a",
-  borderAccent: "#303036",
   accent: "#e4e4e7",
   accentBright: "#fafafa",
   accentForeground: "#18181b", // monochrome zinc accent is near-white — needs dark text
@@ -505,8 +552,6 @@ const midnightDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#121420",
   foregroundMuted: "#9a9db0",
   foregroundExtraMuted: "#6b6e82",
-  border: "#242636",
-  borderAccent: "#2e3040",
   accent: "#3b6fcf",
   accentBright: "#7eaaeb",
   destructive: "#c44a52", // red with a hint of cool lean against the blue tint
@@ -524,8 +569,6 @@ const claudeDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#1a1918",
   foregroundMuted: "#ada9a5",
   foregroundExtraMuted: "#78746f",
-  border: "#2c2a27",
-  borderAccent: "#36332f",
   accent: "#d97757",
   accentBright: "#e89a7f",
   destructive: "#cf513e", // warm orange-red, hue ~10 — sits with the Claude orange accent
@@ -543,13 +586,30 @@ const ghosttyDarkColors = buildDarkSemanticColors({
   surfaceSidebar: "#21252d",
   foregroundMuted: "#c8ccd8",
   foregroundExtraMuted: "#a0a4b2",
-  border: "#353a47",
-  borderAccent: "#3f4454",
   accent: "#3570e0", // dark enough to carry white text on filled buttons
   accentBright: "#b4d0fc",
   destructive: "#c44a55", // red with slight cool lean against the slate-blue surfaces
   terminalBlack: "#21252d",
   terminalBrightBlack: "#4a4f5e",
+});
+
+// Nikus — warm charcoal with warm cream text and muted gold accent (inspired by @nikuscs)
+const nikusDarkColors = buildDarkSemanticColors({
+  surface0: "#222222",
+  surface1: "#262626",
+  surface2: "#2f2e2c",
+  surface3: "#42403c",
+  surface4: "#58554f",
+  surfaceSidebar: "#222222",
+  foreground: "#dad7cb",
+  foregroundMuted: "#9b968c",
+  foregroundExtraMuted: "#75716a",
+  accent: "#e1cd81",
+  accentBright: "#ecdca0",
+  accentForeground: "#1e1d1b", // warm muted gold accent needs dark charcoal foreground for contrast
+  destructive: "#c75044",
+  terminalBlack: "#1b1b19",
+  terminalBrightBlack: "#4e4c47",
 });
 
 export const SPACING = {
@@ -629,8 +689,13 @@ export const OPACITY = {
 // Platform default font stacks — copied verbatim from constants/theme.ts `Fonts`
 // (sans -> ui, mono -> mono). These seed the dynamic `fontFamily` theme token and
 // are the fallback an empty user-supplied family resolves to at apply time.
+//
+// The macOS app runs on GPUI, which looks families up by name. "normal" matches
+// no macOS family and falls back to Helvetica. gpui::font_name_with_fallbacks
+// maps ".SystemUIFont" to ".AppleSystemUIFont" (San Francisco).
 export const DEFAULT_UI_FONT_STACK: string = Platform.select({
   ios: "system-ui",
+  macos: ".SystemUIFont",
   default: "normal",
   web: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
 });
@@ -724,6 +789,7 @@ export const darkZincTheme = buildDarkTheme(zincDarkColors);
 export const darkMidnightTheme = buildDarkTheme(midnightDarkColors);
 export const darkClaudeTheme = buildDarkTheme(claudeDarkColors);
 export const darkGhosttyTheme = buildDarkTheme(ghosttyDarkColors);
+export const darkNikusTheme = buildDarkTheme(nikusDarkColors);
 
 // Pure black — zero-luminance background with high-contrast surfaces. A control over the
 // workspace surface (`surface2` on `surface1`) steps by a contrast ratio of 1.12, the step Paseo
@@ -732,13 +798,11 @@ const pureBlackDarkColors = buildDarkSemanticColors({
   surface0: "#000000",
   surface1: "#0a0a0a",
   surface2: "#181818",
-  surface3: "#202020",
-  surface4: "#2d2d2d",
+  surface3: "#303030",
+  surface4: "#454545",
   surfaceSidebar: "#000000",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",
-  border: "#1c1c1c",
-  borderAccent: "#242424",
   accent: "#20744A",
   accentBright: "#7ccba0",
   destructive: "#c44a4a",
@@ -798,11 +862,11 @@ export const THEME_OPTIONS = [
   {
     name: "dark",
     group: "primary",
-    unistylesName: "dark",
+    unistylesName: "darkTeal",
     theme: darkTheme,
     swatch: "#2D8B62",
   },
-  { name: "auto", group: "primary" },
+  { name: "system", group: "primary" },
   {
     name: "zinc",
     group: "variant",
@@ -832,6 +896,13 @@ export const THEME_OPTIONS = [
     swatch: "#8caaee",
   },
   {
+    name: "nikus",
+    group: "variant",
+    unistylesName: "darkNikus",
+    theme: darkNikusTheme,
+    swatch: "#E1CD81",
+  },
+  {
     name: "pureBlack",
     group: "variant",
     unistylesName: "darkPureBlack",
@@ -846,15 +917,40 @@ export const PLUGIN_THEME_NAMES = {
   dark: "pluginDark",
 } as const;
 
+/**
+ * The looks that follow the OS. Each is Light on a light OS and the theme named here on a dark one.
+ * Installs from before `system` have `auto` saved and keep its teal dark side. The picker never
+ * offers `auto` to anyone else, but the value stays valid for as long as those installs do.
+ */
+export const SYSTEM_DARK_THEMES = {
+  system: darkPureBlackTheme,
+  auto: darkTheme,
+} as const;
+export type SystemThemePreference = keyof typeof SYSTEM_DARK_THEMES;
+
 export type ThemePreference =
   | (typeof THEME_OPTIONS)[number]["name"]
+  | SystemThemePreference
   | typeof PLUGIN_THEME_PREFERENCE;
-export type ThemeName = Exclude<ThemePreference, "auto" | typeof PLUGIN_THEME_PREFERENCE>;
-type ConcreteThemeOption = Exclude<(typeof THEME_OPTIONS)[number], { name: "auto" }>;
+export type ThemeName = Exclude<
+  ThemePreference,
+  SystemThemePreference | typeof PLUGIN_THEME_PREFERENCE
+>;
+
+/** What a new install starts on, and what shows when a plugin theme is gone. */
+export const DEFAULT_THEME_PREFERENCE = "system" satisfies ThemePreference;
+
+export function isSystemThemePreference(
+  preference: ThemePreference,
+): preference is SystemThemePreference {
+  return preference in SYSTEM_DARK_THEMES;
+}
+
+type ConcreteThemeOption = Exclude<(typeof THEME_OPTIONS)[number], { name: "system" }>;
 export type Theme = ConcreteThemeOption["theme"];
 
 const CONCRETE_THEME_OPTIONS = THEME_OPTIONS.filter(
-  (option): option is ConcreteThemeOption => option.name !== "auto",
+  (option): option is ConcreteThemeOption => option.name !== "system",
 );
 
 type ThemeToUnistyles = {
@@ -868,6 +964,7 @@ type ThemeSwatches = {
 type RegisteredThemes = {
   [Option in ConcreteThemeOption as Option["unistylesName"]]: Option["theme"];
 } & {
+  dark: typeof darkTheme;
   pluginLight: typeof lightTheme;
   pluginDark: typeof darkTheme;
 };
@@ -884,12 +981,16 @@ export const REGISTERED_THEMES = {
   ...Object.fromEntries(
     CONCRETE_THEME_OPTIONS.map((option) => [option.unistylesName, option.theme]),
   ),
+  // Unistyles shows `light` and `dark` while it follows the OS. The appearance provider repaints
+  // `dark` with the saved System look; until settings load it is the older one.
+  dark: SYSTEM_DARK_THEMES.auto,
   [PLUGIN_THEME_NAMES.light]: lightTheme,
   [PLUGIN_THEME_NAMES.dark]: darkTheme,
 } as RegisteredThemes;
 
 export function getNextThemePreference(current: ThemePreference): ThemePreference {
-  const currentIndex = THEME_OPTIONS.findIndex((option) => option.name === current);
+  const position = isSystemThemePreference(current) ? "system" : current;
+  const currentIndex = THEME_OPTIONS.findIndex((option) => option.name === position);
   const nextIndex = (currentIndex + 1) % THEME_OPTIONS.length;
   return THEME_OPTIONS[nextIndex]?.name ?? THEME_OPTIONS[0].name;
 }

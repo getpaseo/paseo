@@ -11,17 +11,26 @@ import { parseAgentMessage } from "../agent/agent-messages/index.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { canRunRealProvider, createRealProviderClients } from "./real-provider-test-config.js";
 
 const CallToolResultSchema = z.object({
   structuredContent: z.object({ agentId: z.string() }),
 });
 
-async function createAgentAs(port: number, callerAgentId: string, args: Record<string, unknown>) {
-  const url = new URL(`http://127.0.0.1:${port}/mcp/agents`);
+async function createAgentAs(
+  port: number,
+  ownerEndpoint: string,
+  callerAgentId: string,
+  args: Record<string, unknown>,
+) {
+  const url = new URL(`http://127.0.0.1:${port}/_internal/mcp/agents`);
   url.searchParams.set("callerAgentId", callerAgentId);
+  const requestInit = ownerRequest(ownerEndpoint);
   const mcp = await experimental_createMCPClient({
-    transport: new StreamableHTTPClientTransport(url),
+    transport: new StreamableHTTPClientTransport(url, {
+      requestInit,
+    }),
   });
   try {
     const callTool = Reflect.get(mcp, "callTool").bind(mcp);
@@ -70,12 +79,12 @@ describe("daemon E2E (real claude) - finish notification across a background wak
         title: "Finish caller",
         modeId: "full-access",
       });
-      const childId = await createAgentAs(daemon.port, caller.id, {
+      const childId = await createAgentAs(daemon.port, daemon.ownerEndpoint!, caller.id, {
         relationship: { kind: "subagent" },
         workspace: { kind: "current" },
         provider: "claude/haiku",
         title: "Background child",
-        notifyOnFinish: true,
+        subscribe: true,
         settings: { modeId: "bypassPermissions" },
         initialPrompt: [
           "Use the Bash tool with run_in_background: true to run exactly: sleep 20",

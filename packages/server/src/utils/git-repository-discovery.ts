@@ -2,9 +2,38 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
-import { execCommand } from "./spawn.js";
+import { isGitVersionAtLeast, parseGitVersion, readGitVersion } from "./git-version.js";
 
-const EXPLICIT_BARE_REPOSITORY = ["-c", "safe.bareRepository=explicit"];
+export const EXPLICIT_BARE_REPOSITORY_CONFIG: readonly [string, string] = [
+  "safe.bareRepository",
+  "explicit",
+];
+
+/**
+ * Constant `-c key=value` pairs prepended to every Git launch by `runGitCommand`.
+ * - `core.quotepath=false`: emit raw UTF-8 paths instead of octal escapes.
+ * - `core.fsmonitor=false`: prevent repository config from launching a helper command.
+ */
+export const DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES: readonly (readonly [string, string])[] = [
+  ["core.quotepath", "false"],
+  ["core.fsmonitor", "false"],
+];
+
+/**
+ * All constant `-c key=value` pairs injected by `runGitCommand` (launch defaults + discovery).
+ * Exported here so config readers can recognize Paseo-injected `command line:` origins
+ * without duplicating the flag list or pulling in process-management dependencies.
+ */
+export const INJECTED_GIT_CONFIG_ENTRIES: readonly (readonly [string, string])[] = [
+  ...DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES,
+  EXPLICIT_BARE_REPOSITORY_CONFIG,
+];
+
+export function toGitConfigArgs(entries: readonly (readonly [string, string])[]): string[] {
+  return entries.flatMap(([key, value]) => ["-c", `${key}=${value}`]);
+}
+
+const EXPLICIT_BARE_REPOSITORY = toGitConfigArgs([EXPLICIT_BARE_REPOSITORY_CONFIG]);
 
 /** How a git command finds its repository. */
 export interface GitDiscovery {
@@ -102,23 +131,12 @@ export async function resolveGitDiscovery(input: GitDiscoveryInput): Promise<Git
 
 /** `safe.bareRepository` arrived in Git 2.38. */
 export function parseSafeBareRepositorySupport(versionOutput: string): boolean {
-  const match = /git version (\d+)\.(\d+)/.exec(versionOutput);
-  if (!match) return false;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  return major > 2 || (major === 2 && minor >= 38);
+  return isGitVersionAtLeast(parseGitVersion(versionOutput), [2, 38]);
 }
 
-let safeBareRepositorySupport: Promise<boolean> | null = null;
-
-/** Reads `git --version` once per process. */
-export function readSafeBareRepositorySupport(): Promise<boolean> {
-  // Started like every daemon git command, directly and without a PATH lookup in Node.
-  safeBareRepositorySupport ??= execCommand("git", ["--version"], { shell: false }).then(
-    ({ stdout }) => parseSafeBareRepositorySupport(stdout),
-    () => false,
-  );
-  return safeBareRepositorySupport;
+/** Whether the installed Git understands `safe.bareRepository`. */
+export async function readSafeBareRepositorySupport(): Promise<boolean> {
+  return isGitVersionAtLeast(await readGitVersion(), [2, 38]);
 }
 
 // Follows git's discovery order: `<dir>/.git` first, then `<dir>` itself as a

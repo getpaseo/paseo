@@ -1,49 +1,63 @@
-import { useSettingsContentPresented } from "@/navigation/settings-presentation";
-import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
-import { Alert, Pressable, ScrollView, View, type PressableStateCallbackType } from "react-native";
-import { useNavigation, useRouter } from "expo-router";
-import { useFocusEffect, usePreventRemove } from "expo-router/react-navigation";
+import {
+  Alert,
+  Pressable,
+  ScrollView,
+  View,
+  type PressableStateCallbackType,
+  type ViewStyle,
+} from "react-native";
+import { useRouter } from "expo-router";
+import { useFocusEffect } from "expo-router/react-navigation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { Buffer } from "buffer";
-import {
-  ArrowLeft,
-  Settings,
-  Palette,
-  Server,
-  Boxes,
-  Gauge,
-  Keyboard,
-  Info,
-  Bell,
-  Plus,
-  FolderOpen,
-  FolderGit2,
-  SquareTerminal,
-  Smartphone,
-  Sparkles,
-  Mic,
-  Blocks,
-  PanelLeft,
-  MessageSquare,
-  ChevronRight,
-  Layers,
-  Laptop,
-} from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Settings from "lucide-react-native/icons/settings";
+import Palette from "lucide-react-native/icons/palette";
+import Server from "lucide-react-native/icons/server";
+import Boxes from "lucide-react-native/icons/boxes";
+import Keyboard from "lucide-react-native/icons/keyboard";
+import Info from "lucide-react-native/icons/info";
+import Bell from "lucide-react-native/icons/bell";
+import Plus from "lucide-react-native/icons/plus";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import FolderGit2 from "lucide-react-native/icons/folder-git-2";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
+import Smartphone from "lucide-react-native/icons/smartphone";
+import Sparkles from "lucide-react-native/icons/sparkles";
+import Mic from "lucide-react-native/icons/mic";
+import Blocks from "lucide-react-native/icons/blocks";
+import MessageSquare from "lucide-react-native/icons/message-square";
+import Layers from "lucide-react-native/icons/layers";
+import Laptop from "lucide-react-native/icons/laptop";
+import Cable from "lucide-react-native/icons/cable";
+import { McpServerSettings } from "@/mcp-server";
+import { useHostFeature } from "@/runtime/host-features";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { HostPicker as SharedHostPicker } from "@/components/hosts/host-picker";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
+import {
+  SettingsCard,
+  SettingsDetailRow,
+  SettingsRow,
+  SettingsSection,
+  SettingsSwitch,
+} from "@/components/settings";
+import { SettingsListAndItem, useIsSettingsSplit } from "@/components/settings/list-and-item";
+import {
+  SettingsLeaveGuard,
+  useLeaveAfterOwnAction,
+  useSettingsLeave,
+} from "@/components/settings/unsaved-changes";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
@@ -62,7 +76,7 @@ import {
   resolveActiveHostServerId,
   type HostProfile,
 } from "@/types/host-connection";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { BackHeader } from "@/components/headers/back-header";
@@ -72,6 +86,7 @@ import { EditorSection } from "@/screens/settings/editor-section";
 import { FilesSection } from "@/screens/settings/files-section";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { ProgressBar } from "@/components/ui/progress-bar";
 import { Switch } from "@/components/ui/switch";
 import { CommunityLinks } from "@/components/community-links";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -79,16 +94,24 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/component
 import { DesktopPermissionsSection } from "@/desktop/components/desktop-permissions-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
 import { BrowserDataSection } from "@/desktop/browser/settings/browser-data-section";
+import { ExternalAppLinksRow } from "@/desktop/components/external-app-links-row";
+import { getExternalProtocolApprovalsHandle } from "@/external-protocol";
 import { IntegrationsSection } from "@/desktop/components/integrations-section";
 import { isElectronRuntime } from "@/desktop/host";
 import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
-import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
-import { resolveAppVersion } from "@/utils/app-version";
+import {
+  buildNightlyChangesUrl,
+  formatVersionWithPrefix,
+  resolveReleaseChannelStatus,
+  type ReleaseChannelStatus,
+} from "@/desktop/updates/desktop-updates";
+import { buildBugReportUrl } from "@/utils/bug-report";
+import { formatNightlyBuildDetails, resolveAppVersion } from "@/utils/app-version";
 import { openChangelog } from "@/changelog";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
-import { THINKING_TONE_NATIVE_PCM_BASE64 } from "@/utils/thinking-tone.native-pcm";
+import { loadThinkingCue } from "@/voice/thinking-cue";
 import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
 import {
   LANGUAGE_OPTIONS,
@@ -97,11 +120,12 @@ import {
   type AppLanguage,
   type SupportedLocale,
 } from "@/i18n/locales";
+import { retryLanguage } from "@/i18n/provider";
+import { AgentProfilePage, AgentProfilesListAndItem } from "@/agent-profiles";
 import { PairDeviceHeaderAction } from "@/devices";
 import {
   HostDevicesPage,
   HostToolsPage,
-  HostAgentProfilesPage,
   HostDaemonPage,
   HostWorkspacesPage,
   HostProvidersPage,
@@ -114,29 +138,26 @@ import {
   usePluginExecutionApprovalBypass,
   usePluginExecutionBypassDisableUnsaved,
 } from "@/plugins/execution-approval";
-import {
-  PluginGalleryMenu,
-  PluginGalleryPage,
-  PluginPage,
-  type PluginPageSubject,
-} from "@/plugins/gallery";
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
-import { ProviderDetailPage } from "@/provider-settings";
+import { ProviderDetailPage, ProvidersListAndItem, useAddProvider } from "@/provider-settings";
 import {
   SETTINGS_DESKTOP_DETAIL_MIN_WIDTH,
   SETTINGS_DESKTOP_SIDEBAR_WIDTH,
   useIsCompactFormFactor,
 } from "@/constants/layout";
+import { resolveLayoutValue } from "@/components/ui/control-sizing";
 import { density, densityIconSize } from "@/styles/density";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import {
   type EnableBuiltInDaemonOption,
   useEnableBuiltInDaemonOption,
 } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import {
   buildClientHostSettingsRoute,
+  buildPluginsRoute,
   buildSettingsHostSectionRoute,
   buildSettingsSectionRoute,
   type HostSectionSlug,
@@ -145,11 +166,21 @@ import {
 import {
   selectSettingsHost,
   useSettingsHostSelection,
-  useSettingsSidebarScroll,
+  useSettingsScrollPosition,
 } from "@/navigation/settings-presentation";
-import { returnFromSettings, type SettingsView } from "@/navigation/settings-navigation";
+import {
+  leaveRemovedHostSettings,
+  openAgentProfileSettings,
+  openProjectSettings,
+  openProviderSettings,
+  returnFromSettings,
+  type SettingsItemOptions,
+  type SettingsView,
+} from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
 import { useOpenOnboarding } from "@/onboarding";
+import { lucideIcon } from "@/components/ui/icon";
+import { builtinSidebarNavIcon } from "@/sidebar-nav";
 
 // ---------------------------------------------------------------------------
 // View model
@@ -158,7 +189,7 @@ import { useOpenOnboarding } from "@/onboarding";
 interface SidebarSectionItem {
   id: SettingsSectionSlug;
   labelKey: string;
-  icon: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
+  icon: ComponentType<{ size: number; color: string }>;
   desktopOnly?: boolean;
   webOnly?: boolean;
   hardwareKeyboardOnly?: boolean;
@@ -178,7 +209,7 @@ const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
   {
     id: "sidebar",
     labelKey: "settings.sections.sidebar",
-    icon: PanelLeft,
+    icon: lucideIcon("sidebar-left"),
     Content: SidebarNavSection,
   },
   { id: "chat", labelKey: "settings.sections.chatAndPanes", icon: MessageSquare },
@@ -209,7 +240,7 @@ function isSectionAvailable(
 interface HostSectionItem {
   id: HostSectionSlug;
   labelKey: string;
-  icon: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
+  icon: ComponentType<{ size: number; color: string }>;
 }
 
 const HOST_SECTION_ITEMS: HostSectionItem[] = [
@@ -219,24 +250,36 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "projects", labelKey: "settings.projects", icon: FolderOpen },
   { id: "workspaces", labelKey: "settings.hostSections.workspaces", icon: FolderGit2 },
   { id: "voice", labelKey: "settings.hostSections.voice", icon: Mic },
-  { id: "usage", labelKey: "settings.hostSections.usage", icon: Gauge },
+  {
+    id: "usage",
+    labelKey: "settings.hostSections.usage",
+    icon: lucideIcon(builtinSidebarNavIcon("usage")),
+  },
   { id: "terminals", labelKey: "settings.hostSections.terminals", icon: SquareTerminal },
   { id: "plugins", labelKey: "settings.hostSections.plugins", icon: Blocks },
   { id: "devices", labelKey: "devices.title", icon: Smartphone },
+  { id: "mcp-server", labelKey: "mcpServer.title", icon: Cable },
   { id: "daemon", labelKey: "settings.hostSections.daemon", icon: Server },
 ];
+
+/** The host section a view is in. An open item's page is in its list's section. */
+function hostSectionOf(view: SettingsView): HostSectionSlug | null {
+  if (view.kind === "host") return view.section;
+  if (view.kind === "project") return "projects";
+  if (view.kind === "provider") return "providers";
+  if (view.kind === "agentProfile") return "agent-profiles";
+  return null;
+}
 
 function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>): ReactNode {
   switch (view.section) {
     case "providers":
-      return <HostProvidersPage serverId={view.serverId} />;
+    case "projects":
     case "agent-profiles":
-      // Rendered directly in SettingsScreen so AgentProfilesPage owns its wide PageLayout + drawer split.
+      // A list with item pages; SettingsScreen builds it with its open item.
       return null;
     case "tools":
       return <HostToolsPage serverId={view.serverId} />;
-    case "projects":
-      return <ProjectsScreen serverId={view.serverId} />;
     case "workspaces":
       return <HostWorkspacesPage serverId={view.serverId} />;
     case "voice":
@@ -245,10 +288,10 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
       return <HostUsagePage serverId={view.serverId} />;
     case "terminals":
       return <HostTerminalsPage serverId={view.serverId} />;
-    case "plugins":
-      return <PluginGalleryPage serverId={view.serverId} />;
     case "devices":
       return <HostDevicesPage serverId={view.serverId} />;
+    case "mcp-server":
+      return <McpServerSettings serverId={view.serverId} />;
     case "daemon":
       return <HostDaemonPage serverId={view.serverId} />;
   }
@@ -258,25 +301,18 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
 // Trigger + sidebar style helpers
 // ---------------------------------------------------------------------------
 
-function sidebarItemStyle({
-  hovered,
-  pressed,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [
+function makeSidebarItemStyle({
+  isCompact,
+  isSelected,
+}: {
+  isCompact: boolean;
+  isSelected: boolean;
+}) {
+  return ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
     sidebarStyles.item,
+    isCompact ? sidebarStyles.itemCompact : sidebarStyles.itemWide,
     Boolean(hovered) && sidebarStyles.itemHovered,
-    pressed && sidebarStyles.itemPressed,
-  ];
-}
-
-function selectedSidebarItemStyle({
-  hovered,
-  pressed,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [
-    sidebarStyles.item,
-    Boolean(hovered) && sidebarStyles.itemHovered,
-    sidebarStyles.itemSelected,
+    isSelected && sidebarStyles.itemSelected,
     pressed && sidebarStyles.itemPressed,
   ];
 }
@@ -335,11 +371,10 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
   return (
     <SettingsSection title={t("settings.general.title")}>
       <SettingsCard>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.general.language.label")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.general.language.description")}</Text>
-          </View>
+        <SettingsRow
+          label={t("settings.general.language.label")}
+          hint={t("settings.general.language.description")}
+        >
           <DropdownMenu>
             <DropdownTrigger accessibilityRole="button" accessibilityLabel={selectedLanguageLabel}>
               {selectedLanguageLabel}
@@ -356,9 +391,10 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-        </View>
+        </SettingsRow>
         {isNative ? null : <ShowSetupAgainRow />}
         <PluginExecutionBypassRow />
+        {getExternalProtocolApprovalsHandle() ? <ExternalAppLinksRow /> : null}
       </SettingsCard>
     </SettingsSection>
   );
@@ -368,15 +404,14 @@ function ShowSetupAgainRow() {
   const { t } = useTranslation();
   const openOnboarding = useOpenOnboarding();
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.general.setup.label")}</Text>
-        <Text style={settingsStyles.rowHint}>{t("settings.general.setup.description")}</Text>
-      </View>
+    <SettingsRow
+      label={t("settings.general.setup.label")}
+      hint={t("settings.general.setup.description")}
+    >
       <Button variant="secondary" onPress={openOnboarding ?? undefined} disabled={!openOnboarding}>
         {t("settings.general.setup.action")}
       </Button>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -528,23 +563,20 @@ function DiagnosticsSection({
   }, [handlePlaybackTest]);
   return (
     <SettingsSection title={t("settings.diagnostics.title")}>
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row} testID="app-diagnostic-row">
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.diagnostics.app.rowTitle")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.diagnostics.app.rowHint")}</Text>
-          </View>
+      <SettingsCard>
+        <SettingsRow
+          label={t("settings.diagnostics.app.rowTitle")}
+          hint={t("settings.diagnostics.app.rowHint")}
+          testID="app-diagnostic-row"
+        >
           <Button variant="secondary" onPress={openAppDiagnostic}>
             {t("settings.diagnostics.app.run")}
           </Button>
-        </View>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.diagnostics.testAudio")}</Text>
-            {playbackTestResult ? (
-              <Text style={settingsStyles.rowHint}>{playbackTestResult}</Text>
-            ) : null}
-          </View>
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.diagnostics.testAudio")}
+          hint={playbackTestResult ?? undefined}
+        >
           <Button
             variant="secondary"
             onPress={handlePlayPress}
@@ -554,34 +586,39 @@ function DiagnosticsSection({
               ? t("settings.diagnostics.playing")
               : t("settings.diagnostics.playTest")}
           </Button>
-        </View>
-      </View>
+        </SettingsRow>
+      </SettingsCard>
     </SettingsSection>
   );
 }
 
 interface AboutSectionProps {
   appVersionText: string;
+  nightlyBuildDetails: string | null;
   isDesktopApp: boolean;
   diagnostics: DiagnosticsSectionProps;
 }
 
-function AboutSection({ appVersionText, isDesktopApp, diagnostics }: AboutSectionProps) {
+function AboutSection({
+  appVersionText,
+  nightlyBuildDetails,
+  isDesktopApp,
+  diagnostics,
+}: AboutSectionProps) {
   const { t } = useTranslation();
+  const appVersionHint = nightlyBuildDetails
+    ? `${t("settings.about.thisDevice")} · ${nightlyBuildDetails}`
+    : t("settings.about.thisDevice");
   return (
     <>
       <SettingsSection title={t("settings.about.title")}>
-        <View style={settingsStyles.card}>
-          <View style={settingsStyles.row}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>{t("settings.about.appVersion")}</Text>
-              <Text style={settingsStyles.rowHint}>{t("settings.about.thisDevice")}</Text>
-            </View>
+        <SettingsCard>
+          <SettingsRow label={t("settings.about.appVersion")} hint={appVersionHint}>
             <Text style={styles.aboutValue}>{appVersionText}</Text>
-          </View>
+          </SettingsRow>
           <WhatsNewRow />
           {isDesktopApp ? <DesktopAppUpdateRow /> : null}
-        </View>
+        </SettingsCard>
       </SettingsSection>
       <DiagnosticsSection {...diagnostics} />
       <View style={styles.aboutCommunity}>
@@ -593,28 +630,13 @@ function AboutSection({ appVersionText, isDesktopApp, diagnostics }: AboutSectio
 
 function WhatsNewRow() {
   const { t } = useTranslation();
-  const { theme } = useUnistyles();
-
   return (
-    <Pressable
-      style={[settingsStyles.row, settingsStyles.rowBorder]}
+    <SettingsDetailRow
+      label={t("changelog.title")}
+      hint={t("settings.about.whatsNewHint")}
       onPress={openChangelog}
-      accessibilityRole="button"
       testID="settings-whats-new"
-    >
-      {({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => (
-        <>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("changelog.title")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.about.whatsNewHint")}</Text>
-          </View>
-          <ChevronRight
-            size={theme.iconSize.sm}
-            color={hovered ? theme.colors.foreground : theme.colors.foregroundMuted}
-          />
-        </>
-      )}
-    </Pressable>
+    />
   );
 }
 
@@ -672,23 +694,19 @@ function getUpdateConfirmDialogCopy(t: TFunction, isUpdateReady: boolean) {
   };
 }
 
-function DesktopUpdateProgressBar({ percent }: { percent: number }) {
-  const accessibilityValue = useMemo(() => ({ min: 0, max: 100, now: percent }), [percent]);
-  const fillStyle = useMemo(
-    () => [styles.aboutUpdateProgressFill, { width: `${percent}%` as const }],
-    [percent],
-  );
+function getReleaseChannelHint(t: TFunction, status: ReleaseChannelStatus): string {
+  if (status === "nightly") return t("settings.about.releaseChannel.nightlyDescription");
+  if (status === "leavingNightly") return t("settings.about.releaseChannel.leavingNightly");
+  return t("settings.about.releaseChannel.description");
+}
 
-  return (
-    <View
-      style={styles.aboutUpdateProgressTrack}
-      accessibilityRole="progressbar"
-      accessibilityValue={accessibilityValue}
-      testID="settings-about-update-progress"
-    >
-      <View style={fillStyle} />
-    </View>
-  );
+function confirmNightly(t: TFunction): Promise<boolean> {
+  return confirmDialog({
+    title: t("settings.about.releaseChannel.confirmTitle"),
+    message: t("settings.about.releaseChannel.confirmMessage"),
+    confirmLabel: t("settings.about.releaseChannel.confirmLabel"),
+    cancelLabel: t("common.actions.cancel"),
+  });
 }
 
 function DesktopAppUpdateRow() {
@@ -732,16 +750,42 @@ function DesktopAppUpdateRow() {
 
   const handleReleaseChannelChange = useCallback(
     (releaseChannel: EffectiveSettings["releaseChannel"]) => {
-      void updateSettings({ releaseChannel });
+      if (releaseChannel === "stable") {
+        void updateSettings({ releaseChannel });
+        return;
+      }
+      void confirmNightly(t).then((confirmed) => {
+        if (!confirmed) {
+          return undefined;
+        }
+        return updateSettings({ releaseChannel });
+      });
     },
-    [updateSettings],
+    [t, updateSettings],
   );
   const releaseChannelOptions = useMemo(
     () => [
       { value: "stable" as const, label: t("settings.about.releaseChannel.stable") },
-      { value: "beta" as const, label: t("settings.about.releaseChannel.beta") },
+      { value: "nightly" as const, label: t("settings.about.releaseChannel.nightly") },
     ],
     [t],
+  );
+  const appVersion = resolveAppVersion();
+  const releaseChannelStatus = resolveReleaseChannelStatus(settings.releaseChannel, appVersion);
+  const nightlyLinks = useMemo(
+    () => [
+      {
+        href: buildBugReportUrl(appVersion),
+        label: t("settings.about.releaseChannel.reportIssue"),
+        testID: "settings-release-channel-report-issue",
+      },
+      {
+        href: buildNightlyChangesUrl(appVersion),
+        label: t("settings.about.releaseChannel.viewChanges"),
+        testID: "settings-release-channel-view-changes",
+      },
+    ],
+    [appVersion, t],
   );
 
   const handleUpdateModeChange = useCallback(
@@ -790,73 +834,92 @@ function DesktopAppUpdateRow() {
       });
   }, [installUpdate, isDesktopApp, isUpdateReady, t]);
 
+  const updatesHint = useMemo(
+    () => (
+      <>
+        <Text style={styles.aboutUpdateHint}>{statusText}</Text>
+        {readyUpdateVersion ? (
+          <Text style={styles.aboutUpdateHint}>
+            {t("settings.about.updates.readyToInstall", {
+              version: formatVersionWithPrefix(readyUpdateVersion),
+            })}
+          </Text>
+        ) : null}
+        {downloadPercent !== null ? (
+          <ProgressBar
+            percent={downloadPercent}
+            style={styles.aboutUpdateProgress}
+            testID="settings-about-update-progress"
+          />
+        ) : null}
+      </>
+    ),
+    [downloadPercent, readyUpdateVersion, statusText, t],
+  );
+
   if (!isDesktopApp) {
     return null;
   }
 
   return (
     <>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.about.releaseChannel.label")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {t("settings.about.releaseChannel.description")}
-          </Text>
-        </View>
+      <SettingsRow
+        label={t("settings.about.releaseChannel.label")}
+        hint={getReleaseChannelHint(t, releaseChannelStatus)}
+        links={releaseChannelStatus === "stable" ? undefined : nightlyLinks}
+        testID="settings-release-channel"
+      >
         <SegmentedControl
           value={settings.releaseChannel}
           onValueChange={handleReleaseChannelChange}
           options={releaseChannelOptions}
+          testID="settings-release-channel-control"
         />
+      </SettingsRow>
+      <View style={settingsStyles.rowBorder}>
+        <SettingsRow
+          label={t("settings.about.autoUpdate.label")}
+          hint={getUpdateModeDescription(t, updateMode)}
+        >
+          <SegmentedControl
+            value={updateMode}
+            onValueChange={handleUpdateModeChange}
+            options={updateModeOptions}
+            testID="settings-about-update-mode"
+          />
+        </SettingsRow>
       </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.about.autoUpdate.label")}</Text>
-          <Text style={settingsStyles.rowHint}>{getUpdateModeDescription(t, updateMode)}</Text>
-        </View>
-        <SegmentedControl
-          value={updateMode}
-          onValueChange={handleUpdateModeChange}
-          options={updateModeOptions}
-          testID="settings-about-update-mode"
-        />
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.about.updates.label")}</Text>
-          <Text style={settingsStyles.rowHint}>{statusText}</Text>
-          {readyUpdateVersion ? (
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.about.updates.readyToInstall", {
-                version: formatVersionWithPrefix(readyUpdateVersion),
+      <View style={settingsStyles.rowBorder}>
+        <SettingsRow
+          label={t("settings.about.updates.label")}
+          hint={updatesHint}
+          error={errorMessage}
+        >
+          <View style={styles.aboutUpdateActions}>
+            <Button
+              variant="outline"
+              onPress={handleCheckForUpdates}
+              disabled={isChecking || isInstalling}
+            >
+              {isChecking
+                ? t("settings.about.updates.checking")
+                : t("settings.about.updates.check")}
+            </Button>
+            <Button
+              variant="default"
+              onPress={handleInstallUpdate}
+              disabled={isChecking || isInstalling || !isUpdateActionable}
+            >
+              {getUpdateButtonLabel(t, {
+                isInstalling,
+                isDownloading: isInstalling && downloadProgress != null,
+                isActionable: isUpdateActionable,
+                readyToInstall: isUpdateReady,
+                latestVersion: actionableVersion,
               })}
-            </Text>
-          ) : null}
-          {downloadPercent !== null ? <DesktopUpdateProgressBar percent={downloadPercent} /> : null}
-          {errorMessage ? <Text style={styles.aboutErrorText}>{errorMessage}</Text> : null}
-        </View>
-        <View style={styles.aboutUpdateActions}>
-          <Button
-            variant="outline"
-            onPress={handleCheckForUpdates}
-            disabled={isChecking || isInstalling}
-          >
-            {isChecking ? t("settings.about.updates.checking") : t("settings.about.updates.check")}
-          </Button>
-          <Button
-            variant="default"
-            onPress={handleInstallUpdate}
-            disabled={isChecking || isInstalling || !isUpdateActionable}
-          >
-            {getUpdateButtonLabel(t, {
-              isInstalling,
-              isDownloading: isInstalling && downloadProgress != null,
-              isActionable: isUpdateActionable,
-              readyToInstall: isUpdateReady,
-              latestVersion: actionableVersion,
-            })}
-          </Button>
-        </View>
+            </Button>
+          </View>
+        </SettingsRow>
       </View>
     </>
   );
@@ -869,20 +932,20 @@ function DesktopAppUpdateRow() {
 /**
  * Local daemon first, then remaining hosts in their existing order.
  */
-function useSortedHosts(hosts: HostProfile[], localServerId: string | null): HostProfile[] {
+function useSortedHosts(
+  hosts: HostProfile[],
+  localServerId: string | null,
+): readonly HostProfile[] {
   return useMemo(() => orderHostsLocalFirst(hosts, localServerId), [hosts, localServerId]);
 }
 
 interface SidebarSectionButtonProps {
   itemId: SettingsSectionSlug;
   label: string;
-  icon: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
+  icon: ComponentType<{ size: number; color: string }>;
   isSelected: boolean;
   onSelect: (section: SettingsSectionSlug) => void;
 }
-
-// Lighter than lucide's default 2px stroke so the nav reads quieter than the content.
-const SIDEBAR_ICON_STROKE_WIDTH = 1.5;
 
 function SidebarSectionButton({
   itemId,
@@ -892,13 +955,22 @@ function SidebarSectionButton({
   onSelect,
 }: SidebarSectionButtonProps) {
   const { theme, rt } = useUnistyles();
+  const isCompact = useIsCompactFormFactor();
   const handlePress = useCallback(() => {
     onSelect(itemId);
   }, [onSelect, itemId]);
   const accessibilityState = useMemo(() => ({ selected: isSelected }), [isSelected]);
+  const itemStyle = useMemo(
+    () => makeSidebarItemStyle({ isCompact, isSelected }),
+    [isCompact, isSelected],
+  );
   const labelStyle = useMemo(
-    () => [sidebarStyles.label, isSelected && { color: theme.colors.foreground }],
-    [isSelected, theme.colors.foreground],
+    () => [
+      sidebarStyles.label,
+      isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide,
+      isSelected && { color: theme.colors.foreground },
+    ],
+    [isCompact, isSelected, theme.colors.foreground],
   );
   return (
     <Pressable
@@ -906,12 +978,11 @@ function SidebarSectionButton({
       accessibilityState={accessibilityState}
       onPress={handlePress}
       testID={`settings-section-${itemId}`}
-      style={isSelected ? selectedSidebarItemStyle : sidebarItemStyle}
+      style={itemStyle}
     >
       <IconComponent
         size={densityIconSize(rt, "md")}
         color={isSelected ? theme.colors.foreground : theme.colors.foregroundMuted}
-        strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
       />
       <Text style={labelStyle} numberOfLines={1}>
         {label}
@@ -923,7 +994,7 @@ function SidebarSectionButton({
 interface SidebarHostSectionButtonProps {
   itemId: HostSectionSlug;
   label: string;
-  icon: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
+  icon: ComponentType<{ size: number; color: string }>;
   isSelected: boolean;
   onSelect: (section: HostSectionSlug) => void;
 }
@@ -936,13 +1007,22 @@ function SidebarHostSectionButton({
   onSelect,
 }: SidebarHostSectionButtonProps) {
   const { theme, rt } = useUnistyles();
+  const isCompact = useIsCompactFormFactor();
   const handlePress = useCallback(() => {
     onSelect(itemId);
   }, [onSelect, itemId]);
   const accessibilityState = useMemo(() => ({ selected: isSelected }), [isSelected]);
+  const itemStyle = useMemo(
+    () => makeSidebarItemStyle({ isCompact, isSelected }),
+    [isCompact, isSelected],
+  );
   const labelStyle = useMemo(
-    () => [sidebarStyles.label, isSelected && { color: theme.colors.foreground }],
-    [isSelected, theme.colors.foreground],
+    () => [
+      sidebarStyles.label,
+      isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide,
+      isSelected && { color: theme.colors.foreground },
+    ],
+    [isCompact, isSelected, theme.colors.foreground],
   );
   return (
     <Pressable
@@ -950,12 +1030,11 @@ function SidebarHostSectionButton({
       accessibilityState={accessibilityState}
       onPress={handlePress}
       testID={`settings-host-section-${itemId}`}
-      style={isSelected ? selectedSidebarItemStyle : sidebarItemStyle}
+      style={itemStyle}
     >
       <IconComponent
         size={densityIconSize(rt, "md")}
         color={isSelected ? theme.colors.foreground : theme.colors.foregroundMuted}
-        strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
       />
       <Text style={labelStyle} numberOfLines={1}>
         {label}
@@ -966,7 +1045,7 @@ function SidebarHostSectionButton({
 
 interface HostPickerProps {
   activeServerId: string | null;
-  sortedHosts: HostProfile[];
+  sortedHosts: readonly HostProfile[];
   onSelectHost: (serverId: string) => void;
   onAddHost: () => void;
   enableBuiltInDaemonOption: EnableBuiltInDaemonOption;
@@ -989,6 +1068,7 @@ function HostPicker({
   layout,
 }: HostPickerProps) {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<View | null>(null);
   const activeHost =
@@ -1002,16 +1082,17 @@ function HostPicker({
   const triggerStyle = useCallback(
     ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       sidebarStyles.pickerTrigger,
+      isCompact ? sidebarStyles.pickerTriggerCompact : sidebarStyles.pickerTriggerWide,
       hovered && sidebarStyles.pickerTriggerHovered,
       pressed && sidebarStyles.itemPressed,
     ],
-    [],
+    [isCompact],
   );
   const renderTriggerContent = useCallback(
     ({ hovered, pressed }: ComboboxTriggerState) => {
       let backdrop: SurfaceBackdrop;
       if (pressed) {
-        backdrop = "surface2";
+        backdrop = "surfaceSidebarSelected";
       } else if (hovered) {
         backdrop = "surfaceSidebarHover";
       } else {
@@ -1020,21 +1101,21 @@ function HostPicker({
       return (
         <>
           {activeHost ? (
-            <HostStatusIcon
-              serverId={activeHost.serverId}
-              size="md"
-              density
-              strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
-              backdrop={backdrop}
-            />
+            <HostStatusIcon serverId={activeHost.serverId} size="md" density backdrop={backdrop} />
           ) : null}
-          <Text style={sidebarStyles.pickerTriggerLabel} numberOfLines={1}>
+          <Text
+            style={[
+              sidebarStyles.pickerTriggerLabel,
+              isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide,
+            ]}
+            numberOfLines={1}
+          >
             {activeHost?.label ?? t("settings.groups.host")}
           </Text>
         </>
       );
     },
-    [activeHost, layout, t],
+    [activeHost, isCompact, layout, t],
   );
 
   return (
@@ -1073,10 +1154,32 @@ function HostPicker({
 
 /** A labelled group of sidebar rows. On compact layouts the rows sit together in one island. */
 function SidebarGroup({ label, children }: { label?: string; children: ReactNode }) {
+  const isCompact = useIsCompactFormFactor();
   return (
-    <View style={sidebarStyles.group}>
-      {label ? <Text style={sidebarStyles.groupLabel}>{label}</Text> : null}
-      <View style={sidebarStyles.island}>{children}</View>
+    <View
+      style={[
+        sidebarStyles.group,
+        isCompact ? sidebarStyles.groupCompact : sidebarStyles.groupWide,
+      ]}
+    >
+      {label ? (
+        <Text
+          style={[
+            sidebarStyles.groupLabel,
+            isCompact ? sidebarStyles.groupLabelCompact : sidebarStyles.groupLabelWide,
+          ]}
+        >
+          {label}
+        </Text>
+      ) : null}
+      <View
+        style={[
+          sidebarStyles.island,
+          isCompact ? sidebarStyles.islandCompact : sidebarStyles.islandWide,
+        ]}
+      >
+        {children}
+      </View>
     </View>
   );
 }
@@ -1111,12 +1214,25 @@ function SettingsSidebar({
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
   const isDesktopApp = isElectronRuntime();
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
+  const supportsMcpServer = useHostFeature(activeHostServerId, "mcpServer");
+  const hostItems = HOST_SECTION_ITEMS.filter(
+    (item) => item.id !== "mcp-server" || supportsMcpServer,
+  );
   const items = SIDEBAR_SECTION_ITEMS.filter((item) =>
     isSectionAvailable(item, isDesktopApp, hardwareKeyboardPresent),
   );
   const insets = useSafeAreaInsets();
+  const isCompact = useIsCompactFormFactor();
   const isDesktop = layout === "desktop";
-  const sidebarScroll = useSettingsSidebarScroll(isDesktop);
+  const actionItemStyle = useMemo(
+    () => makeSidebarItemStyle({ isCompact, isSelected: false }),
+    [isCompact],
+  );
+  const actionLabelStyle = useMemo(
+    () => [sidebarStyles.label, isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide],
+    [isCompact],
+  );
+  const { scroll: sidebarScroll } = useSettingsScrollPosition("sidebar", isDesktop);
   const outerContainerStyle = useMemo(
     () => [isDesktop ? sidebarStyles.desktopContainer : sidebarStyles.mobileContainer],
     [isDesktop],
@@ -1131,11 +1247,7 @@ function SettingsSidebar({
   } else if (view.kind === "clientHost") {
     selectedSectionId = "hosts";
   }
-  let selectedHostSection: HostSectionSlug | null = null;
-  if (view.kind === "host") selectedHostSection = view.section;
-  if (view.kind === "project") selectedHostSection = "projects";
-  if (view.kind === "provider") selectedHostSection = "providers";
-  if (view.kind === "plugin" || view.kind === "pluginListing") selectedHostSection = "plugins";
+  const selectedHostSection = hostSectionOf(view);
 
   const sidebarBody = (
     <>
@@ -1161,7 +1273,7 @@ function SettingsSidebar({
             enableBuiltInDaemonOption={enableBuiltInDaemonOption}
             layout={layout}
           />
-          {HOST_SECTION_ITEMS.map((item) => (
+          {hostItems.map((item) => (
             <SidebarHostSectionButton
               key={item.id}
               itemId={item.id}
@@ -1179,14 +1291,10 @@ function SettingsSidebar({
             accessibilityLabel={t("settings.addHost")}
             onPress={onAddHost}
             testID="settings-add-host"
-            style={sidebarItemStyle}
+            style={actionItemStyle}
           >
-            <Plus
-              size={densityIconSize(rt, "md")}
-              color={theme.colors.foregroundMuted}
-              strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
-            />
-            <Text style={sidebarStyles.label} numberOfLines={1}>
+            <Plus size={densityIconSize(rt, "md")} color={theme.colors.foregroundMuted} />
+            <Text style={actionLabelStyle} numberOfLines={1}>
               {t("settings.addHost")}
             </Text>
           </Pressable>
@@ -1196,14 +1304,10 @@ function SettingsSidebar({
               accessibilityLabel={t("settings.enableBuiltInDaemon")}
               onPress={enableBuiltInDaemonOption.onPress}
               testID="settings-enable-built-in-daemon"
-              style={sidebarItemStyle}
+              style={actionItemStyle}
             >
-              <Server
-                size={densityIconSize(rt, "md")}
-                color={theme.colors.foregroundMuted}
-                strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
-              />
-              <Text style={sidebarStyles.label} numberOfLines={1}>
+              <Server size={densityIconSize(rt, "md")} color={theme.colors.foregroundMuted} />
+              <Text style={actionLabelStyle} numberOfLines={1}>
                 {t("settings.enableBuiltInDaemon")}
               </Text>
             </Pressable>
@@ -1222,8 +1326,7 @@ function SettingsSidebar({
     >
       {isDesktop ? (
         <View style={innerContainerStyle}>
-          <View style={sidebarStyles.sidebarDragArea}>
-            <TitlebarDragRegion />
+          <TitlebarDragSurface style={sidebarStyles.sidebarDragArea}>
             <WindowChromeSafeArea placement="below" />
             <SidebarHeaderRow
               icon={ArrowLeft}
@@ -1231,7 +1334,7 @@ function SettingsSidebar({
               onPress={onBackToWorkspace}
               testID="settings-back-to-workspace"
             />
-          </View>
+          </TitlebarDragSurface>
           <ScrollView
             style={sidebarStyles.scrollBody}
             showsVerticalScrollIndicator={false}
@@ -1248,82 +1351,115 @@ function SettingsSidebar({
   );
 }
 
-interface SettingsBeforeLeaveGuard {
-  isDirty: () => boolean;
-  confirmDiscard: () => Promise<boolean>;
-  subscribeDirty?: (listener: () => void) => () => void;
-}
-
-/**
- * Lets an active Settings editor (such as Agent profiles) veto both in-app
- * section switches and route-boundary exits (browser Back, native swipe-back,
- * hardware Back) with a single discard confirmation.
- *
- * Uses `usePreventRemove` so native stacks set `preventNativeDismiss` before
- * iOS can interactively dismiss the screen on a back swipe.
- */
-function useSettingsBeforeLeaveGuard() {
-  const navigation = useNavigation();
-  const beforeLeaveRef = useRef<SettingsBeforeLeaveGuard | null>(null);
-  const dirtyUnsubRef = useRef<(() => void) | null>(null);
-  const [preventRemove, setPreventRemove] = useState(false);
-
-  const registerBeforeLeave = useCallback((guard: SettingsBeforeLeaveGuard | null) => {
-    dirtyUnsubRef.current?.();
-    dirtyUnsubRef.current = null;
-    beforeLeaveRef.current = guard;
-    const syncDirty = () => {
-      setPreventRemove(Boolean(beforeLeaveRef.current?.isDirty()));
+function renderListAndItem(input: {
+  view: SettingsView;
+  title: string;
+  onBack: () => void;
+  addProvider: ReturnType<typeof useAddProvider>;
+  onOpenProvider: (providerId: string) => void;
+  onProviderRemoved: (serverId: string, providerId: string) => void;
+  onOpenProject: (projectId: string) => void;
+  onOpenAgentProfile: (profileId: string | null) => void;
+  onAgentProfileRemoved: (serverId: string, profileId: string) => void;
+}): ReactNode {
+  const { view, title, onBack } = input;
+  const section = hostSectionOf(view);
+  if (!("serverId" in view)) return null;
+  if (section === "providers") {
+    const openProviderId = view.kind === "provider" ? view.providerId : null;
+    const layout = {
+      listKey: `providers:${view.serverId}`,
+      title,
+      onBack,
+      list: (
+        <HostProvidersPage
+          serverId={view.serverId}
+          addProvider={input.addProvider}
+          selectedProviderId={openProviderId}
+          onOpenProvider={input.onOpenProvider}
+          onProviderRemoved={input.onProviderRemoved}
+        />
+      ),
+      item:
+        openProviderId === null
+          ? null
+          : {
+              key: openProviderId,
+              page: (
+                <ProviderDetailPage
+                  serverId={view.serverId}
+                  provider={openProviderId}
+                  onBack={onBack}
+                  onOpenProvider={input.onOpenProvider}
+                />
+              ),
+            },
     };
-    syncDirty();
-    if (guard?.subscribeDirty) {
-      dirtyUnsubRef.current = guard.subscribeDirty(syncDirty);
-    }
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      dirtyUnsubRef.current?.();
-      dirtyUnsubRef.current = null;
+    return (
+      <ProvidersListAndItem {...layout} serverId={view.serverId} addProvider={input.addProvider} />
+    );
+  }
+  if (section === "projects") {
+    const openProjectId = view.kind === "project" ? view.projectId : null;
+    const layout = {
+      listKey: `projects:${view.serverId}`,
+      title,
+      onBack,
+      list: (
+        <ProjectsScreen
+          serverId={view.serverId}
+          selectedProjectId={openProjectId}
+          onOpenProject={input.onOpenProject}
+        />
+      ),
+      item:
+        openProjectId === null
+          ? null
+          : {
+              key: openProjectId,
+              page: (
+                <ProjectSettingsScreen
+                  serverId={view.serverId}
+                  projectId={openProjectId}
+                  onBackToProjects={onBack}
+                />
+              ),
+            },
     };
-  }, []);
-
-  useEffect(() => {
-    return registerRouteLeaveGuard({
-      isDirty: () => Boolean(beforeLeaveRef.current?.isDirty()),
-      confirmDiscard: async () => (await beforeLeaveRef.current?.confirmDiscard()) ?? true,
-    });
-  }, []);
-
-  usePreventRemove(preventRemove, ({ data }) => {
-    const guard = beforeLeaveRef.current;
-    if (!guard?.isDirty()) {
-      navigation.dispatch(data.action);
-      return;
-    }
-    const confirmAndLeave = async () => {
-      if (await guard.confirmDiscard()) {
-        navigation.dispatch(data.action);
-      }
+    return <SettingsListAndItem {...layout} />;
+  }
+  if (section === "agent-profiles") {
+    const isItemOpen = view.kind === "agentProfile";
+    const openProfileId = isItemOpen ? view.profileId : null;
+    const layout = {
+      listKey: `agent-profiles:${view.serverId}`,
+      title,
+      onBack,
+      item: isItemOpen
+        ? {
+            key: openProfileId === null ? "new" : `edit:${openProfileId}`,
+            page: (
+              <AgentProfilePage
+                serverId={view.serverId}
+                profileId={openProfileId}
+                onBack={onBack}
+                onOpenProfile={input.onOpenAgentProfile}
+              />
+            ),
+          }
+        : null,
     };
-    void confirmAndLeave();
-  });
-
-  const guardNavigation = useCallback((navigate: () => void) => {
-    const guard = beforeLeaveRef.current;
-    if (!guard?.isDirty()) {
-      navigate();
-      return;
-    }
-    const run = async () => {
-      if (await guard.confirmDiscard()) {
-        navigate();
-      }
-    };
-    void run();
-  }, []);
-
-  return { registerBeforeLeave, guardNavigation };
+    return (
+      <AgentProfilesListAndItem
+        {...layout}
+        serverId={view.serverId}
+        selectedProfileId={openProfileId}
+        onOpenProfile={input.onOpenAgentProfile}
+        onProfileRemoved={input.onAgentProfileRemoved}
+      />
+    );
+  }
+  return null;
 }
 
 function SettingsDetailPane({
@@ -1331,26 +1467,33 @@ function SettingsDetailPane({
   isCompactLayout,
   detailTitle,
   detailActions,
-  detailWidth,
   onBack,
-  onRegisterBeforeLeave,
   content,
+  listAndItem,
 }: {
   view: SettingsView;
   isCompactLayout: boolean;
   detailTitle: string | undefined;
   detailActions: React.ReactNode;
-  detailWidth: React.ComponentProps<typeof PageLayout>["width"];
   onBack: () => void;
-  onRegisterBeforeLeave: (guard: SettingsBeforeLeaveGuard | null) => void;
   content: React.ReactNode;
+  /** A section with item pages lays itself out; `content` covers every other page. */
+  listAndItem: React.ReactNode;
 }) {
-  const isStandaloneAgentProfilesView = view.kind === "host" && view.section === "agent-profiles";
-  const pageTitle =
-    !isCompactLayout &&
-    (view.kind === "project" || view.kind === "provider" || view.kind === "clientHost")
-      ? undefined
-      : detailTitle;
+  const pageTitle = !isCompactLayout && view.kind === "clientHost" ? undefined : detailTitle;
+
+  const page = listAndItem ?? (
+    <PageLayout
+      // A client host page draws its own title on desktop, naming the list it came from.
+      title={pageTitle}
+      onBack={isCompactLayout ? onBack : undefined}
+      actions={detailActions}
+      titleTestID={isCompactLayout ? undefined : "settings-detail-header-title"}
+      testID={isCompactLayout ? undefined : "settings-detail-scroll-body"}
+    >
+      {content}
+    </PageLayout>
+  );
 
   return (
     <WindowChromeRegion corners={isCompactLayout ? "both" : "top-right"}>
@@ -1358,25 +1501,7 @@ function SettingsDetailPane({
         style={isCompactLayout ? desktopStyles.compactContentPane : desktopStyles.contentPane}
         testID={isCompactLayout ? undefined : "settings-detail-pane"}
       >
-        {isStandaloneAgentProfilesView ? (
-          <HostAgentProfilesPage
-            serverId={view.serverId}
-            onBack={isCompactLayout ? onBack : undefined}
-            onRegisterBeforeLeave={onRegisterBeforeLeave}
-          />
-        ) : (
-          <PageLayout
-            // A project or provider page draws its own title on desktop, naming the list it came from.
-            title={pageTitle}
-            onBack={isCompactLayout ? onBack : undefined}
-            actions={detailActions}
-            width={detailWidth}
-            titleTestID={isCompactLayout ? undefined : "settings-detail-header-title"}
-            testID={isCompactLayout ? undefined : "settings-detail-scroll-body"}
-          >
-            {content}
-          </PageLayout>
-        )}
+        {page}
       </View>
     </WindowChromeRegion>
   );
@@ -1388,9 +1513,18 @@ function SettingsDetailPane({
 
 export interface SettingsScreenProps {
   view: SettingsView;
+  onContentLayout: () => void;
 }
 
-export default function SettingsScreen({ view }: SettingsScreenProps) {
+export default function SettingsScreen(props: SettingsScreenProps) {
+  return (
+    <SettingsLeaveGuard>
+      <SettingsScreenContent {...props} />
+    </SettingsLeaveGuard>
+  );
+}
+
+function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   const router = useRouter();
   const { t } = useTranslation();
   const voiceAudioEngine = useVoiceAudioEngineOptional();
@@ -1401,8 +1535,9 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
   const appVersion = resolveAppVersion();
   const appVersionText = formatVersionWithPrefix(appVersion);
+  const nightlyBuildDetails = formatNightlyBuildDetails();
   const isCompactLayout = useIsCompactFormFactor();
-  const onContentLayout = useSettingsContentPresented();
+  const isSplit = useIsSettingsSplit();
   const insets = useSafeAreaInsets();
   const insetBottomStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
   const hosts = useHosts();
@@ -1416,9 +1551,8 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
     if (
       view.kind === "host" ||
       view.kind === "project" ||
-      view.kind === "plugin" ||
-      view.kind === "pluginListing" ||
-      view.kind === "provider"
+      view.kind === "provider" ||
+      view.kind === "agentProfile"
     )
       return view.serverId;
     return resolveActiveHostServerId({
@@ -1431,9 +1565,13 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
 
   const handleLanguageChange = useCallback(
     (language: AppLanguage) => {
+      if (language === settings.language) {
+        retryLanguage(language);
+        return;
+      }
       void updateSettings({ language });
     },
-    [updateSettings],
+    [settings.language, updateSettings],
   );
 
   const handlePlaybackTest = useCallback(async () => {
@@ -1445,16 +1583,10 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
     setPlaybackTestResult(null);
 
     try {
-      const bytes = Buffer.from(THINKING_TONE_NATIVE_PCM_BASE64, "base64");
+      const { source } = await loadThinkingCue();
       await voiceAudioEngine.initialize();
       voiceAudioEngine.stop();
-      await voiceAudioEngine.play({
-        type: "audio/pcm;rate=16000;bits=16",
-        size: bytes.byteLength,
-        async arrayBuffer() {
-          return Uint8Array.from(bytes).buffer;
-        },
-      });
+      await voiceAudioEngine.play(source);
       setPlaybackTestResult(null);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1480,7 +1612,8 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
 
   const handleAddHost = useAddHost({ onAdded: handleHostAdded });
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
-  const { registerBeforeLeave, guardNavigation } = useSettingsBeforeLeaveGuard();
+  const { confirmLeave } = useSettingsLeave();
+  const leaveAfterOwnAction = useLeaveAfterOwnAction();
 
   const navigateRoute = useCallback(
     (target: Parameters<typeof router.push>[0]) => {
@@ -1499,9 +1632,9 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
         return;
       }
       const target = buildSettingsSectionRoute(section);
-      guardNavigation(() => navigateRoute(target));
+      confirmLeave(() => navigateRoute(target));
     },
-    [guardNavigation, navigateRoute, view],
+    [confirmLeave, navigateRoute, view],
   );
 
   // Picker: choose the host for host-section rows. If the user is already on a
@@ -1513,89 +1646,149 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
       }
       const applySelection = () => {
         selectSettingsHost(serverId);
-        if (view.kind === "project" || view.kind === "provider") {
-          // The detail belongs to the old host; open the same list on the new one.
-          navigateRoute(
-            buildSettingsHostSectionRoute(
-              serverId,
-              view.kind === "project" ? "projects" : "providers",
-            ),
-          );
-          return;
-        }
-        if (view.kind === "host") {
-          navigateRoute(buildSettingsHostSectionRoute(serverId, view.section));
+        // An open item belongs to the old host, so the new one opens at its list.
+        const section = hostSectionOf(view);
+        if (section) {
+          navigateRoute(buildSettingsHostSectionRoute(serverId, section));
         }
       };
-      guardNavigation(applySelection);
+      confirmLeave(applySelection);
     },
-    [guardNavigation, navigateRoute, view],
+    [confirmLeave, navigateRoute, view],
   );
-
-  const handleSelectHostSection = useCallback(
-    (section: HostSectionSlug) => {
-      if (!activeHostServerId) {
-        guardNavigation(handleAddHost);
-        return;
-      }
-      if (
-        view.kind === "host" &&
-        view.serverId === activeHostServerId &&
-        view.section === section
-      ) {
-        return;
-      }
-      const target = buildSettingsHostSectionRoute(activeHostServerId, section);
-      guardNavigation(() => navigateRoute(target));
-    },
-    [activeHostServerId, guardNavigation, handleAddHost, navigateRoute, view],
-  );
-
-  const handleSelectClientHost = useCallback(
-    (serverId: string) => {
-      const target = buildClientHostSettingsRoute(serverId);
-      guardNavigation(() => navigateRoute(target));
-    },
-    [guardNavigation, navigateRoute],
-  );
-
-  const handleHostRemoved = useCallback(() => {
-    const target = buildSettingsSectionRoute("hosts");
-    if (isCompactLayout) {
-      router.dismissTo(target);
-    } else {
-      router.replace(target);
-    }
-  }, [isCompactLayout, router]);
 
   const handleBackFromDetail = useCallback(() => {
-    guardNavigation(() => {
+    confirmLeave(() => {
       if (view.kind === "clientHost" && !isCompactLayout) {
         router.replace(buildSettingsSectionRoute("hosts"));
         return;
       }
       returnFromSettings(view);
     });
-  }, [guardNavigation, isCompactLayout, router, view]);
+  }, [confirmLeave, isCompactLayout, router, view]);
+
+  // A provider removed from its row may be the one whose page is open beside the list. Both are
+  // stable, so each reads the view of its own moment: the answer arrives late, and the leave waits
+  // until this screen is in front.
+  const isOpenProvider = useStableEvent(
+    (serverId: string, providerId: string) =>
+      view.kind === "provider" && view.serverId === serverId && view.providerId === providerId,
+  );
+  const leaveRemovedProvider = useStableEvent((serverId: string, providerId: string) => {
+    if (isOpenProvider(serverId, providerId)) handleBackFromDetail();
+  });
+  const handleProviderRemoved = useStableEvent((serverId: string, providerId: string) => {
+    if (!isOpenProvider(serverId, providerId)) return;
+    leaveAfterOwnAction(() => leaveRemovedProvider(serverId, providerId));
+  });
+
+  // An agent profile removed from its row may be the one open beside the list. Leave without
+  // asking about unsaved edits to the profile that was just deleted.
+  const handleAgentProfileRemoved = useStableEvent((serverId: string, profileId: string) => {
+    if (view.kind !== "agentProfile") return;
+    if (view.serverId === serverId && view.profileId === profileId) {
+      leaveAfterOwnAction(() => returnFromSettings(view));
+    }
+  });
+
+  const handleSelectHostSection = useCallback(
+    (section: HostSectionSlug) => {
+      if (!activeHostServerId) {
+        confirmLeave(handleAddHost);
+        return;
+      }
+      const isShowingSection =
+        hostSectionOf(view) === section &&
+        "serverId" in view &&
+        view.serverId === activeHostServerId;
+      if (isShowingSection) {
+        // Pressing the section of an open item closes it back to the list it came from.
+        if (view.kind !== "host") handleBackFromDetail();
+        return;
+      }
+      if (section === "plugins") {
+        confirmLeave(() => navigateRoute(buildPluginsRoute()));
+        return;
+      }
+      const target = buildSettingsHostSectionRoute(activeHostServerId, section);
+      confirmLeave(() => navigateRoute(target));
+    },
+    [activeHostServerId, confirmLeave, handleAddHost, handleBackFromDetail, navigateRoute, view],
+  );
+
+  const handleSelectClientHost = useCallback(
+    (serverId: string) => {
+      const target = buildClientHostSettingsRoute(serverId);
+      confirmLeave(() => navigateRoute(target));
+    },
+    [confirmLeave, navigateRoute],
+  );
+
+  const handleHostRemoved = useCallback(() => {
+    leaveRemovedHostSettings({ isCompact: isCompactLayout });
+  }, [isCompactLayout]);
+
+  const addProvider = useAddProvider();
+  /** Opens an item from a list or its page. Beside the list, it takes the open item's place. */
+  const openListItem = useCallback(
+    (open: (serverId: string, options: SettingsItemOptions) => void) => {
+      if (
+        view.kind !== "host" &&
+        view.kind !== "provider" &&
+        view.kind !== "project" &&
+        view.kind !== "agentProfile"
+      )
+        return;
+      const replacesOpenItem = view.kind !== "host" && isSplit;
+      confirmLeave(() => open(view.serverId, { replacesOpenItem }));
+    },
+    [confirmLeave, isSplit, view],
+  );
+
+  const handleOpenProvider = useCallback(
+    (providerId: string) => {
+      // The open provider's own row replaces nothing, so it must not ask about its unsaved edits.
+      if (view.kind === "provider" && view.providerId === providerId) return;
+      openListItem((serverId, options) => openProviderSettings(serverId, providerId, options));
+    },
+    [openListItem, view],
+  );
+
+  const handleOpenProject = useCallback(
+    (projectId: string) => {
+      // The open project's own row replaces nothing, so it must not ask about its unsaved edits.
+      if (view.kind === "project" && view.projectId === projectId) return;
+      openListItem((serverId, options) => openProjectSettings(serverId, projectId, options));
+    },
+    [openListItem, view],
+  );
+
+  const handleOpenAgentProfile = useCallback(
+    (profileId: string | null) => {
+      // An empty ID has no URL of its own; keep the current view.
+      if (profileId === "") return;
+      // The open profile's own row (or New profile when already creating) replaces nothing, so it
+      // must not ask about its unsaved edits.
+      if (view.kind === "agentProfile" && view.profileId === profileId) return;
+      openListItem((serverId, { replacesOpenItem }) =>
+        openAgentProfileSettings(
+          serverId,
+          profileId,
+          replacesOpenItem && view.kind === "agentProfile"
+            ? { replacing: view.profileId }
+            : undefined,
+        ),
+      );
+    },
+    [openListItem, view],
+  );
 
   const handleBackToWorkspace = useCallback(() => {
-    guardNavigation(() => returnFromSettings({ kind: "root" }));
-  }, [guardNavigation]);
+    const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
+    confirmLeave(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
+  }, [confirmLeave, isCompactLayout, sortedHosts.length]);
 
-  // A plugin's page draws its own header; the compact back header names the plugin.
-  const pluginPage = useMemo((): { serverId: string; subject: PluginPageSubject } | null => {
-    if (view.kind === "plugin")
-      return {
-        serverId: view.serverId,
-        subject: { kind: "installed", pluginId: view.pluginId, screenId: view.screenId },
-      };
-    if (view.kind === "pluginListing")
-      return { serverId: view.serverId, subject: { kind: "listing", listingId: view.listingId } };
-    return null;
-  }, [view]);
   const detailTitle = ((): string | undefined => {
-    // The plugin page heads itself with the plugin's name and icon.
-    if (pluginPage) return undefined;
     if (view.kind === "host") {
       const item = HOST_SECTION_ITEMS.find((s) => s.id === view.section);
       return item ? t(item.labelKey) : undefined;
@@ -1611,19 +1804,15 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
       return t("settings.projects");
     }
     if (view.kind === "provider") return t("settings.hostSections.providers");
+    if (view.kind === "agentProfile") return t("settings.host.agentProfiles.sectionTitle");
     return undefined;
   })();
 
-  const pluginGalleryServerId =
-    view.kind === "host" && view.section === "plugins" ? view.serverId : null;
   const devicesServerId = view.kind === "host" && view.section === "devices" ? view.serverId : null;
   const detailActions = useMemo(() => {
-    if (pluginGalleryServerId) return <PluginGalleryMenu serverId={pluginGalleryServerId} />;
     if (devicesServerId) return <PairDeviceHeaderAction serverId={devicesServerId} />;
     return undefined;
-  }, [devicesServerId, pluginGalleryServerId]);
-  // The gallery and a plugin's page share one width, so opening a plugin keeps the page edges put.
-  const detailWidth = pluginGalleryServerId || pluginPage ? "wide" : "default";
+  }, [devicesServerId]);
 
   const aboutDiagnostics = useMemo(
     () => ({
@@ -1636,14 +1825,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   );
 
   const content: ReactNode = (() => {
-    if (pluginPage)
-      return (
-        <PluginPage
-          serverId={pluginPage.serverId}
-          subject={pluginPage.subject}
-          onBack={handleBackFromDetail}
-        />
-      );
     if (view.kind === "clientHost") {
       return (
         <ClientHostDetailPage
@@ -1656,24 +1837,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
     }
     if (view.kind === "host") {
       return renderHostSettingsContent(view);
-    }
-    if (view.kind === "project") {
-      return (
-        <ProjectSettingsScreen
-          serverId={view.serverId}
-          projectId={view.projectId}
-          onBackToProjects={handleBackFromDetail}
-        />
-      );
-    }
-    if (view.kind === "provider") {
-      return (
-        <ProviderDetailPage
-          serverId={view.serverId}
-          provider={view.providerId}
-          onBack={handleBackFromDetail}
-        />
-      );
     }
     if (view.kind === "section") {
       const item = SIDEBAR_SECTION_ITEMS.find((candidate) => candidate.id === view.section);
@@ -1717,6 +1880,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
           return (
             <AboutSection
               appVersionText={appVersionText}
+              nightlyBuildDetails={nightlyBuildDetails}
               isDesktopApp={isDesktopApp}
               diagnostics={aboutDiagnostics}
             />
@@ -1727,6 +1891,18 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
     }
     return null;
   })();
+
+  const listAndItem = renderListAndItem({
+    view,
+    title: detailTitle ?? "",
+    onBack: handleBackFromDetail,
+    addProvider,
+    onOpenProvider: handleOpenProvider,
+    onProviderRemoved: handleProviderRemoved,
+    onOpenProject: handleOpenProject,
+    onOpenAgentProfile: handleOpenAgentProfile,
+    onAgentProfileRemoved: handleAgentProfileRemoved,
+  });
 
   if (settingsLoading) {
     return (
@@ -1739,9 +1915,12 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   // Mobile root: full-screen sidebar-as-list.
   if (isCompactLayout && view.kind === "root") {
     return (
-      <View style={styles.container} onLayout={onContentLayout}>
+      <View style={[styles.container, COMPACT_ROOT_TOUCH_STYLE]} onLayout={onContentLayout}>
         <BackHeader title={t("settings.title")} onBack={handleBackToWorkspace} />
-        <ScrollView style={styles.scrollView} contentContainerStyle={insetBottomStyle}>
+        <ScrollView
+          style={[styles.scrollView, COMPACT_ROOT_TOUCH_STYLE]}
+          contentContainerStyle={insetBottomStyle}
+        >
           <SettingsSidebar
             view={view}
             onSelectSection={handleSelectSection}
@@ -1759,7 +1938,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
 
   // Desktop split view and compact detail view share one wrapper tree around the
   // detail pane so resizing across the compact breakpoint never unmounts active
-  // detail screens or discards in-progress edits (e.g., Agent profiles drawer → sheet).
+  // detail screens or discards in-progress edits (e.g., a half-filled agent profile).
   return (
     <View style={styles.container} onLayout={onContentLayout}>
       <View style={desktopStyles.row}>
@@ -1782,10 +1961,9 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
           isCompactLayout={isCompactLayout}
           detailTitle={detailTitle}
           detailActions={detailActions}
-          detailWidth={detailWidth}
           onBack={handleBackFromDetail}
-          onRegisterBeforeLeave={registerBeforeLeave}
           content={content}
+          listAndItem={listAndItem}
         />
       </View>
     </View>
@@ -1818,8 +1996,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },
-  aboutErrorText: {
-    color: theme.colors.palette.red[300],
+  aboutUpdateHint: {
+    color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     marginTop: theme.spacing[1],
   },
@@ -1831,18 +2009,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  aboutUpdateProgressTrack: {
+  aboutUpdateProgress: {
     marginTop: theme.spacing[2],
-    height: 4,
     maxWidth: 260,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface3,
-    overflow: "hidden",
-  },
-  aboutUpdateProgressFill: {
-    height: "100%",
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.accent,
   },
   placeholder: {
     flex: 1,
@@ -1872,6 +2041,11 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const FLEX_1_STYLE = { flex: 1 } as const;
+// Compact /settings root only scrolls vertically, so allow vertical browser
+// panning while leaving horizontal edge swipes to MobileGestureWrapper on web.
+const COMPACT_ROOT_TOUCH_STYLE = isWeb
+  ? ({ touchAction: "pan-y" } as unknown as ViewStyle)
+  : undefined;
 
 const desktopStyles = StyleSheet.create({
   row: {
@@ -1912,55 +2086,94 @@ const sidebarStyles = StyleSheet.create((theme) => ({
   group: {
     marginVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
-    gap: { xs: theme.spacing[1], md: theme.spacing[0.5] },
+  },
+  groupCompact: {
+    gap: theme.spacing[1],
+  },
+  groupWide: {
+    gap: theme.spacing[0.5],
   },
   groupLabel: {
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundExtraMuted,
-    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[2] },
     paddingVertical: theme.spacing[1],
   },
+  groupLabelCompact: {
+    paddingHorizontal: theme.spacing[4],
+  },
+  groupLabelWide: {
+    paddingHorizontal: theme.spacing[2],
+  },
   island: {
-    gap: { xs: 2, md: theme.spacing[0.5] },
-    borderRadius: { xs: theme.borderRadius["2xl"], md: 0 },
     overflow: "hidden",
+  },
+  islandCompact: {
+    gap: 2,
+    borderRadius: theme.borderRadius["2xl"],
+  },
+  islandWide: {
+    gap: theme.spacing[0.5],
+    borderRadius: 0,
   },
   item: {
     flexDirection: "row",
     alignItems: "center",
-    gap: { xs: theme.spacing[3], md: theme.spacing[2] },
-    minHeight: { xs: 52, md: density.tightRowHeight.md },
     paddingVertical: theme.spacing[1],
-    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[2] },
-    borderRadius: { xs: 0, md: theme.borderRadius.lg },
-    backgroundColor: { xs: theme.colors.surface1, md: "transparent" },
+  },
+  itemCompact: {
+    gap: theme.spacing[3],
+    minHeight: 52,
+    paddingHorizontal: theme.spacing[4],
+    borderRadius: 0,
+    backgroundColor: theme.colors.surface1,
+  },
+  itemWide: {
+    gap: theme.spacing[2],
+    minHeight: resolveLayoutValue(density.tightRowHeight, { compactLayout: false }),
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+    backgroundColor: "transparent",
   },
   itemHovered: {
     backgroundColor: theme.colors.surfaceSidebarHover,
   },
   itemSelected: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   // The workspace rows' pressed fill.
   itemPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   label: {
-    fontSize: { xs: theme.fontSize.lg, md: theme.fontSize.base },
     color: theme.colors.foregroundMuted,
     fontWeight: theme.fontWeight.normal,
     flex: 1,
   },
+  labelCompact: {
+    fontSize: theme.fontSize.lg,
+  },
+  labelWide: {
+    fontSize: theme.fontSize.base,
+  },
   pickerTrigger: {
     flexDirection: "row",
     alignItems: "center",
-    gap: { xs: theme.spacing[3], md: theme.spacing[2] },
-    minHeight: { xs: 52, md: density.tightRowHeight.md },
     paddingVertical: theme.spacing[1],
-    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[2] },
-    borderRadius: { xs: 0, md: theme.borderRadius.lg },
-    backgroundColor: { xs: theme.colors.surface1, md: "transparent" },
+  },
+  pickerTriggerCompact: {
+    gap: theme.spacing[3],
+    minHeight: 52,
+    paddingHorizontal: theme.spacing[4],
+    borderRadius: 0,
+    backgroundColor: theme.colors.surface1,
+  },
+  pickerTriggerWide: {
+    gap: theme.spacing[2],
+    minHeight: resolveLayoutValue(density.tightRowHeight, { compactLayout: false }),
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+    backgroundColor: "transparent",
   },
   pickerTriggerHovered: {
     backgroundColor: theme.colors.surfaceSidebarHover,
@@ -1968,7 +2181,6 @@ const sidebarStyles = StyleSheet.create((theme) => ({
   pickerTriggerLabel: {
     flex: 1,
     minWidth: 0,
-    fontSize: { xs: theme.fontSize.lg, md: theme.fontSize.base },
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.normal,
   },

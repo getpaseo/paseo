@@ -30,7 +30,7 @@ export const daemonReloadSchema: OutputSchema<DaemonReloadResult> = {
     if (result.data.overrideControlledPaths.length > 0) {
       lines.push(
         "",
-        "Warning: These settings are controlled by daemon launch overrides:",
+        "Ignored (set by env var or startup flag):",
         ...result.data.overrideControlledPaths.map((path) => `  ${path}`),
       );
     }
@@ -63,5 +63,7 @@ export async function runDaemonReloadCommand(
 export function daemonReloadCommand(): Command {
   return addJsonAndDaemonHostOptions(
     new Command("reload").description("Reload config.json without restarting"),
-  ).action(withOutput(runDaemonReloadCommand));
+  )
+    .allowExcessArguments(false)
+    .action(withOutput(runDaemonReloadCommand));
 }

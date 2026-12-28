@@ -1,105 +1,113 @@
-import { Fragment, useMemo, type ReactNode } from "react";
-import { usePanelStore } from "@/stores/panel-store";
-import { CompactHeader } from "@/components/headers/compact-header";
-import { WorkspaceHeaderProjectRow } from "@/screens/workspace/workspace-header-project-row";
+import { useMemo, type ReactNode } from "react";
+import { CenterVerticalBarSlot, CompactHeader } from "@/components/headers/compact-header";
 import {
-  useWindowLayout,
-  resolveWorkspaceActionPlacement,
-  resolveWorkspaceBarActions,
-  WindowLayoutActions,
+  useVerticalBarUse,
+  type VerticalBarGroupSpec,
+  type VerticalBarTriggerItem,
 } from "@/window-layout";
-import { IconButtonChromeProvider } from "@/components/ui/icon-button-chrome";
-import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 
-export { MobileWorkspaceTabSwitcher } from "./tab-switcher";
+export { MobileWorkspaceTabSwitcher, MobileWorkspaceTabSwitcherTrigger } from "./tab-switcher";
 
-interface CompactWorkspaceHeaderProps {
-  serverId: string;
-  isLoading: boolean;
-  title: string;
-  subtitle: string;
-  isSubtitleDistinct: boolean;
-  explorerAction: ReactNode;
-  tabSwitcher: ReactNode;
-  inDesktopTitlebar: boolean;
-  /** Workspace overflow menu. */
-  children: ReactNode;
-  headerVariant: "compact" | "full";
-  isRouteFocused: boolean;
-  isCompact: boolean;
+/** Paired trigger and More-menu entry so an overflowable action can never drop its menu item. */
+export interface OverflowableHeaderAction {
+  trigger: ReactNode;
+  overflowMenuItem: ReactNode;
 }
 
-/** The compact header with the workspace's project row and controls. */
+interface CompactWorkspaceHeaderProps {
+  headerVariant: "compact" | "full";
+  isFocused: boolean;
+  isLoading: boolean;
+  title: string;
+  /** A line under the title. */
+  subtitle: ReactNode;
+  inDesktopTitlebar: boolean;
+  /** Leads the capsule when the host has an active refusal notice, or `null`. */
+  hostNotice: ReactNode;
+  tabSwitcher: OverflowableHeaderAction | null;
+  /** Compact workspace overflow menu (`⋯`, always last in the phone capsule). */
+  mobileMenu: ReactNode;
+  /** Desktop workspace overflow menu (`⋯`, always last in the unfolded landscape capsule). */
+  desktopMenu: ReactNode;
+  explorerAction: OverflowableHeaderAction | null;
+}
+
+/**
+ * The compact workspace header and vertical-bar action groups.
+ *
+ * Capsule order is locked with `⋯` last:
+ * - Phone (`compact`): `[hostNotice?, tabSwitcher, explorer, WorkspaceHeaderMenuMobile]`
+ * - Unfolded landscape (`full`, `barUse === "actions"`): `[hostNotice?, explorer, WorkspaceHeaderMenuDesktop]`
+ */
 export function CompactWorkspaceHeader({
+  headerVariant,
+  isFocused,
   isLoading,
   title,
   subtitle,
-  isSubtitleDistinct,
-  explorerAction,
-  children,
-  tabSwitcher,
   inDesktopTitlebar,
-  serverId,
-  headerVariant,
-  isRouteFocused,
-  isCompact,
+  hostNotice,
+  tabSwitcher,
+  mobileMenu,
+  desktopMenu,
+  explorerAction,
 }: CompactWorkspaceHeaderProps) {
-  const actionsInBar = resolveWorkspaceActionPlacement(useWindowLayout()) === "vertical-bar";
-  const projectRow = useMemo(
-    () => (
-      <WorkspaceHeaderProjectRow
+  const barUse = useVerticalBarUse("center");
+  const isCompactHeader = headerVariant === "compact";
+
+  const barGroups = useMemo<readonly VerticalBarGroupSpec<ReactNode>[]>(() => {
+    const triggers: VerticalBarTriggerItem<ReactNode>[] = [];
+    if (hostNotice) {
+      triggers.push({ id: "host-notice", overflow: "never", node: hostNotice });
+    }
+    if (isCompactHeader && tabSwitcher) {
+      triggers.push({
+        id: "tab-switcher",
+        overflow: "allowed",
+        node: tabSwitcher.trigger,
+        overflowMenuItem: tabSwitcher.overflowMenuItem,
+      });
+    }
+    if (explorerAction) {
+      triggers.push({
+        id: "explorer",
+        overflow: "allowed",
+        node: explorerAction.trigger,
+        overflowMenuItem: explorerAction.overflowMenuItem,
+      });
+    }
+    triggers.push({
+      id: "workspace-menu",
+      overflow: "never",
+      node: isCompactHeader ? mobileMenu : desktopMenu,
+    });
+    return [{ id: "workspace-actions", chrome: "capsule", triggers }];
+  }, [desktopMenu, explorerAction, hostNotice, isCompactHeader, mobileMenu, tabSwitcher]);
+
+  if (isCompactHeader) {
+    return (
+      <CompactHeader
+        navigation="menu"
+        inDesktopTitlebar={inDesktopTitlebar}
+        title={title}
+        titleTestID="workspace-header-title"
         subtitle={subtitle}
-        isSubtitleDistinct={isSubtitleDistinct}
-        serverId={serverId}
+        loading={isLoading}
+        barGroups={barGroups}
+        verticalBarActive={isFocused}
       />
-    ),
-    [subtitle, isSubtitleDistinct, serverId],
-  );
-  const symbols = {
-    "tab-count": tabSwitcher,
-    overflow: children,
-    explorer: explorerAction,
-  };
-  const actions = [
-    <HostRefusalHeaderButton key="refusal" serverId={serverId} />,
-    ...resolveWorkspaceBarActions(headerVariant).map((symbol) => (
-      <Fragment key={symbol}>{symbols[symbol]}</Fragment>
-    )),
-  ];
+    );
+  }
 
-  return (
-    <IconButtonChromeProvider value="header-island">
-      {headerVariant === "compact" ? (
-        <CompactHeader
-          navigation="menu"
-          inDesktopTitlebar={inDesktopTitlebar}
-          title={title}
-          titleTestID="workspace-header-title"
-          subtitle={projectRow}
-          loading={isLoading}
-          actions={actionsInBar ? undefined : actions}
-        />
-      ) : null}
-      <WorkspaceWindowActions isRouteFocused={isRouteFocused} isCompact={isCompact}>
-        {actions}
-      </WorkspaceWindowActions>
-    </IconButtonChromeProvider>
-  );
-}
+  if (barUse !== "nothing") {
+    return (
+      <CenterVerticalBarSlot
+        activeOverride={isFocused}
+        navigation={null}
+        bottomGroups={barGroups}
+      />
+    );
+  }
 
-// Panel changes only affect the portaled controls. Keep their subscription below the
-// workspace and header so opening a sidebar does not render the chat or rebuild its actions.
-function WorkspaceWindowActions({
-  isRouteFocused,
-  isCompact,
-  children,
-}: {
-  isRouteFocused: boolean;
-  isCompact: boolean;
-  children: ReactNode;
-}) {
-  const active = usePanelStore(
-    (state) => isRouteFocused && (!isCompact || state.mobilePanel.target === "agent"),
-  );
-  return <WindowLayoutActions active={active}>{children}</WindowLayoutActions>;
+  return null;
 }

@@ -2,8 +2,8 @@
 title: Integration tools
 description: Grant any Hub trigger scoped Slack and Discord read and post tools through Hub MCP.
 nav: Integration tools
-order: 71
-category: Hub
+order: 73
+category: Configuration
 ---
 
 # Integration tools

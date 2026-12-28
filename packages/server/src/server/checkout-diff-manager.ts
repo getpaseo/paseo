@@ -2,7 +2,7 @@ import type pino from "pino";
 import type { SubscribeCheckoutDiffRequest, SessionOutboundMessage } from "./messages.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
-import { DiffSubscriptions, type CommitFileRead } from "./diff/index.js";
+import { DiffReadError, DiffSubscriptions, type CommitFileRead } from "./diff/index.js";
 import {
   DiffOpcode,
   materializeDiffFile,
@@ -169,7 +169,11 @@ export class CheckoutDiffManager {
       await subscription.start();
       return { initial: await initial, unsubscribe };
     } catch (error) {
-      return { initial: { cwd, files: [], error: toCheckoutError(error) }, unsubscribe() {} };
+      const checkoutError =
+        error instanceof DiffReadError && error.code === "NOT_GIT_REPO"
+          ? { code: error.code, message: error.message }
+          : toCheckoutError(error);
+      return { initial: { cwd, files: [], error: checkoutError }, unsubscribe() {} };
     }
   }
   scheduleRefreshForCwd(cwd: string): Promise<void> {

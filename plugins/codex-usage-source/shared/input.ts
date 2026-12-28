@@ -9,11 +9,12 @@ export const routeSchema = z.discriminatedUnion("store", [
       credentialId: z.string().min(1),
     })
     .strict(),
+  // A login only Codex can read, located by the launch that reported it.
   z
     .object({
-      store: z.literal("omp"),
-      path: z.string().min(1),
-      credentialId: z.number().int().positive(),
+      store: z.literal("codex-app-server"),
+      launch: z.string().min(1),
+      accountKey: z.string().min(1),
     })
     .strict(),
 ]);

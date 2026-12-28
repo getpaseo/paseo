@@ -5,74 +5,97 @@ import { getServerId } from "../support/helpers/server-id";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
 
-test("shows Pure black in the appearance picker", async ({ page }, testInfo) => {
+test("keeps the selected workspace visible when switching themes", async ({ page }, testInfo) => {
+  const workspace = await seedWorkspace({
+    repoPrefix: "theme-selected-workspace-",
+    title: "Selected workspace",
+  });
+
+  try {
+    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`);
+    const themePicker = page.getByRole("radiogroup", { name: "Theme" });
+
+    await test.step("Check the theme picker defaults", async () => {
+      await page.goto("/settings");
+      await openSettingsSection(page, "appearance");
+
+      await expect(themePicker.getByRole("radio", { name: "System", exact: true })).toBeChecked();
+      await expect(themePicker.getByRole("radio").first()).toHaveAccessibleName("System");
+      await expect(
+        themePicker.getByRole("radio", { name: "Pure black", exact: true }),
+      ).toBeVisible();
+      await page.screenshot({
+        path: testInfo.outputPath("appearance-theme-picker.png"),
+        fullPage: true,
+      });
+    });
+
+    for (const { name, preference, selectedColor, screenshot } of [
+      {
+        name: "Light",
+        preference: "light",
+        selectedColor: "rgb(212, 212, 213)",
+        screenshot: "light-selected-workspace.png",
+      },
+      {
+        name: "Pure black",
+        preference: "pureBlack",
+        selectedColor: "rgb(29, 29, 29)",
+        screenshot: "pure-black-selected-workspace.png",
+      },
+    ]) {
+      await test.step(`Start with ${name} saved and select the workspace`, async () => {
+        await page.evaluate((theme) => {
+          localStorage.setItem("@paseo:app-settings", JSON.stringify({ theme }));
+        }, preference);
+
+        await gotoAppShell(page);
+        await expect(row).toBeVisible({ timeout: 30_000 });
+        await row.click();
+        await expect(row).toHaveAttribute("aria-selected", "true");
+        await expect(row).toHaveCSS("background-color", selectedColor);
+        await page.screenshot({ path: testInfo.outputPath(screenshot), fullPage: true });
+      });
+    }
+  } finally {
+    await workspace.cleanup();
+  }
+});
+
+test("an existing System user keeps the teal dark side until they leave System", async ({
+  page,
+}, testInfo) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("theme-seeded")) return;
+    sessionStorage.setItem("theme-seeded", "1");
+    localStorage.setItem("@paseo:app-settings", JSON.stringify({ theme: "auto" }));
+  });
   await page.goto("/settings");
-  await expect(page.getByTestId("settings-sidebar")).toBeVisible();
   await openSettingsSection(page, "appearance");
 
-  await expect(page.getByRole("radio", { name: "System", exact: true })).toBeChecked();
-  await expect(
-    page.getByRole("radiogroup", { name: "Theme" }).getByRole("radio").first(),
-  ).toHaveAccessibleName("System");
-  await expect(page.getByRole("radio", { name: "Pure black", exact: true })).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath("appearance-theme-picker.png"),
-    fullPage: true,
-  });
-});
+  const shell = page.getByTestId("wide-shell");
+  const themePicker = page.getByRole("radiogroup", { name: "Theme" });
+  const tile = (name: string) => themePicker.getByRole("radio", { name, exact: true });
 
-test("keeps the selected workspace visible in Light", async ({ page }, testInfo) => {
-  const workspace = await seedWorkspace({
-    repoPrefix: "light-selected-workspace-",
-    title: "Selected workspace",
-  });
+  await expect(tile("System")).toHaveCount(1);
+  await expect(tile("System")).toBeChecked();
+  await expect(shell).toHaveCSS("background-color", "rgb(24, 27, 26)");
+  await page.screenshot({ path: testInfo.outputPath("existing-user-dark-os.png") });
 
-  try {
-    await page.addInitScript(() => {
-      localStorage.setItem("@paseo:app-settings", JSON.stringify({ theme: "light" }));
-    });
-    await gotoAppShell(page);
+  await tile("System").click();
+  await page.reload();
+  await expect(tile("System")).toBeChecked();
+  await expect(shell).toHaveCSS("background-color", "rgb(24, 27, 26)");
 
-    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`);
-    await expect(row).toBeVisible({ timeout: 30_000 });
-    await row.click();
+  await tile("Light").click();
+  await expect(shell).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await tile("System").click();
+  await expect(tile("System")).toBeChecked();
+  await expect(shell).toHaveCSS("background-color", "rgb(0, 0, 0)");
 
-    await expect(row).toHaveAttribute("aria-selected", "true");
-    await expect(row).toHaveCSS("background-color", "rgb(212, 212, 213)");
-    await page.screenshot({
-      path: testInfo.outputPath("light-selected-workspace.png"),
-      fullPage: true,
-    });
-  } finally {
-    await workspace.cleanup();
-  }
-});
-
-test("keeps the selected workspace visible in Pure black", async ({ page }, testInfo) => {
-  const workspace = await seedWorkspace({
-    repoPrefix: "pure-black-selected-workspace-",
-    title: "Selected workspace",
-  });
-
-  try {
-    await page.addInitScript(() => {
-      localStorage.setItem("@paseo:app-settings", JSON.stringify({ theme: "pureBlack" }));
-    });
-    await gotoAppShell(page);
-
-    const row = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`);
-    await expect(row).toBeVisible({ timeout: 30_000 });
-    await row.click();
-
-    await expect(row).toHaveAttribute("aria-selected", "true");
-    await expect(row).toHaveCSS("background-color", "rgb(29, 29, 29)");
-    await page.screenshot({
-      path: testInfo.outputPath("pure-black-selected-workspace.png"),
-      fullPage: true,
-    });
-  } finally {
-    await workspace.cleanup();
-  }
+  await tile("Dark").click();
+  await expect(shell).toHaveCSS("background-color", "rgb(24, 27, 26)");
 });
 
 test("applies the interface font size to settings text", async ({ page }) => {
@@ -133,6 +156,39 @@ test("applies the content font size to an already-open chat", async ({ page }) =
       );
       await expect(userText).toHaveCSS("font-size", updatedSize);
     });
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+test("keeps agent tab menu labels whole at the largest interface font size", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    localStorage.setItem("@paseo:app-settings", JSON.stringify({ uiBaseFontSize: 21 }));
+  });
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "tab-menu-font-size-",
+    title: "Tab menu",
+  });
+  try {
+    await openAgentRoute(page, agent);
+    const tab = page.getByTestId(`workspace-tab-agent_${agent.agentId}`).first();
+    await expect(tab).toBeVisible({ timeout: 30_000 });
+    await tab.click({ button: "right" });
+
+    const menu = page.getByTestId(`workspace-tab-context-agent_${agent.agentId}`);
+    const item = page.getByTestId(
+      `workspace-tab-context-agent_${agent.agentId}-copy-resume-command`,
+    );
+    const label = item.getByText("Copy resume command", { exact: true });
+    await expect(label).toHaveCSS("font-size", "21px");
+    await menu.screenshot({ path: testInfo.outputPath("agent-tab-menu-21px.png") });
+
+    // A single-line label that ellipsizes has a scrollWidth wider than its clientWidth.
+    const overflow = await label.evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
   } finally {
     await agent.cleanup();
   }

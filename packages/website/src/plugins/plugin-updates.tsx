@@ -42,8 +42,8 @@ export function PluginUpdates({ plugin }: { plugin: PluginDetail }) {
   const footerHref = releasesUrl ?? pluginSafeHttpsUrl(plugin.repository.url);
 
   return (
-    <div className="rounded-2xl border border-white/[0.08] bg-card px-5 py-2 sm:px-6">
-      <div className="divide-y divide-white/[0.06]">
+    <div className="rounded-2xl border border-hairline bg-card px-5 py-2 sm:px-6">
+      <div className="divide-y divide-hairline">
         {revisions.map((revision, index) => {
           const href = pluginSafeHttpsUrl(revision.url);
           const reviewHref = pluginSafeHttpsUrl(revision.reviewUrl);
@@ -63,7 +63,7 @@ export function PluginUpdates({ plugin }: { plugin: PluginDetail }) {
                 <span className="text-[13px] text-muted-foreground">
                   {formatPluginDate(revision.publishedAt, locale)}
                 </span>
-                <span className="rounded-md border border-white/[0.08] bg-white/[0.05] px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                <span className="rounded-md border border-hairline bg-surface-hover px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
                   {kindBadge}
                 </span>
                 {index === 0 ? (
@@ -97,7 +97,7 @@ export function PluginUpdates({ plugin }: { plugin: PluginDetail }) {
         })}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] py-3.5 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline py-3.5 text-xs text-muted-foreground">
         <span>{t("plugins.detail.updates.showingCount", { count: revisions.length })}</span>
         {footerHref ? (
           <PluginContentLink

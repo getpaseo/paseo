@@ -4,7 +4,6 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   createAgentMcpBaseUrl,
   createLoopbackAgentEndpoint,
-  createTerminalActivityUrl,
   resolvePrimaryLoopbackTarget,
   type LoopbackAgentEndpoint,
 } from "./loopback-agent-endpoint.js";
@@ -61,7 +60,6 @@ describe("createLoopbackAgentEndpoint", () => {
   test("reuses a loopback TCP primary listener without binding a dedicated server", async () => {
     const endpoint = createLoopbackAgentEndpoint({
       handleAgentMcpRequest: (_req, res) => res.json({ ok: true }),
-      handleTerminalActivityRequest: (_req, res) => res.status(204).end(),
     });
     endpoints.push(endpoint);
 
@@ -70,13 +68,11 @@ describe("createLoopbackAgentEndpoint", () => {
       target: { type: "tcp", host: "127.0.0.1", port: 6767 },
       dedicated: false,
     });
-    expect(endpoint.getMcpBaseUrl()).toBe("http://127.0.0.1:6767/mcp/agents");
-    expect(endpoint.getTerminalActivityUrl()).toBe("http://127.0.0.1:6767/api/terminal-activity");
+    expect(endpoint.getMcpBaseUrl()).toBe("http://127.0.0.1:6767/_internal/mcp/agents");
 
     await endpoint.stop();
     expect(endpoint.getTarget()).toBeNull();
     expect(endpoint.getMcpBaseUrl()).toBeNull();
-    expect(endpoint.getTerminalActivityUrl()).toBeNull();
   });
 
   test.each([
@@ -90,15 +86,10 @@ describe("createLoopbackAgentEndpoint", () => {
     "binds a dedicated 127.0.0.1 server for $name serving only agent endpoints and closes cleanly",
     async ({ primary }) => {
       const mcpBodies: unknown[] = [];
-      const activityBodies: unknown[] = [];
       const endpoint = createLoopbackAgentEndpoint({
         handleAgentMcpRequest: (req, res) => {
           mcpBodies.push(req.body);
           res.status(200).json({ ok: true });
-        },
-        handleTerminalActivityRequest: (req, res) => {
-          activityBodies.push(req.body);
-          res.status(204).end();
         },
       });
       endpoints.push(endpoint);
@@ -109,9 +100,7 @@ describe("createLoopbackAgentEndpoint", () => {
       expect(started.target.port).toBeGreaterThan(0);
 
       const mcpUrl = endpoint.getMcpBaseUrl();
-      const activityUrl = endpoint.getTerminalActivityUrl();
       expect(mcpUrl).toBe(createAgentMcpBaseUrl(started.target));
-      expect(activityUrl).toBe(createTerminalActivityUrl(started.target));
 
       const mcpResponse = await fetch(mcpUrl!, {
         method: "POST",
@@ -121,15 +110,22 @@ describe("createLoopbackAgentEndpoint", () => {
       expect(mcpResponse.status).toBe(200);
       expect(mcpBodies).toEqual([{ jsonrpc: "2.0", method: "ping" }]);
 
-      const activityResponse = await fetch(activityUrl!, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ terminalId: "t1", token: "tok", state: "running" }),
-      });
-      expect(activityResponse.status).toBe(204);
-      expect(activityBodies).toEqual([{ terminalId: "t1", token: "tok", state: "running" }]);
+      // Removed terminal-activity route and unmounted daemon routes return 404.
+      const activityResponse = await fetch(
+        `http://127.0.0.1:${started.target.port}/api/terminal-activity`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ terminalId: "t1", token: "tok", state: "running" }),
+        },
+      );
+      expect(activityResponse.status).toBe(404);
 
       // Unmounted daemon routes are never served on the internal loopback server.
+      const legacyResponse = await fetch(`http://127.0.0.1:${started.target.port}/mcp/agents`, {
+        method: "POST",
+      });
+      expect(legacyResponse.status).toBe(404);
       const statusResponse = await fetch(`http://127.0.0.1:${started.target.port}/api/status`);
       expect(statusResponse.status).toBe(404);
       const healthResponse = await fetch(`http://127.0.0.1:${started.target.port}/api/health`);
@@ -141,7 +137,7 @@ describe("createLoopbackAgentEndpoint", () => {
           {
             host: "127.0.0.1",
             port: started.target.port,
-            path: "/mcp/agents",
+            path: "/_internal/mcp/agents",
             method: "POST",
             headers: {
               host: `attacker.invalid:${started.target.port}`,

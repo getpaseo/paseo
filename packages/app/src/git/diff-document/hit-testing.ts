@@ -1,8 +1,10 @@
+import { pinnedHeaderTop } from "./header-layout";
 import { fileAtDocumentOffset, fragmentWidthForRange } from "./model";
 import type {
   DiffCell,
   DiffCharacterPosition,
   DiffDocumentModel,
+  DiffFileSection,
   DiffFragment,
   DiffHit,
   DiffSelection,
@@ -15,7 +17,13 @@ export function hitTestDiffDocument(input: {
   x: number;
   documentY: number;
   horizontalOffset: number;
+  /** Set when the current file header is pinned to the viewport top, as on web. */
+  scrollTop?: number;
 }): DiffHit | null {
+  if (input.scrollTop !== undefined) {
+    const pinned = pinnedHeaderFileAt(input.model.files, input.scrollTop, input.documentY);
+    if (pinned) return { kind: "header", path: pinned.path };
+  }
   const file = fileAtDocumentOffset(input.model.files, input.documentY);
   if (!file) return null;
   if (input.documentY < file.bodyTop) return { kind: "header", path: file.path };
@@ -47,6 +55,18 @@ export function hitTestDiffDocument(input: {
     },
     graphemeOffset: graphemeOffsetAtPoint(point),
   };
+}
+
+// The pinned header covers the rows behind it, so those rows must not take the pointer.
+function pinnedHeaderFileAt(
+  files: readonly DiffFileSection[],
+  scrollTop: number,
+  documentY: number,
+): DiffFileSection | null {
+  const file = fileAtDocumentOffset(files, scrollTop);
+  if (!file) return null;
+  const headerTop = pinnedHeaderTop(file, scrollTop);
+  return documentY >= headerTop && documentY < headerTop + file.headerHeight ? file : null;
 }
 
 export function characterOffsetAtPoint(input: {

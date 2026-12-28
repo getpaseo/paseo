@@ -10,11 +10,12 @@ import { buildCreateAgentPreferences, buildSeededHost } from "../support/helpers
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import type { MockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
+import { openAgentChat } from "../support/helpers/mock-agent";
 import {
   expectFoldedTurnAtReadingPosition,
   expectOldestLoadedTurnPartial,
   holdOlderHistoryPages,
-  openAgentTimeline,
   expectTimelinePromptVisible,
   userScrollsTimelineToHistoryStart,
 } from "../support/helpers/timeline-pagination";
@@ -88,11 +89,13 @@ test("loads history across browser reconnection while retaining old-daemon conne
   const observationSockets = new Set<unknown>();
   page.on("websocket", (socket) => {
     socket.on("framesent", ({ payload }) => {
-      if (typeof payload !== "string") return;
-      const frame = JSON.parse(payload);
+      const frame = parseWsJsonFrame<{
+        type?: unknown;
+        message?: { type?: unknown; subscribe?: unknown };
+      }>(payload);
       if (
-        frame.type === "session" &&
-        frame.message.type === "fetch_agents_request" &&
+        frame?.type === "session" &&
+        frame.message?.type === "fetch_agents_request" &&
         frame.message.subscribe
       )
         observationSockets.add(socket);
@@ -111,7 +114,7 @@ test("loads history across browser reconnection while retaining old-daemon conne
     await agent.client.waitForFinish(agent.agentId, 15_000);
     await published.seedBrowser(page);
 
-    await openAgentTimeline(page, agent, serverId);
+    await openAgentChat(page, agent, serverId);
     await expectTimelinePromptVisible(page, "emit 1 coalesced agent stream updates");
     expect(observationSockets.size).toBe(1);
 
@@ -165,7 +168,7 @@ test("keeps the reader on the turn that folds when an older item page completes 
     const history = await holdOlderHistoryPages(page, agent, {
       daemonPort: published.daemon.port,
     });
-    await openAgentTimeline(page, agent, serverId);
+    await openAgentChat(page, agent, serverId);
     await expectTimelinePromptVisible(page, prompts.at(-1)!);
 
     await userScrollsTimelineToHistoryStart(page);

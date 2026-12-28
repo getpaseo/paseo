@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Undo2 } from "lucide-react-native";
+import Undo2 from "lucide-react-native/icons/undo-2";
 import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
 import type { CommandCenterContribution } from "@/command-center/contributions";
 import { getCommandCenterIcon } from "@/command-center/icon";
@@ -62,10 +62,13 @@ export function RewindCommandCenterRegistration({
     agentId,
     client,
     messageId: message?.messageId,
+    images: message?.images,
+    attachments: message?.attachments,
   });
   const items = useRewindMenuItems(capabilities);
   const actions = useMemo<CommandCenterContribution[]>(() => {
-    if (!message || !isRewindableMessage(message.messageId, message.text)) return [];
+    if (!message || !isRewindableMessage(message.messageId, message.text.trim().length > 0))
+      return [];
     return items.map((item, rank) => ({
       id: `rewind:${item.mode}`,
       group: "rewind",

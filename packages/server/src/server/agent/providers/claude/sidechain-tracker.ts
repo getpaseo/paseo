@@ -57,12 +57,14 @@ function isClaudeContentChunk(value: unknown): value is ClaudeContentChunk {
 
 export class ClaudeSidechainTracker {
   private readonly activeSidechains = new Map<string, SubAgentActivityState>();
+  private readonly getMcpServerNames: () => readonly string[];
   private readonly getToolInput: (toolUseId: string) => AgentMetadata | null | undefined;
   private readonly isDescriptorOwnedElsewhere: () => boolean;
   private readonly needsSyntheticParentToolCard: (toolUseId: string) => boolean;
   private readonly getSettledParentToolCall: (toolUseId: string) => ClaudeToolCallItem | undefined;
 
   constructor(input: {
+    getMcpServerNames?: () => readonly string[];
     getToolInput: (toolUseId: string) => AgentMetadata | null | undefined;
     /**
      * When the provider learns subagent identity and status declaratively, this tracker stops
@@ -78,6 +80,7 @@ export class ClaudeSidechainTracker {
     getSettledParentToolCall?: (toolUseId: string) => ClaudeToolCallItem | undefined;
   }) {
     this.getToolInput = input.getToolInput;
+    this.getMcpServerNames = input.getMcpServerNames ?? (() => []);
     this.isDescriptorOwnedElsewhere = input.isDescriptorOwnedElsewhere ?? (() => false);
     this.needsSyntheticParentToolCard = input.needsSyntheticParentToolCard ?? (() => true);
     this.getSettledParentToolCall = input.getSettledParentToolCall ?? (() => undefined);
@@ -110,6 +113,7 @@ export class ClaudeSidechainTracker {
           callId: action.key,
           input: action.input,
           output: null,
+          mcpServerNames: this.getMcpServerNames(),
         });
         if (toolCall) {
           childTimelineItems.push(toolCall);
@@ -301,6 +305,7 @@ export class ClaudeSidechainTracker {
         callId,
         input: action?.input ?? null,
         output: block.content ?? null,
+        mcpServerNames: this.getMcpServerNames(),
       };
       const toolCall = block.is_error
         ? mapClaudeFailedToolCall({ ...params, error: block })

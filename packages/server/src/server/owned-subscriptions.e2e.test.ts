@@ -1,8 +1,10 @@
-import { MockLoadTestAgentClient } from "./agent/providers/mock-load-test-agent.js";
+import {
+  MockLoadTestAgentClient,
+  MockLoadTestAgentSession,
+} from "./agent/providers/mock-load-test-agent.js";
 import { createPaseoApi } from "@getpaseo/client";
 import type { AgentManager } from "./agent/agent-manager.js";
-import { AgentStorage } from "./agent/agent-storage.js";
-import { createTestLogger } from "../test-utils/test-logger.js";
+import type { AgentStreamEvent } from "./agent/agent-sdk-types.js";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -20,6 +22,7 @@ import {
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { withHomeAgentStorage } from "./test-utils/agent-storage.js";
 import { withTimeout } from "../utils/promise-timeout.js";
 import {
   SessionInboundMessageSchema,
@@ -172,7 +175,7 @@ test("another client receives metadata updates after the agent runtime closes", 
     ]);
     const updates: SessionOutboundMessage[] = [];
     observer.subscribeRawMessages((message) => updates.push(message));
-    const agent = await actor.createAgent({ provider: "codex", cwd: daemon.staticDir });
+    const agent = await actor.createAgent({ provider: "codex", cwd: daemon.workDir });
 
     const received = (title: string, sample: string) =>
       updates.some(
@@ -213,7 +216,7 @@ test("combined filtered agent lists create independent server-owned observations
     await admin.connect();
     const agent = await admin.createAgent({
       provider: "codex",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       title: "Before",
       labels: { role: "orchestrator" },
     });
@@ -312,20 +315,20 @@ test.each([
     try {
       await admin.connect();
       const workspace = (
-        await admin.createWorkspace({ source: { kind: "directory", path: daemon.staticDir } })
+        await admin.createWorkspace({ source: { kind: "directory", path: daemon.workDir } })
       ).workspace;
       if (!workspace) throw new Error("Workspace creation failed");
       const removed = await admin.createAgent({
         provider: "codex",
-        cwd: daemon.staticDir,
+        cwd: daemon.workDir,
         workspaceId: workspace.id,
       });
       const survivor = await admin.createAgent({
         provider: "codex",
-        cwd: daemon.staticDir,
+        cwd: daemon.workDir,
         workspaceId: workspace.id,
       });
-      const sentinel = path.join(daemon.staticDir, "keep-project-file.txt");
+      const sentinel = path.join(daemon.workDir, "keep-project-file.txt");
       await writeFile(sentinel, "keep this project file\n");
       await prepare(daemon.daemon.agentManager, removed.id);
       const requester = await SubscriptionPeer.connect(daemon.port, "deletion-origin");
@@ -387,8 +390,8 @@ test("workspace filters and identical queries coexist until their own release", 
   let peer: SubscriptionPeer | undefined;
   try {
     await admin.connect();
-    const aDir = path.join(daemon.staticDir, "a");
-    const bDir = path.join(daemon.staticDir, "b");
+    const aDir = path.join(daemon.workDir, "a");
+    const bDir = path.join(daemon.workDir, "b");
     await mkdir(aDir);
     await mkdir(bDir);
     const a = (await admin.createWorkspace({ source: { kind: "directory", path: aDir } }))
@@ -476,7 +479,7 @@ test("label lists are pure and label observers have independent lifetimes", asyn
   try {
     await admin.connect();
     const workspace = (
-      await admin.createWorkspace({ source: { kind: "directory", path: daemon.staticDir } })
+      await admin.createWorkspace({ source: { kind: "directory", path: daemon.workDir } })
     ).workspace!;
     peer = await SubscriptionPeer.connect(daemon.port, "label-views");
     await peer.request({ type: "workspace.label.list.request", requestId: "plain" });
@@ -536,18 +539,18 @@ test("identical file observations get server IDs and release independently", asy
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   let peer: SubscriptionPeer | undefined;
   try {
-    await writeFile(path.join(daemon.staticDir, "observed.txt"), "before");
+    await writeFile(path.join(daemon.workDir, "observed.txt"), "before");
     peer = await SubscriptionPeer.connect(daemon.port, "file-observers");
     await peer.request({
       type: "fs.file.subscribe.request",
       requestId: "file-a",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       path: "observed.txt",
     });
     await peer.request({
       type: "fs.file.subscribe.request",
       requestId: "file-b",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       path: "observed.txt",
     });
     const snapshots = peer.frames.flatMap((frame) =>
@@ -563,7 +566,7 @@ test("identical file observations get server IDs and release independently", asy
       subscriptionId: snapshots[0].subscriptionId,
     });
     peer.frames.length = 0;
-    await writeFile(path.join(daemon.staticDir, "observed.txt"), "after");
+    await writeFile(path.join(daemon.workDir, "observed.txt"), "after");
     await expect
       .poll(
         () =>
@@ -590,7 +593,7 @@ test("checkout diff reads are snapshots and identical observers release independ
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   let peer: SubscriptionPeer | undefined;
   try {
-    const cwd = daemon.staticDir;
+    const cwd = daemon.workDir;
     execFileSync("git", ["init", "-q", "--initial-branch=main", cwd]);
     await writeFile(path.join(cwd, "tracked.txt"), "before\n");
     execFileSync("git", ["-C", cwd, "add", "tracked.txt"]);
@@ -697,7 +700,7 @@ test("event-category observations use independent IDs without enabling other cat
       subscriptionId: ids[0],
     });
     peer.frames.length = 0;
-    await admin.createWorkspace({ source: { kind: "directory", path: daemon.staticDir } });
+    await admin.createWorkspace({ source: { kind: "directory", path: daemon.workDir } });
     await expect
       .poll(
         () =>
@@ -733,7 +736,7 @@ test("timeline observers for the same agent survive an independent release", asy
     await admin.connect();
     const agent = await admin.createAgent({
       provider: "codex",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       title: "Timeline",
     });
     peer = await SubscriptionPeer.connect(daemon.port, "timeline-observers");
@@ -801,19 +804,19 @@ test("same-workspace terminal directory observers do not share a teardown slot",
   try {
     await admin.connect();
     const workspace = (
-      await admin.createWorkspace({ source: { kind: "directory", path: daemon.staticDir } })
+      await admin.createWorkspace({ source: { kind: "directory", path: daemon.workDir } })
     ).workspace!;
     peer = await SubscriptionPeer.connect(daemon.port, "terminal-directory-observers");
     await peer.request({
       type: "subscribe_terminals_request",
       requestId: "terminals-a",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       workspaceId: workspace.id,
     });
     await peer.request({
       type: "subscribe_terminals_request",
       requestId: "terminals-b",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       workspaceId: workspace.id,
     });
     const snapshots = peer.frames.flatMap((frame) =>
@@ -833,7 +836,7 @@ test("same-workspace terminal directory observers do not share a teardown slot",
       subscriptionId: ids[0],
     });
     peer.frames.length = 0;
-    const result = await admin.createTerminal(daemon.staticDir, "Observed terminal", undefined, {
+    const result = await admin.createTerminal(daemon.workDir, "Observed terminal", undefined, {
       workspaceId: workspace.id,
       command: process.execPath,
       args: ["-e", "process.stdin.on('data', data => process.stdout.write(data))"],
@@ -886,9 +889,9 @@ test.each([false, true])(
     try {
       await admin.connect();
       const workspace = (
-        await admin.createWorkspace({ source: { kind: "directory", path: daemon.staticDir } })
+        await admin.createWorkspace({ source: { kind: "directory", path: daemon.workDir } })
       ).workspace!;
-      const result = await admin.createTerminal(daemon.staticDir, "Output ownership", undefined, {
+      const result = await admin.createTerminal(daemon.workDir, "Output ownership", undefined, {
         workspaceId: workspace.id,
         command: process.execPath,
         args: ["-e", "process.stdin.on('data', data => process.stdout.write(data))"],
@@ -1087,7 +1090,7 @@ test("status-shaped operation replies use actual source request provenance", asy
     await actor.request({
       type: "create_agent_request",
       requestId: "created-status",
-      config: { provider: "codex", cwd: daemon.staticDir },
+      config: { provider: "codex", cwd: daemon.workDir },
     });
     expect(actor.frames).toEqual(
       expect.arrayContaining([
@@ -1254,12 +1257,12 @@ test("notification ownership is separate from data demand and another socket's f
   try {
     await admin.connect();
     const workspace = (
-      await admin.createWorkspace({ source: { kind: "directory", path: daemon.staticDir } })
+      await admin.createWorkspace({ source: { kind: "directory", path: daemon.workDir } })
     ).workspace;
     if (!workspace) throw new Error("Workspace creation failed");
     const agent = await admin.createAgent({
       provider: "codex",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       workspaceId: workspace.id,
       title: "Attention",
     });
@@ -1386,6 +1389,124 @@ test("dictation failure belongs only to its requesting source and releases speec
   }
 });
 
+test("a tool-only turn uses the generic finish notification", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const bodies: string[] = [];
+  const unsubscribe = client.onAgentAttentionRequired((event) => {
+    if (event.reason === "finished" && event.notification) bodies.push(event.notification.body);
+  });
+
+  try {
+    await client.connect();
+    await client.observeEvents(["agent_attention_required"], { notifications: true }).ready;
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: daemon.workDir,
+      modeId: "bypassPermissions",
+    });
+
+    await client.sendMessage(agent.id, "Respond with exactly: Previous report is ready.");
+    await expect.poll(() => bodies).toEqual(["Previous report is ready."]);
+    await client.clearAgentAttention(agent.id);
+
+    await client.sendMessage(agent.id, "Run echo hello without replying");
+    await expect.poll(() => bodies.length).toBe(2);
+    expect(bodies[1]).toBe("Finished working.");
+  } finally {
+    unsubscribe();
+    await client.close();
+    await daemon.close();
+  }
+});
+
+test("background finish notifications preview only the completed turn", async () => {
+  class BackgroundSession extends MockLoadTestAgentSession {
+    private readonly subscribers = new Set<Parameters<MockLoadTestAgentSession["subscribe"]>[0]>();
+    model: string | undefined;
+
+    override subscribe(callback: Parameters<MockLoadTestAgentSession["subscribe"]>[0]) {
+      const unsubscribe = super.subscribe(callback);
+      this.subscribers.add(callback);
+      return () => {
+        this.subscribers.delete(callback);
+        unsubscribe();
+      };
+    }
+
+    override async getRuntimeInfo() {
+      const info = await super.getRuntimeInfo();
+      return { ...info, model: this.model ?? info.model };
+    }
+
+    publish(event: AgentStreamEvent) {
+      for (const subscriber of this.subscribers) subscriber(event);
+    }
+  }
+
+  class BackgroundClient extends MockLoadTestAgentClient {
+    session!: BackgroundSession;
+
+    override async createSession(config: Parameters<MockLoadTestAgentClient["createSession"]>[0]) {
+      this.session = new BackgroundSession({ config, sessionId: "background-notifications" });
+      return this.session;
+    }
+  }
+
+  const provider = new BackgroundClient();
+  const daemon = await createTestPaseoDaemon({
+    mcpEnabled: false,
+    isDev: true,
+    agentClients: { mock: provider },
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const bodies: string[] = [];
+  const unsubscribe = client.onAgentAttentionRequired((event) => {
+    if (event.reason === "finished" && event.notification) bodies.push(event.notification.body);
+  });
+
+  try {
+    await client.connect();
+    await client.observeEvents(["agent_attention_required"], { notifications: true }).ready;
+    const agent = await client.createAgent({ provider: "mock", cwd: daemon.workDir });
+
+    for (const [turnId, reply, model, expectedBody] of [
+      ["first", "Previous report is ready.", undefined, "Previous report is ready."],
+      ["silent", undefined, undefined, "Finished working."],
+      ["latest", "The new report is ready.", "changed-model", "The new report is ready."],
+    ] as const) {
+      const index = bodies.length;
+      const session = provider.session;
+      session.publish({ type: "turn_started", provider: "mock", turnId });
+      await expect
+        .poll(async () => (await client.fetchAgent(agent.id))?.agent.status)
+        .toBe("running");
+      if (reply) {
+        session.publish({
+          type: "timeline",
+          provider: "mock",
+          turnId,
+          item: { type: "assistant_message", text: reply },
+        });
+      }
+      session.model = model;
+      session.publish({
+        type: "turn_completed",
+        provider: "mock",
+        turnId,
+        usage: { inputTokens: 1, outputTokens: 1 },
+      });
+      await expect.poll(() => bodies.length).toBe(index + 1);
+      expect(bodies[index]).toBe(expectedBody);
+      await client.clearAgentAttention(agent.id);
+    }
+  } finally {
+    unsubscribe();
+    await client.close();
+    await daemon.close();
+  }
+});
+
 test("a legacy socket cannot borrow a modern sibling's directory observation", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.8.0" });
@@ -1393,12 +1514,12 @@ test("a legacy socket cannot borrow a modern sibling's directory observation", a
   try {
     await admin.connect();
     const workspace = (
-      await admin.createWorkspace({ source: { kind: "directory", path: daemon.staticDir } })
+      await admin.createWorkspace({ source: { kind: "directory", path: daemon.workDir } })
     ).workspace!;
     if (!workspace) throw new Error("Workspace creation failed");
     const agent = await admin.createAgent({
       provider: "codex",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       workspaceId: workspace.id,
     });
     const modern = await SubscriptionPeer.connect(daemon.port, "mixed-notifications");
@@ -1448,7 +1569,7 @@ test("archive and delete replies retain their historical names and reach only th
   const peers: SubscriptionPeer[] = [];
   try {
     await admin.connect();
-    const agent = await admin.createAgent({ provider: "codex", cwd: daemon.staticDir });
+    const agent = await admin.createAgent({ provider: "codex", cwd: daemon.workDir });
     const requester = await SubscriptionPeer.connect(daemon.port, "mutation-replies");
     const sibling = await SubscriptionPeer.connect(daemon.port, "mutation-replies");
     peers.push(requester, sibling);
@@ -1480,7 +1601,7 @@ test("a delete that cannot remove the agent's history fails and leaves the agent
   const database = new DatabaseSync(path.join(daemon.paseoHome, "paseo.db"));
   try {
     await admin.connect();
-    const agent = await admin.createAgent({ provider: "codex", cwd: daemon.staticDir });
+    const agent = await admin.createAgent({ provider: "codex", cwd: daemon.workDir });
     database.exec(`CREATE TRIGGER refuse_history_delete BEFORE DELETE ON timeline_scopes
       BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
 
@@ -1489,11 +1610,8 @@ test("a delete that cannot remove the agent's history fails and leaves the agent
     expect(afterFailure.entries.map((entry) => entry.agent.id)).toEqual([agent.id]);
 
     await admin.updateAgent(agent.id, { name: "After the failed delete" });
-    // A fresh reader of the agent directory sees only what reached disk.
-    const stored = await new AgentStorage(
-      path.join(daemon.paseoHome, "agents"),
-      createTestLogger(),
-    ).get(agent.id);
+    // A fresh reader of the database sees only what reached disk.
+    const stored = await withHomeAgentStorage(daemon.paseoHome, (storage) => storage.get(agent.id));
     expect(stored?.title).toBe("After the failed delete");
 
     database.exec("DROP TRIGGER refuse_history_delete");
@@ -1568,7 +1686,7 @@ test("Hub bootstrap sends its server ID before the producer's synchronous snapsh
           requestId: "create",
           executionId: "bootstrap",
           provider: "codex",
-          cwd: daemon.staticDir,
+          cwd: daemon.workDir,
           prompt: "hello",
         },
       }),
@@ -1639,7 +1757,7 @@ test("provider child changes require explicit event ownership and leave an idle 
         frame.message.type === "session.events.set_subscription.response",
     );
     expect(response).toBeDefined();
-    const agent = await admin.createAgent({ provider: "codex", cwd: daemon.staticDir });
+    const agent = await admin.createAgent({ provider: "codex", cwd: daemon.workDir });
     await admin.sendMessage(agent.id, "Emit a provider child");
     await expect
       .poll(() =>
@@ -1695,7 +1813,7 @@ test("request outcomes for import and attention reach only their requesting sock
       requestId: "successful-import",
       provider: "mock",
       sessionId: "saved-provider-session",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
     });
     expect(requester.frames).toContainEqual(
       expect.objectContaining({
@@ -1710,7 +1828,7 @@ test("request outcomes for import and attention reach only their requesting sock
     );
     const agent = await admin.createAgent({
       provider: "mock",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       title: "Attention",
     });
     await requester.request({
@@ -1742,7 +1860,7 @@ test("clearing a closed agent's attention does not resume its provider session",
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     await client.connect();
-    const agent = await client.createAgent({ provider: "mock", cwd: daemon.staticDir });
+    const agent = await client.createAgent({ provider: "mock", cwd: daemon.workDir });
     await daemon.daemon.agentManager.closeAgent(agent.id);
     await daemon.daemon.agentManager.markAgentUnread(agent.id);
     await client.clearAgentAttention(agent.id);
@@ -1775,7 +1893,7 @@ test("clearing a closed agent's attention succeeds when its provider session is 
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     await client.connect();
-    const agent = await client.createAgent({ provider: "mock", cwd: daemon.staticDir });
+    const agent = await client.createAgent({ provider: "mock", cwd: daemon.workDir });
     await daemon.daemon.agentManager.closeAgent(agent.id);
     await client.markWorkspaceUnread(agent.workspaceId!);
     expect((await client.fetchAgent(agent.id))?.agent.requiresAttention).toBe(true);
@@ -1802,13 +1920,17 @@ test("SDK import failure settles without waiting for the request timeout", async
   try {
     await client.connect();
     await expect(
-      client.importAgent({ provider: "codex", sessionId: "does-not-exist" }),
-    ).rejects.toThrow();
+      withTimeout(
+        client.importAgent({ provider: "codex", sessionId: "does-not-exist" }),
+        5_000,
+        "importAgent waited for the request timeout instead of settling on failure",
+      ),
+    ).rejects.toThrow("Import requires cwd from the selected provider session");
   } finally {
     await client.close();
     await daemon.close();
   }
-}, 5000);
+});
 
 test("permission outcomes and domain observations keep independent source ownership", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
@@ -1840,7 +1962,7 @@ test("permission outcomes and domain observations keep independent source owners
     await Promise.all(owners.map((owner) => owner.ready));
     const agent = await actor.createAgent({
       provider: "codex",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       modeId: "always-ask",
     });
     for (let round = 0; round < 3; round += 1) {
@@ -1871,9 +1993,10 @@ test("permission outcomes and domain observations keep independent source owners
             message.type === "agent_permission_resolved" &&
             message.payload.requestId === permission.id,
         );
-      await expect.poll(() => resolutions(observed[2]).length).toBe(1);
+      // Observers receive the provider's resolution event after the deny RPC returns.
+      await expect.poll(() => resolutions(observed[2]).length, { timeout: 10000 }).toBe(1);
       await actor.waitForFinish(agent.id, 5000);
-      await expect.poll(() => resolutions(observed[0]).length).toBe(1);
+      await expect.poll(() => resolutions(observed[0]).length, { timeout: 10000 }).toBe(1);
       for (const index of [0, 1, 2]) {
         const expected = index === 1 && round >= 1 ? 0 : 1;
         expect(resolutions(observed[index])).toHaveLength(expected);
@@ -1905,7 +2028,7 @@ test("mark unread replies remain source-owned while directory observers receive 
     await admin.connect();
     const agent = await admin.createAgent({
       provider: "codex",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       title: "Finished",
     });
     const actor = await SubscriptionPeer.connect(daemon.port, "mark-unread-shared");
@@ -1991,11 +2114,11 @@ test("legacy event subscribers retain notifications without the new notification
   try {
     await admin.connect();
     const workspace = (
-      await admin.createWorkspace({ source: { kind: "directory", path: daemon.staticDir } })
+      await admin.createWorkspace({ source: { kind: "directory", path: daemon.workDir } })
     ).workspace!;
     const agent = await admin.createAgent({
       provider: "codex",
-      cwd: daemon.staticDir,
+      cwd: daemon.workDir,
       workspaceId: workspace.id,
     });
     legacy = await SubscriptionPeer.connect(daemon.port, "legacy-notifications", {
@@ -2049,7 +2172,7 @@ test("public project subscriptions request updates and release their producer de
     await client.connect();
     const updates: unknown[] = [];
     const unsubscribe = api.projects.subscribe((update) => updates.push(update));
-    await client.createWorkspace({ source: { kind: "directory", path: daemon.staticDir } });
+    await client.createWorkspace({ source: { kind: "directory", path: daemon.workDir } });
     await expect
       .poll(() => updates)
       .toEqual(expect.arrayContaining([expect.objectContaining({ kind: "upsert" })]));
@@ -2083,11 +2206,11 @@ test("another session lists and receives the archiving timestamp during agent te
   try {
     await Promise.all([initiator.connect(), observer.connect()]);
     const created = await initiator.createWorkspace({
-      source: { kind: "directory", path: daemon.staticDir },
+      source: { kind: "directory", path: daemon.workDir },
     });
     if (!created.workspace) throw new Error(created.error ?? "Failed to create workspace");
     const workspaceId = created.workspace.id;
-    await initiator.createAgent({ provider: "codex", cwd: daemon.staticDir, workspaceId });
+    await initiator.createAgent({ provider: "codex", cwd: daemon.workDir, workspaceId });
 
     const initial = await paseo.workspaces.list({ subscribe: {} });
     expect(initial.entries.find((entry) => entry.id === workspaceId)?.archivingAt).toBeNull();
@@ -2157,7 +2280,7 @@ test.each([
       await Promise.all(clients.map((client) => client.connect()));
       const agentIds: string[] = [];
       for (let index = 0; index < (batch ? 2 : 1); index += 1) {
-        const cwd = path.join(daemon.staticDir, `workspace-${index}`);
+        const cwd = path.join(daemon.workDir, `workspace-${index}`);
         await mkdir(cwd);
         const agent = await actor.createAgent({ provider: "codex", cwd });
         await actor.sendMessage(agent.id, "Reply with OK.");

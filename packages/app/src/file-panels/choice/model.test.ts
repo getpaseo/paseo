@@ -204,4 +204,21 @@ describe("FilePanelChoiceModel", () => {
     tab.render();
     expect(tab.picker()).not.toBeNull();
   });
+
+  it("tracks activePanel in snapshot for single-candidate and switched file panels", () => {
+    const binaryPdf: FilePanelCandidate = {
+      id: "plugin:pdf/viewer",
+      builtin: false,
+      files: { extensions: ["pdf"] },
+    };
+    const single = openTab({}, [binaryPdf], { path: "doc.pdf" });
+    expect(single.model.getSnapshot().openWith).toBeNull();
+    expect(single.model.getSnapshot().activePanel).toBe(binaryPdf);
+
+    const multi = openTab({});
+    expect(multi.model.getSnapshot().activePanel?.id).toBe(markdown);
+    multi.model.openWith(rich.id);
+    multi.render();
+    expect(multi.model.getSnapshot().activePanel).toBe(rich);
+  });
 });

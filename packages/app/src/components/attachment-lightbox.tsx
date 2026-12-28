@@ -4,7 +4,6 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { X } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type { AttachmentMetadata } from "@/attachments/types";
 import {
@@ -12,6 +11,11 @@ import {
   useAttachmentPreviewUrl,
 } from "@/attachments/use-attachment-preview-url";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { FLOATING_RAIL } from "@/components/ui/floating-control";
+import { Icon } from "@/components/ui/icon";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { ToolbarChrome, ToolbarPill } from "@/components/ui/toolbar-chrome";
+import { isWeb } from "@/constants/platform";
 import { SPACING } from "@/styles/theme";
 import { WindowChromeRootRegion } from "@/utils/desktop-window";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
@@ -28,7 +32,27 @@ interface AttachmentLightboxProps {
   onClose: () => void;
 }
 
+function LightboxTopRow({ label, onClose }: { label: string; onClose: () => void }) {
+  return (
+    <View pointerEvents="box-none" style={styles.topRow} testID="attachment-lightbox-top-row">
+      <ToolbarChrome bareChromeScope="header-island">
+        <ToolbarPill testID="attachment-lightbox-close-pill">
+          <LightboxCloseButton label={label} onClose={onClose} />
+        </ToolbarPill>
+      </ToolbarChrome>
+    </View>
+  );
+}
+
 const LIGHTBOX_FIT = { padding: SPACING[4], maxWidth: 960, maxHeight: 640 };
+
+function LightboxCloseButton({ label, onClose }: { label: string; onClose: () => void }) {
+  return (
+    <ToolbarButton size="large" label={label} onPress={onClose} testID="attachment-lightbox-close">
+      <Icon name="close" bareTone="onDarkBackdrop" />
+    </ToolbarButton>
+  );
+}
 
 export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps) {
   const { t } = useTranslation();
@@ -65,24 +89,12 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
     },
     [onClose],
   );
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
     keys: ["Escape"],
     active: open,
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
   });
-
-  const actions = useMemo(
-    () => [
-      {
-        icon: X,
-        label: t("message.attachments.closeImage"),
-        onPress: onClose,
-        testID: "attachment-lightbox-close",
-      },
-    ],
-    [onClose, t],
-  );
 
   const handleImageError = useCallback(() => setErrored(true), []);
 
@@ -97,22 +109,22 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
             where the image was opened (inside a sheet tab, the bottom one is already spent). */}
         <WindowSafeArea>
           <WindowChromeRootRegion corners="both">
-            <View ref={setOverlayScope} style={styles.root}>
+            <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.root}>
               <Pressable
                 testID="attachment-lightbox-backdrop"
+                tabIndex={isWeb ? -1 : undefined}
                 accessibilityRole="button"
                 accessibilityLabel={t("message.attachments.dismissImage")}
                 onPress={onClose}
                 style={styles.backdrop}
               />
-              <LightboxImageArea>
+              <LightboxImageArea closeLabel={t("message.attachments.closeImage")} onClose={onClose}>
                 {failed ? (
                   <Text style={styles.errorText}>{t("message.attachments.imageLoadFailed")}</Text>
                 ) : null}
                 {!failed && url ? (
                   <ZoomableImage
                     accessibilityLabel={t("composer.attachments.openImage")}
-                    actions={actions}
                     contentSize={contentSize}
                     fit={LIGHTBOX_FIT}
                     onError={handleImageError}
@@ -131,7 +143,15 @@ export function AttachmentLightbox({ source, onClose }: AttachmentLightboxProps)
   );
 }
 
-function LightboxImageArea({ children }: { children: ReactNode }) {
+function LightboxImageArea({
+  closeLabel,
+  onClose,
+  children,
+}: {
+  closeLabel: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   const insets = useSafeAreaInsets();
   const style = useMemo(
     () => [
@@ -147,6 +167,7 @@ function LightboxImageArea({ children }: { children: ReactNode }) {
   );
   return (
     <View pointerEvents="box-none" style={style}>
+      <LightboxTopRow label={closeLabel} onClose={onClose} />
       <View pointerEvents="box-none" style={styles.imageArea}>
         {children}
       </View>
@@ -174,6 +195,14 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
     right: 0,
     bottom: 0,
+  },
+  topRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    paddingHorizontal: FLOATING_RAIL,
+    paddingTop: theme.spacing[2],
+    flexShrink: 0,
   },
   imageArea: {
     flex: 1,

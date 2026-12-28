@@ -33,7 +33,7 @@ function run(command, args, cwd) {
 run("npm", ["run", "build:app-deps"], root);
 run("npx", ["expo", "prebuild", "--platform", "android", "--no-install"], app);
 // Gradle does not track Metro's environment flags. Always regenerate the JS artifact
-// so a previous ordinary release cannot silently bypass the profiling renderer.
+// so a previous build cannot leave behind a bundle with a different React renderer.
 rmSync(path.join(app, "android/app/build/generated/assets"), { recursive: true, force: true });
 run(
   "./gradlew",

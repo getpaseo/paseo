@@ -10,13 +10,16 @@ import {
   expectHostBadgeName,
   expectHostBadgeTinted,
   expectHostSelectorStatusIcon,
+  expectHostsSettingsOpen,
   expectNoHostBadge,
   leaveHostAppearanceSettings,
+  manageHostsButton,
   openHostAppearanceSettings,
   reloadPreservingHostRegistry,
   renameHostFromSettings,
   waitForConnectedHost,
 } from "../support/helpers/hosts";
+import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import {
   type IsolatedHostDaemon,
   startIsolatedHostDaemon,
@@ -173,28 +176,61 @@ test("customizes a host badge and preserves its appearance after reload", async 
 });
 
 base(
-  "activates Add host from the sidebar host picker via focus+Enter and Arrow+Enter",
+  "the sidebar host picker adds a host or opens the Hosts settings, by keyboard and click",
   async ({ page }) => {
     await gotoAppShell(page);
     const trigger = page.getByTestId("sidebar-hosts-trigger");
     await expect(trigger).toBeVisible();
 
-    // Focus + Enter on Add host must open the Add connection dialog rather than selecting the active host.
+    // ArrowDown + Enter on Add host must open the Add connection dialog rather than selecting the active host.
     const addConnectionDialog = page.getByRole("dialog").filter({ hasText: "Add connection" });
     await trigger.click();
-    const addHostButton = page.getByRole("button", { name: "Add host", exact: true });
-    await expect(addHostButton).toBeVisible();
-    await addHostButton.focus();
+    const listbox = page.getByTestId("combobox-desktop-container");
+    const addHostOption = page.getByRole("option", { name: "Add host", exact: true });
+    await expect(addHostOption).toBeVisible();
+    await expect(addHostOption).toHaveAttribute("tabindex", "-1");
+    await page.keyboard.press("ArrowDown");
+    await expect(listbox).toHaveAttribute(
+      "aria-activedescendant",
+      (await addHostOption.getAttribute("id"))!,
+    );
     await page.keyboard.press("Enter");
     await expect(addConnectionDialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(addConnectionDialog).toBeHidden();
 
-    // ArrowDown + Enter must also reach Add host from the host list.
+    // Clicking the Add host option also opens Add connection.
     await trigger.click();
-    await expect(addHostButton).toBeVisible();
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("Enter");
+    await expect(addHostOption).toBeVisible();
+    await addHostOption.click();
     await expect(addConnectionDialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(addConnectionDialog).toBeHidden();
+
+    await base.step("the list keeps focus on open, and Tab moves to the cog and back", async () => {
+      await trigger.click();
+      await expect(manageHostsButton(page)).toBeVisible();
+      await expect(listbox).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(manageHostsButton(page)).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(listbox).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(manageHostsButton(page)).toBeFocused();
+    });
+
+    await base.step("Enter on the cog opens Hosts, not the highlighted option", async () => {
+      await page.keyboard.press("Enter");
+      await expectHostsSettingsOpen(page);
+      await expect(addConnectionDialog).toHaveCount(0);
+    });
+
+    await base.step("clicking the cog opens Hosts", async () => {
+      await clickSettingsBackToWorkspace(page);
+      await trigger.click();
+      await manageHostsButton(page).click();
+      await expectHostsSettingsOpen(page);
+      await expect(addConnectionDialog).toHaveCount(0);
+    });
   },
 );

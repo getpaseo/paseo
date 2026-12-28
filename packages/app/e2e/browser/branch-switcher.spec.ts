@@ -1,13 +1,16 @@
+import { execFileSync } from "node:child_process";
 import { writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { gotoAppShell } from "../support/helpers/app";
 import {
   expectNoBranchSwitcherInWorkspaceHeader,
   expectWorkspaceBranch,
   openChangesPanel,
   switchBranchFromChangesPanel,
+  switchBranchFromDetachedHead,
 } from "../support/helpers/branch-switcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -27,22 +30,18 @@ async function holdBranchSuggestions(page: Page) {
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message);
-        if (envelope.type === "session" && envelope.message?.type === "branch_suggestions_request")
-          requestCount++;
-      }
+      const envelope = parseWsJsonFrame<{ type?: unknown; message?: { type?: unknown } }>(message);
+      if (envelope?.type === "session" && envelope.message?.type === "branch_suggestions_request")
+        requestCount++;
       server.send(message);
     });
     server.onMessage(async (message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message);
-        if (
-          envelope.type === "session" &&
-          envelope.message?.type === "branch_suggestions_response"
-        ) {
-          await gate;
-        }
+      const envelope = parseWsJsonFrame<{ type?: unknown; message?: { type?: unknown } }>(message);
+      if (
+        envelope?.type === "session" &&
+        envelope.message?.type === "branch_suggestions_response"
+      ) {
+        await gate;
       }
       browser.send(message);
     });
@@ -104,6 +103,14 @@ async function expectFailedRefreshRecovery(
   await page.keyboard.press("Escape");
   await expectWorkspaceBranch(page, "dev");
   expect(responses.requestCount()).toBe(beforeRetry + 1);
+}
+
+function detachHead(repoPath: string): string {
+  execFileSync("git", ["checkout", "--quiet", "--detach"], { cwd: repoPath });
+  return execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+    cwd: repoPath,
+    encoding: "utf8",
+  }).trim();
 }
 
 async function renameWorkspaceViaSidebar(
@@ -192,6 +199,15 @@ test.describe("Branch switcher", () => {
           { timeout: 30_000 },
         )
         .toBe("dev");
+
+      // A detached checkout names its commit in the branch's place, and leads back to a branch.
+      const commit = detachHead(workspace.repoPath);
+      await expect(page.getByTestId("changes-branch-status").filter({ visible: true })).toHaveText(
+        "Detached",
+        { timeout: 30_000 },
+      );
+      await switchBranchFromDetachedHead(page, { commit, to: "main" });
+      await expectWorkspaceBranch(page, "main");
     } finally {
       await workspace.cleanup();
     }

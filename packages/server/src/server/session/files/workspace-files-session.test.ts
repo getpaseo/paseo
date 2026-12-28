@@ -24,12 +24,17 @@ import {
   type WorkspaceFilesSessionHost,
 } from "./workspace-files-session.js";
 import { DownloadTokenStore } from "../../file-download/token-store.js";
+import { FileObserver } from "../../file-explorer/observer.js";
 import { DaemonStateGuard } from "../../daemon-state-guard.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 
 const tempDirs: string[] = [];
+const fileObservers: FileObserver[] = [];
 
 afterEach(() => {
+  for (const observer of fileObservers.splice(0)) {
+    observer.dispose();
+  }
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -60,8 +65,11 @@ function makeSubsystem(
       await options.emitBinary?.(frame);
     },
     hasBinaryChannel: () => hasBinary,
+    retainWorkspaceDemand: () => () => {},
   };
   const paseoHome = options.paseoHome ?? makeDir("workspace-files-home-");
+  const fileObserver = new FileObserver();
+  fileObservers.push(fileObserver);
   const subsystem = new WorkspaceFilesSession({
     host,
     downloadTokenStore: new DownloadTokenStore({ ttlMs: 60_000 }),
@@ -71,6 +79,7 @@ function makeSubsystem(
       worktreesRoot: options.worktreesRoot,
       canAccessDaemonState: options.canAccessDaemonState,
     }),
+    fileObserver,
     logger: pino({ level: "silent" }),
   });
   return {
@@ -404,6 +413,115 @@ describe("WorkspaceFilesSession", () => {
       expect.objectContaining({
         type: "file_explorer_response",
         payload: expect.objectContaining({ error: "File is too large to display" }),
+      }),
+    ]);
+  });
+
+  test("returns notModified without binary frames when ifRevision matches current file revision", async () => {
+    const cwd = makeDir("workspace-files-if-revision-hit-");
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52,
+    ]);
+    writeFileSync(join(cwd, "shot.png"), pngBytes);
+    const { subsystem, emitted, binary } = makeSubsystem({ hasBinaryChannel: true });
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "shot.png",
+      mode: "file",
+      requestId: "req-initial",
+      acceptBinary: true,
+    });
+
+    const beginFrame = decodeFileTransferFrame(binary[0]!);
+    if (!beginFrame || beginFrame.opcode !== FileTransferOpcode.FileBegin) {
+      throw new Error("Expected FileBegin frame");
+    }
+    const revision = beginFrame.metadata.revision;
+    expect(revision).toBeTruthy();
+
+    emitted.length = 0;
+    binary.length = 0;
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "shot.png",
+      mode: "file",
+      requestId: "req-cond-hit",
+      acceptBinary: true,
+      ifRevision: revision,
+    });
+
+    expect(binary).toEqual([]);
+    expect(emitted).toEqual([
+      {
+        type: "file_explorer_response",
+        payload: {
+          cwd,
+          path: "shot.png",
+          mode: "file",
+          directory: null,
+          file: null,
+          error: null,
+          requestId: "req-cond-hit",
+          notModified: true,
+          revision,
+          modifiedAt: beginFrame.metadata.modifiedAt,
+          size: pngBytes.byteLength,
+          mimeType: "image/png",
+          kind: "image",
+        },
+      },
+    ]);
+  });
+
+  test("streams full payload when ifRevision does not match and errors cleanly when missing", async () => {
+    const cwd = makeDir("workspace-files-if-revision-miss-");
+    writeFileSync(join(cwd, "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const { subsystem, emitted, binary } = makeSubsystem({ hasBinaryChannel: true });
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "shot.png",
+      mode: "file",
+      requestId: "req-cond-miss",
+      acceptBinary: true,
+      ifRevision: "stale-revision",
+    });
+
+    expect(emitted).toEqual([]);
+    expect(binary.map((frame) => decodeFileTransferFrame(frame)?.opcode)).toEqual([
+      FileTransferOpcode.FileBegin,
+      FileTransferOpcode.FileChunk,
+      FileTransferOpcode.FileEnd,
+    ]);
+
+    emitted.length = 0;
+    binary.length = 0;
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "missing.png",
+      mode: "file",
+      requestId: "req-cond-missing",
+      acceptBinary: true,
+      ifRevision: "stale-revision",
+    });
+
+    expect(binary).toEqual([]);
+    expect(emitted).toEqual([
+      expect.objectContaining({
+        type: "file_explorer_response",
+        payload: expect.objectContaining({
+          requestId: "req-cond-missing",
+          file: null,
+          error: expect.stringContaining("ENOENT"),
+        }),
       }),
     ]);
   });
@@ -999,5 +1117,96 @@ describe("WorkspaceFilesSession daemon state", () => {
     const revokedConfig = await readFile(subsystem, emitted, machine.home, "config.json");
     expect(revokedConfig.file).toBeNull();
     expect(revokedConfig.error).toBe(DENIED);
+  });
+
+  test("refuses project icon requests for daemon state directories", async () => {
+    const machine = makeMachine();
+    writeFileSync(join(machine.home, "favicon.svg"), "<svg></svg>");
+    writeFileSync(join(machine.home, "terminal-worker", "favicon.svg"), "<svg></svg>");
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+
+    for (const cwd of [
+      machine.home,
+      join(machine.home, "terminal-worker"),
+      join(machine.project, "home-link"),
+    ]) {
+      emitted.length = 0;
+      await subsystem.handleProjectIconRequest({
+        type: "project_icon_request",
+        cwd,
+        requestId: "req-icon-denied",
+      });
+      expect(emitted).toEqual([
+        {
+          type: "project_icon_response",
+          payload: {
+            cwd,
+            icon: null,
+            error: DENIED,
+            requestId: "req-icon-denied",
+          },
+        },
+      ]);
+    }
+  });
+
+  test("skips symlinked icon candidates pointing into daemon state while keeping normal icons", async () => {
+    const machine = makeMachine();
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+    const sharedAssets = makeDir("workspace-files-shared-assets-");
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
+    ]);
+    writeFileSync(join(sharedAssets, "shared.png"), validPng);
+
+    for (const [name, target] of [
+      ["favicon.svg", join(machine.home, "local-credential")],
+      ["favicon.ico", join(machine.home, "daemon-keypair.json")],
+      ["icon.png", join(machine.home, "local-credential")],
+    ]) {
+      const workspace = makeDir("workspace-files-icon-symlink-");
+      symlinkSync(target, join(workspace, name));
+
+      emitted.length = 0;
+      await subsystem.handleProjectIconRequest({
+        type: "project_icon_request",
+        cwd: workspace,
+        requestId: `req-${name}`,
+      });
+      expect(emitted).toEqual([
+        {
+          type: "project_icon_response",
+          payload: {
+            cwd: workspace,
+            icon: null,
+            error: null,
+            requestId: `req-${name}`,
+          },
+        },
+      ]);
+    }
+
+    // Falls back to a normal project icon when a higher-priority candidate points into daemon state
+    symlinkSync(join(machine.home, "local-credential"), join(machine.worktree, "favicon.svg"));
+    symlinkSync(join(sharedAssets, "shared.png"), join(machine.worktree, "favicon.png"));
+
+    emitted.length = 0;
+    await subsystem.handleProjectIconRequest({
+      type: "project_icon_request",
+      cwd: machine.worktree,
+      requestId: "req-fallback",
+    });
+    expect(emitted).toEqual([
+      {
+        type: "project_icon_response",
+        payload: {
+          cwd: machine.worktree,
+          icon: { data: validPng.toString("base64"), mimeType: "image/png" },
+          error: null,
+          requestId: "req-fallback",
+        },
+      },
+    ]);
   });
 });

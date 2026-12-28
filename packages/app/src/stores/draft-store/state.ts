@@ -33,6 +33,11 @@ export interface DraftRecord {
   version: number;
 }
 
+/** A sent or abandoned draft keeps its record, and its text must not come back. */
+export function activeDraftText(record: DraftRecord | undefined): string {
+  return record?.lifecycle === "active" ? record.input.text : "";
+}
+
 export function editDraftRecordText(
   record: DraftRecord | undefined,
   text: string,
@@ -271,5 +276,59 @@ export function applyClearDraftRecord(input: {
     lifecycle: input.lifecycle,
     updatedAt: input.nowMs,
     version: input.record.version + 1,
+  };
+}
+
+function isIncomingDraftRecordNewer(
+  local: DraftRecord | null | undefined,
+  incoming: DraftRecord,
+): boolean {
+  if (!local) {
+    return true;
+  }
+  if (incoming.updatedAt !== local.updatedAt) {
+    return incoming.updatedAt > local.updatedAt;
+  }
+  return incoming.version > local.version;
+}
+
+/**
+ * Joins persisted draft state from another window with local state by taking the
+ * newest record per draft key (including `"sent"` / `"abandoned"` tombstones).
+ * Preserves local references when nothing newer arrived.
+ */
+export function mergeDraftStoreStates(
+  local: DraftStoreState,
+  incoming: DraftStoreState,
+): DraftStoreState {
+  let nextDrafts = local.drafts;
+  let draftsChanged = false;
+  for (const [draftKey, incomingRecord] of Object.entries(incoming.drafts)) {
+    if (!isIncomingDraftRecordNewer(local.drafts[draftKey], incomingRecord)) {
+      continue;
+    }
+    if (!draftsChanged) {
+      nextDrafts = { ...local.drafts };
+      draftsChanged = true;
+    }
+    nextDrafts[draftKey] = incomingRecord;
+  }
+
+  let nextCreateModalDraft = local.createModalDraft;
+  let createModalChanged = false;
+  if (
+    incoming.createModalDraft &&
+    isIncomingDraftRecordNewer(local.createModalDraft, incoming.createModalDraft)
+  ) {
+    nextCreateModalDraft = incoming.createModalDraft;
+    createModalChanged = true;
+  }
+
+  if (!draftsChanged && !createModalChanged) {
+    return local;
+  }
+  return {
+    drafts: nextDrafts,
+    createModalDraft: nextCreateModalDraft,
   };
 }
