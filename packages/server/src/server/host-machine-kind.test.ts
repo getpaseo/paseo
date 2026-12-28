@@ -155,3 +155,34 @@ describe("Apple Silicon host icon (issue #10997)", () => {
     expect(probe.calls).toContain(productCommand);
   });
 });
+
+describe("Windows host icon", () => {
+  function windowsProbe(stdout: string) {
+    return async () => ({ stdout });
+  }
+
+  it.each([
+    ["a laptop", "10\r\n", "laptop"],
+    ["a tower PC", "3\r\n", "desktop"],
+    ["a mini PC", "35\r\n", "mini"],
+    ["a rack server", "23\r\n", "server"],
+    ["a laptop in a docking station", "12\r\n10\r\n", "laptop"],
+    ["a chassis type with no matching icon", "1\r\n", null],
+    ["no enclosure data", "", null],
+  ])("resolves %s", async (_machine, stdout, expected) => {
+    expect(
+      await detectHostMachineKind({ platform: "win32", runWindowsProbe: windowsProbe(stdout) }),
+    ).toBe(expected);
+  });
+
+  it("leaves the kind unknown when PowerShell cannot run the query", async () => {
+    expect(
+      await detectHostMachineKind({
+        platform: "win32",
+        runWindowsProbe: async () => {
+          throw new Error("CouldNotAutoloadMatchingModule");
+        },
+      }),
+    ).toBeNull();
+  });
+});

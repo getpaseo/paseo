@@ -17,8 +17,8 @@ export interface ExpoImagePickerAssetLike {
 }
 
 /**
- * Longest edge, in pixels, applied when converting HEIC/HEIF camera photos to JPEG.
- * Already-supported JPEG/PNG assets keep their original resolution and quality.
+ * Longest edge, in pixels, applied to photos taken in the app and to HEIC/HEIF photos converted to JPEG.
+ * Picked JPEG/PNG assets keep their original resolution and quality.
  */
 export const MAX_PICKED_IMAGE_EDGE = 2000;
 const JPEG_COMPRESS = 0.85;
@@ -172,9 +172,12 @@ function convertedFormat(
   return isHeifAsset(asset, header) ? JPEG_FORMAT : PNG_FORMAT;
 }
 
-function resizeToFit(asset: ExpoImagePickerAssetLike): RenderPickedImageOptions["resize"] {
-  const width = asset.width ?? 0;
-  const height = asset.height ?? 0;
+/** Null when the image already fits, or when its size is unknown. */
+export function resizeToFit(
+  image: Pick<ExpoImagePickerAssetLike, "width" | "height">,
+): RenderPickedImageOptions["resize"] {
+  const width = image.width ?? 0;
+  const height = image.height ?? 0;
   if (width <= 0 || height <= 0 || Math.max(width, height) <= MAX_PICKED_IMAGE_EDGE) {
     return null;
   }

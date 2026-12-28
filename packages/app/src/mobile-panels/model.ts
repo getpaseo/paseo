@@ -1,7 +1,10 @@
 import type { MobilePanelSelection, MobilePanelView } from "@/stores/panel-store";
 
+export type OverlayMobilePanelView = Exclude<MobilePanelView, "agent">;
+
 interface MobilePanelGesture {
   startedRevision: number;
+  destination: MobilePanelView;
 }
 
 export interface MobilePanelPendingCommit {
@@ -42,6 +45,11 @@ export function getMobilePanelAnchor(panel: MobilePanelView): number {
     return 1;
   }
   return 0;
+}
+
+function isAtMobilePanelAnchor(position: number, panel: MobilePanelView): boolean {
+  "worklet";
+  return Math.abs(position - getMobilePanelAnchor(panel)) <= ANCHOR_EPSILON;
 }
 
 function getEffectiveRevision(state: MobilePanelMotionState): number {
@@ -92,7 +100,7 @@ function settleMobilePanelAtPosition(
 ): MobilePanelTransition {
   "worklet";
   const isCanonicalMotion = state.target === state.motionTarget;
-  const isAtTarget = Math.abs(position - getMobilePanelAnchor(state.target)) <= ANCHOR_EPSILON;
+  const isAtTarget = isAtMobilePanelAnchor(position, state.target);
   if (
     state.gesture ||
     state.pendingCommits.length > 0 ||
@@ -110,7 +118,7 @@ function settleMobilePanelAtPosition(
 export type MobilePanelEvent =
   | { type: "command"; selection: MobilePanelSelection }
   | { type: "viewport.snap"; target: MobilePanelView; revision: number }
-  | { type: "gesture.begin"; origin: MobilePanelView }
+  | { type: "gesture.begin"; origin: MobilePanelView; destination: MobilePanelView }
   | { type: "gesture.cancel"; startedRevision?: number; immediate?: boolean }
   | {
       type: "gesture.finish";
@@ -282,6 +290,7 @@ export function transitionMobilePanel(
         ...state,
         gesture: {
           startedRevision: getEffectiveRevision(state),
+          destination: event.destination,
         },
       },
     };
@@ -340,14 +349,39 @@ export function isMobilePanelActive(
   return state.settledTarget === panel;
 }
 
+/** Where a slide to `target` starts. Starting on the anchor makes it a snap. */
+export function getMobilePanelSlideStart(input: {
+  position: number;
+  target: MobilePanelView;
+  reducedMotion: boolean;
+}): number {
+  "worklet";
+  if (input.reducedMotion || isAtMobilePanelAnchor(input.position, input.target)) {
+    return getMobilePanelAnchor(input.target);
+  }
+  return input.position;
+}
+
 export function isMobilePanelOverlayInteractive(
   state: MobilePanelMotionState,
-  panel: Exclude<MobilePanelView, "agent">,
-  position: number,
+  panel: OverlayMobilePanelView,
 ): boolean {
   "worklet";
-  const isVisible = panel === "agent-list" ? position < 0 : position > 0;
-  return isVisible && state.motionTarget === panel;
+  return state.motionTarget === panel;
+}
+
+/**
+ * The overlay panel currently being revealed by a gesture or targeted by motion, or `null` when
+ * centered on `agent` with no opening gesture in flight.
+ */
+export function getOpeningMobilePanel(
+  state: MobilePanelMotionState,
+): OverlayMobilePanelView | null {
+  "worklet";
+  if (state.gesture && state.gesture.destination !== "agent") {
+    return state.gesture.destination;
+  }
+  return state.motionTarget !== "agent" ? state.motionTarget : null;
 }
 
 export function getMobilePanelGesturePosition(input: {
@@ -395,18 +429,21 @@ export function resolveMobilePanelGestureTarget(input: {
 export function getMobilePanelFrame(position: number, width: number) {
   "worklet";
   const clampedPosition = Math.max(-1, Math.min(1, position));
+  const leftProgress = Math.max(0, -clampedPosition);
+  const rightProgress = Math.max(0, clampedPosition);
   return {
-    leftBackdropOpacity: Math.max(0, -clampedPosition),
-    leftTranslateX: -Math.min(1, clampedPosition + 1) * width,
-    rightBackdropOpacity: Math.max(0, clampedPosition),
-    rightTranslateX: Math.min(1, 1 - clampedPosition) * width,
+    leftBackdropOpacity: leftProgress,
+    leftTranslateX: leftProgress > 0 ? leftProgress * width : 0,
+    rightBackdropOpacity: rightProgress,
+    rightTranslateX: rightProgress > 0 ? -rightProgress * width : 0,
   };
 }
 
 export function shouldMountExplorerContent(input: {
   defer: boolean;
+  isWorkspaceActive: boolean;
   requested: boolean;
-  previewReady: boolean;
+  opening: boolean;
 }): boolean {
-  return !input.defer || input.requested || input.previewReady;
+  return !input.defer || (input.isWorkspaceActive && (input.requested || input.opening));
 }

@@ -1,5 +1,10 @@
 export type { SubagentRow } from "./select";
-export { selectSubagentsForParent, useSubagentsForParent } from "./select";
+export {
+  selectSubagentsForParent,
+  useHasSubagentsForParent,
+  useRefreshProviderSubagents,
+  useSubagentsForParent,
+} from "./select";
 export { useArchiveSubagent } from "./use-archive-subagent";
 export { useArchiveProviderSubagent } from "./use-archive-provider-subagent";
 export { useDetachSubagent } from "./use-detach-subagent";

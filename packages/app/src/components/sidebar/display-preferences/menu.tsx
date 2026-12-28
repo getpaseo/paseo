@@ -9,6 +9,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useAllDirectoryDemand } from "@/hooks/use-directory-demand";
 import { View } from "react-native";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { bySizing, TOUCH_TARGET, type SizingValue } from "@/components/ui/control-geometry";
 import Captions from "lucide-react-native/icons/captions";
@@ -20,7 +21,6 @@ import Diff from "lucide-react-native/icons/diff";
 import EyeOff from "lucide-react-native/icons/eye-off";
 import Folder from "lucide-react-native/icons/folder";
 import List from "lucide-react-native/icons/list";
-import ListFilter from "lucide-react-native/icons/list-filter";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import Globe from "lucide-react-native/icons/globe";
@@ -32,10 +32,9 @@ import Tag from "lucide-react-native/icons/tag";
 import Type from "lucide-react-native/icons/type";
 import {
   iconButtonChromeHitSlop,
-  useIconButtonChromeGlyphSize,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
-import { foregroundIconColorMapping } from "@/components/ui/icon-color";
+import { Icon } from "@/components/ui/icon";
 import {
   MenuItem,
   MenuRoot,
@@ -60,6 +59,7 @@ import {
   hasActiveSidebarLabelFilter,
   SIDEBAR_UNLABELLED_LABEL_KEY,
   type SidebarGroupMode,
+  type SidebarLabelFilter,
 } from "@/stores/sidebar-view-store";
 import { workspaceLabelKey, type WorkspaceLabelColor } from "@getpaseo/protocol/workspace-labels";
 import type { WorkspaceTitleSource } from "@/hooks/use-settings";
@@ -80,7 +80,6 @@ import type { PluginWorkspaceRowBadgeItemGroup } from "@/plugins/workspace-row-b
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
-const ThemedListFilter = withUnistyles(ListFilter);
 const ThemedSettings2 = withUnistyles(Settings2);
 /** CI's mark: the subject of the checks row, and the shape the icon-only option leaves behind. */
 const ThemedCircleCheck = withUnistyles(CircleCheck);
@@ -202,12 +201,17 @@ export const SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE = {
   pointer: 28,
 } satisfies SizingValue;
 
-function renderTriggerIcon({ hovered }: { hovered: boolean }) {
+function TriggerIcon({ hovered }: { hovered: boolean }) {
+  const surfaceStyles = useSidebarSurfaceStyles();
   return (
-    <View style={[styles.triggerVisual, hovered && styles.triggerHovered]}>
+    <View style={[styles.triggerVisual, hovered && surfaceStyles.hover]}>
       <ThemedSettings2 size={14} uniProps={mutedIconMapping} />
     </View>
   );
+}
+
+function renderTriggerIcon({ hovered }: { hovered: boolean }) {
+  return <TriggerIcon hovered={hovered} />;
 }
 
 export function SidebarDisplayPreferencesMenu({
@@ -218,11 +222,11 @@ export function SidebarDisplayPreferencesMenu({
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
   const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
-  const capsuleGlyphSize = useIconButtonChromeGlyphSize("floating", true);
   const hosts = useHosts();
   // `allProjects`, never `projects`: the model's `projects` is already filtered, so a picker fed
   // from it would lose the row that undoes the filter as soon as the filter narrowed to one.
-  const { allProjects, resolvedProjectFilters, workspaceSortSupported } = useSidebarDisplayModel();
+  const { allProjects, resolvedProjectFilters, resolvedLabelFilter, workspaceSortSupported } =
+    useSidebarDisplayModel();
   const { labels } = useWorkspaceLabelProjection();
   const [managerOpen, setManagerOpen] = useState(false);
   const openManager = useCallback(() => setManagerOpen(true), []);
@@ -232,10 +236,9 @@ export function SidebarDisplayPreferencesMenu({
   const showHostFilter = hosts.length > 1;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
   const showProjectFilter = allProjects.length > 1;
-  // Nothing to filter by means no row at all. The active-filter half is not redundant: the merged
-  // catalog only counts hosts that are online, so a host dropping off would otherwise take away
-  // the only way back to a filter that is still hiding workspaces.
-  const showLabelFilter = labels.length > 0 || hasActiveSidebarLabelFilter(preferences.labelFilter);
+  // Nothing to filter by means no row at all. The active-filter half keeps a way back to a saved
+  // filter before any host's catalog has loaded.
+  const showLabelFilter = labels.length > 0 || hasActiveSidebarLabelFilter(resolvedLabelFilter);
 
   const pages = useMemo<MenuPageDefinition[]>(() => {
     const definitions: MenuPageDefinition[] = [
@@ -329,7 +332,12 @@ export function SidebarDisplayPreferencesMenu({
         id: "labelFilter",
         title: t("workspaceLabels.title"),
         content: (
-          <LabelFilterPage labels={labels} preferences={preferences} onManage={openManager} />
+          <LabelFilterPage
+            labels={labels}
+            labelFilter={resolvedLabelFilter}
+            preferences={preferences}
+            onManage={openManager}
+          />
         ),
       });
     }
@@ -346,6 +354,7 @@ export function SidebarDisplayPreferencesMenu({
     resolvedProjectFilters,
     showLabelFilter,
     labels,
+    resolvedLabelFilter,
     openManager,
   ]);
 
@@ -360,7 +369,7 @@ export function SidebarDisplayPreferencesMenu({
             accessibilityLabel={t("sidebar.display.trigger")}
             testID="sidebar-display-preferences-menu"
           >
-            <ThemedListFilter size={capsuleGlyphSize} uniProps={foregroundIconColorMapping} />
+            <Icon name="filter" />
           </MenuTrigger>
         ) : (
           <MenuTrigger
@@ -447,7 +456,7 @@ export function SidebarDisplayPreferencesMenu({
               <MenuSeparator />
               <MenuSubTrigger
                 id="labelFilter"
-                indicator={hasActiveSidebarLabelFilter(preferences.labelFilter)}
+                indicator={hasActiveSidebarLabelFilter(resolvedLabelFilter)}
                 testID="sidebar-display-label-filter"
               >
                 {t("workspaceLabels.title")}
@@ -539,15 +548,17 @@ function SortOption({
  */
 function LabelFilterPage({
   labels,
+  labelFilter,
   preferences,
   onManage,
 }: {
   labels: ReturnType<typeof useWorkspaceLabelProjection>["labels"];
+  labelFilter: SidebarLabelFilter;
   preferences: Preferences;
   onManage: () => void;
 }): ReactElement {
   const { t } = useTranslation();
-  const selected = preferences.labelFilter.labels;
+  const selected = labelFilter.labels;
   return (
     <>
       {labels.map((label) => (
@@ -569,7 +580,7 @@ function LabelFilterPage({
         onToggle={preferences.toggleLabelFilter}
         testID="sidebar-label-filter-option-unlabelled"
       />
-      {hasActiveSidebarLabelFilter(preferences.labelFilter) ? (
+      {hasActiveSidebarLabelFilter(labelFilter) ? (
         <>
           <MenuSeparator />
           <MenuItem
@@ -638,7 +649,7 @@ type Preferences = ReturnType<typeof useSidebarDisplayPreferences>;
 /** One option row: its mark on the left, its label, and a check when it is the chosen one. */
 function OptionItem<Value extends string>({
   value,
-  icon: Icon,
+  icon: OptionGlyph,
   label,
   selected,
   closeOnSelect = true,
@@ -655,8 +666,8 @@ function OptionItem<Value extends string>({
 }): ReactElement {
   const handleSelect = useCallback(() => onSelect(value), [onSelect, value]);
   const leading = useMemo(
-    () => <Icon size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
-    [Icon],
+    () => <OptionGlyph size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+    [OptionGlyph],
   );
   return (
     <MenuItem
@@ -959,9 +970,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.borderRadius.md,
-  },
-  triggerHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   // The icon sits in a 14pt menu slot, so the fallback initial is sized down to match rather
   // than reusing the sidebar row's 16pt figure.

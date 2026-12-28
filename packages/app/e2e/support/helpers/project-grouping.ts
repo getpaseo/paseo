@@ -104,7 +104,7 @@ export async function expectProjectFilterIncludesPlacements(
 ): Promise<void> {
   await expect
     .poll(() => readSavedProjectFilters(page), { timeout: PROJECT_VISIBILITY_TIMEOUT })
-    .toEqual(expect.arrayContaining(placements));
+    .toEqual(expect.arrayContaining([...placements]));
 }
 
 export async function switchSidebarHost(

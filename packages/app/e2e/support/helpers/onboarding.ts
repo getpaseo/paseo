@@ -5,12 +5,14 @@ import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type {
+  MutableDaemonConfig,
   MutableDaemonToolGroups,
   MutableDaemonToolsConfigPatch,
 } from "@getpaseo/protocol/messages";
 import { addProjectFlow, addProjectFlowInput, expectAddProjectTab } from "./add-project-flow";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
+import { blockDeveloperDaemon } from "./developer-daemon";
 import { startIsolatedHostDaemon, type IsolatedHostDaemonOptions } from "./isolated-host-daemon";
 
 /** Points a fresh browser profile at one host, with no first-run record and no app settings. */
@@ -23,10 +25,7 @@ export async function openAppAsNewUser(
     endpoint: `127.0.0.1:${host.port}`,
     nowIso: new Date().toISOString(),
   });
-  await page.route(/:6767\b/, (route) => route.abort());
-  await page.routeWebSocket(/:6767\b/, async (webSocket) => {
-    await webSocket.close({ code: 1008, reason: "Blocked developer daemon during e2e." });
-  });
+  await blockDeveloperDaemon(page);
   await page.addInitScript(
     ({ registryHost, preferences }) => {
       localStorage.setItem("@paseo:e2e", "1");
@@ -45,7 +44,7 @@ interface FirstLaunchRecord {
 
 /**
  * Watches the page from its first paint: whether the app's sidebar or home showed before setup,
- * and how opaque setup was when it arrived. Call before `openAppAsNewUser`.
+ * and how opaque setup looked when it arrived, counting the fade of the layer that holds it. Call before `openAppAsNewUser`.
  */
 export async function recordFirstLaunch(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -54,7 +53,13 @@ export async function recordFirstLaunch(page: Page): Promise<void> {
     const observer = new MutationObserver(() => {
       const setup = document.querySelector('[data-testid="onboarding-modal"] [role="dialog"]');
       if (setup) {
-        record.setupOpacityOnArrival = Number(getComputedStyle(setup).opacity);
+        // The card rides its dialog layer's fade, so what the user sees is every ancestor's opacity
+        // multiplied together.
+        let shown = 1;
+        for (let node: Element | null = setup; node; node = node.parentElement) {
+          shown *= Number(getComputedStyle(node).opacity);
+        }
+        record.setupOpacityOnArrival = shown;
         observer.disconnect();
         return;
       }
@@ -145,31 +150,52 @@ export function paseoToolsSwitch(scope: Page | Locator): Locator {
   return scope.getByRole("switch", { name: "Enable tools", exact: true });
 }
 
-/** Whether the host gives its agents Paseo tools, read from the host itself. */
-export async function hostGivesAgentsPaseoTools(host: { port: number }): Promise<boolean> {
+export function defaultSystemPromptSwitch(scope: Page | Locator): Locator {
+  return scope.getByRole("switch", { name: "Default system prompt", exact: true });
+}
+
+/** The host's two system prompt settings, read from the host itself. */
+export async function hostSystemPrompts(host: {
+  port: number;
+}): Promise<{ defaultSystemPrompt: boolean | undefined; appendSystemPrompt: string }> {
+  const { defaultSystemPrompt, appendSystemPrompt } = await readHostConfig(host);
+  return { defaultSystemPrompt, appendSystemPrompt };
+}
+
+/** Writes the user's own "System prompt" in Settings → Tools & prompts. */
+export async function saveSystemPrompt(page: Page, prompt: string): Promise<void> {
+  await page
+    .getByTestId("host-page-append-system-prompt-card")
+    .getByRole("button", { name: "Edit", exact: true })
+    .click();
+  const sheet = page.getByTestId("host-page-append-system-prompt-sheet");
+  await sheet.getByRole("textbox", { name: "Append system prompt", exact: true }).fill(prompt);
+  await sheet.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+}
+
+async function readHostConfig(host: { port: number }): Promise<MutableDaemonConfig> {
   const client = await connectDaemonClient<
     Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
   >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
   try {
-    const config = (await client.getDaemonConfig()).config;
-    return config.tools?.enabled ?? config.mcp.injectIntoAgents !== false;
+    return (await client.getDaemonConfig()).config;
   } finally {
     await client.close();
   }
+}
+
+/** Whether the host gives its agents Paseo tools, read from the host itself. */
+export async function hostGivesAgentsPaseoTools(host: { port: number }): Promise<boolean> {
+  const config = await readHostConfig(host);
+  return config.tools?.enabled ?? config.mcp.injectIntoAgents !== false;
 }
 
 /** The host's saved tool groups, read from the host itself. */
 export async function hostToolGroups(host: {
   port: number;
 }): Promise<MutableDaemonToolGroups | undefined> {
-  const client = await connectDaemonClient<
-    Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
-  >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
-  try {
-    return (await client.getDaemonConfig()).config.tools?.groups;
-  } finally {
-    await client.close();
-  }
+  return (await readHostConfig(host)).tools?.groups;
 }
 
 /** Saves tool settings on the host, the way Settings does. */
@@ -235,7 +261,7 @@ export async function startSetupHost(
   const home = await mkdtemp(path.join(tmpdir(), "paseo-onboarding-home-"));
   const daemon = await startIsolatedHostDaemon(serverId, {
     config: claudeOnlyConfig({ withBrokenProvider: options.withBrokenProvider ?? false }),
-    environment: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir },
+    environment: { HOME: home, CLAUDE_CONFIG_DIR: claudeConfigDir },
     mutableRelay: options.mutableRelay,
   });
   return {

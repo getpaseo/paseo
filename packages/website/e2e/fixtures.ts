@@ -23,8 +23,8 @@ export async function waitForHydration(page: Page) {
 type ClipboardRecord = Window & { __copied?: string };
 
 /**
- * Records what pages write to the clipboard; call it before navigating. WebKit has no clipboard
- * permission to grant, so the real clipboard cannot be read back.
+ * Records what pages write to the clipboard, so a test can assert it without clipboard
+ * permissions. Call it before navigating.
  */
 export async function recordClipboard(page: Page) {
   await page.addInitScript(() => {

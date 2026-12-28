@@ -1,3 +1,4 @@
+import { parseDuration } from "@getpaseo/protocol/duration";
 import { z } from "zod";
 import type { Logger } from "pino";
 
@@ -8,10 +9,28 @@ import {
 } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent, WaitForAgentResult } from "./agent-manager.js";
 import { curateAgentActivity } from "./activity-curator.js";
-import { selectItemsByProjectedLimit } from "./timeline-projection.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { serializeAgentSnapshot } from "../messages.js";
-import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
+import { parseProviderModel } from "@getpaseo/protocol/provider-model";
+
+export const CreateAgentSettingsInputSchema = z
+  .object({
+    modeId: z.string().optional().describe("Session mode to configure before the first run."),
+    thinkingOptionId: z.string().optional().describe("Thinking option ID."),
+    features: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe("Provider-specific feature values, for example { fast_mode: true } for Codex."),
+    systemPrompt: z
+      .string()
+      .optional()
+      .describe("Optional system prompt applied to the new agent."),
+  })
+  .strict();
+
+export function normalizeSystemPrompt(prompt?: string): string | undefined {
+  return prompt?.trim() || undefined;
+}
 
 export const AgentProviderEnum = z.string();
 
@@ -36,6 +55,8 @@ export const ProviderSummarySchema = z
     description: z.string().nullish(),
     enabled: z.boolean().optional().default(true),
     modes: z.array(ProviderModeSchema).nullish(),
+    status: z.string(),
+    error: z.string().optional(),
   })
   .passthrough();
 
@@ -64,6 +85,7 @@ export const AgentModelSchema = z
 
 // 30 seconds - surface friendly message before SDK tool timeout (~60s)
 export const AGENT_WAIT_TIMEOUT_MS = 30000;
+const WAIT_TIMEOUT_ACTIVITY_LIMIT = 5;
 
 export interface ResolvedProviderModel {
   provider: AgentProvider;
@@ -73,22 +95,11 @@ export interface ResolvedProviderModel {
 export function resolveRequiredProviderModel(
   providerValue: string,
 ): Required<ResolvedProviderModel> {
-  const providerInput = providerValue.trim();
-  const slashIndex = providerInput.indexOf("/");
-  if (slashIndex <= 0 || slashIndex === providerInput.length - 1) {
-    throw new Error("provider must be provider/model, for example codex/gpt-5.4");
+  const parsed = parseProviderModel(providerValue);
+  if (!parsed?.model) {
+    throw new Error("provider must use the <provider>/<model> format");
   }
-
-  const provider = providerInput.slice(0, slashIndex).trim();
-  const model = providerInput.slice(slashIndex + 1).trim();
-  if (!provider || !model) {
-    throw new Error("provider must be provider/model, for example codex/gpt-5.4");
-  }
-
-  return {
-    provider: provider,
-    model,
-  };
+  return { provider: parsed.provider, model: parsed.model };
 }
 
 export interface AgentWaitWithTimeoutResult extends WaitForAgentResult {
@@ -96,13 +107,18 @@ export interface AgentWaitWithTimeoutResult extends WaitForAgentResult {
   timedOut: boolean;
 }
 
+export type AgentWaitManager = Pick<
+  AgentManager,
+  "waitForAgentEvent" | "getAgent" | "fetchTimeline"
+>;
+
 /**
  * Wraps agentManager.waitForAgentEvent with a self-imposed timeout.
  * Returns a friendly message when timeout occurs, rather than letting
  * the SDK tool timeout trigger a generic "tool failed" error.
  */
 export async function waitForAgentWithTimeout(
-  agentManager: AgentManager,
+  agentManager: AgentWaitManager,
   agentId: string,
   options?: {
     signal?: AbortSignal;
@@ -147,13 +163,12 @@ export async function waitForAgentWithTimeout(
   } catch (error) {
     if (error instanceof Error && error.message === "wait timeout") {
       const snapshot = agentManager.getAgent(agentId);
-      const timeline = await agentManager.getTimeline(agentId);
-      const recent = selectItemsByProjectedLimit({
-        items: timeline,
+      const page = await agentManager.fetchTimeline(agentId, {
         direction: "tail",
-        limit: 5,
+        limit: WAIT_TIMEOUT_ACTIVITY_LIMIT,
       });
-      const recentActivity = curateAgentActivity(recent.items);
+      const recentItems = page.rows.slice(-WAIT_TIMEOUT_ACTIVITY_LIMIT).map((row) => row.item);
+      const recentActivity = curateAgentActivity(recentItems);
       const waitedSeconds = Math.round(AGENT_WAIT_TIMEOUT_MS / 1000);
       const message = `Awaiting the agent timed out after ${waitedSeconds}s. This does not mean the agent failed - it is still running. Call get_agent_status to check on it, or continue with other work if you will receive a finish notification.\n\nRecent activity:\n${recentActivity}`;
       return {
@@ -240,40 +255,8 @@ export async function serializeSnapshotWithMetadata(
 }
 
 export function parseDurationString(input: string): number {
-  const trimmed = input.trim();
-  if (/^\d+$/.test(trimmed)) {
-    return Number.parseInt(trimmed, 10) * 1000;
-  }
-
-  let totalMs = 0;
-  let hasMatch = false;
-  const regex = /(\d+)([smh])/g;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(trimmed)) !== null) {
-    hasMatch = true;
-    const value = Number.parseInt(match[1], 10);
-    switch (match[2]) {
-      case "s":
-        totalMs += value * 1000;
-        break;
-      case "m":
-        totalMs += value * 60 * 1000;
-        break;
-      case "h":
-        totalMs += value * 60 * 60 * 1000;
-        break;
-    }
-  }
-
-  if (!hasMatch) {
-    throw new Error(`Invalid duration format: ${input}. Use formats like: 5m, 30s, 1h, 2h30m`);
-  }
-
-  return totalMs;
+  // Agent tools also accept whitespace between complete duration parts.
+  return parseDuration(input.replace(/([a-z])\s+(?=\d)/g, "$1"));
 }
 
-export function toScheduleSummary(schedule: z.infer<typeof StoredScheduleSchema>) {
-  const { runs: _runs, ...summary } = schedule;
-  return summary;
-}
+export { toScheduleSummary } from "../schedule/store.js";

@@ -35,8 +35,8 @@ class FakeIngressSocket {
     callback();
   }
 
-  completeNextSend() {
-    this.pendingSendCallbacks.shift()?.();
+  completeNextSend(error?: Error) {
+    this.pendingSendCallbacks.shift()?.(error);
   }
 
   close(code?: number, reason?: string) {
@@ -269,4 +269,46 @@ test("encrypted sends wait for the physical socket send callback", async () => {
   socket.completeNextSend();
   await sending;
   expect(completed).toBe(true);
+});
+
+test.each([
+  { state: "closing", readyState: 2, level: "debug" as const },
+  { state: "closed", readyState: 3, level: "debug" as const },
+  { state: "open", readyState: 1, level: "warn" as const },
+])("rejects a failed send on a $state socket and logs it at level $level", async (scenario) => {
+  const socket = new FakeIngressSocket();
+  const daemonKeyPair = generateKeyPair();
+  const entries: Array<{ level: number; msg: string; err?: { message: string } }> = [];
+  const capturing = pino(
+    { level: "debug" },
+    { write: (line: string) => entries.push(JSON.parse(line)) },
+  );
+  let secured: SecuredRelaySocket | null = null;
+  const admitted = admitSecuredRelaySocket(
+    socket,
+    { daemonKeyPair, logger: capturing, ...allowLegacy },
+    async (next) => {
+      secured = next;
+      next.socket.on("error", () => undefined);
+    },
+  );
+  await openClientAgainst(socket, exportPublicKey(daemonKeyPair.publicKey));
+  await admitted;
+  expect(secured).not.toBeNull();
+
+  // The send starts on an open socket; the state that matters is the one when it fails.
+  socket.deferSendCompletion = true;
+  const sending = secured!.socket.send("late");
+  socket.readyState = scenario.readyState;
+  const failure = new Error("send failed");
+  socket.completeNextSend(failure);
+  await expect(sending).rejects.toBe(failure);
+
+  const sendFailures = entries.filter((entry) => entry.msg === "relay_socket_send_failed");
+  expect(sendFailures).toEqual([
+    expect.objectContaining({
+      level: pino.levels.values[scenario.level],
+      err: expect.objectContaining({ message: "send failed" }),
+    }),
+  ]);
 });

@@ -1,13 +1,17 @@
 export interface BottomSheetController {
   present(): void;
   dismiss(): void;
-  close(): void;
-  snapToIndex(index: number): void;
 }
 
 export interface BottomSheetVisibilityInput {
   visible: boolean;
   isEnabled?: boolean;
+  /**
+   * Whether the sheet answers the Back press while it is on screen. A sheet kept up with nothing of
+   * its own to show, such as a dialog holding the dim for one above it, leaves Back to the screen
+   * underneath. Defaults to true.
+   */
+  handlesBack?: boolean;
 }
 
 /**
@@ -30,9 +34,7 @@ export interface BottomSheetVisibilityTracker {
   attachController(controller: BottomSheetController | null): void;
   syncDesired(input: BottomSheetVisibilityInput): void;
   handleSheetIndexChange(index: number): void;
-  handleSheetClosed(): void;
-  /** Whether the dismiss was accepted rather than vetoed by the owner. */
-  handleSheetDismiss(): boolean;
+  handleSheetDismiss(): void;
 }
 
 type BottomSheetPhase = "closed" | "presenting" | "presented" | "dismissing";
@@ -40,8 +42,6 @@ type BottomSheetPhase = "closed" | "presenting" | "presented" | "dismissing";
 export function createBottomSheetVisibilityTracker(opts: {
   onClose: () => void;
   backPress?: BackPressSource;
-  /** Whether a user-driven close may complete now. Undefined selects automatic dismissal. */
-  canClose?: () => boolean | undefined;
   /**
    * Offered the Back press before the sheet takes it as a close. Returns true when it handled
    * the press itself, such as stepping back a page inside the sheet.
@@ -51,6 +51,7 @@ export function createBottomSheetVisibilityTracker(opts: {
   let controller: BottomSheetController | null = null;
   let visible = false;
   let isEnabled: boolean | undefined;
+  let handlesBack = true;
   let phase: BottomSheetPhase = "closed";
   let hasNotifiedClose = false;
   let releaseBackPress: (() => void) | null = null;
@@ -62,7 +63,7 @@ export function createBottomSheetVisibilityTracker(opts: {
 
   /** Holds the Back press for exactly the window the sheet is on screen, and no longer. */
   function syncBackPress(): void {
-    const wantsBackPress = phase === "presented" && controller !== null;
+    const wantsBackPress = phase === "presented" && controller !== null && handlesBack;
     if (wantsBackPress === (releaseBackPress !== null)) return;
     if (!wantsBackPress) {
       releaseBackPress?.();
@@ -72,9 +73,7 @@ export function createBottomSheetVisibilityTracker(opts: {
     releaseBackPress =
       opts.backPress?.subscribe(() => {
         if (opts.onBack?.()) return true;
-        const allowed = opts.canClose?.();
-        if (allowed === true) controller?.close();
-        else if (allowed === undefined) dismiss();
+        dismiss();
         return true;
       }) ?? null;
   }
@@ -90,10 +89,6 @@ export function createBottomSheetVisibilityTracker(opts: {
     if (!controller || phase === "closed" || phase === "dismissing") return;
     setPhase("dismissing");
     controller.dismiss();
-  }
-
-  function canClose(): boolean {
-    return opts.canClose?.() ?? true;
   }
 
   function notifyClose(): void {
@@ -115,6 +110,8 @@ export function createBottomSheetVisibilityTracker(opts: {
     syncDesired(next) {
       visible = next.visible;
       isEnabled = next.isEnabled;
+      handlesBack = next.handlesBack ?? true;
+      syncBackPress();
       if (isEnabled === false) return;
       if (visible) {
         present();
@@ -140,36 +137,21 @@ export function createBottomSheetVisibilityTracker(opts: {
         }
         return;
       }
-      // Guarded sheets decide whether to dismiss from the settled-close signal.
-      if (opts.canClose?.() !== undefined) return;
       if (phase === "presenting" || phase === "presented") {
         setPhase("dismissing");
       }
     },
-    handleSheetClosed() {
-      if (!controller || !visible || phase === "closed" || phase === "dismissing") return;
-      if (canClose()) dismiss();
-      else controller.snapToIndex(0);
-    },
     handleSheetDismiss() {
       // Portal cleanup reports dismissal after the sheet leaves the tree. It is
       // presentation teardown, so the owner keeps its desired state.
-      if (!controller) return true;
-      if (visible && !canClose()) {
-        // A close can race with a new pending operation. Re-present instead of
-        // leaving the owner visible while the sheet tracker stays dismissed.
-        setPhase("closed");
-        present();
-        return false;
-      }
+      if (!controller) return;
       if (visible) {
         setPhase("dismissing");
         notifyClose();
-        return true;
+        return;
       }
       setPhase("closed");
       hasNotifiedClose = false;
-      return true;
     },
   };
 }
