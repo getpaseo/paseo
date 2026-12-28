@@ -581,11 +581,13 @@ describe("terminal-session-controller subdirectory aggregation", () => {
       requestId: "req-worktree",
     });
     vi.mocked(terminalManager.getTerminals).mockRejectedValueOnce(new Error("worker unavailable"));
-    await controller.dispatch({
-      type: "list_terminals_request",
-      cwd: worktreeCwd,
-      requestId: "req-failed",
-    });
+    await expect(
+      controller.dispatch({
+        type: "list_terminals_request",
+        cwd: worktreeCwd,
+        requestId: "req-failed",
+      }),
+    ).rejects.toThrow("worker unavailable");
     vi.mocked(terminalManager.getTerminals).mockResolvedValueOnce([]);
     await controller.dispatch({
       type: "list_terminals_request",
@@ -631,10 +633,6 @@ describe("terminal-session-controller subdirectory aggregation", () => {
           complete: true,
           requestId: "req-worktree",
         },
-      },
-      {
-        type: "list_terminals_response",
-        payload: { cwd: worktreeCwd, terminals: [], requestId: "req-failed" },
       },
       {
         type: "list_terminals_response",
