@@ -489,6 +489,41 @@ it("ignores a superseded workspace read failure while a newer link waits", async
   }
 });
 
+it("keeps receiving workspace updates after the project list fails", async () => {
+  const serverId = "srv_project_read_failure";
+  const { client, directory } = createDirectory(serverId);
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+  store.updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: "test",
+    features: { workspaceMultiplicity: true, projectList: true },
+  });
+  const session = () => useSessionStore.getState().sessions[serverId];
+  const projects = Promise.withResolvers<ProjectListResult>();
+  client.listProjects = () => projects.promise;
+
+  try {
+    directory.setDemand({}, true);
+    const failed = expect(directory.refreshDemand()).rejects.toThrow("Project list timed out");
+    await expect.poll(() => client.observeWorkspacesCalls).toBe(1);
+    await Promise.all(client.listSnapshots);
+    projects.reject(new Error("Project list timed out"));
+    await failed;
+
+    client.emit({
+      type: "workspace_update",
+      payload: { kind: "upsert", workspace: createWorkspaceEntry("new-workspace") },
+    });
+    await expect.poll(() => session().workspaces.has("new-workspace")).toBe(true);
+    expect(client.observeWorkspacesCalls).toBe(1);
+    expect(session().hasLiveWorkspaceDirectory).toBe(false);
+  } finally {
+    directory.dispose();
+  }
+});
+
 it("retries workspace demand after replacing a live subscription fails", async () => {
   const serverId = "srv_link_refresh_retry";
   const { client, directory } = createDirectory(serverId);

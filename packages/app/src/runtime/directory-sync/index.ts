@@ -805,8 +805,6 @@ export class DirectorySync {
       input.subscriptionGeneration === this.subscriptionGeneration &&
       this.isCurrent(input.client, input.transaction.source)
     ) {
-      void this.workspaceSubscription?.release().catch(() => undefined);
-      this.workspaceSubscription = null;
       this.satisfiedDemandSource = null;
       useSessionStore.getState().setHasLiveWorkspaceDirectory(this.serverId, false);
     }
@@ -843,7 +841,14 @@ export class DirectorySync {
               this.receiveWorkspaceDelta(source, message.payload);
           },
         });
-        payload = await subscription.ready;
+        // A failed project list invalidates link resolution but the sidebar still needs workspace updates.
+        payload = await subscription.ready.catch((error: unknown) => {
+          if (this.workspaceSubscription === subscription) {
+            this.workspaceSubscription = null;
+            void subscription.release().catch(() => undefined);
+          }
+          throw error;
+        });
       } else payload = await client.fetchWorkspaces(query);
       // Fetch both directories together, but apply the project baseline before the
       // workspace page's empty-project overlays, regardless of response order.
