@@ -112,6 +112,62 @@ describe("owner-ipc", () => {
   );
 
   test.skipIf(process.platform === "win32")(
+    "Unix recreates the owner socket and directory when deleted while running",
+    async () => {
+      const root = await mkdtemp(join("/tmp", "p-own-recreate-"));
+      const customTmp = join(root, "tmp");
+      const paseoHome = join(root, "home");
+      await mkdir(customTmp, { recursive: true });
+      await mkdir(paseoHome, { recursive: true });
+
+      const httpServer = createHttpServer((_req, res) => {
+        res.end("ok");
+      });
+      const listener = await startOwnerListener(paseoHome, httpServer, {
+        env: {},
+        tmpDir: customTmp,
+        socketCheckIntervalMs: 50,
+      });
+
+      try {
+        expect(listener).not.toBeNull();
+        const endpoint = listener!.endpoint;
+        const dir = dirname(endpoint);
+        const initialInode = (await stat(endpoint)).ino;
+
+        // Simulate another process wiping the runtime socket directory while the daemon is live.
+        await rm(dir, { recursive: true, force: true });
+
+        // Wait for the periodic check to recreate the directory and socket.
+        const deadline = Date.now() + 2_000;
+        let recreated = false;
+        while (Date.now() < deadline) {
+          const info = await stat(endpoint).catch(() => null);
+          if (info && info.ino !== initialInode) {
+            recreated = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+
+        expect(recreated).toBe(true);
+        expect((await stat(dir)).mode & 0o777).toBe(0o700);
+        expect((await stat(endpoint)).mode & 0o777).toBe(0o600);
+
+        const observedOwner = new Promise<boolean>((resolve) => {
+          httpServer.once("connection", (socket) => resolve(isOwnerSocket(socket)));
+        });
+        const client = createConnection(endpoint);
+        await expect(observedOwner).resolves.toBe(true);
+        client.destroy();
+      } finally {
+        await listener?.close();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
     "Unix refuses non-socket files, refuses symlinked IPC dir, and removes stale sockets",
     async () => {
       const root = await mkdtemp(join("/tmp", "p-own-stale-"));
