@@ -1111,35 +1111,25 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       expect(ack).toMatch(/^DSR_OK:\d+:\d+$/);
     });
 
-    it.each([
-      ["xterm", /^DSR_OK:\d+:\d+$/],
-      ["ghostty", /^DSR_OK:\d+:\d+:1$/],
-    ])(
-      "answers a private cursor query with the %s engine named by the environment the terminal is created with",
-      async (engine, expected) => {
-        const helperPath = writeHelper("terminal-dsr-engine-helper-", DSR_HELPER_SCRIPT);
-        const session = trackSession(
-          await createTerminal({
-            workspaceId: "ws-test",
-            cwd: "/tmp",
-            shell: "/bin/sh",
-            env: { PS1: "$ " },
-            baseEnv: {
-              PATH: process.env.PATH ?? "/usr/bin:/bin",
-              PASEO_TERMINAL_VT_ENGINE: engine,
-            },
-          }),
-        );
-        await waitForLines(session, ["$"]);
+    it("delivers private DECXCPR cursor-position replies to a foreground app on stdin", async () => {
+      const helperPath = writeHelper("terminal-dsr-private-helper-", DSR_HELPER_SCRIPT);
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          shell: "/bin/sh",
+          env: { PS1: "$ " },
+        }),
+      );
+      await waitForLines(session, ["$"]);
 
-        session.send({ type: "input", data: `${process.execPath} ${helperPath} private-cursor\r` });
-        const state = await waitForState(session, hasDsrOkLine);
+      session.send({ type: "input", data: `${process.execPath} ${helperPath} private-cursor\r` });
+      const state = await waitForState(session, hasDsrOkLine);
 
-        // DECXCPR carries a page number only in libghostty-vt's reply.
-        const ack = getLines(state).find(isDsrOkLine) ?? "";
-        expect(ack).toMatch(expected);
-      },
-    );
+      // libghostty-vt includes the VT420 page number in DECXCPR replies.
+      const ack = getLines(state).find(isDsrOkLine) ?? "";
+      expect(ack).toMatch(/^DSR_OK:\d+:\d+:1$/);
+    });
 
     it("delivers DSR terminal-status replies to a foreground app on stdin", async () => {
       const helperPath = writeHelper("terminal-dsr-status-helper-", DSR_HELPER_SCRIPT);

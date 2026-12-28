@@ -4,6 +4,7 @@ import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reani
 import { StyleSheet as ThemedStyleSheet } from "react-native-unistyles";
 import { ResizeHandle, type EdgeResize } from "@/components/resize-handle";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
+import { DOCK_DIVIDER_WIDTH } from "./solver";
 
 export interface ResizableDockFrameProps {
   /** True when the region is docked in flow; false when overlay/hidden (fills its host). */
@@ -100,7 +101,7 @@ const dividerStyles = ThemedStyleSheet.create((theme) => ({
     top: 0,
     bottom: 0,
     left: 0,
-    width: 1,
+    width: DOCK_DIVIDER_WIDTH,
     zIndex: 10,
     backgroundColor: theme.colors.border,
   },
@@ -109,7 +110,7 @@ const dividerStyles = ThemedStyleSheet.create((theme) => ({
     top: 0,
     bottom: 0,
     right: 0,
-    width: 1,
+    width: DOCK_DIVIDER_WIDTH,
     zIndex: 10,
     backgroundColor: theme.colors.border,
   },

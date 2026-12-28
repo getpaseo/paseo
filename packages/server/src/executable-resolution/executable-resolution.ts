@@ -117,29 +117,21 @@ export async function probeExecutable(
     });
     return true;
   } catch (error) {
-    return classifyProbeError(error);
+    const err = error as NodeJS.ErrnoException & { killed?: boolean };
+    if (err.killed || typeof err.code === "number") {
+      return true;
+    }
+    // Resource exhaustion can prevent spawning even an installed CLI.
+    switch (err.code) {
+      case "EMFILE":
+      case "ENFILE":
+      case "EAGAIN":
+      case "ENOMEM":
+        return isLocalExecutable(executablePath);
+      default:
+        return false;
+    }
   }
-}
-
-function classifyProbeError(error: unknown): boolean {
-  const err = error as NodeJS.ErrnoException & {
-    killed?: boolean;
-  };
-  if (err.killed) {
-    return true;
-  }
-  if (typeof err.code === "number") {
-    return true;
-  }
-  if (
-    err.code === "ENOENT" ||
-    err.code === "EACCES" ||
-    err.code === "ENOEXEC" ||
-    err.code === "UNKNOWN"
-  ) {
-    return false;
-  }
-  return false;
 }
 
 /**

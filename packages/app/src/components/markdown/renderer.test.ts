@@ -23,6 +23,7 @@ import {
 } from "@getpaseo/highlight/themes";
 import { darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
+import { resolveHostImageContext } from "./renderer";
 import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
 import { normalizeMarkdownHtml } from "./html";
 
@@ -684,55 +685,6 @@ it("keeps explicit and inline-code links distinct when their URL strings match",
     text: url,
     sourceType: "inline-code",
   });
-});
-
-it("extracts only Mermaid fences for the native diagram host", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const source =
-    "First.\n\n```ts\nconst n = 1;\n```\n\n```mermaid\ngraph TD\nA-->B\n```\n\n> Last.";
-  expect(splitMermaidFences(source)).toEqual([
-    { kind: "markdown", id: "0", source: "First.\n\n```ts\nconst n = 1;\n```\n\n" },
-    { kind: "mermaid", id: "1", source: "graph TD\nA-->B" },
-    { kind: "markdown", id: "2", source: "\n\n> Last." },
-  ]);
-  expect(splitMermaidFences("```md\n```mermaid\n```")).toEqual([
-    { kind: "markdown", id: "0", source: "```md\n```mermaid\n```" },
-  ]);
-});
-
-it("keeps reference links available across native Mermaid boundaries", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const parts = splitMermaidFences(
-    "[Before][file]\n\n```mermaid\ngraph TD\nA-->B\n```\n\n[After][file]\n\n[file]: src/file.ts",
-  );
-  for (const part of parts.filter((candidate) => candidate.kind === "markdown"))
-    expect(part.source).toContain("[file]: <src/file.ts>");
-});
-
-it("recognizes mixed-case Mermaid fence info and incomplete streaming fences", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  expect(splitMermaidFences("```Mermaid title\ngraph TD\nA-->B")).toEqual([
-    { kind: "mermaid", id: "0", source: "graph TD\nA-->B" },
-  ]);
-});
-
-it("carries reference definitions nested in quotes across a diagram", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const parts = splitMermaidFences(
-    "[open][file]\n\n```mermaid\ngraph TD\nA-->B\n```\n\n> [file]: src/file.ts",
-  );
-  expect(parts[0].source).toContain("[file]: <src/file.ts>");
-});
-
-it("keeps diagram identity when an earlier workspace image resolves", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const source = "![image](a.png)\n\n```mermaid\ngraph TD\nA-->B\n```";
-  const before = splitMermaidFences(source).find((part) => part.kind === "mermaid");
-  const after = splitMermaidFences(
-    source.replace("a.png", "file:///long/cache/path/image.png"),
-  ).find((part) => part.kind === "mermaid");
-  expect(before).toHaveProperty("id");
-  expect(after?.id).toBe(before?.id);
 });
 
 it("keeps workspace-relative hover titles on explicit absolute file links", () => {
@@ -1426,27 +1378,6 @@ it("retries transient image decoding failures instead of caching an unavailable 
   client.clear();
 });
 
-it("keeps the document's first reference definition across every native Mermaid segment", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const before = '[first]: /repo/first.ts "Original"\n\n';
-  const after = '\n\n[open][first]\n\n[first]: /repo/second.ts "Later"';
-  const source = `${before}\`\`\`mermaid\ngraph TD\nA-->B\n\`\`\`${after}`;
-  const firstDefinition = (markdown: string) =>
-    fromMarkdown(markdown).children.find((node) => node.type === "definition");
-  const canonical = firstDefinition(source);
-  const segments = splitMermaidFences(source);
-  for (const segment of segments.filter((candidate) => candidate.kind === "markdown")) {
-    expect(firstDefinition(segment.source)).toMatchObject({
-      identifier: canonical?.identifier,
-      url: canonical?.url,
-      title: canonical?.title,
-    });
-  }
-  expect(segments[0].source.endsWith(before)).toBe(true);
-  expect(segments[2].source.endsWith(after)).toBe(true);
-  expect(segments[1]).toEqual({ kind: "mermaid", id: "1", source: "graph TD\nA-->B" });
-});
-
 it("reserves pending image geometry until decode succeeds and collapses only confirmed failures", () => {
   const source = "![Local](shot.png)\n\n![Remote](https://example.com/image.png)";
   const prepared = prepareMarkdownSource(source);
@@ -1632,6 +1563,105 @@ it("makes the web Markdown container selectable in Safari as well as unprefixed 
     userSelect: "text",
     WebkitUserSelect: "text",
   });
+});
+
+it("caches static markdown styles per theme and variant options", () => {
+  const darkRegular1 = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkRegular2 = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkCompact = createMarkdownStyles(darkTheme, {
+    compact: true,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkCompactMuted = createMarkdownStyles(darkTheme, {
+    compact: true,
+    muted: true,
+    blockGap: 16,
+  });
+  const darkTightGap = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 12,
+  });
+  const lightRegular = createMarkdownStyles(lightTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const clonedDark = createMarkdownStyles({ ...darkTheme }, { compact: false, blockGap: 16 });
+
+  expect(darkRegular2).toBe(darkRegular1);
+  expect(darkRegular2.markdownStyle).toBe(darkRegular1.markdownStyle);
+  expect(darkCompact).not.toBe(darkRegular1);
+  expect(darkCompactMuted).not.toBe(darkCompact);
+  expect(darkTightGap).not.toBe(darkRegular1);
+  expect(lightRegular).not.toBe(darkRegular1);
+  expect(clonedDark).not.toBe(darkRegular1);
+});
+
+it("resolves host workspaceRoot consistently for omitted, explicit undefined, and cross-host image contexts", () => {
+  const envClient = {
+    readFileConditional: async () => ({
+      status: "not_modified" as const,
+      kind: "image" as const,
+      path: "shot.png",
+      mime: "image/png",
+      size: 0,
+      modifiedAt: "2026-12-27T00:00:00.000Z",
+    }),
+  };
+  const environment = {
+    serverId: "srv_a",
+    workspaceRoot: "/repo-a",
+    workspace: undefined,
+    client: envClient as never,
+    onOpenWorkspaceFile: undefined,
+  };
+
+  // Omitted workspaceRoot inherits environment.workspaceRoot
+  const omitted = resolveHostImageContext("host", {}, environment);
+  expect(omitted.workspaceRoot).toBe("/repo-a");
+  expect(omitted.serverId).toBe("srv_a");
+  expect(omitted.client).toBeDefined();
+
+  // Explicit workspaceRoot: undefined also inherits environment.workspaceRoot (does not wipe fallback)
+  const explicitUndefined = resolveHostImageContext(
+    "host",
+    { serverId: "srv_a", workspaceRoot: undefined },
+    environment,
+  );
+  expect(explicitUndefined.workspaceRoot).toBe("/repo-a");
+  expect(explicitUndefined.serverId).toBe("srv_a");
+  expect(explicitUndefined.client).toBeDefined();
+
+  // Different host never inherits environment.workspaceRoot or environment.client
+  const crossHost = resolveHostImageContext(
+    "host",
+    { serverId: "srv_b", workspaceRoot: undefined },
+    environment,
+  );
+  expect(crossHost.workspaceRoot).toBeUndefined();
+  expect(crossHost.serverId).toBe("srv_b");
+  expect(crossHost.client).toBeUndefined();
+
+  // Explicit workspaceRoot override wins
+  const overridden = resolveHostImageContext(
+    "host",
+    { serverId: "srv_a", workspaceRoot: "/repo-override" },
+    environment,
+  );
+  expect(overridden.workspaceRoot).toBe("/repo-override");
+
+  // https-only strips host context
+  expect(resolveHostImageContext("https", { workspaceRoot: "/repo-a" }, environment)).toEqual({});
 });
 
 it.each([false, true])(

@@ -96,6 +96,8 @@ export interface AgentProfileFormDisclosure {
   showControlsField: boolean;
 }
 
+export type AgentProfileWriteKind = "save" | "duplicate" | "remove";
+
 export interface AgentProfileFormState {
   mode: "create" | "edit";
   name: string;
@@ -138,8 +140,9 @@ export interface AgentProfileFormState {
 
   disclosure: AgentProfileFormDisclosure;
   isDirty: boolean;
-  /** Monotonic counter incremented on every user edit that changes the draft. */
-  draftRevision: number;
+  /** The write in flight, if any. The editor starts no other until it settles. */
+  pendingWrite: AgentProfileWriteKind | null;
+  /** Whether any write is in flight. */
   isSubmitting: boolean;
   submitError: string | null;
   canSubmit: boolean;
@@ -173,8 +176,10 @@ export interface AgentProfileFormModel {
   setMode: (modeId: string, display: AgentProfileFormDisplay | null) => void;
   setThinking: (thinkingOptionId: string, display: AgentProfileFormDisplay | null) => void;
   setOption: (key: string, value: unknown) => void;
-  setSubmitting: (value: boolean) => void;
-  setSubmitError: (value: string | null) => void;
+  /** Claims the editor for a write. False when another one is already running. */
+  startWrite: (kind: AgentProfileWriteKind) => boolean;
+  /** Releases it, keeping why it failed. */
+  finishWrite: (error: string | null) => void;
 }
 
 function resolveModels(
@@ -565,7 +570,7 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
       showControlsField: false,
     },
     isDirty: false,
-    draftRevision: 0,
+    pendingWrite: null,
     isSubmitting: false,
     submitError: null,
     canSubmit: false,
@@ -681,7 +686,6 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
   let listeners = new Set<() => void>();
   let closed = false;
   let hasUserEdited = false;
-  let draftRevision = 0;
   let baselineFingerprint = "";
   let autoSuggestedName: string | null =
     snapshot.mode === "create" ? (snapshot.seed?.name ?? null) : null;
@@ -759,15 +763,19 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         hasProvider && (thinking.length > 0 || Boolean(withOptions.thinkingOptionId)),
       showControlsField: hasProvider && controls.length > 0,
     };
+    const isSubmitting = withOptions.pendingWrite !== null;
     const canSubmit =
-      withOptions.name.trim().length > 0 &&
-      withOptions.provider.length > 0 &&
-      !withOptions.isSubmitting;
-    const resolved: AgentProfileFormState = { ...withOptions, disclosure, canSubmit };
+      withOptions.name.trim().length > 0 && withOptions.provider.length > 0 && !isSubmitting;
+    const resolved: AgentProfileFormState = {
+      ...withOptions,
+      disclosure,
+      isSubmitting,
+      canSubmit,
+    };
     const submitValue = canSubmit ? buildSubmitValue(resolved) : null;
     const isDirty =
       baselineFingerprint.length > 0 && formDraftFingerprint(resolved) !== baselineFingerprint;
-    return { ...resolved, isDirty, draftRevision, submitValue };
+    return { ...resolved, isDirty, submitValue };
   }
 
   let state: AgentProfileFormState = derive(buildInitialState(snapshot));
@@ -780,15 +788,10 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     if (closed) {
       return;
     }
-    const previousFingerprint = formDraftFingerprint(state);
     if (options?.userEdit) {
       hasUserEdited = true;
     }
     let nextState = derive(mutate(state));
-    if (options?.userEdit && formDraftFingerprint(nextState) !== previousFingerprint) {
-      draftRevision += 1;
-      nextState = { ...nextState, draftRevision };
-    }
     // Catalog hydration fills in missing provider defaults (e.g., default mode on a
     // migrated favorite); refresh the clean baseline until the user makes an edit.
     if (!hasUserEdited) {
@@ -984,7 +987,14 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         }),
         { userEdit: true },
       ),
-    setSubmitting: (value) => publish((current) => ({ ...current, isSubmitting: value })),
-    setSubmitError: (value) => publish((current) => ({ ...current, submitError: value })),
+    startWrite: (kind) => {
+      if (state.pendingWrite !== null) {
+        return false;
+      }
+      publish((current) => ({ ...current, pendingWrite: kind, submitError: null }));
+      return true;
+    },
+    finishWrite: (error) =>
+      publish((current) => ({ ...current, pendingWrite: null, submitError: error })),
   };
 }

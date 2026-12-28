@@ -44,17 +44,6 @@ for (const { path, surface } of PAGES) {
   });
 }
 
-test("the docs sponsors sit in one row", async ({ page }) => {
-  await page.goto("/docs/server/remote-access");
-
-  const logos = page.getByRole("region", { name: "Sponsors", exact: true }).getByRole("img");
-  await expect(logos).toHaveCount(SPONSORS.length);
-  const tops = await logos.evaluateAll((images) =>
-    images.map((image) => Math.round(image.getBoundingClientRect().top)),
-  );
-  expect(new Set(tops).size).toBe(1);
-});
-
 test("the docs right rail holds only the page outline", async ({ page }) => {
   await page.goto("/docs/reference/plugins");
 

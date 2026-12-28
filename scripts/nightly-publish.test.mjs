@@ -423,10 +423,12 @@ test("publishes Electron + GPUI + Android atomically to v<version>, prunes beyon
     assert.ok(gpuiSums.includes(gpuiNames.macos));
     assert.ok(gpuiSums.includes(gpuiNames.linux));
 
-    // Notes reflect GPUI assets and v<version> tag without rolling-release disclaimers.
-    assert.ok(fake.targetRelease.body.includes(`**${TAG}**`));
-    assert.ok(fake.targetRelease.body.includes(gpuiNames.macos));
-    assert.ok(fake.targetRelease.body.includes(gpuiNames.linux));
+    // Notes reflect the GPUI preview section without rolling-release disclaimers.
+    assert.match(fake.targetRelease.body, /### Experimental native desktop preview \(GPUI\)/);
+    assert.match(
+      fake.targetRelease.body,
+      /testers on macOS 15\+ \(Apple Silicon\) and Linux x64 \(Vulkan\)\./,
+    );
     assert.doesNotMatch(fake.targetRelease.body, /Source code archives below are not this Nightly/);
 
     // Pruned 6th-oldest published Nightly with --cleanup-tag and deleted stale draft, keeping Stable/Beta.
@@ -526,10 +528,7 @@ test("unsigned macOS GPUI and failed Linux GPUI never block Electron Nightly pro
     assert.ok(!fake.targetAssets.has(gpuiNames.macos));
     assert.ok(!fake.targetAssets.has(gpuiNames.linux));
     assert.ok(!fake.targetAssets.has(gpuiNames.checksums));
-    assert.match(
-      fake.targetRelease.body,
-      /GPUI Native \(`NATIVE-EXPERIMENTAL`\) builds were not included in this Nightly\./,
-    );
+    assert.doesNotMatch(fake.targetRelease.body, /Experimental native desktop preview \(GPUI\)/);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
@@ -576,7 +575,7 @@ test("retrying GPUI Linux on an already-published Nightly merges checksums with 
     assert.ok(sums.includes(`${macHash}  ${gpuiNames.macos}`));
     assert.ok(sums.includes(`${sha256("linux-retry-bytes")}  ${gpuiNames.linux}`));
     assert.equal(fake.editedNotes.length, 1);
-    assert.ok(fake.editedNotes[0].includes(gpuiNames.linux));
+    assert.match(fake.editedNotes[0], /macOS 15\+ \(Apple Silicon\) and Linux x64 \(Vulkan\)/);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
@@ -625,7 +624,7 @@ test("quiet-day iOS backfill updates nightly.json and notes on the target publis
     assert.equal(platformHead(result.state, "ios")?.version, VERSION);
     assert.equal(result.state.nightlies[0].pendingPlatforms, undefined);
     assert.equal(fake.editedNotes.length, 1);
-    assert.match(fake.editedNotes[0], /\| iOS \| 0\.21\.5-nightly\.20261215\.1 \|/);
+    assert.match(fake.editedNotes[0], /## Changes since Stable 0\.21\.4/);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

@@ -113,7 +113,11 @@ export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   nodes(): Promise<DriverNode[]>;
   /** Views whose `testID` or text contains `value`, or equals it with `exact`, in no fixed order. */
-  query(by: "testID" | "text", value: string, options?: { exact?: boolean }): Promise<QueryMatch[]>;
+  query(
+    by: "testID" | "text",
+    value: string,
+    options?: { exact?: boolean; includeHidden?: boolean },
+  ): Promise<QueryMatch[]>;
   nodeWithId(testID: string, requireLayout?: boolean): Promise<DriverNode>;
   /**
    * Screenshots one element and decodes it. A node can have layout before the renderer has a frame
@@ -181,10 +185,14 @@ export async function connectGpuiDriver(options: {
   async function query(
     by: "testID" | "text",
     value: string,
-    match?: { exact?: boolean },
+    match?: { exact?: boolean; includeHidden?: boolean },
   ): Promise<QueryMatch[]> {
-    const matches = await client.query(by, value, match);
-    return matches.filter((node) => node.visible !== false);
+    const matches = await client.query(
+      by,
+      value,
+      match?.exact !== undefined ? { exact: match.exact } : undefined,
+    );
+    return match?.includeHidden ? matches : matches.filter((node) => node.visible !== false);
   }
 
   async function nodeWithId(testID: string, requireLayout = false): Promise<DriverNode> {

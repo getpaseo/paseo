@@ -76,6 +76,7 @@ function clientHoldingProof(input: {
   deviceKeyStore: DeviceKeyStore;
   password?: string;
   invite?: string;
+  capabilities?: Record<string, unknown>;
 }) {
   const proof = gate();
   const client = new SocketDaemonClient({
@@ -129,7 +130,10 @@ async function signInWithProofHeld(
   }
 }
 
-/** Signs a device in once with `password`, which stores a sign-in for its key, and disconnects. */
+/**
+ * Signs a device in once with `password` and disconnects. It says it does not keep the password, so
+ * the host stores a sign-in for its key.
+ */
 async function storeSignIn(url: string, password: string) {
   const deviceKeyStore = createMemoryDeviceKeyStore();
   const client = new DaemonClient({
@@ -137,6 +141,7 @@ async function storeSignIn(url: string, password: string) {
     clientId: "phone",
     password,
     deviceKeyStore,
+    capabilities: { [CLIENT_CAPS.keepsHostPassword]: false },
     reconnect: { enabled: false },
   });
   await client.connect();
@@ -172,7 +177,41 @@ async function startCountingDaemon(
     lazyTerminalWorker: true,
     auth,
   });
-  return { daemon, counted, url: `ws://127.0.0.1:${daemon.port}/ws` };
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  return { daemon, counted, url, passwordStore: auth.passwordStore! };
+}
+
+/** Password changes take turns, so this one settles once the host is done with any before it. */
+async function passwordChangesSettled(passwordStore: DaemonPasswordStore): Promise<void> {
+  // A remote caller without the current password changes nothing.
+  await Promise.allSettled([
+    passwordStore.setPassword({ password: null, isLocalCredential: false }),
+  ]);
+}
+
+/** A client on the host's local socket, which makes it an Owner. */
+async function connectHostOwner(daemon: TestPaseoDaemon): Promise<DaemonClient> {
+  const owner = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    socketPath: daemon.ownerEndpoint,
+    clientId: "owner-on-the-host",
+  });
+  await owner.connect();
+  return owner;
+}
+
+/** Ends every session that is not on the local socket, and reports how many the host ended. */
+async function endRemoteSessions(daemon: TestPaseoDaemon): Promise<number> {
+  const owner = await connectHostOwner(daemon);
+  const { sessions } = await owner.listConnectedClients({ includeInternal: true });
+  let ended = 0;
+  for (const session of sessions) {
+    if (session.transport !== "local_ipc") {
+      ended += (await owner.evictAccessSessions({ sessionId: session.sessionId })).evicted;
+    }
+  }
+  await owner.close();
+  return ended;
 }
 
 /** Upgrades with `password`, sends `frames` at once, and reports how the daemon answered. */
@@ -410,30 +449,13 @@ describe("live daemon password management and session eviction", () => {
     );
     expect(readPersistedConfig(testDaemon.paseoHome).daemon?.auth?.password).toBeUndefined();
 
-    // The password was a way to log in under access control, which stays on without it.
-    const stillClosedStatus = await fetch(`${httpBase}/api/status`);
-    expect(stillClosedStatus.status).toBe(401);
-    expect((await localClient.getAccessStatus()).policy).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
-    });
-    const strangerWs = await openRawWs(wsUrl);
-    const strangerClose = waitForClose(strangerWs);
-    strangerWs.send(
-      JSON.stringify({
-        type: "hello",
-        clientId: "remote-stranger",
-        clientType: "browser",
-        protocolVersion: 1,
-        capabilities: { [CLIENT_CAPS.evolvableHelloRejection]: true },
-      }),
-    );
-    expect((await strangerClose).reason).toBe("Authentication required");
-
-    // Disabling access control is its own step, and then open connections work without restart.
-    await localClient.setAccessPolicy({ mode: "open" });
+    // Access control was never turned on, so without the password the host asks for nothing.
     const openStatus = await fetch(`${httpBase}/api/status`);
     expect(openStatus.status).toBe(200);
+    expect((await localClient.getAccessStatus()).policy).toMatchObject({
+      mode: "open",
+      relayRequiresAuth: false,
+    });
 
     const openWs = await openRawWs(wsUrl);
     const openInfo = await rawHello(openWs, {
@@ -525,8 +547,8 @@ describe("live daemon password management and session eviction", () => {
       () => localClient.getLastServerInfoMessage()?.passwordConfigured === true,
     );
     expect((await localClient.getAccessStatus()).policy).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
+      mode: "open",
+      relayRequiresAuth: false,
     });
 
     await localClient.close();
@@ -669,7 +691,7 @@ describe("live daemon password management and session eviction", () => {
       await passwordStore.setPassword({
         password: nextPassword,
         isLocalCredential: true,
-        canSignInWithoutPassword: () => true,
+        ensureSignInWithoutPassword: () => true,
       });
 
       // Release the old comparison returning ok=true; socket MUST still be rejected with 4401.
@@ -678,6 +700,99 @@ describe("live daemon password management and session eviction", () => {
     },
     20_000,
   );
+
+  test("a device whose session is ended while its password is checked does not remove the password", async () => {
+    let whileChecking = async () => {};
+    class HookedPasswordStore extends DaemonPasswordStore {
+      override async verify(candidate: string, options?: { sourceKey?: string }) {
+        await whileChecking();
+        return super.verify(candidate, options);
+      }
+    }
+    const passwordStore = new HookedPasswordStore({
+      initialHash: hashDaemonPassword("shared-password"),
+    });
+    const daemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: passwordStore.getPasswordHash(),
+        passwordStore,
+        getPasswordHash: () => passwordStore.getPasswordHash(),
+        verifyPassword: (candidate, options) => passwordStore.verify(candidate, options),
+      },
+    });
+    daemons.push(daemon);
+    const url = `ws://127.0.0.1:${daemon.port}/ws`;
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      authHeader: "Bearer shared-password",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await device.connect();
+    let endedSessions = 0;
+    whileChecking = async () => {
+      endedSessions = await endRemoteSessions(daemon);
+    };
+
+    await Promise.allSettled([
+      device.setDaemonPassword({ password: null, currentPassword: "shared-password" }),
+    ]);
+    await passwordChangesSettled(passwordStore);
+    await device.close();
+
+    expect(endedSessions).toBe(1);
+    expect(passwordStore.getStatus().configured).toBe(true);
+    expect(await connectWithKeyAlone(url, deviceKeyStore)).toBe("password_required");
+  });
+
+  test("a device whose session is ended while its password is being set can connect again", async () => {
+    let whileHashing = async () => {};
+    const passwordStore = new DaemonPasswordStore({
+      hashPassword: async (password) => {
+        await whileHashing();
+        return hashDaemonPassword(password);
+      },
+    });
+    const daemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { passwordStore },
+    });
+    daemons.push(daemon);
+    const url = `ws://127.0.0.1:${daemon.port}/ws`;
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await device.connect();
+    let endedSessions = 0;
+    whileHashing = async () => {
+      endedSessions = await endRemoteSessions(daemon);
+    };
+
+    await Promise.allSettled([device.setDaemonPassword({ password: "shared-password" })]);
+    // The ended device hears nothing back, so wait for the host to finish the change.
+    await passwordChangesSettled(passwordStore);
+    await device.close();
+
+    expect(endedSessions).toBe(1);
+    const again = new DaemonClient({
+      url,
+      clientId: "phone",
+      password: "shared-password",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await again.connect();
+    await again.close();
+  });
 
   test("closes a throttled WebSocket hello with 1013 instead of Incorrect password", async () => {
     let releaseFirst!: () => void;
@@ -828,7 +943,7 @@ describe("live daemon password management and session eviction", () => {
 
   test.each([
     { password: "correct-secret", signIn: "connected", later: "connected" },
-    { password: "stale-secret", signIn: "incorrect_password", later: "credential_revoked" },
+    { password: "stale-secret", signIn: "incorrect_password", later: "password_required" },
   ])(
     "answers $signIn to a sign-in removed mid-handshake that sends $password",
     async ({ password, signIn, later }) => {
@@ -848,7 +963,13 @@ describe("live daemon password management and session eviction", () => {
       await admin.connect();
       const { deviceKeyStore, credentialId } = await storeSignIn(url, "correct-secret");
 
-      const phone = clientHoldingProof({ url, clientId: "phone", deviceKeyStore, password });
+      const phone = clientHoldingProof({
+        url,
+        clientId: "phone",
+        deviceKeyStore,
+        password,
+        capabilities: { [CLIENT_CAPS.keepsHostPassword]: false },
+      });
       const [outcome] = await signInWithProofHeld([phone], () =>
         admin.revokeAccessCredential(credentialId),
       );
@@ -893,7 +1014,19 @@ describe("live daemon password management and session eviction", () => {
     }
     expect(counted).toEqual({ comparisons: 0, delays: [] });
 
+    // setDaemonPassword warms the verified-password fast path for next-password (0 slow compares).
     await connect("next-password");
+    expect(counted).toEqual({ comparisons: 0, delays: [] });
+
+    // A wrong password without a saved sign-in still runs a slow comparison.
+    const wrongClient = new DaemonClient({
+      url,
+      clientId: "cid_wrong",
+      password: "wrong-password",
+      reconnect: { enabled: false },
+    });
+    await expect(wrongClient.connect()).rejects.toThrow();
+    await wrongClient.close();
     expect(counted).toEqual({ comparisons: 1, delays: [] });
     await admin.close();
   }, 30_000);
@@ -950,6 +1083,47 @@ describe("live daemon password management and session eviction", () => {
       comparison.release();
     }
   }, 30_000);
+
+  test("a device signed in as it removes the password reconnects with the key it already sent", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { password: hashDaemonPassword("old-password") },
+    });
+    daemons.push(testDaemon);
+    const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const host = await connectHostOwner(testDaemon);
+    await host.setAccessPolicy({ relayRequiresAuth: true });
+    await host.close();
+    // `authHeader` sends the password only as the socket opens, which stores no saved sign-in.
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      authHeader: "Bearer old-password",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await device.connect();
+    expect(device.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
+
+    const { enrolledCredentialId } = await device.setDaemonPassword({
+      password: null,
+      currentPassword: "old-password",
+    });
+    await device.close();
+
+    const again = new DaemonClient({
+      url,
+      clientId: "phone",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await again.connect();
+    expect(enrolledCredentialId).toEqual(expect.any(String));
+    expect(again.getLastServerInfoMessage()?.currentCredentialId).toBe(enrolledCredentialId);
+    await again.close();
+  });
 
   test("redeems an invitation whose sender's password changed during the handshake", async () => {
     const testDaemon = await createTestPaseoDaemon({

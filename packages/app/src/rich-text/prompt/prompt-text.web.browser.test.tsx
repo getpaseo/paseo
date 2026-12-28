@@ -1,10 +1,12 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { TextStyle } from "react-native";
+import { UnistylesRuntime } from "react-native-unistyles";
 import { cdp, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import { seedClipboard } from "@/assistant-selection-copy/clipboard.browser-support";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
+import { buildPluginTheme } from "@/plugins/themes/palette";
 import {
   createPromptLanguage,
   promptMatchRanges,
@@ -12,6 +14,7 @@ import {
   selectedPromptPills,
   type PromptLanguage,
 } from "@/rich-text";
+import { darkPureBlackTheme, darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { computed, expectedTokenColors } from "../internal/fixtures/prompt-colors";
 import { CORPUS_COMMANDS, PROMPT_CORPUS } from "../internal/fixtures/prompt-corpus";
 import type { PromptToken } from "../internal/grammar";
@@ -22,6 +25,7 @@ import {
   mountEditor,
   onCleanup,
 } from "./prompt-editor.browser-support";
+import { paintTestColors } from "../../../test-stubs/react-native-unistyles";
 
 // A sent prompt and the prompt being typed are two views of one string. Both are held here to the
 // same hand-written expectations, so neither can drift from the other.
@@ -100,6 +104,93 @@ function expectedPills(source: string, tokens: readonly PromptToken[]) {
     outline: "none",
   }));
 }
+
+/** Paints mounted pills in `theme` until the returned function or the test's end. */
+function paintWith(theme: Theme): () => void {
+  let restore = () => {};
+  act(() => {
+    restore = paintTestColors(theme.colors);
+  });
+  const restoreInAct = () => act(restore);
+  onCleanup(restoreInAct);
+  return restoreInAct;
+}
+
+function pluginTheme(appearance: "light" | "dark", accent: string): Theme {
+  const ground = appearance === "light" ? "#ffffff" : "#101010";
+  const ink = appearance === "light" ? "#1a1a1e" : "#fafafa";
+  return buildPluginTheme({
+    id: "test",
+    name: "Test",
+    appearance,
+    colors: {
+      background: ground,
+      foreground: ink,
+      raised: ground,
+      control: ground,
+      border: ink,
+      mutedForeground: ink,
+      ring: ink,
+      accent,
+    },
+  });
+}
+
+const PAINTS = [
+  {
+    name: "Light",
+    theme: lightTheme,
+    accent: ["#20744A", "rgba(32, 116, 74, 0.12)"],
+    file: ["#1a1a1e", "rgba(0, 0, 0, 0.06)"],
+  },
+  {
+    name: "Default Dark",
+    theme: darkTheme,
+    accent: ["#7ccba0", "rgba(124, 203, 160, 0.16)"],
+    file: ["#fafafa", "rgba(255, 255, 255, 0.08)"],
+  },
+  {
+    name: "Pure Black",
+    theme: darkPureBlackTheme,
+    accent: ["#7ccba0", "rgba(124, 203, 160, 0.16)"],
+    file: ["#fafafa", "rgba(255, 255, 255, 0.08)"],
+  },
+  {
+    name: "a dark plugin theme with a short-hex accent",
+    theme: pluginTheme("dark", "#f0a"),
+    accent: ["#ff00aa", "rgba(255, 0, 170, 0.16)"],
+    file: ["#fafafa", "rgba(255, 255, 255, 0.08)"],
+  },
+  {
+    name: "a light plugin theme with an alpha-hex accent",
+    theme: pluginTheme("light", "#8839ef80"),
+    accent: ["#8839ef80", "rgba(136, 57, 239, 0.06)"],
+    file: ["#1a1a1e", "rgba(0, 0, 0, 0.06)"],
+  },
+];
+
+describe("pill colors", () => {
+  it.each(PAINTS)("follow $name, sent and typed alike", async ({ theme, accent, file }) => {
+    const source = '/review @"a.ts"';
+    const editor = mountEditor({ initialText: source, prompt: PROMPT });
+    const text = mountText(source);
+    await expect.poll(() => pillsIn(editor.editor())).toHaveLength(2);
+    const colors = (element: HTMLElement) =>
+      shownPills(element).map(({ color, fill }) => [color, fill]);
+    const registered = UnistylesRuntime.getTheme("light");
+    const resting = colors(text.body());
+
+    const restore = paintWith(theme);
+
+    const expected = [accent.map(computed), file.map(computed)];
+    await expect.poll(() => colors(editor.editor())).toEqual(expected);
+    expect(colors(text.body())).toEqual(expected);
+
+    restore();
+    expect(colors(text.body())).toEqual(resting);
+    expect(UnistylesRuntime.getTheme("light")).toBe(registered);
+  });
+});
 
 /**
  * The source a rendered body stands for, read from its DOM: the text of each text node, and the
