@@ -1683,8 +1683,8 @@ export class AgentManager {
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly activeStopCancellations = new Map<string, ActiveStopCancellation>();
   private readonly timedOutStopRuns = new WeakSet<object>();
-  // Only one native start per session can be awaiting a late echo. A replacement
-  // session must never inherit the old prompt's attachments or author.
+  // A late echo can be staged behind the next start. Only its reconciliation can
+  // release this metadata. A replacement session never inherits the old prompt.
   private readonly unconfirmedPrompts = new WeakMap<
     AgentSession,
     {
@@ -6096,7 +6096,6 @@ export class AgentManager {
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
       session = agent.session;
       const result = await session.startTurn(effectivePrompt, toProviderRunOptions(options));
-      this.unconfirmedPrompts.delete(session);
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -6137,9 +6136,12 @@ export class AgentManager {
       const startError = error instanceof Error ? error : new Error("Failed to start turn");
       this.runs.settleForegroundStart(pendingRun, { status: "failed", error: startError });
       try {
-        // A missing provider acknowledgement leaves the durable send receipt pending.
-        // Only a definite failed start can publish a rejected prompt.
-        if (!(error instanceof AgentMessageDeliveryUnconfirmedError)) {
+        // A missing acknowledgement may still receive an echo. A replacement refused
+        // before submission can retry with the same ID. Neither owns a rejected row.
+        if (
+          !(error instanceof AgentMessageDeliveryUnconfirmedError) &&
+          !(error instanceof AgentReplacementNotSubmittedError)
+        ) {
           await this.recordRejectedPrompt(agent, effectivePrompt, options);
         }
         await this.handleStreamEvent(agent, {
@@ -9893,16 +9895,15 @@ export class AgentManager {
           ...(turnId ? { turnId } : {}),
         },
       );
-      if (late && this.unconfirmedPrompts.get(agent.session) === late)
-        this.unconfirmedPrompts.delete(agent.session);
-      return true;
-    }
-    if (existing.item.type !== "user_message") return false;
-    if (providerMessageId) {
+    } else if (existing.item.type !== "user_message") {
+      return false;
+    } else if (providerMessageId) {
       await this.timeline.attachProviderMessageId(scope, clientMessageId, providerMessageId, {
         providerPromptText: item.text,
       });
     }
+    if (late && this.unconfirmedPrompts.get(agent.session) === late)
+      this.unconfirmedPrompts.delete(agent.session);
     return true;
   }
 
