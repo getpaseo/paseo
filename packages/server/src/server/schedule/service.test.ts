@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
+import { StaleProviderSessionError } from "../agent/stale-provider-session-error.js";
 import { AgentManager } from "../agent/agent-manager.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { createRestartRecovery } from "../agent/restart-recovery/index.js";
@@ -1486,6 +1487,76 @@ describe("ScheduleService", () => {
     const blocked = (await service.runOnce(id)).runs.at(-1)!;
     expect(blocked.error).toMatch(/settings changed/);
     expect(startTurn).not.toHaveBeenCalled();
+  });
+
+  test("shared-agent releases a stale runtime without replay and scopes output to each occurrence", async () => {
+    const { workspaceRegistry, createDirectoryWorkspace } =
+      await createRegistryBackedScheduleWorkspaceDeps(tempDir);
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      createDirectoryWorkspace,
+      getWorkspace: (id) => workspaceRegistry.get(id),
+      now: () => now,
+    });
+    await service.start();
+    onTestFinished(() => service.stop());
+    const { id } = await service.create({
+      prompt: "Check the workspace",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "claude",
+          cwd: tempDir,
+          modeId: "default",
+          sessionPolicy: "shared-agent",
+        },
+      },
+      runOnCreate: false,
+    });
+    const run = async () => (await service.runOnce(id)).runs.at(-1)!;
+    const first = await run();
+    expect(first.status, first.error ?? "").toBe("succeeded");
+    const agentId = first.agentId!;
+    const session = manager.getAgent(agentId)!.session!;
+    if (!session.id) throw new Error("Expected a resumable session");
+    const start = vi
+      .spyOn(session, "startTurn")
+      .mockRejectedValueOnce(new StaleProviderSessionError(session.id));
+    const rejected = await run();
+    expect(rejected.error).toContain("is stale");
+    expect(start).toHaveBeenCalledOnce();
+    expect(manager.getAgent(agentId)).toBeNull();
+
+    const resumed = await run();
+    expect(resumed.status, resumed.error ?? "").toBe("succeeded");
+    expect(resumed.agentId).toBe(agentId);
+    expect(manager.getAgent(agentId)?.session).not.toBe(session);
+
+    vi.spyOn(manager, "runAgent").mockResolvedValueOnce({
+      sessionId: session.id,
+      finalText: "",
+      timeline: [],
+    });
+    vi.spyOn(manager, "waitForAgentEvent").mockResolvedValueOnce({
+      status: "idle",
+      permission: null,
+      lastMessage: "A reply from an earlier occurrence",
+    });
+    expect(await run()).toMatchObject({
+      agentId,
+      status: "succeeded",
+      output: "No activity to display.",
+    });
   });
 
   test("an uncertain provisioning failure requires an explicit reset", async () => {

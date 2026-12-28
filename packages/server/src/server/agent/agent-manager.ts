@@ -5735,10 +5735,24 @@ export class AgentManager {
     options?: AgentPromptSubmissionOptions,
     promptStart?: ForegroundPromptStart,
   ): Promise<AgentRunResult> {
+    const guardedRuntime = promptStart?.validateBeforeStart
+      ? this.agents.get(agentId)?.session
+      : null;
     try {
       return await this.runAgentOnce(agentId, prompt, options, promptStart);
     } catch (error) {
-      if (promptStart || !isStaleProviderSessionError(error)) {
+      if (!isStaleProviderSessionError(error)) throw error;
+      if (promptStart) {
+        // A guarded occurrence must fail without replaying its prompt. Release only the
+        // runtime that rejected it so the next occurrence can resume and check settings.
+        if (guardedRuntime && this.agents.get(agentId)?.session === guardedRuntime) {
+          const stale = this.getRuntimeCleanupCandidates().find(
+            (candidate) => candidate.agentId === agentId,
+          );
+          if (stale?.isEligible()) {
+            await stale.closeIfEligible(() => this.agents.get(agentId)?.session === guardedRuntime);
+          }
+        }
         throw error;
       }
       this.logger.info(

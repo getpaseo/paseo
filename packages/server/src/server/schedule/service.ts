@@ -1334,13 +1334,15 @@ export class ScheduleService {
     if (result.canceled) throw new Error(`Scheduled agent ${agentId} was canceled`);
     if (waitResult.permission)
       throw new Error(`Scheduled agent ${agentId} is waiting for permission`);
+    // A retained session can still have an assistant reply from an earlier run.
+    const lastMessage = promptStart ? null : waitResult.lastMessage;
     if (waitResult.status === "error") {
-      throw new Error(waitResult.lastMessage ?? `Scheduled agent ${agentId} failed`);
+      throw new Error(lastMessage ?? `Scheduled agent ${agentId} failed`);
     }
     return {
       agentId,
       output: buildRunOutput({
-        output: waitResult.lastMessage ?? null,
+        output: lastMessage ?? null,
         timelineText: curateAgentActivity(result.timeline),
         finalText: result.finalText,
       }),
