@@ -166,6 +166,178 @@ const en = {
 
 type McpServerStrings = typeof en;
 
+const it: McpServerStrings = {
+  title: "Server MCP",
+  unavailable: "Connettiti a questo host per modificare il server MCP.",
+  unsupported: "Aggiorna questo host per eseguire il server MCP.",
+  loadFailed: "Impossibile caricare il server MCP: {{message}}",
+  server: {
+    section: "Server",
+    enable: "Attiva server MCP",
+    enableHint: "Rendi disponibili gli strumenti di Paseo via HTTP su /mcp in questo host",
+    statusListening: "In ascolto",
+    statusStopped: "Fermo",
+    saveFailed: "Impossibile salvare: {{message}}",
+  },
+  urls: {
+    section: "URL",
+    network: "Questa rete",
+    local: "Questo computer",
+    none: "Attiva il server MCP per ottenere un URL",
+    tunnel: "Tunnel",
+    tunnelHint: "Un URL HTTPS pubblico per i client nel cloud",
+    tunnelAdd: "Aggiungi tunnel",
+    tunnelRequiresAuth: "Attiva i token Bearer o OAuth per usare un tunnel",
+    tunnelConnecting: "Connessione...",
+    tunnelReconnecting: "Riconnessione...",
+    tunnelOpensWhenOn: "{{provider}} · Si apre quando il server MCP è attivo",
+    tunnelEphemeral: "{{provider}} · Cambia al riavvio",
+    tunnelFailed: "Impossibile aprire il tunnel",
+    tunnelStop: "Stop tunnel",
+    tunnelActions: "Azioni del tunnel",
+    customUrl: "URL personalizzato",
+    customUrlHint:
+      "Il tuo indirizzo HTTPS che inoltra le richieste a questo host, ad esempio un proxy inverso",
+    customUrlAdd: "Aggiungi URL personalizzato",
+    customUrlEdit: "Modifica",
+    customUrlRemove: "Rimuovi",
+    customUrlActions: "Azioni per l’URL personalizzato",
+    customUrlPlaceholder: "https://mcp.example.com",
+  },
+  guides: {
+    section: "Guide alla configurazione",
+    none: "Attiva il server MCP per vedere i passaggi di configurazione",
+    connect: "Connetti un client",
+    connectHint: "Istruzioni per Claude, ChatGPT, Claude Code, Codex, Cursor e altri",
+  },
+  auth: {
+    section: "Autenticazione",
+    bearerTokens: "Token Bearer",
+    bearerTokensHint: "Per i client a cui fornisci un token, come Claude Code, Codex e Cursor",
+    oauth: "OAuth",
+    oauthHint: "Per i client che richiedono l’accesso, come Claude e ChatGPT",
+    oauthActions: "Azioni OAuth",
+    lastWayInHint:
+      "Necessario quando è configurato un tunnel. Attiva l’altro metodo o ferma il tunnel.",
+    noAuthTitle: "Token Bearer e OAuth disattivati",
+    noAuthDescription:
+      "Ogni client che può raggiungere un URL MCP ottiene l’accesso predefinito indicato qui sotto. I token e gli accessi elencati tornano validi quando riattivi uno dei due metodi.",
+    defaultAccess: "Accesso predefinito",
+    defaultAccessNone: "Nessuno (nessuno strumento)",
+    defaultAccessNoneHint: "Per rendere disponibili gli strumenti scegli un livello di accesso",
+    defaultAccessCustom: "Personalizzato",
+  },
+  access: {
+    empty: "Nessun token o accesso.",
+    lastUsed: "Ultimo utilizzo {{time}}",
+    neverUsed: "Mai usato",
+    revoke: "Revoca",
+    revokeTitle: "Revocare {{label}}?",
+    revokeMessage: "{{label}} perde subito l’accesso.",
+    revokeFailed: "Impossibile revocare: {{message}}",
+    createToken: "Crea token",
+    createTokenHint: "Per un’app o uno script con accesso dedicato",
+    signedIn: "Accesso effettuato",
+    createCode: "Crea codice di approvazione",
+    createCodeHint: "Autorizza un singolo accesso dalla pagina del browser",
+    waiting: "In attesa di approvazione",
+    waitingHint: "Ritorno a {{host}} · Codice {{code}}",
+    review: "Verifica",
+    loadFailed: "Impossibile caricare token e accessi: {{message}}",
+  },
+  presets: {
+    label: "Accesso",
+    read: "Sola lettura",
+    orchestrate: "Orchestrazione",
+    full: "Completo",
+    readHint: "Permette di vedere host, ambienti di lavoro e agenti.",
+    orchestrateHint: "Permette anche di avviare agenti e inviare loro prompt.",
+    fullHint:
+      "Permette anche di creare e archiviare ambienti di lavoro e gestire le pianificazioni.",
+  },
+  token: {
+    title: "Crea token",
+    name: "Nome",
+    namePlaceholder: "La mia app",
+    create: "Crea token",
+    copyNow:
+      "Copia ora il token. Paseo conserva solo un’impronta e non potrà mostrartelo di nuovo.",
+    failed: "Impossibile creare il token: {{message}}",
+  },
+  approval: {
+    title: "Approva accesso",
+    description: "{{app}} vuole usare gli strumenti di Paseo su {{host}}.",
+    returnsTo: "Ritorno a",
+    codeHint: "Approva solo se la pagina di accesso mostra lo stesso codice.",
+    approve: "Approva",
+    deny: "Nega",
+    failed: "Impossibile rispondere alla richiesta di accesso: {{message}}",
+  },
+  code: {
+    title: "Crea codice di approvazione",
+    hint: "Inserisci il codice nella pagina di accesso, sotto «Inserisci un codice di approvazione». Puoi usarlo una sola volta entro 10 minuti.",
+    create: "Crea codice",
+    failed: "Impossibile creare il codice: {{message}}",
+  },
+  connect: {
+    title: "Connetti un client",
+    other: "Altro client MCP",
+    url: "URL MCP",
+    config: "Configurazione",
+    noAuthNotice:
+      "Token Bearer e OAuth sono disattivati. Chiunque possa raggiungere questo URL ottiene l’accesso predefinito.",
+    message: "Messaggio",
+    open: "Apri {{app}}",
+    docs: "Documentazione MCP di {{app}}",
+    needsPublic:
+      "{{app}} si connette da Internet. Aggiungi prima un tunnel o un URL personalizzato.",
+    needsSignIn: "{{app}} non può inviare un token. Attiva prima OAuth.",
+    needsHostUpdate: "Aggiorna questo host per consentire a {{app}} di accedere.",
+    tokenSteps: {
+      hermes:
+        "Crea un token qui sotto.\\nAggiungi la configurazione seguente a ~/.hermes/config.yaml.\\nIn Hermes, esegui /reload mcp o avvia una nuova sessione.",
+      openclaw:
+        "Crea un token qui sotto.\\nEsegui il comando seguente per salvare Paseo con il token.",
+      "claude-code": "Crea un token qui sotto.\\nEsegui il comando seguente in un terminale.",
+      codex:
+        "Crea un token qui sotto.\\nEsegui i comandi seguenti in un terminale.\\nAll’avvio Codex legge il token da PASEO_MCP_TOKEN, quindi imposta la variabile anche nel profilo della shell.",
+      cursor:
+        "Crea un token qui sotto.\\nAggiungi la configurazione seguente a ~/.cursor/mcp.json.",
+      other:
+        "Crea un token qui sotto.\\nAggiungi un server MCP remoto con l’URL MCP e invia il token nell’intestazione Authorization come Bearer <token>.",
+    },
+    signInSteps: {
+      hermes:
+        "Aggiungi la configurazione seguente a ~/.hermes/config.yaml.\\nEsegui hermes mcp login paseo in un terminale, poi approva l’accesso in Paseo.\\nIn Hermes, esegui /reload mcp o avvia una nuova sessione.",
+      claude:
+        "Scegli Apri Claude, poi Aggiungi.\\nScegli Connetti, poi approva l’accesso in Paseo.",
+      chatgpt:
+        "Copia l’URL MCP, poi scegli Apri ChatGPT.\\nScegli +, poi Aggiungi server MCP personalizzato. Incolla l’URL e scegli OAuth.\\nCrea il plugin, installalo e approva l’accesso in Paseo.",
+      poke: "Scegli Apri Poke, poi aggiungi l’integrazione.\\nApprova l’accesso in Paseo.",
+      grok: "Copia il messaggio, poi scegli Apri Grok Bot.\\nInvia il messaggio a uno dei tuoi Grok Bot, poi approva l’accesso in Paseo.\\nTutti i tuoi Grok Bot condividono la connessione.",
+      "claude-code":
+        "Esegui il comando seguente in un terminale.\\nIn Claude Code, esegui /mcp, scegli paseo e accedi.\\nApprova l’accesso in Paseo.",
+      cursor:
+        "Aggiungi la configurazione seguente a ~/.cursor/mcp.json.\\nNelle impostazioni MCP di Cursor, accedi a paseo.\\nApprova l’accesso in Paseo.",
+      openclaw:
+        "Esegui i comandi dove è in esecuzione OpenClaw.\\nQuando si apre la pagina di accesso, approva l’accesso in Paseo.",
+      codex:
+        "Esegui i comandi seguenti in un terminale.\\nIl comando di accesso apre un browser. Accedi nel browser, poi approva l’accesso in Paseo.",
+      other:
+        "Aggiungi un server MCP remoto con l’URL MCP.\\nAccedi quando l’app lo richiede, poi approva l’accesso in Paseo.",
+    },
+    noAuthSteps: {
+      hermes:
+        "Aggiungi la configurazione seguente a ~/.hermes/config.yaml.\\nIn Hermes, esegui /reload mcp o avvia una nuova sessione.",
+      openclaw: "Esegui il comando seguente per salvare Paseo.",
+      "claude-code": "Esegui il comando seguente in un terminale.",
+      codex: "Esegui il comando seguente in un terminale.",
+      cursor: "Aggiungi la configurazione seguente a ~/.cursor/mcp.json.",
+      other: "Aggiungi un server MCP remoto con l’URL MCP.",
+    },
+  },
+};
+
 const ar: McpServerStrings = {
   title: "خادم MCP",
   unavailable: "اتصل بهذا المضيف لتغيير إعدادات خادم MCP.",
@@ -1503,10 +1675,11 @@ const zhCN: McpServerStrings = {
 };
 
 export const mcpServer: Record<
-  "en" | "ar" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh-CN",
+  "en" | "it" | "ar" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh-CN",
   McpServerStrings
 > = {
   en,
+  it,
   ar,
   es,
   fr,
