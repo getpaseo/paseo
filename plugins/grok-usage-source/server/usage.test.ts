@@ -357,8 +357,49 @@ it.each([
     const report = await fetchUsage(
       { store: "file", locator },
       async () => new Response(null, { status: 401 }),
+      async () => undefined,
     );
     expect(report).toEqual({ status: "unavailable", problem });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("lets the Grok CLI renew a lapsed login once, then reads usage with the new token", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "grok-renew-"));
+  try {
+    writeGrokAuth(directory, { "https://auth.x.ai::id": lapsed });
+    const input = { store: "file" as const, locator: join(directory, ".grok", "auth.json") };
+    const fetchApi = async (_url: RequestInfo | URL, init?: RequestInit) =>
+      new Headers(init?.headers).get("Authorization") === "Bearer renewed"
+        ? Response.json({ config: { creditUsagePercent: 4 } })
+        : new Response(null, { status: 401 });
+    const startCli = vi.fn(async (home: string) =>
+      writeGrokAuth(home, {
+        "https://auth.x.ai::id": { ...lapsed, key: "renewed", expires_at: "2999-01-01T00:00:00Z" },
+      }),
+    );
+    const reports = await Promise.all([
+      fetchUsage(input, fetchApi, startCli),
+      fetchUsage(input, fetchApi, startCli),
+    ]);
+    expect(reports.map((report) => report.status)).toEqual(["available", "available"]);
+    expect(startCli).toHaveBeenCalledExactlyOnceWith(directory);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("asks to run Grok when the CLI cannot be started", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "grok-renew-"));
+  try {
+    writeGrokAuth(directory, { "https://auth.x.ai::id": lapsed });
+    const report = await fetchUsage(
+      { store: "file", locator: join(directory, ".grok", "auth.json") },
+      async () => new Response(null, { status: 401 }),
+      async () => Promise.reject(new Error("ENOENT")),
+    );
+    expect(report).toMatchObject({ problem: { kind: "expired", refreshedBy: "grok" } });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

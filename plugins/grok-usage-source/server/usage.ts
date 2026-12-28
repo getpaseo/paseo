@@ -1,7 +1,8 @@
+import { execCommand } from "@getpaseo/plugin/server";
 import type { UsageInput } from "../shared/input.js";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
   toneFromUsedPct,
@@ -117,13 +118,29 @@ function grokUsageWindow(response: z.infer<typeof GrokUsageResponseSchema>): Usa
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
+  startCli: (home: string) => Promise<unknown> = startGrokCli,
 ): Promise<UsageReport> {
+  let res = await requestUsage(input, fetchApi);
+  if (res.status === 401 || res.status === 403) {
+    let expiresAt = await readRefreshableExpiry(input);
+    if (expiresAt && (await renewLogin(input.locator, startCli))) {
+      res = await requestUsage(input, fetchApi);
+      expiresAt = await readRefreshableExpiry(input);
+    }
+    if (res.status !== 401 && res.status !== 403) return readUsage(res);
+    if (expiresAt) return unavailable({ kind: "expired", expiresAt, refreshedBy: "grok" });
+    return unavailable({ kind: "rejected", status: res.status });
+  }
+  return readUsage(res);
+}
+
+async function requestUsage(input: UsageInput, fetchApi: typeof fetch): Promise<Response> {
   const token = await readToken(input);
   if (!token) throw new Error("Grok login store no longer exists");
 
   // The Grok CLI's /usage uses ?format=credits; without it, unified-billing accounts
   // get a zeroed legacy monthly shape (monthlyLimit.val 0) instead of real usage.
-  const res = await fetchApi("https://cli-chat-proxy.grok.com/v1/billing?format=credits", {
+  return fetchApi("https://cli-chat-proxy.grok.com/v1/billing?format=credits", {
     signal: AbortSignal.timeout(15_000),
     headers: {
       Authorization: `Bearer ${token}`,
@@ -131,12 +148,9 @@ export async function fetchUsage(
       Accept: "application/json",
     },
   });
+}
 
-  if (res.status === 401 || res.status === 403) {
-    const expiresAt = await readRefreshableExpiry(input);
-    if (expiresAt) return unavailable({ kind: "expired", expiresAt, refreshedBy: "grok" });
-    return unavailable({ kind: "rejected", status: res.status });
-  }
+async function readUsage(res: Response): Promise<UsageReport> {
   if (!res.ok) throw new Error(`Grok usage API returned ${res.status}`);
 
   const resp = GrokUsageResponseSchema.parse(await res.json());
@@ -161,6 +175,34 @@ async function readToken(input: UsageInput): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+const RENEW_COOLDOWN_MS = 5 * 60_000;
+const renewals = new Map<string, { at: number; done: Promise<boolean> }>();
+
+/** `grok models` uses no quota; any CLI start renews a lapsed login under the CLI's own lock. */
+function startGrokCli(home: string): Promise<unknown> {
+  return execCommand("grok", ["models"], {
+    cwd: home,
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    timeout: 20_000,
+    maxBuffer: 256 * 1024,
+  });
+}
+
+/** Let the Grok CLI renew its own login; Paseo never reads or writes the refresh token's value. */
+function renewLogin(
+  locator: string,
+  startCli: (home: string) => Promise<unknown>,
+): Promise<boolean> {
+  const last = renewals.get(locator);
+  if (last && Date.now() - last.at < RENEW_COOLDOWN_MS) return last.done;
+  const done = startCli(dirname(dirname(locator))).then(
+    () => true,
+    () => false,
+  );
+  renewals.set(locator, { at: Date.now(), done });
+  return done;
 }
 
 const RefreshableLoginSchema = z.object({
