@@ -10,8 +10,14 @@ import type { ChangesPanelView } from "./changes-view";
 import { ChangesToolbarRow } from "./toolbar-row";
 import { ViewMenu } from "./view-menu";
 
+export interface LatestTurnMode {
+  active: boolean;
+  onSelect: () => void;
+}
+
 /** Which changes the panel lists, and how many lines they touch. */
 export interface ChangesComparison {
+  latestTurn?: LatestTurnMode;
   mode: WorkingDiffComparison;
   onSelectMode: (mode: WorkingDiffComparison) => void;
   /** The branch the committed changes are measured against. */

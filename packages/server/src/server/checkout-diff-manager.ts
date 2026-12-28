@@ -2,6 +2,7 @@ import type pino from "pino";
 import type { SubscribeCheckoutDiffRequest, SessionOutboundMessage } from "./messages.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
+import type { WorkspaceRegistry } from "./workspace-registry.js";
 import { DiffReadError, DiffSubscriptions, type CommitFileRead } from "./diff/index.js";
 import {
   DiffOpcode,
@@ -49,10 +50,12 @@ export class CheckoutDiffManager {
     paseoHome: string;
     workspaceGitService: Pick<WorkspaceGitService, "requestWorkingTreeWatch">;
     workspaceRuntimeStore: WorkspaceRuntimeStore;
+    workspaceRegistry?: Pick<WorkspaceRegistry, "listAll">;
   }) {
     this.streams = new DiffSubscriptions(
       options.workspaceGitService,
       options.logger.child({ module: "checkout-diff" }),
+      options.workspaceRegistry,
     );
     this.paseoHome = options.paseoHome;
   }

@@ -1148,6 +1148,15 @@ export const AgentBackgroundWorkSummarySchema = z.object({
 
 export type AgentBackgroundWorkSummary = z.infer<typeof AgentBackgroundWorkSummarySchema>;
 
+const gitObjectId = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+export const AgentTurnChangesSchema = z.object({
+  turnId: z.string(),
+  before: gitObjectId,
+  after: gitObjectId,
+  checkoutRoot: z.string().min(1).optional(),
+});
+export type AgentTurnChanges = z.infer<typeof AgentTurnChangesSchema>;
+
 export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   provider: AgentProviderSchema,
@@ -1178,6 +1187,7 @@ export const AgentSnapshotPayloadSchema = z.object({
    */
   localWaitingOn: z.number().int().nonnegative().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
+  latestTurnChanges: AgentTurnChangesSchema.nullable().optional(),
   nextTurnPending: z.boolean().optional(),
   /**
    * Opaque identifier for the most recent settlement (a completed turn ID, or a synthetic ID
@@ -5071,6 +5081,7 @@ export const ServerInfoStatusPayloadSchema = z
         providerOptionControls: z.boolean().optional(),
         entityMetadata: z.boolean().optional(),
         diffSubscription: z.boolean().optional(),
+        latestTurnChanges: z.boolean().optional(),
         binaryChunkingV1: z.boolean().optional(),
         // COMPAT(frameCodecs): added in v0.20.0, keep optional while older daemons omit frame codecs.
         frameCodecs: z.array(z.string().min(1)).optional(),

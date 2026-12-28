@@ -30,6 +30,10 @@ import {
 } from "@/git/diff-document";
 import { buildChangesView, ChangesToolbar, type ChangesPresentation } from "@/git/changes-toolbar";
 import type { WorkingDiffComparison } from "@/git/working-diff-comparison";
+import { LatestTurnDiff } from "@/git/latest-turn-diff";
+import { useWorkingDiffComparison } from "@/git/working-diff-comparison";
+import { useHostFeature } from "@/runtime/host-features";
+import { LatestTurnToolbar, type LatestTurnMode } from "@/git/changes-toolbar";
 import { ChangedFilesTree } from "@/git/changed-files-tree";
 import { JUMP_TO_FILE_CLEARANCE, JumpToFile } from "@/git/jump-to-file";
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
@@ -148,6 +152,7 @@ interface ChangesSurfaceProps {
   presentation?: ChangesPresentation;
   focusPath?: string;
   focusRequestId?: number;
+  turnAgentId?: string;
   onOpenFile?: (path: string) => void;
   onOpenToSide?: (path: string) => void;
   onSelectDiffFile?: (path: string) => void;
@@ -796,7 +801,100 @@ function useChangesWorkingMode({
   );
 }
 
-export function ChangesSurface({
+export function ChangesSurface(props: ChangesSurfaceProps) {
+  const { workspace, turnAgentId, focusRequestId } = props;
+  const { serverId, workspaceId } = workspace;
+  const supported = useHostFeature(serverId, "latestTurnChanges");
+  const request = `${turnAgentId ?? ""}:${focusRequestId ?? ""}`;
+  const [selection, setSelection] = useState({ request, active: Boolean(turnAgentId) });
+  const selectLatestTurn = useCallback(() => setSelection({ request, active: true }), [request]);
+  const leaveLatestTurn = useCallback(() => setSelection({ request, active: false }), [request]);
+  const active = selection.request === request ? selection.active : Boolean(turnAgentId);
+  const latestTurn = useMemo(
+    () => (supported ? { active, onSelect: selectLatestTurn } : undefined),
+    [active, selectLatestTurn, supported],
+  );
+  if (latestTurn?.active) {
+    return (
+      <LatestTurnChangesSurface
+        key={request}
+        serverId={serverId}
+        workspaceId={workspaceId}
+        cwd={props.cwd}
+        turnAgentId={turnAgentId}
+        latestTurn={latestTurn}
+        leaveLatestTurn={leaveLatestTurn}
+      />
+    );
+  }
+  return <WorkingChangesSurface {...props} latestTurn={latestTurn} />;
+}
+
+function LatestTurnChangesSurface({
+  serverId,
+  workspaceId,
+  cwd,
+  turnAgentId,
+  latestTurn,
+  leaveLatestTurn,
+}: {
+  serverId: string;
+  workspaceId: string;
+  cwd: string;
+  turnAgentId?: string;
+  latestTurn: LatestTurnMode;
+  leaveLatestTurn: () => void;
+}) {
+  const isActive = useRetainedPanelActive();
+  const { comparison, selectComparison } = useWorkingDiffComparison({ serverId, workspaceId, cwd });
+  const compact = useIsCompactFormFactor();
+  const { settings } = useAppSettings();
+  const { preferences } = useChangesPreferences();
+  const displayPreferences = useMemo(
+    () => ({
+      layout: resolveDiffLayout(preferences.layout, isWeb && !compact),
+      wrapLines: preferences.wrapLines,
+      codeFontSize: settings.codeFontSize,
+      monoFontFamily: settings.monoFontFamily,
+    }),
+    [
+      compact,
+      preferences.layout,
+      preferences.wrapLines,
+      settings.codeFontSize,
+      settings.monoFontFamily,
+    ],
+  );
+  const onSelectMode = useCallback(
+    (next: WorkingDiffComparison) => {
+      selectComparison(next);
+      leaveLatestTurn();
+    },
+    [leaveLatestTurn, selectComparison],
+  );
+
+  return (
+    <View style={styles.container}>
+      <LatestTurnToolbar
+        compact={compact}
+        mode={comparison}
+        onSelectMode={onSelectMode}
+        latestTurn={latestTurn}
+      />
+      <LatestTurnDiff
+        serverId={serverId}
+        workspaceId={workspaceId}
+        defaultAgentId={turnAgentId}
+        enabled={isActive}
+        displayPreferences={displayPreferences}
+        ignoreWhitespace={preferences.hideWhitespace}
+      />
+    </View>
+  );
+}
+
+function WorkingChangesSurface({
+  latestTurn,
   workspace,
   tabId,
   cwd,
@@ -809,7 +907,7 @@ export function ChangesSurface({
   onAddToChat,
   state: changesState,
   onStateChange,
-}: ChangesSurfaceProps) {
+}: ChangesSurfaceProps & { latestTurn?: LatestTurnMode }) {
   const { serverId, workspaceId } = workspace;
   const { settings: appSettings } = useAppSettings();
   const { preferences, updatePreferences } = useChangesPreferences();
@@ -1138,12 +1236,13 @@ export function ChangesSurface({
   const comparison = useMemo(
     () => ({
       mode: diffMode,
+      latestTurn,
       onSelectMode: selectMode,
       baseRef,
       committedDescription: committedDiffDescription,
       stat: selectedDiffStat,
     }),
-    [baseRef, committedDiffDescription, diffMode, selectMode, selectedDiffStat],
+    [baseRef, committedDiffDescription, diffMode, latestTurn, selectMode, selectedDiffStat],
   );
 
   return (

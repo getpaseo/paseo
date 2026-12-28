@@ -434,14 +434,16 @@ export function publishAgentStream(
   agent: PluginHookAgent,
   event: AgentStreamEvent,
   context?: PluginLifecycleEmitContext,
+  captureOwner?: "core",
 ): void {
+  const turn = { agent, ...(captureOwner ? { captureOwner } : {}) };
   if (event.type === "turn_started") {
-    lifecycle.emit("agent.turn.before", { agent, turnId: event.turnId ?? null }, context);
+    lifecycle.emit("agent.turn.before", { ...turn, turnId: event.turnId ?? null }, context);
   } else if (event.type === "turn_completed") {
     lifecycle.emit(
       "agent.turn.after",
       {
-        agent,
+        ...turn,
         turnId: event.turnId ?? null,
         outcome: { kind: "completed" },
       },
@@ -451,7 +453,7 @@ export function publishAgentStream(
     lifecycle.emit(
       "agent.turn.after",
       {
-        agent,
+        ...turn,
         turnId: event.turnId ?? null,
         outcome: { kind: "failed", error: { message: event.error, code: event.code } },
       },
@@ -461,7 +463,7 @@ export function publishAgentStream(
     lifecycle.emit(
       "agent.turn.after",
       {
-        agent,
+        ...turn,
         turnId: event.turnId ?? null,
         outcome: { kind: "canceled", reason: event.reason },
       },

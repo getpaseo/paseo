@@ -1,3 +1,5 @@
+import { ChangesToolbarRow } from "./toolbar-row";
+import { ViewMenu } from "./view-menu";
 import { View } from "react-native";
 import { SidebarSurfaceProvider, useSidebarSurface } from "@/components/sidebar-surface";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
@@ -36,7 +38,7 @@ export function ChangesToolbar({
   if (view.kind === "diff-tab") {
     return (
       <SidebarSurfaceProvider surface="surface0">
-        <DiffTabToolbar view={view} compact={compact} />
+        <DiffTabToolbar view={view} compact={compact} comparison={comparison} />
       </SidebarSurfaceProvider>
     );
   }
@@ -68,5 +70,16 @@ export function ChangesToolbar({
         />
       </View>
     </SidebarSurfaceProvider>
+  );
+}
+
+export function LatestTurnToolbar({
+  compact,
+  ...comparison
+}: Pick<ChangesComparison, "mode" | "onSelectMode" | "latestTurn"> & { compact: boolean }) {
+  return (
+    <ChangesToolbarRow compact={compact} testID="changes-header" trailing="label">
+      <ViewMenu comparison={comparison} />
+    </ChangesToolbarRow>
   );
 }

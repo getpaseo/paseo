@@ -2229,6 +2229,8 @@ The hook covers prompts sent through the daemon API, which the app, CLI, and SDK
 
 A live turn starts. Receives `{ agent, turnId }`. History replay does not fire it.
 
+When `captureOwner` is `"core"`, the daemon captures the worktree for this turn. After settlement, read `latestTurnChanges` on the refreshed agent snapshot instead of taking another snapshot.
+
 ```ts
 server.addHook("agent.turn.before", async ({ agent, turnId }) => {
   console.log(agent, turnId);

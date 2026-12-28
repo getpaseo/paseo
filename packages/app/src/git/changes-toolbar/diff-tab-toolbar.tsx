@@ -10,6 +10,8 @@ import { extraMutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import type { DiffDisplayOptions, DiffTabView, RefreshAction } from "./changes-view";
+import type { ChangesComparison } from "./changes-row";
+import { ViewMenu } from "./view-menu";
 import { ChangesToolbarRow } from "./toolbar-row";
 import { useDiffOptionLabels } from "./use-diff-option-labels";
 
@@ -22,7 +24,15 @@ const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedWrapText = withUnistyles(WrapText);
 
 /** A Diff tab has room for its options as buttons, and the panel beside it says the rest. */
-export function DiffTabToolbar({ view, compact }: { view: DiffTabView; compact: boolean }) {
+export function DiffTabToolbar({
+  view,
+  compact,
+  comparison,
+}: {
+  view: DiffTabView;
+  compact: boolean;
+  comparison: ChangesComparison;
+}) {
   const controls = (
     <>
       {view.refresh ? <RefreshButton refresh={view.refresh} compact={compact} /> : null}
@@ -35,7 +45,9 @@ export function DiffTabToolbar({ view, compact }: { view: DiffTabView; compact: 
       testID="changes-header"
       trailing="glyph"
       controls={controls}
-    />
+    >
+      {comparison.latestTurn && <ViewMenu comparison={comparison} />}
+    </ChangesToolbarRow>
   );
 }
 

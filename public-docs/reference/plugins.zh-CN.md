@@ -1795,6 +1795,8 @@ server.addHook("agent.message.before", async ({ request }) => {
 
 实时轮次开始后触发，收到 `{ agent, turnId }`。历史重放不会触发。
 
+当 `captureOwner` 为 `"core"` 时，守护进程会记录本轮的工作树快照。轮次结束后，刷新代理快照并读取 `latestTurnChanges`，无需重复记录。
+
 ```ts
 server.addHook("agent.turn.before", async ({ agent, turnId }) => {
   console.log(agent, turnId);

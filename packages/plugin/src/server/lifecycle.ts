@@ -244,7 +244,12 @@ export type PluginTurnOutcome =
   | { kind: "canceled"; reason: string };
 
 export interface PluginHookEvents {
-  "agent.turn.before": { agent: PluginHookAgent; turnId: string | null };
+  "agent.turn.before": {
+    agent: PluginHookAgent;
+    turnId: string | null;
+    /** When present, the daemon owns turn snapshots. */
+    captureOwner?: "core";
+  };
   "agent.turn.after": {
     agent: PluginHookAgent;
     turnId: string | null;
@@ -257,6 +262,7 @@ export interface PluginHookEvents {
      * the entire turn, walk `timeline.pages({ wholeTurns: true })` until an entry has another `turnId`.
      */
     outcome: PluginTurnOutcome;
+    captureOwner?: "core";
   };
   "agent.permission.after": {
     agent: PluginHookAgent;

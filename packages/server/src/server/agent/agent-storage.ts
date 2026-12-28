@@ -9,6 +9,7 @@ import {
   AgentMetricSchema,
   AgentOptionControlSchema,
   AgentStatusSchema,
+  AgentTurnChangesSchema,
 } from "../messages.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { importLegacyAgentRecords } from "./agent-storage-legacy.js";
@@ -133,6 +134,11 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   lastAvailableModes: z.array(STORED_AGENT_MODE_SCHEMA).optional().catch(undefined),
   lastCommands: z.array(STORED_AGENT_SLASH_COMMAND_SCHEMA).nullable().optional().catch(undefined),
   persistence: PERSISTENCE_HANDLE_SCHEMA,
+  latestTurnChanges: AgentTurnChangesSchema.optional(),
+  pendingTurnComparisonCleanup: z.string().min(1).optional(),
+  pendingTurnBaseline: z
+    .object({ checkoutRoot: z.string().min(1), commit: AgentTurnChangesSchema.shape.before })
+    .optional(),
   previousSessions: z.array(PERSISTENCE_HANDLE_OBJECT_SCHEMA).optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().nullable().optional(),
@@ -268,6 +274,20 @@ function preserveSameProviderSessionTruth(
   }
 }
 
+// Dormant agents can be persisted without hydrating the pending Git cleanup state.
+function preserveTurnCleanup(
+  record: StoredAgentRecord,
+  agent: ManagedAgent,
+  existing: StoredAgentRecord | null | undefined,
+): void {
+  if (agent.pendingTurnComparisonCleanup === undefined && !record.latestTurnChanges) {
+    record.pendingTurnComparisonCleanup = existing?.pendingTurnComparisonCleanup;
+  }
+  if (agent.pendingTurnBaseline === undefined) {
+    record.pendingTurnBaseline = existing?.pendingTurnBaseline;
+  }
+}
+
 function mergeStoredAgentSnapshot(
   agent: ManagedAgent,
   existing: StoredAgentRecord | null | undefined,
@@ -283,6 +303,7 @@ function mergeStoredAgentSnapshot(
   },
 ): StoredAgentRecord {
   const record = toStoredAgentRecord(agent, resolveSnapshotFields(agent, existing, overrides));
+  preserveTurnCleanup(record, agent, existing);
   preserveSameProviderSessionTruth(record, existing);
   if (existing && existing.archivedAt !== undefined) {
     record.archivedAt = existing.archivedAt;

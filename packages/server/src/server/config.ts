@@ -734,6 +734,7 @@ export function resolveConfigFromPersisted(
   const voiceLlm = resolveVoiceLlmConfig(env, persisted);
   return {
     ...settings,
+    latestTurnChanges: persisted.agents?.latestTurnChanges ?? false,
     listen: listenConfig.listen,
     paseoHome,
     desktopManaged: env.PASEO_DESKTOP_MANAGED === "1",

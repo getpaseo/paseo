@@ -7,6 +7,7 @@ import {
   AgentOptionControlSchema,
   AgentRuntimeInfoSchema,
   AgentStatusSchema,
+  AgentTurnChangesSchema,
   ForgeWebSchema,
   ProviderOptionsSchema,
   ToolCallTimelineItemPayloadSchema,
@@ -302,6 +303,8 @@ const StoredAgentSnapshotSchema = z.strictObject({
   updatedAt: IsoDateSchema,
   lastUserMessageAt: IsoDateSchema.nullable(),
   status: AgentStatusSchema,
+  // Require the key so older rows invalidate the agent cursor and fetch the comparison.
+  latestTurnChanges: AgentTurnChangesSchema.nullable(),
   backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
   waitingOn: z.number().int().nonnegative().optional(),
   activeTurn: z
@@ -860,6 +863,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
     status: agent.status,
+    latestTurnChanges: agent.latestTurnChanges ?? null,
     ...serializeActiveTurn(agent.turn),
     capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,

@@ -10,6 +10,10 @@ Cross-cutting invariants for agent state, recovery, residency, parentage, settle
 - **Cancellation contract:** `AgentSession` interrupt is idempotent and resolves only when the prior foreground turn can no longer run. If interruption rejects or times out, keep the active turn; accepting new work after an ambiguous interrupt creates a split-brain session.
 - **Process ownership on connect:** Provider `connect()` must dispose any process it spawned if initialization, resume, or hydration fails before registration with `AgentManager`.
 
+## Latest-turn worktree changes
+
+Set `agents.latestTurnChanges` to `true` in the daemon config and restart the daemon to enable this preview. Paseo compares the Git worktree at foreground dispatch and settlement. Changes made by people, terminals, and other agents during that window can appear in the comparison. Ignored untracked files stay out of the snapshots. The latest pair is kept in private Git refs in the checkout and may therefore retain file contents until Git prunes them. The capture adds Git work at both turn boundaries.
+
 ## Relationships
 
 - **Tab vs archive split:** Closing a root-agent tab archives globally. Closing a subagent tab is layout-only (clears that client's `paseo.open-agent-tab.<client-id>` label). Parent archive detaches instead of cascading any child in another workspace or with any `true` open-tab label.
