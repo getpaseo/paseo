@@ -60,6 +60,20 @@ function startConflictedMerge(cwd: string): void {
   expect(() => git(cwd, "merge", "other")).toThrow();
 }
 
+// Stands in for a person or tool using the checkout right after Sync first runs the subcommand.
+function runAfterGit(subcommand: string, interfere: () => void) {
+  let isPending = true;
+  const run: RunGitCommand = async (args, options) => {
+    const result = await runGitCommand(args, options);
+    if (isPending && args.includes(subcommand)) {
+      isPending = false;
+      interfere();
+    }
+    return result;
+  };
+  return { runGitCommand: run };
+}
+
 let clones: RemoteWithClones;
 
 beforeEach(() => {
@@ -387,6 +401,32 @@ describe("sync", () => {
     expect(failure.message).toBe("Sync stopped: the remote branch was changed or deleted.");
     expect(failure.output).toContain("[rejected]");
     expect(git(remote, "branch", "--list", "feature")).toBe("");
+  });
+
+  it("does not drop a commit that something else fetches while it runs", async () => {
+    const { mine, theirs, remote } = clones;
+    commit(mine, "mine.txt", "mine\n");
+    const context = runAfterGit("status", () => {
+      commitAndPush(theirs, "theirs.txt", "theirs\n");
+      git(mine, "fetch", "-q");
+    });
+
+    const failure = await failureOf(syncCurrentBranch(mine, {}, context));
+
+    expect(failure.message).toBe(PUSH_REJECTED);
+    expect(git(remote, "rev-parse", "feature")).toBe(git(theirs, "rev-parse", "HEAD"));
+  });
+
+  it("does not rewind the remote branch when HEAD is reset while it runs", async () => {
+    const { mine, remote } = clones;
+    commitAndPush(mine, "first.txt", "first\n");
+    const pushed = commitAndPush(mine, "second.txt", "second\n");
+    commit(mine, "third.txt", "third\n");
+    const context = runAfterGit("rev-list", () => git(mine, "reset", "-q", "--hard", "HEAD~2"));
+
+    await syncCurrentBranch(mine, {}, context);
+
+    expect(git(remote, "merge-base", "feature", pushed)).toBe(pushed);
   });
 
   it("still syncs a branch that a narrowed fetch rule no longer tracks", async () => {

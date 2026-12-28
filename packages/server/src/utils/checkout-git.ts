@@ -5609,7 +5609,7 @@ export function pushCurrentBranch(
 
 async function pushCurrentBranchUnqueued(
   cwd: string,
-  options: PushOptions & { expectedRemoteOid?: string },
+  options: PushOptions,
   deadline: UserOperationDeadline,
   context?: CheckoutContext,
 ): Promise<GitOperationResult> {
@@ -5627,13 +5627,14 @@ async function pushCurrentBranchUnqueued(
   }
   const destination = resolvePushDestination(target, storedBranchName);
   const { remoteName, headRef } = destination;
-  const expectedOid = options.forceWithLease
-    ? await resolveReplaceableRemoteOid(cwd, storedBranchName, destination, context)
-    : options.expectedRemoteOid;
-  const lease =
-    expectedOid === undefined
-      ? []
-      : [`--force-with-lease=refs/heads/${destination.headRef}:${expectedOid}`];
+  const lease = options.forceWithLease
+    ? [
+        formatPushLease(
+          destination,
+          await resolveReplaceableRemoteOid(cwd, storedBranchName, destination, context),
+        ),
+      ]
+    : [];
   const push = (args: readonly string[]) => runPush(cwd, [...lease, ...args], deadline, context);
   switch (target.kind) {
     case "configured": {
@@ -5659,6 +5660,12 @@ function resolvePushDestination(target: PushTarget, storedBranchName: string): P
     remoteName: target.remoteName,
     headRef: target.kind === "publish" ? storedBranchName : target.headRef,
   };
+}
+
+// Makes Git refuse the push unless the remote branch is at this commit, or absent when it is empty.
+// It also lifts Git's refusal to drop commits, so the caller has to know that none would be lost.
+function formatPushLease(destination: PushDestination, expectedOid: string): string {
+  return `--force-with-lease=refs/heads/${destination.headRef}:${expectedOid}`;
 }
 
 /** The remote-tracking ref of the remote branch and its commit. Null when Git keeps none. */
@@ -5914,9 +5921,11 @@ async function syncCurrentBranchUnqueued(
     outputs.push(pulled.output);
   }
   const after = behind === 0 ? before : await readSyncState(cwd, context);
-  const { ahead, upstreamOid } = await readUnpushedCommits(cwd, after, context);
+  const { ahead, fastForward } = await readUnpushedCommits(cwd, after, context);
   if (ahead !== 0) {
-    const pushed = await pushForSync(cwd, upstreamOid, deadline, context);
+    const pushed = fastForward
+      ? await pushFastForward(cwd, after, fastForward, deadline, context)
+      : await pushCurrentBranchUnqueued(cwd, {}, deadline, context);
     outputs.push(pushed.output);
   }
   return {
@@ -5984,8 +5993,15 @@ async function readSyncState(cwd: string, context?: CheckoutContext): Promise<Sy
 interface UnpushedCommits {
   /** Null when only trying will tell. */
   ahead: number | null;
-  /** Where the push must find the remote branch. Set when it goes to an upstream already pulled. */
-  upstreamOid?: string;
+  /** Set when the push goes to the upstream and the current branch contains all of it. */
+  fastForward?: FastForward;
+}
+
+/** Moves a remote branch from one commit to a descendant of it. */
+interface FastForward {
+  target: PushTarget;
+  fromOid: string;
+  toOid: string;
 }
 
 // What a push would send, which need not be what the branch is ahead of its upstream by: the two
@@ -6006,38 +6022,45 @@ async function readUnpushedCommits(
   if (remote === null) {
     return { ahead: null };
   }
-  const { stdout } = await getRunGitCommand(context)(
-    ["rev-list", "--count", `${remote.oid}..HEAD`],
-    { cwd, envOverlay: READ_ONLY_GIT_ENV },
+  // Something outside the queue can fetch or commit at any time, so both counts have to describe the
+  // same two commits, and those are the ones to push.
+  const runGit = getRunGitCommand(context);
+  const readOnly = { cwd, envOverlay: READ_ONLY_GIT_ENV };
+  const toOid = (await runGit(["rev-parse", "--verify", "HEAD^{commit}"], readOnly)).stdout.trim();
+  const { stdout } = await runGit(
+    ["rev-list", "--left-right", "--count", `${remote.oid}...${toOid}`],
+    readOnly,
   );
-  const isPulledUpstream =
-    upstream.state === "tracked" &&
-    upstream.ref === remote.ref &&
-    upstream.aheadBehind.behind === 0;
+  const [behind, ahead] = stdout.trim().split(/\s+/).map(Number);
+  const isUpstream = upstream.state === "tracked" && upstream.ref === remote.ref;
   return {
-    ahead: Number(stdout.trim()),
-    ...(isPulledUpstream ? { upstreamOid: remote.oid } : {}),
+    ahead,
+    ...(isUpstream && behind === 0
+      ? { fastForward: { target: pushTarget, fromOid: remote.oid, toOid } }
+      : {}),
   };
 }
 
 // A fetch can leave the upstream's remote-tracking ref behind, as when the remote's fetch rules
-// exclude that branch. Naming the commit makes Git refuse to bring back a branch that is gone. It
-// cannot drop commits, since the current branch contains that one.
-async function pushForSync(
+// exclude that branch. The lease makes Git refuse to bring back a branch that is gone.
+async function pushFastForward(
   cwd: string,
-  upstreamOid: string | undefined,
+  { storedBranchName }: SyncState,
+  { target, fromOid, toOid }: FastForward,
   deadline: UserOperationDeadline,
   context?: CheckoutContext,
 ): Promise<GitOperationResult> {
+  const destination = resolvePushDestination(target, storedBranchName);
+  const lease = formatPushLease(destination, fromOid);
+  const refspec = `${toOid}:refs/heads/${destination.headRef}`;
   try {
-    return await pushCurrentBranchUnqueued(
-      cwd,
-      { expectedRemoteOid: upstreamOid },
-      deadline,
-      context,
-    );
+    const pushed = await runPush(cwd, [lease, destination.remoteName, refspec], deadline, context);
+    if (target.kind === "configured") {
+      await refreshCurrentBranchTrackedRefAfterPush(cwd, storedBranchName, destination, context);
+    }
+    return pushed;
   } catch (error) {
-    if (upstreamOid !== undefined && error instanceof PushRejectedError) {
+    if (error instanceof PushRejectedError) {
       throw new Error("Sync stopped: the remote branch was changed or deleted.", { cause: error });
     }
     throw error;
