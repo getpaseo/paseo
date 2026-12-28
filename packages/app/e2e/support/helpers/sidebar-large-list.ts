@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { projectEquivalenceViewKey } from "./project-view-key";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
 import { workspaceRowTestId } from "./sidebar";
+import { runCleanups } from "./sidebar-views";
 import { createTempDirectory } from "./workspace";
 
 export interface LargeListProject {
@@ -19,24 +20,20 @@ export interface LargeSidebarList {
 /** Projects of one workspace each, enough of them to run many screens past the sidebar's end. */
 export async function seedLargeSidebarList(projectCount: number): Promise<LargeSidebarList> {
   const client: SeedDaemonClient = await connectSeedClient();
-  const directories: Awaited<ReturnType<typeof createTempDirectory>>[] = [];
-  const projectIds: string[] = [];
-  const cleanup = async () => {
-    for (const projectId of projectIds) await client.removeProject(projectId);
-    await client.close();
-    for (const directory of directories) await directory.cleanup();
-  };
+  const removals: (() => Promise<unknown>)[] = [];
+  const directoryCleanups: (() => Promise<unknown>)[] = [];
+  const cleanups = () => [...removals, () => client.close(), ...directoryCleanups];
   try {
     const seeded: { projectId: string; name: string; workspaceId: string }[] = [];
     for (let index = 0; index < projectCount; index += 1) {
       const directory = await createTempDirectory(`sidebar-large-${index}-`);
-      directories.push(directory);
+      directoryCleanups.push(() => directory.cleanup());
       const { workspace, error } = await client.createWorkspace({
         source: { kind: "directory", path: directory.path },
         title: `Large list workspace ${index}`,
       });
       if (!workspace) throw new Error(error ?? "Workspace creation failed");
-      projectIds.push(workspace.projectId);
+      removals.push(() => client.removeProject(workspace.projectId));
       seeded.push({
         projectId: workspace.projectId,
         name: workspace.projectDisplayName,
@@ -50,9 +47,9 @@ export async function seedLargeSidebarList(projectCount: number): Promise<LargeS
       if (!projectKey) throw new Error(`Project ${projectId} was not listed`);
       return { projectKey, name, workspaceId };
     });
-    return { projects, cleanup };
+    return { projects, cleanup: () => runCleanups(cleanups()) };
   } catch (error) {
-    await cleanup();
+    await runCleanups(cleanups(), { error });
     throw error;
   }
 }

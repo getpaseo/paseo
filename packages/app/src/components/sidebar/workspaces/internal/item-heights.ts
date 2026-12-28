@@ -1,9 +1,10 @@
 import { useMemo } from "react";
 import { resolveLayoutValue } from "@/components/ui/control-geometry";
+import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import { sidebarMetrics } from "@/components/sidebar/sidebar-metrics";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useAppSettings } from "@/hooks/use-settings";
-import type { SectionRowVisibility, SidebarSection } from "./types";
+import type { SidebarSection } from "./types";
 
 /** How much of the list each item takes, its trailing gap included. */
 export interface SidebarItemHeights {
@@ -33,23 +34,11 @@ export function useSidebarItemHeights(): SidebarItemHeights {
   }, [compactLayout, uiBaseFontSize]);
 }
 
-function rowsHeight(rows: SectionRowVisibility | null, heights: SidebarItemHeights): number {
-  switch (rows?.kind) {
-    case "all":
-      return rows.items.length * heights.row;
-    case "truncated": {
-      const shown = rows.expanded ? rows.allItems : rows.baselineItems;
-      return shown.length * heights.row + heights.link;
-    }
-    // A folded group shows a row only while it holds the open workspace.
-    case "collapsed":
-    case undefined:
-      return 0;
-  }
-}
-
+/** The group's height while it holds no open workspace, which can pin one more row in view. */
 export function estimateGroupHeight(section: SidebarSection, heights: SidebarItemHeights): number {
+  const { items, more } = resolveSidebarGroupVisibility(section.rows, null);
   const header = section.header ? heights.groupHeader : 0;
   const createLinks = section.body.filter((block) => block.kind === "create").length;
-  return header + rowsHeight(section.rows, heights) + createLinks * heights.link + heights.groupEnd;
+  const links = createLinks + (more ? 1 : 0);
+  return header + items.length * heights.row + links * heights.link + heights.groupEnd;
 }
