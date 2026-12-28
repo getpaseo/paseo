@@ -320,8 +320,7 @@ describe("TerminalActivityTracker — OSC 7501 program status", () => {
       tracker.applyProgramStatus(record("blocked", `stuck/${i}`));
     }
     expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
-    tracker.applyProgramStatus(record("clear", "stuck/0"));
-    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
+    // Leave stuck/0 uncleared; clearing 1..256 must drop activity to null because stuck/0 was evicted.
     for (let i = 1; i < 257; i += 1) {
       tracker.applyProgramStatus(record("clear", `stuck/${i}`));
     }
