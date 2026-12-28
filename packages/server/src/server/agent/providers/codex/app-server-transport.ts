@@ -510,7 +510,11 @@ export class CodexAppServerClient {
     if (isJsonRpcNotification(raw)) {
       // Startup errors can include credentials and remote response bodies.
       // The session logs a safe summary for this method.
-      if (raw.method !== CODEX_MCP_STARTUP_STATUS_METHOD) {
+      // Realtime payloads contain ICE credentials and private live transcripts.
+      if (
+        raw.method !== CODEX_MCP_STARTUP_STATUS_METHOD &&
+        !raw.method.startsWith("thread/realtime/")
+      ) {
         this.traceRawEvent(raw);
       }
       this.notificationHandler?.(raw.method, raw.params);

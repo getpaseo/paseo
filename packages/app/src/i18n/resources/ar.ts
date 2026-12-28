@@ -2895,6 +2895,10 @@ export const ar: TranslationResources = {
     },
   },
   realtimeVoice: {
+    call: "الاتصال بالوكيل مباشرةً",
+    connecting: "جارٍ الاتصال…",
+    live: "محادثة صوتية مباشرة",
+    hangUp: "إنهاء المكالمة",
     actions: {
       mute: "كتم صوت الوقت الحقيقي",
       unmute: "إلغاء كتم صوت الوقت الحقيقي",

@@ -58,6 +58,26 @@ describe("the shared microphone", () => {
     expect(composerA.received).toEqual([{ text: "from A", autoSend: false }]);
   });
 
+  it("shares the microphone with direct calls even when the recording's composer is gone", async () => {
+    const { store, input, notices } = createDictationStoreHarness(
+      createFakeDictationDaemon({ connected: false }),
+    );
+    await store.start(input("A"));
+    expect(store.reserveMicrophoneForCall()).toBeNull();
+    expect(statusOf(store, "A")).toBe("recording");
+    await store.cancel("A");
+
+    const release = store.reserveMicrophoneForCall()!;
+    expect(store.getState().activeCaptureTargetKey).toBeNull();
+    await store.start(input("B"));
+    expect(notices).toEqual([{ kind: "microphone_busy" }]);
+    expect(statusOf(store, "B")).toBe("idle");
+    release();
+    await store.start(input("B"));
+    expect(statusOf(store, "B")).toBe("recording");
+    await store.cancel("B");
+  });
+
   it("is free again once a recording stops, is cancelled or is interrupted", async () => {
     const { store, microphone, input, record } = createDictationStoreHarness(
       createFakeDictationDaemon({ connected: false }),

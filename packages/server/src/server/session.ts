@@ -270,6 +270,7 @@ import {
 } from "./workspace-registry.js";
 import { wrapSpokenInput } from "./voice-config.js";
 import { ProjectIconReader, ProjectIconStore } from "../utils/project-custom-icon.js";
+import { HarnessVoiceSessions } from "./session/voice/harness-voice-sessions.js";
 import { VoiceSessions } from "./session/voice/index.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
 import { createWorkspaceGitObserverService } from "./session/workspace-git-observer/workspace-git-observer-service.js";
@@ -806,6 +807,7 @@ export interface SessionOptions {
     turnDetection?: Resolvable<TurnDetectionProvider | null>;
   };
   voiceBridge?: {
+    reserveHarnessVoice?: (agentId: string) => () => void;
     registerVoiceSpeakHandler?: (agentId: string, handler: VoiceSpeakHandler) => void;
     unregisterVoiceSpeakHandler?: (agentId: string) => void;
     registerVoiceCallerContext?: (agentId: string, context: VoiceCallerContext) => void;
@@ -1120,6 +1122,7 @@ export class Session {
   private readonly workspaceDirectory: WorkspaceDirectory;
   private readonly workspaceUpdates: WorkspaceUpdatesService;
   private readonly voiceSessions: VoiceSessions;
+  private readonly harnessVoice: HarnessVoiceSessions;
   private readonly checkoutSession: CheckoutSession;
   private readonly diffSession: DiffSession;
   private readonly scheduleSession: ScheduleSession;
@@ -1797,6 +1800,22 @@ export class Session {
       runForSource: (source, run) => this.delivery.forSource(source, run),
       emit: (message) => this.emit(message),
       logger: this.sessionLogger,
+    });
+
+    this.harnessVoice = new HarnessVoiceSessions(this.delivery, {
+      reserve: (agentId) => voiceBridge?.reserveHarnessVoice?.(agentId),
+      reportStopError: (err) => this.sessionLogger.warn({ err }, "Failed to stop harness voice"),
+      reply: (message) => this.emit(message),
+      start: async (agentId, input, signal) => {
+        await ensureAgentLoaded(agentId, {
+          agentManager,
+          agentStorage,
+          logger: this.sessionLogger,
+          caller: this.currentCaller(),
+          purpose: "interactive",
+        });
+        return agentManager.startHarnessVoice(agentId, input, signal);
+      },
     });
 
     this.voiceSessions = new VoiceSessions(
@@ -4090,6 +4109,9 @@ export class Session {
 
   private dispatchVoiceAndControlMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
+      case "voice.harness.start.request":
+      case "voice.harness.stop.request":
+        return this.harnessVoice.handleMessage(msg);
       case "voice_audio_chunk":
       case "abort_request":
       case "audio_played":

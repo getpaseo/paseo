@@ -10,7 +10,17 @@ category: Features
 
 Paseo includes built-in voice support for dictating prompts into the composer and holding hands-free voice mode conversations with your coding environment.
 
-Voice is local-first. You can run speech recognition and synthesis completely on your own machine with local ONNX models, or configure OpenAI (or any OpenAI-compatible endpoint) per site. For voice mode reasoning and orchestration, Paseo reuses any agent provider already installed and authenticated on your host.
+Paseo’s dictation and voice mode are local-first. You can run speech recognition and synthesis completely on your own machine with local ONNX models, or configure OpenAI (or any OpenAI-compatible endpoint) per site. For voice mode reasoning and orchestration, Paseo reuses any agent provider already installed and authenticated on your host.
+
+## Call Codex or Oh My Pi directly
+
+Open an existing Codex or Oh My Pi chat and select the **phone** icon in the composer. Allow microphone access. The harness uses its own realtime service, account and conversation context. You can leave Paseo’s voice mode disabled.
+
+Use **Mute** to silence your microphone. **End call** closes the voice channel and lets coding work continue. The call also ends when you disconnect from the host. Reconnect and start a new call to resume speaking.
+
+The app and host both need direct call support. Use a Codex CLI with WebRTC support in `thread/realtime/start` or an Oh My Pi CLI with `live_connect`, and sign in to a voice-enabled account on the host. On mobile you need an app build that includes WebRTC. In a browser, use HTTPS or localhost for microphone access.
+
+Your device sends audio directly to the harness’s realtime service over WebRTC. The Paseo connection carries call setup, control messages and captions. You can use a remote Paseo host through a relay. Your device must be able to reach the realtime service directly.
 
 ## How voice works
 

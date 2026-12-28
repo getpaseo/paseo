@@ -33,6 +33,12 @@ Never refuse an agent because its provider cannot take the tool policy. `AgentMa
 - A draft metadata lookup must not create a provider session. It shows up as an empty session in import history.
 - A catalog failure never erases or replaces the user's saved provider or model.
 
+## Harness-managed voice
+
+Hang up the call independently of the coding turn. A client can disconnect before the offer is answered, so bind the stop operation before sending the offer. Codex acknowledges the request and returns SDP separately. Oh My Pi returns both in `live_connect`.
+
+The [ACP live voice proposal](https://github.com/agentclientprotocol/agent-client-protocol/pull/2995) defers WebRTC. Its message IDs and transcript updates can share the call lifecycle. A harness-local WebSocket may be unreachable from a remote client, so a streaming audio adapter needs a reachable endpoint or a daemon relay.
+
 ## Processes
 
 Record every helper process that can outlive a session in the managed-process registry, as soon as you spawn it. Cleanup starts from those records. Never sweep by process name.
