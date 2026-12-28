@@ -2,6 +2,7 @@ import { FETCH_TIMEOUT_MS, getBlockingColdCache, type WebsiteCacheContext } from
 import {
   fetchNightlyRecordForVersion,
   isNightlyRelease,
+  type NightlyRecord,
   type NightlyRelease,
   selectNightlyRelease,
 } from "./nightly-release";
@@ -122,7 +123,7 @@ async function fetchNightlyRecordOrNull(
   version: string,
   fetchGitHub: typeof fetch,
   signal: AbortSignal,
-): Promise<NightlyRelease | null> {
+): Promise<NightlyRecord | null> {
   try {
     return await fetchNightlyRecordForVersion(version, fetchGitHub, signal);
   } catch (error) {
@@ -145,7 +146,7 @@ async function fetchReleaseChannels(fetchGitHub: typeof fetch): Promise<ReleaseC
       release.tag_name === `v${baseNightly.newest}` &&
       release.assets.some((asset) => asset.name === "nightly.json"),
   );
-  let record: NightlyRelease | null = null;
+  let record: NightlyRecord | null = null;
   if (hasRecord) {
     record = await fetchNightlyRecordOrNull(baseNightly.newest, fetchGitHub, signal);
   }

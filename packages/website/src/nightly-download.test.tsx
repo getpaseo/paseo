@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { NativeDesktopSection, NightlyDownloadContent } from "~/components/download-sections";
 import { testFlightBetaUrl, thanksPageHref } from "~/downloads";
 import { LocaleProvider } from "~/i18n";
-import { parseNightlyRecord, type NightlyRelease } from "~/nightly-release";
+import { type NightlyRecord, type NightlyRelease, parseNightlyRecord } from "~/nightly-release";
 
 async function renderOnPage(element: ReactElement, path = "/download") {
   const rootRoute = createRootRoute();
@@ -59,6 +59,10 @@ const IOS_ONLY_NIGHTLY: NightlyRelease = {
   android: null,
 };
 
+function fullNightlyWith(record: NightlyRecord): NightlyRelease {
+  return { ...FULL_NIGHTLY, ...record };
+}
+
 describe("NightlyDownloadContent mobile card", () => {
   it("renders Android APK and iOS TestFlight when both mobile Nightlies have published", async () => {
     const html = await renderOnPage(<NightlyDownloadContent nightly={FULL_NIGHTLY} />);
@@ -87,7 +91,7 @@ describe("NightlyDownloadContent mobile card", () => {
   });
 
   it("treats pendingPlatforms.ios as unavailable while showing published Android APK", async () => {
-    const nightly = parseNightlyRecord({
+    const record = parseNightlyRecord({
       schemaVersion: 1,
       nightlies: [
         {
@@ -110,9 +114,9 @@ describe("NightlyDownloadContent mobile card", () => {
         },
       ],
     });
-    expect(nightly).not.toBeNull();
+    expect(record).not.toBeNull();
 
-    const html = await renderOnPage(<NightlyDownloadContent nightly={nightly!} />);
+    const html = await renderOnPage(<NightlyDownloadContent nightly={fullNightlyWith(record!)} />);
 
     expect(html).toContain(">APK<");
     expect(html).not.toContain(`href="${testFlightBetaUrl}"`);
@@ -142,23 +146,34 @@ describe("NightlyDownloadContent mobile card", () => {
   });
 });
 
+/** The text a reader sees, without the versions that also appear inside link addresses. */
+function visibleText(html: string) {
+  return html.replaceAll(/<[^>]*>/g, " ");
+}
+
+function thanksLinkTo(file: string) {
+  const url = `https://github.com/getpaseo/paseo/releases/download/${file}`;
+  return `href="${thanksPageHref(url, "en").replaceAll("&", "&amp;")}"`;
+}
+
 describe("NativeDesktopSection", () => {
   it("links each platform to its own native build", async () => {
     const html = await renderOnPage(<NativeDesktopSection nightly={OLDER_NATIVE_LINUX_NIGHTLY} />);
 
     expect(html).toContain("Native Desktop (Experimental)");
-    expect(html).toContain("v0.21.5-nightly.20261215.1");
-    expect(html).toContain("v0.21.5-nightly.20261214.1");
-    for (const file of [
-      "v0.21.5-nightly.20261215.1/Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-0.21.5-nightly.20261215.1.dmg",
-      "v0.21.5-nightly.20261214.1/Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-0.21.5-nightly.20261214.1.tar.gz",
-    ]) {
-      const href = thanksPageHref(
-        `https://github.com/getpaseo/paseo/releases/download/${file}`,
-        "en",
-      );
-      expect(html).toContain(`href="${href.replaceAll("&", "&amp;")}"`);
-    }
+    const [, macRow, linuxRow] = html.split(/>(?:macOS|Linux)</);
+    expect(visibleText(macRow)).toContain("v0.21.5-nightly.20261215.1");
+    expect(macRow).toContain(
+      thanksLinkTo(
+        "v0.21.5-nightly.20261215.1/Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-0.21.5-nightly.20261215.1.dmg",
+      ),
+    );
+    expect(visibleText(linuxRow)).toContain("v0.21.5-nightly.20261214.1");
+    expect(linuxRow).toContain(
+      thanksLinkTo(
+        "v0.21.5-nightly.20261214.1/Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-0.21.5-nightly.20261214.1.tar.gz",
+      ),
+    );
   });
 
   it("leaves out a platform with no native build, and the section when there are none", async () => {

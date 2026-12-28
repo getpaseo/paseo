@@ -15,13 +15,17 @@ function nativeDesktop(page: Page) {
   };
 }
 
-for (const { channel, path } of [
-  { channel: "Stable", path: "/download" },
-  { channel: "Nightly", path: "/download?channel=nightly" },
+for (const { channel, path, nightlyIsCurrent } of [
+  { channel: "Stable", path: "/download", nightlyIsCurrent: 0 },
+  { channel: "Nightly", path: "/download?channel=nightly", nightlyIsCurrent: 1 },
 ]) {
   test(`the ${channel} page opens the native desktop downloads on request`, async ({ page }) => {
     await page.goto(path);
     await waitForHydration(page);
+    // A page without a Nightly falls back to Stable, so confirm which channel this is.
+    await expect(page.locator('a[aria-current="page"]', { hasText: /^Nightly$/ })).toHaveCount(
+      nightlyIsCurrent,
+    );
     const native = nativeDesktop(page);
     await expect(native.header).toBeVisible();
     await expect(native.mac).toBeHidden();

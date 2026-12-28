@@ -203,7 +203,7 @@ describe("selectNightlyRelease", () => {
 });
 
 describe("parseNightlyRecord", () => {
-  it("treats pendingPlatforms.ios as unavailable while keeping published platforms available", () => {
+  it("treats pendingPlatforms.ios as unavailable while keeping published npm available", () => {
     const release = parseNightlyRecord({
       schemaVersion: 1,
       nightlies: [
@@ -220,62 +220,30 @@ describe("parseNightlyRecord", () => {
       ],
     });
 
+    expect(release).toEqual({ npm: "0.21.5-nightly.20261215.1", ios: null });
+  });
+
+  it("finds the newest Nightly that published each of npm and iOS", () => {
+    const release = parseNightlyRecord({
+      schemaVersion: 1,
+      nightlies: [
+        nightly("0.21.5-nightly.20261216.1", ["macos"]),
+        nightly("0.21.5-nightly.20261215.1", ["npm"]),
+        nightly("0.21.5-nightly.20261214.1", ["npm", "ios"]),
+      ],
+    });
+
     expect(release).toEqual({
-      newest: "0.21.5-nightly.20261215.1",
-      macos: "0.21.5-nightly.20261215.1",
-      windows: "0.21.5-nightly.20261215.1",
-      linux: "0.21.5-nightly.20261215.1",
       npm: "0.21.5-nightly.20261215.1",
-      android: "0.21.5-nightly.20261215.1",
-      ios: null,
-      gpuiMacos: null,
-      gpuiLinux: null,
+      ios: "0.21.5-nightly.20261214.1",
     });
-    expect(nightlyDownloadUrls(release!).androidApk).toBe(
-      "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261215.1/Paseo-0.21.5-nightly.20261215.1-android.apk",
-    );
   });
 
-  it("handles mobile-only Nightly availability for either Android or iOS", () => {
-    const androidOnly = parseNightlyRecord({
-      schemaVersion: 1,
-      nightlies: [nightly("0.21.5-nightly.20261215.1", ["android"])],
-    });
-    expect(androidOnly).toEqual({
-      newest: "0.21.5-nightly.20261215.1",
-      macos: null,
-      windows: null,
-      linux: null,
+  it("offers neither before the first one publishes, and nothing when the record is unreadable", () => {
+    expect(parseNightlyRecord({ schemaVersion: 1, nightlies: [] })).toEqual({
       npm: null,
-      android: "0.21.5-nightly.20261215.1",
       ios: null,
-      gpuiMacos: null,
-      gpuiLinux: null,
     });
-
-    const iosOnly = parseNightlyRecord({
-      schemaVersion: 1,
-      nightlies: [nightly("0.21.5-nightly.20261215.1", ["ios"])],
-    });
-    expect(iosOnly).toEqual({
-      newest: "0.21.5-nightly.20261215.1",
-      macos: null,
-      windows: null,
-      linux: null,
-      npm: null,
-      android: null,
-      ios: "0.21.5-nightly.20261215.1",
-      gpuiMacos: null,
-      gpuiLinux: null,
-    });
-    expect(nightlyDownloadUrls(iosOnly!).androidApk).toBeNull();
-  });
-
-  it("has no Nightly before the first one publishes or when the record is unreadable", () => {
-    expect(parseNightlyRecord({ schemaVersion: 1, nightlies: [] })).toBeNull();
-    expect(
-      parseNightlyRecord({ nightlies: [nightly("0.21.4-nightly.20261215.1", [])] }),
-    ).toBeNull();
     expect(parseNightlyRecord("not json")).toBeNull();
     expect(
       isNightlyRelease({

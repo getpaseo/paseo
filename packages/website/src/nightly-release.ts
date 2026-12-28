@@ -40,8 +40,16 @@ export interface NightlyRelease {
   windowsArm64Asset?: string | null;
 }
 
-const PLATFORMS = ["macos", "windows", "linux", "npm", "android", "ios"] as const;
-const GPUI_PLATFORMS = ["gpuiMacos", "gpuiLinux"] as const;
+const PLATFORMS = [
+  "macos",
+  "windows",
+  "linux",
+  "npm",
+  "android",
+  "ios",
+  "gpuiMacos",
+  "gpuiLinux",
+] as const;
 
 // Must match gpuiNightlyAssetNames in scripts/nightly-release.mjs.
 const gpuiMacosAsset = (version: string) =>
@@ -61,30 +69,19 @@ function stripLeadingV(tag: string): string {
   return tag.replace(/^v/, "");
 }
 
-/** Reads nightly.json, whose entries are newest first. Null when nothing has published. */
-export function parseNightlyRecord(record: unknown): NightlyRelease | null {
+/** What only nightly.json knows. Every other platform is read from the release's own files. */
+export type NightlyRecord = Pick<NightlyRelease, "npm" | "ios">;
+
+/** Reads nightly.json, whose entries are newest first. Null when it is unreadable. */
+export function parseNightlyRecord(record: unknown): NightlyRecord | null {
   if (!isRecord(record) || !Array.isArray(record.nightlies)) return null;
   const nightlies = record.nightlies.filter(
     (entry): entry is { version: string; platforms: Record<string, unknown> } =>
       isRecord(entry) && isVersion(entry.version) && isRecord(entry.platforms),
   );
-  const newest = nightlies.find((entry) =>
-    PLATFORMS.some((platform) => entry.platforms[platform] !== undefined),
-  );
-  if (!newest) return null;
-  const headOf = (platform: string) =>
+  const headOf = (platform: keyof NightlyRecord) =>
     nightlies.find((entry) => entry.platforms[platform] !== undefined)?.version ?? null;
-  return {
-    newest: newest.version,
-    macos: headOf("macos"),
-    windows: headOf("windows"),
-    linux: headOf("linux"),
-    npm: headOf("npm"),
-    android: headOf("android"),
-    ios: headOf("ios"),
-    gpuiMacos: headOf("gpui-macos"),
-    gpuiLinux: headOf("gpui-linux"),
-  };
+  return { npm: headOf("npm"), ios: headOf("ios") };
 }
 
 function isOptionalWindowsAsset(value: unknown, version: string | null): boolean {
@@ -96,9 +93,7 @@ function isOptionalWindowsAsset(value: unknown, version: string | null): boolean
 
 function hasValidNightlyVersions(record: Record<string, unknown>): boolean {
   if (!isVersion(record.newest)) return false;
-  return [...PLATFORMS, ...GPUI_PLATFORMS].every(
-    (platform) => record[platform] === null || isVersion(record[platform]),
-  );
+  return PLATFORMS.every((platform) => record[platform] === null || isVersion(record[platform]));
 }
 
 function hasValidWindowsAssets(
@@ -162,13 +157,13 @@ function findNightlyWindowsRelease(
 }
 
 /**
- * Resolves Nightly desktop and Android availability directly from published
+ * Resolves Nightly desktop, native desktop and Android availability directly from published
  * per-Nightly GitHub prereleases (`v<version>`), enriched with `npm` and `ios`
  * availability from `nightly.json` when available.
  */
 export function selectNightlyRelease(
   releases: NightlyGitHubRelease[],
-  record: NightlyRelease | null = null,
+  record: NightlyRecord | null = null,
 ): NightlyRelease | null {
   const candidates = publishedNightlies(releases);
   if (candidates.length === 0) return null;
@@ -216,7 +211,7 @@ export async function fetchNightlyRecordForVersion(
   version: string,
   fetchGitHub: typeof fetch,
   signal: AbortSignal,
-): Promise<NightlyRelease | null> {
+): Promise<NightlyRecord | null> {
   const url = `${GITHUB_RELEASES_BASE}/download/v${version}/nightly.json`;
   const response = await fetchGitHub(url, {
     headers: { "User-Agent": "paseo-website" },
