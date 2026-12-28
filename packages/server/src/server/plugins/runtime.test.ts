@@ -181,7 +181,7 @@ function createTrackedSessionHost() {
     },
     host: {
       describeHost: () => ({ id: "plugin-test", label: "plugin-test" }),
-      sendPluginNotification: () => ({ status: "delivered" as const }),
+      sendPluginNotification: async () => ({ status: "delivered" as const }),
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         active.add(socket);

@@ -20,6 +20,7 @@ import {
   useRef,
   useCallback,
   useEffect,
+  useInsertionEffect,
   useLayoutEffect,
   useImperativeHandle,
   useMemo,
@@ -72,7 +73,7 @@ import { collectImageFiles, filesToImageAttachments } from "@/utils/image-attach
 import { isRasterImageFile } from "@/attachments/file-types";
 import type { ComposerAttachment } from "@/attachments/types";
 import type { ImageAttachment, MessagePayload, TextReplacement } from "@/composer/types";
-import { focusWithRetries } from "@/utils/web-focus";
+import { MessageInputAutoFocus } from "./auto-focus";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
 import {
@@ -586,36 +587,6 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
       onPasteImages,
     ],
   );
-}
-
-function useAutoFocusOnWebEffect(
-  textInputRef: React.MutableRefObject<PromptEditorHandle | null>,
-  autoFocus: boolean,
-  autoFocusKey: string | undefined,
-): void {
-  useEffect(() => {
-    if (!isWeb || !autoFocus) return;
-    return focusWithRetries({
-      focus: () => textInputRef.current?.focus(),
-      isFocused: () => textInputRef.current?.isFocused() ?? false,
-      deferInitialAttempt: true,
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoFocus, autoFocusKey]);
-}
-
-function MessageInputAutoFocus({
-  enabled,
-  autoFocusKey,
-  textInputRef,
-}: {
-  enabled: boolean;
-  autoFocusKey: string | undefined;
-  textInputRef: React.MutableRefObject<PromptEditorHandle | null>;
-}) {
-  const { isPaneFocused } = useComposerKeyboardScope();
-  useAutoFocusOnWebEffect(textInputRef, enabled && isPaneFocused, autoFocusKey);
-  return null;
 }
 
 function MessageInputOverlay({
@@ -1352,30 +1323,21 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const discGlyphSize = TOOLBAR_DISC_GLYPH_SIZES[controlSizing];
     const toast = useToast();
     const voice = useVoiceOptional();
-    const voiceMuteToggleKeys = useShortcutKeys("paseo/message-input.voice-mute-toggle");
-    const dictationToggleKeys = useShortcutKeys("paseo/message-input.dictation-toggle");
-    const focusInputKeys = useShortcutKeys("paseo/message-input.focus");
+    const voiceMuteToggleKeys = useShortcutKeys("paseo.message-input.voice-mute-toggle");
+    const dictationToggleKeys = useShortcutKeys("paseo.message-input.dictation-toggle");
+    const focusInputKeys = useShortcutKeys("paseo.message-input.focus");
     const layoutDeferral = useLayoutCommitDeferral();
     const [isInputFocused, setSessionInputFocused] = useKeyedState(editingSession, false);
     useKeyboardFocusSurface("message-input", isInputFocused && isPaneFocused);
+    const appliedTextReplacementKeyRef = useRef(textReplacement.key);
     // Web text is DOM-owned between deferred draft publications. The action button only needs
     // this boundary, so publish empty/non-empty transitions without rerendering for every key.
-    const initialHasLiveText = value.trim().length > 0;
-    const [liveTextPresence, setLiveTextPresence] = useState(() => ({
-      replacementKey: textReplacement.key,
-      hasLiveText: initialHasLiveText,
-    }));
-    const replacementHasLiveText = textReplacement.text.trim().length > 0;
-    if (liveTextPresence.replacementKey !== textReplacement.key) {
-      setLiveTextPresence({
-        replacementKey: textReplacement.key,
-        hasLiveText: replacementHasLiveText,
-      });
-    }
-    const hasLiveText =
-      liveTextPresence.replacementKey === textReplacement.key
-        ? liveTextPresence.hasLiveText
-        : replacementHasLiveText;
+    const initialHasLiveText =
+      (appliedTextReplacementKeyRef.current === textReplacement.key
+        ? value
+        : textReplacement.text
+      ).trim().length > 0;
+    const [hasLiveText, setHasLiveText] = useKeyedState(textReplacement.key, initialHasLiveText);
     const hasLiveTextRef = useRef(hasLiveText);
     hasLiveTextRef.current = hasLiveText;
     const rootRef = useRef<View | null>(null);
@@ -1387,22 +1349,25 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const selectionRef = useRef({ start: value.length, end: value.length });
     const paneFocusedRef = useRef(isPaneFocused);
     paneFocusedRef.current = isPaneFocused;
-    const appliedTextReplacementKeyRef = useRef(textReplacement.key);
-    const [promptResetKey, setPromptResetKey] = useState(textReplacement.key);
-    const nextPromptResetKey = resolvePromptResetKey(promptResetKey, textReplacement);
-    if (nextPromptResetKey !== promptResetKey) setPromptResetKey(nextPromptResetKey);
+    const committedPromptResetKeyRef = useRef(textReplacement.key);
+    const promptResetKey = resolvePromptResetKey(
+      committedPromptResetKeyRef.current,
+      textReplacement,
+    );
+    useInsertionEffect(() => {
+      committedPromptResetKeyRef.current = promptResetKey;
+    });
     // Counted per loaded text; the editor reports again for the next one.
     const [renderedLines, setRenderedLines] = useKeyedState(promptResetKey, 1);
-    const updateLiveTextPresence = useCallback((text: string) => {
-      const nextHasLiveText = text.trim().length > 0;
-      if (hasLiveTextRef.current === nextHasLiveText) return;
-      hasLiveTextRef.current = nextHasLiveText;
-      setLiveTextPresence((current) =>
-        current.hasLiveText === nextHasLiveText
-          ? current
-          : { replacementKey: current.replacementKey, hasLiveText: nextHasLiveText },
-      );
-    }, []);
+    const updateLiveTextPresence = useCallback(
+      (text: string) => {
+        const nextHasLiveText = text.trim().length > 0;
+        if (hasLiveTextRef.current === nextHasLiveText) return;
+        hasLiveTextRef.current = nextHasLiveText;
+        setHasLiveText(nextHasLiveText);
+      },
+      [setHasLiveText],
+    );
 
     const readInputSnapshot = useCallback(
       () =>
@@ -2157,7 +2122,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                     appliedTextReplacementKeyRef.current,
                   )
             }
-            resetKey={nextPromptResetKey}
+            resetKey={promptResetKey}
             documentKey={textReplacement.documentKey}
             editorRef={textInputRef}
             monospace={mode.isMonospace}
@@ -2197,7 +2162,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [
         readOnly,
         textReplacement,
-        nextPromptResetKey,
+        promptResetKey,
         mode.isMonospace,
         maxInputHeight,
         readOnlyTextStyle,

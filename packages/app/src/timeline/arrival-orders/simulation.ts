@@ -7,6 +7,8 @@ import type { RecordedDaemon, RecordedEvent } from "./daemon";
 export interface Conditions {
   /** The most rows one page carries. The app asks for 40; a smaller number makes a long absence. */
   pageLimit: number;
+  /** A page reaches back to the start of its first turn. A host with a page budget can cut it. */
+  keepsWholeTurns: boolean;
   /** Other chats share the subscribe request, so rows can pass between the check and its answer. */
   subscribesWithOtherChats: boolean;
   /** Rows stored after a page was read can reach the app before that page. */
@@ -16,14 +18,18 @@ export interface Conditions {
    * "behind" (#14969). The client drops what it was sent, so older daemons lose it.
    */
   answersBehindOnceSent: boolean;
+  /** Live rows say which stored row they change (`seqStart`). An older daemon leaves it out. */
+  namesLiveRows: boolean;
 }
 
 /** A current daemon, one chat, and pages as large as the app asks for. */
 export const BASE_CONDITIONS: Conditions = {
   pageLimit: TIMELINE_FETCH_PAGE_SIZE,
+  keepsWholeTurns: true,
   subscribesWithOtherChats: false,
   rowsOvertakePages: false,
   answersBehindOnceSent: true,
+  namesLiveRows: true,
 };
 
 export interface SavedCopy {
@@ -55,6 +61,8 @@ export interface Outcome {
   steps: string[];
   held: HeldChat;
   saved: CachedTimeline | null;
+  /** A page took loaded rows off the screen although it brought none the app had not received. */
+  droppedRowsForNothing: boolean;
   /** Rows passed between the daemon's check and its answer, and it still said "current". */
   calledCurrentPastNewRows: boolean;
 }
@@ -203,6 +211,7 @@ class Run {
       steps: this.steps,
       held: this.app.held(),
       saved: this.app.saved(),
+      droppedRowsForNothing: this.app.droppedRowsForNothing,
       calledCurrentPastNewRows: this.calledCurrentPastNewRows,
     };
   }
@@ -243,7 +252,7 @@ class Run {
   }
 
   private deliver({ event, live }: RecordedEvent): void {
-    this.app.receive(live);
+    this.app.receive(this.conditions.namesLiveRows ? live : { ...live, seqStart: undefined });
     if (event.kind !== "row") this.app.receiveAgent(this.daemon.agentAfter(this.eventCount));
     if (this.batching === "one by one") this.app.applyQueuedRows();
   }
@@ -269,7 +278,8 @@ class Run {
     const request = this.app.pageRequest;
     if (!request) throw new Error("The app has not asked for a page");
     this.reportMissed();
-    return this.daemon.page(request.plan, this.eventCount, this.conditions.pageLimit);
+    const { pageLimit, keepsWholeTurns } = this.conditions;
+    return this.daemon.page(request.plan, this.eventCount, pageLimit, keepsWholeTurns);
   }
 
   private deliverPage(): void {

@@ -32,8 +32,8 @@ for (const exchange of exchanges) {
     // Holds the simulation itself to rows written by hand.
     it("reads as written when nothing interleaves", async () => {
       const written = describeRows(exchange.expected);
-      const stored = { rows: [], olderBefore: null, synced: true };
-      expect(describeRows(expectedRows(stored, daemon.finishedRows()))).toBe(written);
+      const stored = { rows: [], olderBefore: null, loadedEnd: null };
+      expect(describeRows(expectedRows(stored, daemon.finished().rows))).toBe(written);
       for (const device of devices) {
         for (const eventCount of [exchange.events.length, 0]) {
           const { held } = await openAfter(daemon, eventCount, device);
@@ -62,12 +62,29 @@ for (const exchange of exchanges) {
 describe("a chat that ends wrong", () => {
   const exchange = exchanges.find(({ name }) => name.startsWith("two replies around a tool call"))!;
   const daemon = new RecordedDaemon(exchange);
-  const finished = daemon.finishedRows();
+  const finished = daemon.finished();
 
   it("is one that shows its rows and saved none", async () => {
     const outcome = await openAfter(daemon, exchange.events.length, "browser");
     expect(await judge(outcome, finished)).toBeNull();
     expect(await judge({ ...outcome, saved: null }, finished)).not.toBeNull();
+  });
+
+  it.each([
+    { says: "less than it shows", rows: -1, onlyMissesRows: true },
+    { says: "more than the daemon has", rows: 1, onlyMissesRows: false },
+  ])("is one that says it loaded $says", async ({ rows, onlyMissesRows }) => {
+    const outcome = await openAfter(daemon, exchange.events.length, "browser");
+    const end = { ...finished.end, seq: finished.end.seq + rows };
+
+    const shown = await judge({ ...outcome, held: { ...outcome.held, loadedEnd: end } }, finished);
+    const range = { ...outcome.saved!.range!, endSeq: end.seq };
+    const saved = await judge({ ...outcome, saved: { ...outcome.saved!, range } }, finished);
+
+    expect(shown?.onlyMissesRows).toBe(onlyMissesRows);
+    expect(outcome.saved!.range!.endSeq).toBe(finished.end.seq);
+    // Without the row it ends at, the saved copy is one that can only be shown.
+    expect(saved).toBeNull();
   });
 
   // What an older daemon may cost: rows, the end of a reply, the end of a tool call. No more.

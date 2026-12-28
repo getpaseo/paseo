@@ -150,8 +150,8 @@ describe("GPUI keyboard shortcuts", () => {
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("2", "Digit2", { metaKey: true }), "down");
 
     expect(shortcuts.ranIds()).toEqual([
-      "paseo/command-center.toggle",
-      "paseo/workspace.navigate.index",
+      "paseo.command-center.toggle",
+      "paseo.workspace.navigate.index",
     ]);
     shortcuts.dispose();
   });
@@ -174,8 +174,8 @@ describe("GPUI keyboard shortcuts", () => {
       }
 
       expect(shortcuts.ranIds()).toEqual([
-        "paseo/workspace.pane.close",
-        "paseo/workspace.pane.close",
+        "paseo.workspace.pane.close",
+        "paseo.workspace.pane.close",
       ]);
     } finally {
       shortcuts.dispose();
@@ -188,7 +188,7 @@ describe("GPUI keyboard shortcuts", () => {
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("k", "KeyK", { metaKey: true }), "down");
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("k", "KeyK", { ctrlKey: true }), "down");
 
-    expect(shortcuts.ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(shortcuts.ranIds()).toEqual(["paseo.command-center.toggle"]);
     shortcuts.dispose();
   });
 
@@ -239,7 +239,7 @@ describe("GPUI keyboard shortcuts", () => {
     expect(view.names()).toContain("Ctrl+KeyJ");
     expect(view.names()).not.toContain("Ctrl+KeyK");
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("j", "KeyJ", { ctrlKey: true }), "down");
-    expect(shortcuts.ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(shortcuts.ranIds()).toEqual(["paseo.command-center.toggle"]);
   });
 
   it("stops claiming the silent terminal Backquote aliases when New terminal is overridden", () => {
@@ -262,16 +262,16 @@ describe("GPUI keyboard shortcuts", () => {
   it("claims a scoped shortcut for a subscribed view only while its scope is visible", () => {
     const shortcuts = attachGpuiShortcuts(false);
     onTestFinished(shortcuts.dispose);
-    shortcuts.bindInScope("inbox/list", "Alt+J");
+    shortcuts.bindInScope("inbox.list", "Alt+J");
     const view = watchClaims();
     onTestFinished(view.unsubscribe);
     expect(view.names()).not.toContain("Alt+KeyJ");
 
-    const list = shortcuts.scopes.activate("inbox/list");
+    const list = shortcuts.scopes.activate("inbox.list");
     onTestFinished(list.release);
     expect(view.names()).toContain("Alt+KeyJ");
 
-    const dialog = shortcuts.scopes.activate("inbox/dialog", { covers: true });
+    const dialog = shortcuts.scopes.activate("inbox.dialog", { covers: true });
     onTestFinished(dialog.release);
     expect(view.names()).not.toContain("Alt+KeyJ");
 
@@ -324,5 +324,96 @@ describe("GPUI keyboard shortcuts", () => {
     expect(committed).toEqual(["b"]);
     expect(session.getSnapshot().phase).toBe("idle");
     detach();
+  });
+
+  it("derives Tab and Shift+Tab suppression from overlay keys and unmodified claims only", () => {
+    const states: Array<{ tab: boolean; shiftTab: boolean }> = [];
+    const unsubscribe = gpuiHardware.subscribeHardwareKeyboardTabSuppression((next) => {
+      states.push(next);
+    });
+    onTestFinished(unsubscribe);
+    onTestFinished(() => {
+      gpuiHardware.setHardwareKeyboardOverlayKeys([]);
+      gpuiHardware.setHardwareKeyboardClaimedShortcuts([]);
+    });
+
+    expect(states).toEqual([{ tab: false, shiftTab: false }]);
+
+    // Cmd+K root overlay claims Tab; switching to a sublist drops it.
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Escape", "Enter", "ArrowUp", "ArrowDown", "Tab"]);
+    expect(states.at(-1)).toEqual({ tab: true, shiftTab: false });
+
+    // Duplicate effective state must not notify again.
+    const countAfterTab = states.length;
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Tab"]);
+    expect(states).toHaveLength(countAfterTab);
+
+    // Overlay Shift+Tab suppresses Shift+Tab only.
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Shift+Tab"]);
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: true });
+
+    // Modified Tab shortcuts (Ctrl+Tab, Ctrl+Shift+Tab, Cmd+Tab, Alt+Tab, Alt+Shift+Tab)
+    // must never suppress plain Tab or Shift+Tab navigation.
+    gpuiHardware.setHardwareKeyboardOverlayKeys([]);
+    gpuiHardware.setHardwareKeyboardClaimedShortcuts([
+      { code: "Tab", shift: false, alt: false, ctrl: true },
+      { code: "Tab", shift: true, alt: false, ctrl: true },
+      { code: "Tab", shift: false, alt: false, meta: true },
+      { code: "Tab", shift: false, alt: true },
+      { code: "Tab", shift: true, alt: true },
+    ]);
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: false });
+
+    // Unmodified Shift+Tab claim (composer mode cycling) suppresses Shift+Tab only.
+    gpuiHardware.setHardwareKeyboardClaimedShortcuts([{ code: "Tab", shift: true, alt: false }]);
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: true });
+
+    // Combining Command Center Tab overlay + composer Shift+Tab suppresses both.
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Escape", "Tab"]);
+    expect(states.at(-1)).toEqual({ tab: true, shiftTab: true });
+
+    // Unmodified Tab claim alone suppresses Tab only.
+    gpuiHardware.setHardwareKeyboardOverlayKeys([]);
+    gpuiHardware.setHardwareKeyboardClaimedShortcuts([{ code: "Tab", shift: false, alt: false }]);
+    expect(states.at(-1)).toEqual({ tab: true, shiftTab: false });
+
+    // Unsubscribe stops further deliveries.
+    const countBeforeUnsub = states.length;
+    unsubscribe();
+    gpuiHardware.setHardwareKeyboardOverlayKeys([]);
+    gpuiHardware.setHardwareKeyboardClaimedShortcuts([]);
+    expect(states).toHaveLength(countBeforeUnsub);
+  });
+
+  it("suppresses Shift+Tab while the composer holds focus and Tab while an overlay owns it", () => {
+    const states: Array<{ tab: boolean; shiftTab: boolean }> = [];
+    const unsubscribe = gpuiHardware.subscribeHardwareKeyboardTabSuppression((next) => {
+      states.push(next);
+    });
+    onTestFinished(unsubscribe);
+
+    const shortcuts = attachGpuiShortcuts(true);
+    onTestFinished(shortcuts.dispose);
+
+    // Register a composer Shift+Tab binding (matching core-actions).
+    shortcuts.bindInScope("message-input", "Shift+Tab");
+    const releaseComposer = focusSurfaces.declare("message-input");
+    onTestFinished(releaseComposer);
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: true });
+
+    const releaseOverlay = overlays.register({
+      manageFocus: true,
+      getLayer: () => 10,
+      getKeys: () => ["Escape", "Tab"],
+      onKeyDown: () => false,
+    });
+    onTestFinished(releaseOverlay);
+    expect(states.at(-1)).toEqual({ tab: true, shiftTab: true });
+
+    releaseOverlay();
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: true });
+
+    releaseComposer();
+    expect(states.at(-1)).toEqual({ tab: false, shiftTab: false });
   });
 });

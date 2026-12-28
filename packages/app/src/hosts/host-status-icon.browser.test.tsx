@@ -5,6 +5,8 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { ALL_HOSTS_OPTION_ID } from "@/components/hosts/host-picker";
 import { HostFilter } from "@/components/hosts/host-filter";
+import { HOST_ICONS } from "@/hosts/appearance";
+import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -119,5 +121,49 @@ describe("HostStatusIcon", () => {
     const allTrigger = allHostsContainer.querySelector('[data-testid="test-host-filter-all"]');
     expect(allTrigger).not.toBeNull();
     expect(allTrigger!.querySelector('[data-testid="host-status-icon"]')).toBeNull();
+  });
+
+  it("passes the resolved density size to the Lucide glyph instead of clearing it to undefined", () => {
+    const container = mount(
+      <HostStatusIcon serverId="srv_density" size="md" density backdrop="surfaceSidebar" />,
+    );
+
+    const root = container.querySelector('[data-testid="host-status-icon"]');
+    const glyph = root?.querySelector("[data-icon]");
+
+    expect(root).not.toBeNull();
+    expect(glyph).not.toBeNull();
+    expect(getComputedStyle(root!).width).toBe("16px");
+    expect(getComputedStyle(root!).height).toBe("16px");
+    expect(glyph!.getAttribute("size")).toBe("16");
+  });
+});
+
+describe("HostIconGlyph", () => {
+  it("preserves densitySize across all icon variants instead of overwriting uniProps.size", () => {
+    expect(HOST_ICONS.length).toBeGreaterThan(0);
+    for (const icon of HOST_ICONS) {
+      const mdContainer = mount(<HostIconGlyph icon={icon} densitySize="md" />);
+      const mdGlyph = mdContainer.querySelector("[data-icon]");
+      expect(mdGlyph, `${icon} md glyph`).not.toBeNull();
+      expect(mdGlyph!.getAttribute("size"), `${icon} md size`).toBe("16");
+
+      const smContainer = mount(<HostIconGlyph icon={icon} densitySize="sm" size={20} />);
+      const smGlyph = smContainer.querySelector("[data-icon]");
+      expect(smGlyph, `${icon} sm glyph`).not.toBeNull();
+      expect(smGlyph!.getAttribute("size"), `${icon} sm size`).toBe("14");
+    }
+  });
+
+  it("uses explicit size when densitySize is omitted", () => {
+    const explicitContainer = mount(<HostIconGlyph icon="desktop" size={20} />);
+    const explicitGlyph = explicitContainer.querySelector("[data-icon]");
+    expect(explicitGlyph).not.toBeNull();
+    expect(explicitGlyph!.getAttribute("size")).toBe("20");
+
+    const defaultContainer = mount(<HostIconGlyph icon="server" />);
+    const defaultGlyph = defaultContainer.querySelector("[data-icon]");
+    expect(defaultGlyph).not.toBeNull();
+    expect(defaultGlyph!.getAttribute("size")).toBe("16");
   });
 });

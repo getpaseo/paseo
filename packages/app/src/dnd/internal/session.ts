@@ -419,6 +419,10 @@ export function createDragSession(options?: {
       }
       return true;
     },
+    remeasureTarget: (id: string) => {
+      const e = targets.get(id);
+      if (e) measureTarget(e);
+    },
     registerContainer: (spec: ScrollContainerSpec) => {
       const e = { token: ++nextToken, spec, m: { offset: 0, content: 0, viewport: 0, echo: null } };
       containers.set(spec.id, e);

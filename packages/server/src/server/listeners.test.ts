@@ -98,6 +98,41 @@ test.each(["100.101.102.103", "0.0.0.0"])(
   },
 );
 
+test.each(["PASEO_LISTEN", "--listen"])(
+  "reports lockedBySource %s when listen is overridden at launch",
+  (overrideSource) => {
+    const listeners = createDaemonListeners({
+      http: createServer(),
+      listen: "127.0.0.1:6767",
+      overridden: true,
+      overrideSource,
+      getMain: () => ({ type: "tcp", host: "127.0.0.1", port: 6767 }),
+      getTailscaleNetwork: () => ({ addresses: ["100.101.102.103"], otherAddresses: new Set() }),
+    });
+    expect(listeners.status().tailscale).toMatchObject({
+      state: "off",
+      lockedBy: "launch",
+      lockedBySource: overrideSource,
+    });
+  },
+);
+
+test("omits lockedBySource when listen is not overridden at launch", () => {
+  const listeners = createDaemonListeners({
+    http: createServer(),
+    listen: "0.0.0.0:6767",
+    overridden: false,
+    overrideSource: "PASEO_LISTEN",
+    getMain: () => ({ type: "tcp", host: "0.0.0.0", port: 6767 }),
+    getTailscaleNetwork: () => ({ addresses: ["100.101.102.103"], otherAddresses: new Set() }),
+  });
+  expect(listeners.status().tailscale).toMatchObject({
+    state: "on",
+    lockedBy: "main",
+  });
+  expect(listeners.status().tailscale.lockedBySource).toBeUndefined();
+});
+
 test.each([
   { type: "socket", path: "/tmp/paseo.sock" },
   { type: "pipe", path: String.raw`\\.\pipe\paseo` },

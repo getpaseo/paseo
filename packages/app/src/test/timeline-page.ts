@@ -18,6 +18,7 @@ export function answerTimelineRead({
   history,
   head,
   request,
+  keepsWholeTurns = true,
   limit,
   epoch,
   agentId,
@@ -26,6 +27,8 @@ export function answerTimelineRead({
   history: TestTimelineProjection;
   head: number;
   request: ProjectedTimelineForwardFetchPlan;
+  /** Off for a host that cuts a page inside a turn, whatever the app prefers. */
+  keepsWholeTurns?: boolean;
   limit: number;
   epoch: string;
   agentId: string;
@@ -34,6 +37,7 @@ export function answerTimelineRead({
   const window = { minSeq: Math.min(1, head), maxSeq: head };
   const { startSeq, endSeq, ...page } = history.selectPage({
     ...request,
+    wholeTurns: keepsWholeTurns && request.wholeTurns,
     limit,
     cursorSeq: request.direction === "after" ? request.cursor.seq : undefined,
     bounds: window,

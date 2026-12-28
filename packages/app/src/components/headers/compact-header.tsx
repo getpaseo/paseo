@@ -12,18 +12,14 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { router } from "expo-router";
 import { NavigationContext } from "expo-router/react-navigation";
-import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { FLOATING_RAIL } from "@/components/ui/floating-control";
-import {
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
-} from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
 import {
   resolveWideTouchTopRowPadding,
   ToolbarCapsule,
@@ -55,8 +51,6 @@ import {
   VerticalBarSlot,
   type VerticalBarGroupSpec,
 } from "@/window-layout";
-
-const ThemedArrowLeft = withUnistyles(ArrowLeft);
 
 const NO_SHORTCUT: ShortcutKey[] = [];
 const EMPTY_BAR_GROUPS: readonly VerticalBarGroupSpec<ReactNode>[] = [];
@@ -356,7 +350,6 @@ function CompactHeaderTitle({
 
 function BackButton({ onBack }: { onBack?: () => void }) {
   const { t } = useTranslation();
-  const glyphSize = useIconButtonChromeGlyphSize("large");
   const handlePress = useCallback(() => {
     if (onBack) {
       onBack();
@@ -374,7 +367,7 @@ function BackButton({ onBack }: { onBack?: () => void }) {
       accessibilityRole="button"
       accessibilityLabel={t("common.actions.back")}
     >
-      <ThemedArrowLeft size={glyphSize} uniProps={mutedIconColorMapping} />
+      <Icon name="back" />
     </HeaderToggleButton>
   );
 }

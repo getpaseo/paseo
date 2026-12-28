@@ -32,7 +32,7 @@ import { writeMarkdownToRichClipboard } from "@/utils/rich-clipboard";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
-import { useToast } from "@/contexts/toast-context";
+import { useGitErrorToast } from "@/git/error-log";
 import { useCheckoutGitActionsStore } from "@/git/actions-store";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -206,7 +206,7 @@ export function PullRequestPane({
     (state: PressableStateCallbackType) => refreshButtonStyle(state, isCompact),
     [isCompact],
   );
-  const toast = useToast();
+  const reportError = useGitErrorToast();
   const daemonClient = useHostRuntimeClient(serverId);
   // COMPAT(githubCheckDetailsRpc): recognize the legacy capability on daemons
   // predating checkout.forge.get_check_details.*. Remove after 2027-01-17 once
@@ -246,9 +246,9 @@ export function PullRequestPane({
       return;
     }
     void runRefresh({ serverId, cwd }).catch((error) => {
-      toast.error(error instanceof Error ? error.message : t("workspace.git.diff.failedRefresh"));
+      reportError(error, t("workspace.git.diff.failedRefresh"));
     });
-  }, [cwd, isRefreshing, runRefresh, serverId, t, toast]);
+  }, [cwd, isRefreshing, runRefresh, serverId, reportError, t]);
 
   const handleToggleChecks = useCallback(() => {
     setChecksOpen((open) => !open);

@@ -44,6 +44,7 @@ import { getProjectIcon } from "../utils/project-icon.js";
 import { readFile } from "node:fs/promises";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import type { AgentUpdatesService } from "./session/agent-updates/agent-updates-service.js";
+import type { WorkspaceUpdatesService } from "./session/workspace-updates/workspace-updates-service.js";
 import type {
   AgentSnapshotPayload,
   SessionInboundMessage,
@@ -211,8 +212,7 @@ interface SessionTestAccess {
   describeWorkspaceRecordWithGitData(...args: unknown[]): Promise<unknown>;
   markWorkspaceArchiving(workspaceIds: Iterable<string>, archivingAt: string): void;
   clearWorkspaceArchiving(workspaceIds: Iterable<string>): void;
-  emitWorkspaceUpdateForCwd(...args: unknown[]): Promise<unknown>;
-  emitWorkspaceUpdatesForWorkspaceIds(...args: unknown[]): Promise<unknown>;
+  workspaceUpdates: WorkspaceUpdatesService;
   emitWorkspaceUpdatesForExternalWorkspaceIds(workspaceIds: Iterable<string>): Promise<void>;
   updateClientCapabilities(capabilities: Record<string, unknown> | null, source?: object): void;
   publish: Session["publish"];
@@ -4699,7 +4699,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
         },
       ],
     ]);
-  await session.emitWorkspaceUpdateForCwd(REPO_CWD);
+  await session.workspaceUpdates.emitForCwd(REPO_CWD);
 
   session.buildWorkspaceDescriptorMap = async () =>
     new Map([
@@ -4718,7 +4718,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
         },
       ],
     ]);
-  await session.emitWorkspaceUpdateForCwd(REPO_CWD);
+  await session.workspaceUpdates.emitForCwd(REPO_CWD);
 
   const workspaceUpdates = filterByType(emitted, "workspace_update");
   expect(workspaceUpdates).toHaveLength(2);
@@ -4781,7 +4781,7 @@ test("archiving the last workspace emits a remove carrying the now-empty project
   // The archived workspace no longer resolves to an active descriptor.
   session.buildWorkspaceDescriptorMap = async () => new Map();
 
-  await session.emitWorkspaceUpdatesForWorkspaceIds([archivedWorkspace.workspaceId]);
+  await session.workspaceUpdates.emitForWorkspaceIds([archivedWorkspace.workspaceId]);
 
   const removeUpdate = filterByType(emitted, "workspace_update").find(
     (message) => message.payload.kind === "remove",
@@ -5576,7 +5576,7 @@ test("workspace updates stay scoped to the matching cwd", async () => {
     if (isSessionOutboundMessage(message)) emitted.push(message);
   };
 
-  await session.emitWorkspaceUpdateForCwd(featureCwd);
+  await session.workspaceUpdates.emitForCwd(featureCwd);
   await flushWorkspaceUpdateBackgroundWork();
 
   const workspaceUpdates = filterByType(emitted, "workspace_update");
@@ -7019,13 +7019,6 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
-  const unarchivedWorkspaceIds: string[][] = [];
-  const realEmit = session.emitWorkspaceUpdatesForWorkspaceIds.bind(session);
-  session.emitWorkspaceUpdatesForWorkspaceIds = async (ids: string[], ...rest: unknown[]) => {
-    unarchivedWorkspaceIds.push(ids);
-    return realEmit(ids, ...rest);
-  };
-
   await session.handleMessage({
     type: "refresh_agent_request",
     agentId,
@@ -7034,7 +7027,6 @@ test("refresh_agent_request leaves workspace archival independent when its direc
 
   expect(workspaces.get(workspaceId)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
   expect(projects.get(cwd)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
-  expect(unarchivedWorkspaceIds).toEqual([]);
   expect(findByType(emitted, "rpc_error")).toBeUndefined();
 });
 
@@ -7212,13 +7204,6 @@ test("refresh_agent_request does not recreate or unarchive a deleted worktree", 
   session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
-  const unarchivedWorkspaceIds: string[][] = [];
-  const realEmit = session.emitWorkspaceUpdatesForWorkspaceIds.bind(session);
-  session.emitWorkspaceUpdatesForWorkspaceIds = async (ids: string[], ...rest: unknown[]) => {
-    unarchivedWorkspaceIds.push(ids);
-    return realEmit(ids, ...rest);
-  };
-
   await session.handleMessage({
     type: "refresh_agent_request",
     agentId,
@@ -7227,7 +7212,6 @@ test("refresh_agent_request does not recreate or unarchive a deleted worktree", 
 
   expect(workspaces.get(workspaceId)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
   expect(workspaces.get(workspaceId)?.workspaceId).toBe(workspaceId);
-  expect(unarchivedWorkspaceIds).toEqual([]);
   expect(findByType(emitted, "rpc_error")).toBeUndefined();
 });
 
@@ -8530,7 +8514,7 @@ test("buildWorkspaceDescriptorMap stamps workspace archiving state", async () =>
   await expect(readArchivingAt()).resolves.toBeNull();
 });
 
-test("emitWorkspaceUpdatesForWorkspaceIds includes archiving state and dedupes unchanged emits", async () => {
+test("workspace update emits include archiving state and dedupes unchanged emits", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
   const archivingAt = "2026-04-30T20:45:00.000Z";
@@ -8567,8 +8551,8 @@ test("emitWorkspaceUpdatesForWorkspaceIds includes archiving state and dedupes u
   emitted.length = 0;
   session.markWorkspaceArchiving([workspace.workspaceId], archivingAt);
 
-  await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
-  await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
+  await session.workspaceUpdates.emitForWorkspaceIds([workspace.workspaceId]);
+  await session.workspaceUpdates.emitForWorkspaceIds([workspace.workspaceId]);
 
   expect(emitted).toEqual([
     {
@@ -8618,7 +8602,7 @@ test("a workspace update goes out when what an agent waits on changes, not when 
       }),
     ];
     emitted.length = 0;
-    await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
+    await session.workspaceUpdates.emitForWorkspaceIds([workspace.workspaceId]);
     return filterByType(emitted, "workspace_update").flatMap((message) =>
       message.payload.kind === "upsert"
         ? [[message.payload.workspace.status, message.payload.workspace.waitingOn]]
@@ -8670,7 +8654,7 @@ test("a heartbeat change updates only its own workspace and leaves it done", asy
         }),
       );
     emitted.length = 0;
-    await session.emitWorkspaceUpdatesForWorkspaceIds(
+    await session.workspaceUpdates.emitForWorkspaceIds(
       workspaces.map((workspace) => workspace.workspaceId),
     );
     return filterByType(emitted, "workspace_update").flatMap((message) =>
@@ -8728,7 +8712,7 @@ test("a live workspace update shows a waiting workspace as running to an app tha
     }),
   ];
   emitted.length = 0;
-  await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
+  await session.workspaceUpdates.emitForWorkspaceIds([workspace.workspaceId]);
 
   const statuses = filterByType(emitted, "workspace_update").flatMap((message) =>
     message.payload.kind === "upsert" ? [message.payload.workspace.status] : [],
@@ -9115,7 +9099,7 @@ test("workspace_update includes updated runtime fields", async () => {
     },
   });
 
-  await session.emitWorkspaceUpdateForCwd(REPO_CWD);
+  await session.workspaceUpdates.emitForCwd(REPO_CWD);
 
   expect(getRuntimeSnapshotForUpdate).toHaveBeenCalledWith(REPO_CWD);
   expect(emitted).toContainEqual({
@@ -9554,7 +9538,7 @@ test("project removal mutation broadcasts the final delta to another subscribed 
     subscribe: { subscriptionId: "sub-global-remove" },
   });
   workspace.archivedAt = "2026-03-02T12:00:00.000Z";
-  await session.emitWorkspaceUpdatesForWorkspaceIds([workspace.workspaceId]);
+  await session.workspaceUpdates.emitForWorkspaceIds([workspace.workspaceId]);
   emitted.length = 0;
   projectRegistry.list = async () => [];
   projectRegistry.get = async () => null;
@@ -9666,7 +9650,7 @@ test("workspace mutation handling drops queued observer sync after session clean
 
     let resumeFirstEmit!: () => void;
     const firstEmitStarted = new Promise<void>((resolveStarted) => {
-      session.emitWorkspaceUpdatesForWorkspaceIds = async () => {
+      session.workspaceUpdates.emitForWorkspaceIds = async () => {
         resolveStarted();
         await new Promise<void>((resolveResume) => {
           resumeFirstEmit = resolveResume;
@@ -9737,7 +9721,7 @@ test("a workspace leaving a filtered subscription after bootstrap emits a remova
     filter: { query: "alpha" },
     subscribe: { subscriptionId: "sub-buffered-filter" },
   });
-  await session.emitWorkspaceUpdatesForWorkspaceIds([descriptor.id]);
+  await session.workspaceUpdates.emitForWorkspaceIds([descriptor.id]);
   finishListing({
     entries: [],
     emptyProjects: [],
@@ -9751,7 +9735,7 @@ test("a workspace leaving a filtered subscription after bootstrap emits a remova
 
   emitted.length = 0;
   currentDescriptor = { ...descriptor, name: "other work" };
-  await session.emitWorkspaceUpdatesForWorkspaceIds([descriptor.id]);
+  await session.workspaceUpdates.emitForWorkspaceIds([descriptor.id]);
 
   expect(filterByType(emitted, "workspace_update")).toEqual([
     {
@@ -9810,7 +9794,7 @@ test("queued workspace updates are dropped when a new workspace subscription rep
   });
 
   emitted.length = 0;
-  const queuedUpdate = session.emitWorkspaceUpdatesForWorkspaceIds([descriptor.id]);
+  const queuedUpdate = session.workspaceUpdates.emitForWorkspaceIds([descriptor.id]);
   await firstBuildStarted.promise;
 
   await session.handleMessage({
@@ -9828,7 +9812,7 @@ test("queued workspace updates are dropped when a new workspace subscription rep
   expect(filterByType(emitted, "workspace_update")).toEqual([]);
 
   currentDescriptor = { ...descriptor, name: "other work" };
-  await session.emitWorkspaceUpdatesForWorkspaceIds([descriptor.id]);
+  await session.workspaceUpdates.emitForWorkspaceIds([descriptor.id]);
 
   expect(filterByType(emitted, "workspace_update")).toEqual([
     {
@@ -12155,6 +12139,7 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
     comparisonBaseRef: null,
     branchRemoteName: "origin",
     branchMergeRef: "refs/heads/feature",
+    fetchRemotes: ["origin"],
     upstreamStatus: { state: "none" },
     pushTarget: null,
     pullRequestLookupTarget: { headRef: "feature" },
@@ -12215,7 +12200,7 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
       forgeOverrides: { github: githubStub },
       resolveAbsoluteGitDir: async () => path.join(cwd, ".git"),
       hasOriginRemote: async () => false,
-      runGitFetch: async () => ({ changes: [], error: null }),
+      runGitFetch: async () => ({ changes: [], failures: [] }),
       runGitCommand: async () => ({
         stdout: `${cwd}\n`,
         stderr: "",

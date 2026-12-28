@@ -91,7 +91,7 @@ export function WorkspaceRenameHost() {
     [getRouteLocation],
   );
 
-  useActionHandler("paseo/workspace.rename", handle, {
+  useActionHandler("paseo.workspace.rename", handle, {
     enabled: isEnabled,
   });
 

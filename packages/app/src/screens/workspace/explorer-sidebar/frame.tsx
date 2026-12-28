@@ -1,18 +1,14 @@
 import { shouldMountExplorerContent } from "@/mobile-panels/model";
 import { isNative } from "@/constants/platform";
 import { usePanelStore } from "@/stores/panel-store";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   FileExplorerCloseGestureContext,
   useCloseFileExplorerGesture,
 } from "@/mobile-panels/gestures";
-import { useIsMobilePanelActive } from "@/mobile-panels/provider";
-import {
-  useGetIsWorkspaceSwitchActive,
-  useSubscribeToWorkspaceSwitchActivity,
-} from "@/mobile-panels/switch-cover";
+import { useIsMobilePanelActive, useIsMobilePanelOpening } from "@/mobile-panels/provider";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import {
   resolveTrailingSidebarSurface,
@@ -27,7 +23,6 @@ import { useTrailingRegionLayout } from "@/shell-layout/provider";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { ExplorerFrameProps } from "./frame-props";
-import { scheduleExplorerIdleMount } from "./idle-mount";
 
 /** Builds its children the first time they are needed, then keeps them and their state. */
 function MountOnFirstUse({ needed, children }: { needed: boolean; children: ReactNode }) {
@@ -48,29 +43,18 @@ function ExplorerFrameBase({
   const sidebarSurface = resolveTrailingSidebarSurface(trailing);
   const surfaceColor = sidebarSurface === "surface0" ? surface0Color : surfaceSidebarColor;
   const settledOpen = useIsMobilePanelActive("file-explorer");
-  const getIsSwitchActive = useGetIsWorkspaceSwitchActive();
-  const subscribeSwitchActivity = useSubscribeToWorkspaceSwitchActivity();
+  const opening = useIsMobilePanelOpening("file-explorer");
   const requested = usePanelStore((state) => state.mobilePanel.target === "file-explorer");
-  // Each workspace's content gets its own idle mount, also in a frame rebound to the next one.
-  // Never subscribe ExplorerFrameBase to switch state; defer imperatively so hidden Explorer
-  // work does not compete with cold chat mount during a switch.
-  const [previewReadyFor, setPreviewReadyFor] = useState<string | null>(null);
-  const previewReady = previewReadyFor === persistenceKey;
-  useEffect(() => {
-    if (!isNative || !overlay || previewReady) return;
-    return scheduleExplorerIdleMount({
-      isSwitchActive: getIsSwitchActive,
-      subscribeSwitch: subscribeSwitchActivity,
-      requestIdle: (callback) => requestIdleCallback(callback),
-      cancelIdle: (handle) => cancelIdleCallback(handle),
-      onReady: () => setPreviewReadyFor(persistenceKey),
-    });
-  }, [overlay, previewReady, persistenceKey, getIsSwitchActive, subscribeSwitchActivity]);
   const active = isWorkspaceActive && (overlay ? settledOpen : dockOpen);
-  // A docked Explorer needs content once it is on screen. An overlay also needs it before a swipe
-  // reveals it, which only native can defer to idle time.
+  // A docked Explorer needs content once it is on screen. A compact native overlay mounts on
+  // demand when requested or when an open swipe starts; compact web stays eager.
   const contentNeeded = overlay
-    ? shouldMountExplorerContent({ defer: isNative, requested, previewReady })
+    ? shouldMountExplorerContent({
+        defer: isNative,
+        isWorkspaceActive,
+        requested,
+        opening,
+      })
     : active;
   const resizeEnabled = isWorkspaceActive && dockOpen;
   const { gesture, gestureRef } = useCloseFileExplorerGesture(isWorkspaceActive && overlay);
@@ -115,7 +99,7 @@ function ExplorerFrameBase({
     [insets.top, overlay],
   );
   return (
-    <RetainedPanelActivity active={active}>
+    <RetainedPanelActivity active={active} keepsContent={overlay && isWorkspaceActive}>
       <FileExplorerCloseGestureContext value={gestureRef}>
         <MobilePanelOverlay
           panel="file-explorer"

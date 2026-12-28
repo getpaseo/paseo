@@ -46,6 +46,20 @@ describe("runFromSheet", () => {
   });
 });
 
+describe("runFromSheet with an answer that is not a change", () => {
+  it("reports that the host asks first, and accepts the confirmed retry", async () => {
+    const exclusive = createChangeLock();
+    const send = (confirmed: boolean) =>
+      runFromSheet(
+        exclusive,
+        async () => ({ confirmationRequired: !confirmed }),
+        (answer) => ({ status: answer.confirmationRequired ? "confirmation_required" : "done" }),
+      );
+    expect(await send(false)).toEqual({ status: "confirmation_required" });
+    expect(await send(true)).toEqual({ status: "done" });
+  });
+});
+
 describe("runConfirmed", () => {
   it("sends nothing when the confirmation is declined, and the next change runs", async () => {
     const exclusive = createChangeLock();

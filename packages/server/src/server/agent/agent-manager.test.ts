@@ -988,9 +988,35 @@ test("Reload agent keeps the history and its identity, and adds only what the pr
     { type: "user_message", text: "continue", messageId: "provider-1" },
     { type: "assistant_message", text: "done" },
   ];
+  let completed = false;
+  let misplaced = false;
+  let stale = true;
+  const starting = deferred<void>();
+  const release = deferred<void>();
   class HistorySession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      starting.resolve();
+      await release.promise;
+      if (stale) throw new StaleProviderSessionError("stale-bridge");
+      throw new Error("start failed");
+    }
+
     override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-      for (const item of providerHistory) yield { type: "timeline", provider: "codex", item };
+      for (const item of providerHistory) {
+        let messageId: string | undefined;
+        if (item.type === "assistant_message") {
+          if (misplaced && item.text === "more") messageId = "answer-3";
+          else if (completed) messageId = item.messageId;
+        }
+        yield {
+          type: "timeline",
+          provider: "codex",
+          item,
+          historyReply: messageId ? { messageId, status: "completed" } : undefined,
+        };
+      }
+      // A terminal event on its own does not identify a replayed reply.
+      yield { type: "turn_completed", provider: "codex", turnId: stale ? "turn-3" : "turn-4" };
     }
   }
   class HistoryClient extends TestAgentClient {
@@ -1048,6 +1074,51 @@ test("Reload agent keeps the history and its identity, and adds only what the pr
     expect(page.rows.map((row) => row.item)).toEqual(providerHistory);
     expect(page.rows.map((row) => row.seqStart)).toEqual([1, 2, 3, 4]);
     expect(page).toMatchObject({ epoch: created.epoch, retirementCount: 0 });
+
+    providerHistory.push({ type: "user_message", text: "last", messageId: "provider-3" });
+    expect(await reloadAgent(manager, agent.id)).toEqual({ kind: "appended" });
+    providerHistory.push({ type: "assistant_message", text: "recovered", messageId: "answer-3" });
+    expect(await reloadAgent(manager, agent.id)).toMatchObject({ kind: "diverged" });
+    misplaced = true;
+    expect(await reloadAgent(manager, agent.id)).toMatchObject({ kind: "diverged" });
+    misplaced = false;
+    completed = true;
+    const pending = manager.streamAgent(agent.id, "new prompt").next();
+    try {
+      await starting.promise;
+      expect(manager.hasInFlightRun(agent.id)).toBe(true);
+      expect(await manager.reconcileProviderHistory(agent.id)).toMatchObject({ kind: "diverged" });
+      expect((await manager.fetchTimeline(agent.id)).rows).toHaveLength(5);
+    } finally {
+      release.resolve();
+      await expect(pending).rejects.toThrow(StaleProviderSessionError);
+    }
+    expect(manager.hasInFlightRun(agent.id)).toBe(false);
+    expect(await reloadAgent(manager, agent.id)).toEqual({ kind: "appended" });
+    expect(await reloadAgent(manager, agent.id)).toEqual({ kind: "unchanged" });
+    await manager.flush();
+    expect(timelineEvents()).toHaveLength(6);
+    expect((await manager.fetchTimeline(agent.id)).rows.map((row) => row.item)).toEqual(
+      providerHistory,
+    );
+
+    // A terminal failure leaves an assistant row that must not be mistaken for a gap.
+    completed = false;
+    stale = false;
+    providerHistory.push({ type: "user_message", text: "another", messageId: "provider-4" });
+    expect(await reloadAgent(manager, agent.id)).toEqual({ kind: "appended" });
+    await expect(manager.streamAgent(agent.id, "failed prompt").next()).rejects.toThrow(
+      "start failed",
+    );
+    const failed = await manager.fetchTimeline(agent.id);
+    expect(failed.rows.at(-1)?.item).toMatchObject({
+      type: "assistant_message",
+      text: expect.stringContaining("start failed"),
+    });
+    providerHistory.push({ type: "assistant_message", text: "later", messageId: "answer-4" });
+    completed = true;
+    expect(await reloadAgent(manager, agent.id)).toEqual({ kind: "unchanged" });
+    expect((await manager.fetchTimeline(agent.id)).rows).toEqual(failed.rows);
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
@@ -19775,8 +19846,6 @@ test("a wrapped open rejects on every path for a provider that does not apply wr
   await expect(
     manager.switchAgentProvider(created.id, {
       toProvider: "claude",
-      prompt: "Switch to Claude",
-      messageId: "msg-switch-wrap",
     }),
   ).rejects.toMatchObject({ code: "launch_wrap_unsupported", provider: "claude" });
 
@@ -22298,8 +22367,6 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       // Active provider switch: must clear Claude's lastAvailableModes and lastCommands even when Codex's modes fail.
       await manager.switchAgentProvider(created.id, {
         toProvider: "codex",
-        prompt: "Switch",
-        messageId: "msg-switch-truth",
       });
       const afterSwitch = await storage.get(created.id);
       expect(afterSwitch?.provider).toBe("codex");

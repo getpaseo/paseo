@@ -853,8 +853,8 @@ describe("Native pan worklet pipeline", () => {
   });
 
   it("seeds driver-owned overlay coordinates and OverlaySnapshot.startPointer before emitting overlaySubs on activation", () => {
-    const env = setupPanPipeline({ initialAxis: "vertical" });
     const groupOverlay = { x: cell(0), y: cell(0) };
+    const env = setupPanPipeline({ initialAxis: "vertical", overlay: groupOverlay });
     const session = createDragSession();
     const observedAtMount: Array<{
       x: number;
@@ -897,5 +897,50 @@ describe("Native pan worklet pipeline", () => {
       },
     ]);
     env.finalize();
+  });
+
+  it("preserves an active drag across virtualized row unmount when preserveActive is set and still drops cleanly", () => {
+    const env = setupPanPipeline({ initialAxis: "vertical" });
+    const groupOverlay = { x: cell(0), y: cell(0) };
+    const session = createDragSession();
+    const drops: Array<{ x: number; y: number }> = [];
+    session.registerTarget({
+      id: "list",
+      disabled: false,
+      priority: 0,
+      depth: 0,
+      scrollContainerIds: [],
+      measure: (cb) => cb({ x: 0, y: 0, width: 300, height: 1000 }),
+      match: () => ({ onDrop: (ctx) => void drops.push({ x: ctx.pointer.x, y: ctx.pointer.y }) }),
+    });
+
+    const row = env.group.allocateRowToken();
+    env.group.upsertRow(row, {
+      session,
+      overlay: groupOverlay,
+      source: {
+        id: "r0",
+        payload: ITEM_1,
+        disabled: false,
+        handleOnly: true,
+        axis: "vertical",
+      },
+    });
+
+    env.group.onRowTouch(row, "start", true, 40, 40);
+    env.touchesDown(1, 40, 40);
+    env.timers.advance(180);
+    expect([session.getStatus(), env.isScrollLocked()]).toEqual(["active", true]);
+
+    // Virtualized FlatList unmounts the hidden source row far offscreen during auto-scroll.
+    env.group.unregisterRow(row, { preserveActive: true });
+    expect([session.getStatus(), env.isScrollLocked()]).toEqual(["active", true]);
+
+    expect(env.touchesMove(1, 40, 620)).toBe("activate");
+    env.update();
+    env.end(true);
+    env.finalize();
+    expect([session.getStatus(), env.isScrollLocked()]).toEqual(["idle", false]);
+    expect(drops).toEqual([{ x: 40, y: 620 }]);
   });
 });

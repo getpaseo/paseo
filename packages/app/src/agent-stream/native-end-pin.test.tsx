@@ -3,7 +3,7 @@
 import { render } from "@testing-library/react";
 import { createRef, forwardRef, useLayoutEffect } from "react";
 import { Animated, type ScrollView, View } from "react-native";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EndPinnedScrollView, type EndPinMode, resolveInitialEndPinMode } from "./native-end-pin";
 import {
   createGpuiEndPinnedScrollView,
@@ -24,28 +24,6 @@ function createSpyScrollView(onCommit: (props: GpuiAnimatedScrollViewProps) => v
       return <Animated.ScrollView {...scrollProps} ref={forwardedRef} />;
     },
   );
-}
-
-interface FakeScheduledTask {
-  priority: number;
-  callback: () => unknown;
-  cancelled: boolean;
-}
-
-function installFakeRuntimeScheduler() {
-  const tasks: FakeScheduledTask[] = [];
-  (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler = {
-    unstable_ImmediatePriority: 1,
-    unstable_scheduleCallback: (priority: number, callback: () => unknown) => {
-      const task: FakeScheduledTask = { priority, callback, cancelled: false };
-      tasks.push(task);
-      return task;
-    },
-    unstable_cancelCallback: (task: FakeScheduledTask) => {
-      task.cancelled = true;
-    },
-  };
-  return tasks;
 }
 
 describe("native-end-pin (default)", () => {
@@ -75,41 +53,21 @@ describe("native-end-pin (default)", () => {
 });
 
 describe("post-commit committed content size reporting", () => {
-  const originalRuntimeScheduler = (globalThis as { nativeRuntimeScheduler?: unknown })
-    .nativeRuntimeScheduler;
-
-  afterEach(() => {
-    vi.useRealTimers();
-    if (originalRuntimeScheduler === undefined) {
-      delete (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler;
-    } else {
-      (globalThis as { nativeRuntimeScheduler?: unknown }).nativeRuntimeScheduler =
-        originalRuntimeScheduler;
-    }
-  });
-
-  it("uses nativeRuntimeScheduler at ImmediatePriority and cancels cleanly", () => {
-    const scheduled = installFakeRuntimeScheduler();
-
-    const ran: string[] = [];
-    const cancelFirst = schedulePostCommitTask(() => ran.push("first"));
-    const cancelSecond = schedulePostCommitTask(() => ran.push("second"));
-    expect(scheduled).toHaveLength(2);
-    expect(scheduled[0]!.priority).toBe(1);
-    expect(scheduled[1]!.priority).toBe(1);
+  it("runs in a post-commit microtask ahead of macrotasks and cancels cleanly", async () => {
+    const order: string[] = [];
+    setTimeout(() => order.push("macrotask"), 0);
+    const cancelFirst = schedulePostCommitTask(() => order.push("first"));
+    const cancelSecond = schedulePostCommitTask(() => order.push("second"));
 
     cancelFirst();
-    expect(scheduled[0]!.cancelled).toBe(true);
-    expect(scheduled[1]!.cancelled).toBe(false);
+    expect(order).toEqual([]);
 
-    scheduled[1]!.callback();
-    expect(ran).toEqual(["second"]);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual(["second", "macrotask"]);
     cancelSecond();
   });
 
-  it("reports committed inner content size in initial mode only and cancels on unmount", () => {
-    const queued = installFakeRuntimeScheduler();
-
+  it("reports committed inner content size in initial mode only and cancels on unmount", async () => {
     const onContentSizeChange = vi.fn();
     const ref = createRef<ScrollView>();
     const { rerender, unmount } = render(
@@ -118,7 +76,6 @@ describe("post-commit committed content size reporting", () => {
       </EndPinnedScrollView>,
     );
 
-    expect(queued).toHaveLength(1);
     const inner = (
       ref.current as unknown as { getInnerViewRef?: () => HTMLElement | null } | null
     )?.getInnerViewRef?.();
@@ -135,7 +92,9 @@ describe("post-commit committed content size reporting", () => {
       toJSON: () => ({}),
     });
 
-    queued[0]!.callback();
+    // Not called synchronously inside commit; fires in the post-commit microtask.
+    expect(onContentSizeChange).toHaveBeenCalledTimes(0);
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
     expect(onContentSizeChange).toHaveBeenCalledTimes(1);
     expect(onContentSizeChange).toHaveBeenCalledWith(390, 640);
 
@@ -149,17 +108,18 @@ describe("post-commit committed content size reporting", () => {
         <View testID="row" />
       </EndPinnedScrollView>,
     );
-    expect(queued).toHaveLength(1);
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(onContentSizeChange).toHaveBeenCalledTimes(1);
 
-    // Re-entering initial schedules a task that cancels cleanly on unmount.
+    // Re-entering initial schedules a microtask that cancels cleanly on unmount before draining.
     rerender(
       <EndPinnedScrollView ref={ref} endPinMode="initial" onContentSizeChange={onContentSizeChange}>
         <View testID="row" />
       </EndPinnedScrollView>,
     );
-    expect(queued).toHaveLength(2);
     unmount();
-    expect(queued[1]!.cancelled).toBe(true);
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(onContentSizeChange).toHaveBeenCalledTimes(1);
   });
 });
 
