@@ -3256,6 +3256,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     if (this.closed) {
       return;
     }
+    // Remember the running turn before the prompt handlers stop publishing:
+    // close() sets `closed` first, so the provider's answer to session/cancel is
+    // dropped by the .then guard. Watchers still need the turn's terminal event.
+    const activeTurnId = this.activeForegroundTurnId;
     this.closed = true;
     this.activeTurn?.resolveSettled();
     this.activeTurn = null;
@@ -3293,6 +3297,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     if (this.child) {
       await this.terminateProcess(this.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 });
+    }
+
+    if (activeTurnId) {
+      this.finishTurn({
+        type: "turn_canceled",
+        provider: this.provider,
+        reason: "Session closed",
+        turnId: activeTurnId,
+      });
     }
 
     this.subscribers.clear();
