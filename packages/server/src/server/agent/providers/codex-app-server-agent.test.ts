@@ -2924,6 +2924,44 @@ describe("Codex app-server provider", () => {
     await empty.close();
   });
 
+  test("a host opting into the default system prompt injects it on the next resume", async () => {
+    let server = createFakeCodexAppServer();
+    const client = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+      appServerProcess: createFakeCodexAppServerProcess(() => server.child),
+    });
+    const internals = castInternals<{
+      goalsEnabledPromise: Promise<boolean> | null;
+      autoReviewEnabledPromise: Promise<boolean> | null;
+    }>(client);
+    internals.goalsEnabledPromise = Promise.resolve(false);
+    internals.autoReviewEnabledPromise = Promise.resolve(false);
+    const manager = new AgentManager({ clients: { codex: client }, logger: createTestLogger() });
+    const agent = await manager.createAgent(createConfig({ cwd: process.cwd() }), undefined, {
+      workspaceId: undefined,
+    });
+    const reload = async () => {
+      server = createFakeCodexAppServer();
+      await manager.reloadAgentSession(agent.id);
+      return server.requests().filter((request) => request.method === "thread/inject_items");
+    };
+
+    const run = manager.runAgent(agent.id, "first");
+    await server.waitForTurnStart();
+    server.startsTurn({ threadId: "thread-1" });
+    server.completeTurn();
+    await run;
+
+    manager.setDefaultSystemPromptEnabled(true);
+    const injected = await reload();
+
+    expect(injected).toHaveLength(1);
+    expect(JSON.stringify(injected[0]?.params)).toContain(
+      "You are running in Paseo, a graphical user interface for agents. Paseo supports Markdown with Mermaid diagrams, images, links, and tables.",
+    );
+    expect(await reload()).toEqual([]);
+    await manager.closeAgent(agent.id);
+  });
+
   test("requires a compatible Codex version before creating a thread with plugin instructions", async () => {
     const appServer = createFakeCodexAppServer({
       initialize: () => ({ userAgent: "codex/0.120.0" }),

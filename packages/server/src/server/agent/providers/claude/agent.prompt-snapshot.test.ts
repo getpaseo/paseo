@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { AgentPersistenceHandle, AgentSession } from "../../agent-sdk-types.js";
 import { withStoredClaudePromptSnapshot } from "../../../persistence-hooks.js";
+import { AgentManager } from "../../agent-manager.js";
 import { ClaudeAgentClient } from "./agent.js";
 import type { ClaudeQueryInput } from "./query.js";
 import { FakeClaudeSdk } from "./test-rewind-claude-sdk.js";
@@ -284,6 +285,32 @@ describe("Claude prompt snapshot on resume", () => {
     await resumeAndRun(harness, unchanged, { plugin: ["Plugin A"] });
 
     expect(launchPrompts(harness)).toEqual([kept(""), kept(""), rerendered("Plugin A")]);
+  });
+
+  test("a host opting into the default system prompt detaches an existing conversation", async () => {
+    const harness = createHarness();
+    const manager = new AgentManager({
+      clients: { claude: harness.client },
+      logger: createTestLogger(),
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: process.cwd() }, undefined, {
+      workspaceId: undefined,
+    });
+    try {
+      await manager.runAgent(agent.id, "first");
+      manager.setDefaultSystemPromptEnabled(true);
+      await manager.reloadAgentSession(agent.id);
+      await manager.runAgent(agent.id, "after opting in");
+
+      expect(launchPrompts(harness)).toEqual([
+        kept(""),
+        rerendered(
+          "You are running in Paseo, a graphical user interface for agents. Paseo supports Markdown with Mermaid diagrams, images, links, and tables.",
+        ),
+      ]);
+    } finally {
+      await manager.closeAgent(agent.id);
+    }
   });
 
   test("a changed daemon append detaches the session", async () => {

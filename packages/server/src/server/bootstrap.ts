@@ -429,6 +429,7 @@ export interface PaseoDaemonConfig {
   autoArchiveAfterMerge?: boolean;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
+  defaultSystemPrompt?: boolean;
   terminalProfiles?: TerminalProfile[];
   agentProfiles?: AgentProfile[];
   skillSelection?: AgentSkillSelection;
@@ -640,6 +641,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     resumeOnStartup: config.resumeOnStartup === true,
     resumePrompt: config.resumePrompt ?? "Resume working.",
     appendSystemPrompt: config.appendSystemPrompt ?? "",
+    defaultSystemPrompt: config.defaultSystemPrompt ?? false,
     pluginsEnabled: config.pluginsEnabled ?? false,
     plugins: config.plugins ?? {},
     skills: { selection: config.skillSelection },
@@ -1339,6 +1341,9 @@ async function assemblePaseoDaemon({
     registry: agentStorage,
     timeline,
     appendSystemPrompt: config.appendSystemPrompt,
+    defaultSystemPromptEnabled: config.defaultSystemPrompt,
+    resolvePaseoToolGroups: () =>
+      resolveDaemonToolsFromMutableConfig(daemonConfigStore.get()).groups,
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },
@@ -2416,6 +2421,9 @@ async function assemblePaseoDaemon({
             });
             daemonConfigStore.onFieldChange("appendSystemPrompt", (value) => {
               agentManager.setAppendSystemPrompt(typeof value === "string" ? value : "");
+            });
+            daemonConfigStore.onFieldChange("defaultSystemPrompt", (value) => {
+              agentManager.setDefaultSystemPromptEnabled(value === true);
             });
             if (boundListenTarget.type === "tcp") {
               logger.info(
