@@ -1060,6 +1060,7 @@ export const ru: TranslationResources = {
       actions: {
         moreOptions: "Дополнительные параметры",
         moreActions: "Дополнительные действия",
+        gitActions: "Действия Git",
         commit: {
           label: "Создать коммит",
           pending: "Создание коммита...",
@@ -1246,9 +1247,19 @@ export const ru: TranslationResources = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "Не опубликована",
+        upstreamGone: "Ветка на сервере удалена",
+        detached: "Отсоединена",
+        signInFailed: "Ошибка входа",
+        fetchFailed: "Ошибка получения",
+        fetchedAgo: "Получено {{time}}",
+        lastFetched: "Последнее получение {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "Базовая ветка",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "Открыть вкладку «Изменения»",
         openDiffTab: "Открыть вкладку «Дифф»",
@@ -1264,7 +1275,6 @@ export const ru: TranslationResources = {
         split: "Параллельный дифф",
         switchToUnified: "Переключиться на унифицированный дифф",
         switchToSplit: "Переключиться на параллельный дифф",
-        options: "Параметры диффа",
         inlineDiff: "Встроенный дифф",
         hideWhitespace: "Скрыть пробельные изменения",
         showWhitespace: "Показать пробельные изменения",
@@ -1286,7 +1296,10 @@ export const ru: TranslationResources = {
         all: "Все изменения",
         uncommitted: "Незафиксированные изменения",
         committed: "Зафиксированные изменения",
-        branchUnknown: "Неизвестная ветка",
+        conflicts_one: "{{count}} конфликт",
+        conflicts_few: "{{count}} конфликта",
+        conflicts_many: "{{count}} конфликтов",
+        conflicts_other: "{{count}} конфликта",
         base: "базовая ветка",
         newFile: "Новый",
         deletedFile: "Файл удалён",
@@ -1377,6 +1390,11 @@ export const ru: TranslationResources = {
           noActivity: "Активности пока нет",
         },
         approvals: "Одобрено: {{given}} из {{required}}",
+        readyToMerge: "Готов к слиянию",
+        mergeConflicts: {
+          title: "Конфликты слияния",
+          hint: "Обновитесь из {{baseRef}} и устраните их",
+        },
         accessibility: {
           pullRequest: "PR #{{number}}",
           pullRequest_mr: "MR !{{number}}",
@@ -2030,6 +2048,8 @@ export const ru: TranslationResources = {
     failedToLoad: "Не удалось загрузить ветки. Откройте список заново, чтобы повторить попытку.",
     triggerTooltip: "Переключить ветку рабочего пространства",
     currentBranch: "Текущая ветка: {{branchName}}. Нажмите, чтобы переключить ветку.",
+    detachedHead: "HEAD отсоединён на {{commit}}. Нажмите, чтобы сменить ветку.",
+    unknown: "Неизвестная ветка",
     placeholder: "Сменить ветку...",
     searchPlaceholder: "Фильтровать ветки...",
     empty: "Ветки не найдены.",
@@ -4114,14 +4134,6 @@ export const ru: TranslationResources = {
             "Автоматически архивировать рабочие пространства Paseo без незафиксированных изменений после слияния их pull request",
         },
         unavailable: "Подключитесь к этому хосту, чтобы управлять рабочими пространствами",
-      },
-      terminalAgents: {
-        title: "Агенты в терминале",
-        hooks: {
-          label: "Включить хуки для агентов в терминале",
-          description:
-            "Получать уведомления и сведения о состоянии агентов в терминале. Хуки будут добавлены в файлы конфигурации агентов.",
-        },
       },
       terminalProfiles: {
         unavailable: "Подключитесь к этому хосту, чтобы управлять профилями терминала",

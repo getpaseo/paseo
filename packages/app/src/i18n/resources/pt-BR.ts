@@ -1040,6 +1040,7 @@ export const ptBR: TranslationResources = {
       actions: {
         moreOptions: "Mais opções",
         moreActions: "Mais ações",
+        gitActions: "Ações do Git",
         commit: {
           label: "Commit",
           pending: "Fazendo commit...",
@@ -1227,9 +1228,19 @@ export const ptBR: TranslationResources = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "Não publicada",
+        upstreamGone: "Branch remota removida",
+        detached: "Desanexada",
+        signInFailed: "Falha ao entrar",
+        fetchFailed: "Falha no fetch",
+        fetchedAgo: "Último fetch {{time}}",
+        lastFetched: "Último fetch {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "Branch base",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "Abrir a aba Alterações",
         openDiffTab: "Abrir a aba Diff",
@@ -1245,7 +1256,6 @@ export const ptBR: TranslationResources = {
         split: "Diff lado a lado",
         switchToUnified: "Alternar para diff unificado",
         switchToSplit: "Alternar para diff lado a lado",
-        options: "Opções do diff",
         inlineDiff: "Diff embutido",
         hideWhitespace: "Ocultar espaços em branco",
         showWhitespace: "Mostrar espaços em branco",
@@ -1267,7 +1277,8 @@ export const ptBR: TranslationResources = {
         all: "Todas as alterações",
         uncommitted: "Sem commit",
         committed: "Com commit",
-        branchUnknown: "Desconhecido",
+        conflicts_one: "{{count}} conflito",
+        conflicts_other: "{{count}} conflitos",
         base: "base",
         newFile: "Novo",
         deletedFile: "Excluído",
@@ -1358,6 +1369,11 @@ export const ptBR: TranslationResources = {
           noActivity: "Nenhuma atividade ainda",
         },
         approvals: "{{given}} de {{required}} aprovações",
+        readyToMerge: "Pronta para merge",
+        mergeConflicts: {
+          title: "Conflitos de merge",
+          hint: "Atualize a partir de {{baseRef}} e resolva-os",
+        },
         accessibility: {
           pullRequest: "Pull request #{{number}}",
           pullRequest_mr: "Merge request !{{number}}",
@@ -2002,6 +2018,8 @@ export const ptBR: TranslationResources = {
     failedToLoad: "Não foi possível carregar as branches. Reabra o seletor para tentar novamente.",
     triggerTooltip: "Trocar branch do workspace",
     currentBranch: "Branch atual: {{branchName}}. Pressione para trocar de branch.",
+    detachedHead: "HEAD desanexado em {{commit}}. Pressione para trocar de branch.",
+    unknown: "Branch desconhecida",
     placeholder: "Trocar branch...",
     searchPlaceholder: "Filtrar branches...",
     empty: "Nenhuma branch encontrada.",
@@ -4025,7 +4043,6 @@ export const ptBR: TranslationResources = {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Conecte-se a este host para gerenciar workspaces",
       },
-      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Conecte-se a este host para gerenciar perfis de terminal",
         sectionTitle: "Perfis de terminal",

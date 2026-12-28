@@ -198,6 +198,7 @@ interface Watch {
   /** Latest observed snapshot/turnId while waiting for `waitingOn === 0`. */
   latestSnapshot: AgentSnapshotPayload | null;
   latestTurnId: string | undefined;
+  pendingCommandId?: string;
   /** Count of in-flight notification deliveries for this watch. */
   activeDeliveries: number;
   /** True while a local target's settlement event is in flight to this watch for handoff to subscriber. */
@@ -829,8 +830,9 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         if (input.snapshot) watch.remoteSnapshot = input.snapshot;
       }
 
+      const commandId = watch.pendingCommandId;
       const token = input.turnId ?? watch.latestTurnId;
-      if (await shouldSuppressSettledIdle({ ...input, token })) {
+      if (!commandId && (await shouldSuppressSettledIdle({ ...input, token }))) {
         return;
       }
 
@@ -838,15 +840,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         input.snapshot?.title ?? watch.latestSnapshot?.title,
         input.localInfo,
       );
-      const deliveryToken = token ?? `settled:${Date.now()}`;
-      await notifySubscriber({
-        title,
-        reason: "finished",
-        reply: { turnId: token },
-        messageId: `idle:${deliveryToken}`,
-      });
-      signal.throwIfAborted();
-      await persistLastNotified(watch, deliveryToken);
+      await deliverFinished(title, token, commandId);
+      watch.pendingCommandId = undefined;
       watch.awaitingInitialRun = false;
       watch.latestTurnId = undefined;
       watch.wasActive = !isTargetSettledForWatch(watch);
@@ -854,6 +849,22 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         watch.remoteActive = isRemoteSnapshotActive(watch.remoteSnapshot);
       }
       refreshAwaitedCounts([watch.record.subscriberAgentId]);
+    }
+
+    async function deliverFinished(
+      title: string,
+      turnId: string | undefined,
+      commandId: string | undefined,
+    ) {
+      const deliveryToken = commandId ?? turnId ?? `settled:${Date.now()}`;
+      await notifySubscriber({
+        title,
+        reason: "finished",
+        reply: commandId ? undefined : { turnId },
+        messageId: commandId ? `command:${commandId}` : `idle:${deliveryToken}`,
+      });
+      signal.throwIfAborted();
+      if (!commandId) await persistLastNotified(watch, deliveryToken);
     }
 
     async function handleRemoteClosure(snapshot: AgentSnapshotPayload | null): Promise<boolean> {
@@ -900,6 +911,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     }
 
     function handleActivityEvent(): void {
+      watch.pendingCommandId = undefined;
       watch.awaitingInitialRun = false;
       watch.latestTurnId = undefined;
       if (
@@ -1018,6 +1030,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     async function handleOutcomeEvent(
       event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
     ): Promise<void> {
+      watch.pendingCommandId = undefined;
       if (event.final) watch.latestSnapshot = event.final;
       if (event.turnId) {
         watch.latestTurnId = event.turnId;
@@ -1071,7 +1084,11 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         return true;
       }
 
-      if (event.kind === "activity") {
+      if (event.kind === "out_of_band_completed") {
+        watch.pendingCommandId = event.commandId;
+        watch.latestTurnId = undefined;
+        await handleSettledIdle({ snapshot: event.snapshot, turnId: undefined });
+      } else if (event.kind === "activity") {
         handleActivityEvent();
       } else if (event.kind === "state_change") {
         await handleStateChangeEvent(event);

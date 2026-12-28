@@ -1048,6 +1048,7 @@ export const fr: TranslationResources = {
       actions: {
         moreOptions: "Plus d’options",
         moreActions: "Plus d’actions",
+        gitActions: "Actions Git",
         commit: {
           label: "Commiter",
           pending: "Commit en cours…",
@@ -1237,9 +1238,19 @@ export const fr: TranslationResources = {
           pluginWarning: "{{plugin}} : {{warning}}",
         },
       },
+      branch: {
+        notPublished: "Non publiée",
+        upstreamGone: "Branche distante supprimée",
+        detached: "Détachée",
+        signInFailed: "Échec de connexion",
+        fetchFailed: "Échec du fetch",
+        fetchedAgo: "Dernier fetch {{time}}",
+        lastFetched: "Dernier fetch {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "Branche de base",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "Ouvrir l’onglet Modifications",
         openDiffTab: "Ouvrir l’onglet Diff",
@@ -1255,7 +1266,6 @@ export const fr: TranslationResources = {
         split: "Diff côte à côte",
         switchToUnified: "Passer au diff unifié",
         switchToSplit: "Passer au diff côte à côte",
-        options: "Options du diff",
         inlineDiff: "Diff en ligne",
         hideWhitespace: "Masquer les espaces",
         showWhitespace: "Afficher les espaces",
@@ -1277,7 +1287,8 @@ export const fr: TranslationResources = {
         all: "Toutes les modifications",
         uncommitted: "Non commité",
         committed: "Commité",
-        branchUnknown: "Inconnue",
+        conflicts_one: "{{count}} conflit",
+        conflicts_other: "{{count}} conflits",
         base: "base",
         newFile: "Nouveau",
         deletedFile: "Supprimé",
@@ -1368,6 +1379,11 @@ export const fr: TranslationResources = {
           noActivity: "Aucune activité pour le moment",
         },
         approvals: "{{given}} sur {{required}} approbations",
+        readyToMerge: "Prête à fusionner",
+        mergeConflicts: {
+          title: "Conflits de fusion",
+          hint: "Mettez à jour depuis {{baseRef}} et résolvez-les",
+        },
         accessibility: {
           pullRequest: "Pull request #{{number}}",
           pullRequest_mr: "Merge request !{{number}}",
@@ -2035,6 +2051,8 @@ export const fr: TranslationResources = {
     failedToLoad: "Impossible de charger les branches. Rouvrez le sélecteur pour réessayer.",
     triggerTooltip: "Changer la branche de l’espace de travail",
     currentBranch: "Branche actuelle : {{branchName}}. Appuyez pour changer de branche.",
+    detachedHead: "HEAD détaché sur {{commit}}. Appuyez pour changer de branche.",
+    unknown: "Branche inconnue",
     placeholder: "Changer de branche…",
     searchPlaceholder: "Filtrer les branches…",
     empty: "Aucune branche trouvée.",
@@ -4125,7 +4143,6 @@ export const fr: TranslationResources = {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connectez-vous à cet hôte pour gérer les espaces de travail",
       },
-      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connectez-vous à cet hôte pour gérer les profils de terminal",
         sectionTitle: "Profils de terminal",

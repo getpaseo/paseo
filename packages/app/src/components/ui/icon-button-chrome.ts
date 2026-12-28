@@ -187,9 +187,9 @@ export function webExpandedProps(expanded: boolean | undefined): Record<string, 
     : null;
 }
 
-// Icon buttons sit in header and toolbar rows that clip overflow, so the keyboard focus ring
+// Toolbar controls sit in header and toolbar rows that clip overflow, so the keyboard focus ring
 // from public/index.html is drawn inside the frame instead of around it.
-const FOCUS_RING_INSET = -2;
+export const FOCUS_RING_INSET = -2;
 
 const styles = StyleSheet.create((theme) => ({
   large: {
