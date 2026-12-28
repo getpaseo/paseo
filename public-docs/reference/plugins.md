@@ -1545,6 +1545,7 @@ A result with an unknown field, or a `message` longer than 400 characters, is in
 | `agent.close.after`              | no    | `{ agent }`                                                                                                                                                                           |                                                                              |
 | `agent.archive.after`            | no    | `{ agent, archivedAt }`                                                                                                                                                               |                                                                              |
 | `agent.message.before`           | yes   | `{ request }`                                                                                                                                                                         | Nothing; return a [decision](#agentmessagebefore)                            |
+| `agent.prompt.before`            | yes   | `{ request }`                                                                                                                                                                         | Throw to refuse                                                              |
 | `agent.turn.before`              | no    | `{ agent, turnId }`                                                                                                                                                                   |                                                                              |
 | `agent.turn.after`               | no    | `{ agent, turnId, outcome }`                                                                                                                                                          |                                                                              |
 | `agent.permission.before`        | yes   | `{ agent, request }`                                                                                                                                                                  | Nothing; return a [decision](#agentpermissionbefore)                         |
@@ -2224,6 +2225,16 @@ server.addHook("agent.message.before", async ({ request }) => {
 ```
 
 The hook covers prompts sent through the daemon API, which the app, CLI, and SDK use. It does **not** run for prompts that agents send to agents on the same host with Paseo's tools, for scheduled runs, or for voice input.
+
+### agent.prompt.before
+
+Paseo waits for this hook before sending a prompt to a provider, including when a queued message
+comes up for delivery or a message steers an active turn. It runs once per send, including a send
+that replaces the active turn, and again only if the provider session is reopened for it. The
+session is already open. The hook receives the agent ID, provider, and model (or `null`), with no
+prompt text or attachments. Throw an error to reject delivery, or return nothing to allow it. Local
+commands handled outside a turn can still run. Use the supplied metadata or plugin-owned state in
+this hook. Awaiting a send or foreground mutation on the same agent can deadlock.
 
 ### agent.turn.before
 
