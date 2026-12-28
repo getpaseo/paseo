@@ -112,7 +112,11 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandTarget } from "@/agent-commands";
 import { normalizePickedImageAssets } from "@/hooks/image-attachment-picker";
 import { supportsPhotoCapture } from "@/photo-capture";
-import { focusWithRetries } from "@/utils/web-focus";
+import {
+  focusComposerInput,
+  focusMessageInputWithPlatformStrategy,
+  takeMessageInputFocus,
+} from "./focus";
 import {
   cancelComposerAgent,
   dispatchComposerAgentMessage,
@@ -470,19 +474,6 @@ function attemptStartRealtimeVoice(args: AttemptStartRealtimeVoiceArgs): void {
     if (message && message.trim().length > 0) {
       toastErrorRef.current(message);
     }
-  });
-}
-
-function focusMessageInputWithPlatformStrategy(messageInputRef: {
-  current: MessageInputRef | null;
-}): void {
-  if (isNative) {
-    messageInputRef.current?.focus();
-    return;
-  }
-  focusWithRetries({
-    focus: () => messageInputRef.current?.focus(),
-    isFocused: () => messageInputRef.current?.isFocused() ?? false,
   });
 }
 
@@ -1185,6 +1176,8 @@ function ComposerContentImpl({
   const discGlyphSize = TOOLBAR_DISC_GLYPH_SIZES[controlSizing];
   const isDesktopWebBreakpoint = resolveIsDesktopWebBreakpoint(isCompactFormFactor);
   const { finePointer: hasFinePointer } = usePointerCapabilities();
+  const hasFinePointerRef = useRef(hasFinePointer);
+  hasFinePointerRef.current = hasFinePointer;
   const isDesktopLayout = resolveIsDesktopWebBreakpoint(isCompactLayout);
   const messagePlaceholder = resolveMessagePlaceholder(inputMode, isDesktopLayout, t, placeholder);
   const setUserInput = onChangeText;
@@ -1381,20 +1374,7 @@ function ComposerContentImpl({
           // A newer request decides where the cursor goes, and this one ends with it.
           const latest = latestFocusRef.current;
           if (latest && latest !== request) return latest;
-          if (isNative) {
-            place();
-            // A native input refuses focus without saying so, such as while dictation holds it.
-            if (!isFocused()) throw new Error("The composer input could not take focus.");
-            return;
-          }
-          return new Promise<void>((resolve, reject) => {
-            focusWithRetries({
-              focus: place,
-              isFocused,
-              onSuccess: resolve,
-              onTimeout: () => reject(new Error("The composer input could not take focus.")),
-            });
-          });
+          return takeMessageInputFocus({ place, isFocused });
         },
       );
       latestFocusRef.current = request;
@@ -1557,11 +1537,7 @@ function ComposerContentImpl({
   );
 
   const focusInput = useCallback(() => {
-    if (isNative) return;
-    focusWithRetries({
-      focus: () => messageInputRef.current?.focus(),
-      isFocused: () => messageInputRef.current?.isFocused() ?? false,
-    });
+    focusComposerInput(messageInputRef, hasFinePointerRef.current);
   }, []);
 
   const handleImagesDropped = useCallback(

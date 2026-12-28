@@ -126,4 +126,48 @@ describe("focusWithRetries", () => {
 
     expect(focus).toHaveBeenCalledTimes(1);
   });
+
+  it("aborts before starting when shouldAbort is already true", () => {
+    const focus = vi.fn();
+    const onTimeout = vi.fn();
+
+    focusWithRetries({
+      focus,
+      isFocused: () => false,
+      deferInitialAttempt: true,
+      shouldAbort: () => true,
+      onTimeout,
+    });
+
+    flushAnimationFrames(4);
+
+    expect(focus).not.toHaveBeenCalled();
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(frameQueue).toHaveLength(0);
+  });
+
+  it("stops retrying without calling focus when shouldAbort becomes true mid-retry", () => {
+    let abort = false;
+    const focus = vi.fn();
+    const onSuccess = vi.fn();
+    const onTimeout = vi.fn();
+
+    focusWithRetries({
+      focus,
+      isFocused: () => false,
+      shouldAbort: () => abort,
+      onSuccess,
+      onTimeout,
+    });
+
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    abort = true;
+    flushAnimationFrames(4);
+
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(frameQueue).toHaveLength(0);
+  });
 });
