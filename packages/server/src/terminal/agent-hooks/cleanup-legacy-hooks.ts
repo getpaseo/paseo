@@ -13,18 +13,27 @@ export interface LegacyHookCleanupOptions {
   logger?: LegacyHookCleanupLogger;
 }
 
-export interface LegacyHookCleanupResult {
-  removedConfigEntries: string[];
-  removedPluginFiles: string[];
-}
-
 interface LegacyConfigTarget {
   provider: "claude" | "codex";
   configDir: string;
   configFile: string;
   configDirEnvOverride: string;
-  marker: string;
-  matchWindowsFields: boolean;
+  shellCommandPatterns: readonly RegExp[];
+  windowsCommandPatterns: readonly RegExp[];
+}
+
+function buildShellCommandPatterns(provider: "claude" | "codex"): readonly RegExp[] {
+  const hookCommand = `"\\$\\{PASEO_HOOK_CLI:-paseo\\}" hooks ${provider} [A-Za-z0-9_./:-]+`;
+  return [
+    new RegExp(`^if \\[ -n "\\$PASEO_TERMINAL_ID" \\]; then ${hookCommand}; fi$`),
+    new RegExp(`^\\[ -n "\\$PASEO_TERMINAL_ID" \\] && ${hookCommand}$`),
+  ];
+}
+
+function buildWindowsCommandPatterns(provider: "claude" | "codex"): readonly RegExp[] {
+  const hookArgs = `hooks ${provider} [A-Za-z0-9_./:-]+`;
+  const inner = `if defined PASEO_TERMINAL_ID \\(if defined PASEO_HOOK_CLI \\("%PASEO_HOOK_CLI%" ${hookArgs}\\) else \\(paseo ${hookArgs}\\)\\)`;
+  return [new RegExp(`^${inner} else \\(exit /b 0\\)$`), new RegExp(`^${inner}$`)];
 }
 
 const LEGACY_CONFIG_TARGETS: readonly LegacyConfigTarget[] = [
@@ -33,24 +42,122 @@ const LEGACY_CONFIG_TARGETS: readonly LegacyConfigTarget[] = [
     configDir: ".claude",
     configFile: "settings.json",
     configDirEnvOverride: "CLAUDE_CONFIG_DIR",
-    marker: "hooks claude",
-    matchWindowsFields: false,
+    shellCommandPatterns: buildShellCommandPatterns("claude"),
+    windowsCommandPatterns: [],
   },
   {
     provider: "codex",
     configDir: ".codex",
     configFile: "hooks.json",
     configDirEnvOverride: "CODEX_HOME",
-    marker: "hooks codex",
-    matchWindowsFields: true,
+    shellCommandPatterns: buildShellCommandPatterns("codex"),
+    windowsCommandPatterns: buildWindowsCommandPatterns("codex"),
   },
 ];
 
 const LEGACY_OPENCODE_PLUGIN_FILE = "plugins/paseo-terminal-activity.js";
-const LEGACY_OPENCODE_PLUGIN_MARKERS = [
-  'Bun.spawn(["paseo", "hooks", "opencode"',
-  "paseo hooks opencode",
-] as const;
+
+// Exact generated OpenCode plugin files ever shipped by Paseo (v1 and v1+v2).
+const LEGACY_OPENCODE_PLUGIN_SOURCES = new Set([
+  [
+    "const STATUS_EVENTS = {",
+    '  busy: "session.status.busy",',
+    '  retry: "session.status.retry",',
+    '  idle: "session.status.idle",',
+    "};",
+    "",
+    "function paseoEventFor(event) {",
+    '  if (event?.type === "permission.asked") return "permission.asked";',
+    '  if (event?.type === "permission.replied") return "permission.replied";',
+    '  if (event?.type !== "session.status") return null;',
+    "  return STATUS_EVENTS[event?.properties?.status?.type] ?? null;",
+    "}",
+    "",
+    "function runPaseoHook(event) {",
+    "  if (!process.env.PASEO_TERMINAL_ID) return;",
+    "  try {",
+    '    const child = Bun.spawn(["paseo", "hooks", "opencode", event], {',
+    '      stdin: "ignore",',
+    '      stdout: "ignore",',
+    '      stderr: "ignore",',
+    "    });",
+    "    void child.exited.catch(() => {});",
+    "  } catch {}",
+    "}",
+    "",
+    "export default async () => ({",
+    "  event: async ({ event }) => {",
+    "    const paseoEvent = paseoEventFor(event);",
+    "    if (paseoEvent) runPaseoHook(paseoEvent);",
+    "  },",
+    "});",
+    "",
+  ].join("\n"),
+  [
+    "const V1_STATUS_EVENTS = {",
+    '  busy: "session.status.busy",',
+    '  retry: "session.status.retry",',
+    '  idle: "session.status.idle",',
+    "};",
+    "",
+    "const V2_EVENTS = {",
+    '  "session.execution.started": "session.status.busy",',
+    '  "session.execution.succeeded": "session.status.idle",',
+    '  "session.execution.failed": "session.status.idle",',
+    '  "session.execution.interrupted": "session.status.idle",',
+    '  "permission.asked": "permission.asked",',
+    '  "permission.replied": "permission.replied",',
+    "};",
+    "",
+    "function paseoEventForV1(event) {",
+    "  const type = event.type;",
+    '  if (type === "permission.asked") return "permission.asked";',
+    '  if (type === "permission.replied") return "permission.replied";',
+    '  if (type !== "session.status") return null;',
+    "  return V1_STATUS_EVENTS[event.properties.status.type] ?? null;",
+    "}",
+    "",
+    "let pendingHook = Promise.resolve();",
+    "",
+    "function runPaseoHook(event) {",
+    "  if (!process.env.PASEO_TERMINAL_ID) return;",
+    "  pendingHook = pendingHook.then(async () => {",
+    "    try {",
+    '      const child = Bun.spawn(["paseo", "hooks", "opencode", event], {',
+    '        stdin: "ignore",',
+    '        stdout: "ignore",',
+    '        stderr: "ignore",',
+    "      });",
+    "      await child.exited;",
+    "    } catch {}",
+    "  });",
+    "  return pendingHook;",
+    "}",
+    "",
+    "export default {",
+    '  id: "paseo-terminal-activity",',
+    "  server() {",
+    "    return {",
+    "      event: async ({ event }) => {",
+    "        const paseoEvent = paseoEventForV1(event);",
+    "        if (paseoEvent) await runPaseoHook(paseoEvent);",
+    "      },",
+    "    };",
+    "  },",
+    "  setup(ctx) {",
+    "    const controller = new AbortController();",
+    "    void (async () => {",
+    "      for await (const event of ctx.event.subscribe({ signal: controller.signal })) {",
+    "        const paseoEvent = V2_EVENTS[event.type];",
+    "        if (paseoEvent) await runPaseoHook(paseoEvent);",
+    "      }",
+    "    })().catch(() => {});",
+    "    return () => controller.abort();",
+    "  },",
+    "};",
+    "",
+  ].join("\n"),
+]);
 
 /**
  * Removes legacy terminal agent hook entries and plugin files left behind by
@@ -58,49 +165,41 @@ const LEGACY_OPENCODE_PLUGIN_MARKERS = [
  */
 export async function cleanupLegacyTerminalAgentHooks(
   options: LegacyHookCleanupOptions = {},
-): Promise<LegacyHookCleanupResult> {
+): Promise<void> {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? homedir();
   const logger = options.logger;
-  const removedConfigEntries: string[] = [];
-  const removedPluginFiles: string[] = [];
 
   for (const target of LEGACY_CONFIG_TARGETS) {
     const configDir = env[target.configDirEnvOverride] || path.join(homeDir, target.configDir);
     const configPath = path.join(configDir, target.configFile);
-    if (await stripLegacyHookEntries(target, configPath, logger)) {
-      removedConfigEntries.push(configPath);
-    }
+    await stripLegacyHookEntries(target, configPath, logger);
   }
 
   const opencodeConfigDir =
     env.OPENCODE_CONFIG_DIR ||
     path.join(env.XDG_CONFIG_HOME || path.join(homeDir, ".config"), "opencode");
   const opencodePluginPath = path.join(opencodeConfigDir, LEGACY_OPENCODE_PLUGIN_FILE);
-  if (await removeLegacyOpenCodePlugin(opencodePluginPath, logger)) {
-    removedPluginFiles.push(opencodePluginPath);
-  }
-
-  return { removedConfigEntries, removedPluginFiles };
+  await removeLegacyOpenCodePlugin(opencodePluginPath, logger);
 }
 
 async function stripLegacyHookEntries(
   target: LegacyConfigTarget,
   configPath: string,
   logger: LegacyHookCleanupLogger | undefined,
-): Promise<boolean> {
+): Promise<void> {
   let raw: string;
   try {
     raw = await readFile(configPath, "utf8");
   } catch (error) {
     if (isNotFoundError(error)) {
-      return false;
+      return;
     }
     logger?.warn(
       { err: error, provider: target.provider, configPath },
       "Failed to read legacy terminal agent hook config during cleanup",
     );
-    return false;
+    return;
   }
 
   let parsed: unknown;
@@ -111,11 +210,11 @@ async function stripLegacyHookEntries(
       { err: error, provider: target.provider, configPath },
       "Skipping malformed legacy terminal agent hook config during cleanup",
     );
-    return false;
+    return;
   }
 
   if (!isRecord(parsed) || !isRecord(parsed.hooks)) {
-    return false;
+    return;
   }
 
   let changed = false;
@@ -137,7 +236,7 @@ async function stripLegacyHookEntries(
   }
 
   if (!changed) {
-    return false;
+    return;
   }
 
   const nextConfig: Record<string, unknown> = { ...parsed };
@@ -149,13 +248,11 @@ async function stripLegacyHookEntries(
 
   try {
     await writePrivateFileAtomic(configPath, `${JSON.stringify(nextConfig, null, 2)}\n`);
-    return true;
   } catch (error) {
     logger?.warn(
       { err: error, provider: target.provider, configPath },
       "Failed to update legacy terminal agent hook config during cleanup",
     );
-    return false;
   }
 }
 
@@ -191,54 +288,58 @@ function isLegacyPaseoHook(hook: unknown, target: LegacyConfigTarget): boolean {
   if (!isRecord(hook)) {
     return false;
   }
-  if (commandContainsMarker(hook.command, target.marker)) {
+  if (matchesAnyPattern(hook.command, target.shellCommandPatterns)) {
     return true;
   }
-  if (!target.matchWindowsFields) {
+  if (target.windowsCommandPatterns.length === 0) {
     return false;
   }
   return (
-    commandContainsMarker(hook.commandWindows, target.marker) ||
-    commandContainsMarker(hook.command_windows, target.marker)
+    matchesAnyPattern(hook.commandWindows, target.windowsCommandPatterns) ||
+    matchesAnyPattern(hook.command_windows, target.windowsCommandPatterns)
   );
 }
 
-function commandContainsMarker(value: unknown, marker: string): boolean {
-  return typeof value === "string" && value.includes(marker);
+function matchesAnyPattern(value: unknown, patterns: readonly RegExp[]): boolean {
+  return typeof value === "string" && patterns.some((pattern) => pattern.test(value));
 }
 
 async function removeLegacyOpenCodePlugin(
   pluginPath: string,
   logger: LegacyHookCleanupLogger | undefined,
-): Promise<boolean> {
+): Promise<void> {
   let raw: string;
   try {
     raw = await readFile(pluginPath, "utf8");
   } catch (error) {
     if (isNotFoundError(error)) {
-      return false;
+      return;
     }
     logger?.warn(
       { err: error, provider: "opencode", pluginPath },
       "Failed to read legacy OpenCode terminal hook plugin during cleanup",
     );
-    return false;
+    return;
   }
 
-  if (!LEGACY_OPENCODE_PLUGIN_MARKERS.some((marker) => raw.includes(marker))) {
-    return false;
+  const normalized = normalizePluginSource(raw);
+  if (!LEGACY_OPENCODE_PLUGIN_SOURCES.has(normalized)) {
+    return;
   }
 
   try {
     await rm(pluginPath, { force: true });
-    return true;
   } catch (error) {
     logger?.warn(
       { err: error, provider: "opencode", pluginPath },
       "Failed to remove legacy OpenCode terminal hook plugin during cleanup",
     );
-    return false;
   }
+}
+
+function normalizePluginSource(raw: string): string {
+  const lf = raw.replaceAll("\r\n", "\n");
+  return lf.endsWith("\n") ? lf : `${lf}\n`;
 }
 
 function isNotFoundError(error: unknown): boolean {
