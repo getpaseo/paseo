@@ -11568,10 +11568,15 @@ export class Session {
   }
 
   private async resolveMessageReceiptRequest(
-    msg: Omit<Extract<SessionInboundMessage, { type: "send_agent_message_request" }>, "type">,
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "send_agent_message_request" | "agent.message.get_delivery_status.request" }
+    >,
   ) {
     const { prompt, uploadedImages, clientUploadedImages, attachments } = await resolveAgentPrompt({
       paseoHome: this.paseoHome,
+      inlineImageMode:
+        msg.type === "agent.message.get_delivery_status.request" ? "fingerprint" : "save",
       text: msg.text,
       images: msg.images,
       attachments: msg.attachments,

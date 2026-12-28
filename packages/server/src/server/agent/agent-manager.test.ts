@@ -23326,6 +23326,42 @@ async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) 
   };
 }
 
+test("preflight permission reaches the client before prompt admission", async () => {
+  const { manager, agentId, session } = await createPersistenceHarness();
+  const release = deferred<void>();
+  const request: AgentPermissionRequest = {
+    id: "preflight-1",
+    provider: session.provider,
+    name: "Confirm extension input",
+    kind: "tool",
+  };
+  const start = session.startTurn.bind(session);
+  session.startTurn = async () => {
+    session.pendingRequests.push(request);
+    session.pushEvent({ type: "permission_requested", provider: session.provider, request });
+    await release.promise;
+    return start();
+  };
+  const accepted = vi.fn();
+  const run = manager.runAgent(agentId, "pending preflight", {
+    clientMessageId: "preflight-message",
+    onProviderAccepted: accepted,
+  });
+  try {
+    await expect
+      .poll(() => manager.getAgent(agentId)?.pendingPermissions.has(request.id))
+      .toBe(true);
+    expect(accepted).not.toHaveBeenCalled();
+    await manager.respondToPermission(agentId, request.id, { behavior: "allow" });
+    await expect.poll(() => manager.getAgent(agentId)?.pendingPermissions.size).toBe(0);
+    expect(accepted).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await run;
+  }
+  expect(accepted).toHaveBeenCalledOnce();
+});
+
 test("answering a permission stores the agent once", async () => {
   const { manager, storage, agentId, session, writesDuring } = await createPersistenceHarness();
   const request: AgentPermissionRequest = {

@@ -8405,11 +8405,12 @@ export class AgentManager {
     }
     const pendingRun = this.runs.getPendingRun(agentId);
     if (pendingRun?.start.status === "pending") {
-      // Rewinds never start a turn. Permission requests can block the rewind, and
-      // subagent updates belong to children of turns that already started.
+      // A provider can wait for a permission response before acknowledging the prompt.
+      // Deliver the permission lifecycle without treating it as admission of the pending turn.
       if (
-        pendingRun.holdsRewind &&
-        (event.type === "permission_requested" || event.type === "provider_subagent")
+        event.type === "permission_requested" ||
+        event.type === "permission_resolved" ||
+        (pendingRun.holdsRewind && event.type === "provider_subagent")
       ) {
         this.enqueueSessionQueueItem(agentId, { kind: "event", event, delivery });
         return;

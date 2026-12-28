@@ -6,7 +6,11 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { renderPromptAttachmentAsText } from "@getpaseo/protocol/prompt-attachment-text";
 import type { Logger } from "pino";
-import { readUploadedImageFile, writeUploadedImage } from "../file-upload/index.js";
+import {
+  MAX_UPLOADED_IMAGE_BYTES,
+  readUploadedImageFile,
+  writeUploadedImage,
+} from "../file-upload/index.js";
 import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
 import { sniffRasterMimeType } from "./image-dimensions.js";
 import { preprocessImages } from "./preprocess-image.js";
@@ -65,17 +69,28 @@ function isUploadedImageAttachment(
   return attachment.type === "uploaded_file" && attachment.role === "image";
 }
 
+function inlineImagePayload(image: { data: string; mimeType: string }) {
+  const bytes = Buffer.from(image.data, "base64");
+  if (bytes.byteLength > MAX_UPLOADED_IMAGE_BYTES) {
+    throw new Error(
+      `Uploaded image exceeds the ${MAX_UPLOADED_IMAGE_BYTES} byte limit (${bytes.byteLength} bytes).`,
+    );
+  }
+  return { data: bytes.toString("base64"), mimeType: sniffRasterMimeType(bytes) ?? image.mimeType };
+}
+
 /**
- * Inline images are saved as uploaded files, so history records name a file instead of its bytes.
+ * A send stores inline images for history. A receipt lookup needs only the same normalized prompt.
  */
 export async function resolveAgentPrompt(input: {
   paseoHome?: string;
+  inlineImageMode?: "save" | "fingerprint";
   text: string;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentAttachment[];
   logger?: Logger;
 }): Promise<ResolvedAgentPrompt> {
-  const inlineImages = input.images ?? [];
+  const inlineImages = input.inlineImageMode === "fingerprint" ? [] : (input.images ?? []);
   if (inlineImages.length > 0 && !input.paseoHome) {
     throw new Error("paseoHome is required to save inline images.");
   }
@@ -96,7 +111,8 @@ export async function resolveAgentPrompt(input: {
     }
   }
 
-  const uploadedPayloads: Array<{ data: string; mimeType: string }> = [];
+  const uploadedPayloads =
+    input.inlineImageMode === "fingerprint" ? (input.images ?? []).map(inlineImagePayload) : [];
   if (uploadedImageAttachments.length > 0) {
     if (!input.paseoHome) {
       throw new Error("paseoHome is required to resolve uploaded image attachments.");
