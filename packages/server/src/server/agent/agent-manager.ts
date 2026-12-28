@@ -9851,6 +9851,17 @@ export class AgentManager {
     });
   }
 
+  private submittedPromptMetadata(agent: ActiveManagedAgent, clientMessageId: string) {
+    const unconfirmed = this.unconfirmedPrompts.get(agent.session);
+    const late = unconfirmed?.clientMessageId === clientMessageId ? unconfirmed : undefined;
+    const pending = this.pendingSubmittedPrompts.get(
+      this.pendingSubmittedPromptKey(agent.id, clientMessageId),
+    );
+    const author = this.findPendingAuthor(agent.id, clientMessageId) ?? late?.author;
+    const images = pending?.images ?? late?.images;
+    return { late, author, images, displayText: pending?.displayText ?? late?.displayText };
+  }
+
   /** Returns whether the echo belongs to a prompt Paseo submitted, which it records only once. */
   private async reconcileSubmittedPromptEcho(
     agent: ActiveManagedAgent,
@@ -9861,20 +9872,17 @@ export class AgentManager {
     const { clientMessageId } = item;
     if (!clientMessageId) return false;
     const scope: TimelineScope = { agentId: agent.id };
-    const unconfirmed = this.unconfirmedPrompts.get(agent.session);
-    const late = unconfirmed?.clientMessageId === clientMessageId ? unconfirmed : undefined;
+    const { late, author, images, displayText } = this.submittedPromptMetadata(
+      agent,
+      clientMessageId,
+    );
     const existing = await this.timeline.findSubmittedPrompt(scope, clientMessageId);
     if (!existing) {
-      const pending = this.pendingSubmittedPrompts.get(
-        this.pendingSubmittedPromptKey(agent.id, clientMessageId),
-      );
-      const author = this.findPendingAuthor(agent.id, clientMessageId) ?? late?.author;
-      const images = pending?.images ?? late?.images;
       await this.recordSubmittedPromptItem(
         agent,
         {
           ...item,
-          text: pending?.displayText ?? late?.displayText ?? item.text,
+          text: displayText ?? item.text,
           ...(images?.length ? { images: [...images] } : {}),
           messageId: clientMessageId,
           ...(author ? { author } : {}),

@@ -7887,6 +7887,20 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
+  private confirmSubmittedTurnEnded(turnId: string | undefined): void {
+    const previous = this.unconfirmedStart;
+    if (
+      previous &&
+      previous.client === this.client &&
+      previous.nativeTurnId !== null &&
+      previous.nativeTurnId === (turnId ?? this.currentTurnId)
+    ) {
+      // Preserve any background work left by the completed turn. The owner check
+      // before the next send still protects a newer autonomous turn.
+      previous.terminalConfirmed = true;
+    }
+  }
+
   private handleTurnCompletedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "turn_completed" }>,
   ): void {
@@ -7902,17 +7916,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.emitSubAgentActivityUpdate(subAgentCallId, status);
       return;
     }
-    const previous = this.unconfirmedStart;
-    if (
-      previous &&
-      previous.client === this.client &&
-      previous.nativeTurnId !== null &&
-      previous.nativeTurnId === (parsed.turnId ?? this.currentTurnId)
-    ) {
-      // Preserve any background work left by the completed turn. The owner check
-      // before the next send still protects a newer autonomous turn.
-      previous.terminalConfirmed = true;
-    }
+    this.confirmSubmittedTurnEnded(parsed.turnId);
     this.completePendingRootCompactions();
     // What a turn that was not interrupted leaves running, it left on purpose; no later
     // interrupt may end it.

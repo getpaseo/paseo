@@ -12913,12 +12913,14 @@ describe("Codex interrupt recovery", () => {
       first.completeTurn();
       await vi.waitFor(async () => {
         const rows = await readAllAgentTimelineRows(manager, agent.id);
-        expect(rows.map((row) => row.item)).toContainEqual(
+        expect(rows).toContainEqual(
           expect.objectContaining({
-            type: "user_message",
-            clientMessageId: "late-client",
-            author,
-            images: [image],
+            item: expect.objectContaining({
+              type: "user_message",
+              clientMessageId: "late-client",
+              author,
+              images: [image],
+            }),
           }),
         );
       });
