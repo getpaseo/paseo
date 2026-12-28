@@ -830,21 +830,9 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         if (input.snapshot) watch.remoteSnapshot = input.snapshot;
       }
 
-      if (watch.pendingCommandId) {
-        await notifySubscriber({
-          title: await watchTitle(input.snapshot?.title, input.localInfo),
-          reason: "finished",
-          messageId: `command:${watch.pendingCommandId}`,
-        });
-        watch.pendingCommandId = undefined;
-        watch.wasActive = !isTargetSettledForWatch(watch);
-        watch.awaitingInitialRun = false;
-        refreshAwaitedCounts([watch.record.subscriberAgentId]);
-        return;
-      }
-
+      const commandId = watch.pendingCommandId;
       const token = input.turnId ?? watch.latestTurnId;
-      if (await shouldSuppressSettledIdle({ ...input, token })) {
+      if (!commandId && (await shouldSuppressSettledIdle({ ...input, token }))) {
         return;
       }
 
@@ -852,15 +840,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         input.snapshot?.title ?? watch.latestSnapshot?.title,
         input.localInfo,
       );
-      const deliveryToken = token ?? `settled:${Date.now()}`;
-      await notifySubscriber({
-        title,
-        reason: "finished",
-        reply: { turnId: token },
-        messageId: `idle:${deliveryToken}`,
-      });
-      signal.throwIfAborted();
-      await persistLastNotified(watch, deliveryToken);
+      await deliverFinished(title, token, commandId);
+      watch.pendingCommandId = undefined;
       watch.awaitingInitialRun = false;
       watch.latestTurnId = undefined;
       watch.wasActive = !isTargetSettledForWatch(watch);
@@ -868,6 +849,22 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         watch.remoteActive = isRemoteSnapshotActive(watch.remoteSnapshot);
       }
       refreshAwaitedCounts([watch.record.subscriberAgentId]);
+    }
+
+    async function deliverFinished(
+      title: string,
+      turnId: string | undefined,
+      commandId: string | undefined,
+    ) {
+      const deliveryToken = commandId ?? turnId ?? `settled:${Date.now()}`;
+      await notifySubscriber({
+        title,
+        reason: "finished",
+        reply: commandId ? undefined : { turnId },
+        messageId: commandId ? `command:${commandId}` : `idle:${deliveryToken}`,
+      });
+      signal.throwIfAborted();
+      if (!commandId) await persistLastNotified(watch, deliveryToken);
     }
 
     async function handleRemoteClosure(snapshot: AgentSnapshotPayload | null): Promise<boolean> {

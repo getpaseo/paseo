@@ -210,6 +210,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     options: {
       canSteer?: boolean;
       manualTimers?: boolean;
+      onCommandProcessed?: () => void;
       waitForResume?: (agentId: string) => Promise<void>;
       onTurnStart?: (
         agentId: string,
@@ -350,6 +351,21 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       logger,
       retryDelayMs: 1,
       ...observation,
+      async open(...args) {
+        const session = await observation.open(...args);
+        if (!options.onCommandProcessed) return session;
+        let command = false;
+        return {
+          ...session,
+          async next() {
+            // The serial watch asks for another event only after handling the previous one.
+            if (command) options.onCommandProcessed?.();
+            const event = await session.next();
+            command = event.kind === "out_of_band_completed";
+            return event;
+          },
+        };
+      },
     });
     manager.setAwaitedAgents(subscriptions);
     await delivery.start(
@@ -837,7 +853,14 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
   test("agent compaction waits for background work without replaying the previous reply", async () => {
     const home = await mkdtemp(join(tmpdir(), "subs-compact-"));
     homes.push(home);
-    const daemon = await openIntegratedDaemon(home, { canSteer: false, manualTimers: true });
+    let processed = false;
+    const daemon = await openIntegratedDaemon(home, {
+      canSteer: false,
+      manualTimers: true,
+      onCommandProcessed: () => {
+        processed = true;
+      },
+    });
     try {
       const parent = await daemon.createAgent("Parent");
       const child = await daemon.createAgent("Child");
@@ -858,7 +881,8 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       });
       await until(() => daemon.manager.getAgentWaitingOn(child.id) === 1);
       expect(await daemon.manager.tryRunOutOfBand(child.id, compact)).toBe(true);
-      await daemon.tickTimers();
+      await until(() => processed || daemon.delivery.hasPending(parent.id));
+      expect(daemon.delivery.hasPending(parent.id)).toBe(false);
       expect(daemon.notificationsReceived(parent.session)).toBe(1);
       child.session.push({ type: "background_work", provider: "codex", items: [] });
       await until(() => daemon.delivery.hasPending(parent.id));
