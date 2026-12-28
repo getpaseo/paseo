@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expectComposerEditable, submitMessage } from "./composer";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
@@ -81,6 +81,13 @@ async function openAgent(
     { timeout: 60_000 },
   );
   await assertComposerIdle({ page });
+}
+
+/** Rewinds the conversation to `message`; hovering `hoverTarget` inside it reveals the action. */
+export async function rewindConversationAt(message: Locator, hoverTarget: Locator): Promise<void> {
+  await hoverTarget.hover();
+  await message.getByRole("button", { name: "Rewind to this message", exact: true }).click();
+  await message.page().getByRole("menuitem", { name: "Rewind conversation", exact: true }).click();
 }
 
 function visibleChatMessages(page: Page) {

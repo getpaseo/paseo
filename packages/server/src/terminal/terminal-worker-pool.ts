@@ -6,6 +6,7 @@ import type {
   TerminalWorkspaceContributionChangedListener,
 } from "./terminal-manager.js";
 import type { TerminalSession } from "./terminal.js";
+import { TerminalIdInUseError } from "./terminal-id-in-use-error.js";
 import type { WorkerCreateTerminalOptions } from "./terminal-worker-protocol.js";
 import type { DaemonTerminalManager } from "./worker-terminal-manager.js";
 
@@ -192,6 +193,10 @@ export function createTerminalWorkerPool(
       createOptions: WorkerCreateTerminalOptions & { workspaceId: string },
     ): Promise<TerminalSession> {
       assertAvailable();
+      // The current worker's manager cannot see a draining worker's terminals.
+      if (createOptions.id !== undefined && ownerOf(createOptions.id)) {
+        throw new TerminalIdInUseError();
+      }
       const manager = await currentManager();
       return manager.createTerminal(createOptions);
     },
@@ -221,7 +226,7 @@ export function createTerminalWorkerPool(
       return routed(id).replayTerminal(id, replayOptions, sink);
     },
 
-    setTerminalTitle(id, title) {
+    async setTerminalTitle(id, title) {
       return ownerOf(id)?.setTerminalTitle(id, title) ?? false;
     },
 

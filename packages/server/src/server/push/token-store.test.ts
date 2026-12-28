@@ -158,7 +158,6 @@ describe("PushTokenStore persistence", () => {
         },
       };
       now += 1_000;
-      const lastPersistedNow = now;
       store.renewToken("ExponentPushToken[device-1]", updatedPrefs);
       expect(writeCount).toBe(2);
 
@@ -173,15 +172,43 @@ describe("PushTokenStore persistence", () => {
       });
       expect(writeCount).toBe(2);
 
+      // Toggling hidePreviews alone within the half-lease window persists immediately.
+      const hiddenPreviewsPrefs: NotificationPreferences = {
+        ...updatedPrefs,
+        hidePreviews: true,
+      };
+      now += 1_000;
+      const hiddenPersistedNow = now;
+      store.renewToken("ExponentPushToken[device-1]", hiddenPreviewsPrefs);
+      expect(writeCount).toBe(3);
+
       // Reload from disk and verify preferences survived.
       const reloaded = new PushTokenStore(createLogger(), tokenPath, () => now, leaseMs);
       expect(reloaded.getActiveSubscriptions()).toEqual([
         {
           token: "ExponentPushToken[device-1]",
-          expiresAt: lastPersistedNow + leaseMs,
-          preferences: updatedPrefs,
+          expiresAt: hiddenPersistedNow + leaseMs,
+          preferences: hiddenPreviewsPrefs,
         },
       ]);
+
+      // Renewing with older-app preferences that omit hidePreviews preserves stored hidePreviews: true.
+      now += 1_000;
+      const legacyRenewPrefs = {
+        enabled: true,
+        events: updatedPrefs.events,
+        plugins: updatedPrefs.plugins,
+      };
+      reloaded.renewToken("ExponentPushToken[device-1]", legacyRenewPrefs);
+      expect(reloaded.getActiveSubscriptions()[0]?.preferences?.hidePreviews).toBe(true);
+
+      // Explicit hidePreviews: false overrides it back to false.
+      now += 1_000;
+      reloaded.renewToken("ExponentPushToken[device-1]", {
+        ...legacyRenewPrefs,
+        hidePreviews: false,
+      });
+      expect(reloaded.getActiveSubscriptions()[0]?.preferences?.hidePreviews).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

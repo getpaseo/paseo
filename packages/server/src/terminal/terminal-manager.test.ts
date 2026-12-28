@@ -455,7 +455,7 @@ it("setTerminalTitle returns false for unknown terminal ids without changing exi
     );
   });
 
-  expect(manager.setTerminalTitle("unknown-id", "x")).toBe(false);
+  await expect(manager.setTerminalTitle("unknown-id", "x")).resolves.toBe(false);
   expect(session.getTitle()).toBe("Existing title");
   expect(snapshots).toEqual([]);
 
@@ -469,7 +469,7 @@ it("setTerminalTitle returns true and updates the terminal title for existing te
     workspaceId: "ws-test",
   });
 
-  expect(manager.setTerminalTitle(session.id, "x")).toBe(true);
+  await expect(manager.setTerminalTitle(session.id, "x")).resolves.toBe(true);
   expect(session.getTitle()).toBe("x");
 });
 
@@ -609,7 +609,7 @@ it("does not emit workspace contribution event for title-only changes", async ()
   });
 
   const session = await manager.createTerminal({ cwd, workspaceId: "ws-test" });
-  manager.setTerminalTitle(session.id, "New title");
+  await manager.setTerminalTitle(session.id, "New title");
 
   expect(events).toEqual([]);
 
@@ -654,4 +654,39 @@ it("does not emit workspace contribution event when an idle terminal is removed"
   expect(events).toEqual([]);
 
   unsubscribe();
+});
+
+it("names a terminal with a trm_ id when the caller gives none", async () => {
+  manager = createTerminalManager();
+
+  const created = await manager.createTerminal({
+    cwd: realpathSync(tmpdir()),
+    workspaceId: "ws-test",
+  });
+
+  expect(created.id).toMatch(/^trm_[0-9a-f]{16}$/);
+});
+
+it("refuses a second terminal under an id in use and leaves the first untouched", async () => {
+  manager = createTerminalManager();
+  const local = manager as ReturnType<typeof createTerminalManager>;
+  const cwd = realpathSync(tmpdir());
+  const options = { id: "terminal-a", cwd, workspaceId: "ws-test" };
+
+  const [first, concurrent] = await Promise.allSettled([
+    local.createTerminal(options),
+    local.createTerminal(options),
+  ]);
+  if (first.status !== "fulfilled") throw first.reason;
+  const token = local.getTerminalActivityToken("terminal-a");
+
+  await expect(local.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
+
+  expect(concurrent).toMatchObject({
+    status: "rejected",
+    reason: { message: "terminal_id_in_use" },
+  });
+  expect(local.getTerminal("terminal-a")).toBe(first.value);
+  expect(local.getTerminalActivityToken("terminal-a")).toBe(token);
+  expect(await local.getTerminals(cwd)).toEqual([first.value]);
 });

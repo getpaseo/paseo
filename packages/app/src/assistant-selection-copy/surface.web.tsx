@@ -1,6 +1,7 @@
 import { useCallback, type ClipboardEvent, type CSSProperties, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { createAssistantSelectionClipboardContent } from "./content.web";
+import { createPromptSelectionText } from "./prompt-selection.web";
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
@@ -14,7 +15,15 @@ export function AssistantSelectionCopySurface({
   style,
 }: AssistantSelectionCopySurfaceProps) {
   const handleCopy = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
-    const content = createAssistantSelectionClipboardContent(window.getSelection());
+    const selection = window.getSelection();
+    const promptText = createPromptSelectionText(selection);
+    if (promptText !== null) {
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", promptText);
+      return;
+    }
+
+    const content = createAssistantSelectionClipboardContent(selection);
     if (!content) {
       return;
     }

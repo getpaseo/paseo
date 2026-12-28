@@ -1,9 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { afterEach, expect, test } from "vitest";
+import { expect, test } from "vitest";
 import {
   type CheckoutSnapshotFacts,
   type KnownMergeBase,
@@ -15,14 +14,7 @@ import {
   stopGitCommandMetrics,
   waitForGitCommandMetricsIdle,
 } from "./run-git-command.js";
-
-const cleanupPaths: string[] = [];
-
-afterEach(() => {
-  for (const path of cleanupPaths.splice(0)) {
-    rmSync(path, { recursive: true, force: true });
-  }
-});
+import { createGitFixture } from "../test-utils/git-fixture.js";
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
@@ -32,24 +24,17 @@ function git(cwd: string, args: string[]): string {
   }).trim();
 }
 
-function seedFeatureCheckout(): {
+async function seedFeatureCheckout(): Promise<{
   cwd: string;
   facts: Extract<CheckoutSnapshotFacts, { isGit: true }>;
-} {
-  const cwd = mkdtempSync(join(tmpdir(), "paseo-ref-derived-"));
-  cleanupPaths.push(cwd);
-  git(cwd, ["init", "-b", "main"]);
-  git(cwd, ["config", "user.email", "repro@example.com"]);
-  git(cwd, ["config", "user.name", "Repro"]);
-  writeFileSync(join(cwd, "base.txt"), "base\n");
-  git(cwd, ["add", "base.txt"]);
-  git(cwd, ["commit", "-m", "base"]);
-  const base = git(cwd, ["rev-parse", "HEAD"]);
-  git(cwd, ["update-ref", "refs/remotes/origin/main", base]);
-  git(cwd, ["switch", "--quiet", "-c", "feature"]);
+}> {
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  await repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  await repo.git(["switch", "--quiet", "-c", "feature"]);
   writeFileSync(join(cwd, "feature.txt"), "feature\n");
-  git(cwd, ["add", "feature.txt"]);
-  git(cwd, ["commit", "-m", "feature"]);
+  await repo.git(["add", "feature.txt"]);
+  await repo.git(["commit", "-m", "feature"]);
 
   return {
     cwd,
@@ -78,22 +63,16 @@ function seedFeatureCheckout(): {
   };
 }
 
-function seedMainCheckout(): {
+async function seedMainCheckout(): Promise<{
   cwd: string;
   facts: Extract<CheckoutSnapshotFacts, { isGit: true }>;
-} {
-  const cwd = mkdtempSync(join(tmpdir(), "paseo-ref-derived-main-"));
-  cleanupPaths.push(cwd);
-  git(cwd, ["init", "-b", "main"]);
-  git(cwd, ["config", "user.email", "repro@example.com"]);
-  git(cwd, ["config", "user.name", "Repro"]);
-  writeFileSync(join(cwd, "base.txt"), "base\n");
-  git(cwd, ["add", "base.txt"]);
-  git(cwd, ["commit", "-m", "base"]);
-  git(cwd, ["update-ref", "refs/remotes/origin/main", git(cwd, ["rev-parse", "HEAD"])]);
+}> {
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  await repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
   writeFileSync(join(cwd, "local.txt"), "local\n");
-  git(cwd, ["add", "local.txt"]);
-  git(cwd, ["commit", "-m", "local"]);
+  await repo.git(["add", "local.txt"]);
+  await repo.git(["commit", "-m", "local"]);
 
   return {
     cwd,
@@ -123,7 +102,7 @@ function seedMainCheckout(): {
 }
 
 test("one comparison refresh updates a shared base and upstream ref", async () => {
-  const { cwd, facts } = seedFeatureCheckout();
+  const { cwd, facts } = await seedFeatureCheckout();
   startGitCommandMetrics();
   const result = await getCheckoutRefDerivedState(
     cwd,
@@ -150,7 +129,7 @@ test("one comparison refresh updates a shared base and upstream ref", async () =
 });
 
 test("an upstream move refreshes the main checkout shortstat", async () => {
-  const { cwd, facts } = seedMainCheckout();
+  const { cwd, facts } = await seedMainCheckout();
   git(cwd, ["update-ref", "refs/remotes/origin/main", git(cwd, ["rev-parse", "HEAD"])]);
 
   const result = await getCheckoutRefDerivedState(
@@ -172,7 +151,7 @@ test("an upstream move refreshes the main checkout shortstat", async () => {
 });
 
 test("an origin move refreshes an untracked main checkout shortstat", async () => {
-  const seeded = seedMainCheckout();
+  const seeded = await seedMainCheckout();
   const facts = {
     ...seeded.facts,
     branchRemoteName: null,
@@ -196,7 +175,7 @@ test("an origin move refreshes an untracked main checkout shortstat", async () =
 });
 
 test("a fetch that moves the tracked default branch ahead makes the main checkout behind", async () => {
-  const { cwd } = seedMainCheckout();
+  const { cwd } = await seedMainCheckout();
   git(cwd, ["reset", "--quiet", "--hard", "origin/main"]);
   git(cwd, ["config", "branch.main.remote", "origin"]);
   git(cwd, ["config", "branch.main.merge", "refs/heads/main"]);
@@ -224,7 +203,7 @@ test("a fetch that moves the tracked default branch ahead makes the main checkou
 });
 
 test("skips diff and ls-files when origin/main fast-forwards with unchanged mergeBaseOid, and refreshes diffStat when mergeBaseOid changes", async () => {
-  const { cwd } = seedFeatureCheckout();
+  const { cwd } = await seedFeatureCheckout();
   const baseOid = git(cwd, ["rev-parse", "refs/remotes/origin/main"]);
   const featureOid = git(cwd, ["rev-parse", "HEAD"]);
   const initialFacts = await getCheckoutSnapshotFacts(cwd);

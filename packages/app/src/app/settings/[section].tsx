@@ -4,7 +4,7 @@ import { useHostRuntimeBootstrapState } from "@/app/_layout";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
 import { useHosts } from "@/runtime/host-runtime";
-import SettingsScreen from "@/screens/settings-screen";
+import { LazySettingsScreen } from "@/screens/lazy-settings-screen";
 import { StartupSplashScreen } from "@/screens/startup-splash-screen";
 import {
   buildSettingsHostSectionRoute,
@@ -56,5 +56,5 @@ export default function SettingsSectionRoute() {
     return <Redirect href={buildSettingsSectionRoute(normalized)} />;
   }
 
-  return <SettingsScreen view={view} />;
+  return <LazySettingsScreen view={view} />;
 }

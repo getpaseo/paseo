@@ -15,6 +15,8 @@ import type { AgentClient, AgentProvider, AgentSessionConfig } from "./agent-sdk
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { parseAgentMessage } from "./agent-messages/index.js";
+import { createHostResolver, type HostOperations } from "./host-operations/index.js";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 
 interface StructuredContent {
   [key: string]: unknown;
@@ -354,10 +356,13 @@ describe("Suite A: Core Fixes", () => {
         childReachedGate = resolve;
       });
       const callerPrompts: string[] = [];
+      const childPrompts: string[] = [];
       const daemon = await createTestPaseoDaemon({
         agentClients: createTestAgentClients({
           onStartTurn(prompt, config) {
-            if (config.title === "Notification caller" && typeof prompt === "string")
+            if (typeof prompt === "string" && config.title === "Notification child")
+              childPrompts.push(prompt);
+            if (config.provider === "claude" && typeof prompt === "string")
               callerPrompts.push(prompt);
           },
           async beforeTurnComplete(prompt) {
@@ -381,6 +386,9 @@ describe("Suite A: Core Fixes", () => {
           title: "Notification caller",
           modeId: "bypassPermissions",
         });
+        const manager = daemon.daemon.agentManager;
+        await manager.setTitle(caller.id, "Renamed caller");
+        await manager.reloadAgentSession(caller.id);
         mcp = await createMcpClient(
           buildExpectedAgentMcpUrl({
             host: "127.0.0.1",
@@ -448,6 +456,9 @@ describe("Suite A: Core Fixes", () => {
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
         expect(callerPrompts).toHaveLength(notifications);
+        expect(parseAgentMessage(childPrompts[0])?.source).toMatchObject({
+          title: "Renamed caller",
+        });
       } finally {
         releaseChild();
         await mcp?.close();
@@ -569,6 +580,47 @@ describe("Suite A: Core Fixes", () => {
     30000,
   );
 
+  test("finish notification reflects a local rename after reload", async () => {
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemonHandle.port}/ws` });
+    await client.connect();
+    try {
+      const child = await client.createAgent({
+        provider: "claude",
+        cwd: parentAgentCwd,
+        title: "Original name",
+        modeId: "bypassPermissions",
+      });
+      await callToolStructured(agentScopedClient, "subscribe_agent", { agentId: child.id });
+      const manager = daemonHandle.daemon.agentManager;
+      await manager.setTitle(child.id, "Renamed child");
+      await manager.reloadAgentSession(child.id);
+      await callToolStructured(agentScopedClient, "send_agent_prompt", {
+        agentId: child.id,
+        prompt: "say done and stop",
+      });
+      const notification = await waitFor({
+        timeoutMs: 10000,
+        label: "finish after reload",
+        check: async () => {
+          for (const item of await readAllAgentTimelineItems(manager, parentAgentId)) {
+            if (
+              item.type === "tool_call" &&
+              item.name === "agent_finished" &&
+              item.detail.type === "plain_text" &&
+              item.detail.text.includes(child.id)
+            )
+              return item.detail;
+          }
+          return null;
+        },
+      });
+      expect(notification.label).toBe("Renamed child");
+      expect(notification.text).toContain("(Renamed child) finished.");
+    } finally {
+      await client.close();
+    }
+  });
+
   test.each([
     { outcome: "finished", prompt: "say done and stop", status: "idle" },
     { outcome: "errored", prompt: "Emit a turn failure", status: "error" },
@@ -598,7 +650,7 @@ describe("Suite A: Core Fixes", () => {
           label: `${outcome} notification`,
           check: async () => {
             const items = (
-              await daemonHandle.daemon.agentManager.getTimeline(parentAgentId)
+              await readAllAgentTimelineItems(daemonHandle.daemon.agentManager, parentAgentId)
             ).filter(
               (item) =>
                 item.type === "tool_call" &&
@@ -1649,6 +1701,106 @@ describe("Suite E: Workspace Tools", () => {
         label: "child archived with parent",
         check: async () => ((await client.fetchAgent(childId))?.agent.archivedAt ? true : null),
       });
+    } finally {
+      await mcp?.close();
+      await client.close();
+      await daemon.close();
+    }
+  }, 30_000);
+
+  test("get_agent_activity defaults to the newest 200 entries locally and honors explicit limit 250", async () => {
+    const daemon = await createTestPaseoDaemon({
+      agentClients: createTestAgentClients(),
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    let mcp: McpClient | undefined;
+    try {
+      await client.connect();
+      const caller = await client.createAgent({
+        provider: "claude",
+        cwd: daemon.paseoHome,
+        title: "Activity caller",
+        modeId: "bypassPermissions",
+      });
+      for (let index = 1; index <= 250; index += 1) {
+        await daemon.daemon.agentManager.appendTimelineItem(caller.id, {
+          type: "user_message",
+          text: `entry-${index}`,
+        });
+      }
+      mcp = await createMcpClient(
+        buildExpectedAgentMcpUrl({ host: "127.0.0.1", port: daemon.port, agentId: caller.id }),
+        ownerRequest(daemon.ownerEndpoint!),
+      );
+
+      const defaultActivity = await callToolStructured(mcp, "get_agent_activity", {
+        agentId: caller.id,
+      });
+      expect(defaultActivity.updateCount).toBe(250);
+      const defaultLines = str(defaultActivity.content).split("\n");
+      expect(defaultLines[0]).toBe("Showing 200 of 250 activities (limited to 200)");
+      expect(defaultLines.slice(2)).toEqual(
+        Array.from({ length: 200 }, (_, offset) => `[User] entry-${offset + 51}`),
+      );
+
+      const fullActivity = await callToolStructured(mcp, "get_agent_activity", {
+        agentId: caller.id,
+        limit: 250,
+      });
+      expect(fullActivity.updateCount).toBe(250);
+      const fullLines = str(fullActivity.content).split("\n");
+      expect(fullLines[0]).toBe("Showing all 250 activities");
+      expect(fullLines.slice(2)).toEqual(
+        Array.from({ length: 250 }, (_, offset) => `[User] entry-${offset + 1}`),
+      );
+
+      // Wire fetch emits O(1) totalCount so remote get_agent_activity matches local output exactly.
+      const tailPage = await client.fetchAgentTimeline(caller.id, {
+        direction: "tail",
+        limit: 200,
+      });
+      expect(tailPage.totalCount).toBe(250);
+      expect(tailPage.entries).toHaveLength(200);
+
+      const unusedLocalOperation: HostOperations["getActivity"] = async () => {
+        throw new Error("Unexpected local host operation call");
+      };
+      const unusedLocal: HostOperations = {
+        createAgent: unusedLocalOperation,
+        createWorkspace: unusedLocalOperation,
+        listWorkspaces: unusedLocalOperation,
+        inspectWorkspace: unusedLocalOperation,
+        updateWorkspace: unusedLocalOperation,
+        sendPrompt: unusedLocalOperation,
+        getStatus: unusedLocalOperation,
+        getActivity: unusedLocalOperation,
+        listAgents: unusedLocalOperation,
+      };
+      const remoteResolver = createHostResolver({
+        serverId: "origin",
+        caller: () => null,
+        callerPolicy: { assertMutableLabels() {} },
+        local: unusedLocal,
+        hosts: () => ({
+          directory: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),
+          use: (_serverId, action) => action(client),
+        }),
+      });
+      const { serverId: _defaultServerId, ...localDefault } = defaultActivity;
+      const remoteDefault = (
+        await remoteResolver.use("srv_remote", (host) =>
+          host.getActivity({ agentId: caller.id }, {}),
+        )
+      ).structuredContent;
+      expect(remoteDefault).toEqual(localDefault);
+
+      const { serverId: _fullServerId, ...localFull } = fullActivity;
+      const remoteFull = (
+        await remoteResolver.use("srv_remote", (host) =>
+          host.getActivity({ agentId: caller.id, limit: 250 }, {}),
+        )
+      ).structuredContent;
+      expect(remoteFull).toEqual(localFull);
     } finally {
       await mcp?.close();
       await client.close();

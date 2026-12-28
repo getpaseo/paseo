@@ -13,6 +13,7 @@ import {
 import { handlePluginThumbnailRequest } from "./thumbnails";
 import { resolveCategories } from "./categories";
 import { type InstallCounts, readInstallCounts, recordClientInstall } from "./installs";
+import { featuredPlugins, type Plugin, SHOWCASE_SIZE } from "./registry";
 export interface RegistryEnvironment {
   PLUGINS_REGISTRY_URL?: string;
   WEBSITE_CACHE?: KVNamespace;
@@ -39,31 +40,55 @@ function registryIndexCache(base: string, context: WebsiteCacheContext) {
 export function loadRegistryIndex(base: string, context: WebsiteCacheContext) {
   return getBlockingColdCache(registryIndexCache(base, context));
 }
-/** Count of listed plugins from the cached registry index. */
-export async function loadPluginCount(
-  base: string,
-  context: WebsiteCacheContext,
-): Promise<number | null> {
-  try {
-    const index = await getNonBlockingColdCache(registryIndexCache(base, context));
-    return index?.plugins.length ?? null;
-  } catch {
-    return null;
-  }
+function installCountsCache(base: string, ids: string[], context: WebsiteCacheContext) {
+  return {
+    context,
+    key: `plugins:installs:v1:${base}`,
+    isValue: (value: unknown): value is Record<string, InstallCounts> =>
+      typeof value === "object" &&
+      value !== null &&
+      Object.values(value).every((counts) => typeof counts?.all === "number"),
+    fetchFresh: () => readInstallCounts(context.cache, ids, new Date()),
+  };
 }
 /** Install counts per window for every listed plugin, refreshed with the index cache. */
 export async function loadInstallCounts(base: string, context: WebsiteCacheContext) {
   const index = await loadRegistryIndex(base, context);
   const ids = index.plugins.map((plugin) => plugin.id);
-  return getBlockingColdCache({
-    context,
-    key: `plugins:installs:v1:${base}`,
-    isValue: (value): value is Record<string, InstallCounts> =>
-      typeof value === "object" &&
-      value !== null &&
-      Object.values(value).every((counts) => typeof counts?.all === "number"),
-    fetchFresh: () => readInstallCounts(context.cache, ids, new Date()),
-  });
+  return getBlockingColdCache(installCountsCache(base, ids, context));
+}
+export interface PluginShowcase {
+  /** How many plugins are listed. */
+  count: number;
+  featured: FeaturedPlugin[];
+}
+export interface FeaturedPlugin {
+  /** The listing without the registry's own count, so `installs` is the only total. */
+  plugin: Omit<Plugin, "installs">;
+  /** All-time installs counted by the website; null until the counts are cached. */
+  installs: number | null;
+}
+/** What the landing pages say about the registry, from the caches alone: null until they are warm. */
+export async function loadPluginShowcase(
+  base: string,
+  context: WebsiteCacheContext,
+): Promise<PluginShowcase | null> {
+  try {
+    const index = await getNonBlockingColdCache(registryIndexCache(base, context));
+    if (!index) return null;
+    const ids = index.plugins.map((plugin) => plugin.id);
+    const installs = await getNonBlockingColdCache(installCountsCache(base, ids, context));
+    const featured = featuredPlugins(index.plugins, index.featured).slice(0, SHOWCASE_SIZE);
+    return {
+      count: index.plugins.length,
+      featured: featured.map(({ installs: _registryCount, ...plugin }) => ({
+        plugin,
+        installs: installs?.[plugin.id]?.all ?? null,
+      })),
+    };
+  } catch {
+    return null;
+  }
 }
 export async function loadRegistryPlugin(base: string, id: string, context: WebsiteCacheContext) {
   if (!PluginRegistryIdSchema.safeParse(id).success) return null;

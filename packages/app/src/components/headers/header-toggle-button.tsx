@@ -4,10 +4,11 @@ import { StyleSheet } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
 import type { ShortcutKey } from "@/utils/format-shortcut";
-import { isWeb } from "@/constants/platform";
 import {
   iconButtonChromeFrameStyle,
+  useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
+  webExpandedProps,
 } from "@/components/ui/icon-button-chrome";
 
 interface HeaderToggleButtonState {
@@ -41,16 +42,15 @@ export function HeaderToggleButton({
       ? `${props.testID}-tooltip`
       : undefined;
   const expandedState = (props.accessibilityState as { expanded?: boolean } | undefined)?.expanded;
-  const ariaExpandedProps =
-    isWeb && typeof expandedState === "boolean"
-      ? ({ "aria-expanded": expandedState } as Record<string, boolean>)
-      : null;
+  const ariaExpandedProps = webExpandedProps(expandedState);
 
   const combinedStyle = useIconButtonChromeStyle({
     size: "large",
     disabled: Boolean(disabled),
     style,
   });
+  const chromeHitSlop = useIconButtonChromeHitSlop("large");
+  const resolvedHitSlop = props.hitSlop ?? chromeHitSlop;
 
   return (
     <Tooltip delayDuration={tooltipDelayDuration} enabledOnDesktop enabledOnMobile={false}>
@@ -58,6 +58,7 @@ export function HeaderToggleButton({
         {...props}
         {...ariaExpandedProps}
         disabled={disabled}
+        hitSlop={resolvedHitSlop}
         onPress={onPress}
         style={combinedStyle}
       >

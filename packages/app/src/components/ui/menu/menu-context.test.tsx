@@ -95,4 +95,24 @@ describe("useMenuState pages", () => {
     });
     expect(handled).toBe(false);
   });
+
+  it("resets submenu path and anchor when a controlled menu closes and reopens at the root", () => {
+    const { result, rerender } = renderHook(({ open }) => useMenuState({ open }), {
+      initialProps: { open: true },
+    });
+    act(() => {
+      result.current.openSub({ id: "row", depth: 0 });
+      result.current.setAnchorRect({ x: 10, y: 20, width: 40, height: 30 });
+    });
+    expect(result.current.path).toEqual(["row"]);
+    expect(result.current.anchorRect).toEqual({ x: 10, y: 20, width: 40, height: 30 });
+
+    rerender({ open: false });
+    expect(result.current.path).toEqual([]);
+    expect(result.current.anchorRect).toBeNull();
+
+    rerender({ open: true });
+    expect(result.current.path).toEqual([]);
+    expect(result.current.anchorRect).toBeNull();
+  });
 });

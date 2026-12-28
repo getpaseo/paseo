@@ -12,12 +12,10 @@ import android.widget.ImageButton
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
 import com.facebook.react.uimanager.DisplayMetricsHolder
-import com.swmansion.enriched.markdown.accessibility.AccessibilityLabels
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode.NodeType
 import com.swmansion.enriched.markdown.segments.BlockquoteContainerView
 import com.swmansion.enriched.markdown.segments.DynamicBlockProps
-import com.swmansion.enriched.markdown.segments.SegmentViewConfig
 import com.swmansion.enriched.markdown.styles.StyleConfig
 import com.swmansion.enriched.markdown.test.TestAstFactory.listItem
 import com.swmansion.enriched.markdown.test.TestAstFactory.paragraph
@@ -25,7 +23,6 @@ import com.swmansion.enriched.markdown.test.TestAstFactory.taskListItem
 import com.swmansion.enriched.markdown.test.TestAstFactory.text
 import com.swmansion.enriched.markdown.test.TestAstFactory.unorderedList
 import com.swmansion.enriched.markdown.utils.common.serialization.MarkdownASTSerializer
-import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -88,24 +85,7 @@ class BlockquoteCopyTest {
     styles.putArray("linkVariants", JavaOnlyArray())
     val style = StyleConfig(styles, context, false, 1f)
     val config =
-      SegmentViewConfig(
-        context = context,
-        style = style,
-        allowFontScaling = false,
-        maxFontSizeMultiplier = 1f,
-        accessibilityLabels = AccessibilityLabels(),
-        selectionMenuConfig = SelectionMenuConfig(),
-        textBreakStrategy = "simple",
-        selectable = true,
-        selectionColor = null,
-        selectionHandleColor = null,
-        contextMenuItemTexts = emptyList(),
-        dynamicProps = DynamicBlockProps().apply { copyLabel = "Copy" },
-        onLinkPress = null,
-        onLinkLongPress = null,
-        onTaskListItemPress = null,
-        onContextMenuItemPress = null,
-      )
+      testSegmentViewConfig(context, style, DynamicBlockProps().apply { copyLabel = "Copy" })
     return BlockquoteContainerView(context, config)
   }
 
