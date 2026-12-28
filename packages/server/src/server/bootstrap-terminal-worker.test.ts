@@ -199,6 +199,8 @@ test.each([{ keepTerminals: false }, { keepTerminals: true }])(
       .toBe("refused");
     launches.release();
     await stopping;
+    // Once its launcher has exited, the worker is up and has written its record.
+    await expect.poll(() => isProcessRunning(launches.pids()[0]!), { timeout: 10_000 }).toBe(false);
 
     // A worker left without a controller or terminals exits, and takes its record with it.
     await expect

@@ -1,4 +1,5 @@
 import type { TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
+import { withTimeout } from "../utils/promise-timeout.js";
 import type { CaptureTerminalLinesResult } from "./terminal-capture.js";
 import type {
   TerminalActivityListener,
@@ -17,6 +18,10 @@ import type { DaemonTerminalManager } from "./worker-terminal-manager.js";
 // newer Paseo
 // is not driven at all: the service then refuses terminal requests with
 // TerminalWorkerIncompatibleError instead of serving a partial view.
+
+// The daemon is forced to exit 10 s into a shutdown, and a launch may take longer than that. A
+// worker left starting holds no terminals, and exits on its own when no daemon connects to it.
+const STOP_WAITS_FOR_START_MS = 5_000;
 
 export class TerminalWorkerIncompatibleError extends Error {
   readonly code = "terminal_worker_incompatible";
@@ -174,10 +179,20 @@ export function createTerminalWorkerPool(options: TerminalWorkerPoolOptions): Te
     return starting.then((member) => member.manager);
   }
 
+  // Lets a start under way finish before a stop looks at the workers, within what a stop can
+  // afford.
+  async function settleStart(): Promise<void> {
+    if (!starting) return;
+    // Whoever asked for the start hears how it failed.
+    await withTimeout(starting, STOP_WAITS_FOR_START_MS, "Terminal worker is still starting").catch(
+      () => {},
+    );
+  }
+
   function closeTerminals(): Promise<void> {
     closePromise ??= (async () => {
       for (const member of members()) member.stopRecovery();
-      await starting?.catch(() => {});
+      await settleStart();
       await Promise.all(members().map((member) => member.manager.detach()));
       draining.clear();
       await options.closeAll();
@@ -285,7 +300,7 @@ export function createTerminalWorkerPool(options: TerminalWorkerPoolOptions): Te
     async detach(detachOptions) {
       detached = true;
       for (const member of members()) member.stopRecovery();
-      await starting?.catch(() => {});
+      await settleStart();
       await Promise.all(members().map((member) => member.manager.detach(detachOptions)));
     },
 
