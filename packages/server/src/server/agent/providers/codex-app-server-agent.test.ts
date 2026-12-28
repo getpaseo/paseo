@@ -294,7 +294,7 @@ describe("Codex prompt hook rejection", () => {
         appServer.completeTurn();
         await failure;
 
-        expect(await manager.getTimeline(agent.id)).toEqual([
+        expect(await readAllAgentTimelineItems(manager, agent.id)).toEqual([
           {
             type: "user_message",
             text: "Disallowed prompt",
@@ -579,6 +579,7 @@ import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage
 import { buildProviderRegistry } from "../provider-registry.js";
 import { isolatePaseoHome } from "../../../test-utils/isolated-paseo-home.js";
 import { mergeToolCallItems } from "../timeline-projection.js";
+import { readAllAgentTimelineItems, readAllTimelineRows } from "../timeline/testing.js";
 
 isolatePaseoHome();
 
@@ -2015,7 +2016,7 @@ function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry
     // Cold-loads the agent, closes its runtime, and reopens it while Paseo keeps its timeline.
     async loadCloseAndReopen(): Promise<AgentTimelineItem[]> {
       await open();
-      const projected = await manager.getTimeline(agentId);
+      const projected = await readAllAgentTimelineItems(manager, agentId);
       await manager.closeAgent(agentId);
       await open();
       return projected;
@@ -4571,7 +4572,7 @@ describe("Codex app-server provider", () => {
         "thread/read",
       ]);
       expect(historyMethods(1)).toEqual(["thread/loaded/list", "thread/resume"]);
-      expect(await codex.manager.getTimeline(codex.agentId)).toEqual(projected);
+      expect(await readAllAgentTimelineItems(codex.manager, codex.agentId)).toEqual(projected);
     } finally {
       await codex.close();
     }
@@ -4625,7 +4626,7 @@ describe("Codex app-server provider", () => {
       expect(codex.latestAppServer().recordedRollbacks).toEqual([
         { threadId: "forked-thread", numTurns: 1 },
       ]);
-      expect(await codex.manager.getTimeline(codex.agentId)).toEqual([
+      expect(await readAllAgentTimelineItems(codex.manager, codex.agentId)).toEqual([
         expect.objectContaining({ type: "user_message", messageId: "user-1", text: "First" }),
         expect.objectContaining({ type: "assistant_message", text: "First answer." }),
       ]);
@@ -4678,7 +4679,7 @@ describe("Codex app-server provider", () => {
       appServer.completeTurn({ threadId: "saved-thread" });
       await run;
 
-      const toolCalls = (await codex.manager.getTimeline(codex.agentId)).filter(
+      const toolCalls = (await readAllAgentTimelineItems(codex.manager, codex.agentId)).filter(
         (item) => item.type === "tool_call",
       );
       expect(new Set(toolCalls.map((item) => item.callId))).toEqual(new Set(["spawn-child"]));
@@ -4869,6 +4870,88 @@ describe("Codex app-server provider", () => {
     appServer.assertNoErrors();
   });
 
+  test.each(["rewind", "resume", "newer replay"] as const)(
+    "a delayed replay cannot replace turn indexes or child routes after %s",
+    async (change) => {
+      const reading = deferred<void>();
+      const release = deferred<void>();
+      let version = "initial";
+      const appServer = createFakeCodexAppServer({
+        "thread/loaded/list": () => ({
+          data: change === "resume" && version === "new" ? [] : ["thread-1", "forked-thread"],
+        }),
+        "thread/read": async (params) => {
+          const { threadId } = params as { threadId: string };
+          const snapshot = version;
+          const child = threadId.startsWith("child-");
+          if (snapshot === "stale" && child === (change !== "rewind")) {
+            reading.resolve();
+            await release.promise;
+          }
+          const turns = child
+            ? []
+            : [
+                {
+                  id: `turn-${snapshot}`,
+                  items: [
+                    codexUserItem(snapshot, snapshot),
+                    {
+                      type: "subAgentActivity",
+                      id: `spawn-${snapshot}`,
+                      kind: "started",
+                      agentThreadId: `child-${snapshot}`,
+                      agentPath: "/root/child",
+                    },
+                  ],
+                },
+              ];
+          return { thread: { id: threadId, turns } };
+        },
+      });
+      const session = new CodexAppServerAgentSession(
+        createConfig(),
+        { sessionId: "thread-1" },
+        createTestLogger(),
+        async () => appServer.child,
+      );
+      try {
+        const writer = await session.prepareHistoryForSend();
+        await Array.fromAsync(session.streamHistory());
+        const state = castInternals<
+          CodexSessionTestAccess & {
+            subAgentCallIdByChildThreadId: Map<string, string>;
+          }
+        >(session);
+        version = "stale";
+        const stale = expect(Array.fromAsync(session.streamHistory())).rejects.toThrow(
+          /Codex writer changed|Codex history replay superseded/,
+        );
+        await reading.promise;
+        expect(state.subAgentCallIdByChildThreadId.get("child-initial")).toBe("spawn-initial");
+        version = "new";
+        if (change === "rewind") {
+          await session.revertConversation({ messageId: "initial" });
+        } else {
+          if (change === "resume") await session.prepareHistoryForSend();
+          await Array.fromAsync(session.streamHistory());
+        }
+        expect(writer?.()).toBe(change === "newer replay");
+        release.resolve();
+        await stale;
+        expect(state.codexUserMessageTurns().resolve("new")).toEqual({
+          index: 0,
+          turnId: "turn-new",
+        });
+        expect(state.codexUserMessageTurns().resolve("stale")).toBeNull();
+        expect([...state.subAgentCallIdByChildThreadId]).toEqual([["child-new", "spawn-new"]]);
+        appServer.assertNoErrors();
+      } finally {
+        release.resolve();
+        await session.close();
+      }
+    },
+  );
+
   test("a rewind retires the resumed writer before the next send", async () => {
     const appServer = createFakeCodexAppServer({
       "thread/loaded/list": () => ({ data: ["thread-1", "forked-thread"] }),
@@ -5058,7 +5141,7 @@ describe("Codex app-server provider", () => {
     const intent = await timeline.beginRewind(scope, "second");
     await timeline.recordRewindCut(scope, intent.id, cut);
     await timeline.completeRewind(scope, intent.id);
-    expect((await timeline.readRows(scope)).map((row) => row.item)).toEqual([
+    expect((await readAllTimelineRows(timeline, scope)).map((row) => row.item)).toEqual([
       { type: "user_message", text: "zero", messageId: "zero" },
       { type: "user_message", text: "queued", messageId: "queued" },
       { type: "assistant_message", text: "reply zero" },

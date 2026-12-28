@@ -41,16 +41,19 @@ import {
   type MobilePanelSelection,
   type MobilePanelView,
 } from "@/stores/panel-store";
+import { createStore, useStore } from "zustand";
 import {
   canBeginMobilePanelGesture,
   createMobilePanelMotionState,
   getMobilePanelAnchor,
   getMobilePanelSlideStart,
+  getOpeningMobilePanel,
   isMobilePanelGestureCurrent,
   transitionMobilePanel,
   type MobilePanelCommit,
   type MobilePanelMotionState,
   type MobilePanelTransition,
+  type OverlayMobilePanelView,
 } from "./model";
 import {
   arrivePanelPosition,
@@ -95,6 +98,8 @@ interface FinishGestureInput {
 }
 
 const MobilePanelsContext = createContext<MobilePanelsRuntime | null>(null);
+const defaultOpeningPanelStore = createStore<OverlayMobilePanelView | null>(() => null);
+const OpeningPanelContext = createContext(defaultOpeningPanelStore);
 
 export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const leading = useLeadingRegionLayout();
@@ -104,13 +109,14 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const prevViewportRef = useRef(viewport);
   const [initialSelection] = useState(() => usePanelStore.getState().mobilePanel);
   const [initialAnchor] = useState(() => getMobilePanelAnchor(initialSelection.target));
+  const [initialMotionState] = useState(() => createMobilePanelMotionState(initialSelection));
   const position = useSharedValue<PanelPosition>({
     seq: 0,
     from: initialAnchor,
     to: initialAnchor,
     startMs: 0,
   });
-  const motionState = useSharedValue(createMobilePanelMotionState(initialSelection));
+  const motionState = useSharedValue(initialMotionState);
   const openGesturesBlocked = useSharedValue(false);
   // Native `Animated` ignores the system setting, so the slide is planned without motion here.
   const reducedMotion = useReducedMotion();
@@ -119,6 +125,31 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const leftCloseGestureRef = useRef<GestureType | undefined>(undefined);
   const rightOpenGestureRef = useRef<GestureType | undefined>(undefined);
   const [settledPanel] = useState(() => createSettledPanelStore(initialSelection));
+  const [openingPanel] = useState(() =>
+    createStore<OverlayMobilePanelView | null>(() => getOpeningMobilePanel(initialMotionState)),
+  );
+
+  const publishOpeningPanel = useCallback(
+    (panel: OverlayMobilePanelView | null) => {
+      if (openingPanel.getState() !== panel) {
+        openingPanel.setState(panel);
+      }
+    },
+    [openingPanel],
+  );
+
+  const setMotionState = useCallback(
+    (nextState: MobilePanelMotionState) => {
+      "worklet";
+      const prevOpening = getOpeningMobilePanel(motionState.value);
+      const nextOpening = getOpeningMobilePanel(nextState);
+      motionState.value = nextState;
+      if (nextOpening !== prevOpening) {
+        scheduleOnRN(publishOpeningPanel, nextOpening);
+      }
+    },
+    [motionState, publishOpeningPanel],
+  );
 
   const setOpenGestureBlocked = useCallback(
     (owner: symbol, blocked: boolean) => {
@@ -173,10 +204,10 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (settled.state === currentState) {
         return;
       }
-      motionState.value = settled.state;
+      setMotionState(settled.state);
       scheduleOnRN(publishActivePanel, settled.state.settledTarget, settled.state.revision);
     },
-    [motionState, position, publishActivePanel],
+    [motionState, position, publishActivePanel, setMotionState],
   );
 
   const readPosition = useCallback(() => {
@@ -247,10 +278,10 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (transition.state === currentState) {
         return null;
       }
-      motionState.value = transition.state;
+      setMotionState(transition.state);
       return animateTransition(transition);
     },
-    [animateTransition, motionState],
+    [animateTransition, motionState, setMotionState],
   );
 
   const snapToTargetOnUI = useCallback(
@@ -261,10 +292,10 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
         target,
         revision,
       });
-      motionState.value = transition.state;
+      setMotionState(transition.state);
       return animateTransition(transition);
     },
-    [animateTransition, motionState],
+    [animateTransition, motionState, setMotionState],
   );
 
   const cancelActiveGestureOnUI = useCallback(() => {
@@ -277,9 +308,9 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     if (transition.state === currentState) {
       return null;
     }
-    motionState.value = transition.state;
+    setMotionState(transition.state);
     return animateTransition(transition);
-  }, [animateTransition, motionState]);
+  }, [animateTransition, motionState, setMotionState]);
 
   // If the app resigns active or enters background mid-drag (e.g. iOS app switcher or notification
   // shade cancelling UIKit touches without firing RNGH onEnd/onFinalize), snap any active gesture
@@ -350,10 +381,10 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (transition.state === currentState) {
         return;
       }
-      motionState.value = transition.state;
+      setMotionState(transition.state);
       animateTransition(transition);
     },
-    [animateTransition, motionState],
+    [animateTransition, motionState, setMotionState],
   );
 
   const beginGesture = useCallback(
@@ -374,15 +405,16 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       const transition = transitionMobilePanel(currentState, {
         type: "gesture.begin",
         origin,
+        destination,
       });
-      motionState.value = transition.state;
+      setMotionState(transition.state);
       moveTo(held, held);
       return {
         startedRevision: transition.state.gesture?.startedRevision ?? -1,
         startPosition: held,
       };
     },
-    [motionState, moveTo, readPosition],
+    [motionState, moveTo, readPosition, setMotionState],
   );
 
   const updateGesture = useCallback(
@@ -409,10 +441,10 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (transition.state === currentState) {
         return;
       }
-      motionState.value = transition.state;
+      setMotionState(transition.state);
       animateTransition(transition);
     },
-    [animateTransition, motionState],
+    [animateTransition, motionState, setMotionState],
   );
 
   const finishGesture = useCallback(
@@ -428,11 +460,11 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (transition.state === currentState) {
         return null;
       }
-      motionState.value = transition.state;
+      setMotionState(transition.state);
       animateTransition(transition);
       return transition.commit ?? null;
     },
-    [animateTransition, motionState],
+    [animateTransition, motionState, setMotionState],
   );
 
   const value = useMemo<MobilePanelsRuntime>(
@@ -468,7 +500,9 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   return (
     <MobilePanelsContext.Provider value={value}>
       <SettledPanelContext.Provider value={settledPanel}>
-        {isWeb ? children : <WorkspaceSwitchProvider>{children}</WorkspaceSwitchProvider>}
+        <OpeningPanelContext.Provider value={openingPanel}>
+          {isWeb ? children : <WorkspaceSwitchProvider>{children}</WorkspaceSwitchProvider>}
+        </OpeningPanelContext.Provider>
       </SettledPanelContext.Provider>
     </MobilePanelsContext.Provider>
   );
@@ -503,6 +537,11 @@ export function useLeftPanelWidth(): number {
 }
 
 export { useIsMobilePanelActive, useSettledMobilePanel };
+
+/** True while `panel` is opening via swipe or targeted by motion, without rerendering on other panels. */
+export function useIsMobilePanelOpening(panel: OverlayMobilePanelView): boolean {
+  return useStore(useContext(OpeningPanelContext), (opening) => opening === panel);
+}
 
 export function useBlockMobilePanelOpenGestures(blocked: boolean): void {
   const { setOpenGestureBlocked } = useMobilePanelsRuntime();

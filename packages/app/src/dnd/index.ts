@@ -5,6 +5,7 @@ export {
   DropZone,
   useDragScrollContainer,
 } from "./internal/components";
+export { SortableList } from "./internal/sortable-list";
 export type {
   DragAxis,
   DragEndResult,
@@ -20,5 +21,10 @@ export type {
   DropZoneProps,
   ScrollAxis,
   ScrollableRef,
+  SortableExternalDrop,
+  SortableFeedback,
+  SortableItemLayout,
+  SortableListProps,
+  SortableListRenderItemInfo,
   WindowRect,
 } from "./types";

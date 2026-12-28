@@ -15,7 +15,7 @@ import {
   AgentTurnBusyError,
   AgentTurnChangedError,
 } from "./agent-prompt.js";
-import { TimelineProjection } from "./timeline-projection.js";
+import { TimelineProjection, type ProjectedTimelineRow } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -25,6 +25,7 @@ import {
   type DaemonCaller,
 } from "../authorization/index.js";
 import { applyRecordPatch } from "../record-patch.js";
+import { AGENT_IDENTITY_ENV } from "../paseo-env.js";
 import type {
   PluginSessionOpenCapabilities,
   PluginSessionOpenRequest,
@@ -88,7 +89,6 @@ import {
   type ImportedTimelineEntry,
   type ImportableProviderSession,
   type ListImportableSessionsOptions,
-  type ProviderSwitchContextSummary,
   type ProviderSwitchTimelineItem,
   RewindAppliedError,
   RewindNotAppliedError,
@@ -137,7 +137,6 @@ import type { AgentOwner } from "./agent-owner.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
-  AgentTimelineRow,
 } from "./agent-timeline-store-types.js";
 import {
   AgentTimeline,
@@ -153,6 +152,9 @@ import {
   type TimelineRetirementCommit,
   type TimelineRewindIntent,
   type TimelineScope,
+  type TimelineSearchOptions,
+  type TimelineSearchResult,
+  type TimelineWalkBackOptions,
 } from "./timeline/index.js";
 import {
   AGENT_STREAM_COALESCE_DEFAULT_WINDOW_MS,
@@ -278,20 +280,6 @@ export class AgentManagerShuttingDownError extends Error {
   }
 }
 
-/**
- * Thrown when a provider switch committed (the live agent is now on the target provider)
- * but starting the first turn on the new provider failed.
- */
-export class AgentProviderSwitchStartError extends Error {
-  constructor(
-    readonly agent: ManagedAgent,
-    cause: unknown,
-  ) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-    this.name = "AgentProviderSwitchStartError";
-  }
-}
-
 /** A provider switch named the provider the agent is already on. */
 export class AgentAlreadyOnProviderError extends Error {
   constructor(agentId: string, provider: AgentProvider) {
@@ -306,8 +294,6 @@ export interface SwitchAgentProviderInput {
   modeId?: string | null;
   thinkingOptionId?: string | null;
   providerOptions?: ProviderOptions | null;
-  prompt: AgentPromptInput;
-  messageId: string;
   /** Initiating caller context for target session open hooks. */
   caller?: DaemonCaller;
   /**
@@ -316,23 +302,10 @@ export interface SwitchAgentProviderInput {
    */
   interruptRunning?: boolean;
   /**
-   * Optional hook invoked while the switch still holds exclusive admission on `agentId`,
-   * after the target session is registered. Callers pass `switchReservationToken` into
-   * `startAgentRun` / `streamAgent` so the first turn atomically swaps the switch reservation
-   * for its foreground run without waking `waitForAgentEvent` mid-handoff. Must not invoke
-   * lifecycle-mutating `AgentManager` methods on `agentId`.
+   * Let `interruptRunning` cut a turn that waits on a permission, which denies it. Without this
+   * an unanswered permission refuses the switch.
    */
-  admitFirstTurn?: (
-    switched: SwitchAgentProviderResult,
-    switchReservationToken: string,
-  ) => Promise<void>;
-}
-
-export interface SwitchAgentProviderResult {
-  agent: ManagedAgent;
-  handoffPrompt: AgentPromptInput;
-  markerSeq: number;
-  context: ProviderSwitchContextSummary;
+  clearPendingPermissions?: boolean;
 }
 
 type RunCancellationCause = "reload" | "replace" | "rewind" | "stop" | "switch";
@@ -632,6 +605,8 @@ export type AgentManagerEvent =
       agentId: string;
       event: AgentStreamEvent;
       seq?: number;
+      /** Canonical stored row anchor (`timeline_rows.seq_start`); present for committed timeline rows. */
+      seqStart?: number;
       epoch?: string;
       /** Retirements of the history when this row committed; present with `seq`. */
       retirementCount?: number;
@@ -817,10 +792,10 @@ export interface CreateAgentOptions {
   caller?: DaemonCaller;
 }
 
-interface CreateAgentRegistrationOptions {
-  history: "discard" | "keep";
-  publishWhenReady?: boolean;
-}
+/** A provider's first session belongs to a new agent, or to a stored one with none to resume. */
+type FirstSessionOrigin =
+  | { kind: "created" }
+  | { kind: "reopened"; record: StoredAgentRecord; publishWhenReady?: boolean };
 
 export interface AgentManagerOptions {
   pluginLifecycle?: PluginLifecycle;
@@ -1330,9 +1305,9 @@ function agentIdentityEnv({
 }): Record<string, string> {
   const workspaceId = opening?.workspaceId;
   return {
-    PASEO_AGENT_ID: agentId,
-    PASEO_AGENT_CWD: cwd,
-    ...(workspaceId ? { PASEO_WORKSPACE_ID: workspaceId } : {}),
+    [AGENT_IDENTITY_ENV.agentId]: agentId,
+    [AGENT_IDENTITY_ENV.agentCwd]: cwd,
+    ...(workspaceId ? { [AGENT_IDENTITY_ENV.workspaceId]: workspaceId } : {}),
   };
 }
 
@@ -1523,6 +1498,25 @@ function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
   };
 }
 
+/** What a stored agent keeps when it opens a new session because it has none to resume. */
+function reopenedRegistrationOptions(origin: {
+  record: StoredAgentRecord;
+  publishWhenReady?: boolean;
+}) {
+  const { createdAt, updatedAt, lastUserMessageAt, lastSettledTurnId } = toResumeOptionsFromStored(
+    origin.record,
+  );
+  return {
+    createdAt,
+    updatedAt,
+    lastUserMessageAt,
+    lastSettledTurnId,
+    attention: extractAttention(origin.record),
+    restoring: true,
+    publishWhenReady: origin.publishWhenReady,
+  };
+}
+
 function buildSwitchTargetSessionConfig(
   input: SwitchAgentProviderInput,
   source: {
@@ -1674,14 +1668,10 @@ export class AgentManager {
     { readonly openedAt: number }
   >();
   private readonly collectingRuntimes = new Set<string>();
-  private readonly activeProviderSwitches = new Map<
-    string,
-    Set<{ handedOff: boolean; waitPromise: Promise<void>; resolveWait: () => void }>
-  >();
-  private readonly providerSwitchReservations = new Map<
-    string,
-    { token: string; promise: Promise<void>; resolve: () => void; onRelease?: () => void }
-  >();
+  /** Every provider switch in progress, from the call until it settles. */
+  private readonly activeProviderSwitches = new Map<string, Set<Promise<void>>>();
+  /** Agents whose session a switch is replacing. No turn, rewind or cancel may start on them. */
+  private readonly providerSwitchReservations = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
   private readonly pendingAgentInitializations = new Map<string, Promise<ManagedAgent>>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
@@ -2183,47 +2173,16 @@ export class AgentManager {
     return Boolean(this.agents.get(agentId)?.session?.steerActiveTurn);
   }
 
-  private reserveProviderSwitch(
-    agentId: string,
-    onRelease?: () => void,
-  ): { token: string; release: () => void } {
-    let resolveReservation!: () => void;
-    const promise = new Promise<void>((res) => {
-      resolveReservation = res;
-    });
-    const token = randomUUID();
-    const reservation = { token, promise, resolve: resolveReservation, onRelease };
-    this.providerSwitchReservations.set(agentId, reservation);
-    return {
-      token,
-      release: () => this.releaseProviderSwitchReservation(agentId, token),
-    };
-  }
-
-  private releaseProviderSwitchReservation(agentId: string, token: string): void {
-    const current = this.providerSwitchReservations.get(agentId);
-    if (!current || current.token !== token) return;
-    this.providerSwitchReservations.delete(agentId);
-    current.onRelease?.();
-    current.resolve();
-  }
-
   private hasActiveProviderSwitch(agentId: string): boolean {
     return (this.activeProviderSwitches.get(agentId)?.size ?? 0) > 0;
   }
 
-  private findPendingProviderSwitchWait(agentId: string): Promise<void> | null {
-    const entries = this.activeProviderSwitches.get(agentId);
-    if (!entries) return null;
-    for (const entry of entries) {
-      if (!entry.handedOff) return entry.waitPromise;
+  private async waitForProviderSwitch(agentId: string): Promise<void> {
+    while (true) {
+      const [running] = this.activeProviderSwitches.get(agentId) ?? [];
+      if (!running) return;
+      await running;
     }
-    return null;
-  }
-
-  private hasOtherProviderSwitchReservation(agentId: string, ignoreToken?: string): boolean {
-    const current = this.providerSwitchReservations.get(agentId);
-    return current !== undefined && current.token !== ignoreToken;
   }
 
   hasPendingTurnWork(agentId: string): boolean {
@@ -2253,8 +2212,8 @@ export class AgentManager {
     return this.runs.wasTurnTriggeredOnlyByNotificationFrom(agentId, turnId, subscriberAgentId);
   }
 
-  hasInFlightRun(agentId: string, options?: { ignoreSwitchReservationToken?: string }): boolean {
-    if (this.hasOtherProviderSwitchReservation(agentId, options?.ignoreSwitchReservationToken)) {
+  hasInFlightRun(agentId: string): boolean {
+    if (this.providerSwitchReservations.has(agentId)) {
       return true;
     }
     const agent = this.agents.get(agentId);
@@ -2800,17 +2759,6 @@ export class AgentManager {
     await this.inFlightAgentCloses?.get(agentId)?.catch(() => undefined);
   }
 
-  async getTimeline(id: string): Promise<AgentTimelineItem[]> {
-    await this.requireHistory(id);
-    const rows = await this.timeline.readRows({ agentId: id });
-    return rows.map((row) => row.item);
-  }
-
-  async getTimelineRows(id: string): Promise<AgentTimelineRow[]> {
-    await this.requireHistory(id);
-    return await this.timeline.readRows({ agentId: id });
-  }
-
   /** The agent's timeline head, including its displayed row count, without reading any row. */
   async describeTimeline(id: string): Promise<TimelineHead> {
     const head = await this.timeline.describe({
@@ -2846,6 +2794,19 @@ export class AgentManager {
   ): Promise<AgentTimelineFetchResult> {
     await this.requireHistory(id);
     return await this.timeline.fetch({ agentId: id }, options);
+  }
+
+  async *walkTimelineBack(
+    id: string,
+    options?: TimelineWalkBackOptions,
+  ): AsyncGenerator<ProjectedTimelineRow, void, undefined> {
+    await this.requireHistory(id);
+    yield* this.timeline.walkBack({ agentId: id }, options);
+  }
+
+  async searchTimeline(id: string, options: TimelineSearchOptions): Promise<TimelineSearchResult> {
+    await this.requireHistory(id);
+    return await this.timeline.search({ agentId: id }, options);
   }
 
   async listProviderSubagents(
@@ -3059,10 +3020,10 @@ export class AgentManager {
         owner: record.owner,
         background: record.background,
         env: record.launchEnv,
+        initialTitle: record.title,
         ...(options?.caller ? { caller: options.caller } : {}),
       },
-      // The stored agent's history is still its own; registration keeps it.
-      { history: "keep", publishWhenReady: options?.publishWhenReady },
+      { kind: "reopened", record, publishWhenReady: options?.publishWhenReady },
     );
   }
 
@@ -3070,10 +3031,10 @@ export class AgentManager {
     config: AgentSessionConfig,
     resolvedAgentId: string,
     options: CreateAgentOptions,
-    registration: CreateAgentRegistrationOptions = { history: "discard" },
+    origin: FirstSessionOrigin = { kind: "created" },
   ): Promise<ManagedAgent> {
     return this.launchAgent(resolvedAgentId, () =>
-      this.createAgentSession(config, resolvedAgentId, options, registration),
+      this.createAgentSession(config, resolvedAgentId, options, origin),
     );
   }
 
@@ -3081,11 +3042,12 @@ export class AgentManager {
     config: AgentSessionConfig,
     resolvedAgentId: string,
     options: CreateAgentOptions,
-    { history, publishWhenReady }: CreateAgentRegistrationOptions,
+    origin: FirstSessionOrigin,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     config = this.withConvertedOptions(config);
-    if (this.pluginLifecycle && !config.internal) {
+    // A reopened agent was created before: its record already holds what the hooks decided.
+    if (this.pluginLifecycle && !config.internal && origin.kind === "created") {
       const sent = exposeFeatureValuesToHook(config);
       const request = await this.pluginLifecycle.before(
         "agent.create.before",
@@ -3110,7 +3072,7 @@ export class AgentManager {
       options = { ...options, env: request.env, metadata: request.metadata ?? options.metadata };
     }
     config = await this.withInheritedToolPolicy(config, options.labels);
-    if (history === "keep") this.discardRuntimeState(resolvedAgentId);
+    if (origin.kind === "reopened") this.discardRuntimeState(resolvedAgentId);
     else await this.deleteAgentState(resolvedAgentId);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       config,
@@ -3158,10 +3120,10 @@ export class AgentManager {
       owner: options.owner,
       background: options.background,
       launchEnv: options.env ? { ...options.env } : undefined,
-      publishWhenReady,
+      ...(origin.kind === "reopened" ? reopenedRegistrationOptions(origin) : {}),
     });
     this.syncAgentMcpTokenAfterLaunch(resolvedAgentId, providerLaunchConfig);
-    if (!agent.internal) {
+    if (!agent.internal && origin.kind === "created") {
       this.pluginLifecycle?.emit(
         "agent.create.after",
         {
@@ -3581,67 +3543,79 @@ export class AgentManager {
   }
 
   /**
-   * Switches an existing Paseo agent to a fresh session on a different provider under the same
-   * `agentId`, preserving visible history, recording a durable `provider_switch` marker, and
-   * returning the handoff-enriched prompt for turn 1 on the new provider.
+   * Moves an agent to a fresh session on another provider under the same `agentId`. Its visible
+   * history stays, a durable `provider_switch` marker records the move, and the first prompt sent
+   * afterwards carries the history to the new provider.
    */
-  switchAgentProvider(
-    agentId: string,
-    input: SwitchAgentProviderInput,
-  ): Promise<SwitchAgentProviderResult> {
+  switchAgentProvider(agentId: string, input: SwitchAgentProviderInput): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(agentId, "switchAgentProvider");
-    let resolveWait!: () => void;
-    const waitPromise = new Promise<void>((res) => {
-      resolveWait = res;
+    let finish!: () => void;
+    const finished = new Promise<void>((settle) => {
+      finish = settle;
     });
-    const activeSwitch = { handedOff: false, waitPromise, resolveWait };
-    const markHandedOff = () => {
-      if (activeSwitch.handedOff) return;
-      activeSwitch.handedOff = true;
-      activeSwitch.resolveWait();
-    };
-    let entries = this.activeProviderSwitches.get(resolvedAgentId);
-    if (!entries) {
-      entries = new Set();
-      this.activeProviderSwitches.set(resolvedAgentId, entries);
-    }
-    entries.add(activeSwitch);
+    const switches = this.activeProviderSwitches.get(resolvedAgentId) ?? new Set();
+    this.activeProviderSwitches.set(resolvedAgentId, switches);
+    switches.add(finished);
     return this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(resolvedAgentId, () =>
         this.launchAgent(resolvedAgentId, () =>
-          this.switchAgentProviderUnlocked(resolvedAgentId, input, markHandedOff),
+          this.switchAgentProviderUnlocked(resolvedAgentId, input),
         ),
       ).finally(() => {
-        markHandedOff();
-        entries.delete(activeSwitch);
-        if (entries.size === 0 && this.activeProviderSwitches.get(resolvedAgentId) === entries) {
-          this.activeProviderSwitches.delete(resolvedAgentId);
-        }
+        switches.delete(finished);
+        if (switches.size === 0) this.activeProviderSwitches.delete(resolvedAgentId);
+        finish();
       }),
     );
   }
 
-  private assertSourceAgentIdleForSwitch(
+  private assertSourceAgentCanSwitch(
     agentId: string,
-    existingLive: ActiveManagedAgent | null,
+    live: ActiveManagedAgent | null,
+    input: Pick<SwitchAgentProviderInput, "interruptRunning" | "clearPendingPermissions"> = {},
   ): void {
-    if (!existingLive) return;
-    if (this.hasInFlightRun(agentId) || existingLive.activeForegroundTurnId) {
+    if (!live) return;
+    const running = this.hasInFlightRun(agentId);
+    if (running && !input.interruptRunning) {
       throw new AgentTurnBusyError(`Cannot switch provider while agent ${agentId} is running`);
     }
-    if (existingLive.pendingPermissions.size > 0) {
+    const interruptClearsPermissions = running && input.clearPendingPermissions === true;
+    if (live.pendingPermissions.size > 0 && !interruptClearsPermissions) {
       throw new Error(
         `Cannot switch provider while agent ${agentId} has pending permission requests`,
       );
     }
   }
 
-  /** Cut a running turn for a switch, once the target is known to be usable. */
-  private async interruptRunForSwitch(agentId: string, toProvider: AgentProvider): Promise<void> {
-    if (!this.hasInFlightRun(agentId)) return;
-    this.requireEnabledProvider(toProvider);
-    await this.requireAvailableClient({ provider: toProvider });
-    await this.cancelAgentRunBefore(agentId, "switch");
+  /**
+   * Refuse a switch that cannot happen, then cut a running turn if the caller asked for it. The
+   * cut comes last, so a refused switch leaves the turn running.
+   */
+  private async admitProviderSwitch(
+    agentId: string,
+    input: SwitchAgentProviderInput,
+    storedRecord: StoredAgentRecord | null,
+  ): Promise<AgentClient> {
+    if (storedRecord?.archivedAt) {
+      throw new Error(`Agent is archived: ${agentId}`);
+    }
+    const live = this.agents.get(agentId) ?? null;
+    const currentProvider = live?.provider ?? storedRecord?.provider;
+    if (!currentProvider) {
+      throw new AgentNotFoundError(agentId);
+    }
+    if (input.toProvider === currentProvider) {
+      throw new AgentAlreadyOnProviderError(agentId, input.toProvider);
+    }
+    this.assertSourceAgentCanSwitch(agentId, live, input);
+    this.requireEnabledProvider(input.toProvider);
+    const targetClient = await this.requireAvailableClient({ provider: input.toProvider });
+    // A turn or a permission request can arrive while the target is checked.
+    this.assertSourceAgentCanSwitch(agentId, live, input);
+    if (this.hasInFlightRun(agentId)) {
+      await this.cancelAgentRunBefore(agentId, "switch");
+    }
+    return targetClient;
   }
 
   private async ensureSourceAgentReadyForSwitch(
@@ -3649,12 +3623,9 @@ export class AgentManager {
     scope: TimelineScope,
     storedRecord: StoredAgentRecord | null,
   ): Promise<ActiveManagedAgent | null> {
-    if (storedRecord?.archivedAt) {
-      throw new Error(`Agent is archived: ${agentId}`);
-    }
     const existingLive = this.agents.get(agentId) ?? null;
     if (existingLive) {
-      this.assertSourceAgentIdleForSwitch(agentId, existingLive);
+      this.assertSourceAgentCanSwitch(agentId, existingLive);
       await this.settleOpenRewind(existingLive, { judge: false });
       return existingLive;
     }
@@ -3735,96 +3706,13 @@ export class AgentManager {
     await this.prepareAgentForClosure(existingLive, "provider switched");
   }
 
-  private async ensureSwitchedAgentLiveForRetry(
-    agentId: string,
-    existingLive: ActiveManagedAgent | null,
-    storedRecord: StoredAgentRecord | null,
-  ): Promise<ManagedAgent> {
-    if (existingLive) {
-      return { ...existingLive };
-    }
-    if (!storedRecord) {
-      throw new AgentNotFoundError(agentId);
-    }
-    return await this.loadStoredRecordUnlocked(storedRecord);
-  }
-
-  private async tryResumeCommittedEmptySegmentSwitch(
-    agentId: string,
-    scope: TimelineScope,
-    input: SwitchAgentProviderInput,
-    existingLive: ActiveManagedAgent | null,
-    storedRecord: StoredAgentRecord | null,
-    source: { fromProvider: AgentProvider; persistedTitle: string | null; cwd: string },
-    markHandedOff: () => void,
-  ): Promise<SwitchAgentProviderResult | null> {
-    const activeHead = await this.timeline.describe(scope);
-    if (!activeHead || activeHead.activeSegmentStartSeq <= 0) {
-      return null;
-    }
-    const activeTail = await this.timeline.fetch(scope, {
-      direction: "tail",
-      limit: HANDOFF_TAIL_LIMIT,
-      wholeTurns: true,
-    });
-    const hasPromptInSegment = activeTail.rows.some(
-      (row) => row.seq > activeHead.activeSegmentStartSeq && row.item.type === "user_message",
-    );
-    if (hasPromptInSegment) {
-      return null;
-    }
-    const agent = await this.ensureSwitchedAgentLiveForRetry(agentId, existingLive, storedRecord);
-    const markerRow = activeTail.rows.find(
-      (row) => row.seq === activeHead.activeSegmentStartSeq && row.item.type === "provider_switch",
-    );
-    const fromProvider =
-      markerRow?.item.type === "provider_switch"
-        ? markerRow.item.fromProvider
-        : source.fromProvider;
-    const handoff = buildProviderSwitchHandoff({
-      rows: activeTail.rows.filter((row) => row.seq < activeHead.activeSegmentStartSeq),
-      hasOlder: activeTail.hasOlder,
-      fromProvider,
-      toProvider: input.toProvider,
-      agentTitle: source.persistedTitle,
-      cwd: source.cwd,
-    });
-    const result: SwitchAgentProviderResult = {
-      agent,
-      handoffPrompt: prependHandoffAttachment(input.prompt, handoff.attachment),
-      markerSeq: activeHead.activeSegmentStartSeq,
-      context: handoff.summary,
-    };
-    if (input.admitFirstTurn) {
-      await this.runWithSwitchAdmissionLock(
-        agentId,
-        (token) => input.admitFirstTurn!(result, token),
-        markHandedOff,
-      );
-    }
-    return result;
-  }
-
-  private async runWithSwitchAdmissionLock<T>(
-    agentId: string,
-    fn: (switchReservationToken: string) => Promise<T>,
-    onRelease?: () => void,
-  ): Promise<T> {
-    const reservation = this.reserveProviderSwitch(agentId, onRelease);
-    try {
-      return await fn(reservation.token);
-    } finally {
-      reservation.release();
-    }
-  }
-
   private async commitProviderSwitchMarker(
     agentId: string,
     scope: TimelineScope,
     intentId: string,
     markerItem: ProviderSwitchTimelineItem,
     targetPersistence: AgentPersistenceHandle | null,
-  ): Promise<number> {
+  ): Promise<void> {
     const commitResult = await this.timeline.commitProviderSwitch(scope, intentId, {
       markerEntry: { provider: markerItem.toProvider, item: markerItem },
       targetPersistence,
@@ -3844,7 +3732,41 @@ export class AgentManager {
         "Failed to publish committed provider switch marker",
       );
     }
-    return commitResult.row.seq;
+  }
+
+  private async buildPreSwitchHandoff(
+    scope: TimelineScope,
+    head: TimelineHead,
+    fallbackFromProvider: AgentProvider,
+    toProvider: AgentProvider,
+    agentTitle: string | null,
+    cwd: string,
+  ) {
+    const beforePage = await this.timeline.fetch(scope, {
+      direction: "before",
+      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq },
+      limit: HANDOFF_TAIL_LIMIT,
+    });
+    const markerPage = await this.timeline.fetch(scope, {
+      direction: "before",
+      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq + 1 },
+      limit: 1,
+    });
+    const markerRow = markerPage.rows.find(
+      (row) => row.seqStart === head.activeSegmentStartSeq && row.item.type === "provider_switch",
+    );
+    const fromProvider =
+      markerRow?.item.type === "provider_switch"
+        ? markerRow.item.fromProvider
+        : fallbackFromProvider;
+    return buildProviderSwitchHandoff({
+      rows: beforePage.rows,
+      hasOlder: beforePage.hasOlder,
+      fromProvider,
+      toProvider,
+      agentTitle,
+      cwd,
+    });
   }
 
   private async buildActiveSwitchHandoff(
@@ -3859,7 +3781,6 @@ export class AgentManager {
     const tail = await this.timeline.fetch(scope, {
       direction: "tail",
       limit: HANDOFF_TAIL_LIMIT,
-      wholeTurns: true,
     });
     return buildProviderSwitchHandoff({
       rows: tail.rows,
@@ -3874,35 +3795,15 @@ export class AgentManager {
   private async switchAgentProviderUnlocked(
     agentId: string,
     input: SwitchAgentProviderInput,
-    markHandedOff: () => void,
-  ): Promise<SwitchAgentProviderResult> {
+  ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     await this.reconcilePendingProviderSwitchUnlocked(agentId);
 
     const scope: TimelineScope = { agentId };
     const storedRecord = this.registry ? await this.registry.get(agentId) : null;
-    if (input.interruptRunning) await this.interruptRunForSwitch(agentId, input.toProvider);
+    const targetClient = await this.admitProviderSwitch(agentId, input, storedRecord);
     const existingLive = await this.ensureSourceAgentReadyForSwitch(agentId, scope, storedRecord);
     const source = await this.extractSwitchSourceContext(agentId, existingLive, storedRecord);
-    if (input.toProvider === source.fromProvider) {
-      const resumed = await this.tryResumeCommittedEmptySegmentSwitch(
-        agentId,
-        scope,
-        input,
-        existingLive,
-        storedRecord,
-        source,
-        markHandedOff,
-      );
-      if (resumed) {
-        return resumed;
-      }
-      throw new AgentAlreadyOnProviderError(agentId, input.toProvider);
-    }
-
-    this.requireEnabledProvider(input.toProvider);
-    const targetClient = await this.requireAvailableClient({ provider: input.toProvider });
-
     const targetConfig = buildSwitchTargetSessionConfig(input, source);
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
@@ -3916,7 +3817,7 @@ export class AgentManager {
     let closedExisting = false;
     let committed = false;
     let handedToRegistration = false;
-    let switchReservation: { token: string; release: () => void } | null = null;
+    let reserved = false;
 
     try {
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
@@ -3958,13 +3859,13 @@ export class AgentManager {
       );
 
       // Re-verify idle right before committing/closing the source session, then immediately
-      // reserve exclusive switch admission without yielding so no turn or rewind can sneak in
-      // and waitForAgentEvent follows this chat seamlessly through session replacement.
-      this.assertSourceAgentIdleForSwitch(agentId, existingLive);
-      switchReservation = this.reserveProviderSwitch(agentId, markHandedOff);
+      // reserve exclusive switch admission without yielding so no turn or rewind can sneak in.
+      this.assertSourceAgentCanSwitch(agentId, existingLive);
+      this.providerSwitchReservations.add(agentId);
+      reserved = true;
 
       // Read handoff AFTER reserving switch admission and settling any open rewind so
-      // the marker context and first prompt reflect the exact active history.
+      // the marker context reflects the exact active history.
       const handoff = await this.buildActiveSwitchHandoff(
         scope,
         existingLive,
@@ -3973,7 +3874,6 @@ export class AgentManager {
       );
 
       intent = await this.timeline.beginProviderSwitch(scope, {
-        messageId: input.messageId,
         fromProvider: source.fromProvider,
         fromPersistence: source.fromPersistence,
         fromModel: source.fromModel,
@@ -3997,7 +3897,7 @@ export class AgentManager {
         toSessionId: targetPersistence?.sessionId ?? null,
         context: handoff.summary,
       };
-      const markerSeq = await this.commitProviderSwitchMarker(
+      await this.commitProviderSwitchMarker(
         agentId,
         scope,
         intent.id,
@@ -4030,23 +3930,14 @@ export class AgentManager {
 
       await this.timeline.completeProviderSwitch(scope, intent.id);
 
-      const result: SwitchAgentProviderResult = {
-        agent: switchedAgent,
-        handoffPrompt: prependHandoffAttachment(input.prompt, handoff.attachment),
-        markerSeq,
-        context: handoff.summary,
-      };
-      if (input.admitFirstTurn) {
-        await input.admitFirstTurn(result, switchReservation.token);
-      }
-      return result;
+      return switchedAgent;
     } catch (error) {
       if (!committed && intent) {
         await this.timeline.abandonProviderSwitch(scope, intent.id).catch(() => undefined);
       }
       throw error;
     } finally {
-      switchReservation?.release();
+      if (reserved) this.providerSwitchReservations.delete(agentId);
       if (!handedToRegistration) {
         await this.cleanupFailedProviderSwitch({
           agentId,
@@ -4293,7 +4184,7 @@ export class AgentManager {
         this.runtimeClosingSessions.has(session) ||
         this.inFlightAgentCloses.has(agentId) ||
         this.pendingCancellations.has(agentId) ||
-        this.findPendingProviderSwitchWait(agentId) ||
+        this.hasActiveProviderSwitch(agentId) ||
         this.lifecycleMutationTails.get(agentId)?.archive
       ) {
         throw new Error("Agent changed while synchronizing history");
@@ -6119,29 +6010,15 @@ export class AgentManager {
     );
     if (hasAcceptedSegmentPrompt) return prompt;
 
-    const beforePage = await this.timeline.fetch(scope, {
-      direction: "before",
-      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq },
-      limit: HANDOFF_TAIL_LIMIT,
-      wholeTurns: true,
-    });
-    const markerPage = await this.timeline.fetch(scope, {
-      direction: "before",
-      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq + 1 },
-      limit: 1,
-    });
-    const markerRow = markerPage.rows.find((r) => r.seqStart === head.activeSegmentStartSeq);
-    const fromProvider =
-      markerRow?.item.type === "provider_switch" ? markerRow.item.fromProvider : agent.provider;
     const stored = this.registry ? await this.registry.get(agent.id) : null;
-    const handoff = buildProviderSwitchHandoff({
-      rows: beforePage.rows,
-      hasOlder: beforePage.hasOlder,
-      fromProvider,
-      toProvider: agent.provider,
-      agentTitle: stored?.title ?? agent.config.title ?? null,
-      cwd: agent.cwd,
-    });
+    const handoff = await this.buildPreSwitchHandoff(
+      scope,
+      head,
+      agent.provider,
+      agent.provider,
+      stored?.title ?? agent.config.title ?? null,
+      agent.cwd,
+    );
     return prependHandoffAttachment(prompt, handoff.attachment);
   }
 
@@ -6430,11 +6307,10 @@ export class AgentManager {
       },
       "agent.manager.stream.request",
     );
-    const switchReservationToken = promptStart?.switchReservationToken;
     if (
       existingAgent.activeForegroundTurnId ||
       this.runs.hasRun(agentId) ||
-      this.hasOtherProviderSwitchReservation(agentId, switchReservationToken)
+      this.providerSwitchReservations.has(agentId)
     ) {
       this.logger.trace(
         {
@@ -6460,9 +6336,6 @@ export class AgentManager {
       notificationOnlySources: notificationSources,
     });
     promptStart?.bind(pendingRun);
-    if (switchReservationToken) {
-      this.releaseProviderSwitchReservation(agentId, switchReservationToken);
-    }
 
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
       let turnStream: ReturnType<AgentRunState["createTurnStream"]> | null = null;
@@ -7869,27 +7742,12 @@ export class AgentManager {
     return lastAssistantMessageText(timeline.map((item) => ({ item })));
   }
 
-  /** Wait until any in-flight provider switch for `agentId` has handed off into turn 1 or failed. */
+  /** Wait until any in-flight provider switch for `agentId` has finished or failed. */
   async waitForProviderSwitchUnlessAborted(
     agentId: string,
     signal: AbortSignal | undefined,
   ): Promise<void> {
-    const wait = async () => {
-      while (true) {
-        const reservation = this.providerSwitchReservations.get(agentId);
-        if (reservation) {
-          await reservation.promise;
-          continue;
-        }
-        const pendingSwitchWait = this.findPendingProviderSwitchWait(agentId);
-        if (pendingSwitchWait) {
-          await pendingSwitchWait;
-          continue;
-        }
-        return;
-      }
-    };
-    if (!signal) return await wait();
+    if (!signal) return await this.waitForProviderSwitch(agentId);
     if (signal.aborted) throw createAbortError(signal, "wait_for_agent aborted");
     let onAbort: () => void = () => undefined;
     const aborted = new Promise<never>((_resolve, reject) => {
@@ -7897,33 +7755,18 @@ export class AgentManager {
       signal.addEventListener("abort", onAbort, { once: true });
     });
     try {
-      await Promise.race([wait(), aborted]);
+      await Promise.race([this.waitForProviderSwitch(agentId), aborted]);
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
   }
 
-  /** Wait for an in-flight provider switch startup/reservation and/or starting foreground run. */
+  /** Wait for an in-flight provider switch and/or starting foreground run. */
   private async waitForForegroundStart(agentId: string): Promise<void> {
-    while (true) {
-      const reservation = this.providerSwitchReservations.get(agentId);
-      if (reservation) {
-        await reservation.promise;
-        continue;
-      }
-      const pendingSwitchWait = this.findPendingProviderSwitchWait(agentId);
-      if (pendingSwitchWait) {
-        await pendingSwitchWait;
-        continue;
-      }
+    do {
+      await this.waitForProviderSwitch(agentId);
       await this.runs.waitForForegroundStart(agentId);
-      if (
-        !this.providerSwitchReservations.has(agentId) &&
-        !this.findPendingProviderSwitchWait(agentId)
-      ) {
-        return;
-      }
-    }
+    } while (this.hasActiveProviderSwitch(agentId));
   }
 
   /** A provider start has no deadline of its own, so the caller's abort ends the wait for it. */
@@ -7949,11 +7792,7 @@ export class AgentManager {
     agentId: string,
     options?: WaitForAgentOptions,
   ): Promise<WaitForAgentResult> {
-    if (
-      !this.getAgent(agentId) &&
-      !this.providerSwitchReservations.has(agentId) &&
-      !this.hasActiveProviderSwitch(agentId)
-    ) {
+    if (!this.getAgent(agentId) && !this.hasActiveProviderSwitch(agentId)) {
       throw new Error(`Agent ${agentId} not found`);
     }
     // A provider switch or starting run publishes its running state only once the replacement
@@ -9884,6 +9723,7 @@ export class AgentManager {
   private publishTimelineEvent(agentId: string, event: AgentStreamEvent, commit: TimelineCommit) {
     this.dispatchStream(agentId, event, {
       seq: commit.row.seq,
+      seqStart: commit.seqStart,
       epoch: commit.epoch,
       retirementCount: commit.retirementCount,
       timestamp: commit.row.timestamp,
@@ -10312,6 +10152,7 @@ export class AgentManager {
     event: AgentStreamEvent,
     metadata?: {
       seq?: number;
+      seqStart?: number;
       epoch?: string;
       retirementCount?: number;
       timestamp?: string;

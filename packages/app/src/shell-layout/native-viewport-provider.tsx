@@ -2,6 +2,7 @@ import {
   useCallback,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentType,
   type ReactNode,
@@ -13,13 +14,19 @@ import {
   type NativeSyntheticEvent,
   type ViewProps,
 } from "react-native";
-import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  SafeAreaInsetsContext,
+  useSafeAreaInsets,
+  type EdgeInsets,
+} from "react-native-safe-area-context";
 import { TopBandContext, WindowInsetsContext, WindowLayoutContext } from "@/window-layout/context";
 import type { NativeWindowGeometryEvent } from "./types";
 import {
   CompactViewportContext,
   publishCurrentViewportSnapshot,
+  useDimensionsViewport,
   ViewportContext,
+  type WindowDimensionsSnapshot,
 } from "./viewport-context";
 import {
   areNativeGeometryEventsEqual,
@@ -32,28 +39,28 @@ export type GeometryProbeProps = ViewProps & {
   onGeometryChange: (event: NativeSyntheticEvent<NativeWindowGeometryEvent>) => void;
 };
 
-function FallbackNativeViewportProvider({ children }: { children: ReactNode }) {
-  const { width, height, fontScale } = useWindowDimensions();
+function buildFallbackNativeSnapshot(window: WindowDimensionsSnapshot, safeArea: EdgeInsets) {
+  return buildViewportSnapshotFromNative({
+    nativeEvent: null,
+    fallbackWindow: window,
+    fallbackInsets: safeArea,
+  }).snapshot;
+}
+
+function FallbackNativeViewportProvider({
+  onCanDockSidebarsChange,
+  children,
+}: {
+  onCanDockSidebarsChange?: (canDockSidebars: boolean) => void;
+  children: ReactNode;
+}) {
   const { top, right, bottom, left } = useSafeAreaInsets();
-
-  const { snapshot } = useMemo(
-    () =>
-      buildViewportSnapshotFromNative({
-        nativeEvent: null,
-        fallbackWindow: { width, height, fontScale: fontScale || 1 },
-        fallbackInsets: { top, right, bottom, left },
-      }),
-    [width, height, fontScale, top, right, bottom, left],
-  );
-
-  useLayoutEffect(() => {
-    publishCurrentViewportSnapshot(snapshot);
-    return () => {
-      publishCurrentViewportSnapshot(null);
-    };
-  }, [snapshot]);
-
-  const isCompact = isPhoneShell(snapshot);
+  const safeArea: EdgeInsets = { top, right, bottom, left };
+  const { snapshot, isCompact } = useDimensionsViewport({
+    safeArea,
+    onCanDockSidebarsChange,
+    buildSnapshot: buildFallbackNativeSnapshot,
+  });
 
   return (
     <ViewportContext.Provider value={snapshot}>
@@ -72,19 +79,57 @@ function FallbackNativeViewportProvider({ children }: { children: ReactNode }) {
 
 function AtomicNativeViewportProvider({
   probeComponent: Probe,
+  onCanDockSidebarsChange,
   children,
 }: {
   probeComponent: ComponentType<GeometryProbeProps>;
+  onCanDockSidebarsChange?: (canDockSidebars: boolean) => void;
   children: ReactNode;
 }) {
   const [nativeEvent, setNativeEvent] = useState<NativeWindowGeometryEvent | null>(null);
-  const onGeometryChange = useCallback((event: NativeSyntheticEvent<NativeWindowGeometryEvent>) => {
-    const next = event.nativeEvent;
-    setNativeEvent((current) => (areNativeGeometryEventsEqual(current, next) ? current : next));
-  }, []);
-
   const { width, height, fontScale } = useWindowDimensions();
   const systemInsets = useSafeAreaInsets();
+  const nativeEventRef = useRef<NativeWindowGeometryEvent | null>(null);
+  const onCanDockChangeRef = useRef(onCanDockSidebarsChange);
+  const fallbackRef = useRef({
+    width,
+    height,
+    fontScale: fontScale || 1,
+    insets: systemInsets,
+  });
+  useLayoutEffect(() => {
+    nativeEventRef.current = nativeEvent;
+    onCanDockChangeRef.current = onCanDockSidebarsChange;
+    fallbackRef.current = {
+      width,
+      height,
+      fontScale: fontScale || 1,
+      insets: systemInsets,
+    };
+  }, [fontScale, height, nativeEvent, onCanDockSidebarsChange, systemInsets, width]);
+
+  const onGeometryChange = useCallback((event: NativeSyntheticEvent<NativeWindowGeometryEvent>) => {
+    const next = event.nativeEvent;
+    if (areNativeGeometryEventsEqual(nativeEventRef.current, next)) {
+      return;
+    }
+    nativeEventRef.current = next;
+    const notify = onCanDockChangeRef.current;
+    if (notify) {
+      const fallback = fallbackRef.current;
+      const { snapshot } = buildViewportSnapshotFromNative({
+        nativeEvent: next,
+        fallbackWindow: {
+          width: fallback.width,
+          height: fallback.height,
+          fontScale: fallback.fontScale,
+        },
+        fallbackInsets: fallback.insets,
+      });
+      notify(!isPhoneShell(snapshot));
+    }
+    setNativeEvent(next);
+  }, []);
 
   const hasAtomicBounds =
     nativeEvent !== null && nativeEvent.bounds.width > 0 && nativeEvent.bounds.height > 0;
@@ -141,6 +186,11 @@ function AtomicNativeViewportProvider({
   }, [resolved.snapshot]);
 
   const isCompact = isPhoneShell(resolved.snapshot);
+  const canDockSidebars = !isCompact;
+
+  useLayoutEffect(() => {
+    onCanDockChangeRef.current?.(canDockSidebars);
+  }, [canDockSidebars]);
 
   return (
     <View style={styles.root}>
@@ -168,16 +218,25 @@ function AtomicNativeViewportProvider({
 
 export function NativeViewportProviderView({
   probeComponent,
+  onCanDockSidebarsChange,
   children,
 }: {
   probeComponent: ComponentType<GeometryProbeProps> | null;
+  onCanDockSidebarsChange?: (canDockSidebars: boolean) => void;
   children: ReactNode;
 }) {
   if (!probeComponent) {
-    return <FallbackNativeViewportProvider>{children}</FallbackNativeViewportProvider>;
+    return (
+      <FallbackNativeViewportProvider onCanDockSidebarsChange={onCanDockSidebarsChange}>
+        {children}
+      </FallbackNativeViewportProvider>
+    );
   }
   return (
-    <AtomicNativeViewportProvider probeComponent={probeComponent}>
+    <AtomicNativeViewportProvider
+      probeComponent={probeComponent}
+      onCanDockSidebarsChange={onCanDockSidebarsChange}
+    >
       {children}
     </AtomicNativeViewportProvider>
   );

@@ -72,8 +72,8 @@ export interface TimelineHead {
  */
 export interface TimelineProviderSwitchIntent {
   id: string;
-  /** The clientMessageId of the prompt that triggered this switch. */
-  messageId: string;
+  /** Written by daemons before v0.23.0, which switched and sent a prompt together. Never read. */
+  messageId?: string;
   fromProvider: AgentProvider;
   fromPersistence: AgentPersistenceHandle | null;
   fromModel?: string | null;
@@ -157,8 +157,14 @@ export interface DeliveryEvidence {
   lastPrompt: Extract<AgentTimelineItem, { type: "user_message" }> | null;
 }
 
+export interface TimelineAppendedRow {
+  row: AgentTimelineRow;
+  /** Canonical stored row anchor (`timeline_rows.seq_start`) that absorbed `row`. */
+  seqStart: number;
+}
+
 export interface TimelineBackendAppendResult {
-  rows: AgentTimelineRow[];
+  committed: TimelineAppendedRow[];
   head: TimelineHead;
 }
 
@@ -256,7 +262,22 @@ export interface AgentTimelineBackend {
     scope: TimelineScope,
     options: AgentTimelineFetchOptions,
   ): MaybePromise<AgentTimelineFetchResult>;
-  readRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
+  /**
+   * Active projected rows anchored strictly before `beforeSeq` (or from the newest row when
+   * omitted), newest first, up to `limit` rows.
+   */
+  rowsBefore(
+    scope: TimelineScope,
+    options: { beforeSeq?: number; limit: number },
+  ): MaybePromise<ProjectedTimelineRow[]>;
+  /**
+   * Active projected rows anchored strictly after `afterSeq` (or from the oldest row when omitted),
+   * oldest first, up to `limit` rows.
+   */
+  rowsAfter(
+    scope: TimelineScope,
+    options: { afterSeq?: number; limit: number },
+  ): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
   lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;

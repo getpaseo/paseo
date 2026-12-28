@@ -1,5 +1,12 @@
-import { forwardRef, type ComponentType, type Ref } from "react";
-import { type ColorValue, type View, type ViewProps } from "react-native";
+import { Children, forwardRef, type ComponentType, type Ref } from "react";
+import {
+  useColorScheme,
+  type ColorValue,
+  type StyleProp,
+  type View,
+  type ViewProps,
+  type ViewStyle,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import {
@@ -38,6 +45,42 @@ export interface GlassSurfaceAdapter {
 
 const neutralGlassMapping = (theme: Theme) => pillGlassThemeProps(theme, "raised");
 const accentTintGlassMapping = (theme: Theme) => pillGlassThemeProps(theme, "primary");
+
+type FlatViewStyleEntry = Exclude<
+  StyleProp<ViewStyle>,
+  readonly unknown[] | false | null | undefined | ""
+>;
+type NestedViewStyle = StyleProp<ViewStyle> | readonly NestedViewStyle[];
+
+const isStyleArray = (value: NestedViewStyle): value is readonly NestedViewStyle[] =>
+  Array.isArray(value);
+
+/**
+ * Native `withUnistyles` (`withUnistyles.native.tsx`) calls `styleProps.flat()` once and then
+ * `Object.assign`s each entry, turning nested arrays into ignored numeric keys (`"0"`, `"1"`, ...).
+ * Recursively flatten array nesting while keeping each style object separate so every entry keeps
+ * its own `unistyles_*` metadata and theme dependencies (avoiding `StyleSheet.flatten`'s merge).
+ */
+function flattenStyleForWithUnistyles(style: StyleProp<ViewStyle>): StyleProp<ViewStyle> {
+  if (!isStyleArray(style) || !style.some(isStyleArray)) {
+    return style;
+  }
+  const flat: FlatViewStyleEntry[] = [];
+  const collect = (entry: NestedViewStyle): void => {
+    if (!entry) {
+      return;
+    }
+    if (isStyleArray(entry)) {
+      for (const item of entry) {
+        collect(item);
+      }
+      return;
+    }
+    flat.push(entry);
+  };
+  collect(style);
+  return flat.length > 0 ? flat : undefined;
+}
 
 /**
  * Builds the iOS `PillSurface`, `PillGroup`, and `getPillMaterial` primitives over an injected
@@ -100,7 +143,7 @@ export function createGlassPillSurface(adapter: GlassSurfaceAdapter) {
         isInteractive={interactive && !disabled}
         uniProps={tone === "primary" ? accentTintGlassMapping : neutralGlassMapping}
         pointerEvents={pointerEvents}
-        style={[styles.glass, disabled && styles.disabled, style]}
+        style={flattenStyleForWithUnistyles([styles.glass, disabled && styles.disabled, style])}
         testID={testID}
       >
         {highlightedOverlayStyle ? (
@@ -111,21 +154,57 @@ export function createGlassPillSurface(adapter: GlassSurfaceAdapter) {
     );
   });
 
+  const ThemedGlassContainer = withUnistyles(
+    forwardRef<View, GlassContainerAdapterProps & { themeColorScheme?: PillGlassColorScheme }>(
+      function ThemedGlassContainer(
+        { themeColorScheme, children, style, pointerEvents, testID, spacing },
+        ref,
+      ) {
+        const systemColorScheme = useColorScheme();
+        // `UIGlassContainerEffect` has no colorScheme override in expo-glass-effect 57.x and inherits
+        // OS appearance, darkening/lightening child GlassViews whenever Paseo's explicit theme differs
+        // from iOS appearance. Also skip the container when fewer than 2 siblings exist to blend.
+        if (
+          Children.toArray(children).length < 2 ||
+          (systemColorScheme && themeColorScheme && systemColorScheme !== themeColorScheme)
+        ) {
+          return (
+            <SolidPillGroup ref={ref} pointerEvents={pointerEvents} style={style} testID={testID}>
+              {children}
+            </SolidPillGroup>
+          );
+        }
+        return (
+          <GlassContainer
+            ref={ref}
+            spacing={spacing}
+            pointerEvents={pointerEvents}
+            style={style}
+            testID={testID}
+          >
+            {children}
+          </GlassContainer>
+        );
+      },
+    ),
+    (theme: Theme) => ({ themeColorScheme: theme.colorScheme }),
+  );
+
   const PillGroup = forwardRef<View, PillGroupProps>(function PillGroup(props, ref) {
     if (getPillMaterial() !== "glass") {
       return <SolidPillGroup ref={ref} {...props} />;
     }
     const { children, spacing = FLOATING_GAP, pointerEvents, style, testID } = props;
     return (
-      <GlassContainer
+      <ThemedGlassContainer
         ref={ref}
         spacing={spacing}
         pointerEvents={pointerEvents}
-        style={style}
+        style={flattenStyleForWithUnistyles(style)}
         testID={testID}
       >
         {children}
-      </GlassContainer>
+      </ThemedGlassContainer>
     );
   });
 

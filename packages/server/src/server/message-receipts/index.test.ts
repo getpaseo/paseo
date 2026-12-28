@@ -81,6 +81,41 @@ test("only a definitively refused steer releases pending before replacement", as
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+test("a disconnected send cannot mark or release a retry's receipt", async () => {
+  const { requests } = await fixture();
+  const input = { agentId: "agent", messageId: "retry", request: {} };
+  let lateMark!: () => void;
+  let lateRelease!: () => void;
+  await expect(
+    requests.send({
+      ...input,
+      send: async (mark, release) => {
+        lateMark = mark;
+        lateRelease = release;
+        throw new Error("disconnected");
+      },
+    }),
+  ).rejects.toThrow("disconnected");
+  let refused!: () => void;
+  await expect(
+    requests.send({
+      ...input,
+      send: async (mark, release) => {
+        mark();
+        refused = release;
+        throw new Error("timed out");
+      },
+    }),
+  ).rejects.toThrow("timed out");
+  expect(lateMark).toThrow("Message delivery attempt has ended");
+  lateRelease();
+  const send = vi.fn(async () => {});
+  await expect(requests.send({ ...input, send })).rejects.toThrow("agent_request_outcome_unknown");
+  refused();
+  await requests.send({ ...input, send });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
 test("ambiguous provider delivery is never blindly replayed after restart", async () => {
   const directory = await createTempDir("agent-requests-");
   const daemon = startDaemon(directory);

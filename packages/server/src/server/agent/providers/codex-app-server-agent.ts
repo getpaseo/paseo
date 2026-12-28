@@ -623,6 +623,11 @@ interface PersistedSubAgentRoute {
   legacyCollaboration: boolean;
 }
 
+interface CodexHistoryRoutes {
+  calls: Map<string, CodexSubAgentCallState>;
+  callIds: Map<string, string>;
+}
+
 interface CodexThreadHistoryProjection {
   timeline: PersistedTimelineEntry[];
   subAgentRoutes: PersistedSubAgentRoute[];
@@ -4059,6 +4064,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private historySubagentEvents: AgentStreamEvent[] | null = null;
   // A resumed thread's earlier turns and sub-agents are known only after reading its history.
   private historyIndexed = true;
+  private historyReadSequence = 0;
+  private publishedHistoryRead = 0;
   private historyWriter?: () => boolean;
 
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
@@ -4756,18 +4763,49 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!client || !threadId) {
       return { timeline: [], providerSubagentEvents: [] };
     }
+    const read = ++this.historyReadSequence;
+    const writer = this.historyWriter;
+    const connectedClient = this.client;
+    const checkWriter = () => {
+      // Only a successful newer replay supersedes this read on the same writer.
+      if (read < this.publishedHistoryRead) throw new Error("Codex history replay superseded");
+      if (
+        this.closed ||
+        this.client !== connectedClient ||
+        this.savedCurrentThreadId() !== threadId ||
+        this.historyWriter !== writer ||
+        (writer && !writer())
+      ) {
+        throw new Error("Codex writer changed while reading history");
+      }
+    };
     const { timeline, subAgentRoutes } = await loadCodexThreadHistoryTimeline({
       client,
       threadId,
       cwd: this.config.cwd ?? null,
     });
-    this.subAgentCallsByCallId.clear();
-    this.subAgentCallIdByChildThreadId.clear();
+    checkWriter();
+    // A fork or resume can finish while a child is loading. Publish all routes and turns together.
+    const routes: CodexHistoryRoutes = { calls: new Map(), callIds: new Map() };
+    const replayed = await this.loadPersistedSubAgentHistories(
+      client,
+      subAgentRoutes,
+      routes,
+      checkWriter,
+    );
+    checkWriter();
+    this.subAgentCallsByCallId = routes.calls;
+    this.subAgentCallIdByChildThreadId = routes.callIds;
     this.pendingSubAgentNotificationsByThreadId.clear();
     const providerSubagentEvents: AgentStreamEvent[] = [];
     this.historySubagentEvents = providerSubagentEvents;
     try {
-      await this.loadPersistedSubAgentHistories(client, subAgentRoutes);
+      for (const { route, state, timeline: childTimeline } of replayed) {
+        this.emitProviderSubagentUpsert(route.childThreadId, state, state.toolCall.status);
+        for (const entry of childTimeline) {
+          this.emitProviderSubagentTimeline(route.childThreadId, entry.item, entry.timestamp);
+        }
+      }
     } finally {
       this.historySubagentEvents = null;
     }
@@ -4781,6 +4819,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
     }
     this.historyIndexed = true;
+    this.publishedHistoryRead = read;
     return { timeline, providerSubagentEvents };
   }
 
@@ -4794,7 +4833,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async loadPersistedSubAgentHistories(
     client: CodexAppServerClientLike,
     rootRoutes: readonly PersistedSubAgentRoute[],
-  ): Promise<void> {
+    routes: CodexHistoryRoutes,
+    checkWriter: () => void,
+  ) {
     const queue = rootRoutes.map((route) => ({
       route,
       parentCallId: null as string | null,
@@ -4820,9 +4861,9 @@ export class CodexAppServerAgentSession implements AgentSession {
         childThreadIds: [next.route.childThreadId],
         parentCallId: next.parentCallId,
         parentSubagentId: next.parentSubagentId,
-        deferUpsert: true,
+        historyRoutes: routes,
       });
-      const state = this.subAgentCallsByCallId.get(toolCall.callId);
+      const state = routes.calls.get(toolCall.callId);
       if (!state?.childThreadIds.has(next.route.childThreadId)) continue;
       let timeline: readonly PersistedTimelineEntry[] = [];
       try {
@@ -4850,18 +4891,14 @@ export class CodexAppServerAgentSession implements AgentSession {
           "Failed to load persisted Codex child history",
         );
       }
+      checkWriter();
       replayed.push({ route: next.route, state, timeline });
     }
     // Settle nested cards before emitting the parent timelines that contain them.
     for (const { route, state } of replayed) {
       if (route.legacyCollaboration) route.entry.item = state.toolCall;
     }
-    for (const { route, state, timeline } of replayed) {
-      this.emitProviderSubagentUpsert(route.childThreadId, state, state.toolCall.status);
-      for (const entry of timeline) {
-        this.emitProviderSubagentTimeline(route.childThreadId, entry.item, entry.timestamp);
-      }
-    }
+    return replayed;
   }
 
   private preparingWriter?: Promise<void>;
@@ -5582,8 +5619,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    const history = this.stagedHistory ?? (await this.readThreadHistory(this.client));
+    const staged = this.stagedHistory;
     this.stagedHistory = null;
+    const history = staged ?? (await this.readThreadHistory(this.client));
     for (const event of history.providerSubagentEvents) {
       yield event;
     }
@@ -7221,14 +7259,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     childThreadIds: readonly string[];
     parentCallId: string | null;
     parentSubagentId: string | null;
-    deferUpsert?: boolean;
+    historyRoutes?: CodexHistoryRoutes;
   }): string[] {
     const { timelineItem, rawItem, parentCallId, parentSubagentId } = params;
     if (timelineItem.detail.type !== "sub_agent") {
       return [];
     }
 
-    const existing = this.subAgentCallsByCallId.get(timelineItem.callId);
+    const calls = params.historyRoutes?.calls ?? this.subAgentCallsByCallId;
+    const callIds = params.historyRoutes?.callIds ?? this.subAgentCallIdByChildThreadId;
+    const existing = calls.get(timelineItem.callId);
     const state: CodexSubAgentCallState =
       existing ??
       ({
@@ -7249,19 +7289,19 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (activity?.id) {
       state.activityItemIds.add(activity.id);
     }
-    this.subAgentCallsByCallId.set(timelineItem.callId, state);
+    calls.set(timelineItem.callId, state);
 
     const childThreadIds = Array.from(new Set(params.childThreadIds)).filter(
       (threadId) => threadId !== this.currentThreadId,
     );
     for (const receiverThreadId of childThreadIds) {
-      const owningCallId = this.subAgentCallIdByChildThreadId.get(receiverThreadId);
+      const owningCallId = callIds.get(receiverThreadId);
       if (owningCallId && owningCallId !== timelineItem.callId) {
         continue;
       }
-      this.subAgentCallIdByChildThreadId.set(receiverThreadId, timelineItem.callId);
+      callIds.set(receiverThreadId, timelineItem.callId);
       state.childThreadIds.add(receiverThreadId);
-      if (!params.deferUpsert) {
+      if (!params.historyRoutes) {
         this.emitProviderSubagentUpsert(receiverThreadId, state, timelineItem.status);
       }
     }

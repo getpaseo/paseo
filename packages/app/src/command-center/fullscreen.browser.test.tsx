@@ -11,6 +11,15 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import {
+  PointerCapabilitiesProvider,
+  type PointerCapabilitiesSource,
+} from "@/hooks/pointer-capabilities";
+import {
+  expectToolbarChromeMode,
+  FINE_POINTER_SOURCE,
+  TOUCH_POINTER_SOURCE,
+} from "@/test/toolbar-chrome";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { keepArchiveHead } from "@/test/archive-head";
@@ -31,7 +40,8 @@ import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-stor
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { CommandCenter } from "./command-center";
-import { CommandCenterProvider } from "./provider";
+import type { CommandCenterContribution } from "./contributions";
+import { CommandCenterProvider, useCommandCenterActions } from "./provider";
 
 interface PendingRequest {
   query?: string;
@@ -41,7 +51,35 @@ interface PendingRequest {
 
 const SERVER_ID = "srv-1";
 const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
+const DUO_PORTRAIT_INSETS = { top: 26, right: 84, bottom: 26, left: 0 };
 const PHONE_FRAME = { position: "relative" as const, width: 390, height: 844 };
+const TEST_SUBLIST_ACTIONS: readonly CommandCenterContribution[] = [
+  {
+    id: "test-themes-action",
+    group: "actions",
+    groupRank: 0,
+    rank: 0,
+    keywords: [],
+    visibility: "always",
+    presentation: { kind: "action", title: "Change theme" },
+    sublist: {
+      kind: "items",
+      id: "test-themes",
+      title: "Change theme",
+      placeholder: "Search themes...",
+      items: [],
+    },
+  },
+];
+
+function TestSublistRegistrar() {
+  useCommandCenterActions({
+    sourceId: "test-sublist",
+    enabled: true,
+    actions: TEST_SUBLIST_ACTIONS,
+  });
+  return null;
+}
 
 function syncTestHosts(serverIds: readonly string[]) {
   const store = getHostRuntimeStore() as unknown as {
@@ -397,23 +435,28 @@ describe("CommandCenterFullscreen inverted search", () => {
   function DuoFullscreenHarness({
     insets,
     frameStyle,
+    pointer = TOUCH_POINTER_SOURCE,
   }: {
     insets: { top: number; right: number; bottom: number; left: number };
     frameStyle: (typeof DUO_COMMAND_CENTER_FRAMES)[keyof typeof DUO_COMMAND_CENTER_FRAMES];
+    pointer?: PointerCapabilitiesSource;
   }) {
     return (
-      <TestNavigationRouter
-        initialPathname="/"
-        onCommitActiveWorkspace={recordCommittedWorkspaceSelection}
-      >
-        <DuoFullscreenProviders insets={insets}>
-          <DuoFullscreenOverlayProviders>
-            <View style={frameStyle}>
-              <CommandCenter compactBottomSheet />
-            </View>
-          </DuoFullscreenOverlayProviders>
-        </DuoFullscreenProviders>
-      </TestNavigationRouter>
+      <PointerCapabilitiesProvider value={pointer}>
+        <TestNavigationRouter
+          initialPathname="/"
+          onCommitActiveWorkspace={recordCommittedWorkspaceSelection}
+        >
+          <DuoFullscreenProviders insets={insets}>
+            <DuoFullscreenOverlayProviders>
+              <View style={frameStyle}>
+                <TestSublistRegistrar />
+                <CommandCenter compactBottomSheet />
+              </View>
+            </DuoFullscreenOverlayProviders>
+          </DuoFullscreenProviders>
+        </TestNavigationRouter>
+      </PointerCapabilitiesProvider>
     );
   }
 
@@ -468,5 +511,39 @@ describe("CommandCenterFullscreen inverted search", () => {
         expect(closeRect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
       },
     );
+
+    it("renders production sublist back and close controls as 48pt pills on touch and bare icons on pointer without VerticalBarSlot", async () => {
+      await page.viewport(466, 678);
+      await expect.poll(getWindowWidth).toBe(466);
+
+      const view = render(
+        <DuoFullscreenHarness
+          insets={DUO_PORTRAIT_INSETS}
+          frameStyle={DUO_COMMAND_CENTER_FRAMES.portrait}
+          pointer={TOUCH_POINTER_SOURCE}
+        />,
+      );
+
+      await view.findByTestId("command-center-panel");
+      expect(view.queryByTestId("vertical-bar-slot")).toBeNull();
+      expectToolbarChromeMode(await view.findByTestId("command-center-close-pill"), "pill");
+
+      await userEvent.click(await view.findByTestId("command-center-tab-actions"));
+      await userEvent.click(await view.findByText("Change theme"));
+
+      expectToolbarChromeMode(await view.findByTestId("command-center-sublist-back-pill"), "pill");
+      expectToolbarChromeMode(await view.findByTestId("command-center-close-pill"), "pill");
+
+      view.rerender(
+        <DuoFullscreenHarness
+          insets={DUO_PORTRAIT_INSETS}
+          frameStyle={DUO_COMMAND_CENTER_FRAMES.portrait}
+          pointer={FINE_POINTER_SOURCE}
+        />,
+      );
+
+      expectToolbarChromeMode(await view.findByTestId("command-center-sublist-back-pill"), "bare");
+      expectToolbarChromeMode(await view.findByTestId("command-center-close-pill"), "bare");
+    });
   });
 });

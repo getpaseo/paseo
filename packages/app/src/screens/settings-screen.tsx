@@ -33,7 +33,6 @@ import Smartphone from "lucide-react-native/icons/smartphone";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import Mic from "lucide-react-native/icons/mic";
 import Blocks from "lucide-react-native/icons/blocks";
-import PanelLeft from "lucide-react-native/icons/panel-left";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import Layers from "lucide-react-native/icons/layers";
 import Laptop from "lucide-react-native/icons/laptop";
@@ -180,6 +179,7 @@ import {
 } from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
 import { useOpenOnboarding } from "@/onboarding";
+import { lucideIcon } from "@/components/ui/icon";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
 
 // ---------------------------------------------------------------------------
@@ -209,7 +209,7 @@ const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
   {
     id: "sidebar",
     labelKey: "settings.sections.sidebar",
-    icon: PanelLeft,
+    icon: lucideIcon("sidebar-left"),
     Content: SidebarNavSection,
   },
   { id: "chat", labelKey: "settings.sections.chatAndPanes", icon: MessageSquare },
@@ -253,7 +253,7 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   {
     id: "usage",
     labelKey: "settings.hostSections.usage",
-    icon: builtinSidebarNavIcon("usage"),
+    icon: lucideIcon(builtinSidebarNavIcon("usage")),
   },
   { id: "terminals", labelKey: "settings.hostSections.terminals", icon: SquareTerminal },
   { id: "plugins", labelKey: "settings.hostSections.plugins", icon: Blocks },
@@ -1667,11 +1667,19 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     });
   }, [confirmLeave, isCompactLayout, router, view]);
 
-  // A provider removed from its row may be the one whose page is open beside the list. Stable,
-  // and read when the removal is answered: the user may have opened another page by then.
+  // A provider removed from its row may be the one whose page is open beside the list. Both are
+  // stable, so each reads the view of its own moment: the answer arrives late, and the leave waits
+  // until this screen is in front.
+  const isOpenProvider = useStableEvent(
+    (serverId: string, providerId: string) =>
+      view.kind === "provider" && view.serverId === serverId && view.providerId === providerId,
+  );
+  const leaveRemovedProvider = useStableEvent((serverId: string, providerId: string) => {
+    if (isOpenProvider(serverId, providerId)) handleBackFromDetail();
+  });
   const handleProviderRemoved = useStableEvent((serverId: string, providerId: string) => {
-    if (view.kind !== "provider") return;
-    if (view.serverId === serverId && view.providerId === providerId) handleBackFromDetail();
+    if (!isOpenProvider(serverId, providerId)) return;
+    leaveAfterOwnAction(() => leaveRemovedProvider(serverId, providerId));
   });
 
   // An agent profile removed from its row may be the one open beside the list. Leave without
@@ -1739,9 +1747,11 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
 
   const handleOpenProvider = useCallback(
     (providerId: string) => {
+      // The open provider's own row replaces nothing, so it must not ask about its unsaved edits.
+      if (view.kind === "provider" && view.providerId === providerId) return;
       openListItem((serverId, options) => openProviderSettings(serverId, providerId, options));
     },
-    [openListItem],
+    [openListItem, view],
   );
 
   const handleOpenProject = useCallback(

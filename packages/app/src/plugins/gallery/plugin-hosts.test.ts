@@ -228,9 +228,14 @@ describe("pluginHostRow", () => {
 });
 
 describe("directoryHosts", () => {
-  it("reads through every connected host that can", () => {
+  it("reads through every host that can, the connected ones before one that is away", () => {
     const old = pluginHost("old", [], { installs: { listings: false, sources: true } });
-    expect(names(directoryHosts([away, old, laptop, desk]))).toEqual(["laptop", "desk"]);
+    const slow = pluginHost("slow", [], { state: "loading" });
+    expect(names(directoryHosts([away, old, slow, laptop, desk]))).toEqual([
+      "laptop",
+      "desk",
+      "away",
+    ]);
   });
 });
 

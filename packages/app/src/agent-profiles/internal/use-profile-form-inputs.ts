@@ -1,8 +1,6 @@
 import { useEffect } from "react";
-import { useTranslation } from "react-i18next";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { AgentProfileFormModel, AgentProfileFormState } from "./profile-form-model";
 
 /**
@@ -32,24 +30,22 @@ export function useAgentProfileFormControls(input: {
   model: AgentProfileFormModel;
   state: AgentProfileFormState;
 }): void {
-  const { t } = useTranslation();
-  const client = useHostRuntimeClient(input.serverId);
-  const isConnected = useHostRuntimeIsConnected(input.serverId);
   const request = input.state.controlsRequest;
   const requestKey = input.state.controlsRequestKey;
 
   // `dataShape: "value"` and not `"list"`: a list shape keeps the previous
   // page's data while the next request is in flight, which would hand the
   // features of one provider/model combination to the key of another.
-  const controlsQuery = useFetchQuery({
+  const controlsQuery = useHostQuery({
+    serverId: input.serverId,
     queryKey: ["agentProfileControls", input.serverId, requestKey],
     dataShape: "value",
     staleTimeMs: 5 * 60 * 1000,
-    enabled: Boolean(client && isConnected && request),
+    enabled: Boolean(request),
     retry: false,
-    queryFn: async () => {
-      if (!client || !request) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
+    read: async (client) => {
+      if (!request) {
+        throw new Error("Missing provider controls request");
       }
       const payload = await client.listProviderControls({ ...request, cwd: HOME_SCOPE_CWD });
       if (payload.error) {

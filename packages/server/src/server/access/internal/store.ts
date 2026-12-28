@@ -87,8 +87,18 @@ interface ReplacedCredential {
   accountId: string;
 }
 
+/** The input needed to sign in the acting device when a host change requires one. */
+export interface EnrollCallerDeviceInput {
+  accountId: string;
+  alg: "ed25519";
+  publicKeyB64: string;
+  label: string;
+  clientType: string;
+}
+
 interface UpsertedCredential {
   credential: AccessCredentialSummary;
+  created: boolean;
   replaced: ReplacedCredential | null;
 }
 
@@ -247,7 +257,7 @@ function requireIssuerMayGrant(
   ) {
     throw new InviteRollbackError(
       "invalid_invite",
-      "Invitation issuer is no longer authorized to grant this access",
+      "Invite issuer is no longer authorized to grant this access",
     );
   }
 }
@@ -276,7 +286,7 @@ export function resolveNextAccessPolicy(
 const SPENT_INVITE = {
   ok: false,
   reason: "invite_used",
-  message: "Invitation was already used or cancelled",
+  message: "Invite was already used or cancelled",
 } as const;
 
 function checkInvitationEligibility<Row extends { consumed_at: string | null; expires_at: string }>(
@@ -286,12 +296,12 @@ function checkInvitationEligibility<Row extends { consumed_at: string | null; ex
   | { ok: true; row: Row }
   | { ok: false; reason: "invalid_invite" | "invite_expired" | "invite_used"; message: string } {
   if (!row) {
-    return { ok: false, reason: "invalid_invite", message: "Invitation is invalid" };
+    return { ok: false, reason: "invalid_invite", message: "Invite is invalid" };
   }
   if (row.consumed_at !== null) return SPENT_INVITE;
   const expiresAtMs = Date.parse(row.expires_at);
   if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) {
-    return { ok: false, reason: "invite_expired", message: "Invitation has expired" };
+    return { ok: false, reason: "invite_expired", message: "Invite has expired" };
   }
   return { ok: true, row };
 }
@@ -377,13 +387,7 @@ export class AccessStore {
   setPolicy(input: {
     mode?: AccessMode;
     relayRequiresAuth?: boolean;
-    enrollCallerDevice?: {
-      accountId: string;
-      alg: "ed25519";
-      publicKeyB64: string;
-      label: string;
-      clientType: string;
-    };
+    enrollCallerDevice?: EnrollCallerDeviceInput;
   }): {
     policy: AccessPolicy;
     enrolledCredential: AccessCredentialSummary | null;
@@ -411,22 +415,11 @@ export class AccessStore {
 
       let enrolledCredential: AccessCredentialSummary | null = null;
       if (input.enrollCallerDevice) {
-        const account = sql.get<AccountRow>(
-          `${SELECT_ACCOUNTS} WHERE id = ? AND revoked_at IS NULL`,
-          input.enrollCallerDevice.accountId,
-        );
-        if (!account) {
-          throw new AccessError("account_revoked", "Account is revoked or missing");
-        }
-        ({ credential: enrolledCredential } = this.upsertDeviceCredentialInTx(sql, {
-          accountId: account.id,
-          alg: input.enrollCallerDevice.alg,
-          publicKeyB64: input.enrollCallerDevice.publicKeyB64,
-          label: input.enrollCallerDevice.label,
-          clientType: input.enrollCallerDevice.clientType,
+        ({ credential: enrolledCredential } = this.enrollCallerDeviceInTx(
+          sql,
+          input.enrollCallerDevice,
           nowIso,
-          allowReassignAccount: false,
-        }));
+        ));
       }
 
       return {
@@ -438,6 +431,38 @@ export class AccessStore {
         enrolledCredential,
       };
     });
+  }
+
+  enrollCallerDevice(input: EnrollCallerDeviceInput): {
+    credential: AccessCredentialSummary;
+    created: boolean;
+  } {
+    const nowIso = this.now().toISOString();
+    return this.database.write((sql) => this.enrollCallerDeviceInTx(sql, input, nowIso));
+  }
+
+  private enrollCallerDeviceInTx(
+    sql: WriteSql,
+    input: EnrollCallerDeviceInput,
+    nowIso: string,
+  ): { credential: AccessCredentialSummary; created: boolean } {
+    const account = sql.get<AccountRow>(
+      `${SELECT_ACCOUNTS} WHERE id = ? AND revoked_at IS NULL`,
+      input.accountId,
+    );
+    if (!account) {
+      throw new AccessError("account_revoked", "Account is revoked or missing");
+    }
+    const { credential, created } = this.upsertDeviceCredentialInTx(sql, {
+      accountId: account.id,
+      alg: input.alg,
+      publicKeyB64: input.publicKeyB64,
+      label: input.label,
+      clientType: input.clientType,
+      nowIso,
+      allowReassignAccount: false,
+    });
+    return { credential, created };
   }
 
   listAccounts(options: { includeSensitive: boolean; selfAccountId: string | undefined }): {
@@ -677,7 +702,7 @@ export class AccessStore {
         if (!input.targetAccountId) {
           throw new AccessError(
             "invalid_input",
-            "targetAccountId is required for existing_account invitations",
+            "targetAccountId is required for existing_account invites",
           );
         }
         const targetAccount = sql.get<AccountRow>(
@@ -695,16 +720,13 @@ export class AccessStore {
       } else {
         const trimmedLabel = input.targetLabel?.trim() ?? "";
         if (!trimmedLabel) {
-          throw new AccessError(
-            "invalid_input",
-            "targetLabel is required for new_account invitations",
-          );
+          throw new AccessError("invalid_input", "targetLabel is required for new_account invites");
         }
         const permissions = input.targetPermissions ? [...new Set(input.targetPermissions)] : [];
         if (permissions.length === 0) {
           throw new AccessError(
             "invalid_input",
-            "targetPermissions is required for new_account invitations",
+            "targetPermissions is required for new_account invites",
           );
         }
         targetLabel = trimmedLabel;
@@ -731,7 +753,7 @@ export class AccessStore {
         id,
       );
       if (!created) {
-        throw new Error("Failed to read inserted invitation");
+        throw new Error("Failed to read inserted invite");
       }
       return {
         invitation: toInvitationSummary(created),
@@ -768,7 +790,7 @@ export class AccessStore {
       }
       if (row.target_kind === "existing_account") {
         if (!row.target_account_id) {
-          throw new Error(`Invitation ${invitationId} targets an existing account but names none`);
+          throw new Error(`Invite ${invitationId} targets an existing account but names none`);
         }
         authorizeExistingAccountTarget(row.target_account_id);
       }
@@ -919,7 +941,7 @@ export class AccessStore {
       if (!ownerRow || ownerRow.revoked_at !== null) {
         throw new AccessError("account_revoked", "Owner account is unavailable");
       }
-      const { credential, replaced } = this.upsertDeviceCredentialInTx(sql, {
+      const { credential, created, replaced } = this.upsertDeviceCredentialInTx(sql, {
         accountId: "owner",
         alg: input.alg,
         publicKeyB64: input.publicKeyB64,
@@ -928,7 +950,7 @@ export class AccessStore {
         nowIso,
         allowReassignAccount: true,
       });
-      return { account: toResolvedAccount(ownerRow), credential, replaced };
+      return { account: toResolvedAccount(ownerRow), credential, created, replaced };
     });
   }
 
@@ -1022,7 +1044,7 @@ export class AccessStore {
         let createdAccount = false;
         if (invitation.target_kind === "existing_account") {
           if (!invitation.target_account_id) {
-            throw new InviteRollbackError("invalid_invite", "Invitation target account is missing");
+            throw new InviteRollbackError("invalid_invite", "Invite target account is missing");
           }
           accountRow = sql.get<AccountRow>(
             `${SELECT_ACCOUNTS} WHERE id = ?`,
@@ -1039,7 +1061,7 @@ export class AccessStore {
           const label = invitation.target_label?.trim() || "Collaborator";
           const permissions = parsePermissionsJson(invitation.target_permissions_json);
           if (permissions.length === 0) {
-            throw new InviteRollbackError("invalid_invite", "Invitation has no valid permissions");
+            throw new InviteRollbackError("invalid_invite", "Invite has no valid permissions");
           }
           requireIssuerMayGrant(issuer, permissions);
           accountRow = this.insertAccountInTx(sql, {
@@ -1130,6 +1152,7 @@ export class AccessStore {
             clientType: input.clientType,
             lastUsedAt: input.nowIso,
           },
+          created: false,
           replaced: null,
         };
       }
@@ -1140,7 +1163,7 @@ export class AccessStore {
       ) {
         throw new AccessError(
           "device_key_conflict",
-          "Device key is already registered to another account",
+          "This device is already signed in to another account",
         );
       }
       // Replace revoked or reassigned credential row cleanly under UNIQUE(public_key_b64).
@@ -1176,6 +1199,7 @@ export class AccessStore {
         lastUsedAt: input.nowIso,
         revokedAt: null,
       },
+      created: true,
       replaced,
     };
   }

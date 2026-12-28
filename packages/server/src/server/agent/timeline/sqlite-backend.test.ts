@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  sliceProjectedRowsAfter,
+  sliceProjectedRowsBefore,
+  type ProjectedTimelineRow,
+} from "../timeline-projection.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 import type { AgentTimelineFetchOptions } from "../agent-timeline-store-types.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
@@ -9,10 +14,19 @@ import {
   FIND_DELIVERED_TOOL_CALLS_SQL,
   FIND_LAST_PROMPT_SQL,
   FIND_SUBMITTED_PROMPT_RECORD_SQL,
+  ROWS_AFTER_SQL,
+  ROWS_AFTER_UNBOUNDED_SQL,
+  ROWS_BEFORE_SQL,
+  ROWS_BEFORE_UNBOUNDED_SQL,
   SqliteTimelineBackend,
 } from "./internal/sqlite-backend.js";
 import { nextTestDatabasePath } from "../../test-utils/test-database-path.js";
-import { DeferredTimelineBackend, openTestTimelineDatabase } from "./testing.js";
+import {
+  DeferredTimelineBackend,
+  openTestTimelineDatabase,
+  readAllBackendRows,
+  readAllTimelineRows,
+} from "./testing.js";
 import {
   AgentTimeline,
   TimelineClosedError,
@@ -76,11 +90,20 @@ function dumpTables(database: DaemonDatabase): Record<string, unknown[]> {
   });
 }
 
+type ReadQueryObserver = (
+  query: string,
+  params: readonly unknown[],
+  rows: readonly unknown[],
+) => void;
+
 /** Counts the rows the backend's queries return, to prove a read touches a bounded slice. */
 class CountingDatabase implements DaemonDatabase {
   rowsRead = 0;
 
-  constructor(private readonly inner: DaemonDatabase) {}
+  constructor(
+    private readonly inner: DaemonDatabase,
+    private readonly onRead?: ReadQueryObserver,
+  ) {}
 
   write<T>(fn: (sql: WriteSql) => T): T {
     return this.inner.write((sql) => fn({ ...this.counting(sql), run: sql.run, exec: sql.exec }));
@@ -95,24 +118,27 @@ class CountingDatabase implements DaemonDatabase {
   }
 
   private counting(sql: ReadSql): ReadSql {
+    const record = (query: string, params: readonly unknown[], rows: readonly unknown[]) => {
+      this.rowsRead += rows.length;
+      this.onRead?.(query, params, rows);
+    };
     return {
       get: (query, ...params) => {
         const row = sql.get(query, ...params);
-        if (row !== undefined) this.rowsRead += 1;
+        if (row !== undefined) record(query, params, [row]);
         return row as never;
       },
       all: (query, ...params) => {
         const rows = sql.all(query, ...params);
-        this.rowsRead += rows.length;
+        record(query, params, rows);
         return rows as never;
       },
       iterate: <T>(query: string, ...params: Parameters<ReadSql["get"]>[1][]) => {
         const rows = sql.iterate<T>(query, ...params);
-        const count = () => (this.rowsRead += 1);
         return {
           *[Symbol.iterator]() {
             for (const row of rows) {
-              count();
+              record(query, params, [row]);
               yield row;
             }
           },
@@ -171,6 +197,19 @@ describe("SQLite timeline backend against the memory backend", () => {
           expect(results[1]).toEqual(results[0]);
           continue;
         }
+        if (step === 60 && scenario % 4 === 0) {
+          const marker = entry({
+            type: "provider_switch",
+            fromProvider: "claude",
+            toProvider: "codex",
+            fromSessionId: null,
+            toSessionId: null,
+            context: { includedItems: 1, truncated: false, charCount: 1, budgetChars: 100 },
+          });
+          const results = backends.map((backend) => backend.append(scenarioScope, [marker]));
+          expect(results[1]).toEqual(results[0]);
+          continue;
+        }
         if (random(8) === 0) turn += 1;
         const items: AgentTimelineItem[] = [
           { type: "user_message", text, messageId: `m-${step}`, clientMessageId: `client-${step}` },
@@ -196,11 +235,18 @@ describe("SQLite timeline backend against the memory backend", () => {
       }
       expectSameHistory(memory, sqlite, scenarioScope);
       // Seeding from projected rows, as an import does, keeps both in step too.
-      const rows = memory.readRows(scenarioScope);
+      const rows = readAllBackendRows(memory, scenarioScope);
       for (const backend of backends) backend.create(seededScope, { rows, epoch: "e" });
       expectSameHistory(memory, sqlite, seededScope);
+      // Every 5th scenario also exercises an all-retired tail on both backends.
+      if (scenario % 5 === 0) {
+        for (const backend of backends) {
+          backend.retire(scenarioScope, { retireFromSeq: 1, selectChildren: () => [] });
+        }
+        expectSameHistory(memory, sqlite, scenarioScope);
+      }
     }
-  });
+  }, 15_000);
 });
 
 function expectSameHistory(
@@ -209,29 +255,59 @@ function expectSameHistory(
   target: TimelineScope = scope,
 ): void {
   expect(sqlite.head(target)).toEqual(memory.head(target));
-  expect(sqlite.readRows(target)).toEqual(memory.readRows(target));
+  expect(readAllBackendRows(sqlite, target)).toEqual(readAllBackendRows(memory, target));
   expect(sqlite.retiredRows(target)).toEqual(memory.retiredRows(target));
   expect(sqlite.promptRows(target)).toEqual(memory.promptRows(target));
   expect(sqlite.lastItem(target)).toEqual(memory.lastItem(target));
   expect(sqlite.lastAssistantMessage(target)).toEqual(memory.lastAssistantMessage(target));
   const maxSeq = memory.head(target)!.seq;
-  for (const direction of ["tail", "before", "after"] as const) {
-    for (const wholeTurns of [false, true]) {
-      for (const limit of [0, 1, 3, 10]) {
-        for (const cursorSeq of [0, 1, Math.floor(maxSeq / 3), Math.floor(maxSeq / 2), maxSeq]) {
-          const options: AgentTimelineFetchOptions = {
-            direction,
-            wholeTurns,
-            limit,
-            cursor: { epoch: "e", seq: cursorSeq },
-          };
-          expect({ options, page: sqlite.fetch(target, options) }).toEqual({
-            options,
-            page: memory.fetch(target, options),
-          });
-        }
+  for (const cursorSeq of [undefined, Math.floor(maxSeq / 2)]) {
+    expect(sqlite.rowsBefore(target, { beforeSeq: cursorSeq, limit: 5 })).toEqual(
+      memory.rowsBefore(target, { beforeSeq: cursorSeq, limit: 5 }),
+    );
+    expect(sqlite.rowsAfter(target, { afterSeq: cursorSeq, limit: 5 })).toEqual(
+      memory.rowsAfter(target, { afterSeq: cursorSeq, limit: 5 }),
+    );
+  }
+  const cursors = [
+    { epoch: "e", seq: 0 },
+    { epoch: "e", seq: 1 },
+    { epoch: "e", seq: Math.floor(maxSeq / 2) },
+    { epoch: "e", seq: maxSeq },
+    { epoch: "e", seq: maxSeq + 5 },
+    { epoch: "stale", seq: maxSeq },
+  ];
+  const modes: AgentTimelineFetchOptions[] = [
+    { direction: "tail", wholeTurns: false },
+    { direction: "tail", wholeTurns: true },
+    { direction: "before", wholeTurns: false },
+    { direction: "before", wholeTurns: true },
+    { direction: "before", wholeTurns: true, mergeWindow: true },
+    { direction: "after", wholeTurns: false },
+    { direction: "after", wholeTurns: true },
+  ];
+  for (const mode of modes) {
+    for (const limit of [0, 1, 3, 10]) {
+      for (const cursor of cursors) {
+        expectSamePage({ ...mode, limit, cursor });
       }
     }
+  }
+  // Only backward legacy pages read a store differently: they look up the span a page start is in.
+  for (const limit of [1, 3]) {
+    expectSamePage({ direction: "tail", limit, legacyPages: true });
+    expectSamePage({ direction: "tail", limit, wholeTurns: true, legacyPages: true });
+    for (const seq of [Math.floor(maxSeq / 2), maxSeq]) {
+      const cursor = { epoch: "e", seq };
+      expectSamePage({ direction: "before", cursor, limit, wholeTurns: true, legacyPages: true });
+    }
+  }
+
+  function expectSamePage(options: AgentTimelineFetchOptions): void {
+    expect({ options, page: sqlite.fetch(target, options) }).toEqual({
+      options,
+      page: memory.fetch(target, options),
+    });
   }
 }
 
@@ -266,7 +342,7 @@ describe("SQLite timeline durability", () => {
     await timeline.recordChildEntries(child, [entry({ type: "assistant_message", text: "kid" })]);
     const intent = await timeline.beginRewind(scope, "m1");
     await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
-    const rowsBefore = await timeline.readRows(scope);
+    const rowsBefore = await readAllTimelineRows(timeline, scope);
     const headBefore = await timeline.describe(scope);
     await timeline.close();
     database.close();
@@ -275,7 +351,7 @@ describe("SQLite timeline durability", () => {
     timeline = new AgentTimeline(new SqliteTimelineBackend(database));
     expect(await timeline.describe(scope)).toEqual(headBefore);
     expect(headBefore?.rewind).toMatchObject({ id: intent.id, cut: { kind: "at_target" } });
-    const rowsAfter = await timeline.readRows(scope);
+    const rowsAfter = await readAllTimelineRows(timeline, scope);
     expect(rowsAfter).toEqual(rowsBefore);
     expect(rowsAfter.map((row) => row.turnId)).toEqual(["t1", "t1", "t1", "t2", "t2"]);
     expect(rowsAfter[0].providerMessageId).toBe("p1");
@@ -289,7 +365,7 @@ describe("SQLite timeline durability", () => {
     expect(await timeline.listChildren("agent")).toEqual([
       { subagentId: "child", descriptor: descriptor("child", "spawn"), retired: false },
     ]);
-    expect((await timeline.readRows(child)).map((row) => row.item)).toEqual([
+    expect((await readAllTimelineRows(timeline, child)).map((row) => row.item)).toEqual([
       { type: "assistant_message", text: "kid" },
     ]);
 
@@ -302,7 +378,7 @@ describe("SQLite timeline durability", () => {
     database = openTestTimelineDatabase(file);
     const backend = new SqliteTimelineBackend(database);
     timeline = new AgentTimeline(backend);
-    expect(await timeline.readRows(scope)).toEqual([]);
+    expect(await readAllTimelineRows(timeline, scope)).toEqual([]);
     expect(backend.retiredRows(scope)).toEqual(rowsBefore);
     expect(await timeline.describe(scope)).toMatchObject({ retirementCount: 1, rewind: null });
     expect(await timeline.listChildren("agent")).toMatchObject([
@@ -373,7 +449,7 @@ describe("SQLite timeline durability", () => {
     database.close();
 
     database = openTestTimelineDatabase(file);
-    const rows = new SqliteTimelineBackend(database).readRows(scope);
+    const rows = readAllBackendRows(new SqliteTimelineBackend(database), scope);
     expect(rows.map((row) => row.item)).toMatchObject([
       { text: "a" },
       { text: "b" },
@@ -554,7 +630,7 @@ describe("SQLite timeline reads", () => {
     writer.close();
 
     const reopened = new SqliteTimelineBackend(openTestTimelineDatabase(file));
-    expect(reopened.readRows(scope).map((row) => row.item)).toEqual([
+    expect(readAllBackendRows(reopened, scope).map((row) => row.item)).toEqual([
       { type: "assistant_message", text: chunks.join("") },
     ]);
   });
@@ -667,7 +743,7 @@ describe("timeline write byte bounds", () => {
         providerPromptText: hugePrompt,
       });
 
-      const rows = await timeline.readRows(scope);
+      const rows = await readAllTimelineRows(timeline, scope);
       expect(rows).toHaveLength(2);
       for (const row of rows) {
         expect(
@@ -715,8 +791,8 @@ describe("timeline write byte bounds", () => {
       expect(stored.contentBytes).toBeLessThanOrEqual(256 * 1024);
       expect(stored.count).toBeLessThan(1_000);
 
-      const sqliteRows = sqlite.readRows(scope);
-      const memoryRows = memory.readRows(scope);
+      const sqliteRows = readAllBackendRows(sqlite, scope);
+      const memoryRows = readAllBackendRows(memory, scope);
       expect(sqliteRows).toEqual(memoryRows);
       expect(sqliteRows).toHaveLength(1);
       expect(sqliteRows[0]!.seqEnd).toBe(totalChunks);
@@ -763,8 +839,8 @@ describe("timeline write byte bounds", () => {
       expect(row.contentBytes).toBeLessThanOrEqual(256 * 1024);
     }
 
-    const sqliteRows = sqlite.readRows(scope);
-    const memoryRows = memory.readRows(scope);
+    const sqliteRows = readAllBackendRows(sqlite, scope);
+    const memoryRows = readAllBackendRows(memory, scope);
     expect(sqliteRows).toEqual(memoryRows);
     const assistant = sqliteRows.find((row) => row.item.type === "assistant_message");
     const reasoning = sqliteRows.find((row) => row.item.type === "reasoning");
@@ -809,7 +885,7 @@ describe("timeline write byte bounds", () => {
         entry({ type: "assistant_message", text: "Next" }),
       ]);
       expect(reconciled.kind).toBe("appended");
-      const rows = await timeline.readRows(scope);
+      const rows = await readAllTimelineRows(timeline, scope);
       expect(rows.at(-1)?.item).toEqual({ type: "assistant_message", text: "Next" });
       await timeline.close();
     }
@@ -844,7 +920,7 @@ describe("timeline write byte bounds", () => {
           metadata: { second: "b".repeat(40_000) },
         }),
       ]);
-      const rows = await timeline.readRows(scope);
+      const rows = await readAllTimelineRows(timeline, scope);
       expect(rows).toHaveLength(1);
       const item = rows[0]!.item;
       expect(Buffer.byteLength(JSON.stringify(item), "utf8")).toBeLessThanOrEqual(64 * 1024);
@@ -882,8 +958,8 @@ describe("timeline write byte bounds", () => {
       await timeline.close();
     }
 
-    const sqliteRows = sqlite.readRows(scope);
-    const memoryRows = memory.readRows(scope);
+    const sqliteRows = readAllBackendRows(sqlite, scope);
+    const memoryRows = readAllBackendRows(memory, scope);
     expect(sqliteRows).toEqual(memoryRows);
     expect(
       sqliteRows[0]!.item.type === "assistant_message" &&
@@ -907,8 +983,8 @@ describe("timeline write byte bounds", () => {
       await timeline.close();
     }
 
-    const sqliteRows = sqlite.readRows(scope);
-    const memoryRows = memory.readRows(scope);
+    const sqliteRows = readAllBackendRows(sqlite, scope);
+    const memoryRows = readAllBackendRows(memory, scope);
     expect(sqliteRows).toEqual(memoryRows);
     expect(sqliteRows[0]!.item.type).toBe("assistant_message");
     if (sqliteRows[0]!.item.type === "assistant_message") {
@@ -986,14 +1062,660 @@ describe("timeline write byte bounds", () => {
       await timeline.close();
     }
 
-    expect(sqlite.readRows(scope)[0]!.item).toEqual({
+    expect(readAllBackendRows(sqlite, scope)[0]!.item).toEqual({
       type: "assistant_message",
       text: "hello …[truncated] world",
     });
-    expect(memory.readRows(scope)[0]!.item).toEqual({
+    expect(readAllBackendRows(memory, scope)[0]!.item).toEqual({
       type: "assistant_message",
       text: "hello …[truncated] world",
     });
     database.close();
+  });
+
+  it("uses the timeline_rows_active index and reads bounded slices for rowsBefore and rowsAfter", async () => {
+    const raw = openTestTimelineDatabase();
+    const counting = new CountingDatabase(raw);
+    const sqlite = new SqliteTimelineBackend(counting);
+    const memory = new MemoryTimelineBackend();
+
+    for (const backend of [memory, sqlite]) {
+      backend.create(scope, { epoch: "e-walk" });
+      for (let i = 1; i <= 50; i += 1) {
+        backend.append(scope, [entry({ type: "user_message", text: `msg-${i}` })]);
+      }
+    }
+
+    expect(sqlite.rowsBefore(scope, { limit: 5 })).toEqual(memory.rowsBefore(scope, { limit: 5 }));
+    expect(sqlite.rowsBefore(scope, { beforeSeq: 20, limit: 5 })).toEqual(
+      memory.rowsBefore(scope, { beforeSeq: 20, limit: 5 }),
+    );
+    expect(sqlite.rowsAfter(scope, { limit: 5 })).toEqual(memory.rowsAfter(scope, { limit: 5 }));
+    expect(sqlite.rowsAfter(scope, { afterSeq: 20, limit: 5 })).toEqual(
+      memory.rowsAfter(scope, { afterSeq: 20, limit: 5 }),
+    );
+    expect(sqlite.rowsBefore(scope, { limit: 0 })).toEqual([]);
+    expect(memory.rowsBefore(scope, { limit: 0 })).toEqual([]);
+
+    counting.rowsRead = 0;
+    const beforeSlice = sqlite.rowsBefore(scope, { beforeSeq: 40, limit: 3 });
+    expect(beforeSlice.map((row) => row.seqStart)).toEqual([39, 38, 37]);
+    // 1 scope lookup + 3 active rows.
+    expect(counting.rowsRead).toBeLessThanOrEqual(4);
+
+    counting.rowsRead = 0;
+    const afterSlice = sqlite.rowsAfter(scope, { afterSeq: 40, limit: 3 });
+    expect(afterSlice.map((row) => row.seqStart)).toEqual([41, 42, 43]);
+    expect(counting.rowsRead).toBeLessThanOrEqual(4);
+
+    const beforePlan = raw.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_BEFORE_SQL}`, 1, 40, 3),
+    );
+    expect(beforePlan.map((row) => row.detail).join("\n")).toContain("timeline_rows_active");
+
+    const beforeUnboundedPlan = raw.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_BEFORE_UNBOUNDED_SQL}`, 1, 3),
+    );
+    expect(beforeUnboundedPlan.map((row) => row.detail).join("\n")).toContain(
+      "timeline_rows_active",
+    );
+
+    const afterPlan = raw.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_AFTER_SQL}`, 1, 40, 3),
+    );
+    expect(afterPlan.map((row) => row.detail).join("\n")).toContain("timeline_rows_active");
+
+    const afterUnboundedPlan = raw.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${ROWS_AFTER_UNBOUNDED_SQL}`, 1, 3),
+    );
+    expect(afterUnboundedPlan.map((row) => row.detail).join("\n")).toContain(
+      "timeline_rows_active",
+    );
+
+    raw.close();
+  });
+
+  it("slices directly in the projection without touching or copying the full history", () => {
+    const rows: ProjectedTimelineRow[] = Array.from({ length: 1_000 }, (_, index) => {
+      const seq = index + 1;
+      return {
+        seq,
+        seqStart: seq,
+        seqEnd: seq,
+        sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+        collapsed: [],
+        timestamp: TIMESTAMP,
+        item: { type: "user_message", text: `row-${seq}` },
+      };
+    });
+
+    let elementReads = 0;
+    const instrumented = new Proxy(rows, {
+      get(target, prop, receiver) {
+        if (typeof prop === "string" && /^\d+$/.test(prop)) {
+          elementReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    elementReads = 0;
+    const back = sliceProjectedRowsBefore(instrumented, { beforeSeq: 500, limit: 5 });
+    expect(back.map((row) => row.seqStart)).toEqual([499, 498, 497, 496, 495]);
+    // Binary search (~10 probes) + 5 window reads; a full copy or linear scan would read 1,000.
+    expect(elementReads).toBeLessThan(25);
+
+    elementReads = 0;
+    const forward = sliceProjectedRowsAfter(instrumented, { afterSeq: 500, limit: 5 });
+    expect(forward.map((row) => row.seqStart)).toEqual([501, 502, 503, 504, 505]);
+    expect(elementReads).toBeLessThan(25);
+  });
+
+  it("partitions consecutive before pages without overlap or gaps across SQLite and Memory", () => {
+    const raw = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(raw);
+    const memory = new MemoryTimelineBackend();
+
+    for (const backend of [memory, sqlite]) {
+      backend.create(scope, { epoch: "e-part" });
+      for (let turn = 0; turn < 5; turn++) {
+        const turnId = `t${turn}`;
+        backend.append(scope, [
+          entry({ type: "user_message", text: `p-${turn}`, messageId: `p-${turn}` }, { turnId }),
+          entry(tool(`call-${turn}`, "running"), { turnId }),
+          entry(
+            { type: "assistant_message", text: `r-${turn}-a`, messageId: `r-${turn}-a` },
+            { turnId },
+          ),
+          entry(
+            { type: "assistant_message", text: `r-${turn}-b`, messageId: `r-${turn}-b` },
+            { turnId },
+          ),
+          entry(tool(`call-${turn}`, "completed"), { turnId }),
+        ]);
+      }
+
+      const allAnchors = readAllBackendRows(backend, scope).map((row) => row.seqStart);
+      for (const wholeTurns of [false, true]) {
+        for (const limit of [1, 2, 3, 5]) {
+          // Start from a mid-turn partial tail (limit 1, wholeTurns: false) so the first before
+          // cursor lands inside a turn.
+          const tail = backend.fetch(scope, { direction: "tail", limit: 1, wholeTurns: false });
+          const collected: number[][] = [tail.rows.map((row) => row.seqStart)];
+          let cursorSeq = tail.startSeq;
+          let hasOlder = tail.hasOlder;
+          while (hasOlder && cursorSeq !== null) {
+            const page = backend.fetch(scope, {
+              direction: "before",
+              cursor: { epoch: "e-part", seq: cursorSeq },
+              limit,
+              wholeTurns,
+            });
+            expect(page.endSeq).toBe(cursorSeq - 1);
+            expect(page.rows.every((row) => row.seqStart < cursorSeq)).toBe(true);
+            collected.unshift(page.rows.map((row) => row.seqStart));
+            cursorSeq = page.startSeq;
+            hasOlder = page.hasOlder;
+          }
+          expect(collected.flat()).toEqual(allAnchors);
+        }
+      }
+
+      // Prompt jump at target.seq + 1 right-extends with mergeWindow: true, and stops strictly
+      // at target.seq without it.
+      const prompt = backend.promptRows(scope)[2]!;
+      const strict = backend.fetch(scope, {
+        direction: "before",
+        cursor: { epoch: "e-part", seq: prompt.seqStart + 1 },
+        limit: 1,
+        wholeTurns: true,
+      });
+      expect(strict.endSeq).toBe(prompt.seqStart);
+      expect(strict.rows.map((row) => row.seqStart)).toEqual([prompt.seqStart]);
+
+      const jump = backend.fetch(scope, {
+        direction: "before",
+        cursor: { epoch: "e-part", seq: prompt.seqStart + 1 },
+        limit: 1,
+        wholeTurns: true,
+        mergeWindow: true,
+      });
+      expect(jump.endSeq).toBeGreaterThan(prompt.seqStart);
+      expect(jump.rows[0]?.seqStart).toBe(prompt.seqStart);
+      expect(jump.rows.length).toBeGreaterThan(1);
+    }
+
+    raw.close();
+  });
+
+  it("hydrates row JSON and timeline_text only for selected rows during SQLite page selection", () => {
+    const raw = openTestTimelineDatabase();
+    const hydratedRows = new Set<number>();
+    const hydratedText = new Set<number>();
+    const unrecognizedQueries: string[] = [];
+    const database = new CountingDatabase(raw, (query, params, rows) => {
+      // Inspect returned records for payload columns (`row`, `text_json`), regardless of SQL
+      // table qualifiers or column order. Metadata-only scans (`octet_length(...) AS bytes`) return
+      // no payload columns; any unexpected payload read records an extra anchor or unrecognized query.
+      for (const row of rows) {
+        if (typeof row !== "object" || row === null) continue;
+        if (Object.hasOwn(row, "row")) {
+          const anchor = (row as { seq_start?: unknown }).seq_start;
+          if (typeof anchor === "number") hydratedRows.add(anchor);
+          else unrecognizedQueries.push(query);
+        }
+        if (Object.hasOwn(row, "text_json")) {
+          const recordAnchor = (row as { seq_start?: unknown }).seq_start;
+          let anchor: number | undefined;
+          if (typeof recordAnchor === "number") {
+            anchor = recordAnchor;
+          } else if (/\bseq_start\s*=\s*\?/i.test(query) && typeof params[1] === "number") {
+            anchor = params[1];
+          }
+          if (anchor !== undefined) hydratedText.add(anchor);
+          else unrecognizedQueries.push(query);
+        }
+      }
+    });
+    const backend = new SqliteTimelineBackend(database);
+    backend.create(scope, { epoch: "e-lazy" });
+    for (let turn = 0; turn < 30; turn++) {
+      const turnId = `t${turn}`;
+      backend.append(scope, [
+        entry({ type: "user_message", text: `prompt-${turn}` }, { turnId }),
+        entry(tool(`tool-${turn}`, "completed", `label-${turn}`), { turnId }),
+        entry({ type: "assistant_message", text: `reply-${turn}-1` }, { turnId }),
+        entry({ type: "assistant_message", text: `reply-${turn}-2` }, { turnId }),
+      ]);
+    }
+
+    for (const options of [
+      { direction: "tail", limit: 4, wholeTurns: true },
+      { direction: "before", cursor: { epoch: "e-lazy", seq: 60 }, limit: 4, wholeTurns: false },
+      { direction: "before", cursor: { epoch: "e-lazy", seq: 60 }, limit: 4, wholeTurns: true },
+      {
+        direction: "before",
+        cursor: { epoch: "e-lazy", seq: 60 },
+        limit: 4,
+        wholeTurns: true,
+        mergeWindow: true,
+      },
+      { direction: "after", cursor: { epoch: "e-lazy", seq: 50 }, limit: 4 },
+    ] satisfies AgentTimelineFetchOptions[]) {
+      hydratedRows.clear();
+      hydratedText.clear();
+      unrecognizedQueries.length = 0;
+      const page = backend.fetch(scope, options);
+      const selected = new Set(page.rows.map((row) => row.seqStart));
+      const selectedText = new Set(
+        page.rows
+          .filter((row) => row.item.type === "assistant_message" || row.item.type === "reasoning")
+          .map((row) => row.seqStart),
+      );
+      expect(selected.size).toBeGreaterThan(0);
+      expect(selectedText.size).toBeGreaterThan(0);
+      expect(unrecognizedQueries).toEqual([]);
+      expect(hydratedRows).toEqual(selected);
+      expect(hydratedText).toEqual(selectedText);
+    }
+    raw.close();
+  });
+
+  it("enforces unified (200 rows, 512 KiB) budget across SQLite and Memory for tail, before, after, mergeWindow, limit: 0, and child scopes", () => {
+    const raw = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(raw);
+    const memory = new MemoryTimelineBackend();
+    const MAX_ROWS = 200;
+    const MAX_BYTES = 512 * 1024;
+
+    // 1. Row-count cap (250 tiny rows in one turn): limit: 0, limit: 500, wholeTurns: true, after, child
+    const tinyScope: TimelineScope = { agentId: "budget-tiny" };
+    const childScope: TimelineScope = { agentId: "budget-tiny", subagentId: "child-1" };
+    const tinyEntries = [
+      entry({ type: "user_message", text: "go" }, { turnId: "giant-tiny" }),
+      ...Array.from({ length: 249 }, (_, i) =>
+        entry(tool(`tiny-${i}`, "completed", `cmd ${i}`), { turnId: "giant-tiny" }),
+      ),
+    ];
+    for (const backend of [memory, sqlite]) {
+      backend.create(tinyScope, { epoch: "e-tiny", entries: tinyEntries });
+      backend.create(childScope, { epoch: "e-child", entries: tinyEntries });
+    }
+
+    for (const options of [
+      { direction: "tail", limit: 0 },
+      { direction: "tail", limit: 500 },
+      { direction: "tail", limit: 40, wholeTurns: true },
+      { direction: "after", cursor: { epoch: "e-tiny", seq: 0 }, limit: 0 },
+      { direction: "after", cursor: { epoch: "e-tiny", seq: 0 }, limit: 500 },
+    ] satisfies AgentTimelineFetchOptions[]) {
+      const mPage = memory.fetch(tinyScope, options);
+      const sPage = sqlite.fetch(tinyScope, options);
+      expect(sPage).toEqual(mPage);
+      expect(sPage.rows).toHaveLength(MAX_ROWS);
+      expect(sPage.totalCount).toBe(250);
+      if (options.direction === "after") {
+        expect(sPage.hasNewer).toBe(true);
+        expect(sPage.endSeq).toBe(200);
+        const page2 = sqlite.fetch(tinyScope, {
+          direction: "after",
+          cursor: { epoch: "e-tiny", seq: sPage.endSeq! },
+          limit: 0,
+        });
+        expect(page2).toEqual(
+          memory.fetch(tinyScope, {
+            direction: "after",
+            cursor: { epoch: "e-tiny", seq: sPage.endSeq! },
+            limit: 0,
+          }),
+        );
+        expect(page2.rows).toHaveLength(50);
+        expect(page2.hasNewer).toBe(false);
+        expect(page2.endSeq).toBe(250);
+      } else {
+        expect(sPage.hasOlder).toBe(true);
+        expect(sPage.startSeq).toBe(51);
+        expect(sPage.endSeq).toBe(250);
+      }
+    }
+
+    // Child scope enforces the same budget
+    const childTail = sqlite.fetch(childScope, { direction: "tail", limit: 0 });
+    expect(childTail).toEqual(memory.fetch(childScope, { direction: "tail", limit: 0 }));
+    expect(childTail.rows).toHaveLength(MAX_ROWS);
+    expect(childTail.hasOlder).toBe(true);
+
+    // 2. Byte cap (512 KiB) with multi-byte UTF-8 streamed text + tool calls:
+    // Each tool call is ~54 KiB UTF-8 ("界" = 3 UTF-8 bytes * 18,000 = 54,000 bytes), so 20 rows > 1 MiB.
+    const heavyScope: TimelineScope = { agentId: "budget-heavy" };
+    const heavyLabel = "界".repeat(18_000);
+    const heavyEntries = [
+      entry({ type: "user_message", text: "start" }, { turnId: "heavy" }),
+      ...Array.from({ length: 20 }, (_, i) =>
+        entry(tool(`heavy-${i}`, "completed", heavyLabel), { turnId: "heavy" }),
+      ),
+      entry(
+        { type: "assistant_message", text: "界".repeat(25_000), messageId: "m1" },
+        { turnId: "heavy" },
+      ),
+      entry(
+        { type: "assistant_message", text: "界".repeat(25_000), messageId: "m1" },
+        { turnId: "heavy" },
+      ),
+    ];
+    for (const backend of [memory, sqlite]) {
+      backend.create(heavyScope, { epoch: "e-heavy", entries: heavyEntries });
+    }
+
+    // Walk backward from tail with wholeTurns: true — every page <= 512 KiB, parity between SQLite & Memory
+    const collectedAnchors: number[] = [];
+    let tail = sqlite.fetch(heavyScope, { direction: "tail", limit: 40, wholeTurns: true });
+    expect(tail).toEqual(
+      memory.fetch(heavyScope, { direction: "tail", limit: 40, wholeTurns: true }),
+    );
+    expect(tail.hasOlder).toBe(true);
+    for (let page = tail; ; ) {
+      expect(page.rows.length).toBeGreaterThan(0);
+      expect(Buffer.byteLength(JSON.stringify(page.rows), "utf8")).toBeLessThanOrEqual(MAX_BYTES);
+      collectedAnchors.unshift(...page.rows.map((r) => r.seqStart));
+      if (!page.hasOlder) break;
+      const cursor = { epoch: "e-heavy", seq: page.startSeq! };
+      const nextSqlite = sqlite.fetch(heavyScope, {
+        direction: "before",
+        cursor,
+        limit: 40,
+        wholeTurns: true,
+      });
+      const nextMemory = memory.fetch(heavyScope, {
+        direction: "before",
+        cursor,
+        limit: 40,
+        wholeTurns: true,
+      });
+      expect(nextSqlite).toEqual(nextMemory);
+      expect(nextSqlite.endSeq).toBe(cursor.seq - 1);
+      page = nextSqlite;
+    }
+    expect(collectedAnchors).toEqual(Array.from({ length: 22 }, (_, i) => i + 1));
+
+    // mergeWindow: true prompt jump stays strictly inside (R, B) across left + right
+    const jumpSqlite = sqlite.fetch(heavyScope, {
+      direction: "before",
+      cursor: { epoch: "e-heavy", seq: 2 },
+      limit: 40,
+      wholeTurns: true,
+      mergeWindow: true,
+    });
+    const jumpMemory = memory.fetch(heavyScope, {
+      direction: "before",
+      cursor: { epoch: "e-heavy", seq: 2 },
+      limit: 40,
+      wholeTurns: true,
+      mergeWindow: true,
+    });
+    expect(jumpSqlite).toEqual(jumpMemory);
+    expect(Buffer.byteLength(JSON.stringify(jumpSqlite.rows), "utf8")).toBeLessThanOrEqual(
+      MAX_BYTES,
+    );
+    expect(jumpSqlite.hasNewer).toBe(true);
+    expect(jumpSqlite.endSeq).toBeLessThan(23);
+
+    // Bounded `after` reconnect catch-up walks every row without drops under byte cap
+    const afterAnchors: number[] = [];
+    let afterSeq = 0;
+    for (;;) {
+      const pageSqlite = sqlite.fetch(heavyScope, {
+        direction: "after",
+        cursor: { epoch: "e-heavy", seq: afterSeq },
+        limit: 200,
+      });
+      const pageMemory = memory.fetch(heavyScope, {
+        direction: "after",
+        cursor: { epoch: "e-heavy", seq: afterSeq },
+        limit: 200,
+      });
+      expect(pageSqlite).toEqual(pageMemory);
+      expect(pageSqlite.rows.length).toBeGreaterThan(0);
+      expect(Buffer.byteLength(JSON.stringify(pageSqlite.rows), "utf8")).toBeLessThanOrEqual(
+        MAX_BYTES,
+      );
+      afterAnchors.push(...pageSqlite.rows.map((r) => r.seqStart));
+      expect(pageSqlite.endSeq).toBeGreaterThan(afterSeq);
+      if (!pageSqlite.hasNewer) break;
+      afterSeq = pageSqlite.endSeq!;
+    }
+    expect(afterAnchors).toEqual(Array.from({ length: 22 }, (_, i) => i + 1));
+
+    raw.close();
+  });
+
+  it("drops backward tool-update span chasing (#12909) while keeping forward after catch-up intact", () => {
+    const raw = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(raw);
+    const memory = new MemoryTimelineBackend();
+    const spanScope: TimelineScope = { agentId: "span-12909" };
+    const entries = [
+      entry({ type: "user_message", text: "old prompt" }, { turnId: "old" }),
+      entry(tool("long-running", "running"), { turnId: "old" }),
+      ...Array.from({ length: 15 }, (_, i) => [
+        entry({ type: "user_message", text: `p-${i}` }, { turnId: `t-${i}` }),
+        entry({ type: "assistant_message", text: `r-${i}` }, { turnId: `t-${i}` }),
+      ]).flat(),
+      // Old tool finishes much later — seq 33 updates anchor seq 2
+      entry(tool("long-running", "completed"), { turnId: "old" }),
+    ];
+    for (const backend of [memory, sqlite]) {
+      backend.create(spanScope, { epoch: "e-span", entries });
+    }
+
+    // tail(limit: 2, wholeTurns: true) must NOT chase anchor 2 across history
+    const tailSqlite = sqlite.fetch(spanScope, { direction: "tail", limit: 2, wholeTurns: true });
+    const tailMemory = memory.fetch(spanScope, { direction: "tail", limit: 2, wholeTurns: true });
+    expect(tailSqlite).toEqual(tailMemory);
+    expect(tailSqlite.rows.map((r) => r.seqStart)).toEqual([31, 32]);
+    expect(tailSqlite.startSeq).toBe(31);
+    expect(tailSqlite.endSeq).toBe(33);
+    expect(tailSqlite.hasOlder).toBe(true);
+
+    // Forward `after(32)` still delivers the updated tool call anchored at seq 2
+    const afterSqlite = sqlite.fetch(spanScope, {
+      direction: "after",
+      cursor: { epoch: "e-span", seq: 32 },
+      limit: 10,
+    });
+    const afterMemory = memory.fetch(spanScope, {
+      direction: "after",
+      cursor: { epoch: "e-span", seq: 32 },
+      limit: 10,
+    });
+    expect(afterSqlite).toEqual(afterMemory);
+    expect(afterSqlite.rows.map((r) => r.seqStart)).toEqual([2]);
+    expect(afterSqlite.endSeq).toBe(33);
+    expect(afterSqlite.hasNewer).toBe(false);
+
+    raw.close();
+  });
+
+  // COMPAT(boundedTimelinePages): added in v0.23.0, remove after 2027-06-27 with `legacyPages`.
+  it("serves complete pages past the row and byte budget when legacy pages are requested", () => {
+    const raw = openTestTimelineDatabase();
+    const epoch = "e-legacy";
+    const label = "x".repeat(4_000);
+    // Prompt 1 starts a tool that finishes last (302). Prompt 3 starts a 299-row turn of over 1 MiB.
+    const entries = [
+      entry({ type: "user_message", text: "old prompt" }, { turnId: "old" }),
+      entry(tool("long-running", "running"), { turnId: "old" }),
+      entry({ type: "user_message", text: "big prompt" }, { turnId: "big" }),
+      ...Array.from({ length: 298 }, (_, i) =>
+        entry(tool(`big-${i}`, "completed", label), { turnId: "big" }),
+      ),
+      entry(tool("long-running", "completed"), { turnId: "old" }),
+    ];
+    const target: TimelineScope = { agentId: "legacy" };
+    const child: TimelineScope = { agentId: "legacy", subagentId: "child" };
+    // A page goes back to the tool it updates (2), and to that tool's prompt (1) for whole turns.
+    const requests: Array<{ options: AgentTimelineFetchOptions; startSeq: number }> = [
+      { options: { direction: "tail", limit: 0 }, startSeq: 1 },
+      { options: { direction: "tail", limit: 250 }, startSeq: 2 },
+      { options: { direction: "tail", limit: 40 }, startSeq: 2 },
+      { options: { direction: "tail", limit: 40, wholeTurns: true }, startSeq: 1 },
+      {
+        options: {
+          direction: "before",
+          cursor: { epoch, seq: 4 },
+          limit: 1,
+          wholeTurns: true,
+          mergeWindow: true,
+        },
+        startSeq: 1,
+      },
+      { options: { direction: "after", cursor: { epoch, seq: 0 }, limit: 0 }, startSeq: 1 },
+    ];
+
+    for (const backend of [new MemoryTimelineBackend(), new SqliteTimelineBackend(raw)]) {
+      for (const scoped of [target, child]) {
+        backend.create(scoped, { epoch, entries });
+        for (const { options, startSeq } of requests) {
+          const legacy = backend.fetch(scoped, { ...options, legacyPages: true });
+          expect({ options, anchors: legacy.rows.map((row) => row.seqStart) }).toEqual({
+            options,
+            anchors: Array.from({ length: 302 - startSeq }, (_, i) => startSeq + i),
+          });
+          expect(legacy).toMatchObject({ startSeq, hasOlder: startSeq > 1, hasNewer: false });
+
+          const bounded = backend.fetch(scoped, options);
+          expect({ options, partial: bounded.hasOlder || bounded.hasNewer }).toEqual({
+            options,
+            partial: true,
+          });
+          expect(Buffer.byteLength(JSON.stringify(bounded.rows), "utf8")).toBeLessThanOrEqual(
+            512 * 1024,
+          );
+        }
+      }
+    }
+
+    raw.close();
+  });
+
+  it("returns a prompt jump's target turn before spending the page budget on earlier turns", () => {
+    const raw = openTestTimelineDatabase();
+    const epoch = "e-jump";
+    const toolTurn = (turnId: string, calls: number) => [
+      entry({ type: "user_message", text: `prompt ${turnId}` }, { turnId }),
+      ...Array.from({ length: calls }, (_, i) =>
+        entry(tool(`${turnId}-${i}`, "completed", `cmd ${i}`), { turnId }),
+      ),
+    ];
+    const jumpTo = (
+      backend: MemoryTimelineBackend | SqliteTimelineBackend,
+      agentId: string,
+      target: number,
+    ) =>
+      backend.fetch(
+        { agentId },
+        {
+          direction: "before",
+          cursor: { epoch, seq: target + 1 },
+          limit: 40,
+          wholeTurns: true,
+          mergeWindow: true,
+        },
+      );
+    const anchors = (page: { rows: readonly ProjectedTimelineRow[] }) =>
+      page.rows.map((row) => row.seqStart);
+    const seqs = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+    for (const backend of [new MemoryTimelineBackend(), new SqliteTimelineBackend(raw)]) {
+      // A 301-row turn sits right before the target prompt (302) and its reply (303-304).
+      backend.create(
+        { agentId: "short-reply" },
+        {
+          epoch,
+          entries: [...toolTurn("t1", 300), ...toolTurn("t2", 2), ...toolTurn("t3", 5)],
+        },
+      );
+      const shortReply = jumpTo(backend, "short-reply", 302);
+      expect(anchors(shortReply)).toEqual(seqs(105, 304));
+      expect(shortReply).toMatchObject({
+        startSeq: 105,
+        endSeq: 304,
+        hasOlder: true,
+        hasNewer: true,
+      });
+
+      // A reply larger than the page leaves no room for earlier turns.
+      backend.create(
+        { agentId: "long-reply" },
+        { epoch, entries: [...toolTurn("t1", 300), ...toolTurn("t2", 300)] },
+      );
+      const longReply = jumpTo(backend, "long-reply", 302);
+      expect(anchors(longReply)).toEqual(seqs(302, 501));
+      expect(longReply).toMatchObject({
+        startSeq: 302,
+        endSeq: 501,
+        hasOlder: true,
+        hasNewer: true,
+      });
+    }
+
+    raw.close();
+  });
+
+  it("always returns at least one whole row even when a single legacy row exceeds the byte budget", () => {
+    const raw = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(raw);
+    const singleScope: TimelineScope = { agentId: "legacy-huge-row" };
+    sqlite.create(singleScope, {
+      epoch: "e-huge",
+      entries: [
+        entry({ type: "user_message", text: "first" }, { turnId: "t1" }),
+        entry({ type: "assistant_message", text: "second" }, { turnId: "t1" }),
+      ],
+    });
+    // Simulate a pre-T1 oversized legacy row (> 512 KiB) already stored in SQLite
+    const hugeRow = JSON.stringify({
+      seq: 2,
+      seqStart: 2,
+      seqEnd: 2,
+      timestamp: "2026-12-26T00:00:00.000Z",
+      turnId: "t1",
+      sourceSeqRanges: [{ startSeq: 2, endSeq: 2 }],
+      collapsed: [],
+      item: { type: "user_message", text: "x".repeat(600 * 1024) },
+    });
+    raw.write((sql) =>
+      sql.run(
+        "UPDATE timeline_rows SET item_type = 'user_message', row = ? WHERE seq_start = 2",
+        hugeRow,
+      ),
+    );
+
+    const tail = sqlite.fetch(singleScope, { direction: "tail", limit: 40, wholeTurns: true });
+    expect(tail.rows.map((r) => r.seqStart)).toEqual([2]);
+    expect(tail.hasOlder).toBe(true);
+    // Served item content is still capped on read by `limitAgentTimelineItemContent` (<= 256 KiB).
+    expect(Buffer.byteLength(JSON.stringify(tail.rows[0]!.item), "utf8")).toBeLessThanOrEqual(
+      256 * 1024,
+    );
+
+    const before = sqlite.fetch(singleScope, {
+      direction: "before",
+      cursor: { epoch: "e-huge", seq: 2 },
+      limit: 40,
+    });
+    expect(before.rows.map((r) => r.seqStart)).toEqual([1]);
+    expect(before.hasOlder).toBe(false);
+
+    const after = sqlite.fetch(singleScope, {
+      direction: "after",
+      cursor: { epoch: "e-huge", seq: 1 },
+      limit: 40,
+    });
+    expect(after.rows.map((r) => r.seqStart)).toEqual([2]);
+    expect(after.hasNewer).toBe(false);
+
+    raw.close();
   });
 });

@@ -1,10 +1,12 @@
 import { AppearanceText as Text } from "@/appearance/text";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { useMemo, type ReactNode, type Ref } from "react";
+import { useCallback, useMemo, useRef, type ReactNode, type Ref } from "react";
 import {
   Platform,
   ScrollView,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type PressableStateCallbackType,
   type ScrollViewProps,
 } from "react-native";
@@ -17,6 +19,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { withContentDrag } from "@/components/ui/content-drag";
 import { TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useDragScrollContainer } from "@/dnd";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 
 export const PAGE_LAYOUT_WIDE_MAX_WIDTH = 1080;
@@ -70,6 +73,39 @@ export function PageLayout({
   const isCompact = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
   const scrollContentStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
+  const internalScrollRef = useRef<ScrollView>(null);
+  const externalScrollRef = scroll?.ref;
+  const setScrollRef = useCallback(
+    (node: ScrollView | null) => {
+      internalScrollRef.current = node;
+      if (typeof externalScrollRef === "function") {
+        externalScrollRef(node);
+      } else if (externalScrollRef && "current" in externalScrollRef) {
+        externalScrollRef.current = node;
+      }
+    },
+    [externalScrollRef],
+  );
+  const { scrollProps: dragScrollProps, ScrollScope } = useDragScrollContainer({
+    scrollRef: internalScrollRef,
+    axis: "vertical",
+  });
+  const externalOnScroll = scroll?.onScroll;
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      dragScrollProps.onScroll(event);
+      externalOnScroll?.(event);
+    },
+    [dragScrollProps, externalOnScroll],
+  );
+  const externalOnContentSizeChange = scroll?.onContentSizeChange;
+  const handleContentSizeChange = useCallback(
+    (contentWidth: number, contentHeight: number) => {
+      dragScrollProps.onContentSizeChange(contentWidth, contentHeight);
+      externalOnContentSizeChange?.(contentWidth, contentHeight);
+    },
+    [dragScrollProps, externalOnContentSizeChange],
+  );
   const showTitle = !isCompact && title !== undefined;
   let pageHeader: ReactNode = null;
   if (showTitle) {
@@ -103,7 +139,11 @@ export function PageLayout({
         <MenuHeader borderless />
       )}
       <PageScrollView
-        {...scroll}
+        ref={setScrollRef}
+        onScroll={handleScroll}
+        onContentSizeChange={handleContentSizeChange}
+        onLayout={dragScrollProps.onLayout}
+        scrollEventThrottle={scroll?.scrollEventThrottle ?? dragScrollProps.scrollEventThrottle}
         // Leave room for field borders and padding around the focused native input.
         {...(Platform.OS === "android" ? { bottomOffset: SPACING[4] } : {})}
         style={styles.scroll}
@@ -111,10 +151,12 @@ export function PageLayout({
         contentContainerStyle={scrollContentStyle}
         testID={testID}
       >
-        <View style={width === "wide" ? styles.contentWide : styles.content}>
-          {pageHeader}
-          {children}
-        </View>
+        <ScrollScope>
+          <View style={width === "wide" ? styles.contentWide : styles.content}>
+            {pageHeader}
+            {children}
+          </View>
+        </ScrollScope>
       </PageScrollView>
     </View>
   );
@@ -131,7 +173,7 @@ export interface PageTitleParent {
 
 interface PageTitleProps {
   parent?: PageTitleParent;
-  /** Drawn before the title, such as the icon of the thing the page is about. */
+  /** Drawn before the title and as large as it, such as the icon of the thing the page is about. */
   icon?: ReactNode;
   title?: string;
   /** Short page description rendered directly below the title on the same leading rail. */
@@ -199,7 +241,11 @@ export function PageTitle({
         </View>
         {actions}
       </View>
-      {status ? <View style={styles.status}>{status}</View> : null}
+      {status ? (
+        <View style={[styles.status, icon && !parent ? styles.statusAfterIcon : null]}>
+          {status}
+        </View>
+      ) : null}
       {description ? (
         <Text
           style={styles.description}
@@ -249,7 +295,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   status: {
     marginLeft: theme.spacing[1],
-    marginTop: theme.spacing[1],
+    marginTop: theme.spacing[1.5],
+  },
+  // The first name in the title is the rail, past the icon when that leads.
+  statusAfterIcon: {
+    marginLeft: theme.spacing[1] + theme.fontSize["4xl"] + TITLE_GAP,
   },
   description: {
     marginLeft: theme.spacing[1],

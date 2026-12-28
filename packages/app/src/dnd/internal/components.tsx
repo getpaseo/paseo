@@ -13,11 +13,11 @@ import {
   type ReactNode,
 } from "react";
 import {
-  StyleSheet as RNStyleSheet,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type ViewStyle,
 } from "react-native";
 import Animated, {
   useAnimatedStyle,
@@ -32,10 +32,11 @@ import type {
   DragScrollContainerOptions,
   DraggableProps,
   DropAccepts,
+  DropContext,
   DropZoneProps,
   WindowRect,
 } from "../types";
-import type { DragSourceConfig } from "./driver/controllers";
+import type { DragHandleKeyboardBinding, DragSourceConfig } from "./driver/controllers";
 import { PointerDragHandle, PointerDriverHost } from "./driver/pointer-driver";
 import { DragOverlayPortal, DragOverlayPortalHost } from "./overlay-portal";
 import {
@@ -55,12 +56,10 @@ interface DragRuntimeValue {
 
 const DragRuntimeContext = createContext<DragRuntimeValue | null>(null);
 const ScrollScopeContext = createContext<readonly string[]>([]);
-const DropDepthContext = createContext<number>(0);
-const previewStyle = RNStyleSheet.create({
-  root: { position: "absolute", top: 0, left: 0, pointerEvents: "none" },
-}).root;
+export const DropDepthContext = createContext<number>(0);
+export const DragHandleKeyboardContext = createContext<DragHandleKeyboardBinding | null>(null);
 
-function useDragRuntime(): DragRuntimeValue {
+export function useDragRuntime(): DragRuntimeValue {
   const runtime = useContext(DragRuntimeContext);
   if (!runtime) throw new Error("DnD components must be rendered inside <DragProvider>.");
   return runtime;
@@ -75,11 +74,26 @@ const DragPreviewFrame = memo(function DragPreviewFrame({
   x: SharedValue<number>;
   y: SharedValue<number>;
 }): ReactElement {
-  const anim = useAnimatedStyle(() => ({
-    transform: [{ translateX: x.value }, { translateY: y.value }],
-  }));
+  const { x: startX, y: startY } = snapshot.startPointer;
+  // Position the layout origin at startPointer and animate only the delta from startPointer so
+  // frame 1 on Fabric paints at the lifted slot even before Reanimated's UI style attaches.
+  const baseStyle = useMemo<ViewStyle>(
+    () => ({
+      position: "absolute",
+      left: startX,
+      top: startY,
+      pointerEvents: "none",
+    }),
+    [startX, startY],
+  );
+  const anim = useAnimatedStyle(
+    () => ({
+      transform: [{ translateX: x.value - startX }, { translateY: y.value - startY }],
+    }),
+    [startX, startY, x, y],
+  );
   return (
-    <Animated.View style={[previewStyle, anim]} testID="dnd-overlay-preview">
+    <Animated.View style={[baseStyle, anim]} testID="dnd-overlay-preview">
       {snapshot.renderPreview()}
     </Animated.View>
   );
@@ -93,7 +107,7 @@ function DragOverlayHost({ session, overlayX, overlayY }: DragRuntimeValue): Rea
   );
   return snap ? (
     <DragOverlayPortal>
-      <DragPreviewFrame snapshot={snap} x={overlayX} y={overlayY} />
+      <DragPreviewFrame key={snap.dragId} snapshot={snap} x={overlayX} y={overlayY} />
     </DragOverlayPortal>
   ) : null;
 }
@@ -119,7 +133,7 @@ export function DragProvider({ children }: { children: ReactNode }): ReactElemen
   );
 }
 
-function measureViewNode(node: unknown, cb: (r: WindowRect | null) => void): void {
+export function measureViewNode(node: unknown, cb: (r: WindowRect | null) => void): void {
   const list: unknown[] = [node];
   if (typeof node === "object" && node !== null) {
     for (const k of ["getScrollableNode", "getNativeScrollRef"] as const) {
@@ -144,33 +158,44 @@ function measureViewNode(node: unknown, cb: (r: WindowRect | null) => void): voi
   cb(null);
 }
 
-function useRegistrySlot<Spec>(
-  id: string,
-  spec: Spec,
-  reg: (s: Spec) => number,
-  upd: (id: string, token: number, s: Spec) => boolean,
-  unreg: (id: string, token: number) => boolean,
-) {
-  const slot = useRef<{ id: string; token: number } | null>(null);
+interface RegistryOps<Spec> {
+  register: (s: Spec) => number;
+  update: (id: string, token: number, s: Spec) => boolean;
+  unregister: (id: string, token: number) => boolean;
+}
+
+function useRegistrySlot<Spec>(id: string, spec: Spec, ops: RegistryOps<Spec> | null) {
+  const slot = useRef<{
+    id: string;
+    token: number;
+    unregister: RegistryOps<Spec>["unregister"];
+  } | null>(null);
   useLayoutEffect(() => {
-    if (slot.current?.id === id) {
-      upd(id, slot.current.token, spec);
+    if (!ops) {
+      if (slot.current) {
+        slot.current.unregister(slot.current.id, slot.current.token);
+        slot.current = null;
+      }
       return;
     }
-    if (slot.current) unreg(slot.current.id, slot.current.token);
-    slot.current = { id, token: reg(spec) };
-  }, [id, reg, spec, unreg, upd]);
+    if (slot.current?.id === id && slot.current.unregister === ops.unregister) {
+      ops.update(id, slot.current.token, spec);
+      return;
+    }
+    if (slot.current) slot.current.unregister(slot.current.id, slot.current.token);
+    slot.current = { id, token: ops.register(spec), unregister: ops.unregister };
+  }, [id, ops, spec]);
   useLayoutEffect(
     () => () => {
-      if (slot.current) unreg(slot.current.id, slot.current.token);
+      if (slot.current) slot.current.unregister(slot.current.id, slot.current.token);
       slot.current = null;
     },
-    [unreg],
+    [],
   );
   return slot;
 }
 
-export function Draggable<P extends DragPayload>({
+export function DraggableHost<P extends DragPayload>({
   id,
   payload,
   disabled = false,
@@ -180,11 +205,13 @@ export function Draggable<P extends DragPayload>({
   onDragStart,
   onDragEnd,
   simultaneousGestureRef,
+  preserveActiveOnUnmount = false,
   style,
   testID,
   children,
-}: DraggableProps<P>): ReactElement {
+}: DraggableProps<P> & { preserveActiveOnUnmount?: boolean }): ReactElement {
   const { session, overlayX, overlayY } = useDragRuntime();
+  const keyboard = useContext(DragHandleKeyboardContext);
   const getDragging = useCallback(() => session.isDraggingSource(id), [id, session]);
   const isDragging = useSyncExternalStore(session.subscribeState, getDragging, getDragging);
   const source = useMemo<DragSourceConfig>(
@@ -203,7 +230,10 @@ export function Draggable<P extends DragPayload>({
   return (
     <PointerDriverHost
       source={source}
+      keyboard={handleOnly ? null : keyboard}
+      isDragging={isDragging}
       simultaneousGestureRef={simultaneousGestureRef}
+      preserveActiveOnUnmount={preserveActiveOnUnmount}
       style={style}
       testID={testID}
       session={session}
@@ -215,33 +245,47 @@ export function Draggable<P extends DragPayload>({
   );
 }
 
-export const DragHandle = (props: DragHandleProps): ReactElement => (
-  <PointerDragHandle {...props} />
-);
+export function Draggable<P extends DragPayload>(props: DraggableProps<P>): ReactElement {
+  return <DraggableHost {...props} />;
+}
 
-const matchesAccepts = <K extends keyof DragPayloadMap>(
+export const DragHandle = (props: DragHandleProps): ReactElement => {
+  const keyboard = useContext(DragHandleKeyboardContext);
+  return <PointerDragHandle {...props} keyboard={keyboard} />;
+};
+
+export const matchesAccepts = <K extends keyof DragPayloadMap>(
   accepts: DropAccepts<K>,
   p: DragPayload,
 ): p is Extract<DragPayload, { kind: K }> =>
   typeof accepts === "function" ? accepts(p) : accepts.some((k) => k === p.kind);
 
-export function DropZone<K extends keyof DragPayloadMap>({
+export interface DropTargetRegistrationOptions<K extends keyof DragPayloadMap> {
+  id: string;
+  accepts: DropAccepts<K>;
+  disabled?: boolean;
+  priority?: number;
+  viewRef: { current: View | null };
+  onEnter?: (ctx: DropContext<Extract<DragPayload, { kind: K }>>) => void;
+  onMove?: (ctx: DropContext<Extract<DragPayload, { kind: K }>>) => void;
+  onLeave?: () => void;
+  onDrop: (ctx: DropContext<Extract<DragPayload, { kind: K }>>) => void;
+}
+
+export function useDropTargetRegistration<K extends keyof DragPayloadMap>({
   id,
   accepts,
   disabled = false,
   priority = 0,
+  viewRef,
   onEnter,
   onMove,
   onLeave,
   onDrop,
-  style,
-  testID,
-  children,
-}: DropZoneProps<K>): ReactElement {
+}: DropTargetRegistrationOptions<K>): { depth: number; isOver: boolean; canDrop: boolean } {
   const { session } = useDragRuntime();
   const scrollIds = useContext(ScrollScopeContext);
   const depth = useContext(DropDepthContext);
-  const viewRef = useRef<View>(null);
   const getOver = useCallback(() => session.isTargetOver(id), [id, session]);
   const getCanDrop = useCallback(() => session.canTargetDrop(id), [id, session]);
   const isOver = useSyncExternalStore(session.subscribeState, getOver, getOver);
@@ -264,9 +308,45 @@ export function DropZone<K extends keyof DragPayloadMap>({
         };
       },
     }),
-    [accepts, depth, disabled, id, onDrop, onEnter, onLeave, onMove, priority, scrollIds],
+    [accepts, depth, disabled, id, onDrop, onEnter, onLeave, onMove, priority, scrollIds, viewRef],
   );
-  useRegistrySlot(id, spec, session.registerTarget, session.updateTarget, session.unregisterTarget);
+  const targetOps = useMemo<RegistryOps<DropTargetSpec>>(
+    () => ({
+      register: session.registerTarget,
+      update: session.updateTarget,
+      unregister: session.unregisterTarget,
+    }),
+    [session],
+  );
+  useRegistrySlot(id, spec, targetOps);
+  return { depth, isOver, canDrop };
+}
+
+export function DropZone<K extends keyof DragPayloadMap>({
+  id,
+  accepts,
+  disabled = false,
+  priority = 0,
+  onEnter,
+  onMove,
+  onLeave,
+  onDrop,
+  style,
+  testID,
+  children,
+}: DropZoneProps<K>): ReactElement {
+  const viewRef = useRef<View>(null);
+  const { depth, isOver, canDrop } = useDropTargetRegistration({
+    id,
+    accepts,
+    disabled,
+    priority,
+    viewRef,
+    onEnter,
+    onMove,
+    onLeave,
+    onDrop,
+  });
   return (
     <View ref={viewRef} collapsable={false} style={style} testID={testID}>
       <DropDepthContext.Provider value={depth + 1}>
@@ -276,11 +356,37 @@ export function DropZone<K extends keyof DragPayloadMap>({
   );
 }
 
+const NOOP_SCROLL_PROPS: DragScrollContainerBinding["scrollProps"] = {
+  onScroll: () => {},
+  onContentSizeChange: () => {},
+  onLayout: () => {},
+  scrollEventThrottle: 16,
+};
+
+function scrollNodeToOffset(
+  node: DragScrollContainerOptions["scrollRef"]["current"],
+  axis: DragScrollContainerOptions["axis"],
+  offset: number,
+  animated: boolean,
+): boolean {
+  if (!node) return false;
+  if ("scrollTo" in node && typeof node.scrollTo === "function") {
+    node.scrollTo(axis === "vertical" ? { y: offset, animated } : { x: offset, animated });
+    return true;
+  }
+  if ("scrollToOffset" in node && typeof node.scrollToOffset === "function") {
+    node.scrollToOffset({ offset, animated });
+    return true;
+  }
+  return false;
+}
+
 export function useDragScrollContainer(
   options: DragScrollContainerOptions,
 ): DragScrollContainerBinding {
   const { scrollRef, axis, edgePx, maxSpeedPx, disabled = false } = options;
-  const { session } = useDragRuntime();
+  const runtime = useContext(DragRuntimeContext);
+  const session = runtime?.session ?? null;
   const id = useId();
   const parentIds = useContext(ScrollScopeContext);
   const chain = useMemo<readonly string[]>(() => [...parentIds, id], [id, parentIds]);
@@ -307,6 +413,12 @@ export function useDragScrollContainer(
   });
   useLayoutEffect(() => scope.setIds(chain), [chain, scope]);
 
+  const scrollTo = useCallback(
+    (offset: number, opts?: { animated?: boolean }) =>
+      scrollNodeToOffset(scrollRef.current, axis, offset, opts?.animated ?? false),
+    [axis, scrollRef],
+  );
+
   const spec = useMemo<ScrollContainerSpec>(
     () => ({
       id,
@@ -316,36 +428,38 @@ export function useDragScrollContainer(
       disabled,
       parentScrollContainerIds: parentIds,
       measure: (cb) => measureViewNode(scrollRef.current, cb),
-      scrollTo: (offset) => {
-        const node = scrollRef.current;
-        if (!node) return false;
-        if ("scrollTo" in node && typeof node.scrollTo === "function") {
-          node.scrollTo(
-            axis === "vertical" ? { y: offset, animated: false } : { x: offset, animated: false },
-          );
-          return true;
-        }
-        if ("scrollToOffset" in node && typeof node.scrollToOffset === "function") {
-          node.scrollToOffset({ offset, animated: false });
-          return true;
-        }
-        return false;
-      },
+      scrollTo: (offset) => scrollTo(offset, { animated: false }),
     }),
-    [axis, disabled, edgePx, id, maxSpeedPx, parentIds, scrollRef],
+    [axis, disabled, edgePx, id, maxSpeedPx, parentIds, scrollRef, scrollTo],
   );
-  const slotRef = useRegistrySlot(
-    id,
-    spec,
-    session.registerContainer,
-    session.updateContainer,
-    session.unregisterContainer,
+  const containerOps = useMemo<RegistryOps<ScrollContainerSpec> | null>(
+    () =>
+      session
+        ? {
+            register: session.registerContainer,
+            update: session.updateContainer,
+            unregister: session.unregisterContainer,
+          }
+        : null,
+    [session],
   );
+  const slotRef = useRegistrySlot(id, spec, containerOps);
   const isV = axis === "vertical";
+  const report = useCallback(
+    (patch: { offset?: number; contentSize?: number; viewportSize?: number }) => {
+      if (session && slotRef.current)
+        session.reportContainerScroll(id, slotRef.current.token, patch);
+    },
+    [id, session, slotRef],
+  );
+  const reportScrollMetrics = useCallback(
+    (metrics: { offset: number; contentSize: number; viewportSize: number }) => {
+      report(metrics);
+    },
+    [report],
+  );
   const scrollProps = useMemo(() => {
-    const report = (patch: { offset?: number; contentSize?: number; viewportSize?: number }) => {
-      if (slotRef.current) session.reportContainerScroll(id, slotRef.current.token, patch);
-    };
+    if (!session) return NOOP_SCROLL_PROPS;
     return {
       onScroll: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
         const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
@@ -360,9 +474,9 @@ export function useDragScrollContainer(
         report({ viewportSize: isV ? e.nativeEvent.layout.height : e.nativeEvent.layout.width }),
       scrollEventThrottle: 16,
     };
-  }, [id, isV, session, slotRef]);
+  }, [isV, report, session]);
   return useMemo(
-    () => ({ scrollProps, ScrollScope: scope.ScrollScope }),
-    [scope.ScrollScope, scrollProps],
+    () => ({ scrollProps, scrollTo, reportScrollMetrics, ScrollScope: scope.ScrollScope }),
+    [reportScrollMetrics, scope.ScrollScope, scrollProps, scrollTo],
   );
 }

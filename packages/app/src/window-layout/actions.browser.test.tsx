@@ -21,9 +21,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
+import {
+  createNativePointerCapabilitiesSource,
+  PointerCapabilitiesProvider,
+} from "@/hooks/pointer-capabilities";
 import type { WindowLayout } from "./model";
 import { WindowLayoutContext } from "./context";
-import { WindowLayoutActions, WindowLayoutActionsHost } from "./actions";
+import { VerticalBarSlot, VerticalBarSlotHost } from "./vertical-bar-slot";
 import { WindowLayoutDivisionGap, WindowLayoutSurface } from "./surface";
 import { lightTheme } from "@/styles/theme";
 
@@ -139,38 +143,60 @@ it("consumes horizontal safe areas once for both leading and trailing bars and z
 const explorerState = { expanded: false };
 const noKeys: [] = [];
 const noop = () => {};
+const TOUCH_POINTER = createNativePointerCapabilitiesSource();
 
 it("preserves circular explorer chrome and closes a portaled menu when actions become inactive", async () => {
+  const bottomGroups = [
+    {
+      id: "bar-actions",
+      chrome: "capsule" as const,
+      triggers: [
+        {
+          id: "explorer",
+          overflow: "never" as const,
+          node: (
+            <HeaderToggleButton
+              onPress={noop}
+              accessibilityRole="button"
+              accessibilityLabel="Explorer"
+              tooltipLabel="Explorer"
+              tooltipSide="left"
+              tooltipKeys={noKeys}
+              accessibilityState={explorerState}
+            >
+              <Text>Explorer</Text>
+            </HeaderToggleButton>
+          ),
+        },
+        {
+          id: "menu",
+          overflow: "never" as const,
+          node: (
+            <DropdownMenu>
+              <DropdownMenuTrigger accessibilityRole="button" accessibilityLabel="Bar menu">
+                <Text>Menu</Text>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuItem onSelect={noop}>Bar menu item</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ),
+        },
+      ],
+    },
+  ];
   async function renderActions(active: boolean) {
     await act(async () =>
       root.render(
         <CoreRegistriesProvider>
-          <PortalProvider>
-            <WindowLayoutContext.Provider value={geometry}>
-              <WindowLayoutActionsHost />
-              <WindowLayoutActions active={active}>
-                <HeaderToggleButton
-                  onPress={noop}
-                  accessibilityRole="button"
-                  accessibilityLabel="Explorer"
-                  tooltipLabel="Explorer"
-                  tooltipSide="left"
-                  tooltipKeys={noKeys}
-                  accessibilityState={explorerState}
-                >
-                  <Text>Explorer</Text>
-                </HeaderToggleButton>
-                <DropdownMenu>
-                  <DropdownMenuTrigger accessibilityRole="button" accessibilityLabel="Bar menu">
-                    <Text>Menu</Text>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent>
-                    <DropdownMenuItem onSelect={noop}>Bar menu item</DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </WindowLayoutActions>
-            </WindowLayoutContext.Provider>
-          </PortalProvider>
+          <PointerCapabilitiesProvider value={TOUCH_POINTER}>
+            <PortalProvider>
+              <WindowLayoutContext.Provider value={geometry}>
+                <VerticalBarSlotHost />
+                <VerticalBarSlot active={active} bottomGroups={bottomGroups} />
+              </WindowLayoutContext.Provider>
+            </PortalProvider>
+          </PointerCapabilitiesProvider>
         </CoreRegistriesProvider>,
       ),
     );
@@ -183,8 +209,7 @@ it("preserves circular explorer chrome and closes a portaled menu when actions b
   await renderActions(false);
   await expect.poll(() => document.querySelectorAll('[role="menuitem"]').length).toBe(0);
   expect(
-    container.querySelector('[data-testid="workspace-vertical-actions"]')?.getBoundingClientRect()
-      .height,
+    container.querySelector('[data-testid="vertical-bar-slot"]')?.getBoundingClientRect().height,
   ).toBe(0);
 });
 
@@ -228,19 +253,31 @@ function SheetCoverProbe({ open, onPress }: { open: boolean; onPress: () => void
 
 const getWindowWidth = () => Dimensions.get("window").width;
 
+const COVERED_BAR_GROUPS = [
+  {
+    id: "covered-actions",
+    chrome: "capsule" as const,
+    triggers: [
+      {
+        id: "bar-action",
+        overflow: "never" as const,
+        node: (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Bar action"
+            onPress={recordBarPress}
+            style={BAR_ACTION_STYLE}
+          >
+            <Text>Action</Text>
+          </Pressable>
+        ),
+      },
+    ],
+  },
+];
+
 function CoveredBarChrome() {
-  return (
-    <WindowLayoutActions active>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Bar action"
-        onPress={recordBarPress}
-        style={BAR_ACTION_STYLE}
-      >
-        <Text>Action</Text>
-      </Pressable>
-    </WindowLayoutActions>
-  );
+  return <VerticalBarSlot active bottomGroups={COVERED_BAR_GROUPS} />;
 }
 
 it("routes taps at the vertical bar coordinate to an open compact sheet instead of the covered bar action (#13306)", async () => {

@@ -1,18 +1,12 @@
 import Plus from "lucide-react-native/icons/plus";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { withUnistyles } from "react-native-unistyles";
 import {
   SettingsListAndItem,
   type SettingsListAndItemProps,
 } from "@/components/settings/list-and-item";
-import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { ICON_SIZE } from "@/styles/theme";
 import { useSheetOpening } from "./sheet-opening";
-
-const ThemedPlus = withUnistyles(Plus);
-const plusIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={foregroundIconColorMapping} />;
 
 /** Whether the Add provider sheet is open. ProviderList draws the sheet; every button opens it. */
 export interface AddProvider {
@@ -48,8 +42,7 @@ export function ProvidersListAndItem({
   const { open } = addProvider;
   const label = t("settings.providers.addProvider");
   const action = useMemo(
-    () =>
-      canAdd ? { label, icon: plusIcon, onPress: open, testID: "provider-list-add" } : undefined,
+    () => (canAdd ? { label, icon: Plus, onPress: open, testID: "provider-list-add" } : undefined),
     [canAdd, label, open],
   );
   return <SettingsListAndItem {...layout} action={action} />;

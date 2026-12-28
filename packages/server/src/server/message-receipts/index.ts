@@ -141,12 +141,28 @@ export class MessageReceipts {
     const fingerprint = digest(input.request);
     if (this.isDelivered(key, fingerprint)) return;
     const receipt = { fingerprint, agentId: input.agentId };
-    const outcome = await input.send(
-      () => this.table.save(key, { ...receipt, state: "pending" }),
-      // Only an explicit refusal or a failed pre-submit guard proves non-delivery.
-      () => this.table.releaseUndelivered(key, fingerprint),
-    );
-    if (outcome !== "queued") this.table.save(key, { ...receipt, state: "completed" });
+    let active = true;
+    let ownsPending = false;
+    try {
+      const outcome = await input.send(
+        () => {
+          // A disconnected caller can stop waiting while its foreground run is still preparing.
+          if (!active) throw new Error("Message delivery attempt has ended");
+          this.table.save(key, { ...receipt, state: "pending" });
+          ownsPending = true;
+        },
+        () => {
+          // A late pre-submit refusal can only release this attempt's own pending receipt.
+          if (!ownsPending) return;
+          this.table.releaseUndelivered(key, fingerprint);
+          ownsPending = false;
+        },
+      );
+      if (outcome !== "queued") this.table.save(key, { ...receipt, state: "completed" });
+      ownsPending = false;
+    } finally {
+      active = false;
+    }
   }
 }
 

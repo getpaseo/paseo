@@ -7,6 +7,8 @@ import { PageTitle, type PageTitleParent } from "@/components/page-layout";
 import { Button } from "@/components/ui/button";
 import { TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { ICON_SIZE } from "@/styles/theme";
+import { SettingsIconButton, SettingsIconButtons } from "./icon-button";
 import { useIsBesideSettingsList } from "./list-and-item";
 
 /**
@@ -38,7 +40,7 @@ export function SettingsBackLink({
 
 /**
  * The top of a settings detail page: the icon and name of the thing the page is about, with an
- * optional control after the name, controls at the trailing edge and a status line below. On wide
+ * optional control after the name, icon buttons at the trailing edge and a status line below. On wide
  * layouts it is the page's title and names the parent page first, which goes back to it; beside the
  * parent's list it drops the name and closes from the trailing edge instead. On compact layouts the
  * back header already names the parent.
@@ -57,6 +59,7 @@ export function SettingsDetailHeader({
   /** Absent while the page has nothing to name, such as a project that no longer exists. */
   title?: string;
   trailing?: ReactNode;
+  /** `SettingsIconButton`s and a `SettingsRowMenu` placed on the heading. */
   actions?: ReactNode;
   status?: ReactNode;
   titleTestID?: string;
@@ -68,19 +71,17 @@ export function SettingsDetailHeader({
   const wideActions = useMemo(
     () =>
       actions || isBesideList ? (
-        <View style={styles.wideActions}>
+        <SettingsIconButtons>
           {actions}
           {isBesideList ? (
-            <Button
-              testID={parent.testID}
-              accessibilityLabel={parent.accessibilityLabel}
+            <SettingsIconButton
+              icon={X}
+              label={parent.accessibilityLabel}
               onPress={parent.onPress}
-              variant="ghost"
-              size="sm"
-              leftIcon={X}
+              testID={parent.testID}
             />
           ) : null}
-        </View>
+        </SettingsIconButtons>
       ) : undefined,
     [actions, isBesideList, parent],
   );
@@ -107,19 +108,18 @@ export function SettingsDetailHeader({
           </Text>
           {trailing}
         </View>
-        {actions ? <View style={styles.actions}>{actions}</View> : null}
+        {actions ? (
+          <View style={styles.actions}>
+            <SettingsIconButtons>{actions}</SettingsIconButtons>
+          </View>
+        ) : null}
       </View>
-      {status}
+      {status ? <View style={icon ? styles.statusAfterIcon : undefined}>{status}</View> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  wideActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
   backLink: {
     alignSelf: "flex-start",
     paddingHorizontal: 0,
@@ -127,10 +127,15 @@ const styles = StyleSheet.create((theme) => ({
   header: {
     // Line up with the section titles, which sit inset from their cards.
     marginLeft: theme.spacing[1],
-    gap: theme.spacing[1],
-    marginBottom: theme.spacing[4],
+    gap: theme.spacing[1.5],
+    marginBottom: theme.spacing[6],
+  },
+  // The icon is as large as the name's row draws it, so the status starts where the name does.
+  statusAfterIcon: {
+    marginLeft: ICON_SIZE.md + theme.spacing[3],
   },
   titleRow: {
+    minHeight: theme.spacing[7],
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[3],

@@ -23,7 +23,7 @@ afterEach(() => {
 
 const ICON = <Text testID="provider-icon">*</Text>;
 
-function mount(summary: RowSummary, options: { enabled?: boolean; label?: string } = {}) {
+function mount(summary: RowSummary, options: { enabled?: boolean | null; label?: string } = {}) {
   const onOpen = vi.fn();
   const onToggle = vi.fn();
   const label = options.label ?? "Claude";
@@ -37,7 +37,7 @@ function mount(summary: RowSummary, options: { enabled?: boolean; label?: string
         label={label}
         icon={ICON}
         summary={summary}
-        enabled={options.enabled ?? true}
+        enabled={options.enabled === undefined ? true : options.enabled}
         busy={false}
         checking={false}
         menu={undefined}
@@ -149,8 +149,8 @@ describe("provider row", () => {
     expect(row.toggle()).not.toBeNull();
   });
 
-  it("offers no switch on a provider that is not installed", () => {
-    const row = mount({ kind: "notInstalled" });
+  it("offers no switch on a provider that cannot be turned on or off", () => {
+    const row = mount({ kind: "notInstalled" }, { enabled: null });
     expect(row.view.getByText("Not installed")).toBeTruthy();
     expect(row.toggle()).toBeNull();
     act(() => row.opener().click());

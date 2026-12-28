@@ -7,8 +7,8 @@ import { EnvironmentVariableRows } from "./environment-variables";
 const NO_VARIABLES: Record<string, string> = {};
 
 /**
- * What config.json passes to this provider's program at launch. The command is read-only here: a
- * config patch can set one but cannot remove it.
+ * What config.json passes to this provider's program at launch. A command of its own is read-only
+ * here: a config patch can set one but cannot remove it.
  */
 export function AdvancedSection({
   serverId,
@@ -29,10 +29,9 @@ export function AdvancedSection({
   return (
     <SettingsSection title={t("settings.providers.instance.advanced")} testID="provider-advanced">
       <SettingsCard>
-        <SettingsRow
-          label={t("settings.providers.instance.launchCommand")}
-          hint={command ?? t("settings.providers.instance.defaultValue")}
-        />
+        {command === null ? null : (
+          <SettingsRow label={t("settings.providers.instance.launchCommand")} hint={command} />
+        )}
         <EnvironmentVariableRows
           serverId={serverId}
           provider={provider}

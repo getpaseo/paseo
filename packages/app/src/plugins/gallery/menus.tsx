@@ -10,7 +10,6 @@ import Globe from "lucide-react-native/icons/globe";
 import Heart from "lucide-react-native/icons/heart";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
 import MessageSquare from "lucide-react-native/icons/message-square";
-import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import Package from "lucide-react-native/icons/package";
 import PackagePlus from "lucide-react-native/icons/package-plus";
 import Power from "lucide-react-native/icons/power";
@@ -39,14 +38,16 @@ import {
 import {
   iconButtonChromeHang,
   useIconButtonChromeGlyphSize,
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeScope,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
-import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { Icon } from "@/components/ui/icon";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { InstallPluginSheet } from "./install-sheet";
@@ -58,7 +59,6 @@ import { toErrorMessage } from "@/utils/error-messages";
 
 const SUBMIT_PLUGIN_URL =
   "https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml";
-const ThemedMore = withUnistyles(MoreHorizontal);
 const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedPower = withUnistyles(Power);
 const ThemedArrow = withUnistyles(ArrowUpRight);
@@ -115,20 +115,25 @@ const TRIGGER_HANG = iconButtonChromeHang("small");
 /** The ⋯ that opens a menu. */
 export function MenuTrigger({ label, testID }: { label: string; testID: string }) {
   const compact = useIsCompactFormFactor();
-  const style = useIconButtonChromeStyle({ size: "small", compact, style: styles.trigger });
+  const scope = useIconButtonChromeScope();
+  const inPill = scope === "pill";
+  const style = useIconButtonChromeStyle({
+    size: "small",
+    compact,
+    style: inPill ? undefined : styles.trigger,
+  });
   const glyphSize = useIconButtonChromeGlyphSize("small", compact);
+  const hitSlop = useIconButtonChromeHitSlop("small");
   return (
     <DropdownMenuTrigger
       accessibilityRole="button"
       accessibilityLabel={label}
+      hitSlop={hitSlop}
       style={style}
       testID={testID}
     >
       {({ hovered, open }: TriggerState) => (
-        <ThemedMore
-          size={glyphSize}
-          uniProps={hovered || open ? foregroundIconColorMapping : mutedIconColorMapping}
-        />
+        <Icon name="more" bareSize={glyphSize} tone={hovered || open ? "foreground" : undefined} />
       )}
     </DropdownMenuTrigger>
   );
@@ -368,15 +373,11 @@ export function PluginLogsSheet({
   onClose(): void;
 }) {
   const { t } = useTranslation();
-  const client = useHostRuntimeClient(serverId);
   const pluginId = plugin.id;
-  const logs = useFetchQuery({
+  const logs = useHostQuery({
+    serverId,
     queryKey: ["plugin-logs", serverId, pluginId],
-    queryFn: () => {
-      if (!client) throw new Error("Plugin host is offline");
-      return client.getPluginLogs(pluginId);
-    },
-    enabled: Boolean(client),
+    read: (hostClient) => hostClient.getPluginLogs(pluginId),
     dataShape: "list",
     staleTimeMs: 0,
   });

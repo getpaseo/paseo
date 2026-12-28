@@ -1,10 +1,10 @@
 import { expect, test } from "vitest";
 import type { AuthAttempt, AuthSource } from "@getpaseo/protocol/authentication";
-import { openAuthentication, type AuthenticationPorts } from "./model";
+import { openAuthentication, type AuthenticationClient, type AuthenticationPorts } from "./model";
 import { openRecoveryStore } from "./recovery";
 import { releasable } from "@/test/releasable";
 
-type Client = AuthenticationPorts["client"];
+type Client = AuthenticationClient;
 type AttemptObservation = ReturnType<Client["authentication"]["observeAttempt"]>;
 type SourceObservation = ReturnType<Client["authentication"]["observeSources"]>;
 function deferred<T>() {
@@ -666,4 +666,214 @@ test("a host that stops offering authentication shows a notice instead of throwi
   expect(returned.getState().recovering).toBe(false);
   expect(returned.getState().notice?.message).toContain("Unable to recover this sign-in");
   returned.close();
+});
+
+test("attaches initial client synchronously as online and retains source and attempt across disconnect and client swaps", async () => {
+  const first = harness();
+  const model = openAuthentication("source", "key", first.ports);
+  // Initial connected client is attached synchronously: never starts offline.
+  expect(model.getState().online).toBe(true);
+  await flush();
+  await model.start();
+  expect(model.getState().source?.id).toBe("source");
+  expect(model.getState().attempt?.id).toBe("attempt");
+
+  // Detach client transiently: source and attempt stay visible while offline.
+  model.attachClient(null);
+  expect(model.getState().online).toBe(false);
+  expect(model.getState().source?.id).toBe("source");
+  expect(model.getState().attempt?.id).toBe("attempt");
+
+  // Swap in a replacement client: re-observes sources and attempt without wiping the loaded attempt.
+  const second = harness();
+  model.attachClient(second.client);
+  expect(model.getState().online).toBe(true);
+  expect(model.getState().attempt?.id).toBe("attempt");
+  expect(second.observed).toEqual(["attempt"]);
+
+  second.update({ ...waiting, state: "succeeded", prompt: undefined });
+  expect(model.getState().attempt?.state).toBe("succeeded");
+  model.close();
+});
+
+test("in-flight start across a client swap is cleanly ignored without clearing a newer attempt's pending state", async () => {
+  const first = harness();
+  const firstStart = deferred<Awaited<ReturnType<Client["authentication"]["start"]>>>();
+  first.client.authentication.start = () => firstStart.promise;
+
+  const model = openAuthentication("source", "key", first.ports);
+  await flush();
+  const staleStart = model.start();
+  expect(model.getState().pending).toBe("Starting sign-in");
+
+  // Swap to a second client while the first start is still in flight.
+  const second = harness();
+  const secondStart = deferred<Awaited<ReturnType<Client["authentication"]["start"]>>>();
+  second.client.authentication.start = () => secondStart.promise;
+  model.attachClient(second.client);
+  expect(model.getState().pending).toBeNull();
+
+  // Start a newer attempt on the second client.
+  const activeStart = model.start();
+  expect(model.getState().pending).toBe("Starting sign-in");
+
+  // Old start resolves late: must NOT replace the new attempt or clear its pending state.
+  firstStart.resolve({ requestId: "stale", attempt: { ...waiting, id: "stale-attempt" } });
+  await staleStart;
+  expect(model.getState().pending).toBe("Starting sign-in");
+  expect(model.getState().attemptId).toBeNull();
+  expect(second.observed).toEqual([]);
+
+  // New start completes cleanly.
+  secondStart.resolve({ requestId: "fresh", attempt: { ...waiting, id: "fresh-attempt" } });
+  await activeStart;
+  expect(model.getState().pending).toBeNull();
+  expect(model.getState().attempt?.id).toBe("fresh-attempt");
+  model.close();
+});
+
+test("in-flight submit across a client swap during save or input neither throws nor clears a newer pending state", async () => {
+  const first = harness();
+  const model = await started(first);
+
+  // Case 1: client detaches to null during await save(...).
+  const saved = deferred<void>();
+  const originalReserve = first.ports.attempts.reserveWrite;
+  first.ports.attempts.reserveWrite = () => () => saved.promise;
+  const submitDuringSave = model.submit("first", "secret");
+  model.attachClient(null);
+  saved.resolve();
+  await submitDuringSave;
+  expect(first.submitted).toEqual([]);
+  expect(model.getState().submittedPrompt).toBeNull();
+
+  // Case 2: client swaps during in-flight input() while a newer cancel is pending on the new client.
+  first.ports.attempts.reserveWrite = originalReserve;
+  const second = harness();
+  const secondInput = deferred<Awaited<ReturnType<Client["authentication"]["input"]>>>();
+  second.client.authentication.input = () => secondInput.promise;
+  model.attachClient(second.client);
+  second.update(waiting);
+
+  const staleSubmit = model.submit("first", "secret");
+  await flush();
+  expect(model.getState().pending).toBe("Submitting answer");
+
+  const third = harness();
+  const thirdCancel = deferred<Awaited<ReturnType<Client["authentication"]["cancel"]>>>();
+  third.client.authentication.cancel = () => thirdCancel.promise;
+  model.attachClient(third.client);
+  const activeCancel = model.cancel();
+  expect(model.getState().pending).toBe("Cancelling sign-in");
+
+  // Old input rejects late: must NOT post a stale notice or clear activeCancel's pending state.
+  secondInput.reject(new Error("old socket closed"));
+  await staleSubmit;
+  expect(model.getState().pending).toBe("Cancelling sign-in");
+  expect(model.getState().notice).toBeNull();
+
+  thirdCancel.resolve({
+    requestId: "cancel",
+    attempt: { ...waiting, state: "cancelled", prompt: undefined },
+    outcome: "cancelled",
+  });
+  await activeCancel;
+  expect(model.getState().pending).toBeNull();
+  model.close();
+});
+
+test("in-flight disconnect confirmation across a client swap does not dispatch to old or new client", async () => {
+  const first = harness();
+  let firstDisconnects = 0;
+  let secondDisconnects = 0;
+  const confirm = deferred<boolean>();
+  first.ports.confirmMutation = () => confirm.promise;
+  first.client.authentication.disconnect = async () => {
+    firstDisconnects += 1;
+    return { requestId: "disconnect" };
+  };
+
+  const model = openAuthentication("source", "key", first.ports);
+  await flush();
+  const pendingDisconnect = model.disconnect();
+  expect(model.getState().pending).toBe("Disconnect");
+
+  const second = harness();
+  second.client.authentication.disconnect = async () => {
+    secondDisconnects += 1;
+    return { requestId: "disconnect" };
+  };
+  model.attachClient(second.client);
+  expect(model.getState().pending).toBeNull();
+
+  confirm.resolve(true);
+  await pendingDisconnect;
+  expect(firstDisconnects).toBe(0);
+  expect(secondDisconnects).toBe(0);
+  model.close();
+});
+
+test("clearing an unsent submittedPrompt persists to recovery storage so reopening can retry, without overwriting a newer submission", async () => {
+  const records = new Map<string, string>();
+  const storage = {
+    getItem: async (key: string) => records.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      records.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      records.delete(key);
+    },
+  };
+  const writeGate = deferred<void>();
+  let holdNextWrite = false;
+  const gatedStorage = {
+    getItem: storage.getItem,
+    setItem: async (key: string, value: string) => {
+      if (holdNextWrite) {
+        holdNextWrite = false;
+        await writeGate.promise;
+      }
+      await storage.setItem(key, value);
+    },
+    removeItem: storage.removeItem,
+  };
+
+  const first = harness();
+  first.ports.attempts = openRecoveryStore(gatedStorage, Promise.resolve("host-client-source"));
+  const model = await started(first);
+
+  // Start submit, hold AsyncStorage write, then detach client before input() can send.
+  holdNextWrite = true;
+  const abortedSubmit = model.submit("first", "secret");
+  model.attachClient(null);
+  writeGate.resolve();
+  await abortedSubmit;
+
+  expect(first.submitted).toEqual([]);
+  expect(model.getState().submittedPrompt).toBeNull();
+  expect(await first.ports.attempts.read()).toEqual({ id: "attempt", submittedPrompt: null });
+  model.close();
+
+  // Reopen with the same recovery store: waiting prompt must still be submittable.
+  const reopenedHarness = harness();
+  reopenedHarness.ports.attempts = openRecoveryStore(
+    storage,
+    Promise.resolve("host-client-source"),
+  );
+  const reopened = openAuthentication("source", "key", reopenedHarness.ports);
+  await flush();
+  reopenedHarness.update(waiting);
+  expect(reopened.getState().submittedPrompt).toBeNull();
+  await reopened.submit("first", "secret");
+  expect(reopenedHarness.submitted).toEqual(["first"]);
+  reopened.close();
+
+  // A stale clearPrompt from an older reservation must never erase a newer submission.
+  const store = openRecoveryStore(storage, Promise.resolve("host-client-source-2"));
+  const olderSave = store.reserveWrite();
+  await olderSave({ id: "attempt", submittedPrompt: "first" });
+  const newerSave = store.reserveWrite();
+  await newerSave({ id: "attempt", submittedPrompt: "first" });
+  await olderSave({ id: "attempt", submittedPrompt: null }, { clearPrompt: "first" });
+  expect(await store.read()).toEqual({ id: "attempt", submittedPrompt: "first" });
 });

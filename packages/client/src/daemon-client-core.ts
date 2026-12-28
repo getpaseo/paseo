@@ -39,6 +39,23 @@ import type {
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
+import { toRequestAbortError } from "./request-options/index.js";
+import {
+  DEFAULT_TIMELINE_PAGE_LIMIT,
+  fetchAllAgentTimeline,
+  iterateAgentTimelinePages,
+  type PaseoAgentTimelineFetchAllOptions,
+  type PaseoAgentTimelineFetchAllResult,
+  type PaseoAgentTimelinePagesOptions,
+} from "./timeline-paging/index.js";
+export {
+  DEFAULT_TIMELINE_PAGE_LIMIT,
+  fetchAllAgentTimeline,
+  iterateAgentTimelinePages,
+  type PaseoAgentTimelineFetchAllOptions,
+  type PaseoAgentTimelineFetchAllResult,
+  type PaseoAgentTimelinePagesOptions,
+};
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
 import { ProviderSnapshotUpdates } from "./provider-snapshots/index.js";
 import {
@@ -159,6 +176,8 @@ import type {
   UsageReportEntry,
   DaemonGetStatusResponse,
   DaemonTailscaleSetResponse,
+  DaemonRelaySetRequest,
+  DaemonRelaySetResponse,
   DaemonGetPairingOfferResponse,
   DaemonConfigReloadResponse,
   DaemonAuthPasswordSetResponse,
@@ -740,10 +759,7 @@ export interface DaemonClientConfig {
   closedMessage?: string;
   hostLink?: boolean;
   runtimeGeneration?: number | null;
-  /**
-   * The daemon password, sent on every connection. With `deviceAuthMode: "enroll"` the first
-   * admission also signs in with a new key; later connections send the saved one.
-   */
+  /** The daemon password, sent on every connection. */
   password?: string;
   /** Device key store for Ed25519 challenge/proof device authentication. */
   deviceKeyStore?: DeviceKeyStore;
@@ -752,8 +768,8 @@ export interface DaemonClientConfig {
   /** One-time pairing invitation token, cleared once redeemed. */
   invite?: string;
   /**
-   * Which key goes with `invite` or `password`. `reuse` (default) sends the daemon's saved key.
-   * `enroll` sends a new one and saves it over the old key once the daemon takes it, so a device can
+   * Which key goes with `invite`. `reuse` (default) sends the daemon's saved key. `enroll` sends a
+   * new one and saves it over the old key once the daemon redeems the invitation, so a device can
    * move to another account. A store with one key for every daemon always reuses it: replacing that
    * key would sign the client out everywhere else.
    */
@@ -877,6 +893,15 @@ export interface AgentMessageReceipt {
   messageId?: string;
 }
 
+/** The provider and settings a chat moves to. */
+export interface AgentProviderSwitchTarget {
+  provider: AgentProvider;
+  model?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+  providerOptions?: Record<string, unknown>;
+}
+
 export interface SendMessageOptions {
   sourceAgentId?: string;
   sourceAgentServerId?: string;
@@ -887,16 +912,27 @@ export interface SendMessageOptions {
    * interrupt and may also pass steer or queue.
    */
   activeTurnBehavior?: AgentActiveTurnBehavior;
+  /**
+   * Switch the chat to this provider when the message leaves the queue, then run the message
+   * there. Requires `activeTurnBehavior: "queue"`. Set the mode with `modeId`, not `sessionMode`.
+   */
+  providerSwitch?: AgentProviderSwitchTarget;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: SendAgentMessageRequest["attachments"];
 }
 
-export interface SwitchAgentProviderOptions {
-  provider: AgentProvider;
-  model?: string | null;
-  modeId?: string | null;
-  thinkingOptionId?: string | null;
-  providerOptions?: Record<string, unknown>;
+export interface SwitchAgentProviderOptions extends AgentProviderSwitchTarget {
+  /** What to do with a running turn. Defaults to `"reject"`. */
+  activeTurnBehavior?: "reject" | "interrupt";
+}
+
+export interface SwitchAgentProviderResult {
+  agent: AgentSnapshotPayload;
+}
+
+// COMPAT(legacyCompoundProviderSwitch): added in v0.23.0, remove with
+// `switchAgentProviderAndSendLegacy` after 2027-06-27.
+export interface LegacySwitchAgentProviderAndSendOptions extends AgentProviderSwitchTarget {
   text: string;
   messageId?: string;
   images?: Array<{ data: string; mimeType: string }>;
@@ -905,7 +941,7 @@ export interface SwitchAgentProviderOptions {
   activeTurnBehavior?: "queue";
 }
 
-export interface SwitchAgentProviderResult {
+export interface LegacySwitchAgentProviderAndSendResult {
   agent?: AgentSnapshotPayload;
   /** Set when the host queued the switch instead of running it. */
   deliveryStatus?: "queued";
@@ -1104,6 +1140,9 @@ interface UsageListReportsPayload {
   reports: UsageReportEntry[];
 }
 type DaemonStatusPayload = DaemonGetStatusResponse["payload"];
+/** Omitted settings keep their value. A null address returns to its default. */
+export type SetRelayConfigInput = Omit<DaemonRelaySetRequest, "type" | "requestId">;
+export type SetRelayConfigResult = DaemonRelaySetResponse["payload"];
 type DaemonPairingOfferPayload = DaemonGetPairingOfferResponse["payload"];
 type DiagnosticsPayload = DiagnosticsResponse["payload"];
 type ReadProjectConfigPayload = Extract<
@@ -1197,7 +1236,10 @@ export interface FetchAgentOptions {
 }
 type LegacyFetchAgentOptions = Omit<FetchAgentOptions, "agentId">;
 export interface FetchAgentTimelineOptions {
-  /** Prefer whole-turn pages when supported; older hosts retain item-based paging. */
+  /**
+   * Extends `tail` and `before` pages back toward the start of the oldest turn reached, within the
+   * host's page budget. A large turn can span multiple pages. Older hosts retain item-based paging.
+   */
   wholeTurns?: boolean;
   direction?: FetchAgentTimelineDirection;
   cursor?: FetchAgentTimelineCursor;
@@ -1206,6 +1248,7 @@ export interface FetchAgentTimelineOptions {
   mergeWindow?: boolean;
   requestId?: string;
   timeout?: number;
+  signal?: AbortSignal;
 }
 
 export interface AgentTimelineSearchOptions extends DaemonRequestOptions {
@@ -1740,6 +1783,7 @@ const DEFAULT_DICTATION_START_TIMEOUT_MS = 30_000;
 const DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
 const DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS = 5000;
+const DEFAULT_DICTATION_FINISH_MAX_TIMEOUT_MS = 30 * 60 * 1000;
 
 export interface DictationStreamErrorOptions {
   retryable: boolean;
@@ -2059,6 +2103,18 @@ function buildFetchAgentsRequest(
   });
 }
 
+/** Callers can pass a wider object, whose other fields would change what the request does. */
+function pickProviderSwitchTarget(target: AgentProviderSwitchTarget): AgentProviderSwitchTarget {
+  const { provider, model, modeId, thinkingOptionId, providerOptions } = target;
+  return {
+    provider,
+    ...(model !== undefined ? { model } : {}),
+    ...(modeId !== undefined ? { modeId } : {}),
+    ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),
+    ...(providerOptions !== undefined ? { providerOptions } : {}),
+  };
+}
+
 export class DaemonClientCore {
   private readonly codec: DaemonProtocolCodec;
   private readonly providerSnapshotUpdates = new ProviderSnapshotUpdates({
@@ -2108,12 +2164,12 @@ export class DaemonClientCore {
   readonly sync: SyncedStoreRegistry["store"];
   /** The current state of a synced resource partition, without keeping a subscription. */
   readonly readSync: SyncedStoreRegistry["read"];
+  /** Resets active synced partitions and restarts live subscriptions (e.g. on account switch). */
+  readonly resetSyncPartitions: SyncedStoreRegistry["resetPartitions"];
   private transport: DaemonTransport | null = null;
   private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
   private pendingInvite: string | undefined;
-  /** An enrolling client sends a new key with the password until the daemon has answered one. */
-  private passwordEnrollmentPending: boolean;
   /**
    * The key sent in this attempt's hello. `serverId` is the daemon the key belongs to, or null for a
    * key made before the daemon said who it is.
@@ -2213,6 +2269,7 @@ export class DaemonClientCore {
     });
     this.sync = this.syncStores.store.bind(this.syncStores);
     this.readSync = this.syncStores.read.bind(this.syncStores);
+    this.resetSyncPartitions = this.syncStores.resetPartitions.bind(this.syncStores);
     this.logger = config.logger ?? consoleLogger;
     const createStore = config.createPluginClientBundleStore;
     this.pluginClientBundles = new PluginClientBundleCache(
@@ -2225,7 +2282,6 @@ export class DaemonClientCore {
       this.logger,
     );
     this.pendingInvite = normalizePassword(config.invite) ?? undefined;
-    this.passwordEnrollmentPending = normalizePassword(config.password) !== null;
     this.relaySecurityFloorValue = config.e2ee?.minimumMode;
     this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url) ? "relay" : "direct";
     this.logServerId = resolveLogServerId(this.config.url);
@@ -2304,11 +2360,7 @@ export class DaemonClientCore {
   }
 
   private async openConnectionAttempt(
-    trigger:
-      | "CONNECT_REQUEST"
-      | "STALE_CONNECT_ON_FOREGROUND"
-      | "HOST_KEY_RETRY"
-      | "SAVED_KEY_RETRY",
+    trigger: "CONNECT_REQUEST" | "STALE_CONNECT_ON_FOREGROUND" | "HOST_KEY_RETRY",
   ): Promise<void> {
     if (trigger !== "HOST_KEY_RETRY") this.retriedWithHostKey = false;
     // This attempt supersedes any retry the last disconnect scheduled. Left
@@ -3118,17 +3170,6 @@ export class DaemonClientCore {
     }
   }
 
-  private toRequestAbortError(signal: AbortSignal): Error {
-    if (signal.reason instanceof Error && signal.reason.name === "AbortError") {
-      return signal.reason;
-    }
-    const message =
-      typeof signal.reason === "string" && signal.reason.length > 0
-        ? signal.reason
-        : "The operation was aborted";
-    return Object.assign(new Error(message), { name: "AbortError" });
-  }
-
   private async sendRequest<T>(params: {
     requestId: string;
     message: SessionInboundMessage;
@@ -3140,7 +3181,7 @@ export class DaemonClientCore {
     transmit?: () => Promise<void>;
   }): Promise<T> {
     if (params.signal?.aborted) {
-      throw this.toRequestAbortError(params.signal);
+      throw toRequestAbortError(params.signal);
     }
     const wire = this.owned.prepareRequest(params.message);
     const timeout = params.timeout ?? DEFAULT_SESSION_RPC_TIMEOUT_MS;
@@ -3169,7 +3210,7 @@ export class DaemonClientCore {
     );
 
     const onAbort = () => {
-      if (params.signal) cancel(this.toRequestAbortError(params.signal));
+      if (params.signal) cancel(toRequestAbortError(params.signal));
     };
     params.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -5047,6 +5088,7 @@ export class DaemonClientCore {
       requestId: resolvedRequestId,
       message,
       timeout: options.timeout,
+      signal: options.signal,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "fetch_agent_timeline_response") {
@@ -5064,6 +5106,35 @@ export class DaemonClientCore {
     }
 
     return payload;
+  }
+
+  /**
+   * Walks bounded timeline pages one RPC at a time (`tail` -> `before`, or `after` forward).
+   * Validates monotonic cursors, rejects mid-walk resets or epoch changes, honors `signal`,
+   * and never issues `limit: 0`.
+   */
+  fetchAgentTimelinePages(
+    agentId: string,
+    options?: PaseoAgentTimelinePagesOptions,
+  ): AsyncIterable<FetchAgentTimelinePayload> {
+    return iterateAgentTimelinePages(
+      (pageOptions) => this.fetchAgentTimeline(agentId, pageOptions),
+      options,
+    );
+  }
+
+  /**
+   * Collects timeline history chronologically by walking bounded `fetchAgentTimelinePages()` RPCs.
+   * Never issues `limit: 0`. Pass `maxEntries` and `signal` when bounding work.
+   */
+  fetchAllAgentTimeline(
+    agentId: string,
+    options?: PaseoAgentTimelineFetchAllOptions,
+  ): Promise<PaseoAgentTimelineFetchAllResult> {
+    return fetchAllAgentTimeline(
+      (pageOptions) => this.fetchAgentTimeline(agentId, pageOptions),
+      options,
+    );
   }
 
   async appendAgentTimelineItem(
@@ -5500,11 +5571,12 @@ export class DaemonClientCore {
     text: string,
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
-    if (options.sourceAgentId && this.hostFeatures()?.agentMessageProvenance !== true) {
-      throw new Error("Update the Paseo host to send messages with agent provenance.");
-    }
-    if (options.sourceAgentServerId && this.hostFeatures()?.agentMessageBatching !== true) {
-      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
+    this.assertAgentSenderSupported(options);
+    if (options.providerSwitch && this.hostFeatures()?.imperativeProviderSwitch !== true) {
+      return this.sendWithLegacyProviderSwitch(agentId, text, {
+        ...options,
+        providerSwitch: options.providerSwitch,
+      });
     }
     const activeTurnBehavior = this.activeTurnBehaviorForHost(options);
     const requestId = this.createRequestId();
@@ -5519,6 +5591,7 @@ export class DaemonClientCore {
       sessionMode: options.sessionMode,
       ...(messageId ? { messageId } : {}),
       activeTurnBehavior,
+      ...(options.providerSwitch ? { providerSwitch: options.providerSwitch } : {}),
       images: options.images,
       attachments: options.attachments,
     });
@@ -5549,11 +5622,45 @@ export class DaemonClientCore {
     };
   }
 
+  /** Moves the chat to another provider without sending a prompt. */
   async switchAgentProvider(
     agentId: string,
     options: SwitchAgentProviderOptions,
     requestOptions: DaemonRequestOptions = {},
   ): Promise<SwitchAgentProviderResult> {
+    // COMPAT(imperativeProviderSwitch): added in v0.23.0, drop the gate after 2027-06-27.
+    if (this.hostFeatures()?.imperativeProviderSwitch !== true) {
+      throw new HostFeatureUnsupportedError(
+        "imperativeProviderSwitch",
+        "Update the Paseo host to switch providers without sending a prompt.",
+      );
+    }
+    const { activeTurnBehavior } = options;
+    const payload = await this.requestAgentProviderSwitch(
+      {
+        agentId,
+        ...pickProviderSwitchTarget(options),
+        ...(activeTurnBehavior ? { activeTurnBehavior } : {}),
+      },
+      requestOptions,
+    );
+    if (!payload.agent) {
+      throw new AgentProviderSwitchError("The host switched providers but returned no agent.");
+    }
+    return { agent: payload.agent };
+  }
+
+  /**
+   * Switches provider and sends a prompt in one request, the only form older hosts accept.
+   *
+   * COMPAT(legacyCompoundProviderSwitch): added in v0.23.0, remove after 2027-06-27 once daemon
+   * floor >= v0.23.0. Newer hosts take `switchAgentProvider`, or `sendAgentMessage` with
+   * `providerSwitch`.
+   */
+  async switchAgentProviderAndSendLegacy(
+    agentId: string,
+    options: LegacySwitchAgentProviderAndSendOptions,
+  ): Promise<LegacySwitchAgentProviderAndSendResult> {
     if (this.hostFeatures()?.providerSwitching !== true) {
       throw new HostFeatureUnsupportedError(
         "providerSwitching",
@@ -5562,26 +5669,64 @@ export class DaemonClientCore {
     }
     // An older host drops the field and switches right away, so require the queue.
     if (options.activeTurnBehavior === "queue") this.assertAgentMessageQueueSupported();
-    const requestId = this.createRequestId(requestOptions.requestId);
-    const messageId = options.messageId ?? crypto.randomUUID();
-    const message = this.codec.parseInbound({
-      type: "agent.provider.switch.request",
-      requestId,
+    const { text, messageId, images, attachments, activeTurnBehavior } = options;
+    const payload = await this.requestAgentProviderSwitch({
       agentId,
-      provider: options.provider,
-      ...(options.model !== undefined ? { model: options.model } : {}),
-      ...(options.modeId !== undefined ? { modeId: options.modeId } : {}),
-      ...(options.thinkingOptionId !== undefined
-        ? { thinkingOptionId: options.thinkingOptionId }
-        : {}),
-      ...(options.providerOptions !== undefined
-        ? { providerOptions: options.providerOptions }
-        : {}),
-      text: options.text,
+      ...pickProviderSwitchTarget(options),
+      text,
+      messageId: messageId ?? crypto.randomUUID(),
+      images,
+      attachments,
+      ...(activeTurnBehavior ? { activeTurnBehavior } : {}),
+    });
+    return {
+      ...(payload.agent ? { agent: payload.agent } : {}),
+      ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
+    };
+  }
+
+  /**
+   * An older host drops `providerSwitch` from a send and runs the message on the current provider.
+   *
+   * COMPAT(legacyCompoundProviderSwitch): added in v0.23.0, remove after 2027-06-27.
+   */
+  private async sendWithLegacyProviderSwitch(
+    agentId: string,
+    text: string,
+    options: SendMessageOptions & { providerSwitch: AgentProviderSwitchTarget },
+  ): Promise<AgentMessageReceipt> {
+    const isExpressible =
+      options.activeTurnBehavior === "queue" &&
+      !options.sourceAgentId &&
+      !options.sourceAgentServerId &&
+      !options.sessionMode;
+    if (this.hostFeatures()?.providerSwitching !== true || !isExpressible) {
+      throw new HostFeatureUnsupportedError(
+        "imperativeProviderSwitch",
+        "Update the Paseo host to send a message that switches providers.",
+      );
+    }
+    const messageId = options.messageId ?? crypto.randomUUID();
+    const { deliveryStatus } = await this.switchAgentProviderAndSendLegacy(agentId, {
+      ...options.providerSwitch,
+      text,
       messageId,
       images: options.images,
       attachments: options.attachments,
-      ...(options.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),
+      activeTurnBehavior: "queue",
+    });
+    return { ...(deliveryStatus ? { deliveryStatus } : {}), messageId };
+  }
+
+  private async requestAgentProviderSwitch(
+    request: Omit<AgentProviderSwitchRequest, "type" | "requestId">,
+    requestOptions: DaemonRequestOptions = {},
+  ): Promise<AgentProviderSwitchResponseMessage["payload"]> {
+    const requestId = this.createRequestId(requestOptions.requestId);
+    const message = this.codec.parseInbound({
+      type: "agent.provider.switch.request",
+      requestId,
+      ...request,
     });
     const payload: AgentProviderSwitchResponseMessage["payload"] = await this.sendRequest({
       requestId,
@@ -5604,10 +5749,16 @@ export class DaemonClientCore {
         payload.agent,
       );
     }
-    return {
-      ...(payload.agent ? { agent: payload.agent } : {}),
-      ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
-    };
+    return payload;
+  }
+
+  private assertAgentSenderSupported(options: SendMessageOptions): void {
+    if (options.sourceAgentId && this.hostFeatures()?.agentMessageProvenance !== true) {
+      throw new Error("Update the Paseo host to send messages with agent provenance.");
+    }
+    if (options.sourceAgentServerId && this.hostFeatures()?.agentMessageBatching !== true) {
+      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
+    }
   }
 
   /** The behavior to put on the wire for this host. */
@@ -6243,31 +6394,75 @@ export class DaemonClientCore {
         return outcome.payload;
       }
 
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-      const timeoutPromise = new Promise<{ kind: "timeout" }>((resolve) => {
-        timeoutHandle = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+      const hardCeilingMs = Math.max(DEFAULT_DICTATION_FINISH_MAX_TIMEOUT_MS, timeoutMs);
+      let inactivityHandle: ReturnType<typeof setTimeout> | null = null;
+      let hardCeilingHandle: ReturnType<typeof setTimeout> | null = null;
+      let settled = false;
+      let resolveTimeoutPromise!: (value: { kind: "timeout"; timeoutMs: number }) => void;
+      const timeoutPromise = new Promise<{ kind: "timeout"; timeoutMs: number }>((resolve) => {
+        resolveTimeoutPromise = resolve;
       });
 
-      const outcome = await Promise.race([
-        finalOutcomePromise,
-        errorOutcomePromise,
-        timeoutPromise,
-      ]);
+      const resolveTimeout = (elapsedLimitMs: number) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolveTimeoutPromise({ kind: "timeout", timeoutMs: elapsedLimitMs });
+      };
 
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
+      const armInactivityTimer = () => {
+        if (settled) {
+          return;
+        }
+        if (inactivityHandle) {
+          clearTimeout(inactivityHandle);
+        }
+        inactivityHandle = setTimeout(() => resolveTimeout(timeoutMs), timeoutMs);
+      };
 
-      if (outcome.kind === "timeout") {
-        throw new DictationStreamError(
-          `Timeout waiting for dictation finalization (${timeoutMs}ms)`,
-          { retryable: true },
-        );
+      armInactivityTimer();
+      hardCeilingHandle = setTimeout(() => resolveTimeout(hardCeilingMs), hardCeilingMs);
+
+      const unsubscribeAck = this.on("dictation_stream_ack", (message) => {
+        if (message.payload.dictationId === dictationId) {
+          armInactivityTimer();
+        }
+      });
+      const unsubscribePartial = this.on("dictation_stream_partial", (message) => {
+        if (message.payload.dictationId === dictationId) {
+          armInactivityTimer();
+        }
+      });
+
+      try {
+        const outcome = await Promise.race([
+          finalOutcomePromise,
+          errorOutcomePromise,
+          timeoutPromise,
+        ]);
+
+        if (outcome.kind === "timeout") {
+          throw new DictationStreamError(
+            `Timeout waiting for dictation finalization (${outcome.timeoutMs}ms)`,
+            { retryable: true },
+          );
+        }
+        if (outcome.kind === "error") {
+          throw outcome.error;
+        }
+        return outcome.payload;
+      } finally {
+        settled = true;
+        if (inactivityHandle) {
+          clearTimeout(inactivityHandle);
+        }
+        if (hardCeilingHandle) {
+          clearTimeout(hardCeilingHandle);
+        }
+        unsubscribeAck();
+        unsubscribePartial();
       }
-      if (outcome.kind === "error") {
-        throw outcome.error;
-      }
-      return outcome.payload;
     };
 
     const cleanupError = new Error("Cancelled dictation finish waiter");
@@ -7781,6 +7976,26 @@ export class DaemonClientCore {
     return this.sendCorrelatedSessionRequest({
       message: { type: "daemon.tailscale.set.request", enabled, confirmed },
       responseType: "daemon.tailscale.set.response",
+    });
+  }
+
+  /**
+   * Turns the relay on or off and changes its address, applied while the host runs.
+   * `endpoint: null` returns to the hosted relay and drops the public address too. A change that
+   * disconnects relay clients does nothing and resolves with `confirmationRequired` until it is
+   * sent again with `confirmed: true`.
+   */
+  async setRelayConfig(input: SetRelayConfigInput): Promise<SetRelayConfigResult> {
+    // COMPAT(relayControls): added in v0.23.0, remove gate after 2027-06-27.
+    if (this.hostFeatures()?.relayControls !== true) {
+      throw new HostFeatureUnsupportedError(
+        "relayControls",
+        "Update the host to change relay settings.",
+      );
+    }
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "daemon.relay.set.request", ...input },
+      responseType: "daemon.relay.set.response",
     });
   }
 
@@ -9809,9 +10024,7 @@ export class DaemonClientCore {
     const store = this.resolveDeviceKeyStore();
     if (!store) return null;
     const serverId = this.resolvePinnedServerId() ?? this.endpointServerId;
-    const enrolling =
-      this.config.deviceAuthMode === "enroll" &&
-      (this.pendingInvite !== undefined || this.passwordEnrollmentPending);
+    const enrolling = this.config.deviceAuthMode === "enroll" && this.pendingInvite !== undefined;
     if (enrolling && store.perDaemon) {
       this.enrollmentKeypair ??= store.perDaemon.createKeypair();
       return Promise.resolve({ keypair: this.enrollmentKeypair, serverId, enrolling: true });
@@ -10517,19 +10730,7 @@ export class DaemonClientCore {
     );
   }
 
-  /**
-   * A host that stored nothing for the new key names no credential: an open host, or one that takes
-   * the password as a login only. A daemon too old to report one omits the field instead.
-   */
-  private passwordEnrolledNothing(serverInfo: ServerInfoStatusPayload): boolean {
-    return (
-      this.helloDeviceKey?.enrolling === true &&
-      this.passwordEnrollmentPending &&
-      serverInfo.currentCredentialId === null
-    );
-  }
-
-  /** The daemon took a new login from this client: it redeemed the invitation or kept a new key. */
+  /** The daemon took a new login from this client: it redeemed the invitation and kept a new key. */
   get signedInAnew(): boolean {
     return this.tookNewLogin;
   }
@@ -10542,7 +10743,6 @@ export class DaemonClientCore {
     if (deviceKey.enrolling && (!proved || serverInfo.currentAccount === undefined)) return;
     if (deviceKey.enrolling) {
       this.tookNewLogin = true;
-      this.passwordEnrollmentPending = false;
     }
     void this.resolveDeviceKeyStore()
       ?.perDaemon?.saveKeypair(serverId, deviceKey.keypair)
@@ -10561,12 +10761,6 @@ export class DaemonClientCore {
     this.signedChallengeServerId = null;
     // A daemon that issued no challenge is first named here.
     if (!proved && this.turnedDown(serverInfo.serverId)) {
-      return false;
-    }
-    if (this.connectionState.status === "connecting" && this.passwordEnrolledNothing(serverInfo)) {
-      // The session runs on a key nothing will keep, so sign in again with the saved one.
-      this.passwordEnrollmentPending = false;
-      void this.openConnectionAttempt("SAVED_KEY_RETRY");
       return false;
     }
     // Only an account in server_info shows the daemon redeemed the invitation; an older daemon

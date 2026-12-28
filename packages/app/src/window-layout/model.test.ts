@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   resolveSafeAreaInsets,
   resolveTopBand,
-  resolveWorkspaceActionPlacement,
   type WindowLayout,
   type WindowLayoutRect,
 } from "./model";
@@ -117,27 +116,6 @@ describe("resolveSafeAreaInsets", () => {
       bottom: 0,
       left: 0,
     });
-  });
-});
-
-describe("resolveWorkspaceActionPlacement", () => {
-  it("places actions in the vertical bar for both leading and trailing bars with a non-null rect", () => {
-    const leadingBar = layout({
-      verticalBarEdge: "leading",
-      verticalBar: { x: 26, y: 82, width: 44, height: 350 },
-    });
-    const trailingBar = layout({
-      verticalBarEdge: "trailing",
-      verticalBar: { x: 396, y: 174, width: 44, height: 470 },
-    });
-
-    expect(resolveWorkspaceActionPlacement(leadingBar)).toBe("vertical-bar");
-    expect(resolveWorkspaceActionPlacement(trailingBar)).toBe("vertical-bar");
-    expect(resolveWorkspaceActionPlacement({ ...leadingBar, verticalBar: null })).toBe("header");
-    expect(resolveWorkspaceActionPlacement({ ...trailingBar, verticalBarEdge: "none" })).toBe(
-      "header",
-    );
-    expect(resolveWorkspaceActionPlacement(null)).toBe("header");
   });
 });
 

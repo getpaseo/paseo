@@ -52,7 +52,11 @@ describe("shared keyboard source pipeline", () => {
     pipeline.keyDown(nativeKeyboardInput(keyboardEvent("k", "KeyK", isMac), "message-input"));
     expect(ranIds()).toEqual(isMac ? [] : ["paseo/command-center.toggle"]);
     pipeline.keyDown(nativeKeyboardInput(keyboardEvent("j", "KeyJ", isMac), "message-input"));
-    expect(ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(ranIds()).toEqual(
+      isMac
+        ? ["paseo/command-center.toggle"]
+        : ["paseo/command-center.toggle", "paseo/workspace.terminal.new"],
+    );
     pipeline.dispose();
   });
 });

@@ -8,7 +8,7 @@ import {
   findPaneContainingTab,
 } from "@/stores/workspace-layout-store";
 import { createTestDiffFile, createTestDiffModelInput } from "@/git/diff-document/testing";
-import type { BulkCloseScope } from "@/workspace-tabs/close";
+import { createPendingTerminalsRegistry, type BulkCloseScope } from "@/workspace-tabs/close";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { workspaceRef } from "@/workspace/ref";
 import {
@@ -16,11 +16,11 @@ import {
   createWorkspaceScreenModels,
   type WorkspaceHostPort,
   type WorkspaceCopyOutcome,
-  type WorkspaceCreatedTerminal,
   type MountedTabSet,
   type WorkspaceScreenLive,
   type WorkspaceScript,
   type WorkspaceTerminalListTarget,
+  type WorkspaceTerminalCreateResult,
   type ScriptObservation,
   type WorkspaceTerminalNotice,
   type TerminalCreateConditions,
@@ -97,14 +97,16 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     ) & { focusedPaneId: string | null }
   > = [];
   // Terminal creates are held until the test settles them, in request order.
+  let supportsClientTerminalId = false;
   const terminalCreates: Array<{
     serverId: string;
     workspaceId: string;
     directory: string;
+    terminalId?: string;
     profile?: TerminalProfile;
   }> = [];
   const pendingTerminalCreates: Array<{
-    resolve: (terminal: WorkspaceCreatedTerminal | null) => void;
+    resolve: (result: WorkspaceTerminalCreateResult) => void;
     reject: (error: Error) => void;
   }> = [];
   const cachedTerminals: Array<{
@@ -123,6 +125,22 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     reject: (error: Error) => void;
   }> = [];
   const refreshedTerminalLists: WorkspaceTerminalListTarget[] = [];
+  const refreshWaiters: Array<() => void> = [];
+  function waitForTerminalListRefresh(count: number): Promise<void> {
+    if (refreshedTerminalLists.length >= count) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const check = () => {
+        if (refreshedTerminalLists.length >= count) {
+          resolve();
+        } else {
+          refreshWaiters.push(check);
+        }
+      };
+      refreshWaiters.push(check);
+    });
+  }
   const scriptFailures: string[] = [];
   // Keyed `${workspaceId}/${kind}:${id}` so a lookup in the wrong workspace finds nothing.
   const tabTitles = new Map<string, string>();
@@ -153,6 +171,8 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     );
   }
 
+  const pendingTerminals = createPendingTerminalsRegistry();
+
   const host: WorkspaceHostPort = {
     layout,
     revealTab(workspaceKey, tabId) {
@@ -165,7 +185,20 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       return tabId;
     },
     tabs: {
+      bindPendingTerminals: pendingTerminals.register,
       async closeTab(workspaceKey, tabId) {
+        const layoutState = layout.getState().layoutByWorkspace[workspaceKey];
+        const tab = layoutState
+          ? collectAllTabs(layoutState.root).find((candidate) => candidate.tabId === tabId)
+          : undefined;
+        if (
+          tab?.target.kind === "terminal" &&
+          pendingTerminals.has(workspaceKey, tab.target.terminalId)
+        ) {
+          layout.getState().closeTab(workspaceKey, tabId);
+          pendingTerminals.cancel(workspaceKey, tab.target.terminalId);
+          return true;
+        }
         closeCalls.push({ workspaceKey, tabId });
         recordClosedTab(workspaceKey, tabId);
         layout.getState().closeTab(workspaceKey, tabId);
@@ -225,12 +258,19 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       resumeSource: (serverId, agentId) => resumeSources.get(`${serverId}/${agentId}`) ?? null,
     },
     terminals: {
+      supportsClientId: () => supportsClientTerminalId,
       create(input) {
         terminalCreates.push(input);
         return new Promise((resolve, reject) => pendingTerminalCreates.push({ resolve, reject }));
       },
       cacheCreated({ terminal, ...target }) {
         cachedTerminals.push({ ...target, terminalId: terminal.id });
+      },
+      refreshTerminals: (target) => {
+        refreshedTerminalLists.push(target);
+        for (const notify of refreshWaiters.splice(0)) {
+          notify();
+        }
       },
       async kill(input) {
         killedTerminals.push(input);
@@ -250,7 +290,6 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       async closeTunnel(input) {
         await holdScriptRequest({ kind: "closeTunnel", ...input });
       },
-      refreshTerminals: (target) => refreshedTerminalLists.push(target),
       notifyFailure: (message) => scriptFailures.push(message),
     },
     renames: {
@@ -343,6 +382,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     killedTerminals,
     scriptRequests,
     refreshedTerminalLists,
+    waitForTerminalListRefresh,
     scriptFailures,
     tabTitles,
     renameRequests,
@@ -364,17 +404,32 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       return pending.request;
     },
     /** The daemon answers the oldest unanswered terminal create. */
-    answerTerminalCreate(outcome: { terminalId: string } | { error: string }) {
+    answerTerminalCreate(
+      outcome:
+        | { terminalId: string }
+        | { error: string }
+        | { kind: "inUse" }
+        | { kind: "connectionLost" }
+        | { kind: "empty" },
+    ) {
       const pending = pendingTerminalCreates.shift();
       if (!pending) {
         throw new Error("no terminal create is waiting for the daemon");
       }
-      if ("error" in outcome) {
-        pending.reject(new Error(outcome.error));
+      if ("kind" in outcome) {
+        pending.resolve(outcome);
+      } else if ("error" in outcome) {
+        pending.resolve({ kind: "failed", reason: outcome.error });
       } else {
         const { terminalId } = outcome;
-        pending.resolve({ id: terminalId, name: terminalId, cwd: "/ignored" });
+        pending.resolve({
+          kind: "created",
+          terminal: { id: terminalId, name: terminalId, cwd: "/ignored" },
+        });
       }
+    },
+    setSupportsClientTerminalId(value: boolean) {
+      supportsClientTerminalId = value;
     },
     setRenameFailure(message: string | null) {
       renameFailure = message;
@@ -1271,7 +1326,7 @@ describe("WorkspaceScreenModel terminals", () => {
 
     model.commands.create.terminal();
     model.commands.create.terminal();
-    expect(fake.terminalNotices).toEqual([{ kind: "queued" }]);
+    expect(fake.terminalNotices).toEqual([]);
 
     model.pendingCreations.observe(READY_TO_CREATE);
     model.commands.create.terminal();
@@ -1298,7 +1353,7 @@ describe("WorkspaceScreenModel terminals", () => {
     model.commands.panes.focus(DEFAULT_PANE_ID);
 
     expect(phases(model)).toEqual(["waiting"]);
-    expect(fake.terminalNotices).toEqual([{ kind: "queued" }]);
+    expect(fake.terminalNotices).toEqual([]);
 
     model.pendingCreations.observe(NOT_READY);
     model.pendingCreations.observe(NOT_READY);
@@ -1359,7 +1414,7 @@ describe("WorkspaceScreenModel terminals", () => {
     model.pendingCreations.observe(NO_DIRECTORY);
 
     expect(phases(model)).toEqual([]);
-    expect(fake.terminalNotices).toEqual([{ kind: "queued" }, { kind: "directoryUnavailable" }]);
+    expect(fake.terminalNotices).toEqual([{ kind: "directoryUnavailable" }]);
 
     model.pendingCreations.observe(READY_TO_CREATE);
     expect(fake.terminalCreates).toEqual([]);
@@ -2188,7 +2243,7 @@ describe("WorkspaceScreenModel pending creations", () => {
 
     expect(model.pendingCreations.get(terminalId)).toEqual({
       terminalId,
-      label: "Terminal",
+      label: null,
       phase: "waiting",
     });
     expect(model.pendingCreations.getSnapshot()).toEqual({
@@ -2233,7 +2288,7 @@ describe("WorkspaceScreenModel pending creations", () => {
     model.pendingCreations.retry(terminalId);
     expect(model.pendingCreations.get(terminalId)).toEqual({
       terminalId,
-      label: "Terminal",
+      label: null,
       phase: "creating",
       isCancelled: false,
     });
@@ -2379,6 +2434,295 @@ describe("WorkspaceScreenModel pending creations", () => {
     await gone;
 
     expect(fake.killedTerminals).toEqual([{ serverId: "srv-1", terminalId: "term-dev" }]);
+  });
+});
+
+describe("WorkspaceScreenModel optimistic terminal creations (terminalCreateWithId)", () => {
+  function createOptimisticModel() {
+    const ws = workspaceRef("srv-1", "wks-1");
+    const fake = createFakeWorkspaceHost();
+    fake.setSupportsClientTerminalId(true);
+    const model = createWorkspaceScreenModel(ws, fake.host);
+    function settled(isReached: () => boolean) {
+      return new Promise<void>((resolve) => {
+        const unsubscribe = model.pendingCreations.subscribe(() => {
+          if (isReached()) {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+    }
+    function terminalTabs() {
+      return collectAllTabs(fake.layout.getState().layoutByWorkspace[ws.key].root).filter(
+        (tab) => tab.target.kind === "terminal",
+      );
+    }
+    function openTerminal() {
+      model.commands.create.terminal();
+      const tab = terminalTabs().at(-1)!;
+      return { tab, id: tab.target.kind === "terminal" ? tab.target.terminalId : "" };
+    }
+    function nextPendingUpdate() {
+      return new Promise<void>((resolve) => {
+        const unsubscribe = model.pendingCreations.subscribe(() => {
+          unsubscribe();
+          resolve();
+        });
+      });
+    }
+    return { ws, fake, model, settled, terminalTabs, openTerminal, nextPendingUpdate };
+  }
+
+  it("opens multiple terminals at 0 ms with trm_ ids, keeps replace tabId, and never sets legacy flag", async () => {
+    const { fake, model, settled, terminalTabs } = createOptimisticModel();
+    const profile: TerminalProfile = { id: "zsh", name: "Zsh", command: "zsh", args: [] };
+    model.pendingCreations.observe(READY_TO_CREATE);
+
+    const newTabId = model.commands.tabs.openNewTab()!;
+    model.commands.create.launch(
+      { kind: "terminal", profile },
+      { kind: "replace", tabId: newTabId },
+    );
+    model.commands.create.terminal();
+
+    const tabs = terminalTabs();
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]?.tabId).toBe(newTabId);
+    const firstId = tabs[0]?.target.kind === "terminal" ? tabs[0].target.terminalId : "";
+    const secondId = tabs[1]?.target.kind === "terminal" ? tabs[1].target.terminalId : "";
+    expect(firstId).toMatch(/^trm_[0-9a-f]{16}$/);
+    expect(secondId).toMatch(/^trm_[0-9a-f]{16}$/);
+    expect(firstId).not.toBe(secondId);
+
+    expect(model.pendingCreations.getSnapshot().hasActivePendingTerminalCreate).toBe(false);
+    expect(pendingIds(model)).toEqual(new Set([firstId, secondId]));
+    expect(model.pendingCreations.get(firstId)).toMatchObject({ label: "Zsh", phase: "creating" });
+    expect(model.pendingCreations.get(secondId)).toMatchObject({ label: null, phase: "creating" });
+    expect(fake.terminalCreates.map((c) => c.terminalId)).toEqual([firstId, secondId]);
+
+    const done = settled(
+      () =>
+        model.pendingCreations.get(firstId) === null &&
+        model.pendingCreations.get(secondId) === null,
+    );
+    fake.answerTerminalCreate({ terminalId: firstId });
+    fake.answerTerminalCreate({ terminalId: secondId });
+    await done;
+
+    expect(fake.cachedTerminals.map((c) => c.terminalId)).toEqual([firstId, secondId]);
+    // Still protected in pendingTerminalIds until the screen's terminal list catches up.
+    expect(pendingIds(model)).toEqual(new Set([firstId, secondId]));
+    model.scripts.observe(observation([], { liveIds: [firstId, secondId], listedAt: 1 }));
+    expect(pendingIds(model)).toEqual(new Set());
+  });
+
+  it("opens offline at 0 ms with no toast, waits until reconnect, and retries after mid-flight disconnect", async () => {
+    const { fake, model, settled, terminalTabs, openTerminal } = createOptimisticModel();
+    model.pendingCreations.observe(NOT_READY);
+
+    const { id: terminalId } = openTerminal();
+    expect(model.pendingCreations.get(terminalId)?.phase).toBe("waiting");
+    expect(fake.terminalNotices).toEqual([]);
+    expect(fake.terminalCreates).toEqual([]);
+
+    model.pendingCreations.observe(READY_TO_CREATE);
+    expect(model.pendingCreations.get(terminalId)?.phase).toBe("creating");
+    expect(fake.terminalCreates).toHaveLength(1);
+
+    const backToWaiting = settled(
+      () => model.pendingCreations.get(terminalId)?.phase === "waiting",
+    );
+    fake.answerTerminalCreate({ kind: "connectionLost" });
+    await backToWaiting;
+    expect(fake.terminalNotices).toEqual([]);
+    expect(terminalTabs()).toHaveLength(1);
+
+    model.pendingCreations.observe(NOT_READY);
+    model.pendingCreations.observe(READY_TO_CREATE);
+    expect(fake.terminalCreates.map((c) => c.terminalId)).toEqual([terminalId, terminalId]);
+
+    const done = settled(() => model.pendingCreations.get(terminalId) === null);
+    fake.answerTerminalCreate({ terminalId });
+    await done;
+    expect(pendingIds(model).has(terminalId)).toBe(true);
+    model.scripts.observe(observation([], { liveIds: [terminalId], listedAt: 1 }));
+    expect(pendingIds(model).has(terminalId)).toBe(false);
+  });
+
+  it("keeps terminalId protected on terminal_id_in_use until terminalList shows it, and kills if cancelled while waiting", async () => {
+    const { fake, model, settled, openTerminal } = createOptimisticModel();
+    model.pendingCreations.observe(READY_TO_CREATE);
+    model.scripts.observe(observation([]));
+
+    const { id: id1 } = openTerminal();
+    const firstRefresh = fake.waitForTerminalListRefresh(1);
+    fake.answerTerminalCreate({ kind: "inUse" });
+    await firstRefresh;
+    expect(pendingIds(model).has(id1)).toBe(true);
+
+    model.scripts.observe(observation([], { liveIds: [id1] }));
+    expect(pendingIds(model).has(id1)).toBe(false);
+
+    const { tab: tab2, id: id2 } = openTerminal();
+    const secondRefresh = fake.waitForTerminalListRefresh(2);
+    fake.answerTerminalCreate({ kind: "inUse" });
+    await secondRefresh;
+    await model.commands.tabs.close(tab2.tabId);
+    expect(fake.closeCalls).toEqual([]);
+    expect(model.pendingCreations.get(id2)).toMatchObject({ phase: "creating", isCancelled: true });
+
+    const killed = settled(() => !pendingIds(model).has(id2));
+    model.scripts.observe(observation([], { liveIds: [id1, id2] }));
+    await killed;
+    expect(fake.killedTerminals).toEqual([{ serverId: "srv-1", terminalId: id2 }]);
+  });
+
+  it("keeps early close cancellation across connectionLost and waiting until reconnect confirms or stops the PTY", async () => {
+    const { fake, model, settled, openTerminal, nextPendingUpdate } = createOptimisticModel();
+    model.pendingCreations.observe(READY_TO_CREATE);
+    model.scripts.observe(observation([], { liveIds: [], listedAt: 1 }));
+
+    // Case 1: close during creating, disconnect before reply, then daemon DID spawn id1.
+    const { tab: tab1, id: id1 } = openTerminal();
+    await model.commands.tabs.close(tab1.tabId);
+    const awaiting1 = nextPendingUpdate();
+    fake.answerTerminalCreate({ kind: "connectionLost" });
+    await awaiting1;
+    model.pendingCreations.observe(NOT_READY);
+    expect(model.pendingCreations.get(id1)).toMatchObject({ phase: "creating", isCancelled: true });
+
+    const refresh1 = fake.waitForTerminalListRefresh(1);
+    model.pendingCreations.observe(READY_TO_CREATE);
+    await refresh1;
+    const killed1 = settled(() => !pendingIds(model).has(id1));
+    model.scripts.observe(observation([], { liveIds: [id1], listedAt: 2 }));
+    await killed1;
+    expect(fake.killedTerminals).toEqual([{ serverId: "srv-1", terminalId: id1 }]);
+
+    // Case 2: disconnect during creating (back to waiting), close during waiting, daemon DID spawn id2.
+    const { tab: tab2, id: id2 } = openTerminal();
+    const backToWaiting = settled(() => model.pendingCreations.get(id2)?.phase === "waiting");
+    fake.answerTerminalCreate({ kind: "connectionLost" });
+    await backToWaiting;
+    model.pendingCreations.observe(NOT_READY);
+    await model.commands.tabs.close(tab2.tabId);
+    expect(model.pendingCreations.get(id2)).toMatchObject({ phase: "creating", isCancelled: true });
+
+    const refresh2 = fake.waitForTerminalListRefresh(2);
+    model.pendingCreations.observe(READY_TO_CREATE);
+    await refresh2;
+    const killed2 = settled(() => !pendingIds(model).has(id2));
+    model.scripts.observe(observation([], { liveIds: [id2], listedAt: 3 }));
+    await killed2;
+    expect(fake.killedTerminals).toEqual([
+      { serverId: "srv-1", terminalId: id1 },
+      { serverId: "srv-1", terminalId: id2 },
+    ]);
+
+    // Case 3: cancelled create lost connection, first reconnect list is still empty while the
+    // worker is spawning, then a later list reports id3 -> cancellation survived and kills id3.
+    const { tab: tab3, id: id3 } = openTerminal();
+    await model.commands.tabs.close(tab3.tabId);
+    const awaiting3 = nextPendingUpdate();
+    fake.answerTerminalCreate({ kind: "connectionLost" });
+    await awaiting3;
+    model.pendingCreations.observe(NOT_READY);
+    const refresh3 = fake.waitForTerminalListRefresh(3);
+    model.pendingCreations.observe(READY_TO_CREATE);
+    await refresh3;
+    model.scripts.observe(observation([], { liveIds: [], listedAt: 4 }));
+    expect(pendingIds(model).has(id3)).toBe(true);
+    const killed3 = settled(() => !pendingIds(model).has(id3));
+    model.scripts.observe(observation([], { liveIds: [id3], listedAt: 5 }));
+    await killed3;
+    expect(fake.killedTerminals).toEqual([
+      { serverId: "srv-1", terminalId: id1 },
+      { serverId: "srv-1", terminalId: id2 },
+      { serverId: "srv-1", terminalId: id3 },
+    ]);
+  });
+
+  it("keeps failed tab open with inline failure and retries with the same terminalId", async () => {
+    const { fake, model, settled, terminalTabs, openTerminal } = createOptimisticModel();
+    model.pendingCreations.observe(READY_TO_CREATE);
+
+    const { id: terminalId } = openTerminal();
+    const failed = settled(() => model.pendingCreations.get(terminalId)?.phase === "failed");
+    fake.answerTerminalCreate({ error: "spawn nope ENOENT" });
+    await failed;
+
+    expect(terminalTabs()).toHaveLength(1);
+    expect(fake.terminalNotices).toEqual([]);
+    expect(model.pendingCreations.get(terminalId)).toEqual({
+      terminalId,
+      label: null,
+      phase: "failed",
+      failure: { kind: "failed", reason: "spawn nope ENOENT" },
+    });
+
+    model.pendingCreations.retry(terminalId);
+    expect(model.pendingCreations.get(terminalId)?.phase).toBe("creating");
+    expect(fake.terminalCreates.map((c) => c.terminalId)).toEqual([terminalId, terminalId]);
+
+    const done = settled(() => model.pendingCreations.get(terminalId) === null);
+    fake.answerTerminalCreate({ terminalId });
+    await done;
+    model.scripts.observe(observation([], { liveIds: [terminalId], listedAt: 1 }));
+    expect(pendingIds(model).has(terminalId)).toBe(false);
+  });
+
+  it("closes pending tabs immediately without confirmation in waiting, failed, and creating phases", async () => {
+    const { fake, model, settled, terminalTabs, openTerminal } = createOptimisticModel();
+
+    model.pendingCreations.observe(NOT_READY);
+    const waiting = openTerminal();
+    await model.commands.tabs.close(waiting.tab.tabId);
+    expect(fake.closeCalls).toEqual([]);
+    expect(terminalTabs()).toHaveLength(0);
+    expect(pendingIds(model).has(waiting.id)).toBe(false);
+
+    model.pendingCreations.observe(NO_DIRECTORY);
+    const failed = openTerminal();
+    expect(model.pendingCreations.get(failed.id)?.phase).toBe("failed");
+    await model.commands.tabs.close(failed.tab.tabId);
+    expect(fake.closeCalls).toEqual([]);
+    expect(terminalTabs()).toHaveLength(0);
+    expect(pendingIds(model).has(failed.id)).toBe(false);
+
+    model.pendingCreations.observe(READY_TO_CREATE);
+    const creating = openTerminal();
+    await model.commands.tabs.close(creating.tab.tabId);
+    expect(fake.closeCalls).toEqual([]);
+    expect(terminalTabs()).toHaveLength(0);
+    expect(model.pendingCreations.get(creating.id)).toMatchObject({
+      phase: "creating",
+      isCancelled: true,
+    });
+
+    const done = settled(() => !pendingIds(model).has(creating.id));
+    fake.answerTerminalCreate({ terminalId: creating.id });
+    await done;
+    expect(fake.killedTerminals).toEqual([{ serverId: "srv-1", terminalId: creating.id }]);
+  });
+
+  it("keeps the replacement model's pending terminal binding when an older model disposes", async () => {
+    const { ws, fake, model: firstModel } = createOptimisticModel();
+    const secondModel = createWorkspaceScreenModel(ws, fake.host);
+    secondModel.pendingCreations.observe(NOT_READY);
+    // Disposing the replaced model must not clear the active model's registry entry.
+    firstModel.dispose();
+
+    secondModel.commands.create.terminal();
+    const tab = collectAllTabs(fake.layout.getState().layoutByWorkspace[ws.key].root).find(
+      (candidate) => candidate.target.kind === "terminal",
+    )!;
+    const id = tab.target.kind === "terminal" ? tab.target.terminalId : "";
+
+    await secondModel.commands.tabs.close(tab.tabId);
+    expect(fake.closeCalls).toEqual([]);
+    expect(pendingIds(secondModel).has(id)).toBe(false);
+    secondModel.dispose();
   });
 });
 

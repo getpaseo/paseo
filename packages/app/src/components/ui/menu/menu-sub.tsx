@@ -46,7 +46,7 @@ export function MenuSubTrigger({
   /** Marks the branch as holding a non-default setting, e.g. an active filter. */
   indicator?: boolean;
   /**
-   * A mark for the leading slot. Root rows go without one — see docs/menus.md — but a trigger
+   * A mark for the leading slot. Root rows go without one — see docs/design.md §6 — but a trigger
    * standing in a list of options has to keep their rail, or it reads as a row that slipped out
    * of the column.
    */

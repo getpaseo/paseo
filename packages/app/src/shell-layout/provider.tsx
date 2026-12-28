@@ -16,6 +16,7 @@ import {
   type EdgeInsets,
 } from "react-native-safe-area-context";
 import { isWeb } from "@/constants/platform";
+import { useIsTouchPrimaryPointer } from "@/hooks/pointer-capabilities";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   usePanelStore,
@@ -174,7 +175,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
     height,
     resizable,
     footerRowWidth,
-    footerControlSize,
+    footerSizing,
   } = solved;
   return useMemo<LeadingRegionGeometry>(
     () => ({
@@ -186,7 +187,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       insets,
       resizable,
       footerRowWidth,
-      footerControlSize,
+      footerSizing,
     }),
     [
       placement,
@@ -197,21 +198,13 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       insets,
       resizable,
       footerRowWidth,
-      footerControlSize,
+      footerSizing,
     ],
   );
 }
 
 function useMemoizedCenterChrome(solved: CenterChromeGeometry): CenterChromeGeometry {
-  const {
-    width,
-    headerVariant,
-    headerHeight,
-    showsTabRail,
-    tabRailWidth,
-    floatingHeader,
-    actionsPlacement,
-  } = solved;
+  const { width, headerVariant, headerHeight, showsTabRail, tabRailWidth, floatingHeader } = solved;
   return useMemo<CenterChromeGeometry>(
     () => ({
       width,
@@ -220,17 +213,8 @@ function useMemoizedCenterChrome(solved: CenterChromeGeometry): CenterChromeGeom
       showsTabRail,
       tabRailWidth,
       floatingHeader,
-      actionsPlacement,
     }),
-    [
-      width,
-      headerVariant,
-      headerHeight,
-      showsTabRail,
-      tabRailWidth,
-      floatingHeader,
-      actionsPlacement,
-    ],
+    [width, headerVariant, headerHeight, showsTabRail, tabRailWidth, floatingHeader],
   );
 }
 
@@ -258,6 +242,7 @@ function useMemoizedTrailingRegion(solved: TrailingRegionGeometry): TrailingRegi
     minWidth,
     containerWidth,
     tabRailWidth,
+    touchesVerticalBar,
   } = solved;
   return useMemo<TrailingRegionGeometry>(
     () => ({
@@ -271,6 +256,7 @@ function useMemoizedTrailingRegion(solved: TrailingRegionGeometry): TrailingRegi
       minWidth,
       containerWidth,
       tabRailWidth,
+      touchesVerticalBar,
     }),
     [
       placement,
@@ -283,6 +269,7 @@ function useMemoizedTrailingRegion(solved: TrailingRegionGeometry): TrailingRegi
       minWidth,
       containerWidth,
       tabRailWidth,
+      touchesVerticalBar,
     ],
   );
 }
@@ -328,7 +315,15 @@ export function ShellLayoutProvider({
   reconcileOverlayStore = true,
 }: ShellLayoutProviderProps) {
   const viewport = useViewportSnapshot();
-  const solved = useMemo(() => solveShellLayout(viewport, intent), [viewport, intent]);
+  const touchPrimaryPointer = useIsTouchPrimaryPointer();
+  const resolvedIntent = useMemo(
+    () => (intent.touchPrimaryPointer !== undefined ? intent : { ...intent, touchPrimaryPointer }),
+    [intent, touchPrimaryPointer],
+  );
+  const solved = useMemo(
+    () => solveShellLayout(viewport, resolvedIntent),
+    [viewport, resolvedIntent],
+  );
 
   const contentArea = useMemoizedContentArea(solved.contentArea);
   const leading = useMemoizedLeadingRegion(solved.leading);
