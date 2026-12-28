@@ -153,7 +153,7 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   {
     name: "wait",
     args: ["<id>"],
-    description: "Wait for an agent to become idle",
+    description: "Wait for an agent to become idle (blocks the calling process)",
     load: async () => {
       const { addWaitOptions, runWaitCommand } = await import("./commands/agent/wait.js");
       return addJsonAndDaemonHostOptions(addWaitOptions(new Command("wait"))).action(

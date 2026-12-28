@@ -146,11 +146,15 @@ export function buildWaitResult(args: {
   };
 }
 
+const waitBlockingHelp =
+  "\nBlocking wait: holds the calling shell/tool until the agent settles. Do not run it inside an active agent turn when the parent must remain responsive; incoming user messages are deferred until the wait ends or the turn is interrupted (a steer is read only after the tool returns; interrupt stops the parent turn). For interactive agents, use an attached create_agent subscription (subscribe: true by default) or subscribe_agent, end your turn, and let the notification wake you. Use blocking wait only in synchronous scripts.\n";
+
 export function addWaitOptions(cmd: Command): Command {
   return cmd
-    .description("Wait for an agent to become idle")
+    .description("Wait for an agent to become idle (blocks the calling process)")
     .argument("<id>", "Agent ID (or prefix)")
-    .option("--timeout <seconds>", "Maximum wait time (default: no limit)");
+    .option("--timeout <seconds>", "Maximum wait time (default: no limit)")
+    .addHelpText("after", waitBlockingHelp);
 }
 
 export async function runWaitCommand(

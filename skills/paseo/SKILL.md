@@ -164,6 +164,8 @@ Attached subagents created with `create_agent` start with a durable subscription
 `send_agent_prompt` never changes subscriptions and returns `subscribed: true | false`; call `subscribe_agent` if you want updates from an unsubscribed agent, and `unsubscribe_agent` to stop receiving them.
 Finish your turn and wait for notifications instead of polling.
 
+**Never run blocking `paseo wait` / `paseo agent wait` inside an active agent turn when the parent must remain responsive.** It blocks the shell/tool and defers user messages until the wait ends or the turn is interrupted (a steer is read only after the tool returns; `interrupt` stops the parent turn). For interactive agents, use an attached `create_agent` subscription (`subscribe: true` by default) or `subscribe_agent`, end your turn, and let the notification wake you. Reserve blocking CLI waits for synchronous scripts.
+
 ## CLI semantics
 
 The CLI and tools use the same ownership semantics even where their syntax differs:
