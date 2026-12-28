@@ -82,7 +82,7 @@ export function resolvePluginScreenTitle(
 export function currentPluginScreen(
   plugin: InstalledPlugin,
   pathname: string,
-  routeParams: Readonly<Record<string, string | string[] | undefined>>,
+  routeParams: Readonly<Record<string, unknown>>,
 ): PluginScreenLocation | null {
   const route = parsePluginSurfaceRoute(pathname);
   if (!route || route.serverId !== plugin.serverId || route.pluginId !== plugin.id) return null;

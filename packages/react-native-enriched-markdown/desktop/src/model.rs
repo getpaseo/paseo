@@ -6,7 +6,9 @@ use std::collections::HashMap;
 #[allow(dead_code)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkdownSnapshot {
-    #[serde(skip)]
+    /// The bridge's hash of everything the snapshot was built from. It identifies
+    /// the content in every cache, so nothing hashes the encoded snapshot.
+    #[serde(default)]
     pub content_hash: u64,
     pub ast: AstNode,
     #[serde(default)]
@@ -441,6 +443,8 @@ pub struct ImageStyle {
     pub max_height: f32,
     #[serde(default)]
     pub aspect_ratio: f32,
+    #[serde(default)]
+    pub resize_mode: String,
     #[serde(default)]
     pub border_radius: f32,
     #[serde(default)]

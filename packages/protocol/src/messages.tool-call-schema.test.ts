@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { AgentPermissionRequestPayloadSchema, AgentTimelineItemPayloadSchema } from "./messages.js";
+import {
+  AgentPermissionRequestPayloadSchema,
+  AgentTimelineItemPayloadSchema,
+  ToolCallTimelineItemPayloadSchema,
+} from "./messages.js";
 
 function canonicalBase() {
   return {
@@ -198,6 +202,37 @@ describe("shared messages tool_call schema", () => {
     });
 
     expect(invalid.success).toBe(false);
+  });
+
+  it("exports ToolCallTimelineItemPayloadSchema with parity to AgentTimelineItemPayloadSchema", () => {
+    const valid = {
+      ...canonicalBase(),
+      status: "completed" as const,
+      error: null,
+      extraTopLevel: "strip-me",
+    };
+    const nonToolCall = {
+      type: "assistant_message",
+      text: "not a tool call",
+    };
+    const malformedSearch = {
+      type: "tool_call",
+      callId: "call_search_bad",
+      name: "search",
+      status: "completed",
+      error: null,
+      detail: {
+        type: "search",
+        query: "foo",
+        filePaths: "not-an-array",
+      },
+    };
+
+    expect(ToolCallTimelineItemPayloadSchema.parse(valid)).toEqual(
+      AgentTimelineItemPayloadSchema.parse(valid),
+    );
+    expect(ToolCallTimelineItemPayloadSchema.safeParse(nonToolCall).success).toBe(false);
+    expect(ToolCallTimelineItemPayloadSchema.safeParse(malformedSearch).success).toBe(false);
   });
 });
 

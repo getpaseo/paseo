@@ -1,10 +1,12 @@
 import type { ArchivedWorkspaceHeadItem, ArchiveHeadMeta } from "../../messages.js";
 import type {
+  AgentHead,
   AgentRecordChange,
   AgentStorage,
   StoredAgentRecord,
 } from "../../agent/agent-storage.js";
 import type {
+  ArchivedWorkspaceRecord,
   ProjectMutation,
   ProjectRegistry,
   WorkspaceMutation,
@@ -13,17 +15,17 @@ import type {
 import type { CollectionSourceState } from "../../sync/index.js";
 import {
   agentsOfWorkspaces,
-  archivedCandidates,
   projectNameOf,
   projectNamesOf,
+  restorableArchivePages,
   toArchivedWorkspacePayload,
-  type ArchivedRecord,
+  type ArchivePages,
 } from "./rows.js";
 
 export interface WorkspaceHeadSource {
-  workspaceRegistry: Pick<WorkspaceRegistry, "listAll">;
+  workspaceRegistry: Pick<WorkspaceRegistry, "listArchived">;
   projectRegistry: Pick<ProjectRegistry, "list">;
-  agentStorage: Pick<AgentStorage, "listByWorkspaces">;
+  agentStorage: Pick<AgentStorage, "listHeadsByWorkspaces">;
 }
 
 /**
@@ -31,9 +33,9 @@ export interface WorkspaceHeadSource {
  * nothing a query could match, so only the latest is kept for opening the workspace on it.
  */
 function headAgents(
-  agents: readonly StoredAgentRecord[],
+  agents: readonly AgentHead[],
   limit: number,
-): { agents: StoredAgentRecord[]; cut: boolean } {
+): { agents: AgentHead[]; cut: boolean } {
   const [latest, ...rest] = agents;
   if (!latest) return { agents: [], cut: false };
   const titled = rest.filter((agent) => agent.title);
@@ -42,9 +44,21 @@ function headAgents(
 }
 
 /** The latest `limit` of each kind, and whether either kind holds more. */
-function latestOfEachKind(candidates: readonly ArchivedRecord[], limit: number) {
-  const user = candidates.filter((workspace) => !workspace.background);
-  const background = candidates.filter((workspace) => workspace.background);
+async function latestOfEachKind(
+  registry: WorkspaceHeadSource["workspaceRegistry"],
+  { limit, ...pages }: Omit<ArchivePages, "background" | "pageSize"> & { limit: number },
+) {
+  async function latest(background: boolean): Promise<ArchivedWorkspaceRecord[]> {
+    const found: ArchivedWorkspaceRecord[] = [];
+    // One past the limit tells whether the kind holds more.
+    const pageSize = limit + 1;
+    for await (const page of restorableArchivePages(registry, { ...pages, background, pageSize })) {
+      found.push(...page);
+      if (found.length > limit) break;
+    }
+    return found;
+  }
+  const [user, background] = await Promise.all([latest(false), latest(true)]);
   return {
     head: [...user.slice(0, limit), ...background.slice(0, limit)],
     hasOlder: user.length > limit || background.length > limit,
@@ -69,10 +83,11 @@ export function createWorkspaceHeadReader(options: {
     CollectionSourceState<ArchivedWorkspaceHeadItem, ArchiveHeadMeta>
   > {
     const projectNames = projectNamesOf(await source.projectRegistry.list());
-    const candidates = archivedCandidates(await source.workspaceRegistry.listAll(), projectNames, {
+    const { head, hasOlder } = await latestOfEachKind(source.workspaceRegistry, {
+      projectNames,
       includeProjectless,
+      limit,
     });
-    const { head, hasOlder } = latestOfEachKind(candidates, limit);
     const agentsByWorkspace = await agentsOfWorkspaces(source.agentStorage, head);
     let cut = false;
     const items = head.map((workspace) => {

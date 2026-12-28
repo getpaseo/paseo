@@ -7,9 +7,18 @@ const DefaultGeometryProbe = hasNativeWindowLayoutModule
   ? requireNativeViewManager<GeometryProbeProps>("PaseoWindowLayout")
   : null;
 
-export function ViewportProvider({ children }: { children: ReactNode }) {
+export function ViewportProvider({
+  onCanDockSidebarsChange,
+  children,
+}: {
+  onCanDockSidebarsChange?: (canDockSidebars: boolean) => void;
+  children: ReactNode;
+}) {
   return (
-    <NativeViewportProviderView probeComponent={DefaultGeometryProbe}>
+    <NativeViewportProviderView
+      probeComponent={DefaultGeometryProbe}
+      onCanDockSidebarsChange={onCanDockSidebarsChange}
+    >
       {children}
     </NativeViewportProviderView>
   );

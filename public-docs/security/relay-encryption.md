@@ -42,7 +42,7 @@ Browsers never include URL fragments (`#...`) in HTTP requests. When you open a 
 
 Each saved host in the app pins one daemon public key. If you open a pairing link for an existing host carrying a different key, the app displays a **Host identity changed** warning showing both the saved `sha256:<hex>` fingerprint and the new fingerprint. Replacing the identity clears the saved password for that host so a password saved for one daemon is never sent to another.
 
-Treat the pairing link and QR code like a secret. To require additional proof beyond holding the link, configure a [daemon password](/docs/server/access-and-permissions#daemon-password) or enable [protected access mode](/docs/server/access-and-permissions#access-modes).
+Treat the pairing link and QR code like a secret. To require additional proof beyond holding the link, configure a [daemon password](/docs/server/access-and-permissions#daemon-password) or enable [access control](/docs/server/access-and-permissions#access-control).
 
 ## Handshake flow
 

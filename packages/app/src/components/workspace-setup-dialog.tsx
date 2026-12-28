@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { Composer } from "@/composer";
+import type { DictationTarget } from "@/dictation";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { ICON_SIZE } from "@/styles/theme";
 import { useToast } from "@/contexts/toast-context";
@@ -172,6 +173,10 @@ export function WorkspaceSetupDialog() {
   );
   const setHasHydratedWorkspaces = useSessionStore((state) => state.setHasHydratedWorkspaces);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const composerError = useMemo(
+    () => (errorMessage ? { message: errorMessage, dismiss: () => setErrorMessage(null) } : null),
+    [errorMessage],
+  );
   const [createdWorkspace, setCreatedWorkspace] = useState<ReturnType<
     typeof normalizeWorkspaceDescriptor
   > | null>(null);
@@ -186,8 +191,14 @@ export function WorkspaceSetupDialog() {
   const workspace = createdWorkspace;
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const draftKey = `workspace-setup:${serverId}:${sourceDirectory}`;
+  // Nothing reopens this dialog, so its dictation has nowhere to return to.
+  const dictationTarget = useMemo<DictationTarget>(
+    () => ({ key: draftKey, sendsTo: draftKey, open: null }),
+    [draftKey],
+  );
   const chatDraft = useAgentInputDraft({
-    draftKey: `workspace-setup:${serverId}:${sourceDirectory}`,
+    draftKey,
     composer: buildChatDraftComposerArgs({
       serverId,
       workspaceDirectory: workspace?.workspaceDirectory,
@@ -455,7 +466,8 @@ export function WorkspaceSetupDialog() {
       <FileDropZone style={styles.section}>
         <KeyboardTranslateView style={styles.composerSlot}>
           <Composer
-            agentId={`workspace-setup:${serverId}:${sourceDirectory}`}
+            agentId={draftKey}
+            dictationTarget={dictationTarget}
             serverId={serverId}
             isPaneFocused={true}
             onSubmitMessage={handleCreateChatAgent}
@@ -473,7 +485,7 @@ export function WorkspaceSetupDialog() {
             commandDraft={composerState?.commandDraft}
             agentControls={agentControlsWithDisabled}
             inputWrapperStyle={styles.composerInputWrapper}
-            error={errorMessage}
+            error={composerError}
           />
         </KeyboardTranslateView>
       </FileDropZone>

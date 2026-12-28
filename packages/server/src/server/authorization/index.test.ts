@@ -96,6 +96,18 @@ describe("SessionAuthorization", () => {
     ).toBe(false);
   });
 
+  test("a message that switches provider needs the permission a provider switch needs", () => {
+    const send = inboundMessage("send_agent_message_request");
+    const sendWithSwitch = { ...send, providerSwitch: { provider: "codex" } } as typeof send;
+    const execute = new SessionAuthorization(["hub.execute"]);
+    const switcher = new SessionAuthorization(["workspace.write"]);
+
+    expect(execute.allowsInbound(send)).toBe(true);
+    expect(execute.allowsInbound(inboundMessage("agent.provider.switch.request"))).toBe(false);
+    expect(execute.allowsInbound(sendWithSwitch)).toBe(false);
+    expect(switcher.allowsInbound(sendWithSwitch)).toBe(true);
+  });
+
   test("Hub can operate ordinary agents and recover workspaces without daemon administration", () => {
     const authorization = new SessionAuthorization(["hub.execute"]);
     for (const type of [
@@ -148,6 +160,20 @@ describe("SessionAuthorization", () => {
     authorization.replacePermissions([]);
     expect(authorization.allowsInbound(inboundMessage("send_agent_message_request"))).toBe(false);
     expect(authorization.allowsOutbound(outboundMessage("agent_update"))).toBe(false);
+  });
+
+  test("whoever may resume or import an agent receives the reply", () => {
+    const resumed = {
+      type: "status",
+      payload: { status: "agent_resumed", requestId: "test" },
+    } as SessionOutboundMessage;
+    const writer = new SessionAuthorization(["workspace.write"]);
+
+    expect(writer.allowsInbound(inboundMessage("resume_agent_request"))).toBe(true);
+    expect(writer.allowsInbound(inboundMessage("import_agent_request"))).toBe(true);
+    expect(writer.allowsOutbound(resumed)).toBe(true);
+    expect(new SessionAuthorization(["workspace.read"]).allowsOutbound(resumed)).toBe(false);
+    expect(new SessionAuthorization(["hub.execute"]).allowsOutbound(resumed)).toBe(false);
   });
 
   test("correlated authorization errors can always be emitted", () => {
@@ -252,5 +278,34 @@ describe("SessionAuthorization", () => {
       "hub.execute",
       "workspace.write",
     ]);
+  });
+
+  test("gates access.account.upsert_external and access.session.evict on access.manage", () => {
+    const collaborator = new SessionAuthorization(["workspace.read"]);
+    expect(
+      collaborator.allowsInbound(inboundMessage("access.account.upsert_external.request")),
+    ).toBe(false);
+    expect(collaborator.allowsInbound(inboundMessage("access.session.evict.request"))).toBe(false);
+    expect(collaborator.allowsInbound(inboundMessage("access.session.set_scope.request"))).toBe(
+      false,
+    );
+
+    const accessManager = new SessionAuthorization(["access.manage"]);
+    expect(
+      accessManager.allowsInbound(inboundMessage("access.account.upsert_external.request")),
+    ).toBe(true);
+    expect(
+      accessManager.allowsOutbound(outboundMessage("access.account.upsert_external.response")),
+    ).toBe(true);
+    expect(accessManager.allowsInbound(inboundMessage("access.session.evict.request"))).toBe(true);
+    expect(accessManager.allowsOutbound(outboundMessage("access.session.evict.response"))).toBe(
+      true,
+    );
+    expect(accessManager.allowsInbound(inboundMessage("access.session.set_scope.request"))).toBe(
+      true,
+    );
+    expect(accessManager.allowsOutbound(outboundMessage("access.session.set_scope.response"))).toBe(
+      true,
+    );
   });
 });

@@ -42,7 +42,6 @@ export interface NewTabLauncher {
   showChanges: boolean;
   showPullRequest: boolean;
   showBrowser: boolean;
-  terminalDisabled: boolean;
   launch: (selection: NewTabSelection, destination: WorkspaceTabLaunchDestination) => void;
 }
 
@@ -140,7 +139,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         label: t("workspace.tabs.fallback.terminal"),
         Icon: SquareTerminal,
         shortcutActionId: "paseo/workspace.terminal.new",
-        disabled: launcher.terminalDisabled,
+        disabled: false,
         panelKind: "terminal",
         launch: launchSelection(BUILT_IN_SELECTIONS.terminal),
       },
@@ -217,7 +216,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
           id: `terminal-profile:${profile.id}`,
           label: profile.name,
           terminalIconKey: getTerminalProfileIcon(profile),
-          disabled: launcher.terminalDisabled,
+          disabled: false,
           panelKind: "terminal",
           launch: launchSelection({ kind: "terminal", profile }),
         })),

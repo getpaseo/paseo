@@ -6,6 +6,7 @@ import Animated, {
   useSharedValue,
   type AnimatedStyle,
 } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
@@ -38,15 +39,29 @@ const ThemedScrollBoundaryShadeSvg = withUnistyles(ScrollBoundaryShadeSvg);
 const surfaceColorMapping = (theme: Theme) => ({ color: theme.colors.surface0 });
 const sidebarColorMapping = (theme: Theme) => ({ color: theme.colors.surfaceSidebar });
 
-export function useHorizontalScrollBoundary() {
+export interface HorizontalViewportRange {
+  x: number;
+  width: number;
+}
+
+export function useHorizontalScrollBoundary(options?: {
+  onViewportChange?: (range: HorizontalViewportRange) => void;
+  onScrollMetrics?: (offset: number, contentWidth: number, viewportWidth: number) => void;
+}) {
   const offset = useSharedValue(0);
   const viewportWidth = useSharedValue(0);
   const contentWidth = useSharedValue(0);
+  const onViewportChange = options?.onViewportChange;
+  const onScrollMetrics = options?.onScrollMetrics;
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      viewportWidth.value = event.nativeEvent.layout.width;
+      const width = event.nativeEvent.layout.width;
+      viewportWidth.value = width;
+      if (onViewportChange) {
+        onViewportChange({ x: offset.value, width });
+      }
     },
-    [viewportWidth],
+    [offset, onViewportChange, viewportWidth],
   );
   const onContentSizeChange = useCallback(
     (width: number) => {
@@ -54,11 +69,23 @@ export function useHorizontalScrollBoundary() {
     },
     [contentWidth],
   );
-  const onScroll = useAnimatedScrollHandler((event) => {
-    offset.value = event.contentOffset.x;
-    viewportWidth.value = event.layoutMeasurement.width;
-    contentWidth.value = event.contentSize.width;
-  });
+  const onScroll = useAnimatedScrollHandler(
+    (event) => {
+      const x = event.contentOffset.x;
+      const width = event.layoutMeasurement.width;
+      const content = event.contentSize.width;
+      offset.value = x;
+      viewportWidth.value = width;
+      contentWidth.value = content;
+      if (onViewportChange) {
+        scheduleOnRN(onViewportChange, { x, width });
+      }
+      if (onScrollMetrics) {
+        scheduleOnRN(onScrollMetrics, x, content, width);
+      }
+    },
+    [onScrollMetrics, onViewportChange],
+  );
   const leftShadeStyle = useAnimatedStyle(() => ({
     opacity: Number(offset.value > EDGE_EPSILON),
   }));

@@ -2,58 +2,32 @@ import { describe, expect, test } from "vitest";
 import pino from "pino";
 import {
   AgentConfigSession,
+  type AgentConfigMutationOptions,
   type AgentConfigOperations,
   type AgentConfigSessionHost,
 } from "./agent-config-session.js";
+import type { AgentConfigPatch } from "../../agent/agent-manager.js";
 import type { AgentProviderNotice } from "../../agent/agent-sdk-types.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import { SessionDelivery } from "../owned-subscriptions/index.js";
 
 class FakeAgentConfigOperations implements AgentConfigOperations {
-  readonly loadedAgentIds: string[] = [];
-  readonly modeCalls: Array<{ agentId: string; modeId: string }> = [];
-  readonly modelCalls: Array<{ agentId: string; modelId: string | null }> = [];
-  readonly optionsCalls: Array<{ agentId: string; patch: Record<string, unknown> }> = [];
-  readonly thinkingCalls: Array<{ agentId: string; thinkingOptionId: string | null }> = [];
-  /** Cross-operation ordering, which the per-operation arrays above cannot show. */
-  readonly callLog: string[] = [];
-  modeNotice: AgentProviderNotice | null = null;
-  thinkingNotice: AgentProviderNotice | null = null;
-  loadFailure: Error | null = null;
+  readonly calls: Array<{
+    agentId: string;
+    patch: AgentConfigPatch;
+    options?: AgentConfigMutationOptions;
+  }> = [];
+  notice: AgentProviderNotice | null = null;
   failWith: Error | null = null;
 
-  async ensureLoaded(agentId: string): Promise<void> {
-    this.loadedAgentIds.push(agentId);
-    if (this.loadFailure) throw this.loadFailure;
-  }
-
-  async setMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null> {
-    this.modeCalls.push({ agentId, modeId });
-    this.callLog.push("mode");
-    if (this.failWith) throw this.failWith;
-    return this.modeNotice;
-  }
-
-  async setModel(agentId: string, modelId: string | null): Promise<void> {
-    this.modelCalls.push({ agentId, modelId });
-    this.callLog.push("model");
-    if (this.failWith) throw this.failWith;
-  }
-
-  async setOptions(agentId: string, patch: Record<string, unknown>): Promise<void> {
-    this.optionsCalls.push({ agentId, patch });
-    this.callLog.push("options");
-    if (this.failWith) throw this.failWith;
-  }
-
-  async setThinking(
+  async applyConfig(
     agentId: string,
-    thinkingOptionId: string | null,
+    patch: AgentConfigPatch,
+    options?: AgentConfigMutationOptions,
   ): Promise<AgentProviderNotice | null> {
-    this.thinkingCalls.push({ agentId, thinkingOptionId });
-    this.callLog.push("thinking");
+    this.calls.push({ agentId, patch, ...(options ? { options } : {}) });
     if (this.failWith) throw this.failWith;
-    return this.thinkingNotice;
+    return this.notice;
   }
 }
 
@@ -70,9 +44,9 @@ function makeSubsystem() {
 }
 
 describe("AgentConfigSession", () => {
-  test("set mode: forwards the args and emits an accepted response carrying the notice", async () => {
+  test("set mode: forwards the patch and emits an accepted response carrying the notice", async () => {
     const { subsystem, emitted, operations } = makeSubsystem();
-    operations.modeNotice = { type: "info", message: "Switched to plan mode" };
+    operations.notice = { type: "info", message: "Switched to plan mode" };
 
     await subsystem.handleSetAgentModeRequest({
       type: "set_agent_mode_request",
@@ -81,8 +55,7 @@ describe("AgentConfigSession", () => {
       requestId: "req-1",
     });
 
-    expect(operations.modeCalls).toEqual([{ agentId: "agent-1", modeId: "plan" }]);
-    expect(operations.loadedAgentIds).toEqual(["agent-1"]);
+    expect(operations.calls).toEqual([{ agentId: "agent-1", patch: { modeId: "plan" } }]);
     expect(emitted).toEqual([
       {
         type: "set_agent_mode_response",
@@ -124,45 +97,9 @@ describe("AgentConfigSession", () => {
     });
   });
 
-  test("set mode: a failed load rejects without mutating the closed agent", async () => {
+  test("set model: forwards the patch and emits an accepted response with no notice", async () => {
     const { subsystem, emitted, operations } = makeSubsystem();
-    operations.loadFailure = new Error("agent is archived");
-
-    await subsystem.handleSetAgentModeRequest({
-      type: "set_agent_mode_request",
-      agentId: "agent-1",
-      modeId: "plan",
-      requestId: "req-1",
-    });
-
-    expect(operations.loadedAgentIds).toEqual(["agent-1"]);
-    expect(operations.modeCalls).toEqual([]);
-    expect(emitted.map((message) => message.type)).toEqual([
-      "activity_log",
-      "set_agent_mode_response",
-    ]);
-    expect(emitted[0]).toEqual({
-      type: "activity_log",
-      payload: {
-        id: expect.any(String),
-        timestamp: expect.any(Date),
-        type: "error",
-        content: "Failed to set agent mode: agent is archived",
-      },
-    });
-    expect(emitted[1]).toEqual({
-      type: "set_agent_mode_response",
-      payload: {
-        requestId: "req-1",
-        agentId: "agent-1",
-        accepted: false,
-        error: "agent is archived",
-      },
-    });
-  });
-
-  test("set model: emits an accepted response with no notice", async () => {
-    const { subsystem, emitted, operations } = makeSubsystem();
+    operations.notice = { type: "info", message: "ignored" };
 
     await subsystem.handleSetAgentModelRequest({
       type: "set_agent_model_request",
@@ -171,7 +108,9 @@ describe("AgentConfigSession", () => {
       requestId: "req-1",
     });
 
-    expect(operations.modelCalls).toEqual([{ agentId: "agent-1", modelId: "claude-opus-4-8" }]);
+    expect(operations.calls).toEqual([
+      { agentId: "agent-1", patch: { modelId: "claude-opus-4-8" } },
+    ]);
     expect(emitted).toEqual([
       {
         type: "set_agent_model_response",
@@ -218,7 +157,9 @@ describe("AgentConfigSession", () => {
       requestId: "req-1",
     });
 
-    expect(operations.optionsCalls).toEqual([{ agentId: "agent-1", patch: { web_search: true } }]);
+    expect(operations.calls).toEqual([
+      { agentId: "agent-1", patch: { options: { web_search: true } } },
+    ]);
     expect(emitted).toEqual([
       {
         type: "set_agent_feature_response",
@@ -255,9 +196,9 @@ describe("AgentConfigSession", () => {
     });
   });
 
-  test("set thinking: forwards the args and emits an accepted response carrying the notice", async () => {
+  test("set thinking: forwards the patch and emits an accepted response carrying the notice", async () => {
     const { subsystem, emitted, operations } = makeSubsystem();
-    operations.thinkingNotice = { type: "warning", message: "Thinking budget reduced" };
+    operations.notice = { type: "warning", message: "Thinking budget reduced" };
 
     await subsystem.handleSetAgentThinkingRequest({
       type: "set_agent_thinking_request",
@@ -266,7 +207,7 @@ describe("AgentConfigSession", () => {
       requestId: "req-1",
     });
 
-    expect(operations.thinkingCalls).toEqual([{ agentId: "agent-1", thinkingOptionId: "high" }]);
+    expect(operations.calls).toEqual([{ agentId: "agent-1", patch: { thinkingOptionId: "high" } }]);
     expect(emitted).toEqual([
       {
         type: "set_agent_thinking_response",
@@ -308,8 +249,9 @@ describe("AgentConfigSession", () => {
     });
   });
 
-  test("apply: sets model before thinking and options last, in one accepted response", async () => {
+  test("apply: forwards the bundle patch in one call with notice and emits an accepted response", async () => {
     const { subsystem, emitted, operations } = makeSubsystem();
+    operations.notice = { type: "info", message: "Switched to plan mode" };
 
     await subsystem.handleAgentConfigApplyRequest({
       type: "agent.config.apply.request",
@@ -320,15 +262,22 @@ describe("AgentConfigSession", () => {
         thinkingOptionId: "high",
         options: { webSearch: true },
       },
+      expectedProvider: "claude",
       requestId: "req-1",
     });
 
-    expect(operations.callLog).toEqual(["model", "mode", "thinking", "options"]);
-    expect(operations.modelCalls).toEqual([{ agentId: "agent-1", modelId: "opus-5" }]);
-    expect(operations.modeCalls).toEqual([{ agentId: "agent-1", modeId: "plan" }]);
-    expect(operations.thinkingCalls).toEqual([{ agentId: "agent-1", thinkingOptionId: "high" }]);
-    expect(operations.optionsCalls).toEqual([{ agentId: "agent-1", patch: { webSearch: true } }]);
-    expect(operations.loadedAgentIds).toEqual(["agent-1"]);
+    expect(operations.calls).toEqual([
+      {
+        agentId: "agent-1",
+        patch: {
+          modelId: "opus-5",
+          modeId: "plan",
+          thinkingOptionId: "high",
+          options: { webSearch: true },
+        },
+        options: { expectedProvider: "claude" },
+      },
+    ]);
     expect(emitted).toEqual([
       {
         type: "agent.config.apply.response",
@@ -337,13 +286,13 @@ describe("AgentConfigSession", () => {
           agentId: "agent-1",
           accepted: true,
           error: null,
-          notice: null,
+          notice: { type: "info", message: "Switched to plan mode" },
         },
       },
     ]);
   });
 
-  test("apply: passes an options patch through, null included, in one call", async () => {
+  test("apply: passes an options patch through, null included", async () => {
     const { subsystem, operations } = makeSubsystem();
 
     await subsystem.handleAgentConfigApplyRequest({
@@ -353,8 +302,8 @@ describe("AgentConfigSession", () => {
       requestId: "req-1",
     });
 
-    expect(operations.optionsCalls).toEqual([
-      { agentId: "agent-1", patch: { fast_mode: true, service_tier: null } },
+    expect(operations.calls).toEqual([
+      { agentId: "agent-1", patch: { options: { fast_mode: true, service_tier: null } } },
     ]);
   });
 
@@ -371,25 +320,12 @@ describe("AgentConfigSession", () => {
       requestId: "req-1",
     });
 
-    expect(operations.optionsCalls).toEqual([
-      { agentId: "agent-1", patch: { fast_mode: false, service_tier: "fast" } },
+    expect(operations.calls).toEqual([
+      { agentId: "agent-1", patch: { options: { fast_mode: false, service_tier: "fast" } } },
     ]);
   });
 
-  test("apply: leaves omitted fields alone", async () => {
-    const { subsystem, operations } = makeSubsystem();
-
-    await subsystem.handleAgentConfigApplyRequest({
-      type: "agent.config.apply.request",
-      agentId: "agent-1",
-      config: { modelId: "haiku-4.5" },
-      requestId: "req-1",
-    });
-
-    expect(operations.callLog).toEqual(["model"]);
-  });
-
-  test("apply: clears model and thinking when they are explicitly null", async () => {
+  test("apply: omits undefined fields and preserves explicit null clears", async () => {
     const { subsystem, operations } = makeSubsystem();
 
     await subsystem.handleAgentConfigApplyRequest({
@@ -399,38 +335,12 @@ describe("AgentConfigSession", () => {
       requestId: "req-1",
     });
 
-    expect(operations.modelCalls).toEqual([{ agentId: "agent-1", modelId: null }]);
-    expect(operations.thinkingCalls).toEqual([{ agentId: "agent-1", thinkingOptionId: null }]);
-  });
-
-  test("apply: reports the first notice and still runs the rest of the bundle", async () => {
-    const { subsystem, emitted, operations } = makeSubsystem();
-    operations.modeNotice = { type: "info", message: "Switched to plan mode" };
-    operations.thinkingNotice = { type: "warning", message: "Thinking budget reduced" };
-
-    await subsystem.handleAgentConfigApplyRequest({
-      type: "agent.config.apply.request",
-      agentId: "agent-1",
-      config: { modeId: "plan", thinkingOptionId: "high", options: { webSearch: true } },
-      requestId: "req-1",
-    });
-
-    expect(operations.callLog).toEqual(["mode", "thinking", "options"]);
-    expect(emitted).toEqual([
-      {
-        type: "agent.config.apply.response",
-        payload: {
-          requestId: "req-1",
-          agentId: "agent-1",
-          accepted: true,
-          error: null,
-          notice: { type: "info", message: "Switched to plan mode" },
-        },
-      },
+    expect(operations.calls).toEqual([
+      { agentId: "agent-1", patch: { modelId: null, thinkingOptionId: null } },
     ]);
   });
 
-  test("apply: a mid-bundle failure rejects and leaves the earlier steps applied", async () => {
+  test("apply: a failure emits activity_log error before the rejected response", async () => {
     const { subsystem, emitted, operations } = makeSubsystem();
     operations.failWith = new Error("apply boom");
 
@@ -441,7 +351,6 @@ describe("AgentConfigSession", () => {
       requestId: "req-1",
     });
 
-    expect(operations.callLog).toEqual(["model"]);
     expect(emitted.map((m) => m.type)).toEqual(["activity_log", "agent.config.apply.response"]);
     expect(emitted[0]).toEqual({
       type: "activity_log",
@@ -497,7 +406,7 @@ describe("AgentConfigSession", () => {
       settled = true;
     });
 
-    // Wait for ensureLoaded + setThinking to reach runAfterAgentUpdates.
+    // Wait for applyConfig to reach runAfterAgentUpdates.
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(settled).toBe(false);
     expect(delivered).toEqual([]);

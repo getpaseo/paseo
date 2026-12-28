@@ -61,19 +61,11 @@ function hasOptimisticCreateContinuity(input: AgentScreenMachineInput): boolean 
   return input.continuity.kind === "optimistic-create";
 }
 
-function shouldBlockInitialAuthoritativeReadyState(input: AgentScreenMachineInput): boolean {
-  return (
-    !input.isArchived &&
-    !hasOptimisticCreateContinuity(input) &&
-    !input.hasHydratedHistoryBefore &&
-    (input.needsAuthoritativeSync || input.isHistorySyncing)
-  );
-}
-
 export interface AgentScreenMachineMemory {
   hasRenderedReady: boolean;
   lastReadyAgent: AgentScreenAgent | null;
   hadInitialSyncFailure: boolean;
+  hasHistory: boolean;
 }
 
 export type AgentScreenReadySyncState =
@@ -83,7 +75,7 @@ export type AgentScreenReadySyncState =
       status: "catching_up";
       ui: "overlay" | "status" | "silent";
     }
-  | { status: "sync_error"; isRetrying: boolean };
+  | { status: "sync_error"; isRetrying: boolean; message: string | null };
 
 export type AgentScreenViewState =
   | {
@@ -104,6 +96,11 @@ export type AgentScreenViewState =
       agent: AgentScreenAgent;
       source: "authoritative" | "optimistic" | "stale";
       sync: AgentScreenReadySyncState;
+      /**
+       * There is history to show, or the host said there is none. Until then the pane has nothing
+       * to put in the chat list. Stays true for the visit, so a chat on screen never goes away.
+       */
+      hasHistory: boolean;
       isArchiving: boolean;
     };
 
@@ -192,11 +189,18 @@ function resolveAgentScreenSync(args: {
   ) {
     return { status: "reconnecting" };
   }
-  if (input.missingAgentState.kind === "error") {
-    return { status: "sync_error", isRetrying: input.visibilityCatchUpStatus === "retrying" };
-  }
-  if (input.visibilityCatchUpStatus === "error" || input.visibilityCatchUpStatus === "retrying") {
-    return { status: "sync_error", isRetrying: input.visibilityCatchUpStatus === "retrying" };
+  const lookupError =
+    input.missingAgentState.kind === "error" ? input.missingAgentState.message : null;
+  if (
+    lookupError !== null ||
+    input.visibilityCatchUpStatus === "error" ||
+    input.visibilityCatchUpStatus === "retrying"
+  ) {
+    return {
+      status: "sync_error",
+      isRetrying: input.visibilityCatchUpStatus === "retrying",
+      message: lookupError ?? input.visibilityCatchUpError,
+    };
   }
   const isFreshnessCheckPending = input.visibilityCatchUpStatus === "checking";
   const isVisibilityCatchUpPending =
@@ -227,13 +231,15 @@ export function deriveAgentScreenViewState({
     hasRenderedReady: memory.hasRenderedReady,
     lastReadyAgent: memory.lastReadyAgent,
     hadInitialSyncFailure: memory.hadInitialSyncFailure,
+    // A chat being created shows the prompt that created it.
+    hasHistory:
+      memory.hasHistory || input.hasHydratedHistoryBefore || hasOptimisticCreateContinuity(input),
   };
 
   updateInitialSyncFailureMemory({ input, nextMemory });
 
   const useOptimisticCreateFlowAgent = shouldUseOptimisticCreateFlowAgent(input);
   const candidateAgent = resolveCandidateAgent({ input, useOptimisticCreateFlowAgent });
-  const shouldBlockReadyState = shouldBlockInitialAuthoritativeReadyState(input);
 
   if (input.missingAgentState.kind === "not_found") {
     return {
@@ -255,27 +261,18 @@ export function deriveAgentScreenViewState({
     };
   }
 
+  // With a known agent the chat stays up and reports the failure itself.
   if (
     input.visibilityCatchUpStatus === "error" &&
     input.visibilityCatchUpError &&
     !input.hasHydratedHistoryBefore &&
+    !candidateAgent &&
     !nextMemory.hasRenderedReady
   ) {
     return {
       state: {
         tag: "error",
         message: input.visibilityCatchUpError,
-      },
-      memory: nextMemory,
-    };
-  }
-
-  if (candidateAgent && shouldBlockReadyState && !nextMemory.hasRenderedReady) {
-    return {
-      state: {
-        tag: "boot",
-        reason: "loading",
-        source: "none",
       },
       memory: nextMemory,
     };
@@ -316,6 +313,7 @@ export function deriveAgentScreenViewState({
       agent: displayAgent,
       source,
       sync,
+      hasHistory: nextMemory.hasHistory,
       isArchiving: input.isArchivingCurrentAgent,
     },
     memory: nextMemory,
@@ -334,6 +332,7 @@ export function useAgentScreenStateMachine({
     hasRenderedReady: false,
     lastReadyAgent: null,
     hadInitialSyncFailure: false,
+    hasHistory: false,
   });
 
   if (routeKeyRef.current !== routeKey) {
@@ -342,6 +341,7 @@ export function useAgentScreenStateMachine({
       hasRenderedReady: false,
       lastReadyAgent: null,
       hadInitialSyncFailure: false,
+      hasHistory: false,
     };
   }
 
