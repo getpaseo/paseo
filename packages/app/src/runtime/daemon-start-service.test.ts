@@ -13,12 +13,16 @@ interface RecordedUpsert {
 }
 
 function createFakeStore(hosts: HostProfile[] = []): {
-  store: Pick<HostRuntimeStore, "getHosts" | "upsertConnectionFromListen">;
+  store: Pick<
+    HostRuntimeStore,
+    "getHosts" | "upsertConnectionFromListen" | "probeNowIfUnconnected"
+  >;
   upserts: RecordedUpsert[];
 } {
   const upserts: RecordedUpsert[] = [];
   const store = {
     getHosts: () => hosts,
+    probeNowIfUnconnected: async () => {},
     upsertConnectionFromListen: async (input: RecordedUpsert) => {
       upserts.push(input);
       return {} as Awaited<ReturnType<HostRuntimeStore["upsertConnectionFromListen"]>>;
