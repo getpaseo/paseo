@@ -20,14 +20,11 @@ const root = process.argv[2];
 if (!root || !process.send) throw new Error("Expected isolated test home and IPC parent");
 const options = JSON.parse(process.argv[3] ?? "{}") as CrashableDaemonOptions;
 if (options.crashBeforeTitleCommit !== undefined) {
-  const titleField = `"title":${JSON.stringify(options.crashBeforeTitleCommit)}`;
+  const title = options.crashBeforeTitleCommit;
   const run = StatementSync.prototype.run;
   StatementSync.prototype.run = function (this: StatementSync, ...params) {
     const result = Reflect.apply(run, this, params) as ReturnType<StatementSync["run"]>;
-    if (
-      this.sourceSQL.startsWith("INSERT INTO agent_catalog_records ") &&
-      params.some((value) => typeof value === "string" && value.includes(titleField))
-    ) {
+    if (this.sourceSQL.startsWith("INSERT INTO agents (") && params.includes(title)) {
       process.kill(process.pid, "SIGKILL");
     }
     return result;
