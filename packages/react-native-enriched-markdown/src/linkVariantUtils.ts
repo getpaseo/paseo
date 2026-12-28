@@ -4,21 +4,6 @@ import { normalizeColor } from './styleUtils';
 
 type LinkPatternEntry<T> = [pattern: string, value: T];
 
-// Lookbehind assertions (?<=...) and (?<!...) are not supported by
-// NSRegularExpression on iOS. Warn early so the issue surfaces in JS tests
-// before it silently misfires on device.
-const UNSAFE_LOOKBEHIND_RE = /\(\?<[=!]/;
-
-function warnAboutUnsafePattern(owner: string, pattern: string): void {
-  if (UNSAFE_LOOKBEHIND_RE.test(pattern)) {
-    console.warn(
-      `${owner} pattern "${pattern}" contains a lookbehind assertion (?<= or ?<!). ` +
-        'Lookbehinds are not supported by NSRegularExpression on iOS and will never match. ' +
-        'Use a lookahead or restructure the pattern to avoid them.'
-    );
-  }
-}
-
 /** Drops patterns that are not valid regexes. `owner` names the prop in warnings. */
 function filterValidPatterns<T>(
   entries: LinkPatternEntry<T>[],
@@ -36,9 +21,6 @@ function filterValidPatterns<T>(
       return false;
     }
 
-    if (__DEV__) {
-      warnAboutUnsafePattern(owner, pattern);
-    }
     return true;
   });
 }

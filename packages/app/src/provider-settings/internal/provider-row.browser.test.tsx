@@ -23,7 +23,7 @@ afterEach(() => {
 
 const ICON = <Text testID="provider-icon">*</Text>;
 
-function mount(summary: RowSummary, options: { enabled?: boolean; label?: string } = {}) {
+function mount(summary: RowSummary, options: { enabled?: boolean | null; label?: string } = {}) {
   const onOpen = vi.fn();
   const onToggle = vi.fn();
   const label = options.label ?? "Claude";
@@ -37,7 +37,7 @@ function mount(summary: RowSummary, options: { enabled?: boolean; label?: string
         label={label}
         icon={ICON}
         summary={summary}
-        enabled={options.enabled ?? true}
+        enabled={options.enabled === undefined ? true : options.enabled}
         busy={false}
         checking={false}
         menu={undefined}
@@ -124,9 +124,9 @@ describe("provider row", () => {
     expect(row.view.getByText("Claude").closest("[aria-hidden]")).not.toBeNull();
   });
 
-  it("says an update is available after the version", () => {
+  it("says an update is available before the version, so a narrow row cuts the version", () => {
     const row = mount({ kind: "updateAvailable", version: "2.1.321" });
-    expect(row.view.getByText("2.1.321 · Update available")).toBeTruthy();
+    expect(row.view.getByText("Update available · 2.1.321")).toBeTruthy();
   });
 
   it("names the target while an update runs, or says Updating... without one", () => {
@@ -149,8 +149,8 @@ describe("provider row", () => {
     expect(row.toggle()).not.toBeNull();
   });
 
-  it("offers no switch on a provider that is not installed", () => {
-    const row = mount({ kind: "notInstalled" });
+  it("offers no switch on a provider that cannot be turned on or off", () => {
+    const row = mount({ kind: "notInstalled" }, { enabled: null });
     expect(row.view.getByText("Not installed")).toBeTruthy();
     expect(row.toggle()).toBeNull();
     act(() => row.opener().click());

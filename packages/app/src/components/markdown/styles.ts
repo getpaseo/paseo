@@ -5,13 +5,17 @@ import { isWeb } from "@/constants/platform";
 // iOS Safari needs the prefix to override the gesture host's selection suppression.
 const WEB_CONTAINER = { userSelect: "text", WebkitUserSelect: "text" } as const;
 
+export interface MarkdownStylesResult {
+  markdownStyle: MarkdownStyle & { paragraph: { color: string } };
+  selectionColor: string;
+  containerStyle?: typeof WEB_CONTAINER;
+}
+
+const markdownStylesCache = new WeakMap<Theme, Map<string, MarkdownStylesResult>>();
+
 /** How Paseo draws a link it recognizes itself. */
 export function markdownLinkLook(theme: Theme) {
   return { color: theme.colors.accentBright, underline: false };
-}
-
-export function markdownProseColor(theme: Theme, muted: boolean): string {
-  return muted ? theme.colors.foregroundMuted : theme.colors.foreground;
 }
 
 export function createMarkdownStyles(
@@ -21,7 +25,12 @@ export function createMarkdownStyles(
     muted = false,
     blockGap,
   }: { compact?: boolean; muted?: boolean; blockGap: number },
-): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
+): MarkdownStylesResult {
+  let byVariant = markdownStylesCache.get(theme);
+  const cacheKey = `${compact ? 1 : 0}:${muted ? 1 : 0}:${blockGap}`;
+  const cached = byVariant?.get(cacheKey);
+  if (cached) return cached;
+
   const fontSize = compact ? theme.fontSize.base : theme.fontSize.content;
   // Every block is followed by the same gap; the library drops it after the last block.
   const block = { marginTop: 0, marginBottom: blockGap };
@@ -30,7 +39,7 @@ export function createMarkdownStyles(
     fontSize,
     fontFamily: theme.fontFamily.ui,
     lineHeight: Math.round(fontSize * 1.4),
-    color: markdownProseColor(theme, muted),
+    color: muted ? theme.colors.foregroundMuted : theme.colors.foreground,
     ...block,
   };
   const heading = (scale: number) => ({
@@ -39,7 +48,7 @@ export function createMarkdownStyles(
     lineHeight: Math.round(fontSize * scale * 1.3),
     fontWeight: "bold",
   });
-  return {
+  const result: MarkdownStylesResult = {
     containerStyle: isWeb ? WEB_CONTAINER : undefined,
     selectionColor: theme.colors.terminal.selectionBackground,
     markdownStyle: {
@@ -127,4 +136,10 @@ export function createMarkdownStyles(
       },
     },
   };
+  if (!byVariant) {
+    byVariant = new Map();
+    markdownStylesCache.set(theme, byVariant);
+  }
+  byVariant.set(cacheKey, result);
+  return result;
 }

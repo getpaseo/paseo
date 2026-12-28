@@ -190,6 +190,33 @@ describe("Pi metrics through the session", () => {
     vi.useRealTimers();
   });
 
+  test("counts the time a script and its nested calls overlap once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
+    onTestFinished(() => void vi.useRealTimers());
+    const pi = new FakePi();
+    const session = await createClient(pi).createSession({ provider: "pi", cwd: tmpdir() });
+    onTestFinished(() => session.close());
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    await session.startTurn("Run a script");
+    const runtime = pi.latestSession();
+    const script = { toolCallId: "a", toolName: "codemode" };
+    const nested = { toolCallId: "a/1", toolName: "bash", parentToolCallId: "a" };
+
+    runtime.emit({ type: "tool_execution_start", ...script, args: { code: "run()" } });
+    vi.setSystemTime(101_000);
+    runtime.emit({ type: "tool_execution_start", ...nested, args: { command: "ls" } });
+    vi.setSystemTime(103_000);
+    runtime.emit({ type: "tool_execution_end", ...nested, result: {} });
+    vi.setSystemTime(104_000);
+    runtime.emit({ type: "tool_execution_end", ...script, result: {} });
+    runtime.emit({ type: "message_end", message: reply() });
+    runtime.finishTurn(reply());
+
+    await expect.poll(() => firstEvent(events, "turn_completed") !== undefined).toBe(true);
+    expect(value(firstEvent(events, "turn_completed")?.metrics, "Tool time")).toBe("4.0s");
+  });
+
   test("a completed turn carries its metrics and the session reports its totals", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
     const pi = new FakePi();

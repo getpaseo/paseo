@@ -42,7 +42,6 @@ export interface NewTabLauncher {
   showChanges: boolean;
   showPullRequest: boolean;
   showBrowser: boolean;
-  terminalDisabled: boolean;
   launch: (selection: NewTabSelection, destination: WorkspaceTabLaunchDestination) => void;
 }
 
@@ -130,7 +129,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         id: "agent",
         label: t("workspace.tabs.fallback.agent"),
         Icon: SquarePen,
-        shortcutActionId: "paseo/workspace.tab.target.agent",
+        shortcutActionId: "paseo.workspace.tab.target.agent",
         disabled: false,
         panelKind: "draft",
         launch: launchSelection(BUILT_IN_SELECTIONS.agent),
@@ -139,8 +138,8 @@ export function useWorkspaceTabLaunchCatalog(input: {
         id: "terminal",
         label: t("workspace.tabs.fallback.terminal"),
         Icon: SquareTerminal,
-        shortcutActionId: "paseo/workspace.terminal.new",
-        disabled: launcher.terminalDisabled,
+        shortcutActionId: "paseo.workspace.terminal.new",
+        disabled: false,
         panelKind: "terminal",
         launch: launchSelection(BUILT_IN_SELECTIONS.terminal),
       },
@@ -157,7 +156,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         id: "diff",
         label: diffPresentation.label(t),
         Icon: diffPresentation.icon,
-        shortcutActionId: "paseo/workspace.tab.target.changes",
+        shortcutActionId: "paseo.workspace.tab.target.changes",
         disabled: false,
         panelKind: "working_diff",
         // Compact Changes shows each file's diff inline, so a separate Diff panel is redundant.
@@ -168,7 +167,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         id: "files",
         label: filesPresentation.label(t),
         Icon: filesPresentation.icon,
-        shortcutActionId: "paseo/workspace.tab.target.files",
+        shortcutActionId: "paseo.workspace.tab.target.files",
         disabled: false,
         panelKind: "files",
         launch: launchSelection(BUILT_IN_SELECTIONS.files),
@@ -177,7 +176,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         id: "browser",
         label: t("workspace.tabs.fallback.browser"),
         Icon: Globe,
-        shortcutActionId: "paseo/workspace.tab.target.browser",
+        shortcutActionId: "paseo.workspace.tab.target.browser",
         disabled: false,
         panelKind: "browser",
         hidden: !launcher.showBrowser,
@@ -217,7 +216,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
           id: `terminal-profile:${profile.id}`,
           label: profile.name,
           terminalIconKey: getTerminalProfileIcon(profile),
-          disabled: launcher.terminalDisabled,
+          disabled: false,
           panelKind: "terminal",
           launch: launchSelection({ kind: "terminal", profile }),
         })),

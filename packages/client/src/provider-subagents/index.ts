@@ -6,6 +6,7 @@ import {
   type FetchAgentTimelineDirection,
   type ProviderSubagentTimelinePayload,
 } from "../daemon-client.js";
+import type { Own, OwnedResource } from "../connection/index.js";
 import { followSubscription, type FollowedSubscription } from "../followed-subscription/index.js";
 import { toRequestOptions, type PaseoRequestOptions } from "../request-options/index.js";
 
@@ -89,7 +90,7 @@ export interface PaseoAgentProviderSubagentsHandle {
 export function createProviderSubagentsHandle(input: {
   client: DaemonClient;
   parentAgentId: string;
-  own: <T extends { release(): Promise<void> }>(create: () => T) => T;
+  own: Own;
 }): PaseoAgentProviderSubagentsHandle {
   const { client, parentAgentId, own } = input;
   return {
@@ -140,7 +141,7 @@ function subscribe(
   client: DaemonClient,
   parentAgentId: string,
   handler: (event: PaseoProviderSubagentEvent) => void,
-): PaseoProviderSubagentsSubscription {
+): OwnedResource<PaseoProviderSubagentsSubscription> {
   return followSubscription<unknown, PaseoProviderSubagentEvent>({
     observation: client.observeEvents(["agent.provider_subagents.update"]),
     events: {

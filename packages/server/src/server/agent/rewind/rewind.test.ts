@@ -16,7 +16,7 @@ import {
 } from "../agent-sdk-types.js";
 import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { AgentTimeline } from "../timeline/index.js";
-import { DeferredTimelineBackend } from "../timeline/testing.js";
+import { DeferredTimelineBackend, readAllAgentTimelineItems } from "../timeline/testing.js";
 import { FakeRewindSession, REWIND_TEST_CAPABILITIES } from "./test-rewind-session.js";
 
 class FakeRewindClient implements AgentClient {
@@ -442,7 +442,7 @@ describe("AgentManager conversation rewind", () => {
       },
     ];
     expect(await reloadAgent(restarted, agentId)).toEqual({ kind: "appended" });
-    expect((await restarted.getTimeline(agentId)).slice(-2)).toMatchObject([
+    expect((await readAllAgentTimelineItems(restarted, agentId)).slice(-2)).toMatchObject([
       { type: "user_message", text: "C" },
       { type: "assistant_message", text: "continued outside Paseo" },
     ]);

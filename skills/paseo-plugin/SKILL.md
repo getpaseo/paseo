@@ -50,6 +50,7 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 | `addCommandCenterItem`                          | A global, workspace, or agent entry in the Command Center. Pass `action` to run a registered action.                         | Reference > Command Center items             | `local-plugin`, `shortcuts`         |
 | `addAction`, `addKeybinding`                    | A named action the user can run with a key, rebind in Settings > Shortcuts, and find in the Command Center                   | Reference > Actions and keyboard shortcuts   | `shortcuts`                         |
 | `addSlashCommand`                               | A `/name args` command that runs plugin code and sends nothing to the agent                                                  | Reference > Slash commands                   | `translations`                      |
+| `addMarkdownMatcher`                            | Pressable ticket IDs and other text in agent messages and Markdown, matched by a `RegExp`                                    | Reference > Markdown matchers                | `markdown-matcher`                  |
 | `addHeaderButton`                               | An action, menu, or popover in the workspace header                                                                          | Reference > Header buttons                   | `buttons`                           |
 | `addComposerPillItem`                           | Declarative pills above the composer of visible agent tabs, drawn with `ComposerPill`                                        | Reference > Composer pills                   |                                     |
 | `addComposerPill`                               | An imperative button above the composer of one agent, beside Tasks and Subagents                                             | Reference > Composer pills                   | `local-plugin`                      |
@@ -515,7 +516,7 @@ export default function contribute(client: PluginClientContext) {
 
 ## Add daemon-side behavior
 
-Define one Zod contract in `shared/`, handle it in `index.server.ts`, and call it from client code with `useRpc()`. `paseo plugin init` generates this RPC with the same files and export names:
+Define one Zod contract in `shared/`, handle it in `index.server.ts`, and call it from client code with `useRpc()`. `paseo plugin init` generates this RPC layout (without `permissions`; add `permissions` for Collaborators):
 
 ```ts
 // shared/greeting.ts
@@ -524,6 +525,7 @@ import { z } from "zod";
 
 export const greetingRpc = defineRpc({
   name: "greeting.create",
+  permissions: ["workspace.read"],
   input: z.object({ name: z.string() }),
   output: z.object({ message: z.string() }),
 });
@@ -577,6 +579,8 @@ export function GreetingScreen({ theme, layout }: PluginScreenProps) {
 
 The generated `index.client.tsx` registers `GreetingScreen` as a screen and adds a Greeting sidebar item that opens it. Keep it to try the RPC from the app.
 
+- Set `permissions` on every `defineRpc` and `defineSubscription` (for example `permissions: ["workspace.read"]` or `["workspace.write"]`). Omitting `permissions` defaults to `["daemon.manage"]` (Owner-only), so Collaborators see the plugin UI (`daemon.read`) but get denied on every RPC and subscription.
+- Inside RPC and subscription handlers, call `context.paseo` so calls run with the caller's live permissions and stamp their account. Reserve `server.paseo` (the Owner-level `plugin:<id>` service account) for background timers, webhooks, or explicitly privileged work.
 - Paseo validates the input and the output on both sides. A top-level `Uint8Array`, declared as `z.instanceof(Uint8Array)`, crosses as binary. A nested one fails validation.
 - For a stream of events, use `defineSubscription`, `server.handle`, and `useSubscription`. Return a cleanup function (synchronously or from an `async` handler) to release watchers or listeners when `signal` aborts; an `async` handler returning `undefined` closes the subscription on resolve, so async setup must return its cleanup function to stay open.
 - Keep credentials, file access, shell commands, and vendor calls in the server handler.

@@ -131,6 +131,7 @@ describe("evaluatePluginClientBundle", () => {
           plugin.onNotificationOpen(function handleOpen() {}),
           plugin.addSidebarView({ id: "view", title: "View", Component }),
           plugin.sidebarView.subscribe(function handleViewChange() {}),
+          plugin.addMarkdownMatcher({ id: "issue", pattern: /\\bENG-\\d+\\b/, onPress() {} }),
         ];
       `),
       {
@@ -167,6 +168,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
         plugin.sidebarViews,
+        plugin.markdownMatchers,
       ].every((items) => items.length === 1),
     ).toBe(true);
     expect(pillCount).toBe(1);
@@ -193,10 +195,77 @@ describe("evaluatePluginClientBundle", () => {
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
         plugin.sidebarViews,
+        plugin.markdownMatchers,
       ].every((items) => items.length === 0),
     ).toBe(true);
     expect(pillCount).toBe(0);
     Reflect.deleteProperty(globalThis, "__pluginRemovals");
+  });
+
+  const matcher = (fields: string) => bundle(`plugin.addMarkdownMatcher({ ${fields} });`);
+  const validPattern = `id: "issue", pattern: /\\bENG-\\d+\\b/, onPress() {}`;
+
+  it("compiles Markdown matchers and removes them on cleanup", async () => {
+    const plugin = evaluatePluginClientBundle(
+      "matchers",
+      matcher(`${validPattern}, style: { color: "statusWarning", underline: true }`),
+    );
+    expect(plugin.markdownMatchers).toMatchObject([
+      { id: "issue", style: { color: "statusWarning", underline: true } },
+    ]);
+    expect(plugin.markdownMatchers[0]?.pattern.matchesText("ENG-12")).toBe(true);
+    await plugin.cleanup();
+    expect(plugin.markdownMatchers).toEqual([]);
+  });
+
+  it.each(["", "null", `"issue"`])(
+    "says what addMarkdownMatcher takes when it is called with (%s)",
+    (contribution) => {
+      expect(() =>
+        evaluatePluginClientBundle(
+          "matchers",
+          bundle(`plugin.addMarkdownMatcher(${contribution});`),
+        ),
+      ).toThrow("addMarkdownMatcher takes { id, pattern, onPress }");
+    },
+  );
+
+  it.each([
+    [`id: "Issue", pattern: /ENG/, onPress() {}`, "Invalid Markdown matcher id: Issue"],
+    [`id: "issue", pattern: /ENG/`, 'Markdown matcher "issue" has no onPress'],
+    [
+      `id: "issue", pattern: "ENG", onPress() {}`,
+      'Markdown matcher "issue": pattern must be a RegExp',
+    ],
+    [`id: "issue", pattern: /ENG.*/, onPress() {}`, 'Markdown matcher "issue": '],
+    [`id: "issue", pattern: /\\d+-[A-Z]+/, onPress() {}`, 'Markdown matcher "issue": '],
+    [`${validPattern}, style: "bold"`, 'Markdown matcher "issue": style must be an object'],
+    [
+      `${validPattern}, style: { color: "#ff0000" }`,
+      'Markdown matcher "issue": style.color must be a theme color name',
+    ],
+    [
+      `${validPattern}, style: { backgroundColor: "toString" }`,
+      'Markdown matcher "issue": style.backgroundColor must be a theme color name',
+    ],
+    [
+      `${validPattern}, style: { underline: "yes" }`,
+      'Markdown matcher "issue": style.underline must be a boolean',
+    ],
+  ])("rejects the Markdown matcher { %s }", (fields, message) => {
+    expect(() => evaluatePluginClientBundle("matchers", matcher(fields))).toThrow(message);
+  });
+
+  it("rejects a duplicate Markdown matcher id", () => {
+    expect(() =>
+      evaluatePluginClientBundle(
+        "matchers",
+        bundle(`
+          plugin.addMarkdownMatcher({ ${validPattern} });
+          plugin.addMarkdownMatcher({ ${validPattern} });
+        `),
+      ),
+    ).toThrow("Duplicate Markdown matcher: issue");
   });
 
   it.each(["tool_call", "notification", "provider_switch"])(

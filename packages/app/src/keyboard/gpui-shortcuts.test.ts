@@ -150,8 +150,8 @@ describe("GPUI keyboard shortcuts", () => {
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("2", "Digit2", { metaKey: true }), "down");
 
     expect(shortcuts.ranIds()).toEqual([
-      "paseo/command-center.toggle",
-      "paseo/workspace.navigate.index",
+      "paseo.command-center.toggle",
+      "paseo.workspace.navigate.index",
     ]);
     shortcuts.dispose();
   });
@@ -174,8 +174,8 @@ describe("GPUI keyboard shortcuts", () => {
       }
 
       expect(shortcuts.ranIds()).toEqual([
-        "paseo/workspace.pane.close",
-        "paseo/workspace.pane.close",
+        "paseo.workspace.pane.close",
+        "paseo.workspace.pane.close",
       ]);
     } finally {
       shortcuts.dispose();
@@ -188,14 +188,23 @@ describe("GPUI keyboard shortcuts", () => {
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("k", "KeyK", { metaKey: true }), "down");
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("k", "KeyK", { ctrlKey: true }), "down");
 
-    expect(shortcuts.ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(shortcuts.ranIds()).toEqual(["paseo.command-center.toggle"]);
     shortcuts.dispose();
   });
 
   it("hands a focused terminal view the Cmd shortcuts on macOS", () => {
     const { names, afterDetach } = terminalViewClaims(true);
 
-    expect(names).toEqual(expect.arrayContaining(["Meta+KeyK", "Meta+KeyW", "Meta+Digit1"]));
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "Meta+KeyJ",
+        "Meta+KeyK",
+        "Meta+KeyW",
+        "Meta+Digit1",
+        "Ctrl+Backquote",
+        "Ctrl+Shift+Backquote",
+      ]),
+    );
     expect(names).not.toContain("Meta+KeyC");
     expect(names).not.toContain("Meta+KeyV");
     expect(afterDetach).toEqual([]);
@@ -204,8 +213,10 @@ describe("GPUI keyboard shortcuts", () => {
   it("leaves a focused terminal view its Ctrl keys on Linux and Windows", () => {
     const { names } = terminalViewClaims(false);
 
-    expect(names).toEqual(expect.arrayContaining(["Ctrl+Backquote", "Alt+Digit1"]));
-    for (const terminalKey of ["Ctrl+KeyC", "Ctrl+KeyK", "Ctrl+KeyW"]) {
+    expect(names).toEqual(
+      expect.arrayContaining(["Ctrl+Backquote", "Ctrl+Shift+Backquote", "Alt+Digit1"]),
+    );
+    for (const terminalKey of ["Ctrl+KeyC", "Ctrl+KeyJ", "Ctrl+KeyK", "Ctrl+KeyW"]) {
       expect(names).not.toContain(terminalKey);
     }
   });
@@ -228,22 +239,39 @@ describe("GPUI keyboard shortcuts", () => {
     expect(view.names()).toContain("Ctrl+KeyJ");
     expect(view.names()).not.toContain("Ctrl+KeyK");
     gpuiHardware.forwardGpuiKeyEvent(gpuiKey("j", "KeyJ", { ctrlKey: true }), "down");
-    expect(shortcuts.ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(shortcuts.ranIds()).toEqual(["paseo.command-center.toggle"]);
+  });
+
+  it("stops claiming the silent terminal Backquote aliases when New terminal is overridden", () => {
+    const releaseTerminal = focusSurfaces.declare("terminal");
+    onTestFinished(releaseTerminal);
+    const shortcuts = attachGpuiShortcuts(false);
+    onTestFinished(shortcuts.dispose);
+    const view = watchClaims();
+    onTestFinished(view.unsubscribe);
+
+    expect(view.names()).toEqual(
+      expect.arrayContaining(["Ctrl+Backquote", "Ctrl+Shift+Backquote"]),
+    );
+
+    shortcuts.rebind({ "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+Alt+Y" });
+    expect(view.names()).not.toContain("Ctrl+Backquote");
+    expect(view.names()).not.toContain("Ctrl+Shift+Backquote");
   });
 
   it("claims a scoped shortcut for a subscribed view only while its scope is visible", () => {
     const shortcuts = attachGpuiShortcuts(false);
     onTestFinished(shortcuts.dispose);
-    shortcuts.bindInScope("inbox/list", "Alt+J");
+    shortcuts.bindInScope("inbox.list", "Alt+J");
     const view = watchClaims();
     onTestFinished(view.unsubscribe);
     expect(view.names()).not.toContain("Alt+KeyJ");
 
-    const list = shortcuts.scopes.activate("inbox/list");
+    const list = shortcuts.scopes.activate("inbox.list");
     onTestFinished(list.release);
     expect(view.names()).toContain("Alt+KeyJ");
 
-    const dialog = shortcuts.scopes.activate("inbox/dialog", { covers: true });
+    const dialog = shortcuts.scopes.activate("inbox.dialog", { covers: true });
     onTestFinished(dialog.release);
     expect(view.names()).not.toContain("Alt+KeyJ");
 

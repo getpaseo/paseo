@@ -10,7 +10,11 @@ import { RetainedPanel } from "@/components/retained-panel";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { WindowLayoutProvider, WindowLayoutSurface } from "@/window-layout";
 import type { AutocompleteOption, AutocompleteStatus } from "./autocomplete";
-import { AutocompletePopover } from "./autocomplete-popover";
+import {
+  AutocompleteAnchor,
+  AutocompletePopover,
+  AutocompletePopoverOverlay,
+} from "./autocomplete-popover";
 import { FloatingPanelPortalHost } from "./floating-panel-portal";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
@@ -638,10 +642,6 @@ it("keeps its top below the status bar when it portals out of a wide layout surf
   );
 });
 
-/**
- * React keeps one view for the row while a search goes from loading to its outcome. On Android a
- * testID that comes and goes on it creates and deletes the native view behind it, which can crash.
- */
 it("names the status row in every status", async () => {
   const statuses: AutocompleteStatus[] = [
     { kind: "loading", message: "Searching" },
@@ -653,4 +653,54 @@ it("names the status row in every status", async () => {
     await waitForPopover();
     expect(rectOf(`composer-autocomplete-${status.kind}`)).not.toBeNull();
   }
+});
+
+function DeferredOverlayScreen({
+  mountOverlay,
+  visible,
+  inputHeight = 120,
+}: {
+  mountOverlay: boolean;
+  visible: boolean;
+  inputHeight?: number;
+}): ReactNode {
+  return (
+    <Providers>
+      <RetainedPanel active>
+        <View style={SCREEN_STYLE}>
+          <View style={composerStyle(358)}>
+            <AutocompleteAnchor>
+              <View testID="composer-input" style={inputStyle(inputHeight)} />
+              {mountOverlay ? (
+                <AutocompletePopoverOverlay
+                  visible={visible}
+                  options={OPTIONS}
+                  selectedIndex={OPTIONS.length - 1}
+                  onSelect={ignoreSelection}
+                />
+              ) : null}
+            </AutocompleteAnchor>
+          </View>
+          <FloatingPanelPortalHost />
+        </View>
+      </RetainedPanel>
+    </Providers>
+  );
+}
+
+it("anchors and tracks layout when AutocompletePopoverOverlay mounts lazily inside AutocompleteAnchor", async () => {
+  render(<DeferredOverlayScreen mountOverlay={false} visible={false} />);
+  const inputNode = document.querySelector('[data-testid="composer-input"]');
+  expect(inputNode).not.toBeNull();
+  expect(rectOf("composer-autocomplete-popover")).toBeNull();
+
+  render(<DeferredOverlayScreen mountOverlay visible />);
+  await waitForPopover();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  expect(document.querySelector('[data-testid="composer-input"]')).toBe(inputNode);
+  expect(placementAgainstComposer()).toEqual({ gap: OFFSET_FROM_ANCHOR, x: 0, width: 0 });
+
+  await changeAndPaint(<DeferredOverlayScreen mountOverlay visible inputHeight={160} />);
+  expect(placementAgainstComposer()).toEqual({ gap: OFFSET_FROM_ANCHOR, x: 0, width: 0 });
 });

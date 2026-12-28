@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { buildCreateAgentPreferences, buildSeededHost, TEST_HOST_LABEL } from "./daemon-registry";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
@@ -215,7 +215,7 @@ export async function selectHostConnectionType(
   page: Page,
   type: "direct" | "relay",
 ): Promise<void> {
-  const label = type === "direct" ? "Direct connection" : "Paste pairing link";
+  const label = type === "direct" ? "Direct connection" : "Paste invite link";
   await page.getByRole("button", { name: label }).click();
 }
 
@@ -466,7 +466,7 @@ export async function openCompactSettingsHost(page: Page): Promise<void> {
 
 export async function expectAddHostMethodOptions(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Direct connection" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Paste pairing link" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Paste invite link" })).toBeVisible();
 }
 
 export async function fillDirectHostUri(page: Page, uri: string): Promise<void> {
@@ -648,17 +648,25 @@ export async function expectHostProvidersCard(page: Page, serverId: string): Pro
 /** Where Add provider is pressed: the page's header, or the row under the list. Setup has only the row. */
 export type AddProviderEntry = "header" | "list";
 
-export type ProviderKind = "From the registry" | "Duplicate one of your providers";
+export type ProviderKind =
+  | "From the registry"
+  | "Duplicate one of your providers"
+  | "Custom command";
 
 const ADD_PROVIDER_ENTRY_TEST_ID: Record<AddProviderEntry, string> = {
   header: "provider-list-add",
   list: "provider-list-add-row",
 };
 
+/** The Add provider control on screen. */
+export function addProviderEntry(page: Page, entry: AddProviderEntry): Locator {
+  // The list screen stays mounted under an open provider, so only one of the two is on screen.
+  return page.getByTestId(ADD_PROVIDER_ENTRY_TEST_ID[entry]).filter({ visible: true });
+}
+
 /** Presses Add provider, which first asks what to add. */
 export async function openAddProvider(page: Page, entry: AddProviderEntry): Promise<void> {
-  // The list screen stays mounted under an open provider, so only one of the two is on screen.
-  await page.getByTestId(ADD_PROVIDER_ENTRY_TEST_ID[entry]).filter({ visible: true }).click();
+  await addProviderEntry(page, entry).click();
   await expect(page.getByRole("button", { name: "From the registry", exact: true })).toBeVisible();
 }
 

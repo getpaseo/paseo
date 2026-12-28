@@ -598,6 +598,10 @@ jobs:
       - name: Build app dependencies
         run: npm run build:app-deps
 
+      # source.boost.test.ts runs the link patterns through the GPUI regex code and skips without these.
+      - name: Install Boost headers
+        run: sudo apt-get update && sudo apt-get install -y libboost-dev
+
       - name: Run app unit tests
         run: npm run test --workspace=@getpaseo/app
 

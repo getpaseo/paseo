@@ -1,5 +1,9 @@
 import type { AccessAccountsSnapshot } from "@getpaseo/client";
-import type { AccessAccountEntry, AccessInvitationSummary } from "@getpaseo/protocol/access";
+import type {
+  AccessAccountEntry,
+  AccessCredentialSummary,
+  AccessInvitationSummary,
+} from "@getpaseo/protocol/access";
 
 /**
  * What became of one shared invite, read from the accounts directory. The host only lists the
@@ -9,7 +13,8 @@ import type { AccessAccountEntry, AccessInvitationSummary } from "@getpaseo/prot
 export type InviteProgress =
   /** `accountsWhilePending` is null until a directory has listed the invite. */
   | { ending: null; accountsWhilePending: readonly AccessAccountEntry[] | null }
-  | { ending: InviteEnding };
+  | { ending: "joined"; deviceLabel: string | null }
+  | { ending: "expired" | "inactive" };
 
 /** `inactive` is a link that stopped working before its time without anyone joining through it. */
 export type InviteEnding = "joined" | "expired" | "inactive";
@@ -35,15 +40,19 @@ export function followInvite(
   // Only a directory that listed the invite can be compared with: an earlier answer never held it.
   const before = progress.accountsWhilePending;
   if (before === null) return progress;
-  if (gainedDevice(invitation, before, directory.accounts)) return { ending: "joined" };
+  const added = findAddedDevice(invitation, before, directory.accounts);
+  if (added) {
+    const label = added.label.trim();
+    return { ending: "joined", deviceLabel: label.length > 0 ? label : null };
+  }
   return { ending: expired ? "expired" : "inactive" };
 }
 
-function gainedDevice(
+function findAddedDevice(
   invitation: AccessInvitationSummary,
   before: readonly AccessAccountEntry[],
   after: readonly AccessAccountEntry[],
-): boolean {
+): AccessCredentialSummary | null {
   const knownAccounts = new Set(before.map((account) => account.id));
   const knownDevices = new Set(
     before.flatMap((account) => account.credentials ?? []).map((credential) => credential.id),
@@ -54,7 +63,10 @@ function gainedDevice(
     invitation.targetAccountId === null
       ? !knownAccounts.has(account.id) && account.label === invitation.targetLabel
       : account.id === invitation.targetAccountId;
-  return after
-    .filter(isInvitee)
-    .some((account) => account.credentials?.some((credential) => !knownDevices.has(credential.id)));
+  for (const account of after) {
+    if (!isInvitee(account)) continue;
+    const added = account.credentials?.find((credential) => !knownDevices.has(credential.id));
+    if (added) return added;
+  }
+  return null;
 }

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { SettingsRowHeader, type SettingsRowHintStatus } from "./row-header";
 import type { SettingsRowHeaderMenu } from "./row-header-menu";
 
-interface SettingsDetailRowProps {
+export interface SettingsDetailRowProps {
   label: string;
   /** An icon before the label, such as the thing the row opens. */
   leading?: ReactNode;
@@ -19,8 +19,6 @@ interface SettingsDetailRowProps {
   onPress: () => void;
   /** A row that cannot be opened keeps its summary and drops the chevron. */
   disabled?: boolean;
-  /** The detail is open beside the list the row is in. */
-  selected?: boolean;
   /** Opens a page outside the app; an outward arrow replaces the chevron. */
   external?: boolean;
   /** A control acting on the row's subject in place, such as a switch, before the chevron. */

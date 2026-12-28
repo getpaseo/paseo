@@ -23,6 +23,7 @@ import {
 } from "@getpaseo/highlight/themes";
 import { darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
+import { resolveHostImageContext } from "./renderer";
 import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
 import { normalizeMarkdownHtml } from "./html";
 
@@ -1562,6 +1563,105 @@ it("makes the web Markdown container selectable in Safari as well as unprefixed 
     userSelect: "text",
     WebkitUserSelect: "text",
   });
+});
+
+it("caches static markdown styles per theme and variant options", () => {
+  const darkRegular1 = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkRegular2 = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkCompact = createMarkdownStyles(darkTheme, {
+    compact: true,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkCompactMuted = createMarkdownStyles(darkTheme, {
+    compact: true,
+    muted: true,
+    blockGap: 16,
+  });
+  const darkTightGap = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 12,
+  });
+  const lightRegular = createMarkdownStyles(lightTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const clonedDark = createMarkdownStyles({ ...darkTheme }, { compact: false, blockGap: 16 });
+
+  expect(darkRegular2).toBe(darkRegular1);
+  expect(darkRegular2.markdownStyle).toBe(darkRegular1.markdownStyle);
+  expect(darkCompact).not.toBe(darkRegular1);
+  expect(darkCompactMuted).not.toBe(darkCompact);
+  expect(darkTightGap).not.toBe(darkRegular1);
+  expect(lightRegular).not.toBe(darkRegular1);
+  expect(clonedDark).not.toBe(darkRegular1);
+});
+
+it("resolves host workspaceRoot consistently for omitted, explicit undefined, and cross-host image contexts", () => {
+  const envClient = {
+    readFileConditional: async () => ({
+      status: "not_modified" as const,
+      kind: "image" as const,
+      path: "shot.png",
+      mime: "image/png",
+      size: 0,
+      modifiedAt: "2026-12-27T00:00:00.000Z",
+    }),
+  };
+  const environment = {
+    serverId: "srv_a",
+    workspaceRoot: "/repo-a",
+    workspace: undefined,
+    client: envClient as never,
+    onOpenWorkspaceFile: undefined,
+  };
+
+  // Omitted workspaceRoot inherits environment.workspaceRoot
+  const omitted = resolveHostImageContext("host", {}, environment);
+  expect(omitted.workspaceRoot).toBe("/repo-a");
+  expect(omitted.serverId).toBe("srv_a");
+  expect(omitted.client).toBeDefined();
+
+  // Explicit workspaceRoot: undefined also inherits environment.workspaceRoot (does not wipe fallback)
+  const explicitUndefined = resolveHostImageContext(
+    "host",
+    { serverId: "srv_a", workspaceRoot: undefined },
+    environment,
+  );
+  expect(explicitUndefined.workspaceRoot).toBe("/repo-a");
+  expect(explicitUndefined.serverId).toBe("srv_a");
+  expect(explicitUndefined.client).toBeDefined();
+
+  // Different host never inherits environment.workspaceRoot or environment.client
+  const crossHost = resolveHostImageContext(
+    "host",
+    { serverId: "srv_b", workspaceRoot: undefined },
+    environment,
+  );
+  expect(crossHost.workspaceRoot).toBeUndefined();
+  expect(crossHost.serverId).toBe("srv_b");
+  expect(crossHost.client).toBeUndefined();
+
+  // Explicit workspaceRoot override wins
+  const overridden = resolveHostImageContext(
+    "host",
+    { serverId: "srv_a", workspaceRoot: "/repo-override" },
+    environment,
+  );
+  expect(overridden.workspaceRoot).toBe("/repo-override");
+
+  // https-only strips host context
+  expect(resolveHostImageContext("https", { workspaceRoot: "/repo-a" }, environment)).toEqual({});
 });
 
 it.each([false, true])(

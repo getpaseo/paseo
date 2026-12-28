@@ -18,7 +18,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type { HelloRejectedAction } from "@getpaseo/protocol/access";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
+import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
   intersectPermissions,
@@ -36,10 +36,13 @@ import {
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AccessError, type AccessDenialRequirement } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
+import { loginStandingOf } from "./login-standing.js";
 import {
   AccessStore,
   resolveNextAccessPolicy,
+  type EnrollCallerDeviceInput,
   type ResolvedAccountRecord,
+  type ReplacedCredential,
   type ResolvedDeviceCredential,
   toPublicAccountEntry,
 } from "./internal/store.js";
@@ -47,6 +50,7 @@ import {
 // Only what code outside access/ needs. Everything else stays behind AccessService.
 export { AccessError, accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
 export type { AccessDenialRequirement, ResolvedAccountRecord };
+export { loginStandingOf, loginSurvivesPasswordChange } from "./login-standing.js";
 
 export const DEFAULT_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_INVITATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -83,8 +87,14 @@ export interface AccessAdmission {
   provenDevice?: ProvenDeviceIdentity;
 }
 
+/** An admission a saved sign-in gives: it always names the account and the sign-in. */
+interface SignInAdmission extends AccessAdmission {
+  accountId: string;
+  credentialId: string;
+}
+
 export type AccessHttpAdmissionResult =
-  | { ok: true; accountId: "owner" }
+  | { ok: true; accountId: "owner"; authMethod: "unprotected" | "header_bearer" }
   | { ok: false; status: 401 | 429; throttled: boolean };
 
 export type AccessHelloResolution =
@@ -140,6 +150,8 @@ export interface AccessHelloEvidence<Admission = AccessAdmission> {
   /** Carries the host password sent in the hello, the device key and the invitation. */
   hello: WSHelloMessage;
   transport?: "direct" | "relay";
+  /** Caller source key for password attempt backoff isolation. */
+  sourceKey?: string;
   /** The host password sent as a direct connection opened. */
   passwordOnOpen?: string;
   /** How the socket was admitted when it opened: over local IPC, or by the host itself. */
@@ -190,6 +202,9 @@ interface AccountRevocation {
 /** How a caller reached the daemon: local IPC, TCP, relay, or a plugin service socket. */
 export type AccessTransport = "local_ipc" | "direct" | "relay" | "plugin";
 
+/** The route a device uses to reach the host when deciding whether an invite is mandatory. */
+export type AccessRoute = "local" | "direct" | "relay";
+
 export type AccessSessionEvictTarget =
   | { kind: "account"; accountId: string }
   | { kind: "session"; sessionId: string };
@@ -202,6 +217,8 @@ export interface AccessCallerContext {
   transport?: AccessTransport;
   /** The caller's live session, so policy changes can leave it connected. */
   sessionId?: string;
+  /** The saved sign-in that session stands on, when it has one. */
+  credentialId?: string | null;
 }
 
 /** Who is making a change, for code that records one rather than checking permission to. */
@@ -286,12 +303,13 @@ export class AccessService {
   private readonly avatars: AccountAvatarStore;
   private readonly serverId: string;
   private readonly daemonPublicKeyB64: string;
-  private readonly passwordStore: DaemonPasswordStore | undefined;
+  /** The daemon's single password store, shared with WebSocket and HTTP callers. */
+  readonly passwordStore: DaemonPasswordStore;
   private readonly randomBytes: (size: number) => Buffer;
   private readonly logger: Logger | undefined;
   private readonly listeners = new Set<(event: AccessChangeEvent) => void>();
   // What the database holds. Read on every HTTP request, so it lives in memory; `applyPolicy` is
-  // the only writer. Callers want `getPolicy()`, which also accounts for a daemon password.
+  // the only writer.
   private policy: AccessPolicy;
 
   constructor(options: AccessServiceOptions) {
@@ -301,10 +319,9 @@ export class AccessService {
     this.avatars = new AccountAvatarStore(options.paseoHome);
     this.serverId = options.serverId;
     this.daemonPublicKeyB64 = options.daemonPublicKeyB64;
-    this.passwordStore = options.passwordStore;
+    this.passwordStore = options.passwordStore ?? new DaemonPasswordStore();
     this.logger = options.logger;
     this.policy = this.store.getPolicy();
-    this.recordPasswordLogin();
   }
 
   subscribe(listener: (event: AccessChangeEvent) => void): () => void {
@@ -312,6 +329,13 @@ export class AccessService {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /** Ends the connections of a sign-in whose key an enrollment moved to another account. */
+  private emitReplacedSignIn(replaced: ReplacedCredential | null): void {
+    if (replaced) {
+      this.emit({ kind: "credential_revoked", ...replaced });
+    }
   }
 
   // Listeners react to changes that already committed; one failing must not undo the RPC
@@ -326,21 +350,67 @@ export class AccessService {
     }
   }
 
-  /** A daemon password is an owner login under access control, so having one turns it on. */
+  /**
+   * Access control as stored. A host password is a separate way in, as Owner: it never changes this.
+   */
   getPolicy(): AccessPolicy {
-    if (this.passwordStore?.getPasswordHash()) {
-      return { ...this.policy, mode: "protected", relayRequiresAuth: true };
-    }
     return this.policy;
   }
 
-  isProtected(): boolean {
-    return this.getPolicy().mode === "protected";
+  /**
+   * Single source of truth for whether a device that brings nothing must hold an invite on `route`.
+   * The local route never requires an invite; access control mandates invites on every non-local
+   * route; invite-only relay mandates invites on the relay route alone.
+   */
+  isInviteMandatoryOn(
+    route: AccessRoute,
+    policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth"> = this.getPolicy(),
+  ): boolean {
+    if (route === "local") return false;
+    if (policy.mode === "protected") return true;
+    if (route === "relay") return policy.relayRequiresAuth;
+    return false;
+  }
+
+  /** Whether any non-local route requires an invite when no host password is set. */
+  isInviteMandatoryOnAnyRoute(
+    policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth"> = this.getPolicy(),
+  ): boolean {
+    return this.isInviteMandatoryOn("direct", policy) || this.isInviteMandatoryOn("relay", policy);
+  }
+
+  /**
+   * Whether the host still lets in a login like this one, for code that acts for a login after its
+   * connection is gone. A login with something of its own is `refreshAdmission`'s to judge.
+   * `passwordEpoch` is the host password it signed in with.
+   */
+  stillAcceptsLogin(login: {
+    authMethod: AccessAuthMethod;
+    credentialId: string | null;
+    route: AccessRoute;
+    passwordEpoch: string | null;
+  }): boolean {
+    const standing = loginStandingOf(login);
+    if (standing === "protected") return true;
+    const currentEpoch = this.passwordStore.getEpoch();
+    if (currentEpoch !== null) {
+      return standing === "password" && login.passwordEpoch === currentEpoch;
+    }
+    return login.passwordEpoch === null && !this.isInviteMandatoryOn(login.route);
+  }
+
+  /** Whether everyone who can reach this host is the Owner, and always has been. */
+  isOpenToOwnerAlone(): boolean {
+    return (
+      !this.hasHostPassword() &&
+      !this.isInviteMandatoryOnAnyRoute() &&
+      !this.store.hasEverHadCollaborator()
+    );
   }
 
   /** The credential kinds a client may retry with after a hello rejection. */
   acceptedAuthMethods(rejectionReason: string): string[] {
-    const passwordConfigured = Boolean(this.passwordStore?.getPasswordHash());
+    const passwordConfigured = this.hasHostPassword();
     switch (rejectionReason) {
       case "password_required":
       case "incorrect_password":
@@ -417,7 +487,7 @@ export class AccessService {
       return {
         kind: "rejected",
         reason: "credential_revoked",
-        message: "Credential revoked",
+        message: "Device signed out",
         authMethod: input.authMethod,
       };
     }
@@ -504,7 +574,7 @@ export class AccessService {
   private buildDeviceAdmission(
     signIn: Pick<ResolvedDeviceCredential, "account" | "credential">,
     provenDevice: ProvenDeviceIdentity,
-  ): AccessAdmission {
+  ): SignInAdmission {
     return {
       principalId: signIn.account.id,
       accountId: signIn.account.id,
@@ -527,24 +597,26 @@ export class AccessService {
   async admitHttpRequest(input: {
     localIpc: boolean;
     bearerToken: string | null;
+    sourceKey?: string;
   }): Promise<AccessHttpAdmissionResult> {
     if (input.localIpc) {
-      return { ok: true, accountId: "owner" };
+      return { ok: true, accountId: "owner", authMethod: "unprotected" };
     }
 
-    const passwordStore = this.passwordStore;
-    const passwordHash = passwordStore?.getPasswordHash();
-    if (!passwordHash || !passwordStore) {
-      if (this.policy.mode === "protected") {
+    const passwordHash = this.passwordStore.getPasswordHash();
+    if (!passwordHash) {
+      if (this.isInviteMandatoryOn("direct")) {
         return { ok: false, status: 401, throttled: false };
       }
-      return { ok: true, accountId: "owner" };
+      return { ok: true, accountId: "owner", authMethod: "unprotected" };
     }
 
     if (input.bearerToken === null) {
       return { ok: false, status: 401, throttled: false };
     }
-    const verification = await passwordStore.verify(input.bearerToken);
+    const verification = await this.passwordStore.verify(input.bearerToken, {
+      sourceKey: input.sourceKey,
+    });
     if (!verification.ok) {
       return {
         ok: false,
@@ -552,24 +624,26 @@ export class AccessService {
         throttled: verification.throttled,
       };
     }
-    return { ok: true, accountId: "owner" };
+    return { ok: true, accountId: "owner", authMethod: "header_bearer" };
   }
 
   async admitAgentMcpBearer(input: {
     localIpc: boolean;
     bearerToken: string | null;
     hasAuthorizationHeader: boolean;
+    sourceKey?: string;
   }): Promise<AgentMcpBearerAdmission> {
     if (input.bearerToken === null) {
       return input.localIpc && !input.hasAuthorizationHeader
         ? { ok: true }
         : { ok: false, throttled: false };
     }
-    const passwordStore = this.passwordStore;
-    if (!passwordStore || !passwordStore.getPasswordHash()) {
+    if (!this.passwordStore.getPasswordHash()) {
       return { ok: false, throttled: false };
     }
-    const verification = await passwordStore.verify(input.bearerToken);
+    const verification = await this.passwordStore.verify(input.bearerToken, {
+      sourceKey: input.sourceKey,
+    });
     if (verification.ok) {
       return { ok: true };
     }
@@ -613,7 +687,7 @@ export class AccessService {
     if (hello.invite !== undefined) return this.redeemInvite(evidence, hello.invite);
 
     const signIn = provenDevice ? this.findSignIn(provenDevice) : null;
-    if (signIn?.kind === "admitted") return signIn;
+    if (signIn) return { kind: "admitted", admission: signIn };
 
     if (this.hasHostPassword() && sentPassword) {
       const password = asked.password ?? (await this.judgeHostPassword(evidence));
@@ -623,20 +697,19 @@ export class AccessService {
         provenDevice,
       });
     }
-    if (signIn) return signIn;
     if (this.hasHostPassword()) {
       return {
         kind: "rejected",
         reason: "password_required",
-        message: "Daemon password required",
+        message: "Host password required",
         authMethod: "password",
       };
     }
-    if (this.requiresSignIn(evidence.transport)) {
+    if (this.isInviteMandatoryOn(evidence.transport ?? "direct")) {
       return {
         kind: "rejected",
         reason: "auth_required",
-        message: "Daemon requires authentication",
+        message: "Invite required",
         authMethod: provenDevice ? "device_key" : "unprotected",
       };
     }
@@ -673,7 +746,7 @@ export class AccessService {
     }
     const answer = await signInPlugins.authenticate({
       requireMatch: ownCredential,
-      withholdPasswordOnOpen: this.hasHostPassword() || this.requiresSignIn("direct"),
+      withholdPasswordOnOpen: this.hasHostPassword() || this.isInviteMandatoryOn("direct"),
     });
     return answer.kind === "abstain" ? { password } : { answer };
   }
@@ -686,6 +759,7 @@ export class AccessService {
     hello,
     passwordOnOpen,
     proof,
+    sourceKey,
   }: AccessHelloEvidence<unknown>): Promise<HostPasswordVerdict> {
     const onOpen = { sentIn: "upgrade" as const, password: passwordOnOpen };
     const inHello = {
@@ -699,43 +773,20 @@ export class AccessService {
       if (password === undefined) continue;
       // The store accepts anything once it holds no password, which can happen between two checks.
       if (!this.hasHostPassword()) return { kind: "wrong" };
-      const verification = await this.passwordStore?.verify(password);
-      if (verification?.ok) return { kind: "correct", sentIn };
-      if (verification?.throttled) return { kind: "throttled" };
+      const verification = await this.passwordStore.verify(password, { sourceKey });
+      if (verification.ok) return { kind: "correct", sentIn };
+      if (verification.throttled) return { kind: "throttled" };
     }
     return { kind: "wrong" };
   }
 
   private hasHostPassword(): boolean {
-    return Boolean(this.passwordStore?.getPasswordHash());
+    return Boolean(this.passwordStore.getPasswordHash());
   }
 
-  private requiresSignIn(transport: "direct" | "relay" = "direct"): boolean {
-    const policy = this.getPolicy();
-    return policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
-  }
-
-  /** The sign-in stored for a device key, admitted or refused because it was removed. */
-  private findSignIn(provenDevice: ProvenDeviceIdentity): AccessHelloResolution | null {
+  private findSignIn(provenDevice: ProvenDeviceIdentity): SignInAdmission | null {
     const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64);
-    if (!signIn) return null;
-    if (signIn.account.revokedAt !== null) {
-      return {
-        kind: "rejected",
-        reason: "account_revoked",
-        message: "Account has been revoked",
-        authMethod: "device_key",
-      };
-    }
-    if (signIn.credential.revokedAt !== null) {
-      return {
-        kind: "rejected",
-        reason: "credential_revoked",
-        message: "Device credential has been revoked",
-        authMethod: "device_key",
-      };
-    }
-    return { kind: "admitted", admission: this.buildDeviceAdmission(signIn, provenDevice) };
+    return signIn ? this.buildDeviceAdmission(signIn, provenDevice) : null;
   }
 
   private challengeDevice(
@@ -746,7 +797,7 @@ export class AccessService {
       return {
         kind: "rejected",
         reason: "invalid_credential",
-        message: "device_auth capability is required when sending device credentials",
+        message: "device_auth capability is required to sign in this device",
       };
     }
     if (!isValidEd25519PublicKeyB64(device.publicKeyB64)) {
@@ -779,7 +830,7 @@ export class AccessService {
       return {
         kind: "rejected",
         reason: "invalid_invite",
-        message: "Device authentication is required to redeem an invitation",
+        message: "Device verification is required to redeem an invite",
         authMethod: "invite",
       };
     }
@@ -812,6 +863,7 @@ export class AccessService {
         authMethod: "invite",
       };
     }
+    this.emitReplacedSignIn(redemption.replaced);
     if (redemption.createdAccount) {
       this.emit({ kind: "account_created", accountId: redemption.account.id });
     }
@@ -862,9 +914,7 @@ export class AccessService {
       label: device.label,
       clientType: device.clientType,
     });
-    if (enrolled.replaced) {
-      this.emit({ kind: "credential_revoked", ...enrolled.replaced });
-    }
+    this.emitReplacedSignIn(enrolled.replaced);
     this.emit({ kind: "accounts_changed" });
     return enrolled.credential;
   }
@@ -926,42 +976,49 @@ export class AccessService {
   }
 
   /**
-   * Call after a daemon password is set. Writes down that access control is on, so removing the
-   * password later leaves it on, and enrolls the caller's device in the same write.
-   *
-   * A `PASEO_PASSWORD` is never written down: unsetting it brings back what was stored. Returns
-   * null when there was nothing to record. Announces no policy change: setting a password drops
-   * sessions itself, and that one pass covers what the change would.
-   */
-  recordPasswordLogin(caller?: AccessCallerIdentity): AccessPolicyChange | null {
-    const password = this.passwordStore?.getStatus();
-    if (!password?.configured || password.managedByEnv || this.policy.mode === "protected") {
-      return null;
-    }
-    return this.applyPolicy(caller, { mode: "protected" });
-  }
-
-  /**
    * Call before a daemon password is removed, for a caller the password alone let in. Where an
    * invitation is mandatory on any route, that caller needs a saved sign-in from then on: this
-   * stores one for the device key it proved. Without a proven key it is `locked_out`.
+   * stores one for the device key it proved through the same non-reassigning enrollment rule as
+   * policy changes. Without a proven key, or if the key is already registered to another account,
+   * it returns `locked_out`.
    */
   prepareForPasswordRemoval(caller: AccessCallerIdentity): AccessPasswordRemoval {
-    // The stored policy. `getPolicy` also counts the password that is going away.
-    if (this.policy.mode !== "protected" && !this.policy.relayRequiresAuth) {
+    if (!this.isInviteMandatoryOnAnyRoute() || caller.transport === "local_ipc") {
       return { kind: "no_sign_in_needed" };
     }
-    const { provenDevice } = caller;
-    if (!provenDevice) {
+    const enrollment = this.callerDeviceEnrollment(caller);
+    if (!enrollment) {
       return { kind: "locked_out" };
     }
-    const signIn = this.findSignIn(provenDevice);
-    if (signIn?.kind === "admitted" && signIn.admission.credentialId) {
-      // A key that has since joined another account is not this caller's way back in.
-      if (signIn.admission.accountId !== caller.accountId) return { kind: "locked_out" };
-      return { kind: "signed_in", credentialId: signIn.admission.credentialId, stored: false };
+    try {
+      const { credential, created, replaced } = this.store.enrollCallerDevice(enrollment);
+      this.emitReplacedSignIn(replaced);
+      if (created) {
+        this.emit({ kind: "accounts_changed" });
+      }
+      return { kind: "signed_in", credentialId: credential.id, stored: created };
+    } catch (error) {
+      if (error instanceof AccessError && error.code === "device_key_conflict") {
+        return { kind: "locked_out" };
+      }
+      throw error;
     }
-    return { kind: "signed_in", credentialId: this.saveOwnerSignIn(provenDevice).id, stored: true };
+  }
+
+  private callerDeviceEnrollment(
+    caller: AccessCallerIdentity | undefined,
+  ): EnrollCallerDeviceInput | null {
+    if (!caller || caller.transport === "local_ipc" || !caller.provenDevice || !caller.accountId) {
+      return null;
+    }
+    return {
+      accountId: caller.accountId,
+      alg: caller.provenDevice.alg,
+      publicKeyB64: caller.provenDevice.publicKeyB64,
+      label: caller.provenDevice.label,
+      clientType: caller.provenDevice.clientType,
+      onSavedSignIn: Boolean(caller.credentialId),
+    };
   }
 
   private applyPolicy(
@@ -969,21 +1026,16 @@ export class AccessService {
     input: { mode?: AccessMode; relayRequiresAuth?: boolean },
   ): AccessPolicyChange {
     const previousPolicy = this.getPolicy();
+    const enrollCallerDevice = this.enrollsCallerDevice(input)
+      ? (this.callerDeviceEnrollment(caller) ?? undefined)
+      : undefined;
     const result = this.store.setPolicy({
       mode: input.mode,
       relayRequiresAuth: input.relayRequiresAuth,
-      enrollCallerDevice:
-        caller?.provenDevice && caller.accountId && this.enrollsCallerDevice(input)
-          ? {
-              accountId: caller.accountId,
-              alg: caller.provenDevice.alg,
-              publicKeyB64: caller.provenDevice.publicKeyB64,
-              label: caller.provenDevice.label,
-              clientType: caller.provenDevice.clientType,
-            }
-          : undefined,
+      enrollCallerDevice,
     });
     this.policy = result.policy;
+    this.emitReplacedSignIn(result.replaced);
     const change: AccessPolicyChange = {
       previousPolicy,
       policy: this.getPolicy(),
@@ -1324,7 +1376,7 @@ export class AccessService {
       if (!input.targetAccountId) {
         throw new AccessError(
           "invalid_input",
-          "targetAccountId is required for existing_account invitations",
+          "targetAccountId is required for existing_account invites",
         );
       }
       const targetAccount = this.store.getAccount(input.targetAccountId);
@@ -1340,7 +1392,7 @@ export class AccessService {
       if (!input.targetPermissions || input.targetPermissions.length === 0) {
         throw new AccessError(
           "invalid_input",
-          "targetPermissions is required for new_account invitations",
+          "targetPermissions is required for new_account invites",
         );
       }
       this.enforcePermissionCeiling(caller.permissions, input.targetPermissions);
@@ -1416,17 +1468,8 @@ export class AccessService {
     }
   }
 
-  // Changes that would contradict a password, or undo the one-way relay latch.
-  private requireAllowedChange(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): void {
-    const password = this.passwordStore?.getStatus();
-    if (input.mode === "open" && password?.configured) {
-      throw new AccessError(
-        "invalid_input",
-        password.managedByEnv
-          ? "Access control cannot be disabled while PASEO_PASSWORD is set"
-          : "Remove the daemon password before disabling access control",
-      );
-    }
+  // The relay latch is one-way.
+  private requireAllowedChange(input: { relayRequiresAuth?: boolean }): void {
     if (input.relayRequiresAuth === false && this.getPolicy().relayRequiresAuth) {
       throw new AccessError("invalid_input", "Invite-only relay cannot be turned off");
     }
@@ -1445,43 +1488,49 @@ export class AccessService {
     }
     throw new AccessError(
       "permission_denied",
-      "Relaxing the access policy requires every owner permission",
+      "Turning off access control requires every owner permission",
       { kind: "all_permissions", permissions: OWNER_PERMISSIONS },
     );
   }
 
-  // A remote caller that turns authentication on is evicted on its next reconnect unless the
-  // change enrolls its device key. Relay-only authentication evicts only relay callers. With a
-  // daemon password set, authentication is already on.
+  // A remote caller that makes invites mandatory on its own route is evicted on its next reconnect
+  // unless the change enrolls its device key. A host password is a way back in for any caller.
   private requireWayBackIn(
     caller: AccessCallerContext,
     input: { mode?: AccessMode; relayRequiresAuth?: boolean },
   ): void {
-    if (this.getPolicy().mode === "protected" || caller.transport === "local_ipc") {
+    const current = this.getPolicy();
+    const route = accessRouteOf(caller.transport);
+    if (
+      this.hasHostPassword() ||
+      this.isInviteMandatoryOn("direct", current) ||
+      route === "local"
+    ) {
       return;
     }
-    const turnsOnProtected = input.mode === "protected";
+    const next = resolveNextAccessPolicy(current, input);
     const evictsCaller =
-      turnsOnProtected || (this.turnsOnRelayAuthentication(input) && caller.transport === "relay");
+      this.isInviteMandatoryOn("direct", next) ||
+      (!this.isInviteMandatoryOn(route, current) && this.isInviteMandatoryOn(route, next));
     if (!evictsCaller || caller.provenDevice) {
       return;
     }
     throw new AccessError(
       "permission_denied",
-      "Turning on authentication from a remote connection requires a proven device key",
+      "Turning on access control from a remote connection requires a verified device",
       { kind: "proven_device" },
     );
   }
 
   private turnsOnRelayAuthentication(input: { relayRequiresAuth?: boolean }): boolean {
-    return input.relayRequiresAuth === true && !this.policy.relayRequiresAuth;
+    const current = this.getPolicy();
+    return input.relayRequiresAuth === true && !this.isInviteMandatoryOn("relay", current);
   }
 
   // The caller's device is enrolled in the same write that makes the daemon ask for one.
   private enrollsCallerDevice(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): boolean {
-    return (
-      (input.mode ?? this.policy.mode) === "protected" || this.turnsOnRelayAuthentication(input)
-    );
+    const next = resolveNextAccessPolicy(this.getPolicy(), input);
+    return this.isInviteMandatoryOn("direct", next) || this.turnsOnRelayAuthentication(input);
   }
 
   private managesAccess(caller: AccessCallerContext): boolean {
@@ -1513,6 +1562,12 @@ export class AccessService {
       throw error;
     }
   }
+}
+
+function accessRouteOf(transport: AccessTransport | undefined): AccessRoute {
+  if (transport === "local_ipc") return "local";
+  if (transport === "relay") return "relay";
+  return "direct";
 }
 
 function callerIdentityOf(caller: AccessCallerContext): AccessCallerIdentity {

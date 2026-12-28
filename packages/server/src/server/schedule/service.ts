@@ -26,6 +26,7 @@ import type {
   CreateScheduleInput,
   ScheduleExecutionResult,
   ScheduleRun,
+  ScheduleSummary,
   ScheduleTarget,
   StoredSchedule,
   UpdateScheduleInput,
@@ -340,6 +341,7 @@ export class ScheduleService {
   ) => Promise<ScheduleExecutionResult>;
   private readonly runningScheduleIds = new Set<string>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
+  private readonly liveHeartbeatListeners = new Set<() => void>();
   private recovering = false;
   private recovery: Promise<void> | null = null;
   private dispatchReady: ReturnType<typeof createDispatchReadiness> | null =
@@ -352,7 +354,7 @@ export class ScheduleService {
     this.store = new ScheduleStore(
       join(options.paseoHome, "schedules"),
       this.logger,
-      (schedule, change) => this.syncHeartbeat(schedule, change),
+      (schedule, change) => this.handleStoreChange(schedule, change),
     );
     this.agentStorage = options.agentStorage;
     this.createAgent = options.createAgent;
@@ -495,6 +497,26 @@ export class ScheduleService {
 
   async list(): Promise<StoredSchedule[]> {
     return this.store.list();
+  }
+
+  async listLiveAgentHeartbeats(): Promise<ScheduleSummary[]> {
+    return this.store.listLiveAgentHeartbeats();
+  }
+
+  /** Fires whenever an agent-targeted schedule is written or deleted (never for `new-agent` schedules). */
+  onLiveHeartbeatsChanged(listener: () => void): () => void {
+    this.liveHeartbeatListeners.add(listener);
+    return () => {
+      this.liveHeartbeatListeners.delete(listener);
+    };
+  }
+
+  private handleStoreChange(schedule: StoredSchedule, change: "write" | "delete"): void {
+    this.syncHeartbeat(schedule, change);
+    if (schedule.target.type !== "agent") return;
+    for (const listener of Array.from(this.liveHeartbeatListeners)) {
+      listener();
+    }
   }
 
   async inspect(id: string): Promise<StoredSchedule> {

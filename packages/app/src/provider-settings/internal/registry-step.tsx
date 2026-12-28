@@ -1,5 +1,5 @@
 import PackagePlus from "lucide-react-native/icons/package-plus";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SvgXml } from "react-native-svg";
 import { withUnistyles } from "react-native-unistyles";
@@ -15,7 +15,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { ICON_SIZE } from "@/styles/theme";
 import type { AddProviderStep } from "./add-provider-step";
-import { useProviderConfigActions } from "./provider-config";
+import type { SheetCreation } from "./use-sheet-creation";
 
 const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedSvgXml = withUnistyles(SvgXml);
@@ -26,25 +26,21 @@ const registryIcon = (
 /** The registry's providers not added yet, searchable, each with Add. */
 export function useRegistryStep({
   serverId,
-  onAdded,
+  creation,
 }: {
   serverId: string;
-  /** The provider is in config and listed; open its detail. */
-  onAdded: (providerId: string) => void;
+  creation: SheetCreation;
 }): AddProviderStep {
   const { t } = useTranslation();
   const { entries: catalog } = useAcpProviderCatalog();
   const { entries: providers } = useProvidersSnapshot(serverId);
-  const { addFromCatalog, addingProviderId } = useProviderConfigActions(serverId);
+  const { addFromCatalog, addingProviderId, creating } = creation;
   const [search, setSearch] = useState("");
   // Each visit starts from an empty search; the field clears when this changes.
-  const [session, setSession] = useState(0);
-  // Read when an add finishes, to tell whether the visit it started in is still the current one.
-  const sessionRef = useRef(0);
-  const reset = useCallback(() => {
+  const [visit, setVisit] = useState(0);
+  const restart = useCallback(() => {
     setSearch("");
-    sessionRef.current += 1;
-    setSession(sessionRef.current);
+    setVisit((current) => current + 1);
   }, []);
 
   const available = useMemo(() => {
@@ -55,28 +51,14 @@ export function useRegistryStep({
     );
   }, [catalog, providers, search]);
 
-  const handleAdd = useCallback(
-    (entry: AcpProviderCatalogItem) => {
-      const startedIn = sessionRef.current;
-      void addFromCatalog(entry).then((added) => {
-        // Left before the add finished: the provider is added, but the user has moved on.
-        if (!added || sessionRef.current !== startedIn) return added;
-        reset();
-        onAdded(entry.id);
-        return added;
-      });
-    },
-    [addFromCatalog, onAdded, reset],
-  );
-
   const searchField = useMemo<SheetHeaderSearch>(
     () => ({
       onChange: setSearch,
       placeholder: t("providerCatalog.search"),
-      resetKey: session,
+      resetKey: visit,
       testID: "provider-catalog-search",
     }),
-    [session, t],
+    [visit, t],
   );
 
   return {
@@ -93,14 +75,14 @@ export function useRegistryStep({
               key={entry.id}
               entry={entry}
               adding={addingProviderId === entry.id}
-              disabled={addingProviderId !== null}
-              onAdd={handleAdd}
+              disabled={creating}
+              onAdd={addFromCatalog}
             />
           ))
         )}
       </SettingsCard>
     ),
-    reset,
+    restart,
   };
 }
 

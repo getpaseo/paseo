@@ -6,7 +6,7 @@ import { useAssistantFileLinkEnvironmentBridge } from "@/assistant-file-links";
 import { useMarkdownOccurrenceBridge } from "@/components/markdown/occurrence-context";
 import { SeparateSettingsCards } from "@/components/settings";
 import { ToastApiProvider, useToast as useAppToast } from "@/contexts/toast-api-context";
-import { usePluginCodeBlockSurfaceBridge } from "../code-block-renderers";
+import { usePluginMarkdownSurfaceBridge } from "../markdown-surface";
 import { usePluginInstallationServerIdBridge } from "../installation-provider";
 import { PluginOverlayLeaveProvider, useLeavePluginOverlay } from "../overlay-leave";
 
@@ -49,7 +49,7 @@ function ModalContent({
   const bridgePluginServerId = usePluginInstallationServerIdBridge();
   const bridgeFileLinkEnvironment = useAssistantFileLinkEnvironmentBridge();
   const bridgeMarkdownOccurrence = useMarkdownOccurrenceBridge();
-  const bridgeCodeBlockSurface = usePluginCodeBlockSurfaceBridge();
+  const bridgeMarkdownSurface = usePluginMarkdownSurfaceBridge();
   // Leaving from inside the modal also leaves the overlay that opened it.
   const leaveOuterOverlay = useLeavePluginOverlay();
   const { dismiss } = modal;
@@ -65,7 +65,7 @@ function ModalContent({
             bridgeFileLinkEnvironment(
               bridgePluginServerId(
                 bridgePluginRuntime(
-                  bridgeCodeBlockSurface(<SeparateSettingsCards>{content}</SeparateSettingsCards>),
+                  bridgeMarkdownSurface(<SeparateSettingsCards>{content}</SeparateSettingsCards>),
                 ),
               ),
             ),
@@ -74,7 +74,7 @@ function ModalContent({
       </QueryClientProvider>
     ),
     [
-      bridgeCodeBlockSurface,
+      bridgeMarkdownSurface,
       bridgeFileLinkEnvironment,
       bridgeMarkdownOccurrence,
       bridgePluginRuntime,

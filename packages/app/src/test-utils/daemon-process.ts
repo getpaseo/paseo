@@ -5,8 +5,11 @@
 import { once } from "node:events";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import {
+  daemonProcessAppendedSchema,
   daemonProcessReadySchema,
+  type DaemonProcessAppend,
   type DaemonProcessOptions,
   type DaemonProcessReady,
 } from "../../../server/src/server/test-utils/daemon-process-contract";
@@ -21,6 +24,8 @@ const READY_TIMEOUT_MS = 60_000;
 
 export interface DaemonProcess {
   daemon: DaemonProcessReady & { endpoint: string };
+  /** Stores rows in an agent's history, in order. One call at a time. */
+  appendTimelineItems: (agentId: string, items: AgentTimelineItem[]) => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -50,13 +55,28 @@ export async function startDaemonProcess(
       );
     });
     const ready = daemonProcessReadySchema.parse(message);
-    return { daemon: { ...ready, endpoint: `127.0.0.1:${ready.port}` }, close };
+    return {
+      daemon: { ...ready, endpoint: `127.0.0.1:${ready.port}` },
+      appendTimelineItems: (agentId, items) => append(child, { agentId, items }),
+      close,
+    };
   } catch (error) {
     await close();
     throw error;
   } finally {
     clearTimeout(deadline);
   }
+}
+
+async function append(
+  child: ReturnType<typeof spawnTsx>,
+  message: DaemonProcessAppend,
+): Promise<void> {
+  const answered = once(child, "message", { signal: AbortSignal.timeout(READY_TIMEOUT_MS) });
+  child.send(message);
+  const [answer] = await answered;
+  const { error } = daemonProcessAppendedSchema.parse(answer);
+  if (error !== null) throw new Error(`Test daemon did not store the rows: ${error}`);
 }
 
 async function stop(child: ReturnType<typeof spawnTsx>): Promise<void> {

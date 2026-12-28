@@ -1,9 +1,14 @@
 import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
-  type SwitchPresentation,
+  type WorkspaceSwitchController,
 } from "./workspace-switch";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { createRecordingSwitchCover } from "@/test/switch-cover";
+import {
+  unstable_ImmediatePriority as ImmediatePriority,
+  unstable_scheduleCallback as scheduleTask,
+} from "scheduler";
 import { describe, expect, it } from "vitest";
 import type { MobilePanelView } from "@/stores/panel-store";
 import {
@@ -12,6 +17,7 @@ import {
   getMobilePanelFrame,
   getMobilePanelGesturePosition,
   getMobilePanelSlideStart,
+  getOpeningMobilePanel,
   shouldMountExplorerContent,
   isMobilePanelActive,
   isMobilePanelGestureCurrent,
@@ -40,8 +46,8 @@ class MobilePanelsScenario {
     return this;
   }
 
-  beginGesture(origin: MobilePanelView) {
-    this.dispatch({ type: "gesture.begin", origin });
+  beginGesture(origin: MobilePanelView, destination: MobilePanelView) {
+    this.dispatch({ type: "gesture.begin", origin, destination });
     this.startedRevision = this.state.gesture?.startedRevision ?? -1;
     return this;
   }
@@ -98,6 +104,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const released = transitionMobilePanel(dragging, {
       type: "gesture.finish",
@@ -128,6 +135,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const released = transitionMobilePanel(dragging, {
       type: "gesture.finish",
@@ -160,6 +168,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const cancelled = transitionMobilePanel(dragging, {
       type: "gesture.finish",
@@ -213,7 +222,7 @@ describe("mobile panel ownership", () => {
   it("turns a completed drag into one semantic commit", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").finishGesture("agent-list");
+    panels.beginGesture("agent", "agent-list").finishGesture("agent-list");
 
     expect(panels.snapshot()).toEqual({
       target: "agent",
@@ -227,7 +236,7 @@ describe("mobile panel ownership", () => {
   it("returns a canceled drag to the latest canonical target", () => {
     const panels = new MobilePanelsScenario("agent-list");
 
-    panels.beginGesture("agent-list").cancelGesture();
+    panels.beginGesture("agent-list", "agent").cancelGesture();
 
     expect(panels.snapshot()).toEqual({
       target: "agent-list",
@@ -241,7 +250,7 @@ describe("mobile panel ownership", () => {
   it("makes a command during a drag invalidate the stale gesture finish", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").command("file-explorer").finishGesture("agent-list");
+    panels.beginGesture("agent", "agent-list").command("file-explorer").finishGesture("agent-list");
 
     expect(panels.snapshot()).toEqual({
       target: "file-explorer",
@@ -255,7 +264,7 @@ describe("mobile panel ownership", () => {
   it("returns an interrupted drag to the anchor when the command keeps its target", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").command("agent").finishGesture("agent-list");
+    panels.beginGesture("agent", "agent-list").command("agent").finishGesture("agent-list");
 
     expect(panels.animations).toEqual(["agent"]);
     expect(panels.snapshot()).toEqual({
@@ -270,7 +279,7 @@ describe("mobile panel ownership", () => {
   it("lets the command for a completed drag adopt the drag's finishing motion", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").finishGesture("agent-list").command("agent-list");
+    panels.beginGesture("agent", "agent-list").finishGesture("agent-list").command("agent-list");
 
     expect(panels.animations).toEqual(["agent-list"]);
   });
@@ -295,6 +304,7 @@ describe("mobile panel ownership", () => {
     const active = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
 
     expect(isMobilePanelGestureCurrent(active, 7)).toBe(true);
@@ -309,17 +319,29 @@ describe("mobile panel ownership", () => {
   });
 
   it("derives both transforms and both backdrops from one normalized position", () => {
+    expect(getMobilePanelFrame(0, 400)).toEqual({
+      leftBackdropOpacity: 0,
+      leftTranslateX: 0,
+      rightBackdropOpacity: 0,
+      rightTranslateX: 0,
+    });
     expect(getMobilePanelFrame(0.25, 400)).toEqual({
       leftBackdropOpacity: 0,
-      leftTranslateX: -400,
+      leftTranslateX: 0,
       rightBackdropOpacity: 0.25,
-      rightTranslateX: 300,
+      rightTranslateX: -100,
     });
     expect(getMobilePanelFrame(0.25, 800)).toEqual({
       leftBackdropOpacity: 0,
-      leftTranslateX: -800,
+      leftTranslateX: 0,
       rightBackdropOpacity: 0.25,
-      rightTranslateX: 600,
+      rightTranslateX: -200,
+    });
+    expect(getMobilePanelFrame(-0.5, 400)).toEqual({
+      leftBackdropOpacity: 0.5,
+      leftTranslateX: 200,
+      rightBackdropOpacity: 0,
+      rightTranslateX: 0,
     });
   });
 
@@ -328,6 +350,7 @@ describe("mobile panel ownership", () => {
     const draggingOpen = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const releasedOpen = transitionMobilePanel(draggingOpen, {
       type: "gesture.finish",
@@ -353,6 +376,7 @@ describe("mobile panel ownership", () => {
     const reversing = transitionMobilePanel(opening, {
       type: "gesture.begin",
       origin: "agent-list",
+      destination: "agent",
     }).state;
     expect(reversing.gesture).not.toBeNull();
     expect(isMobilePanelGestureCurrent(reversing, 1)).toBe(true);
@@ -383,6 +407,7 @@ describe("mobile panel ownership", () => {
     const draggingOpen = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const releasedOpen = transitionMobilePanel(draggingOpen, {
       type: "gesture.finish",
@@ -403,6 +428,7 @@ describe("mobile panel ownership", () => {
     const reversing = transitionMobilePanel(releasedOpen, {
       type: "gesture.begin",
       origin: "agent-list",
+      destination: "agent",
     }).state;
     expect(reversing.gesture).not.toBeNull();
     const closeStartedRevision = reversing.gesture!.startedRevision;
@@ -432,6 +458,7 @@ describe("mobile panel ownership", () => {
     const openDrag = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const openFinish = transitionMobilePanel(openDrag, {
       type: "gesture.finish",
@@ -445,6 +472,7 @@ describe("mobile panel ownership", () => {
     const closeDrag = transitionMobilePanel(openFinish.state, {
       type: "gesture.begin",
       origin: "agent-list",
+      destination: "agent",
     }).state;
     expect(closeDrag.gesture).not.toBeNull();
     const closeFinish = transitionMobilePanel(closeDrag, {
@@ -467,6 +495,7 @@ describe("mobile panel ownership", () => {
     const reopenDrag = transitionMobilePanel(closeFinish.state, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     expect(reopenDrag.gesture).not.toBeNull();
 
@@ -525,6 +554,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(closing, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     expect(dragging.gesture).not.toBeNull();
   });
@@ -534,6 +564,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const bouncingBack = transitionMobilePanel(dragging, {
       type: "gesture.finish",
@@ -603,6 +634,7 @@ describe("mobile panel ownership", () => {
     const openDrag = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const openFinish = transitionMobilePanel(openDrag, {
       type: "gesture.finish",
@@ -613,6 +645,7 @@ describe("mobile panel ownership", () => {
     const closeDrag = transitionMobilePanel(openFinish, {
       type: "gesture.begin",
       origin: "agent-list",
+      destination: "agent",
     }).state;
 
     const interrupted = transitionMobilePanel(closeDrag, {
@@ -630,6 +663,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "file-explorer",
     }).state;
     const finished = transitionMobilePanel(dragging, {
       type: "gesture.finish",
@@ -808,6 +842,7 @@ it("snaps an active mid-swipe gesture or in-flight overlay immediately on viewpo
   const dragging = transitionMobilePanel(initial, {
     type: "gesture.begin",
     origin: "agent",
+    destination: "agent-list",
   }).state;
   expect(dragging.gesture).not.toBeNull();
 
@@ -857,8 +892,9 @@ it("cancels an active gesture via snap on resign-active or animated cancel on fi
   const dragging = transitionMobilePanel(initial, {
     type: "gesture.begin",
     origin: "agent",
+    destination: "agent-list",
   }).state;
-  expect(dragging.gesture).toEqual({ startedRevision: 2 });
+  expect(dragging.gesture).toEqual({ startedRevision: 2, destination: "agent-list" });
 
   const snapped = transitionMobilePanel(dragging, { type: "gesture.cancel", immediate: true });
   expect(snapped.snapTarget).toBe("agent");
@@ -901,6 +937,7 @@ it("cancels an active gesture via snap on resign-active or animated cancel on fi
   const reverseDragging = transitionMobilePanel(openFinished, {
     type: "gesture.begin",
     origin: "agent-list",
+    destination: "agent",
   }).state;
   const cancelledReverse = transitionMobilePanel(reverseDragging, {
     type: "gesture.cancel",
@@ -921,66 +958,81 @@ describe("mobile panel slide start", () => {
   });
 });
 
-describe("mobile workspace switch", () => {
-  function scenario() {
-    const events: string[] = [];
-    const presentations: SwitchPresentation[] = [];
-    let shouldThrowPrepare = false;
-    let shouldThrowNavigate = false;
-    const controller = createWorkspaceSwitch({
-      present: (state) => {
-        presentations.push({ ...state });
-        events.push(`present covering=${state.covering}`);
-      },
-      prepare: ({ serverId, workspaceId }) => {
-        events.push(`prepare ${serverId}:${workspaceId}`);
-        if (shouldThrowPrepare) throw new Error("prepare boom");
-        return () => events.push(`release ${serverId}:${workspaceId}`);
-      },
-      navigate: ({ serverId, workspaceId }) => {
-        events.push(`open ${serverId}:${workspaceId}`);
-        if (shouldThrowNavigate) throw new Error("navigate boom");
-      },
-      afterPaint: createManualAfterPaintScheduler(),
-    });
-    const begin = (workspaceId: string, serverId = "local") =>
-      controller.begin({ serverId, workspaceId }, () => events.push("close"));
-    return {
-      controller,
-      events,
-      presentations,
-      begin,
-      failPrepare: () => {
-        shouldThrowPrepare = true;
-      },
-      failNavigate: () => {
-        shouldThrowNavigate = true;
-      },
-    };
-  }
+function waitForDeferredFinish(): Promise<void> {
+  return new Promise((resolve) => {
+    scheduleTask(ImmediatePriority, () => resolve());
+  });
+}
 
-  it("closes, prepares, opens immediately at t=0, and lifts once layout joins content", () => {
-    const { controller, events, begin } = scenario();
-    const seenDestinations: Array<string | null> = [];
-    const unsub = controller.subscribe(() => {
-      seenDestinations.push(controller.getSnapshot()?.destination.workspaceId ?? null);
-    });
+/** A switch controller over a recording cover, with every call it makes logged in order. */
+function scenario() {
+  const events: string[] = [];
+  const cover = createRecordingSwitchCover(events);
+  const snapshots: Array<string | null> = [];
+  const afterPaint = createManualAfterPaintScheduler();
+  let shouldThrowPrepare = false;
+  let shouldThrowNavigate = false;
+  const controller = createWorkspaceSwitch({
+    cover,
+    prepare: ({ serverId, workspaceId }) => {
+      events.push(`prepare ${serverId}:${workspaceId}`);
+      if (shouldThrowPrepare) throw new Error("prepare boom");
+      return () => events.push(`release ${serverId}:${workspaceId}`);
+    },
+    navigate: ({ serverId, workspaceId }) => {
+      events.push(`open ${serverId}:${workspaceId}`);
+      if (shouldThrowNavigate) throw new Error("navigate boom");
+    },
+    afterPaint,
+  });
+  controller.subscribe(() => {
+    snapshots.push(controller.getSnapshot()?.destination.workspaceId ?? null);
+  });
+  const begin = (workspaceId: string, serverId = "local") =>
+    controller.begin({ serverId, workspaceId }, () => events.push("close"));
+  return {
+    controller,
+    events,
+    coverLog: () => events.filter((event) => /^(show|lift|force-lift):/.test(event)),
+    snapshots,
+    afterPaint,
+    begin,
+    /** Opens a workspace that is laid out and ready, leaving only its deferred finish. */
+    beginReady(workspaceId: string) {
+      begin(workspaceId);
+      const destination = controller.getOpeningDestination("local", workspaceId)!;
+      destination.laidOut();
+      destination.present({ kind: "fallthrough", view: "chat" });
+    },
+    failPrepare: () => {
+      shouldThrowPrepare = true;
+    },
+    failNavigate: () => {
+      shouldThrowNavigate = true;
+    },
+  };
+}
+
+describe("mobile workspace switch", () => {
+  it("closes, prepares, opens immediately at t=0, and lifts once layout joins content", async () => {
+    const { controller, events, coverLog, snapshots, begin } = scenario();
 
     const firstId = begin("alpha");
     const secondId = begin("bravo");
     expect(secondId).toBeGreaterThan(firstId);
     expect(events).toEqual([
-      "present covering=true",
+      "show:1",
       "close",
       "prepare local:alpha",
       "open local:alpha",
       "release local:alpha",
+      "show:2",
       "close",
       "prepare local:bravo",
       "open local:bravo",
     ]);
-    expect(seenDestinations.at(-1)).toBe("bravo");
-    expect(seenDestinations).toContain("alpha");
+    expect(snapshots.at(-1)).toBe("bravo");
+    expect(snapshots).toContain("alpha");
     expect(controller.getSnapshot()?.destination).toEqual({
       serverId: "local",
       workspaceId: "bravo",
@@ -993,53 +1045,60 @@ describe("mobile workspace switch", () => {
     expect(controller.getOpeningDestination("local", "bravo")).toBe(bravoDest);
 
     bravoDest!.present({ kind: "waiting", reason: "local" });
-    expect(controller.getPresentation()).toEqual({ covering: true });
 
     // Root layout releases the history lease once but keeps the whole screen covered.
     bravoDest!.laidOut();
     bravoDest!.laidOut();
-    expect(controller.getPresentation()).toEqual({ covering: true });
+    expect(coverLog()).toEqual(["show:1", "show:2"]);
     expect(events.filter((e) => e === "release local:bravo")).toHaveLength(1);
 
-    // Content this device can draw lifts the cover in one step and ends the switch.
+    // Content this device can draw lifts the cover and ends the attempt at once, and defers emit.
     bravoDest!.present({ kind: "fallthrough", view: "chat" });
-    expect(events.at(-1)).toBe("present covering=false");
     expect(controller.getSnapshot()).toBeNull();
     expect(controller.getOpeningDestination("local", "bravo")).toBeNull();
-    expect(seenDestinations.at(-1)).toBeNull();
-    unsub();
+    expect(coverLog()).toEqual(["show:1", "show:2", "lift:2"]);
+    expect(snapshots.at(-1)).toBe("bravo");
+
+    await waitForDeferredFinish();
+    expect(snapshots.at(-1)).toBeNull();
   });
 
-  it("holds the cover for content that arrives before layout and lifts it on layout", () => {
-    const { controller, begin } = scenario();
+  it("requests one lift for content that arrives before layout and ends the switch on layout", () => {
+    const { controller, coverLog, begin } = scenario();
     begin("draft-ws");
     const dest = controller.getOpeningDestination("local", "draft-ws")!;
 
     dest.present({ kind: "fallthrough", view: "draft" });
     expect(controller.getSnapshot()).not.toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: true });
+    expect(coverLog()).toEqual(["show:1", "lift:1"]);
+
+    // The chat, its pane and the gate can each report before layout does.
+    dest.present({ kind: "fallthrough", view: "draft" });
+    dest.present({ kind: "waiting", reason: "local" });
+    dest.present({ kind: "fallthrough", view: "chat" });
+    expect(coverLog()).toEqual(["show:1", "lift:1"]);
 
     dest.laidOut();
     expect(controller.getSnapshot()).toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: false });
+    expect(coverLog()).toEqual(["show:1", "lift:1"]);
   });
 
   it.each(["chat", "empty", "draft", "other", "error", "recovery", "host-wait"] as const)(
     "lifts the cover when a laid out destination falls through to %s",
     (view) => {
-      const { controller, begin } = scenario();
+      const { controller, coverLog, begin } = scenario();
       begin(`ws-${view}`);
       const dest = controller.getOpeningDestination("local", `ws-${view}`)!;
       dest.laidOut();
-      expect(controller.getPresentation()).toEqual({ covering: true });
+      expect(coverLog()).toEqual(["show:1"]);
       dest.present({ kind: "fallthrough", view });
       expect(controller.getSnapshot()).toBeNull();
-      expect(controller.getPresentation()).toEqual({ covering: false });
+      expect(coverLog()).toEqual(["show:1", "lift:1"]);
     },
   );
 
   it("assigns a unique attempt identity across rapid A -> B -> A so stale callbacks cannot hide a new wait", () => {
-    const { controller, begin } = scenario();
+    const { controller, coverLog, begin } = scenario();
     const id1 = begin("alpha");
     const alphaDest1 = controller.getOpeningDestination("local", "alpha")!;
     alphaDest1.laidOut();
@@ -1055,38 +1114,39 @@ describe("mobile workspace switch", () => {
     alphaDest1.laidOut();
     alphaDest1.present({ kind: "fallthrough", view: "chat" });
     expect(controller.getSnapshot()?.id).toBe(id3);
-    expect(controller.getPresentation()).toEqual({ covering: true });
+    expect(coverLog()).toEqual(["show:1", "show:2", "show:3"]);
 
     alphaDest2.laidOut();
     alphaDest2.present({ kind: "fallthrough", view: "chat" });
     expect(controller.getSnapshot()).toBeNull();
+    expect(coverLog().at(-1)).toBe("lift:3");
   });
 
   it("cancels an opening wait if another panel takes ownership", () => {
-    const { begin, controller } = scenario();
+    const { begin, controller, coverLog } = scenario();
     begin("bravo");
     controller.getOpeningDestination("local", "bravo")!.laidOut();
-    expect(controller.getPresentation()).toEqual({ covering: true });
+    expect(coverLog()).toEqual(["show:1"]);
     controller.select({ target: "file-explorer", revision: 8 });
     expect(controller.getSnapshot()).toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: false });
+    expect(coverLog()).toEqual(["show:1", "force-lift:1"]);
   });
 
   it("ignores agent selection updates while keeping the opening wait active", () => {
-    const { begin, controller } = scenario();
+    const { begin, controller, coverLog } = scenario();
     begin("bravo");
     controller.select({ target: "agent", revision: 2 });
     expect(controller.getSnapshot()?.destination).toEqual({
       serverId: "local",
       workspaceId: "bravo",
     });
-    expect(controller.getPresentation()).toEqual({ covering: true });
+    expect(coverLog()).toEqual(["show:1"]);
   });
 
   it("cancels on external direct navigation without invalidating its own navigation", () => {
     const events: string[] = [];
     const controller = createWorkspaceSwitch({
-      present: (state) => events.push(`present ${state.covering}`),
+      cover: createRecordingSwitchCover(events),
       prepare: ({ workspaceId }) => {
         events.push(`prepare ${workspaceId}`);
         return () => events.push(`release ${workspaceId}`);
@@ -1110,27 +1170,27 @@ describe("mobile workspace switch", () => {
     // External direct navigation during opening cancels cleanly.
     controller.beforeExternalNavigation();
     expect(controller.getSnapshot()).toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: false });
+    expect(events.at(-1)).toBe("force-lift:1");
   });
 
   it("clears the cover and history demand on rejected navigation or throw", () => {
-    const { begin, controller } = scenario();
+    const { begin, controller, coverLog } = scenario();
     begin("alpha");
     controller.routeAction(true);
     expect(controller.getSnapshot()).toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: false });
+    expect(coverLog()).toEqual(["show:1", "force-lift:1"]);
 
     const prepFail = scenario();
     prepFail.failPrepare();
     expect(() => prepFail.begin("alpha")).toThrow("prepare boom");
     expect(prepFail.controller.getSnapshot()).toBeNull();
-    expect(prepFail.controller.getPresentation()).toEqual({ covering: false });
+    expect(prepFail.coverLog()).toEqual(["show:1", "force-lift:1"]);
 
     const navFail = scenario();
     navFail.failNavigate();
     expect(() => navFail.begin("alpha")).toThrow("navigate boom");
     expect(navFail.controller.getSnapshot()).toBeNull();
-    expect(navFail.controller.getPresentation()).toEqual({ covering: false });
+    expect(navFail.coverLog()).toEqual(["show:1", "force-lift:1"]);
     expect(navFail.events.filter((e) => e === "release local:alpha")).toHaveLength(1);
   });
 
@@ -1147,7 +1207,7 @@ describe("mobile workspace switch", () => {
     };
     const existing = new Set(["host-a:ws-1", "host-a:ws-2", "host-b:ws-1"]);
     const controller = createWorkspaceSwitch({
-      present: (p) => events.push(`present ${p.covering}`),
+      cover: createRecordingSwitchCover(events),
       prepare: ({ serverId, workspaceId }) => {
         events.push(`prepare ${serverId}:${workspaceId}`);
         return () => events.push(`release ${serverId}:${workspaceId}`);
@@ -1192,7 +1252,7 @@ describe("mobile workspace switch", () => {
     command.openWorkspace({ serverId: "host-b", workspaceId: "ws-1" });
     expect(events).toEqual([
       "dismiss-kb",
-      "present true",
+      "show:1",
       "close r=4",
       "prepare host-b:ws-1",
       "navigate host-b:ws-1",
@@ -1221,12 +1281,109 @@ describe("mobile workspace switch", () => {
   });
 });
 
-it("prepares the first compact explorer swipe without waiting for a settled open", () => {
-  const overlay = { defer: true, requested: false, previewReady: false };
+it("mounts compact explorer on demand via request or open swipe without idle pre-mount", () => {
+  const overlay = { defer: true, isWorkspaceActive: true, requested: false, opening: false };
   expect(shouldMountExplorerContent(overlay)).toBe(false);
-  expect(shouldMountExplorerContent({ ...overlay, previewReady: true })).toBe(true);
+  expect(shouldMountExplorerContent({ ...overlay, opening: true })).toBe(true);
   expect(shouldMountExplorerContent({ ...overlay, requested: true })).toBe(true);
+  expect(
+    shouldMountExplorerContent({ ...overlay, isWorkspaceActive: false, requested: true }),
+  ).toBe(false);
+  expect(shouldMountExplorerContent({ ...overlay, isWorkspaceActive: false, opening: true })).toBe(
+    false,
+  );
   expect(shouldMountExplorerContent({ ...overlay, defer: false })).toBe(true);
+  expect(shouldMountExplorerContent({ ...overlay, defer: false, isWorkspaceActive: false })).toBe(
+    true,
+  );
+});
+
+it("tracks the opening overlay panel across gestures, commands, cancellations, and snaps", () => {
+  const idle = createMobilePanelMotionState({ target: "agent", revision: 0 });
+  expect(getOpeningMobilePanel(idle)).toBeNull();
+
+  // Right-edge open swipe immediately signals file-explorer while target is still agent.
+  const swipingExplorer = transitionMobilePanel(idle, {
+    type: "gesture.begin",
+    origin: "agent",
+    destination: "file-explorer",
+  }).state;
+  expect(getOpeningMobilePanel(swipingExplorer)).toBe("file-explorer");
+
+  // Cancelling the swipe clears the opening signal back to null.
+  const cancelledSwipe = transitionMobilePanel(swipingExplorer, {
+    type: "gesture.cancel",
+    startedRevision: 0,
+  }).state;
+  expect(getOpeningMobilePanel(cancelledSwipe)).toBeNull();
+
+  // Releasing short of the threshold returns to agent and clears the opening signal.
+  const returnedToCenter = transitionMobilePanel(swipingExplorer, {
+    type: "gesture.finish",
+    startedRevision: 0,
+    success: true,
+    target: "agent",
+  }).state;
+  expect(getOpeningMobilePanel(returnedToCenter)).toBeNull();
+
+  // Viewport snap mid-swipe clears the opening signal.
+  const snapped = transitionMobilePanel(swipingExplorer, {
+    type: "viewport.snap",
+    target: "agent",
+    revision: 0,
+  }).state;
+  expect(getOpeningMobilePanel(snapped)).toBeNull();
+
+  // Completing the swipe keeps file-explorer opening seamlessly before the JS store echo arrives.
+  const finishedOpen = transitionMobilePanel(swipingExplorer, {
+    type: "gesture.finish",
+    startedRevision: 0,
+    success: true,
+    target: "file-explorer",
+  }).state;
+  expect(getOpeningMobilePanel(finishedOpen)).toBe("file-explorer");
+
+  // Aborting the pending commit clears the opening signal.
+  const abortedCommit = transitionMobilePanel(finishedOpen, {
+    type: "commit.aborted",
+    expectedRevision: 1,
+  }).state;
+  expect(getOpeningMobilePanel(abortedCommit)).toBeNull();
+
+  // Closing swipe keeps file-explorer until finish commits back to agent.
+  const closingSwipe = transitionMobilePanel(finishedOpen, {
+    type: "gesture.begin",
+    origin: "file-explorer",
+    destination: "agent",
+  }).state;
+  expect(getOpeningMobilePanel(closingSwipe)).toBe("file-explorer");
+  const closed = transitionMobilePanel(closingSwipe, {
+    type: "gesture.finish",
+    startedRevision: 1,
+    success: true,
+    target: "agent",
+  }).state;
+  expect(getOpeningMobilePanel(closed)).toBeNull();
+
+  // Left sidebar swipe reports agent-list, never file-explorer.
+  const swipingSidebar = transitionMobilePanel(idle, {
+    type: "gesture.begin",
+    origin: "agent",
+    destination: "agent-list",
+  }).state;
+  expect(getOpeningMobilePanel(swipingSidebar)).toBe("agent-list");
+
+  // Programmatic commands track opening panel symmetrically.
+  const commandedOpen = transitionMobilePanel(idle, {
+    type: "command",
+    selection: { target: "file-explorer", revision: 1 },
+  }).state;
+  expect(getOpeningMobilePanel(commandedOpen)).toBe("file-explorer");
+  const commandedClose = transitionMobilePanel(commandedOpen, {
+    type: "command",
+    selection: { target: "agent", revision: 2 },
+  }).state;
+  expect(getOpeningMobilePanel(commandedClose)).toBeNull();
 });
 
 function activityScenario() {
@@ -1234,7 +1391,7 @@ function activityScenario() {
   const activity: boolean[] = [];
   const afterPaint = createManualAfterPaintScheduler();
   const controller = createWorkspaceSwitch({
-    present() {},
+    cover: createRecordingSwitchCover(),
     prepare() {
       if (throwOnPrepare) throw new Error("prepare failed");
       return () => {};
@@ -1283,13 +1440,16 @@ it("notifies activity subscribers without flickering when replacing an active sw
   expect(activity).toEqual([true, false, true, false]);
 });
 
-it("lifts the cover at once and reports idle only after the revealed frame paints", () => {
+it("ends the switch at once and reports idle only after the revealed frame paints", async () => {
   const { controller, activity, afterPaint, begin, reveal } = activityScenario();
   begin("ws-a");
 
   reveal("ws-a");
-  expect(controller.getPresentation()).toEqual({ covering: false });
   expect(controller.getSnapshot()).toBeNull();
+  expect(controller.isActive()).toBe(true);
+  expect(activity).toEqual([true]);
+
+  await waitForDeferredFinish();
   expect(controller.isActive()).toBe(true);
   expect(activity).toEqual([true]);
 
@@ -1320,4 +1480,84 @@ it("reports idle at once when cancelled between the reveal and the paint", () =>
 
   expect(afterPaint.scheduledCount()).toBe(0);
   expect(activity).toEqual([true, false]);
+});
+
+describe("workspace switch cover commands", () => {
+  it("shows once per tap, requests one lift for ready content, and forces a lift on cancel", async () => {
+    const { controller, events, coverLog, begin } = scenario();
+    begin("ws-1");
+    const firstDest = controller.getOpeningDestination("local", "ws-1")!;
+    firstDest.present({ kind: "waiting", reason: "local" });
+    begin("ws-2");
+
+    // The replaced destination is ignored.
+    firstDest.present({ kind: "fallthrough", view: "chat" });
+    firstDest.laidOut();
+    expect(coverLog()).toEqual(["show:1", "show:2"]);
+
+    // The request goes out with the content, so a mount-synchronized cover holds it before the
+    // destination mounts. Layout adds nothing.
+    const secondDest = controller.getOpeningDestination("local", "ws-2")!;
+    secondDest.present({ kind: "fallthrough", view: "chat" });
+    expect(coverLog()).toEqual(["show:1", "show:2", "lift:2"]);
+    secondDest.laidOut();
+    await waitForDeferredFinish();
+    expect(coverLog()).toEqual(["show:1", "show:2", "lift:2"]);
+
+    // Cancelling does not wait for a mount, and does nothing once idle.
+    events.length = 0;
+    begin("ws-3");
+    controller.cancel();
+    controller.cancel();
+    expect(coverLog()).toEqual(["show:3", "force-lift:3"]);
+  });
+
+  it("does not finish a replacement when the previous switch still owed its finish", async () => {
+    const { controller, coverLog, begin, beginReady } = scenario();
+    beginReady("ws-1");
+    begin("ws-2");
+    await waitForDeferredFinish();
+    expect(coverLog()).toEqual(["show:1", "lift:1", "show:2"]);
+    expect(controller.getSnapshot()?.destination.workspaceId).toBe("ws-2");
+  });
+
+  it("tells subscribers once when a replacement throws before the previous finish", () => {
+    const { coverLog, snapshots, begin, beginReady, failPrepare } = scenario();
+    beginReady("ws-1");
+    snapshots.length = 0;
+    failPrepare();
+    expect(() => begin("ws-2")).toThrow("prepare boom");
+    expect(snapshots).toEqual([null]);
+    expect(coverLog()).toEqual(["show:1", "lift:1", "show:2", "force-lift:2"]);
+  });
+
+  it.each([
+    { by: "cancel", end: (c: WorkspaceSwitchController) => c.cancel() },
+    { by: "navigation", end: (c: WorkspaceSwitchController) => c.beforeExternalNavigation() },
+    {
+      by: "another panel",
+      end: (c: WorkspaceSwitchController) => c.select({ target: "file-explorer", revision: 9 }),
+    },
+  ])("forces the lift when $by ends the switch before its deferred finish", ({ end }) => {
+    const { controller, coverLog, snapshots, beginReady } = scenario();
+    beginReady("ws-1");
+    snapshots.length = 0;
+    end(controller);
+    expect(coverLog()).toEqual(["show:1", "lift:1", "force-lift:1"]);
+    expect(snapshots).toEqual([null]);
+    expect(controller.isActive()).toBe(false);
+  });
+
+  it("stays active when a subscriber starts a switch from the previous one's finish", () => {
+    const { controller, coverLog, afterPaint, begin, beginReady } = scenario();
+    beginReady("ws-1");
+    const stop = controller.subscribe(() => {
+      stop();
+      begin("ws-2");
+    });
+    afterPaint.run();
+    expect(controller.getSnapshot()?.destination.workspaceId).toBe("ws-2");
+    expect(controller.isActive()).toBe(true);
+    expect(coverLog()).toEqual(["show:1", "lift:1", "show:2"]);
+  });
 });

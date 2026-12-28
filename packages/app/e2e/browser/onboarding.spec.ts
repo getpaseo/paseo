@@ -37,6 +37,12 @@ import {
   saveSkillSelection,
 } from "../support/helpers/agent-skills";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import {
+  createCustomCommandButton,
+  echoAgentCommand,
+  fillCustomCommand,
+  openCustomCommand,
+} from "../support/helpers/custom-command";
 import { openDuplicateProvider, submitDuplicate } from "../support/helpers/provider-instances";
 import {
   chooseProviderAction,
@@ -117,6 +123,22 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
       await expectSheetCoversSetupCard(page, setupSheet(page, "add-provider-sheet"));
       await submitDuplicate(page, { name: "Second" });
       await expect(detail.getByText("Second", { exact: true }).first()).toBeVisible({
+        timeout: 30_000,
+      });
+      await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
+      await expect(detail).toHaveCount(0);
+    });
+
+    await test.step("a custom command provider is added from setup", async () => {
+      const detail = setupSheet(page, "provider-settings-sheet");
+      await openCustomCommand(page, "list");
+      await expectSheetCoversSetupCard(page, setupSheet(page, "add-provider-sheet"));
+      await fillCustomCommand(page, {
+        name: "Setup agent",
+        command: echoAgentCommand(path.join(repo.path, "runs.log")).typed,
+      });
+      await createCustomCommandButton(page).click();
+      await expect(detail.getByText("Setup agent", { exact: true }).first()).toBeVisible({
         timeout: 30_000,
       });
       await detail.getByRole("button", { name: "Back to providers", exact: true }).click();

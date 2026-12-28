@@ -1,3 +1,4 @@
+import { pinnedHeaderTop } from "./header-layout";
 import { fileAtDocumentOffset, fragmentWidthForRange } from "./model";
 import type {
   DiffCell,
@@ -64,7 +65,7 @@ function pinnedHeaderFileAt(
 ): DiffFileSection | null {
   const file = fileAtDocumentOffset(files, scrollTop);
   if (!file) return null;
-  const headerTop = Math.max(file.top, Math.min(scrollTop, file.bottom - file.headerHeight));
+  const headerTop = pinnedHeaderTop(file, scrollTop);
   return documentY >= headerTop && documentY < headerTop + file.headerHeight ? file : null;
 }
 

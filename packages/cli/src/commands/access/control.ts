@@ -30,8 +30,8 @@ export interface AccessStatus {
   policy: AccessPolicy;
   account: Pick<AccessAccountSummary, "id" | "service" | "label">;
   /**
-   * Set by a running daemon whose host password and access control do not change each other.
-   * Absent from a daemon that ties them together, and from a stopped one.
+   * Set when the host password and access control do not change each other: on a stopped host,
+   * and by a running daemon that says so. Absent from a daemon that ties them together.
    */
   independentHostPassword?: { configured: boolean };
 }
@@ -87,7 +87,7 @@ export function parseRevokeTarget(id: string): RevokeTarget {
   throw accessCommandError(
     "INVALID_ID",
     `Cannot tell what "${id}" is`,
-    "Use an account id (acc_...), device id (cred_...), or invitation id (inv_...) from paseo access ls.",
+    "Use an account id (acc_...), device id (cred_...), or invite id (inv_...) from paseo access ls.",
   );
 }
 
@@ -216,7 +216,11 @@ async function openOfflineControl(home: string): Promise<AccessControl> {
   };
   return {
     offline: true,
-    getStatus: () => run(() => access.getStatus()),
+    getStatus: () =>
+      run(() => {
+        const { policy, account, passwordConfigured } = access.getStatus();
+        return { policy, account, independentHostPassword: { configured: passwordConfigured } };
+      }),
     setPolicy: (input) =>
       run(() => ({ policy: access.setPolicy(input).policy, disconnectedSessionCount: 0 })),
     createInvitation: (input) => run(() => access.createInvitation(input)),

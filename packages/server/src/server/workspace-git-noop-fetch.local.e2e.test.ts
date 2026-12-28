@@ -8,12 +8,13 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 
 import {
   getGitCommandMetrics,
+  runGitCommand,
   startGitCommandMetrics,
   stopGitCommandMetrics,
   waitForGitCommandMetricsIdle,
 } from "../utils/run-git-command.js";
 import { isGitVersionAtLeast, readGitVersion } from "../utils/git-version.js";
-import { fetchWorkspaceGitRemote } from "./workspace-git-fetch.js";
+import { fetchWorkspaceGitRemotes } from "./workspace-git-fetch.js";
 import {
   WorkspaceGitServiceImpl,
   getWorkspaceGitSelfHealPhaseMs,
@@ -197,7 +198,9 @@ async function measureFetchScenario(
       runGitFetch: async (cwd, observer) => {
         fetchStarted.resolve();
         await releaseFetch.promise;
-        const result = await fetchWorkspaceGitRemote(cwd, observer);
+        const result = await fetchWorkspaceGitRemotes(cwd, observer, runGitCommand, {
+          remotes: ["origin"],
+        });
         fetchChangedNonRemoteRefs = result.nonRemoteRefsChanged;
         fetchCount += 1;
         return result;
@@ -285,7 +288,9 @@ async function measureExternalFetchScenario(
     paseoHome: fixture.paseoHome,
     deps: {
       runGitFetch: async (cwd, observer) => {
-        const result = await fetchWorkspaceGitRemote(cwd, observer);
+        const result = await fetchWorkspaceGitRemotes(cwd, observer, runGitCommand, {
+          remotes: ["origin"],
+        });
         initialFetchCompleted.resolve();
         return result;
       },

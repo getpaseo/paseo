@@ -40,6 +40,58 @@ export type {
   PaseoWorkspaceScriptsHandle,
 } from "./workspace-scripts/index.js";
 import {
+  subscribeAgentAttention,
+  type PaseoAgentAttentionEvent,
+  type PaseoAgentAttentionSubscription,
+} from "./agent-attention/index.js";
+export type {
+  PaseoAgentAttentionEvent,
+  PaseoAgentAttentionSubscription,
+} from "./agent-attention/index.js";
+import {
+  importAgentSession,
+  listRecentProviderSessions,
+  type PaseoAgentImportOptions,
+  type PaseoRecentProviderSessionsOptions,
+  type PaseoRecentProviderSessionsResult,
+} from "./agent-import/index.js";
+export type {
+  PaseoAgentImportOptions,
+  PaseoRecentProviderSession,
+  PaseoRecentProviderSessionsOptions,
+  PaseoRecentProviderSessionsResult,
+} from "./agent-import/index.js";
+import { createProjectActions, type PaseoProjectActions } from "./projects/index.js";
+export type {
+  PaseoProject,
+  PaseoProjectActions,
+  PaseoProjectListOptions,
+  PaseoProjectListResult,
+  PaseoProjectRemoveBlockedWorkspace,
+  PaseoProjectRemoveOptions,
+  PaseoProjectRemoveResult,
+  PaseoProjectUpdate,
+  PaseoProjectUpdateHandler,
+} from "./projects/index.js";
+import { createUsageActions, type PaseoUsageActions } from "./usage/index.js";
+export type {
+  PaseoUsageActions,
+  PaseoUsageListOptions,
+  PaseoUsageReportEntry,
+} from "./usage/index.js";
+import { parseProviderModel } from "./provider-model/index.js";
+import { createScheduleActions, type PaseoScheduleActions } from "./schedules/index.js";
+export type {
+  PaseoSchedule,
+  PaseoScheduleActions,
+  PaseoScheduleCadence,
+  PaseoScheduleCreateOptions,
+  PaseoScheduleRun,
+  PaseoScheduleSummary,
+  PaseoScheduleTarget,
+  PaseoScheduleUpdateOptions,
+} from "./schedules/index.js";
+import {
   createProviderSubagentsHandle,
   type PaseoAgentProviderSubagentsHandle,
 } from "./provider-subagents/index.js";
@@ -73,7 +125,26 @@ export type {
   HelloClientPlatform,
   WSClientType,
 };
-import type { OwnedSubscription } from "./connection/index.js";
+import {
+  closable,
+  observationResource,
+  type Own,
+  type OwnedResource,
+  type OwnedSubscription,
+} from "./connection/index.js";
+import { subscribeTimeline } from "./timeline-subscription/index.js";
+import {
+  fetchAllAgentTimeline,
+  iterateAgentTimelinePages,
+  type PaseoAgentTimelineFetchAllOptions,
+  type PaseoAgentTimelineFetchAllResult,
+  type PaseoAgentTimelinePagesOptions,
+} from "./timeline-paging/index.js";
+export type {
+  PaseoAgentTimelineFetchAllOptions,
+  PaseoAgentTimelineFetchAllResult,
+  PaseoAgentTimelinePagesOptions,
+};
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";
 import type { DaemonClientConfig } from "./daemon-client.js";
 export type { FrameCodec } from "@getpaseo/protocol/frame-transport";
@@ -97,15 +168,12 @@ import type {
   ProviderControlsListRequestMessage,
   ProviderControlsListResponseMessage,
   ListProviderModelsResponseMessage,
-  ProjectListRequestMessage,
-  ProjectListResponseMessage,
   ListProviderModesResponseMessage,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
   ProviderDiagnosticResponseMessage,
   ProviderUsageListResponseMessage,
   ProjectPlacementPayload,
-  WorkspaceProjectDescriptorPayload,
   RefreshProvidersSnapshotResponseMessage,
   SessionOutboundMessage,
   WorkspaceDescriptorPayload,
@@ -138,6 +206,7 @@ export type { PaseoRequestOptions };
 export {
   AgentProviderSwitchError,
   DaemonRpcError,
+  DictationStreamError,
   HostFeatureUnsupportedError,
   buildDeviceAuthTranscript,
   createMemoryDeviceKeyStore,
@@ -151,8 +220,13 @@ export {
   type AccessSessionEvictTarget,
   type DeviceKeypair,
   type DeviceKeyStore,
+  type DictationStreamErrorOptions,
   type PerDaemonDeviceKeys,
+  type SetRelayConfigInput,
+  type SetRelayConfigResult,
+  type StartDictationStreamOptions,
 } from "./daemon-client.js";
+export type { DaemonRelayStatus } from "@getpaseo/protocol/messages";
 export type {
   AccessAccountAvatarGetResponse,
   AccessAccountAvatarSetResponse,
@@ -185,6 +259,7 @@ export {
   ARCHIVE_HEAD_LIMIT,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
 } from "@getpaseo/protocol/sync/resources";
 export type {
   SyncCollectionDescriptor,
@@ -195,7 +270,13 @@ export type {
   SyncUpdatePayload,
 } from "@getpaseo/protocol/sync/descriptor";
 export {
+  type CollectionReducer,
   type CollectionState,
+  createCollectionReducer,
+  decodePersistedSyncState,
+  encodePersistedSyncState,
+  formatSyncPartitionKey,
+  parseSyncPartitionKey,
   type PersistedSyncState,
   type SyncBackoff,
   type SyncOptimisticHandle,
@@ -225,10 +306,14 @@ export type {
   PaseoTerminalCaptureOptions,
   PaseoTerminalCaptureResult,
   PaseoWorkspaceTerminalActions,
+  PaseoTerminalStreamEvent,
+  PaseoTerminalSubscribeOptions,
+  PaseoTerminalSubscription,
 } from "./terminals/index.js";
 import type { PluginTimelineItem } from "@getpaseo/protocol/agent-types";
 import type {
   AgentBackgroundWorkItem,
+  AgentProviderSwitchTarget,
   AgentQueueItem,
   AgentQueueListResult,
   AgentQueuePromoteResult,
@@ -239,6 +324,7 @@ import type {
   AgentForkContextPayload,
   FetchAgentTimelineCursor,
   FetchAgentTimelineDirection,
+  FetchAgentTimelineOptions,
   FetchAgentTimelinePayload,
   FetchAgentTimelineProjection,
   SendMessageOptions,
@@ -299,17 +385,6 @@ export interface PaseoClientConfig {
 export type PaseoWorkspace = WorkspaceDescriptorPayload;
 export type PaseoAgent = AgentSnapshotPayload;
 export type PaseoAgentListOptions = FetchAgentsOptions;
-export type PaseoProject = WorkspaceProjectDescriptorPayload;
-export type PaseoProjectListOptions = Omit<ProjectListRequestMessage, "type" | "requestId"> & {
-  requestId?: string;
-};
-export type PaseoProjectListResult = ProjectListResponseMessage["payload"];
-export type PaseoProjectUpdate = Extract<
-  SessionOutboundMessage,
-  { type: "project.update" }
->["payload"];
-export type PaseoProjectUpdateHandler = (update: PaseoProjectUpdate) => void;
-
 export interface PaseoAgentListResult {
   subscription?: OwnedSubscription<PaseoAgentListResult>;
   requestId: string;
@@ -424,11 +499,6 @@ export interface PaseoWorkspaceHandle {
   subscribe(handler: (update: PaseoWorkspaceUpdate) => void): () => void;
 }
 
-export interface PaseoProjectActions {
-  list(options?: PaseoProjectListOptions): Promise<PaseoProjectListResult>;
-  subscribe(handler: PaseoProjectUpdateHandler): () => void;
-}
-
 export interface PaseoWorkspaceActions {
   /** The host's catalog of workspace labels. */
   readonly labels: PaseoWorkspaceLabelActions;
@@ -526,16 +596,23 @@ export interface PaseoAgentRefetchResult {
 export interface PaseoAgentTimelineRefetchOptions {
   direction?: FetchAgentTimelineDirection;
   cursor?: FetchAgentTimelineCursor;
+  /**
+   * Maximum projected entries to return, capped at the host's page budget (200 rows / 512 KiB).
+   * Omitted or `0` returns one default bounded page.
+   */
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   /**
-   * Extends a `tail` or `before` page back to the start of the oldest turn it touches, so
-   * `{ direction: "tail", limit: 1, wholeTurns: true }` returns the latest turn.
+   * Extends `tail` and `before` pages back toward the start of the oldest turn reached while
+   * staying within the host's page budget. A large turn can span multiple pages; while `hasOlder`
+   * is true, follow `startCursor` with `before` requests or use `pages()`.
    */
   wholeTurns?: boolean;
   requestId?: string;
   /** How long to wait for the host to answer. */
   timeoutMs?: number;
+  /** Cancels the request if aborted before the host answers. */
+  signal?: AbortSignal;
 }
 
 export interface PaseoAgentTimelineSearchOptions extends PaseoRequestOptions {
@@ -571,7 +648,24 @@ export interface PaseoAgentTimelinePromptsResult {
   readonly prompts: readonly PaseoAgentTimelinePrompt[];
 }
 
-export type PaseoAgentSendOptions = SendMessageOptions;
+/** The provider and settings a chat moves to. Settings you leave out use the provider default. */
+export interface PaseoAgentProviderSwitchTarget {
+  provider: PaseoAgentProvider;
+  /** Model ID. `null` or omitted uses the provider default. */
+  model?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+  /** Provider options for the new session. */
+  options?: Record<string, unknown>;
+}
+
+export interface PaseoAgentSendOptions extends Omit<SendMessageOptions, "providerSwitch"> {
+  /**
+   * Switches the chat to this provider when the message leaves the queue, then runs the message
+   * there. Requires `activeTurnBehavior: "queue"`. Set the mode with `modeId`, not `sessionMode`.
+   */
+  providerSwitch?: PaseoAgentProviderSwitchTarget;
+}
 
 export interface PaseoAgentRunOptions extends PaseoAgentSendOptions {
   timeoutMs?: number;
@@ -642,27 +736,18 @@ export interface PaseoAgentForkContextResult {
   readonly boundaryCursor: FetchAgentTimelineCursor | null;
 }
 
-export interface PaseoAgentSwitchProviderOptions extends PaseoRequestOptions {
-  provider: PaseoAgentProvider;
-  /** Model ID. `null` or omitted uses the provider default. */
-  model?: string | null;
-  modeId?: string | null;
-  thinkingOptionId?: string | null;
-  /** Provider options for the new session. */
-  options?: Record<string, unknown>;
-  /** The prompt the new provider receives. */
-  text: string;
-  messageId?: string;
-  images?: PaseoAgentSendOptions["images"];
-  attachments?: PaseoAgentSendOptions["attachments"];
-  /** Switch after the running turn ends instead of right away. */
-  activeTurnBehavior?: "queue";
+export interface PaseoAgentSwitchProviderOptions
+  extends PaseoAgentProviderSwitchTarget, PaseoRequestOptions {
+  /**
+   * What to do with a running turn. `"reject"` (the default) refuses the switch; `"interrupt"`
+   * stops the turn once the new provider is known to be available. A turn waiting for a
+   * permission answer always refuses the switch.
+   */
+  activeTurnBehavior?: "reject" | "interrupt";
 }
 
 export interface PaseoAgentSwitchProviderResult {
-  /** `"queued"` means the switch has not happened yet. */
-  readonly deliveryStatus: "switched" | "queued";
-  readonly agent?: PaseoAgent;
+  readonly agent: PaseoAgent;
 }
 
 export interface PaseoAgentCommandsOptions {
@@ -708,6 +793,21 @@ export interface PaseoAgentTimelineHandle {
    * that value.
    */
   refetch(options?: PaseoAgentTimelineRefetchOptions): Promise<FetchAgentTimelinePayload>;
+  /**
+   * Walks bounded timeline pages one RPC at a time (`tail` -> `before`, or `after` when starting
+   * forward from a cursor). Validates monotonic cursors, honors `signal`, rejects if history resets
+   * or changes epoch mid-walk, and never issues `limit: 0`.
+   */
+  pages(options?: PaseoAgentTimelinePagesOptions): AsyncIterable<FetchAgentTimelinePayload>;
+  /**
+   * Fetches timeline history into memory in chronological order by walking bounded `pages()` RPCs.
+   * Never issues an unbounded `limit: 0` request.
+   *
+   * Avoid on long chats: buffering an entire history uses memory proportional to chat length and
+   * issues many round trips. Prefer `refetch()` for a single recent window or `pages()` to stream
+   * and stop early. Pass `maxEntries` and `signal` when you must bound work.
+   */
+  fetchAll(options?: PaseoAgentTimelineFetchAllOptions): Promise<PaseoAgentTimelineFetchAllResult>;
   /**
    * Delivers live events only. After reconnect, subscription_restored precedes
    * subsequent updates. History may have been missed; use refetch() to request
@@ -868,8 +968,9 @@ export interface PaseoAgentHandle {
   /** Packages the agent's history as an attachment for a new agent. */
   buildForkContext(options?: PaseoAgentForkContextOptions): Promise<PaseoAgentForkContextResult>;
   /**
-   * Moves the chat to another provider and sends it `text`. Throws `AgentProviderSwitchError`
-   * when the host rejects the switch.
+   * Moves the chat to another provider without sending a prompt. The next prompt you send runs
+   * there and carries the earlier conversation. Throws `AgentProviderSwitchError` when the host
+   * rejects the switch.
    */
   switchProvider(options: PaseoAgentSwitchProviderOptions): Promise<PaseoAgentSwitchProviderResult>;
   respondToPermission(options: PaseoAgentRespondToPermissionOptions): Promise<void>;
@@ -908,11 +1009,25 @@ export interface PaseoAgentActions {
   list(options?: PaseoAgentListOptions): Promise<PaseoAgentListResult>;
   ref(agent: string | PaseoAgent): PaseoAgentHandle;
   create(options: PaseoAgentCreateOptions): Promise<PaseoAgentHandle>;
+  /** Lists provider sessions that no agent holds and `import` can bring in. */
+  listRecentProviderSessions(
+    options?: PaseoRecentProviderSessionsOptions,
+  ): Promise<PaseoRecentProviderSessionsResult>;
+  /** Imports a provider session as an agent. */
+  import(options: PaseoAgentImportOptions): Promise<PaseoAgentHandle>;
   /**
    * Local event subscription over the low-level driver's agent_update stream.
    * The returned function only removes this SDK listener.
    */
   subscribe(handler: PaseoAgentUpdateHandler): () => void;
+  /**
+   * Calls `listener` with the host's attention alerts: an agent finished, failed or asks for
+   * permission. Not every turn raises one. Delivers live events only: await `ready` before starting work whose outcome you must hear about. Release it by
+   * calling it, with `release()`, or by disposing the API.
+   */
+  subscribeAttention(
+    listener: (event: PaseoAgentAttentionEvent) => void,
+  ): PaseoAgentAttentionSubscription;
 }
 
 export type PaseoProviderModelsResult = ListProviderModelsResponseMessage["payload"];
@@ -992,6 +1107,7 @@ export interface PaseoProviderActions {
     provider: PaseoAgentProvider,
     options?: { requestId?: string },
   ): Promise<PaseoProviderDiagnosticResult>;
+  /** @deprecated Use `paseo.usage.list()`. */
   listUsage(options?: PaseoProviderUsageOptions): Promise<PaseoProviderUsageResult>;
   subscribe(handler: (update: PaseoProviderSnapshotUpdate) => void): () => void;
 }
@@ -1069,6 +1185,10 @@ export interface PaseoApi {
   readonly projects: PaseoProjectActions;
   readonly agents: PaseoAgentActions;
   readonly providers: PaseoProviderActions;
+  /** Quota and balance reports for the accounts on the host. Needs the `daemon.read` permission. */
+  readonly usage: PaseoUsageActions;
+  /** Prompts the host runs on a cron cadence. Needs the `automation.manage` permission. */
+  readonly schedules: PaseoScheduleActions;
   readonly config: PaseoConfigActions;
 }
 
@@ -1077,6 +1197,23 @@ export interface PaseoClient extends PaseoApi {
   close(): Promise<void>;
   ensureConnected(): void;
   getConnectionState(): ConnectionState;
+}
+
+function toProviderSwitchTarget({
+  options,
+  ...target
+}: PaseoAgentProviderSwitchTarget): AgentProviderSwitchTarget {
+  return { ...target, ...(options !== undefined ? { providerOptions: options } : {}) };
+}
+
+function toSendMessageOptions({
+  providerSwitch,
+  ...options
+}: PaseoAgentSendOptions = {}): SendMessageOptions {
+  return {
+    ...options,
+    ...(providerSwitch ? { providerSwitch: toProviderSwitchTarget(providerSwitch) } : {}),
+  };
 }
 
 export function createPaseoClient(config: PaseoClientConfig): PaseoClient {
@@ -1143,7 +1280,7 @@ export function createPaseoApi(
   daemonClient: DaemonClient,
   scopeOptions?: { signal?: AbortSignal },
 ): PaseoApi {
-  const handles = new Set<{ release(): Promise<void> }>();
+  const resources = new Set<OwnedResource<unknown>>();
   const agentListeners = new Set<PaseoAgentUpdateHandler>();
   const workspaceListeners = new Set<PaseoWorkspaceUpdateHandler>();
   const lifetime = new AbortController();
@@ -1153,17 +1290,16 @@ export function createPaseoApi(
     daemonClient.assertOpen();
     throw new Error("Paseo API is disposed");
   };
-  const own = <T extends { release(): Promise<void> }>(create: () => T): T => {
+  // dispose() releases what is still open. `closed` forgets the rest, however each one ended.
+  const own: Own = (create) => {
     assertActive();
-    const handle = create();
-    handles.add(handle);
-    const release = handle.release.bind(handle);
-    handle.release = async () => {
-      await release();
-      handles.delete(handle);
-    };
-    return handle;
+    const resource = create();
+    resources.add(resource);
+    void resource.closed.then(() => resources.delete(resource));
+    return resource.handle;
   };
+  const ownObservation = <T extends OwnedSubscription<unknown>>(create: () => T): T =>
+    own(() => observationResource(create()));
   const listenAgents = (handler: PaseoAgentUpdateHandler) => {
     assertActive();
     agentListeners.add(handler);
@@ -1181,8 +1317,13 @@ export function createPaseoApi(
   const createAgentHandle = createAgentHandleFactory(
     daemonClient,
     listenAgents,
-    (agentId, handler) => own(() => daemonClient.subscribeAgentTimeline(agentId, handler)),
-    () => own(() => daemonClient.observeAgentBackgroundWork()),
+    (agentId, handler) =>
+      own(() =>
+        subscribeTimeline(agentId, daemonClient.observeTimeline([agentId]), handler, (error) =>
+          console.error("Timeline subscription cleanup failed", error),
+        ),
+      ),
+    () => ownObservation(() => daemonClient.observeAgentBackgroundWork()),
     own,
   );
   const createAgent = async (
@@ -1200,13 +1341,17 @@ export function createPaseoApi(
     );
     return createAgentHandle(agent);
   };
-  const terminals = createTerminalActions(daemonClient, async (workspaceId) => {
-    const workspace = await createWorkspaceHandle(workspaceId).refresh();
-    if (!workspace?.workspaceDirectory) {
-      throw new Error(`Workspace ${workspaceId} is not active or has no available directory`);
-    }
-    return workspace.workspaceDirectory;
-  });
+  const terminals = createTerminalActions(
+    daemonClient,
+    async (workspaceId) => {
+      const workspace = await createWorkspaceHandle(workspaceId).refresh();
+      if (!workspace?.workspaceDirectory) {
+        throw new Error(`Workspace ${workspaceId} is not active or has no available directory`);
+      }
+      return workspace.workspaceDirectory;
+    },
+    own,
+  );
   const createWorkspaceHandle = createWorkspaceHandleFactory(
     daemonClient,
     createAgent,
@@ -1221,9 +1366,9 @@ export function createPaseoApi(
     scopeOptions?.signal?.removeEventListener("abort", abort);
     agentListeners.clear();
     workspaceListeners.clear();
-    disposal = Promise.allSettled([...handles].map((handle) => handle.release())).then(
+    disposal = Promise.allSettled([...resources].map((resource) => resource.release())).then(
       (results) => {
-        handles.clear();
+        resources.clear();
         const failures = results.flatMap((result) =>
           result.status === "rejected" ? [result.reason] : [],
         );
@@ -1241,7 +1386,7 @@ export function createPaseoApi(
   else scopeOptions?.signal?.addEventListener("abort", abort, { once: true });
 
   const observeEvents: DaemonClient["observeEvents"] = (events, options) =>
-    own(() => daemonClient.observeEvents(events, options));
+    ownObservation(() => daemonClient.observeEvents(events, options));
 
   const subscribeEvent = (
     event: "project.update" | "providers_snapshot_update",
@@ -1269,7 +1414,7 @@ export function createPaseoApi(
     if (!options?.subscribe) return daemonClient.fetchWorkspaces(options);
     if (options.subscribe.subscriptionId !== undefined)
       throw new Error("Subscription IDs are assigned by the host");
-    const subscription = own(() => daemonClient.observeWorkspaces(options));
+    const subscription = ownObservation(() => daemonClient.observeWorkspaces(options));
     subscription.subscribe({
       snapshot: () => {},
       update: (message) => {
@@ -1291,7 +1436,7 @@ export function createPaseoApi(
     if (!options?.subscribe) return daemonClient.fetchAgents(options);
     if (options.subscribe.subscriptionId !== undefined)
       throw new Error("Subscription IDs are assigned by the host");
-    const subscription = own(() => daemonClient.observeAgents(options));
+    const subscription = ownObservation(() => daemonClient.observeAgents(options));
     subscription.subscribe({
       snapshot: () => {},
       update: (message) => {
@@ -1312,14 +1457,7 @@ export function createPaseoApi(
     }),
     observeEvents,
     terminals,
-    projects: {
-      list: (options) => daemonClient.listProjects(options),
-      subscribe: (handler) => {
-        return subscribeEvent("project.update", (message) => {
-          if (message.type === "project.update") handler(message.payload);
-        });
-      },
-    },
+    projects: createProjectActions({ client: daemonClient, subscribeEvent }),
     workspaces: {
       labels: createWorkspaceLabelActions({ client: daemonClient, own }),
       listArchived: (options) => listArchivedWorkspaces(daemonClient, options),
@@ -1358,12 +1496,16 @@ export function createPaseoApi(
       list: listAgents,
       ref: (agent) => createAgentHandle(agent),
       create: (options) => createAgent(options),
+      listRecentProviderSessions: (options) => listRecentProviderSessions(daemonClient, options),
+      import: async (options) => createAgentHandle(await importAgentSession(daemonClient, options)),
       subscribe: listenAgents,
+      subscribeAttention: (listener) =>
+        subscribeAgentAttention({ client: daemonClient, own, listener }),
     },
     authentication: {
       ...daemonClient.authentication,
       observeSources: (options) =>
-        own(() =>
+        ownObservation(() =>
           daemonClient.authentication.observeSources({
             signal: options?.signal
               ? AbortSignal.any([lifetime.signal, options.signal])
@@ -1371,7 +1513,7 @@ export function createPaseoApi(
           }),
         ),
       observeAttempt: (id, options) =>
-        own(() =>
+        ownObservation(() =>
           daemonClient.authentication.observeAttempt(id, {
             signal: options?.signal
               ? AbortSignal.any([lifetime.signal, options.signal])
@@ -1408,6 +1550,8 @@ export function createPaseoApi(
         });
       },
     },
+    usage: createUsageActions(daemonClient),
+    schedules: createScheduleActions(daemonClient),
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),
       patch: (patch, requestId) => daemonClient.patchDaemonConfig(patch, requestId),
@@ -1421,7 +1565,7 @@ export function createPaseoApi(
       accounts: {
         list: () => daemonClient.listAccessAccounts(),
         observe: (listener) => {
-          const subscription = own(() => daemonClient.observeAccessAccounts());
+          const subscription = ownObservation(() => daemonClient.observeAccessAccounts());
           attachAccessAccountsListener(subscription, listener);
           return () => {
             void subscription
@@ -1631,9 +1775,9 @@ function subscribeAgentObservation<T>(
 function createAgentHandleFactory(
   daemonClient: DaemonClient,
   listen: (handler: PaseoAgentUpdateHandler) => () => void,
-  subscribeTimeline: DaemonClient["subscribeAgentTimeline"],
+  subscribeAgentTimeline: DaemonClient["subscribeAgentTimeline"],
   observeBackgroundWork: () => ReturnType<DaemonClient["observeAgentBackgroundWork"]>,
-  own: <T extends { release(): Promise<void> }>(create: () => T) => T,
+  own: Own,
 ): AgentHandleFactory {
   return (agent) => {
     const id = typeof agent === "string" ? agent : agent.id;
@@ -1650,6 +1794,14 @@ function createAgentHandleFactory(
       }
     };
 
+    const fetchTimelinePageWithSnapshot = async (options: FetchAgentTimelineOptions = {}) => {
+      const result = await daemonClient.fetchAgentTimeline(id, options);
+      if (result.agent) {
+        current = result.agent;
+      }
+      return result;
+    };
+
     let serverId = daemonClient.getLastServerInfoMessage()?.serverId;
     const handle: PaseoAgentHandle = {
       id,
@@ -1660,18 +1812,15 @@ function createAgentHandleFactory(
       },
       timeline: {
         append: (item) => daemonClient.appendAgentTimelineItem(id, item),
-        refetch: async ({ requestId, timeoutMs, ...options } = {}) => {
-          const result = await daemonClient.fetchAgentTimeline(id, {
+        refetch: ({ requestId, timeoutMs, ...options } = {}) =>
+          fetchTimelinePageWithSnapshot({
             ...options,
             ...toRequestOptions({ requestId, timeoutMs }),
-          });
-          if (result.agent) {
-            current = result.agent;
-          }
-          return result;
-        },
+          }),
+        pages: (options) => iterateAgentTimelinePages(fetchTimelinePageWithSnapshot, options),
+        fetchAll: (options) => fetchAllAgentTimeline(fetchTimelinePageWithSnapshot, options),
         subscribe: (handler) =>
-          subscribeTimeline(id, (message) => {
+          subscribeAgentTimeline(id, (message) => {
             switch (message.type) {
               case "agent_stream":
                 return handler(message.payload);
@@ -1747,8 +1896,8 @@ function createAgentHandleFactory(
           let lastReportedError: Error | null = null;
           const deliver = () => {
             const snapshot = store.getSnapshot();
-            if (snapshot.status === "error") {
-              if (snapshot.error && snapshot.error !== lastReportedError) {
+            if (snapshot.error) {
+              if (snapshot.error !== lastReportedError) {
                 lastReportedError = snapshot.error;
                 if (options?.onError) options.onError(snapshot.error);
                 else console.error("Agent queue subscription failed", snapshot.error);
@@ -1762,13 +1911,10 @@ function createAgentHandleFactory(
             lastDelivered = snapshot.data;
             listener({ held: snapshot.data.meta.held, items: [...snapshot.data.items] });
           };
-          const subscription = own(() => {
-            const unsubscribe = store.subscribe(deliver);
-            return { release: async () => unsubscribe() };
-          });
+          const release = own(() => closable(store.subscribe(deliver)));
           deliver();
           return () => {
-            void subscription.release();
+            void release();
           };
         },
       },
@@ -1880,7 +2026,7 @@ function createAgentHandleFactory(
         return result;
       },
       send: async (text, options) => {
-        await daemonClient.sendAgentMessage(id, text, options);
+        await daemonClient.sendAgentMessage(id, text, toSendMessageOptions(options));
       },
       setOptions: async (patch) => {
         await daemonClient.setAgentOptions(id, patch);
@@ -1955,15 +2101,15 @@ function createAgentHandleFactory(
           boundaryCursor: result.boundaryCursor ?? null,
         };
       },
-      switchProvider: async ({ options: providerOptions, requestId, timeoutMs, ...input }) => {
+      switchProvider: async ({ activeTurnBehavior, requestId, timeoutMs, ...target }) => {
         try {
-          const result = await daemonClient.switchAgentProvider(
+          const switched = await daemonClient.switchAgentProvider(
             id,
-            { ...input, providerOptions },
+            { ...toProviderSwitchTarget(target), activeTurnBehavior },
             toRequestOptions({ requestId, timeoutMs }),
           );
-          if (result.agent) current = result.agent;
-          return { ...result, deliveryStatus: result.deliveryStatus ?? "switched" };
+          current = switched.agent;
+          return switched;
         } catch (error) {
           if (error instanceof AgentProviderSwitchError && error.agent) current = error.agent;
           throw error;
@@ -1971,7 +2117,7 @@ function createAgentHandleFactory(
       },
       run: async (text, options) => {
         const { timeoutMs, ...sendOptions } = options ?? {};
-        await daemonClient.sendAgentMessage(id, text, sendOptions);
+        await daemonClient.sendAgentMessage(id, text, toSendMessageOptions(sendOptions));
         const result = await daemonClient.waitForFinish(
           id,
           timeoutMs ?? DEFAULT_WAIT_FOR_FINISH_MS,
@@ -2075,17 +2221,6 @@ function encodeParent(
   return address.serverId === serverId
     ? { callerAgentId: address.agentId, labels: parentAddressLabels(address) }
     : { labels: parentAddressLabels(address) };
-}
-
-function parseProviderModel(selection: string): { provider: string; model: string } {
-  const separator = selection.indexOf("/");
-  if (separator <= 0 || separator === selection.length - 1) {
-    throw new Error('Expected config.provider in "provider/model" format');
-  }
-  return {
-    provider: selection.slice(0, separator),
-    model: selection.slice(separator + 1),
-  };
 }
 
 async function listProviderUsage(

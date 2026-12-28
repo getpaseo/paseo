@@ -4,6 +4,7 @@ import type {
   WorkspaceLabelDefinition,
 } from "@getpaseo/protocol/workspace-labels";
 import type { DaemonClient } from "../daemon-client.js";
+import type { Own, OwnedResource } from "../connection/index.js";
 import { followSubscription, type FollowedSubscription } from "../followed-subscription/index.js";
 import { requireHostFeature } from "../host-features/index.js";
 import { toRequestOptions, type PaseoRequestOptions } from "../request-options/index.js";
@@ -51,7 +52,7 @@ export interface PaseoWorkspaceLabelActions {
 
 export function createWorkspaceLabelActions(input: {
   client: DaemonClient;
-  own: <T extends { release(): Promise<void> }>(create: () => T) => T;
+  own: Own;
 }): PaseoWorkspaceLabelActions {
   const { client, own } = input;
   return {
@@ -119,7 +120,7 @@ function requireWorkspaceLabels(client: DaemonClient): void {
 function subscribe(
   client: DaemonClient,
   listener: (update: PaseoWorkspaceLabelUpdate) => void,
-): PaseoWorkspaceLabelsSubscription {
+): OwnedResource<PaseoWorkspaceLabelsSubscription> {
   return followSubscription<{ labels: readonly PaseoWorkspaceLabel[] }, PaseoWorkspaceLabelUpdate>({
     observation: client.observeWorkspaceLabels(),
     events: {

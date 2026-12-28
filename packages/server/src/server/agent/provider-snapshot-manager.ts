@@ -80,6 +80,7 @@ import {
   type ProviderInstancePort,
   type ProviderInstanceStorage,
 } from "./provider-instances/index.js";
+import { FirstStatusHold } from "./first-status-hold.js";
 import { LatestReading } from "./latest-reading.js";
 import { ProviderInstallations } from "./provider-installation/provider-installations.js";
 import {
@@ -133,6 +134,11 @@ function resolveDiagnosticTimeoutMs(option: number | undefined, refreshTimeoutMs
     return option;
   }
   return Math.max(refreshTimeoutMs, DEFAULT_DIAGNOSTIC_TIMEOUT_MS);
+}
+
+/** Whether these settings give a provider a command or env of its own. */
+function hasOwnLaunchSettings(settings: ProviderRuntimeSettings | undefined): boolean {
+  return Boolean(settings?.command) || Object.keys(settings?.env ?? {}).length > 0;
 }
 
 function omitProviderOverrides(
@@ -376,6 +382,10 @@ export class ProviderSnapshotManager {
     ProviderInstanceSettingsSnapshot
   >();
   private readonly signInCommands = new LatestReading<ProviderInstancePort, string>();
+  private readonly firstStatusHold = new FirstStatusHold({
+    reads: (providers) => this.signInCommandReads(providers),
+    release: (providers) => this.notifySubscribers(this.targets.values(), providers),
+  });
   private readonly isDev: boolean;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
@@ -513,7 +523,26 @@ export class ProviderSnapshotManager {
     for (const target of this.targets.values()) {
       for (const provider of providers) target.bindings.delete(provider);
     }
+    this.holdForSignInCommands(providers);
     this.publishTargets(this.targets.keys(), providers);
+  }
+
+  /** Start reading what the first status of these providers has to carry, and hold it until then. */
+  private holdForSignInCommands(providers: readonly AgentProvider[]): void {
+    // Without a target nothing has been published, so there is no command to keep on screen.
+    if (this.destroyed || this.targets.size === 0) return;
+    for (const provider of providers) {
+      const definition = this.generation.definitions[provider];
+      if (definition) void this.readSignInCommand(provider, definition);
+    }
+    this.firstStatusHold.hold(providers);
+  }
+
+  private signInCommandReads(providers: Iterable<AgentProvider>): Promise<void>[] {
+    return [...providers].flatMap((provider) => {
+      const port = this.generation.definitions[provider]?.instancePort;
+      return (port && this.signInCommands.reading(port)) || [];
+    });
   }
 
   async refreshSettingsSnapshot(
@@ -688,7 +717,7 @@ export class ProviderSnapshotManager {
     settings: ProviderRuntimeSettings | undefined,
   ): HostUsageProvider | null {
     if (definition.instancePort?.hasConfiguredDirectory) return null;
-    if (settings?.command || Object.keys(settings?.env ?? {}).length > 0) return null;
+    if (hasOwnLaunchSettings(settings)) return null;
     return {
       id: provider,
       label: definition.label,
@@ -698,8 +727,8 @@ export class ProviderSnapshotManager {
 
   /** Whether the user gave this provider its own env, command or instance settings. */
   private configuresLaunch(definition: ProviderDefinition): boolean {
-    const settings = definition.configuration?.runtimeSettings;
-    return Boolean(settings?.env || settings?.command || definition.configuration?.instance);
+    const { runtimeSettings, instance } = definition.configuration ?? {};
+    return hasOwnLaunchSettings(runtimeSettings) || Boolean(instance);
   }
 
   /**
@@ -1473,6 +1502,7 @@ export class ProviderSnapshotManager {
       clearTimeout(target.pending?.timer);
       target.pending = undefined;
     }
+    this.firstStatusHold.drop();
     this.installations.close();
     for (const state of this.generation.providerStates.values()) state.discoveryLimit.clearQueue();
     this.stopped.abort(new Error("Provider snapshot manager stopped"));
@@ -2177,7 +2207,10 @@ export class ProviderSnapshotManager {
     }
   }
 
-  /** Snapshots update at once, so reads are never behind; subscribers hear of them per window. */
+  /**
+   * Snapshots update at once, so reads are never behind; subscribers hear of them per window, after
+   * any first-status hold.
+   */
   private publishTargets(
     cwds: Iterable<string>,
     invalidatedProviders?: readonly AgentProvider[],
@@ -2217,6 +2250,7 @@ export class ProviderSnapshotManager {
     targets: Iterable<Target>,
     invalidatedProviders?: readonly AgentProvider[],
   ): void {
+    if (this.firstStatusHold.holding) return;
     const transitions: ProviderSnapshotTransition[] = [];
     for (const target of targets) {
       const { pending, snapshot: current } = target;

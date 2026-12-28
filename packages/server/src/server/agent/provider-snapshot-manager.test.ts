@@ -4553,6 +4553,27 @@ test("listUsageProviders resolves registration.command asynchronously for plugin
   }
 });
 
+test("listUsageProviders reads an empty env as no launch settings of the provider's own", async () => {
+  const usageEnvironments = async (
+    providerOverrides: ConstructorParameters<
+      typeof ProviderSnapshotManager
+    >[0]["providerOverrides"],
+  ) => {
+    const manager = new ProviderSnapshotManager({ logger: createTestLogger(), providerOverrides });
+    try {
+      return (await manager.listUsageProviders()).environments.map(({ id }) => id);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  };
+
+  // What removing a provider's last variable in Settings leaves in config.json.
+  await expect(usageEnvironments({ copilot: { env: {} }, opencode: { env: {} } })).resolves.toEqual(
+    await usageEnvironments({}),
+  );
+});
+
 test("listUsageProviders isolates per-provider resolveUsageLaunch failures", async () => {
   const logger = createTestLogger();
   const warn = vi.spyOn(logger, "warn");
