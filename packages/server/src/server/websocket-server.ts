@@ -1270,6 +1270,8 @@ export class VoiceAssistantWebSocketServer {
               replaceRunning: batch.replaceRunning,
               sessionMode: batch.sessionMode,
               runOptions: { clientMessageId: batch.messageIds[0] },
+              rearchiveOnLoadFailure: () =>
+                Boolean(batch.messageIds[0] && this.agentQueue.isHidden(batch.messageIds[0])),
             });
         return dispatch;
       },
