@@ -238,6 +238,23 @@ describe("Stop", () => {
     expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
   });
 
+  test.each([
+    { errors: ["Request was aborted."], outcome: "turn_canceled" },
+    { errors: ["Provider failed"], outcome: "turn_failed" },
+  ])("routes a terminal $outcome before the interrupt reply", async ({ errors, outcome }) => {
+    const { claude, session, events } = await connectDuringAlpha();
+    claude.interrupt.mockImplementationOnce(async () => {
+      claude.emit(createAbortedResult({ errors }));
+      await claude.drained();
+    });
+    await session.interrupt();
+    expect(
+      events
+        .filter((event) => event.type === "turn_canceled" || event.type === "turn_failed")
+        .map((event) => event.type),
+    ).toEqual([outcome]);
+  });
+
   test("waits until Claude has finished the stopped turn", async () => {
     const { claude, session } = await connectDuringAlpha();
 

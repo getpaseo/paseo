@@ -232,6 +232,16 @@ export class ClaudeMainSessionRuns {
   private observeRun(message: SDKMessage): MainSessionStep {
     const isInit = isClaudeTurnInit(message);
     if (isInit) this.run ??= { openedBy: null, promptId: null, stopState: "running" };
+    // The aborted result can arrive before interrupt() replies. Route that frame like
+    // a confirmed Stop so the pending caller owns cancellation and tool cleanup.
+    if (
+      this.run?.stopState === "pending" &&
+      message.type === "result" &&
+      message.subtype === "error_during_execution" &&
+      message.errors.some((error) => /^request was aborted\.?$/i.test(error.trim()))
+    ) {
+      this.run.stopState = "stopped";
+    }
     const owner = this.owner;
     if (message.type === "result") this.closeRun();
     // Only the main session's own init opens a turn. Everything a background subagent emits (its
