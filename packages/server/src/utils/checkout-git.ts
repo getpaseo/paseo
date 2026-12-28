@@ -6671,6 +6671,7 @@ async function pushApprovedPullRequest(
   head: string,
   headSha: string,
   originSettings: Map<string, string>,
+  deadline: UserOperationDeadline,
 ): Promise<void> {
   // A literal URL keeps the parent's SHA refspec out of recursive child pushes.
   const target = originSettings.has("vcs")
@@ -6696,7 +6697,7 @@ async function pushApprovedPullRequest(
         target,
         `${headSha}:refs/heads/${head}`,
       ],
-      { cwd, timeout: 120_000, envOverlay },
+      { cwd, ...deadline.nextCommand(), envOverlay },
     );
   };
   const recurse = await getGitConfigValue(cwd, "push.recurseSubmodules");
@@ -6932,20 +6933,25 @@ export async function createPullRequest(
   const originSettings = new Map(
     options.approvedOriginConfig?.map(([key, value]) => [key.toLowerCase(), value]),
   );
-  if (options.approvedHeadSha) {
-    if (!options.approvedPushUrls?.length) {
+  const { approvedHeadSha, approvedPushUrls } = options;
+  if (approvedHeadSha) {
+    if (!approvedPushUrls?.length) {
       throw new Error("Approved PR creation requires a captured push URL");
     }
-    for (const destination of options.approvedPushUrls) {
-      await pushApprovedPullRequest(
-        cwd,
-        destination,
-        head,
-        options.approvedHeadSha,
-        originSettings,
-      );
-    }
-    await trackApprovedPrPush(cwd, head, options.approvedHeadSha);
+    // A background fetch must not publish tracking refs between the push and our update.
+    await runUserOperation(cwd, async (deadline) => {
+      for (const destination of approvedPushUrls) {
+        await pushApprovedPullRequest(
+          cwd,
+          destination,
+          head,
+          approvedHeadSha,
+          originSettings,
+          deadline,
+        );
+      }
+      await trackApprovedPrPush(cwd, head, approvedHeadSha);
+    });
   } else {
     const headRef = localBranchRef(head);
     await runUserOperation(cwd, (deadline) => runPush(cwd, ["-u", "origin", headRef], deadline));

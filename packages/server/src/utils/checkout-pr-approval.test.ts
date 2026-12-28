@@ -12,6 +12,7 @@ import {
   resolveCheckoutDiffBase,
 } from "./checkout-git.js";
 import { createGitHubService } from "../services/github-service.js";
+import * as queue from "./git-repository-queue.js";
 import { flushGitCommandTrace } from "./git-command-trace.js";
 
 vi.mock("fs/promises", async (importOriginal) => {
@@ -35,6 +36,55 @@ function initializeRepo(root: string, name: string) {
   git(repo, "push", "-u", "origin", "main");
   return { repo, remote };
 }
+
+it("queues approved pushes and tracking updates together behind a fetch", async () => {
+  const root = createTempDirSync("paseo-pr-queue-", { cleanup: "manual" });
+  const queued = vi.spyOn(queue, "runGitRepositoryOperation");
+  let release!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    const { repo, remote } = initializeRepo(root, "parent");
+    git(repo, "switch", "-c", "feature");
+    git(repo, "commit", "--allow-empty", "-m", "Approved");
+    const approved = await capturePrCheckoutState(repo, "main");
+    const fetch = queue.runBackgroundGitRepositoryOperation(repo, () => paused);
+    const create = createPullRequest(
+      repo,
+      {
+        title: "Approved",
+        head: approved.head,
+        base: approved.base,
+        approvedHeadSha: approved.headSha,
+        approvedPushUrls: approved.pushUrls,
+        approvedOriginConfig: approved.originConfig,
+      },
+      {
+        ...createGitHubService(),
+        createPullRequest: async () => ({ url: "https://example.com/pull/1", number: 1 }),
+      },
+    );
+    try {
+      await vi.waitFor(() => expect(queued).toHaveBeenCalledWith(repo, expect.any(Function)), {
+        timeout: 5000,
+      });
+      expect(git(remote, "branch", "--list", "feature")).toBe("");
+      const next = queue.runBackgroundGitRepositoryOperation(repo, async () =>
+        git(repo, "rev-parse", "refs/remotes/origin/feature"),
+      );
+      release();
+      expect(await next).toBe(approved.headSha);
+      expect(git(remote, "rev-parse", "refs/heads/feature")).toBe(approved.headSha);
+    } finally {
+      release();
+      await Promise.all([fetch, create]);
+    }
+  } finally {
+    queued.mockRestore();
+    removeTempDirSync(root);
+  }
+});
 
 it.each(["branch-tag-collision", "equals-in-url"])(
   "preserves approved push identity for %s",
