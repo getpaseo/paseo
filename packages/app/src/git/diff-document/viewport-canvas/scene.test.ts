@@ -191,6 +191,31 @@ describe("paintScene", () => {
     expect(fills).toEqual(["header fill", "active fill"]);
   });
 
+  // Each boundary puts a file on half a device pixel at that density.
+  it.each([
+    { pixelRatio: 2.625, boundary: 532, distance: 1318 },
+    { pixelRatio: 2.75, boundary: 531, distance: 1377 },
+    { pixelRatio: 3.5, boundary: 531, distance: 1754 },
+  ])(
+    "keeps neighbouring files the same distance apart while scrolling at density $pixelRatio",
+    ({ pixelRatio, boundary, distance }) => {
+      const [a, b] = scene.files;
+      const files = [
+        { ...a!, bottom: boundary },
+        { ...b!, top: boundary, bottom: boundary + 230 },
+      ];
+      const distances = new Set<number>();
+      for (let pixel = 150 * pixelRatio; pixel < 300 * pixelRatio; pixel += 1) {
+        // Android scrolls by whole device pixels and reports them as a 32-bit float.
+        const top = Math.fround(Math.ceil(pixel) / pixelRatio);
+        const items = paintedFrom({ top, pixelRatio }, { files });
+        const between = yOf(items, "b header")! - yOf(items, "a0 fixed")!;
+        distances.add(Math.round(between * pixelRatio));
+      }
+      expect([...distances]).toEqual([distance]);
+    },
+  );
+
   it("lands bodies and headers on whole device pixels", () => {
     const items = paintedFrom({ top: 100.13, pixelRatio: 2.625 });
     for (const what of ["a0 fixed", "a header"]) {
