@@ -9,19 +9,23 @@ async function chooseLanguage(page: Page, language: string) {
   await page.getByRole("menuitemradio", { name: language }).click();
 }
 
-async function withPageScriptsHeld(page: Page, run: (release: () => void) => Promise<void>) {
-  let releaseScripts!: () => void;
-  const scriptsReleased = new Promise<void>((resolve) => {
-    releaseScripts = resolve;
+async function withRequestsHeld(
+  page: Page,
+  pattern: string,
+  run: (release: () => void) => Promise<void>,
+) {
+  let releaseRequests!: () => void;
+  const requestsReleased = new Promise<void>((resolve) => {
+    releaseRequests = resolve;
   });
-  await page.route("**/*.js", async (route) => {
-    await scriptsReleased;
+  await page.route(pattern, async (route) => {
+    await requestsReleased;
     await route.continue();
   });
   try {
-    await run(releaseScripts);
+    await run(releaseRequests);
   } finally {
-    releaseScripts();
+    releaseRequests();
     await page.unrouteAll({ behavior: "wait" });
   }
 }
@@ -39,8 +43,8 @@ test.describe("server-rendered Chinese pages", () => {
     await page.goto("/zh-CN/docs/cli");
 
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
-    await expect(page).toHaveTitle("CLI 参考 - Paseo 文档");
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText(/CLI 参考$/);
+    await expect(page).toHaveTitle("CLI 指南 - Paseo 文档");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(/CLI 指南$/);
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
       "href",
       "https://paseo.sh/zh-CN/docs/cli",
@@ -60,13 +64,13 @@ test.describe("server-rendered Chinese pages", () => {
     await page.goto("/docs/cli");
 
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText(/CLI reference$/);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(/The CLI$/);
   });
 
   test("land translated anchors on the English section ids", async ({ page }) => {
-    await page.goto("/zh-CN/docs/cli#running-agents");
+    await page.goto("/zh-CN/docs/cli#context-and-targets");
 
-    await expect(page.locator("#running-agents")).toHaveText(/运行 Agent/);
+    await expect(page.locator("#context-and-targets")).toHaveText(/上下文与目标/);
     await expect(page.locator("main")).not.toContainText("{#");
   });
 
@@ -76,10 +80,17 @@ test.describe("server-rendered Chinese pages", () => {
     const mockup = page.getByRole("img", {
       name: "Paseo 桌面应用，并排打开了编程 Agent、一段对话和一份代码 diff",
     });
-    await expect(mockup).toContainText("新建工作区");
+    await expect(mockup).toContainText("工作区");
     await expect(mockup).toContainText("待查看");
     await expect(mockup).toContainText("给 Agent 发消息");
     await expect(mockup).not.toContainText("Ready to review");
+
+    await expect(page.getByRole("img", { name: "Paseo 工作区抽屉" })).toContainText("等待输入");
+    const chat = page.getByRole("img", { name: "Paseo Agent 对话" });
+    const commands = chat.getByText("Shell", { exact: true });
+    await expect(commands.first()).toBeAttached();
+    await expect(chat).toContainText(`运行了 ${await commands.count()} 条命令`);
+    await expect(page.getByRole("img", { name: "Paseo diff 视图" })).toContainText("所有更改");
   });
 
   test("keep no space after full-width punctuation in the homepage subtitle", async ({ page }) => {
@@ -109,8 +120,65 @@ test("switches language on the same page, keeping the query and then every link"
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
 });
 
+async function openHubDoc(page: Page, prefix: string, slug: string, heading: string) {
+  await page.goto(`${prefix}/docs/hub/${slug}`);
+  await expect(page.getByRole("heading", { name: heading, level: 1 })).toBeVisible();
+}
+
+async function expectHubDocRedirect(
+  page: Page,
+  prefix: string,
+  legacySlug: string,
+  slug: string,
+  heading: string,
+) {
+  await page.goto(`${prefix}/docs/hub/${legacySlug}`);
+  await expect(page).toHaveURL(`${prefix}/docs/hub/${slug}`);
+  await expect(page.getByRole("heading", { name: heading, level: 1 })).toBeVisible();
+}
+
+for (const { locale, prefix, linear, linearApp, webhooks, triggers, reference } of [
+  {
+    locale: "English",
+    prefix: "",
+    linear: "Linear triggers",
+    linearApp: "Linear for Hub",
+    webhooks: "Inbound webhooks",
+    triggers: "Triggers",
+    reference: "Trigger YAML reference",
+  },
+  {
+    locale: "Simplified Chinese",
+    prefix: "/zh-CN",
+    linear: "Linear 触发器",
+    linearApp: "为 Hub 配置 Linear",
+    webhooks: "入站 webhook",
+    triggers: "触发器",
+    reference: "触发器 YAML 参考",
+  },
+]) {
+  test(`opens ${locale} Hub guides and redirects legacy bookmarks`, async ({ page }) => {
+    await test.step("opens direct links to the new guides", async () => {
+      await openHubDoc(page, prefix, "triggers/linear", linear);
+      await openHubDoc(page, prefix, "self-hosting/linear-app", linearApp);
+      await openHubDoc(page, prefix, "triggers/webhooks", webhooks);
+    });
+
+    await test.step("redirects legacy guides within the same language", async () => {
+      await expectHubDocRedirect(page, prefix, "workflows", "triggers", triggers);
+      await expectHubDocRedirect(
+        page,
+        prefix,
+        "configuration/hub-yml",
+        "configuration/reference",
+        reference,
+      );
+    });
+  });
+}
+
 test("shows the language as an abbreviation and lists every language by name", async ({ page }) => {
-  await page.goto("/docs/cli#running-agents");
+  await page.goto("/docs/cli#context-and-targets");
   const button = languageButton(page);
   await expect(button).toHaveText("EN");
   await expect(button).toHaveAccessibleName("Language: English");
@@ -123,7 +191,7 @@ test("shows the language as an abbreviation and lists every language by name", a
   const chinese = page.getByRole("menuitemradio", { name: /简体中文/ });
   await expect(chinese).toHaveAttribute("aria-checked", "false");
   await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
-  await expect(chinese).toHaveAttribute("href", "/zh-CN/docs/cli#running-agents");
+  await expect(chinese).toHaveAttribute("href", "/zh-CN/docs/cli#context-and-targets");
 
   await page.mouse.click(5, 400);
   await expect(page.getByRole("menu")).toHaveCount(0);
@@ -137,38 +205,61 @@ test("switches language from the keyboard", async ({ page }) => {
   await expect(page.getByRole("menuitemradio", { name: "English" })).toBeFocused();
 
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(languageButton(page)).toHaveAttribute("aria-expanded", "false");
   await expect(languageButton(page)).toBeFocused();
+  await expect(page.getByRole("menu")).toHaveCount(0);
 
   await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitemradio", { name: "English" })).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("menuitemradio", { name: /简体中文/ })).toBeFocused();
-  await page.keyboard.press("Enter");
 
-  await expect(page).toHaveURL(/\/zh-CN$/);
-  await expect(languageButton(page)).toHaveText("ZH");
-  await expect(languageButton(page)).toBeFocused();
+  // A slow plugin count must not delay the new language or lose keyboard focus.
+  await withRequestsHeld(page, "**/_serverFn/**", async () => {
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/zh-CN$/);
+    await expect(languageButton(page)).toHaveText("ZH");
+    await expect(languageButton(page)).toBeFocused();
+  });
 });
 
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  const cases = [
-    { from: "/", choose: "简体中文", to: "/zh-CN", abbreviation: "ZH" },
-    { from: "/zh-CN", choose: "English", to: "/", abbreviation: "EN" },
-    { from: "/docs/cli", choose: "简体中文", to: "/zh-CN/docs/cli", abbreviation: "ZH" },
+  function openNavigationMenu(page: Page) {
+    return page.getByRole("button", { name: /^(Open navigation menu|打开导航菜单)$/ }).tap();
+  }
+
+  // Marketing pages keep the language selector in the navigation menu, where its row names the
+  // current language in full.
+  const menuCases = [
+    { from: "/", choose: "简体中文", to: "/zh-CN" },
+    { from: "/zh-CN", choose: "English", to: "/" },
   ];
-  for (const { from, choose, to, abbreviation } of cases) {
+  for (const { from, choose, to } of menuCases) {
     test(`switches from ${from} to ${to} with taps`, async ({ page, baseURL }) => {
       await page.goto(from);
+      await openNavigationMenu(page);
       await languageButton(page).tap();
       await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
       await page.getByRole("menuitemradio", { name: choose }).tap();
 
       await expect(page).toHaveURL(new URL(to, baseURL).href);
-      await expect(languageButton(page)).toHaveText(abbreviation);
+      await openNavigationMenu(page);
+      await expect(languageButton(page)).toContainText(choose);
     });
   }
+
+  // The docs header shows the language pill directly.
+  test("switches from /docs/cli to /zh-CN/docs/cli with taps", async ({ page, baseURL }) => {
+    await page.goto("/docs/cli");
+    await languageButton(page).tap();
+    await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
+    await page.getByRole("menuitemradio", { name: "简体中文" }).tap();
+
+    await expect(page).toHaveURL(new URL("/zh-CN/docs/cli", baseURL).href);
+    await expect(languageButton(page)).toHaveText("ZH");
+  });
 });
 
 test("finds plugins by their Chinese and English listing text", async ({ page }) => {
@@ -203,8 +294,8 @@ test("shows the changelog in Chinese", async ({ page }) => {
 });
 
 test("waits for scripts before enabling the language menu", async ({ page }) => {
-  await withPageScriptsHeld(page, async (releaseScripts) => {
-    await page.goto("/docs/cli#running-agents", { waitUntil: "commit" });
+  await withRequestsHeld(page, "**/*.js", async (releaseScripts) => {
+    await page.goto("/docs/cli#context-and-targets", { waitUntil: "commit" });
     await expect(languageButton(page)).toBeVisible();
     await expect(languageButton(page)).toBeDisabled();
 

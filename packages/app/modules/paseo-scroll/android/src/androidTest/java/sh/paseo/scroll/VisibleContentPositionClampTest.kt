@@ -6,6 +6,8 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.MotionEvent.PointerCoords
+import android.view.MotionEvent.PointerProperties
 import android.view.View
 import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -22,6 +24,7 @@ import com.facebook.react.views.view.ReactViewGroup
 import com.facebook.soloader.SoLoader
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -98,9 +101,69 @@ class VisibleContentPositionClampTest {
     timeline.endDrag()
   }
 
+  // Some devices deliver a pointer-up for a pointer the view never saw go down. Android's ScrollView
+  // reads a coordinate at an index that does not exist and throws out of onTouchEvent.
+  @Test fun aPointerUpForAPointerThatNeverWentDownDoesNotThrow() {
+    val timeline = openTimeline(anchor = Anchor.END)
+    timeline.beginDrag()
+
+    val handled = timeline.pointerUpWithoutPointerDown()
+
+    assertFalse("The malformed event is not handled", handled)
+    timeline.endDrag()
+  }
+
+  // The drag ends with the malformed event, so the end pin follows growth again.
+  @Test fun aMalformedTouchStreamEndsTheDrag() {
+    val timeline = openTimeline(anchor = Anchor.END)
+    timeline.beginDrag()
+    val dragged = timeline.scrollY()
+    timeline.pointerUpWithoutPointerDown()
+
+    timeline.growInOneMount()
+
+    assertEquals("Offset after the mount", dragged + GROWTH, timeline.scrollY())
+  }
+
+  // Initial end-pinning places the scroll offset at the end in the same layout pass where content
+  // height grows, without maintainVisibleContentPosition or a JS scrollTo round-trip.
+  @Test fun initialEndPinFollowsContentGrowthInTheSameLayoutPass() {
+    val timeline = openTimeline(anchor = Anchor.INITIAL_END, initialHeight = 100)
+
+    timeline.growInOneMount(targetHeight = CONTENT_HEIGHT)
+
+    assertEquals("Offset after the mount", CONTENT_HEIGHT - VIEWPORT, timeline.scrollY())
+    assertEquals("Offset in the first frame drawn", CONTENT_HEIGHT - VIEWPORT, timeline.firstDrawnScrollY())
+  }
+
+  @Test fun initialEndPinClampsShortContentToZero() {
+    val timeline = openTimeline(anchor = Anchor.INITIAL_END, initialHeight = 100)
+
+    timeline.growInOneMount(targetHeight = VIEWPORT - 100)
+
+    assertEquals("Short content stays at 0", 0, timeline.scrollY())
+    assertEquals("Offset in the first frame drawn", 0, timeline.firstDrawnScrollY())
+  }
+
+  @Test fun initialEndPinDoesNotFightATouchDrag() {
+    val timeline = openTimeline(anchor = Anchor.INITIAL_END, initialHeight = CONTENT_HEIGHT)
+
+    assertEquals("Initial pin starts at the end", CONTENT_HEIGHT - VIEWPORT, timeline.scrollY())
+    timeline.beginDrag()
+    val dragged = timeline.scrollY()
+    assertTrue("The drag moved away from the end", dragged > 0 && dragged < CONTENT_HEIGHT - VIEWPORT)
+    timeline.growInOneMount()
+
+    assertEquals("Offset after the mount", dragged, timeline.scrollY())
+    assertEquals("Offset in the first frame drawn", dragged, timeline.firstDrawnScrollY())
+    timeline.endDrag()
+  }
+
   private enum class Anchor {
     /** A zero-height view at the bottom of the content, first child: the end pin. */
     END,
+    /** A zero-height view at the bottom of the content, first child: initial end-pinning. */
+    INITIAL_END,
     /** A row at the top of the content that reaches into the viewport and does not move. */
     TOP_ROW,
   }
@@ -123,7 +186,7 @@ class VisibleContentPositionClampTest {
 
     fun shrinkInOneMount() = resizeInOneMount(CONTENT_HEIGHT - SHRINK)
 
-    fun growInOneMount() = resizeInOneMount(CONTENT_HEIGHT + GROWTH)
+    fun growInOneMount(targetHeight: Int = CONTENT_HEIGHT + GROWTH) = resizeInOneMount(targetHeight)
 
     private fun resizeInOneMount(height: Int) {
       instrumentation.runOnMainSync {
@@ -185,6 +248,29 @@ class VisibleContentPositionClampTest {
       endPin.layout(0, height, 0, height)
     }
 
+    /** A pointer-up for pointer id 7, while the drag in progress holds pointer id 0. */
+    fun pointerUpWithoutPointerDown(): Boolean {
+      var handled = true
+      var thrown: Throwable? = null
+      instrumentation.runOnMainSync {
+        val properties = arrayOf(PointerProperties().apply { id = 7 })
+        val coords = arrayOf(PointerCoords().apply { x = WIDTH / 2f; y = dragY })
+        val event =
+          MotionEvent.obtain(
+            downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_POINTER_UP, 1, properties, coords,
+            0, 0, 1f, 1f, 0, 0, 0, 0,
+          )
+        try {
+          handled = scroll.onTouchEvent(event)
+        } catch (t: Throwable) {
+          thrown = t
+        }
+        event.recycle()
+      }
+      thrown?.let { throw AssertionError("onTouchEvent threw: $it", it) }
+      return handled
+    }
+
     private fun touch(action: Int) {
       instrumentation.runOnMainSync {
         val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, WIDTH / 2f, dragY, 0)
@@ -213,7 +299,12 @@ class VisibleContentPositionClampTest {
     }
   }
 
-  private fun openTimeline(anchor: Anchor): Timeline {
+  private fun openTimeline(
+    anchor: Anchor,
+    initialHeight: Int = CONTENT_HEIGHT,
+  ): Timeline {
+    val maintainPosition = anchor != Anchor.INITIAL_END
+    val startAtEnd = anchor != Anchor.INITIAL_END
     val started =
       instrumentation.startActivitySync(
         Intent(instrumentation.targetContext, Activity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -230,31 +321,37 @@ class VisibleContentPositionClampTest {
           as ReactScrollViewManager
       val scroll = manager.createViewInstance(context)
       val content = ReactViewGroup(context)
-      val endPin = View(context).apply { setTag(com.facebook.react.R.id.view_tag_native_id, END_PIN_NATIVE_ID) }
+      val pinNativeId =
+        if (anchor == Anchor.INITIAL_END) INITIAL_END_PIN_NATIVE_ID else END_PIN_NATIVE_ID
+      val endPin = View(context).apply { setTag(com.facebook.react.R.id.view_tag_native_id, pinNativeId) }
       val probe = DrawProbe(context)
-      if (anchor == Anchor.END) {
-        content.addView(endPin)
+      if (anchor == Anchor.TOP_ROW) {
         content.addView(probe)
+        content.addView(endPin)
       } else {
-        content.addView(probe)
         content.addView(endPin)
+        content.addView(probe)
       }
       scroll.addView(content)
-      manager.updateProperties(
-        scroll,
-        ReactStylesDiffMap(
-          JavaOnlyMap.of("maintainVisibleContentPosition", JavaOnlyMap.of("minIndexForVisible", 0))
-        ),
-      )
+      if (maintainPosition) {
+        manager.updateProperties(
+          scroll,
+          ReactStylesDiffMap(
+            JavaOnlyMap.of("maintainVisibleContentPosition", JavaOnlyMap.of("minIndexForVisible", 0))
+          ),
+        )
+      }
       started.setContentView(SurfaceRoot(started).apply { addView(scroll, FrameLayout.LayoutParams(WIDTH, VIEWPORT)) })
       timeline = Timeline(scroll, content, endPin, probe, reactContext)
-      timeline.layoutContent(CONTENT_HEIGHT)
+      timeline.layoutContent(initialHeight)
       probe.layout(0, 0, WIDTH, PROBE_HEIGHT)
     }
     timeline.awaitFrames(2)
-    instrumentation.runOnMainSync { timeline.scroll.scrollTo(0, CONTENT_HEIGHT - VIEWPORT) }
-    timeline.awaitFrames(2)
-    assertEquals("Starts at the end", CONTENT_HEIGHT - VIEWPORT, timeline.scrollY())
+    if (startAtEnd) {
+      instrumentation.runOnMainSync { timeline.scroll.scrollTo(0, initialHeight - VIEWPORT) }
+      timeline.awaitFrames(2)
+      assertEquals("Starts at the end", initialHeight - VIEWPORT, timeline.scrollY())
+    }
     return timeline
   }
 
@@ -265,6 +362,7 @@ class VisibleContentPositionClampTest {
     const val SHRINK = 240
     const val GROWTH = 120
     const val END_PIN_NATIVE_ID = "paseo-end-pin"
+    const val INITIAL_END_PIN_NATIVE_ID = "paseo-initial-end-pin"
     const val NEW_END = CONTENT_HEIGHT - SHRINK - VIEWPORT
     const val PROBE_HEIGHT = 700
   }

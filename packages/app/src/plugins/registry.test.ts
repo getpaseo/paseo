@@ -1,7 +1,9 @@
 import appPackage from "../../package.json";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry as registry } from "./registry";
+import { catalogFixture } from "./catalog-fixture";
 
 const audio = { play: async () => 0 };
 
@@ -26,12 +28,17 @@ const pluginRegistry = {
   removeHost: registry.removeHost.bind(registry),
   installCatalog(
     serverId: string,
-    catalog: Parameters<typeof registry.installCatalog>[1],
+    catalog: Omit<Parameters<typeof registry.installCatalog>[1][number], "clientBundleHash">[],
     options: { replacePluginId?: string; client?: DaemonClient } = {},
   ) {
+    for (const entry of catalog) {
+      pluginExecutionApprovals.setDecision(serverId, entry.id, "approved");
+    }
     return registry.installCatalog(
       serverId,
-      catalog.map((entry) => ({ ...entry, requirements: { paseo: `>=${appPackage.version}` } })),
+      catalog.map((entry) =>
+        catalogFixture({ ...entry, requirements: { paseo: `>=${appPackage.version}` } }),
+      ),
       { client: daemonClient, ...options, audio },
     );
   },
@@ -72,6 +79,8 @@ function installedPluginIds(): string[] {
 afterEach(() => {
   pluginRegistry.removeHost("host-a");
   pluginRegistry.removeHost("host-b");
+  pluginExecutionApprovals.clearHost("host-a");
+  pluginExecutionApprovals.clearHost("host-b");
   Reflect.deleteProperty(globalThis, "__pluginCleanups");
 });
 
@@ -86,6 +95,18 @@ describe("PluginRegistry", () => {
     unsubscribe();
 
     expect(snapshots).toEqual([["example"]]);
+  });
+
+  // The app keeps painting a stored plugin theme until the host's catalog reaches "ready", and
+  // resets status when the host is removed.
+  it("tracks host catalog status through ready and host removal", () => {
+    expect(registry.getCatalogStatus("host-a")).toBe("loading");
+
+    registry.setCatalogStatus("host-a", "ready");
+    expect(registry.getCatalogStatus("host-a")).toBe("ready");
+
+    registry.removeHost("host-a");
+    expect(registry.getCatalogStatus("host-a")).toBe("loading");
   });
 
   it("reports timeline contribution changes", () => {
@@ -134,19 +155,22 @@ describe("PluginRegistry", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
-  it("reinstalls an unchanged bundle for a new host client", () => {
+  it("preserves an unchanged bundle and query cache when a host swaps DaemonClient", () => {
     const clientBundle = bundle("one");
     pluginRegistry.installCatalog("host-a", [{ id: "example", clientBundle }]);
     const first = pluginRegistry.getSnapshot()[0];
+    first?.queryClient.setQueryData(["counter"], 9);
 
     pluginRegistry.installCatalog("host-a", [{ id: "example", clientBundle }], {
       client: {} as DaemonClient,
     });
 
     const second = pluginRegistry.getSnapshot()[0];
-    expect(second).not.toBe(first);
-    expect(first?.lifetime.signal.aborted).toBe(true);
-    expect(Reflect.get(globalThis, "__pluginCleanups")).toBe(1);
+    expect(second).toBe(first);
+    expect(first?.lifetime.signal.aborted).toBe(false);
+    expect(second?.queryClient).toBe(first?.queryClient);
+    expect(second?.queryClient.getQueryData(["counter"])).toBe(9);
+    expect(Reflect.get(globalThis, "__pluginCleanups")).toBeUndefined();
   });
 
   it("replaces the query cache when the plugin bundle changes", () => {

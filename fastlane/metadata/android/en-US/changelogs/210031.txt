@@ -1,0 +1,5 @@
+- Reopen closed tabs: Cmd/Ctrl+Shift+T reopens the last tab you closed, and closing an agent tab shows an Undo toast. New terminal moved to Ctrl+Shift+`.
+- Unarchive from any tab: Command Center now shows your latest archived workspaces under All and Workspaces, every archived row has an Unarchive button, and Cmd/Ctrl+Y opens Archived.
+- Smaller Android app: The Android app download is about 37 MB smaller.
+
+Full notes: https://paseo.sh/changelog

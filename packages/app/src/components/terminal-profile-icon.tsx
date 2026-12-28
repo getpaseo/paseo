@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { SquareTerminal } from "lucide-react-native";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { withUnistyles } from "react-native-unistyles";
 import { useProviderIcon } from "@/components/provider-icons";
 import type { Theme } from "@/styles/theme";

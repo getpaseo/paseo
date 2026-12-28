@@ -13,8 +13,20 @@ import {
 import { installDaemonWebSocketGate } from "./helpers/daemon-websocket-gate";
 import { delayBrowserAgentCreatedStatus } from "./helpers/new-workspace";
 
+// The rename publishes a whole command, so a hook never reads a truncated file as "release".
+async function publishGateCommand(gate: string, command: "hold" | "fail") {
+  const staged = `${gate}.next`;
+  await writeFile(staged, command);
+  await rename(staged, gate);
+}
+
 export const test = base.extend<{
   startup: { release(): Promise<void>; fail(): Promise<void> };
+  workspaceProvision: {
+    hold(): Promise<void>;
+    fail(): Promise<void>;
+    release(): Promise<void>;
+  };
   promptRejection: void;
   composerMetadata: { set(patch: Record<string, string>): Promise<void> };
   creation: Awaited<ReturnType<typeof createCreationScenario>>;
@@ -27,11 +39,9 @@ export const test = base.extend<{
     const client = await connectNewWorkspaceDaemonClient();
     const plugin = await copyPluginExample("lifecycle-logger");
     const gate = path.join(plugin.directory, "startup.txt");
-    const failure = path.join(plugin.directory, "startup-failure.txt");
     const previous = await client.getDaemonConfig();
     try {
       await writeFile(gate, "hold");
-      await writeFile(failure, "fail");
       await writeFile(
         path.join(plugin.directory, "index.server.ts"),
         `
@@ -60,7 +70,50 @@ export default function contribute(server) {
       await provide({
         release: () => rm(gate, { force: true }),
         // Replacing the command must not expose a truncated, empty file to the hook.
-        fail: () => rename(failure, gate),
+        fail: () => publishGateCommand(gate, "fail"),
+      });
+    } finally {
+      await rm(gate, { force: true });
+      await client.removePlugin("lifecycle-logger");
+      await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled });
+      await plugin.cleanup();
+      await client.close();
+    }
+  },
+  workspaceProvision: async ({ page }, provide) => {
+    void page;
+    const client = await connectNewWorkspaceDaemonClient();
+    const plugin = await copyPluginExample("lifecycle-logger");
+    const gate = path.join(plugin.directory, "workspace-provision.txt");
+    const previous = await client.getDaemonConfig();
+    try {
+      await writeFile(
+        path.join(plugin.directory, "index.server.ts"),
+        `
+import { readFile, rm } from "node:fs/promises";
+export default function contribute(server) {
+  return server.before("workspace.create", async ({ request }) => {
+    const gate = ${JSON.stringify(gate)};
+    let command = await readFile(gate, "utf8").catch(() => "release");
+    while (command === "hold") {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      command = await readFile(gate, "utf8").catch(() => "release");
+    }
+    if (command === "fail") {
+      await rm(gate, { force: true });
+      throw new Error("Workspace provisioning failed for test");
+    }
+    return request;
+  });
+}
+`,
+      );
+      await client.patchDaemonConfig({ pluginsEnabled: true });
+      await client.installDirectoryPlugin(plugin.directory);
+      await provide({
+        hold: () => publishGateCommand(gate, "hold"),
+        fail: () => publishGateCommand(gate, "fail"),
+        release: () => rm(gate, { force: true }),
       });
     } finally {
       await rm(gate, { force: true });

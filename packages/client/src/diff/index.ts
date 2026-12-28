@@ -2,7 +2,7 @@ import {
   decodeDiffFrame,
   type DiffEntry as WireEntry,
   type DiffBegin,
-} from "@getpaseo/protocol/binary-frames/index";
+} from "@getpaseo/protocol/binary-frames/diff";
 import type {
   DiffSubscribeRequest,
   SubscribeCheckoutDiffRequest,
@@ -85,6 +85,10 @@ export class DiffStreamRouter {
     let resolve!: (state: DiffState & { subscriptionId: string }) => void;
     const ready = new Promise<DiffState & { subscriptionId: string }>((accept) => {
       resolve = accept;
+    });
+    let settleClosed!: () => void;
+    const closed = new Promise<void>((accept) => {
+      settleClosed = accept;
     });
     const publish = (value: DiffState) => {
       if (released) return;
@@ -212,8 +216,12 @@ export class DiffStreamRouter {
         generation++;
         detach();
         this.registrations.delete(registration);
-        await backend?.release();
-        observers.clear();
+        try {
+          await backend?.release();
+          observers.clear();
+        } finally {
+          settleClosed();
+        }
       },
     };
     this.registrations.add(registration);
@@ -223,6 +231,7 @@ export class DiffStreamRouter {
         return backend?.subscriptionId ?? null;
       },
       ready,
+      closed,
       subscribe: (observer) => {
         observers.add(observer);
         if (state) observer.snapshot(state);

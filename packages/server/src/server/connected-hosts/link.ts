@@ -7,10 +7,11 @@ import {
   encodeHostRouteFrame,
   type HostRouteFrame,
 } from "@getpaseo/protocol/binary-frames/index";
-import type {
-  DaemonPermission,
-  SessionInboundMessage,
-  SessionOutboundMessage,
+import {
+  WSTunnelHelloMessageSchema,
+  type DaemonPermission,
+  type SessionInboundMessage,
+  type SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
 
 /** A logical socket has no network resources or authority of its own. */
@@ -77,8 +78,12 @@ export class DaemonLinkEndpoint {
       bufferedAmount(): number | null;
       delivery: SessionDelivery;
       admit(socket: VirtualHostSocket, permissions: readonly DaemonPermission[]): Promise<void>;
+      onChannelsChanged?: () => void;
     },
   ) {}
+  private notifyChannelsChanged(): void {
+    this.parent.onChannelsChanged?.();
+  }
   handles(message: SessionInboundMessage): boolean {
     return (
       message.type === "hosts.link.open.request" ||
@@ -128,6 +133,7 @@ export class DaemonLinkEndpoint {
         this.channels.delete(owner.id);
         flowControl?.close();
         socket?.close();
+        this.notifyChannelsChanged();
       });
       const id = owner.id;
       // Capture actual authenticated authority. The caller hello can only reduce it.
@@ -171,6 +177,7 @@ export class DaemonLinkEndpoint {
         (code, reason) => {
           this.channels.delete(id);
           flowControl?.close();
+          this.notifyChannelsChanged();
           let failure = "host_offline";
           if (code === 1009) failure = "resource_limit";
           if (code === 1008) failure = "permission_denied";
@@ -187,6 +194,8 @@ export class DaemonLinkEndpoint {
         () => this.parent.bufferedAmount() ?? 0,
         (data) => {
           const hello = JSON.parse(data);
+          // WebSocketServer redeems the ticket under this channel's admitted ceiling.
+          if (WSTunnelHelloMessageSchema.safeParse(hello).success) return data;
           if (hello.type !== "hello" || typeof hello.clientId !== "string")
             throw new Error("Expected hello");
           return JSON.stringify({
@@ -200,6 +209,7 @@ export class DaemonLinkEndpoint {
         },
       );
       this.channels.set(id, { scopeId: message.channelId, socket, flowControl });
+      this.notifyChannelsChanged();
       try {
         await this.parent.admit(socket, ceiling);
         if (this.closed || socket.readyState !== 1) {

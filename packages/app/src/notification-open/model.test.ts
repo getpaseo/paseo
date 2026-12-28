@@ -52,6 +52,46 @@ describe("notification open", () => {
       { serverId: "h", workspaceId: "w", terminalId: "t", agentId: "a" },
       { kind: "terminal", serverId: "h", workspaceId: "w", terminalId: "t" },
     ],
+    [{ kind: "plugin", serverId: "h", pluginId: "p" }, null],
+    [{ kind: "plugin", serverId: "h", notificationId: "n" }, null],
+    [
+      {
+        kind: "plugin",
+        serverId: "h",
+        pluginId: "ci",
+        notificationId: "n-1",
+        open: { type: "screen", screenId: "report", params: { id: "42" } },
+        data: { buildId: 42 },
+      },
+      {
+        kind: "plugin",
+        serverId: "h",
+        pluginId: "ci",
+        notificationId: "n-1",
+        open: { type: "screen", screenId: "report", params: { id: "42" } },
+        data: { buildId: 42 },
+      },
+    ],
+    [
+      {
+        kind: "plugin",
+        serverId: "h",
+        pluginId: "ci",
+        notificationId: "n-redacted-agent",
+        open: { type: "agent", agentId: "a-1" },
+      },
+      {
+        kind: "plugin",
+        serverId: "h",
+        pluginId: "ci",
+        notificationId: "n-redacted-agent",
+        open: { type: "agent", agentId: "a-1" },
+      },
+    ],
+    [
+      { kind: "plugin", serverId: "h", pluginId: "ci", notificationId: "n-redacted-bare" },
+      { kind: "plugin", serverId: "h", pluginId: "ci", notificationId: "n-redacted-bare" },
+    ],
   ])("parses %j", (data, expected) => {
     expect(parseNotificationOpenTarget(data)).toEqual(expected);
   });

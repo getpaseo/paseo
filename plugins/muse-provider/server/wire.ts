@@ -28,6 +28,8 @@ export const itemSchema = z.object({
   entryId: z.string().optional(),
   kind: z.string(),
   status: z.string(),
+  controlStatus: z.string().optional(),
+  result: z.object({ errorKind: z.string().optional() }).nullish(),
   turnId: z.string().nullable().optional(),
   commandId: z.string().optional(),
   recordedAt: z.string().optional(),
@@ -84,6 +86,8 @@ export type WireApproval = z.infer<typeof approvalSchema>;
 export const notificationSchema = z.object({
   sessionId: z.string().optional(),
   viewCursor: z.string().optional(),
+  // Marks a subagent's event projected onto the parent's plane; its viewCursor is the child's.
+  subagentOrigin: z.unknown().optional(),
 });
 export const frameSchema = z.object({
   jsonrpc: z.literal("2.0"),
@@ -192,7 +196,12 @@ export const toolArgsSchema = z.object({
   url: z.string().default(""),
 });
 export const tokenUsageSchema = z.object({
-  cumulative: z.object({ promptTokens: z.number(), outputTokens: z.number() }),
+  cumulative: z.object({
+    promptTokens: z.number(),
+    outputTokens: z.number(),
+    cacheReadTokens: z.number().optional(),
+    cost: z.object({ usd: z.number().nonnegative(), partial: z.boolean() }).optional(),
+  }),
   usage: z.object({ cachedTokens: z.number().optional() }).optional(),
 });
 export const contextUsageSchema = z.object({

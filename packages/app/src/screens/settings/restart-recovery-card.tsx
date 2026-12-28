@@ -1,14 +1,14 @@
 import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
-import { SettingsInfoTip } from "@/components/settings/headings/settings-info-tip";
+import { Alert } from "@/components/ui/alert";
+import { FormTextInput } from "@/components/ui/form-field";
+import { SettingsInfoTip, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useDaemonConfig, useDaemonConfigMutation } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
@@ -16,21 +16,13 @@ import { settingsStyles } from "@/styles/settings";
 const DEFAULT_RESUME_PROMPT = "Resume working.";
 
 // COMPAT(restartRecovery): added in v0.14.0, remove gate after 2027-04-28.
-export function RestartRecoveryCard({ serverId }: { serverId: string }) {
+export function RestartRecoveryRow({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const isSupported = useHostFeature(serverId, "resumeOnStartupSetting");
-  const { config, patchConfig } = useDaemonConfig(serverId);
+  const { config } = useDaemonConfig(serverId);
   const [isEditing, setIsEditing] = useState(false);
-  const mutation = useMutation({
-    mutationFn: async (next: { resumeOnStartup?: boolean; resumePrompt?: string }) => {
-      const result = await patchConfig(next);
-      if (!result) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      return result;
-    },
-  });
+  const mutation = useDaemonConfigMutation(serverId);
 
   const handleValueChange = useCallback(
     (next: boolean) => {
@@ -57,58 +49,54 @@ export function RestartRecoveryCard({ serverId }: { serverId: string }) {
     [mutation],
   );
 
-  if (!isConnected || !isSupported || !config) return null;
+  const infoTip = useMemo(
+    () => (
+      <SettingsInfoTip
+        title={t("settings.host.agents.resumeOnStartup.title")}
+        info={t("settings.host.agents.resumeOnStartup.info")}
+      />
+    ),
+    [t],
+  );
+
+  if (!isSupported || !config) return null;
 
   const isEnabled = config.resumeOnStartup === true;
 
   return (
     <>
-      <View style={settingsStyles.card} testID="host-page-restart-recovery-card">
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <View style={styles.titleRow}>
-              <Text style={settingsStyles.rowTitle}>
-                {t("settings.host.agents.resumeOnStartup.title")}
-              </Text>
-              <SettingsInfoTip
-                title={t("settings.host.agents.resumeOnStartup.title")}
-                info={t("settings.host.agents.resumeOnStartup.info")}
-              />
-            </View>
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.host.agents.resumeOnStartup.hint")}
-            </Text>
-            {mutation.error && !isEditing ? (
-              <Text style={settingsStyles.rowError} testID="host-page-restart-recovery-error">
-                {mutation.error.message}
-              </Text>
-            ) : null}
-          </View>
-          <View style={styles.trailing}>
-            <Button
-              variant="outline"
-              onPress={handleOpen}
-              disabled={!isEnabled || mutation.isPending}
-              accessibilityLabel={t("settings.host.agents.resumeOnStartup.editAccessibilityLabel")}
-              testID="host-page-restart-recovery-edit"
-            >
-              {t("settings.host.agents.resumeOnStartup.edit")}
-            </Button>
-            <Switch
-              value={isEnabled}
-              onValueChange={handleValueChange}
-              disabled={mutation.isPending}
-              accessibilityLabel={t("settings.host.agents.resumeOnStartup.title")}
-              testID="host-page-restart-recovery-switch"
-            />
-          </View>
+      <SettingsRow
+        label={t("settings.host.agents.resumeOnStartup.title")}
+        labelAccessory={infoTip}
+        hint={t("settings.host.agents.resumeOnStartup.hint")}
+        error={mutation.error && !isEditing ? mutation.error.message : undefined}
+        testID="host-page-restart-recovery-card"
+      >
+        <View style={styles.trailing}>
+          <Button
+            variant="outline"
+            onPress={handleOpen}
+            disabled={!isConnected || !isEnabled || mutation.isPending}
+            accessibilityLabel={t("settings.host.agents.resumeOnStartup.editAccessibilityLabel")}
+            testID="host-page-restart-recovery-edit"
+          >
+            {t("settings.host.agents.resumeOnStartup.edit")}
+          </Button>
+          <Switch
+            value={isEnabled}
+            onValueChange={handleValueChange}
+            disabled={!isConnected || mutation.isPending}
+            accessibilityLabel={t("settings.host.agents.resumeOnStartup.title")}
+            testID="host-page-restart-recovery-switch"
+          />
         </View>
-      </View>
+      </SettingsRow>
 
       {isEditing ? (
         <ResumePromptSheet
           initialPrompt={config.resumePrompt ?? DEFAULT_RESUME_PROMPT}
           isSaving={mutation.isPending}
+          isOffline={!isConnected}
           error={mutation.error?.message ?? null}
           onSave={handleSave}
           onClose={handleClose}
@@ -121,12 +109,14 @@ export function RestartRecoveryCard({ serverId }: { serverId: string }) {
 function ResumePromptSheet({
   initialPrompt,
   isSaving,
+  isOffline,
   error,
   onSave,
   onClose,
 }: {
   initialPrompt: string;
   isSaving: boolean;
+  isOffline: boolean;
   error: string | null;
   onSave: (prompt: string) => void;
   onClose: () => void;
@@ -137,9 +127,12 @@ function ResumePromptSheet({
     () => ({ title: t("settings.host.agents.resumeOnStartup.prompt") }),
     [t],
   );
-  const canSave = draft !== initialPrompt && draft.trim().length > 0 && !isSaving;
+  const canSave = !isOffline && draft !== initialPrompt && draft.trim().length > 0 && !isSaving;
 
-  const handleSave = useCallback(() => onSave(draft), [draft, onSave]);
+  const handleSave = useCallback(() => {
+    if (isOffline) return;
+    onSave(draft);
+  }, [draft, isOffline, onSave]);
 
   return (
     <AdaptiveModalSheet
@@ -149,13 +142,23 @@ function ResumePromptSheet({
       testID="host-page-restart-recovery-sheet"
       desktopMaxWidth={560}
     >
-      <SettingsTextAreaCard
+      <FormTextInput
+        multiline
+        numberOfLines={4}
         testID="host-page-restart-recovery-prompt-input"
         accessibilityLabel={t("settings.host.agents.resumeOnStartup.prompt")}
-        value={draft}
+        initialValue={draft}
         onChangeText={setDraft}
         placeholder={DEFAULT_RESUME_PROMPT}
       />
+      {isOffline ? (
+        <Alert
+          size="sm"
+          variant="warning"
+          title={t("workspace.terminal.hostDisconnected")}
+          testID="host-page-restart-recovery-offline"
+        />
+      ) : null}
       {error ? (
         <Text style={settingsStyles.rowError} testID="host-page-restart-recovery-error">
           {error}
@@ -179,11 +182,6 @@ function ResumePromptSheet({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  titleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
   trailing: {
     flexDirection: "row",
     alignItems: "center",

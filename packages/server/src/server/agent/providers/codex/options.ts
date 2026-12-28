@@ -1,6 +1,8 @@
 import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 
+import { preapprovedMcpTools } from "../../tool-policy.js";
+
 const ApprovalPolicySchema = z.union([
   z.enum(["untrusted", "on-request", "never"]),
   z
@@ -64,29 +66,61 @@ export const CodexProviderOptionsSchema = z
 
 export type CodexProviderOptions = z.infer<typeof CodexProviderOptionsSchema>;
 
+const MCP_SERVERS_PREFIX = "mcp_servers.";
+
+/**
+ * Tells Codex the granted MCP tools need no approval, because some Codex modes refuse an MCP call
+ * without ever prompting. It narrows nothing: other tools keep their visibility and approval policy.
+ */
 export function applyCodexToolPolicy(
   config: Record<string, unknown>,
   toolPolicy: ToolPolicy | undefined,
 ): Record<string, unknown> {
-  if (!toolPolicy) return config;
-  const mcpServers = readRecord(config.mcp_servers);
-  const grantsByServer = new Map<string, string[]>();
-  for (const grant of toolPolicy.preapproved) {
-    const tools = grantsByServer.get(grant.server) ?? [];
-    tools.push(grant.tool);
-    grantsByServer.set(grant.server, tools);
-  }
-  for (const [server, tools] of grantsByServer) {
-    const serverConfig = readRecord(mcpServers[server]);
-    const approvals = Object.fromEntries(tools.map((tool) => [tool, { approval_mode: "approve" }]));
-    mcpServers[server] = {
+  return preapprovedMcpTools(toolPolicy).reduce(
+    (next, grant) => approveCodexMcpTool(next, grant.server, grant.tool),
+    config,
+  );
+}
+
+// A server Codex was not handed here is left alone: a table with only approvals has no transport.
+function approveCodexMcpTool(
+  config: Record<string, unknown>,
+  server: string,
+  tool: string,
+): Record<string, unknown> {
+  const approveServerTool = (serverConfig: Record<string, unknown>): Record<string, unknown> => {
+    const existingTools = readRecord(serverConfig.tools);
+    let enabledTools: unknown[] | undefined;
+    if (Array.isArray(serverConfig.enabled_tools)) {
+      enabledTools = serverConfig.enabled_tools.includes(tool)
+        ? serverConfig.enabled_tools
+        : [...serverConfig.enabled_tools, tool];
+    }
+    return {
       ...serverConfig,
-      enabled_tools: tools,
-      default_tools_approval_mode: "prompt",
-      tools: approvals,
+      ...(enabledTools ? { enabled_tools: enabledTools } : {}),
+      tools: {
+        ...existingTools,
+        [tool]: { approval_mode: "approve" },
+      },
     };
+  };
+
+  // A server name containing `.` forces one whole `mcp_servers` table, since Codex splits dotted
+  // override paths on `.`.
+  if ("mcp_servers" in config) {
+    const mcpServers = readRecord(config.mcp_servers);
+    if (!(server in mcpServers)) return config;
+    mcpServers[server] = approveServerTool(readRecord(mcpServers[server]));
+    return { ...config, mcp_servers: mcpServers };
   }
-  return { ...config, mcp_servers: mcpServers };
+
+  const key = `${MCP_SERVERS_PREFIX}${server}`;
+  if (!(key in config)) return config;
+  return {
+    ...config,
+    [key]: approveServerTool(readRecord(config[key])),
+  };
 }
 
 function readRecord(value: unknown): Record<string, unknown> {

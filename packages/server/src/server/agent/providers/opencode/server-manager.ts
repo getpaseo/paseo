@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import net from "node:net";
@@ -7,10 +8,16 @@ import path from "node:path";
 import type { Logger } from "pino";
 
 import { findExecutable } from "../../../../executable-resolution/executable-resolution.js";
-import { spawnProcess, type SpawnProcessOptions } from "../../../../utils/spawn.js";
+import type { LaunchWrap } from "../../../../utils/launch-wrap.js";
+import {
+  spawnProcess,
+  waitForSpawnedPid,
+  type SpawnProcessOptions,
+} from "../../../../utils/spawn.js";
 import { terminateWithTreeKill, type ProcessTerminator } from "../../../../utils/tree-kill.js";
 import type { ManagedProcessRegistry } from "../../../managed-processes/managed-processes.js";
 import {
+  defaultProviderExecutableError,
   createProviderEnv,
   resolveProviderCommandPrefix,
   type ProviderRuntimeSettings,
@@ -28,6 +35,8 @@ export const OPENCODE_SERVER_STARTUP_TIMEOUT_MS = 30_000;
 export const OPENCODE_EVENT_STREAM_READY_TIMEOUT_MS = 45_000;
 const OPENCODE_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5_000;
 const OPENCODE_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
+/** Catalog probes arrive seconds apart, and each cold start costs seconds. */
+const OPENCODE_SERVER_IDLE_GRACE_MS = 60_000;
 
 export interface OpenCodeServerAcquisition {
   environment: Record<string, string>;
@@ -36,10 +45,16 @@ export interface OpenCodeServerAcquisition {
   release: () => Promise<void>;
 }
 
+/** How a session's own server starts: the session's environment, behind the session's wrap. */
+export interface OpenCodeDedicatedLaunch {
+  env: Record<string, string>;
+  wrap?: LaunchWrap;
+}
+
 export interface OpenCodeServerManagerLike {
   acquireCurrent(signal?: AbortSignal): Promise<OpenCodeServerAcquisition>;
   acquireNew(signal?: AbortSignal): Promise<OpenCodeServerAcquisition>;
-  acquireDedicated(env: Record<string, string>): Promise<OpenCodeServerAcquisition>;
+  acquireDedicated(launch: OpenCodeDedicatedLaunch): Promise<OpenCodeServerAcquisition>;
   acquireExisting(url: string): OpenCodeServerAcquisition | null;
   shutdown(): Promise<void>;
 }
@@ -55,6 +70,8 @@ export interface OpenCodeServerGeneration {
   events: OpenCodeEventConsumer;
   managedProcessId?: string;
   managedProcessRecord?: Promise<{ id: string } | null>;
+  /** Armed while the shared server has no holder. */
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 export type OpenCodePortAllocator = () => Promise<number>;
@@ -77,6 +94,62 @@ export interface OpenCodeServerManagerOptions {
   spawnServerProcess?: OpenCodeServerProcessSpawner;
   createEventSource?: OpenCodeEventConsumerFactory;
   decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
+  /** How long the shared server stays up after its last release. */
+  idleGraceMs?: number;
+}
+
+interface RuntimeSettingsMismatch {
+  existingRuntimeSettingsFingerprint: string;
+  requestedRuntimeSettingsFingerprint: string;
+  differingFields: string[];
+  differingEnvKeys: string[];
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function fingerprintRuntimeSettings(settings: ProviderRuntimeSettings | undefined): string {
+  return createHash("sha256")
+    .update(canonicalJson(settings ?? {}))
+    .digest("hex")
+    .slice(0, 12);
+}
+
+function differingKeys(
+  existing: Record<string, unknown> | undefined,
+  requested: Record<string, unknown> | undefined,
+): string[] {
+  const keys = new Set([...Object.keys(existing ?? {}), ...Object.keys(requested ?? {})]);
+  return [...keys]
+    .filter((key) => canonicalJson(existing?.[key]) !== canonicalJson(requested?.[key]))
+    .sort();
+}
+
+/**
+ * Names which runtime settings differ without exposing their values: env values and command
+ * arguments can carry credentials and must never reach the daemon log.
+ */
+function describeRuntimeSettingsMismatch(
+  existing: ProviderRuntimeSettings | undefined,
+  requested: ProviderRuntimeSettings | undefined,
+): RuntimeSettingsMismatch {
+  return {
+    existingRuntimeSettingsFingerprint: fingerprintRuntimeSettings(existing),
+    requestedRuntimeSettingsFingerprint: fingerprintRuntimeSettings(requested),
+    differingFields: differingKeys(existing, requested),
+    differingEnvKeys: differingKeys(existing?.env, requested?.env),
+  };
 }
 
 export class OpenCodeServerManager implements OpenCodeServerManagerLike {
@@ -86,6 +159,17 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   private retiredServers = new Set<OpenCodeServerGeneration>();
   private startPromise: Promise<OpenCodeServerGeneration> | null = null;
   private newServerPromise: Promise<OpenCodeServerGeneration> | null = null;
+  /** Startups that have not yet produced a generation; shutdown waits for them. */
+  private readonly pendingStarts = new Set<Promise<OpenCodeServerGeneration>>();
+  /** Terminations still under way; shutdown waits for them. */
+  private readonly pendingStops = new Set<Promise<void>>();
+  private readonly idleGraceMs: number;
+  /**
+   * Counts shutdowns. An operation that can start a server records the epoch it began in, and
+   * spawning refuses once a shutdown has passed, so no process starts after cleanup returns. The
+   * manager is a process-wide singleton, so operations that begin after shutdown still start.
+   */
+  private epoch = 0;
   private readonly logger: Logger;
   private readonly baseEnv?: SpawnProcessOptions["baseEnv"];
   private readonly runtimeSettings?: ProviderRuntimeSettings;
@@ -115,6 +199,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     this.createEventSource =
       options.createEventSource ?? ((input) => new OpenCodeEventConsumer(input));
     this.decorateServerEnv = options.decorateServerEnv;
+    this.idleGraceMs = options.idleGraceMs ?? OPENCODE_SERVER_IDLE_GRACE_MS;
   }
 
   static getInstance(
@@ -132,10 +217,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       OpenCodeServerManager.registerExitHandler();
     } else if (OpenCodeServerManager.instance.runtimeSettingsKey !== nextSettingsKey) {
       logger.warn(
-        {
-          existingRuntimeSettings: OpenCodeServerManager.instance.runtimeSettingsKey,
-          requestedRuntimeSettings: nextSettingsKey,
-        },
+        describeRuntimeSettingsMismatch(
+          OpenCodeServerManager.instance.runtimeSettings,
+          runtimeSettings,
+        ),
         "OpenCode server manager already initialized with different runtime settings",
       );
     }
@@ -160,6 +245,9 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
 
   async acquireCurrent(signal?: AbortSignal): Promise<OpenCodeServerAcquisition> {
     signal?.throwIfAborted();
+    // Claim an idle server before yielding, so a concurrent rotation cannot stop it unheld.
+    const idle = this.reusableServer();
+    if (idle?.idleTimer) return this.acquireServer(idle);
     const server = await waitForServerAcquisition(this.getCurrentServer(), signal);
     signal?.throwIfAborted();
     return this.acquireServer(server);
@@ -172,8 +260,8 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     return this.acquireServer(server);
   }
 
-  async acquireDedicated(env: Record<string, string>): Promise<OpenCodeServerAcquisition> {
-    const server = await this.startServer(env);
+  async acquireDedicated(launch: OpenCodeDedicatedLaunch): Promise<OpenCodeServerAcquisition> {
+    const server = await this.startServer({ launch, epoch: this.epoch });
     server.retired = true;
     this.retiredServers.add(server);
     const acquisition = this.acquireServer(server);
@@ -208,6 +296,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   }
 
   private acquireServer(server: OpenCodeServerGeneration): OpenCodeServerAcquisition {
+    this.cancelIdleTimer(server);
     server.refCount += 1;
     let releasePromise: Promise<void> | null = null;
     return {
@@ -230,6 +319,28 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       return;
     }
 
+    if (this.currentServer === server && !server.retired && this.isServerLive(server)) {
+      this.startIdleTimer(server);
+      return;
+    }
+    await this.stopUnheldServer(server);
+  }
+
+  private startIdleTimer(server: OpenCodeServerGeneration): void {
+    server.idleTimer = setTimeout(() => {
+      void this.stopUnheldServer(server).catch((error: unknown) => {
+        this.logger.warn({ err: error }, "Failed to stop idle OpenCode server");
+      });
+    }, this.idleGraceMs);
+    server.idleTimer.unref();
+  }
+
+  private cancelIdleTimer(server: OpenCodeServerGeneration): void {
+    clearTimeout(server.idleTimer);
+    server.idleTimer = undefined;
+  }
+
+  private async stopUnheldServer(server: OpenCodeServerGeneration): Promise<void> {
     if (this.currentServer === server) {
       this.currentServer = null;
       server.retired = true;
@@ -248,10 +359,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       return this.newServerPromise;
     }
 
+    const epoch = this.epoch;
     this.newServerPromise = Promise.resolve()
       .then(async () => {
         await this.rotateCurrentServer();
-        const server = await this.startServer();
+        const server = await this.startServer({ epoch });
         if (!server.retired) {
           this.currentServer = server;
         }
@@ -262,6 +374,13 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         this.newServerPromise = null;
       });
     return this.newServerPromise;
+  }
+
+  /** The current server a new caller may join. A refresh under way replaces it first. */
+  private reusableServer(): OpenCodeServerGeneration | null {
+    const server = this.currentServer;
+    if (this.newServerPromise || !server || !this.isServerLive(server)) return null;
+    return server;
   }
 
   private async getCurrentServer(): Promise<OpenCodeServerGeneration> {
@@ -275,12 +394,13 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       return server;
     }
 
-    if (this.currentServer && !this.currentServer.process.killed) {
-      await this.currentServer.ready;
-      return this.currentServer;
+    const reusable = this.reusableServer();
+    if (reusable) {
+      await reusable.ready;
+      return reusable;
     }
 
-    this.startPromise = this.startServer().then((server) => {
+    this.startPromise = this.startServer({ epoch: this.epoch }).then((server) => {
       if (!server.retired) {
         this.currentServer = server;
       }
@@ -315,7 +435,22 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     }
   }
 
-  private async startServer(launchEnv?: Record<string, string>): Promise<OpenCodeServerGeneration> {
+  private startServer(options: {
+    launch?: OpenCodeDedicatedLaunch;
+    epoch: number;
+  }): Promise<OpenCodeServerGeneration> {
+    const start = this.spawnServer(options);
+    this.pendingStarts.add(start);
+    const forget = () => this.pendingStarts.delete(start);
+    start.then(forget, forget);
+    return start;
+  }
+
+  private async spawnServer(options: {
+    launch?: OpenCodeDedicatedLaunch;
+    epoch: number;
+  }): Promise<OpenCodeServerGeneration> {
+    const launchEnv = options.launch?.env;
     const port = await this.portAllocator();
     const url = `http://127.0.0.1:${port}`;
     const launchPrefix = await this.resolveCommandPrefix();
@@ -340,11 +475,13 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       runtimeSettings: this.runtimeSettings,
       overlays: [launchEnv, bridgeEnv],
     });
+    if (options.epoch !== this.epoch) throw new Error("OpenCode server manager shut down");
     const serverProcess = this.spawnServerProcess(launchPrefix.command, serverArgs, {
       cwd: serverCwd,
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       baseEnv: environment,
+      wrap: options.launch?.wrap,
     });
     const managedProcessRecord = this.recordManagedServerProcess({
       process: serverProcess,
@@ -379,7 +516,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       managedProcessRecord,
     };
     this.logger.info(
-      { ...generationLogContext(server), dedicated: launchEnv !== undefined },
+      { ...generationLogContext(server), dedicated: options.launch !== undefined },
       "OpenCode server generation started",
     );
     void managedProcessRecord.then((record) => {
@@ -457,6 +594,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
           { ...generationLogContext(server), code, signal },
           "OpenCode server generation exited",
         );
+        this.cancelIdleTimer(server);
         resolveProcessExit(new Error(`OpenCode server exited with code ${code}`));
         this.removeManagedServerRecord(server);
         if (!started) {
@@ -488,14 +626,20 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   }
 
   async shutdown(): Promise<void> {
-    const servers = [
+    this.epoch += 1;
+    // Startups begun before this point either refuse to spawn or have spawned; collect them.
+    const started = await Promise.allSettled(this.pendingStarts);
+    const servers = new Set([
       ...(this.currentServer ? [this.currentServer] : []),
       ...Array.from(this.retiredServers),
-    ];
+      ...started.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])),
+    ]);
     for (const server of servers) {
       this.logger.info(generationLogContext(server), "OpenCode server generation stopping");
+      void this.killServer(server);
     }
-    await Promise.all(servers.map((server) => this.killServer(server)));
+    // Includes stops that a release, rotation or idle expiry already began.
+    await Promise.all(this.pendingStops);
     this.currentServer = null;
     this.retiredServers.clear();
   }
@@ -511,7 +655,18 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     await Promise.all(cleanup);
   }
 
-  private async killServer(server: OpenCodeServerGeneration): Promise<void> {
+  private killServer(server: OpenCodeServerGeneration): Promise<void> {
+    // A stopping server takes no grace period, whoever releases it next.
+    server.retired = true;
+    this.cancelIdleTimer(server);
+    const stop = this.terminateServer(server);
+    this.pendingStops.add(stop);
+    const forget = () => this.pendingStops.delete(stop);
+    stop.then(forget, forget);
+    return stop;
+  }
+
+  private async terminateServer(server: OpenCodeServerGeneration): Promise<void> {
     await server.events.close();
     if (
       (server.process.exitCode !== null && server.process.exitCode !== undefined) ||
@@ -550,8 +705,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     args: string[];
     port: number;
   }): Promise<{ id: string } | null> {
-    const pid = options.process.pid;
-    if (!this.managedProcesses || typeof pid !== "number" || pid <= 0) {
+    if (!this.managedProcesses) {
+      return null;
+    }
+    const pid = await waitForSpawnedPid(options.process);
+    if (pid === null || pid <= 0) {
       return null;
     }
 
@@ -633,7 +791,8 @@ async function waitForServerAcquisition<T>(
 async function resolveOpenCodeBinary(): Promise<string> {
   const found = await findExecutable("opencode");
   if (!found) {
-    throw new Error(
+    throw await defaultProviderExecutableError(
+      "opencode",
       "OpenCode binary not found. Install OpenCode (https://github.com/opencode-ai/opencode) and ensure it is available in your shell PATH.",
     );
   }

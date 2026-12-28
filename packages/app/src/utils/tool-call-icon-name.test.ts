@@ -54,13 +54,23 @@ describe("resolveToolCallIconName", () => {
     expect(icon).toBe("wrench");
   });
 
-  it("uses the Paseo icon for agent messages despite the legacy bot detail icon", () => {
-    const icon = resolveToolCallIconName(
-      "agent_message",
-      { type: "plain_text", text: "Done.", icon: "bot" },
-      { event: "finished", sender: { id: "agt_1" }, text: "Done." },
-    );
+  it("uses the plain-text icon a daemon notification names", () => {
+    expect(
+      resolveToolCallIconName("agent_finished", { type: "plain_text", text: "Done.", icon: "bot" }),
+    ).toBe("bot");
+  });
+});
 
-    expect(icon).toBe("paseo");
+describe("resolveToolCallIconName with an MCP identity", () => {
+  it("shows the Paseo icon for a Paseo tool however the provider spells it", () => {
+    const mcp = { server: "paseo", tool: "create_agent" };
+
+    expect(resolveToolCallIconName("paseo_create_agent", undefined, mcp)).toBe("paseo");
+  });
+
+  it("trusts the identity over a name that only looks like a Paseo tool", () => {
+    const mcp = { server: "docs", tool: "paseo__search" };
+
+    expect(resolveToolCallIconName("mcp__paseo__search", undefined, mcp)).toBe("wrench");
   });
 });

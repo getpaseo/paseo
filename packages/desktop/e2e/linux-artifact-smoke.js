@@ -11,6 +11,7 @@ async function main() {
   const portableSandbox = process.argv[3] === "enabled";
   const artifactRoot = process.env.PASEO_DESKTOP_SMOKE_ARTIFACT_DIR;
   const installedOnly = process.argv.includes("--installed-only");
+  const portableOnly = process.argv.includes("--portable-only");
   const extracted = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-linux-artifacts-"));
   const findArtifact = (suffix) => {
     const matches = fs.readdirSync(release).filter((file) => file.endsWith(suffix));
@@ -18,13 +19,22 @@ async function main() {
     return path.join(release, matches[0]);
   };
   try {
-    process.env.PASEO_DESKTOP_SMOKE_ARTIFACT_DIR = path.join(artifactRoot, "installed");
-    const helper = fs.statSync("/opt/Paseo/chrome-sandbox");
-    if (helper.uid !== 0 || (helper.mode & 0o7777) !== 0o4755) {
-      throw new Error("Installed native package did not provide a root-owned 4755 helper");
+    if (installedOnly) {
+      const rpmFiles = execFileSync("rpm", ["-qpl", findArtifact(".rpm")], { encoding: "utf8" });
+      if (/^\/usr\/lib\/\.build-id\//m.test(rpmFiles)) {
+        throw new Error("The Paseo RPM claims build-ID paths shared by other Electron packages");
+      }
     }
-    await smokePackagedDesktopApp({ appPath: "/opt/Paseo", expectedSandbox: true });
-    if (installedOnly) return;
+
+    if (!portableOnly) {
+      process.env.PASEO_DESKTOP_SMOKE_ARTIFACT_DIR = path.join(artifactRoot, "installed");
+      const helper = fs.statSync("/opt/Paseo/chrome-sandbox");
+      if (helper.uid !== 0 || (helper.mode & 0o7777) !== 0o4755) {
+        throw new Error("Installed native package did not provide a root-owned 4755 helper");
+      }
+      await smokePackagedDesktopApp({ appPath: "/opt/Paseo", expectedSandbox: true });
+      if (installedOnly) return;
+    }
 
     const appImage = findArtifact(".AppImage");
     fs.chmodSync(appImage, 0o755);

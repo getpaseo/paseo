@@ -1,4 +1,5 @@
-import { useWorkspace, useFileUrl, type PluginFilePanelProps } from "@getpaseo/plugin/client";
+import { useWorkspace, useFileUrl } from "@getpaseo/plugin/client";
+import type { BuiltinFilePanelProps } from "./panels";
 import { useCallback, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -11,17 +12,17 @@ import { TextFilePanel, type TextFilePreviewProps } from "./source/panel";
 import type { RenderingFilePanel, SourceFilePanel } from "./catalog";
 
 /** Source: the text file panel with no Preview, for text files no other built-in panel claims. */
-function SourcePanel(props: PluginFilePanelProps) {
+function SourcePanel(props: BuiltinFilePanelProps) {
   return <TextFilePanel {...props} />;
 }
 
 /** Markdown: the text file panel with the rendered document as its Preview. */
-function MarkdownPanel(props: PluginFilePanelProps) {
+function MarkdownPanel(props: BuiltinFilePanelProps) {
   return <TextFilePanel {...props} preview={MarkdownPreview} />;
 }
 
 /** HTML: the text file panel with the sandboxed page as its Preview. */
-function HtmlPanel(props: PluginFilePanelProps) {
+function HtmlPanel(props: BuiltinFilePanelProps) {
   return <TextFilePanel {...props} preview={HtmlPreview} />;
 }
 
@@ -58,7 +59,7 @@ function HtmlPreview({ text }: TextFilePreviewProps) {
   );
 }
 
-function ImagePanel({ file }: PluginFilePanelProps) {
+function ImagePanel({ file }: BuiltinFilePanelProps) {
   const url = useFileUrl(file);
   if (url.status === "loading") return <FilePanelLoading />;
   if (url.status === "error") return <FilePanelError message={url.error.message} />;
@@ -83,7 +84,7 @@ const components = {
 export function BuiltinFilePanelView({
   panel,
   ...props
-}: PluginFilePanelProps & { panel: RenderingFilePanel | SourceFilePanel }) {
+}: BuiltinFilePanelProps & { panel: RenderingFilePanel | SourceFilePanel }) {
   const Component = components[panel.id];
   return <Component {...props} />;
 }

@@ -6,12 +6,9 @@ export interface PiImageContent {
   mimeType: string;
 }
 export interface PiPromptAck {
-  agentInvoked?: boolean;
-}
-
-export interface PiPromptAck {
   requestId?: string;
   agentInvoked?: boolean;
+  handledByExtension?: true;
 }
 
 export interface PiTextContent {
@@ -115,6 +112,7 @@ export interface PiSessionStats {
     total?: number;
   };
   cost?: number;
+  toolCalls?: number;
   contextUsage?: {
     tokens?: number | null;
     contextWindow?: number | null;
@@ -131,7 +129,13 @@ export interface PiRpcSlashCommand {
 }
 
 export type PiRpcCommand =
-  | { id?: string; type: "prompt"; message: string; images?: PiImageContent[] }
+  | {
+      id?: string;
+      type: "prompt";
+      message: string;
+      images?: PiImageContent[];
+      streamingBehavior?: "steer" | "followUp";
+    }
   | { id?: string; type: "steer"; message: string; images?: PiImageContent[] }
   | { id?: string; type: "clear_queue" }
   | { id?: string; type: "compact"; customInstructions?: string }
@@ -155,9 +159,20 @@ export interface PiRpcResponse {
 }
 
 export type PiAssistantMessageEvent =
-  | { type: "text_delta"; delta?: string }
-  | { type: "thinking_delta"; delta?: string }
-  | { type: "start" | "text_start" | "text_end" | "thinking_start" | "thinking_end" | "done" };
+  | { type: "text_delta"; contentIndex?: number; delta?: string }
+  | { type: "thinking_delta"; contentIndex?: number; delta?: string }
+  | { type: "toolcall_delta"; contentIndex?: number; delta?: string }
+  | {
+      type:
+        | "text_start"
+        | "text_end"
+        | "thinking_start"
+        | "thinking_end"
+        | "toolcall_start"
+        | "toolcall_end";
+      contentIndex?: number;
+    }
+  | { type: "start" | "done" | "error" };
 
 export type PiAgentSessionEvent =
   | { type: "thinking_level_changed"; level: PiThinkingLevel }
@@ -176,12 +191,15 @@ export type PiAgentSessionEvent =
       type: "tool_execution_start";
       toolCallId: string;
       toolName: string;
+      /** Set when another tool made this call. Pi never saves such calls as messages. */
+      parentToolCallId?: string;
       args: unknown;
     }
   | {
       type: "tool_execution_update";
       toolCallId: string;
       toolName: string;
+      parentToolCallId?: string;
       args?: unknown;
       partialResult: unknown;
     }
@@ -189,6 +207,7 @@ export type PiAgentSessionEvent =
       type: "tool_execution_end";
       toolCallId: string;
       toolName: string;
+      parentToolCallId?: string;
       result: unknown;
       isError?: boolean;
     }
@@ -220,6 +239,7 @@ export type PiRuntimeEvent =
   | {
       type: "process_exit";
       error: string;
+      stopTimedOut?: boolean;
     }
   | {
       type: string;

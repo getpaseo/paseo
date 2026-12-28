@@ -317,7 +317,7 @@ describe("plugin protocol compatibility", () => {
     });
   });
 
-  it("requires plugin action payloads and keeps remove empty", () => {
+  it("requires plugin action payloads and reads remove as its request id only", () => {
     expect(() =>
       SessionOutboundMessageSchema.parse({
         type: "plugin.reload.response",
@@ -330,12 +330,12 @@ describe("plugin protocol compatibility", () => {
         payload: { requestId: "request-2" },
       }),
     ).toEqual({ type: "plugin.remove.response", payload: { requestId: "request-2" } });
-    expect(() =>
+    expect(
       SessionOutboundMessageSchema.parse({
         type: "plugin.remove.response",
         payload: { requestId: "request-2", plugin: { id: "extra" } },
       }),
-    ).toThrow();
+    ).toEqual({ type: "plugin.remove.response", payload: { requestId: "request-2" } });
   });
 });
 
@@ -410,5 +410,66 @@ describe("plugin subscription protocol", () => {
       },
     };
     expect(StatusMessageSchema.parse(status)).toMatchObject(status);
+  });
+});
+
+describe("required plugins protocol", () => {
+  it("keeps plugin required fields and feature flag backward compatible", () => {
+    const oldItem = {
+      id: "sandbox",
+      path: "/plugins/sandbox",
+      enabled: true,
+      status: "running" as const,
+    };
+    const newItem = { ...oldItem, required: true };
+
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "plugin.list.response",
+        payload: { requestId: "old", plugins: [oldItem] },
+      }),
+    ).toEqual({
+      type: "plugin.list.response",
+      payload: { requestId: "old", plugins: [oldItem] },
+    });
+
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "plugin.list.response",
+        payload: { requestId: "new", plugins: [newItem] },
+      }),
+    ).toEqual({
+      type: "plugin.list.response",
+      payload: { requestId: "new", plugins: [newItem] },
+    });
+
+    const request = {
+      type: "plugin.set_required.request",
+      requestId: "req-1",
+      pluginId: "sandbox",
+      required: true,
+    };
+    expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+
+    const response = {
+      type: "plugin.set_required.response",
+      payload: { requestId: "req-1", plugin: newItem },
+    };
+    expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+
+    const olderInfo = StatusMessageSchema.parse({
+      type: "status",
+      payload: { status: "server_info", serverId: "srv", features: { pluginManagement: true } },
+    });
+    const currentInfo = StatusMessageSchema.parse({
+      type: "status",
+      payload: {
+        status: "server_info",
+        serverId: "srv",
+        features: { pluginManagement: true, pluginRequired: true },
+      },
+    });
+    expect(olderInfo.payload.features?.pluginRequired).toBeUndefined();
+    expect(currentInfo.payload.features?.pluginRequired).toBe(true);
   });
 });

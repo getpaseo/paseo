@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   ComposerAttachment,
@@ -6,7 +6,6 @@ import type {
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
 import { getWorkspaceAttachmentPillContent } from "@/attachments/attachment-pill-content";
-import { AttachmentLabel, AttachmentPill } from "@/components/attachment-pill";
 import {
   isWorkspaceAttachment,
   isPullRequestContextAttachment,
@@ -19,8 +18,11 @@ import {
   removeWorkspaceAttachmentsMatching,
 } from "./workspace-cleanup";
 import { useClearReviewDraft } from "@/review/store";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 
 interface WorkspaceAttachmentBindingInput {
+  /** What the suppression choices belong to; they reset when it changes. */
+  scopeKey: string;
   normalAttachments: UserComposerAttachment[];
   workspaceAttachments: readonly WorkspaceComposerAttachment[];
   onOpenWorkspaceAttachment?: (attachment: WorkspaceComposerAttachment) => void;
@@ -90,23 +92,14 @@ function getPillTestID(attachment: WorkspaceComposerAttachment): string {
   return "composer-review-attachment-pill";
 }
 
-function renderPill(args: RenderWorkspaceAttachmentPillArgs): ReactElement {
-  return (
-    <WorkspaceAttachmentPill
-      key={`workspace:${getAttachmentKey(args.attachment)}`}
-      {...args}
-      attachment={args.attachment}
-    />
-  );
-}
-
 function useWorkspaceAttachmentBinding({
+  scopeKey,
   normalAttachments,
   workspaceAttachments,
   onOpenWorkspaceAttachment,
 }: WorkspaceAttachmentBindingInput): ComposerWorkspaceAttachmentBinding {
   const clearReviewDraft = useClearReviewDraft();
-  const [suppressedKeys, setSuppressedKeys] = useState<readonly string[]>([]);
+  const [suppressedKeys, setSuppressedKeys] = useKeyedState<readonly string[]>(scopeKey, []);
   const workspaceAttachmentKeys = useMemo(
     () => workspaceAttachments.map(getAttachmentKey),
     [workspaceAttachments],
@@ -134,7 +127,7 @@ function useWorkspaceAttachmentBinding({
       );
       return next.length === current.length ? current : next;
     });
-  }, [workspaceAttachmentKeys]);
+  }, [setSuppressedKeys, workspaceAttachmentKeys]);
 
   const buildOutgoingAttachments = useCallback(
     (attachments: UserComposerAttachment[]): ComposerAttachment[] =>
@@ -144,10 +137,13 @@ function useWorkspaceAttachmentBinding({
     [activeWorkspaceAttachments],
   );
 
-  const suppressWorkspaceAttachment = useCallback((attachment: WorkspaceComposerAttachment) => {
-    const key = getAttachmentKey(attachment);
-    setSuppressedKeys((current) => (current.includes(key) ? current : [...current, key]));
-  }, []);
+  const suppressWorkspaceAttachment = useCallback(
+    (attachment: WorkspaceComposerAttachment) => {
+      const key = getAttachmentKey(attachment);
+      setSuppressedKeys((current) => (current.includes(key) ? current : [...current, key]));
+    },
+    [setSuppressedKeys],
+  );
 
   const clearSentAttachments = useCallback(
     (attachments: readonly ComposerAttachment[]) => {
@@ -195,21 +191,24 @@ function useWorkspaceAttachmentBinding({
 
   const resetSuppression = useCallback(() => {
     setSuppressedKeys([]);
-  }, []);
+  }, [setSuppressedKeys]);
 
-  const beginSubmit = useCallback((attachments: readonly ComposerAttachment[]) => {
-    const keys = attachments.filter(isWorkspaceAttachment).map(getAttachmentKey);
-    if (keys.length === 0) return;
-    setSuppressedKeys((current) => {
-      const next = new Set(current);
-      for (const key of keys) next.add(key);
-      return next.size === current.length ? current : Array.from(next);
-    });
-  }, []);
+  const beginSubmit = useCallback(
+    (attachments: readonly ComposerAttachment[]) => {
+      const keys = attachments.filter(isWorkspaceAttachment).map(getAttachmentKey);
+      if (keys.length === 0) return;
+      setSuppressedKeys((current) => {
+        const next = new Set(current);
+        for (const key of keys) next.add(key);
+        return next.size === current.length ? current : Array.from(next);
+      });
+    },
+    [setSuppressedKeys],
+  );
 
   const completeSubmit = useCallback(
     ({ result, outgoingAttachments }: CompleteSubmitInput) => {
-      if (result === "submitted") {
+      if (result === "submitted" || result === "queued") {
         clearSentAttachments(outgoingAttachments);
       }
       if (result === "queued" || result === "submitted" || result === "failed") {
@@ -231,53 +230,22 @@ function useWorkspaceAttachmentBinding({
   };
 }
 
-interface RenderWorkspaceAttachmentPillArgs {
-  attachment: WorkspaceComposerAttachment;
-  index: number;
-  disabled: boolean;
-  onOpen: (attachment: ComposerAttachment) => void;
-  onRemove: (index: number) => void;
-}
-
-interface WorkspaceAttachmentPillProps extends Omit<
-  RenderWorkspaceAttachmentPillArgs,
-  "attachment"
-> {
-  attachment: WorkspaceComposerAttachment;
-}
-
-function WorkspaceAttachmentPill({
-  attachment,
-  index,
-  disabled,
-  onOpen,
-  onRemove,
-}: WorkspaceAttachmentPillProps) {
-  const { t } = useTranslation();
-  const content = getWorkspaceAttachmentPillContent(attachment, t);
-  const handleOpen = useCallback(() => {
-    onOpen(attachment);
-  }, [onOpen, attachment]);
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [onRemove, index]);
-  return (
-    <AttachmentPill
-      testID={getPillTestID(attachment)}
-      onOpen={handleOpen}
-      onRemove={handleRemove}
-      openAccessibilityLabel={getOpenAccessibilityLabel(attachment, t)}
-      removeAccessibilityLabel={getRemoveAccessibilityLabel(attachment, t)}
-      disabled={disabled}
-    >
-      <AttachmentLabel icon={content.icon} title={content.title} subtitle={content.subtitle} />
-    </AttachmentPill>
-  );
+/** What a workspace attachment shows and says, in the terms every view of it shares. */
+function describeWorkspaceAttachment(
+  attachment: WorkspaceComposerAttachment,
+  t: ReturnType<typeof useTranslation>["t"],
+) {
+  return {
+    content: getWorkspaceAttachmentPillContent(attachment, t),
+    openLabel: getOpenAccessibilityLabel(attachment, t),
+    removeLabel: getRemoveAccessibilityLabel(attachment, t),
+    testID: getPillTestID(attachment),
+  };
 }
 
 export const composerWorkspaceAttachment = {
   is: isWorkspaceAttachment,
-  renderPill,
+  describe: describeWorkspaceAttachment,
   toSubmitAttachment: workspaceAttachmentToSubmitAttachment,
   userAttachmentsOnly,
   useBinding: useWorkspaceAttachmentBinding,

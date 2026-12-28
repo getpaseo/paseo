@@ -15,6 +15,7 @@ function agent(input: {
   archivedAt?: string | null;
   parentAgentId?: string | null;
   background?: boolean;
+  waitingOn?: number;
 }): Agent {
   return {
     serverId: "host-a",
@@ -63,6 +64,7 @@ function agent(input: {
     archivedAt: input.archivedAt ? new Date(input.archivedAt) : null,
     parentAgentId: input.parentAgentId ?? null,
     background: input.background ?? false,
+    waitingOn: input.waitingOn,
     labels: {},
   };
 }
@@ -105,7 +107,26 @@ describe("workspace agent activity index", () => {
     expect(result.get("workspace-error")?.status).toBe("failed");
   });
 
-  it("keeps the latest active root agent for each workspace", () => {
+  it("shows an agent waiting only on agents it started as waiting", () => {
+    const result = buildWorkspaceAgentActivityIndex(
+      new Map([
+        [
+          "lead",
+          agent({
+            id: "lead",
+            workspaceId: "workspace-lead",
+            status: "idle",
+            waitingOn: 3,
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          }),
+        ],
+      ]),
+    );
+
+    expect(result.get("workspace-lead")?.status).toBe("waiting");
+  });
+
+  it("derives activity for each workspace", () => {
     const index = buildWorkspaceAgentActivityIndex(
       new Map([
         [
@@ -160,6 +181,91 @@ describe("workspace agent activity index", () => {
         ],
       ]),
     );
+  });
+
+  it("keeps an older permission request over a newer running root", () => {
+    const permission = agent({
+      id: "permission",
+      workspaceId: "workspace-a",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+      pendingPermissionCount: 1,
+    });
+    const running = agent({
+      id: "running",
+      workspaceId: "workspace-a",
+      status: "running",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+    });
+
+    for (const agents of [
+      [permission, running],
+      [running, permission],
+    ]) {
+      const index = buildWorkspaceAgentActivityIndex(
+        new Map(agents.map((item) => [item.id, item])),
+      );
+      expect(index.get("workspace-a")).toEqual({
+        agentId: "permission",
+        status: "needs_input",
+        enteredAt: new Date("2026-06-01T10:00:00.000Z"),
+      });
+    }
+  });
+
+  it("prefers a running root over a newer unread finish, matching the daemon order", () => {
+    const running = agent({
+      id: "running",
+      workspaceId: "workspace-a",
+      status: "running",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+    });
+    const finished = agent({
+      id: "finished",
+      workspaceId: "workspace-a",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: "2026-06-01T10:05:00.000Z",
+    });
+
+    for (const agents of [
+      [running, finished],
+      [finished, running],
+    ]) {
+      const index = buildWorkspaceAgentActivityIndex(
+        new Map(agents.map((item) => [item.id, item])),
+      );
+      expect(index.get("workspace-a")).toEqual({
+        agentId: "running",
+        status: "running",
+        enteredAt: new Date("2026-06-01T10:00:00.000Z"),
+      });
+    }
+  });
+
+  it("chooses the most recent activity when root statuses have equal urgency", () => {
+    const older = agent({
+      id: "older",
+      workspaceId: "workspace-a",
+      status: "running",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+    });
+    const newer = agent({
+      id: "newer",
+      workspaceId: "workspace-a",
+      status: "running",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+    });
+
+    for (const agents of [
+      [older, newer],
+      [newer, older],
+    ]) {
+      const index = buildWorkspaceAgentActivityIndex(
+        new Map(agents.map((item) => [item.id, item])),
+      );
+      expect(index.get("workspace-a")?.agentId).toBe("newer");
+    }
   });
 
   it("does not let a running background agent change root workspace activity", () => {
@@ -310,6 +416,61 @@ describe("workspace agent activity index", () => {
 
     expect(next).toBe(previous);
     expect(next.get("workspace-a")?.enteredAt).toEqual(new Date("2026-06-01T10:00:00.000Z"));
+  });
+
+  it("keeps the entry time while another agent in the same status becomes the latest", () => {
+    const running = (id: string, updatedAt: string) =>
+      agent({ id, workspaceId: "workspace-a", status: "running", updatedAt });
+    const previous = buildWorkspaceAgentActivityIndex(
+      new Map([
+        ["first", running("first", "2026-06-01T10:00:00.000Z")],
+        ["second", running("second", "2026-06-01T10:01:00.000Z")],
+      ]),
+    );
+
+    const next = buildWorkspaceAgentActivityIndex(
+      new Map([
+        ["first", running("first", "2026-06-01T10:02:00.000Z")],
+        ["second", running("second", "2026-06-01T10:01:00.000Z")],
+      ]),
+      previous,
+    );
+
+    expect(next.get("workspace-a")).toEqual({
+      agentId: "first",
+      status: "running",
+      enteredAt: new Date("2026-06-01T10:01:00.000Z"),
+    });
+  });
+
+  it("records a new entry time when another agent raises attention in the same status", () => {
+    const attention = (id: string, at: string) =>
+      agent({
+        id,
+        workspaceId: "workspace-a",
+        updatedAt: at,
+        attentionTimestamp: at,
+        requiresAttention: true,
+        attentionReason: "finished",
+      });
+    const previous = buildWorkspaceAgentActivityIndex(
+      new Map([["first", attention("first", "2026-06-01T10:00:00.000Z")]]),
+    );
+
+    const next = buildWorkspaceAgentActivityIndex(
+      new Map([
+        ["first", attention("first", "2026-06-01T10:00:00.000Z")],
+        ["second", attention("second", "2026-06-01T10:05:00.000Z")],
+      ]),
+      previous,
+    );
+
+    expect(previous.get("workspace-a")?.status).toBe("attention");
+    expect(next.get("workspace-a")).toEqual({
+      agentId: "second",
+      status: "attention",
+      enteredAt: new Date("2026-06-01T10:05:00.000Z"),
+    });
   });
 
   it("records a new entry time when an agent changes status", () => {

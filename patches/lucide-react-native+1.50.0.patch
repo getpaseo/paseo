@@ -1,0 +1,28 @@
+diff --git a/node_modules/lucide-react-native/dist/types/context.d.ts b/node_modules/lucide-react-native/dist/types/context.d.ts
+new file mode 100644
+index 0000000..989cc85
+--- /dev/null
++++ b/node_modules/lucide-react-native/dist/types/context.d.ts
+@@ -0,0 +1,4 @@
++/**
++ * Added by patches/lucide-react-native+1.50.0.patch: the package builds this entry but does not export it.
++ */
++export { LucideProvider, useLucideContext } from "./lucide-react-native";
+diff --git a/node_modules/lucide-react-native/package.json b/node_modules/lucide-react-native/package.json
+index 3f8cf1f..86bc583 100644
+--- a/node_modules/lucide-react-native/package.json
++++ b/node_modules/lucide-react-native/package.json
+@@ -35,6 +35,13 @@
+       "browser": "./dist/esm/lucide-react-native.mjs",
+       "require": "./dist/cjs/lucide-react-native.js"
+     },
++    "./context": {
++      "types": "./dist/types/context.d.ts",
++      "react-native": "./dist/esm/context.mjs",
++      "import": "./dist/esm/context.mjs",
++      "browser": "./dist/esm/context.mjs",
++      "require": "./dist/cjs/context.js"
++    },
+     "./icons": {
+       "types": "./dist/types/icons.d.ts",
+       "react-native": "./dist/esm/icons/index.mjs",

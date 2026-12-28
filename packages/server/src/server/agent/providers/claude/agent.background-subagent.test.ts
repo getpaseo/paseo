@@ -17,6 +17,8 @@ import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
 import type { AgentTimelineRow } from "../../agent-manager.js";
 import { projectTimelineRows } from "../../timeline-projection.js";
 import { ClaudeAgentClient } from "./agent.js";
+import { FakeClaude } from "./test-utils/fake-claude.js";
+import { createAbortedResult } from "./test-utils/query-factory.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
 
 /**
@@ -864,7 +866,8 @@ test("Claude session started by a control request without a turn can stop its ru
   }
 });
 
-test("Claude session runtime safety observes pumped background work and autonomous replies", async () => {
+/** A Claude session whose SDK stream the test feeds one message at a time. */
+async function createPumpedClaudeSession() {
   let wake: (() => void) | undefined;
   const channel = { closed: false };
   const queue: Array<{ message: SDKMessage; consumed(): void }> = [];
@@ -937,12 +940,63 @@ test("Claude session runtime safety observes pumped background work and autonomo
     usage: { input_tokens: 1, output_tokens: 1 },
     total_cost_usd: 0,
   };
-  try {
-    await session.startTurn("start background work");
+  // A session-only cron lives in this process, and Claude reports it only to the Stop hook.
+  const stop = (session_crons: SessionCronSummary[]) => {
+    const stopInput: StopHookInput = {
+      hook_event_name: "Stop",
+      session_id: "runtime-safety",
+      transcript_path: "",
+      cwd: process.cwd(),
+      stop_hook_active: false,
+      session_crons,
+    };
+    return stopHook!(stopInput, undefined, { signal: new AbortController().signal });
+  };
+  /** Starts a foreground turn and returns once Claude has opened it. */
+  async function startTurn(prompt: string) {
+    await session.startTurn(prompt);
     await connection;
     const input = await nativeInput.next();
     await push({ type: "command_lifecycle", command_uuid: input.value.uuid, state: "started" });
     await push(init);
+  }
+  return { session, push, stop, startTurn, init, result };
+}
+
+test("Claude delivers an autonomous reply after listing commands without a prompt", async () => {
+  const { session, push, init, result } = await createPumpedClaudeSession();
+  const events: AgentStreamEvent[] = [];
+  const unsubscribe = session.subscribe((event) => events.push(event));
+  try {
+    await session.listCommands!();
+    void push(init);
+    void push({
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "text", text: "Autonomous reply" }] },
+    });
+    void push(result);
+    void push({ type: "system", subtype: "session_state_changed", state: "idle" });
+
+    await expect
+      .poll(() => events.filter((event) => event.type === "timeline"))
+      .toContainEqual(
+        expect.objectContaining({
+          item: expect.objectContaining({ type: "assistant_message", text: "Autonomous reply" }),
+        }),
+      );
+    await expect
+      .poll(() => events.filter((event) => event.type === "turn_completed"))
+      .toHaveLength(1);
+  } finally {
+    unsubscribe();
+    await session.close();
+  }
+});
+
+test("Claude session runtime safety observes pumped background work and autonomous replies", async () => {
+  const { session, push, stop, startTurn, init, result } = await createPumpedClaudeSession();
+  try {
+    await startTurn("start background work");
     await push(result);
     expect(await session.canStopRuntime!()).toBe(true);
     await push({
@@ -966,22 +1020,130 @@ test("Claude session runtime safety observes pumped background work and autonomo
     expect(await session.canStopRuntime!()).toBe(false);
     await push(result);
     expect(await session.canStopRuntime!()).toBe(true);
-    // A session-only cron lives in this process, and Claude reports it only to the Stop hook.
-    const stop = (session_crons: SessionCronSummary[]) => {
-      const stopInput: StopHookInput = {
-        hook_event_name: "Stop",
-        session_id: "runtime-safety",
-        transcript_path: "",
-        cwd: process.cwd(),
-        stop_hook_active: false,
-        session_crons,
-      };
-      return stopHook!(stopInput, undefined, { signal: new AbortController().signal });
-    };
     await stop([{ id: "99eb0b69", schedule: "0 */6 * * *", recurring: true, prompt: "say hi" }]);
     expect(await session.canStopRuntime!()).toBe(false);
     await stop([]);
     expect(await session.canStopRuntime!()).toBe(true);
+  } finally {
+    await session.close();
+  }
+});
+
+test("Claude session reports a pending wakeup until the turn its background work starts", async () => {
+  const { session, push, stop, startTurn, init, result } = await createPumpedClaudeSession();
+  try {
+    await startTurn("run the build in the background");
+    await push({
+      type: "system",
+      subtype: "background_tasks_changed",
+      tasks: [{ task_id: "build", task_type: "local_bash", description: "npm run build" }],
+    });
+    await push(result);
+    expect(session.hasPendingWakeup!()).toBe(true);
+    // Claude's order at wake-up: the notification, the empty roster, then the new turn.
+    await push({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "build",
+      status: "completed",
+      output: "built",
+      summary: "built",
+    });
+    await push({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    expect(session.hasPendingWakeup!()).toBe(true);
+    await push(init);
+    expect(session.hasPendingWakeup!()).toBe(false);
+    await push(result);
+    expect(session.hasPendingWakeup!()).toBe(false);
+
+    // A one-shot wakeup starts a turn by itself; a recurring cron never settles.
+    const wakeup = { id: "wake", schedule: "30 14 26 11 *", recurring: false, prompt: "check" };
+    const cron = { id: "cron", schedule: "0 */6 * * *", recurring: true, prompt: "say hi" };
+    await stop([wakeup, cron]);
+    expect(session.hasPendingWakeup!()).toBe(true);
+    await stop([cron]);
+    expect(session.hasPendingWakeup!()).toBe(false);
+  } finally {
+    await session.close();
+  }
+});
+
+async function createWithdrawableSession() {
+  const claude = new FakeClaude();
+  claude.cancelAsyncMessage.mockResolvedValue(true);
+  const session = await new ClaudeAgentClient({
+    logger: createTestLogger(),
+    resolveBinary: async () => "/test/claude/bin",
+    queryFactory: claude.queryFactory,
+  }).createSession({ provider: "claude", cwd: process.cwd() });
+  return { session, claude };
+}
+
+test("a prompt withdrawn before Claude starts leaves the runtime stoppable", async () => {
+  const { session, claude } = await createWithdrawableSession();
+  try {
+    await session.startTurn("hello");
+    await claude.received("hello");
+    // Claude never sent init, so it never started this prompt: the cancel withdraws it.
+    await session.interrupt();
+
+    await vi.waitFor(() => {
+      expect(claude.cancelAsyncMessage).toHaveBeenCalledWith(claude.uuidOf("hello"));
+    });
+    expect(claude.interrupt).not.toHaveBeenCalled();
+    // A process that was sent a prompt and then withdrew it owns no background work, so idle
+    // cleanup must be able to stop it.
+    await vi.waitFor(async () => {
+      expect(await session.canStopRuntime!()).toBe(true);
+    });
+  } finally {
+    await session.close();
+  }
+});
+
+test("a prompt Claude had already started keeps the runtime held after the cancel", async () => {
+  const { session, claude } = await createWithdrawableSession();
+  try {
+    await session.startTurn("hello");
+    await claude.received("hello");
+    claude.emit(claude.lifecycle("hello", "started"));
+    await claude.drained();
+
+    const stopping = session.interrupt();
+    await vi.waitFor(() => expect(claude.interrupt).toHaveBeenCalled());
+
+    // Nothing was left to withdraw, so the withdrawal must not clear the turn it never took.
+    expect(claude.cancelAsyncMessage).not.toHaveBeenCalled();
+    expect(await session.canStopRuntime!()).toBe(false);
+
+    claude.emit(createAbortedResult());
+    await stopping;
+  } finally {
+    await session.close();
+  }
+});
+
+test("withdrawing a queued steer during a started turn before init keeps the runtime held", async () => {
+  const { session, claude } = await createWithdrawableSession();
+  try {
+    const { turnId } = await session.startTurn("hello");
+    await claude.received("hello");
+    claude.emit(claude.lifecycle("hello", "started"));
+    await claude.drained();
+    const steer = await session.steerActiveTurn!("wait actually", { expectedTurnId: turnId });
+    expect(steer.status).toBe("accepted");
+    await claude.received("wait actually");
+
+    const stopping = session.interrupt();
+
+    await vi.waitFor(() => {
+      expect(claude.cancelAsyncMessage).toHaveBeenCalledWith(claude.uuidOf("wait actually"));
+      expect(claude.interrupt).toHaveBeenCalled();
+    });
+    expect(await session.canStopRuntime!()).toBe(false);
+
+    claude.emit(createAbortedResult());
+    await stopping;
   } finally {
     await session.close();
   }

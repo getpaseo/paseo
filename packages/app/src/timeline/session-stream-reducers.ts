@@ -1,18 +1,32 @@
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
-import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
-import type { AssistantMessageItem, StreamItem, TodoEntry } from "@/types/stream";
+import {
+  type AgentTimelineState,
+  selectAgentTimelineState,
+  useSessionStore,
+} from "@/stores/session-store";
+import type { StreamEventPosition, StreamItem, TimelinePosition, TodoEntry } from "@/types/stream";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
+import {
+  materializeLegacyCanonicalUnits,
+  mergeLegacyCanonicalAssistantSeam,
+} from "@/timeline/canonical-timeline-seam";
+import {
+  materializeProjectedUnits,
+  reconcileReplacementRows,
+  upsertProjectedRows,
+  type ProjectedRow,
+  type TimelineSeqRange,
+  type TimelineUnit,
+} from "@/timeline/projected-rows";
+import { stampTimelineTurnMetrics, type TimelineMetricsEntry } from "@/timeline/turn-metrics";
 import {
   applyStreamEvent,
   flushHeadToTail,
-  hydrateStreamState,
-  isAgentToolCallItem,
-  mergeAgentToolCallItem,
+  isAwaitingDaemonRow,
+  reconcileSplitCompactions,
   replaceWithCanonicalStream,
   reduceStreamUpdate,
-  streamTimelineItemIdentity,
-  upsertUserMessageAcrossStream,
 } from "@/types/stream";
 
 // Ceiling for a pending commit. A frame callback normally gets there first; this
@@ -33,6 +47,7 @@ export interface TimelineCursor {
   epoch: string;
   startSeq: number;
   endSeq: number;
+  activeSegmentStartSeq?: number;
   retainedRanges?: TimelineLoadedRange[];
 }
 
@@ -56,19 +71,62 @@ export interface AgentStreamReducerSideEffect {
 type TimelineDirection = "tail" | "before" | "after";
 type InitRequestDirection = "tail" | "after";
 
-type SessionTimelineSeqCursor =
-  | {
-      epoch: string;
-      endSeq: number;
-    }
-  | null
-  | undefined;
+/** A conversation rewind took the rows anchored in `[retireFromSeq, seq)` out of the conversation. */
+export interface TimelineRetirement {
+  seq: number;
+  retireFromSeq: number;
+}
 
-type SessionTimelineSeqDecision = "accept" | "drop_stale" | "drop_epoch" | "gap" | "init";
+/** The live form of a retirement; it is sequenced with the stream events around it. */
+export interface TimelineRewindEvent {
+  type: "rewind";
+  retireFromSeq: number;
+}
 
-interface TimelineSeqRange {
-  startSeq: number;
-  endSeq: number;
+/**
+ * Drops the rows a retirement took out of the conversation: those anchored in
+ * `[retireFromSeq, seq)`. Anchors do not move on update, so an earlier row updated after the
+ * rewound prompt stays, and a row that started after the retirement stays. Items without a
+ * timeline position are local sends the daemon has not echoed and stay.
+ */
+function retireRewoundStreamItems(input: {
+  tail: StreamItem[];
+  head: StreamItem[];
+  epoch: string;
+  retirement: TimelineRetirement;
+}): { tail: StreamItem[]; head: StreamItem[] } {
+  const { tail, head, epoch, retirement } = input;
+  const isRetired = (item: StreamItem) => {
+    const position = item.timelineCursor;
+    return (
+      position?.epoch === epoch &&
+      position.anchorSeq >= retirement.retireFromSeq &&
+      position.anchorSeq < retirement.seq
+    );
+  };
+  const nextTail = tail.filter((item) => !isRetired(item));
+  const nextHead = head.filter((item) => !isRetired(item));
+  return {
+    tail: nextTail.length === tail.length ? tail : nextTail,
+    head: nextHead.length === head.length ? head : nextHead,
+  };
+}
+
+/**
+ * Applies a page's retirements to what this client holds. The page's own entries are already
+ * active. Applying a retirement twice changes nothing, since its range is bounded.
+ */
+function retireForPage(input: {
+  payload: ProcessTimelineResponseInput["payload"];
+  tail: StreamItem[];
+  head: StreamItem[];
+}): { tail: StreamItem[]; head: StreamItem[] } {
+  const { payload } = input;
+  let held = { tail: input.tail, head: input.head };
+  for (const retirement of payload.retirements ?? []) {
+    held = retireRewoundStreamItems({ ...held, epoch: payload.epoch, retirement });
+  }
+  return held;
 }
 
 function mergeTimelineCoverage(
@@ -99,6 +157,9 @@ function mergeTimelineCoverage(
     epoch: current.epoch,
     startSeq: contiguous.startSeq,
     endSeq: contiguous.endSeq,
+    ...(current.activeSegmentStartSeq !== undefined
+      ? { activeSegmentStartSeq: current.activeSegmentStartSeq }
+      : {}),
     ...(retainedRanges.length > 0 ? { retainedRanges } : {}),
   };
 }
@@ -107,7 +168,8 @@ function timelineCursorEquals(left: TimelineCursor, right: TimelineCursor): bool
   if (
     left.epoch !== right.epoch ||
     left.startSeq !== right.startSeq ||
-    left.endSeq !== right.endSeq
+    left.endSeq !== right.endSeq ||
+    (left.activeSegmentStartSeq ?? 0) !== (right.activeSegmentStartSeq ?? 0)
   ) {
     return false;
   }
@@ -124,18 +186,17 @@ function timelineCursorEquals(left: TimelineCursor, right: TimelineCursor): bool
   );
 }
 
-interface TimelineResponseEntry {
-  seqStart: number;
-  seqEnd: number;
+interface TimelineResponseEntry extends TimelineMetricsEntry {
   sourceSeqRanges?: TimelineSeqRange[];
   collapsed?: string[];
   provider: string;
-  turnId?: string;
   item: AgentTimelineItem;
   timestamp: string;
 }
 
 export interface ProcessTimelineResponseInput {
+  /** Null identifies an open legacy run. Absent when no run is streaming. */
+  openTurnId?: string | null;
   payload: {
     agentId: string;
     direction: TimelineDirection;
@@ -150,6 +211,8 @@ export interface ProcessTimelineResponseInput {
     hasNewer: boolean;
     hasOlder: boolean;
     mergeWindow?: boolean;
+    retirements?: TimelineRetirement[];
+    activeSegmentStartSeq?: number;
   };
   currentTail: StreamItem[];
   currentHead: StreamItem[];
@@ -174,14 +237,6 @@ export interface ProcessTimelineResponseOutput {
   acknowledgedClientMessageIds: string[];
 }
 
-interface TimelineUnit {
-  seq: number;
-  seqEnd: number;
-  sourceSeqRanges: TimelineSeqRange[];
-  event: AgentStreamEventPayload;
-  timestamp: Date;
-}
-
 interface TimelinePathResult {
   tail: StreamItem[];
   head: StreamItem[];
@@ -192,155 +247,27 @@ interface TimelinePathResult {
   acknowledgedClientMessageIds: string[];
 }
 
-function matchesProjectedRow(existing: StreamItem, incoming: StreamItem): boolean {
-  const incomingIdentity = streamTimelineItemIdentity(incoming);
-  if (incomingIdentity !== null) {
-    return streamTimelineItemIdentity(existing) === incomingIdentity;
-  }
-  if (existing.kind === "assistant_message" && incoming.kind === "assistant_message") {
-    return (
-      existing.messageId === incoming.messageId &&
-      existing.text === incoming.text &&
-      existing.timestamp.getTime() === incoming.timestamp.getTime()
-    );
-  }
-  return (
-    existing.kind === "thought" &&
-    incoming.kind === "thought" &&
-    existing.text === incoming.text &&
-    existing.timestamp.getTime() === incoming.timestamp.getTime()
-  );
-}
-
-function reconcilePromptWindowItems(input: {
-  hydrated: StreamItem[];
-  tail: StreamItem[];
-  head: StreamItem[];
-}): {
-  page: StreamItem[];
-  tail: StreamItem[];
-  head: StreamItem[];
-  acknowledgedClientMessageIds: string[];
-} {
-  let tail = input.tail;
-  let head = input.head;
-  const page: StreamItem[] = [];
-  const acknowledgedClientMessageIds: string[] = [];
-  for (const item of input.hydrated) {
-    if (item.kind !== "user_message") {
-      const tailIndex = tail.findIndex((candidate) => matchesProjectedRow(candidate, item));
-      const headIndex =
-        tailIndex < 0 ? head.findIndex((candidate) => matchesProjectedRow(candidate, item)) : -1;
-      const lane = tailIndex >= 0 ? tail : head;
-      const index = tailIndex >= 0 ? tailIndex : headIndex;
-      const existing = lane[index];
-      if (index >= 0 && existing) {
-        const next = [...lane];
-        next[index] =
-          isAgentToolCallItem(existing) && isAgentToolCallItem(item)
-            ? mergeAgentToolCallItem(
-                existing,
-                item.payload.data,
-                item.timestamp,
-                item.timelineCursor,
-              )
-            : { ...item, id: existing.id };
-        if (tailIndex >= 0) tail = next;
-        else head = next;
-        continue;
-      }
-      page.push(item);
-      continue;
-    }
-    const reconciled = upsertUserMessageAcrossStream({
-      tail,
-      head,
-      message: item,
-      insert: "none",
-      presentation: "existing",
-    });
-    const location = reconciled.location;
-    if (!location?.matched) {
-      page.push(item);
-      continue;
-    }
-    page.push(location.message);
-    if (item.clientMessageId !== undefined) {
-      acknowledgedClientMessageIds.push(item.clientMessageId);
-    }
-    tail = reconciled.tail;
-    head = reconciled.head;
-    if (location.lane === "tail") {
-      tail = [...tail.slice(0, location.index), ...tail.slice(location.index + 1)];
-    } else {
-      head = [...head.slice(0, location.index), ...head.slice(location.index + 1)];
-    }
-  }
-  return { page, tail, head, acknowledgedClientMessageIds };
-}
-
-function classifySessionTimelineSeq({
-  cursor,
-  epoch,
-  seq,
-}: {
-  cursor: SessionTimelineSeqCursor;
-  epoch: string;
-  seq: number;
-}): SessionTimelineSeqDecision {
-  if (!cursor) {
-    return "init";
-  }
-  if (cursor.epoch !== epoch) {
-    return "drop_epoch";
-  }
-  if (seq <= cursor.endSeq) {
-    return "drop_stale";
-  }
-  if (seq === cursor.endSeq + 1) {
-    return "accept";
-  }
-  return "gap";
-}
-
-function deriveBootstrapTailTimelinePolicy({
-  direction,
-  reset,
-  epoch,
-  endCursor,
+/** Live rows can load a new chat's history from its first row before its first page lands. */
+function isBootstrapTail({
+  payload,
   isInitializing,
   hasActiveInitDeferred,
-}: {
-  direction: TimelineDirection;
-  reset: boolean;
-  epoch: string;
-  endCursor: { seq: number } | null;
-  isInitializing: boolean;
-  hasActiveInitDeferred: boolean;
-}): {
-  replace: boolean;
-  catchUpCursor: { epoch: string; endSeq: number } | null;
-} {
-  if (reset) {
-    return { replace: true, catchUpCursor: null };
-  }
-
-  const isBootstrapTailInit = direction === "tail" && isInitializing && hasActiveInitDeferred;
-  if (!isBootstrapTailInit) {
-    return { replace: false, catchUpCursor: null };
-  }
-
-  return {
-    replace: true,
-    catchUpCursor: endCursor ? { epoch, endSeq: endCursor.seq } : null,
-  };
+  currentCursor,
+}: ProcessTimelineResponseInput): boolean {
+  return (
+    !payload.reset &&
+    payload.direction === "tail" &&
+    isInitializing &&
+    hasActiveInitDeferred &&
+    currentCursor?.epoch !== payload.epoch
+  );
 }
 
 type ResumeTailPolicy =
   | { kind: "not_resume" }
   | { kind: "discard" }
   | { kind: "append" }
-  | { kind: "replace"; preserveContinuity: boolean };
+  | { kind: "replace" };
 
 function deriveResumeTailPolicy(input: {
   direction: TimelineDirection;
@@ -355,116 +282,199 @@ function deriveResumeTailPolicy(input: {
     return { kind: "not_resume" };
   }
   if (input.currentCursor.epoch !== input.epoch) {
-    return { kind: "replace", preserveContinuity: false };
+    return { kind: "replace" };
   }
-  if (input.windowMaxSeq === input.currentCursor.endSeq) {
+  // Live rows can overtake a page on its way. A rewind adds a row, so within an epoch the daemon's
+  // end moves back only if it lost its last rows, to a power loss or a restored database.
+  if (input.windowMaxSeq <= input.currentCursor.endSeq) {
     return { kind: "discard" };
   }
-  if (input.windowMaxSeq < input.currentCursor.endSeq) {
-    return { kind: "replace", preserveContinuity: false };
-  }
-  if (input.pageStartSeq !== null && input.pageStartSeq <= input.currentCursor.endSeq + 1) {
+  // A page that starts later leaves out the loaded rows before it. One of those can have changed
+  // since, such as a tool call that finished, and no later read would say so.
+  if (input.pageStartSeq !== null && input.pageStartSeq <= input.currentCursor.startSeq) {
     return { kind: "append" };
   }
-  return { kind: "replace", preserveContinuity: true };
+  return { kind: "replace" };
 }
 
-function shouldPreserveReplacementContinuity(input: {
-  isResumeReplacement: boolean;
-  resumePolicy: ResumeTailPolicy;
-  currentEpoch: string | undefined;
-  responseEpoch: string;
-  reset: boolean;
-}): boolean {
-  if (input.isResumeReplacement && input.resumePolicy.kind === "replace") {
-    return input.resumePolicy.preserveContinuity;
+type TimelinePageMode = "replace" | "after" | "before" | "mergeWindow";
+type TimelinePayload = ProcessTimelineResponseInput["payload"];
+
+interface TimelinePageCoverage {
+  accepted: boolean;
+  cursor: TimelineCursor | null | undefined;
+  older: TimelinePathResult["older"];
+  /** Set when history is missing between the loaded end and the page. */
+  gapCursor: { epoch: string; endSeq: number } | null;
+}
+
+const isSeqLoaded = (cursor: TimelineCursor | null | undefined, seq: number): boolean =>
+  Boolean(
+    cursor &&
+    [cursor, ...(cursor.retainedRanges ?? [])].some(
+      (range) => range.startSeq <= seq && seq <= range.endSeq,
+    ),
+  );
+
+/** The stretch of history a page answers for. An older host can leave its cursors out. */
+function readPageRange(
+  payload: TimelinePayload,
+  units: readonly TimelineUnit[],
+): TimelineSeqRange | null {
+  const startSeq = payload.startCursor?.seq ?? units[0]?.seq;
+  const endSeq = payload.endCursor?.seq ?? units.at(-1)?.seqEnd;
+  return startSeq === undefined || endSeq === undefined ? null : { startSeq, endSeq };
+}
+
+const acceptCoverage = (
+  cursor: TimelineCursor | null,
+  older: TimelinePathResult["older"] = "unchanged",
+): TimelinePageCoverage => ({ accepted: true, cursor, older, gapCursor: null });
+
+const rejectCoverage = (
+  cursor: TimelineCursor | undefined,
+  gapCursor: { epoch: string; endSeq: number } | null = null,
+): TimelinePageCoverage => ({ accepted: false, cursor, older: "unchanged", gapCursor });
+
+function acceptAfterCoverage(
+  payload: TimelinePayload,
+  units: readonly TimelineUnit[],
+  page: TimelineSeqRange | null,
+  currentCursor: TimelineCursor | undefined,
+): TimelinePageCoverage {
+  // A forward page of retirements alone still advances the loaded end.
+  if (!page || (units.length === 0 && !payload.retirements?.length)) {
+    return rejectCoverage(currentCursor);
   }
-  return input.currentEpoch === input.responseEpoch || !input.reset;
+  if (!currentCursor) {
+    const cursor = { epoch: payload.epoch, ...page };
+    if (payload.direction !== "tail") return acceptCoverage(cursor);
+    // The first page of an empty chat is the only one that knows whether older turns exist.
+    return acceptCoverage(cursor, payload.hasOlder ? "available" : "none");
+  }
+  if (currentCursor.epoch !== payload.epoch || page.endSeq <= currentCursor.endSeq) {
+    return rejectCoverage(currentCursor);
+  }
+  const hasCursors = payload.startCursor !== null && payload.endCursor !== null;
+  if (
+    page.startSeq > currentCursor.endSeq + 1 ||
+    (!hasCursors && page.startSeq <= currentCursor.endSeq)
+  ) {
+    return rejectCoverage(currentCursor, {
+      epoch: currentCursor.epoch,
+      endSeq: currentCursor.endSeq,
+    });
+  }
+  return acceptCoverage({ ...currentCursor, endSeq: page.endSeq });
 }
 
-function mergeTimelineWindow(args: {
-  timelineUnits: TimelineUnit[];
-  payload: ProcessTimelineResponseInput["payload"];
+/** Decides whether a page is taken and what history is loaded with it. Rows play no part. */
+function acceptTimelinePageCoverage(
+  mode: TimelinePageMode,
+  payload: TimelinePayload,
+  units: readonly TimelineUnit[],
+  currentCursor: TimelineCursor | undefined,
+): TimelinePageCoverage {
+  if (mode === "replace") {
+    const { epoch, startCursor, endCursor } = payload;
+    const cursor =
+      startCursor && endCursor ? { epoch, startSeq: startCursor.seq, endSeq: endCursor.seq } : null;
+    return acceptCoverage(cursor, payload.hasOlder ? "available" : "none");
+  }
+  const page = readPageRange(payload, units);
+  if (mode === "after") return acceptAfterCoverage(payload, units, page, currentCursor);
+  if (!page || currentCursor?.epoch !== payload.epoch) return rejectCoverage(currentCursor);
+  const cursor = mergeTimelineCoverage(currentCursor, { ...page, hasOlder: payload.hasOlder });
+  // A repeated prompt jump still refreshes its rows; a repeated older page is a late duplicate.
+  if (mode === "before" && timelineCursorEquals(currentCursor, cursor)) {
+    return rejectCoverage(currentCursor);
+  }
+  return acceptCoverage(
+    cursor,
+    resolveOlderAvailability(page, payload.hasOlder, cursor, currentCursor),
+  );
+}
+
+/** "Older" is what lies below the history loaded without a gap up to the newest row. */
+function resolveOlderAvailability(
+  page: TimelineSeqRange,
+  hasOlder: boolean,
+  cursor: TimelineCursor,
+  currentCursor: TimelineCursor,
+): TimelinePathResult["older"] {
+  // Rows between a retained range and the loaded history stay reachable by scrolling up.
+  if (cursor.retainedRanges?.some((range) => range.endSeq < cursor.startSeq)) return "available";
+  if (cursor.startSeq === page.startSeq) return hasOlder ? "available" : "none";
+  const connected = currentCursor.retainedRanges?.find((r) => r.startSeq === cursor.startSeq);
+  if (!connected) return "unchanged";
+  return (connected.hasOlder ?? hasOlder) ? "available" : "none";
+}
+
+function materializePage(
+  mode: TimelinePageMode,
+  payload: TimelinePayload,
+  units: readonly TimelineUnit[],
+  loaded: readonly StreamItem[],
+): ProjectedRow[] {
+  const page = {
+    units,
+    epoch: payload.epoch,
+    reservedItemIds: new Set(loaded.map((item) => item.id)),
+    precedingHistory: mode === "after" ? loaded : [],
+  };
+  if (payload.projection === "projected") return materializeProjectedUnits(page);
+  // COMPAT(canonicalTimelineSeam)
+  const rows = materializeLegacyCanonicalUnits(page);
+  return mode === "before" ? mergeLegacyCanonicalAssistantSeam(rows, loaded) : rows;
+}
+
+function applyTimelinePage(input: {
+  payload: TimelinePayload;
+  units: readonly TimelineUnit[];
   currentTail: StreamItem[];
   currentHead: StreamItem[];
   currentCursor: TimelineCursor | undefined;
-  toHydratedEvents: (units: TimelineUnit[]) => Array<{
-    event: AgentStreamEventPayload;
-    timestamp: Date;
-    timelineCursor: { epoch: string; seq: number };
-  }>;
 }): TimelinePathResult {
-  const { timelineUnits, payload, currentTail, currentHead, currentCursor, toHydratedEvents } =
-    args;
-  if (!payload.startCursor || !payload.endCursor || currentCursor?.epoch !== payload.epoch) {
+  const { payload, units, currentTail, currentHead, currentCursor } = input;
+  let mode: Exclude<TimelinePageMode, "replace"> =
+    payload.direction === "before" ? "before" : "after";
+  if (payload.mergeWindow === true) mode = "mergeWindow";
+  const coverage = acceptTimelinePageCoverage(mode, payload, units, currentCursor);
+  const { cursor, gapCursor } = coverage;
+  if (!coverage.accepted || !cursor) {
     return {
       tail: currentTail,
       head: currentHead,
       cursor: currentCursor,
       cursorChanged: false,
       older: "unchanged",
-      sideEffects: [],
+      sideEffects: gapCursor ? [{ type: "catch_up", cursor: gapCursor }] : [],
       acknowledgedClientMessageIds: [],
     };
   }
-
-  const startSeq = payload.startCursor.seq;
-  const endSeq = payload.endCursor.seq;
-  const projected = reconcileOverlappingProjectedStreamItems({
+  const upserted = upsertProjectedRows({
     tail: currentTail,
     head: currentHead,
-    units: timelineUnits,
-    epoch: payload.epoch,
-    currentEndSeq: currentCursor.endSeq,
+    rows: materializePage(mode, payload, units, [...currentTail, ...currentHead]),
+    loadedEndSeq: currentCursor?.endSeq ?? 0,
+    isLoaded: (anchorSeq) => isSeqLoaded(cursor, anchorSeq),
   });
-  const retainedTail = projected.tail.filter((item) => {
-    const cursor = item.timelineCursor;
-    return cursor?.epoch !== payload.epoch || cursor.seq < startSeq || cursor.seq > endSeq;
-  });
-  const retainedHead = projected.head;
-  const reservedItemIds = new Set([...retainedTail, ...retainedHead].map((item) => item.id));
-  const hydrated = hydrateStreamState(
-    toHydratedEvents(timelineUnits.filter((unit) => !projected.reconciledUnits.has(unit))),
-    {
-      source: "canonical",
-      reservedItemIds,
-    },
-  );
-  const reconciled = reconcilePromptWindowItems({
-    hydrated,
-    tail: retainedTail,
-    head: retainedHead,
-  });
-  const tail = [...reconciled.tail, ...reconciled.page]
-    .map((item, order) => ({ item, order }))
-    .sort((left, right) => {
-      const leftSeq = left.item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
-      const rightSeq = right.item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
-      return leftSeq - rightSeq || left.order - right.order;
-    })
-    .map(({ item }) => item);
-  const cursor = mergeTimelineCoverage(currentCursor, {
-    startSeq,
-    endSeq,
-    hasOlder: payload.hasOlder,
-  });
-  const earliestLoadedSeq = Math.min(
-    currentCursor.startSeq,
-    ...(currentCursor.retainedRanges ?? []).map((range) => range.startSeq),
-  );
-  let older: TimelinePathResult["older"] = "unchanged";
-  if (startSeq <= earliestLoadedSeq) {
-    older = payload.hasOlder ? "available" : "none";
-  }
-
+  const pageEndSeq = readPageRange(payload, units)?.endSeq ?? 0;
+  const lastHead = upserted.head.at(-1);
+  // Rows after the live thought can be hidden (e.g. empty todo); the page reaching past it ends it.
+  const settledThought =
+    mode !== "before" &&
+    lastHead?.kind === "thought" &&
+    lastHead.timelineCursor?.epoch === payload.epoch &&
+    lastHead.timelineCursor.seq < pageEndSeq;
   return {
-    tail,
-    head: reconciled.head,
+    tail: settledThought ? flushHeadToTail(upserted.tail, upserted.head) : upserted.tail,
+    head: settledThought ? [] : upserted.head,
     cursor,
-    cursorChanged: !timelineCursorEquals(currentCursor, cursor),
-    older,
+    cursorChanged: !currentCursor || !timelineCursorEquals(currentCursor, cursor),
+    older: coverage.older,
     sideEffects: [],
-    acknowledgedClientMessageIds: reconciled.acknowledgedClientMessageIds,
+    acknowledgedClientMessageIds: upserted.acknowledgedClientMessageIds,
   };
 }
 
@@ -496,32 +506,28 @@ function shouldResolveTimelineInit({
 }
 
 function applyTimelineReplacePath(args: {
-  timelineUnits: TimelineUnit[];
+  units: readonly TimelineUnit[];
   payload: ProcessTimelineResponseInput["payload"];
-  bootstrapPolicy: ReturnType<typeof deriveBootstrapTailTimelinePolicy>;
+  isBootstrap: boolean;
   currentTail: StreamItem[];
   currentHead: StreamItem[];
+  currentCursor: TimelineCursor | undefined;
   sendingClientMessageIds: readonly string[];
-  preserveContinuity: boolean;
-  toHydratedEvents: (
-    units: TimelineUnit[],
-  ) => Array<{ event: AgentStreamEventPayload; timestamp: Date }>;
 }): TimelinePathResult {
-  const {
-    timelineUnits,
-    payload,
-    bootstrapPolicy,
-    currentTail,
-    currentHead,
-    sendingClientMessageIds,
-    preserveContinuity,
-    toHydratedEvents,
-  } = args;
-  const hydratedTail = hydrateStreamState(toHydratedEvents(timelineUnits), {
-    source: "canonical",
+  const { units, payload, isBootstrap, currentTail, currentHead, currentCursor } = args;
+  const { sendingClientMessageIds } = args;
+  // A bootstrap page keeps what already arrived; any other replacement only within its epoch.
+  const preserveContinuity = isBootstrap || currentCursor?.epoch === payload.epoch;
+  const coverage = acceptTimelinePageCoverage("replace", payload, units, currentCursor);
+  // A reset takes the page's word over what is loaded, so no loaded row can outlive it.
+  const mounted = preserveContinuity && !payload.reset ? currentTail : [];
+  const rows = reconcileReplacementRows({
+    mounted,
+    rows: materializePage("replace", payload, units, mounted),
+    loadedEndSeq: currentCursor?.epoch === payload.epoch ? currentCursor.endSeq : 0,
   });
   const { tail, head, acknowledgedClientMessageIds } = replaceWithCanonicalStream({
-    canonical: hydratedTail,
+    canonical: rows,
     previousTail: currentTail,
     previousHead: currentHead,
     sendingClientMessageIds,
@@ -531,550 +537,28 @@ function applyTimelineReplacePath(args: {
       endSeq: payload.endCursor?.seq ?? null,
     },
   });
-  const cursor: TimelineCursor | null =
-    payload.startCursor && payload.endCursor
-      ? {
-          epoch: payload.epoch,
-          startSeq: payload.startCursor.seq,
-          endSeq: payload.endCursor.seq,
-        }
-      : null;
   const sideEffects: TimelineReducerSideEffect[] = [];
-  if (bootstrapPolicy.catchUpCursor) {
-    sideEffects.push({ type: "catch_up", cursor: bootstrapPolicy.catchUpCursor });
+  // Only schedule a follow-up catch-up when live rows already overtook the page while it was in
+  // flight; otherwise the live subscription delivers seq endSeq + 1 next.
+  const { epoch, endCursor } = payload;
+  const isOvertaken = (position: { epoch: string; seq: number } | undefined) =>
+    endCursor !== null && position?.epoch === epoch && position.seq > endCursor.seq;
+  const overtaken = isBootstrap
+    ? currentHead.some((item) => isOvertaken(item.timelineCursor))
+    : currentCursor && isOvertaken({ epoch: currentCursor.epoch, seq: currentCursor.endSeq });
+  if (endCursor && overtaken) {
+    sideEffects.push({ type: "catch_up", cursor: { epoch, endSeq: endCursor.seq } });
   }
   return {
     tail,
     head,
-    cursor,
+    cursor: coverage.cursor,
     cursorChanged: true,
-    older: payload.hasOlder ? "available" : "none",
+    older: coverage.older,
     sideEffects,
     acknowledgedClientMessageIds,
   };
 }
-interface IncrementalAcceptResult {
-  acceptedUnits: TimelineUnit[];
-  cursor: TimelineCursor | undefined;
-  gapCursor: { epoch: string; endSeq: number } | null;
-}
-
-function acceptIncrementalTimelineUnits(args: {
-  timelineUnits: TimelineUnit[];
-  payload: ProcessTimelineResponseInput["payload"];
-  currentCursor: TimelineCursor | undefined;
-}): IncrementalAcceptResult {
-  const { timelineUnits, payload, currentCursor } = args;
-  const firstUnit = timelineUnits[0];
-  const lastUnit = timelineUnits[timelineUnits.length - 1];
-  const responseStartSeq = payload.startCursor?.seq ?? firstUnit?.seq;
-  const responseEndSeq = payload.endCursor?.seq ?? lastUnit?.seqEnd;
-
-  if (responseStartSeq === undefined || responseEndSeq === undefined) {
-    return { acceptedUnits: [], cursor: currentCursor, gapCursor: null };
-  }
-
-  if (!currentCursor) {
-    return {
-      acceptedUnits: timelineUnits,
-      cursor: { epoch: payload.epoch, startSeq: responseStartSeq, endSeq: responseEndSeq },
-      gapCursor: null,
-    };
-  }
-
-  if (currentCursor.epoch !== payload.epoch) {
-    return { acceptedUnits: [], cursor: currentCursor, gapCursor: null };
-  }
-
-  if (
-    (!payload.startCursor || !payload.endCursor) &&
-    responseStartSeq <= currentCursor.endSeq &&
-    responseEndSeq > currentCursor.endSeq
-  ) {
-    return {
-      acceptedUnits: [],
-      cursor: currentCursor,
-      gapCursor: { epoch: currentCursor.epoch, endSeq: currentCursor.endSeq },
-    };
-  }
-
-  if (responseEndSeq <= currentCursor.endSeq) {
-    return { acceptedUnits: [], cursor: currentCursor, gapCursor: null };
-  }
-
-  if (responseStartSeq > currentCursor.endSeq + 1) {
-    return {
-      acceptedUnits: [],
-      cursor: currentCursor,
-      gapCursor: { epoch: currentCursor.epoch, endSeq: currentCursor.endSeq },
-    };
-  }
-
-  return {
-    acceptedUnits: timelineUnits,
-    cursor: { ...currentCursor, endSeq: responseEndSeq },
-    gapCursor: null,
-  };
-}
-
-function acceptOlderTimelineUnits(args: {
-  timelineUnits: TimelineUnit[];
-  payload: ProcessTimelineResponseInput["payload"];
-  currentCursor: TimelineCursor | undefined;
-}): IncrementalAcceptResult {
-  const { timelineUnits, payload, currentCursor } = args;
-  if (!currentCursor || currentCursor.epoch !== payload.epoch) {
-    return { acceptedUnits: [], cursor: currentCursor, gapCursor: null };
-  }
-
-  const firstUnit = timelineUnits[0];
-  const lastUnit = timelineUnits[timelineUnits.length - 1];
-  const responseStartSeq = payload.startCursor?.seq ?? firstUnit?.seq;
-  const responseEndSeq = payload.endCursor?.seq ?? lastUnit?.seqEnd;
-  if (
-    responseStartSeq === undefined ||
-    responseEndSeq === undefined ||
-    responseEndSeq !== currentCursor.startSeq - 1
-  ) {
-    return { acceptedUnits: [], cursor: currentCursor, gapCursor: null };
-  }
-
-  return {
-    acceptedUnits: timelineUnits,
-    cursor: mergeTimelineCoverage(currentCursor, {
-      startSeq: responseStartSeq,
-      endSeq: responseEndSeq,
-      hasOlder: payload.hasOlder,
-    }),
-    gapCursor: null,
-  };
-}
-
-function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: StreamItem[]) {
-  if (olderTail.length === 0) {
-    return currentTail;
-  }
-  if (currentTail.length === 0) {
-    return olderTail;
-  }
-
-  const remainingOlder: StreamItem[] = [];
-  let reconciledCurrent = currentTail;
-  for (const item of olderTail) {
-    if (item.kind !== "user_message") {
-      remainingOlder.push(item);
-      continue;
-    }
-    const result = upsertUserMessageAcrossStream({
-      tail: reconciledCurrent,
-      head: [],
-      message: item,
-      insert: "prepend-tail",
-      presentation: "existing",
-    });
-    if (result.location?.matched) {
-      remainingOlder.push(result.location.message);
-      reconciledCurrent = [
-        ...result.tail.slice(0, result.location.index),
-        ...result.tail.slice(result.location.index + 1),
-      ];
-    } else {
-      remainingOlder.push(item);
-    }
-  }
-  olderTail = remainingOlder;
-  currentTail = reconciledCurrent;
-  if (olderTail.length === 0) return currentTail;
-
-  const olderLast = olderTail.at(-1);
-  const currentFirst = currentTail[0];
-
-  const identityMerge = mergeTimelineIdentityBoundary(olderTail, currentTail);
-  if (identityMerge) return identityMerge;
-
-  if (olderLast?.kind !== "assistant_message" || currentFirst?.kind !== "assistant_message") {
-    return [...olderTail, ...currentTail];
-  }
-
-  const mergedAssistant: AssistantMessageItem = {
-    ...currentFirst,
-    text: `${olderLast.text}${currentFirst.text}`,
-  };
-  if (mergedAssistant.messageId === undefined && olderLast.messageId !== undefined) {
-    mergedAssistant.messageId = olderLast.messageId;
-  }
-
-  return [...olderTail.slice(0, -1), mergedAssistant, ...currentTail.slice(1)];
-}
-
-function mergeTimelineIdentityBoundary(
-  olderTail: StreamItem[],
-  currentTail: StreamItem[],
-): StreamItem[] | null {
-  const olderLast = olderTail.at(-1);
-  const currentFirst = currentTail[0];
-  if (!olderLast || !currentFirst) return null;
-  const olderIdentity = streamTimelineItemIdentity(olderLast);
-  if (olderIdentity === null || olderIdentity !== streamTimelineItemIdentity(currentFirst)) {
-    return null;
-  }
-  if (olderLast.kind === "plugin" && currentFirst.kind === "plugin") {
-    return [...olderTail.slice(0, -1), currentFirst, ...currentTail.slice(1)];
-  }
-  if (!isAgentToolCallItem(olderLast) || !isAgentToolCallItem(currentFirst)) return null;
-  return [
-    ...olderTail.slice(0, -1),
-    mergeAgentToolCallItem(olderLast, currentFirst.payload.data, currentFirst.timestamp),
-    ...currentTail.slice(1),
-  ];
-}
-
-function mergeOlderTimelinePage(input: {
-  page: StreamItem[];
-  currentTail: StreamItem[];
-  epoch: string;
-  startSeq: number;
-  endSeq: number;
-}): StreamItem[] {
-  const retainedBefore: StreamItem[] = [];
-  const currentAtOrAfterPage: StreamItem[] = [];
-  for (const item of input.currentTail) {
-    const cursor = item.timelineCursor;
-    if (cursor?.epoch !== input.epoch) {
-      currentAtOrAfterPage.push(item);
-    } else if (cursor.seq < input.startSeq) {
-      retainedBefore.push(item);
-    } else if (cursor.seq > input.endSeq) {
-      currentAtOrAfterPage.push(item);
-    }
-  }
-  return [...retainedBefore, ...mergePrependedCanonicalTail(input.page, currentAtOrAfterPage)];
-}
-
-function replaceLiveAssistantWithProjectedText(params: {
-  head: StreamItem[];
-  event: AgentStreamEventPayload;
-  timestamp: Date;
-  timelineCursor: { epoch: string; seq: number };
-}): StreamItem[] | null {
-  const { head, event, timestamp, timelineCursor } = params;
-  if (event.type !== "timeline" || event.item.type !== "assistant_message") {
-    return null;
-  }
-  const index = head.findLastIndex((item) => item.kind === "assistant_message");
-  const current = head[index];
-  if (!current || current.kind !== "assistant_message") {
-    return null;
-  }
-  if (!event.item.text.startsWith(current.text)) {
-    return null;
-  }
-  const next = [...head];
-  next[index] = {
-    ...current,
-    text: event.item.text,
-    timestamp,
-    timelineCursor,
-  };
-  return next;
-}
-
-function reconcileOverlappingProjectedAssistant(params: {
-  tail: StreamItem[];
-  head: StreamItem[];
-  unit: TimelineUnit;
-  epoch: string;
-  currentEndSeq: number;
-}): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
-  const { unit } = params;
-  if (
-    unit.event.type !== "timeline" ||
-    unit.event.item.type !== "assistant_message" ||
-    !unit.sourceSeqRanges.some(
-      (range) => range.startSeq <= params.currentEndSeq && range.endSeq > params.currentEndSeq,
-    )
-  ) {
-    return { tail: params.tail, head: params.head, reconciled: false };
-  }
-
-  const projectedText = unit.event.item.text;
-  const projectedMessageId = unit.event.item.messageId;
-  const matches = (item: StreamItem) => {
-    if (item.kind !== "assistant_message") return false;
-    if (projectedMessageId && item.messageId) return item.messageId === projectedMessageId;
-    return projectedText.startsWith(item.text);
-  };
-  const findMatch = (items: StreamItem[]) => {
-    const index = items.findLastIndex(matches);
-    const current = items[index];
-    return current?.kind === "assistant_message" ? { current, index } : null;
-  };
-
-  const headMatch = findMatch(params.head);
-  const tailMatch = findMatch(params.tail);
-  const match = headMatch ?? tailMatch;
-  if (!match) {
-    return { tail: params.tail, head: params.head, reconciled: false };
-  }
-
-  const messageId = projectedMessageId ?? match.current.messageId;
-  const replacement: AssistantMessageItem = {
-    kind: "assistant_message",
-    id: match.current.id,
-    ...(messageId !== undefined ? { messageId } : {}),
-    text: projectedText,
-    timestamp: unit.timestamp,
-    timelineCursor: { epoch: params.epoch, seq: unit.seqEnd },
-  };
-  const replaceMatch = (items: StreamItem[], index: number) => {
-    const next = [...items];
-    next[index] = replacement;
-    return next;
-  };
-
-  if (headMatch) {
-    const tailCursor = tailMatch?.current.timelineCursor;
-    const replacesCachedPrefix =
-      tailMatch !== null &&
-      tailCursor?.epoch === params.epoch &&
-      unit.sourceSeqRanges.some(
-        (range) => range.startSeq <= tailCursor.seq && tailCursor.seq <= range.endSeq,
-      );
-    return {
-      // Live chunks can arrive before catch-up while their cached prefix is still painted.
-      // The projected reply owns both copies; keeping the prefix would duplicate it and
-      // cause completion to discard the updated head as an already-committed item.
-      tail: replacesCachedPrefix
-        ? [...params.tail.slice(0, tailMatch.index), ...params.tail.slice(tailMatch.index + 1)]
-        : params.tail,
-      head: replaceMatch(params.head, headMatch.index),
-      reconciled: true,
-    };
-  }
-  return {
-    tail: replaceMatch(params.tail, match.index),
-    head: params.head,
-    reconciled: true,
-  };
-}
-
-function reconcileOverlappingProjectedReasoning(params: {
-  tail: StreamItem[];
-  head: StreamItem[];
-  unit: TimelineUnit;
-  currentEndSeq: number;
-}): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
-  const { unit } = params;
-  if (
-    unit.event.type !== "timeline" ||
-    unit.event.item.type !== "reasoning" ||
-    !unit.sourceSeqRanges.some(
-      (range) => range.startSeq <= params.currentEndSeq && range.endSeq > params.currentEndSeq,
-    )
-  ) {
-    return { tail: params.tail, head: params.head, reconciled: false };
-  }
-
-  const projectedText = unit.event.item.text;
-  const replaceIn = (items: StreamItem[]): StreamItem[] | null => {
-    const index = items.findLastIndex(
-      (item) => item.kind === "thought" && projectedText.startsWith(item.text),
-    );
-    const current = items[index];
-    if (!current || current.kind !== "thought") return null;
-    const next = [...items];
-    next[index] = {
-      ...current,
-      text: projectedText,
-      timestamp: unit.timestamp,
-      status: "loading",
-    };
-    return next;
-  };
-
-  const nextHead = replaceIn(params.head);
-  if (nextHead) return { tail: params.tail, head: nextHead, reconciled: true };
-  const nextTail = replaceIn(params.tail);
-  return nextTail
-    ? { tail: nextTail, head: params.head, reconciled: true }
-    : { tail: params.tail, head: params.head, reconciled: false };
-}
-
-function reconcileOverlappingProjectedStreamItems(params: {
-  tail: StreamItem[];
-  head: StreamItem[];
-  units: TimelineUnit[];
-  epoch: string;
-  currentEndSeq: number | undefined;
-}): { tail: StreamItem[]; head: StreamItem[]; reconciledUnits: Set<TimelineUnit> } {
-  let tail = params.tail;
-  let head = params.head;
-  const reconciledUnits = new Set<TimelineUnit>();
-  if (params.currentEndSeq === undefined) return { tail, head, reconciledUnits };
-
-  for (const unit of params.units) {
-    let reconciled = reconcileOverlappingProjectedAssistant({
-      tail,
-      head,
-      unit,
-      epoch: params.epoch,
-      currentEndSeq: params.currentEndSeq,
-    });
-    if (!reconciled.reconciled) {
-      reconciled = reconcileOverlappingProjectedReasoning({
-        tail,
-        head,
-        unit,
-        currentEndSeq: params.currentEndSeq,
-      });
-    }
-    tail = reconciled.tail;
-    head = reconciled.head;
-    if (reconciled.reconciled) reconciledUnits.add(unit);
-  }
-  return { tail, head, reconciledUnits };
-}
-
-function applyCanonicalForwardUnit(params: {
-  tail: StreamItem[];
-  head: StreamItem[];
-  unit: TimelineUnit;
-  epoch: string;
-}): { tail: StreamItem[]; head: StreamItem[]; acknowledgedClientMessageIds: string[] } {
-  const { event, timestamp, seqEnd } = params.unit;
-  const timelineCursor = { epoch: params.epoch, seq: seqEnd };
-  if (event.type === "timeline" && event.item.type === "user_message") {
-    const applied = applyStreamEvent({
-      tail: params.tail,
-      head: params.head,
-      event,
-      timestamp,
-      source: "canonical",
-      timelineCursor,
-    });
-    return {
-      tail: applied.tail,
-      head: applied.head,
-      acknowledgedClientMessageIds: applied.acknowledgedClientMessageIds ?? [],
-    };
-  }
-  if (params.head.length === 0) {
-    return {
-      tail: reduceStreamUpdate(params.tail, event, timestamp, {
-        source: "canonical",
-        timelineCursor,
-      }),
-      head: params.head,
-      acknowledgedClientMessageIds: [],
-    };
-  }
-  const replacedHead = replaceLiveAssistantWithProjectedText({
-    head: params.head,
-    event,
-    timestamp,
-    timelineCursor,
-  });
-  if (replacedHead) {
-    return { tail: params.tail, head: replacedHead, acknowledgedClientMessageIds: [] };
-  }
-
-  const activeAssistant = params.head.findLast(
-    (item): item is Extract<StreamItem, { kind: "assistant_message" }> =>
-      item.kind === "assistant_message",
-  );
-  if (
-    event.type === "timeline" &&
-    event.item.type === "assistant_message" &&
-    event.item.messageId !== undefined &&
-    event.item.messageId !== activeAssistant?.messageId
-  ) {
-    return {
-      tail: flushHeadToTail(params.tail, params.head),
-      head: reduceStreamUpdate([], event, timestamp, {
-        source: "canonical",
-        timelineCursor,
-      }),
-      acknowledgedClientMessageIds: [],
-    };
-  }
-
-  const applied = applyStreamEvent({
-    tail: params.tail,
-    head: params.head,
-    event,
-    timestamp,
-    source: "canonical",
-    timelineCursor,
-  });
-  return {
-    tail: applied.tail,
-    head: applied.head,
-    acknowledgedClientMessageIds: applied.acknowledgedClientMessageIds ?? [],
-  };
-}
-
-function applyAcceptedForwardTimelineUnits(params: {
-  units: TimelineUnit[];
-  epoch: string;
-  currentTail: StreamItem[];
-  currentHead: StreamItem[];
-  currentEndSeq: number | undefined;
-}): { tail: StreamItem[]; head: StreamItem[]; acknowledgedClientMessageIds: string[] } {
-  const reconciled = reconcileOverlappingProjectedStreamItems({
-    tail: params.currentTail,
-    head: params.currentHead,
-    units: params.units,
-    epoch: params.epoch,
-    currentEndSeq: params.currentEndSeq,
-  });
-  let tail = reconciled.tail;
-  let head = reconciled.head;
-
-  for (const unit of params.units) {
-    if (reconciled.reconciledUnits.has(unit)) continue;
-    const applied = applyCanonicalForwardUnit({
-      tail,
-      head,
-      unit,
-      epoch: params.epoch,
-    });
-    tail = applied.tail;
-    head = applied.head;
-  }
-
-  return {
-    tail,
-    head,
-    acknowledgedClientMessageIds: deriveCanonicalAcknowledgements({
-      units: params.units,
-      epoch: params.epoch,
-      currentTail: params.currentTail,
-      currentHead: params.currentHead,
-    }),
-  };
-}
-
-function deriveCanonicalAcknowledgements(params: {
-  units: TimelineUnit[];
-  epoch: string;
-  currentTail: StreamItem[];
-  currentHead: StreamItem[];
-}): string[] {
-  let tail = params.currentTail;
-  let head = params.currentHead;
-  const acknowledged = new Set<string>();
-  for (const unit of params.units) {
-    if (unit.event.type !== "timeline" || unit.event.item.type !== "user_message") continue;
-    const applied = applyCanonicalForwardUnit({ tail, head, unit, epoch: params.epoch });
-    tail = applied.tail;
-    head = applied.head;
-    for (const clientMessageId of applied.acknowledgedClientMessageIds) {
-      acknowledged.add(clientMessageId);
-    }
-  }
-  return [...acknowledged];
-}
-
 function selectEntriesOwnedByTimelinePage(
   payload: ProcessTimelineResponseInput["payload"],
 ): TimelineResponseEntry[] {
@@ -1096,137 +580,78 @@ function selectEntriesOwnedByTimelinePage(
   );
 }
 
-function resolveOlderTimelineAvailability(input: {
-  payload: ProcessTimelineResponseInput["payload"];
-  cursor: TimelineCursor | null | undefined;
-  currentCursor: TimelineCursor | undefined;
-}): TimelinePathResult["older"] {
-  const { payload, cursor, currentCursor } = input;
-  if (
-    payload.direction !== "before" ||
-    !cursor ||
-    !currentCursor ||
-    cursor.startSeq === currentCursor.startSeq
-  ) {
-    return "unchanged";
+function mergeResponseActiveSegmentCursor(
+  cursor: TimelineCursor | null | undefined,
+  cursorChanged: boolean,
+  currentCursor: TimelineCursor | undefined,
+  incomingActiveSegmentStartSeq: number | undefined,
+): { cursor: TimelineCursor | null | undefined; cursorChanged: boolean } {
+  if (!cursor) {
+    return { cursor, cursorChanged };
   }
-  const connectedRetainedRange = currentCursor.retainedRanges?.find(
-    (range) => range.startSeq === cursor.startSeq,
-  );
-  return (connectedRetainedRange?.hasOlder ?? payload.hasOlder) ? "available" : "none";
+  const prevSegment =
+    currentCursor?.epoch === cursor.epoch ? (currentCursor.activeSegmentStartSeq ?? 0) : 0;
+  const incomingSegment = incomingActiveSegmentStartSeq ?? cursor.activeSegmentStartSeq ?? 0;
+  const mergedSegment = Math.max(prevSegment, incomingSegment);
+  if (mergedSegment > 0 && cursor.activeSegmentStartSeq !== mergedSegment) {
+    return { cursor: { ...cursor, activeSegmentStartSeq: mergedSegment }, cursorChanged: true };
+  }
+  return { cursor, cursorChanged };
 }
 
-function applyAcceptedTimelinePage(input: {
-  acceptedUnits: TimelineUnit[];
-  payload: ProcessTimelineResponseInput["payload"];
-  currentTail: StreamItem[];
-  currentHead: StreamItem[];
-  currentCursor: TimelineCursor | undefined;
-}): {
-  tail: StreamItem[];
-  head: StreamItem[];
-  acknowledgedClientMessageIds: string[];
-} {
-  const { acceptedUnits, payload, currentTail, currentHead, currentCursor } = input;
-  if (acceptedUnits.length === 0) {
-    return { tail: currentTail, head: currentHead, acknowledgedClientMessageIds: [] };
-  }
-  if (payload.direction !== "before") {
-    return applyAcceptedForwardTimelineUnits({
-      units: acceptedUnits,
-      epoch: payload.epoch,
-      currentTail,
-      currentHead,
-      currentEndSeq: currentCursor?.endSeq,
-    });
-  }
-  const olderTail = hydrateStreamState(
-    acceptedUnits.map(({ event, timestamp, seqEnd }) => ({
-      event,
-      timestamp,
-      timelineCursor: { epoch: payload.epoch, seq: seqEnd },
-    })),
-    {
-      source: "canonical",
-      reservedItemIds: new Set(currentTail.map((item) => item.id)),
-    },
-  );
-  return {
-    tail: mergeOlderTimelinePage({
-      page: olderTail,
-      currentTail,
-      epoch: payload.epoch,
-      startSeq: payload.startCursor?.seq ?? acceptedUnits[0]?.seq ?? 0,
-      endSeq: payload.endCursor?.seq ?? acceptedUnits.at(-1)?.seqEnd ?? 0,
-    }),
-    head: currentHead,
-    acknowledgedClientMessageIds: [],
-  };
+/** A live provider switch starts a new active segment at its row, the new loaded end. */
+function advanceLiveActiveSegmentCursor(
+  event: AgentStreamEventPayload,
+  cursor: TimelineCursor | null,
+): TimelineCursor | null {
+  if (!cursor || event.type !== "timeline" || event.item.type !== "provider_switch") return cursor;
+  const activeSegmentStartSeq = Math.max(cursor.activeSegmentStartSeq ?? 0, cursor.endSeq);
+  return { ...cursor, activeSegmentStartSeq };
 }
 
-function applyTimelineIncrementalPath(args: {
-  timelineUnits: TimelineUnit[];
-  payload: ProcessTimelineResponseInput["payload"];
-  currentTail: StreamItem[];
-  currentHead: StreamItem[];
-  currentCursor: TimelineCursor | undefined;
-}): TimelinePathResult {
-  const { timelineUnits, payload, currentTail, currentHead, currentCursor } = args;
-  let nextCursor: TimelineCursor | null | undefined = currentCursor;
-  let cursorChanged = false;
-  const sideEffects: TimelineReducerSideEffect[] = [];
+// A replacement hydrates even a live thought as ready. At an already known
+// position only an exact live copy can resume, never a row settled by approval.
+function isNewOrStreamingThought(
+  input: ProcessTimelineResponseInput,
+  cursor: TimelinePosition,
+): boolean {
+  const previous = input.currentCursor;
+  if (previous?.epoch !== cursor.epoch || previous.endSeq < cursor.seq) return true;
+  if (previous.endSeq > cursor.seq) return false;
+  const current = input.currentHead.at(-1) ?? input.currentTail.at(-1);
+  if (current?.kind !== "thought" || current.status !== "loading") return false;
+  if ((current.turnId ?? null) !== input.openTurnId) return false;
+  const position = current.timelineCursor;
+  return position?.epoch === cursor.epoch && position.seq === cursor.seq;
+}
 
-  if (timelineUnits.length === 0 && payload.direction !== "before") {
-    return {
-      tail: currentTail,
-      head: currentHead,
-      cursor: nextCursor,
-      cursorChanged,
-      older: "unchanged",
-      sideEffects,
-      acknowledgedClientMessageIds: [],
-    };
-  }
+// A compaction can load its completion and its start from different pages.
+function pairSplitCompactions(result: TimelinePathResult): TimelinePathResult {
+  const { cursor } = result;
+  if (!cursor) return result;
+  const lanes = reconcileSplitCompactions(
+    { tail: result.tail, head: result.head },
+    { epoch: cursor.epoch, ranges: [cursor, ...(cursor.retainedRanges ?? [])] },
+  );
+  return { ...result, ...lanes };
+}
 
-  const { acceptedUnits, cursor, gapCursor } =
-    payload.direction === "before"
-      ? acceptOlderTimelineUnits({
-          timelineUnits,
-          payload,
-          currentCursor,
-        })
-      : acceptIncrementalTimelineUnits({
-          timelineUnits,
-          payload,
-          currentCursor,
-        });
-
-  const applied = applyAcceptedTimelinePage({
-    acceptedUnits,
-    payload,
-    currentTail,
-    currentHead,
-    currentCursor,
-  });
-
-  if (cursor && (!currentCursor || !timelineCursorEquals(currentCursor, cursor))) {
-    nextCursor = cursor;
-    cursorChanged = true;
-  }
-
-  if (gapCursor) {
-    sideEffects.push({ type: "catch_up", cursor: gapCursor });
-  }
-
-  return {
-    tail: applied.tail,
-    head: applied.head,
-    cursor: nextCursor,
-    cursorChanged,
-    older: resolveOlderTimelineAvailability({ payload, cursor, currentCursor }),
-    sideEffects,
-    acknowledgedClientMessageIds: applied.acknowledgedClientMessageIds,
-  };
+// A reset, prompt jump or forward page can all end in an open snapshot.
+// The latest visible row can precede a hidden event, so check the daemon position.
+function resumeOpenThought(
+  result: TimelinePathResult,
+  input: ProcessTimelineResponseInput,
+): TimelinePathResult {
+  if (result.head.length || input.openTurnId === undefined) return result;
+  const last = result.tail.at(-1);
+  if (last?.kind !== "thought" || (last.turnId ?? null) !== input.openTurnId) return result;
+  const cursor = last.timelineCursor;
+  const { payload } = input;
+  if (cursor?.epoch !== payload.epoch || cursor.seq !== payload.window.maxSeq) return result;
+  if (!isNewOrStreamingThought(input, cursor)) return result;
+  if (result.cursor?.endSeq !== cursor.seq) return result;
+  if (!payload.entries.some((entry) => entry.seqEnd === cursor.seq)) return result;
+  return { ...result, tail: result.tail.slice(0, -1), head: [{ ...last, status: "loading" }] };
 }
 
 export function processTimelineResponse(
@@ -1234,8 +659,6 @@ export function processTimelineResponse(
 ): ProcessTimelineResponseOutput {
   const {
     payload,
-    currentTail,
-    currentHead,
     currentCursor,
     isInitializing,
     hasActiveInitDeferred,
@@ -1249,8 +672,8 @@ export function processTimelineResponse(
   if (payload.error) {
     return {
       commit: "apply",
-      tail: currentTail,
-      head: currentHead,
+      tail: input.currentTail,
+      head: input.currentHead,
       cursor: currentCursor,
       cursorChanged: false,
       older: "unchanged",
@@ -1262,10 +685,18 @@ export function processTimelineResponse(
     };
   }
 
+  // Entries are already free of retired rows; the retirements apply to what this client holds.
+  const { tail: currentTail, head: currentHead } = retireForPage({
+    payload,
+    tail: input.currentTail,
+    head: input.currentHead,
+  });
+
   // ------------------------------------------------------------------
   // Convert entries to timeline units
   // ------------------------------------------------------------------
-  const timelineUnits = selectEntriesOwnedByTimelinePage(payload).map((entry) => ({
+  const pageEntries = selectEntriesOwnedByTimelinePage(payload);
+  const timelineUnits: TimelineUnit[] = pageEntries.map((entry) => ({
     seq: entry.seqStart,
     seqEnd: entry.seqEnd,
     sourceSeqRanges:
@@ -1281,31 +712,11 @@ export function processTimelineResponse(
     timestamp: new Date(entry.timestamp),
   }));
 
-  const toHydratedEvents = (
-    units: TimelineUnit[],
-  ): Array<{
-    event: AgentStreamEventPayload;
-    timestamp: Date;
-    timelineCursor: { epoch: string; seq: number };
-  }> =>
-    units.map(({ event, timestamp, seqEnd }) => ({
-      event,
-      timestamp,
-      timelineCursor: { epoch: payload.epoch, seq: seqEnd },
-    }));
-
   // ------------------------------------------------------------------
   // Derive bootstrap policy (replace vs incremental)
   // ------------------------------------------------------------------
-  const bootstrapPolicy = deriveBootstrapTailTimelinePolicy({
-    direction: payload.direction,
-    reset: payload.reset,
-    epoch: payload.epoch,
-    endCursor: payload.endCursor,
-    isInitializing,
-    hasActiveInitDeferred,
-  });
-  const replace = bootstrapPolicy.replace;
+  const isBootstrap = isBootstrapTail(input);
+  const replace = payload.reset || isBootstrap;
   const sideEffects: TimelineReducerSideEffect[] = [];
   const resumeTailPolicy = deriveResumeTailPolicy({
     direction: payload.direction,
@@ -1326,60 +737,59 @@ export function processTimelineResponse(
       cursorChanged: false,
       older: "unchanged",
       sideEffects: [],
-      acknowledgedClientMessageIds: deriveCanonicalAcknowledgements({
-        units: timelineUnits,
-        epoch: payload.epoch,
-        currentTail,
-        currentHead,
-      }).filter((clientMessageId) => sendingClientMessageIds.includes(clientMessageId)),
+      acknowledgedClientMessageIds: upsertProjectedRows({
+        tail: currentTail,
+        head: currentHead,
+        rows: materializePage("replace", payload, timelineUnits, []),
+        loadedEndSeq: payload.window.maxSeq,
+        isLoaded: () => true,
+      }).acknowledgedClientMessageIds.filter((clientMessageId) =>
+        sendingClientMessageIds.includes(clientMessageId),
+      ),
     };
   } else if (payload.mergeWindow === true) {
-    timelineResult = mergeTimelineWindow({
-      timelineUnits,
+    timelineResult = applyTimelinePage({
       payload,
+      units: timelineUnits,
       currentTail,
       currentHead,
       currentCursor,
-      toHydratedEvents,
     });
   } else if (replace || resumeTailPolicy.kind === "replace") {
-    const isResumeReplacement = resumeTailPolicy.kind === "replace";
     timelineResult = applyTimelineReplacePath({
-      timelineUnits,
+      units: timelineUnits,
       payload,
-      bootstrapPolicy: isResumeReplacement
-        ? { replace: true, catchUpCursor: null }
-        : bootstrapPolicy,
+      isBootstrap,
       currentTail,
       currentHead,
+      currentCursor,
       sendingClientMessageIds,
-      preserveContinuity: shouldPreserveReplacementContinuity({
-        isResumeReplacement,
-        resumePolicy: resumeTailPolicy,
-        currentEpoch: currentCursor?.epoch,
-        responseEpoch: payload.epoch,
-        reset: payload.reset,
-      }),
-      toHydratedEvents,
     });
   } else {
     const incrementalUnits =
       resumeTailPolicy.kind === "append" && currentCursor
         ? timelineUnits.filter((unit) => unit.seqEnd > currentCursor.endSeq)
         : timelineUnits;
-    timelineResult = applyTimelineIncrementalPath({
-      timelineUnits: incrementalUnits,
+    timelineResult = applyTimelinePage({
       payload,
+      units: incrementalUnits,
       currentTail,
       currentHead,
       currentCursor,
     });
   }
 
-  const nextTail = timelineResult.tail;
-  const nextHead = timelineResult.head;
-  const nextCursor = timelineResult.cursor;
-  const cursorChanged = timelineResult.cursorChanged;
+  if (!discard) {
+    timelineResult = resumeOpenThought(pairSplitCompactions(timelineResult), input);
+  }
+  const nextTail = stampTimelineTurnMetrics(timelineResult.tail, payload.epoch, pageEntries);
+  const nextHead = stampTimelineTurnMetrics(timelineResult.head, payload.epoch, pageEntries);
+  const { cursor: nextCursor, cursorChanged } = mergeResponseActiveSegmentCursor(
+    timelineResult.cursor,
+    timelineResult.cursorChanged,
+    currentCursor,
+    payload.activeSegmentStartSeq,
+  );
   sideEffects.push(...timelineResult.sideEffects);
 
   // ------------------------------------------------------------------
@@ -1426,8 +836,10 @@ export function processTimelineResponse(
 // ---------------------------------------------------------------------------
 
 export interface ProcessAgentStreamEventInput {
-  event: AgentStreamEventPayload;
+  event: AgentStreamEventPayload | TimelineRewindEvent;
   seq: number | undefined;
+  /** Where the row this event updates starts. Absent when the host does not say. */
+  seqStart?: number;
   epoch: string | undefined;
   currentTail: StreamItem[];
   currentHead: StreamItem[];
@@ -1449,35 +861,76 @@ export interface ProcessAgentStreamEventOutput {
 }
 
 export interface AgentStreamReducerEvent {
-  event: AgentStreamEventPayload;
+  event: AgentStreamEventPayload | TimelineRewindEvent;
   seq: number | undefined;
+  /** Where the row this event updates starts. Absent when the host does not say. */
+  seqStart?: number;
   epoch: string | undefined;
   timestamp: Date;
 }
 
-interface TimelineSequencingGateResult {
-  shouldApplyStreamEvent: boolean;
-  nextTimelineCursor: TimelineCursor | null;
-  cursorChanged: boolean;
-  resetLiveTimeline: boolean;
-  sideEffects: AgentStreamReducerSideEffect[];
-}
+/** Where a live event stands against the loaded history. */
+type LiveEventPlacement =
+  /** It comes next. A row moves the loaded end to `cursor`; an event without a row has none. */
+  | { kind: "next"; cursor: TimelineCursor | null; startsNewHistory?: boolean }
+  /** The chat already holds this row. */
+  | { kind: "loaded" }
+  /** Rows between the loaded end, `after`, and this one are missing. */
+  | { kind: "ahead"; after: TimelineEnd };
+
+/**
+ * What a chat's loaded rows say about a live row that does not directly follow them.
+ * - `current`: the chat had caught up, so the rows in between were missed and have to be asked for.
+ * - `catching-up`: the chat is already owed the rows in between.
+ * - `unplaced`: also owed, and the rows it shows have no known position, so no row can follow them.
+ */
+export type LoadedHistoryState = "current" | "catching-up" | "unplaced";
 
 export interface ProcessAgentStreamEventsInput {
   events: AgentStreamReducerEvent[];
   currentTail: StreamItem[];
   currentHead: StreamItem[];
   currentCursor: TimelineCursor | undefined;
-  hasAuthoritativeBaseline?: boolean;
-  isDetached?: boolean;
+  /** Defaults to `current`. */
+  history?: LoadedHistoryState;
+}
+
+export interface ProcessAgentStreamEventsOutput extends Omit<
+  ProcessAgentStreamEventOutput,
+  "sideEffects"
+> {
+  /** The first event that does not follow the loaded end, and everything that arrived after it. */
+  waiting: AgentStreamReducerEvent[];
+  /** The loaded end after which rows were missed. Null when nothing has to be asked for. */
+  missingAfter: TimelineEnd | null;
+}
+
+interface TimelineEnd {
+  epoch: string;
+  endSeq: number;
 }
 
 export type AgentStreamReducerSnapshot = Omit<ProcessAgentStreamEventsInput, "events">;
 
+/**
+ * Applies each chat's live events in history order. An event the loaded history does not lead up
+ * to waits here, with everything that arrived after it, until a page brings the chat up to it.
+ */
 export interface AgentStreamReducerQueue {
   enqueue: (agentId: string, event: AgentStreamReducerEvent) => void;
   flush: () => void;
-  flushAgent: (agentId: string) => void;
+  /** Applies the events that follow the loaded end. Returns whether any are left waiting. */
+  flushAgent: (agentId: string) => boolean;
+  /**
+   * The last gap this queue reported was read in full, by a request sent after it was reported.
+   * An event it was reported for that is still ahead of the same end has no rows leading to it, as
+   * when the daemon lost its last rows, and would hold back every event after it: it is dropped.
+   */
+  gapAnswered: (agentId: string) => void;
+  /** Forgets the events of a chat that lost its transcript. Showing it again reads history. */
+  discardAgent: (agentId: string) => void;
+  /** The chats that have events waiting. */
+  agentIds: () => string[];
   dispose: (options?: { flush?: boolean }) => void;
 }
 
@@ -1485,94 +938,122 @@ export interface CreateAgentStreamReducerQueueInput {
   getSnapshot: (agentId: string) => AgentStreamReducerSnapshot;
   commit: (
     agentId: string,
-    result: ProcessAgentStreamEventOutput,
-    events: AgentStreamReducerEvent[],
+    result: ProcessAgentStreamEventsOutput,
+    appliedEvents: AgentStreamReducerEvent[],
   ) => void;
-  handleSideEffects: (agentId: string, sideEffects: AgentStreamReducerSideEffect[]) => void;
+  recoverGap: (agentId: string, missingAfter: { epoch: string; endSeq: number }) => void;
   scheduleFlush: (callback: () => void) => number;
   cancelFlush: (id: number) => void;
 }
 
-function processTimelineSequencingGate(input: {
-  event: AgentStreamEventPayload;
-  seq: number | undefined;
-  epoch: string | undefined;
-  currentCursor: TimelineCursor | undefined;
-  hasAuthoritativeBaseline: boolean;
-}): TimelineSequencingGateResult {
-  const { event, seq, epoch, currentCursor, hasAuthoritativeBaseline } = input;
-  const base: TimelineSequencingGateResult = {
-    shouldApplyStreamEvent: true,
-    nextTimelineCursor: null,
-    cursorChanged: false,
-    resetLiveTimeline: false,
-    sideEffects: [],
+type LiveEventPosition = Pick<AgentStreamReducerEvent, "event" | "seq" | "epoch">;
+
+/** Turn and permission events write no rows, so they have no place to miss. */
+function hasTimelinePosition<T extends LiveEventPosition>(
+  input: T,
+): input is T & { seq: number; epoch: string } {
+  const writesRow = input.event.type === "timeline" || input.event.type === "rewind";
+  return writesRow && input.seq !== undefined && input.epoch !== undefined;
+}
+
+/** The one place that decides whether a live event applies, was applied before, or has to wait. */
+function placeLiveEvent(
+  input: LiveEventPosition & {
+    currentCursor: TimelineCursor | undefined;
+    history: LoadedHistoryState;
+  },
+): LiveEventPlacement {
+  if (!hasTimelinePosition(input)) return { kind: "next", cursor: null };
+  const { seq, epoch, currentCursor, history } = input;
+
+  const ahead: LiveEventPlacement = {
+    kind: "ahead",
+    after: { epoch: currentCursor?.epoch ?? epoch, endSeq: currentCursor?.endSeq ?? 0 },
   };
-  if (event.type !== "timeline" || typeof seq !== "number" || typeof epoch !== "string") {
-    return base;
+  if (history === "unplaced") return ahead;
+  const first: TimelineCursor = { epoch, startSeq: seq, endSeq: seq };
+  // A synced chat without coverage was empty when it last caught up. Only an epoch's first row
+  // can start coverage; a later row means rows before it were missed, for example while offline,
+  // and a cursor started there would hide them from catch-up.
+  if (!currentCursor) return seq === 1 ? { kind: "next", cursor: first } : ahead;
+  if (currentCursor.epoch !== epoch) {
+    // The first row of a new epoch replaces a current chat. One still catching up has a page
+    // coming. A later row means a rewind or replacement this client did not observe: the daemon
+    // answers a read from the old epoch with a reset tail, which installs current history.
+    if (history !== "current" || seq !== 1) return ahead;
+    return { kind: "next", cursor: first, startsNewHistory: true };
   }
-  if (!hasAuthoritativeBaseline) {
-    return base;
-  }
+  if (seq <= currentCursor.endSeq) return { kind: "loaded" };
+  if (seq > currentCursor.endSeq + 1) return ahead;
+  return { kind: "next", cursor: { ...currentCursor, endSeq: seq } };
+}
 
-  const decision = classifySessionTimelineSeq({
-    cursor: currentCursor ? { epoch: currentCursor.epoch, endSeq: currentCursor.endSeq } : null,
-    epoch,
-    seq,
-  });
-
-  if (decision === "init") {
-    return {
-      ...base,
-      nextTimelineCursor: { epoch, startSeq: seq, endSeq: seq },
-      cursorChanged: true,
-    };
-  }
-  if (decision === "accept") {
-    return {
-      ...base,
-      nextTimelineCursor: {
-        ...(currentCursor ?? { epoch, startSeq: seq, endSeq: seq }),
-        epoch,
-        endSeq: seq,
-      },
-      cursorChanged: true,
-    };
-  }
-  if (decision === "gap") {
-    return {
-      ...base,
-      shouldApplyStreamEvent: false,
-      sideEffects: currentCursor
-        ? [
-            {
-              type: "catch_up",
-              cursor: { epoch: currentCursor.epoch, endSeq: currentCursor.endSeq },
-            },
-          ]
-        : [],
-    };
-  }
-  if (decision === "drop_epoch" && seq === 1) {
-    return {
-      ...base,
-      nextTimelineCursor: { epoch, startSeq: seq, endSeq: seq },
-      cursorChanged: true,
-      resetLiveTimeline: true,
-    };
-  }
+function unchangedByEvent(input: ProcessAgentStreamEventInput): ProcessAgentStreamEventOutput {
   return {
-    ...base,
-    shouldApplyStreamEvent: false,
+    tail: input.currentTail,
+    head: input.currentHead,
+    changedTail: false,
+    changedHead: false,
+    cursor: null,
+    cursorChanged: false,
+    acknowledgedClientMessageIds: [],
+    sideEffects: [],
   };
 }
 
+function applyRewind(
+  input: ProcessAgentStreamEventInput & { event: TimelineRewindEvent },
+  cursor: TimelineCursor | null,
+): ProcessAgentStreamEventOutput {
+  const { event, seq, epoch, currentTail, currentHead } = input;
+  if (seq === undefined || epoch === undefined) return unchangedByEvent(input);
+  const retired = retireRewoundStreamItems({
+    tail: currentTail,
+    head: currentHead,
+    epoch,
+    retirement: { seq, retireFromSeq: event.retireFromSeq },
+  });
+  return {
+    ...unchangedByEvent(input),
+    ...retired,
+    changedTail: retired.tail !== currentTail,
+    changedHead: retired.head !== currentHead,
+    cursor,
+    cursorChanged: cursor !== null,
+  };
+}
+
+/** A start without a full position cannot be matched, so the row is inferred. */
+function readLivePosition(input: ProcessAgentStreamEventInput): StreamEventPosition {
+  const { event, seq, seqStart, epoch } = input;
+  if (event.type !== "timeline" || seq === undefined || epoch === undefined) return {};
+  if (seqStart === undefined) return { timelineCursor: { epoch, seq, anchorSeq: seq } };
+  return { timelineCursor: { epoch, seq, anchorSeq: seqStart }, anchored: true };
+}
+
+/** For a caller that keeps no queue: an event ahead of the loaded rows is dropped and asked for. */
 export function processAgentStreamEvent(
   input: ProcessAgentStreamEventInput,
 ): ProcessAgentStreamEventOutput {
+  if (input.hasAuthoritativeBaseline === false) {
+    return applyPlacedEvent(input, { kind: "next", cursor: null });
+  }
+  const placement = placeLiveEvent({ ...input, history: "current" });
+  if (placement.kind === "ahead") {
+    const catchUp = { type: "catch_up" as const, cursor: placement.after };
+    return { ...unchangedByEvent(input), sideEffects: [catchUp] };
+  }
+  return applyPlacedEvent(input, placement);
+}
+
+function applyPlacedEvent(
+  input: ProcessAgentStreamEventInput,
+  placement: Exclude<LiveEventPlacement, { kind: "ahead" }>,
+): ProcessAgentStreamEventOutput {
+  if (placement.kind === "loaded") return unchangedByEvent(input);
+  const event = input.event;
+  if (event.type === "rewind") return applyRewind({ ...input, event }, placement.cursor);
   const {
-    event,
-    seq,
     epoch,
     currentTail,
     currentHead,
@@ -1581,29 +1062,12 @@ export function processAgentStreamEvent(
     hasAuthoritativeBaseline = true,
   } = input;
 
-  const sequencing = processTimelineSequencingGate({
-    event,
-    seq,
-    epoch,
-    currentCursor,
-    hasAuthoritativeBaseline,
-  });
-  const timelineCursor =
-    event.type === "timeline" && seq !== undefined && epoch !== undefined
-      ? { epoch, seq }
-      : undefined;
+  const position = readLivePosition(input);
   // ------------------------------------------------------------------
   // Apply stream event to tail/head
   // ------------------------------------------------------------------
   let streamResult: ReturnType<typeof applyStreamEvent>;
-  if (!sequencing.shouldApplyStreamEvent) {
-    streamResult = {
-      tail: currentTail,
-      head: currentHead,
-      changedTail: false,
-      changedHead: false,
-    };
-  } else if (!hasAuthoritativeBaseline) {
+  if (!hasAuthoritativeBaseline) {
     if (event.type === "timeline" && event.item.type === "user_message") {
       streamResult = applyStreamEvent({
         tail: currentTail,
@@ -1611,7 +1075,7 @@ export function processAgentStreamEvent(
         event,
         timestamp,
         source: "live",
-        timelineCursor,
+        ...position,
         unmatchedUserMessageInsert: "head",
       });
     } else {
@@ -1619,7 +1083,7 @@ export function processAgentStreamEvent(
       // directly keeps consecutive reasoning chunks in the same row.
       const overlay = reduceStreamUpdate(currentHead, event, timestamp, {
         source: "live",
-        timelineCursor,
+        ...position,
       });
       streamResult = {
         tail: currentTail,
@@ -1630,46 +1094,40 @@ export function processAgentStreamEvent(
     }
   } else {
     streamResult = applyStreamEvent({
-      tail: sequencing.resetLiveTimeline ? [] : currentTail,
-      head: sequencing.resetLiveTimeline ? [] : currentHead,
+      tail: placement.startsNewHistory ? [] : currentTail,
+      head: placement.startsNewHistory ? [] : currentHead,
       event,
       timestamp,
       source: "live",
-      timelineCursor,
+      ...position,
+      contiguousFromSeq: currentCursor?.startSeq,
+      isSeqLoaded: (anchorSeq) =>
+        currentCursor?.epoch !== epoch || isSeqLoaded(currentCursor, anchorSeq),
     });
   }
   const { tail, head, changedTail, changedHead } = streamResult;
+  const cursor = advanceLiveActiveSegmentCursor(event, placement.cursor);
 
   return {
     tail,
     head,
     changedTail,
     changedHead,
-    cursor: sequencing.nextTimelineCursor,
-    cursorChanged: sequencing.cursorChanged,
+    cursor,
+    cursorChanged: cursor !== null,
     acknowledgedClientMessageIds: streamResult.acknowledgedClientMessageIds ?? [],
-    ...(sequencing.shouldApplyStreamEvent && event.type === "timeline" && event.item.type === "todo"
+    ...(event.type === "timeline" && event.item.type === "todo"
       ? { taskSnapshot: event.item.items }
       : {}),
-    sideEffects: sequencing.sideEffects,
+    sideEffects: [],
   };
 }
 
+/** Applies events in order until one is ahead of the loaded history. */
 export function processAgentStreamEvents(
   input: ProcessAgentStreamEventsInput,
-): ProcessAgentStreamEventOutput {
-  if (input.isDetached) {
-    return {
-      tail: input.currentTail,
-      head: input.currentHead,
-      changedTail: false,
-      changedHead: false,
-      cursor: input.currentCursor ?? null,
-      cursorChanged: false,
-      acknowledgedClientMessageIds: [],
-      sideEffects: [],
-    };
-  }
+): ProcessAgentStreamEventsOutput {
+  const { history = "current" } = input;
   let tail = input.currentTail;
   let head = input.currentHead;
   let cursor = input.currentCursor;
@@ -1677,26 +1135,27 @@ export function processAgentStreamEvents(
   let changedHead = false;
   let cursorChanged = false;
   let taskSnapshot: TodoEntry[] | undefined;
+  let waiting: AgentStreamReducerEvent[] = [];
+  let missingAfter: TimelineEnd | null = null;
   const acknowledgedClientMessageIds = new Set<string>();
-  const sideEffects: AgentStreamReducerSideEffect[] = [];
 
-  for (const reducerEvent of input.events) {
-    const result = processAgentStreamEvent({
-      event: reducerEvent.event,
-      seq: reducerEvent.seq,
-      epoch: reducerEvent.epoch,
-      currentTail: tail,
-      currentHead: head,
-      currentCursor: cursor,
-      hasAuthoritativeBaseline: input.hasAuthoritativeBaseline,
-      timestamp: reducerEvent.timestamp,
-    });
+  for (const [index, reducerEvent] of input.events.entries()) {
+    const placement = placeLiveEvent({ ...reducerEvent, currentCursor: cursor, history });
+    if (placement.kind === "ahead") {
+      waiting = input.events.slice(index);
+      // A chat still catching up is already owed the rows in between.
+      if (history === "current") missingAfter = placement.after;
+      break;
+    }
+    const result = applyPlacedEvent(
+      { ...reducerEvent, currentTail: tail, currentHead: head, currentCursor: cursor },
+      placement,
+    );
 
     tail = result.tail;
     head = result.head;
     changedTail = changedTail || result.changedTail;
     changedHead = changedHead || result.changedHead;
-    sideEffects.push(...result.sideEffects);
     for (const clientMessageId of result.acknowledgedClientMessageIds) {
       acknowledgedClientMessageIds.add(clientMessageId);
     }
@@ -1719,14 +1178,27 @@ export function processAgentStreamEvents(
     cursorChanged,
     acknowledgedClientMessageIds: [...acknowledgedClientMessageIds],
     ...(taskSnapshot !== undefined ? { taskSnapshot } : {}),
-    sideEffects,
+    waiting,
+    missingAfter,
   };
+}
+
+/**
+ * A chat whose history cannot be read keeps receiving events. Past this many it keeps only the
+ * newest row: that row is still ahead of the loaded end, so the ones before it are read again.
+ */
+export const MAX_WAITING_STREAM_EVENTS = 5_000;
+
+interface AgentEventQueue {
+  events: AgentStreamReducerEvent[];
+  /** The gap reported last: the loaded end before it, and the newest event then waiting on it. */
+  reported: { after: TimelineEnd; newest: AgentStreamReducerEvent | undefined } | null;
 }
 
 export function createAgentStreamReducerQueue(
   input: CreateAgentStreamReducerQueueInput,
 ): AgentStreamReducerQueue {
-  const pendingByAgentId = new Map<string, AgentStreamReducerEvent[]>();
+  const queues = new Map<string, AgentEventQueue>();
   let scheduledFlushId: number | null = null;
 
   const cancelScheduledFlush = () => {
@@ -1737,29 +1209,65 @@ export function createAgentStreamReducerQueue(
     scheduledFlushId = null;
   };
 
-  const flushAgent = (agentId: string) => {
-    const events = pendingByAgentId.get(agentId);
-    if (!events || events.length === 0) {
-      return;
-    }
-    pendingByAgentId.delete(agentId);
-    if (pendingByAgentId.size === 0) {
+  const forgetQueue = (agentId: string) => {
+    queues.delete(agentId);
+    if (queues.size === 0) {
       cancelScheduledFlush();
-    }
-
-    const result = processAgentStreamEvents({
-      events,
-      ...input.getSnapshot(agentId),
-    });
-
-    input.commit(agentId, result, events);
-    if (result.sideEffects.length > 0) {
-      input.handleSideEffects(agentId, result.sideEffects);
     }
   };
 
+  /** Returns the loaded end after which rows are missing, if the waiting events prove any are. */
+  const applyFollowingEvents = (agentId: string, queue: AgentEventQueue): TimelineEnd | null => {
+    const { events } = queue;
+    if (events.length === 0) return null;
+    const result = processAgentStreamEvents({ events, ...input.getSnapshot(agentId) });
+    queue.events = result.waiting;
+    if (result.waiting.length === 0) forgetQueue(agentId);
+
+    const applied = events.slice(0, events.length - result.waiting.length);
+    if (applied.length > 0) input.commit(agentId, result, applied);
+    return result.missingAfter;
+  };
+
+  const reportGap = (agentId: string, queue: AgentEventQueue, after: TimelineEnd | null) => {
+    if (!after) return;
+    queue.reported = { after, newest: queue.events.at(-1) };
+    input.recoverGap(agentId, after);
+  };
+
+  const flushAgent = (agentId: string) => {
+    const queue = queues.get(agentId);
+    if (!queue) return false;
+    reportGap(agentId, queue, applyFollowingEvents(agentId, queue));
+    return queues.has(agentId);
+  };
+
+  const gapAnswered = (agentId: string) => {
+    const queue = queues.get(agentId);
+    if (!queue) return;
+    const { reported } = queue;
+    const isUnreachable = (after: TimelineEnd | null) =>
+      reported?.newest !== undefined &&
+      isSameEnd(after, reported.after) &&
+      queue.events.includes(reported.newest);
+    let missingAfter = applyFollowingEvents(agentId, queue);
+    while (isUnreachable(missingAfter)) {
+      queue.events = queue.events.slice(1);
+      if (queue.events.length === 0) forgetQueue(agentId);
+      missingAfter = applyFollowingEvents(agentId, queue);
+    }
+    reportGap(agentId, queue, missingAfter);
+  };
+
+  const dropWaitingEvents = (agentId: string, queue: AgentEventQueue) => {
+    flushAgent(agentId);
+    if (queue.events.length <= MAX_WAITING_STREAM_EVENTS) return;
+    const newestRow = queue.events.findLast(hasTimelinePosition);
+    queue.events = newestRow ? [newestRow] : [];
+  };
+
   const flush = () => {
-    const agentIds = Array.from(pendingByAgentId.keys());
+    const agentIds = Array.from(queues.keys());
     for (const agentId of agentIds) {
       flushAgent(agentId);
     }
@@ -1777,32 +1285,66 @@ export function createAgentStreamReducerQueue(
 
   return {
     enqueue(agentId, event) {
-      const pending = pendingByAgentId.get(agentId);
-      if (pending) {
-        pending.push(event);
+      const queue = queues.get(agentId);
+      if (queue) {
+        queue.events.push(event);
+        if (queue.events.length > MAX_WAITING_STREAM_EVENTS) dropWaitingEvents(agentId, queue);
       } else {
-        pendingByAgentId.set(agentId, [event]);
+        queues.set(agentId, { events: [event], reported: null });
       }
       scheduleFlush();
     },
     flush,
     flushAgent,
+    gapAnswered,
+    discardAgent: forgetQueue,
+    agentIds: () => [...queues.keys()],
     dispose(options) {
       cancelScheduledFlush();
       if (options?.flush) {
         flush();
-      } else {
-        pendingByAgentId.clear();
       }
+      queues.clear();
     },
   };
+}
+
+function isSameEnd(left: TimelineEnd | null, right: TimelineEnd): boolean {
+  return left?.epoch === right.epoch && left.endSeq === right.endSeq;
 }
 
 interface StreamStatePatch {
   tail?: StreamItem[];
   head?: StreamItem[];
   acknowledgedClientMessageIds?: readonly string[];
+  deliveredQueueMessageIds?: readonly string[];
   taskSnapshot?: TodoEntry[];
+}
+
+const DELIVERED_TOOL_CALL_PREFIXES = ["paseo-agent-message:", "paseo-change-request:"] as const;
+
+function extractDeliveredQueueMessageIds(events: readonly AgentStreamReducerEvent[]): string[] {
+  const ids: string[] = [];
+  for (const { event } of events) {
+    if (event.type !== "timeline") continue;
+    if (event.item.type === "user_message" && event.turnId) {
+      if (event.item.clientMessageId) ids.push(event.item.clientMessageId);
+      if (event.item.messageId && event.item.messageId !== event.item.clientMessageId) {
+        ids.push(event.item.messageId);
+      }
+      continue;
+    }
+    if (event.item.type === "tool_call") {
+      const callId = event.item.callId;
+      for (const prefix of DELIVERED_TOOL_CALL_PREFIXES) {
+        if (callId.startsWith(prefix)) {
+          ids.push(callId.slice(prefix.length));
+          break;
+        }
+      }
+    }
+  }
+  return ids;
 }
 
 export function deriveAgentStreamTurnLiveness(
@@ -1815,11 +1357,21 @@ export function deriveAgentStreamTurnLiveness(
         type: "stream_open",
         turn: { turnId: event.turnId ?? null, startedAt: timestamp },
       });
-    } else if (
-      event.type === "turn_completed" ||
-      event.type === "turn_failed" ||
-      event.type === "turn_canceled"
-    ) {
+    } else if (event.type === "timeline" && event.item.type === "user_message" && event.turnId) {
+      // Accepted user prompts broadcast before turn_started; opening liveness on the prompt
+      // itself anchors the running turn to its prompt on the very first commit.
+      transitions.push({
+        type: "stream_open",
+        turn: { turnId: event.turnId, startedAt: timestamp },
+        fromPrompt: true,
+      });
+    } else if (event.type === "turn_completed" || event.type === "turn_canceled") {
+      transitions.push({
+        type: "stream_close",
+        turnId: event.turnId ?? null,
+        ...(event.nextTurnPending ? { nextTurnPending: true } : {}),
+      });
+    } else if (event.type === "turn_failed") {
       transitions.push({ type: "stream_close", turnId: event.turnId ?? null });
     }
   }
@@ -1833,6 +1385,8 @@ export interface CreateSessionAgentStreamReducerQueueInput {
     serverId: string,
     state: (prev: Map<string, TimelineCursor>) => Map<string, TimelineCursor>,
   ) => void;
+  /** Whether nothing is owed to the chat, so rows it misses have to be asked for. */
+  isCaughtUp: (agentId: string) => boolean;
   recoverTimelineGap: (agentId: string, cursor: { epoch: string; endSeq: number }) => void;
   onCommitted?: (agentId: string) => void;
 }
@@ -1885,29 +1439,54 @@ function cancelAgentStreamReducerFlush(id: number) {
   clearScheduledReducerFlush(handle);
 }
 
+function deriveLoadedHistoryState(input: {
+  isCaughtUp: boolean;
+  timeline: AgentTimelineState;
+  currentHead: StreamItem[];
+}): LoadedHistoryState {
+  const { isCaughtUp, timeline, currentHead } = input;
+  if (isCaughtUp) return "current";
+  if (timeline.status === "synced" || timeline.range) return "catching-up";
+  const shown = timeline.status === "cold" ? currentHead : [...timeline.items, ...currentHead];
+  // A new chat can already show the prompt it was created with. The daemon's first row follows it.
+  return shown.every(isAwaitingDaemonRow) ? "catching-up" : "unplaced";
+}
+
 export function createSessionAgentStreamReducerQueue(
   input: CreateSessionAgentStreamReducerQueueInput,
 ): AgentStreamReducerQueue {
-  const { serverId, setAgentStreamState, setAgentTimelineCursor, recoverTimelineGap, onCommitted } =
-    input;
+  const { serverId, setAgentStreamState, setAgentTimelineCursor, isCaughtUp } = input;
+  const { recoverTimelineGap, onCommitted } = input;
 
   return createAgentStreamReducerQueue({
     getSnapshot: (agentId) => {
       const session = useSessionStore.getState().sessions[serverId];
       const timeline = selectAgentTimelineState(session, agentId);
+      const currentTail = timeline.status === "cold" ? [] : timeline.items;
+      const currentHead = session?.agentStreamHead.get(agentId) ?? [];
+      const currentCursor = timeline.range ?? undefined;
       return {
-        currentTail: timeline.status === "cold" ? [] : timeline.items,
-        currentHead: session?.agentStreamHead.get(agentId) ?? [],
-        currentCursor: timeline.status === "synced" ? (timeline.range ?? undefined) : undefined,
-        hasAuthoritativeBaseline: timeline.status === "synced",
-        isDetached: timeline.status === "synced" && timeline.newer === "available",
+        currentTail,
+        currentHead,
+        currentCursor,
+        history: deriveLoadedHistoryState({
+          isCaughtUp: isCaughtUp(agentId),
+          timeline,
+          currentHead,
+        }),
       };
     },
     commit: (agentId, result, events) => {
+      for (const { event, seq, epoch } of events) {
+        if (event.type !== "rewind" || seq === undefined || epoch === undefined) continue;
+        useSessionStore.getState().recordAgentTimelineRewind(serverId, agentId, { epoch, seq });
+      }
+      const deliveredQueueMessageIds = extractDeliveredQueueMessageIds(events);
       if (
         result.changedTail ||
         result.changedHead ||
         result.acknowledgedClientMessageIds.length > 0 ||
+        deliveredQueueMessageIds.length > 0 ||
         result.taskSnapshot !== undefined
       ) {
         setAgentStreamState(serverId, agentId, {
@@ -1916,47 +1495,17 @@ export function createSessionAgentStreamReducerQueue(
           ...(result.acknowledgedClientMessageIds.length > 0
             ? { acknowledgedClientMessageIds: result.acknowledgedClientMessageIds }
             : {}),
+          ...(deliveredQueueMessageIds.length > 0 ? { deliveredQueueMessageIds } : {}),
           ...(result.taskSnapshot !== undefined ? { taskSnapshot: result.taskSnapshot } : {}),
         });
       }
       if (result.cursorChanged && result.cursor) {
         const nextCursor = result.cursor;
-        const lastEvent = events.at(-1);
-        setAgentTimelineCursor(serverId, (prev) => {
-          const current = prev.get(agentId);
-          if (
-            current &&
-            lastEvent &&
-            typeof lastEvent.seq === "number" &&
-            typeof lastEvent.epoch === "string" &&
-            current.epoch === lastEvent.epoch &&
-            lastEvent.seq >= current.startSeq &&
-            lastEvent.seq <= current.endSeq
-          ) {
-            return prev;
-          }
-          if (
-            current &&
-            current.epoch === nextCursor.epoch &&
-            current.startSeq === nextCursor.startSeq &&
-            current.endSeq === nextCursor.endSeq
-          ) {
-            return prev;
-          }
-          const next = new Map(prev);
-          next.set(agentId, nextCursor);
-          return next;
-        });
+        setAgentTimelineCursor(serverId, (prev) => new Map(prev).set(agentId, nextCursor));
       }
       onCommitted?.(agentId);
     },
-    handleSideEffects: (agentId, sideEffects) => {
-      for (const effect of sideEffects) {
-        if (effect.type === "catch_up") {
-          recoverTimelineGap(agentId, effect.cursor);
-        }
-      }
-    },
+    recoverGap: recoverTimelineGap,
     scheduleFlush: scheduleAgentStreamReducerFlush,
     cancelFlush: cancelAgentStreamReducerFlush,
   });

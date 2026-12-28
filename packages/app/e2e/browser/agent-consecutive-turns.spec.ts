@@ -6,11 +6,13 @@ import {
   expectAttachmentPill,
   expectComposerVisible,
   submitMessage,
+  expectComposerText,
+  exposeComposerToPage,
 } from "../support/helpers/composer";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import {
-  openAgentRoute,
+  openAgentChat,
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
@@ -105,6 +107,7 @@ const test = baseTest.extend<{ streamingAgent: MockAgentWorkspace }>({
 });
 
 async function recordTurnFrames(page: Page, prompt: string): Promise<void> {
+  await exposeComposerToPage(page);
   await page.evaluate((promptText) => {
     const state = { active: true, frames: [] as TurnFrame[] };
     const emptyElement = (): ElementFrame => ({
@@ -283,10 +286,7 @@ async function recordTurnFrames(page: Page, prompt: string): Promise<void> {
         primaryActionCount,
         composer: {
           ...snapshot(composerRoot ?? composer),
-          value:
-            composer instanceof HTMLInputElement || composer instanceof HTMLTextAreaElement
-              ? composer.value
-              : null,
+          value: window.__readComposerText?.(composer) ?? null,
         },
         contentChildren,
         scroll: {
@@ -739,13 +739,14 @@ async function recordDelayedRunningTransition(
   releaseOrder: RunningReleaseOrder,
 ): Promise<{ frames: TurnFrame[]; checkpoints: ActivityCheckpoint[] }> {
   const gate = await installDaemonWebSocketGate(page);
-  await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+  await openAgentChat(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
   await expectAgentIdle(page);
   await expect(page.getByRole("button", { name: "Copy turn" })).toHaveCount(1);
 
   const prompt = "Second prompt keeps streaming.";
   gate.holdNextAgentStreamEvent("turn_started");
-  gate.holdNextAgentUpdate(agent.agentId, "running");
+  // Hold every running snapshot until release so the prompt-commit emitState does not leak early.
+  gate.holdAgentUpdates(agent.agentId, "running");
   gate.holdNextServerMessage("send_agent_message_response");
   gate.setAgentStreamSuppressed(true);
   await recordTurnFrames(page, prompt);
@@ -762,7 +763,7 @@ async function recordDelayedRunningTransition(
   let responseReleased = false;
   try {
     await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toBeVisible();
-    await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toHaveValue("");
+    await expectComposerText(page, "");
     await gate.waitForAgentStreamItem("user_message");
     await waitForActivityOracleArmed(page);
     const elapsedBeforeAuthoritative = await page.getByTestId("turn-working-elapsed").count();
@@ -773,7 +774,7 @@ async function recordDelayedRunningTransition(
       await expect(page.getByTestId("turn-working-elapsed")).toBeVisible();
       gate.releaseHeldServerMessage("send_agent_message_response");
       responseReleased = true;
-      gate.releaseHeldAgentUpdate(agent.agentId, "running");
+      gate.releaseHeldAgentUpdates(agent.agentId, "running");
       snapshotReleased = true;
     } else if (releaseOrder === "response-before-turn") {
       gate.releaseHeldServerMessage("send_agent_message_response");
@@ -782,13 +783,13 @@ async function recordDelayedRunningTransition(
       gate.releaseHeldAgentStreamEvent("turn_started");
       turnReleased = true;
       await expect(page.getByTestId("turn-working-elapsed")).toBeVisible();
-      gate.releaseHeldAgentUpdate(agent.agentId, "running");
+      gate.releaseHeldAgentUpdates(agent.agentId, "running");
       snapshotReleased = true;
     } else {
       gate.releaseHeldServerMessage("send_agent_message_response");
       responseReleased = true;
       await recordPaintsFor(page, 80);
-      gate.releaseHeldAgentUpdate(agent.agentId, "running");
+      gate.releaseHeldAgentUpdates(agent.agentId, "running");
       snapshotReleased = true;
       await expect(page.getByTestId("turn-working-elapsed")).toBeVisible();
       gate.releaseHeldAgentStreamEvent("turn_started");
@@ -804,7 +805,7 @@ async function recordDelayedRunningTransition(
     return { frames, checkpoints };
   } finally {
     if (!turnReleased) gate.releaseHeldAgentStreamEvent("turn_started");
-    if (!snapshotReleased) gate.releaseHeldAgentUpdate(agent.agentId, "running");
+    if (!snapshotReleased) gate.releaseHeldAgentUpdates(agent.agentId, "running");
     if (!responseReleased) gate.releaseHeldServerMessage("send_agent_message_response");
     gate.setAgentStreamSuppressed(false);
   }
@@ -872,7 +873,7 @@ test("keeps a submitted message height stable when its canonical echo arrives", 
   streamingAgent,
 }) => {
   const gate = await installDaemonWebSocketGate(page);
-  await openAgentRoute(page, {
+  await openAgentChat(page, {
     workspaceId: streamingAgent.workspaceId,
     agentId: streamingAgent.agentId,
   });
