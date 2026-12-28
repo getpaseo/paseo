@@ -1,10 +1,11 @@
 import { Portal, PortalHost } from "@gorhom/portal";
-import { Children, createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { FLOATING_GAP } from "@/components/ui/floating-control";
 import {
+  hasRenderableChild,
   ToolbarCapsule,
   ToolbarChrome,
   ToolbarPill,
@@ -22,6 +23,7 @@ import {
   type VerticalBarGroupSpec,
   type VerticalBarOverflowTrigger,
   type VerticalBarRegion,
+  type VerticalBarTriggerItem,
   type VerticalBarUse,
 } from "./vertical-bar-model";
 
@@ -72,15 +74,36 @@ export interface VerticalBarSlotProps {
 /** Filters bar groups down to those with at least one rendered React trigger node. */
 export function filterPresentVerticalBarGroups(
   bottomGroups: readonly VerticalBarGroupSpec<ReactNode>[],
-): VerticalBarGroupSpec<ReactNode>[] {
-  const present: VerticalBarGroupSpec<ReactNode>[] = [];
-  for (const group of bottomGroups) {
-    const triggers = group.triggers.filter((trigger) => Children.toArray(trigger.node).length > 0);
-    if (triggers.length > 0) {
-      present.push({ ...group, triggers });
+): readonly VerticalBarGroupSpec<ReactNode>[] {
+  let present: VerticalBarGroupSpec<ReactNode>[] | null = null;
+  for (let i = 0; i < bottomGroups.length; i++) {
+    const group = bottomGroups[i];
+    let filteredTriggers: VerticalBarTriggerItem<ReactNode>[] | null = null;
+    for (let j = 0; j < group.triggers.length; j++) {
+      const trigger = group.triggers[j];
+      if (!hasRenderableChild(trigger.node)) {
+        if (filteredTriggers === null) {
+          filteredTriggers = group.triggers.slice(0, j);
+        }
+      } else if (filteredTriggers !== null) {
+        filteredTriggers.push(trigger);
+      }
+    }
+    const resolvedTriggers = filteredTriggers ?? group.triggers;
+    if (resolvedTriggers.length === 0) {
+      if (present === null) present = bottomGroups.slice(0, i);
+      continue;
+    }
+    const resolvedGroup =
+      filteredTriggers === null ? group : { ...group, triggers: resolvedTriggers };
+    if (present !== null) {
+      present.push(resolvedGroup);
+    } else if (resolvedGroup !== group) {
+      present = bottomGroups.slice(0, i);
+      present.push(resolvedGroup);
     }
   }
-  return present;
+  return present ?? bottomGroups;
 }
 
 function VerticalBarGroupView({ group }: { group: VerticalBarGroupSpec<ReactNode> }) {
@@ -142,7 +165,7 @@ export function VerticalBarSlot({
 }: VerticalBarSlotProps) {
   const layout = useWindowLayout();
   const { reserved: reservedRawKeyboardHeight } = useRawKeyboardHeightState();
-  const hasNavigation = Children.toArray(navigation).length > 0;
+  const hasNavigation = hasRenderableChild(navigation);
 
   const column = useMemo(() => {
     if (!layout || layout.verticalBarEdge === "none" || !layout.verticalBar) return null;

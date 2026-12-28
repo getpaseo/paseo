@@ -247,44 +247,20 @@ interface TimelinePathResult {
   acknowledgedClientMessageIds: string[];
 }
 
-function deriveBootstrapTailTimelinePolicy({
-  direction,
-  reset,
-  epoch,
-  endCursor,
+/** Live rows can load a new chat's history from its first row before its first page lands. */
+function isBootstrapTail({
+  payload,
   isInitializing,
   hasActiveInitDeferred,
   currentCursor,
-}: {
-  direction: TimelineDirection;
-  reset: boolean;
-  epoch: string;
-  endCursor: { seq: number } | null;
-  isInitializing: boolean;
-  hasActiveInitDeferred: boolean;
-  currentCursor: TimelineCursor | undefined;
-}): {
-  replace: boolean;
-  catchUpCursor: { epoch: string; endSeq: number } | null;
-} {
-  if (reset) {
-    return { replace: true, catchUpCursor: null };
-  }
-
-  // Live rows can load a new chat's history from its first row before its first page lands.
-  const isBootstrapTailInit =
-    direction === "tail" &&
+}: ProcessTimelineResponseInput): boolean {
+  return (
+    !payload.reset &&
+    payload.direction === "tail" &&
     isInitializing &&
     hasActiveInitDeferred &&
-    currentCursor?.epoch !== epoch;
-  if (!isBootstrapTailInit) {
-    return { replace: false, catchUpCursor: null };
-  }
-
-  return {
-    replace: true,
-    catchUpCursor: endCursor ? { epoch, endSeq: endCursor.seq } : null,
-  };
+    currentCursor?.epoch !== payload.epoch
+  );
 }
 
 type ResumeTailPolicy =
@@ -313,7 +289,9 @@ function deriveResumeTailPolicy(input: {
   if (input.windowMaxSeq <= input.currentCursor.endSeq) {
     return { kind: "discard" };
   }
-  if (input.pageStartSeq !== null && input.pageStartSeq <= input.currentCursor.endSeq + 1) {
+  // A page that starts later leaves out the loaded rows before it. One of those can have changed
+  // since, such as a tool call that finished, and no later read would say so.
+  if (input.pageStartSeq !== null && input.pageStartSeq <= input.currentCursor.startSeq) {
     return { kind: "append" };
   }
   return { kind: "replace" };
@@ -530,19 +508,19 @@ function shouldResolveTimelineInit({
 function applyTimelineReplacePath(args: {
   units: readonly TimelineUnit[];
   payload: ProcessTimelineResponseInput["payload"];
-  bootstrapPolicy: ReturnType<typeof deriveBootstrapTailTimelinePolicy>;
+  isBootstrap: boolean;
   currentTail: StreamItem[];
   currentHead: StreamItem[];
   currentCursor: TimelineCursor | undefined;
   sendingClientMessageIds: readonly string[];
 }): TimelinePathResult {
-  const { units, payload, bootstrapPolicy, currentTail, currentHead, currentCursor } = args;
+  const { units, payload, isBootstrap, currentTail, currentHead, currentCursor } = args;
   const { sendingClientMessageIds } = args;
   // A bootstrap page keeps what already arrived; any other replacement only within its epoch.
-  const isBootstrap = bootstrapPolicy.replace && !payload.reset;
   const preserveContinuity = isBootstrap || currentCursor?.epoch === payload.epoch;
   const coverage = acceptTimelinePageCoverage("replace", payload, units, currentCursor);
-  const mounted = preserveContinuity ? currentTail : [];
+  // A reset takes the page's word over what is loaded, so no loaded row can outlive it.
+  const mounted = preserveContinuity && !payload.reset ? currentTail : [];
   const rows = reconcileReplacementRows({
     mounted,
     rows: materializePage("replace", payload, units, mounted),
@@ -560,17 +538,16 @@ function applyTimelineReplacePath(args: {
     },
   });
   const sideEffects: TimelineReducerSideEffect[] = [];
-  // Only schedule a follow-up catch-up after a bootstrap tail when live rows already overtook the
-  // snapshot while it was in flight; otherwise the live subscription delivers seq endSeq + 1 next.
-  const catchUpCursor = bootstrapPolicy.catchUpCursor;
-  if (
-    catchUpCursor &&
-    currentHead.some((item) => {
-      const itemCursor = item.timelineCursor;
-      return itemCursor?.epoch === catchUpCursor.epoch && itemCursor.seq > catchUpCursor.endSeq;
-    })
-  ) {
-    sideEffects.push({ type: "catch_up", cursor: catchUpCursor });
+  // Only schedule a follow-up catch-up when live rows already overtook the page while it was in
+  // flight; otherwise the live subscription delivers seq endSeq + 1 next.
+  const { epoch, endCursor } = payload;
+  const isOvertaken = (position: { epoch: string; seq: number } | undefined) =>
+    endCursor !== null && position?.epoch === epoch && position.seq > endCursor.seq;
+  const overtaken = isBootstrap
+    ? currentHead.some((item) => isOvertaken(item.timelineCursor))
+    : currentCursor && isOvertaken({ epoch: currentCursor.epoch, seq: currentCursor.endSeq });
+  if (endCursor && overtaken) {
+    sideEffects.push({ type: "catch_up", cursor: { epoch, endSeq: endCursor.seq } });
   }
   return {
     tail,
@@ -738,16 +715,8 @@ export function processTimelineResponse(
   // ------------------------------------------------------------------
   // Derive bootstrap policy (replace vs incremental)
   // ------------------------------------------------------------------
-  const bootstrapPolicy = deriveBootstrapTailTimelinePolicy({
-    direction: payload.direction,
-    reset: payload.reset,
-    epoch: payload.epoch,
-    endCursor: payload.endCursor,
-    isInitializing,
-    hasActiveInitDeferred,
-    currentCursor,
-  });
-  const replace = bootstrapPolicy.replace;
+  const isBootstrap = isBootstrapTail(input);
+  const replace = payload.reset || isBootstrap;
   const sideEffects: TimelineReducerSideEffect[] = [];
   const resumeTailPolicy = deriveResumeTailPolicy({
     direction: payload.direction,
@@ -790,7 +759,7 @@ export function processTimelineResponse(
     timelineResult = applyTimelineReplacePath({
       units: timelineUnits,
       payload,
-      bootstrapPolicy,
+      isBootstrap,
       currentTail,
       currentHead,
       currentCursor,
@@ -952,8 +921,12 @@ export interface AgentStreamReducerQueue {
   flush: () => void;
   /** Applies the events that follow the loaded end. Returns whether any are left waiting. */
   flushAgent: (agentId: string) => boolean;
-  /** A page of the chat's newest history was applied: continues from the end it loaded. */
-  historyLoaded: (agentId: string) => void;
+  /**
+   * The last gap this queue reported was read in full, by a request sent after it was reported.
+   * An event it was reported for that is still ahead of the same end has no rows leading to it, as
+   * when the daemon lost its last rows, and would hold back every event after it: it is dropped.
+   */
+  gapAnswered: (agentId: string) => void;
   /** Forgets the events of a chat that lost its transcript. Showing it again reads history. */
   discardAgent: (agentId: string) => void;
   /** The chats that have events waiting. */
@@ -1218,8 +1191,8 @@ export const MAX_WAITING_STREAM_EVENTS = 5_000;
 
 interface AgentEventQueue {
   events: AgentStreamReducerEvent[];
-  /** The loaded end whose following rows were already asked for. */
-  askedAfter: TimelineEnd | null;
+  /** The gap reported last: the loaded end before it, and the newest event then waiting on it. */
+  reported: { after: TimelineEnd; newest: AgentStreamReducerEvent | undefined } | null;
 }
 
 export function createAgentStreamReducerQueue(
@@ -1256,30 +1229,34 @@ export function createAgentStreamReducerQueue(
     return result.missingAfter;
   };
 
-  const askOnce = (agentId: string, queue: AgentEventQueue, missingAfter: TimelineEnd | null) => {
-    if (!missingAfter || isSameEnd(queue.askedAfter, missingAfter)) return;
-    queue.askedAfter = missingAfter;
-    input.recoverGap(agentId, missingAfter);
+  const reportGap = (agentId: string, queue: AgentEventQueue, after: TimelineEnd | null) => {
+    if (!after) return;
+    queue.reported = { after, newest: queue.events.at(-1) };
+    input.recoverGap(agentId, after);
   };
 
   const flushAgent = (agentId: string) => {
     const queue = queues.get(agentId);
     if (!queue) return false;
-    askOnce(agentId, queue, applyFollowingEvents(agentId, queue));
+    reportGap(agentId, queue, applyFollowingEvents(agentId, queue));
     return queues.has(agentId);
   };
 
-  const historyLoaded = (agentId: string) => {
+  const gapAnswered = (agentId: string) => {
     const queue = queues.get(agentId);
     if (!queue) return;
+    const { reported } = queue;
+    const isUnreachable = (after: TimelineEnd | null) =>
+      reported?.newest !== undefined &&
+      isSameEnd(after, reported.after) &&
+      queue.events.includes(reported.newest);
     let missingAfter = applyFollowingEvents(agentId, queue);
-    // The daemon was asked for the rows after this end and has none, so nothing leads to the event.
-    while (missingAfter && isSameEnd(queue.askedAfter, missingAfter)) {
+    while (isUnreachable(missingAfter)) {
       queue.events = queue.events.slice(1);
       if (queue.events.length === 0) forgetQueue(agentId);
       missingAfter = applyFollowingEvents(agentId, queue);
     }
-    askOnce(agentId, queue, missingAfter);
+    reportGap(agentId, queue, missingAfter);
   };
 
   const dropWaitingEvents = (agentId: string, queue: AgentEventQueue) => {
@@ -1313,13 +1290,13 @@ export function createAgentStreamReducerQueue(
         queue.events.push(event);
         if (queue.events.length > MAX_WAITING_STREAM_EVENTS) dropWaitingEvents(agentId, queue);
       } else {
-        queues.set(agentId, { events: [event], askedAfter: null });
+        queues.set(agentId, { events: [event], reported: null });
       }
       scheduleFlush();
     },
     flush,
     flushAgent,
-    historyLoaded,
+    gapAnswered,
     discardAgent: forgetQueue,
     agentIds: () => [...queues.keys()],
     dispose(options) {
@@ -1408,6 +1385,8 @@ export interface CreateSessionAgentStreamReducerQueueInput {
     serverId: string,
     state: (prev: Map<string, TimelineCursor>) => Map<string, TimelineCursor>,
   ) => void;
+  /** Whether nothing is owed to the chat, so rows it misses have to be asked for. */
+  isCaughtUp: (agentId: string) => boolean;
   recoverTimelineGap: (agentId: string, cursor: { epoch: string; endSeq: number }) => void;
   onCommitted?: (agentId: string) => void;
 }
@@ -1461,26 +1440,23 @@ function cancelAgentStreamReducerFlush(id: number) {
 }
 
 function deriveLoadedHistoryState(input: {
+  isCaughtUp: boolean;
   timeline: AgentTimelineState;
-  currentTail: StreamItem[];
   currentHead: StreamItem[];
-  currentCursor: TimelineCursor | undefined;
 }): LoadedHistoryState {
-  const { timeline, currentTail, currentHead, currentCursor } = input;
-  if (timeline.status === "synced") {
-    return timeline.newer === "available" ? "catching-up" : "current";
-  }
-  if (currentCursor) return "catching-up";
+  const { isCaughtUp, timeline, currentHead } = input;
+  if (isCaughtUp) return "current";
+  if (timeline.status === "synced" || timeline.range) return "catching-up";
+  const shown = timeline.status === "cold" ? currentHead : [...timeline.items, ...currentHead];
   // A new chat can already show the prompt it was created with. The daemon's first row follows it.
-  const isEmpty = currentTail.every(isAwaitingDaemonRow) && currentHead.every(isAwaitingDaemonRow);
-  return isEmpty ? "catching-up" : "unplaced";
+  return shown.every(isAwaitingDaemonRow) ? "catching-up" : "unplaced";
 }
 
 export function createSessionAgentStreamReducerQueue(
   input: CreateSessionAgentStreamReducerQueueInput,
 ): AgentStreamReducerQueue {
-  const { serverId, setAgentStreamState, setAgentTimelineCursor, recoverTimelineGap, onCommitted } =
-    input;
+  const { serverId, setAgentStreamState, setAgentTimelineCursor, isCaughtUp } = input;
+  const { recoverTimelineGap, onCommitted } = input;
 
   return createAgentStreamReducerQueue({
     getSnapshot: (agentId) => {
@@ -1493,7 +1469,11 @@ export function createSessionAgentStreamReducerQueue(
         currentTail,
         currentHead,
         currentCursor,
-        history: deriveLoadedHistoryState({ timeline, currentTail, currentHead, currentCursor }),
+        history: deriveLoadedHistoryState({
+          isCaughtUp: isCaughtUp(agentId),
+          timeline,
+          currentHead,
+        }),
       };
     },
     commit: (agentId, result, events) => {

@@ -134,9 +134,10 @@ export function createKeyboardReorderController(initial: KeyboardReorderConfig) 
           liftKeys: [],
           announcement: droppedAnnouncement,
         });
-        initial.onMovePreview?.(null, -1, -1);
         if (currentIndex !== originIndex) {
           initial.onCommit(activeKey, originIndex, currentIndex, liftKeys);
+        } else {
+          initial.onMovePreview?.(null, -1, -1);
         }
         return true;
       }

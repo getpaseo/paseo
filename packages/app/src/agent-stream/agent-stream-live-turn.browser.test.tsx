@@ -873,6 +873,10 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
           rejectSend = reject;
         });
       },
+      switchAgentProvider: () => Promise.reject(new Error("Unexpected provider switch")),
+      switchAgentProviderAndSendLegacy: () =>
+        Promise.reject(new Error("Unexpected provider switch")),
+      listAgentQueue: async () => ({ items: [] }),
       uploadFile: async () => ({ requestId: "req-1", file: null, error: null }),
       getLastServerInfoMessage: () => null,
     };

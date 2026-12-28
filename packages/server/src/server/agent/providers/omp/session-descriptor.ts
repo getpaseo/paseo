@@ -144,7 +144,8 @@ export async function readOmpImportSessionConfig(
 /**
  * Resolves an import handle to a session file path. Returns the handle itself
  * when it already names a readable file; otherwise searches the sessions
- * directory for a file whose header `id` matches.
+ * directory for a file whose header `id` matches. Rewind writes a new session
+ * file, so the newest file is not authoritative.
  */
 export async function resolveOmpSessionFile(
   handle: string,

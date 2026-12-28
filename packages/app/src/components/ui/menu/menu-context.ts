@@ -104,14 +104,22 @@ export function useMenuState({
   defaultOpen,
   onOpenChange,
   compactMode = "popover",
+  triggerRef: externalTriggerRef,
+  anchorRect: controlledAnchorRect,
 }: {
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   compactMode?: MenuCompactMode;
+  /** External trigger ref when the trigger stays mounted outside a lazy-mounted menu root. */
+  triggerRef?: React.RefObject<View | null>;
+  /** Point anchor supplied up front when a context menu mounts already open. */
+  anchorRect?: Rect | null;
 }): MenuContextValue {
-  const triggerRef = useRef<View>(null);
-  const [anchorRect, setAnchorRect] = useState<Rect | null>(null);
+  const internalTriggerRef = useRef<View>(null);
+  const triggerRef = externalTriggerRef ?? internalTriggerRef;
+  const [internalAnchorRect, setInternalAnchorRect] = useState<Rect | null>(null);
+  const anchorRect = controlledAnchorRect !== undefined ? controlledAnchorRect : internalAnchorRect;
   const [path, setPath] = useState<MenuPath>(MENU_ROOT_PATH);
   const isCompact = useIsCompactFormFactor();
   const presentation: MenuPresentation = isCompact && compactMode === "sheet" ? "sheet" : "popover";
@@ -122,7 +130,9 @@ export function useMenuState({
   // in one place.
   if (!isOpen) {
     if (path.length > 0) setPath(MENU_ROOT_PATH);
-    if (anchorRect !== null) setAnchorRect(null);
+    if (controlledAnchorRect === undefined && internalAnchorRect !== null) {
+      setInternalAnchorRect(null);
+    }
   }
   useDismissKeyboardOnOpen(isOpen);
   useDismissibleOverlay(isOpen, () => setOpen(false));
@@ -176,7 +186,7 @@ export function useMenuState({
       selectItem,
       triggerRef,
       anchorRect,
-      setAnchorRect,
+      setAnchorRect: setInternalAnchorRect,
       presentation,
       path,
       openSub,
@@ -188,6 +198,7 @@ export function useMenuState({
       isOpen,
       setOpen,
       selectItem,
+      triggerRef,
       anchorRect,
       presentation,
       path,

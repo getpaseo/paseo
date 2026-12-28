@@ -19775,8 +19775,6 @@ test("a wrapped open rejects on every path for a provider that does not apply wr
   await expect(
     manager.switchAgentProvider(created.id, {
       toProvider: "claude",
-      prompt: "Switch to Claude",
-      messageId: "msg-switch-wrap",
     }),
   ).rejects.toMatchObject({ code: "launch_wrap_unsupported", provider: "claude" });
 
@@ -22298,8 +22296,6 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
       // Active provider switch: must clear Claude's lastAvailableModes and lastCommands even when Codex's modes fail.
       await manager.switchAgentProvider(created.id, {
         toProvider: "codex",
-        prompt: "Switch",
-        messageId: "msg-switch-truth",
       });
       const afterSwitch = await storage.get(created.id);
       expect(afterSwitch?.provider).toBe("codex");

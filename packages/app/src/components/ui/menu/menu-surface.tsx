@@ -43,7 +43,7 @@ import {
   getBottomSheetVisibleContentHeight,
   IsolatedBottomSheetModal,
   useIsolatedBottomSheetVisibility,
-  useSheetPresence,
+  useOverlayDismissal,
   type ContextBridge,
 } from "@/components/ui/isolated-bottom-sheet-modal";
 import {
@@ -158,6 +158,8 @@ export interface MenuSurfaceProps {
   testID?: string;
   /** Limits ordinary app shortcuts to the time this menu owns keyboard focus. */
   keyboardFocusScope?: KeyboardFocusScope;
+  /** Runs after the surface finishes dismissing (sheet dismissal or popover close). */
+  onDismissed?: () => void;
 }
 
 /**
@@ -168,6 +170,13 @@ export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
   const { presentation, open, setOpen, path, prunePages } = useMenuContext("MenuSurface");
   // A closed menu has nothing to take down, so it doesn't follow its panel.
   const active = useRetainedPanelActive({ subscribe: open });
+  const isSheet = presentation === "sheet";
+  const { sheetMounted, handleSheetDismissed } = useOverlayDismissal({
+    open,
+    active,
+    isSheet,
+    onDismissed: props.onDismissed,
+  });
 
   // An open page whose definition went away (its row was removed) falls back to its parent, so
   // neither a render nor a later Back walks a path to a page that no longer exists.
@@ -183,16 +192,12 @@ export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
     if (!active && open) setOpen(false);
   }, [active, open, setOpen]);
   // A sheet outlives `open` until it has dismissed; a popover has nothing to finish.
-  if (presentation === "sheet") return <MenuSheetPresence {...props} />;
+  if (isSheet) {
+    return sheetMounted ? <MenuSheetSurface {...props} onDismissed={handleSheetDismissed} /> : null;
+  }
   // Portals escape the hidden panel. Remove the surface in its inactive commit,
   // before freezing can suspend an async menu action's closing update.
   return open && active ? <MenuPopoverSurface {...props} /> : null;
-}
-
-function MenuSheetPresence(props: MenuSurfaceProps): ReactElement | null {
-  const { open } = useMenuContext("MenuSurface");
-  const { mounted, release } = useSheetPresence(open);
-  return mounted ? <MenuSheetSurface {...props} onDismissed={release} /> : null;
 }
 
 function useSubAnchors(): {

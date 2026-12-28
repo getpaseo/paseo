@@ -2235,7 +2235,7 @@ server.addHook("agent.turn.before", async ({ agent, turnId }) => {
 
 ### agent.turn.after
 
-A live turn completes, fails, or is canceled. Receives `{ agent, turnId, outcome }`. `outcome.kind` is `completed`, `failed`, or `canceled`. The payload carries no history. Read the turn from the agent's timeline: `refetch({ direction: "tail", limit: 1, wholeTurns: true })` returns the latest turn whole, as below. Keep the entries whose `turnId` equals `event.turnId`, because a turn that starts before your read, such as a follow-up another plugin sent, replaces this one as the latest. The filtered list is empty in that case, and when `event.turnId` is `null`. Plugins built against an older SDK that read `event.timeline` get an empty array.
+A live turn completes, fails, or is canceled. Receives `{ agent, turnId, outcome }`. `outcome.kind` is `completed`, `failed`, or `canceled`. The payload carries no history. The example below reads the latest output with `refetch({ direction: "tail", limit: 1, wholeTurns: true })`. Each timeline page is bounded (up to 200 rows and 512 KiB), so a large turn can span multiple pages; if you need the entire turn, walk `agent.timeline.pages({ wholeTurns: true })` or follow `startCursor` with `before` requests until you reach its start or exhaust the history. Keep the entries whose `turnId` equals `event.turnId`, because a turn that starts before your read, such as a follow-up another plugin sent, replaces this one as the latest. The filtered list is empty in that case, and when `event.turnId` is `null`. Plugins built against an older SDK that read `event.timeline` get an empty array.
 
 #### Send a follow-up when a turn ends
 
@@ -4442,6 +4442,7 @@ import { z } from "zod";
 
 const refreshReview = defineRpc({
   name: "review.refresh",
+  permissions: ["workspace.write"],
   input: z.object({ agentId: z.string(), scope: z.string().optional() }),
   output: z.object({ refreshed: z.boolean() }),
 });
@@ -5454,6 +5455,7 @@ import { z } from "zod";
 
 export const greeting = defineRpc({
   name: "greeting.create",
+  permissions: ["workspace.read"],
   input: z.object({ name: z.string() }),
   output: z.object({ message: z.string() }),
 });
@@ -5510,15 +5512,15 @@ export default function contribute(server: PluginServerContext) {
 
 Inputs are parsed once in the plugin process; outputs are parsed once on the client. Send schema inputs from the client and return output-schema inputs from the handler; schema transforms run at the receiving side. RPC names start with a lowercase letter and contain lowercase letters, numbers, dots, hyphens, or underscores. `useRpc()` returns a typed async function. Use TanStack Query for request state, caching, and mutations.
 
-`defineRpc` and `defineSubscription` accept an optional `permissions` field (`DaemonPermission | readonly DaemonPermission[]`). Any listed permission grants access. Omitting `permissions` defaults internally to `["daemon.manage"]`.
+`defineRpc` and `defineSubscription` accept an optional `permissions` field (`DaemonPermission | readonly DaemonPermission[]`). Any listed permission grants access. Omitting `permissions` defaults to `["daemon.manage"]` (Owner-only): Collaborators still see the plugin UI (which requires only `daemon.read`), then get denied on every RPC or subscription unless you declare a permission they hold (such as `["workspace.read"]` or `["workspace.write"]`).
 
 Inside an RPC or subscription handler, `context` carries `{ paseo, account, origin }`:
 
-- `context.paseo` acts as the calling `account` over the daemon's IPC channel. The daemon enforces the caller's live permissions (intersected with its session ceiling) and stamps the caller's account automatically. Changes to the caller's permissions or revocation take effect immediately, including mid-subscription. It works until the RPC handler returns, or until the subscription is released. Later calls on it, or on a handle you got from it, fail with `Caller-scoped context.paseo cannot be used after its handler returned`.
+- `context.paseo` runs with the caller's live permissions (intersected with the session ceiling) and stamps the caller's account. Permission changes and revocations apply immediately, including mid-subscription. It stays valid only until the RPC returns or the subscription is released; later calls on it or any handle obtained from it fail with `Caller-scoped context.paseo cannot be used after its handler returned`.
 - `context.account` is the calling `PluginAccount` (`{ id, service, label, permissions, metadata }`).
 - `context.origin` is the `PluginCallOrigin` (`{ sessionId?, agentId?, scheduleId?, transport? }`).
 
-For background timers, webhooks, or explicitly privileged work, use `server.paseo` on `PluginServerContext`. It authenticates as the plugin's own `plugin:<id>` service account (`service: true`) with owner permissions. Service accounts never stamp human chat message attribution.
+Use `context.paseo` for caller-triggered work. Reserve `server.paseo` on `PluginServerContext` for background timers, webhooks, or explicitly privileged work: it runs as the plugin's own `plugin:<id>` service account (`service: true`) with Owner permissions and never stamps human chat attribution.
 
 Backend code can use Node APIs and dependencies installed in the plugin directory. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements.
 
@@ -5536,6 +5538,7 @@ import { z } from "zod";
 
 export const diffWatch = defineSubscription({
   name: "diff.watch",
+  permissions: ["workspace.read"],
   input: z.object({ cwd: z.string(), from: z.string() }),
   event: z.object({ type: z.literal("changes"), files: z.array(z.string()) }),
 });
@@ -5616,6 +5619,7 @@ JSON. The rule applies to subscription events, RPC outputs, and RPC inputs. A No
 ```ts
 export const thumbnail = defineRpc({
   name: "thumbnail.render",
+  permissions: ["workspace.read"],
   input: z.object({ path: z.string(), width: z.number() }),
   output: z.instanceof(Uint8Array),
 });
@@ -5660,6 +5664,7 @@ export function decodeMediaFrame(bytes: Uint8Array) {
 
 export const mediaStream = defineSubscription({
   name: "media.stream",
+  permissions: ["workspace.read"],
   input: z.object({ source: z.string() }),
   event: z.instanceof(Uint8Array),
 });
@@ -5733,6 +5738,7 @@ import { z } from "zod";
 
 export const searchIssues = defineRpc({
   name: "issues.search",
+  permissions: ["workspace.read"],
   input: z.object({ query: z.string() }),
   output: z.object({
     items: z.array(

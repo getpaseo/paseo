@@ -202,7 +202,11 @@ describe("CompactHeader, BackHeader, and MenuHeader toolbar chrome and vertical 
       <MenuHeader title="Plugins" testID="plugins-header" barGroups={BAR_GROUPS} />,
     );
     expect(byId("vertical-bar-slot")).toBeNull();
-    expect(getComputedStyle(byId("plugins-header")!).paddingTop).toBe(`${59 + 8}px`);
+    const header = byId("plugins-header")!;
+    expect(getComputedStyle(header).paddingTop).toBe(`${59 + 8}px`);
+    // Without desktop chrome or a top-band obstruction, CompactHeader mounts directly under its host
+    // without extra TitlebarDragSurface / WindowChromeSafeArea wrapper views.
+    expect(header.parentElement).toBe(host);
     expectChromeMode("compact-header-navigation", "pill");
     expectChromeMode("compact-header-bar-group-screen-actions", "pill");
   });

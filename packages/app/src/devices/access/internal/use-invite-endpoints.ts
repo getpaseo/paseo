@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
+import { inviteEndpointsStatusQueryKey } from "@/data/host-connectivity";
 import { useHostQuery } from "@/data/host-query";
 import { useAccessStatus } from "@/devices/access/use-access-status";
 import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing";
@@ -59,7 +60,7 @@ export function useInviteEndpoints(serverId: string): {
 
   const statusQuery = useHostQuery({
     serverId,
-    queryKey: ["invite-endpoints-status", serverId],
+    queryKey: inviteEndpointsStatusQueryKey(serverId),
     read: (client) => client.getDaemonStatus({ includeProviders: false }),
     dataShape: "value",
     staleTimeMs: 0,
@@ -78,6 +79,7 @@ export function useInviteEndpoints(serverId: string): {
   const relayOffer = offer.status === "ready" ? offer : null;
   const status = statusQuery.isError ? undefined : statusQuery.data;
 
+  const canExplainRelayOff = canConfigureRelay || enableRelay.lock !== null;
   const endpoints = useMemo<InviteEndpoints | null>(() => {
     if (waitingOnRelay || waitingOnStatus) return null;
     const tailscale = status?.tailscale;
@@ -85,11 +87,11 @@ export function useInviteEndpoints(serverId: string): {
     return {
       current,
       relayPairingUrl: relayOffer?.relayEnabled && relayOffer.url ? relayOffer.url : null,
-      canEnableRelay: canConfigureRelay && relayOffer?.relayEnabled === false,
+      showsRelayOff: relayOffer?.relayEnabled === false && canExplainRelayOff,
       directEndpoints: directEndpointsOf(status, tailscaleAddress),
       tailscaleEndpoint: tailscaleAddress ? { hostPort: tailscaleAddress, useTls: false } : null,
     };
-  }, [canConfigureRelay, current, relayOffer, status, waitingOnRelay, waitingOnStatus]);
+  }, [canExplainRelayOff, current, relayOffer, status, waitingOnRelay, waitingOnStatus]);
 
   const accountError =
     !accessQuery.isFetching && accessQuery.currentConnectionError !== null

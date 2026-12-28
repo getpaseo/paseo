@@ -198,6 +198,7 @@ export class PluginService {
         settingsDirectory: dependencies.settingsDirectory,
         dataDirectory: dependencies.dataDirectory,
         isPluginRequired: (pluginId) => this.isEnabledRequired(pluginId),
+        // Do not reload the plugin catalog on settings save; reloading destroys open drafts.
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();
           for (const listener of this.settingsListeners) listener(pluginId, settingsId);

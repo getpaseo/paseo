@@ -228,6 +228,8 @@ const test = daemonTest.extend<{
   relayConfigOutdatedDaemon: OutdatedDaemon;
   projectPickerFixture: TrackedProjectPickerFixture;
   withWorkspace: WithWorkspace;
+  /** Runs after the test, newest first. Register as each resource is acquired. */
+  onCleanup: (cleanup: () => Promise<unknown>) => void;
 }>({
   e2eOnboardingCompleted: [true, { option: true }],
   e2eSeedDefaultHost: [true, { option: true }],
@@ -293,6 +295,17 @@ const test = daemonTest.extend<{
     const handle = createWithWorkspace(page);
     await provide(handle.withWorkspace);
     await handle.cleanup();
+  },
+  onCleanup: async ({}, provide) => {
+    const cleanups: Array<() => Promise<unknown>> = [];
+    await provide((cleanup) => cleanups.unshift(cleanup));
+    const errors: unknown[] = [];
+    for (const cleanup of cleanups) {
+      await cleanup().catch((error: unknown) => errors.push(error));
+    }
+    if (errors.length > 0) {
+      throw new AggregateError(errors, "Test cleanup failed");
+    }
   },
 });
 

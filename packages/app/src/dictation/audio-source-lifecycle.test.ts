@@ -59,7 +59,7 @@ describe("CaptureLifecycle", () => {
 
     lifecycle.reportVolume(0.9);
     lifecycle.reportPaused(true);
-    expect(lifecycle.beginInterruption()).toBe(false);
+    expect(lifecycle.beginInterruption()).toBeNull();
     expect([lifecycle.getVolume(), lifecycle.isPaused()]).toEqual([0, false]);
 
     stopHandle.finish();
@@ -116,13 +116,80 @@ describe("CaptureLifecycle", () => {
     lifecycle.reportVolume(0.7, attempt);
     lifecycle.reportPaused(true, attempt);
 
-    expect(lifecycle.beginInterruption(attempt)).toBe(true);
+    const interruption = lifecycle.beginInterruption(attempt);
+    expect(interruption).not.toBeNull();
     expect([
       lifecycle.getPhase(),
       lifecycle.getVolume(),
       lifecycle.isPaused(),
       lifecycle.canDrain(),
     ]).toEqual(["idle", 0, false, false]);
-    expect(lifecycle.beginInterruption(attempt)).toBe(false);
+    expect(lifecycle.beginInterruption(attempt)).toBeNull();
+  });
+
+  it("invokes onCaptureLive once per active capture and awaits async cleanup on stop, interruption, and re-entrant start", async () => {
+    const events: string[] = [];
+    let releaseDeferred!: () => void;
+    const lifecycle = new CaptureLifecycle({
+      onCaptureLive: () => {
+        events.push("live");
+        return () => {
+          events.push("cleanup:start");
+          return new Promise<void>((resolve) => {
+            releaseDeferred = () => {
+              events.push("cleanup:done");
+              resolve();
+            };
+          });
+        };
+      },
+    });
+
+    // Ignored before commitStart.
+    const attempt1 = lifecycle.beginStart();
+    lifecycle.reportCaptureLive(attempt1);
+    expect(events).toEqual([]);
+
+    lifecycle.commitStart(attempt1);
+    lifecycle.reportCaptureLive(attempt1);
+    lifecycle.reportCaptureLive(attempt1);
+    expect(events).toEqual(["live"]);
+
+    const stopHandle = lifecycle.beginStop({ discard: false });
+    expect(stopHandle.releaseLive).not.toBeNull();
+    // Live report during stopping is ignored.
+    lifecycle.reportCaptureLive(attempt1);
+    expect(events).toEqual(["live"]);
+
+    stopHandle.detachIntake();
+    expect([stopHandle.canDrain(), lifecycle.canDrain()]).toEqual([false, false]);
+
+    const cleanupPromise = stopHandle.releaseLive!();
+    expect(events).toEqual(["live", "cleanup:start"]);
+    // Idempotent second call reuses the same settlement promise.
+    expect(stopHandle.releaseLive!()).toBe(cleanupPromise);
+    releaseDeferred();
+    await cleanupPromise;
+    expect(events).toEqual(["live", "cleanup:start", "cleanup:done"]);
+    stopHandle.finish();
+
+    // Re-entrant start while active exposes prior live cleanup.
+    const attempt2 = lifecycle.beginStart();
+    lifecycle.commitStart(attempt2);
+    lifecycle.reportCaptureLive(attempt2);
+    const attempt3 = lifecycle.beginStart();
+    expect(attempt3.releasePriorLive).not.toBeNull();
+    const priorRelease = attempt3.releasePriorLive!();
+    expect(events).toEqual(["live", "cleanup:start", "cleanup:done", "live", "cleanup:start"]);
+    releaseDeferred();
+    await priorRelease;
+    expect(events).toEqual([
+      "live",
+      "cleanup:start",
+      "cleanup:done",
+      "live",
+      "cleanup:start",
+      "cleanup:done",
+    ]);
   });
 });

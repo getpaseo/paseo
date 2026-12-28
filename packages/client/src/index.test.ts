@@ -2642,7 +2642,9 @@ const AGENT_CONTROL_FEATURES = {
   agentConfigApply: true,
   providerOptionControls: true,
   providerSwitching: true,
+  imperativeProviderSwitch: true,
   agentMessageQueue: true,
+  nonAgentMessageQueue: true,
   rewind: true,
   agentForkContext: true,
   agentForkContextCursor: true,
@@ -2961,41 +2963,113 @@ test("agent handle buildForkContext returns the context without the wire envelop
   await client.close();
 });
 
-test("agent handle switchProvider reports delivery and adopts the returned snapshot", async () => {
+test("agent handle switchProvider switches without a prompt and adopts the snapshot", async () => {
   const { client, ws, agent } = await connectAgent();
 
   const switched = agent.switchProvider({
     provider: "claude",
     model: null,
     options: { fast_mode: true },
-    text: "Carry on",
-    messageId: "msg-1",
+    activeTurnBehavior: "interrupt",
+    requestId: "switch-1",
   });
-  expect(lastSent(ws)).toMatchObject({
+  expect(lastSent(ws)).toEqual({
     type: "agent.provider.switch.request",
+    requestId: "switch-1",
     agentId: "agent_sdk",
     provider: "claude",
     model: null,
     providerOptions: { fast_mode: true },
-    text: "Carry on",
-    messageId: "msg-1",
+    activeTurnBehavior: "interrupt",
   });
-  expect(lastSent(ws)).not.toHaveProperty("options");
+  const snapshot = createAgent({ provider: "claude" });
+  answer(ws, "agent.provider.switch.response", {
+    agentId: "agent_sdk",
+    accepted: true,
+    error: null,
+    agent: snapshot,
+  });
+  await expect(switched).resolves.toMatchObject({ agent: { provider: "claude" } });
+  expect(agent.provider).toBe("claude");
+  await client.close();
+});
+
+test("agent handle switchProvider sends only the fields it documents", async () => {
+  const { client, ws, agent } = await connectAgent();
+  const target = {
+    provider: "claude",
+    requestId: "switch-1",
+    // Fields TypeScript lets through when the target is a variable.
+    agentId: "another_agent",
+    text: "Do not send this",
+    messageId: "msg-1",
+  };
+
+  const switched = agent.switchProvider(target);
+  expect(lastSent(ws)).toEqual({
+    type: "agent.provider.switch.request",
+    requestId: "switch-1",
+    agentId: "agent_sdk",
+    provider: "claude",
+  });
   answer(ws, "agent.provider.switch.response", {
     agentId: "agent_sdk",
     accepted: true,
     error: null,
     agent: createAgent({ provider: "claude" }),
   });
-  await expect(switched).resolves.toMatchObject({
-    deliveryStatus: "switched",
-    agent: { provider: "claude" },
-  });
-  expect(agent.provider).toBe("claude");
+  await switched;
+  await client.close();
+});
 
-  const queued = agent.switchProvider({
-    provider: "codex",
+test("agent handle send queues a message that switches provider when it runs", async () => {
+  const { client, ws, agent } = await connectAgent();
+
+  const sent = agent.send("Later", {
+    activeTurnBehavior: "queue",
+    messageId: "msg-1",
+    providerSwitch: { provider: "claude", model: "opus", options: { fast_mode: true } },
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "send_agent_message_request",
+    requestId: expect.any(String),
+    agentId: "agent_sdk",
     text: "Later",
+    messageId: "msg-1",
+    activeTurnBehavior: "queue",
+    providerSwitch: { provider: "claude", model: "opus", providerOptions: { fast_mode: true } },
+  });
+  answer(ws, "send_agent_message_response", {
+    agentId: "agent_sdk",
+    accepted: true,
+    error: null,
+    deliveryStatus: "queued",
+    messageId: "msg-1",
+  });
+  await expect(sent).resolves.toBeUndefined();
+  await client.close();
+});
+
+test("agent handle send translates a queued switch for a host without the imperative switch", async () => {
+  const { client, ws } = await connectClient({
+    ...AGENT_CONTROL_FEATURES,
+    imperativeProviderSwitch: false,
+  });
+  const agent = client.agents.ref("agent_sdk");
+
+  const sent = agent.send("Later", {
+    activeTurnBehavior: "queue",
+    messageId: "msg-1",
+    providerSwitch: { provider: "claude", options: { fast_mode: true } },
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "agent.provider.switch.request",
+    requestId: expect.any(String),
+    agentId: "agent_sdk",
+    provider: "claude",
+    providerOptions: { fast_mode: true },
+    text: "Later",
+    messageId: "msg-1",
     activeTurnBehavior: "queue",
   });
   answer(ws, "agent.provider.switch.response", {
@@ -3003,17 +3077,16 @@ test("agent handle switchProvider reports delivery and adopts the returned snaps
     accepted: true,
     error: null,
     deliveryStatus: "queued",
-    messageId: "msg-2",
+    messageId: "msg-1",
   });
-  await expect(queued).resolves.toStrictEqual({ deliveryStatus: "queued" });
-  expect(agent.provider).toBe("claude");
+  await expect(sent).resolves.toBeUndefined();
   await client.close();
 });
 
 test("agent handle switchProvider adopts the snapshot carried by a failed switch", async () => {
   const { client, ws, agent } = await connectAgent();
 
-  const switched = agent.switchProvider({ provider: "claude", text: "Carry on" });
+  const switched = agent.switchProvider({ provider: "claude" });
   answer(ws, "agent.provider.switch.response", {
     agentId: "agent_sdk",
     accepted: false,
@@ -3088,7 +3161,7 @@ test("agent handle control calls honor timeoutMs", async () => {
     () => agent.applyConfig({ modeId: "plan" }, options),
     () => agent.rewind({ messageId: "msg", mode: "files", ...options }),
     () => agent.buildForkContext(options),
-    () => agent.switchProvider({ provider: "claude", text: "go", ...options }),
+    () => agent.switchProvider({ provider: "claude", ...options }),
     () => agent.timeline.search("needle", options),
     () => agent.timeline.listPrompts(options),
     () => agent.timeline.refetch(options),
@@ -3110,7 +3183,7 @@ test("agent handle methods name the host feature an older daemon lacks", async (
     ["agentConfigApply", () => agent.applyConfig({ modeId: "plan" })],
     ["rewind", () => agent.rewind({ messageId: "msg", mode: "files" })],
     ["agentForkContext", () => agent.buildForkContext()],
-    ["providerSwitching", () => agent.switchProvider({ provider: "claude", text: "go" })],
+    ["imperativeProviderSwitch", () => agent.switchProvider({ provider: "claude" })],
     [
       "ownedSubscriptions",
       () =>
@@ -3138,9 +3211,9 @@ test("agent handle methods name the host feature an older daemon lacks", async (
   await expect(partialAgent.buildForkContext({ boundaryCursor })).rejects.toMatchObject({
     feature: "agentForkContextCursor",
   });
-  await expect(
-    partialAgent.switchProvider({ provider: "claude", text: "go", activeTurnBehavior: "queue" }),
-  ).rejects.toMatchObject({ feature: "agentMessageQueue" });
+  await expect(partialAgent.switchProvider({ provider: "claude" })).rejects.toMatchObject({
+    feature: "imperativeProviderSwitch",
+  });
 
   await partial.close();
   await client.close();
@@ -3431,7 +3504,13 @@ const gatedSdkCalls: Record<string, GatedSdkCall> = {
   "agent.rewind": { call: (c) => c.agents.ref("a").rewind({ messageId: "m", mode: "files" }) },
   "agent.buildForkContext": { call: (c) => c.agents.ref("a").buildForkContext() },
   "agent.switchProvider": {
-    call: (c) => c.agents.ref("a").switchProvider({ provider: "claude", text: "go" }),
+    call: (c) => c.agents.ref("a").switchProvider({ provider: "claude" }),
+  },
+  "agent.send with a provider switch": {
+    call: (c) =>
+      c.agents
+        .ref("a")
+        .send("hi", { activeTurnBehavior: "queue", providerSwitch: { provider: "claude" } }),
   },
   "agent.timeline.listPrompts": { call: (c) => c.agents.ref("a").timeline.listPrompts() },
   "agent.backgroundWork.list": { call: (c) => c.agents.ref("a").backgroundWork.list() },
