@@ -1,17 +1,18 @@
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
-import { memo, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
-import { Keyboard, Pressable, Text, View } from "react-native";
+import { memo, useCallback, useMemo, type ReactElement, type RefObject } from "react";
+import { Keyboard, Pressable, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet } from "react-native-unistyles";
+import { TabCountIcon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import {
-  iconButtonChromeGlyphSize,
+  useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
+  webExpandedProps,
 } from "@/components/ui/icon-button-chrome";
-import { iconLineWidth, useIconStrokeWidth } from "@/components/ui/icon-stroke";
 import {
   WorkspaceTabPresentationResolver,
   WorkspaceTabOptionRow,
@@ -137,7 +138,6 @@ interface MobileWorkspaceTabSwitcherProps {
   activeTabKey: string;
   workspace: WorkspaceRef;
   onSelectSwitcherTab: (key: string) => void;
-  createTerminalDisabled: boolean;
   onCreateDraftTab: (input?: { paneId?: string }) => void;
   onCreateTerminal: (input?: { paneId?: string }) => void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
@@ -149,7 +149,51 @@ interface MobileWorkspaceTabSwitcherProps {
   onCloseTabsAbove: (tabId: string) => Promise<void> | void;
   onCloseTabsBelow: (tabId: string) => Promise<void> | void;
   onCloseOtherTabs: (tabId: string) => Promise<void> | void;
+  /** Controlled open state owned by the header so the trigger and More menu share it. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onDismissed?: () => void;
+  /** Anchor ref attached to the externally mounted `MobileWorkspaceTabSwitcherTrigger`. */
+  anchorRef: RefObject<View | null>;
 }
+
+export const MobileWorkspaceTabSwitcherTrigger = memo(function MobileWorkspaceTabSwitcherTrigger({
+  tabCount,
+  open = false,
+  onOpen,
+  anchorRef,
+}: {
+  tabCount: number;
+  open?: boolean;
+  onOpen: () => void;
+  anchorRef?: RefObject<View | null>;
+}) {
+  const { t } = useTranslation();
+  const triggerStyle = useIconButtonChromeStyle({ size: "large", active: open });
+  const chromeHitSlop = useIconButtonChromeHitSlop("large");
+  const accessibilityState = useMemo(() => ({ expanded: open }), [open]);
+  const ariaExpandedProps = useMemo(() => webExpandedProps(open), [open]);
+  const handlePress = useCallback(() => {
+    Keyboard.dismiss();
+    onOpen();
+  }, [onOpen]);
+
+  return (
+    <Pressable
+      ref={anchorRef}
+      {...ariaExpandedProps}
+      testID="workspace-tab-switcher-trigger"
+      accessibilityRole="button"
+      accessibilityLabel={t("workspace.tabs.switcher.trigger", { count: tabCount })}
+      accessibilityState={accessibilityState}
+      hitSlop={chromeHitSlop ?? TAB_SWITCHER_TRIGGER_HIT_SLOP}
+      style={triggerStyle}
+      onPress={handlePress}
+    >
+      <TabCountIcon count={tabCount} />
+    </Pressable>
+  );
+});
 
 function MobileWorkspaceTabOptionRow({
   presentation,
@@ -322,7 +366,6 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   activeTabKey,
   workspace,
   onSelectSwitcherTab,
-  createTerminalDisabled,
   onCreateDraftTab,
   onCreateTerminal,
   paneId,
@@ -335,6 +378,10 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   onCloseTabsAbove,
   onCloseTabsBelow,
   onCloseOtherTabs,
+  open,
+  onOpenChange,
+  onDismissed,
+  anchorRef,
 }: MobileWorkspaceTabSwitcherProps) {
   const { t } = useTranslation();
   const tabFallbackLabels = useMemo(
@@ -364,18 +411,6 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   );
 
   const tabByKey = useMemo(() => new Map(tabs.map((tab) => [tab.key, tab])), [tabs]);
-  const triggerStyle = useIconButtonChromeStyle({ size: "large" });
-  // The badge stands in for a header glyph, so it outlines at the line those glyphs draw.
-  const iconStrokeWidth = useIconStrokeWidth();
-  const badgeStyle = useMemo(
-    () => [
-      styles.tabCountBadge,
-      { borderWidth: iconLineWidth(iconButtonChromeGlyphSize("large"), iconStrokeWidth) },
-    ],
-    [iconStrokeWidth],
-  );
-  const [isOpen, setIsOpen] = useState(false);
-  const anchorRef = useRef<View>(null);
   const tabIndexByKey = useMemo(() => {
     const map = new Map<string, number>();
     tabs.forEach((tab, index) => {
@@ -384,20 +419,15 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
     return map;
   }, [tabs]);
 
-  const handleOpenSwitcher = useCallback(() => {
-    Keyboard.dismiss();
-    setIsOpen(true);
-  }, []);
-
   const handleNewAgent = useCallback(() => {
-    setIsOpen(false);
+    onOpenChange(false);
     onCreateDraftTab({ paneId });
-  }, [onCreateDraftTab, paneId]);
+  }, [onCreateDraftTab, paneId, onOpenChange]);
 
   const handleNewTerminal = useCallback(() => {
-    setIsOpen(false);
+    onOpenChange(false);
     onCreateTerminal({ paneId });
-  }, [onCreateTerminal, paneId]);
+  }, [onCreateTerminal, paneId, onOpenChange]);
 
   const footer = useMemo(
     () => (
@@ -416,17 +446,16 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
           style={styles.tabSwitcherFooterButton}
           variant="secondary"
           leftIcon={SquareTerminal}
-          disabled={createTerminalDisabled}
           onPress={handleNewTerminal}
         >
           {t("workspace.header.actions.newTerminal")}
         </Button>
       </View>
     ),
-    [createTerminalDisabled, handleNewAgent, handleNewTerminal, t],
+    [handleNewAgent, handleNewTerminal, t],
   );
 
-  const dismissSwitcher = useCallback(() => setIsOpen(false), []);
+  const dismissSwitcher = useCallback(() => onOpenChange(false), [onOpenChange]);
 
   const renderTabOption = useCallback(
     ({
@@ -489,36 +518,21 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   );
 
   return (
-    <>
-      <Pressable
-        ref={anchorRef}
-        testID="workspace-tab-switcher-trigger"
-        accessibilityRole="button"
-        accessibilityLabel={t("workspace.tabs.switcher.trigger", { count: tabs.length })}
-        hitSlop={TAB_SWITCHER_TRIGGER_HIT_SLOP}
-        style={triggerStyle}
-        onPress={handleOpenSwitcher}
-      >
-        <View style={badgeStyle}>
-          <Text style={styles.tabCountText}>{tabs.length}</Text>
-        </View>
-      </Pressable>
-
-      <Combobox
-        {...workspaceTabSwitcherPopoverLayout}
-        options={tabSwitcherOptions}
-        value={activeTabKey}
-        onSelect={onSelectSwitcherTab}
-        searchable={false}
-        title={t("workspace.tabs.switcher.title")}
-        searchPlaceholder={t("workspace.tabs.switcher.searchPlaceholder")}
-        open={isOpen}
-        onOpenChange={setIsOpen}
-        anchorRef={anchorRef}
-        renderOption={renderTabOption}
-        footer={footer}
-      />
-    </>
+    <Combobox
+      {...workspaceTabSwitcherPopoverLayout}
+      options={tabSwitcherOptions}
+      value={activeTabKey}
+      onSelect={onSelectSwitcherTab}
+      searchable={false}
+      title={t("workspace.tabs.switcher.title")}
+      searchPlaceholder={t("workspace.tabs.switcher.searchPlaceholder")}
+      open={open}
+      onOpenChange={onOpenChange}
+      onDismissed={onDismissed}
+      anchorRef={anchorRef}
+      renderOption={renderTabOption}
+      footer={footer}
+    />
   );
 });
 
@@ -531,27 +545,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   tabSwitcherFooterButton: {
     flex: 1,
-  },
-  // Sized like the header glyphs beside it; its outline width comes from their stroke.
-  tabCountBadge: {
-    minWidth: 16,
-    minHeight: 16,
-    paddingHorizontal: 2,
-    paddingVertical: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.sm,
-    borderColor: theme.colors.foregroundMuted,
-  },
-  // Android pads text above the ascender by default, which pushes the digit below center.
-  tabCountText: {
-    fontSize: 10,
-    lineHeight: 12,
-    includeFontPadding: false,
-    textAlign: "center",
-    textAlignVertical: "center",
-    fontWeight: theme.fontWeight.medium,
-    color: theme.colors.foregroundMuted,
-    fontVariant: ["tabular-nums"],
   },
 }));

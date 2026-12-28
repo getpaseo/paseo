@@ -1,4 +1,8 @@
-import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
+import {
+  getSidebarSurfaceBackdrops,
+  type SidebarSurface,
+  type SidebarSurfaceBackdrop,
+} from "@/styles/surface-backdrop";
 
 /**
  * Which surface a sidebar row is currently painting, so anything knocking out of it — the status
@@ -11,18 +15,21 @@ import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
  *
  */
 export function getSidebarRowBackdrop({
+  surface = "surfaceSidebar",
   isDragging = false,
   isHighlighted = false,
   selected = false,
   isHovered = false,
 }: {
+  surface?: SidebarSurface;
   isDragging?: boolean;
   /** The press highlight is painting the row's pressed fill. */
   isHighlighted?: boolean;
   selected?: boolean;
   isHovered?: boolean;
 }): SidebarSurfaceBackdrop {
-  if (isDragging || isHighlighted || selected) return "surfaceSidebarSelected";
-  if (isHovered) return "surfaceSidebarHover";
-  return "surfaceSidebar";
+  const backdrops = getSidebarSurfaceBackdrops(surface);
+  if (isDragging || isHighlighted || selected) return backdrops.selected;
+  if (isHovered) return backdrops.hover;
+  return backdrops.base;
 }

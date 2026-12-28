@@ -50,9 +50,13 @@ describe("shared keyboard source pipeline", () => {
       overrides: { "command-center-toggle-cmd-k-mac": "Cmd+J" },
     });
     pipeline.keyDown(nativeKeyboardInput(keyboardEvent("k", "KeyK", isMac), "message-input"));
-    expect(ranIds()).toEqual(isMac ? [] : ["paseo/command-center.toggle"]);
+    expect(ranIds()).toEqual(isMac ? [] : ["paseo.command-center.toggle"]);
     pipeline.keyDown(nativeKeyboardInput(keyboardEvent("j", "KeyJ", isMac), "message-input"));
-    expect(ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(ranIds()).toEqual(
+      isMac
+        ? ["paseo.command-center.toggle"]
+        : ["paseo.command-center.toggle", "paseo.workspace.terminal.new"],
+    );
     pipeline.dispose();
   });
 });
@@ -80,7 +84,7 @@ describe("overlay and focus precedence in the source pipeline", () => {
     pipeline.keyDown(nativeKeyboardInput(escape, "terminal"));
     expect(ranIds()).toEqual([]);
     pipeline.keyDown(nativeKeyboardInput(escape, "message-input"));
-    expect(ranIds()).toEqual(["paseo/agent.interrupt"]);
+    expect(ranIds()).toEqual(["paseo.agent.interrupt"]);
     pipeline.dispose();
   });
 
@@ -113,7 +117,7 @@ describe("overlay and focus precedence in the source pipeline", () => {
     (isMac) => {
       const { pipeline, ran } = createCorePipeline({ isMac });
       pipeline.keyDown(nativeKeyboardInput(keyboardEvent("3", "Digit3", isMac), "message-input"));
-      expect(ran).toEqual([{ actionId: "paseo/workspace.navigate.index", index: 3 }]);
+      expect(ran).toEqual([{ actionId: "paseo.workspace.navigate.index", index: 3 }]);
       pipeline.dispose();
     },
   );
@@ -132,6 +136,7 @@ describe("hardware source adapter", () => {
       const releaseFocus = focusSurfaces.declare("message-input");
       const { pipeline, ranIds } = createCorePipeline({ isMac });
       const detach = createHardwareKeyboardSource({
+        claimPolicy: "typing-keys",
         subscribe(handler) {
           events.add(handler);
           return () => {
@@ -156,7 +161,7 @@ describe("hardware source adapter", () => {
       };
       for (const listener of events) listener(down);
       for (const listener of events) listener({ ...down, phase: "up" });
-      expect(ranIds()).toEqual(["paseo/command-center.toggle"]);
+      expect(ranIds()).toEqual(["paseo.command-center.toggle"]);
       expect(releases).toEqual(["k"]);
       detach();
       releaseFocus();
@@ -170,6 +175,7 @@ describe("hardware source adapter", () => {
     const { focusSurfaces } = await import("./internal/focus-surfaces");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -262,6 +268,7 @@ describe("hardware source adapter", () => {
     const blurListeners = new Set<() => void>();
     let blurCalls = 0;
     const detach = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       subscribeBlur(listener) {
         blurListeners.add(listener);
@@ -293,6 +300,7 @@ describe("hardware source adapter", () => {
     const { focusSurfaces } = await import("./internal/focus-surfaces");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -337,6 +345,7 @@ describe("hardware source adapter", () => {
     const { createHardwareKeyboardSource } = await import("./internal/sources/native");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -344,20 +353,20 @@ describe("hardware source adapter", () => {
       },
     });
     const core = createRecordingCoreRegistries();
-    core.actions.registerAction({ id: "inbox/list.archive", title: "Archive", run() {} });
+    core.actions.registerAction({ id: "inbox.list.archive", title: "Archive", run() {} });
     core.keybindings.registerBinding({
       id: "inbox-archive",
       owner: "inbox",
-      actionId: "inbox/list.archive",
+      actionId: "inbox.list.archive",
       combo: "Mod+J K",
-      when: { scope: "inbox/list" },
+      when: { scope: "inbox.list" },
     });
     core.keybindings.registerBinding({
       id: "inbox-previous",
       owner: "inbox",
-      actionId: "inbox/list.archive",
+      actionId: "inbox.list.archive",
       combo: "Alt+ArrowLeft",
-      when: { scope: "inbox/list" },
+      when: { scope: "inbox.list" },
     });
     const publish = () =>
       source.publishPolicy({
@@ -367,7 +376,7 @@ describe("hardware source adapter", () => {
         usesDesktopBindings: true,
         enabled: true,
       });
-    const list = core.scopes.activate("inbox/list");
+    const list = core.scopes.activate("inbox.list");
     const detach = source.attach({
       keyDown() {},
       keyUp() {},
@@ -392,7 +401,7 @@ describe("hardware source adapter", () => {
     publish();
     expect(claimed).toEqual(["KeyK"]);
     // Command Center covers the list, so K goes to its search field.
-    const commandCenter = core.scopes.activate("paseo/command-center", { covers: true });
+    const commandCenter = core.scopes.activate("paseo.command-center", { covers: true });
     expect(claimed).toEqual([]);
     commandCenter.release();
     expect(claimed).toEqual(["KeyK"]);
@@ -407,6 +416,7 @@ describe("hardware source adapter", () => {
     const { focusSurfaces } = await import("./internal/focus-surfaces");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -475,6 +485,7 @@ describe("hardware source adapter", () => {
     let sharedOverlayKeys: readonly string[] = [];
     let sharedClaims: readonly { code: string }[] = [];
     const shared = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys(keys) {
         sharedOverlayKeys = keys;
@@ -502,6 +513,7 @@ describe("hardware source adapter", () => {
       },
     });
     const ios = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys: bridge.setOverlayKeys,
       setClaimedShortcuts: bridge.setClaimedShortcuts,

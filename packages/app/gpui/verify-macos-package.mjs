@@ -4,6 +4,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { verifyAsciiBundle } from "../../../scripts/gpui.mjs";
+
 const gpuiDir = fileURLToPath(new URL(".", import.meta.url));
 export const DEFAULT_CANONICAL_ICNS_PATH = path.resolve(gpuiDir, "../../desktop/assets/icon.icns");
 export const DEFAULT_CLI_ICON_PNG_PATH = path.join(
@@ -172,6 +174,7 @@ export function verifyMacosPackage(appPath, options = {}) {
     : [];
 
   verifyMacosAppIcon(app, { info, ...options });
+  verifyAsciiBundle(path.join(contents, "Resources", "index.bundle"));
 
   execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" });
   const signature = spawnSync("codesign", ["-dvvv", executable], { encoding: "utf8" });
@@ -205,7 +208,7 @@ export function verifyMacosPackage(appPath, options = {}) {
   }
 
   console.log(
-    `PASS: bundle icon, signatures, ad-hoc library loading policy, microphone access, and macOS deployment targets: ${app}`,
+    `PASS: bundle icon, pure-ASCII JS bundle, signatures, ad-hoc library loading policy, microphone access, and macOS deployment targets: ${app}`,
   );
 }
 

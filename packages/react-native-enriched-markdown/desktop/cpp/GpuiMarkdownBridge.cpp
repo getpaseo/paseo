@@ -1,7 +1,6 @@
-#ifndef BOOST_ALL_NO_LIB
-#define BOOST_ALL_NO_LIB 1
-#endif
 #include "GpuiMarkdownBridge.h"
+#include "GpuiMarkdownCache.h"
+#include "GpuiMarkdownRegex.h"
 #include "GpuiModules.h"
 
 #include "CodeBlockHighlighter.hpp"
@@ -12,8 +11,8 @@
 
 #include <react/renderer/components/EnrichedMarkdownTextSpec/Props.h>
 
-#include <boost/regex.hpp>
 #include <folly/dynamic.h>
+#include <folly/hash/SpookyHashV2.h>
 #include <folly/json.h>
 
 #include <algorithm>
@@ -23,7 +22,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -37,6 +35,11 @@
 #include <vector>
 
 namespace {
+
+using markdown_regex::compileJsRegex;
+using markdown_regex::findLinkRanges;
+using markdown_regex::firstMatchingRegex;
+using markdown_regex::hasNonEmptyMatch;
 
 std::atomic<RnGpuiMarkdownMeasureFn> gMeasureFn{nullptr};
 
@@ -115,70 +118,6 @@ const char* nodeTypeName(Markdown::NodeType type) {
   return "Unknown";
 }
 
-void utf8ToWideWithUtf16Offsets(
-    std::string_view utf8,
-    std::wstring& wide,
-    std::vector<size_t>& utf16ByWideIdx) {
-  wide.clear();
-  utf16ByWideIdx.clear();
-  wide.reserve(utf8.size());
-  utf16ByWideIdx.reserve(utf8.size() + 1);
-
-  size_t i = 0;
-  size_t u16 = 0;
-  const unsigned char* bytes = reinterpret_cast<const unsigned char*>(utf8.data());
-  const size_t n = utf8.size();
-
-  auto pushCodepoint = [&](uint32_t cp) {
-    uint32_t units = cp > 0xFFFF ? 2u : 1u;
-    if constexpr (sizeof(wchar_t) == 2) {
-      if (cp <= 0xFFFF) {
-        utf16ByWideIdx.push_back(u16);
-        wide.push_back(static_cast<wchar_t>(cp));
-      } else {
-        uint32_t v = cp - 0x10000;
-        utf16ByWideIdx.push_back(u16);
-        wide.push_back(static_cast<wchar_t>(0xD800 + (v >> 10)));
-        utf16ByWideIdx.push_back(u16 + 1);
-        wide.push_back(static_cast<wchar_t>(0xDC00 + (v & 0x3FF)));
-      }
-    } else {
-      utf16ByWideIdx.push_back(u16);
-      wide.push_back(static_cast<wchar_t>(cp));
-    }
-    u16 += units;
-  };
-
-  while (i < n) {
-    unsigned char c = bytes[i];
-    if (c < 0x80) {
-      pushCodepoint(c);
-      i += 1;
-    } else if ((c & 0xE0) == 0xC0 && i + 1 < n && (bytes[i + 1] & 0xC0) == 0x80) {
-      uint32_t cp = ((c & 0x1F) << 6) | (bytes[i + 1] & 0x3F);
-      pushCodepoint(cp);
-      i += 2;
-    } else if (
-        (c & 0xF0) == 0xE0 && i + 2 < n && (bytes[i + 1] & 0xC0) == 0x80 &&
-        (bytes[i + 2] & 0xC0) == 0x80) {
-      uint32_t cp = ((c & 0x0F) << 12) | ((bytes[i + 1] & 0x3F) << 6) | (bytes[i + 2] & 0x3F);
-      pushCodepoint(cp);
-      i += 3;
-    } else if (
-        (c & 0xF8) == 0xF0 && i + 3 < n && (bytes[i + 1] & 0xC0) == 0x80 &&
-        (bytes[i + 2] & 0xC0) == 0x80 && (bytes[i + 3] & 0xC0) == 0x80) {
-      uint32_t cp = ((c & 0x07) << 18) | ((bytes[i + 1] & 0x3F) << 12) |
-                    ((bytes[i + 2] & 0x3F) << 6) | (bytes[i + 3] & 0x3F);
-      pushCodepoint(cp);
-      i += 4;
-    } else {
-      pushCodepoint(0xFFFD);
-      i += 1;
-    }
-  }
-  utf16ByWideIdx.push_back(u16);
-}
-
 std::vector<size_t> utf16ToUtf8Bytes(std::string_view utf8) {
   std::vector<size_t> bytes;
   bytes.reserve(utf8.size() + 1);
@@ -198,35 +137,6 @@ std::vector<size_t> utf16ToUtf8Bytes(std::string_view utf8) {
   }
   bytes.push_back(n);
   return bytes;
-}
-
-boost::regex_constants::syntax_option_type boostFlagsForJs(bool caseInsensitive, bool dotAll) {
-  auto syntax = boost::regex_constants::perl | boost::regex_constants::no_mod_s |
-                boost::regex_constants::no_mod_m;
-  if (caseInsensitive) {
-    syntax |= boost::regex_constants::icase;
-  }
-  if (dotAll) {
-    syntax &= ~boost::regex_constants::no_mod_s;
-  }
-  return syntax;
-}
-
-std::optional<boost::wregex> compileJsRegex(
-    std::string_view pattern,
-    bool caseInsensitive,
-    bool dotAll) {
-  if (pattern.empty()) {
-    return std::nullopt;
-  }
-  try {
-    std::wstring widePattern;
-    std::vector<size_t> dummy;
-    utf8ToWideWithUtf16Offsets(pattern, widePattern, dummy);
-    return boost::wregex(widePattern, boostFlagsForJs(caseInsensitive, dotAll));
-  } catch (...) {
-    return std::nullopt;
-  }
 }
 
 /** A highlighted span: start byte, end byte, `HighlightTokenType`. */
@@ -355,21 +265,8 @@ folly::dynamic astToDynamic(
     }
     if (node.type == Markdown::NodeType::Link && !linkVariants.empty()) {
       if (auto it = node.attributes.find("url"); it != node.attributes.end() && !it->second.empty()) {
-        std::wstring wideUrl;
-        std::vector<size_t> dummy;
-        utf8ToWideWithUtf16Offsets(it->second, wideUrl, dummy);
-        for (size_t idx = 0; idx < linkVariants.size(); idx++) {
-          if (!linkVariants[idx]) {
-            continue;
-          }
-          try {
-            boost::wsmatch m;
-            if (boost::regex_search(wideUrl, m, *linkVariants[idx])) {
-              attrs["linkVariant"] = std::to_string(idx);
-              break;
-            }
-          } catch (...) {
-          }
+        if (const auto idx = firstMatchingRegex(linkVariants, it->second)) {
+          attrs["linkVariant"] = std::to_string(*idx);
         }
       }
     }
@@ -595,59 +492,53 @@ struct EncodedSnapshot {
 
 using SharedSnapshot = std::shared_ptr<const EncodedSnapshot>;
 
-constexpr size_t kCachedSnapshots = 256;
+/// Snapshots kept by content, and the bytes of JSON they may hold between them.
+constexpr size_t kCachedSnapshots = 64;
+constexpr size_t kCachedSnapshotBytes = 4 * 1024 * 1024;
 
-/// A bounded first-in, first-out map safe to use from the layout and UI threads.
-template <typename Key, typename Value>
-class BoundedCache {
-public:
-  std::optional<Value> get(const Key& key) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = entries_.find(key);
-    if (it == entries_.end()) {
-      return std::nullopt;
-    }
-    return it->second;
+/// Props objects whose snapshot is kept, least recently used first out.
+/// Unmounted ones stay alive until JavaScript collects them, so this is what
+/// bounds the snapshots they pin. It has to exceed the views a chat mounts, or a
+/// resize encodes every one of them again on every step.
+constexpr size_t kCachedPropsObjects = 256;
+
+/// A 128-bit digest of everything a snapshot is built from. The cache keeps the
+/// digest instead of the text, so it holds no copy of a message and its style.
+struct SnapshotKey {
+  uint64_t high = 0;
+  uint64_t low = 0;
+
+  bool operator==(const SnapshotKey& other) const {
+    return high == other.high && low == other.low;
   }
-
-  void put(const Key& key, Value value) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = entries_.find(key);
-    if (it != entries_.end()) {
-      it->second = std::move(value);
-      return;
-    }
-    if (order_.size() >= kCachedSnapshots) {
-      entries_.erase(order_.front());
-      order_.pop_front();
-    }
-    order_.push_back(key);
-    entries_.emplace(key, std::move(value));
-  }
-
-private:
-  std::mutex mutex_;
-  std::unordered_map<Key, Value> entries_;
-  std::deque<Key> order_;
 };
+
+struct SnapshotKeyHash {
+  size_t operator()(const SnapshotKey& key) const {
+    return static_cast<size_t>(key.low);
+  }
+};
+
+SnapshotKey digestOf(const std::string& source) {
+  // Both start as seeds and come back as the digest.
+  SnapshotKey key;
+  folly::hash::SpookyHashV2::Hash128(source.data(), source.size(), &key.high, &key.low);
+  return key;
+}
 
 /// Snapshots by everything they are built from, for equal props that are
 /// separate objects.
-BoundedCache<std::string, SharedSnapshot>& contentCache() {
-  static BoundedCache<std::string, SharedSnapshot> cache;
+markdown_cache::LruCache<SnapshotKey, SharedSnapshot, SnapshotKeyHash>& contentCache() {
+  static markdown_cache::LruCache<SnapshotKey, SharedSnapshot, SnapshotKeyHash> cache(
+      kCachedSnapshots, kCachedSnapshotBytes);
   return cache;
 }
 
 /// Snapshots by props object. Fabric reuses one immutable props object across
 /// layout-only passes, so a resize drag skips rebuilding the style to find its
-/// snapshot. The weak pointer tells a live object from a reused address.
-struct PropsSnapshot {
-  std::weak_ptr<const void> props;
-  SharedSnapshot snapshot;
-};
-
-BoundedCache<const void*, PropsSnapshot>& propsCache() {
-  static BoundedCache<const void*, PropsSnapshot> cache;
+/// snapshot.
+markdown_cache::ObjectCache<SharedSnapshot>& propsCache() {
+  static markdown_cache::ObjectCache<SharedSnapshot> cache(kCachedPropsObjects);
   return cache;
 }
 
@@ -698,7 +589,8 @@ SharedSnapshot encodeSnapshot(
   key.push_back('\0');
   key.append(styleJson);
 
-  if (auto cached = contentCache().get(key)) {
+  const SnapshotKey digest = digestOf(key);
+  if (auto cached = contentCache().get(digest)) {
     return *cached;
   }
 
@@ -742,36 +634,8 @@ SharedSnapshot encodeSnapshot(
         matchers.text = [&textRegex](const std::vector<std::string_view>& runs) {
           std::vector<std::vector<Markdown::TextRange>> out;
           out.reserve(runs.size());
-          std::wstring wide;
-          std::vector<size_t> utf16Map;
           for (std::string_view run : runs) {
-            std::vector<Markdown::TextRange> matches;
-            if (!run.empty()) {
-              utf8ToWideWithUtf16Offsets(run, wide, utf16Map);
-              try {
-                boost::wsregex_iterator it(wide.begin(), wide.end(), *textRegex);
-                boost::wsregex_iterator end;
-                size_t lastEnd = 0;
-                for (; it != end; ++it) {
-                  if ((*it).length() <= 0) {
-                    continue;
-                  }
-                  size_t ws = static_cast<size_t>((*it).position());
-                  size_t we = ws + static_cast<size_t>((*it).length());
-                  if (ws >= utf16Map.size() || we >= utf16Map.size()) {
-                    continue;
-                  }
-                  size_t u16Start = utf16Map[ws];
-                  size_t u16End = utf16Map[we];
-                  if (u16Start >= lastEnd && u16End > u16Start) {
-                    matches.push_back({u16Start, u16End});
-                    lastEnd = u16End;
-                  }
-                }
-              } catch (...) {
-              }
-            }
-            out.push_back(std::move(matches));
+            out.push_back(findLinkRanges(*textRegex, run));
           }
           return out;
         };
@@ -779,20 +643,8 @@ SharedSnapshot encodeSnapshot(
       if (codeRegex) {
         matchers.inlineCode = [&codeRegex](const std::vector<std::string_view>& spans) {
           std::vector<uint8_t> out(spans.size(), 0);
-          std::wstring wide;
-          std::vector<size_t> utf16Map;
           for (size_t idx = 0; idx < spans.size(); idx++) {
-            if (spans[idx].empty()) {
-              continue;
-            }
-            utf8ToWideWithUtf16Offsets(spans[idx], wide, utf16Map);
-            try {
-              boost::wsmatch m;
-              if (boost::regex_search(wide, m, *codeRegex) && m.length() > 0) {
-                out[idx] = 1;
-              }
-            } catch (...) {
-            }
+            out[idx] = hasNonEmptyMatch(*codeRegex, spans[idx]) ? 1 : 0;
           }
           return out;
         };
@@ -826,12 +678,12 @@ SharedSnapshot encodeSnapshot(
   snapshot["writingDirection"] = props.writingDirection;
 
   // Non-negative, so it survives the signed integer JSON carries it in.
-  uint64_t contentHash = std::hash<std::string>{}(key) >> 1;
+  uint64_t contentHash = digest.low >> 1;
   snapshot["contentHash"] = static_cast<int64_t>(contentHash);
 
   auto encoded = std::make_shared<const EncodedSnapshot>(
       EncodedSnapshot{folly::toJson(snapshot), contentHash});
-  contentCache().put(key, encoded);
+  contentCache().put(digest, encoded, encoded->json.capacity());
   return encoded;
 }
 
@@ -843,12 +695,11 @@ constexpr bool kIsMarkdownContainer =
 
 template <typename PropsT>
 SharedSnapshot snapshotFor(const std::shared_ptr<const PropsT>& props) {
-  auto cached = propsCache().get(props.get());
-  if (cached && cached->props.lock() == props) {
-    return cached->snapshot;
+  if (auto cached = propsCache().get(props)) {
+    return *cached;
   }
   auto snapshot = encodeSnapshot(*props, kIsMarkdownContainer<PropsT>);
-  propsCache().put(props.get(), PropsSnapshot{props, snapshot});
+  propsCache().put(props, snapshot);
   return snapshot;
 }
 

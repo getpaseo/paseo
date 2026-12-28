@@ -2,6 +2,7 @@ import { isWeb } from "@/constants/platform";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
+import { showsChat } from "@/screens/workspace/use-wait-before-chat-reads";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import type { WorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
 import type { WorkspaceAgentVisibility } from "@/workspace-tabs/agent-visibility";
@@ -43,7 +44,6 @@ export interface WorkspaceSyncProps {
   layoutTabs: WorkspaceLayoutTabs;
   focusedPane: WorkspacePaneState;
   terminals: WorkspaceTerminals;
-  isTerminalCreateActive: boolean;
   agentVisibility: WorkspaceAgentVisibility;
   /** Tabs may be reconciled against the host's agents. */
   agentsHydrated: boolean;
@@ -64,7 +64,6 @@ export function WorkspaceSync({
   layoutTabs,
   focusedPane,
   terminals,
-  isTerminalCreateActive,
   agentVisibility,
   agentsHydrated,
   branchName,
@@ -78,7 +77,7 @@ export function WorkspaceSync({
   useActiveRefusalHost(workspace.serverId, isFocused);
   usePrepareWorkspaceRoute(workspace);
   useScriptStatusDemand(workspace, isFocused);
-  usePrefetchWorkspaceProviders(workspace, isFocused);
+  usePrefetchWorkspaceProviders(workspace, isFocused, showsChat(focusedPane));
   useOpenPendingWorkspaceTab(workspace);
   useObserveTerminalCreateConditions(workspace, terminals.canCreateNow);
   useObserveWorkspaceScripts(workspace, terminals);
@@ -97,7 +96,6 @@ export function WorkspaceSync({
     layoutTabs,
     focusedPane,
     terminals,
-    isTerminalCreateActive,
     agentVisibility,
     agentsHydrated,
   });
@@ -111,6 +109,7 @@ export function WorkspaceSync({
   useCancelPathOpenOnNavigation(markdownPathOpener, {
     isFocused,
     activeTabId: focusedPane.activeTabId,
+    workspaceKey: workspace.key,
   });
 
   if (!isFocused || !isWeb || !isContentMounted || !activeTab) {

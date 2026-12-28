@@ -1,4 +1,5 @@
-import { execFile, fork, type ForkOptions } from "node:child_process";
+import { type ChildProcess, execFile, fork, type ForkOptions } from "node:child_process";
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -1208,9 +1209,11 @@ it("preserves filesystem error metadata for a missing entry", async () => {
 it("forks the compiler worker with windowsHide enabled", async () => {
   const entries = await createSplitPlugin();
   const observedOptions: Array<ForkOptions | undefined> = [];
-  const isolatedCompiler = new PluginCompiler((modulePath, args, options) => {
-    observedOptions.push(options);
-    return fork(modulePath, args, options);
+  const isolatedCompiler = new PluginCompiler({
+    forkWorker: (modulePath, args, options) => {
+      observedOptions.push(options);
+      return fork(modulePath, args, options);
+    },
   });
 
   const { clientBundle } = await isolatedCompiler.run({
@@ -1225,4 +1228,256 @@ it("forks the compiler worker with windowsHide enabled", async () => {
       windowsHide: true,
     }),
   ]);
+});
+
+describe("compiler worker pool", () => {
+  // Says which task it took, then holds it until the test releases it. Draining releases the held
+  // task and every later one.
+  const holdingWorker = `
+let holding = false;
+let draining = false;
+process.on("message", (message) => {
+  if (message === "drain") draining = true;
+  else if (message !== "release") {
+    holding = true;
+    const data = { pid: process.pid, task: message.directory };
+    process.send({ kind: "log", data, message: "accepted" });
+  }
+  if (holding && (draining || message === "release")) {
+    holding = false;
+    process.send({ kind: "result" });
+  }
+});
+`;
+
+  async function createHeldCompiler() {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-compiler-worker-"));
+    temporaryDirectories.push(directory);
+    const modulePath = path.join(directory, "worker.mjs");
+    await writeFile(modulePath, holdingWorker);
+    const workers: ChildProcess[] = [];
+    const accepted: { pid: number; task: string }[] = [];
+    let draining = false;
+    const compiler = new PluginCompiler({
+      forkWorker: (_modulePath, args, options) => {
+        const worker = fork(modulePath, args, { ...options, execArgv: [] });
+        if (draining) worker.send("drain");
+        workers.push(worker);
+        return worker;
+      },
+    });
+    const run = (name: string) =>
+      compiler.run({ kind: "prepare", directory: name, commands: [], environment: {} }, (data) =>
+        accepted.push(data as { pid: number; task: string }),
+      );
+    const workerHolding = (name: string) => {
+      const pid = accepted.find(({ task }) => task === name)?.pid;
+      return workers.find((worker) => worker.pid === pid)!;
+    };
+    const tasks = () => accepted.map(({ task }) => task);
+    // Releases everything first, so a failed assertion never leaves close() waiting on a held task.
+    const close = async () => {
+      draining = true;
+      for (const worker of workers) if (worker.connected) worker.send("drain");
+      await compiler.close();
+    };
+    return { workers, run, tasks, workerHolding, close };
+  }
+
+  // Records every real worker the compiler forks.
+  function observeCompiler(options: { poolSize?: number } = {}) {
+    const workers: ChildProcess[] = [];
+    const compiler = new PluginCompiler({
+      poolSize: options.poolSize,
+      forkWorker: (modulePath, args, forkOptions) => {
+        const worker = fork(modulePath, args, forkOptions);
+        workers.push(worker);
+        return worker;
+      },
+    });
+    return { compiler, workers };
+  }
+
+  async function clientTask() {
+    const entries = await createSplitPlugin();
+    return { kind: "entries" as const, entries: { client: entries.client, server: null } };
+  }
+
+  const compiled = expect.objectContaining({
+    clientBundle: expect.stringContaining("Client contribution"),
+  });
+
+  function hasExited(worker: ChildProcess): boolean {
+    return worker.exitCode !== null || worker.signalCode !== null;
+  }
+
+  it("runs two tasks in parallel by default and queues the rest", async () => {
+    const held = await createHeldCompiler();
+    try {
+      const names = ["one", "two", "three"];
+      const results = names.map((name) => held.run(name));
+
+      await expect.poll(held.tasks, { timeout: 10_000 }).toHaveLength(2);
+      expect(held.workers).toHaveLength(2);
+      expect(held.tasks()).not.toContain("three");
+
+      held.workerHolding("one").send("release");
+      await expect.poll(held.tasks, { timeout: 10_000 }).toContain("three");
+      held.workerHolding("two").send("release");
+      held.workerHolding("three").send("release");
+
+      await expect(Promise.all(results)).resolves.toHaveLength(3);
+      expect(held.workers).toHaveLength(2);
+    } finally {
+      await held.close();
+    }
+  }, 30_000);
+
+  it("reuses one worker for tasks that do not overlap", async () => {
+    const observed = observeCompiler({ poolSize: 3 });
+    const task = await clientTask();
+    try {
+      expect(await observed.compiler.run(task)).toEqual(compiled);
+      expect(await observed.compiler.run(task)).toEqual(compiled);
+
+      expect(observed.workers).toHaveLength(1);
+    } finally {
+      await observed.compiler.close();
+    }
+  }, 30_000);
+
+  it("fails only the task of a worker that crashes and drains the rest", async () => {
+    const held = await createHeldCompiler();
+    try {
+      const crashed = expect(held.run("crashed")).rejects.toThrow("Plugin compiler worker");
+      const survivor = held.run("survivor");
+      const queued = held.run("queued");
+      await expect.poll(held.tasks, { timeout: 10_000 }).toHaveLength(2);
+
+      held.workerHolding("crashed").kill("SIGKILL");
+      await crashed;
+      await expect.poll(held.tasks, { timeout: 10_000 }).toContain("queued");
+      held.workerHolding("survivor").send("release");
+      held.workerHolding("queued").send("release");
+
+      await expect(Promise.all([survivor, queued])).resolves.toHaveLength(2);
+    } finally {
+      await held.close();
+    }
+  }, 30_000);
+
+  it("finishes accepted tasks and leaves no worker running once closed", async () => {
+    const observed = observeCompiler();
+    const task = await clientTask();
+    const results = Promise.all(Array.from({ length: 3 }, () => observed.compiler.run(task)));
+
+    await observed.compiler.close();
+
+    // Read before anything else is awaited: close() itself has to leave no worker running.
+    expect(observed.workers).toHaveLength(2);
+    expect(observed.workers.map(hasExited)).toEqual([true, true]);
+    expect(await results).toEqual([compiled, compiled, compiled]);
+  }, 30_000);
+});
+
+// The app asks a user to allow a plugin again when its clientBundle hash changes, and the daemon
+// compiles from source. A change in compiled bytes therefore reaches users as a new prompt.
+describe("pinned client bundle hashes", () => {
+  const changedBundle =
+    "Unchanged plugin source now compiles to a different clientBundle, so users are asked to " +
+    "allow their plugins again when they upgrade Paseo. Avoid the output change. If it is " +
+    "intended, update the pinned hash and mention the new prompt in the release notes.";
+
+  // esbuild reads the nearest package.json and tsconfig.json. Each fixture brings its own so files
+  // above the temporary directory cannot change the output.
+  const pluginRoot = {
+    "package.json": '{ "name": "pinned-plugin" }',
+    "tsconfig.json": '{ "compilerOptions": {} }',
+  };
+
+  async function compileClientHash(directory: string, files: Record<string, string>) {
+    for (const [name, source] of Object.entries({ ...pluginRoot, ...files })) {
+      await mkdir(path.dirname(path.join(directory, name)), { recursive: true });
+      await writeFile(path.join(directory, name), source);
+    }
+    const client = path.join(directory, "index.client.tsx");
+    const { clientBundle } = await compilePlugin({ client, server: null });
+    return createHash("sha256").update(clientBundle!).digest("hex");
+  }
+
+  it.each([
+    {
+      shape: "a React and plugin SDK UI",
+      hash: "90ad850fe71626583c056d6dffacb4db3a94fd63abfba9c19f788cd24b08d4eb",
+      files: {
+        "index.client.tsx": `import { Counter } from "./client/counter";
+export default function contribute(client) {
+  client.addSurface("counter", Counter);
+  return () => undefined;
+}`,
+        "client/counter.tsx": `import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { useComposer } from "@getpaseo/plugin/client";
+
+export function Counter() {
+  const composer = useComposer();
+  const [count, setCount] = useState(0);
+  return (
+    <View>
+      <Pressable onPress={() => setCount((value) => value + 1)}>
+        <Text>Pressed {count} times</Text>
+      </Pressable>
+      <Pressable onPress={async () => await composer?.insert("count " + count)}>
+        <Text>Share — {count}</Text>
+      </Pressable>
+    </View>
+  );
+}`,
+      },
+    },
+    {
+      shape: "a bundled CommonJS dependency",
+      hash: "32abe17b1967bdf9f581e43fa224721cfc736f49f39bd3639733c7ddb3efa3fe",
+      files: {
+        "index.client.tsx": `import { formatTitle } from "format-title";
+export default function contribute(client) {
+  client.addCommandCenterItem({
+    id: "open",
+    title: formatTitle("open"),
+    icon: "Scan",
+    context: "global",
+    onSelect: () => undefined,
+  });
+  return () => undefined;
+}`,
+        "node_modules/format-title/package.json": '{ "name": "format-title", "main": "index.js" }',
+        "node_modules/format-title/index.js": `const capitalize = require("./capitalize");
+exports.formatTitle = (name) => "Plugin: " + capitalize(name);`,
+        "node_modules/format-title/capitalize.js": `module.exports = (name) =>
+  name.charAt(0).toUpperCase() + name.slice(1);`,
+      },
+    },
+    {
+      // These names make esbuild rename the variables in its CommonJS interop helper.
+      shape: "exports that shadow esbuild's interop variables",
+      hash: "8ed97d3efe91e7ec89c6be9ea280ff980d9d44f59d43f6bf9a1cb9ac1747e028",
+      files: {
+        "index.client.tsx": `import * as host from "react-native";
+export const key = "key";
+export const from = "from";
+export default function contribute() {
+  return [host.Platform, key, from];
+}`,
+      },
+    },
+  ])("keeps the compiled bytes of $shape", async ({ files, hash }) => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-pinned-plugin-"));
+    temporaryDirectories.push(root);
+
+    const bundleHash = await compileClientHash(path.join(root, "plugin"), files);
+    const copyHash = await compileClientHash(path.join(root, "copy", "nested", "plugin"), files);
+
+    expect(copyHash, "clientBundle depends on where the plugin directory is").toBe(bundleHash);
+    expect(bundleHash, changedBundle).toBe(hash);
+  });
 });

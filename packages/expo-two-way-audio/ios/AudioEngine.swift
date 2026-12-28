@@ -8,9 +8,35 @@ class AudioEngine {
     private var sessionInterruptionObserver: Any?
     private var mediaServicesResetObserver: Any?
     
+    private enum RecordingState {
+        case idle
+        case recording
+        case draining
+    }
+
+    private struct RetiredDrain {
+        let timeoutItem: DispatchWorkItem?
+        let completions: [() -> Void]
+        let deferred: Bool
+    }
+
     public private(set) var voiceIOFormat: AVAudioFormat
-    public private(set) var isRecording = false
     public private(set) var isSessionActive = false
+
+    private let recordingStateLock = NSLock()
+    private var recordingState: RecordingState = .idle
+    private var activeInputTaps = 0
+    private var activeDrainToken: UInt64 = 0
+    private var drainTimeoutWorkItem: DispatchWorkItem?
+    private var drainCompletions: [() -> Void] = []
+    private var deferredDrainCompletions: [() -> Void] = []
+    private let stopDrainTimeoutMs = 250
+
+    public var isRecording: Bool {
+        recordingStateLock.lock()
+        defer { recordingStateLock.unlock() }
+        return recordingState != .idle
+    }
     
     public var onMicDataCallback: ((Data) -> Void)?
     public var onInputVolumeCallback: ((Float) -> Void)?
@@ -20,6 +46,7 @@ class AudioEngine {
     private var inputLevelTimer: Timer?
     private var outputLevelTimer: Timer?
     
+    private let inputBufferLock = NSLock()
     private var inputBuffer = [Float](repeating: 0, count: 2048)
     private var outputBuffer = [Float](repeating: 0, count: 2048)
     private var inputBufferIndex = 0
@@ -83,6 +110,11 @@ class AudioEngine {
     }
     
     deinit {
+        recordingStateLock.lock()
+        let retired = retireDrainLocked(nextState: .idle, includeDeferred: true)
+        recordingStateLock.unlock()
+        finishRetiredDrain(retired, finalizeInput: false)
+
         if let observer = engineConfigChangeObserver {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -171,13 +203,8 @@ class AudioEngine {
         avAudioEngine.connect(speechPlayer, to: mainMixer, format: voiceIOFormat)
         avAudioEngine.connect(mainMixer, to: output, format: voiceIOFormat)
         
-        input.installTap(onBus: 0, bufferSize: 2048, format: voiceIOFormat) { [weak self] buffer, when in
-            // We don't do any input processing (no volume calculation or passing mic data to the callback) if discardRecording == true
-            // See comment in the playPCMData function
-            if self?.isRecording == true && self?.discardRecording == false {
-                self?.processMicrophoneBuffer(buffer)
-                self?.updateInputVolume()
-            }
+        input.installTap(onBus: 0, bufferSize: 2048, format: voiceIOFormat) { [weak self] buffer, _ in
+            self?.handleInputTapBuffer(buffer)
         }
         
         mainMixer.installTap(onBus: 0, bufferSize: 2048, format: voiceIOFormat) { [weak self] buffer, when in
@@ -198,6 +225,7 @@ class AudioEngine {
         var int16Samples = [Int16](repeating: 0, count: frameCount)
         
         // Convert float samples to Int16 and update input buffer for volume calculation
+        inputBufferLock.lock()
         for i in 0..<frameCount {
             let floatSample = max(-1.0, min(1.0, channelData[i]))
             int16Samples[i] = Int16(floatSample * Float(Int16.max))
@@ -205,6 +233,7 @@ class AudioEngine {
             inputBuffer[inputBufferIndex] = floatSample
             inputBufferIndex = (inputBufferIndex + 1) % inputBuffer.count
         }
+        inputBufferLock.unlock()
         
         // Create Data object from Int16 samples
         let data = Data(bytes: int16Samples, count: frameCount * MemoryLayout<Int16>.size)
@@ -306,20 +335,170 @@ class AudioEngine {
         input.isVoiceProcessingBypassed = bypass
     }
     
-    func toggleRecording(_ val: Bool) -> Bool {
-        isRecording = val
-        if !isRecording {
-            avAudioEngine.inputNode.isVoiceProcessingInputMuted = true
-            // Reset input buffer, so that volume levels report 0
-            inputBuffer = [Float](repeating: 0, count: 2048)
-            updateInputVolume()
+    private func retireDrainLocked(
+        nextState: RecordingState,
+        deferIfTapActive: Bool = false,
+        includeDeferred: Bool = false
+    ) -> RetiredDrain {
+        recordingState = nextState
+        activeDrainToken &+= 1
+        let timeoutItem = drainTimeoutWorkItem
+        drainTimeoutWorkItem = nil
+        var completions = drainCompletions
+        drainCompletions.removeAll()
+        if includeDeferred {
+            completions.append(contentsOf: deferredDrainCompletions)
+            deferredDrainCompletions.removeAll()
+        }
+        if deferIfTapActive && activeInputTaps > 0 {
+            deferredDrainCompletions.append(contentsOf: completions)
+            return RetiredDrain(timeoutItem: timeoutItem, completions: [], deferred: true)
+        }
+        return RetiredDrain(timeoutItem: timeoutItem, completions: completions, deferred: false)
+    }
+
+    private func finishRetiredDrain(_ retired: RetiredDrain, finalizeInput: Bool) {
+        retired.timeoutItem?.cancel()
+        if finalizeInput && !retired.deferred {
+            finalizeStoppedInputState()
+        }
+        for completion in retired.completions {
+            completion()
+        }
+    }
+
+    private func handleInputTapBuffer(_ buffer: AVAudioPCMBuffer) {
+        recordingStateLock.lock()
+        let state = recordingState
+        let shouldDiscard = discardRecording
+        if state == .idle {
+            recordingStateLock.unlock()
+            return
+        }
+        if state == .draining {
+            let retired = retireDrainLocked(nextState: .idle)
+            recordingStateLock.unlock()
+
+            retired.timeoutItem?.cancel()
+            if !shouldDiscard {
+                processMicrophoneBuffer(buffer)
+            }
+            finishRetiredDrain(retired, finalizeInput: true)
+            return
+        }
+        if shouldDiscard {
+            recordingStateLock.unlock()
+            return
+        }
+        activeInputTaps += 1
+        recordingStateLock.unlock()
+
+        processMicrophoneBuffer(buffer)
+        updateInputVolume()
+
+        recordingStateLock.lock()
+        activeInputTaps -= 1
+        let deferred: [() -> Void]
+        if activeInputTaps == 0 && !deferredDrainCompletions.isEmpty {
+            deferred = deferredDrainCompletions
+            deferredDrainCompletions.removeAll()
         } else {
+            deferred = []
+        }
+        recordingStateLock.unlock()
+
+        if !deferred.isEmpty {
+            finishRetiredDrain(
+                RetiredDrain(timeoutItem: nil, completions: deferred, deferred: false),
+                finalizeInput: true
+            )
+        }
+    }
+
+    private func completeStopDrain(expectedToken: UInt64) {
+        recordingStateLock.lock()
+        guard recordingState == .draining && activeDrainToken == expectedToken else {
+            recordingStateLock.unlock()
+            return
+        }
+        let retired = retireDrainLocked(nextState: .idle, deferIfTapActive: true)
+        recordingStateLock.unlock()
+
+        finishRetiredDrain(retired, finalizeInput: true)
+    }
+
+    private func finalizeStoppedInputState() {
+        recordingStateLock.lock()
+        let stillIdle = (recordingState == .idle)
+        recordingStateLock.unlock()
+        guard stillIdle else { return }
+
+        avAudioEngine.inputNode.isVoiceProcessingInputMuted = true
+        // Reset input buffer, so that volume levels report 0
+        inputBufferLock.lock()
+        inputBuffer = [Float](repeating: 0, count: 2048)
+        inputBufferIndex = 0
+        inputBufferLock.unlock()
+        updateInputVolume()
+    }
+
+    func stopRecording(completion: @escaping () -> Void) -> Bool {
+        recordingStateLock.lock()
+        switch recordingState {
+        case .idle:
+            if activeInputTaps == 0 {
+                recordingStateLock.unlock()
+                return false
+            }
+            deferredDrainCompletions.append(completion)
+            recordingStateLock.unlock()
+            return true
+        case .draining:
+            drainCompletions.append(completion)
+            recordingStateLock.unlock()
+            return true
+        case .recording:
+            if !avAudioEngine.isRunning && activeInputTaps == 0 {
+                let retired = retireDrainLocked(nextState: .idle)
+                recordingStateLock.unlock()
+                finishRetiredDrain(retired, finalizeInput: true)
+                completion()
+                return true
+            }
+            recordingState = .draining
+            activeDrainToken &+= 1
+            let token = activeDrainToken
+            drainCompletions.append(completion)
+            let workItem = DispatchWorkItem { [weak self] in
+                self?.completeStopDrain(expectedToken: token)
+            }
+            drainTimeoutWorkItem = workItem
+            recordingStateLock.unlock()
+
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(
+                deadline: .now() + .milliseconds(stopDrainTimeoutMs),
+                execute: workItem
+            )
+            return true
+        }
+    }
+
+    @discardableResult
+    func toggleRecording(_ val: Bool) -> Bool {
+        recordingStateLock.lock()
+        let retired = retireDrainLocked(nextState: val ? .recording : .idle)
+        recordingStateLock.unlock()
+
+        if val {
             activateAudioSessionIfNeeded()
             avAudioEngine.inputNode.isVoiceProcessingInputMuted = false
+            finishRetiredDrain(retired, finalizeInput: false)
+        } else {
+            finishRetiredDrain(retired, finalizeInput: true)
         }
-        print("Recording \(isRecording ? "started" : "stopped")")
+        print("Recording \(val ? "started" : "stopped")")
         
-        return isRecording
+        return val
     }
     
     func stopRecordingAndPlayer(){
@@ -341,7 +520,7 @@ class AudioEngine {
     func resumeRecordingAndPlayer(){
         activateAudioSessionIfNeeded()
         self.checkEngineIsRunning()
-        isRecording = toggleRecording(true)
+        toggleRecording(true)
         speechPlayer.play()
     }
     
@@ -422,7 +601,10 @@ class AudioEngine {
     }
     
     private func updateInputVolume() {
-        let volume = calculateRMSLevel(from: inputBuffer)
+        inputBufferLock.lock()
+        let snapshot = inputBuffer
+        inputBufferLock.unlock()
+        let volume = calculateRMSLevel(from: snapshot)
         onInputVolumeCallback?(volume)
     }
     

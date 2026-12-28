@@ -5,6 +5,9 @@ import {
   WSInboundMessageSchema,
   WSOutboundMessageSchema,
 } from "../../src/messages.js";
+import { parseHelloRejectedAction } from "../../src/access.js";
+import { parseAuthAttemptState, readAuthStep } from "../../src/authentication.js";
+import { WSOutboundEnvelopeSchema } from "../../src/validation/ws-outbound-envelope.js";
 import { PaseoConfigRawSchema } from "../../src/paseo-config-schema.js";
 import { findStrictObjectPaths } from "../../src/validation/wire-schema-audit.js";
 import { safeParseSkippingUnknownVariants } from "../../src/validation/unknown-variants.js";
@@ -405,6 +408,105 @@ describe("evolvable hello.rejected refusals", () => {
   });
 });
 
+describe("future hello.rejected action", () => {
+  it("keeps the refusal and ignores an action this reader does not know", () => {
+    const frame = {
+      type: "hello.rejected",
+      reason: "auth_required",
+      accepts: ["password"],
+      message: "Sign in to continue.",
+      action: { type: "future_action", foo: 1 },
+    };
+
+    for (const schema of [
+      WSHelloRejectedMessageSchema,
+      WSOutboundEnvelopeSchema,
+      WSOutboundMessageSchema,
+    ]) {
+      expect(schema.safeParse(frame).data).toMatchObject(frame);
+    }
+    expect(validateWSOutboundMessage(frame)).toMatchObject({ success: true, data: frame });
+    expect(parseHelloRejectedAction(frame.action)).toBeUndefined();
+  });
+});
+
+describe("future authentication attempt variants", () => {
+  const openUrl = { type: "open_url", url: "https://example.com/login", label: "Sign in" };
+  const showCode = { type: "show_code", code: "ABCD", instruction: "Enter this code" };
+  const copyCommand = { type: "copy_command", command: "login", label: "Run this" };
+  const future = { type: "future_action", foo: 1 };
+
+  function attemptUpdate(overrides: Record<string, unknown>) {
+    return session({
+      type: "authentication.attempt.update",
+      payload: {
+        subscriptionId: "subscription-1",
+        attempt: {
+          id: "attempt-1",
+          sourceId: "source-1",
+          methodId: "browser",
+          state: "waiting",
+          deadline: "2099-01-01T00:00:00.000Z",
+          ...overrides,
+        },
+      },
+    });
+  }
+
+  function receivedAttempt(frame: unknown) {
+    const zod = WSOutboundMessageSchema.safeParse(frame);
+    const generated = validateWSOutboundMessage(frame);
+    expect(zod.data).toEqual(frame);
+    expect(generated).toMatchObject({ success: true, data: frame, skipped: [] });
+    if (!generated.success || generated.data.type !== "session") throw new Error("rejected");
+    const message = generated.data.message;
+    if (message.type !== "authentication.attempt.update") throw new Error(message.type);
+    return message.payload.attempt;
+  }
+
+  it.each([
+    [
+      "mixed known and unknown",
+      [openUrl, future, showCode, copyCommand],
+      [openUrl, showCode, copyCommand],
+    ],
+    ["only unknown", [future, "text", null], []],
+    ["known with invalid fields", [{ ...openUrl, url: "vscode://login" }, showCode], [showCode]],
+    [
+      "more than a plugin may publish",
+      [...Array(8).fill(showCode), future],
+      Array(8).fill(showCode),
+    ],
+  ])("keeps the recognized actions of a step: %s", (_name, actions, recognized) => {
+    const attempt = receivedAttempt(attemptUpdate({ step: { message: "Approve", actions } }));
+
+    expect(readAuthStep(attempt).actions).toEqual(recognized);
+  });
+
+  const prompt = { id: "code", label: "Code", secret: false };
+  it.each([
+    ["offers only unknown actions", { actions: [future] }, {}, true],
+    ["is in an unknown state", { actions: [future] }, { state: "awaiting_approval" }, true],
+    ["offers a known action too", { actions: [future, showCode] }, {}, false],
+    ["is only a message", { actions: [] }, {}, false],
+    ["also asks for input", { actions: [future] }, { prompt }, false],
+    ["belongs to a finished attempt", { actions: [future] }, { state: "failed" }, false],
+  ])("says whether a step that %s needs an update", (_name, step, overrides, needsUpdate) => {
+    const attempt = receivedAttempt(
+      attemptUpdate({ ...overrides, step: { message: "Approve", ...step } }),
+    );
+
+    expect(readAuthStep(attempt).needsUpdate).toBe(needsUpdate);
+  });
+
+  it("reads a state this reader does not know as waiting", () => {
+    const attempt = receivedAttempt(attemptUpdate({ state: "awaiting_approval" }));
+
+    expect(parseAuthAttemptState(attempt.state)).toBe("waiting");
+    expect(parseAuthAttemptState("expired")).toBe("expired");
+  });
+});
+
 describe("AgentMode isUnattended wire field", () => {
   function listModesResponse(modes: unknown[]) {
     return session({
@@ -524,41 +626,6 @@ describe("authentication protocol evolvability (Phase 1B)", () => {
     expect(validateWSOutboundMessage(snapshotEnvelope).success).toBe(true);
   });
 
-  it("accepts copy_command and skips unknown future AuthAction variants without dropping the attempt", () => {
-    const attemptEnvelope = session({
-      type: "authentication.attempt.update",
-      payload: {
-        subscriptionId: "sub-1",
-        attempt: {
-          id: "att-1",
-          sourceId: "login-only",
-          methodId: "browser",
-          state: "waiting",
-          deadline: "2026-12-15T12:00:00.000Z",
-          step: {
-            message: "Follow steps",
-            actions: [
-              { type: "copy_command", command: "paseo auth login foo", label: "Run command" },
-              { type: "future_action", payload: 42 },
-            ],
-          },
-        },
-      },
-    });
-
-    const parsed = validateWSOutboundMessage(attemptEnvelope);
-    expect(parsed.success).toBe(true);
-    if (
-      parsed.success &&
-      parsed.data.type === "session" &&
-      parsed.data.message.type === "authentication.attempt.update"
-    ) {
-      expect(parsed.data.message.payload.attempt.step?.actions).toEqual([
-        { type: "copy_command", command: "paseo auth login foo", label: "Run command" },
-      ]);
-    }
-  });
-
   it("accepts optional isLocalClient on authentication.start.request", () => {
     const request = {
       type: "authentication.start.request",
@@ -569,5 +636,40 @@ describe("authentication protocol evolvability (Phase 1B)", () => {
     };
 
     expect(SessionInboundMessageSchema.safeParse(request).success).toBe(true);
+  });
+});
+
+describe("agent_stream seqStart wire field", () => {
+  const streamEvent = (position: Record<string, unknown>) =>
+    session({
+      type: "agent_stream",
+      payload: {
+        agentId: "agent-1",
+        timestamp: "2026-12-26T00:00:00.000Z",
+        event: {
+          type: "timeline",
+          provider: "claude",
+          item: { type: "assistant_message", text: "Hi" },
+        },
+        epoch: "epoch-1",
+        ...position,
+      },
+    });
+
+  it.each([
+    { name: "present", position: { seq: 7, seqStart: 3 } },
+    { name: "absent on older daemons", position: { seq: 7 } },
+  ])("keeps the event unchanged when seqStart is $name", ({ position }) => {
+    const envelope = streamEvent(position);
+
+    expect(WSOutboundMessageSchema.parse(envelope)).toEqual(envelope);
+    expect(validateWSOutboundMessage(envelope)).toMatchObject({ success: true, data: envelope });
+  });
+
+  it("rejects a seqStart that is not a seq", () => {
+    const envelope = streamEvent({ seq: 7, seqStart: -1 });
+
+    expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(false);
+    expect(validateWSOutboundMessage(envelope).success).toBe(false);
   });
 });

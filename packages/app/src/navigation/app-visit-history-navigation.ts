@@ -4,7 +4,10 @@ import { confirmRouteLeaveIfDirty } from "./route-leave-guard";
 import { pluginRegistry } from "@/plugins/registry";
 import { parsePluginSurfaceRoute } from "@/plugins/routes";
 import { resolvePluginSurfaceContribution } from "@/plugins/surface-contribution";
-import { resolvePluginWorkspacePanel } from "@/plugins/workspace-panels/resolution";
+import {
+  parseRegisteredPluginPanelParams,
+  resolvePluginWorkspacePanel,
+} from "@/plugins/workspace-panels/resolution";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import {
   navigateToWorkspace,
@@ -68,7 +71,7 @@ export function useRecordWorkspaceVisit({
   layoutHydrated,
   hasPendingOpen,
 }: ActiveWorkspaceSelection & {
-  pane: Pick<WorkspacePaneState, "activeTab" | "activeTabId">;
+  pane: Pick<WorkspacePaneState, "activeTabId">;
   workspaceKey: string;
   layout: WorkspaceLayout | null;
   automaticSelectionLayout: RefObject<WorkspaceLayout | undefined>;
@@ -77,7 +80,7 @@ export function useRecordWorkspaceVisit({
   layoutHydrated: boolean;
   hasPendingOpen: boolean;
 }): void {
-  const tabId = pane.activeTab?.descriptor.target.kind === "new_tab" ? null : pane.activeTabId;
+  const tabId = pane.activeTabId;
   useLayoutEffect(() => {
     if (routeFocused && workspaceExists && layoutHydrated && !hasPendingOpen) {
       // Reconciliation runs in an earlier layout effect and may have selected a tab.
@@ -132,11 +135,7 @@ function replayNextVisit(activeRoute: ActiveVisitRoute, skippedVisits = new Set<
     const key = buildWorkspaceTabPersistenceKey(candidate);
     if (!workspace || !key) return false;
     if (!candidate.tabId) {
-      return !layout
-        .getWorkspaceTabs(key)
-        .some(
-          ({ tabId, target }) => target.kind !== "new_tab" && isMainPaneTab(layout, key, tabId),
-        );
+      return !layout.getWorkspaceTabs(key).some(({ tabId }) => isMainPaneTab(layout, key, tabId));
     }
 
     if (!isMainPaneTab(layout, key, candidate.tabId)) return false;
@@ -148,9 +147,11 @@ function replayNextVisit(activeRoute: ActiveVisitRoute, skippedVisits = new Set<
       const plugin = pluginRegistry
         .getSnapshot()
         .find(({ serverId, id }) => serverId === candidate.serverId && id === target.pluginId);
-      return Boolean(resolvePluginWorkspacePanel(plugin ?? null, target));
+      const panel = resolvePluginWorkspacePanel(plugin ?? null, target);
+      return panel !== null && parseRegisteredPluginPanelParams(panel, target).ok;
     }
-    if (target?.kind !== "agent") return true;
+    if (!target) return false;
+    if (target.kind !== "agent") return true;
     return canRestoreWorkspaceAgentTab({
       workspaceId: candidate.workspaceId,
       directoryAgent: session.agents.get(target.agentId),

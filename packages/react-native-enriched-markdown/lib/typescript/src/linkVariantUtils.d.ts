@@ -2,11 +2,11 @@ import type { LinkVariantStyle } from './types/MarkdownStyle';
 import type { LinkPillContent } from './types/MarkdownTextProps';
 type LinkPatternEntry<T> = [pattern: string, value: T];
 /**
- * Orders URL patterns the way native tries them: longest first, so the most
- * specific pattern wins. Patterns that are not valid regexes are dropped.
- * `owner` names the prop in warnings.
+ * Orders URL patterns longest first, so the most specific pattern wins. Patterns
+ * that are not valid regexes are dropped. `owner` names the prop in warnings.
  */
 export declare function normalizeLinkPatternEntries<T>(entries: Record<string, T> | undefined, owner: string): LinkPatternEntry<T>[];
+/** Native applies the first variant that matches, so key order is precedence. */
 export declare function normalizeLinkVariantEntries(linkVariants?: Record<string, LinkVariantStyle>): LinkPatternEntry<LinkVariantStyle>[];
 /** Native pill geometry is finite and nonnegative before crossing codegen. */
 export declare function normalizeLinkPillStyle(style: LinkVariantStyle): {

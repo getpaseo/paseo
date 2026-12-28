@@ -1,12 +1,34 @@
 // @vitest-environment jsdom
 import React, { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { TextStyle } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BottomSheetScope } from "@/components/ui/bottom-sheet-scope";
 import { EditingTextInput } from "./text-input.native";
 import type { EditingTextInputHandle } from "./types";
 
 const bottomSheetTextInputRender = vi.hoisted(() => vi.fn());
+const pasteInputRender = vi.hoisted(() => vi.fn());
+const platform = vi.hoisted(() => ({ OS: "ios", fontScale: 1 }));
+
+vi.mock("react-native", async () => {
+  const actual = await vi.importActual<typeof import("react-native")>("react-native");
+  return {
+    ...actual,
+    Platform: {
+      ...actual.Platform,
+      get OS() {
+        return platform.OS;
+      },
+    },
+    useWindowDimensions: () => ({
+      width: 390,
+      height: 844,
+      scale: 3,
+      fontScale: platform.fontScale,
+    }),
+  };
+});
 
 vi.mock("@gorhom/bottom-sheet", async () => {
   const ReactModule = await import("react");
@@ -27,17 +49,36 @@ vi.mock("@gorhom/bottom-sheet", async () => {
 vi.mock("@mattermost/react-native-paste-input", async () => {
   const ReactModule = await import("react");
   return {
-    default: ReactModule.forwardRef<HTMLInputElement, Record<string, unknown>>((props, ref) =>
-      ReactModule.createElement("input", { ...props, ref }),
-    ),
+    default: ReactModule.forwardRef<HTMLInputElement, Record<string, unknown>>((props, ref) => {
+      pasteInputRender(props);
+      return ReactModule.createElement("input", { ...props, ref });
+    }),
   };
 });
+
+/** Carries out `setTextAndSelection` on a DOM input, as iOS does on its text view. */
+function dispatchCommand(
+  this: HTMLInputElement | HTMLTextAreaElement,
+  name: string,
+  args: unknown[],
+) {
+  if (name !== "setTextAndSelection") throw new Error(`Unexpected native command ${name}`);
+  const [, text, start, end] = args as [number, string | null, number, number];
+  if (text !== null) this.value = text;
+  if (start >= 0 && end >= 0) this.setSelectionRange(start, end);
+}
+
+const inputPrototypes = [HTMLInputElement.prototype, HTMLTextAreaElement.prototype];
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
 beforeEach(() => {
+  for (const prototype of inputPrototypes) Object.assign(prototype, { dispatchCommand });
   bottomSheetTextInputRender.mockClear();
+  pasteInputRender.mockClear();
+  platform.OS = "ios";
+  platform.fontScale = 1;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -52,6 +93,7 @@ afterEach(() => {
   }
   root = null;
   container = null;
+  for (const prototype of inputPrototypes) Reflect.deleteProperty(prototype, "dispatchCommand");
 });
 
 function noop() {}
@@ -114,7 +156,7 @@ describe("EditingTextInputNative", () => {
     expect(received).toEqual([handle, null]);
   });
 
-  it("clears text via clear() when replaceText receives an empty string", () => {
+  it("empties the input when replaceText receives an empty string", () => {
     const handleRef = createRef<EditingTextInputHandle>();
 
     act(() => {
@@ -128,6 +170,7 @@ describe("EditingTextInputNative", () => {
     });
 
     expect(handleRef.current?.getText()).toBe("");
+    expect(container?.querySelector("input")?.value).toBe("");
   });
 
   it("replaces the native input when resetting the editor", () => {
@@ -211,19 +254,89 @@ describe("EditingTextInputNative", () => {
     expect(document.activeElement).not.toBe(container?.querySelector("input"));
   });
 
-  it("updates textRef and text when replaceText receives non-empty text", () => {
+  it.each(["default", "bottom-sheet"] as const)(
+    "shows replaced text and its selection in the %s input",
+    (variant) => {
+      const handleRef = createRef<EditingTextInputHandle>();
+      act(() => {
+        root?.render(<EditingTextInput ref={handleRef} variant={variant} initialValue="hello" />);
+      });
+      const input = container?.querySelector("input");
+      expect(input?.value).toBe("hello");
+
+      act(() => {
+        handleRef.current?.replaceText("brave world", { start: 6, end: 11 });
+      });
+
+      expect(handleRef.current?.getText()).toBe("brave world");
+      expect(input?.value).toBe("brave world");
+      expect([input?.selectionStart, input?.selectionEnd]).toEqual([6, 11]);
+    },
+  );
+
+  function typeIntoPasteInput(text: string) {
+    const latestProps = pasteInputRender.mock.calls.at(-1)?.[0] as
+      | { onChangeText?: (text: string) => void }
+      | undefined;
+    act(() => {
+      latestProps?.onChangeText?.(text);
+    });
+  }
+
+  it("does not send typed text back to the iOS input while the user types", () => {
     const handleRef = createRef<EditingTextInputHandle>();
-
+    const onChangeText = vi.fn();
     act(() => {
-      root?.render(<EditingTextInput ref={handleRef} initialValue="hello" />);
+      root?.render(
+        <EditingTextInput
+          ref={handleRef}
+          initialValue="あいう"
+          onChangeText={onChangeText}
+          onPasteImages={noop}
+        />,
+      );
     });
 
-    expect(handleRef.current?.getText()).toBe("hello");
+    typeIntoPasteInput("あかいう");
 
+    expect(onChangeText).toHaveBeenCalledWith("あかいう");
+    expect(handleRef.current?.getText()).toBe("あかいう");
+    // A new `text` prop makes iOS reassign the native string, cancelling IME composition.
+    expect(pasteInputRender.mock.calls.at(-1)?.[0]).toMatchObject({ defaultValue: "あいう" });
+  });
+
+  it("gives iOS the typed text only when the text is drawn differently", () => {
+    const renderInput = (style: TextStyle) =>
+      act(() =>
+        root?.render(<EditingTextInput initialValue="start" onPasteImages={noop} style={style} />),
+      );
+    const nativeText = () => pasteInputRender.mock.calls.at(-1)?.[0].defaultValue;
+
+    renderInput({ fontSize: 16, maxHeight: 100, paddingRight: 0 });
+    typeIntoPasteInput("typed");
+    // The composer changes these while the user types, as the input grows.
+    renderInput({ fontSize: 16, maxHeight: 200, paddingRight: 24 });
+    expect(nativeText()).toBe("start");
+
+    renderInput({ fontSize: 18, maxHeight: 200, paddingRight: 24 });
+    expect(nativeText()).toBe("typed");
+
+    typeIntoPasteInput("typed more");
+    platform.fontScale = 1.5;
+    renderInput({ fontSize: 18, maxHeight: 200, paddingRight: 24 });
+    expect(nativeText()).toBe("typed more");
+  });
+
+  it("re-renders the Android input with the typed text so Fabric re-measures it", () => {
+    platform.OS = "android";
     act(() => {
-      handleRef.current?.replaceText("world", { start: 0, end: 5 });
+      root?.render(
+        <EditingTextInput initialValue="hello" onChangeText={noop} onPasteImages={noop} />,
+      );
     });
 
-    expect(handleRef.current?.getText()).toBe("world");
+    typeIntoPasteInput("hell");
+
+    expect(pasteInputRender.mock.calls.at(-1)?.[0]).toMatchObject({ defaultValue: "hell" });
   });
 });

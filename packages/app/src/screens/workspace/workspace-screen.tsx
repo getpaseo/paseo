@@ -9,21 +9,20 @@ import { WorkspaceSync } from "@/screens/workspace/sync";
 import { useWorkspaceNewTabKeyboardAction } from "@/screens/workspace/tabs";
 import { useWorkspaceScreenState } from "@/screens/workspace/use-workspace-screen-state";
 import { WorkspaceActions } from "@/workspace/actions";
-import {
-  useWorkspaceRef,
-  WorkspaceProvider,
-  WorkspaceScreenModelProvider,
-} from "@/workspace/context";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceScreenModel } from "@/workspace/screen-model";
 
 export interface WorkspaceScreenProps {
+  /** The deck slot this screen is mounted in. It outlives the workspace when a slot is rebound. */
+  slotKey: string;
   workspace: WorkspaceRef;
   model: WorkspaceScreenModel;
   isFocused: boolean;
 }
 
 export const WorkspaceScreen = memo(function WorkspaceScreen({
+  slotKey,
   workspace,
   model,
   isFocused,
@@ -41,14 +40,13 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
   return (
     <WorkspaceProvider workspace={workspace}>
       <WorkspaceScreenModelProvider model={model}>
-        <WorkspaceScreenContent isFocused={isFocused} />
+        <WorkspaceScreenContent slotKey={slotKey} isFocused={isFocused} />
       </WorkspaceScreenModelProvider>
     </WorkspaceProvider>
   );
 });
 
-function WorkspaceScreenContent({ isFocused }: { isFocused: boolean }) {
-  const { key: workspaceKey } = useWorkspaceRef();
+function WorkspaceScreenContent({ slotKey, isFocused }: { slotKey: string; isFocused: boolean }) {
   const screen = useWorkspaceScreenState(isFocused);
   const { gate, focusedPane, layoutTabs, headerFields } = screen;
   const markdownPaths = useWorkspaceMarkdownPathOpener({
@@ -71,6 +69,7 @@ function WorkspaceScreenContent({ isFocused }: { isFocused: boolean }) {
       />
       <WorkspaceGate gate={gate} isFocused={isFocused} switchDestination={screen.switchDestination}>
         <WorkspaceShell
+          slotKey={slotKey}
           screen={screen}
           isFocused={isFocused}
           onOpenMarkdownFile={markdownPaths.openPath}
@@ -78,7 +77,6 @@ function WorkspaceScreenContent({ isFocused }: { isFocused: boolean }) {
       </WorkspaceGate>
       {/* Last, so its effects run after the effects of everything it syncs for. */}
       <WorkspaceSync
-        key={workspaceKey}
         isFocused={isFocused}
         isPaneFocused={gate.isPaneRouteFocused}
         isContentMounted={gate.isContentMounted}
@@ -86,7 +84,6 @@ function WorkspaceScreenContent({ isFocused }: { isFocused: boolean }) {
         layoutTabs={layoutTabs}
         focusedPane={focusedPane}
         terminals={screen.terminals}
-        isTerminalCreateActive={screen.isTerminalCreateActive}
         agentVisibility={screen.agentVisibility}
         agentsHydrated={screen.agentsHydrated}
         branchName={headerFields.currentBranchName}

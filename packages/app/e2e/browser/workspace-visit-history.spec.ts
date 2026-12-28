@@ -36,6 +36,7 @@ import {
   seedProjectForWorkspaceSetup,
   waitForWorkspaceSetupProgress,
 } from "../support/helpers/workspace-setup";
+import { pressNewTabShortcut } from "../support/helpers/launcher";
 import {
   dragTabIntoExplorer,
   ensureExplorerSidebar,
@@ -386,6 +387,25 @@ test("replays tabs, workspaces and plugin screens in both directions", async ({ 
     await expectSelected(beta);
     await page.keyboard.press("Alt+[");
     await expectSelected(alpha);
+
+    await test.step("restore distinct New tabs alongside agent tabs", async () => {
+      const newTabs = page
+        .locator('[data-testid^="workspace-tab-tab_"]')
+        .filter({ hasText: "New tab", visible: true });
+      const initialCount = await newTabs.count();
+      await pressNewTabShortcut(page);
+      await expect(newTabs).toHaveCount(initialCount + 1);
+      await pressNewTabShortcut(page);
+      await expect(newTabs).toHaveCount(initialCount + 2);
+      await selectTab(beta);
+      await expectSelected(beta);
+      await page.keyboard.press("Alt+[");
+      await expect(newTabs.nth(initialCount + 1)).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Alt+[");
+      await expect(newTabs.nth(initialCount)).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Alt+[");
+      await expectSelected(alpha);
+    });
 
     await test.step("restore full-page plugin screens and their parameters", async () => {
       const openSettings = async () => {

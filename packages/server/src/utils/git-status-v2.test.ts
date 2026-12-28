@@ -24,6 +24,7 @@ describe("parseGitStatusPorcelainV2", () => {
       upstreamAheadBehind: { ahead: 2, behind: 1 },
       isDirty: true,
       hasUntracked: false,
+      conflictedCount: 0,
     });
 
     expect(
@@ -56,6 +57,7 @@ describe("parseGitStatusPorcelainV2", () => {
       upstreamAheadBehind: null,
       isDirty: false,
       hasUntracked: false,
+      conflictedCount: 0,
     });
 
     expect(
@@ -91,5 +93,20 @@ describe("parseGitStatusPorcelainV2", () => {
     });
 
     expect(parseGitStatusPorcelainV2("not porcelain output\n")).toBeNull();
+  });
+
+  it("counts unmerged files apart from ordinary edits", () => {
+    expect(
+      parseGitStatusPorcelainV2(
+        [
+          "# branch.oid 0123456789abcdef0123456789abcdef01234567",
+          "# branch.head feature",
+          "u UU N... 100644 100644 100644 100644 abc def 123 src/both-modified.ts",
+          "u DU N... 100644 000000 100644 100644 abc def 123 src/deleted-by-us.ts",
+          "1 .M N... 100644 100644 100644 abc def src/edited.ts",
+          "? untracked.txt",
+        ].join("\n"),
+      ),
+    ).toMatchObject({ conflictedCount: 2, isDirty: true, hasUntracked: true });
   });
 });

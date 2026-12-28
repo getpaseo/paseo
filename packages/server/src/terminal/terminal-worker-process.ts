@@ -526,7 +526,6 @@ function runWorker(argv: string[]): void {
       return {
         terminal: toTerminalInfo(session),
         state: terminalMetadata(session),
-        activityToken: manager.getTerminalActivityToken(session.id),
         replayPreamble: session.getReplayPreamble(),
       };
     });

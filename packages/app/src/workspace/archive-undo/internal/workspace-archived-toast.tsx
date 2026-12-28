@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { ActionUndoToast } from "@/components/ui/action-undo-toast";
+import { ActionToast } from "@/components/ui/action-toast";
 
 export function WorkspaceArchivedToast({
   count = 1,
@@ -18,12 +18,12 @@ export function WorkspaceArchivedToast({
       : t("sidebar.workspace.toasts.archivedCount", { count }));
 
   return (
-    <ActionUndoToast
+    <ActionToast
       message={message}
-      undoLabel={t("sidebar.workspace.toasts.undoArchive")}
-      shortcutActionId="paseo/workspace.archive.undo"
-      undoTestID="workspace-archived-toast-undo"
-      onUndo={onUndo}
+      actionLabel={t("sidebar.workspace.toasts.undoArchive")}
+      shortcutActionId="paseo.workspace.archive.undo"
+      actionTestID="workspace-archived-toast-undo"
+      onAction={onUndo}
     />
   );
 }
