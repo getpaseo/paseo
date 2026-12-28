@@ -496,10 +496,12 @@ describe("interactive plugin code blocks", () => {
   });
 
   it("lays out and copies a finished reply as if it had never streamed", () => {
+    install(plugin("alpha", [formRenderer(), renderer("alpha")]));
     const reply = [
       "Before.",
       fence("one", "form"),
       "Between.",
+      fence("decline:alpha"),
       LONG_PARAGRAPH,
       LONG_PARAGRAPH,
       `- Item\n\n  ${fence("two", "form").replaceAll("\n", "\n  ")}\n- Next`,
@@ -535,6 +537,30 @@ describe("interactive plugin code blocks", () => {
 
     expect(field("first").value).toBe("Ada");
     expect(field("second").value).toBe("Grace");
+  });
+
+  it("leaves values in their own cards when a paragraph appears above a reply that streamed", async () => {
+    const cards = `${fence("first", "form")}\n\n${fence("second", "form")}`;
+    renderOnHost(cards, { streaming: true });
+    renderOnHost(cards);
+    await typeInto(field("first"), "Ada");
+    await typeInto(field("second"), "Grace");
+
+    // As long as the first card, so the second card's old place becomes the first card's.
+    const paragraph = "x".repeat(fence("first", "form").length);
+    renderOnHost(`${paragraph}\n\n${cards}`);
+
+    expect(field("first").value).toBe("Ada");
+    expect(field("second").value).toBe("Grace");
+  });
+
+  it("keeps the spaces that end an unfinished fence", () => {
+    install(plugin("alpha", [renderer("alpha")]));
+    const reply = "Intro.\n\n```chart\nvalue  ";
+    renderOnHost(reply, { streaming: true });
+    renderOnHost(reply);
+
+    expect(container.querySelector("output")?.textContent).toBe("value  ");
   });
 
   it("leaves values in their own cards when a paragraph appears above them in a quote", async () => {

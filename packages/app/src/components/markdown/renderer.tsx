@@ -55,6 +55,7 @@ import {
   createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
   PENDING_MARKDOWN_LINK,
+  unsplitMarkdown,
 } from "./streaming";
 import {
   finalizeImageFreeMarkdownSource,
@@ -231,31 +232,31 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
   const registry = useContext(CodeFenceRegistryContext);
   // A message that never streamed is one document. One that did keeps its fences where they are.
   if (props.streaming) splitRef.current ??= createStreamingMarkdownSplitter();
-  const { head, tail } = splitRef.current?.(props.text, {
-    registry,
-    streaming: props.streaming === true,
-  }) ?? { head: [{ start: 0, text: props.text, holdsFence: false }], tail: null };
+  const { head, tail } =
+    splitRef.current?.(props.text, {
+      fenceLanguages: registry.languages(),
+      streaming: props.streaming === true,
+    }) ?? unsplitMarkdown(props.text);
   // The first part stays mounted from the first streamed frame to the completed message, and a part
   // with a rendered fence from the fence's first frame, so completion and every boundary move
-  // re-render them instead of replacing them. That needs one list of children, keyed by where each
-  // part starts. Sealed head parts keep their text, so they do not render again.
+  // re-render them instead of replacing them. That needs one list of children. Sealed head
+  // parts keep their text, so they do not render again.
   const parts = head.map((part) => (
     <Part
-      key={part.start}
+      key={part.key}
       {...props}
-      // Blank lines after a fence would be drawn as an empty text view below it.
-      text={part.holdsFence ? part.text.trimEnd() : part.text}
+      text={part.text}
       streaming={false}
       holdsFence={part.holdsFence}
       imageOccurrence={imageOccurrence}
       ephemeralOccurrence={isEphemeral}
     />
   ));
-  if (tail?.start === 0) {
+  if (tail && head.length === 0) {
     // Without a head, the whole message is the first part.
     parts.push(
       <Part
-        key={0}
+        key={tail.key}
         {...props}
         holdsFence={tail.holdsFence}
         imageOccurrence={imageOccurrence}
@@ -269,8 +270,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
     if (stableTail.trim().length > 0) {
       parts.push(
         <Part
-          // Prose moves into the head block by block, under one tail view.
-          key={tail.holdsFence ? tail.start : "tail"}
+          key={tail.key}
           {...props}
           text={stableTail}
           revealedText={props.text}
