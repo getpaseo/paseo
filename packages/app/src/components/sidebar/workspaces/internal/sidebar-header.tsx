@@ -44,12 +44,14 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isWeb as platformIsWeb } from "@/constants/platform";
+import { useViewportWindowHold } from "@/components/viewport-window";
 import { useToast } from "@/contexts/toast-context";
 import { DragHandle } from "@/dnd";
 import { getDesktopHost } from "@/desktop/host";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import { useMountedOnceNeeded } from "@/hooks/use-mounted-once-needed";
 import { useRemoveProject } from "@/projects/use-remove-project";
 import { densityIconBox, densityIconProps } from "@/styles/density";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
@@ -278,13 +280,13 @@ function GroupHeaderWithMenu({
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const sidebarSurface = useSidebarSurface();
   const surfaceStyles = useSidebarSurfaceStyles();
-  const localDaemonServerId = useLocalDaemonServerId();
-  const projectPath = resolveProjectLocalPath(menu, localDaemonServerId);
-  const settingsTarget = menu.hosts[0] ?? null;
-  const { isRemoving, removeProject } = useRemoveProject({
+  const menuMounted = useMountedOnceNeeded(contextMenuOpen);
+  const { isRemoving, isRemovalInProgress, removeProject } = useRemoveProject({
     displayName: menu.projectName,
     hosts: menu.hosts,
   });
+  // The menu belongs to this header, and leaving mid-removal would cancel the removal.
+  useViewportWindowHold(contextMenuOpen || isRemovalInProgress);
 
   const { onPressIn: handlePressIn, consumeDidDrag } = useSidebarDragPressGuard(isDragging);
 
@@ -366,19 +368,19 @@ function GroupHeaderWithMenu({
       onOpenChange={handleContextMenuOpenChange}
     >
       {draggable ? <DragHandle variant="container">{headerTrigger}</DragHandle> : headerTrigger}
-      <ContextMenuContent
-        align="start"
-        width={220}
-        testID={`sidebar-project-context-menu-${menu.viewKey}`}
-      >
-        <ProjectMenuItems
-          projectViewKey={menu.viewKey}
-          settingsTarget={settingsTarget}
-          projectPath={projectPath}
-          onRemoveProject={removeProject}
-          removeProjectStatus={isRemoving ? "pending" : "idle"}
-        />
-      </ContextMenuContent>
+      {menuMounted ? (
+        <ContextMenuContent
+          align="start"
+          width={220}
+          testID={`sidebar-project-context-menu-${menu.viewKey}`}
+        >
+          <ProjectMenuItems
+            menu={menu}
+            onRemoveProject={removeProject}
+            removeProjectStatus={isRemoving ? "pending" : "idle"}
+          />
+        </ContextMenuContent>
+      ) : null}
     </ContextMenu>
   );
 }
@@ -605,21 +607,20 @@ function StatusBucketIcon({ bucket }: { bucket: StatusBucket }) {
 }
 
 function ProjectMenuItems({
-  projectViewKey,
-  settingsTarget,
-  projectPath,
+  menu,
   onRemoveProject,
   removeProjectStatus,
 }: {
-  projectViewKey: string;
-  settingsTarget: { serverId: string; projectId: string } | null;
-  projectPath: string;
+  menu: ProjectHeaderMenu;
   onRemoveProject: () => void;
   removeProjectStatus: "idle" | "pending" | "success";
 }) {
   const { t } = useTranslation();
   const toast = useToast();
   const localDaemonServerId = useLocalDaemonServerId();
+  const projectViewKey = menu.viewKey;
+  const projectPath = resolveProjectLocalPath(menu, localDaemonServerId);
+  const settingsTarget = menu.hosts[0] ?? null;
   const handleOpenProjectSettings = useCallback(() => {
     if (!settingsTarget) return;
     router.navigate(buildProjectSettingsRoute(settingsTarget.serverId, settingsTarget.projectId));

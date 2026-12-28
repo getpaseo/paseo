@@ -234,7 +234,7 @@ describe("daemon-manager commands", () => {
       }
     }
 
-    home(): string {
+    async home(): Promise<string> {
       return this.homePath;
     }
 
