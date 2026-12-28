@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, realpathSync } from "node:fs";
+import { chmodSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
@@ -235,5 +235,68 @@ describe("background daemon working directory", () => {
     const daemonCwd = await readFile(reportPath, "utf8");
     expect(daemonCwd).not.toBe(realpathSync.native(callerCwd));
     expect(daemonCwd).toBe(realpathSync.native(paseoHome));
+  });
+});
+
+describe("waiting for a started daemon to become ready", () => {
+  let paseoHome: string;
+
+  beforeEach(async () => {
+    paseoHome = await mkdtemp(join(tmpdir(), "paseo-daemon-ready-"));
+  });
+
+  afterEach(async () => {
+    await rm(paseoHome, { recursive: true, force: true });
+  });
+
+  // Publishes its lock without a listen address, as a supervisor does while its worker boots.
+  const bootingSupervisor = `
+    const { renameSync, writeFileSync } = require("node:fs");
+    const { join } = require("node:path");
+    const lockPath = join(process.env.PASEO_HOME, "paseo.pid");
+    writeFileSync(lockPath + ".tmp", JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: "test-host",
+      uid: process.getuid?.() ?? 0,
+      listen: null,
+    }));
+    renameSync(lockPath + ".tmp", lockPath);
+    setTimeout(() => {}, 60_000);
+  `;
+
+  // The lock is published from `onAcquired`, right after a poll that found the daemon still
+  // booting, so the measured time is one full wait between polls plus one read.
+  async function measureReadyDetectionMs(): Promise<number> {
+    let publishedAt = 0;
+    const { instance } = await startDaemonInstance({
+      home: paseoHome,
+      command: process.execPath,
+      args: ["-e", bootingSupervisor],
+      env: process.env,
+      mode: "managed",
+      timeoutMs: 30_000,
+      onAcquired: (booting) => {
+        writeFileSync(
+          join(paseoHome, "paseo.pid"),
+          JSON.stringify({ ...booting, listen: "127.0.0.1:6799" }),
+        );
+        publishedAt = performance.now();
+      },
+    });
+    const elapsed = performance.now() - publishedAt;
+    process.kill(instance.pid, "SIGKILL");
+    await rm(join(paseoHome, "paseo.pid"), { force: true });
+    return elapsed;
+  }
+
+  test("reports a daemon soon after it publishes its listen address", async () => {
+    const samples: number[] = [];
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      samples.push(await measureReadyDetectionMs());
+    }
+
+    // The fastest sample ignores a busy machine; no sample can beat the wait between polls.
+    expect(Math.min(...samples)).toBeLessThan(60);
   });
 });
