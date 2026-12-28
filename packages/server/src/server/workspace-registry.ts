@@ -5,6 +5,8 @@ import type { Logger } from "pino";
 import { z } from "zod";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
+import { readRegistryRecordsFile } from "./workspace-registry-storage.js";
+import { applyRecordPatch } from "./record-patch.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
   generateProjectId,
@@ -12,6 +14,7 @@ import {
   type PersistedWorkspaceKind,
 } from "./workspace-registry-model.js";
 import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
+import type { DaemonCaller } from "./authorization/index.js";
 
 const UntrustedWorkspaceSourceSchema = z.object({
   kind: z.literal("change_request"),
@@ -49,10 +52,10 @@ const PersistedProjectRecordSchema = z.object({
   archivedAt: z.string().nullable(),
 });
 
-const PersistedWorkspaceRecordSchema = z.object({
+export const PersistedWorkspaceRecordSchema = z.object({
   parentWorkspaceId: z.string().optional(),
   workspaceId: z.string(),
-  projectId: z.string(),
+  projectId: z.string().nullable(),
   cwd: z.string(),
   kind: z.enum(["local_checkout", "worktree", "directory"]),
   displayName: z.string(),
@@ -72,6 +75,7 @@ const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
+  head: z.string().optional(),
   // Exact checkout/worktree root backing cwd. This differs from cwd when the
   // selected project is a subdirectory inside a repository. Persist it so
   // archive and recovery do not need the directory to still exist in order to
@@ -86,7 +90,9 @@ const PersistedWorkspaceRecordSchema = z.object({
     .optional()
     .transform((value) => value ?? null),
   isPaseoOwnedWorktree: z.boolean().default(false),
+  isPaseoOwnedDirectory: z.boolean().default(false),
   mainRepoRoot: z.string().nullable().default(null),
+  worktreeManagerPluginId: z.string().min(1).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
@@ -118,14 +124,69 @@ export interface WorkspaceMutation {
   workspaceId: string;
   workspace: PersistedWorkspaceRecord | null;
   expectsInitialAgent?: boolean;
+  caller?: DaemonCaller;
 }
 
 export interface WorkspaceMutationContext {
   expectsInitialAgent?: boolean;
+  publish?: boolean;
+  deferToken?: symbol;
 }
 
 export interface WorkspaceArchiveContext {
   autoArchivedChangeRequestUrl?: string;
+  head?: string;
+  caller?: DaemonCaller;
+}
+
+/** What an archive listing shows and searches, read without the rest of the record. */
+export type ArchivedWorkspaceRecord = Pick<
+  PersistedWorkspaceRecord,
+  "workspaceId" | "projectId" | "displayName" | "title" | "branch" | "background"
+> & { archivedAt: string };
+
+export interface ArchivedWorkspaceQuery {
+  /** Omit to include both kinds. */
+  background?: boolean;
+  /** Only this workspace, if it meets the other conditions. */
+  workspaceId?: string;
+  /** Only workspaces that come after this one. */
+  before?: { archivedAt: string; workspaceId: string };
+  limit: number;
+}
+
+/** The records a label change can touch. */
+export interface WorkspaceLabelRecords {
+  get(workspaceId: string): PersistedWorkspaceRecord | undefined;
+  /** Every record that carries a label, archived ones included. */
+  labeled(): readonly PersistedWorkspaceRecord[];
+}
+
+/** All a label change may alter. The registry builds the record from the one it holds. */
+export interface WorkspaceLabelUpdate {
+  workspaceId: string;
+  /** Undefined removes every label. */
+  labels: PersistedWorkspaceRecord["labels"];
+  updatedAt: string;
+}
+
+/** A label change: the records it rewrites and the catalog steps that surround the write. */
+export interface WorkspaceLabelCommit<TResult> {
+  stage: (records: WorkspaceLabelRecords) => {
+    updates: readonly WorkspaceLabelUpdate[];
+    result: TResult;
+    forcePersist: boolean;
+  };
+  beforeWorkspaceWrite: () => Promise<void>;
+  afterWorkspaceWrite: () => Promise<void>;
+  afterCommit: () => void;
+  publish?: boolean;
+}
+
+/** A registry that can commit a label change across workspaces as one step. */
+export interface WorkspaceLabelRegistry {
+  blockAllMutationsUntilRestart(): void;
+  commitWorkspaceLabelMutation<TResult>(input: WorkspaceLabelCommit<TResult>): Promise<TResult>;
 }
 
 export interface ProjectMutation {
@@ -157,17 +218,82 @@ export interface ProjectRegistry {
   subscribeToMutations?(listener: (mutation: ProjectMutation) => void | Promise<void>): () => void;
 }
 
+/**
+ * Oldest first. Workspaces created at the same instant are ordered by ID, and one with no readable
+ * creation time comes after every dated one.
+ */
+export function compareWorkspaceAge(
+  left: Pick<PersistedWorkspaceRecord, "createdAt" | "workspaceId">,
+  right: Pick<PersistedWorkspaceRecord, "createdAt" | "workspaceId">,
+): number {
+  const leftTime = createdTime(left.createdAt);
+  const rightTime = createdTime(right.createdAt);
+  if (leftTime !== rightTime) return leftTime < rightTime ? -1 : 1;
+  return left.workspaceId.localeCompare(right.workspaceId);
+}
+
+function createdTime(createdAt: string): number {
+  const time = Date.parse(createdAt);
+  return Number.isNaN(time) ? Infinity : time;
+}
+
 export interface WorkspaceRegistry {
   initialize(): Promise<void>;
-  existsOnDisk(): Promise<boolean>;
+  /** Whether this home has stored workspaces before. Loads and imports nothing. */
+  hasPersistedState(): Promise<boolean>;
+  /** Every record. Reads the whole history, so prefer a narrower query where one fits. */
   listAll(): Promise<PersistedWorkspaceRecord[]>;
   listActive(): Promise<PersistedWorkspaceRecord[]>;
+  countAll(): Promise<number>;
+  /** Archived records, latest archive first, then by workspace ID. */
+  listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]>;
+  /**
+   * Records whose `cwd` or `worktreeRoot` spells the same path as one of `directories`. Symlinks
+   * are not resolved, so pass the resolved spelling too.
+   */
+  listByDirectories(directories: readonly string[]): Promise<PersistedWorkspaceRecord[]>;
+  /**
+   * Every record that may be at one of `directories`: also through a link, or differing in case.
+   * The caller compares the paths. `oldestPerPlace` keeps only the oldest of the records sharing a
+   * `cwd` and `worktreeRoot`, which is enough to find the owner of a path.
+   */
+  listNearDirectories(
+    directories: readonly string[],
+    options?: { oldestPerPlace?: boolean },
+  ): Promise<PersistedWorkspaceRecord[]>;
+  /** Records from a change request whose automation is still blocked. */
+  listUntrusted(): Promise<PersistedWorkspaceRecord[]>;
   get(workspaceId: string): Promise<PersistedWorkspaceRecord | null>;
+  peekSync?(workspaceId: string): PersistedWorkspaceRecord | null | undefined;
+  /**
+   * `listNearDirectories` with `oldestPerPlace`, for synchronous scope checks. Undefined before the
+   * registry loads.
+   */
+  peekNearDirectories(directories: readonly string[]): PersistedWorkspaceRecord[] | undefined;
   update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
   ): Promise<PersistedWorkspaceRecord | null>;
   upsert(record: PersistedWorkspaceRecord, context?: WorkspaceMutationContext): Promise<void>;
+  /**
+   * Hold `workspace_update` broadcasts for an already-active workspace until `publishUpsert`
+   * releases `token`, without hiding the workspace from `WorkspaceDirectory` reads.
+   */
+  deferBroadcast?(workspaceId: string, token: symbol): void;
+  /** Broadcast a previously persisted workspace upsert after dependent state finishes restoring. */
+  publishUpsert?(
+    record: PersistedWorkspaceRecord,
+    context?: Omit<WorkspaceMutationContext, "publish">,
+  ): Promise<void>;
+  /** True while an unarchive persisted the workspace record with `publish: false` and has not published yet. */
+  isPublicationDeferred?(workspaceId: string): boolean;
+  /** True while `workspace_update` broadcasts are held (either deferred publication or deferred broadcast). */
+  isBroadcastDeferred?(workspaceId: string): boolean;
+  /**
+   * Resolves once any in-flight deferred or settling publication for `workspaceId` completes.
+   * Returns true if this call waited on an active publication barrier.
+   */
+  waitForDeferredPublication?(workspaceId: string): Promise<boolean>;
   archive(
     workspaceId: string,
     archivedAt: string,
@@ -178,21 +304,20 @@ export interface WorkspaceRegistry {
   subscribeToMutations?(
     listener: (mutation: WorkspaceMutation) => void | Promise<void>,
   ): () => void;
+  /** Runs while a deferred workspace unarchive is still hidden so sessions can flush dependent agent updates first. */
+  subscribeBeforePublish?(listener: (workspaceId: string) => void | Promise<void>): () => void;
 }
 
-type RegistryRecord = PersistedProjectRecord | PersistedWorkspaceRecord;
-
-class FileBackedRegistry<TRecord extends RegistryRecord> {
-  private readonly filePath: string;
+class FileBackedRegistry<TRecord extends PersistedProjectRecord> {
+  protected readonly filePath: string;
   protected readonly logger: Logger;
   private readonly schema: z.ZodType<TRecord, unknown>;
   private readonly getId: (record: TRecord) => string;
-  private readonly activeIds = new Set<string>();
   private loaded = false;
+  private loading: Promise<void> | null = null;
   private readonly cache = new Map<string, TRecord>();
   private mutationQueue: Promise<void> = Promise.resolve();
-  private mutationsBlockedUntilRestart = false;
-  private readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
+  protected readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
 
   constructor(options: {
     filePath: string;
@@ -228,11 +353,6 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   async listAll(): Promise<TRecord[]> {
     await this.load();
     return Array.from(this.cache.values());
-  }
-
-  async listActive(): Promise<TRecord[]> {
-    await this.load();
-    return Array.from(this.activeIds, (id) => this.cache.get(id)!);
   }
 
   async get(id: string): Promise<TRecord | null> {
@@ -285,44 +405,26 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     if (this.loaded) {
       return;
     }
-
-    this.cache.clear();
-    try {
-      const raw = await fs.readFile(this.filePath, "utf8");
-      const parsed = z.array(this.schema).parse(JSON.parse(raw));
-      for (const record of parsed) {
-        this.cache.set(this.getId(record), record);
-      }
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT") {
-        this.logger.error({ err: error, filePath: this.filePath }, "Failed to load registry file");
-      }
-    }
-    this.rebuildActiveIndex();
-    this.loaded = true;
+    // A failed load is retried by the next caller.
+    this.loading ??= this.loadFromDisk().finally(() => {
+      this.loading = null;
+    });
+    await this.loading;
   }
 
-  protected async mutateMany(
-    updater: (records: ReadonlyMap<string, TRecord>) => readonly TRecord[],
-  ): Promise<TRecord[]> {
-    return this.mutateCache((records) => {
-      const changed = updater(records);
-      if (changed.length === 0) return [];
-      const parsed = changed.map((record) => this.schema.parse(record));
-      for (const record of parsed) records.set(this.getId(record), record);
-      return parsed;
-    });
+  private async loadFromDisk(): Promise<void> {
+    // A missing file loads empty. Any other failure throws instead, because the next write would
+    // replace what is on disk.
+    const stored = await readRegistryRecordsFile(this.filePath, this.schema);
+    this.cache.clear();
+    for (const record of stored.found ? stored.records : []) {
+      this.cache.set(this.getId(record), record);
+    }
+    this.loaded = true;
   }
 
   protected async mutateCache<TResult>(
     updater: (records: Map<string, TRecord>) => TResult,
-    hooks?: {
-      forcePersist?: (result: TResult) => boolean;
-      beforeWrite?: (records: readonly TRecord[]) => Promise<void>;
-      afterWrite?: () => Promise<void>;
-      afterCommit?: () => void;
-    },
   ): Promise<TResult> {
     const previous = this.mutationQueue;
     let release!: () => void;
@@ -332,36 +434,16 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     await previous;
     try {
       await this.load();
-      if (this.mutationsBlockedUntilRestart) {
-        throw new Error("Workspace registry mutations are blocked until daemon restart");
-      }
       const staged = new Map(this.cache);
       const result = updater(staged);
-      const recordsChanged = !mapsEqual(this.cache, staged);
-      if (!recordsChanged && !hooks?.forcePersist?.(result)) return result;
-      const records = Array.from(staged.values());
-      await hooks?.beforeWrite?.(records);
-      if (recordsChanged) await this.writeRecords(this.filePath, records);
-      await hooks?.afterWrite?.();
-      if (recordsChanged) {
-        this.cache.clear();
-        for (const [id, record] of staged) this.cache.set(id, record);
-      }
-      this.rebuildActiveIndex();
-      hooks?.afterCommit?.();
+      if (mapsEqual(this.cache, staged)) return result;
+      await this.writeRecords(this.filePath, Array.from(staged.values()));
+      this.cache.clear();
+      for (const [id, record] of staged) this.cache.set(id, record);
       return result;
     } finally {
       release();
     }
-  }
-
-  private rebuildActiveIndex(): void {
-    this.activeIds.clear();
-    for (const [id, record] of this.cache) if (!record.archivedAt) this.activeIds.add(id);
-  }
-
-  protected freezeMutationsUntilRestart(): void {
-    this.mutationsBlockedUntilRestart = true;
   }
 }
 
@@ -514,149 +596,6 @@ export class FileBackedProjectRegistry
   }
 }
 
-export class FileBackedWorkspaceRegistry
-  extends FileBackedRegistry<PersistedWorkspaceRecord>
-  implements WorkspaceRegistry
-{
-  private readonly mutationListeners = new Set<
-    (mutation: WorkspaceMutation) => void | Promise<void>
-  >();
-
-  constructor(
-    filePath: string,
-    logger: Logger,
-    options?: {
-      writeRecords?: (
-        filePath: string,
-        records: readonly PersistedWorkspaceRecord[],
-      ) => Promise<void>;
-    },
-  ) {
-    super({
-      filePath,
-      logger,
-      schema: PersistedWorkspaceRecordSchema,
-      getId: (record) => record.workspaceId,
-      component: "workspaces",
-      writeRecords: options?.writeRecords,
-    });
-  }
-
-  subscribeToMutations(
-    listener: (mutation: WorkspaceMutation) => void | Promise<void>,
-  ): () => void {
-    this.mutationListeners.add(listener);
-    return () => this.mutationListeners.delete(listener);
-  }
-
-  override async update(
-    workspaceId: string,
-    updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
-  ): Promise<PersistedWorkspaceRecord | null> {
-    const workspace = await super.update(workspaceId, updater);
-    if (workspace) {
-      await this.notifyMutation({ kind: "upsert", workspaceId, workspace });
-    }
-    return workspace;
-  }
-
-  override async upsert(
-    record: PersistedWorkspaceRecord,
-    context?: WorkspaceMutationContext,
-  ): Promise<void> {
-    await super.upsert(record);
-    await this.notifyMutation({
-      kind: "upsert",
-      workspaceId: record.workspaceId,
-      workspace: record,
-      ...(context?.expectsInitialAgent ? { expectsInitialAgent: true } : {}),
-    });
-  }
-
-  async archive(
-    workspaceId: string,
-    archivedAt: string,
-    context?: WorkspaceArchiveContext,
-  ): Promise<boolean> {
-    const [workspace] = await this.mutateMany((records) => {
-      const existing = records.get(workspaceId);
-      if (!existing || existing.archivedAt) return [];
-      return [
-        {
-          ...existing,
-          updatedAt: archivedAt,
-          archivedAt,
-          ...(context?.autoArchivedChangeRequestUrl
-            ? { autoArchivedChangeRequestUrl: context.autoArchivedChangeRequestUrl }
-            : {}),
-        },
-      ];
-    });
-    if (!workspace) return false;
-    await this.notifyMutation({ kind: "archive", workspaceId, workspace });
-    return true;
-  }
-
-  override async remove(workspaceId: string): Promise<void> {
-    const workspace = await this.removeIfPresent(workspaceId);
-    if (!workspace) return;
-    await this.notifyMutation({ kind: "remove", workspaceId, workspace });
-  }
-
-  async commitWorkspaceLabelMutation<TResult>(input: {
-    stage: (records: ReadonlyMap<string, PersistedWorkspaceRecord>) => {
-      updates: readonly PersistedWorkspaceRecord[];
-      result: TResult;
-      forcePersist: boolean;
-    };
-    beforeWorkspaceWrite: (records: readonly PersistedWorkspaceRecord[]) => Promise<void>;
-    afterWorkspaceWrite: () => Promise<void>;
-    afterCommit: () => void;
-    publish?: boolean;
-  }): Promise<TResult> {
-    let changed: PersistedWorkspaceRecord[] = [];
-    const committed = await this.mutateCache(
-      (records) => {
-        const staged = input.stage(records);
-        changed = staged.updates.map((record) => PersistedWorkspaceRecordSchema.parse(record));
-        for (const record of changed) records.set(record.workspaceId, record);
-        return { result: staged.result, forcePersist: staged.forcePersist };
-      },
-      {
-        forcePersist: (output) => output.forcePersist,
-        beforeWrite: input.beforeWorkspaceWrite,
-        afterWrite: input.afterWorkspaceWrite,
-        afterCommit: input.afterCommit,
-      },
-    );
-    if (input.publish !== false) {
-      await Promise.all(
-        changed.map((workspace) =>
-          this.notifyMutation({ kind: "upsert", workspaceId: workspace.workspaceId, workspace }),
-        ),
-      );
-    }
-    return committed.result;
-  }
-
-  blockAllMutationsUntilRestart(): void {
-    this.freezeMutationsUntilRestart();
-  }
-
-  private async notifyMutation(mutation: WorkspaceMutation): Promise<void> {
-    await Promise.all(
-      [...this.mutationListeners].map(async (listener) => {
-        try {
-          await listener(mutation);
-        } catch (error) {
-          // Publication happens after the registry commit and cannot make durable state fail.
-          this.logger.error({ err: error, mutation }, "Workspace mutation listener failed");
-        }
-      }),
-    );
-  }
-}
-
 export function createPersistedProjectRecord(input: {
   projectId: string;
   rootPath: string;
@@ -685,7 +624,7 @@ export function resolveProjectDisplayName(record: PersistedProjectRecord): strin
 export function createPersistedWorkspaceRecord(input: {
   parentWorkspaceId?: string;
   workspaceId: string;
-  projectId: string;
+  projectId: string | null;
   cwd: string;
   kind: PersistedWorkspaceKind;
   displayName: string;
@@ -694,7 +633,9 @@ export function createPersistedWorkspaceRecord(input: {
   worktreeRoot?: string | null;
   baseBranch?: string | null;
   isPaseoOwnedWorktree?: boolean;
+  isPaseoOwnedDirectory?: boolean;
   mainRepoRoot?: string | null;
+  worktreeManagerPluginId?: string | null;
   createdAt: string;
   updatedAt: string;
   archivedAt?: string | null;
@@ -705,7 +646,7 @@ export function createPersistedWorkspaceRecord(input: {
   untrustedSource?: UntrustedWorkspaceSource;
   background?: boolean;
 }): PersistedWorkspaceRecord {
-  const { background, ...rest } = input;
+  const { background, worktreeManagerPluginId, ...rest } = input;
   return PersistedWorkspaceRecordSchema.parse({
     ...rest,
     background: background ?? false,
@@ -714,10 +655,15 @@ export function createPersistedWorkspaceRecord(input: {
     worktreeRoot: input.worktreeRoot ?? null,
     baseBranch: input.baseBranch ?? null,
     isPaseoOwnedWorktree: input.isPaseoOwnedWorktree ?? false,
+    isPaseoOwnedDirectory: input.isPaseoOwnedDirectory ?? false,
     mainRepoRoot: input.mainRepoRoot ?? null,
+    ...(worktreeManagerPluginId ? { worktreeManagerPluginId } : {}),
     archivedAt: input.archivedAt ?? null,
     autoArchivedChangeRequestUrl: input.autoArchivedChangeRequestUrl ?? null,
     pinnedAt: input.pinnedAt ?? null,
+    ...(input.metadata !== undefined
+      ? { metadata: applyRecordPatch<JsonValue>({}, input.metadata) }
+      : {}),
   });
 }
 
@@ -731,6 +677,8 @@ export function resolveWorkspaceName(input: {
   return input.title ?? input.derivedDisplayName;
 }
 
-export function resolveWorkspaceDisplayName(record: PersistedWorkspaceRecord): string {
+export function resolveWorkspaceDisplayName(
+  record: Pick<PersistedWorkspaceRecord, "title" | "displayName">,
+): string {
   return resolveWorkspaceName({ title: record.title, derivedDisplayName: record.displayName });
 }

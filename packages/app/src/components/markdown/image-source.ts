@@ -1,4 +1,9 @@
-import { localFileSourceToPath } from "@/attachments/utils";
+import {
+  isUncPathWithinRoot,
+  parseUncPath,
+  stripLocalImageQueryAndFragment,
+} from "@getpaseo/protocol/path-utils";
+import { normalizeLocalImagePath } from "@/utils/assistant-image-source";
 import { isAbsolutePath } from "@/utils/path";
 
 function trimTrailingSeparators(value: string): string {
@@ -126,9 +131,10 @@ export function resolveMarkdownPreviewImageSource(input: {
     return source;
   }
 
-  const pathSource = source.replace(/[?#].*$/, "");
-  const path = localFileSourceToPath(
-    pathSource.startsWith("file://") ? pathSource : decodeRelativeSource(pathSource),
+  const pathSource = stripLocalImageQueryAndFragment(source);
+  const path = normalizeLocalImagePath(
+    /^file:/i.test(pathSource) ? pathSource : decodeRelativeSource(pathSource),
+    { workspaceRoot: input.workspaceRoot },
   );
   if (!path) {
     return null;
@@ -146,5 +152,13 @@ export function resolveMarkdownPreviewImageSource(input: {
     return path;
   }
 
-  return joinAbsolute(directory, path);
+  const joined = joinAbsolute(directory, path);
+  if (!joined) {
+    return null;
+  }
+  const joinedUnc = parseUncPath(joined);
+  if (joinedUnc && !isUncPathWithinRoot(joinedUnc, input.workspaceRoot)) {
+    return null;
+  }
+  return joined;
 }

@@ -11,13 +11,7 @@ import {
 } from "@/git/forges/gitlab";
 import { i18n } from "@/i18n/i18next";
 import { IDENTITY_COLOR_NAMES, identityColor } from "@/styles/identity-colors";
-import {
-  deriveAvatarColor,
-  formatAge,
-  getActivityVerbKey,
-  getStateLabelKey,
-  mapPrPaneData,
-} from "./data";
+import { deriveAvatarColor, formatAge, getActivityVerbKey, mapPrPaneData } from "./data";
 
 type CheckoutPrStatus = NonNullable<CheckoutPrStatusResponse["payload"]["status"]>;
 type PullRequestTimeline = PullRequestTimelineResponse["payload"];
@@ -112,6 +106,18 @@ describe("mapPrPaneData", () => {
     expect(mapPrPaneData(status({ isDraft: false, state: "open" }), baseTimeline)?.state).toBe(
       "open",
     );
+  });
+
+  it("names the branch an open pull request conflicts with", () => {
+    const conflicted = { mergeable: "CONFLICTING", baseRefName: "release" } as const;
+
+    expect(mapPrPaneData(status(conflicted), baseTimeline)?.conflictsWith).toBe("release");
+    expect(
+      mapPrPaneData(status({ ...conflicted, mergeable: "MERGEABLE" }), baseTimeline)?.conflictsWith,
+    ).toBeNull();
+    expect(
+      mapPrPaneData(status({ ...conflicted, state: "closed" }), baseTimeline)?.conflictsWith,
+    ).toBeNull();
   });
 
   it("keeps checks with null URLs by linking them to the pull request", () => {
@@ -787,18 +793,6 @@ beforeAll(async () => {
 
 const english = i18n.getFixedT("en");
 const french = i18n.getFixedT("fr");
-
-describe("getStateLabelKey", () => {
-  it.each([
-    ["open", "Open", "Ouverte"],
-    ["draft", "Draft", "Brouillon"],
-    ["merged", "Merged", "Fusionnée"],
-    ["closed", "Closed", "Fermée"],
-  ] as const)("labels %s as %s, and %s in French", (state, englishLabel, frenchLabel) => {
-    expect(english(getStateLabelKey(state))).toBe(englishLabel);
-    expect(french(getStateLabelKey(state))).toBe(frenchLabel);
-  });
-});
 
 describe("getActivityVerbKey", () => {
   it.each([

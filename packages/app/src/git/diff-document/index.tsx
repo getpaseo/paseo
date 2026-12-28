@@ -5,7 +5,14 @@ import { createDiffPalette, retainDiffPalette } from "./palette";
 import { DiffSurface } from "./surface";
 import type { DiffDocumentProps, DiffHeaderTypography, DiffPalette } from "./types";
 
-export type { DiffDocumentProps, WorkingDiffMode } from "./types";
+export type {
+  DiffDocumentProps,
+  DiffScrollState,
+  WorkingDiffMode,
+  WorkingDiffWorkspaceFileDragScope,
+} from "./types";
+export { diffFocusRequestKey } from "./use-focus-request";
+export { useDiffScrollStateRef } from "./scroll-state";
 
 type ThemedDiffDocumentProps = DiffDocumentProps & {
   palette: DiffPalette;

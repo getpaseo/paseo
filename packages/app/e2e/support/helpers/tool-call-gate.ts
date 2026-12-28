@@ -1,18 +1,15 @@
 import type { Page } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { decodeWsTextFrame, parseWsJsonFrame } from "./ws-frames";
 
 type WebSocketMessage = string | Buffer;
 
 function parseSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    const envelope = JSON.parse(raw) as { type?: unknown; message?: unknown };
-    return envelope.type === "session" && envelope.message && typeof envelope.message === "object"
-      ? (envelope.message as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: unknown }>(message);
+  if (!envelope) return null;
+  return envelope.type === "session" && envelope.message && typeof envelope.message === "object"
+    ? (envelope.message as Record<string, unknown>)
+    : null;
 }
 
 function getToolCallStatus(
@@ -38,7 +35,10 @@ function getToolCallStatus(
 }
 
 function replaceToolCallStatus(message: WebSocketMessage, status: string): string {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
+  const raw = decodeWsTextFrame(message);
+  if (raw === null) {
+    throw new Error("Expected a text tool-call session message");
+  }
   const envelope = JSON.parse(raw) as {
     message?: { payload?: { event?: { item?: { status?: string } } } };
   };

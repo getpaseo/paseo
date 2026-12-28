@@ -5,29 +5,34 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Text, View } from "react-native";
+import {
+  Pressable,
+  Text,
+  View,
+  type GestureResponderEvent,
+  type PressableStateCallbackType,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  Check,
-  Copy,
-  ExternalLink,
-  FileDiff,
-  Folder,
-  GitBranch,
-  Server,
-} from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import FileDiff from "lucide-react-native/icons/file-diff";
+import Folder from "lucide-react-native/icons/folder";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import Server from "lucide-react-native/icons/server";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { ForgeBrandIcon } from "@/git/forge-icon";
 import type { Theme } from "@/styles/theme";
 import { DiffStat } from "@/components/diff-stat";
-import { Pressable } from "react-native";
-import type { GestureResponderEvent } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { PrHint } from "@/git/use-pr-status-query";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
-import { PrBadge } from "@/components/sidebar-workspace-list";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { useHosts } from "@/runtime/host-runtime";
@@ -349,7 +354,83 @@ function checksSummaryPressableStyle({ hovered = false }: { pressed: boolean; ho
   return [styles.checksSummaryRow, hovered && styles.listRowHovered];
 }
 
+function PrBadge({ hint, style }: { hint: PrHint; style?: StyleProp<ViewStyle> }) {
+  const { t } = useTranslation();
+  const [isHovered, setIsHovered] = useState(false);
+
+  const handlePressIn = useCallback((event: GestureResponderEvent) => {
+    event.stopPropagation();
+  }, []);
+
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation();
+      void openExternalUrl(hint.url);
+    },
+    [hint.url],
+  );
+
+  const handleHoverIn = useCallback(() => setIsHovered(true), []);
+  const handleHoverOut = useCallback(() => setIsHovered(false), []);
+
+  const pressableStyle = useCallback(
+    ({ pressed }: PressableStateCallbackType) => [
+      styles.prBadge,
+      style,
+      pressed && styles.prBadgePressed,
+    ],
+    [style],
+  );
+
+  const textStyle = isHovered
+    ? [styles.prBadgeText, styles.prBadgeTextHovered]
+    : styles.prBadgeText;
+  const presentation = getForgePresentation(normalizeForge(hint.forge));
+
+  return (
+    <PressHighlight
+      accessibilityRole="link"
+      accessibilityLabel={t("workspace.git.pr.accessibility.pullRequest", {
+        number: hint.number,
+        context: presentation.changeRequestContext,
+      })}
+      hitSlop={4}
+      onPressIn={handlePressIn}
+      onPress={handlePress}
+      onHoverIn={handleHoverIn}
+      onHoverOut={handleHoverOut}
+      style={pressableStyle}
+    >
+      {isHovered ? (
+        <ThemedExternalLink size={12} uniProps={foregroundColorMapping} />
+      ) : (
+        <PullRequestStateIcon state={hint.state} size={12} />
+      )}
+      <Text style={textStyle} numberOfLines={1}>
+        {hint.number}
+      </Text>
+    </PressHighlight>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
+  prBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
+  prBadgePressed: {
+    opacity: 0.82,
+  },
+  prBadgeText: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.normal,
+    lineHeight: 14,
+    color: theme.colors.foregroundMuted,
+  },
+  prBadgeTextHovered: {
+    color: theme.colors.foreground,
+  },
   card: {
     backgroundColor: theme.colors.surface1,
     borderWidth: 1,

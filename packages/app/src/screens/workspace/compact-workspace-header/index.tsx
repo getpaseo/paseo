@@ -1,95 +1,113 @@
-import { Fragment, useMemo, type ReactNode } from "react";
-import { useTranslation } from "react-i18next";
-import { CompactHeader } from "@/components/headers/compact-header";
+import { useMemo, type ReactNode } from "react";
+import { CenterVerticalBarSlot, CompactHeader } from "@/components/headers/compact-header";
 import {
-  EXPLORER_TOGGLE_KEYS,
-  WorkspaceExplorerToggle,
-} from "@/screens/workspace/workspace-explorer-toggle";
-import { WorkspaceHeaderProjectRow } from "@/screens/workspace/workspace-header-project-row";
-import {
-  useWindowLayout,
-  resolveWorkspaceActionPlacement,
-  resolveWorkspaceBarActions,
-  WindowLayoutActions,
+  useVerticalBarUse,
+  type VerticalBarGroupSpec,
+  type VerticalBarTriggerItem,
 } from "@/window-layout";
-import { IconButtonChromeProvider } from "@/components/ui/icon-button-chrome";
 
-export { MobileWorkspaceTabSwitcher } from "./tab-switcher";
+export { MobileWorkspaceTabSwitcher, MobileWorkspaceTabSwitcherTrigger } from "./tab-switcher";
 
-interface CompactWorkspaceHeaderProps {
-  serverId: string;
-  isLoading: boolean;
-  title: string;
-  subtitle: string;
-  isSubtitleDistinct: boolean;
-  onToggleExplorer: () => void;
-  explorerToggleLabel: string;
-  explorerToggleAccessibilityState: { expanded: boolean };
-  tabSwitcher: ReactNode;
-  /** Workspace overflow menu. */
-  children: ReactNode;
-  headerVariant: "compact" | "full";
-  actionsActive: boolean;
+/** Paired trigger and More-menu entry so an overflowable action can never drop its menu item. */
+export interface OverflowableHeaderAction {
+  trigger: ReactNode;
+  overflowMenuItem: ReactNode;
 }
 
-/** The compact header with the workspace's project row and controls. */
+interface CompactWorkspaceHeaderProps {
+  headerVariant: "compact" | "full";
+  isFocused: boolean;
+  isLoading: boolean;
+  title: string;
+  /** A line under the title. */
+  subtitle: ReactNode;
+  inDesktopTitlebar: boolean;
+  /** Leads the capsule when the host has an active refusal notice, or `null`. */
+  hostNotice: ReactNode;
+  tabSwitcher: OverflowableHeaderAction | null;
+  /** Compact workspace overflow menu (`⋯`, always last in the phone capsule). */
+  mobileMenu: ReactNode;
+  /** Desktop workspace overflow menu (`⋯`, always last in the unfolded landscape capsule). */
+  desktopMenu: ReactNode;
+  explorerAction: OverflowableHeaderAction | null;
+}
+
+/**
+ * The compact workspace header and vertical-bar action groups.
+ *
+ * Capsule order is locked with `⋯` last:
+ * - Phone (`compact`): `[hostNotice?, tabSwitcher, explorer, WorkspaceHeaderMenuMobile]`
+ * - Unfolded landscape (`full`, `barUse === "actions"`): `[hostNotice?, explorer, WorkspaceHeaderMenuDesktop]`
+ */
 export function CompactWorkspaceHeader({
+  headerVariant,
+  isFocused,
   isLoading,
   title,
   subtitle,
-  isSubtitleDistinct,
-  onToggleExplorer,
-  explorerToggleLabel,
-  explorerToggleAccessibilityState,
-  children,
+  inDesktopTitlebar,
+  hostNotice,
   tabSwitcher,
-  serverId,
-  headerVariant,
-  actionsActive,
+  mobileMenu,
+  desktopMenu,
+  explorerAction,
 }: CompactWorkspaceHeaderProps) {
-  const { t } = useTranslation();
-  const actionsInBar = resolveWorkspaceActionPlacement(useWindowLayout()) === "vertical-bar";
-  const projectRow = useMemo(
-    () => (
-      <WorkspaceHeaderProjectRow
-        subtitle={subtitle}
-        isSubtitleDistinct={isSubtitleDistinct}
-        serverId={serverId}
-      />
-    ),
-    [subtitle, isSubtitleDistinct, serverId],
-  );
-  const symbols = {
-    "tab-count": tabSwitcher,
-    overflow: children,
-    explorer: (
-      <WorkspaceExplorerToggle
-        onPress={onToggleExplorer}
-        label={explorerToggleLabel}
-        tooltipLabel={t("workspace.tabs.explorerSidebar.toggle")}
-        tooltipKeys={EXPLORER_TOGGLE_KEYS}
-        accessibilityState={explorerToggleAccessibilityState}
-        mobile
-      />
-    ),
-  };
-  const actions = resolveWorkspaceBarActions(headerVariant).map((symbol) => (
-    <Fragment key={symbol}>{symbols[symbol]}</Fragment>
-  ));
+  const barUse = useVerticalBarUse("center");
+  const isCompactHeader = headerVariant === "compact";
 
-  return (
-    <IconButtonChromeProvider value="header-island">
-      {headerVariant === "compact" ? (
-        <CompactHeader
-          navigation="menu"
-          title={title}
-          titleTestID="workspace-header-title"
-          subtitle={projectRow}
-          loading={isLoading}
-          actions={actionsInBar ? undefined : actions}
-        />
-      ) : null}
-      <WindowLayoutActions active={actionsActive}>{actions}</WindowLayoutActions>
-    </IconButtonChromeProvider>
-  );
+  const barGroups = useMemo<readonly VerticalBarGroupSpec<ReactNode>[]>(() => {
+    const triggers: VerticalBarTriggerItem<ReactNode>[] = [];
+    if (hostNotice) {
+      triggers.push({ id: "host-notice", overflow: "never", node: hostNotice });
+    }
+    if (isCompactHeader && tabSwitcher) {
+      triggers.push({
+        id: "tab-switcher",
+        overflow: "allowed",
+        node: tabSwitcher.trigger,
+        overflowMenuItem: tabSwitcher.overflowMenuItem,
+      });
+    }
+    if (explorerAction) {
+      triggers.push({
+        id: "explorer",
+        overflow: "allowed",
+        node: explorerAction.trigger,
+        overflowMenuItem: explorerAction.overflowMenuItem,
+      });
+    }
+    triggers.push({
+      id: "workspace-menu",
+      overflow: "never",
+      node: isCompactHeader ? mobileMenu : desktopMenu,
+    });
+    return [{ id: "workspace-actions", chrome: "capsule", triggers }];
+  }, [desktopMenu, explorerAction, hostNotice, isCompactHeader, mobileMenu, tabSwitcher]);
+
+  if (isCompactHeader) {
+    return (
+      <CompactHeader
+        navigation="menu"
+        inDesktopTitlebar={inDesktopTitlebar}
+        title={title}
+        titleTestID="workspace-header-title"
+        subtitle={subtitle}
+        loading={isLoading}
+        barGroups={barGroups}
+        verticalBarActive={isFocused}
+      />
+    );
+  }
+
+  if (barUse !== "nothing") {
+    return (
+      <CenterVerticalBarSlot
+        activeOverride={isFocused}
+        navigation={null}
+        bottomGroups={barGroups}
+      />
+    );
+  }
+
+  return null;
 }

@@ -1,15 +1,21 @@
-import { QueryObserver, type QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { providersSnapshotQuery } from "@/data/providers-snapshot";
-import { replicaQueryOptions } from "@/data/query";
+import { observeQuery, withFreshness } from "@/data/query";
 import { queryClient as singletonQueryClient } from "@/data/query-client";
 import type { ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
+import { resolveAgentModelSelection } from "@/composer/agent-controls/utils";
 import {
-  resolveAgentModelSelection,
-  resolveProviderSnapshotEntry,
-} from "@/composer/agent-controls/utils";
+  setLiveAgentMode,
+  setLiveAgentModel,
+  setLiveAgentOptions,
+  setLiveAgentThinkingOption,
+} from "@/composer/agent-mutations";
 import type { ComposerFocusOptions, ComposerModel, ComposerState } from "@/composer/model";
-import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import {
+  filterSelectableModels,
+  resolveProviderSnapshotEntry,
+} from "@/provider-selection/model-catalog";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
 import { toDraftInputIfReady, type DraftRecord } from "@/stores/draft-store/state";
@@ -106,15 +112,18 @@ export function createAgentComposer(
   }
 
   function catalogQuery(cwd: string) {
-    return replicaQueryOptions(
-      providersSnapshotQuery({
+    return {
+      ...providersSnapshotQuery({
         serverId,
         cwd,
         client,
         queryClient: deps.queryClient,
         cache: deps.cache,
       }),
-    );
+      dataShape: "value" as const,
+      staleTimeMs: "untilInvalidated" as const,
+      gcTime: Infinity,
+    };
   }
 
   function notify() {
@@ -132,9 +141,10 @@ export function createAgentComposer(
     observing?.stop();
     observing = null;
     if (cwd === null) return;
-    // Watching again after the catalog was invalidated or failed while nothing watched refreshes it.
-    const options = { ...catalogQuery(cwd), refetchOnMount: true };
-    observing = { cwd, stop: new QueryObserver(deps.queryClient, options).subscribe(notify) };
+    observing = {
+      cwd,
+      stop: observeQuery(catalogQuery(cwd), deps.queryClient, notify),
+    };
   }
 
   function watchStores() {
@@ -158,7 +168,7 @@ export function createAgentComposer(
     if (session?.serverInfo?.features?.providersSnapshot !== true) {
       return { status: "ready", entries: null };
     }
-    const query = catalogQuery(agent.cwd);
+    const query = withFreshness(catalogQuery(agent.cwd));
     const state = deps.queryClient.getQueryState<{ entries: ProviderSnapshotEntry[] }>(
       query.queryKey,
     );
@@ -332,16 +342,16 @@ export function createAgentComposer(
       throw new Error("A running agent cannot change provider.");
     },
     async setModel(modelId) {
-      await client().setAgentModel(agentId, modelId);
+      await setLiveAgentModel({ serverId, agentId, modelId });
     },
     async setMode(modeId) {
-      await client().setAgentMode(agentId, modeId);
+      await setLiveAgentMode({ serverId, agentId, modeId });
     },
     async setThinking(thinkingOptionId) {
-      await client().setAgentThinkingOption(agentId, thinkingOptionId);
+      await setLiveAgentThinkingOption({ serverId, agentId, thinkingOptionId });
     },
     async setOptions(patch) {
-      await client().setAgentOptions(agentId, patch);
+      await setLiveAgentOptions({ serverId, agentId, patch });
     },
     async setMetadata(patch) {
       await client().setAgentMetadata(agentId, patch);

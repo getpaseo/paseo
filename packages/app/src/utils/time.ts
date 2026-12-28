@@ -53,7 +53,7 @@ function describeAge(date: Date, now: Date): Age {
     return { kind: "elapsed", value: `${Math.floor(elapsedMs / DAY_MS)}d`, resolution: "day" };
   }
 
-  const month = date.toLocaleDateString("en-US", { month: "short" });
+  const month = getShortMonthFormatter().format(date);
   return { kind: "date", value: `${month} ${date.getDate()}`, resolution: "static" };
 }
 
@@ -97,17 +97,13 @@ export function formatCompactTimeAgoAsProse(label: string): string {
   return label;
 }
 
-/**
- * How many local midnights lie between two instants: 0 for the same day, 1 for yesterday.
- * Counted on the calendar rather than in elapsed time, so six days and 23 hours ago on
- * today's weekday is 7, and rounded so a DST day of 23 or 25 hours still counts as one.
- */
-function localCalendarDaysBetween(earlier: Date, later: Date): number {
-  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  return Math.round((startOfDay(later).getTime() - startOfDay(earlier).getTime()) / DAY_MS);
+/** Count local calendar dates using equally spaced UTC values for their year, month and day. */
+export function localCalendarDaysBetween(earlier: Date, later: Date): number {
+  const calendarDay = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  return (calendarDay(later) - calendarDay(earlier)) / DAY_MS;
 }
 
-// Cached Intl formatter. Explicitly carrying `hourCycle` from the resolved
+// Cached Intl formatters. Explicitly carrying `hourCycle` from the resolved
 // options is what makes the runtime respect the user's OS-level 12h/24h
 // preference rather than the locale's default cycle.
 let cachedTimeFormatter: Intl.DateTimeFormat | null = null;
@@ -123,6 +119,28 @@ function getTimeFormatter(): Intl.DateTimeFormat {
     hourCycle: resolved.hourCycle,
   });
   return cachedTimeFormatter;
+}
+
+let cachedShortMonthFormatter: Intl.DateTimeFormat | null = null;
+function getShortMonthFormatter(): Intl.DateTimeFormat {
+  cachedShortMonthFormatter ??= new Intl.DateTimeFormat("en-US", { month: "short" });
+  return cachedShortMonthFormatter;
+}
+
+let cachedWeekdayFormatter: Intl.DateTimeFormat | null = null;
+function getWeekdayFormatter(): Intl.DateTimeFormat {
+  cachedWeekdayFormatter ??= new Intl.DateTimeFormat(undefined, { weekday: "long" });
+  return cachedWeekdayFormatter;
+}
+
+let cachedDateFormatter: Intl.DateTimeFormat | null = null;
+function getDateFormatter(): Intl.DateTimeFormat {
+  cachedDateFormatter ??= new Intl.DateTimeFormat(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+  return cachedDateFormatter;
 }
 
 /** A clock time in the device's 12h/24h preference: "3:00 PM" or "15:00". */
@@ -145,15 +163,11 @@ export function formatMessageTimestamp(date: Date, now: Date = new Date()): stri
   }
 
   if (daysAgo > 0 && daysAgo < 7) {
-    const weekday = date.toLocaleDateString(undefined, { weekday: "long" });
+    const weekday = getWeekdayFormatter().format(date);
     return `${weekday} ${time}`;
   }
 
-  const dateLabel = date.toLocaleDateString(undefined, {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  const dateLabel = getDateFormatter().format(date);
   return `${dateLabel}, ${time}`;
 }
 

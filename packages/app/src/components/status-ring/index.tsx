@@ -1,30 +1,33 @@
 import { memo } from "react";
-import { View } from "react-native";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import { Animated, View } from "react-native";
+import { useIndicatorMotion } from "@/components/indicator-motion";
+import { sharedIndicatorClock, useRunningClock } from "@/components/indicator-motion/clock";
 import {
   StatusRingFrame,
   type StatusRingProps,
   rotatorStyles,
   styles,
 } from "@/components/status-ring/frame";
-import { useStatusRingRotation } from "@/components/status-ring/clock";
+import { STATUS_RING_PERIOD_MS, STATUS_RING_STEPS } from "@/components/status-ring/geometry";
 
-/**
- * Native running indicator. The rotation is published by one shared UI-thread clock rather than
- * per-instance timing, so a ring that mounts mid-flight is already in phase — see `clock.ts`.
- *
- * The rotated view carries no theme-tracked style; the coloured arc is nested inside it. Putting
- * a Unistyles style on a Reanimated view crashes on theme change (docs/unistyles.md).
- */
+// One rotation for every ring in the app, so a row that appears mid-flight lands in step with the
+// rings already turning.
+const rotation = sharedIndicatorClock
+  .cycle(STATUS_RING_PERIOD_MS, { steps: STATUS_RING_STEPS })
+  .interpolate({
+    inputRange: [0, STATUS_RING_PERIOD_MS],
+    outputRange: ["0deg", "360deg"],
+  });
+const turning = { transform: [{ rotate: rotation }] };
+
+/** Native running indicator. The native animation driver turns the quarter; see `clock.ts`. */
 export const StatusRing = memo(function StatusRing({ backdrop }: StatusRingProps) {
-  const rotation = useStatusRingRotation();
-  const rotatorStyle = useAnimatedStyle(() => ({
-    transform: [{ rotate: `${rotation.value}deg` }],
-  }));
+  const motion = useIndicatorMotion();
+  useRunningClock(sharedIndicatorClock, motion === "moving");
 
   return (
     <StatusRingFrame backdrop={backdrop}>
-      <Animated.View style={[rotatorStyles.rotator, rotatorStyle]}>
+      <Animated.View style={[rotatorStyles.rotator, motion !== "resting" && turning]}>
         <View style={styles.arc} />
       </Animated.View>
     </StatusRingFrame>

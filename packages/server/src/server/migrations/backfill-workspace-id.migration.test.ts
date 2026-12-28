@@ -4,13 +4,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { AgentStorage } from "../agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import {
-  FileBackedWorkspaceRegistry,
-  createPersistedWorkspaceRecord,
-} from "../workspace-registry.js";
+import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import { backfillWorkspaceIdForLegacyAgents } from "./backfill-workspace-id.migration.js";
+import type { SqliteWorkspaceRegistry } from "../sqlite-workspace-registry.js";
+import { createTestWorkspaceRegistry } from "../test-utils/workspace-registry.js";
 
 function workspaceRecord(
   cwd: string,
@@ -32,16 +31,16 @@ function workspaceRecord(
 describe("backfillWorkspaceIdForLegacyAgents", () => {
   let home: string;
   let agentStorage: AgentStorage;
-  let workspaceRegistry: FileBackedWorkspaceRegistry;
+  let workspaceRegistry: SqliteWorkspaceRegistry;
 
   beforeEach(async () => {
     home = mkdtempSync(path.join(tmpdir(), "paseo-backfill-"));
     agentStorage = new AgentStorage(path.join(home, "agents"), createTestLogger());
     await agentStorage.initialize();
-    workspaceRegistry = new FileBackedWorkspaceRegistry(
-      path.join(home, "workspaces.json"),
-      createTestLogger(),
-    );
+    workspaceRegistry = createTestWorkspaceRegistry({
+      paseoHome: home,
+      logger: createTestLogger(),
+    });
     await workspaceRegistry.initialize();
   });
 
@@ -188,5 +187,29 @@ describe("backfillWorkspaceIdForLegacyAgents", () => {
 
     expect(migrated).toBe(0);
     expect((await agentStorage.get("legacy-agent"))?.workspaceId).toBeUndefined();
+  });
+
+  test("reads no workspaces when every agent already has an owner", async () => {
+    await workspaceRegistry.upsert(workspaceRecord("/tmp/repo", "ws-repo"));
+    await seedLegacyAgent("/tmp/repo", "stamped-agent");
+    await agentStorage.upsert({
+      ...(await agentStorage.get("stamped-agent"))!,
+      workspaceId: "ws-repo",
+    });
+    let workspaceListings = 0;
+
+    const migrated = await backfillWorkspaceIdForLegacyAgents({
+      agentStorage,
+      workspaceRegistry: {
+        listAll: () => {
+          workspaceListings += 1;
+          return workspaceRegistry.listAll();
+        },
+      },
+      logger: createTestLogger(),
+    });
+
+    expect(migrated).toBe(0);
+    expect(workspaceListings).toBe(0);
   });
 });

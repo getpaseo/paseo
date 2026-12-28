@@ -72,6 +72,33 @@ describe("CursorACPAgentClient model discovery", () => {
     protected override async closeProbe(): Promise<void> {}
   }
 
+  test("offers effort levels and routes both effort and saved toggle values to Cursor", async () => {
+    await withFakeACPAgent(async (command, cwd) => {
+      const client = new CursorACPAgentClient({
+        logger: createTestLogger(),
+        providerId: "cursor",
+        command: [...command, "dual-select"],
+      });
+      const catalog = await client.fetchCatalog({ scope: "workspace", cwd, force: true });
+      expect(catalog.models[0]).toMatchObject({
+        thinkingOptions: [{ id: "low" }, { id: "high" }],
+        defaultThinkingOptionId: "low",
+      });
+      const session = await client.createSession({
+        provider: "acp",
+        cwd,
+        thinkingOptionId: "high",
+      });
+      try {
+        expect((await session.getRuntimeInfo()).thinkingOptionId).toBe("high");
+        await session.setThinkingOption!("false");
+        expect((await session.getRuntimeInfo()).thinkingOptionId).toBe("false");
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
   test("returns only ACP model ids because Cursor CLI ids cannot select ACP models", async () => {
     const client = new TestCursorACPAgentClient({
       sessionId: "session-1",
@@ -458,6 +485,13 @@ async function withFakeACPAgent(
 const fakeACPAgentScript = `
 const readline = require("node:readline");
 const rl = readline.createInterface({ input: process.stdin });
+const dualSelect = process.argv[2] === "dual-select";
+const configOptions = [
+  { id: "thinking", name: "Thinking", category: "thought_level", type: "select", currentValue: "true",
+    options: [{value: "false", name: "Off"}, {value: "true", name: "On"}] },
+  { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: "low",
+    options: [{value: "low", name: "Low"}, {value: "high", name: "High"}] },
+];
 function write(message) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
 }
@@ -466,7 +500,20 @@ rl.on("line", (line) => {
   if (message.method === "initialize") {
     write({ id: message.id, result: { protocolVersion: message.params?.protocolVersion ?? 1, agentCapabilities: {} } });
   } else if (message.method === "session/new") {
-    write({ id: message.id, result: { sessionId: "session-1" } });
+    write({ id: message.id, result: { sessionId: "session-1", ...(dualSelect ? {
+      models: { currentModelId: "test-model", availableModels: [{ modelId: "test-model", name: "Test model" }] },
+      configOptions,
+    } : {}) } });
+  } else if (message.method === "cursor/list_available_models" && dualSelect) {
+    write({ id: message.id, result: { models: [{ value: "test-model", name: "Test model", configOptions }] } });
+  } else if (message.method === "session/set_config_option" && dualSelect) {
+    const option = configOptions.find(option => option.id === message.params.configId);
+    if (option?.options.some(choice => choice.value === message.params.value)) {
+      option.currentValue = message.params.value;
+      write({ id: message.id, result: {configOptions} });
+    } else {
+      write({ id: message.id, error: {code: -32602, message: "Invalid option value"} });
+    }
   } else if (message.id !== undefined) {
     write({ id: message.id, result: {} });
   }

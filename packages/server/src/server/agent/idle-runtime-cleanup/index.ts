@@ -54,21 +54,40 @@ export function createIdleRuntimeCleanup(options: Options) {
   function baselineAllows(family: readonly RuntimeCleanupCandidate[]) {
     return family.every((runtime) => runtime.isEligible() && !isProtected(runtime.agentId));
   }
-  async function providersAllow(
-    family: readonly RuntimeCleanupCandidate[],
-    isCurrent: () => boolean,
-  ) {
+  type ProbeBlock = "veto" | { error: unknown };
+  async function checkProviders({
+    family,
+    isCurrent,
+    blocks,
+  }: {
+    family: readonly RuntimeCleanupCandidate[];
+    isCurrent: () => boolean;
+    blocks: Map<object, ProbeBlock>;
+  }) {
+    let failure: { error: unknown } | undefined;
     for (const runtime of family) {
-      if (!isCurrent()) return false;
+      if (!isCurrent()) break;
       if (!runtime.canStopRuntime) continue;
-      const allowed = await withTimeout(
-        runtime.canStopRuntime(),
-        10_000,
-        `Runtime safety probe timed out for ${runtime.agentId}`,
-      );
-      if (allowed !== true) return false;
+      let block = blocks.get(runtime.identity);
+      if (!block) {
+        try {
+          const allowed = await withTimeout(
+            runtime.canStopRuntime(),
+            10_000,
+            `Runtime safety probe timed out for ${runtime.agentId}`,
+          );
+          if (allowed === true) continue;
+          block = "veto";
+        } catch (error) {
+          block = { error };
+        }
+        blocks.set(runtime.identity, block);
+      }
+      if (block === "veto") return { veto: true, failure };
+      // A later descendant may still veto cleanup and restart the family idle hour.
+      failure ??= block;
     }
-    return true;
+    return { veto: false, failure };
   }
   async function collect(): Promise<CollectionResult> {
     const result: CollectionResult = { collected: [], failures: [] };
@@ -77,24 +96,31 @@ export function createIdleRuntimeCleanup(options: Options) {
     if (!isCurrent()) return result;
     const timestamp = now();
     const runtimes = options.runtimes();
+    const blocks = new Map<object, ProbeBlock>();
     for (const runtime of runtimes) {
       if (!isCurrent()) break;
       if (!runtime.sessionId) continue;
       const family = familyOf(runtime, runtimes);
       try {
-        const allowed = baselineAllows(family) && (await providersAllow(family, isCurrent));
+        const { veto, failure } = baselineAllows(family)
+          ? await checkProviders({ family, isCurrent, blocks })
+          : { veto: true, failure: undefined };
         if (!isCurrent()) break;
-        if (!allowed) {
+        if (veto) {
           protectedAt.set(runtime.identity, { at: timestamp, protected: true });
           options.logger.debug(
             { agentId: runtime.agentId },
             "Idle runtime retained by a baseline or provider veto",
           );
-          continue;
         }
+        if (failure) throw failure.error;
+        if (veto) continue;
         const previous = protectedAt.get(runtime.identity);
         if (previous?.protected)
-          protectedAt.set(runtime.identity, { at: timestamp, protected: false });
+          protectedAt.set(runtime.identity, {
+            at: timestamp,
+            protected: false,
+          });
         const idleSince = Math.max(
           runtime.lastActivityAt,
           protectedAt.get(runtime.identity)?.at ?? 0,
@@ -124,7 +150,6 @@ export function createIdleRuntimeCleanup(options: Options) {
         }
       } catch (error) {
         if (!isCurrent()) break;
-        protectedAt.set(runtime.identity, { at: timestamp, protected: true });
         result.failures.push({ agentId: runtime.agentId, error });
         options.logger.warn(
           { agentId: runtime.agentId, err: error },

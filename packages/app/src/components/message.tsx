@@ -1,54 +1,74 @@
+import { usePromptLanguage } from "@/agent-commands";
+import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
-import { MessagePreview, MessageSender } from "@/components/user-message";
+import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
-import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
-import {
-  AttachmentFrame,
-  AttachmentLabel,
-  AttachmentThumbnail,
-} from "@/components/attachment-pill";
+import { TurnMetricsButton } from "@/components/turn-metrics";
+import { CompactMessageAttachments } from "@/components/message-attachments";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
-import { useRetainedPanelActive } from "@/components/retained-panel";
-import { RewindMenu, type RewindMode } from "@/components/rewind/rewind-menu";
-import { useRewindAgentMutation } from "@/components/rewind/use-rewind-agent-mutation";
+import {
+  hasRewindCapabilities,
+  isRewindableMessage,
+  UserMessageRewindMenu,
+} from "@/components/rewind";
 import { TaskListRow } from "@/components/task-list-row";
+import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { MESSAGE_TEXT_DATASET } from "@/constants/message-text";
 import { isNative, isWeb } from "@/constants/platform";
+import {
+  useMeasuredWidth,
+  type MeasuredWidth,
+  type MeasuredWidthReader,
+} from "@/hooks/use-measured-width";
+import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
+import { PromptText } from "@/rich-text";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-import { buildToolCallPresentation } from "@/tool-calls/presentation";
-import type { TaskActivity, TodoEntry, UserMessageImageAttachment } from "@/types/stream";
+import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
+import type { QualifierPaint, RenderQualifier } from "@/components/row-qualifier";
+import type {
+  ResolvedAuthor,
+  TaskActivity,
+  TodoEntry,
+  UserMessageImageAttachment,
+} from "@/types/stream";
 import { setAssistantMessageHeight } from "@/utils/assistant-message-height-estimate";
 import { isRenderProfileEnabled } from "@/utils/render-profiler";
 import { writeMarkdownToRichClipboard } from "@/utils/rich-clipboard";
 import { getDefaultMarkdownClipboardEnvironment } from "@/utils/rich-clipboard-default-environment";
 import { formatDuration, formatMessageTimestamp } from "@/utils/time";
-import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 import { useToolCallExpanded } from "@/tool-calls/expansion-context";
-import { useTargetAgentTitle } from "@/tool-calls/use-target-agent-title";
+import { useToolCallPresentation } from "@/tool-calls/use-tool-call-presentation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
-import type { AgentCapabilityFlags, ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type {
+  AgentCapabilityFlags,
+  AgentMetric,
+  AgentProvider,
+  ProviderSwitchContextSummary,
+  ToolCallDetail,
+  McpToolIdentity,
+} from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import MaskedView from "@react-native-masked-view/masked-view";
-import {
-  Check,
-  CheckSquare,
-  ChevronRight,
-  CircleDot,
-  Copy,
-  FileSymlink,
-  Info,
-  MicVocal,
-  Plus,
-  Scissors,
-  TriangleAlertIcon,
-  XCircle,
-} from "lucide-react-native";
+import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
+import Check from "lucide-react-native/icons/check";
+import CheckSquare from "lucide-react-native/icons/square-check-big";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import Copy from "lucide-react-native/icons/copy";
+import FileSymlink from "lucide-react-native/icons/file-symlink";
+import Info from "lucide-react-native/icons/info";
+import MicVocal from "lucide-react-native/icons/mic-vocal";
+import Plus from "lucide-react-native/icons/plus";
+import Scissors from "lucide-react-native/icons/scissors";
+import TriangleAlertIcon from "lucide-react-native/icons/triangle-alert";
+import XCircle from "lucide-react-native/icons/circle-x";
 import type { ComponentType, ReactNode } from "react";
 import * as React from "react";
 import {
@@ -72,15 +92,6 @@ import {
   type LayoutChangeEvent,
   type TextStyle,
 } from "react-native";
-import Animated, {
-  Easing,
-  cancelAnimation,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from "react-native-reanimated";
-import Svg, { Defs, Rect, Stop, LinearGradient as SvgLinearGradient } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { capAssistantMessageForRender, getUtf8ByteLength } from "./assistant-message-render-limit";
 import { getTurnDurationLabel } from "./assistant-turn-footer-label";
@@ -95,6 +106,11 @@ interface UserMessageProps {
   /** The timeline item's id, which keeps the message's expanded state. */
   itemId: string;
   sender?: AgentMessage["sender"];
+  /**
+   * Names the human who wrote the prompt above its bubble; null when the thread is solo. Pass the
+   * same object for the same author, so a row that did not change stays memoized.
+   */
+  author?: ResolvedAuthor | null;
   serverId?: string;
   agentId?: string;
   messageId?: string;
@@ -132,12 +148,11 @@ function useDisableOuterSpacing(disableOuterSpacing: boolean | undefined) {
   return disableOuterSpacing ?? contextValue;
 }
 
-const WEB_TOOLCALL_SHIMMER_KEYFRAME_ID = "paseo-toolcall-shimmer-keyframes";
-const WEB_TOOLCALL_SHIMMER_ANIMATION_NAME = "paseo-toolcall-shimmer";
 const ThemedMicVocal = withUnistyles(MicVocal);
 const ThemedFileSymlinkIcon = withUnistyles(FileSymlink);
 const ThemedTriangleAlertIcon = withUnistyles(TriangleAlertIcon);
 const ThemedChevronRightIcon = withUnistyles(ChevronRight);
+const ThemedChevronDownIcon = withUnistyles(ChevronDown);
 const ThemedNotificationInfo = withUnistyles(Info);
 const ThemedNotificationWarning = withUnistyles(TriangleAlertIcon);
 const ThemedNotificationError = withUnistyles(XCircle);
@@ -152,48 +167,12 @@ const mutedForegroundColorMapping = (theme: Theme) => ({
 const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
 const infoColorMapping = (theme: Theme) => ({ color: theme.colors.palette.blue[300] });
 const warningColorMapping = (theme: Theme) => ({ color: theme.colors.palette.amber[500] });
-const WEB_TOOLCALL_SHIMMER_KEYFRAME_CSS = `
-  @keyframes ${WEB_TOOLCALL_SHIMMER_ANIMATION_NAME} {
-    0% {
-      background-position: var(--paseo-shimmer-start, -200px) 0;
-    }
-    100% {
-      background-position: var(--paseo-shimmer-end, 200px) 0;
-    }
-  }
-`;
-let webToolCallShimmerRegistered = false;
 const SCROLL_EDGE_EPSILON = 0.5;
 
 // Font size for stream metadata (timestamps, durations, live elapsed timer).
 // Lives between theme.fontSize.sm (12) and theme.fontSize.base (14); no token.
 export const STREAM_METADATA_FONT_SIZE = 13;
 type ScrollAxis = "x" | "y";
-
-function ensureWebToolCallShimmerKeyframes() {
-  if (isNative) {
-    return;
-  }
-  if (typeof document === "undefined") {
-    return;
-  }
-  const existing = document.getElementById(WEB_TOOLCALL_SHIMMER_KEYFRAME_ID);
-  if (existing) {
-    if (existing.textContent !== WEB_TOOLCALL_SHIMMER_KEYFRAME_CSS) {
-      existing.textContent = WEB_TOOLCALL_SHIMMER_KEYFRAME_CSS;
-    }
-    webToolCallShimmerRegistered = true;
-    return;
-  }
-  if (webToolCallShimmerRegistered) {
-    return;
-  }
-  const styleElement = document.createElement("style");
-  styleElement.id = WEB_TOOLCALL_SHIMMER_KEYFRAME_ID;
-  styleElement.textContent = WEB_TOOLCALL_SHIMMER_KEYFRAME_CSS;
-  document.head.appendChild(styleElement);
-  webToolCallShimmerRegistered = true;
-}
 
 function getWheelEventElementTarget(event: WheelEvent, fallback: HTMLElement): HTMLElement {
   const { target } = event;
@@ -327,7 +306,16 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[4],
     minWidth: 0,
+    maxWidth: "100%",
     flexShrink: 1,
+  },
+  // Measures the room a bubble's attachment line may take, which the bubble itself cannot say
+  // because it hugs the line.
+  attachmentLineRuler: {
+    position: "absolute",
+    left: theme.spacing[4],
+    right: theme.spacing[4],
+    height: 0,
   },
   text: {
     color: theme.colors.foreground,
@@ -339,15 +327,8 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
         }
       : {}),
   },
-  imagePreviewContainer: {
-    flexDirection: "row",
-    gap: theme.spacing[2],
-    flexWrap: "wrap",
-  },
   attachmentPreviewContainer: {
     flexDirection: "row",
-    gap: theme.spacing[2],
-    flexWrap: "wrap",
   },
   imagePreviewSpacing: {
     marginBottom: theme.spacing[2],
@@ -379,101 +360,150 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
   },
 }));
 
-interface UserMessageImagePillProps {
-  image: UserMessageImageAttachment;
-  onOpen: (image: UserMessageImageAttachment) => void;
-  accessibilityLabel: string;
+interface UserMessageAttachmentsProps {
+  images: UserMessageImageAttachment[];
+  attachments: AgentAttachment[];
+  hasText: boolean;
+  client?: DaemonClient | null;
+  serverId?: string;
+  room: MeasuredWidthReader;
 }
 
-function UserMessageImagePill({ image, onOpen, accessibilityLabel }: UserMessageImagePillProps) {
-  const handlePress = useCallback(() => {
-    onOpen(image);
-  }, [onOpen, image]);
-  return (
-    <AttachmentFrame onPress={handlePress} accessibilityLabel={accessibilityLabel}>
-      <AttachmentThumbnail metadata={image} />
-    </AttachmentFrame>
-  );
-}
-
-const MESSAGE_TEXT_DATASET = { messageText: "true" };
-
-export const UserMessage = memo(function UserMessage({
-  itemId,
-  sender,
-  serverId,
-  agentId,
-  messageId,
-  message,
-  images = [],
-  attachments = [],
-  timestamp,
-  capabilities,
+/** What a user message carries: one line of chips, or a summary when they would not fit. */
+function UserMessageAttachments({
+  images,
+  attachments,
+  hasText,
   client,
-  isFirstInGroup = true,
-  isLastInGroup = true,
-  isPending = false,
-  isHighlighted = false,
-  disableOuterSpacing,
-}: UserMessageProps) {
-  const isCompact = useIsCompactFormFactor();
-  const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
-  const [lightboxMetadata, setLightboxMetadata] = useState<UserMessageImageAttachment | null>(null);
-  const handleLightboxClose = useCallback(() => setLightboxMetadata(null), []);
-  const lightboxSource = useMemo<ImageLightboxSource | null>(
-    () => (lightboxMetadata ? { type: "attachment", metadata: lightboxMetadata } : null),
-    [lightboxMetadata],
+  serverId,
+  room,
+}: UserMessageAttachmentsProps) {
+  const style = useAttachmentPreviewStyle(hasText);
+  if (images.length === 0 && attachments.length === 0) {
+    return null;
+  }
+  return (
+    <View style={style}>
+      <CompactMessageAttachments
+        images={images}
+        attachments={attachments}
+        client={client}
+        serverId={serverId}
+        room={room}
+      />
+    </View>
   );
-  const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
-  const hasText = message.trim().length > 0;
-  const hasImages = images.length > 0;
-  const hasAttachments = attachments.length > 0;
-  const showTrailingRow = !isPending && hasText && (isCompact || isNative || isHovered);
-  const formattedTimestamp = useMemo(
-    () => formatMessageTimestamp(new Date(timestamp)),
-    [timestamp],
-  );
-  const rewindMutation = useRewindAgentMutation({ serverId, agentId, client, messageId });
+}
 
-  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
-  const getMessageContent = useCallback(() => message, [message]);
-  const handleRewind = useCallback(
-    (input: { mode: RewindMode; rewoundText: string }) => {
-      return rewindMutation.rewindAgent(input);
-    },
-    [rewindMutation],
-  );
-
-  const containerStyle = useMemo(
-    () => [
-      userMessageStylesheet.container,
-      !resolvedDisableOuterSpacing && [
-        isFirstInGroup ? userMessageStylesheet.containerFirstInGroup : null,
-        isLastInGroup ? userMessageStylesheet.containerLastInGroup : null,
-        !isFirstInGroup || !isLastInGroup ? userMessageStylesheet.containerSpacing : null,
-      ],
-    ],
-    [resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup],
-  );
-  const imagePreviewContainerStyle = useMemo(
-    () => [
-      userMessageStylesheet.imagePreviewContainer,
-      hasText || hasAttachments ? userMessageStylesheet.imagePreviewSpacing : undefined,
-    ],
-    [hasAttachments, hasText],
-  );
-  const attachmentPreviewContainerStyle = useMemo(
+function useAttachmentPreviewStyle(hasText: boolean) {
+  return useMemo(
     () => [
       userMessageStylesheet.attachmentPreviewContainer,
       hasText ? userMessageStylesheet.imagePreviewSpacing : undefined,
     ],
     [hasText],
   );
-  const bubbleStyle = useMemo(
-    () => [userMessageStylesheet.bubble, isHighlighted && userMessageStylesheet.highlightedBubble],
-    [isHighlighted],
+}
+
+/** A prompt as it was written, with the chat's file, command and skill pills. */
+function PromptBody({ source }: { source: string }) {
+  const prompt = usePromptLanguage();
+  return <PromptText source={source} prompt={prompt} style={userMessageStylesheet.text} />;
+}
+
+/** A person's prompt shows pills. A notification from another agent shows as plain text. */
+function UserMessageText({ text, isFromAgent }: { text: string; isFromAgent: boolean }) {
+  if (!isFromAgent) {
+    return <PromptBody source={text} />;
+  }
+  return (
+    <AppearanceText selectable style={userMessageStylesheet.text} dataSet={MESSAGE_TEXT_DATASET}>
+      {text}
+    </AppearanceText>
+  );
+}
+
+const EMPTY_USER_IMAGES: UserMessageImageAttachment[] = [];
+const EMPTY_USER_ATTACHMENTS: AgentAttachment[] = [];
+
+function getUserMessageContainerStyle(
+  disableOuterSpacing: boolean,
+  isFirstInGroup: boolean,
+  isLastInGroup: boolean,
+): StyleProp<ViewStyle> {
+  if (disableOuterSpacing) {
+    return userMessageStylesheet.container;
+  }
+  return [
+    userMessageStylesheet.container,
+    isFirstInGroup ? userMessageStylesheet.containerFirstInGroup : null,
+    isLastInGroup ? userMessageStylesheet.containerLastInGroup : null,
+    !isFirstInGroup || !isLastInGroup ? userMessageStylesheet.containerSpacing : null,
+  ];
+}
+
+function canRewindUserMessage(
+  capabilities: AgentCapabilityFlags | undefined,
+  messageId: string | undefined,
+  hasContent: boolean,
+): capabilities is AgentCapabilityFlags {
+  return hasRewindCapabilities(capabilities) && isRewindableMessage(messageId, hasContent);
+}
+
+function UserMessageBody({
+  itemId,
+  sender,
+  author,
+  serverId,
+  agentId,
+  messageId,
+  message,
+  images,
+  attachments,
+  timestamp,
+  capabilities,
+  client,
+  isFirstInGroup,
+  isLastInGroup,
+  isPending,
+  isHighlighted,
+  disableOuterSpacing,
+  attachmentRoom,
+  attachmentRulerRef,
+}: Omit<
+  UserMessageProps,
+  "author" | "images" | "attachments" | "isFirstInGroup" | "isLastInGroup" | "isPending"
+> & {
+  author: ResolvedAuthor | null;
+  images: UserMessageImageAttachment[];
+  attachments: AgentAttachment[];
+  isFirstInGroup: boolean;
+  isLastInGroup: boolean;
+  isPending: boolean;
+  attachmentRoom: MeasuredWidth | null;
+  attachmentRulerRef: React.RefObject<View | null> | null;
+}) {
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const { t } = useTranslation();
+  const [isHovered, setIsHovered] = useState(false);
+  const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
+  const hasText = message.trim().length > 0;
+  const hasAttachments = attachmentRoom !== null;
+  const hasContent = hasText || hasAttachments;
+  const showTrailingRow = !isPending && hasContent && (revealsWithoutHover || isHovered);
+  const showRewind = canRewindUserMessage(capabilities, messageId, hasContent);
+  const formattedTimestamp = useMemo(
+    () => formatMessageTimestamp(new Date(timestamp)),
+    [timestamp],
+  );
+
+  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
+  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const getMessageContent = useCallback(() => message, [message]);
+
+  const containerStyle = useMemo(
+    () => getUserMessageContainerStyle(resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup),
+    [resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup],
   );
   const trailingRowStyle = useMemo(
     () => [
@@ -493,72 +523,130 @@ export const UserMessage = memo(function UserMessage({
         onPointerLeave={handlePointerLeave}
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
-        <View style={bubbleStyle} testID={isHighlighted ? "user-message-highlight" : undefined}>
-          <MessagePreview itemId={itemId}>
-            {hasImages ? (
-              <View style={imagePreviewContainerStyle}>
-                {images.map((image) => (
-                  <UserMessageImagePill
-                    key={image.id}
-                    image={image}
-                    onOpen={setLightboxMetadata}
-                    accessibilityLabel={t("composer.attachments.openImage")}
-                  />
-                ))}
-              </View>
-            ) : null}
-            {hasAttachments ? (
-              <View style={attachmentPreviewContainerStyle}>
-                {attachments.map((attachment, index) => {
-                  const content = getAgentAttachmentPillContent(attachment, t);
-                  return (
-                    <AttachmentFrame
-                      key={`${attachment.type}:${"number" in attachment ? attachment.number : index}`}
-                    >
-                      <AttachmentLabel
-                        icon={content.icon}
-                        title={content.title}
-                        subtitle={content.subtitle}
-                      />
-                    </AttachmentFrame>
-                  );
-                })}
-              </View>
-            ) : null}
-            {hasText ? (
-              <Text selectable style={userMessageStylesheet.text} dataSet={MESSAGE_TEXT_DATASET}>
-                {message}
-              </Text>
-            ) : null}
-          </MessagePreview>
-        </View>
-        {hasText ? (
-          <View
-            style={trailingRowStyle}
-            pointerEvents={showTrailingRow ? "auto" : "none"}
-            testID="user-message-trailing-row"
-          >
-            <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
-              {formattedTimestamp}
-            </Text>
-            {capabilities && messageId ? (
-              <RewindMenu
-                capabilities={capabilities}
-                isPending={rewindMutation.isPending}
-                rewoundText={message}
-                onRewind={handleRewind}
+        <MessageAuthor serverId={serverId} author={author} />
+        <View
+          style={[
+            userMessageStylesheet.bubble,
+            isHighlighted && userMessageStylesheet.highlightedBubble,
+          ]}
+          testID={isHighlighted ? "user-message-highlight" : undefined}
+        >
+          <MessagePreview itemId={itemId} text={message} hasAttachments={hasAttachments}>
+            {attachmentRoom ? (
+              <UserMessageAttachments
+                images={images}
+                attachments={attachments}
+                hasText={hasText}
+                client={client}
+                serverId={serverId}
+                room={attachmentRoom}
               />
             ) : null}
+            {hasText ? <UserMessageText text={message} isFromAgent={Boolean(sender)} /> : null}
+          </MessagePreview>
+        </View>
+        <View
+          style={trailingRowStyle}
+          pointerEvents={showTrailingRow ? "auto" : "none"}
+          testID="user-message-trailing-row"
+        >
+          <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
+            {formattedTimestamp}
+          </Text>
+          {showRewind ? (
+            <UserMessageRewindMenu
+              serverId={serverId}
+              agentId={agentId}
+              messageId={messageId}
+              client={client}
+              images={images}
+              attachments={attachments}
+              capabilities={capabilities}
+              rewoundText={message}
+            />
+          ) : null}
+          {hasText ? (
             <TurnCopyButton
               getContent={getMessageContent}
               containerStyle={userMessageStylesheet.copyButton}
               accessibilityLabel={t("message.actions.copyMessage")}
             />
-          </View>
-        ) : null}
+          ) : null}
+        </View>
       </View>
-      <AttachmentLightbox source={lightboxSource} onClose={handleLightboxClose} />
+      {attachmentRoom && attachmentRulerRef ? (
+        <View
+          ref={attachmentRulerRef}
+          testID="user-message-attachment-ruler"
+          style={userMessageStylesheet.attachmentLineRuler}
+          onLayout={attachmentRoom.onLayout}
+          pointerEvents="none"
+        />
+      ) : null}
     </View>
+  );
+}
+
+type ResolvedUserMessageProps = Omit<
+  UserMessageProps,
+  "author" | "images" | "attachments" | "isFirstInGroup" | "isLastInGroup" | "isPending"
+> & {
+  author: ResolvedAuthor | null;
+  images: UserMessageImageAttachment[];
+  attachments: AgentAttachment[];
+  isFirstInGroup: boolean;
+  isLastInGroup: boolean;
+  isPending: boolean;
+};
+
+/** Measures the message row width only when the user message carries images or attachments. */
+function UserMessageWithAttachments(props: ResolvedUserMessageProps) {
+  const attachmentRulerRef = useRef<View>(null);
+  const attachmentRoom = useMeasuredWidth(attachmentRulerRef);
+  return (
+    <UserMessageBody
+      {...props}
+      attachmentRoom={attachmentRoom}
+      attachmentRulerRef={attachmentRulerRef}
+    />
+  );
+}
+
+export const UserMessage = memo(function UserMessage({
+  author = null,
+  images = EMPTY_USER_IMAGES,
+  attachments = EMPTY_USER_ATTACHMENTS,
+  isFirstInGroup = true,
+  isLastInGroup = true,
+  isPending = false,
+  ...rest
+}: UserMessageProps) {
+  const hasAttachments = images.length > 0 || attachments.length > 0;
+  if (hasAttachments) {
+    return (
+      <UserMessageWithAttachments
+        {...rest}
+        author={author}
+        images={images}
+        attachments={attachments}
+        isFirstInGroup={isFirstInGroup}
+        isLastInGroup={isLastInGroup}
+        isPending={isPending}
+      />
+    );
+  }
+  return (
+    <UserMessageBody
+      {...rest}
+      author={author}
+      images={images}
+      attachments={attachments}
+      isFirstInGroup={isFirstInGroup}
+      isLastInGroup={isLastInGroup}
+      isPending={isPending}
+      attachmentRoom={null}
+      attachmentRulerRef={null}
+    />
   );
 });
 
@@ -567,6 +655,8 @@ interface AssistantTurnFooterProps {
   completedAt?: Date;
   durationMs?: number | null;
   onFork?: (target: AssistantForkTarget) => Promise<void> | void;
+  /** What the provider reported about the turn. Without any, the footer has no stats button. */
+  metrics?: AgentMetric[];
 }
 
 const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
@@ -603,6 +693,8 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
     flexShrink: 0,
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
+    // React Native Web preserves trailing spaces at line wraps by default.
+    ...(isWeb ? { whiteSpace: "normal" } : {}),
   },
   overlappingLabel: {
     marginLeft: "-100%",
@@ -624,8 +716,10 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   completedAt,
   durationMs,
   onFork,
+  metrics,
 }: AssistantTurnFooterProps) {
   const { t } = useTranslation();
+  const { finePointer } = usePointerCapabilities();
   const [hovered, setHovered] = useState(false);
   const [pressedReveal, setPressedReveal] = useState(false);
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -651,12 +745,12 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
 
   const primaryLabel = durationLabel || timestampLabel;
   const canSwap = Boolean(durationLabel && timestampLabel);
-  const showTimestamp = canSwap && (isWeb ? hovered : pressedReveal);
+  const showTimestamp = canSwap && (finePointer ? hovered : pressedReveal);
 
   const handleHoverIn = useCallback(() => setHovered(true), []);
   const handleHoverOut = useCallback(() => setHovered(false), []);
   const handlePress = useCallback(() => {
-    if (isWeb || !canSwap) return;
+    if (finePointer || !canSwap) return;
     if (revealTimerRef.current) {
       clearTimeout(revealTimerRef.current);
     }
@@ -665,7 +759,7 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
       setPressedReveal(false);
       revealTimerRef.current = null;
     }, TIMESTAMP_REVEAL_MS);
-  }, [canSwap]);
+  }, [canSwap, finePointer]);
   const handleFork = useCallback(
     (target: AssistantForkTarget) => {
       return onFork?.(target);
@@ -673,10 +767,11 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
     [onFork],
   );
   const canFork = Boolean(onFork);
+  const hasMetrics = metrics !== undefined && metrics.length > 0;
 
   return (
     <View style={assistantTurnFooterStylesheet.container}>
-      {getContent || canFork ? (
+      {getContent || canFork || hasMetrics ? (
         <View style={assistantTurnFooterStylesheet.actions}>
           {getContent ? (
             <TurnCopyButton
@@ -685,6 +780,7 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
             />
           ) : null}
           {canFork ? <AssistantForkMenu onFork={handleFork} /> : null}
+          {hasMetrics ? <TurnMetricsButton metrics={metrics} /> : null}
         </View>
       ) : null}
       {primaryLabel ? (
@@ -959,6 +1055,13 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     alignItems: "center",
     overflow: "hidden",
   },
+  // The secondary label gives up its width first. The cap leaves it room beside a very long
+  // qualifier.
+  qualifier: {
+    flexShrink: 0,
+    maxWidth: "50%",
+    paddingStart: theme.spacing[2],
+  },
   iconBadge: {
     width: 22,
     height: 22,
@@ -974,6 +1077,10 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.normal,
     flexShrink: 0,
   },
+  labelShrinkable: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
   labelActive: {
     color: theme.colors.foreground,
   },
@@ -981,27 +1088,19 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     opacity: 0.72,
   },
-  secondaryLabel: {
+  // Shared by the secondary label and the qualifier.
+  secondaryText: {
     flexShrink: 1,
     minWidth: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
+  },
+  secondaryLabel: {
     marginLeft: theme.spacing[2],
   },
-  secondaryLabelActive: {
+  secondaryTextActive: {
     color: theme.colors.foreground,
-  },
-  shimmerText: {
-    color: "transparent",
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
-  },
-  spacer: {
-    flex: 1,
-  },
-  chevron: {
-    flexShrink: 0,
   },
   openFileButton: {
     marginRight: theme.spacing[2],
@@ -1024,7 +1123,7 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     ...(isWeb ? { cursor: "auto" as const, userSelect: "text" as const } : {}),
   },
   pressableExpanded: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceHover,
   },
   pressableExpandedAttached: {
     borderColor: theme.colors.border,
@@ -1038,165 +1137,13 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   detailWrapperBorderless: {
     borderWidth: 0,
   },
-  shimmerOverlay: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    overflow: "hidden",
-  },
-  shimmerMaskRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    width: "100%",
-    height: "100%",
-  },
-  nativeShimmerTrack: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    overflow: "hidden",
-  },
-  nativeShimmerPeak: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    left: 0,
-  },
 }));
-
-interface NativeExpandableBadgeShimmerProps {
-  label: string;
-  secondaryLabel?: string;
-  rowWidth: number;
-  rowHeight: number;
-  peakWidth: number;
-  durationSeconds: number;
-  gradientId: string;
-}
-
-const NativeExpandableBadgeShimmer = memo(function NativeExpandableBadgeShimmer({
-  label,
-  secondaryLabel,
-  rowWidth,
-  rowHeight,
-  peakWidth,
-  durationSeconds,
-  gradientId,
-}: NativeExpandableBadgeShimmerProps) {
-  const isPanelActive = useRetainedPanelActive();
-  const shimmerTranslateX = useSharedValue(0);
-
-  useEffect(() => {
-    if (!isPanelActive) {
-      cancelAnimation(shimmerTranslateX);
-      return;
-    }
-    const startPosition = -peakWidth;
-    const endPosition = rowWidth + peakWidth;
-    shimmerTranslateX.value = startPosition;
-    shimmerTranslateX.value = withRepeat(
-      withTiming(endPosition, {
-        duration: durationSeconds * 1000,
-        easing: Easing.linear,
-      }),
-      -1,
-      false,
-    );
-    return () => {
-      cancelAnimation(shimmerTranslateX);
-    };
-  }, [durationSeconds, isPanelActive, peakWidth, rowWidth, shimmerTranslateX]);
-
-  const nativeShimmerPeakStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: shimmerTranslateX.value }],
-  }));
-
-  const nativeShimmerTrackStyle = useMemo(
-    () => [expandableBadgeStylesheet.nativeShimmerTrack, { width: rowWidth, height: rowHeight }],
-    [rowHeight, rowWidth],
-  );
-
-  const nativeShimmerMaskStyle = useMemo(
-    () => [expandableBadgeStylesheet.shimmerMaskRow, { width: rowWidth, height: rowHeight }],
-    [rowHeight, rowWidth],
-  );
-
-  const nativeLabelMaskStyle = useMemo(
-    () => [expandableBadgeStylesheet.label, { color: "#000000", opacity: 1 }],
-    [],
-  );
-
-  const nativeSecondaryMaskStyle = useMemo(
-    () => [expandableBadgeStylesheet.secondaryLabel, { color: "#000000", opacity: 1 }],
-    [],
-  );
-
-  const nativeShimmerPeakCombinedStyle = useMemo(
-    () => [
-      expandableBadgeStylesheet.nativeShimmerPeak,
-      nativeShimmerPeakStyle,
-      { width: peakWidth, height: rowHeight },
-    ],
-    [nativeShimmerPeakStyle, peakWidth, rowHeight],
-  );
-
-  const maskElement = useMemo(
-    () => (
-      <View pointerEvents="none" style={nativeShimmerMaskStyle}>
-        <Text style={nativeLabelMaskStyle} numberOfLines={1}>
-          {label}
-        </Text>
-        {secondaryLabel ? (
-          <Text style={nativeSecondaryMaskStyle} numberOfLines={1}>
-            {secondaryLabel}
-          </Text>
-        ) : (
-          <View style={expandableBadgeStylesheet.spacer} />
-        )}
-      </View>
-    ),
-    [nativeShimmerMaskStyle, nativeLabelMaskStyle, nativeSecondaryMaskStyle, label, secondaryLabel],
-  );
-
-  return (
-    <View style={expandableBadgeStylesheet.shimmerOverlay} pointerEvents="none">
-      <MaskedView pointerEvents="none" style={nativeShimmerTrackStyle} maskElement={maskElement}>
-        <View pointerEvents="none" style={nativeShimmerTrackStyle}>
-          <Animated.View pointerEvents="none" style={nativeShimmerPeakCombinedStyle}>
-            <NativeShimmerPeakSvg gradientId={gradientId} />
-          </Animated.View>
-        </View>
-      </MaskedView>
-    </View>
-  );
-});
-
-function NativeShimmerPeakSvg({ gradientId }: { gradientId: string }) {
-  return (
-    <Svg width="100%" height="100%" preserveAspectRatio="none">
-      <Defs>
-        <SvgLinearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="0%">
-          <Stop offset="0%" stopColor="#ffffff" stopOpacity={0} />
-          <Stop offset="50%" stopColor="#ffffff" stopOpacity={1} />
-          <Stop offset="100%" stopColor="#ffffff" stopOpacity={0} />
-        </SvgLinearGradient>
-      </Defs>
-      <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${gradientId})`} />
-    </Svg>
-  );
-}
 
 export const AssistantMessage = memo(function AssistantMessage({
   renderFullContent = false,
   occurrenceKey,
   message,
-  timestamp: _timestamp,
+  timestamp,
   workspaceRoot,
   serverId,
   client,
@@ -1255,6 +1202,8 @@ export const AssistantMessage = memo(function AssistantMessage({
         client={client}
         workspaceRoot={workspaceRoot}
         serverId={serverId}
+        occurrenceKey={occurrenceKey}
+        itemTimestampMs={phase === "complete" ? timestamp : undefined}
       />
       {fullMessageByteLength !== null ? (
         <Text
@@ -1298,6 +1247,7 @@ const speakMessageStylesheet = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.content,
     lineHeight: Math.round(theme.fontSize.content * 1.4),
     color: theme.colors.foreground,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
 }));
 
@@ -1322,7 +1272,9 @@ export const SpeakMessage = memo(function SpeakMessage({
         <ThemedMicVocal size={12} uniProps={foregroundMutedColorMapping} />
         <Text style={speakMessageStylesheet.headerLabel}>{t("message.speak.header")}</Text>
       </View>
-      <Text style={speakMessageStylesheet.text}>{message}</Text>
+      <Text selectable style={speakMessageStylesheet.text}>
+        {message}
+      </Text>
     </View>
   );
 });
@@ -1482,6 +1434,206 @@ export const CompactionMarker = memo(function CompactionMarker({
   );
 });
 
+const StyledSwitchIcon = withUnistyles(ArrowRightLeft, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+const StyledChevronDownIcon = withUnistyles(ChevronDown, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+const StyledChevronRightIcon = withUnistyles(ChevronRight, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+
+export interface ProviderSwitchMarkerProps {
+  serverId?: string | null;
+  fromProvider: AgentProvider;
+  toProvider: AgentProvider;
+  fromModel?: string | null;
+  toModel?: string | null;
+  context?: ProviderSwitchContextSummary;
+}
+
+const providerSwitchStylesheet = StyleSheet.create((theme) => ({
+  wrapper: {
+    paddingVertical: theme.spacing[2],
+    gap: theme.spacing[2],
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    width: "100%",
+  },
+  line: {
+    flex: 1,
+    minWidth: 12,
+    height: 1,
+    backgroundColor: theme.colors.border,
+  },
+  triggerButton: {
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: "85%",
+  },
+  triggerContent: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: "100%",
+    gap: theme.spacing[1.5],
+  },
+  triggerText: {
+    flexShrink: 1,
+    minWidth: 0,
+    fontFamily: theme.fontFamily.ui,
+    fontSize: 13,
+    color: theme.colors.foregroundMuted,
+  },
+  chevronSlot: {
+    width: 12,
+    height: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  detailsCard: {
+    alignSelf: "center",
+    maxWidth: 480,
+    width: "100%",
+    paddingVertical: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    borderRadius: theme.borderRadius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface0,
+    gap: theme.spacing[1],
+  },
+  detailRow: {
+    fontFamily: theme.fontFamily.ui,
+    fontSize: 12,
+    color: theme.colors.foregroundMuted,
+  },
+}));
+
+function resolveProviderSwitchLabel(
+  provider: string,
+  entries: ReturnType<typeof useProvidersSnapshot>["entries"],
+): string {
+  return entries?.find((entry) => entry.provider === provider)?.label ?? provider;
+}
+
+function resolveProviderSwitchModelLabel(
+  provider: string,
+  modelId: string | null | undefined,
+  entries: ReturnType<typeof useProvidersSnapshot>["entries"],
+): string | null {
+  if (!modelId) return null;
+  const entry = entries?.find((candidate) => candidate.provider === provider);
+  return entry?.models?.find((model) => model.id === modelId)?.label ?? modelId;
+}
+
+function formatProviderSwitchEndpoint(providerLabel: string, modelLabel: string | null): string {
+  return modelLabel ? `${providerLabel} (${modelLabel})` : providerLabel;
+}
+
+export const ProviderSwitchMarker = memo(function ProviderSwitchMarker({
+  serverId = null,
+  fromProvider,
+  toProvider,
+  fromModel,
+  toModel,
+  context,
+}: ProviderSwitchMarkerProps) {
+  const { t } = useTranslation();
+  const { entries: providerEntries } = useProvidersSnapshot(serverId);
+  const [expanded, setExpanded] = useState(false);
+  const handleToggle = useCallback(() => setExpanded((prev) => !prev), []);
+
+  const fromLabel = resolveProviderSwitchLabel(fromProvider, providerEntries);
+  const toLabel = resolveProviderSwitchLabel(toProvider, providerEntries);
+  const fromModelLabel = resolveProviderSwitchModelLabel(fromProvider, fromModel, providerEntries);
+  const toModelLabel = resolveProviderSwitchModelLabel(toProvider, toModel, providerEntries);
+
+  const title = t("message.providerSwitch.switched", {
+    from: fromLabel,
+    to: toLabel,
+  });
+  const contextLine = context
+    ? t("message.providerSwitch.contextSummary", {
+        count: context.includedItems,
+        chars: context.charCount.toLocaleString(),
+        budget: context.budgetChars.toLocaleString(),
+      })
+    : null;
+  const reasonsLine =
+    context?.truncated && context.omittedReasons?.length
+      ? t("message.providerSwitch.trimmed", {
+          reasons: context.omittedReasons
+            .map((reason) => {
+              if (reason === "tail_window_limit") {
+                return t("message.providerSwitch.reasonTailWindow");
+              }
+              if (reason === "char_budget") {
+                return t("message.providerSwitch.reasonCharBudget");
+              }
+              return reason;
+            })
+            .join(", "),
+        })
+      : null;
+
+  let chevronIcon: React.ReactNode = null;
+  if (context) {
+    chevronIcon = expanded ? (
+      <StyledChevronDownIcon size={12} />
+    ) : (
+      <StyledChevronRightIcon size={12} />
+    );
+  }
+
+  return (
+    <View style={providerSwitchStylesheet.wrapper} testID="provider-switch-marker">
+      <View style={providerSwitchStylesheet.row}>
+        <View style={providerSwitchStylesheet.line} />
+        <Button
+          variant="ghost"
+          size="sm"
+          style={providerSwitchStylesheet.triggerButton}
+          onPress={context ? handleToggle : undefined}
+          accessibilityLabel={title}
+          testID="provider-switch-marker-toggle"
+        >
+          <View style={providerSwitchStylesheet.triggerContent}>
+            <StyledSwitchIcon size={12} />
+            <Text
+              style={providerSwitchStylesheet.triggerText}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+            >
+              {title}
+            </Text>
+            <View style={providerSwitchStylesheet.chevronSlot}>{chevronIcon}</View>
+          </View>
+        </Button>
+        <View style={providerSwitchStylesheet.line} />
+      </View>
+      {expanded && context ? (
+        <View style={providerSwitchStylesheet.detailsCard} testID="provider-switch-marker-details">
+          <Text style={providerSwitchStylesheet.detailRow}>
+            {`${formatProviderSwitchEndpoint(fromLabel, fromModelLabel)} → ${formatProviderSwitchEndpoint(toLabel, toModelLabel)}`}
+          </Text>
+          {contextLine ? (
+            <Text style={providerSwitchStylesheet.detailRow}>{contextLine}</Text>
+          ) : null}
+          {reasonsLine ? (
+            <Text style={providerSwitchStylesheet.detailRow}>{reasonsLine}</Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+});
+
 interface TodoListCardProps {
   items: TodoEntry[];
   activity: TaskActivity;
@@ -1568,6 +1720,8 @@ export const TodoListCard = memo(function TodoListCard({
 interface ExpandableBadgeProps {
   label: string;
   secondaryLabel?: string;
+  /** Sits between the labels and keeps its width while the secondary label truncates. Memoize it. */
+  renderQualifier?: RenderQualifier;
   icon?: ComponentType<{ size?: number; color?: string }>;
   isExpanded: boolean;
   style?: StyleProp<ViewStyle>;
@@ -1585,55 +1739,21 @@ interface ExpandableBadgeProps {
 interface ExpandableBadgeSecondaryLabelProps {
   secondaryLabel?: string;
   secondaryLabelStyle: StyleProp<TextStyle>;
-  shouldMeasureWebShimmer: boolean;
-  onSecondaryLayout: (event: LayoutChangeEvent) => void;
+  onLayout: ((event: LayoutChangeEvent) => void) | undefined;
 }
 
 function ExpandableBadgeSecondaryLabel({
   secondaryLabel,
   secondaryLabelStyle,
-  shouldMeasureWebShimmer,
-  onSecondaryLayout,
+  onLayout,
 }: ExpandableBadgeSecondaryLabelProps) {
   if (!secondaryLabel) {
     return null;
   }
   return (
-    <Text
-      style={secondaryLabelStyle}
-      numberOfLines={1}
-      onLayout={shouldMeasureWebShimmer ? onSecondaryLayout : undefined}
-    >
+    <Text style={secondaryLabelStyle} numberOfLines={1} onLayout={onLayout}>
       {secondaryLabel}
     </Text>
-  );
-}
-
-interface ExpandableBadgeWebShimmerOverlayProps {
-  label: string;
-  secondaryLabel?: string;
-  shimmerLabelTextStyle: StyleProp<TextStyle>;
-  shimmerSecondaryTextStyle: StyleProp<TextStyle>;
-}
-
-function ExpandableBadgeWebShimmerOverlay({
-  label,
-  secondaryLabel,
-  shimmerLabelTextStyle,
-  shimmerSecondaryTextStyle,
-}: ExpandableBadgeWebShimmerOverlayProps) {
-  return (
-    <View style={expandableBadgeStylesheet.shimmerOverlay} pointerEvents="none">
-      <Text style={shimmerLabelTextStyle} numberOfLines={1}>
-        {label}
-      </Text>
-      {secondaryLabel ? (
-        <Text style={shimmerSecondaryTextStyle} numberOfLines={1}>
-          {secondaryLabel}
-        </Text>
-      ) : null}
-      {!secondaryLabel ? <View style={expandableBadgeStylesheet.spacer} /> : null}
-    </View>
   );
 }
 
@@ -1642,20 +1762,9 @@ interface ExpandableBadgeLabelRowProps {
   labelStyle: StyleProp<TextStyle>;
   secondaryLabel?: string;
   secondaryLabelStyle: StyleProp<TextStyle>;
-  shouldMeasureWebShimmer: boolean;
-  shouldMeasureNativeShimmer: boolean;
-  isWebShimmer: boolean;
-  isNativeShimmer: boolean;
-  shimmerLabelTextStyle: StyleProp<TextStyle>;
-  shimmerSecondaryTextStyle: StyleProp<TextStyle>;
-  labelRowWidth: number;
-  labelRowHeight: number;
-  nativeShimmerPeakWidth: number;
-  shimmerDuration: number;
-  nativeGradientId: string;
-  onLabelRowLayout: (event: LayoutChangeEvent) => void;
-  onLabelLayout: (event: LayoutChangeEvent) => void;
-  onSecondaryLayout: (event: LayoutChangeEvent) => void;
+  renderQualifier?: RenderQualifier;
+  qualifierPaint: QualifierPaint;
+  isLoading: boolean;
 }
 
 function ExpandableBadgeLabelRow({
@@ -1663,56 +1772,38 @@ function ExpandableBadgeLabelRow({
   labelStyle,
   secondaryLabel,
   secondaryLabelStyle,
-  shouldMeasureWebShimmer,
-  shouldMeasureNativeShimmer,
-  isWebShimmer,
-  isNativeShimmer,
-  shimmerLabelTextStyle,
-  shimmerSecondaryTextStyle,
-  labelRowWidth,
-  labelRowHeight,
-  nativeShimmerPeakWidth,
-  shimmerDuration,
-  nativeGradientId,
-  onLabelRowLayout,
-  onLabelLayout,
-  onSecondaryLayout,
+  renderQualifier,
+  qualifierPaint,
+  isLoading,
 }: ExpandableBadgeLabelRowProps) {
+  const measuring = useLabelMeasurements(isLoading);
+  const restingSecondaryLabelStyle = useMemo(
+    () => [expandableBadgeStylesheet.secondaryText, expandableBadgeStylesheet.secondaryLabel],
+    [],
+  );
   return (
-    <View
-      style={expandableBadgeStylesheet.labelRow}
-      onLayout={shouldMeasureNativeShimmer ? onLabelRowLayout : undefined}
-    >
-      <Text
-        style={labelStyle}
-        numberOfLines={1}
-        onLayout={shouldMeasureWebShimmer ? onLabelLayout : undefined}
-      >
+    <View style={expandableBadgeStylesheet.labelRow} onLayout={measuring.onRowLayout}>
+      <Text style={labelStyle} numberOfLines={1} onLayout={measuring.onLabelLayout}>
         {label}
       </Text>
+      {renderQualifier ? (
+        <View style={expandableBadgeStylesheet.qualifier}>{renderQualifier(qualifierPaint)}</View>
+      ) : null}
       <ExpandableBadgeSecondaryLabel
         secondaryLabel={secondaryLabel}
         secondaryLabelStyle={secondaryLabelStyle}
-        shouldMeasureWebShimmer={shouldMeasureWebShimmer}
-        onSecondaryLayout={onSecondaryLayout}
+        onLayout={measuring.onSecondaryLayout}
       />
-      {isWebShimmer ? (
-        <ExpandableBadgeWebShimmerOverlay
+      {isLoading ? (
+        <LabelShimmer
           label={label}
           secondaryLabel={secondaryLabel}
-          shimmerLabelTextStyle={shimmerLabelTextStyle}
-          shimmerSecondaryTextStyle={shimmerSecondaryTextStyle}
-        />
-      ) : null}
-      {isNativeShimmer ? (
-        <NativeExpandableBadgeShimmer
-          label={label}
-          secondaryLabel={secondaryLabel}
-          rowWidth={labelRowWidth}
-          rowHeight={labelRowHeight}
-          peakWidth={nativeShimmerPeakWidth}
-          durationSeconds={shimmerDuration}
-          gradientId={nativeGradientId}
+          labelStyle={expandableBadgeStylesheet.label}
+          secondaryLabelStyle={restingSecondaryLabelStyle}
+          renderQualifier={renderQualifier}
+          qualifierStyle={expandableBadgeStylesheet.qualifier}
+          qualifierTextStyle={expandableBadgeStylesheet.secondaryText}
+          measurements={measuring.measurements}
         />
       ) : null}
     </View>
@@ -1733,11 +1824,14 @@ function ExpandableBadgeLabelRow({
 //   - LUCIDE_TOOL_ICON_NUDGE_LEFT: regular tool icons (path mostly fills
 //     the viewBox); needs ~1px left shift.
 //   - LUCIDE_CHEVRON_NUDGE_LEFT: chevron-right (path in right half of
-//     viewBox, and we scale it 1.3×); needs ~4px left shift.
+//     viewBox, and drawn larger than the tool icons); needs ~4px left shift.
 // If we ever want this exact, the principled fix is a custom <Svg> wrapper
 // with a tight viewBox per icon — see option (2) in the design discussion.
 const LUCIDE_TOOL_ICON_NUDGE_LEFT: ViewStyle = { marginLeft: -1 };
 const LUCIDE_CHEVRON_NUDGE_LEFT: ViewStyle = { marginLeft: -4 };
+// 1.3× the 12px tool icons. The chevron takes its size and direction from the icon itself because a
+// scale or rotate transform inside a scroll view stops GPUI from compositing its scroll layer.
+const DISCLOSURE_CHEVRON_SIZE = 15.6;
 
 function renderExpandableBadgeIcon({
   isError,
@@ -1770,70 +1864,22 @@ function renderExpandableBadgeIcon({
 
 function renderExpandableBadgeIconSlot({
   showChevron,
-  chevronStyle,
+  isExpanded,
   iconNode,
 }: {
   showChevron: boolean;
-  chevronStyle: StyleProp<ViewStyle>;
+  isExpanded: boolean;
   iconNode: ReactNode;
 }): ReactNode {
   if (showChevron) {
+    const Chevron = isExpanded ? ThemedChevronDownIcon : ThemedChevronRightIcon;
     return (
-      <View style={chevronStyle}>
-        <ThemedChevronRightIcon size={12} uniProps={foregroundColorMapping} />
+      <View style={LUCIDE_CHEVRON_NUDGE_LEFT}>
+        <Chevron size={DISCLOSURE_CHEVRON_SIZE} uniProps={foregroundColorMapping} />
       </View>
     );
   }
   return iconNode;
-}
-
-function computeShimmerMetrics(input: {
-  label: string;
-  secondaryLabel: string | undefined;
-  isLoading: boolean;
-  labelRowWidth: number;
-  labelRowHeight: number;
-  labelOffsetX: number;
-  labelWidth: number;
-  secondaryOffsetX: number;
-  secondaryWidth: number;
-}) {
-  const totalShimmerChars = input.label.trim().length + (input.secondaryLabel?.trim().length ?? 0);
-  const shortTextDurationAdjustment = totalShimmerChars <= 12 ? 0.25 : 0;
-  const shimmerDuration = Math.max(
-    1,
-    Math.min(2.3, 1.25 + totalShimmerChars * 0.008 - shortTextDurationAdjustment),
-  );
-  const nativeShimmerPeakWidth = Math.max(
-    32,
-    Math.min(120, input.labelRowWidth > 0 ? input.labelRowWidth * 0.28 : 0),
-  );
-  const isWebShimmer = input.isLoading && isWeb;
-  // React Native Web only observes a node when onLayout exists at mount. Keep
-  // measuring while idle so a retained badge has dimensions when it starts loading.
-  const shouldMeasureWebShimmer = isWeb;
-  const shouldMeasureNativeShimmer = input.isLoading && isNative;
-  const isNativeShimmer =
-    shouldMeasureNativeShimmer && input.labelRowWidth > 0 && input.labelRowHeight > 0;
-  const webShimmerSpanStartX = input.labelOffsetX;
-  const webShimmerSpanEndX = input.secondaryLabel
-    ? input.secondaryOffsetX + input.secondaryWidth
-    : input.labelOffsetX + input.labelWidth;
-  const webShimmerSpanWidth = Math.max(1, webShimmerSpanEndX - webShimmerSpanStartX);
-  const webShimmerPeakWidth = Math.max(42, Math.min(120, webShimmerSpanWidth * 0.22));
-  const webShimmerTrackStart = webShimmerSpanStartX - webShimmerPeakWidth;
-  const webShimmerTrackEnd = webShimmerSpanEndX;
-  return {
-    shimmerDuration,
-    nativeShimmerPeakWidth,
-    isWebShimmer,
-    shouldMeasureWebShimmer,
-    shouldMeasureNativeShimmer,
-    isNativeShimmer,
-    webShimmerPeakWidth,
-    webShimmerTrackStart,
-    webShimmerTrackEnd,
-  };
 }
 
 function useDetailWheelPropagationBlocker(input: {
@@ -1862,37 +1908,11 @@ function useDetailWheelPropagationBlocker(input: {
   }, [detailWrapperRef, enabled]);
 }
 
-const SHIMMER_GRADIENT =
-  "linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.45) 24%, #ffffff 40%, #ffffff 60%, rgba(255, 255, 255, 0.45) 76%, rgba(255, 255, 255, 0) 100%)";
-
-function buildShimmerTextStyle(input: {
-  isWebShimmer: boolean;
-  webShimmerPeakWidth: number;
-  shimmerDuration: number;
-  webShimmerTrackStart: number;
-  webShimmerTrackEnd: number;
-  offsetX: number;
-}): object | null {
-  if (!input.isWebShimmer) return null;
-  return inlineUnistylesStyle({
-    opacity: 1,
-    color: "transparent",
-    backgroundImage: SHIMMER_GRADIENT,
-    backgroundSize: `${input.webShimmerPeakWidth}px 100%`,
-    backgroundRepeat: "no-repeat",
-    backgroundClip: "text",
-    WebkitBackgroundClip: "text",
-    WebkitTextFillColor: "transparent",
-    animation: `${WEB_TOOLCALL_SHIMMER_ANIMATION_NAME} ${input.shimmerDuration}s linear infinite`,
-    "--paseo-shimmer-start": `${input.webShimmerTrackStart - input.offsetX}px`,
-    "--paseo-shimmer-end": `${input.webShimmerTrackEnd - input.offsetX}px`,
-  });
-}
-
 export const ExpandableBadge = memo(function ExpandableBadge({
   label,
   style,
   secondaryLabel,
+  renderQualifier,
   icon,
   isExpanded,
   onToggle,
@@ -1907,6 +1927,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
 }: ExpandableBadgeProps) {
   const { t } = useTranslation();
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
+  const { finePointer } = usePointerCapabilities();
   const [isHovered, setIsHovered] = useState(false);
   const [isOpenFileHovered, setIsOpenFileHovered] = useState(false);
   const [isPressed, setIsPressed] = useState(false);
@@ -1932,125 +1953,10 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const handleOpenFileHoverIn = useCallback(() => setIsOpenFileHovered(true), []);
   const handleOpenFileHoverOut = useCallback(() => setIsOpenFileHovered(false), []);
 
-  const nativeGradientIdRef = useRef(
-    `shimmer-gradient-${Math.random().toString(36).substring(2, 9)}`,
-  );
-  const [labelRowWidth, setLabelRowWidth] = useState(0);
-  const [labelRowHeight, setLabelRowHeight] = useState(0);
-  const [labelOffsetX, setLabelOffsetX] = useState(0);
-  const [labelWidth, setLabelWidth] = useState(0);
-  const [secondaryOffsetX, setSecondaryOffsetX] = useState(0);
-  const [secondaryWidth, setSecondaryWidth] = useState(0);
-
-  const {
-    shimmerDuration,
-    nativeShimmerPeakWidth,
-    isWebShimmer,
-    shouldMeasureWebShimmer,
-    shouldMeasureNativeShimmer,
-    isNativeShimmer,
-    webShimmerPeakWidth,
-    webShimmerTrackStart,
-    webShimmerTrackEnd,
-  } = computeShimmerMetrics({
-    label,
-    secondaryLabel,
-    isLoading,
-    labelRowWidth,
-    labelRowHeight,
-    labelOffsetX,
-    labelWidth,
-    secondaryOffsetX,
-    secondaryWidth,
-  });
-
-  const handleLabelRowLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      if (!shouldMeasureNativeShimmer) {
-        return;
-      }
-      const { width, height } = event.nativeEvent.layout;
-      setLabelRowWidth((previous) => (Math.abs(previous - width) > 0.5 ? width : previous));
-      setLabelRowHeight((previous) => (Math.abs(previous - height) > 0.5 ? height : previous));
-    },
-    [shouldMeasureNativeShimmer],
-  );
-
-  const handleLabelLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      if (!shouldMeasureWebShimmer) {
-        return;
-      }
-      const { x, width } = event.nativeEvent.layout;
-      setLabelOffsetX((previous) => (Math.abs(previous - x) > 0.5 ? x : previous));
-      setLabelWidth((previous) => (Math.abs(previous - width) > 0.5 ? width : previous));
-    },
-    [shouldMeasureWebShimmer],
-  );
-
-  const handleSecondaryLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      if (!shouldMeasureWebShimmer || !secondaryLabel) {
-        return;
-      }
-      const { x, width } = event.nativeEvent.layout;
-      setSecondaryOffsetX((previous) => (Math.abs(previous - x) > 0.5 ? x : previous));
-      setSecondaryWidth((previous) => (Math.abs(previous - width) > 0.5 ? width : previous));
-    },
-    [shouldMeasureWebShimmer, secondaryLabel],
-  );
-
-  useEffect(() => {
-    if (!isWebShimmer) {
-      return;
-    }
-    ensureWebToolCallShimmerKeyframes();
-  }, [isWebShimmer]);
-
   useDetailWheelPropagationBlocker({
     detailWrapperRef,
     enabled: !isNative && isExpanded && hasDetailContent,
   });
-
-  const shimmerLabelStyle = useMemo<StyleProp<TextStyle>>(
-    () =>
-      buildShimmerTextStyle({
-        isWebShimmer,
-        webShimmerPeakWidth,
-        shimmerDuration,
-        webShimmerTrackStart,
-        webShimmerTrackEnd,
-        offsetX: labelOffsetX,
-      }),
-    [
-      isWebShimmer,
-      webShimmerPeakWidth,
-      shimmerDuration,
-      webShimmerTrackStart,
-      webShimmerTrackEnd,
-      labelOffsetX,
-    ],
-  );
-
-  const shimmerSecondaryStyle = useMemo<StyleProp<TextStyle>>(
-    () =>
-      buildShimmerTextStyle({
-        isWebShimmer,
-        webShimmerPeakWidth,
-        shimmerDuration,
-        webShimmerTrackStart,
-        webShimmerTrackEnd,
-        offsetX: secondaryOffsetX,
-      }),
-    [
-      isWebShimmer,
-      webShimmerPeakWidth,
-      shimmerDuration,
-      webShimmerTrackStart,
-      webShimmerTrackEnd,
-      secondaryOffsetX,
-    ],
-  );
 
   const containerStyle = useMemo(
     () => [
@@ -2095,55 +2001,40 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const labelStyle = useMemo(
     () => [
       expandableBadgeStylesheet.label,
+      !secondaryLabel && expandableBadgeStylesheet.labelShrinkable,
       isActive && expandableBadgeStylesheet.labelActive,
       isLoading && expandableBadgeStylesheet.labelLoading,
     ],
-    [isActive, isLoading],
+    [isActive, isLoading, secondaryLabel],
   );
 
-  const secondaryLabelStyle = useMemo(
+  // The title and the qualifier share this; the title only adds its margin.
+  const secondaryTextStyle = useMemo(
     () => [
-      expandableBadgeStylesheet.secondaryLabel,
-      isActive && expandableBadgeStylesheet.secondaryLabelActive,
+      expandableBadgeStylesheet.secondaryText,
+      isActive && expandableBadgeStylesheet.secondaryTextActive,
     ],
     [isActive],
   );
 
-  const shimmerLabelTextStyle = useMemo(
-    () => [
-      expandableBadgeStylesheet.label,
-      isLoading && expandableBadgeStylesheet.labelLoading,
-      expandableBadgeStylesheet.shimmerText,
-      shimmerLabelStyle,
-    ],
-    [isLoading, shimmerLabelStyle],
+  const secondaryLabelStyle = useMemo(
+    () => [...secondaryTextStyle, expandableBadgeStylesheet.secondaryLabel],
+    [secondaryTextStyle],
   );
 
-  const shimmerSecondaryTextStyle = useMemo(
-    () => [
-      expandableBadgeStylesheet.secondaryLabel,
-      expandableBadgeStylesheet.shimmerText,
-      shimmerSecondaryStyle,
-    ],
-    [shimmerSecondaryStyle],
-  );
-
-  const chevronStyle = useMemo(
-    () => [
-      expandableBadgeStylesheet.chevron,
-      LUCIDE_CHEVRON_NUDGE_LEFT,
-      inlineUnistylesStyle({
-        transform: isExpanded ? [{ scale: 1.3 }, { rotate: "90deg" }] : [{ scale: 1.3 }],
-      }),
-    ],
-    [isExpanded],
+  const qualifierPaint = useMemo<QualifierPaint>(
+    () => ({
+      textStyle: secondaryTextStyle,
+      iconColorMapping: isActive ? foregroundColorMapping : foregroundMutedColorMapping,
+    }),
+    [isActive, secondaryTextStyle],
   );
 
   const ThemedIcon = useMemo(() => (icon ? withUnistyles(icon) : null), [icon]);
   const iconNode = renderExpandableBadgeIcon({ isError, isActive, ThemedIcon });
   const iconSlotNode = renderExpandableBadgeIconSlot({
-    showChevron: isInteractive && (isHovered || isExpanded),
-    chevronStyle,
+    showChevron: isInteractive && isActive,
+    isExpanded,
     iconNode,
   });
 
@@ -2156,12 +2047,14 @@ export const ExpandableBadge = memo(function ExpandableBadge({
       }
     : {};
 
+  const allowsBadgePointerHover = finePointer || isWeb;
+
   return (
     <View
       style={containerStyle}
       testID={testID}
-      onPointerEnter={isWeb ? handleHoverIn : undefined}
-      onPointerLeave={isWeb ? handleHoverOut : undefined}
+      onPointerEnter={allowsBadgePointerHover ? handleHoverIn : undefined}
+      onPointerLeave={allowsBadgePointerHover ? handleHoverOut : undefined}
     >
       <View style={[pressableStyle, expandableBadgeStylesheet.headerRow]}>
         <Pressable
@@ -2176,20 +2069,9 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             labelStyle={labelStyle}
             secondaryLabel={secondaryLabel}
             secondaryLabelStyle={secondaryLabelStyle}
-            shouldMeasureWebShimmer={shouldMeasureWebShimmer}
-            shouldMeasureNativeShimmer={shouldMeasureNativeShimmer}
-            isWebShimmer={isWebShimmer}
-            isNativeShimmer={isNativeShimmer}
-            shimmerLabelTextStyle={shimmerLabelTextStyle}
-            shimmerSecondaryTextStyle={shimmerSecondaryTextStyle}
-            labelRowWidth={labelRowWidth}
-            labelRowHeight={labelRowHeight}
-            nativeShimmerPeakWidth={nativeShimmerPeakWidth}
-            shimmerDuration={shimmerDuration}
-            nativeGradientId={nativeGradientIdRef.current}
-            onLabelRowLayout={handleLabelRowLayout}
-            onLabelLayout={handleLabelLayout}
-            onSecondaryLayout={handleSecondaryLayout}
+            renderQualifier={renderQualifier}
+            qualifierPaint={qualifierPaint}
+            isLoading={isLoading}
           />
         </Pressable>
         {onOpenFile && isHovered ? (
@@ -2222,6 +2104,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
 function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: ExpandableBadgeProps) {
   if (previous.label !== next.label) return false;
   if (previous.secondaryLabel !== next.secondaryLabel) return false;
+  if (previous.renderQualifier !== next.renderQualifier) return false;
   if (previous.icon !== next.icon) return false;
   if (previous.isExpanded !== next.isExpanded) return false;
   if (previous.style !== next.style) return false;
@@ -2238,9 +2121,9 @@ function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: Expa
 }
 
 interface ToolCallProps {
-  agentMessage?: AgentMessage;
   serverId?: string;
   toolName: string;
+  mcp?: McpToolIdentity;
   args?: unknown;
   result?: unknown;
   error?: unknown;
@@ -2261,9 +2144,9 @@ interface ToolCallProps {
 }
 
 export const ToolCall = memo(function ToolCall({
-  agentMessage,
   serverId,
   toolName,
+  mcp,
   args,
   result,
   error,
@@ -2306,22 +2189,16 @@ export const ToolCall = memo(function ToolCall({
     return undefined;
   }, [detail, args, result]);
 
-  const targetAgentTitle = useTargetAgentTitle({ serverId, toolName, detail: effectiveDetail });
-  const presentation = useMemo(
-    () =>
-      buildToolCallPresentation({
-        agentMessage,
-        toolName,
-        status,
-        error: error ?? null,
-        detail: effectiveDetail,
-        metadata,
-        cwd,
-        targetAgentTitle,
-        resolveIcon: resolveToolCallIcon,
-      }),
-    [toolName, status, error, effectiveDetail, metadata, cwd, agentMessage, targetAgentTitle],
-  );
+  const presentation = useToolCallPresentation({
+    serverId,
+    toolName,
+    mcp,
+    status,
+    error: error ?? null,
+    detail: effectiveDetail,
+    metadata,
+    cwd,
+  });
   const handleOpenFile = useMemo(() => {
     const openFilePath = presentation.openFilePath;
     if (!openFilePath || !onOpenFilePath) {
@@ -2334,6 +2211,7 @@ export const ToolCall = memo(function ToolCall({
     if (!shouldRenderInline) {
       openToolCall({
         toolName,
+        mcp,
         displayName: presentation.displayName,
         summary: presentation.summary,
         detail: presentation.detail,
@@ -2350,6 +2228,7 @@ export const ToolCall = memo(function ToolCall({
     toggleExpanded,
     openToolCall,
     toolName,
+    mcp,
     presentation.detail,
     presentation.displayName,
     presentation.summary,
@@ -2383,7 +2262,9 @@ export const ToolCall = memo(function ToolCall({
     if (!shouldRenderInline) return null;
     return (
       <ToolCallDetailsContent
+        borderless
         toolName={toolName}
+        mcp={mcp}
         detail={presentation.detail}
         errorText={presentation.errorText}
         maxHeight={maxDetailHeight}
@@ -2393,6 +2274,7 @@ export const ToolCall = memo(function ToolCall({
   }, [
     shouldRenderInline,
     toolName,
+    mcp,
     presentation.detail,
     presentation.errorText,
     presentation.isLoadingDetails,
@@ -2415,6 +2297,7 @@ export const ToolCall = memo(function ToolCall({
       testID="tool-call-badge"
       label={presentation.displayName}
       secondaryLabel={presentation.summary}
+      renderQualifier={presentation.renderQualifier}
       icon={presentation.icon}
       isExpanded={shouldRenderInline && isExpanded}
       onToggle={presentation.canOpenDetails ? handleToggle : undefined}
@@ -2430,8 +2313,8 @@ export const ToolCall = memo(function ToolCall({
 
 function areToolCallPropsEqual(previous: ToolCallProps, next: ToolCallProps) {
   if (previous.toolName !== next.toolName) return false;
+  if (previous.mcp !== next.mcp) return false;
   if (previous.serverId !== next.serverId) return false;
-  if (previous.agentMessage !== next.agentMessage) return false;
   if (previous.args !== next.args) return false;
   if (previous.result !== next.result) return false;
   if (previous.error !== next.error) return false;

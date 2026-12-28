@@ -1,23 +1,19 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { useCallback, useMemo, useState } from "react";
 import { Image, Pressable, Text, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  CircleCheck,
-  CircleX,
-  Copy,
-  ExternalLink,
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
-  MessageSquare,
-  MessageSquarePlus,
-  MoreHorizontal,
-  RotateCw,
-} from "lucide-react-native";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import CircleX from "lucide-react-native/icons/circle-x";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import MessageSquare from "lucide-react-native/icons/message-square";
+import MessageSquarePlus from "lucide-react-native/icons/message-square-plus";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import type { PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { openForgeUrl } from "@/git/open-forge-url";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -33,9 +29,9 @@ import { writeMarkdownToRichClipboard } from "@/utils/rich-clipboard";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
-import { useToast } from "@/contexts/toast-context";
+import { useGitErrorToast } from "@/git/error-log";
 import { useCheckoutGitActionsStore } from "@/git/actions-store";
-import { isNative } from "@/constants/platform";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   PaneContentToolbar,
@@ -44,6 +40,8 @@ import {
 } from "@/components/ui/pane-content-toolbar";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { getForgePresentation } from "@/git/forge";
+import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
+import type { PullRequestState } from "@/git/pull-request-state";
 import { CLIENT_FORGE_VIEW_MODULES } from "@/git/forges/view";
 import type { PaneNativeContribution } from "@/git/client-forge-module";
 import { PrActivitySkeleton } from "./activity-skeleton";
@@ -63,8 +61,8 @@ import {
   canAddPullRequestActivityToChat,
 } from "./context-attachment";
 import { ChecksSection, getCheckIdentity } from "./checks-section";
-import { getActivityVerbKey, getStateLabelKey } from "./data";
-import type { PrPaneActivity, PrPaneCheck, PrPaneData, PrState } from "./data";
+import { getActivityVerbKey } from "./data";
+import type { PrPaneActivity, PrPaneCheck, PrPaneData } from "./data";
 import type { ForgeSpecificStatusFacts } from "@/git/merge-capability";
 import { CheckPresentationIcon } from "@/git/check-presentation.view";
 import {
@@ -87,18 +85,14 @@ const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircleX = withUnistyles(CircleX);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedExternalLink = withUnistyles(ExternalLink);
-const ThemedGitMerge = withUnistyles(GitMerge);
-const ThemedGitPullRequest = withUnistyles(GitPullRequest);
-const ThemedGitPullRequestClosed = withUnistyles(GitPullRequestClosed);
-const ThemedGitPullRequestDraft = withUnistyles(GitPullRequestDraft);
 const ThemedMessageSquare = withUnistyles(MessageSquare);
 const ThemedMessageSquarePlus = withUnistyles(MessageSquarePlus);
 const ThemedMoreHorizontal = withUnistyles(MoreHorizontal);
 const ThemedRotateCw = withUnistyles(RotateCw);
+const ThemedTriangleAlert = withUnistyles(TriangleAlert);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-const mergedColorMapping = (theme: Theme) => ({ color: theme.colors.statusMerged });
 
 const CLIENT_PANE_CONTRIBUTIONS: readonly PaneNativeContribution[] =
   CLIENT_FORGE_VIEW_MODULES.flatMap((module) => module.paneContributions ?? []);
@@ -112,20 +106,6 @@ function resolvePaneContribution(
   return CLIENT_PANE_CONTRIBUTIONS.find((contribution) => contribution.guard(facts)) ?? null;
 }
 
-type IconColorMapping = typeof foregroundColorMapping;
-
-interface PrStatePresentation {
-  Icon: typeof ThemedGitPullRequest;
-  iconColor: IconColorMapping;
-}
-
-const PR_STATE_PRESENTATION: Record<PrState, PrStatePresentation> = {
-  open: { Icon: ThemedGitPullRequest, iconColor: successColorMapping },
-  draft: { Icon: ThemedGitPullRequestDraft, iconColor: foregroundMutedColorMapping },
-  merged: { Icon: ThemedGitMerge, iconColor: mergedColorMapping },
-  closed: { Icon: ThemedGitPullRequestClosed, iconColor: dangerColorMapping },
-};
-
 const SUMMARY_COMMENT_ICON = (
   <ThemedMessageSquare size={11} uniProps={foregroundMutedColorMapping} />
 );
@@ -137,13 +117,15 @@ const ADD_TO_CHAT_MENU_ICON = (
 const COPY_MENU_ICON = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const OPEN_MENU_ICON = <ThemedExternalLink size={14} uniProps={foregroundMutedColorMapping} />;
 
-function handleMarkdownLinkPress(url: string): boolean {
-  void openExternalUrl(url);
-  return false;
-}
-
-function entryHeaderPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [styles.entryHeaderPressable, Boolean(hovered) && styles.hoverable];
+function useEntryHeaderPressableStyle() {
+  const surfaceStyles = useSidebarSurfaceStyles();
+  return useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.entryHeaderPressable,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
 }
 
 function kebabTriggerStyle({
@@ -205,7 +187,7 @@ export function PullRequestPane({
     (state: PressableStateCallbackType) => refreshButtonStyle(state, isCompact),
     [isCompact],
   );
-  const toast = useToast();
+  const reportError = useGitErrorToast();
   const daemonClient = useHostRuntimeClient(serverId);
   // COMPAT(githubCheckDetailsRpc): recognize the legacy capability on daemons
   // predating checkout.forge.get_check_details.*. Remove after 2027-01-17 once
@@ -228,7 +210,7 @@ export function PullRequestPane({
   const [loadingCheckKeys, setLoadingCheckKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const handleOpenPrUrl = useCallback(() => {
-    void openExternalUrl(data.url);
+    void openForgeUrl(data.url);
   }, [data.url]);
 
   const refreshSupported = useSessionStore(
@@ -245,9 +227,9 @@ export function PullRequestPane({
       return;
     }
     void runRefresh({ serverId, cwd }).catch((error) => {
-      toast.error(error instanceof Error ? error.message : t("workspace.git.diff.failedRefresh"));
+      reportError(error, t("workspace.git.diff.failedRefresh"));
     });
-  }, [cwd, isRefreshing, runRefresh, serverId, t, toast]);
+  }, [cwd, isRefreshing, runRefresh, serverId, reportError, t]);
 
   const handleToggleChecks = useCallback(() => {
     setChecksOpen((open) => !open);
@@ -453,8 +435,6 @@ export function PullRequestPane({
     [data.number],
   );
 
-  const statePresentation = PR_STATE_PRESENTATION[data.state];
-  const StateIcon = statePresentation.Icon;
   const forgePresentation = getForgePresentation(data.forge);
   const repoIdentity =
     data.projectPath ??
@@ -539,9 +519,9 @@ export function PullRequestPane({
                 </Text>
               </Text>
               <View style={styles.metaLine}>
-                <StateIcon size={14} uniProps={statePresentation.iconColor} />
+                <PullRequestStateIcon state={data.state} size={14} />
                 <Text style={stateLabelStyle(data.state)} testID="pr-pane-state">
-                  {t(getStateLabelKey(data.state))}
+                  {t(`workspace.git.pr.states.${data.state}`)}
                 </Text>
                 {nativeHeaderMeta}
                 {repoIdentity ? (
@@ -556,6 +536,8 @@ export function PullRequestPane({
             </>
           )}
         </Pressable>
+
+        {data.conflictsWith ? <MergeConflictsNotice baseRef={data.conflictsWith} /> : null}
 
         {nativeChecksSection ?? (
           <ChecksSection
@@ -622,7 +604,25 @@ export function PullRequestPane({
   );
 }
 
-function stateLabelStyle(state: PrState) {
+/** Says what a conflicted pull request needs, ahead of the checks that cannot unblock it. */
+function MergeConflictsNotice({ baseRef }: { baseRef: string }) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.conflicts} testID="pr-pane-merge-conflicts">
+      <View style={styles.conflictsIcon}>
+        <ThemedTriangleAlert size={14} uniProps={dangerColorMapping} />
+      </View>
+      <View style={styles.conflictsText}>
+        <Text style={styles.conflictsTitle}>{t("workspace.git.pr.mergeConflicts.title")}</Text>
+        <Text style={styles.conflictsHint}>
+          {t("workspace.git.pr.mergeConflicts.hint", { baseRef })}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function stateLabelStyle(state: PullRequestState) {
   if (state === "open") return styles.stateLabelOpen;
   if (state === "draft") return styles.stateLabelDraft;
   if (state === "merged") return styles.stateLabelMerged;
@@ -664,12 +664,12 @@ function TimelineEntryCard({
 }
 
 function useRevealOnHover() {
-  const isCompact = useIsCompactFormFactor();
+  const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
-  const actionsVisible = isHovered || menuOpen || isNative || isCompact;
+  const actionsVisible = isHovered || menuOpen || revealsWithoutHover;
   return { actionsVisible, handlePointerEnter, handlePointerLeave, setMenuOpen };
 }
 
@@ -694,7 +694,7 @@ function ActivityKebab({
     void writeMarkdownToRichClipboard(activity.body, getDefaultMarkdownClipboardEnvironment());
   }, [activity.body]);
   const handleOpen = useCallback(() => {
-    void openExternalUrl(activity.url);
+    void openForgeUrl(activity.url);
   }, [activity.url]);
 
   return (
@@ -819,6 +819,8 @@ function SingleActivityCard({
 }) {
   const { t } = useTranslation();
   const { activity } = entry;
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const entryHeaderPressableStyle = useEntryHeaderPressableStyle();
   const { actionsVisible, handlePointerEnter, handlePointerLeave, setMenuOpen } =
     useRevealOnHover();
   const hasBody = activity.body.trim() !== "";
@@ -828,7 +830,7 @@ function SingleActivityCard({
       onToggleCollapsed(entry.id, collapsed);
       return;
     }
-    void openExternalUrl(activity.url);
+    void openForgeUrl(activity.url);
   }, [activity.url, collapsed, entry.id, hasBody, onToggleCollapsed]);
 
   if (!hasBody) {
@@ -857,7 +859,7 @@ function SingleActivityCard({
 
   return (
     <View
-      style={styles.card}
+      style={[styles.card, surfaceStyles.base]}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       testID="pr-pane-activity-row"
@@ -877,7 +879,7 @@ function SingleActivityCard({
       {collapsed ? null : (
         <>
           <View style={styles.cardBody}>
-            <MarkdownRenderer text={activity.body} compact onLinkPress={handleMarkdownLinkPress} />
+            <MarkdownRenderer text={activity.body} compact destinations="https" />
           </View>
           {attachEnabled && canAddPullRequestActivityToChat(activity) ? (
             <View style={styles.cardFooter}>
@@ -909,8 +911,9 @@ function ThreadCard({
   entry: PrThreadEntry;
   collapsed: boolean;
 }) {
+  const surfaceStyles = useSidebarSurfaceStyles();
   return (
-    <View style={styles.card} testID="pr-pane-activity-row">
+    <View style={[styles.card, surfaceStyles.base]} testID="pr-pane-activity-row">
       <ThreadBlock
         thread={entry}
         collapsed={collapsed}
@@ -939,6 +942,8 @@ function ReviewCard({
   collapsedEntryIds: ReadonlySet<string>;
 }) {
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const entryHeaderPressableStyle = useEntryHeaderPressableStyle();
   const { review, threads } = entry;
   const { actionsVisible, handlePointerEnter, handlePointerLeave, setMenuOpen } =
     useRevealOnHover();
@@ -950,7 +955,7 @@ function ReviewCard({
 
   return (
     <View
-      style={styles.card}
+      style={[styles.card, surfaceStyles.base]}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       testID="pr-pane-activity-row"
@@ -988,7 +993,7 @@ function ReviewCard({
         <>
           {hasBody ? (
             <View style={styles.cardBody}>
-              <MarkdownRenderer text={review.body} compact onLinkPress={handleMarkdownLinkPress} />
+              <MarkdownRenderer text={review.body} compact destinations="https" />
             </View>
           ) : null}
           {attachEnabled && canAddPullRequestActivityToChat(review) ? (
@@ -1044,6 +1049,14 @@ function ThreadBlock({
   onToggleCollapsed: (entryId: string, collapsed: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const threadHeaderPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.threadHeader,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const { actionsVisible, handlePointerEnter, handlePointerLeave, setMenuOpen } =
     useRevealOnHover();
   const handleHeaderPress = useCallback(() => {
@@ -1054,7 +1067,7 @@ function ThreadBlock({
     [onAddThreadToChat, thread],
   );
   const handleOpenThread = useCallback(() => {
-    void openExternalUrl(thread.comments[0].url);
+    void openForgeUrl(thread.comments[0].url);
   }, [thread.comments]);
 
   const [root, ...replies] = thread.comments;
@@ -1142,10 +1155,6 @@ function ThreadBlock({
   );
 }
 
-function threadHeaderPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [styles.threadHeader, Boolean(hovered) && styles.hoverable];
-}
-
 function threadCommentStyle(contentStyle?: ViewStyle) {
   return contentStyle ? [styles.threadComment, contentStyle] : styles.threadComment;
 }
@@ -1185,7 +1194,7 @@ function ThreadComment({
       </View>
       {comment.body.trim() !== "" ? (
         <View style={styles.threadCommentBody}>
-          <MarkdownRenderer text={comment.body} compact onLinkPress={handleMarkdownLinkPress} />
+          <MarkdownRenderer text={comment.body} compact destinations="https" />
         </View>
       ) : null}
     </View>
@@ -1195,9 +1204,6 @@ function ThreadComment({
 const styles = StyleSheet.create((theme) => ({
   invisible: {
     opacity: 0,
-  },
-  hoverable: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   header: {
     flexDirection: "column",
@@ -1252,6 +1258,31 @@ const styles = StyleSheet.create((theme) => ({
   headerLinkIconHidden: {
     marginLeft: theme.spacing[1],
     opacity: 0,
+  },
+  conflicts: {
+    flexDirection: "row",
+    gap: theme.spacing[1],
+    paddingHorizontal: theme.spacing[4],
+    paddingBottom: theme.spacing[4],
+  },
+  // The first line of the text is the icon's row, whatever the hint wraps to.
+  conflictsIcon: {
+    height: 16,
+    justifyContent: "center",
+  },
+  conflictsText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  conflictsTitle: {
+    fontSize: theme.fontSize.sm,
+    lineHeight: 16,
+    color: theme.colors.statusDanger,
+  },
+  conflictsHint: {
+    fontSize: theme.fontSize.sm,
+    lineHeight: 16,
+    color: theme.colors.foregroundMuted,
   },
   toolbar: {
     flexDirection: "row",
@@ -1311,7 +1342,6 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.lg,
-    backgroundColor: theme.colors.surfaceSidebar,
     overflow: "hidden",
   },
   entryHeaderPressable: {
@@ -1371,7 +1401,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 4,
   },
   kebabButtonHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.interactionHighlight,
   },
   cardBody: {
     paddingHorizontal: theme.spacing[3],

@@ -11,6 +11,7 @@ import {
   resolvePendingModifierDataInput,
   shouldInterceptDomTerminalKey,
 } from "./terminal-keys";
+import macEditingKeys from "../../../paseo-ghostty-terminal/fixtures/mac-editing-keys.json";
 
 const IPAD_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.4 Safari/605.1.15";
@@ -315,9 +316,20 @@ describe("terminal key helpers", () => {
     expect(mapTerminalDataToKey("")).toBeNull();
   });
 
+  it("keeps Ctrl armed for the next key after a wheel report", () => {
+    expect(
+      resolvePendingModifierDataInput({
+        data: "\x1b[<64;3;7M",
+        source: "wheel",
+        pendingModifiers: { ctrl: true, shift: false, alt: false },
+      }),
+    ).toEqual({ mode: "raw", clearPendingModifiers: false });
+  });
+
   it("clears pending modifiers when fallback input cannot map to a key", () => {
     expect(
       resolvePendingModifierDataInput({
+        source: "terminal",
         data: "hello",
         pendingModifiers: { ctrl: true, shift: false, alt: false },
       }),
@@ -330,6 +342,7 @@ describe("terminal key helpers", () => {
   it("maps pending modifier fallback to key transport when possible", () => {
     expect(
       resolvePendingModifierDataInput({
+        source: "terminal",
         data: "c",
         pendingModifiers: { ctrl: true, shift: false, alt: false },
       }),
@@ -343,6 +356,7 @@ describe("terminal key helpers", () => {
   it("keeps raw mode unchanged when no pending modifiers exist", () => {
     expect(
       resolvePendingModifierDataInput({
+        source: "terminal",
         data: "c",
         pendingModifiers: { ctrl: false, shift: false, alt: false },
       }),
@@ -353,44 +367,31 @@ describe("terminal key helpers", () => {
   });
 });
 
+const DOM_KEYS: Record<string, string> = {
+  left: "ArrowLeft",
+  right: "ArrowRight",
+  up: "ArrowUp",
+  down: "ArrowDown",
+  backspace: "Backspace",
+};
+
+/** The browser's event for a chord such as `cmd-shift-left`. */
+function keyEvent(chord: string) {
+  const held = chord.split("-");
+  const key = DOM_KEYS[held.pop() ?? ""];
+  if (!key) throw new Error(`No browser key for ${chord}`);
+  return {
+    key,
+    ctrlKey: held.includes("ctrl"),
+    altKey: held.includes("alt"),
+    shiftKey: held.includes("shift"),
+    metaKey: held.includes("cmd"),
+  };
+}
+
 describe("resolveMacTerminalEditingShortcut", () => {
-  function shortcut(
-    key: string,
-    modifiers: Partial<Record<"ctrl" | "shift" | "alt" | "meta", boolean>>,
-  ) {
-    return resolveMacTerminalEditingShortcut({
-      key,
-      ctrlKey: modifiers.ctrl ?? false,
-      shiftKey: modifiers.shift ?? false,
-      altKey: modifiers.alt ?? false,
-      metaKey: modifiers.meta ?? false,
-    });
-  }
-
-  it("maps cmd+arrow to line start/end", () => {
-    expect(shortcut("ArrowLeft", { meta: true })).toBe("\x01");
-    expect(shortcut("ArrowRight", { meta: true })).toBe("\x05");
-  });
-
-  it("maps option+arrow to word movement", () => {
-    expect(shortcut("ArrowLeft", { alt: true })).toBe("\x1bb");
-    expect(shortcut("ArrowRight", { alt: true })).toBe("\x1bf");
-  });
-
-  it("maps cmd+backspace to kill-line", () => {
-    expect(shortcut("Backspace", { meta: true })).toBe("\x15");
-  });
-
-  it("leaves other combinations to xterm", () => {
-    expect(shortcut("ArrowLeft", {})).toBeNull();
-    expect(shortcut("ArrowRight", { meta: true, shift: true })).toBeNull();
-    expect(shortcut("ArrowRight", { meta: true, ctrl: true })).toBeNull();
-    expect(shortcut("ArrowRight", { meta: true, alt: true })).toBeNull();
-    expect(shortcut("ArrowLeft", { alt: true, shift: true })).toBeNull();
-    expect(shortcut("ArrowUp", { meta: true })).toBeNull();
-    expect(shortcut("ArrowDown", { alt: true })).toBeNull();
-    // Option+Backspace already works natively in xterm (ESC DEL).
-    expect(shortcut("Backspace", { alt: true })).toBeNull();
-    expect(shortcut("k", { meta: true })).toBeNull();
+  // The cases the GPUI terminal is held to as well.
+  it.each(macEditingKeys)("$chord", ({ chord, sends }) => {
+    expect(resolveMacTerminalEditingShortcut(keyEvent(chord))).toBe(sends);
   });
 });

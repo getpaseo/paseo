@@ -1,8 +1,17 @@
 import type { Command } from "commander";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import { shortenHomePath } from "../../utils/paths.js";
 import { connectToDaemon } from "../../utils/client.js";
-import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
+import {
+  inspectId,
+  type InspectRow,
+  type CommandOptions,
+  type ListResult,
+  type OutputSchema,
+  type CommandError,
+} from "../../output/index.js";
+import { resolveDisplayModel } from "./display-model.js";
 
 export function addInspectOptions(cmd: Command): Command {
   return cmd
@@ -48,16 +57,10 @@ interface AgentInspect {
   ParentAgentId: string | null;
 }
 
-/** Key-value row for table display */
-interface InspectRow {
-  key: string;
-  value: string;
-}
-
 /** Schema for key-value display with custom serialization for JSON/YAML */
 function createInspectSchema(agent: AgentInspect): OutputSchema<InspectRow> {
   return {
-    idField: "key",
+    idField: inspectId,
     columns: [
       { header: "KEY", field: "key" },
       {
@@ -78,31 +81,11 @@ function createInspectSchema(agent: AgentInspect): OutputSchema<InspectRow> {
   };
 }
 
-/** Shorten home directory in path */
-function shortenPath(path: string): string {
-  const home = process.env.HOME;
-  if (home && path.startsWith(home)) {
-    return "~" + path.slice(home.length);
-  }
-  return path;
-}
-
 /** Format cost in USD */
 function formatCost(costUsd: number): string {
   if (costUsd === 0) return "$0.00";
   if (costUsd < 0.01) return `$${costUsd.toFixed(4)}`;
   return `$${costUsd.toFixed(2)}`;
-}
-
-function normalizeModelId(value: string | null | undefined): string | null {
-  if (typeof value !== "string") return null;
-  const normalized = value.trim();
-  if (!normalized || normalized.toLowerCase() === "default") return null;
-  return normalized;
-}
-
-function resolveModel(snapshot: AgentSnapshotPayload): string | null {
-  return normalizeModelId(snapshot.runtimeInfo?.model) ?? normalizeModelId(snapshot.model);
 }
 
 function buildLastUsage(snapshot: AgentSnapshotPayload): AgentInspect["LastUsage"] {
@@ -131,7 +114,7 @@ function toInspectData(snapshot: AgentSnapshotPayload): AgentInspect {
     Id: snapshot.id,
     Name: snapshot.title ?? "-",
     Provider: snapshot.provider,
-    Model: resolveModel(snapshot) ?? "-",
+    Model: resolveDisplayModel(snapshot) ?? "-",
     Thinking: snapshot.effectiveThinkingOptionId ?? "auto",
     Status: snapshot.status,
     Archived: snapshot.archivedAt != null,
@@ -157,7 +140,7 @@ function toInspectData(snapshot: AgentSnapshotPayload): AgentInspect {
 /** Convert agent to key-value rows for table display */
 function toInspectRows(agent: AgentInspect): InspectRow[] {
   const rows: InspectRow[] = [
-    { key: "Id", value: agent.Id },
+    { key: "Id", value: agent.Id, isId: true },
     { key: "Name", value: agent.Name },
     { key: "Provider", value: agent.Provider },
     { key: "Model", value: agent.Model },
@@ -166,7 +149,7 @@ function toInspectRows(agent: AgentInspect): InspectRow[] {
     { key: "Archived", value: String(agent.Archived) },
     { key: "ArchivedAt", value: agent.ArchivedAt ?? "null" },
     { key: "Mode", value: agent.Mode },
-    { key: "Cwd", value: shortenPath(agent.Cwd) },
+    { key: "Cwd", value: shortenHomePath(agent.Cwd) },
     { key: "CreatedAt", value: agent.CreatedAt },
     { key: "UpdatedAt", value: agent.UpdatedAt },
   ];

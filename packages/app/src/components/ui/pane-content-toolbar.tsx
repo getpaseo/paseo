@@ -16,9 +16,12 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
   iconButtonChromeGlyphSize,
   iconButtonChromeStyle,
+  useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
   smallIconButtonChromeFrameSize,
+  type IconButtonChromeSize,
 } from "@/components/ui/icon-button-chrome";
+import { TOOLBAR_LABEL_TRIGGER_INSET } from "@/components/ui/toolbar-label-trigger";
 import { WORKSPACE_PANE_TRAILING_GLYPH_RAIL } from "@/components/tree-primitives";
 
 /** Shared chrome at the boundary between a workspace pane's tabs and content. */
@@ -61,6 +64,8 @@ interface ToolbarButtonCommonProps extends Omit<
   tooltip?: ReactNode;
   selected?: boolean;
   compact?: boolean;
+  /** `large` for a button beside full-size rows; pane toolbars keep the default. */
+  size?: IconButtonChromeSize;
   /** A circular highlight, for buttons inside a pill-shaped container. */
   round?: boolean;
   shortcut?: ShortcutKey[][] | null;
@@ -84,6 +89,7 @@ export function ToolbarButton({
   tooltip: tooltipBody,
   selected = false,
   compact = false,
+  size = "small",
   round = false,
   shortcut,
   tooltipSide = "bottom",
@@ -91,17 +97,20 @@ export function ToolbarButton({
   kind = "action",
   onPress,
   disabled,
+  hitSlop,
   testID,
   ...props
 }: ToolbarButtonProps) {
   const buttonStyle = useIconButtonChromeStyle({
-    size: "small",
+    size,
     compact,
     active: selected,
     disabled: Boolean(disabled),
     round,
     style,
   });
+  const chromeHitSlop = useIconButtonChromeHitSlop(size);
+  const resolvedHitSlop = hitSlop ?? chromeHitSlop;
   const accessibilityState = useMemo(
     () => ({ disabled: Boolean(disabled), selected }),
     [disabled, selected],
@@ -122,6 +131,7 @@ export function ToolbarButton({
           <DropdownMenuTrigger
             {...props}
             disabled={disabled}
+            hitSlop={resolvedHitSlop}
             testID={testID}
             accessibilityRole="button"
             accessibilityLabel={label}
@@ -141,6 +151,7 @@ export function ToolbarButton({
       <TooltipTrigger
         {...props}
         disabled={disabled}
+        hitSlop={resolvedHitSlop}
         testID={testID}
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -161,10 +172,11 @@ export function paneContentToolbarIconSize(isCompact: boolean): number {
 
 /**
  * What the last control in a toolbar row ends with. A `glyph` control paints an icon
- * inside a larger invisible hitbox; a `framed` control (bordered trigger, split button)
- * paints its own frame, so the frame is the ink.
+ * inside a larger invisible hitbox; a `label` control paints text or a chevron inside a label
+ * trigger's highlight; a `framed` control (bordered trigger, split button) paints its own frame,
+ * so the frame is the ink.
  */
-export type ToolbarTrailingControl = "glyph" | "framed";
+export type ToolbarTrailingControl = "glyph" | "label" | "framed";
 
 /**
  * Keeps the last control in a toolbar row on the same trailing rail as tree-row glyphs.
@@ -179,10 +191,25 @@ export function paneContentToolbarTrailingPadding(
   if (trailing === "framed") {
     return WORKSPACE_PANE_TRAILING_GLYPH_RAIL;
   }
+  if (trailing === "label") {
+    return WORKSPACE_PANE_TRAILING_GLYPH_RAIL - TOOLBAR_LABEL_TRIGGER_INSET;
+  }
   const buttonSize = smallIconButtonChromeFrameSize(isCompact);
   return (
     WORKSPACE_PANE_TRAILING_GLYPH_RAIL - (buttonSize - paneContentToolbarIconSize(isCompact)) / 2
   );
+}
+
+/**
+ * The row style that puts its last control on the trailing rail. A touch hitbox overhangs by more
+ * than the rail and padding cannot be negative, so there the row itself runs past the edge.
+ */
+export function paneContentToolbarTrailingStyle(
+  isCompact: boolean,
+  trailing: ToolbarTrailingControl,
+): Pick<ViewStyle, "paddingRight" | "marginRight"> {
+  const padding = paneContentToolbarTrailingPadding(isCompact, trailing);
+  return { paddingRight: Math.max(padding, 0), marginRight: Math.min(padding, 0) };
 }
 
 /** @deprecated Use `ToolbarButton`; retained while remaining pane toolbars migrate. */

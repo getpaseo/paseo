@@ -155,6 +155,14 @@ export const GIT_METADATA_EVENT_RULES = [
     route: "ignore",
     prune: true,
   },
+  {
+    id: "rerere-cache",
+    scope: "common",
+    match: "prefix",
+    path: "rr-cache/",
+    route: "ignore",
+    prune: true,
+  },
 ] as const satisfies readonly GitMetadataEventRule[];
 
 export function getPrunedGitMetadataPaths(scope: GitMetadataScope): string[] {

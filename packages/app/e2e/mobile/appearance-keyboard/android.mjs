@@ -103,14 +103,7 @@ try {
   console.log("PASS: focusing Code size reveals the whole field above the keyboard");
 
   evaluate(`(${reactNative}).Keyboard.dismiss()`);
-  ad(
-    "open",
-    appId,
-    `paseo://settings/hosts/${encodeURIComponent(serverId)}/plugins`,
-    "--platform",
-    "android",
-    "--no-test-ime",
-  );
+  ad("open", appId, "paseo://plugins", "--platform", "android", "--no-test-ime");
   // The source field lives in the Install from source sheet, behind the page's menu.
   ad("wait", 'label="More plugin actions"', "5000");
   ad("press", 'label="More plugin actions"');

@@ -10,6 +10,7 @@ import type {
   ProviderMcpServerConfig,
   ProviderCatalog,
   ProviderToolCallDetail,
+  ProviderUsage,
 } from "@getpaseo/plugin/server/provider";
 import type { z } from "zod";
 import { MspConnection, commandId, type Notification } from "./connection.js";
@@ -45,6 +46,16 @@ import { Recovery } from "./recovery.js";
 import { Questions } from "./questions.js";
 import { Commands } from "./commands.js";
 
+function tokenUsage(input: unknown): ProviderUsage {
+  const { cumulative, usage } = tokenUsageSchema.parse(input);
+  return {
+    inputTokens: cumulative.promptTokens,
+    outputTokens: cumulative.outputTokens,
+    cachedInputTokens: cumulative.cacheReadTokens ?? usage?.cachedTokens,
+    totalCostUsd: cumulative.cost?.partial === false ? cumulative.cost.usd : undefined,
+  };
+}
+
 interface SessionOptions {
   serveArgs: string[];
   id: string;
@@ -76,7 +87,8 @@ export class Session {
   private readonly buffered: Notification[] = [];
   private opening = true;
   private closing = false;
-  private firstTurn = true;
+  private systemPromptPending = true;
+  private lastUsage: ProviderUsage = {};
   private interruptCompletion: {
     turnId: string;
     resolve(): void;
@@ -87,6 +99,7 @@ export class Session {
     this.config = options.config;
     this.host = new MspConnection({
       launch: { ...options.launch, env: { ...options.launch.env, ...options.config.env } },
+      wrap: options.config.wrap,
       cwd: options.config.cwd,
       serveArgs: options.serveArgs,
     });
@@ -121,7 +134,6 @@ export class Session {
         model: this.config.model ?? saved.model,
         thinkingOption: this.config.thinkingOption ?? saved.thinkingOption,
       };
-      this.firstTurn = false;
     } else {
       response = await this.host.command(
         "session/start",
@@ -164,16 +176,18 @@ export class Session {
               await live.recovery.backfill();
               return live.children.refresh();
             })
-            .catch((error) => this.runtimeFailed(error));
+            .catch((error: unknown) => this.repairFailed(error));
         },
       ),
     };
     this.providerId = response.session.providerId ?? undefined;
+    const configured = { model: this.config.model, mode: this.config.mode };
     this.config = {
       ...this.config,
       model: response.session.modelId ?? this.config.model,
       mode: response.session.approvalMode?.mode ?? this.config.mode ?? "onRequest",
     };
+    if (input.persistence) await this.restoreControls(nativeId, configured);
     this.options.emit({
       type: "session.opened",
       requestId: input.requestId,
@@ -203,6 +217,26 @@ export class Session {
       requestId: input.requestId,
       sessionId: this.options.id,
     });
+  }
+
+  // session/resume takes no model or approval mode, and Muse can reload a session on its defaults.
+  private async restoreControls(
+    sessionId: string,
+    configured: Pick<ProviderSessionConfig, "model" | "mode">,
+  ): Promise<void> {
+    if (configured.model && configured.model !== this.config.model) {
+      await this.host.command(
+        "session/setModel",
+        { sessionId, model: { providerId: this.providerId, modelId: configured.model } },
+        ackSchema,
+      );
+      this.config = { ...this.config, model: configured.model };
+    }
+    if (configured.mode && configured.mode !== this.config.mode) {
+      const mode = approvalModeSchema.parse(configured.mode);
+      await this.host.command("session/setApprovalMode", { sessionId, mode }, ackSchema);
+      this.config = { ...this.config, mode };
+    }
   }
 
   private live(): Live {
@@ -241,7 +275,7 @@ export class Session {
     this.messages.set(id, prompt.clientMessageId);
     const input: TurnStartParams["input"] = [];
     const text: string[] = [];
-    if (this.firstTurn && this.config.systemPrompt)
+    if (this.systemPromptPending && this.config.systemPrompt)
       input.push({
         type: "text",
         text: `<system_instructions>\n${this.config.systemPrompt}\n</system_instructions>`,
@@ -271,7 +305,7 @@ export class Session {
         : undefined,
     };
     const response = await this.host.command("turn/start", params, promptResultSchema);
-    this.firstTurn = false;
+    this.systemPromptPending = false;
     if (response.disposition === "started" && this.turns.get(response.turnId) !== "completed")
       this.turns.set(response.turnId, "active");
     this.live().recovery.activity(undefined, this.activeTurnIds().length > 0);
@@ -383,7 +417,10 @@ export class Session {
   }
   async close(): Promise<void> {
     this.closing = true;
-    if (this.liveState) this.live().recovery.close();
+    if (this.liveState) {
+      this.live().recovery.close();
+      this.live().children.stop();
+    }
     await this.host.close();
     await this.notifications;
     if (this.liveState) this.live().children.close();
@@ -393,8 +430,17 @@ export class Session {
       .then(() => this.notify(notification))
       .catch((error: unknown) => this.runtimeFailed(error));
   }
+  // The silence repair is best effort: the live view still delivers, so a failed page waits for the
+  // next silence instead of failing the session. Host death reaches runtimeFailed through onExit.
+  private repairFailed(error: unknown): void {
+    process.stderr.write(
+      `Muse silence repair failed: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    this.live().recovery.activity(undefined, this.activeTurnIds().length > 0);
+  }
   private runtimeFailed(error: unknown): void {
     this.live().recovery.close();
+    this.live().children.stop();
     this.options.emit({
       type: "session.runtime_failed",
       sessionId: this.options.id,
@@ -410,7 +456,9 @@ export class Session {
       return;
     }
     await this.processNotification(notification);
-    this.live().recovery.activity(envelope.viewCursor, this.activeTurnIds().length > 0);
+    // A projected subagent event carries the child's view cursor, which this session's view rejects.
+    const cursor = envelope.subagentOrigin === undefined ? envelope.viewCursor : undefined;
+    this.live().recovery.activity(cursor, this.activeTurnIds().length > 0);
   }
   private async processNotification(notification: Notification): Promise<void> {
     switch (notification.method) {
@@ -464,32 +512,22 @@ export class Session {
       case "turn/completed":
         this.completeTurn(notification.params);
         break;
-      case "session/tokenUsage": {
-        const params = tokenUsageSchema.parse(notification.params);
-        this.options.emit({
-          type: "session.usage",
-          sessionId: this.options.id,
-          usage: {
-            inputTokens: params.cumulative.promptTokens,
-            outputTokens: params.cumulative.outputTokens,
-            cachedInputTokens: params.usage?.cachedTokens,
-          },
-        });
+      case "session/tokenUsage":
+        this.updateUsage(tokenUsage(notification.params));
         break;
-      }
       case "session/contextUsage": {
         const params = contextUsageSchema.parse(notification.params);
-        this.options.emit({
-          type: "session.usage",
-          sessionId: this.options.id,
-          usage: {
-            contextWindowUsedTokens: params.usedTokens,
-            contextWindowMaxTokens: params.windowTokens,
-          },
+        this.updateUsage({
+          contextWindowUsedTokens: params.usedTokens,
+          contextWindowMaxTokens: params.windowTokens,
         });
         break;
       }
     }
+  }
+  private updateUsage(update: ProviderUsage): void {
+    this.lastUsage = { ...this.lastUsage, ...update };
+    this.options.emit({ type: "session.usage", sessionId: this.options.id, usage: this.lastUsage });
   }
   private startTurn(input: unknown): void {
     const params = turnSchema.parse(input);
