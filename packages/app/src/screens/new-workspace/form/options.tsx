@@ -17,6 +17,7 @@ import {
   branchIcon,
   existingWorktreeIcon,
   folderIcon,
+  noProjectIcon,
   ProjectIcon,
   pullRequestIcon,
 } from "./icons";
@@ -77,9 +78,31 @@ export function ProjectOption({
   );
 }
 
+const noProjectLeading = <IconBox>{noProjectIcon}</IconBox>;
+
+export function NoProjectOption({
+  option,
+  selected,
+  active,
+  onPress,
+  disabled,
+}: OptionRowState & { disabled: boolean }): ReactElement {
+  return (
+    <ComboboxItem
+      testID="new-workspace-project-picker-no-project"
+      label={option.label}
+      selected={selected}
+      active={active}
+      disabled={disabled}
+      onPress={onPress}
+      leadingSlot={noProjectLeading}
+    />
+  );
+}
+
 export function AddProjectOption({ onPress }: { onPress: () => void }): ReactElement {
   const { t } = useTranslation();
-  const openProjectKeys = useShortcutKeys("paseo/project.open");
+  const openProjectKeys = useShortcutKeys("paseo.project.open");
   const shortcut = useMemo(
     () => (openProjectKeys ? <Shortcut chord={openProjectKeys} /> : null),
     [openProjectKeys],

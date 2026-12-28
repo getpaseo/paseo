@@ -25,6 +25,9 @@ import {
   OmpBranchMessagesResultSchema,
   OmpBranchResultSchema,
   OmpCommandsResultSchema,
+  OmpEventFilterResultSchema,
+  type OmpEventFilter,
+  type OmpEventFilterResult,
   type OmpExtensionUiResponse,
   OmpHostToolsResultSchema,
   OmpMessagesResultSchema,
@@ -137,6 +140,14 @@ export class OmpCliRuntime implements OmpRuntime {
       logger: this.options.logger,
       diagnosticName: "OMP RPC",
       defaultRequestTimeoutMs: this.options.requestTimeoutMs,
+      // OMP shares a per-user daemon with every other OMP session. Signal only
+      // this session's process on a graceful close; tree-signaling descendants
+      // takes the daemon down and latches the other sessions' lease clients.
+      // A launch wrap makes the direct child a wrapper, so a process-only signal
+      // can leave the wrapped OMP alive on platforms without signal forwarding.
+      // Keep the tree scope for wrapped launches; the force path still kills the
+      // tree if OMP does not exit.
+      gracefulSignalScope: launch.wrap ? "tree" : "process",
       ...(spawn ? { spawn: () => spawn(launch) } : {}),
     });
     return { env, process };
@@ -274,6 +285,12 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
 
   async setSubagentSubscription(level: OmpSubagentSubscriptionLevel): Promise<void> {
     await this.request({ type: "set_subagent_subscription", level });
+  }
+
+  async setEventFilter(filter: OmpEventFilter): Promise<OmpEventFilterResult> {
+    return OmpEventFilterResultSchema.parse(
+      (await this.request({ type: "set_event_filter", ...filter })) ?? {},
+    );
   }
 
   async setHostTools(tools: OmpRpcHostToolDefinition[]): Promise<string[]> {

@@ -11,8 +11,7 @@ import type {
   SaveAttachmentInput,
 } from "@/attachments/types";
 import { defaultWorkspaceFileCache } from "@/attachments/workspace-file-cache";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
-import { i18n } from "@/i18n/i18next";
+import { assertUploadSize, getUploadMaxBytes } from "@/attachments/upload-limit";
 
 const activePersistence = new Set<Promise<AttachmentMetadata>>();
 const persistedDuringGarbageCollection = new Set<string>();
@@ -175,6 +174,7 @@ function resolveUploadedImageFileName(attachment: AttachmentMetadata): string {
 }
 
 export interface ImageUploadClient {
+  readonly isRelayed: boolean;
   uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
     requestId: string;
     file: UploadedFileAttachment | null;
@@ -224,10 +224,22 @@ export async function uploadImageAttachments(input: {
     const uploaded: UploadedFileAttachment[] = [];
     for (const attachment of input.images ?? []) {
       const fileName = resolveUploadedImageFileName(attachment);
-      const bytes = await readAttachmentBytes(attachment);
-      if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
-        throw new Error(i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName }));
+      let bytes: Uint8Array;
+      try {
+        bytes = await readAttachmentBytes(attachment);
+      } catch (error) {
+        // Same as encodeAttachmentsForSend: an unreadable file is dropped, the rest of the message goes.
+        console.error("[attachments] Failed to read attachment for upload", {
+          id: attachment.id,
+          error,
+        });
+        continue;
       }
+      assertUploadSize({
+        fileName,
+        size: bytes.byteLength,
+        maxBytes: getUploadMaxBytes(input.client),
+      });
       const response = await input.client.uploadFile({
         fileName,
         mimeType: attachment.mimeType,
@@ -242,7 +254,7 @@ export async function uploadImageAttachments(input: {
       });
     }
 
-    return uploaded;
+    return uploaded.length > 0 ? uploaded : undefined;
   });
 }
 

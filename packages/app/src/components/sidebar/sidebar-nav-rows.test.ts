@@ -70,4 +70,55 @@ describe("resolveOpenNewWorkspaceRoute", () => {
       buildNewWorkspaceRoute({ serverId: SERVER_ID }),
     );
   });
+
+  it("opens New workspace on the host, with no project, from a workspace that has none", () => {
+    useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
+      serverId: SERVER_ID,
+      hostname: SERVER_ID,
+      version: "0.21.3",
+      features: { projectlessWorkspaces: true },
+    });
+    seedSessionWorkspaces(
+      SERVER_ID,
+      new Map([
+        [
+          "ws-1",
+          makeWorkspace({
+            projectId: null,
+            projectDisplayName: null,
+            projectRootPath: null,
+            projectKind: null,
+            workspaceKind: "directory",
+            workspaceDirectory: "/home/me/.paseo/workspaces/ws-1",
+          }),
+        ],
+      ]),
+    );
+
+    expect(resolveOpenNewWorkspaceRoute(useSessionStore.getState(), SERVER_ID, "ws-1")).toBe(
+      `/new?serverId=${SERVER_ID}&noProject=1`,
+    );
+  });
+
+  it("opens New workspace on the host's default project when the host cannot start one with no project", () => {
+    seedSessionWorkspaces(
+      SERVER_ID,
+      new Map([
+        [
+          "ws-1",
+          makeWorkspace({
+            projectId: null,
+            projectDisplayName: null,
+            projectRootPath: null,
+            projectKind: null,
+            workspaceKind: "directory",
+          }),
+        ],
+      ]),
+    );
+
+    expect(resolveOpenNewWorkspaceRoute(useSessionStore.getState(), SERVER_ID, "ws-1")).toBe(
+      `/new?serverId=${SERVER_ID}`,
+    );
+  });
 });

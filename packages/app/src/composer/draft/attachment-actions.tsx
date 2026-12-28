@@ -1,3 +1,4 @@
+import { buildComposerTargetKey } from "@/composer/target-key";
 import { useRef } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -11,6 +12,7 @@ import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
 interface DraftAttachmentActionsProps {
   serverId: string;
+  tabId: string;
   isCompact: boolean;
   attachments: UserComposerAttachment[];
   onChangeAttachments: (attachments: UserComposerAttachment[]) => void;
@@ -19,6 +21,7 @@ interface DraftAttachmentActionsProps {
 
 export function DraftAttachmentActions({
   serverId,
+  tabId,
   isCompact,
   attachments,
   onChangeAttachments,
@@ -28,6 +31,7 @@ export function DraftAttachmentActions({
   const anchorRef = useRef<View | null>(null);
   const pluginAttachments = usePluginAttachmentPicker({
     serverId,
+    targetKey: buildComposerTargetKey(serverId, tabId),
     attachments,
     onChangeAttachments,
     anchorRef,

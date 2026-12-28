@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Each check builds a TypeScript program from scratch, which takes 1 to 5 seconds on a loaded
+// Windows runner and passed the 5 second default.
+vi.setConfig({ testTimeout: 30_000 });
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 // A Windows checkout writes CRLF line endings.

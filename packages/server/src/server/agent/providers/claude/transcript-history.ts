@@ -48,9 +48,9 @@ async function* locatedRecords(
   let pieces: Buffer[] = [];
   let length = 0;
   let oversized = false;
+  const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, remaining));
   while (remaining > 0) {
-    const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, remaining));
-    const { bytesRead: count } = await fd.read(buffer, 0, buffer.length, null);
+    const { bytesRead: count } = await fd.read(buffer, 0, Math.min(buffer.length, remaining), null);
     if (count === 0) break;
     remaining -= count;
     let sliceStartedAt = performance.now();
@@ -91,7 +91,8 @@ async function* locatedRecords(
         oversized = true;
         pieces = [];
       } else {
-        pieces.push(buffer.subarray(start, count));
+        // Only the unfinished line must survive the next read.
+        pieces.push(Buffer.from(buffer.subarray(start, count)));
       }
     }
   }

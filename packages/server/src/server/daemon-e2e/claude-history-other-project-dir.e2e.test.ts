@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { claudeProjectDirSync } from "../agent/providers/claude/project-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -31,6 +31,7 @@ function timelineText(entries: ReadonlyArray<{ item: { type: string; text?: stri
 describe("daemon E2E - Claude history stored under another project folder", () => {
   let tempRoot: string;
   let paseoHomeRoot: string;
+  let workDir: string;
   let configDir: string;
   let transcriptCwd: string;
   let agentCwd: string;
@@ -38,12 +39,14 @@ describe("daemon E2E - Claude history stored under another project folder", () =
   let client: DaemonClient | undefined;
 
   beforeEach(() => {
-    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-history-other-project-"));
+    tempRoot = createTempDirSync("claude-history-other-project-");
     paseoHomeRoot = path.join(tempRoot, "paseo-home");
+    workDir = path.join(tempRoot, "work");
     configDir = path.join(tempRoot, "claude-config");
     transcriptCwd = path.join(tempRoot, "where-claude-started");
     agentCwd = path.join(tempRoot, "agent-cwd");
     mkdirSync(paseoHomeRoot, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
     mkdirSync(agentCwd, { recursive: true });
 
     const projectDir = claudeProjectDirSync(transcriptCwd, { configDir });
@@ -80,12 +83,12 @@ describe("daemon E2E - Claude history stored under another project folder", () =
     await daemon?.close().catch(() => undefined);
     client = undefined;
     daemon = undefined;
-    rmSync(tempRoot, { recursive: true, force: true });
   }, 60_000);
 
   async function startDaemon(): Promise<DaemonClient> {
     daemon = await createTestPaseoDaemon({
       paseoHomeRoot,
+      workDir,
       cleanup: false,
       providerOverrides: {
         [PROVIDER_ID]: {

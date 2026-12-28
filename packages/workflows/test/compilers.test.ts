@@ -106,7 +106,6 @@ run:
 
   it("compiles a full multi-step workflow with Zod schemas, integration waits, wait.workflow, gates, and sleep identically", () => {
     const FixOutputSchema = z.object({
-      outcome: z.enum(["pr_ready", "needs_maintainer"]),
       pr_number: z.number(),
       head_sha: z.string(),
     });
@@ -129,12 +128,13 @@ run:
           maxLoops: 3,
           prompt: tpl`Fix #${ref("event.acme.issue_number")}.`,
           auth: { acme: { connection: "acme-main", scope: "write" } },
+          outcomes: ["pr_ready", "needs_maintainer"],
           output: FixOutputSchema,
           on: {
             pr_ready: "wait_ci",
             needs_maintainer: "maintainer_gate",
-            max_loops_exceeded: "maintainer_gate",
           },
+          onMaxLoopsExceeded: "maintainer_gate",
         }),
         wait_ci: step.integration("acme.wait_ci", {
           input: {
@@ -146,8 +146,8 @@ run:
           on: {
             green: "wait_review",
             red: "fix",
-            timeout: "maintainer_gate",
           },
+          onTimeout: "maintainer_gate",
         }),
         wait_review: step.waitWorkflow({
           workflow: "acme-review",
@@ -161,8 +161,8 @@ run:
           on: {
             approved: "cooldown",
             changes_requested: "fix",
-            timeout: "maintainer_gate",
           },
+          onTimeout: "maintainer_gate",
         }),
         cooldown: step.sleep({
           duration: "5m",
@@ -224,23 +224,21 @@ states:
       acme:
         connection: acme-main
         scope: write
+    outcomes: [pr_ready, needs_maintainer]
     output:
       schema:
         type: object
         properties:
-          outcome:
-            type: string
-            enum: [pr_ready, needs_maintainer]
           pr_number:
             type: number
           head_sha:
             type: string
-        required: [outcome, pr_number, head_sha]
+        required: [pr_number, head_sha]
         additionalProperties: false
     on:
       pr_ready: wait_ci
       needs_maintainer: maintainer_gate
-      max_loops_exceeded: maintainer_gate
+    on_max_loops_exceeded: maintainer_gate
   wait_ci:
     kind: acme.wait_ci
     input:
@@ -251,7 +249,7 @@ states:
     on:
       green: wait_review
       red: fix
-      timeout: maintainer_gate
+    on_timeout: maintainer_gate
   wait_review:
     kind: wait.workflow
     workflow: acme-review
@@ -264,7 +262,7 @@ states:
     on:
       approved: cooldown
       changes_requested: fix
-      timeout: maintainer_gate
+    on_timeout: maintainer_gate
   cooldown:
     kind: sleep
     duration: 5m

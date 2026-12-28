@@ -40,7 +40,8 @@ function FilePanelHost({
   theme,
   ...input
 }: Props & { theme: PluginTheme }) {
-  const { workspaceId, serverId } = usePaneContext();
+  const { workspace } = usePaneContext();
+  const { workspaceId, serverId } = workspace;
   const compact = useIsCompactFormFactor();
   const hosts = useHosts();
   const label = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;

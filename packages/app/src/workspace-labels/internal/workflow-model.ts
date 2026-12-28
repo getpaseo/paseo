@@ -41,6 +41,7 @@ export class WorkspaceLabelPickerModel extends ObservableModel {
   private online = false;
   private labels: readonly WorkspaceLabelDefinition[] = [];
   private assigned: readonly string[] = [];
+  private rows: readonly WorkspaceLabelPickerRow[] = [];
   private readonly pending = new Map<string, Promise<boolean>>();
   private currentSnapshot: WorkspaceLabelPickerModelSnapshot;
 
@@ -60,8 +61,11 @@ export class WorkspaceLabelPickerModel extends ObservableModel {
     assigned: readonly string[];
     online: boolean;
   }): void {
-    this.labels = input.labels;
-    this.assigned = input.assigned;
+    if (this.labels !== input.labels || this.assigned !== input.assigned) {
+      this.labels = input.labels;
+      this.assigned = input.assigned;
+      this.rows = buildWorkspaceLabelPickerRows(input);
+    }
     this.online = input.online;
     this.commit();
   }
@@ -94,7 +98,7 @@ export class WorkspaceLabelPickerModel extends ObservableModel {
 
   private buildSnapshot(): WorkspaceLabelPickerModelSnapshot {
     return {
-      rows: buildWorkspaceLabelPickerRows({ labels: this.labels, assigned: this.assigned }),
+      rows: this.rows,
       error: this.error,
       online: this.online,
       pendingNames: [...this.pending.keys()],
@@ -310,19 +314,8 @@ export class WorkspaceLabelManagerModel extends ObservableModel {
   }
 }
 
-/**
- * One phrasing for a failed label mutation, wherever the failure surfaces.
- *
- * The client appends the correlation it failed on — `requestType=… code=…` — to every RPC error,
- * which is what a log wants and not what a user reads under a name field. The fields are on the
- * error too, so the suffix is removed by identity rather than by guessing at the format.
- */
+/** One phrasing for a failed label mutation, wherever the failure surfaces. */
 export function workspaceLabelErrorMessage(cause: unknown): string {
-  if (!(cause instanceof Error)) return i18n.t("workspaceLabels.errors.update");
-  const { requestType, code } = cause as { requestType?: string; code?: string };
-  const message = cause.message
-    .replace(` requestType=${requestType}`, "")
-    .replace(` code=${code}`, "")
-    .trim();
+  const message = cause instanceof Error ? cause.message.trim() : "";
   return message || i18n.t("workspaceLabels.errors.update");
 }

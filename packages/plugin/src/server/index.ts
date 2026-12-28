@@ -6,9 +6,32 @@ export type {
   UsageDetail,
 } from "./usage.js";
 export type {
+  AccessAuthenticatorContext,
+  AccessAuthenticatorRegistration,
+  PluginAccessAdmitDecision,
+  PluginAccessAdmitRequest,
+  PluginAccessAuthMethod,
+  PluginAccessAuthResult,
+  PluginAccessConnection,
+  PluginAccessIdentity,
+  PluginAccessInvitationRequest,
+  PluginAccessPolicyChangeRequest,
+  PluginAccessPolicyDecision,
+  PluginAccessRefusalAction,
+  PluginAccessRequirement,
+  PluginAccessSessionCloseReason,
+  PluginAccessTransport,
+  PluginAccount,
+  PluginAgentMessageBeforeRequest,
+  PluginAgentPermissionDecision,
+  PluginCallOrigin,
+  SessionScope,
+} from "./access.js";
+export type {
   PluginHandlerContext,
   PluginServerContext,
   PluginServerContribution,
+  PluginServerHost,
   PluginSettings,
   PluginSettingsState,
   PluginSubscriptionContext,
@@ -20,6 +43,8 @@ export type {
   PluginHookPayload,
   PluginHookResult,
   PluginHookContext,
+  PluginHookChecks,
+  PluginArchiveWarning,
   PluginHookWorkspace,
   PluginHookWorktree,
   PluginWorktreeCreateRequest,
@@ -66,3 +91,18 @@ export type {
   PluginWorktreeRestoreResult,
   WorktreeManagerRegistration,
 } from "./worktree.js";
+
+export type {
+  CredentialType,
+  CredentialResult,
+  AuthProblem,
+  AuthStatus,
+  AuthAction,
+  AuthStep,
+  AuthContext,
+  AuthFlowContext,
+  AuthenticationSource,
+  PluginAuthentication,
+} from "./authentication.js";
+
+export { AuthenticationError } from "./authentication.js";

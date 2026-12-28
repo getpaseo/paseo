@@ -3,7 +3,7 @@ import { shouldShowSidebarHostLabels } from "@/hooks/sidebar-workspaces-view-mod
 import type { WorkspaceStructureProject } from "@/projects/workspace-structure";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
-import { hitTestFloatingPill } from "./floating-pill-geometry";
+import { hitTestFloatingPill, resolveFloatingPillPlacement } from "./floating-pill-geometry";
 import {
   createRecentProjectWorkspacesSelector,
   selectRecentProjectCombos,
@@ -356,7 +356,7 @@ describe("host badge visibility via shouldShowSidebarHostLabels", () => {
       "leads@dev",
       "paseo@dev",
     ]);
-    expect(shouldShowSidebarHostLabels(projects)).toBe(true);
+    expect(shouldShowSidebarHostLabels({ projects, unownedWorkspaces: [] })).toBe(true);
   });
 
   it("omits host badges when all projects live on a single host", () => {
@@ -378,8 +378,10 @@ describe("host badge visibility via shouldShowSidebarHostLabels", () => {
       }),
     ];
 
-    expect(shouldShowSidebarHostLabels([])).toBe(false);
-    expect(shouldShowSidebarHostLabels(singleHostProjects)).toBe(false);
+    expect(shouldShowSidebarHostLabels({ projects: [], unownedWorkspaces: [] })).toBe(false);
+    expect(
+      shouldShowSidebarHostLabels({ projects: singleHostProjects, unownedWorkspaces: [] }),
+    ).toBe(false);
   });
 });
 
@@ -428,9 +430,150 @@ describe("hitTestFloatingPill", () => {
     expect(hitTestFloatingPill({ x: -120, y: -96, pillCount: 3, maxPillWidth })).toBe(1);
     expect(hitTestFloatingPill({ x: -280, y: -96, pillCount: 3, maxPillWidth })).toBe(1);
   });
+
+  it("projects scrub corridor left into contentArea from a trailing vertical bar", () => {
+    // Folded portrait Duo (466x678): + at x=394..442, pills at x=16..366 (horizontalOffset=76, maxPillWidth=350)
+    const input = {
+      pillCount: 3,
+      maxPillWidth: 350,
+      direction: "left" as const,
+      horizontalOffset: 76,
+    };
+    // Straight up along vertical bar column
+    expect(hitTestFloatingPill({ ...input, x: 24, y: -36 })).toBe(2);
+    // Sliding left into contentArea onto pill labels
+    expect(hitTestFloatingPill({ ...input, x: -200, y: -96 })).toBe(1);
+    expect(hitTestFloatingPill({ ...input, x: -380, y: -156 })).toBe(0);
+    // Outside left screen edge (corridorLeft = 48 - 76 - 350 - 16 = -394) or past right bar edge (64)
+    expect(hitTestFloatingPill({ ...input, x: -395, y: -96 })).toBe(-1);
+    expect(hitTestFloatingPill({ ...input, x: 65, y: -36 })).toBe(-1);
+    // Back over + or 12pt gap cancels
+    expect(hitTestFloatingPill({ ...input, x: 24, y: 12 })).toBe(-1);
+    expect(hitTestFloatingPill({ ...input, x: -100, y: -11 })).toBe(-1);
+  });
+
+  it("projects scrub corridor right into contentArea from a leading vertical bar", () => {
+    // Folded landscape Duo (678x466): + at x=24..72, pills at x=100..662 (horizontalOffset=76, maxPillWidth=562)
+    const input = {
+      pillCount: 3,
+      maxPillWidth: 562,
+      direction: "right" as const,
+      horizontalOffset: 76,
+    };
+    // Straight up along leading vertical bar column
+    expect(hitTestFloatingPill({ ...input, x: 24, y: -36 })).toBe(2);
+    // Sliding right into contentArea onto pill labels
+    expect(hitTestFloatingPill({ ...input, x: 200, y: -96 })).toBe(1);
+    expect(hitTestFloatingPill({ ...input, x: 600, y: -156 })).toBe(0);
+    // Outside left bar edge (corridorLeft = -16) or past right edge (corridorRight = 76 + 562 + 16 = 654)
+    expect(hitTestFloatingPill({ ...input, x: -17, y: -36 })).toBe(-1);
+    expect(hitTestFloatingPill({ ...input, x: 655, y: -96 })).toBe(-1);
+    // Back over + or 12pt gap cancels
+    expect(hitTestFloatingPill({ ...input, x: 24, y: 12 })).toBe(-1);
+    expect(hitTestFloatingPill({ ...input, x: 150, y: -11 })).toBe(-1);
+  });
+});
+
+describe("resolveFloatingPillPlacement", () => {
+  it("keeps regular phone placement projecting left from the bottom-right rail", () => {
+    expect(
+      resolveFloatingPillPlacement({
+        viewportWidth: 390,
+        viewportHeight: 844,
+        contentArea: { x: 0, width: 390 },
+        leadingWidth: 390,
+        bottomSafeArea: 34,
+        verticalBarDirection: null,
+      }),
+    ).toEqual({
+      direction: "left",
+      horizontalOffset: 0,
+      pillStackBottom: 106,
+      maxPillWidth: 358,
+    });
+  });
+
+  it("places folded portrait pills inside contentArea projecting left from trailing bar", () => {
+    expect(
+      resolveFloatingPillPlacement({
+        viewportWidth: 466,
+        viewportHeight: 678,
+        contentArea: { x: 0, width: 382 },
+        leadingWidth: 382,
+        bottomSafeArea: 26,
+        verticalBarDirection: "left",
+        measuredButtonRect: { x: 394, y: 596, width: 48, height: 48 },
+      }),
+    ).toEqual({
+      direction: "left",
+      horizontalOffset: 76,
+      pillStackBottom: 94,
+      maxPillWidth: 350,
+    });
+  });
+
+  it("places folded landscape pills inside contentArea projecting right from leading bar", () => {
+    expect(
+      resolveFloatingPillPlacement({
+        viewportWidth: 678,
+        viewportHeight: 466,
+        contentArea: { x: 84, width: 594 },
+        leadingWidth: 594,
+        bottomSafeArea: 26,
+        verticalBarDirection: "right",
+        measuredButtonRect: { x: 24, y: 384, width: 48, height: 48 },
+      }),
+    ).toEqual({
+      direction: "right",
+      horizontalOffset: 76,
+      pillStackBottom: 94,
+      maxPillWidth: 562,
+    });
+  });
+
+  it("trusts the reported verticalBarDirection even when opposite content margins are wider", () => {
+    expect(
+      resolveFloatingPillPlacement({
+        viewportWidth: 678,
+        viewportHeight: 466,
+        contentArea: { x: 40, width: 500 },
+        leadingWidth: 500,
+        bottomSafeArea: 26,
+        verticalBarDirection: "right",
+      }).direction,
+    ).toBe("right");
+  });
 });
 
 describe("createRecentProjectWorkspacesSelector", () => {
+  it("leaves out workspaces that belong to no project", () => {
+    const selector = createRecentProjectWorkspacesSelector(["srv-dev"]);
+    const wsMap = new Map<string, WorkspaceDescriptor>([
+      [
+        "scratch",
+        {
+          id: "scratch",
+          projectId: null,
+          projectDisplayName: null,
+          projectRootPath: null,
+          workspaceDirectory: "/home/me/.paseo/workspaces/scratch",
+          projectKind: null,
+          workspaceKind: "directory",
+          name: "scratch",
+          status: "done",
+          statusEnteredAt: new Date(1000),
+          createdAt: new Date(1000),
+          lastUserMessageAt: new Date(2000),
+          archivingAt: null,
+          diffStat: null,
+          scripts: [],
+        },
+      ],
+    ]);
+
+    expect(selector({ sessions: { "srv-dev": { workspaces: wsMap } } })).toEqual([]);
+  });
+
   it("returns the cached array reference when workspace maps have not changed", () => {
     const selector = createRecentProjectWorkspacesSelector(["srv-dev"]);
     const wsMap = new Map<string, WorkspaceDescriptor>([

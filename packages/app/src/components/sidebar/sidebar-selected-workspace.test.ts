@@ -34,29 +34,21 @@ describe("sidebar selected workspace", () => {
   it("enables row highlighting on host workspace routes or active Settings sidebar origins", () => {
     expect(
       resolveSidebarWorkspaceHighlightEnabled({
-        pathname: "/h/host-a/workspace/ws-route",
+        isWorkspaceRoute: true,
         settingsSidebarWorkspace: null,
       }),
     ).toBe(true);
 
     expect(
       resolveSidebarWorkspaceHighlightEnabled({
-        pathname: "/settings",
+        isWorkspaceRoute: false,
         settingsSidebarWorkspace: settingsOrigin,
       }),
     ).toBe(true);
 
     expect(
       resolveSidebarWorkspaceHighlightEnabled({
-        pathname: "/settings",
-        settingsSidebarWorkspace: null,
-      }),
-    ).toBe(false);
-
-    // Cold root mounts keep workspace rows unhighlighted even if route params carry a fallback.
-    expect(
-      resolveSidebarWorkspaceHighlightEnabled({
-        pathname: "/",
+        isWorkspaceRoute: false,
         settingsSidebarWorkspace: null,
       }),
     ).toBe(false);

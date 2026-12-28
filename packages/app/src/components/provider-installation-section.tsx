@@ -111,14 +111,16 @@ function InstallationRow({ state }: { state: ProviderInstallationState }) {
     () => (installUrl ? <InstallInstructionsLink installUrl={installUrl} /> : undefined),
     [installUrl],
   );
-  const errorLink = useMemo(
+  const errorLinks = useMemo(
     () =>
       installUrl
-        ? {
-            href: installUrl,
-            label: t("settings.providers.installation.installInstructions"),
-            testID: "provider-installation-install-instructions",
-          }
+        ? [
+            {
+              href: installUrl,
+              label: t("settings.providers.installation.installInstructions"),
+              testID: "provider-installation-install-instructions",
+            },
+          ]
         : undefined,
     [installUrl, t],
   );
@@ -175,7 +177,7 @@ function InstallationRow({ state }: { state: ProviderInstallationState }) {
     <SettingsRow
       label={t("settings.providers.installation.failed")}
       hint={message}
-      link={errorLink}
+      links={errorLinks}
     />
   );
 }

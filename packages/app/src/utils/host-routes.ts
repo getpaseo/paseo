@@ -45,12 +45,16 @@ function encodeSegment(value: string): string {
   return encodeURIComponent(value);
 }
 
-function decodeSegment(value: string): string {
+export function decodeHostRouteSegment(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {
     return value;
   }
+}
+
+function decodeSegment(value: string): string {
+  return decodeHostRouteSegment(value);
 }
 
 function toBase64UrlNoPad(input: string): string {
@@ -412,12 +416,20 @@ export function buildSchedulesRoute() {
   return "/schedules" as const;
 }
 
-interface NewWorkspaceRouteOptions {
+export function buildPluginsRoute() {
+  return "/plugins" as const;
+}
+
+export interface NewWorkspaceRouteOptions {
   serverId?: string;
   sourceDirectory?: string;
   displayName?: string;
   projectId?: string;
   draftId?: string;
+  /** Starts the workspace with no project. */
+  noProject?: boolean;
+  /** What the composer starts on, written by `formatLaunchTarget`. Omit to use the saved choice. */
+  launch?: string;
 }
 
 function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
@@ -437,6 +449,12 @@ function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
   }
   if (options.draftId) {
     params.set("draftId", options.draftId);
+  }
+  if (options.noProject) {
+    params.set("noProject", "1");
+  }
+  if (options.launch) {
+    params.set("launch", options.launch);
   }
   return params.toString();
 }
@@ -506,6 +524,7 @@ export const HOST_SECTION_SLUGS = [
   "terminals",
   "plugins",
   "devices",
+  "mcp-server",
   "daemon",
 ] as const;
 
@@ -530,6 +549,14 @@ export function normalizeHostSectionSlug(value: string): HostSectionSlug | null 
   return LEGACY_HOST_SECTION_SLUGS[value] ?? null;
 }
 
+export function isPluginsPathname(pathname: string): boolean {
+  return pathname === "/plugins" || pathname.startsWith("/plugins/");
+}
+
+export function isSettingsPathname(pathname: string | null | undefined): boolean {
+  return pathname === "/settings" || Boolean(pathname?.startsWith("/settings/"));
+}
+
 export function buildSettingsRoute() {
   return "/settings" as const;
 }
@@ -544,6 +571,14 @@ export function buildClientHostSettingsRoute(serverId: string) {
     throw new Error("buildClientHostSettingsRoute requires a non-empty serverId");
   }
   return `/settings/device-hosts/${encodeSegment(normalized)}` as const;
+}
+
+/** Whether the path is one of the settings pages about this host. */
+export function isHostSettingsPathname(pathname: string, serverId: string): boolean {
+  return (
+    pathname === buildClientHostSettingsRoute(serverId) ||
+    pathname.startsWith(`${buildSettingsHostRoute(serverId)}/`)
+  );
 }
 
 export function buildSettingsHostRoute(serverId: string) {
@@ -582,6 +617,21 @@ export function buildProviderSettingsRoute(serverId: string, providerId: string)
     throw new Error("buildProviderSettingsRoute requires a serverId and providerId");
   }
   return `/settings/hosts/${encodeSegment(serverId)}/providers/${encodeSegment(providerId)}` as const;
+}
+
+/**
+ * A null `profileId` is the page for a new profile. A stored id can be any string, so the new
+ * profile's path sits outside the collection that ids are appended to.
+ */
+export function buildAgentProfileSettingsRoute(serverId: string, profileId: string | null) {
+  if (!serverId.trim()) {
+    throw new Error("buildAgentProfileSettingsRoute requires a serverId");
+  }
+  const host = `/settings/hosts/${encodeSegment(serverId)}` as const;
+  if (profileId === null) {
+    return `${host}/new-agent-profile` as const;
+  }
+  return `${host}/agent-profiles/${encodeSegment(profileId)}` as const;
 }
 
 export function normalizeProjectSettingsRouteId(value: string | string[] | undefined): string {

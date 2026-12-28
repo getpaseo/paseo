@@ -7,6 +7,31 @@ const paseo = createPaseoApi(
   new DaemonClient({ url: "ws://127.0.0.1:1/ws", clientId: "lifecycle-unit" }),
 );
 
+test("a failing archive check aborts the plugin's other archive checks before it reports", async () => {
+  const hooks = new PluginHookHandlers(() => {});
+  let siblingAborted = false;
+  hooks.addHook("workspace.archive.before", async (_input, { signal }) => {
+    await new Promise<void>((resolve) => {
+      signal.addEventListener(
+        "abort",
+        () => {
+          siblingAborted = true;
+          resolve();
+        },
+        { once: true },
+      );
+    });
+  });
+  hooks.addHook("workspace.archive.before", async () => {
+    throw new Error("preview service unreachable");
+  });
+
+  await expect(
+    hooks.invoke("archive-check", "workspace.archive.before", { workspace: { id: "wks" } }, paseo),
+  ).rejects.toThrow("preview service unreachable");
+  expect(siblingAborted).toBe(true);
+});
+
 test("removing an old registration twice preserves a newer registration for the same hook", async () => {
   const hooks = new PluginHookHandlers(() => {});
   const remove = hooks.addHook("workspace.create.before", async ({ request }) => {

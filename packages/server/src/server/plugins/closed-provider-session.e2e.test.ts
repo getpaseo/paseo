@@ -147,7 +147,7 @@ test.each<CloseMode>(["after-turn", "after-failed-turn", "on-next-prompt"])(
 
     const daemon = await createTestPaseoDaemon({
       paseoHomeRoot: path.join(root, "daemon"),
-      staticDir: path.join(root, "static"),
+      workDir: path.join(root, "static"),
       pluginsEnabled: true,
       plugins: {
         [PLUGIN_ID]: { source: "directory", path: pluginDirectory, enabled: true },
@@ -320,7 +320,7 @@ async function startFlakyCloseAgent() {
   await mkdir(workspace, { recursive: true });
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     pluginsEnabled: true,
     plugins: { [PLUGIN_ID]: { source: "directory", path: pluginDirectory, enabled: true } },
   });

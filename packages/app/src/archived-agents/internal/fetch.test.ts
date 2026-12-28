@@ -83,6 +83,7 @@ describe("fetchArchivedAgentsPage", () => {
       client: host,
       serverId: "srv",
       workspaceId: "ws-1",
+      inBackgroundWorkspace: false,
       search: "login",
       limit: 1,
       cursor: null,
@@ -91,6 +92,7 @@ describe("fetchArchivedAgentsPage", () => {
       client: host,
       serverId: "srv",
       workspaceId: "ws-1",
+      inBackgroundWorkspace: false,
       search: "login",
       limit: 1,
       cursor: first.nextCursor,
@@ -113,6 +115,7 @@ describe("fetchArchivedAgentsPage", () => {
     expect(first).toEqual({
       agents: [
         {
+          kind: "archived-agent",
           serverId: "srv",
           workspaceId: "ws-1",
           id: "newer",

@@ -39,7 +39,6 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Pencil from "lucide-react-native/icons/pencil";
 import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
-import Settings from "lucide-react-native/icons/settings";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import {
   AgentProfileGlyph,
@@ -80,10 +79,8 @@ import {
 import { useProviderSettingsStore } from "@/stores/provider-settings-store";
 import { useCurrentOverlayLayer } from "@/lib/overlay-root";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import {
-  focusCameFromKeyboard,
-  focusedModelBrowserControlOwnsEnter,
-} from "@/components/model-browser-focus";
+import { focusedModelBrowserControlOwnsEnter } from "@/components/model-browser-focus";
+import { focusCameFromKeyboard } from "@/components/ui/focus-origin";
 import {
   MODEL_BROWSER_CREATE_PROFILE_KEY,
   MODEL_BROWSER_KEYBOARD_KEYS,
@@ -138,7 +135,7 @@ function ProviderSettingsAction({
 
   return (
     <SheetHeaderIconButton
-      icon={Settings}
+      icon="settings"
       label={label}
       onPress={handlePress}
       disabled={!serverId}
@@ -2124,6 +2121,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   browserRowContent: {
     flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -2142,6 +2140,7 @@ const styles = StyleSheet.create((theme) => ({
   browserRowText: {
     flex: 1,
     flexShrink: 1,
+    minWidth: 0,
   },
   browserRowTextInline: {
     flexDirection: "row",
@@ -2151,12 +2150,12 @@ const styles = StyleSheet.create((theme) => ({
   browserRowLabel: {
     fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
-    flexShrink: 0,
+    flexShrink: 1,
   },
   browserRowLabelMuted: {
     fontSize: theme.fontSize.base,
     color: theme.colors.foregroundMuted,
-    flexShrink: 0,
+    flexShrink: 1,
   },
   browserRowTag: {
     alignSelf: "center",
@@ -2172,7 +2171,10 @@ const styles = StyleSheet.create((theme) => ({
   browserRowDescription: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
-    flexShrink: 1,
+    // Zero flex-basis lets the label keep its exact natural width whenever it fits while the
+    // description fills (and ellipsizes in) the remaining space; only an overlong label shrinks.
+    flex: 1,
+    minWidth: 0,
   },
   browserRowTrailing: {
     flexDirection: "row",

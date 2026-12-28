@@ -82,17 +82,26 @@ test("a changes-precision subscription reports a real write without scanning the
   const root = await mkdtemp(join(tmpdir(), "paseo-observer-changes-real-"));
   const observer = createFileObserver();
   const written = join(root, "written.txt");
-  const seen = Promise.withResolvers<void>();
+  let seen = false;
   try {
     const subscription = await observer.subscribe(
       root,
       (_error, events) => {
-        if (events.some((event) => event.path === written)) seen.resolve();
+        if (events.some((event) => event.path === written)) seen = true;
       },
       { precision: "changes" },
     );
-    await writeFile(written, "x");
-    await seen.promise;
+    // macOS starts delivering FSEvents asynchronously after the watch opens, and this precision
+    // has no startup scan to wait on, so the file is rewritten on every poll until an event names it.
+    await expect
+      .poll(
+        async () => {
+          await writeFile(written, String(Date.now()));
+          return seen;
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(true);
     expect(observer.getDiagnostics().nativeTrackedFileCount).toBe(0);
     await subscription.unsubscribe();
   } finally {

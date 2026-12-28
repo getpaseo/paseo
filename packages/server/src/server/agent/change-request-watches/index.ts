@@ -34,6 +34,7 @@ const persistedWatchGroupSchema = z.object({
   url: z.url(),
   snapshot: changeRequestStatusSchema,
   seenActivity: z.array(z.string()),
+  activityUpdatedAt: z.record(z.string(), z.string()).optional(),
   watchers: z.array(z.object({ agentId: z.string(), startedAt: z.string().optional() })),
   pendingDigest: persistedDigestSchema.optional(),
 });
@@ -127,13 +128,22 @@ function buildNextDigestWindow(params: {
   };
 }
 
-function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
-  const previous = group.snapshot;
+function hasPendingChecks(
+  snapshot: Pick<ChangeRequestSnapshot, "checksState" | "checks">,
+): boolean {
+  return (
+    snapshot.checksState === "pending" || snapshot.checks.some((check) => check.state === "pending")
+  );
+}
+
+function describeCheckUpdates(
+  previous: WatchGroup["snapshot"],
+  next: ChangeRequestSnapshot,
+): string[] {
   const failed = new Set(
     previous.checks.filter((check) => check.state === "failed").map((check) => check.id),
   );
-  const seen = new Set(group.seenActivity);
-  const changes = next.checks
+  const failedChecks = next.checks
     .filter(
       (check) =>
         check.state === "failed" && (next.headSha !== previous.headSha || !failed.has(check.id)),
@@ -142,19 +152,78 @@ function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
       (check) =>
         `Check failed on ${next.headSha}: ${JSON.stringify(check.name)}${check.url ? ` (${check.url})` : ""}`,
     );
+  const changes = [...failedChecks];
   if (
     next.checksState === "passed" &&
     (previous.checksState !== "passed" || previous.headSha !== next.headSha)
   ) {
     changes.push(`Checks passed on ${next.headSha}.`);
+  } else if (
+    !failedChecks.length &&
+    next.headSha === previous.headSha &&
+    next.checksState === "failed" &&
+    hasPendingChecks(previous) &&
+    !hasPendingChecks(next)
+  ) {
+    changes.push(`Checks settled with failures on ${next.headSha}.`);
   }
-  for (const activity of next.activity) {
-    if (seen.has(activity.id)) continue;
-    changes.push(activity.message ?? `New ${activity.kind}: ${activity.url}`);
+  return changes;
+}
+
+function describeActivityUpdates(group: WatchGroup, activities: ChangeRequestSnapshot["activity"]) {
+  const seen = new Set(group.seenActivity);
+  const activityUpdatedAt = { ...group.activityUpdatedAt };
+  const changes: string[] = [];
+  let reconciledLegacyActivity = false;
+  for (const activity of activities) {
+    const known = seen.has(activity.id);
+    const previousRevision = activityUpdatedAt[activity.id];
+    const revised =
+      activity.updatedAt !== undefined &&
+      (previousRevision === undefined || activity.updatedAt > previousRevision);
+    if (known && !revised) continue;
+    if (known && previousRevision === undefined) {
+      // An ID-only baseline cannot tell which edits happened before upgrade.
+      // Reconcile once per watch, rather than replaying every historical comment.
+      reconciledLegacyActivity = true;
+    } else {
+      changes.push(
+        activity.message ?? `${known ? "Updated" : "New"} ${activity.kind}: ${activity.url}`,
+      );
+    }
     seen.add(activity.id);
+    if (activity.updatedAt !== undefined) activityUpdatedAt[activity.id] = activity.updatedAt;
   }
+  if (reconciledLegacyActivity) {
+    changes.push(
+      `Existing review activity reconciled after watcher upgrade; recheck current status: ${group.url}`,
+    );
+  }
+  return { changes, seenActivity: [...seen], activityUpdatedAt };
+}
+
+function collectActivityRevisions(
+  activities: ChangeRequestSnapshot["activity"],
+): Record<string, string> {
+  const revisions: Record<string, string> = {};
+  for (const item of activities) {
+    if (item.updatedAt !== undefined) {
+      revisions[item.id] = item.updatedAt;
+    }
+  }
+  return revisions;
+}
+
+function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
+  const checkChanges = describeCheckUpdates(group.snapshot, next);
+  const activity = describeActivityUpdates(group, next.activity);
+  const changes = [...checkChanges, ...activity.changes];
   if (next.state !== "open") changes.push(`Change request ${next.state}.`);
-  return { changes, seenActivity: [...seen] };
+  return {
+    changes,
+    seenActivity: activity.seenActivity,
+    activityUpdatedAt: activity.activityUpdatedAt,
+  };
 }
 
 export type ChangeRequestWatches = ReturnType<typeof createChangeRequestWatches>;
@@ -522,6 +591,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
     void ready.catch(() => undefined);
     const release = source.observe(url, {
       knownActivity: () => new Set(groups.get(url)?.seenActivity),
+      knownActivityRevisions: () => groups.get(url)?.activityUpdatedAt,
       snapshot: (snapshot) =>
         serialize(async () => {
           if (closed || observations.get(url) !== observation) return;
@@ -531,7 +601,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
             resolve(snapshot);
             return;
           }
-          const { changes, seenActivity } = describeUpdate(group, snapshot);
+          const { changes, seenActivity, activityUpdatedAt } = describeUpdate(group, snapshot);
           const { activity: _activity, ...status } = snapshot;
           if (!changes.length) {
             if (JSON.stringify(status) !== JSON.stringify(group.snapshot)) {
@@ -552,6 +622,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
             ...group,
             snapshot: status,
             seenActivity,
+            activityUpdatedAt,
             watchers: status.state === "open" ? group.watchers : [],
           };
           const nextWindow = buildNextDigestWindow({
@@ -656,13 +727,16 @@ export function createChangeRequestWatches(deps: Dependencies) {
         const snapshot = group?.snapshot ?? initialStatus;
         const subscribed = snapshot.state === "open";
         if (subscribed && !group?.watchers.some((watcher) => watcher.agentId === agentId)) {
+          const seenActivity = group?.seenActivity ?? activity.map(({ id }) => id);
+          const activityUpdatedAt = group?.activityUpdatedAt ?? collectActivityRevisions(activity);
           await commit({
             updates: [
               {
                 forge: group?.forge ?? forge,
                 url,
                 snapshot,
-                seenActivity: group?.seenActivity ?? activity.map(({ id }) => id),
+                seenActivity,
+                activityUpdatedAt,
                 watchers: [
                   ...(group?.watchers ?? []),
                   { agentId, startedAt: new Date().toISOString() },

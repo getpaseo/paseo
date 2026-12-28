@@ -62,6 +62,17 @@ export function useAgentFactsLine(serverId: string, agentId: string): string | n
   return agent ? buildAgentFactsLine({ ...agent, models }) : null;
 }
 
+/**
+ * Keeps the catalog an agent's facts line reads loaded. Render it where the agent is on screen
+ * before its facts line is: a line that mounts with the catalog still loading names the model by
+ * its raw id, then swaps to the label a frame later.
+ */
+export function AgentFactsCatalog({ serverId, agentId }: { serverId: string; agentId: string }) {
+  const cwd = useSessionStore((state) => state.sessions[serverId]?.agents.get(agentId)?.cwd);
+  useProvidersSnapshot(serverId, { cwd, enabled: cwd !== undefined });
+  return null;
+}
+
 /** The mode control shows the current mode, or the provider's first one until the agent reports. */
 function resolveModeLabel(modes: AgentMode[], currentModeId: string | null | undefined) {
   const mode = modes.find((candidate) => candidate.id === currentModeId) ?? modes[0];

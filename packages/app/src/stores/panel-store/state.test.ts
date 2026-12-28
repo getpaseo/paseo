@@ -1,6 +1,8 @@
 import { subscribeMobilePanelSelection } from "@/mobile-panels/selection";
+import { workspaceRef } from "@/workspace/ref";
 import { beforeEach, describe, expect, it } from "vitest";
-import { usePanelStore } from ".";
+import type { StateStorage } from "zustand/middleware";
+import { createPanelStore, selectExpandedPathsForWorkspace, usePanelStore } from ".";
 import {
   DEFAULT_TREE_RAIL_WIDTH,
   migratePanelState,
@@ -20,6 +22,36 @@ function makePanelState(overrides: Partial<PanelCoreState> = {}): PanelCoreState
     ...overrides,
   };
 }
+
+it("skips repeated workspace paths while saving real changes", () => {
+  const panels = usePanelStore.getState();
+  const workspace = workspaceRef("repeat-host", "repeat-path-fixture");
+  panels.setExpandedPathsForWorkspace(workspace, [".", "src"]);
+  panels.setDiffCollapsedFoldersForWorkspace(workspace.key, ["src"]);
+  panels.setCollapsedFilePathsForWorkspace(workspace.key, ["file"]);
+  const saved = usePanelStore.getState();
+  panels.setExpandedPathsForWorkspace(workspace, (paths) => [...paths]);
+  panels.setDiffCollapsedFoldersForWorkspace(workspace.key, ["src"]);
+  panels.setCollapsedFilePathsForWorkspace(workspace.key, ["file"]);
+  expect(usePanelStore.getState()).toBe(saved);
+  panels.setExpandedPathsForWorkspace(workspace, ["."]);
+  panels.setDiffCollapsedFoldersForWorkspace(workspace.key, ["lib"]);
+  panels.setCollapsedFilePathsForWorkspace(workspace.key, ["other"]);
+  const changed = usePanelStore.getState();
+  expect(changed.diffCollapsedFoldersByWorkspace[workspace.key]).toEqual(["lib"]);
+  expect(changed.collapsedFilePathsByWorkspace[workspace.key]).toEqual(["other"]);
+  expect(usePanelStore.getState().expandedPathsByWorkspace[workspace.key]).toEqual(["."]);
+});
+
+it("drops the legacy expanded-paths key even when the paths are unchanged", () => {
+  const workspace = workspaceRef("repeat-host", "legacy-path-fixture");
+  const legacyKey = `workspace:${workspace.workspaceId}`;
+  usePanelStore.setState({
+    expandedPathsByWorkspace: { [workspace.key]: ["."], [legacyKey]: ["src"] },
+  });
+  usePanelStore.getState().setExpandedPathsForWorkspace(workspace, ["."]);
+  expect(usePanelStore.getState().expandedPathsByWorkspace).toEqual({ [workspace.key]: ["."] });
+});
 
 describe("panel-store migration", () => {
   it("defaults hidden-file visibility to showing hidden files", () => {
@@ -256,6 +288,214 @@ describe("panel-store wide navigation overlay", () => {
     expect(usePanelStore.getState().mobilePanel).toEqual({
       target: "agent",
       revision: opening.revision + 2,
+    });
+  });
+});
+it("keeps the sidebar presented through a workspace close and ignores stale settlements", () => {
+  const panels = usePanelStore.getState();
+  panels.showMobileAgentList();
+  panels.closeWorkspaceSidebar();
+  const closing = usePanelStore.getState();
+  expect(closing.mobilePanel.target).toBe("agent");
+  expect(selectIsAgentListOpen(closing, { isCompact: true })).toBe(true);
+  panels.showMobileAgentList();
+  panels.closeWorkspaceSidebar();
+  panels.finishWorkspaceClose(closing.mobilePanel.revision);
+  expect(selectIsAgentListOpen(usePanelStore.getState(), { isCompact: true })).toBe(true);
+  panels.finishWorkspaceClose(usePanelStore.getState().mobilePanel.revision);
+  expect(selectIsAgentListOpen(usePanelStore.getState(), { isCompact: true })).toBe(false);
+});
+
+describe("panel-store expandedPathsByWorkspace", () => {
+  const hostAWorkspace = workspaceRef("host-a", "ws-shared");
+  const hostBWorkspace = workspaceRef("host-b", "ws-shared");
+
+  beforeEach(() => {
+    usePanelStore.setState({ expandedPathsByWorkspace: {} });
+  });
+
+  it("isolates expanded paths across hosts that share the same workspaceId", () => {
+    const store = usePanelStore.getState();
+
+    store.setExpandedPathsForWorkspace(hostAWorkspace, [".", "src", "src/a"]);
+    store.setExpandedPathsForWorkspace(hostBWorkspace, [".", "packages", "packages/b"]);
+
+    expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostAWorkspace)).toEqual([
+      ".",
+      "src",
+      "src/a",
+    ]);
+    expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostBWorkspace)).toEqual([
+      ".",
+      "packages",
+      "packages/b",
+    ]);
+
+    usePanelStore
+      .getState()
+      .setExpandedPathsForWorkspace(hostAWorkspace, (current) => [...current, "src/nested"]);
+
+    expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostAWorkspace)).toEqual([
+      ".",
+      "src",
+      "src/a",
+      "src/nested",
+    ]);
+    expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostBWorkspace)).toEqual([
+      ".",
+      "packages",
+      "packages/b",
+    ]);
+  });
+
+  it("reads persisted legacy workspace:${workspaceId} keys through COMPAT fallback and migrates on write", () => {
+    const migrated = migratePanelState(
+      { expandedPathsByWorkspace: { "workspace:ws-shared": [".", "src"] } },
+      17,
+    );
+    expect(migrated.expandedPathsByWorkspace).toEqual({
+      "workspace:ws-shared": [".", "src"],
+    });
+
+    usePanelStore.setState({
+      expandedPathsByWorkspace: migrated.expandedPathsByWorkspace ?? {},
+    });
+
+    expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostAWorkspace)).toEqual([
+      ".",
+      "src",
+    ]);
+
+    usePanelStore
+      .getState()
+      .setExpandedPathsForWorkspace(hostAWorkspace, (current) => [...current, "src/components"]);
+
+    expect(usePanelStore.getState().expandedPathsByWorkspace).toEqual({
+      "host-a:ws-shared": [".", "src", "src/components"],
+    });
+    expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostAWorkspace)).toEqual([
+      ".",
+      "src",
+      "src/components",
+    ]);
+    expect(
+      selectExpandedPathsForWorkspace(usePanelStore.getState(), hostBWorkspace),
+    ).toBeUndefined();
+  });
+
+  it("prefers the scoped WorkspaceRef key over a legacy key even when empty", () => {
+    usePanelStore.setState({
+      expandedPathsByWorkspace: {
+        "workspace:ws-shared": [".", "legacy-dir"],
+        "host-a:ws-shared": [],
+      },
+    });
+
+    expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostAWorkspace)).toEqual([]);
+    expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostBWorkspace)).toEqual([
+      ".",
+      "legacy-dir",
+    ]);
+  });
+});
+
+function createCountingStorage() {
+  const values = new Map<string, string>();
+  let writes = 0;
+  const storage: StateStorage = {
+    getItem: (name) => values.get(name) ?? null,
+    setItem: (name, value) => {
+      writes += 1;
+      values.set(name, value);
+    },
+    removeItem: (name) => {
+      values.delete(name);
+    },
+  };
+  return {
+    storage,
+    get writes() {
+      return writes;
+    },
+  };
+}
+
+describe("panel-store persistence", () => {
+  it("skips storage writes during mobile workspace-switch panel transitions when persisted preferences are unchanged", async () => {
+    const backing = createCountingStorage();
+    const store = createPanelStore(backing.storage);
+    await store.persist.rehydrate();
+
+    // Open the sidebar before switching (establishes the baseline snapshot).
+    store.getState().showMobileAgentList();
+    const writesBeforeSwitch = backing.writes;
+
+    // First workspace switch: closeWorkspaceSidebar -> showMobileAgent -> finishWorkspaceClose.
+    store.getState().closeWorkspaceSidebar();
+    const firstRevision = store.getState().mobilePanel.revision;
+    expect(store.getState().mobilePanel.closingWorkspaceSidebar).toBe(true);
+    store.getState().showMobileAgent();
+    store.getState().finishWorkspaceClose(firstRevision);
+    expect(store.getState().mobilePanel).toEqual({ target: "agent", revision: firstRevision });
+
+    expect(backing.writes).toBe(writesBeforeSwitch);
+
+    // Second full cycle (re-open sidebar and switch again) also produces zero writes.
+    store.getState().showMobileAgentList();
+    store.getState().closeWorkspaceSidebar();
+    const secondRevision = store.getState().mobilePanel.revision;
+    store.getState().showMobileAgent();
+    store.getState().finishWorkspaceClose(secondRevision);
+
+    expect(backing.writes).toBe(writesBeforeSwitch);
+  });
+
+  it("persists real panel preference changes immediately and rehydrates them cleanly", async () => {
+    const backing = createCountingStorage();
+    const store = createPanelStore(backing.storage);
+    await store.persist.rehydrate();
+
+    const workspace = workspaceRef("persist-host", "persist-ws");
+    const assertWrite = (mutate: () => void) => {
+      const before = backing.writes;
+      mutate();
+      expect(backing.writes).toBe(before + 1);
+    };
+
+    assertWrite(() => store.getState().toggleFocusMode());
+    assertWrite(() => store.getState().toggleDesktopAgentList());
+    assertWrite(() => store.getState().setExpandedPathsForWorkspace(workspace, [".", "src"]));
+    assertWrite(() =>
+      store.getState().setDiffCollapsedFoldersForWorkspace(workspace.key, ["src/generated"]),
+    );
+    assertWrite(() =>
+      store.getState().setCollapsedFilePathsForWorkspace(workspace.key, ["src/large.ts"]),
+    );
+    assertWrite(() => store.getState().setSidebarWidth(420));
+    assertWrite(() => store.getState().setExplorerSortOption("modified"));
+    assertWrite(() => store.getState().toggleExplorerShowHiddenFiles());
+    assertWrite(() => store.getState().setTreeRailWidth(310));
+    assertWrite(() => store.getState().toggleFileTreeVisible());
+
+    // Repeating an unchanged persisted preference skips storage writes.
+    const writesAfterMutations = backing.writes;
+    store.getState().setSidebarWidth(420);
+    store.getState().setExplorerSortOption("modified");
+    expect(backing.writes).toBe(writesAfterMutations);
+
+    const reloaded = createPanelStore(backing.storage);
+    await reloaded.persist.rehydrate();
+
+    expect(reloaded.getState()).toMatchObject({
+      desktop: store.getState().desktop,
+      expandedPathsByWorkspace: { [workspace.key]: [".", "src"] },
+      diffCollapsedFoldersByWorkspace: { [workspace.key]: ["src/generated"] },
+      collapsedFilePathsByWorkspace: { [workspace.key]: ["src/large.ts"] },
+      sidebarWidth: 420,
+      explorerSortOption: "modified",
+      explorerShowHiddenFiles: false,
+      treeRailWidth: 310,
+      fileTreeVisible: false,
     });
   });
 });

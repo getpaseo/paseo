@@ -1,32 +1,32 @@
 ---
 title: 配置
-description: 配置托管实例和前台部署。
+description: 使用 config.json 配置 Paseo daemon，通过 paseo reload 热重载更改，并自定义元数据生成。
 nav: 配置
 ---
 
 # 配置 {#configuration}
 
-托管实例从主目录的 `config.json` 和默认值加载配置。前台部署可以用环境变量覆盖这个文件。
+托管运行的 Paseo daemon 从 `$PASEO_HOME/config.json` 和内置默认值加载配置。前台部署可以在此文件之上叠加环境变量。
 
-## 配置存放在哪里 {#where-config-lives}
+## 配置存放在哪里 {#where-configuration-lives}
 
-Paseo 默认使用 `~/.paseo` 作为主目录。配置文件是：
+默认情况下，Paseo 的主目录位于 `~/.paseo`，主配置文件路径为：
 
 ```bash
 ~/.paseo/config.json
 ```
 
-你可以通过设置 `PASEO_HOME` 或在 CLI 命令上使用 `--home` 来更改主目录。
+你可以通过环境变量 `PASEO_HOME` 或 CLI 的 `--home <dir>` 参数更改主目录。添加 `"$schema": "https://paseo.sh/schemas/paseo.config.v1.json"` 即可在编辑器中获得自动补全与校验，也可以在 [`config.json` 架构](/docs/reference/configuration#configjson)中查看全部配置项。
 
 ## 优先级 {#precedence}
 
-托管的 `start` 和桌面应用先使用默认值，再应用 `config.json`。继承来的 daemon 设置环境变量会从它们的启动环境中移除。
+托管方式的 `paseo daemon start` 和 Paseo 桌面应用先加载内置默认值，再应用 `config.json`。托管启动会移除继承来的 daemon 配置环境变量，使 `config.json` 保持权威。
 
-前台的 `paseo daemon run`、Docker 和直接由进程管理器启动的方式会在文件之后应用环境变量。已有的旧版进程管理器参数在 worker 重启后保持其优先级。修改部署覆盖项需要停止并重新启动该部署。列表类设置会在各个来源之间追加，包括主机名和 CORS 来源。
+前台运行的 `paseo daemon run`、Docker 容器以及直接由进程管理器启动的实例会在 `config.json` 之后应用部署[环境变量](/docs/reference/configuration#environment-variables)。旧版进程管理器参数在 worker 重启后仍保持原有优先级。`daemon.hostnames` 和 `daemon.cors.allowedOrigins` 等列表字段会在不同来源间追加合并。
 
-## 示例 {#example}
+## 最小示例 {#minimal-example}
 
-配置监听地址、主机名和 MCP 的最小示例：
+在 `config.json` 中配置监听地址、允许的主机名以及内置 Agent 工具：
 
 ```json
 {
@@ -35,16 +35,16 @@ Paseo 默认使用 `~/.paseo` 作为主目录。配置文件是：
   "daemon": {
     "listen": "127.0.0.1:6767",
     "hostnames": ["localhost", ".localhost"],
-    "mcp": { "enabled": true }
+    "tools": {
+      "enabled": true
+    }
   }
 }
 ```
 
-`daemon.hostnames` 是主要字段。旧的 `daemon.allowedHosts` 名称作为已弃用的别名仍然可用，以保持向后兼容。
-
 ## 应用更改 {#apply-changes}
 
-通过 CLI 编辑所选的文件：
+通过 CLI 安全编辑 `config.json`：
 
 ```bash
 paseo daemon config get daemon.listen --home ~/paseo-test
@@ -52,61 +52,51 @@ paseo daemon config set daemon.listen 127.0.0.1:6800 --home ~/paseo-test
 paseo daemon config unset features.webUi.enabled --home ~/paseo-test
 ```
 
-`get [path]` 报告已配置的值，并把缺失的字段标记为 unset。它不会创建主目录。`set` 会把输入解析为 JSON，否则当作字符串；`--string` 强制作为字面字符串。`--json` 选择输出格式。对于包含点号的动态键，请使用整个对象的 JSON。未知路径、无效值和无效的现有文件都会被拒绝，不会写入。密码使用 `set-password`。
+`get [path]` 会读取已配置的值，不会创建主目录，并将缺失字段标记为 unset。`set` 会优先按 JSON 解析输入，否则按字符串处理（传入 `--string` 可强制作为字面字符串）。传入 `--json` 可输出 JSON，包含点号的动态键请传入完整对象 JSON。未知路径、无效值以及损坏的现有文件都会被拒绝且不会写入。密码请通过 `paseo daemon set-password` 管理。
 
-编辑成功后会保存经过校验的文件，然后在实例可达时重新加载一次。输出会区分已应用的更改、需要重启的项和部署覆盖项。已停止、未绑定或不可达的实例会报告 **saved; not applied**。重新加载失败时会报告 **saved; reload failed** 并以非零状态退出；文件仍然保存。编辑从不会隐式重启。
+校验通过的编辑会保存文件，并在实例可达时自动执行一次重新加载。输出会区分已生效的更改、需要重启的路径以及部署覆盖项。已停止或不可达的实例会报告 **saved; not applied**；重新加载失败时会报告 **saved; reload failed** 并返回非零退出码，同时保留已保存的文件。配置编辑不会隐式重启 daemon。
 
-直接编辑 `config.json` 后，重新加载它：
+在编辑器中直接修改 `config.json` 后，重新加载正在运行的 daemon：
 
 ```bash
 paseo reload
 ```
 
-daemon 会在应用任何内容之前校验整个文件。它会应用运行时安全的更改，并列出仍然需要重启的设置。如果它报告了需要重启的路径，请运行：
+daemon 会在应用任何更改前校验整个文件。它会立即应用 `daemon.tools`、`agents.providers` 和 `daemon.auth.password` 等支持热重载的设置，并列出仍需重启或被部署环境变量控制的路径（`overrideControlledPaths`）。
+
+修改 `daemon.listen` 的主监听地址或编辑 `log` 等设置需要重启 daemon。完整逐项清单位于[可热重载与需要重启的设置](/docs/reference/configuration#reloadable-settings)。如果 `paseo reload` 报告了需要重启的路径，请运行：
 
 ```bash
 paseo daemon restart
 ```
 
-运行时安全的设置包括：中继启用、MCP 设置、浏览器工具、主机名、CORS 来源、受信任的代理、Git 进程限制、Agent 和终端配置、Provider 定义、元数据生成、应用基础 URL、Provider 目录超时，以及全局插件开关。删除其中某个设置会应用该字段缺省时的行为；删除某个 Provider 会把它从之后的启动中移除。
+## 常用设置 {#common-settings}
 
-当你删除 `daemon.relay.enabled` 时，新的主目录会保持中继关闭。如果 daemon 启动时其配置就已经省略了这个字段，它会为了兼容而保持旧版的中继开启行为。编辑较旧的配置时，请显式设置 `daemon.relay.enabled`。
+### 监听地址 {#listen-addresses}
 
-空闲运行时清理、主监听地址、身份验证、中继端点和 TLS、worktree 分配、内置的 Web UI、日志、语音合成与识别、语音、凭据以及本地模型设置都需要重启。重新加载会先应用同一文件中的其他有效编辑，再报告这些路径。
+将 `daemon.listen` 设为单个 TCP 地址、逗号分隔的多个 TCP 地址（例如 `127.0.0.1:6767,100.101.102.103:6767`），或 Unix 套接字或命名管道路径（即使包含逗号也始终视作单个地址）。
 
-部署环境变量和旧版进程管理器参数仍然具有最终决定权。当某个启动覆盖项阻止了文件中已更改的设置生效时，重新加载会在 `overrideControlledPaths` 下报告它。这包括启动设置，例如监听地址、密码、中继端点和 TLS、Web UI 设置、日志、语音合成与识别以及语音配置。主机名和 CORS 来源等列表设置仍然在各个来源之间追加，因此 `config.json` 中的值继续生效。要让文件中的值具有决定权，请停止该部署并在不带覆盖项的情况下重新启动。
+第一个地址为主监听地址，修改后需要重启。增删额外的 TCP 监听地址可通过 `paseo reload` 实时生效；移除额外地址会断开经由该地址连接的客户端。daemon 会重试暂不可用的额外地址，并在 `paseo daemon status` 中显示其状态。
 
-## 监听地址 {#listen-addresses}
+### Agent Provider 与空闲运行时 {#agent-providers-and-idle-runtimes}
 
-将 `daemon.listen` 设为一个 TCP 地址，或用逗号分隔多个 TCP 地址，例如
-`127.0.0.1:6767,100.101.102.103:6767`。Unix 套接字或命名管道的路径即使包含逗号，也始终是一个地址。
-`PASEO_LISTEN` 和 `--listen` 支持相同的格式。
+参考 [Provider](/docs/providers) 在 `agents.providers` 下配置内置 Provider 覆盖项与自定义 Provider。
 
-第一个地址是主监听地址。更改后请重启 daemon。运行 `paseo reload`，即可在 daemon 运行时应用额外 TCP 监听地址的更改。
-daemon 会重试暂时不可用的额外地址，并在 `paseo daemon status` 中显示它们的状态。
-移除额外地址会断开使用该地址的客户端连接。
-
-如果要降级到仅支持单个监听地址的 daemon 版本，请先将配置改为单个地址。
-
-## Agent Provider {#agent-providers}
-
-Agent Provider，包括 Paseo 自带的一等 Provider 和你在 `agents.providers` 下添加的自定义条目，都在单独的页面中介绍。
-
-心智模型见 [Provider](/docs/providers)，Paseo 可以启动的全部 Agent 见[支持的 Provider](/docs/supported-providers)。要让 Claude 指向兼容 Anthropic 的端点（Z.AI、Alibaba/Qwen）、使用多个配置、自定义二进制文件、ACP Agent，以及了解 `additionalModels` 的合并行为，见[自定义 Provider](/docs/custom-providers)。完整的字段参考在 GitHub 上的 [docs/custom-providers.md](https://github.com/getpaseo/paseo/blob/main/docs/custom-providers.md)。
-
-## 空闲运行时 {#idle-runtimes}
-
-当 daemon 的基础条件允许清理，且 Provider 已实现的安全检查也允许时，Paseo 会在可恢复的 Agent 空闲一小时后释放其进程。你的下一条提示词会恢复同一个会话。要为整个主机禁用此功能，请在 **设置 → 主机 → 守护进程** 中关闭 **释放空闲 Agent**，或设置：
+当 daemon 的基础安全条件及 Provider 已实现的安全检查允许清理时，Paseo 会在可恢复的 Agent 空闲 1 小时后释放其运行时进程；发送下一条提示词时会恢复同一段对话。`agents.idleRuntimeCleanup` 默认为 `true`。你可以在 **设置 → 主机 → 守护进程** 中关闭 **释放空闲智能体**，或在 `config.json` 中关闭：
 
 ```json
-{ "agents": { "idleRuntimeCleanup": false } }
+{
+  "agents": {
+    "idleRuntimeCleanup": false
+  }
+}
 ```
 
-此设置默认为 `true`。在设置中更改后立即生效；配置文件中的更改在重新加载配置后生效。重新启用会保留现有的空闲计时。没有单个 Agent 的设置。不提供运行时安全检查的 Provider 使用相同的 daemon 基础条件和一小时空闲期。活动中的工作、后代 Agent 和待发送的完成通知都会阻止清理。ACP 适配器还会在 ACP 终端仍运行时保留运行时，即使终端没有输出；已退出的终端不会阻止清理。此检查不检查 Provider 内部启动的进程。
+在设置界面或运行 `paseo reload` 后该更改会实时生效。进行中的工作、子 Agent、待发送的完成通知以及运行中的 ACP 终端都会阻止清理。
 
-## worktree {#worktrees}
+### worktree {#worktrees}
 
-新的 worktree 默认创建在 `$PASEO_HOME/worktrees` 下。要把新的 worktree 放到其他位置，请设置 `worktrees.root`：
+Paseo 默认在 `$PASEO_HOME/worktrees` 下创建托管 worktree。设置 `worktrees.root` 可将新 worktree 放到其他位置（相对路径基于 `PASEO_HOME` 解析，修改后需要重启 daemon）：
 
 ```json
 {
@@ -116,178 +106,95 @@ Agent Provider，包括 Paseo 自带的一等 Provider 和你在 `agents.provide
 }
 ```
 
-相对路径基于 `PASEO_HOME` 解析。已有的 worktree 保持原位；修改此设置只会改变 Paseo 之后创建和发现由 Paseo 管理的 worktree 的位置。
+按项目配置的 worktree 初始化命令、清理钩子、脚本和服务位于仓库根目录的 [`paseo.json`](/docs/worktrees#paseojson) 中。
 
-## 语音 {#voice}
+### 密码认证与中继 {#password-authentication}
 
-语音通过 `features.dictation` 和 `features.voiceMode` 配置，Provider 凭据放在 `providers` 下。
+运行 `paseo daemon set-password` 为网络 HTTP 和 WebSocket 访问设置密码。密码优先级、配对邀请与权限预设详见[访问与权限](/docs/server/access-and-permissions)。
 
-语音的设计理念、架构以及完整的本地和 OpenAI 设置示例，见[语音文档](/docs/voice)。
+通过 `daemon.relay.enabled` 和 `daemon.relay.requireProtectedSecurity` 控制可选中继。配对与连接流程位于[远程访问](/docs/server/remote-access)，加密协议与默认值位于[中继加密](/docs/security/relay-encryption)。
 
-## 内置的 Web UI {#bundled-web-ui}
+### 内置 Web UI、日志与语音 {#bundled-web-ui-logging-and-voice}
 
-daemon 可以在同一个 HTTP 服务器上提供浏览器 Web 客户端。官方 Docker 镜像中默认启用此功能，普通 CLI 和由桌面应用管理的 daemon 默认关闭。
+- **内置 Web UI**：按[自托管 Web UI](/docs/server/web-ui) 启用 `features.webUi.enabled`，即可直接由 daemon 提供浏览器客户端。
+- **日志**：在 [`log` 参考](/docs/reference/configuration#log)中调整控制台日志级别与轮转文件日志。
+- **语音**：在[语音](/docs/voice)中了解如何通过 `features.dictation` 和 `features.voiceMode` 配置本地或云端听写与语音模式。
 
-从 CLI 启用它：
+## 元数据生成 {#metadata-generation}
 
-```bash
-paseo daemon config set features.webUi.enabled true
-paseo daemon start
-```
+Paseo 会通过轻量的后台模型调用，独立于当前 Agent 会话生成简短文本：
 
-或者设置环境变量：
+- **工作区标题**：显示在侧边栏中的简短任务标签。
+- **worktree 分支名**：新建 worktree 工作区使用的分支 slug。
+- **提交信息**：为待提交改动生成的简洁提交说明。
+- **PR 标题与正文**：打开 PR 时根据 diff 起草的标题与描述。
 
-```bash
-PASEO_WEB_UI_ENABLED=true paseo daemon run
-```
+### 模型选择 {#model-selection}
 
-或者把它持久化到 `config.json` 中：
+Paseo 支持 **自动**（默认）与 **手动** 两种模式，可在 **设置 → 主机 → 工作区** 或 `config.json` 的 `agents.metadataGeneration.providers` 中配置。更改会在运行 `paseo reload` 时实时生效。
+
+在 **自动** 模式下，Paseo 按以下顺序逐个尝试候选模型，直到成功：
+
+1. 已启用 Provider 中匹配的 `haiku` 模型。
+2. `gpt-5.4-mini`（低推理）。
+3. `minimax-m3`。
+4. `nemotron-3-super`。
+5. 该 Agent 会话或草稿当前选中的模型（作为最后兜底）。
+
+没有匹配的默认项会被跳过，去重后按顺序从上到下尝试。
+
+在 **手动** 模式下，Paseo 只按顺序尝试 `agents.metadataGeneration.providers` 中列出的模型，不会附加内置默认值或当前选中模型。如果所有配置模型均失败，工作区标题与分支名将跳过生成，提交信息和 PR 则使用占位文本。所有失败记录都会写入 `$PASEO_HOME/daemon.log`，包含 Provider、模型与错误信息。
 
 ```json
 {
-  "features": {
-    "webUi": {
-      "enabled": true
+  "agents": {
+    "metadataGeneration": {
+      "providers": [
+        { "provider": "claude", "model": "claude-haiku-4-5-20251001", "thinkingOptionId": "low" },
+        { "provider": "opencode" }
+      ]
     }
   }
 }
 ```
 
-启用后，打开 daemon 的 HTTP 地址（例如 `http://localhost:6767/`）即可加载 Web 应用。静态 UI 文件无需 daemon 身份验证即可加载；API 和 WebSocket 请求仍然需要配置的密码。
+每个条目支持以下字段：
 
-## 日志 {#logging}
+- `provider`（必填）：内置 Provider ID 包括 `claude`、`codex`、`copilot`、`opencode`、`pi` 和 `omp`，也支持任意自定义 Provider ID。
+- `model`（可选）：具体模型 ID；省略时使用该 Provider 的默认模型。
+- `thinkingOptionId`（可选）：该模型支持的推理或思考级别。
 
-daemon 日志默认使用独立的控制台输出和文件输出：
+在 **设置 → 主机 → 工作区** 中选择模型会替换 `agents.metadataGeneration.providers` 的第一项，并保留其余自定义列表。切回 **自动** 会清空该列表。
 
-- 控制台：`info` 及以上
-- 文件（`$PASEO_HOME/daemon.log`）：`trace` 及以上
-- 文件轮转：单个文件最大 `10m`，除当前文件外保留 `3` 个轮转文件
+### 主机级指令 {#host-wide-instructions}
+
+在 **设置 → 主机 → 工作区** 的 **元数据生成 → 指令** 中，或在 `config.json` 中设置主机级风格指令（运行 `paseo reload` 后实时生效）：
 
 ```json
 {
-  "log": {
-    "console": {
-      "level": "info",
-      "format": "pretty"
-    },
-    "file": {
-      "level": "trace",
-      "path": "daemon.log",
-      "rotate": {
-        "maxSize": "10m",
-        "maxFiles": 3
-      }
+  "agents": {
+    "metadataGeneration": {
+      "instructions": "Write in Simplified Chinese. Keep phrasing consistent across titles and commits. Do not use em dashes."
     }
   }
 }
 ```
 
-旧版字段 `log.level` 和 `log.format` 仍然受支持，并映射到新的输出目标设置。
+主机级指令会与 Paseo 的默认风格共同作用于工作区标题、分支名、提交信息和 PR 草稿。如果项目同时在 `paseo.json` 中定义了风格指令，两者会共同生效，冲突时以项目指令为准。功能性约束（合法 Git 分支名与 JSON 输出格式）始终生效。
 
-## 密码验证 {#password-authentication}
+### 按项目设置指令 {#per-project-instructions}
 
-你可以要求连接 daemon 时提供密码。设置后，所有 HTTP 和 WebSocket 客户端都必须通过验证。只有 `/api/health` 存活检查端点例外，以便进程管理器和负载均衡器无需凭据即可探测。
-
-设置密码最简单的方式是使用 CLI：
-
-```bash
-paseo daemon set-password
-```
-
-它会提示你输入密码，把 bcrypt 哈希写入 `config.json`，并提示你重启 daemon。身份验证属于启动设置，因此 `paseo reload` 也会把它报告为需要重启。
-
-或者设置 `PASEO_PASSWORD` 环境变量（明文，启动时自动哈希）：
-
-```bash
-PASEO_PASSWORD=my-secret paseo daemon start
-```
-
-或者直接把哈希写入 `config.json`：
+在仓库根目录的 [`paseo.json`](/docs/reference/configuration#paseojson) 中添加 `metadataGeneration.<key>.instructions`，即可按仓库定制各类元数据的措辞。Paseo 会从仓库工作区（working tree）直接读取这些指令：
 
 ```json
 {
-  "daemon": {
-    "auth": {
-      "password": "$2b$12$..."
-    }
+  "metadataGeneration": {
+    "title": { "instructions": "Keep titles to a few words, no leading verb." },
+    "branchName": { "instructions": "Use the format <type>/<scope>-<short-desc>." },
+    "commitMessage": { "instructions": "Follow Conventional Commits." },
+    "pullRequest": { "instructions": "Include a Testing section in the body." }
   }
 }
 ```
 
-设置密码后，重启 daemon 使更改生效。
-
-### 使用密码连接 {#connecting-with-a-password}
-
-CLI 按以下顺序获取密码：
-
-1. `tcp://` 主机 URI 上的 `password` 查询参数：
-
-   ```bash
-   paseo --host "tcp://192.168.1.10:6767?password=my-secret" ls
-   ```
-
-2. `PASEO_PASSWORD` 环境变量，在主机未携带内嵌密码时作为后备使用（适用于 `localhost:6767`、裸的 `host:port`，或不带 `password=` 查询参数的 `tcp://` 主机）：
-
-   ```bash
-   PASEO_PASSWORD=my-secret paseo ls
-   PASEO_PASSWORD=my-secret paseo --host 192.168.1.10:6767 ls
-   ```
-
-URI 中的 `password=` 总是优先于环境变量，因此你可以全局设置 `PASEO_PASSWORD`，同时通过在 URI 中写明密码来连接另一个 daemon。
-
-在移动应用中，在直接连接的设置界面输入密码。
-
-## 中继 {#relay}
-
-新的主目录会写入 `daemon.relay.enabled: false`。配对设备时，Paseo 会先询问再启用中继；已有的主目录保留其已保存的值。选择和配置连接方式见[连接方式](/docs/connectivity)，中继的加密模型见[安全](/docs/security)。
-
-在 `config.json` 中设置持久化的值：
-
-```json
-{
-  "daemon": {
-    "relay": {
-      "enabled": true
-    }
-  }
-}
-```
-
-`PASEO_RELAY_ENABLED=true|false` 会为前台部署覆盖文件中的值。托管的 `start` 使用文件中的值。在通过应用或 `paseo daemon pair --relay` 修改中继之前，请结束并重新启动部署以移除它的覆盖项。
-
-## 常用环境变量 {#common-env-vars}
-
-- `PASEO_HOME`，设置 Paseo 主目录
-- `PASEO_HOST`，设置 CLI 命令的 daemon 目标
-- `PASEO_PASSWORD`，在 daemon 上表示要求的密码（明文，启动时哈希）；在 CLI 上表示主机 URI 未包含密码时用于连接的密码
-- `PASEO_LISTEN`，覆盖 `daemon.listen`
-- `PASEO_RELAY_ENABLED`，为本次 daemon 启动启用或关闭出站中继
-- `PASEO_HOSTNAMES`，覆盖或扩展 `daemon.hostnames`
-- `PASEO_ALLOWED_HOSTS`，`PASEO_HOSTNAMES` 的已弃用别名
-- `PASEO_WEB_UI_ENABLED`，启用或关闭由 daemon 提供的 Web UI
-- `PASEO_WEB_UI_DIST_DIR`，覆盖 daemon Web UI 的构建目录
-- `PASEO_TRUSTED_PROXIES`，为 `X-Forwarded-*` 请求头配置受信任的反向代理范围
-- `PASEO_LOG_CONSOLE_LEVEL`，覆盖 `log.console.level`
-- `PASEO_LOG_FILE_LEVEL`，覆盖 `log.file.level`
-- `PASEO_LOG_FILE_PATH`，覆盖 `log.file.path`
-- `PASEO_LOG_FILE_ROTATE_SIZE`，覆盖 `log.file.rotate.maxSize`
-- `PASEO_LOG_FILE_ROTATE_COUNT`，覆盖 `log.file.rotate.maxFiles`
-- `PASEO_LOG`、`PASEO_LOG_FORMAT`，旧版日志覆盖项（仍受支持）
-- `OPENAI_API_KEY`，覆盖 OpenAI Provider 密钥
-- `OPENAI_STT_API_KEY`、`OPENAI_STT_BASE_URL`，OpenAI 语音转文字端点（听写和语音模式 STT）
-- `OPENAI_TTS_API_KEY`、`OPENAI_TTS_BASE_URL`，OpenAI 文字转语音端点（语音模式 TTS）
-- `PASEO_VOICE_LLM_PROVIDER`，覆盖语音 LLM Provider（`claude`、`codex`、`opencode`）
-- `PASEO_DICTATION_STT_PROVIDER`、`PASEO_VOICE_STT_PROVIDER`、`PASEO_VOICE_TTS_PROVIDER`，覆盖语音 Provider 的选择（`local` 或 `openai`）
-- `PASEO_LOCAL_MODELS_DIR`，控制本地模型目录
-- `PASEO_DICTATION_LOCAL_STT_MODEL`，覆盖本地听写 STT 模型
-- `PASEO_VOICE_LOCAL_STT_MODEL`、`PASEO_VOICE_LOCAL_TTS_MODEL`，覆盖本地语音 STT/TTS 模型
-- `PASEO_DICTATION_LANGUAGE`、`PASEO_VOICE_LANGUAGE`，覆盖听写和语音 STT 的语言
-- `PASEO_VOICE_LOCAL_TTS_SPEAKER_ID`、`PASEO_VOICE_LOCAL_TTS_SPEED`，可选的本地语音 TTS 调优
-
-## Schema {#schema}
-
-要在编辑器中获得自动补全和校验，请把 `$schema` 设为：
-
-```
-https://paseo.sh/schemas/paseo.config.v1.json
-```
+每个键均可选。设置某个键后会替换该类元数据的 Paseo 默认风格，而不是追加到默认风格之后，同时功能性输出要求依然生效。

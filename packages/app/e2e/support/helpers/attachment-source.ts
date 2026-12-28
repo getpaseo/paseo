@@ -4,6 +4,7 @@ import { expectComposerVisible } from "./composer";
 import { clickNewChat } from "./launcher";
 import { TEST_HOST_LABEL } from "./daemon-registry";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginFixture } from "./plugin-fixture";
 import { seedWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
@@ -50,6 +51,7 @@ export async function withAttachmentSourceFixture(
     await pluginClient.installDirectoryPlugin(plugin.directory);
 
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await waitForSidebarHydration(page);
     await switchWorkspaceViaSidebar({
       page,

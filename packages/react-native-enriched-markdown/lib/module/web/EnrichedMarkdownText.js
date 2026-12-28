@@ -5,8 +5,8 @@ import { normalizeMarkdownStyle } from "../normalizeMarkdownStyle.web.js";
 import { zeroTrailingMargins, parseErrorFallbackStyle, buildStyles } from "./styles.js";
 import { parseMarkdown, parseMarkdownSync } from "./parseMarkdown.js";
 import { recognizeTextLinks } from "./recognizeTextLinks.js";
-import { RenderNode } from "./renderers/index.js";
-import { hasMathNode, indexTaskItems, markInlineImages } from "./utils.js";
+import { RenderNode, siblingKeys } from "./renderers/index.js";
+import { hasMathNode, indexTaskItems, markInlineImages, trailingNodes } from "./utils.js";
 import { getLoadedKaTeX, loadKaTeX } from "./katex.js";
 import { ENRM_TEXT_CLASS, ENRM_SELECTION_BG_VAR } from "./globalStyles.js";
 import { filterNativeOnlyProps } from "./nativeProps.js";
@@ -149,9 +149,9 @@ export const EnrichedMarkdownText = ({
     enableTaskListItemToggle,
     renderers
   }), [activeKatex, enableTaskListItemToggle, renderers]);
-  const lastChildStyle = useMemo(() => allowTrailingMargin ? normalizedStyle : zeroTrailingMargins(normalizedStyle), [normalizedStyle, allowTrailingMargin]);
+  const trailingStyle = useMemo(() => zeroTrailingMargins(normalizedStyle), [normalizedStyle]);
   const styles = useMemo(() => buildStyles(normalizedStyle), [normalizedStyle]);
-  const lastChildStyles = useMemo(() => buildStyles(lastChildStyle), [lastChildStyle]);
+  const trailingStyles = useMemo(() => buildStyles(trailingStyle), [trailingStyle]);
   const wrapperStyle = useMemo(() => ({
     display: 'flex',
     flexDirection: 'column',
@@ -179,7 +179,12 @@ export const EnrichedMarkdownText = ({
     });
   }
   const children = visibleParsed?.ast?.children ?? [];
-  const lastIdx = children.length - 1;
+  const keys = siblingKeys(children);
+  const trailing = {
+    nodes: trailingNodes(children.at(-1)),
+    style: allowTrailingMargin ? normalizedStyle : trailingStyle,
+    styles: allowTrailingMargin ? styles : trailingStyles
+  };
   return /*#__PURE__*/_jsx("div", {
     "aria-busy": visibleParsed?.markdown !== markdown,
     className: ENRM_TEXT_CLASS,
@@ -189,11 +194,12 @@ export const EnrichedMarkdownText = ({
     ...domProps,
     children: children.map((child, index) => /*#__PURE__*/_jsx(RenderNode, {
       node: child,
-      style: index === lastIdx ? lastChildStyle : normalizedStyle,
-      styles: index === lastIdx ? lastChildStyles : styles,
+      style: normalizedStyle,
+      styles: styles,
+      trailing: trailing,
       callbacks: callbacks,
       capabilities: capabilities
-    }, `${child.type}-${index}`))
+    }, keys[index]))
   });
 };
 export default EnrichedMarkdownText;

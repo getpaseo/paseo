@@ -15,25 +15,27 @@ import GitCompareArrows from "lucide-react-native/icons/git-compare-arrows";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import Globe from "lucide-react-native/icons/globe";
 import ListChecks from "lucide-react-native/icons/list-checks";
+import Maximize from "lucide-react-native/icons/maximize";
 import Move from "lucide-react-native/icons/move";
-import PanelRight from "lucide-react-native/icons/panel-right";
 import Pencil from "lucide-react-native/icons/pencil";
 import Pin from "lucide-react-native/icons/pin";
 import PinOff from "lucide-react-native/icons/pin-off";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Rows2 from "lucide-react-native/icons/rows-2";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import X from "lucide-react-native/icons/x";
-import { buildArchivedAgentsContribution, useCanListArchivedAgents } from "@/archived-agents";
+import { lucideIcon } from "@/components/ui/icon";
 import { getIsElectron } from "@/constants/platform";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { useGitActionRunner, useGitActions } from "@/git/use-actions";
+import { useGitCommandHandlers } from "@/git/use-command-handlers";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { useToast } from "@/contexts/toast-context";
 import { useHostFeature } from "@/runtime/host-features";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useOffscreenWorkspaceSelection } from "@/mobile-panels/offscreen-workspace";
 import { useWorkspaceDirectory, useWorkspaceFields } from "@/stores/session-store-hooks";
 import {
   collectAllTabs,
@@ -47,7 +49,9 @@ import {
   useWorkspaceLabelProjection,
   workspaceLabelErrorMessage,
   workspaceLabels,
+  type WorkspaceLabelHostSnapshot,
 } from "@/workspace-labels";
+import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labels";
 import { getLabelCommandCenterIcon } from "@/workspace-labels/command-center-icon";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { getCommandCenterIcon } from "./icon";
@@ -58,6 +62,7 @@ import {
   buildWorkspaceFileSearchContribution,
   type WorkspaceCommandCenterLabelChoice,
 } from "./workspace-contributions";
+import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
 
 const WORKSPACE_COMMAND_CENTER_ICONS = {
   newAgent: getCommandCenterIcon(SquarePen),
@@ -72,13 +77,15 @@ const WORKSPACE_COMMAND_CENTER_ICONS = {
   previousTab: getCommandCenterIcon(ArrowLeft),
   nextTab: getCommandCenterIcon(ArrowRight),
   close: getCommandCenterIcon(X),
+  reopenClosedTab: getCommandCenterIcon(RotateCcw),
   rename: getCommandCenterIcon(Pencil),
   reload: getCommandCenterIcon(RotateCw),
   copy: getCommandCenterIcon(Copy),
   focusPane: getCommandCenterIcon(Focus),
   moveTab: getCommandCenterIcon(Move),
+  maximizePane: getCommandCenterIcon(Maximize),
   focusMode: getCommandCenterIcon(ArrowDownToLine),
-  explorerSidebar: getCommandCenterIcon(PanelRight),
+  explorerSidebar: getCommandCenterIcon(lucideIcon("sidebar-right")),
   // Workspace management action icons
   copyPath: getCommandCenterIcon(Copy),
   copyBranchName: getCommandCenterIcon(GitBranch),
@@ -103,6 +110,38 @@ function staticIcon(element: ReactElement | undefined): CommandCenterIcon | unde
 }
 
 /**
+ * Resolves the Command Center workspace label choices for a host. Returns null while the host's
+ * catalog has not loaded (or is unsupported), while keeping cached labels visible across
+ * transient disconnects.
+ */
+export function resolveWorkspaceLabelCatalog(input: {
+  labelHost: Pick<WorkspaceLabelHostSnapshot, "status"> | undefined;
+  labelDefinitions: readonly WorkspaceLabelDefinition[];
+  assignedLabels: readonly string[] | undefined;
+  disconnectedHint: string;
+}): readonly WorkspaceCommandCenterLabelChoice[] | null {
+  const { labelHost, labelDefinitions, assignedLabels, disconnectedHint } = input;
+  if (!assignedLabels || !labelHost || labelHost.status === "unsupported") return null;
+  const offline = labelHost.status === "offline";
+  if (offline && labelDefinitions.length === 0) return null;
+  return buildWorkspaceLabelPickerRows({
+    labels: labelDefinitions,
+    assigned: assignedLabels,
+  }).map((row): WorkspaceCommandCenterLabelChoice => {
+    const choice: WorkspaceCommandCenterLabelChoice = {
+      name: row.name,
+      assigned: row.assigned,
+      icon: getLabelCommandCenterIcon(row.color),
+    };
+    if (offline) {
+      choice.disabled = true;
+      choice.hint = disconnectedHint;
+    }
+    return choice;
+  });
+}
+
+/**
  * The label catalog and its toggle callback, pulled out of `useWorkspaceCommandCenterActions` to
  * keep that hook under the complexity limit. Null while the host's catalog hasn't loaded, so the
  * group is omitted rather than shown empty — the same rule `WorkspaceLabelPickerPage` follows for
@@ -115,23 +154,22 @@ function useWorkspaceLabelCatalog(
   labelCatalog: readonly WorkspaceCommandCenterLabelChoice[] | null;
   toggleLabel: (name: string, assigned: boolean) => void;
 } {
+  const { t } = useTranslation();
   const { labels: labelDefinitions, targetHost: labelHost } = useWorkspaceLabelProjection(
     serverId ?? undefined,
   );
   const toast = useToast();
   const assignedLabels = fields?.labels;
+  const disconnectedHint = t("workspace.terminal.hostDisconnected");
   const labelCatalog = useMemo<readonly WorkspaceCommandCenterLabelChoice[] | null>(
     () =>
-      labelHost?.status === "online" && assignedLabels
-        ? buildWorkspaceLabelPickerRows({ labels: labelDefinitions, assigned: assignedLabels }).map(
-            (row) => ({
-              name: row.name,
-              assigned: row.assigned,
-              icon: getLabelCommandCenterIcon(row.color),
-            }),
-          )
-        : null,
-    [assignedLabels, labelDefinitions, labelHost?.status],
+      resolveWorkspaceLabelCatalog({
+        labelHost,
+        labelDefinitions,
+        assignedLabels,
+        disconnectedHint,
+      }),
+    [assignedLabels, disconnectedHint, labelDefinitions, labelHost],
   );
   const toggleLabel = useCallback(
     async (name: string, assigned: boolean) => {
@@ -179,31 +217,26 @@ function useWorkspaceFileSearchAction(
   });
 }
 
-function useArchivedAgentsAction(serverId: string | null, workspaceId: string | null) {
-  const { t } = useTranslation();
-  const supported = useCanListArchivedAgents(serverId);
-  const actions = useMemo(
-    () => [
-      buildArchivedAgentsContribution({
-        sectionTitle: t("workspace.header.actions.workspaceActions"),
-        title: t("archivedAgents.title"),
-        placeholder: t("archivedAgents.placeholder"),
-      }),
-    ],
-    [t],
-  );
-  useCommandCenterActions({
-    sourceId: "archived-agents",
-    enabled: Boolean(serverId && workspaceId && supported),
-    actions,
-  });
+/** The workspace's Git actions, listed here and attached to their `paseo.git.*` ids. */
+function useWorkspaceGitCommands({
+  serverId,
+  workspaceId,
+  cwd,
+}: {
+  serverId: string | null;
+  workspaceId: string | null;
+  cwd: string | null;
+}) {
+  const git = useGitActions({ serverId: serverId ?? "", cwd: cwd ?? "" });
+  useGitCommandHandlers(git.gitActions, { serverId, workspaceId });
+  return git;
 }
 
 export function useWorkspaceCommandCenterActions(): void {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
   const { t } = useTranslation();
-  const selection = useActiveWorkspaceSelection();
+  const selection = useOffscreenWorkspaceSelection();
   const serverId = selection?.serverId ?? null;
   const workspaceId = selection?.workspaceId ?? null;
   const workspaceKey =
@@ -240,12 +273,10 @@ export function useWorkspaceCommandCenterActions(): void {
     fields?.setupStatus ?? null,
     supportsSetupObservation,
   );
-  const { gitActions, isGit, archiveWorkspace } = useGitActions({
-    serverId: serverId ?? "",
-    workspaceId,
-    cwd: cwd ?? "",
-    icons: GIT_ACTION_ICONS,
-  });
+  const { canArchive } = useWorkspaceArchiveAction(
+    serverId && workspaceId ? { serverId, workspaceId } : null,
+  );
+  const { gitActions, isGit } = useWorkspaceGitCommands({ serverId, workspaceId, cwd });
   const runGitAction = useGitActionRunner();
   const clipboard = useWorkspaceClipboardActions();
 
@@ -272,9 +303,8 @@ export function useWorkspaceCommandCenterActions(): void {
     (actionId: string) => displayKeysFor(bindings, actionId, getDisplayPlatform()) ?? undefined,
     [bindings],
   );
-  const searchFilesKeys = useMemo(() => shortcutKeys("paseo/command-center.files"), [shortcutKeys]);
+  const searchFilesKeys = useMemo(() => shortcutKeys("paseo.command-center.files"), [shortcutKeys]);
   useWorkspaceFileSearchAction(serverId, workspaceId, searchFilesKeys);
-  useArchivedAgentsAction(serverId, workspaceId);
 
   const actions = useMemo(
     () =>
@@ -294,6 +324,7 @@ export function useWorkspaceCommandCenterActions(): void {
           previousTab: t("settings.shortcuts.help.previousTab"),
           nextTab: t("settings.shortcuts.help.nextTab"),
           closeCurrentTab: t("settings.shortcuts.help.closeCurrentTab"),
+          reopenClosedTab: t("workspace.tabs.actions.reopenClosedTab"),
           renameAgent: t("workspace.tabs.menu.renameAgent"),
           renameTerminal: t("workspace.tabs.menu.renameTerminal"),
           reloadAgent: t("workspace.tabs.menu.reloadAgent"),
@@ -313,6 +344,7 @@ export function useWorkspaceCommandCenterActions(): void {
           moveTabRight: t("settings.shortcuts.help.moveTabRight"),
           moveTabUp: t("settings.shortcuts.help.moveTabUp"),
           moveTabDown: t("settings.shortcuts.help.moveTabDown"),
+          toggleMaximizePane: t("settings.shortcuts.help.toggleMaximizePane"),
           closePane: t("settings.shortcuts.help.closePane"),
           toggleFocusMode: t("settings.shortcuts.help.toggleFocusMode"),
           toggleExplorerSidebar: t("workspace.tabs.explorerSidebar.toggle"),
@@ -334,10 +366,12 @@ export function useWorkspaceCommandCenterActions(): void {
         shortcutKeys,
         capabilities: {
           canSplitPanes: supportsDesktopPaneSplits() && !isCompact,
+          canMaximizePane: actionRegistry.canDispatch("paseo.workspace.pane.maximize.toggle"),
           canOpenBrowserTabs: getIsElectron(),
           isGit,
           canPin,
           canShowSetup,
+          canArchive,
         },
         activeTabKind,
         activeTabIndex,
@@ -350,15 +384,14 @@ export function useWorkspaceCommandCenterActions(): void {
           actionRegistry.dispatch(actionId);
         },
         runGitAction,
-        archiveWorkspace,
         copyPath,
         copyBranchName,
         toggleLabel,
       }),
     [
       activeTabIndex,
-      archiveWorkspace,
       activeTabKind,
+      canArchive,
       canPin,
       canShowSetup,
       copyBranchName,

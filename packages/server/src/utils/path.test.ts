@@ -7,8 +7,12 @@ import {
   areEquivalentPaths,
   createPathContainmentMatcher,
   createPathEquivalenceMatcher,
+  createPathIdentityNormalizer,
+  createPathIdentityResolver,
   getRealpathAwareRelativePath,
+  getRealpathAwareRelativePathAsync,
   isPathInsideRoot,
+  type SyncRealpath,
 } from "./path.js";
 
 describe("path equivalence", () => {
@@ -43,6 +47,16 @@ describe("path equivalence", () => {
     );
   });
 
+  test("accepts filesystem roots as parents", () => {
+    expect(isPathInsideRoot("/", "/")).toBe(true);
+    expect(isPathInsideRoot("/", "/repo")).toBe(true);
+    expect(isPathInsideRoot("/", "/repo/nested")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "C:\\")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "C:\\repo")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "c:/repo/nested")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "D:\\repo")).toBe(false);
+  });
+
   test.each([
     { root: "/repo", candidate: "/repo/..notes.txt", inside: true },
     { root: "/repo", candidate: "/repo/..drafts/notes.md", inside: true },
@@ -72,31 +86,93 @@ describe("path equivalence", () => {
     expect(isPathInsideRoot(root, candidate)).toBe(inside);
   });
 
-  test("preserves the casing of Windows relative suffixes", () => {
+  test("preserves the casing of Windows relative suffixes", async () => {
     expect(getRealpathAwareRelativePath("C:\\Repo\\.git", "c:\\repo\\.git\\HEAD")).toBe("HEAD");
     expect(
       getRealpathAwareRelativePath("C:\\Repo\\.git", "c:\\repo\\.git\\refs\\heads\\FeatureCase"),
+    ).toBe("refs\\heads\\FeatureCase");
+    expect(
+      await getRealpathAwareRelativePathAsync({
+        root: "C:\\Repo\\.git",
+        candidate: "c:\\repo\\.git\\refs\\heads\\FeatureCase",
+      }),
     ).toBe("refs\\heads\\FeatureCase");
   });
 
   test.skipIf(process.platform === "win32")(
     "derives the contained suffix from a realpath-equivalent root",
-    () => {
+    async () => {
       const tempDir = mkdtempSync(join(tmpdir(), "paseo-path-"));
       try {
         const realRoot = join(tempDir, "real-root");
         const nestedPath = join(realRoot, "packages", "app");
         const aliasRoot = join(tempDir, "root-alias");
+        const insideAlias = join(realRoot, "alias");
+        const outsideTarget = join(tempDir, "outside-target");
+        const escapeAlias = join(realRoot, "escape-alias");
         mkdirSync(nestedPath, { recursive: true });
+        mkdirSync(outsideTarget, { recursive: true });
         symlinkSync(realRoot, aliasRoot, "dir");
+        symlinkSync(nestedPath, insideAlias, "dir");
+        symlinkSync(outsideTarget, escapeAlias, "dir");
 
         expect(getRealpathAwareRelativePath(aliasRoot, nestedPath)).toBe(join("packages", "app"));
         expect(getRealpathAwareRelativePath(aliasRoot, tempDir)).toBeNull();
+        expect(
+          await getRealpathAwareRelativePathAsync({ root: aliasRoot, candidate: nestedPath }),
+        ).toBe(join("packages", "app"));
+        expect(
+          await getRealpathAwareRelativePathAsync({ root: realRoot, candidate: insideAlias }),
+        ).toBe(join("packages", "app"));
+        expect(
+          await getRealpathAwareRelativePathAsync({ root: realRoot, candidate: escapeAlias }),
+        ).toBeNull();
+        expect(
+          await getRealpathAwareRelativePathAsync({ root: aliasRoot, candidate: tempDir }),
+        ).toBeNull();
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
     },
   );
+});
+
+describe.each([
+  [
+    "createPathIdentityNormalizer",
+    (value: string, realpath: SyncRealpath) => createPathIdentityNormalizer(realpath)(value),
+  ],
+  [
+    "createPathIdentityResolver",
+    (value: string, realpath: SyncRealpath) => createPathIdentityResolver(realpath)(value),
+  ],
+])("%s realpath lookups", (_entryPoint, identify) => {
+  function recordingRealpath(native: (path: string) => string) {
+    const javascriptLookups: string[] = [];
+    const realpath = Object.assign(
+      (path: string) => {
+        javascriptLookups.push(path);
+        return "/javascript";
+      },
+      { native },
+    );
+    return { realpath, javascriptLookups };
+  }
+
+  test("skips the JavaScript resolver when the native one succeeds", () => {
+    const { realpath, javascriptLookups } = recordingRealpath(() => "/native");
+
+    expect(identify(tmpdir(), realpath)).toBe("/native");
+    expect(javascriptLookups).toEqual([]);
+  });
+
+  test("falls back to the JavaScript resolver when the native one fails", () => {
+    const { realpath } = recordingRealpath(() => {
+      throw Object.assign(new Error("unresolvable"), { code: "ENOENT" });
+    });
+
+    expect(identify(tmpdir(), realpath)).toBe("/javascript");
+  });
 });
 
 describe("indexed path containment", () => {

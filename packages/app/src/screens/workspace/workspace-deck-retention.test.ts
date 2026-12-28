@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import {
   getNextWorkspaceDeckExpirationDelay,
   orderWorkspaceSelectionsForStableRender,
@@ -10,11 +10,11 @@ import {
   WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
 } from "@/screens/workspace/workspace-deck-retention";
 
-function workspace(workspaceId: string, serverId = "server"): ActiveWorkspaceSelection {
-  return { serverId, workspaceId };
+function workspace(workspaceId: string, serverId = "server"): WorkspaceRef {
+  return workspaceRef(serverId, workspaceId);
 }
 
-function mountedWorkspaceIds(selections: ActiveWorkspaceSelection[]): string[] {
+function mountedWorkspaceIds(selections: WorkspaceRef[]): string[] {
   return selections.map((selection) => selection.workspaceId);
 }
 
