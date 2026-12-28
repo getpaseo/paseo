@@ -1,6 +1,5 @@
 Try the native desktop app (GPUI)
 An experimental native Paseo desktop app running on GPUI instead of Electron is now available for macOS (Apple Silicon) and Linux. Download the latest Nightly and tell us what breaks on Discord or GitHub.
-
-- Multiplayer hosts: Share a daemon with your team via invite links, owner and collaborator roles, avatars, and named prompts so everyone sees who asked what.
+The standard Electron desktop app continues to work as normal.
 
 Full notes: https://paseo.sh/changelog
