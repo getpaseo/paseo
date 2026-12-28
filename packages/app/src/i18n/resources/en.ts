@@ -2017,7 +2017,6 @@ export const en = {
     openPath: "Open path",
   },
   branchSwitcher: {
-    triggerTooltip: "Switch workspace branch",
     currentBranch: "Current branch: {{branchName}}. Press to switch branch.",
     detachedHead: "Detached at {{commit}}. Press to switch branch.",
     unknown: "Unknown branch",

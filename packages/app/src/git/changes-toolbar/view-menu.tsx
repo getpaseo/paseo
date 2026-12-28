@@ -14,6 +14,7 @@ import { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   isToolbarLabelTriggerHighlighted,
+  TOOLBAR_LABEL_TRIGGER_CHEVRON_SIZE,
   ToolbarLabelTriggerIcon,
   toolbarLabelTriggerStyle,
   toolbarLabelTriggerTextStyle,
@@ -59,7 +60,10 @@ export function ViewMenu({
               {modeLabels[mode]}
             </Text>
             <ToolbarLabelTriggerIcon>
-              <ThemedChevronDown size={12} uniProps={extraMutedIconColorMapping} />
+              <ThemedChevronDown
+                size={TOOLBAR_LABEL_TRIGGER_CHEVRON_SIZE}
+                uniProps={extraMutedIconColorMapping}
+              />
             </ToolbarLabelTriggerIcon>
           </>
         )}

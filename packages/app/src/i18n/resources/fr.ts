@@ -2049,7 +2049,6 @@ export const fr: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "Impossible de charger les branches. Rouvrez le sélecteur pour réessayer.",
-    triggerTooltip: "Changer la branche de l’espace de travail",
     currentBranch: "Branche actuelle : {{branchName}}. Appuyez pour changer de branche.",
     detachedHead: "HEAD détaché sur {{commit}}. Appuyez pour changer de branche.",
     unknown: "Branche inconnue",

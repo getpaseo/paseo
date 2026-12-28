@@ -50,6 +50,7 @@ export function ChangesRow({
           cwd={cwd}
           baseRef={baseRef}
           hasRemote={checkout.hasRemote}
+          endsRow={!view.treeToggle}
         />
       ) : null}
       {view.treeToggle ? (

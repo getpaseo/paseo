@@ -2018,7 +2018,6 @@ export const ja: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "ブランチを読み込めませんでした。選択画面を開き直してお試しください。",
-    triggerTooltip: "ワークスペースのブランチを切り替え",
     currentBranch: "現在のブランチ: {{branchName}}。押してブランチを切り替えてください。",
     detachedHead: "{{commit}} でデタッチ状態です。押してブランチを切り替えます。",
     unknown: "不明なブランチ",
