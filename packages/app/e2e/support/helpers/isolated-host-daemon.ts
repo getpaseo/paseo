@@ -60,7 +60,8 @@ export interface IsolatedHostDaemonOptions {
   isolateHome?: boolean;
   mutableRelay?: {
     enabled: boolean;
-    endpoint?: string;
+    /** Null leaves the relay Paseo hosts, for a test that keeps Relay off until it picks another. */
+    endpoint?: string | null;
   };
   paseoHome?: string;
   preserveHome?: boolean;
@@ -160,6 +161,9 @@ function withMutableRelay(
   config: NonNullable<IsolatedHostDaemonOptions["config"]>,
   relay: NonNullable<IsolatedHostDaemonOptions["mutableRelay"]>,
 ): NonNullable<IsolatedHostDaemonOptions["config"]> {
+  if (relay.endpoint === null) {
+    return { ...config, daemon: { ...config.daemon, relay: { enabled: relay.enabled } } };
+  }
   const endpoint =
     relay.endpoint ??
     (process.env.E2E_RELAY_PORT ? `127.0.0.1:${process.env.E2E_RELAY_PORT}` : "127.0.0.1:9");

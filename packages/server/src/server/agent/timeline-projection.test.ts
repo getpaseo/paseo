@@ -484,7 +484,7 @@ describe("selectProjectedTimelinePage", () => {
     ).toEqual([25, 26]);
   });
 
-  test("whole-turn tails close interleaved source coverage without changing forward catch-up", async () => {
+  test("whole-turn tails partition by row start without chasing interleaved updates while keeping forward catch-up", async () => {
     const rows: AgentTimelineRow[] = [
       {
         seq: 1,
@@ -510,9 +510,9 @@ describe("selectProjectedTimelinePage", () => {
     expect(
       await selectProjectedTimelinePage({ rows, direction: "tail", limit: 1, wholeTurns: true }),
     ).toMatchObject({
-      startSeq: 1,
+      startSeq: 3,
       endSeq: 5,
-      hasOlder: false,
+      hasOlder: true,
       hasNewer: false,
     });
     expect(
@@ -755,7 +755,7 @@ describe("selectProjectedTimelinePage", () => {
     expect(anchoredPage.hasOlder).toBe(false);
   });
 
-  test("tail page includes a wide tool when its completion is the newest seq", async () => {
+  test("tail page partitions by row start instead of pulling a wide tool across history (#12909)", async () => {
     const rows: AgentTimelineRow[] = [
       toolRow(1, "running"),
       ...Array.from({ length: 499 }, (_, index) => ({
@@ -768,7 +768,20 @@ describe("selectProjectedTimelinePage", () => {
 
     const page = await selectProjectedTimelinePage({ rows, direction: "tail", limit: 100 });
 
-    expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(true);
+    expect(page.entries).toHaveLength(100);
+    expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(false);
+    expect(page.startSeq).toBe(401);
     expect(page.endSeq).toBe(501);
+    expect(page.hasOlder).toBe(true);
+
+    const forward = await selectProjectedTimelinePage({
+      rows,
+      direction: "after",
+      cursorSeq: 500,
+      limit: 100,
+    });
+    expect(forward.entries.map((entry) => entry.seqStart)).toEqual([1]);
+    expect(forward.endSeq).toBe(501);
+    expect(forward.hasNewer).toBe(false);
   });
 });

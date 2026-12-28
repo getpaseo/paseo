@@ -41,7 +41,7 @@ import type { PressHighlightProps } from "@/components/ui/press-highlight.types"
  * than to a trigger box.
  *
  * Everything below the trigger is the shared menu engine — see `@/components/ui/menu` and
- * docs/menus.md. Only the way it opens is different from `dropdown-menu.tsx`.
+ * docs/design.md §6. Only the way it opens is different from `dropdown-menu.tsx`.
  */
 
 export { MenuItem as ContextMenuItem };

@@ -18,6 +18,8 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { createConnectedHostClient } from "@/test/connected-host";
 import { MessageInput } from "./input";
 
+const DICTATION_TARGET = { key: "draft", sendsTo: "draft", open: null };
+
 vi.stubGlobal("React", React);
 
 const FINE_POINTER_SNAPSHOT = { finePointer: true, touchScreen: false };
@@ -89,6 +91,7 @@ function renderComposer(options: {
                   client={null}
                   defaultSendBehavior="interrupt"
                   sendShortcut={options.sendShortcut ?? "enter"}
+                  dictationTarget={DICTATION_TARGET}
                   muteAudioWhileDictating={false}
                   textReplacement={EMPTY_REPLACEMENT}
                 />
@@ -213,6 +216,7 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
                   client={connectedClient}
                   defaultSendBehavior="interrupt"
                   sendShortcut="enter"
+                  dictationTarget={DICTATION_TARGET}
                   muteAudioWhileDictating={false}
                   textReplacement={EMPTY_REPLACEMENT}
                 />

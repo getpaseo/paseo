@@ -17,7 +17,6 @@ import Globe from "lucide-react-native/icons/globe";
 import ListChecks from "lucide-react-native/icons/list-checks";
 import Maximize from "lucide-react-native/icons/maximize";
 import Move from "lucide-react-native/icons/move";
-import PanelRight from "lucide-react-native/icons/panel-right";
 import Pencil from "lucide-react-native/icons/pencil";
 import Pin from "lucide-react-native/icons/pin";
 import PinOff from "lucide-react-native/icons/pin-off";
@@ -27,6 +26,7 @@ import Rows2 from "lucide-react-native/icons/rows-2";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import X from "lucide-react-native/icons/x";
+import { lucideIcon } from "@/components/ui/icon";
 import { getIsElectron } from "@/constants/platform";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
@@ -83,7 +83,7 @@ const WORKSPACE_COMMAND_CENTER_ICONS = {
   moveTab: getCommandCenterIcon(Move),
   maximizePane: getCommandCenterIcon(Maximize),
   focusMode: getCommandCenterIcon(ArrowDownToLine),
-  explorerSidebar: getCommandCenterIcon(PanelRight),
+  explorerSidebar: getCommandCenterIcon(lucideIcon("sidebar-right")),
   // Workspace management action icons
   copyPath: getCommandCenterIcon(Copy),
   copyBranchName: getCommandCenterIcon(GitBranch),

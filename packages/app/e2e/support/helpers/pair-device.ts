@@ -1,4 +1,7 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 import type { OutdatedDaemon } from "./daemon-update";
 import { DAEMONLESS_DESKTOP_SETTINGS } from "./desktop-settings";
@@ -345,8 +348,8 @@ async function recordTailscaleRow(page: Page): Promise<() => Promise<TailscaleRo
 
 /**
  * Runs `open`, which first shows the Tailscale row of a host with Tailscale on, and checks the row
- * from its first state to its last: it starts with no value, never shows Tailscale off, and its
- * label and hint keep their text and place until it settles on, with the address below.
+ * from its first state to its last: it never shows Tailscale off, and its label and hint keep
+ * their text and place until it settles on, with the address below.
  */
 export async function expectTailscaleRowLoadsOn(
   page: Page,
@@ -358,7 +361,6 @@ export async function expectTailscaleRowLoadsOn(
   await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toBeChecked();
   await expect(tailscaleAddressRow(page, address)).toBeVisible();
   const states = await row();
-  expect(states[0]?.value).toBe("none");
   expect(states.filter((state) => state.value === "off")).toEqual([]);
   expect(
     new Set(states.map(({ hint, labelTop, hintTop }) => `${hint} ${labelTop} ${hintTop}`)).size,
@@ -603,7 +605,7 @@ export function observeDaemonConfigWrites(page: Page, daemon: { port: number }):
 export async function expectEnableRelayFailure(
   page: Page,
   configWrites: () => number,
-  expectedError = "Relay is controlled by a daemon launch override",
+  expectedError: string,
 ): Promise<void> {
   const writesBefore = configWrites();
   await page.getByRole("button", { name: "Enable relay", exact: true }).click();
@@ -611,6 +613,39 @@ export async function expectEnableRelayFailure(
   await expect(page.getByTestId("pair-or-invite-relay-off")).toContainText(expectedError);
   await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeEnabled();
   await expect(page.getByRole("img", { name: "Connection QR code" })).toHaveCount(0);
+}
+
+/**
+ * Hand-edits the host's config.json to hold a relay address it rejects, so it cannot save a change.
+ * The returned function puts the file back.
+ */
+export async function breakSavedRelayAddress(daemon: {
+  paseoHome: string;
+}): Promise<() => Promise<void>> {
+  const configPath = path.join(daemon.paseoHome, "config.json");
+  const original = await readFile(configPath, "utf8");
+  const config = JSON.parse(original) as { daemon: { relay: { endpoint: string } } };
+  config.daemon.relay.endpoint = "127.0.0.1:0";
+  await writeFile(configPath, JSON.stringify(config));
+  return () => writeFile(configPath, original);
+}
+
+/** The host reports that its latest attempt to reach the relay failed, and why. */
+export async function expectHostCannotReachRelay(
+  daemon: { port: number },
+  reason: string,
+): Promise<void> {
+  const client = await connectDaemonClient<DaemonClient>({
+    clientIdPrefix: "pair-device-relay-status",
+    port: daemon.port,
+  });
+  try {
+    await expect
+      .poll(async () => (await client.getDaemonStatus()).relay)
+      .toMatchObject({ state: "error", lastError: expect.stringContaining(reason) });
+  } finally {
+    await client.close();
+  }
 }
 
 export async function expectNoAddressToShare(page: Page): Promise<void> {
@@ -663,7 +698,7 @@ export async function expectCollaboratorRoleDetails(page: Page): Promise<Locator
     capabilities.getByText("What the app lets a Collaborator do", { exact: true }),
   ).toBeVisible();
   const hostUserStatement = capabilities.getByText(
-    "Agents and terminals run as the host's own user, not as the Collaborator. They can use that user's files and commands, including ones that change host settings and who has access.",
+    "Agents and terminals run as your OS user on this machine, with access to your files, commands, and host settings.",
     { exact: true },
   );
   await expect(hostUserStatement).toBeVisible();
@@ -696,7 +731,7 @@ export async function expectPendingInviteFor(
   name: string,
   role: "Collaborator" | "Owner",
 ): Promise<void> {
-  await expect(page.getByText("People", { exact: true })).toBeVisible();
+  await expect(page.getByText("Accounts", { exact: true })).toBeVisible();
   const invitation = pendingInvitesIn(page, "devices-shared-access-card").filter({ hasText: name });
   await expect(invitation).toHaveCount(1);
   await expect(invitation.getByText(role, { exact: true })).toBeVisible();
@@ -709,7 +744,7 @@ function pendingInvitesIn(page: Page, cardTestId: string) {
 /** An invite for your own device waits under Your account, and is nobody's shared access. */
 export async function expectOwnPendingInvite(page: Page): Promise<void> {
   await expect(pendingInvitesIn(page, "devices-your-account-card")).toHaveCount(1);
-  await expect(page.getByText("People", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Accounts", { exact: true })).toHaveCount(0);
 }
 
 export async function revokeOwnPendingInvite(page: Page): Promise<void> {

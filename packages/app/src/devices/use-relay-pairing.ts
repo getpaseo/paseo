@@ -7,6 +7,7 @@ import { useHostQuery } from "@/data/host-query";
 import { patchDaemonConfig } from "@/data/daemon-config";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { useRelayStatus } from "./use-relay-status";
 
 /**
  * Where the host's relay pairing offer stands. `unsupported` is a host that cannot report one and
@@ -20,7 +21,14 @@ export type RelayOfferState =
   | { status: "error"; error: Error }
   | { status: "ready"; relayEnabled: boolean; url: string };
 
+/** Relay was set when the host started. `source` names what set it, when the host can say. */
+export interface RelayLock {
+  source: string | undefined;
+}
+
 export interface RelayEnabling {
+  /** Relay is off and has to stay off until the host starts without what set it. */
+  lock: RelayLock | null;
   enable: () => void;
   isPending: boolean;
   error: Error | null;
@@ -40,7 +48,6 @@ export function useRelayPairing(serverId: string) {
   const features = lastServerInfo?.features;
   const mayManageDaemon = canManageDaemon(lastServerInfo?.permissions);
   const supportsPairingRpc = features?.daemonStatusRpc === true;
-  const canConfigureRelay = supportsPairingRpc && features?.relayConfig === true && mayManageDaemon;
 
   const pairingQuery = useHostQuery({
     serverId,
@@ -51,6 +58,17 @@ export function useRelayPairing(serverId: string) {
     staleTimeMs: 5 * 60 * 1000,
     retry: 1,
   });
+
+  // Only a host with live relay controls can say that relay was fixed when it started.
+  const relayLock = useRelayLock(
+    serverId,
+    features?.relayControls === true &&
+      mayManageDaemon &&
+      pairingQuery.data?.relayEnabled === false,
+  );
+  const { lock } = relayLock;
+  const canConfigureRelay =
+    supportsPairingRpc && features?.relayConfig === true && mayManageDaemon && lock === null;
 
   const enableRelay = useMutation({
     mutationFn: async () => {
@@ -69,9 +87,11 @@ export function useRelayPairing(serverId: string) {
   });
 
   const { refetch } = pairingQuery;
+  const { retry: retryLock } = relayLock;
   const retry = useCallback(() => {
     void refetch();
-  }, [refetch]);
+    retryLock?.();
+  }, [refetch, retryLock]);
   const { mutate, isPending, error } = enableRelay;
   const enable = useCallback(() => mutate(), [mutate]);
 
@@ -81,13 +101,24 @@ export function useRelayPairing(serverId: string) {
     () =>
       offerStateOf({
         supportsPairingRpc,
-        isPending: offerPending,
-        fetchStatus,
-        error: offerError,
+        // Until the lock is known, an offer to turn relay on could be one the host refuses.
+        isPending: offerPending || relayLock.isPending,
+        fetchStatus: relayLock.isPending ? relayLock.fetchStatus : fetchStatus,
+        error: offerError ?? relayLock.error,
         relayEnabled: data?.relayEnabled,
         url: data?.url,
       }),
-    [supportsPairingRpc, offerPending, fetchStatus, offerError, data?.relayEnabled, data?.url],
+    [
+      supportsPairingRpc,
+      offerPending,
+      relayLock.isPending,
+      relayLock.fetchStatus,
+      relayLock.error,
+      fetchStatus,
+      offerError,
+      data?.relayEnabled,
+      data?.url,
+    ],
   );
 
   return {
@@ -96,7 +127,28 @@ export function useRelayPairing(serverId: string) {
     /** The offer is being read again, so what `offer` holds is the host's earlier answer. */
     isOfferFetching: pairingQuery.isFetching,
     retry,
-    enableRelay: { enable, isPending, error } satisfies RelayEnabling,
+    enableRelay: { lock, enable, isPending, error } satisfies RelayEnabling,
+  };
+}
+
+/** What keeps relay off, read only while `needed`: nothing is pending or failed otherwise. */
+function useRelayLock(serverId: string, needed: boolean) {
+  const { data, isPending, fetchStatus, error, refetch } = useRelayStatus(serverId, needed);
+  const isLocked = data?.lockedBy === "launch";
+  const lockedBySource = data?.lockedBySource;
+  const lock = useMemo<RelayLock | null>(
+    () => (isLocked ? { source: lockedBySource } : null),
+    [isLocked, lockedBySource],
+  );
+  const readError = needed && !data ? error : null;
+  const retry = useCallback(() => void refetch(), [refetch]);
+  return {
+    lock,
+    isPending: needed && isPending,
+    fetchStatus,
+    error: readError,
+    /** Reads it again after a failure. */
+    retry: readError ? retry : null,
   };
 }
 

@@ -210,7 +210,7 @@ describe("resolveHostRefusal", () => {
       t,
     });
     expect(withMessage).toEqual({
-      title: "Connection refused by Build Server",
+      title: "Build Server refused this connection",
       description: null,
       hostMessage: "Message from Build Server: “Back in 5m”",
       shortStatus: "Refused",
@@ -227,8 +227,8 @@ describe("resolveHostRefusal", () => {
       t,
     });
     expect(withoutMessage).toEqual({
-      title: "Connection refused by Build Server",
-      description: "Check this host's settings and try again.",
+      title: "Build Server refused this connection",
+      description: "Check access settings on Build Server, then try again.",
       hostMessage: null,
       shortStatus: "Refused",
       primaryAction: { kind: "retry" },
@@ -253,10 +253,10 @@ describe("resolveHostRefusal", () => {
 
     it("tells a revoked account to ask an owner for a new invite", () => {
       expect(resolve("account_revoked", ["device_auth", "invite"])).toEqual({
-        title: "Access revoked",
+        title: "Access removed",
         description: "An owner removed your access to this host. Ask them for a new invite.",
         hostMessage: null,
-        shortStatus: "Access revoked",
+        shortStatus: "Access removed",
         primaryAction: { kind: "pair_link" },
         secondaryActions: [],
       });
@@ -344,10 +344,10 @@ describe("resolveHostRefusal", () => {
 
     it("says a revoked device had its access removed", () => {
       expect(resolve("credential_revoked", ["device_auth", "invite"])).toEqual({
-        title: "Device access revoked",
+        title: "Device signed out",
         description: "This device no longer has access to devbox. Ask an owner for a new invite.",
         hostMessage: null,
-        shortStatus: "Access revoked",
+        shortStatus: "Access removed",
         primaryAction: { kind: "pair_link" },
         secondaryActions: [],
       });
@@ -694,7 +694,7 @@ describe("describePasswordRejection", () => {
   it.each([
     ["incorrect_password", ["password"], "Incorrect password"],
     ["auth_required", ["invite"], "Invite required"],
-    ["account_revoked", ["invite"], "Access revoked"],
+    ["account_revoked", ["invite"], "Access removed"],
   ])("says why a password sign-in was refused with %s", (reason, accepts, expected) => {
     expect(
       describePasswordRejection({ rejection: { reason, accepts }, hostName: "Dev Box", t }),

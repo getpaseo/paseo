@@ -12,7 +12,7 @@ const READMES = [
   { readme: "README.ja.md", sponsorPage: "https://paseo.sh/sponsor" },
   { readme: "README.ko.md", sponsorPage: "https://paseo.sh/sponsor" },
 ];
-const README_SPONSOR_CELLS = 3;
+const README_CELLS_PER_ROW = 2;
 
 const ACME = {
   name: "Acme",
@@ -35,19 +35,23 @@ describe("sponsorHref", () => {
   });
 });
 
-function readmeSponsorCells(readme: string) {
+function readmeSponsorRows(readme: string) {
   const text = readFileSync(`${REPO_ROOT}${readme}`, "utf8");
   const table = text.slice(text.indexOf("<!-- Sponsors:")).split("</table>")[0];
-  return [...table.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(([, cell]) => {
-    const logo = cell.match(
-      /^<a href="([^"]+)"><picture><source media="\(prefers-color-scheme: dark\)" srcset="([^"]+)"><img src="([^"]+)"[^>]*><\/picture><\/a><br><sub>([^<]+)<\/sub>$/,
-    );
-    if (logo) {
-      const [, href, onDark, onLight, description] = logo;
-      return { href, onDark, onLight, description };
-    }
-    return { invite: cell.match(/^<a href="([^"]+)">/)?.[1] };
-  });
+  return [...table.matchAll(/<tr[^>]*>(.*?)<\/tr>/gs)].map(([, row]) =>
+    [...row.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(([, cell]) => readmeSponsorCell(cell)),
+  );
+}
+
+function readmeSponsorCell(cell: string) {
+  const logo = cell.match(
+    /^<a href="([^"]+)"><picture><source media="\(prefers-color-scheme: dark\)" srcset="([^"]+)"><img src="([^"]+)"[^>]*><\/picture><\/a><br><sub>([^<]+)<\/sub>$/,
+  );
+  if (logo) {
+    const [, href, onDark, onLight, description] = logo;
+    return { href, onDark, onLight, description };
+  }
+  return { invite: cell.match(/^<a href="([^"]+)">/)?.[1] };
 }
 
 describe("SPONSORS", () => {
@@ -57,19 +61,24 @@ describe("SPONSORS", () => {
   });
 
   it.each(READMES)(
-    "fill the sponsors table in $readme, followed by invitations",
+    "fill the sponsors table in $readme, inviting the next one in a row left short",
     ({ readme, sponsorPage }) => {
-      const openCells = Math.max(0, README_SPONSOR_CELLS - SPONSORS.length);
-
-      expect(readmeSponsorCells(readme)).toEqual([
+      const cells = [
         ...SPONSORS.map((sponsor) => ({
           href: sponsorHref(sponsor, "readme"),
           onDark: `packages/website/public${sponsor.logo.onDark}`,
           onLight: `packages/website/public${sponsor.logo.onLight}`,
           description: sponsor.description,
         })),
-        ...Array.from({ length: openCells }, () => ({ invite: sponsorPage })),
-      ]);
+        ...Array.from({ length: SPONSORS.length % README_CELLS_PER_ROW }, () => ({
+          invite: sponsorPage,
+        })),
+      ];
+      const rows = Array.from({ length: cells.length / README_CELLS_PER_ROW }, (_, row) =>
+        cells.slice(row * README_CELLS_PER_ROW, (row + 1) * README_CELLS_PER_ROW),
+      );
+
+      expect(readmeSponsorRows(readme)).toEqual(rows);
     },
   );
 });

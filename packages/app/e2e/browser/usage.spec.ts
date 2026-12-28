@@ -435,6 +435,14 @@ test.describe("usage modal and settings", () => {
       .getByRole("button", { name: "Reorder alpha plan", exact: true });
     await alphaHandle.focus();
     await expect(alphaHandle).toBeFocused();
+    // Escape cancels a lifted keyboard reorder without closing the Usage dialog.
+    await page.keyboard.press("Space");
+    await expect(alphaHandle).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Escape");
+    await expect(alphaHandle).not.toHaveAttribute("aria-pressed", "true");
+    await expect(usageModal(page)).toBeVisible();
+    await expectUsageCardOrder(page, ["alpha:a", "beta:home", "beta:work"]);
     await alphaHandle.blur();
 
     // Turning a source off in the dedicated Sources list removes its card and sidebar summary.
@@ -932,14 +940,18 @@ test.describe("login usage, clocks, and backoff", () => {
       await gotoAppShell(page);
       await openUsageFromItem(page);
       await expect(
-        page.getByText("Claude: Login expired 1h ago. Run claude to refresh it.", { exact: true }),
+        page.getByText("Claude: Sign-in expired 1h ago. Run claude to refresh it.", {
+          exact: true,
+        }),
       ).toBeVisible();
       await expect(page.getByText("Unavailable", { exact: true })).toBeVisible();
 
       await fixture.setReport(loginWindows);
       await refreshLoginUsage(page);
       await expect(
-        page.getByText("Claude: Login expired 1h ago. Run claude to refresh it.", { exact: true }),
+        page.getByText("Claude: Sign-in expired 1h ago. Run claude to refresh it.", {
+          exact: true,
+        }),
       ).toHaveCount(0);
       await expectPinnedUsage(page, ["31% 5h", "54% wk"]);
 
@@ -1048,9 +1060,9 @@ test.describe("login usage, clocks, and backoff", () => {
       await openUsageFromItem(page);
       await expectLoginErrors(page, [
         "Codex: Usage API returned 500. Try again.",
-        "OpenCode: Login rejected (HTTP 401). Run opencode to refresh it.",
+        "OpenCode: Sign-in rejected (HTTP 401). Run opencode to refresh it.",
         "Pi: No active plan",
-        "OMP: Login rejected (HTTP 403). Run omp to refresh it.",
+        "OMP: Sign-in rejected (HTTP 403). Run omp to refresh it.",
       ]);
       await fixture.setReport([
         {

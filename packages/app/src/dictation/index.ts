@@ -1,29 +1,24 @@
-export { createDictationAudioSource } from "./audio-source";
+export { dictationStore } from "./app-store";
 export type {
   DictationAudioSourceConfig,
   DictationAudioSourceController,
-  DictationAudioSourceStopOptions,
 } from "./audio-source.types";
-export { failDictationCapture, type CaptureFailureOutcome } from "./capture-recovery";
+export type { DaemonDictationClientSource } from "./daemon-transport-client";
 export {
-  createDaemonDictationTransportClient,
-  type DaemonDictationClientSource,
-} from "./daemon-transport-client";
+  awaitsDictationDecision,
+  type DictationNotice,
+  type DictationSnapshot,
+  type DictationStatus,
+} from "./session";
 export {
-  DEFAULT_PCM_DICTATION_FORMAT,
-  LocalAudioRecording,
-  type AudioBufferReader,
-  type LocalAudioRecordingOptions,
-  type RecordingPhase,
-} from "./local-audio-recording";
-export {
-  DEFAULT_START_TIMEOUT_MS,
-  DictationTranscriptionTransport,
-  MAX_RETRY_ATTEMPTS,
-  type DictationTranscriptionTransportOptions,
-  type DictationTransportClient,
-  type DictationTransportStreamEvent,
-  type TransportEmptyReason,
-  type TransportState,
-  type TransportTimerScheduler,
-} from "./transcription-transport";
+  createDictationStore,
+  selectDictation,
+  selectIsCapturePaused,
+  selectOffScreenDictationKey,
+  type DictationTarget,
+  type DictationStore,
+  type DictationStoreDeps,
+  type DictationStoreState,
+  type StartDictationInput,
+  type TargetDictationSession,
+} from "./store";

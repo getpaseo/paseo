@@ -1,17 +1,17 @@
 import type { ConnectionState } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import type { DictationClient } from "@/hooks/use-dictation.shared";
+import type { DaemonDictationClientSource } from "@/dictation";
 
 export interface FakeDictationDaemonOptions {
   connected?: boolean;
-  startDictationStream?: DictationClient["startDictationStream"];
-  sendDictationStreamChunk?: DictationClient["sendDictationStreamChunk"];
-  finishDictationStream?: DictationClient["finishDictationStream"];
+  startDictationStream?: DaemonDictationClientSource["startDictationStream"];
+  sendDictationStreamChunk?: DaemonDictationClientSource["sendDictationStreamChunk"];
+  finishDictationStream?: DaemonDictationClientSource["finishDictationStream"];
 }
 
 export interface FakeDictationDaemon {
-  client: DictationClient;
+  client: DaemonDictationClientSource;
   /** Partial DaemonClient surface for host-level test fixtures. */
   answers: Partial<DaemonClient>;
   started: string[];
@@ -66,7 +66,7 @@ export function createFakeDictationDaemon(
     notify();
   };
 
-  const finishDictationStream: DictationClient["finishDictationStream"] = (
+  const finishDictationStream: DaemonDictationClientSource["finishDictationStream"] = (
     dictationId,
     finalSeq,
   ) => {
@@ -78,7 +78,7 @@ export function createFakeDictationDaemon(
     return new Promise(() => {});
   };
 
-  const startDictationStream: DictationClient["startDictationStream"] = (
+  const startDictationStream: DaemonDictationClientSource["startDictationStream"] = (
     dictationId,
     format,
     startOptions,
@@ -91,7 +91,7 @@ export function createFakeDictationDaemon(
     return Promise.resolve();
   };
 
-  const sendDictationStreamChunk: DictationClient["sendDictationStreamChunk"] = (
+  const sendDictationStreamChunk: DaemonDictationClientSource["sendDictationStreamChunk"] = (
     dictationId,
     seq,
     audio,
@@ -110,7 +110,7 @@ export function createFakeDictationDaemon(
     return Promise.resolve();
   };
 
-  const client: DictationClient = {
+  const client: DaemonDictationClientSource = {
     get isConnected() {
       return connectionState.status === "connected";
     },
