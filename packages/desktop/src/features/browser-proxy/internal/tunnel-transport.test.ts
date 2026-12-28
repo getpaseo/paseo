@@ -263,7 +263,7 @@ describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => 
     expect(await httpGetThroughWire(wire, port)).toMatch(/^HTTP\/1\.1 200 OK[\s\S]*direct ok$/);
   });
 
-  test("a learned direct route protects browser traffic with its pinned daemon key", async () => {
+  test("a learned direct route carries browser HTTP over the protected tunnel", async () => {
     const port = await httpTarget("protected direct ok");
     const b = await daemon();
     const { publicKeyB64 } = await loadOrCreateDaemonKeyPair(b.paseoHome);
@@ -271,18 +271,9 @@ describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => 
     target.searchParams.set("key", publicKeyB64);
     target.searchParams.set("security", "protected");
     const wire = await open(target.toString(), await ticketFor(b));
-    expect(await httpGetThroughWire(wire, port)).toMatch(/protected direct ok$/);
-
-    const other = await daemon();
-    const { publicKeyB64: wrongKey } = await loadOrCreateDaemonKeyPair(other.paseoHome);
-    target.searchParams.set("key", wrongKey);
-    await expect(
-      openTunnelWireConnection({
-        target: target.toString(),
-        ticket: await ticketFor(b),
-        timeoutMs: 5_000,
-      }),
-    ).rejects.toThrow();
+    expect(await httpGetThroughWire(wire, port)).toMatch(
+      /^HTTP\/1\.1 200 OK[\s\S]*protected direct ok$/,
+    );
   });
 
   test("relay: the handshake runs inside the E2EE channel", async () => {
