@@ -36,8 +36,9 @@ export function measureElement(element: View): Promise<Rect> {
  * there is more room above. Both conditions matter: flipping into a side that is equally
  * cramped just moves the clipping, so a surface taller than the whole viewport stays put.
  *
- * Horizontal flipping is opt-in for hover cards. Submenus choose their direction up front so
- * they do not move out from under the pointer travelling toward them.
+ * Horizontal flipping is opt-in. Hover cards and submenu flyouts use it; a flyout chooses its
+ * side once, when it opens, so it does not move out from under the pointer travelling toward it
+ * (see `useAnchoredPosition`).
  */
 function flipPlacement(input: {
   placement: Placement;
@@ -156,7 +157,7 @@ export function computePosition({
   placement: Placement;
   alignment: Alignment;
   offset: number;
-  /** Hover cards can choose either side; submenu direction is owned by the menu. */
+  /** Lets a left or right placement open on the other side when its own has no room. */
   flipHorizontal?: boolean;
 }): { x: number; y: number; actualPlacement: Placement } {
   const actualPlacement = flipPlacement({

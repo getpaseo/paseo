@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { access, readdir, rm } from "node:fs/promises";
+import { access, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,7 @@ import { listTerminalWorkerRecords, terminalWorkerDirectory } from "./terminal-w
 // A terminal worker outlives the installation that started it. An npm or desktop update
 // replaces that installation's files, so a worker launched from them would fail its next
 // terminal create (node-pty's spawn-helper, the zsh integration). A built daemon therefore
-// copies the worker bundle, its shell integration and node-pty into
+// copies the worker bundle, its shell integration, the libghostty-vt WASM and node-pty into
 // $PASEO_HOME/terminal-worker/<paseoVersion>-<content hash>/ and launches the worker from there.
 // The hash keeps two builds of one version (a local rebuild) from sharing a copy. A copy is
 // removed once no worker record names it: after a worker drains, after a kill cleanup, and at
@@ -31,6 +31,8 @@ export const TERMINAL_WORKER_BUNDLE_NAME = "terminal-worker.mjs";
 // Written last into a finished copy; a directory without it is an interrupted copy.
 const RUNTIME_MARKER = "paseo-terminal-worker-runtime.json";
 const TEMP_PREFIX = ".tmp-";
+// libghostty-vt's binaries, beside the bundle. An upgrade that changes them must not reuse a copy.
+const GHOSTTY_WASM_DIRECTORY = "wasm";
 
 export class TerminalWorkerRuntimeError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -99,6 +101,12 @@ function runtimeName(input: {
 }): string {
   const hash = createHash("sha256");
   hash.update(readFileSync(path.join(input.bundleDirectory, TERMINAL_WORKER_BUNDLE_NAME)));
+  // Whatever the build copies into wasm/ takes part, so a new asset invalidates the cache too.
+  const wasmDirectory = path.join(input.bundleDirectory, GHOSTTY_WASM_DIRECTORY);
+  for (const file of readdirSync(wasmDirectory).sort()) {
+    hash.update(file);
+    hash.update(readFileSync(path.join(wasmDirectory, file)));
+  }
   hash.update(readFileSync(path.join(input.nodePtyDirectory, "package.json")));
   hash.update(`${process.platform}-${process.arch}`);
   const version = input.paseoVersion.replace(/[^A-Za-z0-9._-]/g, "_");
@@ -144,8 +152,8 @@ function isCompleteRuntime(directory: string): boolean {
 }
 
 /**
- * Copies the worker bundle, its shell integration and node-pty into this home, unless a finished
- * copy of the same content is already there. Returns the entry to launch from the copy.
+ * Copies the worker bundle, its shell integration, the libghostty-vt WASM and node-pty into this
+ * home, unless a finished copy of the same content is already there. Returns the entry to launch from the copy.
  */
 export function prepareTerminalWorkerRuntime(input: {
   paseoHome: string;
@@ -177,6 +185,10 @@ export function prepareTerminalWorkerRuntime(input: {
       path.join(input.bundleDirectory, "shell-integration"),
       path.join(temporary, "shell-integration"),
     );
+    copyTree(
+      path.join(input.bundleDirectory, GHOSTTY_WASM_DIRECTORY),
+      path.join(temporary, GHOSTTY_WASM_DIRECTORY),
+    );
     copyNodePty(input.nodePtyDirectory, path.join(temporary, "node_modules", "node-pty"));
     writeFileSync(
       path.join(temporary, RUNTIME_MARKER),
@@ -194,19 +206,25 @@ export function prepareTerminalWorkerRuntime(input: {
   return entry;
 }
 
-// Windows keeps a just-exited worker's files open for a moment, so a delete that fails with one
-// of these codes is retried for a short window. Each attempt is a single rm: rm's own maxRetries
-// repeats at every directory level, so a file that stays locked deep in node-pty would hold
-// daemon start and stop far past any window.
-const TRANSIENT_REMOVE_ERRORS = new Set(["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"]);
+// Windows keeps a just-exited worker's files open for a moment, so there a delete that fails with
+// one of these codes is retried for a short window. On Linux and macOS the same codes mean the
+// daemon user cannot delete the copy, which never clears, so the delete fails at once. Each attempt
+// is a single rm: rm's own maxRetries repeats at every directory level, so a file that stays locked
+// deep in node-pty would hold daemon start and stop far past any window.
+const TRANSIENT_REMOVE_ERRORS = new Set<string>(
+  process.platform === "win32" ? ["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"] : [],
+);
 const TRANSIENT_REMOVE_WINDOW_MS = 3_000;
 const TRANSIENT_REMOVE_PAUSE_MS = 100;
 
-async function removeCopy(directory: string): Promise<void> {
-  const deadline = Date.now() + TRANSIENT_REMOVE_WINDOW_MS;
+async function retryTransientRemoveError(options: {
+  deadline: number;
+  attempt: () => Promise<void>;
+}): Promise<void> {
+  const { deadline, attempt } = options;
   for (;;) {
     try {
-      await rm(directory, { recursive: true, force: true });
+      await attempt();
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -216,9 +234,36 @@ async function removeCopy(directory: string): Promise<void> {
   }
 }
 
+// rm deletes the marker in the copy root before it reaches a file that is still locked deeper
+// down, and prune skips a directory with neither the marker nor the temporary prefix. So the copy
+// first gets a temporary name: a delete that then fails partway leaves a directory the next prune
+// deletes. A rename that fails leaves the copy and its marker as they were.
+async function removeCopy(directory: string): Promise<void> {
+  const deadline = Date.now() + TRANSIENT_REMOVE_WINDOW_MS;
+  const name = path.basename(directory);
+  let doomed = directory;
+  if (!name.startsWith(TEMP_PREFIX)) {
+    doomed = path.join(path.dirname(directory), `${TEMP_PREFIX}${name}-${randomUUID()}`);
+    try {
+      await retryTransientRemoveError({ deadline, attempt: () => rename(directory, doomed) });
+    } catch (error) {
+      // Another prune can move the same copy after we read its marker.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+  }
+  await retryTransientRemoveError({
+    deadline,
+    attempt: () => rm(doomed, { recursive: true, force: true }),
+  });
+}
+
 export interface PruneTerminalWorkerRuntimesResult {
   removed: string[];
-  /** Copies that could not be deleted (a worker that just exited can still hold files on Windows). */
+  /**
+   * Copies that could not be deleted: a worker that just exited can still hold files on Windows, or
+   * the daemon user cannot delete them.
+   */
   failed: Array<{ directory: string; error: string }>;
 }
 

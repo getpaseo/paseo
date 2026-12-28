@@ -1,36 +1,64 @@
+import { replicaPayloadBytes } from "./payload-bytes";
 import type {
-  ReplicaHostRows,
+  ReplicaHostIndex,
   ReplicaRow,
   ReplicaRowApplyOptions,
   ReplicaRowChanges,
+  ReplicaRowKind,
+  ReplicaRowSize,
   ReplicaRowStore,
 } from "./row-store";
-import { REPLICA_ROW_STORE_SCHEMA_VERSION, REPLICA_SINGLETON_ROW_ID } from "./row-store-schema";
+import {
+  isDirectoryRow,
+  REPLICA_DIRECTORY_ROW_KINDS,
+  REPLICA_ROW_STORE_SCHEMA_VERSION,
+  REPLICA_SINGLETON_ROW_ID,
+} from "./row-store-schema";
 
 export type {
-  ReplicaHostRows,
+  ReplicaHostIndex,
   ReplicaRow,
   ReplicaRowChanges,
   ReplicaRowKey,
   ReplicaRowKind,
+  ReplicaRowSize,
   ReplicaRowStore,
 } from "./row-store";
 export { REPLICA_ROW_STORE_SCHEMA_VERSION, REPLICA_SINGLETON_ROW_ID } from "./row-store-schema";
 
 const DATABASE_NAME = "paseo-replica-row-store";
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2;
 const ROWS_STORE = "rows";
+const PAYLOAD_BYTES_INDEX = "payloadBytes";
 const META_STORE = "meta";
 const SCHEMA_VERSION_KEY = "schema_version";
-const DIRECTORY_KINDS = ["agent", "checkpoint", "project", "workspace"] as const;
 
 interface IndexedDbReplicaRow extends ReplicaRow {
+  // Indexed, so the size index can be read with a key cursor that never loads payloads.
+  payloadBytes: number;
   directoryRevision?: string;
 }
 
-function withoutDirectoryRevision(row: IndexedDbReplicaRow): ReplicaRow {
-  if (row.directoryRevision === undefined) return row;
+function toStoredRow(row: ReplicaRow, directoryRevision: string | undefined): IndexedDbReplicaRow {
+  return {
+    serverId: row.serverId,
+    kind: row.kind,
+    id: row.id,
+    payload: row.payload,
+    payloadBytes: replicaPayloadBytes(row.payload),
+    ...(directoryRevision ? { directoryRevision } : {}),
+  };
+}
+
+function toReplicaRow(row: IndexedDbReplicaRow): ReplicaRow {
   return { serverId: row.serverId, kind: row.kind, id: row.id, payload: row.payload };
+}
+
+function compareRowKeys(left: ReplicaRowSize, right: ReplicaRowSize): number {
+  if (left.serverId !== right.serverId) return left.serverId < right.serverId ? -1 : 1;
+  if (left.kind !== right.kind) return left.kind < right.kind ? -1 : 1;
+  if (left.id !== right.id) return left.id < right.id ? -1 : 1;
+  return 0;
 }
 
 interface IndexedDbReplicaRowStoreOptions {
@@ -84,8 +112,14 @@ async function openDatabase(databaseName: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(databaseName, DATABASE_VERSION);
     request.addEventListener("upgradeneeded", () => {
-      if (!request.result.objectStoreNames.contains(ROWS_STORE)) {
-        request.result.createObjectStore(ROWS_STORE, { keyPath: ["serverId", "kind", "id"] });
+      const rows = request.result.objectStoreNames.contains(ROWS_STORE)
+        ? request.transaction!.objectStore(ROWS_STORE)
+        : request.result.createObjectStore(ROWS_STORE, { keyPath: ["serverId", "kind", "id"] });
+      if (!rows.indexNames.contains(PAYLOAD_BYTES_INDEX)) {
+        // Rows stored before sizes were recorded would be missing from the index. The cache
+        // refills from the daemon.
+        rows.clear();
+        rows.createIndex(PAYLOAD_BYTES_INDEX, "payloadBytes");
       }
       if (!request.result.objectStoreNames.contains(META_STORE)) {
         request.result.createObjectStore(META_STORE);
@@ -144,17 +178,34 @@ export function createIndexedDbReplicaRowStore(
     }
   }
 
-  async function readAll(): Promise<ReplicaHostRows[]> {
+  async function readIndex(): Promise<ReplicaHostIndex[]> {
     const transaction = getDatabase().transaction(ROWS_STORE, "readonly");
     const completion = transactionComplete(transaction);
-    const rows = await requestResult<IndexedDbReplicaRow[]>(
-      transaction.objectStore(ROWS_STORE).getAll(),
-    );
+    const rows: ReplicaRowSize[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const request = transaction
+        .objectStore(ROWS_STORE)
+        .index(PAYLOAD_BYTES_INDEX)
+        .openKeyCursor();
+      request.addEventListener("success", () => {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const [serverId, kind, id] = cursor.primaryKey as [string, ReplicaRowKind, string];
+        rows.push({ serverId, kind, id, bytes: cursor.key as number });
+        cursor.continue();
+      });
+      request.addEventListener("error", () =>
+        reject(request.error ?? new Error("Replica row store index read failed")),
+      );
+    });
     await completion;
-    const hosts = new Map<string, ReplicaRow[]>();
-    for (const row of rows) {
+    const hosts = new Map<string, ReplicaRowSize[]>();
+    for (const row of rows.sort(compareRowKeys)) {
       const hostRows = hosts.get(row.serverId) ?? [];
-      hostRows.push(withoutDirectoryRevision(row));
+      hostRows.push(row);
       hosts.set(row.serverId, hostRows);
     }
     return Array.from(hosts, ([serverId, hostRows]) => ({ serverId, rows: hostRows }));
@@ -185,14 +236,14 @@ export function createIndexedDbReplicaRowStore(
         );
     const rows = (await Promise.all(requests)).flat();
     await completion;
-    if (!ids && DIRECTORY_KINDS.every((kind) => kinds.includes(kind))) {
+    if (!ids && REPLICA_DIRECTORY_ROW_KINDS.every((kind) => kinds.includes(kind))) {
       const checkpoint = rows.find(
         (row) => row.kind === "checkpoint" && row.id === REPLICA_SINGLETON_ROW_ID,
       );
       observeDirectoryRevision(serverId, checkpoint?.directoryRevision);
     }
     return rows
-      .map(withoutDirectoryRevision)
+      .map(toReplicaRow)
       .sort((left, right) =>
         left.kind === right.kind
           ? left.id.localeCompare(right.id)
@@ -222,7 +273,7 @@ export function createIndexedDbReplicaRowStore(
       for (const row of accepted.upserts) {
         const directoryRevision =
           row.kind === "checkpoint" ? nextRevisions.get(row.serverId) : undefined;
-        await requestResult(rows.put(directoryRevision ? { ...row, directoryRevision } : row));
+        await requestResult(rows.put(toStoredRow(row, directoryRevision)));
       }
     });
     for (const [serverId, revision] of nextRevisions) observeDirectoryRevision(serverId, revision);
@@ -239,11 +290,11 @@ export function createIndexedDbReplicaRowStore(
     const hosts = new Set(directoryBaselines);
     const checkpoints = new Map<string, ReplicaRow>();
     for (const row of changes.upserts) {
-      if (row.kind !== "timeline") hosts.add(row.serverId);
+      if (isDirectoryRow(row)) hosts.add(row.serverId);
       if (row.kind === "checkpoint") checkpoints.set(row.serverId, row);
     }
     for (const row of changes.deletes) {
-      if (row.kind !== "timeline") hosts.add(row.serverId);
+      if (isDirectoryRow(row)) hosts.add(row.serverId);
     }
 
     const staleHosts = new Set<string>();
@@ -257,7 +308,7 @@ export function createIndexedDbReplicaRowStore(
           );
       if (replacingBaseline) {
         // A different tab may have added directory rows since this tab indexed the cache.
-        for (const kind of DIRECTORY_KINDS) {
+        for (const kind of REPLICA_DIRECTORY_ROW_KINDS) {
           await requestResult(
             rows.delete(IDBKeyRange.bound([serverId, kind], [serverId, kind, []])),
           );
@@ -284,11 +335,11 @@ export function createIndexedDbReplicaRowStore(
     if (staleHosts.size === 0 && unbasedHosts.size === 0) return changes;
     return {
       deletes: changes.deletes.filter(
-        (row) => row.kind === "timeline" || !staleHosts.has(row.serverId),
+        (row) => !isDirectoryRow(row) || !staleHosts.has(row.serverId),
       ),
       upserts: changes.upserts.filter(
         (row) =>
-          row.kind === "timeline" ||
+          !isDirectoryRow(row) ||
           (!staleHosts.has(row.serverId) &&
             (row.kind !== "checkpoint" || !unbasedHosts.has(row.serverId))),
       ),
@@ -308,7 +359,7 @@ export function createIndexedDbReplicaRowStore(
     await runTransaction(getDatabase(), ROWS_STORE, async (transaction) => {
       const rows = transaction.objectStore(ROWS_STORE);
       const range = IDBKeyRange.bound([oldServerId], [oldServerId, []]);
-      const oldRows = await requestResult<ReplicaRow[]>(rows.getAll(range));
+      const oldRows = await requestResult<IndexedDbReplicaRow[]>(rows.getAll(range));
       for (const row of oldRows) {
         await requestResult(rows.put({ ...row, serverId: newServerId }));
         await requestResult(rows.delete([row.serverId, row.kind, row.id]));
@@ -327,7 +378,7 @@ export function createIndexedDbReplicaRowStore(
     });
   }
 
-  return { open, read, readAll, apply, deleteHost, renameHost, clear };
+  return { open, read, readIndex, apply, deleteHost, renameHost, clear };
 }
 
 export function createReplicaRowStore(): ReplicaRowStore {

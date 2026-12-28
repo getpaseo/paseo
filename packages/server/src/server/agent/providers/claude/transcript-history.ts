@@ -1,3 +1,4 @@
+import { constants as bufferConstants } from "node:buffer";
 import { assignTaskNotificationReplayIds } from "./task-notification-tool-call.js";
 import fs, { type FileHandle } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
@@ -46,9 +47,10 @@ async function* locatedRecords(
   let offset = 0;
   let pieces: Buffer[] = [];
   let length = 0;
+  let oversized = false;
+  const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, remaining));
   while (remaining > 0) {
-    const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, remaining));
-    const { bytesRead: count } = await fd.read(buffer, 0, buffer.length, null);
+    const { bytesRead: count } = await fd.read(buffer, 0, Math.min(buffer.length, remaining), null);
     if (count === 0) break;
     remaining -= count;
     let sliceStartedAt = performance.now();
@@ -59,37 +61,55 @@ async function* locatedRecords(
         await setImmediate();
         sliceStartedAt = performance.now();
       }
-      pieces.push(buffer.subarray(start, end));
       length += end - start;
-      const entry = parseRecord(Buffer.concat(pieces, length).toString("utf8"));
-      const location = {
-        file,
-        offset,
-        length,
-        timestamp: normalizeProviderReplayTimestamp(entry?.timestamp),
-      };
+      if (!oversized && length <= bufferConstants.MAX_STRING_LENGTH) {
+        pieces.push(buffer.subarray(start, end));
+        const entry = parseRecordBuffer({ pieces, length });
+        if (entry) {
+          yield {
+            entry,
+            location: {
+              file,
+              offset,
+              length,
+              timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
+            },
+          };
+        }
+      }
       offset += length + 1;
       pieces = [];
       length = 0;
-      if (entry) yield { entry, location };
+      oversized = false;
       start = end + 1;
     }
     if (start < count) {
-      pieces.push(buffer.subarray(start, count));
       length += count - start;
+      // A single JSONL line longer than V8's max string length can never be parsed; drop its
+      // buffered slices immediately while tracking byte length so subsequent line offsets stay exact.
+      if (oversized || length > bufferConstants.MAX_STRING_LENGTH) {
+        oversized = true;
+        pieces = [];
+      } else {
+        // Only the unfinished line must survive the next read.
+        pieces.push(Buffer.from(buffer.subarray(start, count)));
+      }
     }
   }
-  const entry = parseRecord(Buffer.concat(pieces, length).toString("utf8"));
-  if (entry)
-    yield {
-      entry,
-      location: {
-        file,
-        offset,
-        length,
-        timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
-      },
-    };
+  if (!oversized && length > 0 && length <= bufferConstants.MAX_STRING_LENGTH) {
+    const entry = parseRecordBuffer({ pieces, length });
+    if (entry) {
+      yield {
+        entry,
+        location: {
+          file,
+          offset,
+          length,
+          timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
+        },
+      };
+    }
+  }
 }
 
 /** Indexed sources parse only their own records using descriptors owned by this replay. */
@@ -154,6 +174,21 @@ function isToolResult(entry: TranscriptEntry): boolean {
     Array.isArray(entry.message?.content) &&
     entry.message.content.some((block) => block?.type === "tool_result")
   );
+}
+
+function parseRecordBuffer(input: {
+  pieces: readonly Buffer[];
+  length: number;
+}): TranscriptEntry | null {
+  try {
+    const line =
+      input.pieces.length === 1
+        ? input.pieces[0]!.toString("utf8")
+        : Buffer.concat(input.pieces, input.length).toString("utf8");
+    return parseRecord(line);
+  } catch {
+    return null;
+  }
 }
 
 function parseRecord(line: string): TranscriptEntry | null {

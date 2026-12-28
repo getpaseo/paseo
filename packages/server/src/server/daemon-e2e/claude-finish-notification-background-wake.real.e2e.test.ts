@@ -11,17 +11,26 @@ import { parseAgentMessage } from "../agent/agent-messages/index.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { canRunRealProvider, createRealProviderClients } from "./real-provider-test-config.js";
 
 const CallToolResultSchema = z.object({
   structuredContent: z.object({ agentId: z.string() }),
 });
 
-async function createAgentAs(port: number, callerAgentId: string, args: Record<string, unknown>) {
-  const url = new URL(`http://127.0.0.1:${port}/mcp/agents`);
+async function createAgentAs(
+  port: number,
+  ownerEndpoint: string,
+  callerAgentId: string,
+  args: Record<string, unknown>,
+) {
+  const url = new URL(`http://127.0.0.1:${port}/_internal/mcp/agents`);
   url.searchParams.set("callerAgentId", callerAgentId);
+  const requestInit = ownerRequest(ownerEndpoint);
   const mcp = await experimental_createMCPClient({
-    transport: new StreamableHTTPClientTransport(url),
+    transport: new StreamableHTTPClientTransport(url, {
+      requestInit,
+    }),
   });
   try {
     const callTool = Reflect.get(mcp, "callTool").bind(mcp);
@@ -43,7 +52,7 @@ describe("daemon E2E (real claude) - finish notification across a background wak
     if (!canRun) context.skip();
   });
 
-  test("the caller hears the child is still working, then gets its autonomous final reply", async () => {
+  test("the caller hears the turn that started the task, then the autonomous final reply", async () => {
     const logger = pino({ level: "silent" });
     const cwd = mkdtempSync(path.join(tmpdir(), "daemon-real-claude-finish-wake-"));
     const callerPrompts: string[] = [];
@@ -70,12 +79,12 @@ describe("daemon E2E (real claude) - finish notification across a background wak
         title: "Finish caller",
         modeId: "full-access",
       });
-      const childId = await createAgentAs(daemon.port, caller.id, {
+      const childId = await createAgentAs(daemon.port, daemon.ownerEndpoint!, caller.id, {
         relationship: { kind: "subagent" },
         workspace: { kind: "current" },
         provider: "claude/haiku",
         title: "Background child",
-        notifyOnFinish: true,
+        subscribe: true,
         settings: { modeId: "bypassPermissions" },
         initialPrompt: [
           "Use the Bash tool with run_in_background: true to run exactly: sleep 20",
@@ -85,32 +94,26 @@ describe("daemon E2E (real claude) - finish notification across a background wak
         ].join(" "),
       });
 
-      await vi.waitFor(() => expect(callerPrompts).toHaveLength(1), {
-        timeout: 180_000,
-        interval: 250,
-      });
-      const interim = parseAgentMessage(callerPrompts[0]!);
-      expect(interim.source).toMatchObject({
-        kind: "agent-notification",
-        agentId: childId,
-        event: "message",
-      });
-      expect(interim.text).toContain("ended its turn but is still working");
-      expect(interim.text).toContain("background work that will wake it");
-
       await vi.waitFor(() => expect(callerPrompts).toHaveLength(2), {
-        timeout: 180_000,
+        timeout: 360_000,
         interval: 250,
       });
-      const final = parseAgentMessage(callerPrompts[1]!);
-      expect(final.source).toMatchObject({
-        kind: "agent-notification",
-        agentId: childId,
-        event: "finished",
-      });
-      expect(final.text).toContain("Background child) finished.");
-      expect(final.text).toContain(token);
+      const [spawned, final] = callerPrompts.map((prompt) => parseAgentMessage(prompt)!);
+      // The turn that replied SPAWNED ends with the background task still running: it reports now
+      // and names the pending work, and the subscription stays until the task wakes the child.
+      for (const notice of [spawned, final])
+        expect(notice.source).toMatchObject({
+          kind: "agent-notification",
+          agentId: childId,
+          event: "finished",
+        });
+      expect(spawned!.text).toContain("Background child) finished.");
+      expect(spawned!.text).toContain("SPAWNED");
+      expect(spawned!.text).toContain("It still has background work that will wake it.");
+      expect(final!.text).not.toContain("It still has");
+      expect(final!.text).toContain(token);
       expect(daemon.daemon.agentManager.getAgent(childId)?.lifecycle).toBe("idle");
+      expect(callerPrompts).toHaveLength(2);
     } finally {
       await client.close();
       await daemon.close();

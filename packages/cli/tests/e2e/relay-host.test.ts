@@ -56,6 +56,8 @@ function spawnRelayDevServer(port: number): ChildProcess {
       String(port),
       "--live-reload=false",
       "--show-interactive-dev-session=false",
+      "--var",
+      "PASEO_RELAY_UPSTREAM:",
     ],
     {
       cwd: relayDir,
@@ -115,6 +117,41 @@ async function stopRelayProcess(relayProcess: ChildProcess): Promise<void> {
   if (relayProcess.exitCode !== null) return;
   relayProcess.kill("SIGKILL");
   await waitForProcessExit(relayProcess, Date.now() + 2000);
+}
+
+async function withSlowRelay<T>(
+  relayPort: number,
+  run: (endpoint: string) => Promise<T>,
+): Promise<T> {
+  const clients = new Set<net.Socket>();
+  const proxy = net.createServer((client) => {
+    clients.add(client);
+    // Delay the client handshake past the old 15-second command deadline.
+    const connect = setTimeout(() => {
+      const relay = net.connect(relayPort, "127.0.0.1");
+      relay.on("error", () => client.destroy());
+      relay.on("close", () => client.destroy());
+      client.on("close", () => relay.destroy());
+      client.pipe(relay).pipe(client);
+    }, 17_000);
+    client.on("error", () => client.destroy());
+    client.on("close", () => {
+      clearTimeout(connect);
+      clients.delete(client);
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = proxy.address();
+    if (!address || typeof address === "string") throw new Error("Relay proxy did not bind TCP");
+    return await run(`127.0.0.1:${address.port}`);
+  } finally {
+    for (const client of clients) client.destroy();
+    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+  }
 }
 
 async function probeRelayConnection(offerUrl: string): Promise<boolean> {
@@ -227,4 +264,30 @@ async function waitForDaemonRelayRegistered(offerUrl: string, timeoutMs = 30_000
     expect(Array.isArray(relayAgents)).toBe(true);
     expect(relayAgents.length).toBe(directAgents.length);
   }, 60_000);
+
+  it("runs status and ls when the relay handshake takes longer than 15 seconds", async () => {
+    const context = ctx;
+    if (!context) throw new Error("test context not initialized");
+
+    const direct = await context.paseo(["ls", "--json"]);
+    expect(direct.exitCode, direct.stderr).toBe(0);
+    await withSlowRelay(relayPort, async (endpoint) => {
+      const offer = await generateLocalPairingOffer({
+        paseoHome: context.paseoHome,
+        relayEnabled: true,
+        relayEndpoint: `127.0.0.1:${relayPort}`,
+        relayPublicEndpoint: endpoint,
+        includeQr: false,
+      });
+      if (!offer.url) throw new Error("generateLocalPairingOffer returned no URL");
+      const [status, agents] = await Promise.all([
+        context.paseo(["--host", offer.url, "daemon", "status", "--json"], { timeout: 35_000 }),
+        context.paseo(["--host", offer.url, "ls", "--json"], { timeout: 35_000 }),
+      ]);
+      expect(status.exitCode, status.stdout || status.stderr).toBe(0);
+      expect(JSON.parse(status.stdout).connectedDaemon).toBe("reachable");
+      expect(agents.exitCode, agents.stdout || agents.stderr).toBe(0);
+      expect(JSON.parse(agents.stdout)).toEqual(JSON.parse(direct.stdout));
+    });
+  }, 45_000);
 });

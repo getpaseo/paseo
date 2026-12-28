@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   type AgentHistorySearchCandidate,
-  matchesAgentHistoryQuery,
+  prepareAgentHistoryQuery,
 } from "./agent-history-search.js";
+
+function matchesAgentHistoryQuery(query: string, entry: AgentHistorySearchCandidate): boolean {
+  return prepareAgentHistoryQuery(query)(entry);
+}
 
 function candidate(input: {
   title?: string | null;
@@ -82,6 +86,29 @@ describe("matchesAgentHistoryQuery", () => {
     expect(matchesAgentHistoryQuery("stripe rosetta", entry)).toBe(false);
   });
 
+  it("checks each conversation title in the same placement", () => {
+    const first = candidate({ workspaceName: "Stripe billing", title: "Retry invoice" });
+    const matches = prepareAgentHistoryQuery("stripe invoice");
+    expect(matches(first)).toBe(true);
+    expect(matches({ project: first.project, agent: { title: "Fix checkout" } })).toBe(false);
+    expect(matches({ project: first.project, agent: { title: "New invoice" } })).toBe(true);
+    expect(matches(candidate({ workspaceName: "Billing", title: "New invoice" }))).toBe(false);
+  });
+
+  it("matches repeated titles against their own placement", () => {
+    const billing = candidate({ workspaceName: "Stripe billing", title: "Retry invoice" });
+    const other = candidate({ workspaceName: "Release builds", title: "Retry invoice" });
+    const matches = prepareAgentHistoryQuery("stripe invoice");
+
+    expect([billing, billing, other, other, billing].map(matches)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      true,
+    ]);
+  });
+
   it("tolerates a typo", () => {
     expect(
       matchesAgentHistoryQuery("bulling", candidate({ workspaceName: "Add Stripe billing" })),
@@ -95,5 +122,43 @@ describe("matchesAgentHistoryQuery", () => {
 
   it("keeps candidates for a blank query", () => {
     expect(matchesAgentHistoryQuery("   ", candidate({ title: "anything" }))).toBe(true);
+  });
+
+  describe("a workspace without a project", () => {
+    function projectless(input: {
+      title?: string | null;
+      displayName?: string;
+      branch?: string | null;
+    }) {
+      return {
+        agent: { id: "agent", title: null, updatedAt: "2026-08-07T00:00:00.000Z" },
+        project: null,
+        workspace: {
+          title: input.title ?? null,
+          displayName: input.displayName ?? "New workspace",
+          branch: input.branch ?? null,
+        },
+      } as unknown as AgentHistorySearchCandidate;
+    }
+
+    it("matches the workspace title", () => {
+      expect(matchesAgentHistoryQuery("invoices", projectless({ title: "Sort invoices" }))).toBe(
+        true,
+      );
+    });
+
+    it("matches the workspace display name when it has no title", () => {
+      expect(matchesAgentHistoryQuery("workspace", projectless({}))).toBe(true);
+    });
+
+    it("matches the workspace branch after git init", () => {
+      expect(matchesAgentHistoryQuery("trunk", projectless({ branch: "trunk" }))).toBe(true);
+    });
+
+    it("rejects a query that matches nothing", () => {
+      expect(matchesAgentHistoryQuery("rosetta", projectless({ title: "Sort invoices" }))).toBe(
+        false,
+      );
+    });
   });
 });

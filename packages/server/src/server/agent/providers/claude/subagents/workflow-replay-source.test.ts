@@ -7,12 +7,16 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
+import { AgentTimeline } from "../../../timeline/index.js";
 import { foldSubagentObservations } from "./observation.js";
 import {
   observeReplayWorkflows,
   parseClaudeWorkflowRun,
   type ClaudeWorkflowParentEntry,
 } from "./workflow-replay-source.js";
+import { isolatePaseoHome } from "../../../../../test-utils/isolated-paseo-home.js";
+
+isolatePaseoHome();
 
 const TOOL_CALL_ID = "toolu_01XskpjeASyuFyXC5qsLHYps";
 const RUN_ID = "wf_4a0af4f7-f56";
@@ -110,12 +114,12 @@ describe("Claude workflow replay", () => {
       ],
       parentEntries: parentEntries(),
     });
-    const store = new ProviderSubagentStore();
+    const store = new ProviderSubagentStore(new AgentTimeline());
     for (const event of foldSubagentObservations(observations)) {
-      store.apply("parent", "claude", event);
+      await store.apply("parent", "claude", event);
     }
 
-    expect(store.get("parent", TOOL_CALL_ID)).toMatchObject({
+    expect(await store.get("parent", TOOL_CALL_ID)).toMatchObject({
       id: TOOL_CALL_ID,
       title: "Workflow",
       description: "Runs one deterministic child and returns its structured result",
@@ -135,12 +139,12 @@ describe("Claude workflow replay", () => {
         },
       ]),
     });
-    const store = new ProviderSubagentStore();
+    const store = new ProviderSubagentStore(new AgentTimeline());
     for (const event of foldSubagentObservations(observations)) {
-      store.apply("parent", "claude", event);
+      await store.apply("parent", "claude", event);
     }
 
-    expect(store.get("parent", TOOL_CALL_ID)).toMatchObject({
+    expect(await store.get("parent", TOOL_CALL_ID)).toMatchObject({
       id: TOOL_CALL_ID,
       title: "Workflow",
       description: "Structured result workflow",

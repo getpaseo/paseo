@@ -36,17 +36,17 @@ const projectSchema = z
 
 export const projectsResponseSchema = z.object({ projects: z.array(projectSchema) }).strict();
 
-const triggerSchema = z
-  .object({
-    id: z.string().uuid(),
-    name: z.string().regex(/^[a-z][a-z0-9_-]*$/u),
-    enabled: z.boolean(),
-    format: z.enum(["single_run", "legacy_multistep"]),
-    yaml: z.string(),
-  })
-  .strict();
+// Not strict: newer Hub versions may add trigger formats (such as `workflow_v2`) or
+// metadata fields without breaking existing `export` and `run` callers.
+const triggerSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string().regex(/^[a-z][a-z0-9_-]*$/u),
+  enabled: z.boolean(),
+  format: z.string().min(1),
+  yaml: z.string(),
+});
 
-export const triggersResponseSchema = z.object({ triggers: z.array(triggerSchema) }).strict();
+export const triggersResponseSchema = z.object({ triggers: z.array(triggerSchema) });
 
 export const triggerValidationResponseSchema = z
   .object({ name: z.string().regex(/^[a-z][a-z0-9_-]*$/u), valid: z.literal(true) })
@@ -61,6 +61,16 @@ export const triggerInstallationResponseSchema = z
     active: z.literal(true),
   })
   .strict();
+
+// Not strict: by the time this arrives the run exists. Rejecting a field a newer Hub adds
+// would report a failure and invite a second run.
+export const manualRunResponseSchema = z.object({
+  deliveryKey: z.string(),
+  providerEventReceiptId: z.string().min(1),
+  triggerRunId: z.string().min(1),
+  configuredTriggerName: z.string(),
+  workflowStatus: z.string().min(1),
+});
 
 export const configurationResourcesSchema = z
   .object({
@@ -107,5 +117,6 @@ export type HubTrigger = z.infer<typeof triggerSchema>;
 export type HubTriggerValidationResult = z.infer<typeof triggerValidationResponseSchema>;
 export type HubTriggerInstallationResult = z.infer<typeof triggerInstallationResponseSchema>;
 export type HubConfigurationResources = z.infer<typeof configurationResourcesSchema>;
+export type HubManualRun = z.infer<typeof manualRunResponseSchema>;
 export type HubInstallResult = z.infer<typeof installResponseSchema>;
 export type HubValidationResult = z.infer<typeof validationResponseSchema>;

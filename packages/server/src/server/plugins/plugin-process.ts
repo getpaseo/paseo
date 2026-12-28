@@ -1,10 +1,16 @@
 import { PluginAgentTools } from "./agent-tools.js";
+import { createAuthenticationWorker } from "../authentication/worker.js";
 import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
+import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 import {
+  buildContractPermissionsCatalog,
   PluginProcessRequestSchema,
+  TunnelEventSchema,
+  TunnelProviderStatusSchema,
   type PluginProcessMessage,
   type PluginProcessRequest,
+  type PluginTunnelProviderMetadata,
 } from "./plugin-process-protocol.js";
 import type { UsageSourceRegistration } from "@getpaseo/plugin/server/usage";
 import type {
@@ -12,7 +18,9 @@ import type {
   PluginRpcContract,
   PluginSubscriptionContract,
 } from "@getpaseo/plugin";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type {
+  AccessAuthenticatorRegistration,
   PluginHandlerContext,
   PluginNotificationSendInput,
   PluginNotificationSendResult,
@@ -22,9 +30,12 @@ import type {
   PluginWorktreeCreateInput,
   PluginWorktreeRemoveRequest,
   PluginWorktreeRestoreRequest,
+  TunnelProviderRegistration,
   WorktreeManagerRegistration,
 } from "@getpaseo/plugin/server";
+import { toDaemonCaller } from "../authorization/index.js";
 import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
 import {
   PluginSubscriptionHandlers,
@@ -32,8 +43,18 @@ import {
 } from "./subscription-handlers.js";
 import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
+import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
+import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
 import {
-  ProviderEventSchema,
+  buildInstanceContext,
+  type WorkerContextResult,
+  type WorkerInstanceRequest,
+  type WorkerInstanceMetadata,
+  type WorkerInstanceOperation,
+} from "../agent/provider-instances/worker.js";
+import {
+  ProviderCatalogRefreshModeSchema,
+  parseProviderEvent,
   type ProviderConnection,
   type ProviderRegistration,
   ProviderStatusSchema,
@@ -43,7 +64,7 @@ import {
   ProviderUpdateResultSchema,
 } from "@getpaseo/plugin/server/provider";
 import { createPaseoApi, type PaseoApi } from "@getpaseo/client";
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { DaemonClient, SDK_CLIENT_CAPABILITIES } from "@getpaseo/client/internal/daemon-client";
 import { createPluginDaemonTransportFactory } from "./daemon-transport.js";
 import { createPluginClientId } from "./plugin-session-identity.js";
 
@@ -60,6 +81,55 @@ function isHttpUrl(value: string): boolean {
     return protocol === "https:" || protocol === "http:";
   } catch {
     return false;
+  }
+}
+
+const CALL_SCOPE_ENDED_MESSAGE =
+  "Caller-scoped context.paseo cannot be used after its handler returned; use the current handler's context.paseo or server.paseo.";
+
+/**
+ * The operation the daemon calls for each instance hook. Validation and registration both read
+ * this, and a hook added to the SDK fails to compile here until it is mapped.
+ */
+const INSTANCE_HOOK_OPERATIONS = {
+  resolveInstance: "resolve",
+  prepareInstance: "prepare",
+  cleanupInstance: "cleanup",
+  signInCommand: "sign_in_command",
+} as const satisfies Record<
+  Exclude<keyof ProviderInstanceHooks, "instanceSettings">,
+  Exclude<WorkerInstanceOperation, "context">
+>;
+
+const INSTANCE_HOOKS = Object.keys(INSTANCE_HOOK_OPERATIONS) as Array<
+  keyof typeof INSTANCE_HOOK_OPERATIONS
+>;
+
+/** The fields cross to the daemon as data, so each must be a plain, known field descriptor. */
+function validateProviderInstance(
+  id: string,
+  provider: Pick<ProviderRegistration, "instance" | "command">,
+): void {
+  const instance = provider.instance;
+  if (instance === undefined) return;
+  // `connect()` receives the instance's env, unset keys and args only through the launch command.
+  if (provider.command === undefined)
+    throw new Error(`Plugin provider ${id} declares instance hooks and so requires a command`);
+  const settings = instance.instanceSettings;
+  if (settings !== undefined) {
+    if (typeof settings.schema?.safeParse !== "function")
+      throw new Error(`Plugin provider ${id} instanceSettings requires a schema`);
+    const fields = ProviderConfigFieldSchema.array().safeParse(
+      JSON.parse(JSON.stringify(settings.fields ?? null)),
+    );
+    if (!fields.success)
+      throw new Error(
+        `Invalid instanceSettings fields for plugin provider ${id}: ${fields.error.message}`,
+      );
+  }
+  for (const hook of INSTANCE_HOOKS) {
+    if (instance[hook] !== undefined && typeof instance[hook] !== "function")
+      throw new Error(`Invalid ${hook} callback for plugin provider ${id}`);
   }
 }
 
@@ -116,6 +186,7 @@ export function createPluginWorker(options: {
   }
 
   const agentTools = new PluginAgentTools();
+  const auth = createAuthenticationWorker({ send: (message) => channel.send(message) });
   const hooks = new PluginHookHandlers(() => {
     send({ type: "hooks.changed", hooks: hooks.catalog() });
   }, agentTools);
@@ -123,8 +194,22 @@ export function createPluginWorker(options: {
   const subscriptions = new PluginSubscriptionHandlers({ send, sendAndWait });
   const providers = new Map<string, ProviderRegistration>();
   const usageSources = new Map<string, UsageSourceRegistration>();
+  const tunnelProviders = new Map<string, TunnelProviderRegistration>();
+  const tunnelStatusRequests = new Map<string, AbortController>();
+  const activeTunnels = new Map<
+    string,
+    {
+      providerId: string;
+      controller: AbortController;
+      abortedByHost: boolean;
+      done: Promise<void>;
+    }
+  >();
   let worktreeManager: WorktreeManagerRegistration | null = null;
   const worktreeRequests = new Map<string, AbortController>();
+  const accessAuthenticators = new Map<string, AccessAuthenticatorRegistration>();
+  const accessAuthRequests = new Map<string, AbortController>();
+  let readySent = false;
   const providerConnections = new Map<
     string,
     { connection: ProviderConnection; unsubscribe: () => void; closing?: Promise<void> }
@@ -141,6 +226,9 @@ export function createPluginWorker(options: {
   let cleanup: (() => void | Promise<void>) | null = null;
   let daemonClient: DaemonClient | null = null;
   let paseo: PaseoApi | null = null;
+  let initializedPluginId = "";
+  let initializedAppVersion = "";
+  const scopedApis = new Set<{ dispose(): Promise<void> }>();
   let stopping = false;
   function send(message: PluginProcessMessage): void {
     channel.send(message);
@@ -211,6 +299,12 @@ export function createPluginWorker(options: {
       throw new Error(`Plugin provider ${id} must implement connect()`);
     }
     if (
+      provider.catalogRefresh !== undefined &&
+      !ProviderCatalogRefreshModeSchema.safeParse(provider.catalogRefresh).success
+    ) {
+      throw new Error(`Invalid catalogRefresh mode for plugin provider ${id}`);
+    }
+    if (
       provider.getCatalogCacheKey !== undefined &&
       typeof provider.getCatalogCacheKey !== "function"
     ) {
@@ -224,6 +318,7 @@ export function createPluginWorker(options: {
     )
       throw new Error(`Plugin provider ${id} docsUrl must be an http(s) URL`);
     validateProviderInstallation(id, provider.installation);
+    validateProviderInstance(id, provider);
     if (
       provider.command !== undefined &&
       (provider.command.length === 0 ||
@@ -232,6 +327,14 @@ export function createPluginWorker(options: {
       throw new Error(`Invalid command for plugin provider ${id}`);
     if (providers.has(id)) throw new Error(`Duplicate plugin provider ID: ${id}`);
     providers.set(id, { ...provider, id });
+  }
+
+  function isOptionalStringList(values: unknown): boolean {
+    return (
+      values === undefined ||
+      (Array.isArray(values) &&
+        values.every((entry) => typeof entry === "string" && entry.trim().length > 0))
+    );
   }
 
   function registerUsageSource(source: UsageSourceRegistration): void {
@@ -243,9 +346,15 @@ export function createPluginWorker(options: {
       typeof source.discover !== "function" ||
       !source.input ||
       typeof source.input.parseAsync !== "function" ||
-      (source.providers !== undefined &&
-        (!Array.isArray(source.providers) ||
-          source.providers.some((provider) => typeof provider !== "string" || !provider.trim())))
+      (source.refresh !== undefined &&
+        source.refresh !== "automatic" &&
+        source.refresh !== "manual") ||
+      (source.cacheTtlMs !== undefined &&
+        (typeof source.cacheTtlMs !== "number" ||
+          !Number.isFinite(source.cacheTtlMs) ||
+          source.cacheTtlMs <= 0)) ||
+      !isOptionalStringList(source.providers) ||
+      !isOptionalStringList(source.locatorEnvKeys)
     ) {
       throw new Error(`Invalid usage source: ${source.id}`);
     }
@@ -283,6 +392,91 @@ export function createPluginWorker(options: {
     };
   }
 
+  function accessAuthenticatorIds(): string[] {
+    return [...accessAuthenticators.keys()].sort();
+  }
+
+  function registerAccessAuthenticator(authenticator: AccessAuthenticatorRegistration): () => void {
+    const id = typeof authenticator?.id === "string" ? authenticator.id.trim() : "";
+    if (!id || typeof authenticator.authenticate !== "function") {
+      throw new Error("Access authenticator must define an id and authenticate()");
+    }
+    if (accessAuthenticators.has(id)) {
+      throw new Error(`Duplicate access authenticator: ${id}`);
+    }
+    accessAuthenticators.set(id, authenticator);
+    if (readySent) {
+      send({ type: "access_authenticators.changed", ids: accessAuthenticatorIds() });
+    }
+    return () => {
+      if (!accessAuthenticators.delete(id)) return;
+      if (readySent) {
+        send({ type: "access_authenticators.changed", ids: accessAuthenticatorIds() });
+      }
+    };
+  }
+
+  function tunnelProviderCatalog(): PluginTunnelProviderMetadata[] {
+    return [...tunnelProviders.values()]
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .map((provider) => {
+        const entry: PluginTunnelProviderMetadata = {
+          id: provider.id,
+          label: provider.label,
+        };
+        if (provider.description !== undefined) entry.description = provider.description;
+        if (provider.docsUrl !== undefined) entry.docsUrl = provider.docsUrl;
+        return entry;
+      });
+  }
+
+  function registerTunnelProvider(provider: TunnelProviderRegistration): () => void {
+    const id = typeof provider?.id === "string" ? provider.id.trim() : "";
+    if (!/^[a-z][a-z0-9._-]*$/.test(id)) {
+      throw new Error(`Invalid tunnel provider ID: ${provider?.id}`);
+    }
+    if (typeof provider.label !== "string" || !provider.label.trim()) {
+      throw new Error(`Tunnel provider ${id} requires a label`);
+    }
+    if (typeof provider.status !== "function") {
+      throw new Error(`Tunnel provider ${id} must implement status()`);
+    }
+    if (typeof provider.open !== "function") {
+      throw new Error(`Tunnel provider ${id} must implement open()`);
+    }
+    if (
+      provider.docsUrl !== undefined &&
+      (typeof provider.docsUrl !== "string" || !isHttpUrl(provider.docsUrl))
+    ) {
+      throw new Error(`Tunnel provider ${id} docsUrl must be an http(s) URL`);
+    }
+    if (tunnelProviders.has(id)) {
+      throw new Error(`Duplicate tunnel provider ID: ${id}`);
+    }
+    const registered: TunnelProviderRegistration = {
+      ...provider,
+      id,
+      label: provider.label.trim(),
+    };
+    tunnelProviders.set(id, registered);
+    if (readySent && !stopping) {
+      send({ type: "tunnel_providers.changed", tunnelProviders: tunnelProviderCatalog() });
+    }
+    return () => {
+      if (tunnelProviders.get(id) !== registered) return;
+      tunnelProviders.delete(id);
+      for (const active of activeTunnels.values()) {
+        if (active.providerId === id) {
+          active.abortedByHost = true;
+          active.controller.abort(new Error(`Tunnel provider unregistered: ${id}`));
+        }
+      }
+      if (readySent && !stopping) {
+        send({ type: "tunnel_providers.changed", tunnelProviders: tunnelProviderCatalog() });
+      }
+    };
+  }
+
   const notifications: PluginNotifications = {
     send(input: PluginNotificationSendInput): Promise<PluginNotificationSendResult> {
       if (stopping) {
@@ -306,6 +500,22 @@ export function createPluginWorker(options: {
     },
   };
 
+  /** What the daemon needs to run this provider's instance hooks: serializable fields and hook names. */
+  function instanceMetadata(instanceHooks: ProviderInstanceHooks): WorkerInstanceMetadata {
+    const operations: WorkerInstanceOperation[] = [];
+    // The schema lives here, so a provider with settings is also asked to validate them here.
+    if (instanceHooks.instanceSettings) operations.push("context");
+    for (const hook of INSTANCE_HOOKS) {
+      if (instanceHooks[hook]) operations.push(INSTANCE_HOOK_OPERATIONS[hook]);
+    }
+    return {
+      ...(instanceHooks.instanceSettings
+        ? { fields: instanceHooks.instanceSettings.fields.map((field) => ({ ...field })) }
+        : {}),
+      operations,
+    };
+  }
+
   function providerMetadata(provider: ProviderRegistration) {
     return {
       id: provider.id,
@@ -314,8 +524,10 @@ export function createPluginWorker(options: {
       iconPath: provider.icon,
       docsUrl: provider.docsUrl,
       requiresConfiguration: provider.requiresConfiguration,
+      catalogRefresh: provider.catalogRefresh,
       hasCatalogCacheKey: provider.getCatalogCacheKey !== undefined,
       hasStatus: provider.status !== undefined,
+      ...instanceLaunchMetadata(provider),
       installation: provider.installation
         ? {
             installUrl: provider.installation.installUrl,
@@ -325,9 +537,15 @@ export function createPluginWorker(options: {
             hasUpdate: provider.installation.update !== undefined,
           }
         : undefined,
-      command: provider.command,
       launchWrap: provider.launchWrap,
+      authentication: provider.authentication,
     };
+  }
+
+  function instanceLaunchMetadata(provider: ProviderRegistration) {
+    return provider.instance
+      ? { command: provider.command, instance: instanceMetadata(provider.instance) }
+      : { command: provider.command };
   }
 
   /** Handles installation requests; returns false for any other message. */
@@ -424,11 +642,10 @@ export function createPluginWorker(options: {
     let unsubscribe = () => {};
     unsubscribe = connection.onEvent((event) => {
       try {
-        send({
-          type: "provider.event",
-          connectionId: message.connectionId,
-          event: ProviderEventSchema.parse(jsonTransportValue(event)),
-        });
+        // An event kind this daemon does not know is dropped; a malformed event closes the connection.
+        const parsed = parseProviderEvent(jsonTransportValue(event));
+        if (!parsed) return;
+        send({ type: "provider.event", connectionId: message.connectionId, event: parsed });
       } catch (error) {
         providerConnections.delete(message.connectionId);
         unsubscribe();
@@ -492,18 +709,94 @@ export function createPluginWorker(options: {
     },
   });
 
-  async function initialize(message: Extract<PluginProcessRequest, { type: "initialize" }>) {
-    daemonClient = new DaemonClient({
-      url: `ipc://plugin/${encodeURIComponent(message.pluginId)}`,
-      clientId: createPluginClientId(message.pluginId),
+  function createPluginDaemonClient(clientOptions: {
+    url: string;
+    clientId: string;
+    appVersion: string;
+    reconnect: boolean;
+    transportFactory: typeof transportFactory;
+    closedMessage?: string;
+  }): DaemonClient {
+    return new DaemonClient({
+      url: clientOptions.url,
+      clientId: clientOptions.clientId,
       clientType: "cli",
-      appVersion: message.appVersion,
-      // The runtime re-attaches a session when the daemon drops this socket.
-      reconnect: { enabled: true },
-      transportFactory,
+      appVersion: clientOptions.appVersion,
+      reconnect: { enabled: clientOptions.reconnect },
+      transportFactory: clientOptions.transportFactory,
+      closedMessage: clientOptions.closedMessage,
+      capabilities: SDK_CLIENT_CAPABILITIES,
       // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
       // loss is reported directly, so a 10 s ping would only wake both sides.
       livenessHeartbeat: false,
+    });
+  }
+
+  async function openScopedPaseo(callScopeId: string): Promise<{
+    paseo: PaseoApi;
+    dispose(): Promise<void>;
+  }> {
+    let closePromise: Promise<void> | null = null;
+    const client = createPluginDaemonClient({
+      url: `ipc://plugin/${encodeURIComponent(initializedPluginId)}/scope/${encodeURIComponent(callScopeId)}`,
+      clientId: `${createPluginClientId(initializedPluginId)}:scope:${callScopeId}`,
+      appVersion: initializedAppVersion,
+      reconnect: false,
+      closedMessage: CALL_SCOPE_ENDED_MESSAGE,
+      transportFactory: createPluginDaemonTransportFactory(
+        {
+          send(message) {
+            if (message.type === "paseo_close") {
+              closePromise ??= sendAndWait(message);
+              return;
+            }
+            send(message);
+          },
+          onMessage(handler) {
+            return channel.onMessage(handler);
+          },
+        },
+        callScopeId,
+      ),
+    });
+    const api = createPaseoApi(client);
+    let disposed = false;
+    const scope = {
+      paseo: api,
+      async dispose(): Promise<void> {
+        if (disposed) return;
+        disposed = true;
+        scopedApis.delete(scope);
+        await api.dispose().catch(() => undefined);
+        await client.close().catch(() => undefined);
+        // The transport sends paseo_close on close(); only send directly if it never opened.
+        await (closePromise ?? sendAndWait({ type: "paseo_close", callScopeId }));
+      },
+    };
+    scopedApis.add(scope);
+    try {
+      await client.connect();
+    } catch (error) {
+      await scope.dispose();
+      throw error;
+    }
+    return scope;
+  }
+
+  function rpcPermissionsCatalog(): Record<string, DaemonPermission[]> {
+    return buildContractPermissionsCatalog(handlers);
+  }
+
+  async function initialize(message: Extract<PluginProcessRequest, { type: "initialize" }>) {
+    initializedPluginId = message.pluginId;
+    initializedAppVersion = message.appVersion;
+    daemonClient = createPluginDaemonClient({
+      url: `ipc://plugin/${encodeURIComponent(message.pluginId)}`,
+      clientId: createPluginClientId(message.pluginId),
+      appVersion: message.appVersion,
+      // The runtime re-attaches a session when the daemon drops this socket.
+      reconnect: true,
+      transportFactory,
     });
     paseo = createPaseoApi(daemonClient);
     await daemonClient.connect();
@@ -512,11 +805,19 @@ export function createPluginWorker(options: {
           send({ type: "settings.changed", settingsId }),
         )
       : null;
-    const contributedCleanup = contribute({
+    await mkdir(message.dataDir, { recursive: true });
+    const contributedCleanup = await contribute({
+      host: message.host,
+      dataDir: message.dataDir,
+      paseo,
       handle,
       registerProvider,
       registerUsageSource,
       registerWorktreeManager,
+      registerTunnelProvider,
+      registerAccessAuthenticator,
+      registerAuthenticationSource: auth.register,
+      authentication: auth.authentication,
       registerSettings,
       notifications,
       addHook: hooks.addHook,
@@ -534,7 +835,10 @@ export function createPluginWorker(options: {
           id: source.id,
           label: source.label,
           provider: source.provider,
-          providers: source.providers ? [...source.providers] : undefined,
+          providers: source.providers?.map((provider) => provider.trim()),
+          locatorEnvKeys: source.locatorEnvKeys?.map((key) => key.trim()),
+          refresh: source.refresh,
+          cacheTtlMs: source.cacheTtlMs,
           icon: source.icon
             ? await readPluginProviderIcon(message.pluginDirectory, source.icon)
             : undefined,
@@ -544,32 +848,64 @@ export function createPluginWorker(options: {
       type: "ready",
       methods: [...handlers.keys()].sort(),
       subscriptions: subscriptions.catalog(),
+      methodPermissions: rpcPermissionsCatalog(),
+      subscriptionPermissions: subscriptions.permissionsCatalog(),
       hooks: hooks.catalog(),
       worktreeManager: worktreeManagerCapabilities(),
+      tunnelProviders: tunnelProviderCatalog(),
+      accessAuthenticators: accessAuthenticatorIds(),
       providers: [...providers.values()]
         .sort((left, right) => left.id.localeCompare(right.id))
         .map(providerMetadata),
       usageSources: usageSourceMetadata,
+      authenticationSources: await Promise.all(
+        auth.catalog().map(async (source) => {
+          if (source.icon)
+            source.icon = await readPluginProviderIcon(message.pluginDirectory, source.icon);
+          return source;
+        }),
+      ),
     });
+    readySent = true;
   }
 
-  async function shutdown(): Promise<void> {
-    if (stopping) return;
+  let shutdownPromise: Promise<void> | null = null;
+  function shutdown(): Promise<void> {
+    shutdownPromise ??= stop();
+    return shutdownPromise;
+  }
+  async function stop(): Promise<void> {
     stopping = true;
     const releaseApi = paseo
       ?.dispose()
       .catch((error) => console.error("Plugin API cleanup failed", error));
     hooks.close();
     agentTools.close();
-    subscriptions.releaseAll();
+    const releaseSubscriptions = subscriptions.releaseAll();
+    const authenticationClosed = auth.close();
     for (const pending of pendingProviderConnections.values()) pending.tombstoned = true;
     for (const request of installationRequests.values())
       request.abort(new Error("Plugin is stopping"));
     for (const request of worktreeRequests.values()) request.abort(new Error("Plugin is stopping"));
+    for (const request of tunnelStatusRequests.values())
+      request.abort(new Error("Plugin is stopping"));
+    const closingTunnels: Promise<void>[] = [];
+    for (const active of activeTunnels.values()) {
+      active.abortedByHost = true;
+      active.controller.abort(new Error("Plugin is stopping"));
+      closingTunnels.push(active.done);
+    }
+    await Promise.allSettled(closingTunnels);
+    tunnelProviders.clear();
     for (const pending of notificationRequests.values())
       pending.reject(new Error("Plugin is stopping"));
     notificationRequests.clear();
     worktreeManager = null;
+    for (const controller of accessAuthRequests.values()) {
+      controller.abort(new Error("Plugin is stopping"));
+    }
+    accessAuthRequests.clear();
+    accessAuthenticators.clear();
     const currentCleanup = cleanup;
     cleanup = null;
     try {
@@ -578,6 +914,9 @@ export function createPluginWorker(options: {
       console.error("Plugin cleanup failed", error);
     }
     await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
+    await authenticationClosed;
+    await releaseSubscriptions;
+    await Promise.all([...scopedApis].map((scope) => scope.dispose()));
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
     await sendAndWait({ type: "paseo_close" });
@@ -609,14 +948,26 @@ export function createPluginWorker(options: {
       message.type === "provider.installation.check_updates" ||
       message.type === "provider.installation.update" ||
       message.type === "provider.catalog_key" ||
+      message.type === "provider.instance" ||
       message.type === "usage.fetch" ||
       message.type === "usage.discover" ||
       message.type === "worktree.create" ||
       message.type === "worktree.remove" ||
       message.type === "worktree.restore" ||
+      message.type === "tunnel.status" ||
       message.type === "subscribe"
     ) {
       send({ type: "error", requestId: message.requestId, error: "Plugin is stopping" });
+    } else if (message.type === "tunnel.open") {
+      send({
+        type: "tunnel.closed",
+        exposureId: message.exposureId,
+        error: "Plugin is stopping",
+      });
+    } else if (message.type === "tunnel.close") {
+      if (!activeTunnels.has(message.exposureId)) {
+        send({ type: "tunnel.closed", exposureId: message.exposureId });
+      }
     } else if (message.type === "provider.connect") {
       send({
         type: "provider.connect_failed",
@@ -655,7 +1006,14 @@ export function createPluginWorker(options: {
         return true;
       }
       void agentTools
-        .call(message.requestId, message.agent, message.name, message.input, paseo)
+        .call({
+          requestId: message.requestId,
+          agent: message.agent,
+          name: message.name,
+          input: message.input,
+          paseo,
+          notifications,
+        })
         .then((output) =>
           send({
             type: "result",
@@ -674,9 +1032,20 @@ export function createPluginWorker(options: {
   function handleSubscriptionMessage(
     message: Extract<PluginProcessRequest, { type: "subscribe" | "unsubscribe" }>,
   ): void {
-    if (message.type === "unsubscribe") subscriptions.release(message.subscriptionId);
-    else if (paseo) subscriptions.start(message, paseo);
-    else send({ type: "error", requestId: message.requestId, error: "Plugin API unavailable" });
+    if (message.type === "unsubscribe") {
+      subscriptions.release(message.subscriptionId);
+      return;
+    }
+    if (!paseo) {
+      send({ type: "error", requestId: message.requestId, error: "Plugin API unavailable" });
+      return;
+    }
+    if (!message.callScopeId) {
+      subscriptions.start(message, paseo);
+      return;
+    }
+    const callScopeId = message.callScopeId;
+    subscriptions.start(message, () => openScopedPaseo(callScopeId));
   }
 
   /** Handles a provider's status, catalogue key and installation requests; false for others. */
@@ -686,6 +1055,7 @@ export function createPluginWorker(options: {
       type:
         | "provider.status"
         | "provider.catalog_key"
+        | "provider.instance"
         | "provider.installation.inspect"
         | "provider.installation.check_updates"
         | "provider.installation.update"
@@ -704,6 +1074,14 @@ export function createPluginWorker(options: {
       );
       return true;
     }
+    if (message.type === "provider.instance") {
+      void runProviderInstanceHook(message).then(
+        (output) => send({ type: "result", requestId: message.requestId, output }),
+        (error) =>
+          send({ type: "error", requestId: message.requestId, error: describeError(error) }),
+      );
+      return true;
+    }
     if (message.type === "provider.catalog_key") {
       void (async () => {
         const provider = providers.get(message.providerId);
@@ -718,6 +1096,39 @@ export function createPluginWorker(options: {
       return true;
     }
     return handleInstallationMessage(message);
+  }
+
+  async function runProviderInstanceHook(
+    message: Extract<PluginProcessRequest, { type: "provider.instance" }>,
+  ): Promise<unknown> {
+    const instanceHooks = providers.get(message.providerId)?.instance;
+    if (!instanceHooks) throw new Error(`Provider has no instance hooks: ${message.providerId}`);
+    const { request } = message;
+    switch (request.operation) {
+      case "context":
+        return instanceContext(instanceHooks, request.input);
+      case "resolve":
+        return await instanceHooks.resolveInstance?.(request.context);
+      case "prepare":
+        return await instanceHooks.prepareInstance?.(request.context);
+      case "cleanup":
+        return await instanceHooks.cleanupInstance?.(request.context, request.resolved);
+      case "sign_in_command":
+        return await instanceHooks.signInCommand?.(request.context, request.resolved);
+    }
+  }
+
+  /** The daemon asks for the settings the schema accepts; a rejection is an answer, not a failure. */
+  function instanceContext(
+    instanceHooks: ProviderInstanceHooks,
+    input: Extract<WorkerInstanceRequest, { operation: "context" }>["input"],
+  ): WorkerContextResult {
+    const context = buildInstanceContext({
+      instanceSettings: instanceHooks.instanceSettings,
+      settings: input.settings,
+      stored: input.stored,
+    });
+    return "invalid" in context ? { invalid: context.invalid } : context;
   }
 
   function handleNotificationMessage(
@@ -773,26 +1184,26 @@ export function createPluginWorker(options: {
     return false;
   }
 
+  function rejectInvalidProcessRequest(rawMessage: unknown, errorMessage: string): void {
+    const value = rawMessage as { connectionId?: unknown; acceptanceId?: unknown } | null;
+    if (value && typeof value.connectionId === "string" && typeof value.acceptanceId === "string") {
+      send({
+        type: "provider.rejected",
+        connectionId: value.connectionId,
+        acceptanceId: value.acceptanceId,
+        error: `Invalid provider input: ${errorMessage}`,
+      });
+      void closeProviderConnection(value.connectionId);
+      return;
+    }
+    send({ type: "fatal", error: `Invalid plugin process request: ${errorMessage}` });
+    void shutdown();
+  }
+
   function handleMessage(rawMessage: unknown): void {
     const parsed = PluginProcessRequestSchema.safeParse(rawMessage);
     if (!parsed.success) {
-      const value = rawMessage as { connectionId?: unknown; acceptanceId?: unknown } | null;
-      if (
-        value &&
-        typeof value.connectionId === "string" &&
-        typeof value.acceptanceId === "string"
-      ) {
-        send({
-          type: "provider.rejected",
-          connectionId: value.connectionId,
-          acceptanceId: value.acceptanceId,
-          error: `Invalid provider input: ${parsed.error.message}`,
-        });
-        void closeProviderConnection(value.connectionId);
-        return;
-      }
-      send({ type: "fatal", error: `Invalid plugin process request: ${parsed.error.message}` });
-      void shutdown();
+      rejectInvalidProcessRequest(rawMessage, parsed.error.message);
       return;
     }
     const message = parsed.data;
@@ -811,6 +1222,7 @@ export function createPluginWorker(options: {
       return;
     }
     if (handleNotificationMessage(message)) return;
+    if (auth.receive(message)) return;
     if (stopping) {
       rejectWhileStopping(message);
       return;
@@ -831,6 +1243,14 @@ export function createPluginWorker(options: {
       handleWorktreeMessage(message);
       return;
     }
+    if (isTunnelMessage(message)) {
+      handleTunnelMessage(message);
+      return;
+    }
+    if (message.type === "access.authenticate" || message.type === "access.authenticate.cancel") {
+      handleAccessAuthMessage(message);
+      return;
+    }
     if (message.type === "invoke") invoke(message);
     else handleSubscriptionMessage(message);
   }
@@ -845,11 +1265,20 @@ export function createPluginWorker(options: {
       });
       return;
     }
+    const { account, origin } = toDaemonCaller(message);
     void registered.contract.input
       .parseAsync(message.input)
-      .then((input) => {
+      .then(async (input) => {
         if (!paseo) throw new Error("Plugin Paseo API is unavailable");
-        return registered.handler(input, { paseo });
+        if (!message.callScopeId) {
+          return await registered.handler(input, { paseo, account, origin });
+        }
+        const scoped = await openScopedPaseo(message.callScopeId);
+        try {
+          return await registered.handler(input, { paseo: scoped.paseo, account, origin });
+        } finally {
+          await scoped.dispose();
+        }
       })
       .then((output: unknown) => {
         assertPluginWireValue(output, "output");
@@ -879,14 +1308,23 @@ export function createPluginWorker(options: {
         });
         return;
       }
-      void hooks.invoke(message.requestId, message.name, message.input, paseo).then(
-        (output) => {
-          return send({ type: "result", requestId: message.requestId, output });
-        },
-        (error) => {
-          return send({ type: "error", requestId: message.requestId, error: describeError(error) });
-        },
-      );
+      void hooks
+        .invoke(message.requestId, message.name, message.input, paseo, {
+          account: message.account,
+          origin: message.origin,
+        })
+        .then(
+          (output) => {
+            return send({ type: "result", requestId: message.requestId, output });
+          },
+          (error) => {
+            return send({
+              type: "error",
+              requestId: message.requestId,
+              error: describeError(error),
+            });
+          },
+        );
       return;
     }
   }
@@ -940,7 +1378,11 @@ export function createPluginWorker(options: {
     }
     const controller = new AbortController();
     worktreeRequests.set(message.requestId, controller);
-    const context = { paseo, signal: controller.signal };
+    const context = {
+      paseo,
+      signal: controller.signal,
+      ...toDaemonCaller(message),
+    };
     void (async () => {
       if (message.type === "worktree.create") {
         return (
@@ -977,6 +1419,221 @@ export function createPluginWorker(options: {
           send({ type: "error", requestId: message.requestId, error: describeError(error) }),
       )
       .finally(() => worktreeRequests.delete(message.requestId));
+  }
+
+  function handleAccessAuthMessage(
+    message: Extract<
+      PluginProcessRequest,
+      { type: "access.authenticate" | "access.authenticate.cancel" }
+    >,
+  ): void {
+    if (message.type === "access.authenticate.cancel") {
+      accessAuthRequests.get(message.requestId)?.abort(new Error("Access authentication canceled"));
+      return;
+    }
+    if (!paseo) {
+      send({
+        type: "error",
+        requestId: message.requestId,
+        error: "Plugin Paseo API is unavailable",
+      });
+      return;
+    }
+    const authenticator = accessAuthenticators.get(message.authenticatorId);
+    if (!authenticator) {
+      send({
+        type: "error",
+        requestId: message.requestId,
+        error: `Unknown access authenticator: ${message.authenticatorId}`,
+      });
+      return;
+    }
+    const controller = new AbortController();
+    accessAuthRequests.set(message.requestId, controller);
+    Promise.resolve()
+      .then(() =>
+        authenticator.authenticate(structuredClone(message.connection), {
+          paseo: paseo!,
+          signal: controller.signal,
+        }),
+      )
+      .then(
+        (output) => send({ type: "result", requestId: message.requestId, output }),
+        (error) =>
+          send({ type: "error", requestId: message.requestId, error: describeError(error) }),
+      )
+      .finally(() => accessAuthRequests.delete(message.requestId));
+  }
+
+  function isTunnelMessage(
+    message: PluginProcessRequest,
+  ): message is Extract<
+    PluginProcessRequest,
+    { type: "tunnel.status" | "tunnel.status.cancel" | "tunnel.open" | "tunnel.close" }
+  > {
+    return (
+      message.type === "tunnel.status" ||
+      message.type === "tunnel.status.cancel" ||
+      message.type === "tunnel.open" ||
+      message.type === "tunnel.close"
+    );
+  }
+
+  function handleTunnelMessage(
+    message: Extract<
+      PluginProcessRequest,
+      { type: "tunnel.status" | "tunnel.status.cancel" | "tunnel.open" | "tunnel.close" }
+    >,
+  ): void {
+    if (message.type === "tunnel.status.cancel") {
+      tunnelStatusRequests.get(message.requestId)?.abort(new Error("Tunnel status canceled"));
+      return;
+    }
+    if (message.type === "tunnel.close") {
+      const active = activeTunnels.get(message.exposureId);
+      if (!active) {
+        send({ type: "tunnel.closed", exposureId: message.exposureId });
+        return;
+      }
+      active.abortedByHost = true;
+      active.controller.abort(new Error("Tunnel closed"));
+      return;
+    }
+    if (!paseo) {
+      if (message.type === "tunnel.status") {
+        send({
+          type: "error",
+          requestId: message.requestId,
+          error: "Plugin Paseo API is unavailable",
+        });
+      } else {
+        send({
+          type: "tunnel.closed",
+          exposureId: message.exposureId,
+          error: "Plugin Paseo API is unavailable",
+        });
+      }
+      return;
+    }
+    const provider = tunnelProviders.get(message.providerId);
+    if (!provider) {
+      if (message.type === "tunnel.status") {
+        send({
+          type: "error",
+          requestId: message.requestId,
+          error: `Unknown tunnel provider: ${message.providerId}`,
+        });
+      } else {
+        send({
+          type: "tunnel.closed",
+          exposureId: message.exposureId,
+          error: `Unknown tunnel provider: ${message.providerId}`,
+        });
+      }
+      return;
+    }
+    if (message.type === "tunnel.status") {
+      const controller = new AbortController();
+      tunnelStatusRequests.set(message.requestId, controller);
+      void Promise.resolve()
+        .then(() => provider.status({ paseo: paseo!, signal: controller.signal }))
+        .then((raw) => {
+          const parsed = TunnelProviderStatusSchema.parse(jsonTransportValue(raw));
+          if (
+            parsed.status === "unavailable" &&
+            parsed.installUrl !== undefined &&
+            !isHttpUrl(parsed.installUrl)
+          ) {
+            throw new Error(`Tunnel provider ${provider.id} installUrl must be an http(s) URL`);
+          }
+          send({ type: "result", requestId: message.requestId, output: parsed });
+          return undefined;
+        })
+        .catch((error) => {
+          send({ type: "error", requestId: message.requestId, error: describeError(error) });
+          return undefined;
+        })
+        .finally(() => {
+          tunnelStatusRequests.delete(message.requestId);
+        });
+      return;
+    }
+    if (activeTunnels.has(message.exposureId)) {
+      send({
+        type: "tunnel.closed",
+        exposureId: message.exposureId,
+        error: `Duplicate tunnel exposure: ${message.exposureId}`,
+      });
+      return;
+    }
+    const controller = new AbortController();
+    let settled = false;
+    let reportFailure: string | undefined;
+    const entry = {
+      providerId: provider.id,
+      controller,
+      abortedByHost: false,
+      done: Promise.resolve(),
+    };
+    const report = (rawEvent: unknown) => {
+      if (settled) return;
+      try {
+        const parsed = safeParseSkippingUnknownVariants(
+          TunnelEventSchema,
+          jsonTransportValue(rawEvent),
+        );
+        if (!parsed.success) {
+          if (parsed.unknownVariant) {
+            console.warn(
+              `[Plugins] Tunnel provider ${provider.id} emitted unsupported event variant; ignoring`,
+            );
+            return;
+          }
+          throw parsed.error;
+        }
+        const event = parsed.data;
+        if (event.type === "ready" && !isHttpUrl(event.url)) {
+          throw new Error(`Tunnel provider ${provider.id} reported invalid URL: ${event.url}`);
+        }
+        send({ type: "tunnel.event", exposureId: message.exposureId, event });
+      } catch (error) {
+        reportFailure = describeError(error);
+        controller.abort(error);
+      }
+    };
+    const done = Promise.resolve()
+      .then(() =>
+        provider.open(structuredClone(message.target), {
+          paseo: paseo!,
+          signal: controller.signal,
+          report,
+        }),
+      )
+      .then(
+        () => {
+          settled = true;
+          activeTunnels.delete(message.exposureId);
+          send({
+            type: "tunnel.closed",
+            exposureId: message.exposureId,
+            ...(reportFailure ? { error: reportFailure } : {}),
+          });
+          return undefined;
+        },
+        (error) => {
+          settled = true;
+          activeTunnels.delete(message.exposureId);
+          const failure = reportFailure ?? (entry.abortedByHost ? undefined : describeError(error));
+          send({
+            type: "tunnel.closed",
+            exposureId: message.exposureId,
+            ...(failure ? { error: failure } : {}),
+          });
+          return undefined;
+        },
+      );
+    entry.done = done;
+    activeTunnels.set(message.exposureId, entry);
   }
   return { shutdown };
 }

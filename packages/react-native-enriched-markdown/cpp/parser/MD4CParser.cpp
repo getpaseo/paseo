@@ -22,12 +22,14 @@ public:
   std::string currentText;
   const char *inputText = nullptr;
   bool inHtmlBlock = false;
+  bool inTableCell = false;
   std::string htmlBlockContent;
 
   static const std::string ATTR_LEVEL;
   static const std::string ATTR_URL;
   static const std::string ATTR_TITLE;
   static const std::string ATTR_FENCE_CHAR;
+  static const std::string ATTR_FENCE_CLOSED;
   static const std::string ATTR_LANGUAGE;
   static const std::string ATTR_IS_TASK;
   static const std::string ATTR_TASK_CHECKED;
@@ -46,6 +48,7 @@ public:
     currentText.clear();
     currentText.reserve(256);
     inHtmlBlock = false;
+    inTableCell = false;
     htmlBlockContent.clear();
   }
 
@@ -176,6 +179,7 @@ public:
           if (codeDetail->fence_char != 0) {
             char fenceStr[2] = {static_cast<char>(codeDetail->fence_char), '\0'};
             node->setAttribute(ATTR_FENCE_CHAR, fenceStr);
+            node->setAttribute(ATTR_FENCE_CLOSED, codeDetail->is_closed ? "true" : "false");
           }
           // Extract language from lang attribute
           std::string lang = impl->getAttributeText(&codeDetail->lang);
@@ -231,6 +235,7 @@ public:
 
       case MD_BLOCK_TH:
       case MD_BLOCK_TD: {
+        impl->inTableCell = true;
         auto node =
             std::make_shared<MarkdownASTNode>(type == MD_BLOCK_TH ? NodeType::TableHeaderCell : NodeType::TableCell);
         if (detail) {
@@ -284,6 +289,10 @@ public:
         impl->nodeStack.back()->addChild(std::move(node));
       }
       return 0;
+    }
+
+    if (type == MD_BLOCK_TH || type == MD_BLOCK_TD) {
+      impl->inTableCell = false;
     }
 
     if (type != MD_BLOCK_DOC && !impl->nodeStack.empty()) {
@@ -431,6 +440,39 @@ public:
     }
 
     // Handle text content (normal text, code text, LaTeX math, etc.)
+    if (type == MD_TEXT_NORMAL && impl->inTableCell) {
+      constexpr const char kLineSep[] = "\xE2\x80\xA8";
+      constexpr MD_SIZE kLineSepLen = 3;
+      MD_SIZE pos = 0;
+      while (pos + kLineSepLen <= size) {
+        MD_SIZE match = size;
+        for (MD_SIZE i = pos; i + kLineSepLen <= size; ++i) {
+          if (std::memcmp(text + i, kLineSep, kLineSepLen) == 0) {
+            match = i;
+            break;
+          }
+        }
+        if (match == size) {
+          break;
+        }
+        if (match > pos) {
+          impl->currentText.append(text + pos, match - pos);
+        }
+        if (!impl->currentText.empty() && impl->currentText.back() == ' ') {
+          impl->currentText.pop_back();
+        }
+        impl->addInlineNode(std::make_shared<MarkdownASTNode>(NodeType::LineBreak));
+        pos = match + kLineSepLen;
+        if (pos < size && text[pos] == ' ') {
+          ++pos;
+        }
+      }
+      if (pos < size) {
+        impl->currentText.append(text + pos, size - pos);
+      }
+      return 0;
+    }
+
     if (type == MD_TEXT_NORMAL || type == MD_TEXT_CODE || type == MD_TEXT_LATEXMATH) {
       impl->currentText.append(text, size);
     }
@@ -885,6 +927,7 @@ const std::string MD4CParser::Impl::ATTR_LEVEL = "level";
 const std::string MD4CParser::Impl::ATTR_URL = "url";
 const std::string MD4CParser::Impl::ATTR_TITLE = "title";
 const std::string MD4CParser::Impl::ATTR_FENCE_CHAR = "fenceChar";
+const std::string MD4CParser::Impl::ATTR_FENCE_CLOSED = "fenceClosed";
 const std::string MD4CParser::Impl::ATTR_LANGUAGE = "language";
 const std::string MD4CParser::Impl::ATTR_IS_TASK = "isTask";
 const std::string MD4CParser::Impl::ATTR_TASK_CHECKED = "taskChecked";

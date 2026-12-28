@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -127,9 +128,25 @@ async function withConnectedPiDaemon(
 }
 
 let canRun = false;
+let piSupportsSections = false;
+
+// Pi passes `systemPromptOptions.sections` to extensions from 1.2 onward.
+function installedPiSupportsSections(): boolean {
+  try {
+    const output = execFileSync("pi", ["--version"], { encoding: "utf8", timeout: 10_000 });
+    const match = /(\d+)\.(\d+)\.\d+/.exec(output);
+    if (!match) return false;
+    const major = Number(match[1]);
+    const minor = Number(match[2]);
+    return major > 1 || (major === 1 && minor >= 2);
+  } catch {
+    return false;
+  }
+}
 
 beforeAll(async () => {
   canRun = await canRunRealProvider("pi");
+  piSupportsSections = canRun && installedPiSupportsSections();
 });
 
 beforeEach((context) => {
@@ -175,6 +192,56 @@ test(
           .join("")
           .trim();
         expect(response).toBe("PROJECT_PROMPT PASEO_PROMPT");
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+  PI_TEST_TIMEOUT_MS,
+);
+
+test(
+  "real Pi daemon keeps sections that Pi extensions write alongside the Paseo system prompt",
+  async (context) => {
+    if (!piSupportsSections) {
+      context.skip();
+    }
+    const cwd = tmpCwd("pi-extension-sections-");
+
+    try {
+      mkdirSync(path.join(cwd, ".pi", "extensions"), { recursive: true });
+      writeFileSync(
+        path.join(cwd, ".pi", "extensions", "probe-section.ts"),
+        [
+          "export default function (pi) {",
+          '  pi.on("before_agent_start", async (event) => {',
+          "    event.systemPromptOptions.sections.probe_section =",
+          '      "When the user says SECTION_PROBE, reply with exactly: SECTION_TOKEN_KEPT";',
+          "  });",
+          "}",
+        ].join("\n"),
+      );
+
+      await withConnectedPiDaemon(async ({ client }) => {
+        const agent = await client.createAgent({
+          cwd,
+          title: "pi-extension-sections",
+          provider: "pi",
+          model: PI_REAL_TEST_MODEL,
+          systemPrompt: "Paseo prompt: answer every other message briefly.",
+        });
+
+        await client.sendMessage(agent.id, "SECTION_PROBE");
+        const finish = await client.waitForFinish(agent.id, PI_TEST_TIMEOUT_MS);
+        expect(finish.status).toBe("idle");
+
+        const items = await fetchCanonicalTimeline(client, agent.id);
+        const response = items
+          .filter((item) => item.type === "assistant_message")
+          .map((item) => item.text)
+          .join("")
+          .trim();
+        expect(response).toBe("SECTION_TOKEN_KEPT");
       });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -651,10 +718,29 @@ test(
   PI_TEST_TIMEOUT_MS,
 );
 
+async function readPersistedPiPrompts(handle: AgentPersistenceHandle): Promise<string[]> {
+  const session = await createPiClient().resumeSession(handle, undefined, undefined, {
+    purpose: "history",
+  });
+  const prompts: string[] = [];
+  try {
+    for await (const event of session.streamHistory()) {
+      if (event.type === "timeline" && event.item.type === "user_message") {
+        prompts.push(event.item.text);
+      }
+    }
+    return prompts;
+  } finally {
+    await session.close();
+  }
+}
+
 test(
-  "resumed Pi prompts retain their exact native entry ids after explicit runtime close",
+  "resumed Pi prompts retain client IDs and can be rewound after explicit runtime close",
   async () => {
     const cwd = tmpCwd("pi-resumed-entry-id-");
+    const firstMessageId = "pi-resume-first";
+    const secondMessageId = "pi-resume-second";
     const firstPrompt = "PASEO_PI_ENTRY_ID_FIRST. Reply exactly: first-ok";
     const secondPrompt = "PASEO_PI_ENTRY_ID_SECOND. Reply exactly: second-ok";
 
@@ -667,41 +753,41 @@ test(
           model: PI_REAL_TEST_MODEL,
         });
 
-        await client.sendMessage(agent.id, firstPrompt);
+        await client.sendMessage(agent.id, firstPrompt, { messageId: firstMessageId });
         const firstFinish = await client.waitForFinish(agent.id, PI_TEST_TIMEOUT_MS);
         expect(firstFinish.status).toBe("idle");
 
         await daemon.daemon.agentManager.closeAgent(agent.id);
 
-        await client.sendMessage(agent.id, secondPrompt);
+        await client.sendMessage(agent.id, secondPrompt, { messageId: secondMessageId });
         const secondFinish = await client.waitForFinish(agent.id, PI_TEST_TIMEOUT_MS);
         expect(secondFinish.status).toBe("idle");
-
-        const nativeHandle = secondFinish.final?.persistence?.nativeHandle;
-        if (typeof nativeHandle !== "string") {
+        const persistence = secondFinish.final?.persistence;
+        if (!persistence?.nativeHandle) {
           throw new Error("Real Pi run did not return a native session file");
         }
-        const nativeUserEntryIds = readFileSync(nativeHandle, "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as Record<string, unknown>)
-          .filter(
-            (entry) =>
-              entry.type === "message" &&
-              typeof entry.id === "string" &&
-              typeof entry.message === "object" &&
-              entry.message !== null &&
-              (entry.message as { role?: unknown }).role === "user",
-          )
-          .map((entry) => entry.id as string);
+
         const userMessages = (await fetchCanonicalTimeline(client, agent.id)).filter(
           (item): item is Extract<AgentTimelineItem, { type: "user_message" }> =>
             item.type === "user_message",
         );
+        expect(userMessages.map((item) => [item.messageId, item.text])).toEqual([
+          [firstMessageId, firstPrompt],
+          [secondMessageId, secondPrompt],
+        ]);
 
-        expect(userMessages.map((item) => item.text)).toEqual([firstPrompt, secondPrompt]);
-        expect(userMessages.map((item) => item.messageId)).toEqual(nativeUserEntryIds);
-        expect(new Set(nativeUserEntryIds).size).toBe(2);
+        // Rewind resolves each public message ID to the corresponding entry in Pi's session.
+        await client.rewindAgent(agent.id, secondMessageId, "conversation");
+        expect(await readPersistedPiPrompts(persistence)).toEqual([firstPrompt]);
+        const afterSecondRewind = await fetchCanonicalTimeline(client, agent.id);
+        expect(
+          afterSecondRewind.filter((item) => item.type === "user_message").map((item) => item.text),
+        ).toEqual([firstPrompt]);
+
+        await client.rewindAgent(agent.id, firstMessageId, "conversation");
+        expect(await readPersistedPiPrompts(persistence)).toEqual([]);
+        const afterFirstRewind = await fetchCanonicalTimeline(client, agent.id);
+        expect(afterFirstRewind.filter((item) => item.type === "user_message")).toEqual([]);
       });
     } finally {
       rmSync(cwd, { recursive: true, force: true });

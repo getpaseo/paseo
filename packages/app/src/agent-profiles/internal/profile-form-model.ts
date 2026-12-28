@@ -9,7 +9,10 @@ import type {
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { withoutLostControls } from "@/agent-controls/lost-controls";
 import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
-import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import {
+  filterSelectableModels,
+  resolveProviderSnapshotEntry,
+} from "@/provider-selection/model-catalog";
 
 /**
  * The persisted profile minus the id; the list owns identity.
@@ -93,11 +96,14 @@ export interface AgentProfileFormDisclosure {
   showControlsField: boolean;
 }
 
+export type AgentProfileWriteKind = "save" | "duplicate" | "remove";
+
 export interface AgentProfileFormState {
   mode: "create" | "edit";
   name: string;
   icon: string;
   color: string;
+  systemPrompt: string;
   notes: string;
   provider: string;
   modelId: string;
@@ -134,8 +140,9 @@ export interface AgentProfileFormState {
 
   disclosure: AgentProfileFormDisclosure;
   isDirty: boolean;
-  /** Monotonic counter incremented on every user edit that changes the draft. */
-  draftRevision: number;
+  /** The write in flight, if any. The editor starts no other until it settles. */
+  pendingWrite: AgentProfileWriteKind | null;
+  /** Whether any write is in flight. */
   isSubmitting: boolean;
   submitError: string | null;
   canSubmit: boolean;
@@ -157,6 +164,7 @@ export interface AgentProfileFormModel {
   applyControlsUnavailable: (requestKey: string) => void;
   setName: (value: string) => void;
   setAppearance: (value: { icon: string; color: string }) => void;
+  setSystemPrompt: (value: string) => void;
   setNotes: (value: string) => void;
   setProvider: (providerId: string, display: AgentProfileFormDisplay) => void;
   setProviderModel: (
@@ -168,29 +176,23 @@ export interface AgentProfileFormModel {
   setMode: (modeId: string, display: AgentProfileFormDisplay | null) => void;
   setThinking: (thinkingOptionId: string, display: AgentProfileFormDisplay | null) => void;
   setOption: (key: string, value: unknown) => void;
-  setSubmitting: (value: boolean) => void;
-  setSubmitError: (value: string | null) => void;
-}
-
-function findEntry(
-  entries: readonly ProviderSnapshotEntry[],
-  provider: string,
-): ProviderSnapshotEntry | null {
-  if (!provider) {
-    return null;
-  }
-  return entries.find((entry) => entry.provider === provider) ?? null;
+  /** Claims the editor for a write. False when another one is already running. */
+  startWrite: (kind: AgentProfileWriteKind) => boolean;
+  /** Releases it, keeping why it failed. */
+  finishWrite: (error: string | null) => void;
 }
 
 function resolveModels(
   entries: readonly ProviderSnapshotEntry[],
   provider: string,
 ): AgentModelDefinition[] {
-  return filterSelectableModels(findEntry(entries, provider)?.models ?? null) ?? [];
+  return (
+    filterSelectableModels(resolveProviderSnapshotEntry(entries, provider)?.models ?? null) ?? []
+  );
 }
 
 function resolveModes(entries: readonly ProviderSnapshotEntry[], provider: string): AgentMode[] {
-  return findEntry(entries, provider)?.modes ?? [];
+  return resolveProviderSnapshotEntry(entries, provider)?.modes ?? [];
 }
 
 /**
@@ -471,6 +473,7 @@ function formDraftFingerprint(state: AgentProfileFormState): string {
     state.modelId,
     state.modeId,
     state.thinkingOptionId,
+    state.systemPrompt.trim(),
     state.notes.trim(),
     stableOptionsKey(ownOptionsOf(state)),
   ]);
@@ -478,6 +481,7 @@ function formDraftFingerprint(state: AgentProfileFormState): string {
 
 function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | null {
   const name = state.name.trim();
+  const systemPrompt = state.systemPrompt.trim();
   const notes = state.notes.trim();
   if (!name || !state.provider) {
     return null;
@@ -493,6 +497,10 @@ function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | nul
     // Always sent, empty included: the daemon reads a write without `options` as one from an
     // app that predates them and keeps the profile's stored options.
     options: ownOptionsOf(state),
+    // COMPAT(agentProfileSystemPrompt): added in v0.17.6, remove after 2027-06-01.
+    // Always sent, empty included: the daemon treats an omitted `systemPrompt` as a write from
+    // an older app and preserves the stored prompt; `""` explicitly clears it.
+    systemPrompt,
     ...(notes ? { notes } : {}),
   };
 }
@@ -529,6 +537,7 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     name,
     icon: profile.icon ?? "",
     color: profile.color ?? "",
+    systemPrompt: profile.systemPrompt ?? "",
     notes: profile.notes ?? "",
     provider,
     modelId,
@@ -561,7 +570,7 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
       showControlsField: false,
     },
     isDirty: false,
-    draftRevision: 0,
+    pendingWrite: null,
     isSubmitting: false,
     submitError: null,
     canSubmit: false,
@@ -593,7 +602,7 @@ export function buildInstantAgentProfile(input: {
   preferredThinkingOptionId?: string | null;
 }): AgentProfileValue {
   const entries = input.entries ?? [];
-  const entry = findEntry(entries, input.seed.provider);
+  const entry = resolveProviderSnapshotEntry(entries, input.seed.provider);
   const models = resolveModels(entries, input.seed.provider);
   const modes = resolveModes(entries, input.seed.provider);
   const modelId = input.seed.modelId?.trim() || defaultModelId(models);
@@ -677,7 +686,6 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
   let listeners = new Set<() => void>();
   let closed = false;
   let hasUserEdited = false;
-  let draftRevision = 0;
   let baselineFingerprint = "";
   let autoSuggestedName: string | null =
     snapshot.mode === "create" ? (snapshot.seed?.name ?? null) : null;
@@ -687,7 +695,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     const modes = resolveModes(entries, incoming.provider);
     const next: AgentProfileFormState = {
       ...seedSelections(incoming, {
-        entry: findEntry(entries, incoming.provider),
+        entry: resolveProviderSnapshotEntry(entries, incoming.provider),
         models,
         modes,
       }),
@@ -721,7 +729,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       providerDisplay: refineDisplay(
         next.providerDisplay,
         next.provider,
-        findEntry(entries, next.provider)?.label ?? null,
+        resolveProviderSnapshotEntry(entries, next.provider)?.label ?? null,
       ),
       modelDisplay: refineDisplay(
         next.modelDisplay,
@@ -755,15 +763,19 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         hasProvider && (thinking.length > 0 || Boolean(withOptions.thinkingOptionId)),
       showControlsField: hasProvider && controls.length > 0,
     };
+    const isSubmitting = withOptions.pendingWrite !== null;
     const canSubmit =
-      withOptions.name.trim().length > 0 &&
-      withOptions.provider.length > 0 &&
-      !withOptions.isSubmitting;
-    const resolved: AgentProfileFormState = { ...withOptions, disclosure, canSubmit };
+      withOptions.name.trim().length > 0 && withOptions.provider.length > 0 && !isSubmitting;
+    const resolved: AgentProfileFormState = {
+      ...withOptions,
+      disclosure,
+      isSubmitting,
+      canSubmit,
+    };
     const submitValue = canSubmit ? buildSubmitValue(resolved) : null;
     const isDirty =
       baselineFingerprint.length > 0 && formDraftFingerprint(resolved) !== baselineFingerprint;
-    return { ...resolved, isDirty, draftRevision, submitValue };
+    return { ...resolved, isDirty, submitValue };
   }
 
   let state: AgentProfileFormState = derive(buildInitialState(snapshot));
@@ -776,15 +788,10 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     if (closed) {
       return;
     }
-    const previousFingerprint = formDraftFingerprint(state);
     if (options?.userEdit) {
       hasUserEdited = true;
     }
     let nextState = derive(mutate(state));
-    if (options?.userEdit && formDraftFingerprint(nextState) !== previousFingerprint) {
-      draftRevision += 1;
-      nextState = { ...nextState, draftRevision };
-    }
     // Catalog hydration fills in missing provider defaults (e.g., default mode on a
     // migrated favorite); refresh the clean baseline until the user makes an edit.
     if (!hasUserEdited) {
@@ -854,6 +861,8 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       publish((current) => ({ ...current, icon: value.icon, color: value.color }), {
         userEdit: true,
       }),
+    setSystemPrompt: (value) =>
+      publish((current) => ({ ...current, systemPrompt: value }), { userEdit: true }),
     setNotes: (value) => publish((current) => ({ ...current, notes: value }), { userEdit: true }),
     setProvider: (providerId, display) =>
       publish(
@@ -978,7 +987,14 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         }),
         { userEdit: true },
       ),
-    setSubmitting: (value) => publish((current) => ({ ...current, isSubmitting: value })),
-    setSubmitError: (value) => publish((current) => ({ ...current, submitError: value })),
+    startWrite: (kind) => {
+      if (state.pendingWrite !== null) {
+        return false;
+      }
+      publish((current) => ({ ...current, pendingWrite: kind, submitError: null }));
+      return true;
+    },
+    finishWrite: (error) =>
+      publish((current) => ({ ...current, pendingWrite: null, submitError: error })),
   };
 }

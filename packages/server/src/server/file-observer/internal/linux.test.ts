@@ -1,12 +1,14 @@
 import { EventEmitter } from "node:events";
 import { renameSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { expect, test } from "vitest";
-import { createFileObserver } from "../index.js";
-import { createLinuxBackend } from "./linux.js";
+import { createFileObserver, type FileObserver } from "../index.js";
+import type { FsBudgetLimits } from "./fs-budget.js";
+import { createLinuxBackends, type LinuxBackendFs } from "./linux.js";
 import { createObserverPaths } from "./paths.js";
+import { FileObserverService } from "./service.js";
 
 // This backend keeps no file-level inventory and runs no periodic full-tree
 // safety audit (see the comment on MAX_QUEUED_CLASSIFICATIONS in linux.ts), so
@@ -20,32 +22,30 @@ test("the linux backend fails the observation when the classification queue over
   const observer = createFileObserver();
   let active = true;
   let failure: Error | null = null;
-  const backend = createLinuxBackend(
-    {
-      root,
-      metrics: observer.getDiagnostics(),
-      isActive: () => active,
-      isIgnored: () => false,
-      isIgnoredRoot: () => false,
-      isPathInside: paths.isInside,
-      queueEvent: () => {},
-      fail: (error) => {
-        // Mirror the real Observation host: a failure ends the subscription,
-        // so isActive() must flip immediately and further events must not be
-        // processed.
-        active = false;
-        failure = error;
-      },
-    },
-    paths,
-    (_directory, listener) => {
+  const backend = createLinuxBackends(paths, {
+    observe: (_directory, listener) => {
       notifications.on("change", listener);
       return {
         close: () => notifications.removeAllListeners(),
         on: (event: string, onError: (error: Error) => void) => notifications.on(event, onError),
       } as never;
     },
-  );
+  })({
+    root,
+    metrics: observer.getDiagnostics(),
+    isActive: () => active,
+    isIgnored: () => false,
+    isIgnoredRoot: () => false,
+    isPathInside: paths.isInside,
+    queueEvent: () => {},
+    fail: (error) => {
+      // Mirror the real Observation host: a failure ends the subscription,
+      // so isActive() must flip immediately and further events must not be
+      // processed.
+      active = false;
+      failure = error;
+    },
+  });
   try {
     await backend.start();
     // Emitted synchronously: no stat can settle before the last event lands,
@@ -80,30 +80,28 @@ test("an ignore update drains classifications queued below the new excluded root
   let active = true;
   let ignoreGenerated = false;
   const delivered: string[] = [];
-  const backend = createLinuxBackend(
-    {
-      root,
-      metrics: observer.getDiagnostics(),
-      isActive: () => active,
-      isIgnored: (path) => ignoreGenerated && paths.isInside(ignored, path),
-      isIgnoredRoot: (path) => ignoreGenerated && path === ignored,
-      isPathInside: paths.isInside,
-      queueEvent: (type, path) => {
-        if (type === "create") delivered.push(path);
-      },
-      fail: (error) => {
-        throw error;
-      },
-    },
-    paths,
-    (directory, listener) => {
+  const backend = createLinuxBackends(paths, {
+    observe: (directory, listener) => {
       if (directory === root) onRootChange = listener;
       return {
         close: () => {},
         on: () => {},
       } as never;
     },
-  );
+  })({
+    root,
+    metrics: observer.getDiagnostics(),
+    isActive: () => active,
+    isIgnored: (path) => ignoreGenerated && paths.isInside(ignored, path),
+    isIgnoredRoot: (path) => ignoreGenerated && path === ignored,
+    isPathInside: paths.isInside,
+    queueEvent: (type, path) => {
+      if (type === "create") delivered.push(path);
+    },
+    fail: (error) => {
+      throw error;
+    },
+  });
   try {
     await backend.start();
     delivered.length = 0;
@@ -138,38 +136,36 @@ test("scan yields to the event loop and aborts mid-directory when the observatio
   let inspected = 0;
   let yieldedBeforeFinish = false;
   let scheduledYieldProbe = false;
-  const backend = createLinuxBackend(
-    {
-      root,
-      metrics: observer.getDiagnostics(),
-      isActive: () => active,
-      isIgnored: () => false,
-      isIgnoredRoot: () => {
-        inspected += 1;
-        if (!scheduledYieldProbe && inspected === 260) {
-          scheduledYieldProbe = true;
-          const until = performance.now() + 15;
-          while (performance.now() < until) {
-            // busy wait
-          }
-          setImmediate(() => {
-            if (inspected < totalFiles) {
-              yieldedBeforeFinish = true;
-            }
-            active = false;
-          });
+  const backend = createLinuxBackends(paths, {
+    observe: () => ({ close: () => {}, on: () => {} }) as never,
+  })({
+    root,
+    metrics: observer.getDiagnostics(),
+    isActive: () => active,
+    isIgnored: () => false,
+    isIgnoredRoot: () => {
+      inspected += 1;
+      if (!scheduledYieldProbe && inspected === 260) {
+        scheduledYieldProbe = true;
+        const until = performance.now() + 15;
+        while (performance.now() < until) {
+          // busy wait
         }
-        return false;
-      },
-      isPathInside: paths.isInside,
-      queueEvent: () => {},
-      fail: (error) => {
-        throw error;
-      },
+        setImmediate(() => {
+          if (inspected < totalFiles) {
+            yieldedBeforeFinish = true;
+          }
+          active = false;
+        });
+      }
+      return false;
     },
-    paths,
-    () => ({ close: () => {}, on: () => {} }) as never,
-  );
+    isPathInside: paths.isInside,
+    queueEvent: () => {},
+    fail: (error) => {
+      throw error;
+    },
+  });
   try {
     await backend.start();
     expect(yieldedBeforeFinish).toBe(true);
@@ -207,41 +203,38 @@ test.skipIf(process.platform !== "linux")(
     let inspectedMoved = 0;
     let scheduledLateWrite = false;
     let wroteDuringYield = false;
-    const backend = createLinuxBackend(
-      {
-        root,
-        metrics: observer.getDiagnostics(),
-        isActive: () => active,
-        isIgnored: () => false,
-        isIgnoredRoot: (path) => {
-          if (path.startsWith(movedPrefix)) {
-            inspectedMoved += 1;
-            if (!scheduledLateWrite && inspectedMoved === 260) {
-              scheduledLateWrite = true;
-              const until = performance.now() + 15;
-              while (performance.now() < until) {
-                // Ensure the next stride boundary exceeds the 8 ms slice budget.
-              }
-              setImmediate(() => {
-                if (inspectedMoved < totalFiles) {
-                  wroteDuringYield = true;
-                }
-                writeFileSync(lateFile, "after-readdir");
-              });
+    const backend = createLinuxBackends(paths)({
+      root,
+      metrics: observer.getDiagnostics(),
+      isActive: () => active,
+      isIgnored: () => false,
+      isIgnoredRoot: (path) => {
+        if (path.startsWith(movedPrefix)) {
+          inspectedMoved += 1;
+          if (!scheduledLateWrite && inspectedMoved === 260) {
+            scheduledLateWrite = true;
+            const until = performance.now() + 15;
+            while (performance.now() < until) {
+              // Ensure the next stride boundary exceeds the 8 ms slice budget.
             }
+            setImmediate(() => {
+              if (inspectedMoved < totalFiles) {
+                wroteDuringYield = true;
+              }
+              writeFileSync(lateFile, "after-readdir");
+            });
           }
-          return false;
-        },
-        isPathInside: paths.isInside,
-        queueEvent: (_type, path) => {
-          delivered.add(path);
-        },
-        fail: (error) => {
-          throw error;
-        },
+        }
+        return false;
       },
-      paths,
-    );
+      isPathInside: paths.isInside,
+      queueEvent: (_type, path) => {
+        delivered.add(path);
+      },
+      fail: (error) => {
+        throw error;
+      },
+    });
 
     try {
       await backend.start();
@@ -285,42 +278,39 @@ test.skipIf(process.platform !== "linux")(
     let inspectedTarget = 0;
     let scheduledSwap = false;
     let swappedDuringYield = false;
-    const backend = createLinuxBackend(
-      {
-        root,
-        metrics: observer.getDiagnostics(),
-        isActive: () => active,
-        isIgnored: () => false,
-        isIgnoredRoot: (path) => {
-          if (path.startsWith(targetPrefix)) {
-            inspectedTarget += 1;
-            if (!scheduledSwap && inspectedTarget === 260) {
-              scheduledSwap = true;
-              const until = performance.now() + 15;
-              while (performance.now() < until) {
-                // Ensure the next stride boundary exceeds the 8 ms slice budget.
-              }
-              setImmediate(() => {
-                if (inspectedTarget < totalFiles) {
-                  swappedDuringYield = true;
-                }
-                renameSync(target, aside);
-                renameSync(second, target);
-              });
+    const backend = createLinuxBackends(paths)({
+      root,
+      metrics: observer.getDiagnostics(),
+      isActive: () => active,
+      isIgnored: () => false,
+      isIgnoredRoot: (path) => {
+        if (path.startsWith(targetPrefix)) {
+          inspectedTarget += 1;
+          if (!scheduledSwap && inspectedTarget === 260) {
+            scheduledSwap = true;
+            const until = performance.now() + 15;
+            while (performance.now() < until) {
+              // Ensure the next stride boundary exceeds the 8 ms slice budget.
             }
+            setImmediate(() => {
+              if (inspectedTarget < totalFiles) {
+                swappedDuringYield = true;
+              }
+              renameSync(target, aside);
+              renameSync(second, target);
+            });
           }
-          return false;
-        },
-        isPathInside: paths.isInside,
-        queueEvent: (_type, path) => {
-          delivered.add(path);
-        },
-        fail: (error) => {
-          throw error;
-        },
+        }
+        return false;
       },
-      paths,
-    );
+      isPathInside: paths.isInside,
+      queueEvent: (_type, path) => {
+        delivered.add(path);
+      },
+      fail: (error) => {
+        throw error;
+      },
+    });
 
     try {
       await backend.start();
@@ -346,6 +336,487 @@ test.skipIf(process.platform !== "linux")(
       await backend.close();
       await observer.close();
       await rm(parent, { recursive: true, force: true });
+    }
+  },
+);
+
+test("parallel directory scanning completes well under deadline under synthetic await latency while bounding concurrency", async () => {
+  const root = await mkdtemp(join(tmpdir(), "linux-scan-parallel-"));
+  const subdirs = 64;
+  await Promise.all(
+    Array.from({ length: subdirs }, async (_, index) => {
+      const dir = join(root, `dir-${index}`);
+      await mkdir(dir);
+      await writeFile(join(dir, "file.txt"), "x");
+    }),
+  );
+  // Symlinks to directories must not be followed into the watched directory set.
+  await symlink(join(root, "dir-0"), join(root, "link-to-dir-0"));
+
+  const delayMs = 15;
+  const delay = () => new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+  let activeReads = 0;
+  let peakReads = 0;
+  const watchedDirs = new Set<string>();
+  const paths = createObserverPaths(process.platform);
+  const observer = createFileObserver();
+  let active = true;
+  const backend = createLinuxBackends(paths, {
+    observe: (directory) => {
+      watchedDirs.add(directory);
+      return { close: () => {}, on: () => {} } as never;
+    },
+    fs: {
+      statDirectory: async (path) => {
+        await delay();
+        return stat(path, { bigint: true });
+      },
+      readDirectory: async (path) => {
+        activeReads += 1;
+        peakReads = Math.max(peakReads, activeReads);
+        try {
+          await delay();
+          return await readdir(path, { withFileTypes: true });
+        } finally {
+          activeReads -= 1;
+        }
+      },
+    },
+  })({
+    root,
+    metrics: observer.getDiagnostics(),
+    isActive: () => active,
+    isIgnored: () => false,
+    isIgnoredRoot: () => false,
+    isPathInside: paths.isInside,
+    queueEvent: () => {},
+    fail: (error) => {
+      throw error;
+    },
+  });
+  try {
+    const startedAt = performance.now();
+    await backend.start();
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(watchedDirs.size).toBe(subdirs + 1);
+    expect(watchedDirs.has(join(root, "link-to-dir-0"))).toBe(false);
+    expect(peakReads).toBeGreaterThan(1);
+    expect(peakReads).toBeLessThanOrEqual(16);
+    // Serial scan of 64 dirs * 4 awaits * 15ms would take >= 3,840ms; bounded parallel scan finishes well under 1.5s.
+    expect(elapsedMs).toBeLessThan(1_500);
+  } finally {
+    active = false;
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("parallel directory scan stops promptly on abort and drains in-flight workers before resolving", async () => {
+  const root = await mkdtemp(join(tmpdir(), "linux-scan-abort-"));
+  const subdirs = 48;
+  await Promise.all(
+    Array.from({ length: subdirs }, (_, index) => mkdir(join(root, `dir-${index}`))),
+  );
+
+  let active = true;
+  let inFlightOps = 0;
+  let startedSubdirReads = 0;
+  let closedWatchers = 0;
+  let createdWatchers = 0;
+  const paths = createObserverPaths(process.platform);
+  const observer = createFileObserver();
+  const backend = createLinuxBackends(paths, {
+    observe: () => {
+      createdWatchers += 1;
+      return {
+        close: () => {
+          closedWatchers += 1;
+        },
+        on: () => {},
+      } as never;
+    },
+    fs: {
+      readDirectory: async (path) => {
+        inFlightOps += 1;
+        try {
+          if (path !== root) {
+            startedSubdirReads += 1;
+            if (startedSubdirReads === 4) {
+              active = false;
+            }
+            await new Promise<void>((resolve) => setTimeout(resolve, 10));
+          }
+          return await readdir(path, { withFileTypes: true });
+        } finally {
+          inFlightOps -= 1;
+        }
+      },
+    },
+  })({
+    root,
+    metrics: observer.getDiagnostics(),
+    isActive: () => active,
+    isIgnored: () => false,
+    isIgnoredRoot: () => false,
+    isPathInside: paths.isInside,
+    queueEvent: () => {},
+    fail: (error) => {
+      throw error;
+    },
+  });
+  try {
+    await backend.start();
+    // Every in-flight worker must have settled before start() resolved.
+    expect(inFlightOps).toBe(0);
+    expect(startedSubdirReads).toBeLessThan(subdirs);
+  } finally {
+    active = false;
+    await backend.close();
+    expect(closedWatchers).toBe(createdWatchers);
+    expect(backend.getDiagnostics().nativeHandleCount).toBe(0);
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("parallel directory scan enforces maxWatchedDirectories without leaking watchers or double-counting", async () => {
+  const root = await mkdtemp(join(tmpdir(), "linux-scan-limit-"));
+  // Build a 2-level tree (4 branches x 10 leaves = 45 dirs) so concurrent workers hit the cap together.
+  await Promise.all(
+    Array.from({ length: 4 }, async (_, branch) => {
+      const branchDir = join(root, `branch-${branch}`);
+      await mkdir(branchDir);
+      await Promise.all(
+        Array.from({ length: 10 }, (_leaf, leaf) => mkdir(join(branchDir, `leaf-${leaf}`))),
+      );
+    }),
+  );
+
+  let active = true;
+  let inFlightOps = 0;
+  let createdWatchers = 0;
+  let closedWatchers = 0;
+  const paths = createObserverPaths(process.platform);
+  const observer = createFileObserver();
+  const metrics = observer.getDiagnostics();
+  const backend = createLinuxBackends(paths, {
+    observe: () => {
+      createdWatchers += 1;
+      return {
+        close: () => {
+          closedWatchers += 1;
+        },
+        on: () => {},
+      } as never;
+    },
+    maxWatchedDirectories: 20,
+    fs: {
+      readDirectory: async (path) => {
+        inFlightOps += 1;
+        try {
+          await new Promise<void>((resolve) => setTimeout(resolve, 5));
+          return await readdir(path, { withFileTypes: true });
+        } finally {
+          inFlightOps -= 1;
+        }
+      },
+    },
+  })({
+    root,
+    metrics,
+    isActive: () => active,
+    isIgnored: () => false,
+    isIgnoredRoot: () => false,
+    isPathInside: paths.isInside,
+    queueEvent: () => {},
+    fail: (error) => {
+      throw error;
+    },
+  });
+  try {
+    await expect(backend.start()).rejects.toThrow(
+      `Recursive file observation exceeded 20 directories under ${root}`,
+    );
+    expect(inFlightOps).toBe(0);
+    expect(metrics.directoryLimitFailureCount).toBe(1);
+  } finally {
+    active = false;
+    await backend.close();
+    expect(closedWatchers).toBe(createdWatchers);
+    expect(backend.getDiagnostics().nativeHandleCount).toBe(0);
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+type FsLaneName = "walk" | "event";
+
+// Real filesystem calls, counted by lane and held on request: classifying a native
+// event stats an entry, and discovery is everything else.
+function createObservedFs() {
+  const inFlight = { walk: 0, event: 0 };
+  const peak = { walk: 0, event: 0 };
+  const readdirs: string[] = [];
+  const classified: string[] = [];
+  const holds: { lane: FsLaneName; root: string; released: Promise<void>; release(): void }[] = [];
+
+  async function track<T>(lane: FsLaneName, path: string, call: () => Promise<T>) {
+    inFlight[lane] += 1;
+    peak[lane] = Math.max(peak[lane], inFlight[lane]);
+    try {
+      await holds.find((hold) => hold.lane === lane && path.startsWith(hold.root))?.released;
+      return await call();
+    } finally {
+      inFlight[lane] -= 1;
+    }
+  }
+
+  return {
+    peak,
+    readdirs,
+    classified,
+    resetPeaks() {
+      peak.walk = 0;
+      peak.event = 0;
+    },
+    /** Parks every call of one lane under `root` until released. */
+    hold(lane: FsLaneName, root: string): void {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      holds.push({ lane, root, released, release });
+    },
+    releaseHeld(): void {
+      for (const hold of holds.splice(0)) hold.release();
+    },
+    calls: {
+      statDirectory: (path) => track("walk", path, () => stat(path, { bigint: true })),
+      statEntry: (path) => {
+        classified.push(path);
+        return track("event", path, () => stat(path));
+      },
+      readDirectory: (path) => {
+        readdirs.push(path);
+        return track("walk", path, () => readdir(path, { withFileTypes: true }));
+      },
+    } satisfies LinuxBackendFs,
+  };
+}
+
+// The production Linux wiring, with limits small enough to saturate.
+function createBudgetedObserver(
+  fsLimits: FsBudgetLimits,
+  fs?: ReturnType<typeof createObservedFs>,
+): FileObserver {
+  const paths = createObserverPaths(process.platform);
+  return new FileObserverService(createLinuxBackends(paths, { fsLimits, fs: fs?.calls }), paths);
+}
+
+async function createRoot(subdirectories = 0): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "linux-budget-"));
+  await Promise.all(
+    Array.from({ length: subdirectories }, (_, index) => mkdir(join(root, `dir-${index}`))),
+  );
+  return root;
+}
+
+async function watchRoot(observer: FileObserver, root: string) {
+  const delivered = new Set<string>();
+  const subscription = await observer.subscribe(root, (error, events) => {
+    if (error) throw error;
+    for (const event of events) delivered.add(event.path);
+  });
+  return { subscription, delivered };
+}
+
+async function writeFiles(root: string, count: number): Promise<string[]> {
+  const files = Array.from({ length: count }, (_, index) => join(root, `file-${index}.txt`));
+  await Promise.all(files.map((file) => writeFile(file, "x")));
+  return files;
+}
+
+test.skipIf(process.platform !== "linux")(
+  "one observer caps concurrent walk and event fs calls across all of its roots",
+  async () => {
+    const roots = await Promise.all(Array.from({ length: 6 }, () => createRoot(4)));
+    const fs = createObservedFs();
+    const observer = createBudgetedObserver({ walks: 2, events: 2 }, fs);
+    try {
+      const watched = await Promise.all(roots.map((root) => watchRoot(observer, root)));
+      fs.resetPeaks();
+
+      // Park the calls so that every root has asked for a permit before any is returned.
+      fs.hold("walk", tmpdir());
+      const rewalks = watched.map(({ subscription }, index) =>
+        subscription.updateIgnore([join(roots[index], "dir-0")]),
+      );
+      await expect.poll(() => observer.getDiagnostics().reconciliationInFlightCount).toBe(6);
+      fs.releaseHeld();
+      await Promise.all(rewalks);
+      expect(fs.peak.walk).toBe(2);
+
+      fs.hold("event", tmpdir());
+      const written = (await Promise.all(roots.map((root) => writeFiles(root, 10)))).flat();
+      await expect.poll(() => observer.getDiagnostics().pendingClassificationCount).toBe(60);
+      fs.releaseHeld();
+      // Delivery proves nothing here: a written file also reports a change, which skips the queue.
+      await expect.poll(() => observer.getDiagnostics().pendingClassificationCount).toBe(0);
+      expect(fs.classified).toEqual(expect.arrayContaining(written));
+      expect(fs.peak.event).toBe(2);
+    } finally {
+      fs.releaseHeld();
+      await observer.close();
+      await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+    }
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "closing a root drops its queued walks without waiting for another root's",
+  async () => {
+    const [busy, queued, starting] = await Promise.all([createRoot(), createRoot(), createRoot()]);
+    const fs = createObservedFs();
+    const observer = createBudgetedObserver({ walks: 1, events: 1 }, fs);
+    try {
+      const busyRoot = await watchRoot(observer, busy);
+      const queuedRoot = await watchRoot(observer, queued);
+      fs.hold("walk", busy);
+      const busyRewalk = busyRoot.subscription.updateIgnore([join(busy, "ignored")]);
+      await expect.poll(() => observer.getDiagnostics().reconciliationInFlightCount).toBe(1);
+
+      fs.readdirs.length = 0;
+      const queuedRewalk = queuedRoot.subscription.updateIgnore([join(queued, "ignored")]);
+      // Both rewalks are running, so the second one is waiting for the walk permit.
+      await expect.poll(() => observer.getDiagnostics().reconciliationInFlightCount).toBe(2);
+      await queuedRoot.subscription.unsubscribe();
+      await queuedRewalk;
+
+      const deadline = new AbortController();
+      const startup = observer.subscribe(starting, () => {}, { signal: deadline.signal });
+      // The root watch attaches although its scan cannot start yet.
+      await expect
+        .poll(() => observer.getDiagnostics())
+        .toMatchObject({ nativeHandleCount: 2, reconciliationInFlightCount: 2 });
+      deadline.abort(new Error("deadline"));
+      await expect(startup).rejects.toThrow("deadline");
+      expect(fs.readdirs).toEqual([]);
+
+      // Dropped waiters leave no permit behind.
+      fs.releaseHeld();
+      await busyRewalk;
+      const next = await watchRoot(observer, queued);
+      await next.subscription.unsubscribe();
+    } finally {
+      fs.releaseHeld();
+      await observer.close();
+      await Promise.all(
+        [busy, queued, starting].map((root) => rm(root, { recursive: true, force: true })),
+      );
+    }
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "closing a root drops its queued classifications without waiting for another root's",
+  async () => {
+    const [busy, queued] = await Promise.all([createRoot(), createRoot()]);
+    const fs = createObservedFs();
+    const observer = createBudgetedObserver({ walks: 4, events: 1 }, fs);
+    try {
+      await watchRoot(observer, busy);
+      const queuedRoot = await watchRoot(observer, queued);
+      fs.hold("event", busy);
+      await writeFiles(busy, 1);
+      await expect.poll(() => fs.peak.event).toBe(1);
+      await writeFiles(queued, 8);
+      await expect.poll(() => observer.getDiagnostics().pendingClassificationCount).toBe(9);
+
+      await queuedRoot.subscription.unsubscribe();
+      expect(observer.getDiagnostics().pendingClassificationCount).toBe(1);
+      expect(fs.classified.filter((path) => path.startsWith(queued))).toEqual([]);
+    } finally {
+      fs.releaseHeld();
+      await observer.close();
+      await Promise.all([busy, queued].map((root) => rm(root, { recursive: true, force: true })));
+    }
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a saturated walk lane delays no live events",
+  async () => {
+    const [rewalking, live, staging] = await Promise.all([
+      createRoot(),
+      createRoot(),
+      createRoot(),
+    ]);
+    const fs = createObservedFs();
+    const observer = createBudgetedObserver({ walks: 1, events: 4 }, fs);
+    try {
+      const rewalkingRoot = await watchRoot(observer, rewalking);
+      const liveRoot = await watchRoot(observer, live);
+      fs.hold("walk", rewalking);
+      const rewalk = rewalkingRoot.subscription.updateIgnore([join(rewalking, "ignored")]);
+      await expect.poll(() => observer.getDiagnostics().reconciliationInFlightCount).toBe(1);
+
+      // A file moved in reports only a rename, which is delivered once it has been classified.
+      // A written file also reports a change, which is delivered without a classification.
+      const staged = await writeFiles(staging, 200);
+      const files = staged.map((file) => join(live, basename(file)));
+      await Promise.all(staged.map((file, index) => rename(file, files[index])));
+      await expect
+        .poll(() => Array.from(liveRoot.delivered))
+        .toEqual(expect.arrayContaining(files));
+      expect(fs.classified).toEqual(expect.arrayContaining(files));
+      // The walk lane is still full: the live root's topology repair waits behind the held scan.
+      await expect.poll(() => observer.getDiagnostics().reconciliationInFlightCount).toBe(2);
+
+      fs.releaseHeld();
+      await rewalk;
+    } finally {
+      fs.releaseHeld();
+      await observer.close();
+      await Promise.all(
+        [rewalking, live, staging].map((root) => rm(root, { recursive: true, force: true })),
+      );
+    }
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "saturating or closing one observer leaves a second observer unaffected",
+  async () => {
+    const [first, second, staging] = await Promise.all([createRoot(), createRoot(), createRoot()]);
+    const firstFs = createObservedFs();
+    const firstObserver = createBudgetedObserver({ walks: 1, events: 1 }, firstFs);
+    const secondObserver = createBudgetedObserver({ walks: 1, events: 1 });
+    try {
+      const firstRoot = await watchRoot(firstObserver, first);
+      firstFs.hold("walk", first);
+      const rewalk = firstRoot.subscription.updateIgnore([join(first, "ignored")]);
+      await expect.poll(() => firstObserver.getDiagnostics().reconciliationInFlightCount).toBe(1);
+
+      const secondRoot = await watchRoot(secondObserver, second);
+      await secondRoot.subscription.updateIgnore([join(second, "ignored")]);
+
+      firstFs.releaseHeld();
+      await rewalk;
+      await firstObserver.close();
+      // Moved in, so it is delivered only once the second observer has classified it.
+      const [staged] = await writeFiles(staging, 1);
+      const file = join(second, basename(staged));
+      await rename(staged, file);
+      await expect.poll(() => secondRoot.delivered.has(file)).toBe(true);
+    } finally {
+      firstFs.releaseHeld();
+      await firstObserver.close();
+      await secondObserver.close();
+      await Promise.all(
+        [first, second, staging].map((root) => rm(root, { recursive: true, force: true })),
+      );
     }
   },
 );

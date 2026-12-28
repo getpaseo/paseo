@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { UserMessageImageAttachment } from "@/types/stream";
+import type { AttachmentMetadata } from "@/attachments/types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 
 export type CreateFlowLifecycleState = "active" | "abandoned" | "sent";
@@ -14,7 +14,7 @@ export interface PendingCreateAttempt {
   timestamp: number;
   lifecycle: CreateFlowLifecycleState;
   errorMessage?: string;
-  images?: UserMessageImageAttachment[];
+  images?: AttachmentMetadata[];
   attachments?: AgentAttachment[];
 }
 
@@ -42,6 +42,7 @@ interface CreateFlowState {
     lifecycle: CreateFlowLifecycleState;
     errorMessage?: string;
   }) => void;
+  dismissError: (input: { draftId: string }) => void;
   rekeyDraft: (input: { fromDraftId: string; toDraftId: string }) => void;
   clear: (input: { draftId: string }) => void;
   clearByAgent: (input: { serverId: string; agentId: string }) => void;
@@ -89,6 +90,19 @@ export const useCreateFlowStore = create<CreateFlowState>((set, get) => ({
         pendingByDraftId: {
           ...state.pendingByDraftId,
           [draftId]: { ...current, lifecycle, errorMessage },
+        },
+      };
+    }),
+  dismissError: ({ draftId }) =>
+    set((state) => {
+      const current = state.pendingByDraftId[draftId];
+      if (current?.errorMessage === undefined) {
+        return state;
+      }
+      return {
+        pendingByDraftId: {
+          ...state.pendingByDraftId,
+          [draftId]: { ...current, errorMessage: undefined },
         },
       };
     }),

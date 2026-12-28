@@ -172,21 +172,32 @@ function assertInvariants(events: AgentStreamEvent[], foregroundTurnIds: string[
     ).toBe(1);
   }
 
-  // Invariant 3: After terminal for a foreground turnId, no later event with
-  // that turnId appears (would indicate stale routing to autonomous)
+  // Invariant 3: After a foreground turn ends, only session metrics and updates to
+  // tool calls already started in that turn can still carry its ID.
   for (const turnId of foregroundTurnIds) {
-    const allWithTurn = events
-      .map((e, i) => ({ event: e, index: i }))
-      .filter(({ event }) => hasTurnId(event) && event.turnId === turnId);
+    const turnEvents = eventsForTurn(events, turnId);
+    const terminalIndex = turnEvents.findIndex(isTerminalEvent);
+    if (terminalIndex === -1) continue;
 
-    const terminalEntry = allWithTurn.find(({ event }) => isTerminalEvent(event));
-    if (!terminalEntry) continue;
-
-    const afterTerminal = allWithTurn.filter(({ index }) => index > terminalEntry.index);
+    const existingToolCalls = new Set(
+      turnEvents
+        .slice(0, terminalIndex)
+        .flatMap((event) =>
+          event.type === "timeline" && event.item.type === "tool_call" ? [event.item.callId] : [],
+        ),
+    );
+    const unexpectedEvents = turnEvents.slice(terminalIndex + 1).filter((event) => {
+      if (event.type === "session_metrics_updated") return false;
+      return !(
+        event.type === "timeline" &&
+        event.item.type === "tool_call" &&
+        existingToolCalls.has(event.item.callId)
+      );
+    });
     expect(
-      afterTerminal.length,
-      `No events should appear for foreground turnId ${turnId} after terminal`,
-    ).toBe(0);
+      unexpectedEvents,
+      `Unexpected events after terminal for foreground turnId ${turnId}`,
+    ).toEqual([]);
   }
 
   // Invariant 4: Autonomous turns have distinct turnIds from foreground turns

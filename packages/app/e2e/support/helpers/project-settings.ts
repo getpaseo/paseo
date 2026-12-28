@@ -5,18 +5,14 @@ import { expect, type Page } from "@playwright/test";
 import type { WebSocketRoute } from "@playwright/test";
 import { gotoAppShell, openSettings } from "./app";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 import { getServerId } from "./server-id";
 import { buildProjectsSettingsRoute } from "@/utils/host-routes";
 
 type WebSocketMessage = string | Buffer;
 
 function parseWebSocketJson(message: WebSocketMessage): unknown {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame(message);
 }
 
 function getSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
@@ -203,8 +199,16 @@ export async function expectProjectSettingsFormHidden(page: Page): Promise<void>
   await expect(page.getByRole("textbox", { name: "Worktree setup commands" })).not.toBeVisible();
 }
 
-export async function expectNoEditableTarget(page: Page): Promise<void> {
-  await expect(page.getByTestId("project-settings-back-button")).toBeVisible({ timeout: 30_000 });
+export async function expectProjectSettingsOffline(page: Page): Promise<void> {
+  await expect(
+    page
+      .getByTestId("host-connection-error")
+      .or(page.getByTestId("project-settings-offline-alert")),
+  ).toBeVisible({ timeout: 30_000 });
+  await expectProjectSettingsFormVisible(page);
+  await expect(page.getByTestId("project-edit-button")).toBeDisabled();
+  await expect(page.getByTestId("project-settings-remove-button")).toBeDisabled();
+  await expect(page.getByTestId("save-button")).toBeDisabled();
 }
 
 export async function expectProjectHostContextHidden(page: Page): Promise<void> {

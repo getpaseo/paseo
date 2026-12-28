@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import path from "node:path";
+import stripAnsi from "strip-ansi";
 
 import {
   createProviderEnvSpec,
@@ -155,6 +156,8 @@ export interface BinaryDiagnosticVersionCommand {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  /** Inherited environment variables to remove before `env` applies. */
+  unsetEnv?: readonly string[];
 }
 
 export interface BinaryDiagnosticRowsOptions {
@@ -393,11 +396,17 @@ export async function readCommandVersionOutput(
   invocation: BinaryDiagnosticVersionCommand & { signal?: AbortSignal },
 ): Promise<string> {
   const { stdout, stderr } = await execCommand(invocation.command, invocation.args, {
-    ...createProviderEnvSpec({ runtimeSettings: { env: invocation.env } }),
+    ...createProviderEnvSpec({
+      runtimeSettings: {
+        env: invocation.env,
+        unsetEnv: invocation.unsetEnv ? [...invocation.unsetEnv] : undefined,
+      },
+    }),
     timeout: 5_000,
     signal: invocation.signal,
   });
-  return stdout.trim() || stderr.trim();
+  // Some CLIs style `--version` for a terminal even when piped; callers show the text as is.
+  return stripAnsi(stdout).trim() || stripAnsi(stderr).trim();
 }
 
 async function resolveCommandVersion(invocation: BinaryDiagnosticVersionCommand): Promise<string> {

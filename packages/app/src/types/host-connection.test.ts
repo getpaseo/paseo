@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import {
   createRemoteSshHostConnection,
+  hostConnectionUri,
+  hostHasConnection,
   normalizeStoredHostProfile,
   orderHostsLocalFirst,
   pinRelayProtectedSecurityInProfiles,
@@ -324,7 +327,7 @@ describe("upsertHostConnectionInProfiles", () => {
         connections: [directC],
         preferredConnectionId: directC.id,
       };
-      const profiles = upsertHostConnectionInProfiles({
+      const { profiles } = upsertHostConnectionInProfiles({
         profiles: savedC ? [b, c] : [b],
         serverId: "srv_c",
         label: "Fleet C",
@@ -344,13 +347,15 @@ describe("upsertHostConnectionInProfiles", () => {
           serverId: "srv_b",
           label: "Fleet B",
           connection: route,
-        }),
+        }).profiles,
       ).toBe(profiles);
     },
   );
 
   it("gives a newly discovered host the default appearance", () => {
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+    } = upsertHostConnectionInProfiles({
       profiles: [],
       serverId: "srv_new",
       connection,
@@ -367,7 +372,9 @@ describe("upsertHostConnectionInProfiles", () => {
       connections: [],
     };
 
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+    } = upsertHostConnectionInProfiles({
       profiles: [existing],
       serverId: "srv_known",
       connection,
@@ -398,7 +405,9 @@ describe("upsertHostConnectionInProfiles", () => {
       useTls: true,
     };
 
-    const [profile] = upsertHostConnectionInProfiles({
+    const {
+      profiles: [profile],
+    } = upsertHostConnectionInProfiles({
       profiles: [existing],
       serverId: "srv_known",
       connection: replacement,
@@ -409,6 +418,111 @@ describe("upsertHostConnectionInProfiles", () => {
     expect("password" in profile.connections[0]!).toBe(false);
     expect(profile.password).toBe("new-secret");
     expect(profile.preferredConnectionId).toBe(replacement.id);
+  });
+});
+
+describe("relay daemon identity", () => {
+  const direct: HostConnection = { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" };
+  const savedRelay: HostConnection = {
+    id: "relay:wss:relay.paseo.sh:443",
+    type: "relay",
+    relayEndpoint: "relay.paseo.sh:443",
+    useTls: true,
+    daemonPublicKeyB64: "pk_saved",
+  };
+  const saved: HostProfile = {
+    ...makeHost("srv"),
+    label: "MacBook Pro",
+    password: "saved-secret",
+    connections: [direct, savedRelay],
+    preferredConnectionId: savedRelay.id,
+  };
+
+  it("replaces the key on the same relay and clears the saved password", () => {
+    const rotated: HostConnection = { ...savedRelay, daemonPublicKeyB64: "pk_new" };
+    const {
+      profiles: [profile],
+      identityReplaced,
+    } = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: rotated,
+    });
+    expect(identityReplaced).toBe(true);
+    expect(profile.connections).toEqual([direct, rotated]);
+    expect(profile.password).toBeUndefined();
+    expect(profile.label).toBe("MacBook Pro");
+  });
+
+  it("drops relay routes to the old key when the new key arrives through another relay", () => {
+    const elsewhere: HostConnection = {
+      id: "relay:wss:other.example.com:443",
+      type: "relay",
+      relayEndpoint: "other.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_new",
+    };
+    const {
+      profiles: [profile],
+      identityReplaced,
+    } = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: elsewhere,
+    });
+    expect(identityReplaced).toBe(true);
+    expect(profile.connections).toEqual([direct, elsewhere]);
+    expect(profile.preferredConnectionId).toBe(elsewhere.id);
+    expect(profile.password).toBeUndefined();
+  });
+
+  it("keeps a password supplied with the new key", () => {
+    const rotated: HostConnection = { ...savedRelay, daemonPublicKeyB64: "pk_new" };
+    const {
+      profiles: [profile],
+      identityReplaced,
+    } = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: rotated,
+      password: "new-secret",
+    });
+    expect(identityReplaced).toBe(true);
+    expect(profile.password).toBe("new-secret");
+  });
+
+  it("keeps the saved password when the same key arrives through another relay", () => {
+    const elsewhere: HostConnection = {
+      ...savedRelay,
+      id: "relay:wss:other.example.com:443",
+      relayEndpoint: "other.example.com:443",
+    };
+    const {
+      profiles: [profile],
+      identityReplaced,
+    } = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv",
+      connection: elsewhere,
+    });
+    expect(identityReplaced).toBe(false);
+    expect(profile.connections).toEqual([direct, savedRelay, elsewhere]);
+    expect(profile.password).toBe("saved-secret");
+  });
+
+  it("keeps the saved password when a direct host gets its first relay route", () => {
+    const directOnly: HostProfile = { ...saved, connections: [direct] };
+    const {
+      profiles: [profile],
+      identityReplaced,
+    } = upsertHostConnectionInProfiles({
+      profiles: [directOnly],
+      serverId: "srv",
+      connection: savedRelay,
+    });
+    expect(identityReplaced).toBe(false);
+    expect(profile.connections).toEqual([direct, savedRelay]);
+    expect(profile.password).toBe("saved-secret");
   });
 });
 
@@ -449,7 +563,7 @@ describe("relay endpoint security pin", () => {
   });
 
   it("is kept when the same daemon identity is paired again without it", () => {
-    const profiles = upsertHostConnectionInProfiles({
+    const { profiles } = upsertHostConnectionInProfiles({
       profiles: [{ ...makeHost("srv"), connections: [pinned], preferredConnectionId: pinned.id }],
       serverId: "srv",
       connection: unpinned,
@@ -461,7 +575,7 @@ describe("relay endpoint security pin", () => {
     const profiles = [
       { ...makeHost("srv"), connections: [unpinned], preferredConnectionId: unpinned.id },
     ];
-    const next = upsertHostConnectionInProfiles({
+    const { profiles: next } = upsertHostConnectionInProfiles({
       profiles,
       serverId: "srv",
       connection: pinned,
@@ -479,7 +593,7 @@ describe("relay endpoint security pin", () => {
       daemonPublicKeyB64: "pk_a",
       minimumSecurityMode: "protected",
     };
-    const profiles = upsertHostConnectionInProfiles({
+    const { profiles } = upsertHostConnectionInProfiles({
       profiles: [
         { ...makeHost("srv"), connections: [unpinned], preferredConnectionId: unpinned.id },
       ],
@@ -497,7 +611,7 @@ describe("relay endpoint security pin", () => {
       useTls: true,
       daemonPublicKeyB64: "pk_a",
     };
-    const profiles = upsertHostConnectionInProfiles({
+    const { profiles } = upsertHostConnectionInProfiles({
       profiles: [{ ...makeHost("srv"), connections: [pinned], preferredConnectionId: pinned.id }],
       serverId: "srv",
       connection: elsewhere,
@@ -510,11 +624,12 @@ describe("relay endpoint security pin", () => {
 
   it("does not carry over to a different daemon identity", () => {
     const rotated: HostConnection = { ...unpinned, daemonPublicKeyB64: "pk_b" };
-    const profiles = upsertHostConnectionInProfiles({
+    const { profiles, identityReplaced } = upsertHostConnectionInProfiles({
       profiles: [{ ...makeHost("srv"), connections: [pinned], preferredConnectionId: pinned.id }],
       serverId: "srv",
       connection: rotated,
     });
+    expect(identityReplaced).toBe(true);
     expect(profiles[0].connections).toEqual([rotated]);
   });
 
@@ -630,5 +745,255 @@ describe("resolveActiveHostServerId", () => {
         orderedHosts: [makeHost("srv_local"), makeHost("srv_remote")],
       }),
     ).toBe("srv_local");
+  });
+});
+
+describe("hostConnectionUri", () => {
+  it.each<[HostConnection, string]>([
+    [{ id: "d", type: "directTcp", endpoint: "10.0.0.5:6767" }, "tcp://10.0.0.5:6767"],
+    [
+      { id: "d", type: "directTcp", endpoint: "[::1]:6767", useTls: true },
+      "tcp://[::1]:6767?ssl=true",
+    ],
+    [{ id: "s", type: "directSocket", path: "/tmp/paseo.sock" }, "unix:///tmp/paseo.sock"],
+    [{ id: "p", type: "directPipe", path: "\\\\.\\pipe\\paseo" }, "pipe://\\\\.\\pipe\\paseo"],
+    [
+      { id: "r", type: "remoteSsh", host: "me@box", sshPort: 2222, daemonPort: 7000 },
+      "ssh://me@box:2222?daemonPort=7000",
+    ],
+    [
+      {
+        id: "relay",
+        type: "relay",
+        relayEndpoint: "relay.example.test:443",
+        daemonPublicKeyB64: "cHVibGljLWtleQ",
+        minimumSecurityMode: "protected",
+      },
+      "relay://relay.example.test:443/srv-host?key=cHVibGljLWtleQ&ssl=true&security=protected",
+    ],
+  ])("dials %o through %s", (connection, uri) => {
+    expect(hostConnectionUri(connection, "srv-host")).toBe(uri);
+    expect(() => parseHostTarget(uri)).not.toThrow();
+  });
+
+  it("has no address for a routed connection or an incomplete relay connection", () => {
+    expect(
+      hostConnectionUri({ id: "routed", type: "routed", originServerId: "srv-origin" }, "srv-host"),
+    ).toBeNull();
+    expect(
+      hostConnectionUri(
+        {
+          id: "relay",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "cHVibGljLWtleQ",
+        },
+        "",
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("upsertHostConnectionInProfiles identity replacement", () => {
+  it("reports identityReplaced only when a relay connection replaces a saved host's daemon public key", () => {
+    const saved: HostProfile = {
+      ...makeHost("srv-host"),
+      connections: [
+        {
+          id: "relay:relay.example.test:443",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "old-key",
+        },
+      ],
+    };
+    expect(
+      upsertHostConnectionInProfiles({
+        profiles: [saved],
+        serverId: "srv-host",
+        connection: {
+          id: "relay:relay.example.test:443",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "old-key",
+        },
+      }).identityReplaced,
+    ).toBe(false);
+    expect(
+      upsertHostConnectionInProfiles({
+        profiles: [saved],
+        serverId: "srv-host",
+        connection: {
+          id: "relay:relay.example.test:443",
+          type: "relay",
+          relayEndpoint: "relay.example.test:443",
+          daemonPublicKeyB64: "new-key",
+        },
+      }).identityReplaced,
+    ).toBe(true);
+    expect(
+      upsertHostConnectionInProfiles({
+        profiles: [saved],
+        serverId: "srv-host",
+        connection: { id: "direct:127.0.0.1:6767", type: "directTcp", endpoint: "127.0.0.1:6767" },
+      }).identityReplaced,
+    ).toBe(false);
+  });
+
+  it("prefers owner IPC over legacy direct TCP and replaces stale random Windows owner pipes", () => {
+    const legacy: HostProfile = {
+      ...makeHost("srv-local"),
+      connections: [{ id: "direct:localhost:6767", type: "directTcp", endpoint: "localhost:6767" }],
+      preferredConnectionId: "direct:localhost:6767",
+    };
+
+    const unixUpgraded = upsertHostConnectionInProfiles({
+      profiles: [legacy],
+      serverId: "srv-local",
+      connection: {
+        id: "socket:/run/user/1000/paseo/owner-0123456789abcdef.sock",
+        type: "directSocket",
+        path: "/run/user/1000/paseo/owner-0123456789abcdef.sock",
+      },
+      preferConnection: true,
+    });
+    expect(unixUpgraded.profiles[0].preferredConnectionId).toBe(
+      "socket:/run/user/1000/paseo/owner-0123456789abcdef.sock",
+    );
+
+    const winFirst = upsertHostConnectionInProfiles({
+      profiles: [legacy],
+      serverId: "srv-local",
+      connection: {
+        id: "pipe:\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        type: "directPipe",
+        path: "\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      },
+      preferConnection: true,
+    });
+    const winSecond = upsertHostConnectionInProfiles({
+      profiles: winFirst.profiles,
+      serverId: "srv-local",
+      connection: {
+        id: "pipe:\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        type: "directPipe",
+        path: "\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      },
+      preferConnection: true,
+    });
+    expect(winSecond.profiles[0].preferredConnectionId).toBe(
+      "pipe:\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
+    expect(winSecond.profiles[0].connections.map((c) => c.id)).toEqual([
+      "direct:localhost:6767",
+      "pipe:\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ]);
+  });
+});
+
+describe("relay routeId support", () => {
+  const routeA = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+  const routeB = "rt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+  it("maps v: 3 offers with routeId while keeping connection id keyed by endpoint and TLS", () => {
+    const conn = relayConnectionFromOffer({
+      v: 3,
+      serverId: "srv_host",
+      daemonPublicKeyB64: "pk_a",
+      relay: { endpoint: "relay.example.com:443", useTls: true, routeId: routeA },
+      minimumSecurityMode: "protected",
+    });
+
+    expect(conn).toEqual({
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+      routeId: routeA,
+      minimumSecurityMode: "protected",
+    });
+  });
+
+  it("distinguishes routeId in hostHasConnection / hostConnectionEquals", () => {
+    const connA: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+      routeId: routeA,
+    };
+    const connB: HostConnection = { ...connA, routeId: routeB };
+    const connLegacy: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+    };
+    const host = { ...makeHost("srv_host"), connections: [connA], preferredConnectionId: connA.id };
+
+    expect(hostHasConnection(host, connA)).toBe(true);
+    expect(hostHasConnection(host, connB)).toBe(false);
+    expect(hostHasConnection(host, connLegacy)).toBe(false);
+  });
+
+  it("replaces routeId in place and preserves password and security pin on rotation", () => {
+    const connA: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+      routeId: routeA,
+      minimumSecurityMode: "protected",
+    };
+    const connB: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+      routeId: routeB,
+    };
+    const saved: HostProfile = {
+      ...makeHost("srv_host"),
+      password: "saved-password",
+      connections: [connA],
+      preferredConnectionId: connA.id,
+    };
+
+    const { profiles, identityReplaced } = upsertHostConnectionInProfiles({
+      profiles: [saved],
+      serverId: "srv_host",
+      connection: connB,
+    });
+
+    expect(identityReplaced).toBe(false);
+    expect(profiles[0].password).toBe("saved-password");
+    expect(profiles[0].connections).toEqual([
+      {
+        ...connB,
+        minimumSecurityMode: "protected",
+      },
+    ]);
+  });
+
+  it("persists routeId through host registry storage and serializes route= in hostConnectionUri", () => {
+    const connA: HostConnection = {
+      id: "relay:wss:relay.example.com:443",
+      type: "relay",
+      relayEndpoint: "relay.example.com:443",
+      useTls: true,
+      daemonPublicKeyB64: "pk_a",
+      routeId: routeA,
+      minimumSecurityMode: "protected",
+    };
+    const profile = normalizeStoredHostProfile({ serverId: "srv_host", connections: [connA] });
+    expect(profile?.connections[0]).toEqual(connA);
+    expect(hostConnectionUri(connA, "srv_host")).toBe(
+      `relay://relay.example.com:443/srv_host?key=pk_a&route=${routeA}&ssl=true&security=protected`,
+    );
   });
 });

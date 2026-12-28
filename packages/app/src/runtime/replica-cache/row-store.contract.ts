@@ -8,6 +8,31 @@ export interface ReplicaRowStoreHarness {
 
 export type CreateReplicaRowStoreHarness = () => Promise<ReplicaRowStoreHarness>;
 
+const ALL_KINDS: ReplicaRow["kind"][] = [
+  "accounts",
+  "agent",
+  "checkpoint",
+  "project",
+  "sync",
+  "timeline",
+  "workspace",
+];
+
+interface ReplicaHostRows {
+  serverId: string;
+  rows: ReplicaRow[];
+}
+
+async function readEveryRow(store: ReplicaRowStore): Promise<ReplicaHostRows[]> {
+  const hosts = await store.readIndex();
+  return Promise.all(
+    hosts.map(async (host) => ({
+      serverId: host.serverId,
+      rows: await store.read(host.serverId, ALL_KINDS),
+    })),
+  );
+}
+
 function row(serverId: string, kind: ReplicaRow["kind"], id: string, payload: string): ReplicaRow {
   return { serverId, kind, id, payload };
 }
@@ -27,7 +52,7 @@ export function runReplicaRowStoreContract(
     });
 
     it("reads an empty store", async () => {
-      expect(await store.readAll()).toEqual([]);
+      expect(await readEveryRow(store)).toEqual([]);
     });
 
     it("round-trips opaque payloads grouped by server", async () => {
@@ -35,16 +60,20 @@ export function runReplicaRowStoreContract(
         upserts: [
           row("server-b", "checkpoint", "singleton", '{"cursor":2}'),
           row("server-a", "agent", "agent-1", '{"status":"running"}'),
+          row("server-a", "sync", '["agent.queue","agent-1"]', '{"items":[]}'),
           row("server-a", "timeline", "singleton", "not parsed by the row store"),
+          row("server-a", "accounts", "singleton", '{"accounts":[]}'),
         ],
         deletes: [],
       });
 
-      expect(await store.readAll()).toEqual([
+      expect(await readEveryRow(store)).toEqual([
         {
           serverId: "server-a",
           rows: [
+            row("server-a", "accounts", "singleton", '{"accounts":[]}'),
             row("server-a", "agent", "agent-1", '{"status":"running"}'),
+            row("server-a", "sync", '["agent.queue","agent-1"]', '{"items":[]}'),
             row("server-a", "timeline", "singleton", "not parsed by the row store"),
           ],
         },
@@ -52,6 +81,28 @@ export function runReplicaRowStoreContract(
           serverId: "server-b",
           rows: [row("server-b", "checkpoint", "singleton", '{"cursor":2}')],
         },
+      ]);
+    });
+
+    it("ignores sync rows when an older reader queries only directory, timeline, or accounts kinds", async () => {
+      await store.apply({
+        upserts: [
+          row("server-a", "agent", "agent-1", "agent"),
+          row("server-a", "timeline", "agent-1", "timeline"),
+          row("server-a", "accounts", "singleton", "accounts"),
+          row("server-a", "sync", '["workspace.archive","head"]', '{"build":"0.23.0"}'),
+        ],
+        deletes: [],
+      });
+
+      expect(await store.read("server-a", ["agent", "checkpoint", "project", "workspace"])).toEqual(
+        [row("server-a", "agent", "agent-1", "agent")],
+      );
+      expect(await store.read("server-a", ["timeline"], ["agent-1"])).toEqual([
+        row("server-a", "timeline", "agent-1", "timeline"),
+      ]);
+      expect(await store.read("server-a", ["accounts"], ["singleton"])).toEqual([
+        row("server-a", "accounts", "singleton", "accounts"),
       ]);
     });
 
@@ -81,7 +132,7 @@ export function runReplicaRowStoreContract(
         deletes: [],
       });
 
-      expect(await store.readAll()).toEqual([
+      expect(await readEveryRow(store)).toEqual([
         {
           serverId: "server-a",
           rows: [row("server-a", "agent", "agent-1", "new")],
@@ -102,7 +153,7 @@ export function runReplicaRowStoreContract(
         deletes: [{ serverId: "server-a", kind: "agent", id: "same-id" }],
       });
 
-      expect(await store.readAll()).toEqual([
+      expect(await readEveryRow(store)).toEqual([
         {
           serverId: "server-a",
           rows: [row("server-a", "workspace", "same-id", "workspace")],
@@ -122,7 +173,7 @@ export function runReplicaRowStoreContract(
           deletes: [],
         }),
       ).rejects.toBeInstanceOf(Error);
-      expect(await store.readAll()).toEqual([]);
+      expect(await readEveryRow(store)).toEqual([]);
     });
 
     it("deletes every row belonging to one host", async () => {
@@ -137,7 +188,7 @@ export function runReplicaRowStoreContract(
 
       await store.deleteHost("server-a");
 
-      expect(await store.readAll()).toEqual([
+      expect(await readEveryRow(store)).toEqual([
         { serverId: "server-b", rows: [row("server-b", "agent", "agent-2", "b")] },
       ]);
     });
@@ -155,7 +206,7 @@ export function runReplicaRowStoreContract(
 
       await store.renameHost("temporary", "canonical");
 
-      expect(await store.readAll()).toEqual([
+      expect(await readEveryRow(store)).toEqual([
         {
           serverId: "canonical",
           rows: [
@@ -178,7 +229,67 @@ export function runReplicaRowStoreContract(
 
       await store.clear();
 
-      expect(await store.readAll()).toEqual([]);
+      expect(await readEveryRow(store)).toEqual([]);
+    });
+
+    it("indexes every row by key and UTF-8 payload size, without payloads", async () => {
+      await store.apply({
+        upserts: [
+          row("server-b", "checkpoint", "singleton", '{"cursor":2}'),
+          row("server-a", "timeline", "agent-1", "é😀中a"),
+          row("server-a", "agent", "agent-1", "ascii"),
+        ],
+        deletes: [],
+      });
+
+      expect(await store.readIndex()).toEqual([
+        {
+          serverId: "server-a",
+          rows: [
+            { serverId: "server-a", kind: "agent", id: "agent-1", bytes: 5 },
+            { serverId: "server-a", kind: "timeline", id: "agent-1", bytes: 10 },
+          ],
+        },
+        {
+          serverId: "server-b",
+          rows: [{ serverId: "server-b", kind: "checkpoint", id: "singleton", bytes: 12 }],
+        },
+      ]);
+    });
+
+    it("keeps indexed sizes in step with overwrites, deletes, directory writes, and renames", async () => {
+      await store.apply({
+        upserts: [
+          row("temporary", "agent", "agent-1", "x".repeat(40)),
+          row("temporary", "timeline", "agent-1", "short"),
+        ],
+        deletes: [],
+      });
+      await store.apply(
+        {
+          upserts: [
+            row("temporary", "agent", "agent-1", "ü".repeat(3)),
+            row("temporary", "checkpoint", "singleton", '{"a":1}'),
+          ],
+          deletes: [{ serverId: "temporary", kind: "timeline", id: "agent-1" }],
+        },
+        { directoryBaselines: new Set(["temporary"]) },
+      );
+      await store.renameHost("temporary", "canonical");
+
+      expect(await store.readIndex()).toEqual([
+        {
+          serverId: "canonical",
+          rows: [
+            { serverId: "canonical", kind: "agent", id: "agent-1", bytes: 6 },
+            { serverId: "canonical", kind: "checkpoint", id: "singleton", bytes: 7 },
+          ],
+        },
+      ]);
+      expect(await store.read("canonical", ["agent", "checkpoint"])).toEqual([
+        row("canonical", "agent", "agent-1", "ü".repeat(3)),
+        row("canonical", "checkpoint", "singleton", '{"a":1}'),
+      ]);
     });
 
     it("wipes cached rows when the schema version changes on open", async () => {
@@ -189,7 +300,7 @@ export function runReplicaRowStoreContract(
 
       const upgradedStore = await harness.openWithSchemaVersion(2);
 
-      expect(await upgradedStore.readAll()).toEqual([]);
+      expect(await readEveryRow(upgradedStore)).toEqual([]);
     });
   });
 }

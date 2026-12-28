@@ -272,6 +272,39 @@ test("v2 rewinds conversation and files and reports autonomous subagents", async
   }
 }, 180_000);
 
+test("v2 rewinds the conversation only and keeps file edits on disk", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-opencode-v2-rewind-conversation-"));
+  await writeFile(path.join(root, "marker.txt"), "before\n");
+  const client = new OpenCodeV2AgentClient({ logger: createTestLogger() });
+  let session: Awaited<ReturnType<typeof client.createSession>> | undefined;
+  try {
+    session = await client.createSession(
+      {
+        provider: "opencode",
+        cwd: root,
+        model: process.env.OPENCODE_TEST_MODEL ?? "openai/gpt-6-astra",
+        featureValues: { auto_accept: true },
+      },
+      undefined,
+      { persistSession: false },
+    );
+    await session.setMode!("build");
+    const edited = await session.run(
+      "Edit marker.txt so its entire content is after followed by a newline. Use the file editing tools; do not use shell commands. Then say done.",
+    );
+    expect((await readFile(path.join(root, "marker.txt"), "utf8")).trim()).toBe("after");
+    const userMessageId = requireNativeUserMessageId(edited.timeline);
+    await session.revertConversation!({ messageId: userMessageId });
+    expect((await readFile(path.join(root, "marker.txt"), "utf8")).trim()).toBe("after");
+    expect(await drainPersistedAssistantText(session)).toEqual([]);
+  } finally {
+    await session?.interrupt();
+    await session?.close();
+    await client.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 180_000);
+
 test("v2 executes commands and retains context after compaction", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-opencode-v2-commands-"));
   const commandDir = path.join(root, ".opencode", "command");

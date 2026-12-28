@@ -1,10 +1,10 @@
 import { test } from "../support/fixtures";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { openAgentChat } from "../support/helpers/mock-agent";
 import {
   expectTimelinePresentationUnchanged,
   expectTimelinePromptNotMounted,
   expectTimelinePromptVisible,
-  openAgentTimeline,
   rememberTimelinePresentation,
   scrollTimelinePromptIntoView,
   scrollTimelineUntilOlderHistoryIsReachable,
@@ -14,6 +14,7 @@ import {
   answerFreshnessCheck,
   commitTimelineTurnsWhileDisconnected,
   disconnectViewedTimeline,
+  expectCleanLoadingSurfaces,
   expectEmptyChatSynced,
   expectPromptAndWholeReply,
   expectResumeAnsweredWithoutFetch,
@@ -21,18 +22,24 @@ import {
   hideTabAndReturn,
   rememberTimelineRequestCounts,
   releaseHeldCatchUp,
+  reloadFromSavedCopy,
+  reloadWithLiveRowsFirst,
   restoreUnchangedViewedTimeline,
   restoreViewedTimelineHoldingCatchUp,
   restoreViewedTimelineWithHeldResponse,
   restoreViewedTimelineWithLiveRowsFirst,
   reopenWithFreshnessCheckUnanswered,
+  reopenWithTimelineTailUnanswered,
   seedStreamingReplyAgent,
   sendPromptWhileDisconnected,
   stopStreamingReply,
   waitForResumeAnswer,
   reopenAppWatchingForUpdatingToast,
+  watchColdAndReloadLoadingSurfaces,
   watchForUpdatingToast,
+  watchReplyStart,
 } from "../support/helpers/timeline-resume";
+import { waitForDisplayOnlyTimelineCache } from "../support/helpers/replica-cache-storage";
 
 test.describe("Agent timeline resume", () => {
   test("a long disconnected run lands as one latest-tail update", async ({ page }) => {
@@ -40,7 +47,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 3 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       const requests = rememberTimelineRequestCounts(gate);
       await disconnectViewedTimeline(page, gate);
@@ -64,7 +71,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 30 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       await scrollTimelinePromptIntoView(page, agent.initialTailAnchorPrompt);
       const presentation = await rememberTimelinePresentation(page, agent.initialTailAnchorPrompt);
@@ -116,7 +123,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 3 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       const requests = rememberTimelineRequestCounts(gate);
 
@@ -137,7 +144,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 3 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       const presentation = await rememberTimelinePresentation(page, agent.newestPrompt);
 
@@ -161,7 +168,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedStreamingReplyAgent();
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectEmptyChatSynced(page, gate);
       await disconnectViewedTimeline(page, gate);
       await sendPromptWhileDisconnected(agent);
@@ -171,6 +178,70 @@ test.describe("Agent timeline resume", () => {
 
       await page.reload();
       await expectPromptAndWholeReply(page, agent, reply);
+    } finally {
+      gate.restore();
+      await agent.cleanup();
+    }
+  });
+
+  test("a chat reloaded mid-reply keeps the whole reply on screen and in its saved copy", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedStreamingReplyAgent();
+    try {
+      await openAgentChat(page, agent);
+      await expectEmptyChatSynced(page, gate);
+      await watchReplyStart(page, agent);
+      await reloadWithLiveRowsFirst(page, gate, agent);
+      const reply = await stopStreamingReply(agent);
+      await expectPromptAndWholeReply(page, agent, reply);
+
+      await reloadFromSavedCopy(page, gate, agent, reply);
+      await expectPromptAndWholeReply(page, agent, reply);
+    } finally {
+      gate.restore();
+      await agent.cleanup();
+    }
+  });
+
+  test("cold opens and display-only cache reloads keep loading steady and reserve Updating messages for slow replies", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedLongMockAgentTimeline({ turns: 30 });
+    try {
+      await watchColdAndReloadLoadingSurfaces(page);
+
+      await test.step("cold open fetches one tail without showing a premature toast", async () => {
+        const requests = rememberTimelineRequestCounts(gate, agent.agentId);
+        await openAgentChat(page, agent);
+        await expectTimelinePromptVisible(page, agent.newestPrompt);
+        await expectCleanLoadingSurfaces(page, gate, requests);
+      });
+
+      await test.step("display-only cached reload shows Updating messages until the overdue tail arrives", async () => {
+        // More rows than the cache stores for one chat, so it keeps a tail without coverage.
+        await agent.client.sendAgentMessage(
+          agent.agentId,
+          "Emit 205 assistant messages before synthetic user message.",
+        );
+        await agent.client.waitForFinish(agent.agentId, 15_000);
+        const newestReply = "Synthetic pre-echo message 205";
+        await expectTimelinePromptVisible(page, newestReply);
+        await waitForDisplayOnlyTimelineCache(page, {
+          agentId: agent.agentId,
+          newestText: newestReply,
+        });
+
+        const requests = rememberTimelineRequestCounts(gate, agent.agentId);
+        await reopenWithTimelineTailUnanswered({ page, gate, agentId: agent.agentId });
+        await expectTimelinePromptVisible(page, newestReply);
+        gate.releaseHeldTimelineResponses();
+        await expectCleanLoadingSurfaces(page, gate, requests);
+      });
     } finally {
       gate.restore();
       await agent.cleanup();

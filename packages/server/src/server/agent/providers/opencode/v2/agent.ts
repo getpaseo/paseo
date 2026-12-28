@@ -9,9 +9,10 @@ import { waitForLocationReady } from "./readiness.js";
 import type { SessionInfo } from "@opencode/client";
 
 import type { Logger } from "pino";
-import type {
-  AgentCapabilityFlags,
-  AgentClient,
+import {
+  resolveResumeSessionConfig,
+  type AgentCapabilityFlags,
+  type AgentClient,
   AgentCreateSessionOptions,
   AgentResumeSessionOptions,
   AgentDraftControls,
@@ -57,6 +58,8 @@ interface PreparedLaunch {
   launch: AgentLaunchContext | undefined;
   /** The complete shell environment, when the launch sets one. */
   environment: Record<string, string> | undefined;
+  /** The complete environment the session runs under for usage discovery. */
+  harnessEnvironment: Record<string, string>;
   mcp?: SessionMcp;
 }
 
@@ -168,22 +171,33 @@ export class OpenCodeV2AgentClient implements AgentClient {
           : this.connections.get(handle.nativeHandle ?? handle.sessionId)?.retain();
         return live ?? (await this.runtime.acquire({ dedicated: dedicatedLaunch(launch) }));
       },
-      { handle, overrides, launch, historyOnly: options?.purpose === "history" },
+      {
+        handle,
+        overrides,
+        launch,
+        historyOnly: options?.purpose === "history",
+        authoritativeConfig: options?.authoritativeConfig === true,
+      },
     );
   }
   private async resumeOn(
     connect: () => Promise<V2Connection>,
-    { handle, overrides, launch, historyOnly }: ResumeTarget,
+    {
+      handle,
+      overrides,
+      launch,
+      historyOnly,
+      authoritativeConfig = false,
+    }: ResumeTarget & {
+      authoritativeConfig?: boolean;
+    },
   ): Promise<AgentSession> {
-    const cwd = overrides?.cwd ?? handle.metadata?.cwd;
-    if (typeof cwd !== "string")
-      throw new Error("OpenCode resume requires the original working directory");
-    const config: AgentSessionConfig = {
-      ...handle.metadata,
-      ...overrides,
+    const config = resolveResumeSessionConfig({
       provider: "opencode",
-      cwd,
-    };
+      metadata: (handle.metadata ?? {}) as Partial<AgentSessionConfig>,
+      overrides,
+      authoritativeConfig,
+    });
     const prepared = await this.prepareLaunch(config, launch, historyOnly);
     try {
       const connection = await connect();
@@ -191,7 +205,17 @@ export class OpenCodeV2AgentClient implements AgentClient {
         const info = await connection.client.session.get({
           sessionID: handle.nativeHandle ?? handle.sessionId,
         });
-        await applyResumeOverrides(connection.client, info, overrides);
+        if (!historyOnly) {
+          if (authoritativeConfig) {
+            await connection.client.session.update({
+              sessionID: info.id,
+              permissions: permissionRules(config),
+            });
+          }
+          await applyResumeOverrides(connection.client, info, overrides, {
+            authoritativeConfig,
+          });
+        }
         return await this.attach(connection, info, config, prepared, true, historyOnly);
       } catch (error) {
         await connection.release();
@@ -211,26 +235,29 @@ export class OpenCodeV2AgentClient implements AgentClient {
     launch: AgentLaunchContext | undefined,
     historyOnly: boolean,
   ): Promise<PreparedLaunch> {
-    const environment = launch?.env
-      ? createProviderEnv({ runtimeSettings: this.options.settings, overlays: [launch.env] })
-      : undefined;
+    const harnessEnvironment = createProviderEnv({
+      runtimeSettings: this.options.settings,
+      overlays: [launch?.env],
+    });
+    const environment = launch?.env ? harnessEnvironment : undefined;
     const servers = config.mcpServers ?? {};
-    if (historyOnly || Object.keys(servers).length === 0) return { launch, environment };
+    if (historyOnly || Object.keys(servers).length === 0)
+      return { launch, environment, harnessEnvironment };
     if (!this.options.bridge)
       throw new Error("OpenCode MCP servers require the Paseo tool bridge, which is not running");
     const mcp = await SessionMcp.connect({
       servers,
       cwd: config.cwd,
-      env: environment ?? createProviderEnv({ runtimeSettings: this.options.settings }),
+      env: harnessEnvironment,
       wrap: launch?.wrap,
     });
-    return { launch, environment, mcp };
+    return { launch, environment, harnessEnvironment, mcp };
   }
   private async attach(
     connection: V2Connection,
     info: SessionInfo,
     config: AgentSessionConfig,
-    { launch, environment, mcp }: PreparedLaunch,
+    { launch, environment, harnessEnvironment, mcp }: PreparedLaunch,
     persist: boolean,
     historyOnly = false,
   ) {
@@ -280,6 +307,7 @@ export class OpenCodeV2AgentClient implements AgentClient {
       persist,
       requiresPaseoPlugin: Boolean(bridge),
       environment,
+      harnessEnvironment,
       mcp,
       unbind: releaseBindings,
       bindChild,

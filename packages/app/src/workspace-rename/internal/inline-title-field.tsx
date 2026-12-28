@@ -1,11 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { NativeSyntheticEvent, TextInputKeyPressEventData } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
-
-const ThemedTextInput = withUnistyles(EditingTextInput, (theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
 
 export interface InlineTitleFieldProps {
   initialValue: string;
@@ -78,7 +74,7 @@ export function InlineTitleField({
   );
 
   return (
-    <ThemedTextInput
+    <EditingTextInput
       ref={inputRef}
       initialValue={initialValue}
       placeholder={placeholder}

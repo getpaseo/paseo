@@ -6,13 +6,13 @@ import { useShallow } from "zustand/shallow";
 import { resolveAgentLabel } from "@/agent-presentation";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { SettingsChoiceRow } from "@/components/settings/choice-row";
 import { getFocusedAgentId } from "@/plugins/command-center/context";
-import { useSessionStore, type Agent } from "@/stores/session-store";
+import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { settingsStyles } from "@/styles/settings";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
-import type { PrState } from "./data";
+import type { PrPaneData } from "./data";
 import { useStartPrWatch } from "./use-start-watch";
 
 interface PrWatchTarget {
@@ -30,7 +30,7 @@ export function PullRequestWatchAction({
   ...target
 }: Omit<PrWatchTarget, "workspaceId"> & {
   workspaceId?: string | null;
-  state: PrState;
+  state: PrPaneData["state"];
   style: StyleProp<ViewStyle>;
 }) {
   const { t } = useTranslation();
@@ -176,13 +176,15 @@ function WatchSetup({
           </Text>
           <Text style={styles.body}>{t("workspace.git.pr.watch.recipient")}</Text>
           <View style={settingsStyles.card} accessibilityRole="radiogroup">
-            {agents.map((agent, index) => (
-              <RecipientRow
+            {agents.map((agent) => (
+              <SettingsChoiceRow
                 key={agent.id}
-                agent={agent}
+                value={agent.id}
+                label={resolveAgentLabel(agent.title) ?? t("workspace.git.pr.watch.untitledAgent")}
+                hint={agent.provider}
+                testID={`pr-watch-agent-${agent.id}`}
                 selected={selectedId === agent.id}
                 disabled={pending}
-                withBorder={index > 0}
                 onSelect={select}
               />
             ))}
@@ -198,51 +200,8 @@ function WatchSetup({
   );
 }
 
-function RecipientRow({
-  agent,
-  selected,
-  disabled,
-  withBorder,
-  onSelect,
-}: {
-  agent: Agent;
-  selected: boolean;
-  disabled: boolean;
-  withBorder: boolean;
-  onSelect: (id: string) => void;
-}) {
-  const { t } = useTranslation();
-  const press = useCallback(() => onSelect(agent.id), [agent.id, onSelect]);
-  const accessibilityState = useMemo(() => ({ checked: selected, disabled }), [disabled, selected]);
-  const rowStyle = useMemo(
-    () => [settingsStyles.row, withBorder && settingsStyles.rowBorder, selected && styles.selected],
-    [selected, withBorder],
-  );
-  return (
-    <PressHighlight
-      accessibilityRole="radio"
-      accessibilityState={accessibilityState}
-      aria-checked={selected}
-      disabled={disabled}
-      onPress={press}
-      style={rowStyle}
-      testID={`pr-watch-agent-${agent.id}`}
-    >
-      <View style={settingsStyles.rowContent}>
-        <Text numberOfLines={2} style={settingsStyles.rowTitle}>
-          {resolveAgentLabel(agent.title) ?? t("workspace.git.pr.watch.untitledAgent")}
-        </Text>
-        <Text style={settingsStyles.rowHint}>{agent.provider}</Text>
-      </View>
-      {selected ? <Text style={styles.check}>✓</Text> : null}
-    </PressHighlight>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
   body: { color: theme.colors.foregroundMuted },
   title: { color: theme.colors.foreground, fontWeight: "600" },
   error: { color: theme.colors.destructive },
-  selected: { backgroundColor: theme.colors.surface2 },
-  check: { color: theme.colors.foreground, paddingHorizontal: theme.spacing[2] },
 }));

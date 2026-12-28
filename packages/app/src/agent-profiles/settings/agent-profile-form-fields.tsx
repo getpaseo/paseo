@@ -65,7 +65,7 @@ export interface AgentProfileFormFieldsProps {
   model: AgentProfileFormModel;
   state: AgentProfileFormState;
   controlSize?: ControlSize;
-  /** Embeds the icon+color picker beside the Name input (used in sheets; drawer places it in its hero). */
+  /** Embeds the icon+color picker beside the Name input. The profile page places it in its header. */
   showInlineIcon?: boolean;
   /** Collapses Mode, Thinking, Notes, and Options behind a SettingsCollapsibleRow until expanded. */
   collapsibleDefaults?: boolean;
@@ -111,6 +111,7 @@ function ThinkingField({
           value={state.thinkingOptionId || null}
           onValueChange={onSegmentChange}
           size={controlSize}
+          style={styles.thinkingControl}
           testID="agent-profile-thinking-trigger"
         />
       </Field>
@@ -247,6 +248,25 @@ function AgentProfileAdvancedFields({
       />
 
       <Field
+        label={t("settings.host.agentProfiles.systemPromptLabel")}
+        hint={t("settings.host.agentProfiles.systemPromptHint")}
+        testID="agent-profile-system-prompt-field"
+      >
+        <FormTextInput
+          initialValue={state.systemPrompt}
+          onChangeText={model.setSystemPrompt}
+          placeholder={t("settings.host.agentProfiles.systemPromptPlaceholder")}
+          multiline
+          numberOfLines={3}
+          style={styles.multilineInput}
+          editable={!state.isSubmitting}
+          size={controlSize}
+          accessibilityLabel={t("settings.host.agentProfiles.systemPromptLabel")}
+          testID="agent-profile-system-prompt-input"
+        />
+      </Field>
+
+      <Field
         label={t("settings.host.agentProfiles.notesLabel")}
         hint={t("settings.host.agentProfiles.notesHint")}
         testID="agent-profile-notes-field"
@@ -257,7 +277,7 @@ function AgentProfileAdvancedFields({
           placeholder={t("settings.host.agentProfiles.notesPlaceholder")}
           multiline
           numberOfLines={3}
-          style={styles.notesInput}
+          style={styles.multilineInput}
           editable={!state.isSubmitting}
           size={controlSize}
           accessibilityLabel={t("settings.host.agentProfiles.notesLabel")}
@@ -291,7 +311,7 @@ function AgentProfileAdvancedFields({
 }
 
 /**
- * Shared profile form body used by both the desktop inspector drawer and the modal sheet.
+ * Shared profile form body used by both the profile page and the model picker's sheet.
  *
  * Layout order keeps inputs above async provider options: Model first (using Paseo's
  * shared CombinedModelSelector), Name + icon second, Mode & Thinking, "When to use",
@@ -435,7 +455,10 @@ export function AgentProfileFormFields({
           : t("settings.host.agentProfiles.featureCount", { count: state.controls.length }),
       );
     }
-    if (!state.notes.trim() && hasRuntimeDefaults) {
+    if (state.systemPrompt.trim()) {
+      parts.push(t("settings.host.agentProfiles.systemPromptLabel"));
+    }
+    if (!state.notes.trim() && !state.systemPrompt.trim() && hasRuntimeDefaults) {
       parts.push(t("settings.host.agentProfiles.addRoutingNoteShort"));
     }
     return parts.join(" · ");
@@ -444,13 +467,12 @@ export function AgentProfileFormFields({
     state.controls.length,
     state.modeDisplay?.label,
     state.notes,
+    state.systemPrompt,
     state.thinkingDisplay?.label,
     t,
   ]);
 
-  const collapsibleLabel = hasRuntimeDefaults
-    ? t("settings.host.agentProfiles.customizeSettings")
-    : t("settings.host.agentProfiles.addRoutingNoteShort");
+  const collapsibleLabel = t("settings.host.agentProfiles.customizeSettings");
 
   const advancedFields = (
     <AgentProfileAdvancedFields
@@ -553,15 +575,18 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[4],
     gap: theme.spacing[4],
   },
+  thinkingControl: {
+    alignSelf: "flex-start",
+  },
   featureCardPending: {
     opacity: theme.opacity[50],
   },
-  notesInput: {
+  multilineInput: {
     minHeight: theme.spacing[20],
     textAlignVertical: "top",
   },
   submitError: {
-    color: theme.colors.palette.red[300],
+    color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
   },
 }));

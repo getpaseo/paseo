@@ -6,9 +6,14 @@ import {
   type ControlSizing,
 } from "@/components/ui/control-geometry";
 import { bySizing } from "@/components/ui/control-sizing";
+import { BORDER_WIDTH, SPACING } from "@/styles/theme";
 
 /** The control at one end of the composer toolbar, which decides how far the row hangs out. */
 export type ComposerToolbarEdge = "attach" | "label" | "disc" | "none";
+
+/** The input box's border, and the space between its text and its toolbar. */
+export const COMPOSER_BORDER_WIDTH = BORDER_WIDTH[1];
+export const COMPOSER_ROW_GAP = SPACING[3];
 
 /**
  * The composer's padding. Its sides are the rails: the text column and the toolbar's outer

@@ -1,4 +1,12 @@
-export { OwnedSubscriptions, type OwnedSubscription, type SubscriptionObserver } from "./owned.js";
+export {
+  closable,
+  observationResource,
+  OwnedSubscriptions,
+  type Own,
+  type OwnedResource,
+  type OwnedSubscription,
+  type SubscriptionObserver,
+} from "./owned.js";
 import {
   OwnedSubscriptions,
   type OwnedSubscription,
@@ -11,6 +19,7 @@ import {
   type ServerInfoStatusPayload,
 } from "@getpaseo/protocol/messages";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
+import type { DaemonProtocolCodec } from "../daemon-protocol-codec.js";
 
 export class ConnectionSubscriptions extends OwnedSubscriptions {
   private legacy: LegacySubscriptions | null = null;
@@ -18,6 +27,10 @@ export class ConnectionSubscriptions extends OwnedSubscriptions {
   constructor(
     private readonly connection: OwnedSubscriptionsHost & {
       send(message: ObservationRequest): Promise<void>;
+      codec: Pick<
+        DaemonProtocolCodec,
+        "parseInbound" | "parseAgentSnapshot" | "matchesBrowserRegistration"
+      >;
     },
   ) {
     super({
@@ -45,6 +58,7 @@ export class ConnectionSubscriptions extends OwnedSubscriptions {
           info,
           this.connection.send,
           capabilities?.[CLIENT_CAPS.browserHost],
+          this.connection.codec,
         );
       }
     }
@@ -129,6 +143,7 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.terminalChunkedReplay]: true,
   [CLIENT_CAPS.binaryChunkingV1]: true,
   [CLIENT_CAPS.helloRejection]: true,
+  [CLIENT_CAPS.evolvableHelloRejection]: true,
   [CLIENT_CAPS.ownedSubscriptions]: true,
   [CLIENT_CAPS.allProviders]: true,
   [CLIENT_CAPS.selectiveAgentTimeline]: true,
@@ -141,14 +156,49 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.compactProviderSnapshots]: true,
   [CLIENT_CAPS.providerSnapshotReferences]: true,
   [CLIENT_CAPS.timelineReplacementInvalidation]: true,
+  [CLIENT_CAPS.timelineRewindOperations]: true,
+  [CLIENT_CAPS.boundedTimelinePages]: true,
   [CLIENT_CAPS.timelineNotifications]: true,
   [CLIENT_CAPS.pluginTimelineItems]: true,
+  [CLIENT_CAPS.timelineProviderSwitches]: true,
   [CLIENT_CAPS.workspaceSetupBlocked]: true,
   [CLIENT_CAPS.workspaceSetupObservation]: true,
   [CLIENT_CAPS.pluginBinaryPayloads]: true,
   [CLIENT_CAPS.backgroundAgents]: true,
   [CLIENT_CAPS.explicitEventSubscriptions]: true,
-} satisfies Record<Exclude<ClientCapability, typeof CLIENT_CAPS.browserHost>, true>;
+  [CLIENT_CAPS.workspaceWaitingStatus]: true,
+  // A client sends the password it was given on every connection.
+  [CLIENT_CAPS.keepsHostPassword]: true,
+  // COMPAT(projectlessWorkspaces): opt-in per consumer, since a workspace may then have no project.
+  // The app and CLI opt in; other SDK consumers keep receiving project-owned workspaces only.
+  // COMPAT(workspaceArchiveWarnings): opt-in per consumer, since warned archives block with warnings.
+  // The app, the CLI and the SDK (`SDK_CLIENT_CAPABILITIES`) opt in; a bare DaemonClient keeps
+  // legacy non-blocking behavior until it opts in.
+  // COMPAT(providerSubagentArchive): opt-in per consumer. The app and the SDK opt in; other
+  // clients keep receiving `remove` when a subagent is archived.
+  // Note: `deviceAuth` is advertised by DaemonClient when a `deviceKeyStore` is configured.
+} satisfies Record<
+  Exclude<
+    ClientCapability,
+    | typeof CLIENT_CAPS.browserHost
+    | typeof CLIENT_CAPS.frameCodecs
+    | typeof CLIENT_CAPS.projectlessWorkspaces
+    | typeof CLIENT_CAPS.workspaceArchiveWarnings
+    | typeof CLIENT_CAPS.providerSubagentArchive
+    | typeof CLIENT_CAPS.deviceAuth
+  >,
+  true
+>;
+
+/** What `createPaseoClient`, routed hosts and server plugins opt into. */
+export const SDK_CLIENT_CAPABILITIES = {
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15.
+  // The SDK's archive returns warnings and takes `force`, so it asks the daemon to check.
+  [CLIENT_CAPS.workspaceArchiveWarnings]: true,
+  // COMPAT(providerSubagentArchive): added in v0.23.0, remove after 2027-06-16.
+  // An archived subagent arrives as an `upsert` with `archivedAt`, not as a `remove`.
+  [CLIENT_CAPS.providerSubagentArchive]: true,
+};
 
 /** Calling releases demand; ready waits for membership, or local attachment on broadcast hosts. */
 export type TimelineSubscription = (() => void) & {

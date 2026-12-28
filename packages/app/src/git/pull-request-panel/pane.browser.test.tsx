@@ -1,5 +1,4 @@
 import React, { act, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { page } from "vitest/browser";
@@ -14,19 +13,24 @@ import {
   agent as agentFixture,
   workspace as workspaceFixture,
 } from "@/plugins/client-state/fixtures";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { createRegistriesRoot } from "@/core-actions/testing";
 import { within } from "@testing-library/dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
+import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
 import { ToastApiProvider } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
-import type { PrPaneCheck, PrPaneData } from "./data";
+import type { PrPaneActivity, PrPaneCheck, PrPaneData } from "./data";
 import { PullRequestPane } from "./pane";
 import { ComposerPrWatch } from "./composer-watch";
 import { createBackgroundWorkModel } from "@/background-work/model";
 import { checkoutPrStatusQueryKey, checkoutStatusQueryKey } from "@/git/query-keys";
-import { WorkspaceActions } from "@/git/workspace-actions";
+import { GitActionsSplitButton } from "@/git/actions-split-button";
+import { useGitActions } from "@/git/use-actions";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -71,6 +75,7 @@ function pullRequest(checks: PrPaneCheck[]): PrPaneData {
     repoName: "widgets",
     title: "Ship the widget",
     state: "open",
+    conflictsWith: null,
     url: "https://example.test/pull/42",
     reviewDecision: "pending",
     awaitingReviewers: [],
@@ -119,7 +124,7 @@ function mountFixture() {
   container.style.display = "flex";
   container.style.flexDirection = "column";
   document.body.appendChild(container);
-  root = createRoot(container);
+  root = createRegistriesRoot(container);
   return container;
 }
 
@@ -288,7 +293,12 @@ describe("Watch PR", () => {
   const subscribe =
     vi.fn<NonNullable<HostRuntimeSnapshot["client"]>["subscribeAgentChangeRequest"]>();
 
-  function seedHost(agents: Agent[], supported = true, focusedId?: string) {
+  function seedHost(
+    agents: Agent[],
+    supported = true,
+    focusedId?: string,
+    checkoutRemoteOps = false,
+  ) {
     subscribe.mockReset().mockResolvedValue(true);
     const runtime = getHostRuntimeStore();
     const snapshot = runtime.getSnapshot.bind(runtime);
@@ -300,6 +310,7 @@ describe("Watch PR", () => {
       activeConnectionId: null,
       activeConnection: null,
       connectionStatus: "online",
+      hasEverSettledConnection: true,
       lastError: null,
       lastOnlineAt: null,
       agentDirectoryStatus: "ready",
@@ -318,7 +329,7 @@ describe("Watch PR", () => {
       serverId,
       hostname: null,
       version: "0.17.4",
-      features: supported ? { agentChangeRequestSubscribe: true } : {},
+      features: supported ? { agentChangeRequestSubscribe: true, checkoutRemoteOps } : {},
     });
     store.setAgents(serverId, new Map(agents.map((item) => [item.id, item])));
     store.setWorkspaces(
@@ -420,24 +431,41 @@ describe("Watch PR", () => {
     },
   );
 
-  it("opens the shared recipient dialog from Git actions", async () => {
-    await page.viewport(1150, 780);
-    seedHost([agent("selected")]);
-    const query = setupGitQueries();
-    mountFixture();
-    renderFixture(
-      <QueryClientProvider client={query}>
-        <WorkspaceActions serverId={serverId} workspaceId={workspaceId} cwd="/repo" />
-      </QueryClientProvider>,
+  function GitActionsFixture() {
+    const { gitActions, watchDialog } = useGitActions({ serverId, workspaceId, cwd: "/repo" });
+    return (
+      <>
+        <GitActionsSplitButton gitActions={gitActions} />
+        {watchDialog}
+      </>
     );
-    await act(() => page.getByTestId("changes-primary-cta-caret").click());
-    await act(() => page.getByRole("menuitem", { name: "Watch PR…" }).click());
-    await expect
-      .element(page.getByTestId("pr-watch-agent-selected"))
-      .toHaveAttribute("aria-checked", "true");
-    await act(() => page.getByTestId("pr-watch-confirm").click());
-    expect(subscribe).toHaveBeenCalledExactlyOnceWith({ agentId: "selected", url: pr.url });
-  });
+  }
+
+  it.each([false, true])(
+    "opens the shared recipient dialog from Git actions (remote operations: %s)",
+    async (remoteOps) => {
+      await page.viewport(1150, 780);
+      seedHost([agent("selected")], true, undefined, remoteOps);
+      const query = setupGitQueries();
+      mountFixture();
+      renderFixture(
+        <QueryClientProvider client={query}>
+          <GitActionsFixture />
+        </QueryClientProvider>,
+      );
+      await act(() =>
+        page
+          .getByTestId(remoteOps ? "changes-primary-cta-caret" : "changes-actions-menu-trigger")
+          .click(),
+      );
+      await act(() => page.getByRole("menuitem", { name: "Watch PR…" }).click());
+      await expect
+        .element(page.getByTestId("pr-watch-agent-selected"))
+        .toHaveAttribute("aria-checked", "true");
+      await act(() => page.getByTestId("pr-watch-confirm").click());
+      expect(subscribe).toHaveBeenCalledExactlyOnceWith({ agentId: "selected", url: pr.url });
+    },
+  );
 
   it("preselects the focused workspace agent and preserves selection after an error", async () => {
     await page.viewport(1150, 780);
@@ -506,5 +534,148 @@ describe("Watch PR", () => {
     await expect.element(page.getByText(/Update the host to start watches here/)).toBeVisible();
     await expect.element(page.getByTestId("pr-watch-confirm")).not.toBeInTheDocument();
     expect(subscribe).not.toHaveBeenCalled();
+  });
+});
+
+function createFakeFileReader() {
+  const reads: { cwd: string; path: string }[] = [];
+  const client = {
+    async readFileConditional(cwd: string, path: string) {
+      reads.push({ cwd, path });
+      return {
+        status: "modified" as const,
+        kind: "image" as const,
+        path,
+        mime: "image/png",
+        size: 4,
+        modifiedAt: "2026-12-01T00:00:00.000Z",
+        bytes: new Uint8Array([1, 2, 3, 4]),
+      };
+    },
+  } as unknown as DaemonClient;
+  return { reads, client };
+}
+
+const PR_MARKDOWN_ACTIVITY: PrPaneActivity[] = [
+  {
+    provider: "github",
+    id: "comment-1",
+    kind: "comment",
+    author: "alice",
+    avatarColor: "#4f46e5",
+    body: [
+      "See #123 and [Docs](https://example.test/docs) and [Local](/etc/passwd) and src/index.ts",
+      "![CommentLocal](/tmp/secret.png)",
+      "![CommentUnc](\\\\\\\\attacker\\\\share\\\\x.png)",
+      "![Badge](https://example.test/badge.png)",
+    ].join("\n\n"),
+    age: "2m",
+    url: "https://example.test/pull/42#issuecomment-1",
+  },
+  {
+    provider: "github",
+    id: "review-1",
+    kind: "review",
+    author: "bob",
+    avatarColor: "#16a34a",
+    reviewState: "commented",
+    body: "Review fixes other/repo#456 ![ReviewLocal](./secret.png)",
+    age: "1m",
+    url: "https://example.test/pull/42#pullrequestreview-1",
+  },
+  {
+    provider: "github",
+    id: "thread-comment-1",
+    kind: "comment",
+    author: "bob",
+    avatarColor: "#16a34a",
+    reviewId: "review-1",
+    threadId: "thread-1",
+    location: { path: "src/app.ts", line: 10, threadId: "thread-1" },
+    body: "Thread references #789 ![ThreadLocal](file://attacker/share/x.png)",
+    age: "1m",
+    url: "https://example.test/pull/42#discussion_r1",
+  },
+];
+
+const PR_MARKDOWN_DATA: PrPaneData = { ...pullRequest([]), activity: PR_MARKDOWN_ACTIVITY };
+
+describe("pull request pane merge conflicts", () => {
+  it("says what a conflicted pull request needs, and nothing once it can merge", () => {
+    const pane = mountPane({ ...pullRequest(successfulChecks(1)), conflictsWith: "main" });
+    expect(within(pane).getByText("Merge conflicts")).toBeTruthy();
+    expect(within(pane).getByText("Update from main and resolve them")).toBeTruthy();
+
+    renderPane(pullRequest(successfulChecks(1)));
+
+    expect(within(pane).queryByText("Merge conflicts")).toBeNull();
+  });
+});
+
+describe("pull request pane Markdown safety and forge shorthand", () => {
+  it("never calls client.readFile for local or UNC images across comments, reviews, and threads while keeping #123 and https links", async () => {
+    const { reads, client: fakeClient } = createFakeFileReader();
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    container = document.createElement("div");
+    container.style.height = "900px";
+    container.style.width = "600px";
+    container.style.display = "flex";
+    container.style.flexDirection = "column";
+    document.body.appendChild(container);
+    root = createRegistriesRoot(container);
+    act(() =>
+      root?.render(
+        <QueryClientProvider client={queryClient}>
+          <SafeAreaInsetsContext.Provider value={NO_INSETS}>
+            <ToastApiProvider api={silentToasts}>
+              <AssistantFileLinkResolverProvider
+                serverId="server-1"
+                workspaceRoot="/repo"
+                client={fakeClient}
+              >
+                <ForgeShorthandProvider
+                  forge="github"
+                  remoteUrl="https://github.com/acme/widgets.git"
+                  forgeWeb={null}
+                >
+                  <PullRequestPane
+                    serverId="server-1"
+                    cwd="/repo"
+                    data={PR_MARKDOWN_DATA}
+                    activityLoading={false}
+                  />
+                </ForgeShorthandProvider>
+              </AssistantFileLinkResolverProvider>
+            </ToastApiProvider>
+          </SafeAreaInsetsContext.Provider>
+        </QueryClientProvider>,
+      ),
+    );
+
+    await expect.poll(() => container?.textContent).toContain("CommentLocal");
+    await expect.poll(() => container?.textContent).toContain("ReviewLocal");
+    await expect.poll(() => container?.textContent).toContain("ThreadLocal");
+    await settleLayout();
+
+    expect(reads).toEqual([]);
+
+    const links = Array.from(container.querySelectorAll("a")).map((a) => ({
+      text: a.textContent,
+      href: a.getAttribute("href"),
+    }));
+    expect(links).toContainEqual(expect.objectContaining({ text: "#123" }));
+    expect(links).toContainEqual(expect.objectContaining({ text: "other/repo#456" }));
+    expect(links).toContainEqual(expect.objectContaining({ text: "#789" }));
+    expect(links).toContainEqual(
+      expect.objectContaining({ text: "Docs", href: "https://example.test/docs" }),
+    );
+    expect(links.some((l) => l.text === "Local" || l.text === "src/index.ts")).toBe(false);
+
+    const imgs = Array.from(container.querySelectorAll("img"));
+    expect(imgs.map((img) => img.getAttribute("alt"))).not.toContain("CommentLocal");
+    expect(imgs.map((img) => img.getAttribute("alt"))).not.toContain("CommentUnc");
+    expect(imgs.map((img) => img.getAttribute("alt"))).not.toContain("ReviewLocal");
+    expect(imgs.map((img) => img.getAttribute("alt"))).not.toContain("ThreadLocal");
   });
 });

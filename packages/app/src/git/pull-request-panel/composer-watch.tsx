@@ -28,20 +28,25 @@ const CHECK_MARKS: Record<NonNullable<PrHint["checksStatus"]>, SidebarStateBucke
   failure: "failed",
 };
 
+export function useComposerPrWatchHint(serverId: string, workspaceId: string, agentId: string) {
+  const cwd = useWorkspaceDirectory(serverId, workspaceId) ?? "";
+  const eligible = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    return Boolean(agent && !agent.background && !agent.archivedAt);
+  });
+  const pr = useWorkspacePrHint({ serverId, cwd, enabled: eligible });
+  return eligible && pr?.state === "open" ? pr : null;
+}
+
 export function ComposerPrWatch({
   serverId,
   workspaceId,
   agentId,
   backgroundWork,
 }: ComposerWatchProps) {
-  const cwd = useWorkspaceDirectory(serverId, workspaceId) ?? "";
-  const eligible = useSessionStore((state) => {
-    const session = state.sessions[serverId];
-    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    return Boolean(agent && !agent.background && !agent.archivedAt && agent.status !== "closed");
-  });
-  const pr = useWorkspacePrHint({ serverId, cwd, enabled: eligible });
-  if (!eligible || pr?.state !== "open") return null;
+  const pr = useComposerPrWatchHint(serverId, workspaceId, agentId);
+  if (!pr) return null;
   return (
     <OpenPrWatch
       key={JSON.stringify([serverId, agentId, pr.url])}

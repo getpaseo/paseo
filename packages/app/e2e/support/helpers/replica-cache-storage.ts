@@ -1,10 +1,15 @@
+import {
+  AgentQueueCollection,
+  formatSyncPartitionKey,
+  LiveHeartbeatCollection,
+} from "@getpaseo/client";
 import { expect, type Page } from "@playwright/test";
 
 const DATABASE_NAME = "paseo-replica-row-store";
 const STORE_NAME = "rows";
 const SINGLETON_ID = "singleton";
 
-type ReplicaRowKind = "agent" | "workspace" | "project" | "timeline" | "checkpoint";
+type ReplicaRowKind = "agent" | "workspace" | "project" | "timeline" | "checkpoint" | "sync";
 
 interface ReplicaRowRecord {
   serverId: string;
@@ -21,6 +26,7 @@ interface ReplicaCacheHostRecord {
   timelines: Array<{
     agentId?: string;
     items?: Array<Record<string, unknown>>;
+    hasOlder?: boolean;
     range?: {
       endSeq?: number;
       epoch?: string;
@@ -61,18 +67,24 @@ async function readRows(input: {
   storeName: string;
 }): Promise<ReplicaRowRecord[]> {
   const database = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(input.databaseName, 1);
+    // The app owns the database version; open whatever version it created.
+    const request = indexedDB.open(input.databaseName);
     request.addEventListener("success", () => resolve(request.result));
     request.addEventListener("error", () => reject(request.error));
   });
-  return new Promise((resolve, reject) => {
-    const request = database
-      .transaction(input.storeName, "readonly")
-      .objectStore(input.storeName)
-      .getAll();
-    request.addEventListener("success", () => resolve(request.result));
-    request.addEventListener("error", () => reject(request.error));
-  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = database
+        .transaction(input.storeName, "readonly")
+        .objectStore(input.storeName)
+        .getAll();
+      request.addEventListener("success", () => resolve(request.result));
+      request.addEventListener("error", () => reject(request.error));
+    });
+  } finally {
+    // An open connection would block the app from upgrading the database.
+    database.close();
+  }
 }
 
 function assembleCache(rows: ReplicaRowRecord[]): ReplicaCacheRecord {
@@ -116,6 +128,34 @@ export async function readReplicaCache(page: Page): Promise<ReplicaCacheRecord |
   return rows.length > 0 ? assembleCache(rows) : null;
 }
 
+/**
+ * Waits until a chat's stored copy is display-only: its newest rows without coverage, with older
+ * history known.
+ */
+export async function waitForDisplayOnlyTimelineCache(
+  page: Page,
+  chat: { agentId: string; newestText: string },
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const cache = await readReplicaCache(page);
+        const timeline = cache?.hosts
+          ?.flatMap((host) => host.timelines)
+          .find((entry) => entry.agentId === chat.agentId);
+        return timeline
+          ? {
+              range: timeline.range,
+              hasOlder: timeline.hasOlder,
+              hasNewestRow: timeline.items?.some((item) => item.text === chat.newestText),
+            }
+          : null;
+      },
+      { timeout: 15_000 },
+    )
+    .toEqual({ range: null, hasOlder: true, hasNewestRow: true });
+}
+
 export async function waitForWorkspaceInReplicaCache(
   page: Page,
   workspaceId: string,
@@ -131,6 +171,55 @@ export async function waitForWorkspaceInReplicaCache(
       { timeout: 15_000 },
     )
     .toBe(true);
+}
+
+async function waitForSyncRowInReplicaCache(
+  page: Page,
+  partitionKey: string,
+  matches: (items: Array<{ value?: Record<string, unknown> }>) => boolean,
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const rows = await page.evaluate(readRows, {
+          databaseName: DATABASE_NAME,
+          storeName: STORE_NAME,
+        });
+        const row = rows.find((entry) => entry.kind === "sync" && entry.id === partitionKey);
+        if (!row) return false;
+        try {
+          const parsed = JSON.parse(row.payload) as {
+            items?: Array<{ value?: Record<string, unknown> }>;
+          };
+          return Array.isArray(parsed.items) && matches(parsed.items);
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+}
+
+export async function waitForAgentQueueInReplicaCache(
+  page: Page,
+  agentId: string,
+  expectedText: string,
+): Promise<void> {
+  const partitionKey = formatSyncPartitionKey(AgentQueueCollection, { agentId });
+  await waitForSyncRowInReplicaCache(page, partitionKey, (items) =>
+    items.some((item) => item.value?.text === expectedText),
+  );
+}
+
+export async function waitForLiveHeartbeatInReplicaCache(
+  page: Page,
+  heartbeatId: string,
+): Promise<void> {
+  const partitionKey = formatSyncPartitionKey(LiveHeartbeatCollection, {});
+  await waitForSyncRowInReplicaCache(page, partitionKey, (items) =>
+    items.some((item) => item.value?.id === heartbeatId),
+  );
 }
 
 export async function writeReplicaCache(page: Page, value: ReplicaCacheRecord): Promise<void> {
@@ -185,19 +274,27 @@ export async function writeReplicaCache(page: Page, value: ReplicaCacheRecord): 
   await page.evaluate(
     async ({ databaseName, storeName, nextRows }) => {
       const database = await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(databaseName, 1);
+        const request = indexedDB.open(databaseName);
         request.addEventListener("success", () => resolve(request.result));
         request.addEventListener("error", () => reject(request.error));
       });
-      await new Promise<void>((resolve, reject) => {
-        const transaction = database.transaction(storeName, "readwrite");
-        const store = transaction.objectStore(storeName);
-        store.clear();
-        for (const row of nextRows) store.put(row);
-        transaction.addEventListener("complete", () => resolve());
-        transaction.addEventListener("error", () => reject(transaction.error));
-        transaction.addEventListener("abort", () => reject(transaction.error));
-      });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const transaction = database.transaction(storeName, "readwrite");
+          const store = transaction.objectStore(storeName);
+          store.clear();
+          // The app budgets the cache on each row's recorded UTF-8 payload size.
+          const encoder = new TextEncoder();
+          for (const row of nextRows) {
+            store.put({ ...row, payloadBytes: encoder.encode(row.payload).length });
+          }
+          transaction.addEventListener("complete", () => resolve());
+          transaction.addEventListener("error", () => reject(transaction.error));
+          transaction.addEventListener("abort", () => reject(transaction.error));
+        });
+      } finally {
+        database.close();
+      }
     },
     { databaseName: DATABASE_NAME, storeName: STORE_NAME, nextRows: rows },
   );
