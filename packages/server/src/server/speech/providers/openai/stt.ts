@@ -100,7 +100,7 @@ const OPENAI_STT_SAMPLE_RATE = 16000;
 const OPENAI_STT_AUTO_COMMIT_SECONDS = 600;
 
 export class OpenAISTT implements SpeechToTextProvider {
-  private readonly openaiClient: OpenAI;
+  private readonly openaiClient: () => Promise<OpenAI>;
   private readonly config: STTConfig;
   private readonly resolvedModel: string;
   private readonly logger: pino.Logger;
@@ -301,7 +301,8 @@ export class OpenAISTT implements SpeechToTextProvider {
         }
       }
 
-      const response = await this.openaiClient.audio.transcriptions.create(request);
+      const openai = await this.openaiClient();
+      const response = await openai.audio.transcriptions.create(request);
 
       const duration = Date.now() - startTime;
       const confidenceThreshold = this.config.confidenceThreshold ?? -3.0;

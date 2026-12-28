@@ -28,7 +28,7 @@ export interface LaneResult {
   corrupted: WrongOrder | null;
 }
 
-/** Only the first lane also applies rows in batches, to keep the run short. */
+/** Only the lanes that depend on it also apply rows in batches, to keep the run short. */
 const ONE_BY_ONE: Batching[] = ["one by one"];
 
 /** In each of these the app must end with the daemon's history, whatever the order. */
@@ -59,7 +59,33 @@ export const lanes: Lane[] = [
     name: "rows overtake a page",
     conditions: [{ ...BASE_CONDITIONS, rowsOvertakePages: true }],
     batchings: ONE_BY_ONE,
-    includes: (start) => start.kind === "reload",
+    includes: (start) => start.kind !== "first open",
+  },
+  {
+    name: "a long absence, with pages that cut a turn",
+    conditions: [
+      { ...BASE_CONDITIONS, pageLimit: 1, keepsWholeTurns: false },
+      { ...BASE_CONDITIONS, pageLimit: 2, keepsWholeTurns: false },
+    ],
+    batchings: ["one by one", "batched"],
+    includes: (start) => start.kind !== "first open",
+  },
+  {
+    name: "rows overtake a short page that cuts a turn",
+    conditions: [
+      { ...BASE_CONDITIONS, pageLimit: 2, keepsWholeTurns: false, rowsOvertakePages: true },
+    ],
+    batchings: ONE_BY_ONE,
+    includes: (start) => start.kind === "reconnect",
+  },
+  {
+    name: "an older daemon does not say which row it changes",
+    conditions: [
+      { ...BASE_CONDITIONS, namesLiveRows: false },
+      { ...BASE_CONDITIONS, namesLiveRows: false, pageLimit: 2, keepsWholeTurns: false },
+    ],
+    batchings: ONE_BY_ONE,
+    includes: (start) => start.kind !== "first open",
   },
 ];
 
@@ -83,7 +109,7 @@ export async function explore(
   starts: readonly Start[],
   lane: Lane,
 ): Promise<LaneResult> {
-  const finished = daemon.finishedRows();
+  const finished = daemon.finished();
   const result: LaneResult = { orders: 0, wrong: 0, shortest: null, corrupted: null };
   for await (const outcome of everyOutcome(daemon, starts, lane)) {
     if (lane.counts && !lane.counts(outcome)) continue;

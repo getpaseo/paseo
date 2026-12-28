@@ -97,7 +97,7 @@ describe("buildBrowserKeyboardPolicy", () => {
     core.keybindings.dispatchKeyDown(ctrlKey("F12"), browserContext);
     core.keybindings.dispatchKeyDown(ctrlKey("F11"), browserContext);
 
-    expect(core.ranIds()).toEqual(["paseo/workspace.terminal.new"]);
+    expect(core.ranIds()).toEqual(["paseo.workspace.terminal.new"]);
     core.keybindings.dispose();
   });
 
@@ -447,7 +447,7 @@ describe("Electron guest source through shared resolution", () => {
       meta: true,
       shift: false,
     });
-    expect(core.ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(core.ranIds()).toEqual(["paseo.command-center.toggle"]);
     expect(restored).toEqual(["tab-1"]);
     detach();
     pipeline.dispose();

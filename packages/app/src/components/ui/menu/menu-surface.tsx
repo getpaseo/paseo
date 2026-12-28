@@ -466,7 +466,7 @@ function MenuSheetSurface({
     (content) => (
       <MenuContextProvider value={menu}>
         <MenuSurfaceContext.Provider value={surfaceValue}>
-          <ActionCover name="paseo/menu">{content}</ActionCover>
+          <ActionCover name="paseo.menu">{content}</ActionCover>
         </MenuSurfaceContext.Provider>
       </MenuContextProvider>
     ),

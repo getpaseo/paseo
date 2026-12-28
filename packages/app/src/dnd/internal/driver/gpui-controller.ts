@@ -145,7 +145,10 @@ export function createGpuiPointerController(
     onPointerCancel: (pointerId: number) => {
       if (phase === "pending" && pointerId === pid) reset();
     },
-    dispose: cancel,
+    dispose: (options?: { preserveActive?: boolean }) => {
+      if (options?.preserveActive && phase === "active") return;
+      cancel();
+    },
   };
 }
 

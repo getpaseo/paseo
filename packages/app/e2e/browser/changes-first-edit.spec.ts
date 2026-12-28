@@ -24,7 +24,7 @@ async function expectReadmeChanges(page: Page, additions: number) {
 }
 
 async function openEmptyDiff(page: Page) {
-  await changesTree(page).getByTestId("changes-options-menu").click();
+  await changesTree(page).getByRole("button", { name: "Diff mode" }).click();
   await page.getByTestId("changes-open-tab").click();
   await expect(
     page

@@ -397,6 +397,7 @@ function parseAutoCompactMode(value: string | undefined): AutoCompactMode {
   return "unknown";
 }
 
+// An image sent to a text-only model is persisted in history and rejected, so callers emit a file hint instead.
 function piModelSupportsImageInput(model: PiModel | null | undefined): boolean {
   return model?.input?.includes("image") === true;
 }
@@ -770,6 +771,7 @@ function createPiPaseoExtensionFile({
 	    }
 	  }
 
+	  // Never pass --append-system-prompt: it replaces Pi's APPEND_SYSTEM.md discovery.
 	  ${
       systemPrompt
         ? `// Returning \`systemPrompt\` makes Pi replace the whole prompt for the run and drop the
@@ -1819,7 +1821,7 @@ export class PiRpcAgentSession implements AgentSession {
 
   tryHandleOutOfBand(
     prompt: AgentPromptInput,
-  ): { run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void> } | null {
+  ): ReturnType<NonNullable<AgentSession["tryHandleOutOfBand"]>> {
     if (typeof prompt !== "string") {
       return null;
     }
@@ -1830,6 +1832,7 @@ export class PiRpcAgentSession implements AgentSession {
     const commandName = parsed.commandName.toLowerCase();
     if (commandName === "compact") {
       return {
+        settlesOnReturn: true,
         run: async ({ emit }) => {
           await this.executeCompactCommand(parsed.args, emit);
         },

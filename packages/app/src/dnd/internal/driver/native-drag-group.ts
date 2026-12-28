@@ -432,8 +432,11 @@ export function createNativeDragGroupController(
         cancelRow(rowToken);
       }
     },
-    unregisterRow: (rowToken: number) => {
+    unregisterRow: (rowToken: number, options?: { preserveActive?: boolean }) => {
       rows.delete(rowToken);
+      if (options?.preserveActive && phase.status === "active" && phase.rowToken === rowToken) {
+        return;
+      }
       cancelRow(rowToken);
     },
     setDisabled: (disabled: boolean) => {

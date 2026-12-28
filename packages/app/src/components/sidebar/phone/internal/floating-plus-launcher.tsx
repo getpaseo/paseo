@@ -20,7 +20,7 @@ import Animated, {
   type AnimatedStyle,
   type SharedValue,
 } from "react-native-reanimated";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { scheduleOnRN } from "react-native-worklets";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
 import {
@@ -28,7 +28,7 @@ import {
   FLOATING_GAP,
   FLOATING_RAIL,
 } from "@/components/ui/floating-control";
-import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
 import { PillSurface } from "@/components/ui/pill-surface";
 import { isWeb } from "@/constants/platform";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
@@ -37,7 +37,6 @@ import { useMobilePanelGestureRefs } from "@/mobile-panels/provider";
 import { useContentArea, useLeadingRegionLayout } from "@/shell-layout/provider";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
-import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
@@ -65,12 +64,6 @@ const CLOSE_TIMING = {
 } as const;
 const ACTIVE_HIGHLIGHT_TIMING = { duration: ACTIVE_HIGHLIGHT_MS } as const;
 const ACTIVATE_ACCESSIBILITY_ACTIONS = [{ name: "activate" }] as const;
-
-const ThemedPlus = withUnistyles(builtinSidebarNavIcon("new-workspace"));
-
-const accentForegroundColorMapping = (theme: Theme) => ({
-  color: theme.colors.accentForeground,
-});
 
 function triggerOpenHaptic(): void {
   if (supportsTouchHaptics) {
@@ -120,7 +113,6 @@ export function FloatingPlusLauncher({
   const contentArea = useContentArea();
   const { width: leadingWidth } = useLeadingRegionLayout();
   const panelGestures = useMobilePanelGestureRefs();
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
   const plusButtonRef = useRef<View | null>(null);
   const [measuredButtonRect, setMeasuredButtonRect] = useState<FloatingButtonWindowRect | null>(
     null,
@@ -428,7 +420,7 @@ export function FloatingPlusLauncher({
           testID="sidebar-global-new-workspace"
         >
           <Animated.View style={plusGlyphStyle}>
-            <ThemedPlus size={glyphSize} uniProps={accentForegroundColorMapping} />
+            <Icon name={builtinSidebarNavIcon("new-workspace")} size="lg" tone="accentForeground" />
           </Animated.View>
         </View>
       </GestureDetector>

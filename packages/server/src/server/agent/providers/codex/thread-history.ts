@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { CodexAppServerResponseTooLargeError } from "./app-server-transport.js";
+import { normalizeCodexThreadItemType } from "./thread-item-type.js";
 
 // Codex clamps history pages to 100 rows.
 const PAGE_SIZE = 100;
@@ -11,6 +12,11 @@ export interface CodexThreadHistoryClient {
 
 export type CodexThreadHistoryMode = "legacy" | "paginated";
 export type CodexHistoryStatus = "running" | "completed" | "failed" | "canceled";
+
+interface TurnStatuses {
+  latest: CodexHistoryStatus | null;
+  previous: CodexHistoryStatus | null;
+}
 
 export interface CodexHistoryRow {
   item: unknown;
@@ -23,6 +29,8 @@ export interface CodexHistoryRow {
    * last item is in flight while the turn is; an earlier item is done once a later one exists.
    */
   inFlight: boolean;
+  /** Only a terminal turn status proves completion. Paginated item timestamps do not. */
+  verifyLatestTurn?: (previousId?: string) => Promise<TurnStatuses | null>;
 }
 
 interface CodexThreadHistoryRead {
@@ -88,7 +96,8 @@ const CodexItemsPageSchema = z
   .passthrough();
 
 const CodexLatestTurnPageSchema = z.object({
-  data: z.array(z.object({ status: z.unknown().optional() })),
+  threadId: z.string().optional(),
+  data: z.array(z.object({ id: z.string().optional(), status: z.unknown().optional() })),
 });
 
 /** Codex builds before 0.143 report no history mode; their threads are legacy. */
@@ -139,15 +148,19 @@ function readHistoryStatus(
 export async function readCodexThreadHistory(
   client: CodexThreadHistoryClient,
   threadId: string,
-  options?: { readLatestTurn?: boolean },
+  options?: { readLatestTurn?: boolean; verifyReply?: boolean },
 ): Promise<CodexThreadHistoryRead> {
   const metadata = await readThreadMetadata(client, threadId);
   if (metadata.historyMode === "paginated") {
     const active = readHistoryStatus(metadata.status);
+    const canProbe = !active && (metadata.id === undefined || metadata.id === threadId);
     return {
-      rows: readPaginatedHistory(client, threadId),
+      rows: readPaginatedHistory(client, threadId, canProbe, options?.verifyReply),
       status:
-        active ?? (options?.readLatestTurn ? await readLatestTurnStatus(client, threadId) : null),
+        active ??
+        (options?.readLatestTurn
+          ? ((await readLatestTurnStatus(client, threadId))?.latest ?? null)
+          : null),
     };
   }
   const response = await requestHistory(
@@ -160,25 +173,36 @@ export async function readCodexThreadHistory(
       `then unarchive the agent.`,
   );
   const { thread } = CodexLegacyThreadReadSchema.parse(response);
+  const status = readHistoryStatus(thread.status, thread.turns.at(-1)?.status);
   return {
-    rows: readLegacyRows(thread.turns),
-    status: readHistoryStatus(thread.status, thread.turns.at(-1)?.status),
+    rows: readLegacyRows(thread.turns, status, thread.id === undefined || thread.id === threadId),
+    status,
   };
 }
 
 async function readLatestTurnStatus(
   client: CodexThreadHistoryClient,
   threadId: string,
-): Promise<CodexHistoryStatus | null> {
+  expectedTurnId?: string,
+  previousId?: string,
+): Promise<TurnStatuses | null> {
   try {
     const response = await client.request("thread/turns/list", {
       threadId,
-      limit: 1,
+      limit: previousId ? 2 : 1,
       sortDirection: "desc",
       itemsView: "notLoaded",
     });
     const page = CodexLatestTurnPageSchema.parse(response);
-    return readHistoryStatus(undefined, page.data[0]?.status);
+    if (page.threadId !== undefined && page.threadId !== threadId) return null;
+    if (expectedTurnId !== undefined && page.data[0]?.id !== expectedTurnId) return null;
+    return {
+      latest: readHistoryStatus(undefined, page.data[0]?.status),
+      previous:
+        previousId && page.data[1]?.id === previousId
+          ? readHistoryStatus(undefined, page.data[1].status)
+          : null,
+    };
   } catch {
     // Older Codex builds and stores can reject this optional probe. The
     // recorded parent outcome and the child's timeline still load normally.
@@ -188,6 +212,8 @@ async function readLatestTurnStatus(
 
 function* readLegacyRows(
   turns: z.infer<typeof CodexLegacyTurnSchema>[],
+  status: CodexHistoryStatus | null,
+  sameThread: boolean,
 ): Generator<CodexHistoryRow> {
   for (const turn of turns) {
     for (const [index, item] of turn.items.entries()) {
@@ -197,6 +223,16 @@ function* readLegacyRows(
         startedAt: turn.startedAt,
         completedAt: turn.completedAt,
         inFlight: turn.completedAt == null && index === turn.items.length - 1,
+        verifyLatestTurn:
+          turn === turns.at(-1) && index === turn.items.length - 1
+            ? async (previousId) => ({
+                latest: sameThread ? status : null,
+                previous:
+                  sameThread && previousId && turns.at(-2)?.id === previousId
+                    ? readHistoryStatus(undefined, turns.at(-2)?.status)
+                    : null,
+              })
+            : undefined,
       };
     }
   }
@@ -205,7 +241,64 @@ function* readLegacyRows(
 async function* readPaginatedHistory(
   client: CodexThreadHistoryClient,
   threadId: string,
+  canProbe: boolean,
+  verifyReply?: boolean,
 ): AsyncGenerator<CodexHistoryRow> {
+  // A cursor may lead to only empty pages. Hold just the last row of a page
+  // until we know whether another item follows it.
+  let pending: CodexHistoryRow | undefined;
+  // A later status read cannot certify text read from an unfinished item on an earlier page.
+  let unfinishedReplyTurn: string | undefined;
+  try {
+    for await (const page of readPaginatedPages(client, threadId)) {
+      if (page.threadId !== undefined && page.threadId !== threadId) canProbe = false;
+      if (pending && page.data.length) {
+        yield pending;
+        pending = undefined;
+      }
+      for (const row of page.data) {
+        const entry: CodexHistoryRow = {
+          item: row.item,
+          turnId: row.turnId,
+          startedAt: row.startedAtMs,
+          completedAt: row.completedAtMs,
+          inFlight: row.completedAtMs == null,
+        };
+        if (verifyReply && entry.inFlight && isAgentMessage(row.item))
+          unfinishedReplyTurn = row.turnId;
+        if (verifyReply && row === page.data.at(-1)) pending = entry;
+        else yield entry;
+      }
+    }
+  } catch (error) {
+    // An oversized page still leaves a readable prefix, without proof of its end.
+    if (pending) yield pending;
+    throw error;
+  }
+  if (pending) {
+    const { turnId } = pending;
+    // An unverified adjacent reply must keep a gap retryable without a status RPC.
+    pending.verifyLatestTurn =
+      !canProbe || pending.inFlight
+        ? async () => null
+        : async (previousId) =>
+            previousId && previousId === unfinishedReplyTurn
+              ? null
+              : readLatestTurnStatus(client, threadId, turnId, previousId);
+    yield pending;
+  }
+}
+
+function isAgentMessage(item: unknown): boolean {
+  return (
+    typeof item === "object" &&
+    item !== null &&
+    "type" in item &&
+    normalizeCodexThreadItemType(item.type) === "agentMessage"
+  );
+}
+
+async function* readPaginatedPages(client: CodexThreadHistoryClient, threadId: string) {
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
   let limit = PAGE_SIZE;
@@ -230,15 +323,7 @@ async function* readPaginatedHistory(
       );
     }
     const page = CodexItemsPageSchema.parse(response);
-    for (const row of page.data) {
-      yield {
-        item: row.item,
-        turnId: row.turnId,
-        startedAt: row.startedAtMs,
-        completedAt: row.completedAtMs,
-        inFlight: row.completedAtMs == null,
-      };
-    }
+    yield page;
     if (page.nextCursor == null) return;
     // Codex's own client guards against a cursor that does not advance.
     if (seenCursors.has(page.nextCursor)) {

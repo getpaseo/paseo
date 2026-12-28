@@ -1,11 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import {
-  unstable_cancelCallback as cancelTask,
-  unstable_ImmediatePriority as ImmediatePriority,
-  unstable_scheduleCallback as scheduleTask,
-} from "scheduler";
+import { schedulePostCommitTask } from "@/agent-stream/post-commit-task";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { isWeb } from "@/constants/platform";
 import {
@@ -22,6 +18,7 @@ import {
   renderWorkspaceRouteGate,
   resolveWorkspaceLoadingSwitchContent,
 } from "@/screens/workspace/workspace-route-state-views";
+import { watchdog } from "@/watchdog";
 import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceGateState } from "./use-workspace-gate";
 
@@ -109,23 +106,23 @@ function SwitchLaidOutProbe({
     [isRouteFocused],
   );
   useLayoutEffect(() => {
-    if (isRouteFocused) destination?.measure?.("committed");
     if (!destination || !isRouteFocused) return;
+    watchdog?.workspaceSwitch.committed(destination.id);
     if (hasLaidOutRef.current) {
       destination.laidOut();
       return;
     }
     // The commit has already computed the layout, but the layout event that says so is delivered by
-    // a UI frame, behind the effects of this commit and behind its mount. Report the size from the
-    // first task after this one: the views are on their way to the UI thread by then, so the cover
-    // cannot lift ahead of them.
+    // a UI frame, behind the effects of this commit and behind its mount. Report the size in a
+    // microtask after commitRoot finishes: the Fabric mount transaction is already on its way to
+    // the UI thread, and running ahead of macrotasks keeps passive effects and inbound WebSocket
+    // updates from delaying native cover uncover past CF's didMountItems().
     const { width, height } = probeRef.current!.getBoundingClientRect();
     if (width <= 0 && height <= 0) return;
-    const task = scheduleTask(ImmediatePriority, () => {
+    return schedulePostCommitTask(() => {
       hasLaidOutRef.current = true;
       destination.laidOut();
     });
-    return () => cancelTask(task);
   }, [destination, isRouteFocused]);
   return (
     <View

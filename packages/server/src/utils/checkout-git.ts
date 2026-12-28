@@ -83,7 +83,15 @@ import {
   readGitStatusPorcelainV2,
   readGitWorktreeDirtyState,
 } from "./git-status-v2.js";
-import { runGitCommand, runGitWithLiteralPaths, type RunGitCommand } from "./run-git-command.js";
+import {
+  GitCommandError,
+  runGitCommand,
+  runGitWithLiteralPaths,
+  type RunGitCommand,
+} from "./run-git-command.js";
+import { formatGitOutput, joinGitOutput } from "./git-command-output.js";
+import { isGitVersionAtLeast, readGitVersion } from "./git-version.js";
+import { runGitRepositoryOperation } from "./git-repository-queue.js";
 import { readGitFileContents, readGitFileContentAtRef } from "./git-file-contents.js";
 import {
   isPaseoOwnedWorktreeCwd,
@@ -113,6 +121,8 @@ const READ_ONLY_GIT_ENV = {
  */
 export type GitMutationRefreshReason =
   | "commit-changes"
+  | "fetch"
+  | "sync"
   | "pull"
   | "push"
   | "merge-to-base"
@@ -130,6 +140,9 @@ export type GitMutationRefreshReason =
   | "create-worktree";
 
 const DISCARD_CHANGES_TIMEOUT_MS = 120_000;
+// How long an operation someone started may take. That can be minutes: a slow remote, a commit
+// hook, or a person approving a credential prompt. The client waits just as long.
+const USER_OPERATION_TIMEOUT_MS = 300_000;
 const DEFAULT_PULL_REQUEST_STATUS_CACHE_TTL_MS = 30_000;
 const PULL_REQUEST_STATUS_CACHE_MAX = 1_000;
 const DEFAULT_SHORTSTAT_CACHE_TTL_MS = 15_000;
@@ -610,7 +623,13 @@ export interface CheckoutResolvedBranchInput {
   context?: CheckoutContext;
 }
 
-export async function checkoutResolvedBranch(
+export function checkoutResolvedBranch(
+  input: CheckoutResolvedBranchInput,
+): Promise<CheckoutExistingBranchResult> {
+  return runGitRepositoryOperation(input.cwd, () => checkoutResolvedBranchUnqueued(input));
+}
+
+async function checkoutResolvedBranchUnqueued(
   input: CheckoutResolvedBranchInput,
 ): Promise<CheckoutExistingBranchResult> {
   const { cwd, resolution, context } = input;
@@ -923,13 +942,32 @@ export class NotGitRepoError extends Error {
   }
 }
 
-export class MergeConflictError extends Error {
+interface MergeConflictErrorOptions {
+  baseRef: string;
+  currentBranch: string;
+  conflictFiles: string[];
+  cause?: unknown;
+}
+
+/** Conflicts stopped an operation. The message says which one and is written for the user. */
+export class CheckoutConflictError extends Error {
+  override name = "CheckoutConflictError";
+}
+
+/** A fetch someone asked for did not reach every remote it needed. */
+export class RemoteFetchError extends Error {
+  override readonly name = "RemoteFetchError";
+}
+
+export class MergeConflictError extends CheckoutConflictError {
   readonly baseRef: string;
   readonly currentBranch: string;
   readonly conflictFiles: string[];
 
-  constructor(options: { baseRef: string; currentBranch: string; conflictFiles: string[] }) {
-    super(`Merge conflict while merging ${options.currentBranch} into ${options.baseRef}`);
+  constructor(options: MergeConflictErrorOptions) {
+    super(`Merge conflict while merging ${options.currentBranch} into ${options.baseRef}`, {
+      cause: options.cause,
+    });
     this.name = "MergeConflictError";
     this.baseRef = options.baseRef;
     this.currentBranch = options.currentBranch;
@@ -937,14 +975,15 @@ export class MergeConflictError extends Error {
   }
 }
 
-export class MergeFromBaseConflictError extends Error {
+export class MergeFromBaseConflictError extends CheckoutConflictError {
   readonly baseRef: string;
   readonly currentBranch: string;
   readonly conflictFiles: string[];
 
-  constructor(options: { baseRef: string; currentBranch: string; conflictFiles: string[] }) {
+  constructor(options: MergeConflictErrorOptions) {
     super(
       `Merge conflict while merging ${options.baseRef} into ${options.currentBranch}. Please merge manually.`,
+      { cause: options.cause },
     );
     this.name = "MergeFromBaseConflictError";
     this.baseRef = options.baseRef;
@@ -968,6 +1007,8 @@ export interface CheckoutStatusGitNonPaseo {
   mainRepoRoot: string | null;
   currentBranch: string | null;
   isDirty: boolean;
+  // Absent when the working tree was not read.
+  conflictedCount?: number;
   baseRef: string | null;
   baseRefExact?: string | null;
   comparisonBaseRef?: string | null;
@@ -1002,6 +1043,8 @@ export interface CheckoutStatusGitPaseo {
   mainRepoRoot: string;
   currentBranch: string | null;
   isDirty: boolean;
+  // Absent when the working tree was not read.
+  conflictedCount?: number;
   baseRef: string;
   baseRefExact?: string | null;
   comparisonBaseRef?: string | null;
@@ -1107,6 +1150,8 @@ export type CheckoutSnapshotFacts =
       metadataStatStamp?: string;
       branchRemoteName: string | null;
       branchMergeRef: string | null;
+      /** Configured remotes this checkout reads from: its upstream's and its base's. */
+      fetchRemotes: readonly string[];
       upstreamStatus: UpstreamStatus;
       // Where Push sends the current branch. Null when Push has nowhere to send it.
       pushTarget: PushTarget | null;
@@ -1115,6 +1160,35 @@ export type CheckoutSnapshotFacts =
 
 function isNotGitRepositoryError(error: unknown): boolean {
   return error instanceof Error && /not a git repository/i.test(error.message);
+}
+
+/** The time left for one operation someone is waiting on, shared by all of its Git commands. */
+interface UserOperationDeadline {
+  /** Limits for the operation's next command. Throws once nobody is waiting for it any more. */
+  nextCommand(): { timeout: number; maxStderrBytes: number };
+}
+
+function startUserOperationDeadline(): UserOperationDeadline {
+  const endsAt = performance.now() + USER_OPERATION_TIMEOUT_MS;
+  return {
+    nextCommand() {
+      const timeout = Math.ceil(endsAt - performance.now());
+      if (timeout <= 0) {
+        throw new Error("Stopped before finishing, because Git took longer than 5 minutes.");
+      }
+      // stderr is shown to the user, so more of it is kept than usual.
+      return { timeout, maxStderrBytes: 256 * 1024 };
+    },
+  };
+}
+
+/** Takes a turn in the repository's queue. Waiting for that turn counts towards the deadline. */
+function runUserOperation<T>(
+  cwd: string,
+  operation: (deadline: UserOperationDeadline) => Promise<T>,
+): Promise<T> {
+  const deadline = startUserOperationDeadline();
+  return runGitRepositoryOperation(cwd, () => operation(deadline));
 }
 
 function getRunGitCommand(context?: CheckoutContext): RunGitCommand {
@@ -1458,7 +1532,15 @@ export async function localBranchExists(cwd: string, branchName: string): Promis
   return doesGitRefExist(cwd, `refs/heads/${branchName}`);
 }
 
-export async function renameCurrentBranch(
+export function renameCurrentBranch(
+  cwd: string,
+  newName: string,
+  context?: CheckoutContext,
+): Promise<{ previousBranch: string | null; currentBranch: string | null }> {
+  return runGitRepositoryOperation(cwd, () => renameCurrentBranchUnqueued(cwd, newName, context));
+}
+
+async function renameCurrentBranchUnqueued(
   cwd: string,
   newName: string,
   context?: CheckoutContext,
@@ -1832,46 +1914,18 @@ export async function resolveAbsoluteGitDir(
   }
 }
 
-async function abortGitPullConflictState(cwd: string, context?: CheckoutContext): Promise<void> {
-  const gitDir = await resolveAbsoluteGitDir(cwd, context);
-  if (!gitDir) {
-    return;
-  }
-  const runGit = getRunGitCommand(context);
-
-  const mergeHeadPath = resolve(gitDir, "MERGE_HEAD");
-  const rebaseMergePath = resolve(gitDir, "rebase-merge");
-  const rebaseApplyPath = resolve(gitDir, "rebase-apply");
-
-  if (
-    await access(mergeHeadPath).then(
-      () => true,
-      () => false,
-    )
-  ) {
+async function readPullOperation(gitDir: string): Promise<"merge" | "rebase" | "git am" | null> {
+  // Replaying a merge during a rebase can leave both markers. Abort the enclosing rebase.
+  for (const marker of ["rebase-merge", "rebase-apply/applying", "rebase-apply", "MERGE_HEAD"]) {
     try {
-      await runGit(["merge", "--abort"], { cwd, timeout: 120_000 });
-    } catch {
-      // ignore
+      await access(resolve(gitDir, marker));
+      if (marker === "rebase-apply/applying") return "git am";
+      return marker === "MERGE_HEAD" ? "merge" : "rebase";
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
     }
   }
-
-  if (
-    (await access(rebaseMergePath).then(
-      () => true,
-      () => false,
-    )) ||
-    (await access(rebaseApplyPath).then(
-      () => true,
-      () => false,
-    ))
-  ) {
-    try {
-      await runGit(["rebase", "--abort"], { cwd, timeout: 120_000 });
-    } catch {
-      // ignore
-    }
-  }
+  return null;
 }
 
 // Tags and commits stand for no branch. Legacy metadata and callers name a branch bare.
@@ -2190,6 +2244,16 @@ async function getAheadBehindForComparisonRef(
 // The name git stores a branch's settings and ref under. getCurrentBranch returns git's short
 // spelling of the branch, which gains a "heads/" prefix when another ref, such as a tag, shares
 // the name. That spelling is right for a revision or a refspec and wrong for these lookups.
+async function readAttachedBranch(cwd: string, context?: CheckoutContext): Promise<string | null> {
+  const { stdout } = await getRunGitCommand(context)(["symbolic-ref", "--quiet", "HEAD"], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+    acceptExitCodes: [0, 1],
+  });
+  const ref = stdout.trim();
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
+}
+
 async function readStoredBranchName(
   cwd: string,
   currentBranch: string,
@@ -2200,14 +2264,7 @@ async function readStoredBranchName(
     return currentBranch;
   }
   try {
-    const { stdout } = await getRunGitCommand(context)(["symbolic-ref", "--quiet", "HEAD"], {
-      cwd,
-      envOverlay: READ_ONLY_GIT_ENV,
-    });
-    const headRef = stdout.trim();
-    return headRef.startsWith(branchRefPrefix)
-      ? headRef.slice(branchRefPrefix.length)
-      : currentBranch;
+    return (await readAttachedBranch(cwd, context)) ?? currentBranch;
   } catch {
     return currentBranch;
   }
@@ -2712,6 +2769,7 @@ export async function getCheckoutSnapshotFacts(
 }
 
 interface CollectedBranchHead {
+  attachedBranch: string | null;
   currentBranch: string | null;
   headSha: string | null;
   worktreeStatus: GitWorktreeDirtyState | null;
@@ -2729,20 +2787,23 @@ async function resolveCollectedBranchHead(input: {
     const worktreeStatus: GitWorktreeDirtyState = {
       isDirty: statusV2.isDirty,
       hasUntracked: statusV2.hasUntracked,
+      conflictedCount: statusV2.conflictedCount,
       headOid: statusV2.headOid,
     };
     if (statusV2.isUnborn) {
-      return { currentBranch: null, headSha: null, worktreeStatus };
+      return { attachedBranch: null, currentBranch: null, headSha: null, worktreeStatus };
     }
     if (statusV2.isDetached) {
       const rebaseBranch = await getRebaseHeadBranch(cwd, configContext, absoluteGitDir);
       return {
+        attachedBranch: null,
         currentBranch: rebaseBranch,
         headSha: statusV2.headOid,
         worktreeStatus,
       };
     }
     return {
+      attachedBranch: statusV2.branchHead,
       currentBranch: statusV2.branchHead,
       headSha: statusV2.headOid,
       worktreeStatus,
@@ -2750,16 +2811,16 @@ async function resolveCollectedBranchHead(input: {
   }
   if (headOnlyState) {
     return {
+      attachedBranch: headOnlyState.isDetached ? null : headOnlyState.branchName,
       currentBranch: headOnlyState.branchName,
       headSha: headOnlyState.headOid,
       worktreeStatus: null,
     };
   }
-  const fallbackBranch = await getCurrentBranch(cwd, configContext, absoluteGitDir);
+  const attachedBranch = await readAttachedBranch(cwd, configContext).catch(() => null);
   return {
-    currentBranch: fallbackBranch
-      ? await readStoredBranchName(cwd, fallbackBranch, configContext)
-      : null,
+    attachedBranch,
+    currentBranch: attachedBranch ?? (await getCurrentBranch(cwd, configContext, absoluteGitDir)),
     headSha: null,
     worktreeStatus: null,
   };
@@ -2850,6 +2911,21 @@ async function readCheckoutRefs(input: {
     refsSnapshot: undefined,
     remotes: hasLegacyRemotes ? undefined : configSnapshot.getRemotes(),
   };
+}
+
+function resolveFetchRemotes(input: {
+  branchRemoteName: string | null;
+  branchMergeRef: string | null;
+  configuredRemotes: readonly string[];
+  baseRemotes: readonly string[];
+}): string[] {
+  const { branchRemoteName, branchMergeRef, configuredRemotes, baseRemotes } = input;
+  const remotes = new Set(baseRemotes);
+  // A local-branch upstream is "." and a URL upstream has no tracking refs; neither is configured.
+  if (branchRemoteName && branchMergeRef && configuredRemotes.includes(branchRemoteName)) {
+    remotes.add(branchRemoteName);
+  }
+  return [...remotes];
 }
 
 async function collectCheckoutSnapshotFacts(
@@ -2943,6 +3019,7 @@ async function collectCheckoutSnapshotFacts(
   }
 
   const { defaultBaseRef, baseRef: resolvedBaseRef, baseRefBranch } = baseResolution;
+  const { configuredRemotes, baseRemotes } = baseResolution;
 
   let comparisonBaseRef = baseResolution.comparisonBaseRef;
   let comparisonBaseOid = baseResolution.comparisonBaseOid;
@@ -2972,10 +3049,12 @@ async function collectCheckoutSnapshotFacts(
     paseoWorktree,
   };
 
-  const pushTargetPromise = storedBranchName
+  // During a rebase the branch name is useful for display, but HEAD is temporary.
+  const { attachedBranch } = collectedHead;
+  const pushTargetPromise = attachedBranch
     ? resolvePushTarget({
         cwd,
-        storedBranchName,
+        storedBranchName: attachedBranch,
         paseoWorktree,
         context: configContext,
       })
@@ -3033,6 +3112,12 @@ async function collectCheckoutSnapshotFacts(
     metadataStatStamp,
     branchRemoteName,
     branchMergeRef,
+    fetchRemotes: resolveFetchRemotes({
+      branchRemoteName,
+      branchMergeRef,
+      configuredRemotes,
+      baseRemotes,
+    }),
     upstreamStatus,
     pushTarget: pushTargetOrNull(await pushTargetPromise),
     pullRequestLookupTarget,
@@ -3305,6 +3390,7 @@ export async function getCheckoutStatus(
   const remoteUrl = facts.remoteUrl;
   const paseoWorktree = facts.paseoWorktree;
   const isDirty = await resolveCheckoutStatusDirty(cwd, facts, context);
+  const conflictedCount = facts.worktreeStatus?.conflictedCount;
   const hasRemote = remoteUrl !== null;
   const baseRef = facts.resolvedBaseRef;
   const mainRepoRoot = facts.mainRepoRoot;
@@ -3343,6 +3429,7 @@ export async function getCheckoutStatus(
       worktreeRelativeCwd,
       currentBranch,
       isDirty,
+      conflictedCount,
       baseRef: displayBaseRef ?? baseRef,
       baseRefExact: baseRef,
       comparisonBaseRef,
@@ -3364,6 +3451,7 @@ export async function getCheckoutStatus(
     worktreeRelativeCwd,
     currentBranch,
     isDirty,
+    conflictedCount,
     baseRef: displayBaseRef,
     baseRefExact: baseRef,
     comparisonBaseRef,
@@ -4317,6 +4405,7 @@ export async function getCheckoutRefDerivedState(
 
 export interface CheckoutWorktreeState {
   isDirty: boolean;
+  conflictedCount: number;
   diffStat: CheckoutShortstat | null;
 }
 
@@ -4350,7 +4439,7 @@ export async function getCheckoutWorktreeState(
       }),
     }),
   ]);
-  return { isDirty: status.isDirty, diffStat };
+  return { isDirty: status.isDirty, conflictedCount: status.conflictedCount, diffStat };
 }
 
 export function getCachedCheckoutShortstat(cwd: string): CheckoutShortstat | null | undefined {
@@ -4962,19 +5051,81 @@ async function readCheckoutDiff(
   return { diff: diffText };
 }
 
-export async function commitChanges(
+/** What Git printed while doing what the user asked, without ANSI escapes. */
+export interface GitOperationResult {
+  output?: string;
+}
+
+export function commitChanges(
   cwd: string,
   options: { message: string; addAll?: boolean },
   context?: CheckoutContext,
-): Promise<void> {
+): Promise<GitOperationResult> {
+  return runUserOperation(cwd, (deadline) =>
+    commitChangesUnqueued(cwd, options, deadline, context),
+  );
+}
+
+async function commitChangesUnqueued(
+  cwd: string,
+  options: { message: string; addAll?: boolean },
+  deadline: UserOperationDeadline,
+  context?: CheckoutContext,
+): Promise<GitOperationResult> {
   await requireGitRepo(cwd, context);
   const runGit = getRunGitCommand(context);
-  if (options.addAll ?? true) {
-    await runGit(["add", "-A"], { cwd, timeout: 120_000 });
+  // Staging a conflicted file marks it resolved, conflict markers included.
+  if (await hasUnresolvedConflicts(cwd, context)) {
+    throw new CheckoutConflictError("Resolve merge conflicts before committing.");
   }
-  await runGit(["commit", "-m", options.message], {
+  if (options.addAll ?? true) {
+    await runGit(["add", "-A"], { cwd, ...deadline.nextCommand() });
+  }
+  const committed = await runGit(["commit", "-m", options.message], {
     cwd,
-    timeout: 120_000,
+    ...deadline.nextCommand(),
+  });
+  return { output: formatGitOutput(committed) };
+}
+
+async function hasUnresolvedConflicts(cwd: string, context?: CheckoutContext): Promise<boolean> {
+  // The whole checkout counts, wherever `cwd` is in it and whatever diff.relative says.
+  const { exitCode } = await getRunGitCommand(context)(
+    ["diff", "--cached", "--quiet", "--no-relative", "--diff-filter=U", "--"],
+    { cwd, envOverlay: READ_ONLY_GIT_ENV, acceptExitCodes: [0, 1] },
+  );
+  return exitCode === 1;
+}
+
+export function createAndSwitchBranch(
+  cwd: string,
+  options: { newBranchName: string; baseBranch: string },
+  context?: CheckoutContext,
+): Promise<void> {
+  // --no-track: a branch we create is not a continuation of its base, so it gets no
+  // upstream. Without it git hands the new branch `origin/<base>` whenever the base is a
+  // remote-tracking ref or branch.autoSetupMerge asks for inheritance, and every later
+  // push then reads that upstream and lands the work on the default branch. The worktree
+  // path makes the same promise with `git worktree add -b <branch> --no-track <base>`.
+  const args = ["checkout", "-b", options.newBranchName, "--no-track", options.baseBranch];
+  return runGitRepositoryOperation(cwd, async () => {
+    await getRunGitCommand(context)(args, { cwd, timeout: 120_000 });
+  });
+}
+
+export function pushStash(cwd: string, message: string, context?: CheckoutContext): Promise<void> {
+  const args = ["stash", "push", "--include-untracked", "-m", message];
+  return runGitRepositoryOperation(cwd, async () => {
+    await getRunGitCommand(context)(args, { cwd, timeout: 120_000 });
+  });
+}
+
+export function popStash(cwd: string, index: number, context?: CheckoutContext): Promise<void> {
+  return runGitRepositoryOperation(cwd, async () => {
+    await getRunGitCommand(context)(["stash", "pop", `stash@{${index}}`], {
+      cwd,
+      timeout: 120_000,
+    });
   });
 }
 
@@ -5029,7 +5180,15 @@ async function checkDiscardDeletions(
   }
 }
 
-export async function discardChanges(
+export function discardChanges(
+  cwd: string,
+  pathspecs: string[],
+  context?: CheckoutContext,
+): Promise<void> {
+  return runGitRepositoryOperation(cwd, () => discardChangesUnqueued(cwd, pathspecs, context));
+}
+
+async function discardChangesUnqueued(
   cwd: string,
   pathspecs: string[],
   context?: CheckoutContext,
@@ -5159,6 +5318,7 @@ async function detectAndThrowMergeToBaseConflict(
         baseRef,
         currentBranch,
         conflictFiles: conflicts.length > 0 ? conflicts : [],
+        cause: error,
       });
     }
   } catch (innerError) {
@@ -5169,9 +5329,18 @@ async function detectAndThrowMergeToBaseConflict(
   }
 }
 
-export async function mergeToBase(
+export function mergeToBase(
   cwd: string,
   options: MergeToBaseOptions = {},
+  context?: CheckoutContext,
+): Promise<string> {
+  return runUserOperation(cwd, (deadline) => mergeToBaseUnqueued(cwd, options, deadline, context));
+}
+
+async function mergeToBaseUnqueued(
+  cwd: string,
+  options: MergeToBaseOptions,
+  deadline: UserOperationDeadline,
   context?: CheckoutContext,
 ): Promise<string> {
   await requireGitRepo(cwd);
@@ -5203,21 +5372,21 @@ export async function mergeToBase(
   try {
     await runGitCommand(["checkout", normalizedBaseRef], {
       cwd: operationCwd,
-      timeout: 120_000,
+      ...deadline.nextCommand(),
     });
     if (mode === "squash") {
       await runGitCommand(["merge", "--squash", sourceRef], {
         cwd: operationCwd,
-        timeout: 120_000,
+        ...deadline.nextCommand(),
       });
       const message =
         options.commitMessage ?? `Squash merge ${currentBranch} into ${normalizedBaseRef}`;
       await runGitCommand(["commit", "-m", message], {
         cwd: operationCwd,
-        timeout: 120_000,
+        ...deadline.nextCommand(),
       });
     } else {
-      await runGitCommand(["merge", sourceRef], { cwd: operationCwd, timeout: 120_000 });
+      await runGitCommand(["merge", sourceRef], { cwd: operationCwd, ...deadline.nextCommand() });
     }
   } catch (error) {
     await detectAndThrowMergeToBaseConflict({
@@ -5242,9 +5411,20 @@ export async function mergeToBase(
   return operationCwd;
 }
 
-export async function mergeFromBase(
+export function mergeFromBase(
   cwd: string,
   options: MergeFromBaseOptions = {},
+  context?: CheckoutContext,
+): Promise<void> {
+  return runUserOperation(cwd, (deadline) =>
+    mergeFromBaseUnqueued(cwd, options, deadline, context),
+  );
+}
+
+async function mergeFromBaseUnqueued(
+  cwd: string,
+  options: MergeFromBaseOptions,
+  deadline: UserOperationDeadline,
   context?: CheckoutContext,
 ): Promise<void> {
   await requireGitRepo(cwd);
@@ -5280,7 +5460,7 @@ export async function mergeFromBase(
   }
 
   try {
-    await runGitCommand(["merge", bestBaseRef.ref], { cwd, timeout: 120_000 });
+    await runGitCommand(["merge", bestBaseRef.ref], { cwd, ...deadline.nextCommand() });
   } catch (error) {
     await detectAndThrowMergeFromBaseConflict({
       cwd,
@@ -5343,6 +5523,7 @@ async function detectAndThrowMergeFromBaseConflict(
         baseRef,
         currentBranch,
         conflictFiles: conflicts.length > 0 ? conflicts : [],
+        cause: error,
       });
     }
   } catch (innerError) {
@@ -5353,23 +5534,63 @@ async function detectAndThrowMergeFromBaseConflict(
   }
 }
 
-export async function pullCurrentBranch(
+export interface PullOptions {
+  /** Rebase local commits onto the upstream. Otherwise Git's own pull configuration decides. */
+  rebase?: boolean;
+}
+
+export function pullCurrentBranch(
   cwd: string,
-  forgeService?: ForgeService,
+  options: PullOptions = {},
   context?: CheckoutContext,
-): Promise<void> {
-  await requireGitRepo(cwd, context);
-  const currentBranch = await getCurrentBranch(cwd, context);
+): Promise<GitOperationResult> {
+  return runUserOperation(cwd, (deadline) =>
+    pullCurrentBranchUnqueued(cwd, options, deadline, context),
+  );
+}
+
+async function pullCurrentBranchUnqueued(
+  cwd: string,
+  options: PullOptions & { expectedBranch?: string },
+  deadline: UserOperationDeadline,
+  context?: CheckoutContext,
+): Promise<GitOperationResult> {
+  const gitDir = await resolveAbsoluteGitDir(cwd, context);
+  if (!gitDir) throw new NotGitRepoError(cwd);
+  // Pull failure cleanup must never abort a merge or rebase the user started.
+  const pending = await readPullOperation(gitDir);
+  if (pending) {
+    throw new Error(`Finish or abort the current ${pending} before pulling.`);
+  }
+  const currentBranch = await getCurrentBranch(cwd, context, gitDir);
   if (!currentBranch || currentBranch === "HEAD") {
     throw new Error("Unable to determine current branch for pull");
   }
+  if (options.expectedBranch !== undefined) {
+    // Git pulls into whatever is checked out and cannot be told which branch that has to be.
+    const storedBranchName = await readStoredBranchName(cwd, currentBranch, context);
+    assertStillOnBranch(storedBranchName, options.expectedBranch);
+  }
   // Git decides whether there is something to pull from. It does not need origin, and it can
   // pull some branches that have no upstream, as in a single-branch clone.
+  const args = options.rebase ? ["pull", "--rebase"] : ["pull"];
   try {
-    await getRunGitCommand(context)(["pull"], { cwd, timeout: 120_000 });
-    forgeService?.invalidate({ cwd });
+    const pulled = await getRunGitCommand(context)(args, { cwd, ...deadline.nextCommand() });
+    return { output: formatGitOutput(pulled) };
   } catch (error) {
-    await abortGitPullConflictState(cwd, context);
+    const operation = await readPullOperation(gitDir).catch(() => null);
+    if (operation === "merge" || operation === "rebase") {
+      const conflicted = await hasUnresolvedConflicts(cwd, context).catch(() => false);
+      await getRunGitCommand(context)([operation, "--abort"], { cwd, timeout: 120_000 }).catch(
+        () => undefined,
+      );
+      if (conflicted) {
+        throw new CheckoutConflictError(
+          "Pull stopped: remote changes conflict with local commits.",
+          { cause: error },
+        );
+      }
+    }
     throw error;
   }
 }
@@ -5384,44 +5605,602 @@ function resolvePullRemote(
   return branchMergeRef === null ? null : branchRemoteName;
 }
 
-export async function pushCurrentBranch(
+export interface PushOptions {
+  /** Replace the remote branch, but only when this branch has held everything in it. */
+  forceWithLease?: boolean;
+}
+
+export function pushCurrentBranch(
   cwd: string,
-  forgeService?: ForgeService,
+  options: PushOptions = {},
   context?: CheckoutContext,
-): Promise<void> {
-  await requireGitRepo(cwd);
-  const currentBranch = await getCurrentBranch(cwd);
-  if (!currentBranch || currentBranch === "HEAD") {
-    throw new Error("Unable to determine current branch for push");
+): Promise<GitOperationResult> {
+  return runUserOperation(cwd, (deadline) =>
+    pushCurrentBranchUnqueued(cwd, options, deadline, context),
+  );
+}
+
+async function pushCurrentBranchUnqueued(
+  cwd: string,
+  options: PushOptions,
+  deadline: UserOperationDeadline,
+  context?: CheckoutContext,
+): Promise<GitOperationResult> {
+  await requireGitRepo(cwd, context);
+  const storedBranchName = await readAttachedBranch(cwd, context);
+  if (!storedBranchName) {
+    throw new Error("Cannot push a detached HEAD. Finish the rebase or check out a branch first.");
   }
-  const storedBranchName = await readStoredBranchName(cwd, currentBranch, context);
   // The status a client acted on can be older than the git configuration, so the destination is
   // resolved again before anything is sent.
   const target = await resolvePushTarget({ cwd, storedBranchName, context });
-  switch (target.kind) {
-    case "refused":
-      throw new Error(target.reason);
-    case "configured":
-      await runGitCommand(["push", target.remoteName, `HEAD:refs/heads/${target.headRef}`], {
-        cwd,
-        timeout: 120_000,
-      });
-      await refreshCurrentBranchTrackedRefAfterPush(cwd, storedBranchName, target);
-      break;
-    case "upstream":
-      await runGitCommand(["push", "-u", target.remoteName, `HEAD:refs/heads/${target.headRef}`], {
-        cwd,
-        timeout: 120_000,
-      });
-      break;
-    case "publish":
-      await runGitCommand(["push", "-u", target.remoteName, `refs/heads/${storedBranchName}`], {
-        cwd,
-        timeout: 120_000,
-      });
-      break;
+  if (target.kind === "refused") {
+    throw new Error(target.reason);
   }
-  forgeService?.invalidate({ cwd });
+  const replaceableOid = options.forceWithLease
+    ? await resolveReplaceableRemoteOid(
+        cwd,
+        storedBranchName,
+        resolvePushDestination(target, storedBranchName),
+        context,
+      )
+    : undefined;
+  const branchOid = await readBranchOid(cwd, storedBranchName, context);
+  return pushBranch(
+    cwd,
+    { storedBranchName, target, branchOid, expectedRemoteOid: replaceableOid },
+    deadline,
+    context,
+  );
+}
+
+interface BranchPush {
+  storedBranchName: string;
+  target: PushTarget;
+  /** The commit to send to a branch that has been published. */
+  branchOid: string;
+  /**
+   * Git refuses the push unless the remote branch is at this commit, or absent when it is empty.
+   * It also lifts Git's refusal to drop commits, so the caller has to know that none would be lost.
+   */
+  expectedRemoteOid?: string;
+}
+
+// HEAD can move to another commit or branch at any time, because people and tools use the checkout
+// too. So this never reads HEAD: it sends the commit the caller decided on, or publishes the named
+// branch.
+async function pushBranch(
+  cwd: string,
+  { storedBranchName, target, branchOid, expectedRemoteOid }: BranchPush,
+  deadline: UserOperationDeadline,
+  context?: CheckoutContext,
+): Promise<GitOperationResult> {
+  const destination = resolvePushDestination(target, storedBranchName);
+  const { remoteName, headRef } = destination;
+  const remoteRef = `refs/heads/${headRef}`;
+  const lease =
+    expectedRemoteOid === undefined ? [] : [`--force-with-lease=${remoteRef}:${expectedRemoteOid}`];
+  if (target.kind === "publish") {
+    // Git sets the upstream only when the source is a branch.
+    return runPush(cwd, [...lease, "-u", remoteName, remoteRef], deadline, context);
+  }
+  const refspec = `${branchOid}:${remoteRef}`;
+  const pushed = await runPush(cwd, [...lease, remoteName, refspec], deadline, context);
+  if (target.kind === "configured") {
+    await refreshTrackedRefAfterPush(cwd, storedBranchName, destination, branchOid, context);
+  }
+  return pushed;
+}
+
+async function readBranchOid(
+  cwd: string,
+  storedBranchName: string,
+  context?: CheckoutContext,
+): Promise<string> {
+  const { stdout } = await getRunGitCommand(context)(
+    ["rev-parse", "--verify", `${localBranchRef(storedBranchName)}^{commit}`],
+    { cwd, envOverlay: READ_ONLY_GIT_ENV },
+  );
+  return stdout.trim();
+}
+
+/** The remote branch a push updates. */
+interface PushDestination {
+  remoteName: string;
+  headRef: string;
+}
+
+function resolvePushDestination(target: PushTarget, storedBranchName: string): PushDestination {
+  return {
+    remoteName: target.remoteName,
+    headRef: target.kind === "publish" ? storedBranchName : target.headRef,
+  };
+}
+
+/** The remote-tracking ref of the remote branch and its commit. Null when Git keeps none. */
+async function readPushDestinationRef(
+  cwd: string,
+  storedBranchName: string,
+  destination: PushDestination,
+  context?: CheckoutContext,
+): Promise<{ ref: string; oid: string } | null> {
+  // A pull request checkout can push through a remote that keeps no remote-tracking refs while
+  // tracking the same branch through another.
+  const tracking = await readBranchTracking(cwd, storedBranchName, context);
+  const trackingRemote =
+    (await findTrackingRemoteOfPushTarget(cwd, tracking, destination, context)) ??
+    destination.remoteName;
+  const ref = `refs/remotes/${trackingRemote}/${destination.headRef}`;
+  const { stdout } = await getRunGitCommand(context)(
+    ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
+    { cwd, envOverlay: READ_ONLY_GIT_ENV, acceptExitCodes: [0, 1] },
+  );
+  const oid = stdout.trim();
+  return oid ? { ref, oid } : null;
+}
+
+/** The push would drop commits from the remote branch, or that branch is not where it was expected. */
+class PushRejectedError extends Error {
+  override name = "PushRejectedError";
+
+  constructor(options?: ErrorOptions) {
+    super("Push rejected: fetch and integrate remote changes before pushing again.", options);
+  }
+}
+
+/**
+ * The commit a force push may replace, which has to be one this branch has held. Empty when the
+ * remote branch must not exist, because no remote-tracking ref has it.
+ *
+ * Background fetch moves the remote-tracking ref, so a bare --force-with-lease would drop commits
+ * nobody here has looked at. --force-if-includes does not cover that: it reads the reflog of the
+ * local branch named like the remote one, which can be another branch or none.
+ */
+async function resolveReplaceableRemoteOid(
+  cwd: string,
+  storedBranchName: string,
+  destination: PushDestination,
+  context?: CheckoutContext,
+): Promise<string> {
+  const remote = await readPushDestinationRef(cwd, storedBranchName, destination, context);
+  if (remote && !(await hasBranchHeldCommit(cwd, storedBranchName, remote.oid, context))) {
+    throw new PushRejectedError();
+  }
+  return remote?.oid ?? "";
+}
+
+// Whether the commit is, or ever was, part of the branch, going by its reflog.
+async function hasBranchHeldCommit(
+  cwd: string,
+  storedBranchName: string,
+  oid: string,
+  context?: CheckoutContext,
+): Promise<boolean> {
+  const runGit = getRunGitCommand(context);
+  const branchRef = localBranchRef(storedBranchName);
+  const { stdout: tips } = await runGit(["reflog", "show", "--format=%H", branchRef, "--"], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+  });
+  const held = [branchRef, ...tips.split("\n").filter(Boolean)];
+  const { stdout: missing } = await runGit(
+    ["rev-list", "--ignore-missing", "--max-count=1", "--stdin"],
+    {
+      cwd,
+      envOverlay: READ_ONLY_GIT_ENV,
+      input: [oid, ...held.map((tip) => `^${tip}`), ""].join("\n"),
+    },
+  );
+  return missing.trim() === "";
+}
+
+// Git's reasons for refusing to move a remote branch that has commits this push would drop. A
+// "[remote rejected]" comes from the server, as from a hook or branch protection, and is not one.
+const PUSH_WOULD_DROP_COMMITS = /\[rejected\].*\((?:fetch first|non-fast-forward|stale info)\)/;
+
+async function runPush(
+  cwd: string,
+  args: readonly string[],
+  deadline: UserOperationDeadline,
+  context?: CheckoutContext,
+): Promise<GitOperationResult> {
+  try {
+    const pushed = await getRunGitCommand(context)(["push", ...args], {
+      cwd,
+      ...deadline.nextCommand(),
+      // Untranslated, so the rejection can be recognized. Hooks keep the host's own locale.
+      envOverlay: { LANGUAGE: "en" },
+    });
+    return { output: formatGitOutput(pushed) };
+  } catch (error) {
+    if (error instanceof GitCommandError && PUSH_WOULD_DROP_COMMITS.test(error.stderr)) {
+      throw new PushRejectedError({ cause: error });
+    }
+    throw error;
+  }
+}
+
+/** Which remotes a fetch tried, and why some could not be reached. */
+export interface RemoteFetchOutcome {
+  attempted: readonly string[];
+  failures: readonly { remote: string; error: unknown }[];
+}
+
+export interface CheckoutFetchOptions {
+  /** Called as soon as the remotes have been tried, before anything acts on the result. */
+  onFetched?: (outcome: RemoteFetchOutcome) => void;
+}
+
+/** What an operation did, in a few words, with what Git printed along the way. */
+export interface GitOperationSummary extends GitOperationResult {
+  summary: string;
+}
+
+/** Fetches every configured remote, as `git fetch --all --prune` does, in the host's own environment. */
+export function fetchCheckoutRemotes(
+  cwd: string,
+  options: CheckoutFetchOptions = {},
+  context?: CheckoutContext,
+): Promise<GitOperationSummary> {
+  return runUserOperation(cwd, async (deadline) => {
+    await requireGitRepo(cwd, context);
+    const remotes = await listFetchAllRemotes(cwd, context);
+    const fetched = await fetchRemotesUnqueued(cwd, remotes, options, deadline, context);
+    assertRemotesFetched(fetched);
+    return {
+      summary: fetched.output ? "Fetched new changes." : "Already up to date.",
+      output: fetched.output,
+    };
+  });
+}
+
+type FetchedRemotes = RemoteFetchOutcome & GitOperationResult;
+
+// One command per remote, so a remote that is gone is told apart from the ones that answered.
+async function fetchRemotesUnqueued(
+  cwd: string,
+  remotes: readonly string[],
+  options: CheckoutFetchOptions,
+  deadline: UserOperationDeadline,
+  context?: CheckoutContext,
+): Promise<FetchedRemotes> {
+  const runGit = getRunGitCommand(context);
+  const attempted: string[] = [];
+  const failures: { remote: string; error: unknown }[] = [];
+  const outputs: (string | undefined)[] = [];
+  try {
+    for (const remote of remotes) {
+      const limits = deadline.nextCommand();
+      attempted.push(remote);
+      try {
+        outputs.push(
+          formatGitOutput(await runGit(["fetch", "--prune", remote], { cwd, ...limits })),
+        );
+      } catch (error) {
+        failures.push({ remote, error });
+      }
+    }
+  } finally {
+    options.onFetched?.({ attempted, failures });
+  }
+  return { attempted, failures, output: joinGitOutput(outputs) };
+}
+
+// `git fetch --all` leaves out the remotes configured with skipFetchAll. `needed` are fetched even so.
+async function listFetchAllRemotes(
+  cwd: string,
+  context?: CheckoutContext,
+  needed: readonly string[] = [],
+): Promise<string[]> {
+  const runGit = getRunGitCommand(context);
+  const readOnly = { cwd, envOverlay: READ_ONLY_GIT_ENV };
+  const [remotes, skipped] = await Promise.all([
+    runGit(["remote"], readOnly),
+    runGit(
+      ["config", "--type=bool", "--get-regexp", "^remote\\..*\\.skip(fetchall|defaultupdate)$"],
+      { ...readOnly, acceptExitCodes: [0, 1] },
+    ),
+  ]);
+  const skippedRemotes = new Set(
+    skipped.stdout
+      .split("\n")
+      .map((line) => /^remote\.(.*)\.skip(?:fetchall|defaultupdate) true$/.exec(line)?.[1]),
+  );
+  return remotes.stdout
+    .split("\n")
+    .filter((remote) => remote && (needed.includes(remote) || !skippedRemotes.has(remote)));
+}
+
+// Throws for the first remote in `needed` that could not be fetched. Every remote by default.
+function assertRemotesFetched(outcome: RemoteFetchOutcome, needed = outcome.attempted): void {
+  if (outcome.attempted.length === 0) {
+    throw new RemoteFetchError("This repository has no remotes to fetch.");
+  }
+  const failed = outcome.failures.filter(({ remote }) => needed.includes(remote));
+  if (failed.length > 0) {
+    const names = failed.map(({ remote }) => `'${remote}'`).join(", ");
+    throw new RemoteFetchError(`Could not fetch ${names}.`, { cause: failed[0].error });
+  }
+}
+
+/**
+ * Fetches, pulls when behind, then pushes when ahead or unpublished, as one turn in the
+ * repository's queue. It stops before changing the checkout when it is not clean, or when the
+ * remote changes are known to conflict. It never force pushes.
+ */
+export function syncCurrentBranch(
+  cwd: string,
+  options: CheckoutFetchOptions = {},
+  context?: CheckoutContext,
+): Promise<GitOperationSummary> {
+  return runUserOperation(cwd, (deadline) =>
+    syncCurrentBranchUnqueued(cwd, options, deadline, context),
+  );
+}
+
+async function syncCurrentBranchUnqueued(
+  cwd: string,
+  options: CheckoutFetchOptions,
+  deadline: UserOperationDeadline,
+  context?: CheckoutContext,
+): Promise<GitOperationSummary> {
+  await requireGitRepo(cwd, context);
+  const currentBranch = await getCurrentBranch(cwd, context);
+  const branchName = currentBranch && (await readStoredBranchName(cwd, currentBranch, context));
+  const branchRemotes = branchName ? await readBranchRemotes(cwd, branchName, context) : [];
+  const remotes = await listFetchAllRemotes(cwd, context, branchRemotes);
+  const fetched = await fetchRemotesUnqueued(cwd, remotes, options, deadline, context);
+  // A remote this branch does not use cannot hold it back.
+  assertRemotesFetched(fetched, branchRemotes);
+  const before = await readSyncState(cwd, branchName, context);
+  if (before.conflictedCount > 0) {
+    throw new CheckoutConflictError("Resolve merge conflicts before syncing.");
+  }
+  if (before.isDirty) {
+    throw new Error("Commit or discard local changes before syncing.");
+  }
+  if (before.upstream.state === "gone") {
+    throw new Error(
+      `Sync stopped: '${branchNameFromRef(before.upstream.ref)}' no longer exists on the remote.`,
+    );
+  }
+
+  const outputs = [fetched.output];
+  const behind = countCommits(before.upstream, "behind");
+  if (behind !== 0) {
+    const pulled = await pullForSync(cwd, before, deadline, context);
+    outputs.push(pulled.output);
+  }
+  const after = behind === 0 ? before : await readSyncState(cwd, branchName, context);
+  const { ahead, push } = await planSyncPush(cwd, after, context);
+  if (ahead !== 0) {
+    const pushed = await pushForSync(cwd, push, deadline, context);
+    outputs.push(pushed.output);
+  }
+  return {
+    summary: describeSync({ behind, ahead, published: after.upstream.state === "none" }),
+    output: joinGitOutput(outputs),
+  };
+}
+
+interface SyncState {
+  storedBranchName: string;
+  conflictedCount: number;
+  isDirty: boolean;
+  upstream: UpstreamStatus;
+  pushTarget: PushTarget | PushRefusal;
+}
+
+/** The remotes the branch pulls from and pushes to. */
+async function readBranchRemotes(
+  cwd: string,
+  storedBranchName: string,
+  context?: CheckoutContext,
+): Promise<string[]> {
+  const [tracking, pushTarget] = await Promise.all([
+    readBranchTracking(cwd, storedBranchName, context),
+    resolvePushTarget({ cwd, storedBranchName, context }),
+  ]);
+  const remotes = [tracking.remoteName, pushTargetOrNull(pushTarget)?.remoteName ?? null];
+  return remotes.filter((remote) => remote !== null);
+}
+
+// Sync is for the branch that was checked out when it started, so it stops when that changes.
+function assertStillOnBranch(storedBranchName: string, startedOn: string | null): void {
+  if (storedBranchName !== startedOn) {
+    throw new Error(
+      `Sync stopped: the checkout switched to '${storedBranchName}' in the meantime.`,
+    );
+  }
+}
+
+async function readSyncState(
+  cwd: string,
+  branchName: string | null,
+  context?: CheckoutContext,
+): Promise<SyncState> {
+  const status = await readGitStatusPorcelainV2(cwd, getRunGitCommand(context), context?.logger);
+  if (!status) {
+    throw new Error("Unable to read the checkout before syncing.");
+  }
+  const storedBranchName = status.branchHead;
+  if (!storedBranchName) {
+    // Conflicts during a rebase leave HEAD detached, and they are the thing to fix first.
+    if (status.conflictedCount > 0) {
+      throw new CheckoutConflictError("Resolve merge conflicts before syncing.");
+    }
+    throw new Error("Check out a branch with at least one commit before syncing.");
+  }
+  assertStillOnBranch(storedBranchName, branchName);
+  const [tracking, pushTarget] = await Promise.all([
+    readBranchTracking(cwd, storedBranchName, context),
+    resolvePushTarget({ cwd, storedBranchName, context }),
+  ]);
+  const upstream = resolveUpstreamStatusFromStatusAndRefs({
+    status,
+    forEachRefUpstream: null,
+    storedBranchName,
+    hasConfiguredUpstream: tracking.remoteName !== null && tracking.mergeRef !== null,
+    branchRemoteName: tracking.remoteName,
+    branchMergeRef: tracking.mergeRef,
+  });
+  return {
+    storedBranchName,
+    conflictedCount: status.conflictedCount,
+    isDirty: status.isDirty,
+    upstream,
+    pushTarget,
+  };
+}
+
+interface SyncPush {
+  /** How many commits it would send. Null when only trying will tell. */
+  ahead: number | null;
+  push: BranchPush | PushRefusal;
+}
+
+// What a push would send need not be what the branch is ahead of its upstream by: the two can be
+// different remote branches.
+async function planSyncPush(
+  cwd: string,
+  { storedBranchName, upstream, pushTarget: target }: SyncState,
+  context?: CheckoutContext,
+): Promise<SyncPush> {
+  if (target.kind === "refused") {
+    return { ahead: countCommits(upstream, "ahead"), push: target };
+  }
+  const branchOid = await readBranchOid(cwd, storedBranchName, context);
+  const push: BranchPush = { storedBranchName, target, branchOid };
+  if (target.kind === "publish") {
+    return { ahead: null, push };
+  }
+  const destination = resolvePushDestination(target, storedBranchName);
+  const remote = await readPushDestinationRef(cwd, storedBranchName, destination, context);
+  if (remote === null) {
+    return { ahead: null, push };
+  }
+  // Counted between the exact commits of the push, since a fetch by another tool can have moved the
+  // remote-tracking ref after the status was read.
+  const { stdout } = await getRunGitCommand(context)(
+    ["rev-list", "--left-right", "--count", `${remote.oid}...${branchOid}`],
+    { cwd, envOverlay: READ_ONLY_GIT_ENV },
+  );
+  const [behind, ahead] = stdout.trim().split(/\s+/).map(Number);
+  // A fetch can leave the upstream's remote-tracking ref behind, as when the remote's fetch rules
+  // exclude that branch. Expecting its commit makes Git refuse to bring back a branch that is gone.
+  const isUpstream = upstream.state === "tracked" && upstream.ref === remote.ref;
+  if (isUpstream && behind === 0) {
+    return { ahead, push: { ...push, expectedRemoteOid: remote.oid } };
+  }
+  return { ahead, push };
+}
+
+async function pushForSync(
+  cwd: string,
+  push: BranchPush | PushRefusal,
+  deadline: UserOperationDeadline,
+  context?: CheckoutContext,
+): Promise<GitOperationResult> {
+  if ("reason" in push) {
+    throw new Error(push.reason);
+  }
+  try {
+    return await pushBranch(cwd, push, deadline, context);
+  } catch (error) {
+    if (push.expectedRemoteOid !== undefined && error instanceof PushRejectedError) {
+      throw new Error("Sync stopped: the remote branch was changed or deleted.", { cause: error });
+    }
+    throw error;
+  }
+}
+
+// Null when Git keeps no remote-tracking ref for the upstream, so only trying will tell.
+function countCommits(upstream: UpstreamStatus, side: "ahead" | "behind"): number | null {
+  switch (upstream.state) {
+    case "tracked":
+      return upstream.aheadBehind[side];
+    case "none":
+      return side === "ahead" ? null : 0;
+    case "gone":
+    case "unknown":
+      return null;
+  }
+}
+
+async function pullForSync(
+  cwd: string,
+  { storedBranchName, upstream }: SyncState,
+  deadline: UserOperationDeadline,
+  context?: CheckoutContext,
+): Promise<GitOperationResult> {
+  const conflicts =
+    upstream.state === "tracked" ? await predictMergeConflicts(cwd, upstream.ref, context) : null;
+  const message = "Sync stopped: pulling remote changes would conflict with local commits.";
+  if (conflicts) {
+    throw new CheckoutConflictError(message, { cause: conflicts });
+  }
+  try {
+    return await pullCurrentBranchUnqueued(
+      cwd,
+      { expectedBranch: storedBranchName },
+      deadline,
+      context,
+    );
+  } catch (error) {
+    // Older Git cannot predict conflicts, and a rebase can hit some that a merge would not.
+    if (error instanceof CheckoutConflictError) {
+      throw new CheckoutConflictError(message, { cause: error });
+    }
+    throw error;
+  }
+}
+
+/**
+ * Merges in memory, without touching the checkout, and returns Git's report when that conflicts.
+ * Null when it is clean or Git cannot say: before 2.38, or for histories it will not merge.
+ */
+async function predictMergeConflicts(
+  cwd: string,
+  ref: string,
+  context?: CheckoutContext,
+): Promise<GitCommandError | null> {
+  if (!isGitVersionAtLeast(await readGitVersion(), [2, 38])) {
+    return null;
+  }
+  const merged = await getRunGitCommand(context)(
+    ["merge-tree", "--write-tree", "--name-only", "--messages", "HEAD", ref],
+    { cwd, envOverlay: READ_ONLY_GIT_ENV, acceptExitCodes: [0, 1, 128] },
+  );
+  // A conflict report starts with the merged tree. Exit 1 without one is a different failure.
+  const [tree, ...report] = merged.stdout.split("\n");
+  if (merged.exitCode !== 1 || !parseObjectId(tree)) {
+    return null;
+  }
+  return new GitCommandError("Remote changes conflict with local commits.", {
+    stdout: report.join("\n"),
+    stderr: merged.stderr,
+  });
+}
+
+function describeSync(done: {
+  behind: number | null;
+  ahead: number | null;
+  published: boolean;
+}): string {
+  if (done.published) {
+    return "Published the branch.";
+  }
+  if (done.behind === null || done.ahead === null) {
+    return "Synced with the remote.";
+  }
+  const steps: string[] = [];
+  if (done.behind > 0) steps.push(`Pulled ${describeCommitCount(done.behind)}.`);
+  if (done.ahead > 0) steps.push(`Pushed ${describeCommitCount(done.ahead)}.`);
+  return steps.join(" ") || "Already up to date.";
+}
+
+function describeCommitCount(count: number): string {
+  return count === 1 ? "1 commit" : `${count} commits`;
 }
 
 // A branch with no upstream on a remote is published here.
@@ -5597,63 +6376,88 @@ async function getCurrentBranchConfiguredPushTarget(
   return remoteUrl ? { remoteName, headRef } : null;
 }
 
-async function refreshCurrentBranchTrackedRefAfterPush(
+interface BranchTracking {
+  remoteName: string | null;
+  mergeRef: string | null;
+}
+
+async function readBranchTracking(
   cwd: string,
-  currentBranch: string,
-  pushedTarget: { remoteName: string; headRef: string },
+  storedBranchName: string,
+  context?: CheckoutContext,
+): Promise<BranchTracking> {
+  const [remoteName, mergeRef] = await Promise.all([
+    getGitConfigValue(cwd, `branch.${storedBranchName}.remote`, context),
+    getGitConfigValue(cwd, `branch.${storedBranchName}.merge`, context),
+  ]);
+  return { remoteName, mergeRef };
+}
+
+async function refreshTrackedRefAfterPush(
+  cwd: string,
+  storedBranchName: string,
+  pushed: PushDestination,
+  pushedOid: string,
+  context?: CheckoutContext,
 ): Promise<void> {
-  const trackingRemoteName = await getGitConfigValue(cwd, `branch.${currentBranch}.remote`);
-  const trackingMergeRef = await getGitConfigValue(cwd, `branch.${currentBranch}.merge`);
-  const trackingHeadRef = parseBranchMergeHeadRef(trackingMergeRef);
-  if (!trackingRemoteName && !trackingMergeRef) {
-    const updated = await updateRemoteTrackingRef(
-      cwd,
-      pushedTarget.remoteName,
-      pushedTarget.headRef,
-    );
-    if (!updated) {
+  const tracking = await readBranchTracking(cwd, storedBranchName, context);
+  if (!tracking.remoteName && !tracking.mergeRef) {
+    if (!(await updateRemoteTrackingRef(cwd, pushed, pushedOid, context))) {
       return;
     }
-    await runGitCommand(["config", `branch.${currentBranch}.remote`, pushedTarget.remoteName], {
+    const runGit = getRunGitCommand(context);
+    await runGit(["config", `branch.${storedBranchName}.remote`, pushed.remoteName], { cwd });
+    await runGit(["config", `branch.${storedBranchName}.merge`, `refs/heads/${pushed.headRef}`], {
       cwd,
     });
-    await runGitCommand(
-      ["config", `branch.${currentBranch}.merge`, `refs/heads/${pushedTarget.headRef}`],
-      {
-        cwd,
-      },
+    return;
+  }
+  const trackingRemote = await findTrackingRemoteOfPushTarget(cwd, tracking, pushed, context);
+  if (trackingRemote) {
+    await updateRemoteTrackingRef(
+      cwd,
+      { remoteName: trackingRemote, headRef: pushed.headRef },
+      pushedOid,
+      context,
     );
-    return;
   }
-  if (!trackingRemoteName || trackingHeadRef !== pushedTarget.headRef) {
-    return;
-  }
+}
 
-  const [trackingRemotePushUrl, pushedRemotePushUrl] = await Promise.all([
-    getGitRemotePushUrl(cwd, trackingRemoteName),
-    getGitRemotePushUrl(cwd, pushedTarget.remoteName),
+// The remote the branch's upstream is on, when that upstream is the very branch `target` pushes to.
+async function findTrackingRemoteOfPushTarget(
+  cwd: string,
+  tracking: BranchTracking,
+  target: PushDestination,
+  context?: CheckoutContext,
+): Promise<string | null> {
+  if (!tracking.remoteName || parseBranchMergeHeadRef(tracking.mergeRef) !== target.headRef) {
+    return null;
+  }
+  const [trackingRemotePushUrl, targetPushUrl] = await Promise.all([
+    getGitRemotePushUrl(cwd, tracking.remoteName, context),
+    getGitRemotePushUrl(cwd, target.remoteName, context),
   ]);
-  if (!trackingRemotePushUrl || trackingRemotePushUrl !== pushedRemotePushUrl) {
-    return;
-  }
-
-  await updateRemoteTrackingRef(cwd, trackingRemoteName, trackingHeadRef);
+  return trackingRemotePushUrl && trackingRemotePushUrl === targetPushUrl
+    ? tracking.remoteName
+    : null;
 }
 
 async function updateRemoteTrackingRef(
   cwd: string,
-  remoteName: string,
-  headRef: string,
+  { remoteName, headRef }: PushDestination,
+  oid: string,
+  context?: CheckoutContext,
 ): Promise<boolean> {
+  const runGit = getRunGitCommand(context);
   const trackingRef = `refs/remotes/${remoteName}/${headRef}`;
-  const checkRef = await runGitCommand(["check-ref-format", trackingRef], {
+  const checkRef = await runGit(["check-ref-format", trackingRef], {
     cwd,
     acceptExitCodes: [0, 1],
   });
   if (checkRef.exitCode !== 0) {
     return false;
   }
-  await runGitCommand(["update-ref", trackingRef, "HEAD"], { cwd, timeout: 120_000 });
+  await runGit(["update-ref", trackingRef, oid], { cwd, timeout: 120_000 });
   return true;
 }
 
@@ -5783,7 +6587,7 @@ export async function createPullRequest(
   // adapter still fails after the push, retrying is safe — the non-force push
   // of the head branch is idempotent.
   const headRef = localBranchRef(head);
-  await runGitCommand(["push", "-u", "origin", headRef], { cwd, timeout: 120_000 });
+  await runUserOperation(cwd, (deadline) => runPush(cwd, ["-u", "origin", headRef], deadline));
 
   const result = await forgeService.createPullRequest({
     cwd,

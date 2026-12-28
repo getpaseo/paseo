@@ -230,7 +230,7 @@ async function connectClient(
   return { client, messages };
 }
 
-describe("Provider switching WebSocket RPC, receipts, and capability gating", () => {
+describe("Legacy compound switch-and-send RPC, receipts, and capability gating", () => {
   let daemon: TestPaseoDaemon | null = null;
 
   afterEach(async () => {
@@ -278,7 +278,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     // Pre-commit failure MUST NOT leave a pending receipt, so retrying the same messageId succeeds!
     codex.failNextCreate = new Error("Codex failed to open session");
     await expect(
-      modern.client.switchAgentProvider(agent.id, {
+      modern.client.switchAgentProviderAndSendLegacy(agent.id, {
         provider: "codex",
         text: "Continue on Codex",
         messageId: "msg-sw-1",
@@ -286,7 +286,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     ).rejects.toThrow("Codex failed to open session");
 
     // Switch from Claude to Codex via RPC reusing the exact same messageId
-    const switched = await modern.client.switchAgentProvider(agent.id, {
+    const switched = await modern.client.switchAgentProviderAndSendLegacy(agent.id, {
       provider: "codex",
       text: "Continue on Codex",
       messageId: "msg-sw-1",
@@ -298,7 +298,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     // Idempotent retry with same messageId + same payload succeeds and returns current agent without creating a 2nd session
-    const retried = await modern.client.switchAgentProvider(agent.id, {
+    const retried = await modern.client.switchAgentProviderAndSendLegacy(agent.id, {
       provider: "codex",
       text: "Continue on Codex",
       messageId: "msg-sw-1",
@@ -330,7 +330,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     claude.failNextTurn = new Error("Claude rate limited on turn 1");
     let caught: unknown;
     try {
-      await modern.client.switchAgentProvider(agent.id, {
+      await modern.client.switchAgentProviderAndSendLegacy(agent.id, {
         provider: "claude",
         text: "Back to Claude",
         messageId: "msg-sw-2",
@@ -372,14 +372,12 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     //    followed by daemon closing the live agent (restart boundary).
     await daemon.daemon.agentManager.switchAgentProvider(created.id, {
       toProvider: "codex",
-      prompt: "Deliver after restart",
-      messageId: "msg-r-sw",
     });
     await daemon.daemon.agentManager.closeAgent(created.id);
 
-    // Client replays the EXACT SAME switchAgentProvider request after restart -> must succeed
+    // Client replays the EXACT SAME switch request after restart -> must succeed
     // without "already using provider" and without adding a second provider_switch marker!
-    const replayed = await clientConn.client.switchAgentProvider(created.id, {
+    const replayed = await clientConn.client.switchAgentProviderAndSendLegacy(created.id, {
       provider: "codex",
       text: "Deliver after restart",
       messageId: "msg-r-sw",
@@ -453,7 +451,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
       resolveCodexTurn = resolve;
     });
 
-    const firstSwitch = client1.client.switchAgentProvider(agent.id, {
+    const firstSwitch = client1.client.switchAgentProviderAndSendLegacy(agent.id, {
       provider: "codex",
       text: "Continue on Codex",
       messageId: "msg-ov-codex",
@@ -461,7 +459,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     await codexCreateStarted;
 
     // Second client requests a competing switch to Copilot while Client 1's switch is still running.
-    const secondSwitch = client2.client.switchAgentProvider(agent.id, {
+    const secondSwitch = client2.client.switchAgentProviderAndSendLegacy(agent.id, {
       provider: "copilot",
       text: "Switch to Copilot instead",
       messageId: "msg-ov-copilot",
@@ -542,7 +540,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     });
     claude.onTurnStarted = resolveClaudeTurnStarted;
 
-    const switchPromise = client1.client.switchAgentProvider(agent.id, {
+    const switchPromise = client1.client.switchAgentProviderAndSendLegacy(agent.id, {
       provider: "codex",
       text: "Switch to Codex",
       messageId: "msg-pr-sw",
@@ -630,7 +628,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     codex.onCreateSessionStarted = resolveCodexCreateStarted;
 
     // Client 1 begins switching to Codex; target startup pauses.
-    const switchPromise = client1.client.switchAgentProvider(agent.id, {
+    const switchPromise = client1.client.switchAgentProviderAndSendLegacy(agent.id, {
       provider: "codex",
       text: "Continue on Codex",
       messageId: "msg-rw-sw",
@@ -699,7 +697,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     });
     codex.onCreateSessionStarted = resolveCodexCreateStarted;
 
-    const switchPromise = client1.client.switchAgentProvider(agent.id, {
+    const switchPromise = client1.client.switchAgentProviderAndSendLegacy(agent.id, {
       provider: "codex",
       text: "Switch to Codex",
       messageId: "msg-ep-sw",
@@ -802,7 +800,7 @@ describe("Provider switching WebSocket RPC, receipts, and capability gating", ()
     codex.onTurnStarted = resolveCodexTurnStarted;
 
     // Client 1 starts switching to Codex; pause during Codex createSession.
-    const switchPromise = client1.client.switchAgentProvider(agent.id, {
+    const switchPromise = client1.client.switchAgentProviderAndSendLegacy(agent.id, {
       provider: "codex",
       text: "Switch to Codex",
       messageId: "msg-ws-sw",
@@ -904,7 +902,7 @@ describe("Provider switching with the daemon message queue", () => {
     const firstTurn = deferred();
     codex.turnCompletionGate = firstTurn.promise;
 
-    const switched = client.switchAgentProvider(agentId, {
+    const switched = client.switchAgentProviderAndSendLegacy(agentId, {
       provider: "codex",
       text: "Switch with M1",
       messageId: "msg-m1",
@@ -948,7 +946,7 @@ describe("Provider switching with the daemon message queue", () => {
       { timeout: 10_000 },
     );
 
-    await client.switchAgentProvider(agentId, {
+    await client.switchAgentProviderAndSendLegacy(agentId, {
       provider: "codex",
       text: "Carry on here",
       messageId: "msg-carry",
@@ -966,17 +964,34 @@ describe("Provider switching with the daemon message queue", () => {
     });
   });
 
-  it("holds a switch queued mid-turn until the turn ends, then runs it on the target", async () => {
+  it.each<
+    [string, (client: DaemonClient, agentId: string) => Promise<{ deliveryStatus?: string }>]
+  >([
+    [
+      "a queued message with providerSwitch",
+      (client, agentId) =>
+        client.sendMessage(agentId, "Do Z", {
+          messageId: "msg-z",
+          activeTurnBehavior: "queue",
+          providerSwitch: { provider: "codex" },
+        }),
+    ],
+    [
+      "a queued legacy switch request",
+      (client, agentId) =>
+        client.switchAgentProviderAndSendLegacy(agentId, {
+          provider: "codex",
+          text: "Do Z",
+          messageId: "msg-z",
+          activeTurnBehavior: "queue",
+        }),
+    ],
+  ])("holds %s until the turn ends, then runs it on the target", async (_name, queueSwitch) => {
     const chat = await startClaudeChat();
     const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
     const turn = await chat.startLongClaudeTurn();
 
-    const result = await client.switchAgentProvider(agentId, {
-      provider: "codex",
-      text: "Do Z",
-      messageId: "msg-z",
-      activeTurnBehavior: "queue",
-    });
+    const result = await queueSwitch(client, agentId);
 
     expect(result.deliveryStatus).toBe("queued");
     const queue = await client.listAgentQueue(agentId);
@@ -999,11 +1014,10 @@ describe("Provider switching with the daemon message queue", () => {
     const chat = await startClaudeChat();
     const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
     await chat.startLongClaudeTurn();
-    await client.switchAgentProvider(agentId, {
-      provider: "codex",
-      text: "Do Z now",
+    await client.sendMessage(agentId, "Do Z now", {
       messageId: "msg-now",
       activeTurnBehavior: "queue",
+      providerSwitch: { provider: "codex" },
     });
     await client.sendMessage(agentId, "And then this", {
       messageId: "msg-after",
@@ -1023,18 +1037,15 @@ describe("Provider switching with the daemon message queue", () => {
     const chat = await startClaudeChat();
     const { client, agentId, codex, promptsOn, queuedIds } = chat;
     await chat.startLongClaudeTurn();
-    await client.switchAgentProvider(agentId, {
-      provider: "codex",
-      text: "First for Codex",
+    await client.sendMessage(agentId, "First for Codex", {
       messageId: "msg-a",
       activeTurnBehavior: "queue",
+      providerSwitch: { provider: "codex" },
     });
-    await client.switchAgentProvider(agentId, {
-      provider: "codex",
-      model: "codex-large",
-      text: "Second for Codex",
+    await client.sendMessage(agentId, "Second for Codex", {
       messageId: "msg-b",
       activeTurnBehavior: "queue",
+      providerSwitch: { provider: "codex", model: "codex-large" },
     });
 
     await client.promoteAgentQueueItem(agentId, "msg-a", "interrupt");
@@ -1050,11 +1061,10 @@ describe("Provider switching with the daemon message queue", () => {
     const chat = await startClaudeChat();
     const { client, agentId, codex, queuedIds } = chat;
     const turn = await chat.startLongClaudeTurn();
-    await client.switchAgentProvider(agentId, {
-      provider: "codex",
-      text: "Do Z",
+    await client.sendMessage(agentId, "Do Z", {
       messageId: "msg-fail",
       activeTurnBehavior: "queue",
+      providerSwitch: { provider: "codex" },
     });
     codex.failNextCreate = new Error("Codex failed to open session");
 
@@ -1068,5 +1078,115 @@ describe("Provider switching with the daemon message queue", () => {
     const timeline = await client.fetchAgentTimeline(agentId, { direction: "tail", limit: 50 });
     expect(timeline.entries.filter((e) => e.item.type === "provider_switch")).toHaveLength(0);
     expect(timeline.agent?.provider).toBe("claude");
+  });
+
+  it("runs queued messages in order around a switch, and a retried send only once", async () => {
+    const chat = await startClaudeChat();
+    const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
+    const turn = await chat.startLongClaudeTurn();
+    const queue = (text: string, messageId: string, providerSwitch?: { provider: "codex" }) =>
+      client.sendMessage(agentId, text, {
+        messageId,
+        activeTurnBehavior: "queue",
+        ...(providerSwitch ? { providerSwitch } : {}),
+      });
+    await queue("Before the switch", "msg-1");
+    await queue("Switches", "msg-2", { provider: "codex" });
+    await queue("Switches", "msg-2", { provider: "codex" });
+    await queue("After the switch", "msg-3");
+    expect(await queuedIds()).toEqual(["msg-1", "msg-2", "msg-3"]);
+
+    turn.resolve();
+
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(2), { timeout: 10_000 });
+    expect(promptsOn(claude)).toEqual(["First turn", "Long turn", "Before the switch"]);
+    expect(promptsOn(codex)[0]).toContain("Switches");
+    expect(promptsOn(codex)[1]).toBe("After the switch");
+    await queue("Switches", "msg-2", { provider: "codex" });
+    expect(await queuedIds()).toEqual([]);
+    await vi.waitFor(() => expect(daemon!.daemon.agentManager.hasInFlightRun(agentId)).toBe(false));
+    expect(promptsOn(codex)).toHaveLength(2);
+  });
+
+  it.each([undefined, "interrupt", "steer"] as const)(
+    "refuses a message with providerSwitch and activeTurnBehavior %s",
+    async (activeTurnBehavior) => {
+      const { client, agentId, claude, codex, promptsOn } = await startClaudeChat();
+
+      await expect(
+        client.sendMessage(agentId, "Do Z", {
+          providerSwitch: { provider: "codex" },
+          ...(activeTurnBehavior ? { activeTurnBehavior } : {}),
+        }),
+      ).rejects.toThrow('needs `activeTurnBehavior: "queue"`');
+
+      expect(codex.sessions).toHaveLength(0);
+      expect(promptsOn(claude)).toEqual(["First turn"]);
+    },
+  );
+
+  it("refuses a message that sets a mode beside providerSwitch", async () => {
+    const { client, agentId, claude, codex, promptsOn } = await startClaudeChat();
+
+    await expect(
+      client.sendMessage(agentId, "Do Z", {
+        activeTurnBehavior: "queue",
+        providerSwitch: { provider: "codex" },
+        sessionMode: "read-only",
+      }),
+    ).rejects.toThrow("`providerSwitch.modeId`");
+
+    expect(codex.sessions).toHaveLength(0);
+    expect(promptsOn(claude)).toEqual(["First turn"]);
+  });
+
+  it("switches an idle chat without a prompt and hands the history to the next message once", async () => {
+    const { client, agentId, claude, codex, promptsOn } = await startClaudeChat();
+
+    const { agent } = await client.switchAgentProvider(agentId, {
+      provider: "codex",
+      providerOptions: { plan_mode: true },
+    });
+
+    expect(agent).toMatchObject({ id: agentId, provider: "codex", status: "idle" });
+    expect(promptsOn(codex)).toEqual([]);
+
+    await client.sendMessage(agentId, "Carry on", { messageId: "msg-carry" });
+    await client.waitForFinish(agentId, 10_000);
+    await client.sendMessage(agentId, "And again", { messageId: "msg-again" });
+    await client.waitForFinish(agentId, 10_000);
+
+    const [first, second] = promptsOn(codex);
+    const [history, prompt] = first!.split("</chat-history-summary>");
+    expect(history).toContain("First turn");
+    expect(prompt!.trim()).toBe("Carry on");
+    expect(second).toBe("And again");
+    expect(promptsOn(claude)).toEqual(["First turn"]);
+  });
+
+  it("refuses to switch a running chat unless asked to interrupt, and keeps its queue moving", async () => {
+    const chat = await startClaudeChat();
+    const { client, agentId, claude, codex, promptsOn } = chat;
+    await chat.startLongClaudeTurn();
+    await client.sendMessage(agentId, "Queued earlier", {
+      messageId: "msg-queued",
+      activeTurnBehavior: "queue",
+    });
+
+    await expect(client.switchAgentProvider(agentId, { provider: "codex" })).rejects.toThrow(
+      /running/i,
+    );
+    expect(claude.sessions[0]?.closed).toBe(false);
+    expect(codex.sessions).toHaveLength(0);
+
+    const { agent } = await client.switchAgentProvider(agentId, {
+      provider: "codex",
+      activeTurnBehavior: "interrupt",
+    });
+
+    expect(agent.provider).toBe("codex");
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(1), { timeout: 10_000 });
+    expect(promptsOn(codex)[0]).toContain("Queued earlier");
+    expect(promptsOn(claude)).toEqual(["First turn", "Long turn"]);
   });
 });

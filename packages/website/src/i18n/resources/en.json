@@ -659,7 +659,13 @@
     "nightlyAndroidNote": "Installs side-by-side as Paseo Nightly",
     "nightlyIosNote": "Replaces App Store Paseo. Reinstall from the App Store to return to Stable.",
     "reportIssue": "Report an issue",
-    "viewChanges": "View changes"
+    "viewChanges": "View changes",
+    "nativeDesktop": "Native Desktop (Experimental)",
+    "nativeDesktopDescription": "The desktop app running with GPUI instead of Electron",
+    "nativeMacRequirement": "Requires macOS 15 or newer",
+    "nativeLinuxRequirement": "Requires Vulkan",
+    "nativeSetup": "Keep your current Paseo app open. The native app connects to it. Updates are manual.",
+    "discussOnDiscord": "Discuss on Discord"
   },
   "thanks": {
     "metaTitle": "Thanks for downloading Paseo",

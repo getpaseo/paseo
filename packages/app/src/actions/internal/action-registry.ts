@@ -4,13 +4,14 @@ import type {
   ScopeVisibilityOptions,
 } from "./action-scope-store";
 
-const ACTION_ID_RE = /^[a-z][a-z0-9-]*\/[a-z0-9][a-z0-9._-]*$/i;
+/** `<author>.<name>`, where the author is `paseo` or a plugin id and the name may have more dots. */
+const ACTION_ID_RE = /^[a-z][a-z0-9-]*(?:\.[a-z0-9_-]+)+$/i;
 
 export class InvalidActionIdError extends Error {
   readonly actionId: string;
 
   constructor(actionId: string) {
-    super(`Invalid action id "${actionId}": expected "<namespace>/<dot.name>"`);
+    super(`Invalid action id "${actionId}": expected "<author>.<dot.name>"`);
     this.name = "InvalidActionIdError";
     this.actionId = actionId;
   }

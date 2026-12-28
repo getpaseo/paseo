@@ -53,7 +53,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   PaneContentToolbar,
   paneContentToolbarIconSize,
-  paneContentToolbarTrailingPadding,
+  paneContentToolbarTrailingStyle,
   ToolbarButton,
   ToolbarControls,
 } from "@/components/ui/pane-content-toolbar";
@@ -1343,7 +1343,7 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
         style={[
           styles.paneHeader,
           surfaceStyles.base,
-          { paddingRight: paneContentToolbarTrailingPadding(isCompact, "glyph") },
+          paneContentToolbarTrailingStyle(isCompact, "glyph"),
         ]}
         testID="files-pane-header"
       >

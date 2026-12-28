@@ -6,7 +6,7 @@ import { buildShortcutSections } from "./sections";
 
 const MAC_DESKTOP = { isMac: true, usesDesktopBindings: true };
 const NEW_WORKSPACE_BINDING = "workspace-new-cmd-n-mac";
-const NEW_WORKSPACE = "paseo/workspace.new";
+const NEW_WORKSPACE = "paseo.workspace.new";
 
 /**
  * The i18n port, filled with the real English strings the rows use. Translation

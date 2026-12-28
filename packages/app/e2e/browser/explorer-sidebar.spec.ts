@@ -418,7 +418,7 @@ async function expectNewLauncher(page: Page): Promise<void> {
   ).toBeVisible();
   await expect(draftTabChip(page)).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "Message agent..." })).toHaveCount(0);
-  await expect(page.getByText("Paseo ran into a problem.", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Paseo crashed", { exact: true })).toHaveCount(0);
 }
 
 async function openAgentDraftFromLauncher(page: Page): Promise<void> {
@@ -880,9 +880,7 @@ async function arrangeWorkspace(
   const row = page.getByTestId(workspaceRowTestId(input.id, input.serverId));
   await row.click();
   await expect(visible(page, "workspace-header-title")).toHaveText(input.title);
-  await expect(
-    page.getByRole("button", { name: "Commit", exact: true }).filter({ visible: true }).first(),
-  ).toBeVisible();
+  await expect(visible(page, "workspace-scripts-button")).toBeVisible();
   await arrange();
   const screen = await readWorkspaceFrame(page);
   expect(screen.coveredByToggle).toEqual([]);
@@ -907,11 +905,16 @@ test("switching workspaces changes the chat and the Explorer in the same frame",
   test.setTimeout(180_000);
   const secondHost = await startIsolatedHostDaemon("switch-frames-second-host");
   const seeded: SeededWorkspace[] = [];
-  // Uncommitted changes put Commit in the header, beside the Explorer toggle.
+  // A script puts its button in the header, beside the Explorer toggle.
+  const paseoConfig = { scripts: { lint: { command: "true" } } };
   const seed = async (title: string, port?: number) => {
-    const workspace = await seedWorkspace({ repoPrefix: "switch-frames-", title, port });
+    const workspace = await seedWorkspace({
+      repoPrefix: "switch-frames-",
+      title,
+      port,
+      repo: { paseoConfig },
+    });
     seeded.push(workspace);
-    await writeFile(path.join(workspace.repoPath, "change.txt"), "uncommitted\n");
     return { id: workspace.workspaceId, title };
   };
 

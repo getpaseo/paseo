@@ -4,11 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { useIsTouchPrimaryPointer } from "@/hooks/pointer-capabilities";
 import { FloatingCapsule, type FloatingCapsuleOrientation } from "./floating-action-button";
 import { FLOATING_GAP } from "./floating-control";
-import {
-  IconButtonChromeProvider,
-  useIconButtonChromeScope,
-  type IconButtonChromeScope,
-} from "./icon-button-chrome";
+import { IconButtonChromeProvider, type IconButtonChromeScope } from "./icon-button-chrome";
 import { PillGroup } from "./pill-surface";
 import {
   resolveToolbarStyle,
@@ -151,7 +147,6 @@ function useToolbarCapsuleElement({
   testID,
 }: ToolbarCapsuleProps) {
   const toolbarStyle = useToolbarStyle();
-  const chromeScope = useIconButtonChromeScope();
   const isVertical = orientation === "vertical";
   const bareStyle = useMemo(() => {
     const baseStyle = isVertical ? styles.bareVerticalCapsule : styles.bareHorizontalCapsule;
@@ -167,15 +162,10 @@ function useToolbarCapsuleElement({
     );
   }
 
-  const capsule = (
+  return (
     <FloatingCapsule floating={floating} orientation={orientation} style={style} testID={testID}>
       {children}
     </FloatingCapsule>
-  );
-  return chromeScope === "pill" ? (
-    capsule
-  ) : (
-    <IconButtonChromeProvider value="pill">{capsule}</IconButtonChromeProvider>
   );
 }
 

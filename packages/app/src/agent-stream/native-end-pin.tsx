@@ -83,15 +83,15 @@ type ScrollViewWithInnerRef = ScrollView & {
 };
 
 /**
- * Reports the committed content size of the initial end-pinned frame in the first JS task after
- * its commit, ahead of deferred passive effects.
+ * Reports the committed content size of the initial end-pinned frame in a microtask after its
+ * commit, ahead of deferred passive effects.
  *
  * Fabric computes the ScrollView content layout synchronously during the commit. The native
  * `onContentSizeChange` event (`onLayout`) is delivered by a UI-frame Choreographer tick, so on a
  * workspace switch it can queue behind the content frame mount and behind deferred passive effects,
- * stalling `list_ready` on both first visits and revisits. Reading the committed bounds in an
- * ImmediatePriority task after the commit ends avoids waiting on a UI frame while keeping Commit 1
- * free of synchronous layout-effect state updates.
+ * stalling `list_ready` on both first visits and revisits. Reading the committed bounds in a
+ * post-commit microtask avoids waiting on a UI frame while keeping Commit 1 free of synchronous
+ * layout-effect state updates.
  */
 function useCommittedContentSize(
   isPlacing: boolean,

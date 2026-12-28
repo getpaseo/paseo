@@ -4,8 +4,11 @@ import { queryClient as appQueryClient } from "@/data/query-client";
 import { useSessionStore } from "@/stores/session-store";
 import {
   __resetCheckoutGitActionsStoreForTests,
+  GitOperationError,
   useCheckoutGitActionsStore,
+  type CheckoutGitAsyncActionId,
 } from "@/git/actions-store";
+import { checkoutStatusQueryKey } from "@/git/query-keys";
 
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: {
@@ -100,18 +103,7 @@ describe("checkout-git-actions-store", () => {
     expect(store.getStatus({ serverId, cwd: "F:\\repo\\", actionId: "refresh" })).toBe("success");
   });
 
-  it("runs pull then push sequentially for pull-and-push", async () => {
-    const order: string[] = [];
-    const client = {
-      checkoutPull: vi.fn(async () => {
-        order.push("pull");
-        return {};
-      }),
-      checkoutPush: vi.fn(async () => {
-        order.push("push");
-        return {};
-      }),
-    };
+  function connect(client: Record<string, unknown>) {
     useSessionStore.setState((state) => ({
       ...state,
       sessions: {
@@ -119,55 +111,187 @@ describe("checkout-git-actions-store", () => {
         [serverId]: { client } as unknown as (typeof state.sessions)[string],
       },
     }));
+  }
 
-    await useCheckoutGitActionsStore.getState().pullAndPush({ serverId, cwd });
+  function statusOf(actionId: CheckoutGitAsyncActionId) {
+    return useCheckoutGitActionsStore.getState().getStatus({ serverId, cwd, actionId });
+  }
 
-    expect(order).toEqual(["pull", "push"]);
-    expect(
-      useCheckoutGitActionsStore.getState().getStatus({ serverId, cwd, actionId: "pull-and-push" }),
-    ).toBe("success");
-  });
-
-  it("does not push when pull fails for pull-and-push", async () => {
+  it("runs each remote operation with the options that name it", async () => {
     const client = {
-      checkoutPull: vi.fn(async () => ({ error: { message: "pull conflict" } })),
+      checkoutFetch: vi.fn(async () => ({})),
+      checkoutSync: vi.fn(async () => ({})),
+      checkoutPull: vi.fn(async () => ({})),
       checkoutPush: vi.fn(async () => ({})),
     };
-    useSessionStore.setState((state) => ({
-      ...state,
-      sessions: {
-        ...state.sessions,
-        [serverId]: { client } as unknown as (typeof state.sessions)[string],
-      },
-    }));
+    connect(client);
+    const store = useCheckoutGitActionsStore.getState();
 
-    await expect(
-      useCheckoutGitActionsStore.getState().pullAndPush({ serverId, cwd }),
-    ).rejects.toThrow("pull conflict");
-    expect(
-      useCheckoutGitActionsStore.getState().getStatus({ serverId, cwd, actionId: "pull-and-push" }),
-    ).toBe("idle");
+    await store.fetch({ serverId, cwd });
+    await store.sync({ serverId, cwd });
+    await store.pullRebase({ serverId, cwd });
+    await store.forcePush({ serverId, cwd });
+
+    expect(client.checkoutFetch).toHaveBeenCalledWith(cwd);
+    expect(client.checkoutSync).toHaveBeenCalledWith(cwd);
+    expect(client.checkoutPull).toHaveBeenCalledWith(cwd, undefined, { rebase: true });
+    expect(client.checkoutPush).toHaveBeenCalledWith(cwd, undefined, { forceWithLease: true });
   });
 
-  it("surfaces push errors from pull-and-push after a successful pull", async () => {
-    const client = {
-      checkoutPull: vi.fn(async () => ({})),
-      checkoutPush: vi.fn(async () => ({ error: { message: "push rejected" } })),
-    };
-    useSessionStore.setState((state) => ({
-      ...state,
-      sessions: {
-        ...state.sessions,
-        [serverId]: { client } as unknown as (typeof state.sessions)[string],
+  /**
+   * A checkout behind a host that answers status from its last read, as the daemon does until a
+   * refresh or its file watcher catches up with a switch made in a terminal.
+   */
+  function checkoutOn(branch: string) {
+    let head = branch;
+    let lastRead = branch;
+    return {
+      switchTo(next: string) {
+        head = next;
       },
-    }));
+      reads: {
+        checkoutRefresh: vi.fn(async () => {
+          lastRead = head;
+          return { success: true, error: null };
+        }),
+        getCheckoutStatus: vi.fn(async () => ({ currentBranch: lastRead, error: null })),
+      },
+    };
+  }
+
+  it("stops a chain before the push when the branch changed after the commit", async () => {
+    const checkout = checkoutOn("feature");
+    const client = {
+      ...checkout.reads,
+      checkoutCommit: vi.fn(async () => {
+        checkout.switchTo("main");
+        return {};
+      }),
+      checkoutPush: vi.fn(async () => ({})),
+    };
+    connect(client);
 
     await expect(
-      useCheckoutGitActionsStore.getState().pullAndPush({ serverId, cwd }),
-    ).rejects.toThrow("push rejected");
-    expect(
-      useCheckoutGitActionsStore.getState().getStatus({ serverId, cwd, actionId: "pull-and-push" }),
-    ).toBe("idle");
+      useCheckoutGitActionsStore.getState().commitAndPush({ serverId, cwd }),
+    ).rejects.toThrow("The checked-out branch changed, so the remaining steps did not run.");
+
+    expect(client.checkoutCommit).toHaveBeenCalledTimes(1);
+    expect(client.checkoutPush).not.toHaveBeenCalled();
+  });
+
+  it("does not open a pull request for a branch switched to during the push", async () => {
+    const checkout = checkoutOn("feature");
+    const client = {
+      ...checkout.reads,
+      checkoutCommit: vi.fn(async () => ({})),
+      checkoutPush: vi.fn(async () => {
+        checkout.switchTo("main");
+        return {};
+      }),
+      checkoutPrCreate: vi.fn(async () => ({})),
+    };
+    connect(client);
+
+    await expect(
+      useCheckoutGitActionsStore.getState().commitPushAndCreatePr({ serverId, cwd }),
+    ).rejects.toThrow("The checked-out branch changed");
+
+    expect(client.checkoutPush).toHaveBeenCalledTimes(1);
+    expect(client.checkoutPrCreate).not.toHaveBeenCalled();
+  });
+
+  it("commits, pushes, then opens the pull request", async () => {
+    const order: string[] = [];
+    const step = (name: string) =>
+      vi.fn(async () => {
+        order.push(name);
+        return {};
+      });
+    connect({
+      ...checkoutOn("feature").reads,
+      checkoutCommit: step("commit"),
+      checkoutPush: step("push"),
+      checkoutPrCreate: step("create-pr"),
+    });
+
+    await useCheckoutGitActionsStore.getState().commitPushAndCreatePr({ serverId, cwd });
+
+    expect(order).toEqual(["commit", "push", "create-pr"]);
+    expect(statusOf("commit-push-and-create-pr")).toBe("success");
+  });
+
+  it("stops at the failed step, keeps the earlier ones, and reports Git's output", async () => {
+    const client = {
+      ...checkoutOn("feature").reads,
+      checkoutCommit: vi.fn(async () => ({})),
+      checkoutPush: vi.fn(async () => ({
+        error: { message: "Push rejected.", output: "! [rejected] feature -> feature" },
+      })),
+      checkoutPrCreate: vi.fn(async () => ({})),
+    };
+    connect(client);
+    const statusKey = checkoutStatusQueryKey(serverId, cwd);
+    appQueryClient.setQueryData(statusKey, {});
+
+    const failure = await useCheckoutGitActionsStore
+      .getState()
+      .commitPushAndCreatePr({ serverId, cwd })
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(GitOperationError);
+    expect(failure).toMatchObject({
+      message: "Push rejected.",
+      output: "! [rejected] feature -> feature",
+    });
+    expect(client.checkoutCommit).toHaveBeenCalledTimes(1);
+    expect(client.checkoutPrCreate).not.toHaveBeenCalled();
+    expect(statusOf("commit-push-and-create-pr")).toBe("idle");
+    // The commit happened, so the checkout has to be read again.
+    expect(appQueryClient.getQueryState(statusKey)?.isInvalidated).toBe(true);
+  });
+
+  it("does not push when the commit of Commit & Push fails", async () => {
+    const client = {
+      ...checkoutOn("feature").reads,
+      checkoutCommit: vi.fn(async () => ({ error: { message: "hook failed" } })),
+      checkoutPush: vi.fn(async () => ({})),
+    };
+    connect(client);
+
+    await expect(
+      useCheckoutGitActionsStore.getState().commitAndPush({ serverId, cwd }),
+    ).rejects.toThrow("hook failed");
+
+    expect(client.checkoutPush).not.toHaveBeenCalled();
+  });
+
+  it("refuses a second Git operation on a checkout until the first one ends", async () => {
+    const commit = createDeferred<unknown>();
+    const client = {
+      ...checkoutOn("feature").reads,
+      checkoutCommit: vi.fn(() => commit.promise),
+      checkoutPush: vi.fn(async () => ({})),
+      checkoutRefresh: vi.fn(async () => ({})),
+    };
+    connect(client);
+    const store = useCheckoutGitActionsStore.getState();
+
+    const running = store.commitAndPush({ serverId, cwd });
+
+    expect(store.isBusy({ serverId, cwd })).toBe(true);
+    await expect(store.push({ serverId, cwd })).rejects.toThrow(
+      "Another Git operation is still running.",
+    );
+    expect(client.checkoutPush).not.toHaveBeenCalled();
+    // Reading the checkout again changes nothing, and another checkout has its own turn.
+    await store.refresh({ serverId, cwd });
+    await store.push({ serverId, cwd: "/tmp/repo/worktrees/other" });
+
+    commit.resolve({});
+    await running;
+
+    expect(store.isBusy({ serverId, cwd })).toBe(false);
+    await store.push({ serverId, cwd });
   });
 
   it("refreshes git and GitHub state and reports success", async () => {

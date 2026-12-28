@@ -2,6 +2,7 @@ import { FETCH_TIMEOUT_MS, getBlockingColdCache, type WebsiteCacheContext } from
 import {
   fetchNightlyRecordForVersion,
   isNightlyRelease,
+  type NightlyRecord,
   type NightlyRelease,
   selectNightlyRelease,
 } from "./nightly-release";
@@ -40,7 +41,7 @@ const REQUIRED_ASSET_PATTERNS = [
 ];
 
 const GITHUB_RELEASES_URL = "https://api.github.com/repos/getpaseo/paseo/releases?per_page=20";
-const RELEASE_CACHE_KEY = "github-release:v5";
+const RELEASE_CACHE_KEY = "github-release:v6";
 const RELEASE_CACHE_MAX_STALE_MS = 60 * 60 * 1000;
 const ANDROID_RELEASE_CACHE_KEY = "github-android-release:v1";
 
@@ -122,7 +123,7 @@ async function fetchNightlyRecordOrNull(
   version: string,
   fetchGitHub: typeof fetch,
   signal: AbortSignal,
-): Promise<NightlyRelease | null> {
+): Promise<NightlyRecord | null> {
   try {
     return await fetchNightlyRecordForVersion(version, fetchGitHub, signal);
   } catch (error) {
@@ -145,7 +146,7 @@ async function fetchReleaseChannels(fetchGitHub: typeof fetch): Promise<ReleaseC
       release.tag_name === `v${baseNightly.newest}` &&
       release.assets.some((asset) => asset.name === "nightly.json"),
   );
-  let record: NightlyRelease | null = null;
+  let record: NightlyRecord | null = null;
   if (hasRecord) {
     record = await fetchNightlyRecordOrNull(baseNightly.newest, fetchGitHub, signal);
   }

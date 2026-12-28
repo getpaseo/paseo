@@ -1047,6 +1047,8 @@ export default function contribute(server: PluginServerContext) {
 - `{ type: "workspace", workspaceId: string }` 打开该工作区。
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` 携带 URL 参数打开插件界面。
 
+在多人共用的主机上，`open` 目标还决定谁会收到通知。带 `agent` 或 `workspace` 目标的通知只会发给能打开该目标的人。带 `screen` 目标或没有目标的通知，不会发给只能访问部分项目、工作区或文件夹的人。
+
 去重和速率限制按作用域计算。带 `agent` 目标的通知计入该 Agent，其他通知计入你的插件。两个 Agent 可以发送相同的 `key`，一个 Agent 的突发发送也不会限制另一个 Agent。所有带 `agent` 目标的通知还共用一个总上限：突发容量 60，每秒补充 1 个。
 
 `server.notifications.send()` 会解析为以下结果之一：
@@ -1801,7 +1803,7 @@ server.addHook("agent.turn.before", async ({ agent, turnId }) => {
 
 ### agent.turn.after {#agentturnafter}
 
-实时轮次完成、失败或取消后触发，收到 `{ agent, turnId, outcome }`。`outcome.kind` 为 `completed`、`failed` 或 `canceled`。载荷不含历史。请从 Agent 的时间线读取本轮：`refetch({ direction: "tail", limit: 1, wholeTurns: true })` 会完整返回最近一轮，见下面的示例。只保留 `turnId` 等于 `event.turnId` 的条目：如果在读取前已有新一轮开始（例如另一个插件发送的后续消息），最近一轮就不再是本轮。此时过滤后的列表为空；`event.turnId` 为 `null` 时也为空。基于旧版 SDK 构建、仍读取 `event.timeline` 的插件只会拿到空数组。
+实时轮次完成、失败或取消后触发，收到 `{ agent, turnId, outcome }`。`outcome.kind` 为 `completed`、`failed` 或 `canceled`。载荷不含历史。下面的示例用 `refetch({ direction: "tail", limit: 1, wholeTurns: true })` 读取最近的输出。每页时间线都有大小上限（最多 200 条记录和 512 KiB），因此超长轮次可能跨页；如果需要完整的一轮，请遍历 `agent.timeline.pages({ wholeTurns: true })`，或用每页的 `startCursor` 继续请求 `before` 页，直到读到本轮开头或历史记录末尾。只保留 `turnId` 等于 `event.turnId` 的条目：如果在读取前已有新一轮开始（例如另一个插件发送的后续消息），最近一轮就不再是本轮。此时过滤后的列表为空；`event.turnId` 为 `null` 时也为空。基于旧版 SDK 构建、仍读取 `event.timeline` 的插件只会拿到空数组。
 
 #### 在轮次结束时发送后续消息 {#send-a-follow-up-when-a-turn-ends}
 
@@ -2903,15 +2905,26 @@ export default function contribute(client: PluginClientContext) {
 
 `render` 接收 `PluginCodeBlockRenderInput`：
 
-| 字段                      | 含义                                                      |
-| ------------------------- | --------------------------------------------------------- |
-| `code`                    | 两行围栏之间的文本。                                      |
-| `language`                | 代码块的语言（小写）。一个渲染器可以处理多种语言。        |
-| `phase`                   | 该代码块仍在写入时为 `"streaming"`，否则为 `"complete"`。 |
-| `context`                 | Markdown 显示在哪里。见下表。                             |
-| `theme`、`host`、`layout` | 与 `PluginScreenProps` 相同。                             |
+| 字段                      | 含义                                                                              |
+| ------------------------- | --------------------------------------------------------------------------------- |
+| `code`                    | 两行围栏之间的文本。                                                              |
+| `language`                | 代码块的语言（小写）。一个渲染器可以处理多种语言。                                |
+| `phase`                   | 该代码块仍在写入时为 `"streaming"`，否则为 `"complete"`。                         |
+| `closed`                  | Markdown 中是否有闭合围栏的那一行。                                               |
+| `messagePhase`            | 代码块所在的消息写完且文本不再继续出现之前为 `"streaming"`，之后为 `"complete"`。 |
+| `context`                 | Markdown 显示在哪里。见下表。                                                     |
+| `theme`、`host`、`layout` | 与 `PluginScreenProps` 相同。                                                     |
 
-`phase` 只针对单个代码块。围栏一闭合，该块就变为 `"complete"`，即使 Agent 仍在写回复的其余部分。
+`phase` 和 `closed` 针对单个代码块，`messagePhase` 针对整条消息：
+
+| 代码块的状态                     | `phase`       | `closed` | `messagePhase` |
+| -------------------------------- | ------------- | -------- | -------------- |
+| 仍在写入                         | `"streaming"` | `false`  | `"streaming"`  |
+| 已闭合，Agent 仍在写它下面的内容 | `"complete"`  | `true`   | `"streaming"`  |
+| 已闭合，消息已写完               | `"complete"`  | `true`   | `"complete"`   |
+| 没有闭合行，消息已写完           | `"complete"`  | `false`  | `"complete"`   |
+
+如果某个操作应当在整条回复之后进行（例如提交表单），请等 `messagePhase` 变为 `"complete"` 再提供它。Paseo 可能会截短很长的消息，此时即使其余内容没有显示，`messagePhase` 也是 `"complete"`。代码块可能被截断时，先检查 `closed` 再处理。在不流式写入的 Markdown（例如文件预览）中，`messagePhase` 始终为 `"complete"`。
 
 `context` 决定你能拿到哪些 ID：
 
@@ -2937,7 +2950,7 @@ render(input) {
 出错时用户仍能看到代码：
 
 - 如果 `render` 返回 `null` 或 `undefined`，或抛出异常，Paseo 会询问下一个渲染器，最后显示普通代码块。
-- 如果你的组件在渲染时抛出异常，Paseo 显示普通代码块。当代码块内容变化或插件重新加载时，会再次尝试你的元素。
+- 如果你的组件在渲染时抛出异常，Paseo 显示普通代码块。当代码块或其消息的阶段变化，或插件重新加载时，会再次尝试你的元素。
 
 你的元素占满 Markdown 列宽，外层没有内边距或卡片。在 Web 和桌面端跨越它复制选区时，复制的是原始代码块。在 iOS 和 Android 上，文本选区会在你的元素处中断。
 
@@ -3706,6 +3719,7 @@ import { z } from "zod";
 
 const refreshReview = defineRpc({
   name: "review.refresh",
+  permissions: ["workspace.write"],
   input: z.object({ agentId: z.string(), scope: z.string().optional() }),
   output: z.object({ refreshed: z.boolean() }),
 });
@@ -4595,6 +4609,7 @@ import { z } from "zod";
 
 export const greeting = defineRpc({
   name: "greeting.create",
+  permissions: ["workspace.read"],
   input: z.object({ name: z.string() }),
   output: z.object({ message: z.string() }),
 });
@@ -4651,7 +4666,17 @@ export default function contribute(server: PluginServerContext) {
 
 输入和输出在两端都会校验。RPC 名称以小写字母开头，由小写字母、数字、点、连字符或下划线组成。`useRpc()` 返回一个带类型的异步函数。请求状态、缓存和变更请使用 TanStack Query。
 
-后端处理函数以 `{ paseo }` 的形式收到同样的 `PaseoApi`。RPC 和订阅处理函数中的 `context.paseo` 以调用方账户的身份运行，并且只在本次调用内有效：直到 RPC 处理函数返回，或订阅被释放。之后对它或对从它得到的句柄的调用会以 `Caller-scoped context.paseo cannot be used after its handler returned` 失败。后台定时器、webhook 等超出单次调用的工作请使用 `server.paseo`，它以插件自己的服务账户身份运行，并在插件停止时关闭。在插件代码订阅之前，它不会订阅时间线或目录事件。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。后端代码可以使用 Node API 以及安装在插件目录中的依赖。
+`defineRpc` 和 `defineSubscription` 接受可选的 `permissions` 字段（`DaemonPermission | readonly DaemonPermission[]`），列出任一权限即可通过校验。省略 `permissions` 会默认要求 `["daemon.manage"]`（仅限所有者）：`collaborator` 账号仍能看到插件界面（只需 `daemon.read`），但每次 RPC 或订阅调用都会被拒绝，除非你显式声明它们拥有的权限（例如 `["workspace.read"]` 或 `["workspace.write"]`）。
+
+在 RPC 或订阅处理函数内，`context` 包含 `{ paseo, account, origin }`：
+
+- `context.paseo` 以调用方的实时权限（与会话上限取交集）运行，并自动标记调用方账户。权限变更或撤销会立即生效，包括订阅进行期间。它只在 RPC 返回或订阅释放之前有效；之后对它或对从它获取的句柄的调用会以 `Caller-scoped context.paseo cannot be used after its handler returned` 失败。
+- `context.account` 是调用方的 `PluginAccount`（`{ id, service, label, permissions, metadata }`）。
+- `context.origin` 是 `PluginCallOrigin`（`{ sessionId?, agentId?, scheduleId?, transport? }`）。
+
+由调用方触发的操作请使用 `context.paseo`。将 `PluginServerContext` 上的 `server.paseo` 留给后台定时器、webhook 或显式需要特权的工作：它以插件自己的 `plugin:<id>` 服务账户（`service: true`）和所有者权限运行，且永远不会标记人类聊天消息归属。
+
+后端代码可以使用 Node API 以及安装在插件目录中的依赖。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。
 
 ## 从 daemon 推送事件 {#subscriptions}
 
@@ -4666,6 +4691,7 @@ import { z } from "zod";
 
 export const diffWatch = defineSubscription({
   name: "diff.watch",
+  permissions: ["workspace.read"],
   input: z.object({ cwd: z.string(), from: z.string() }),
   event: z.object({ type: z.literal("changes"), files: z.array(z.string()) }),
 });
@@ -4735,6 +4761,7 @@ RPC 和订阅共用一个名称空间；同一个名称同时注册为 RPC 和�
 ```ts
 export const thumbnail = defineRpc({
   name: "thumbnail.render",
+  permissions: ["workspace.read"],
   input: z.object({ path: z.string(), width: z.number() }),
   output: z.instanceof(Uint8Array),
 });
@@ -4772,6 +4799,7 @@ export function decodeMediaFrame(bytes: Uint8Array) {
 
 export const mediaStream = defineSubscription({
   name: "media.stream",
+  permissions: ["workspace.read"],
   input: z.object({ source: z.string() }),
   event: z.instanceof(Uint8Array),
 });
@@ -4834,6 +4862,7 @@ import { z } from "zod";
 
 export const searchIssues = defineRpc({
   name: "issues.search",
+  permissions: ["workspace.read"],
   input: z.object({ query: z.string() }),
   output: z.object({
     items: z.array(
@@ -5077,6 +5106,8 @@ daemon 级别的 **启用插件** 开关位于 **设置 → 插件** 下。只�
 ## 必需插件 {#required-plugins}
 
 如果 daemon 不能在缺少某个插件的情况下运行（例如提供启动包装沙盒的插件），可以将该已安装且正在运行的插件设为必需插件。在 **设置 → 插件** 中打开该插件的三点菜单并切换 **必需**，运行 `paseo plugin require <id>`，或在 `config.json` 的 `plugins` 条目中加入 `"required": true`。
+
+如需一步完成安装并设为必需，运行 `paseo plugin install <source> --require`。如果主机不支持必需插件，该命令会在安装任何内容之前就拒绝执行。如果插件已安装但无法设为必需（例如 `pluginsEnabled` 不为 `true`），命令会以代码 `1` 退出，插件保持已安装状态。解决报告的原因后，运行 `paseo plugin require <id>`。
 
 - **启动**：如果 `pluginsEnabled` 不为 `true`，或者任何已启用的必需插件编译、加载或初始化失败，daemon 会拒绝启动。定时任务会等待插件启动完成后再派发。
 - **运行时**：如果正在运行的必需插件意外退出，daemon 会关闭已打开的 Agent 和终端，并以非零退出码停止，且不会自动重启。

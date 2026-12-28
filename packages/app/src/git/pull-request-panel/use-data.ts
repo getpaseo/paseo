@@ -9,6 +9,7 @@ import type {
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import type { Forge } from "@/git/forge";
+import { readPullRequestNumber } from "@/git/pr-hint";
 import { i18n } from "@/i18n/i18next";
 import { mapPrPaneData, type PrPaneData } from "./data";
 import { prPaneTimelineQueryKey } from "./query-keys";
@@ -42,7 +43,7 @@ export interface PrRepoIdentity {
 }
 
 export function extractPrRepoIdentity(status: CheckoutPrStatus | null): PrRepoIdentity {
-  const prNumber = status?.number ?? null;
+  const prNumber = status ? readPullRequestNumber(status) : null;
   const repoOwner = status?.repoOwner && status.repoOwner.length > 0 ? status.repoOwner : null;
   const repoName = status?.repoName && status.repoName.length > 0 ? status.repoName : null;
   return { prNumber, repoOwner, repoName };
@@ -165,10 +166,12 @@ export interface SelectPrPaneStateInput {
 
 export function selectPrPaneState(input: SelectPrPaneStateInput): UsePrPaneDataResult {
   const identity = extractPrRepoIdentity(input.status);
-  const data =
-    identity.prNumber === null
-      ? null
-      : mapPrPaneData(input.status, input.timelinePayload, undefined, input.forge ?? "github");
+  const data = mapPrPaneData(
+    input.status,
+    input.timelinePayload,
+    undefined,
+    input.forge ?? "github",
+  );
   const statusRefreshing = input.statusIsFetching && !input.statusIsLoading;
   const timelineRefreshing = input.timelineIsFetching && !input.timelineIsLoading;
   const timelinePending =

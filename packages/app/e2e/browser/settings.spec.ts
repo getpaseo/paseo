@@ -1471,22 +1471,11 @@ test.describe("Settings i18n", () => {
       await expect(page.getByText("Language", { exact: true }).first()).toBeVisible();
     });
 
-    await test.step("Russian translates terminal hooks and workspace archiving", async () => {
+    await test.step("Russian translates workspace archiving", async () => {
       await openSettingsSection(page, "general");
       await page.getByRole("button", { name: "English", exact: true }).click();
       await page.getByRole("menuitem", { name: "Русский - Russian", exact: true }).click();
       await expect(page.getByText("Язык", { exact: true }).first()).toBeVisible();
-
-      await openHostSection(page, serverId, "terminals");
-      await expect(page.getByText("Агенты в терминале", { exact: true })).toBeVisible();
-      await expect(
-        page.getByRole("switch", { name: "Включить хуки для агентов в терминале" }),
-      ).toBeVisible();
-      await expect(
-        page
-          .getByTestId("host-page-terminal-agent-hooks-card")
-          .getByText("Хуки будут добавлены в файлы конфигурации агентов."),
-      ).toBeVisible();
 
       await openHostSection(page, serverId, "workspaces");
       await expect(
