@@ -101,17 +101,26 @@ function containerEnd(source: string, container: FenceContainer): number {
   return restOfLine.trim() ? offset! - (column - 1) : offset!;
 }
 
-/** Records, by line number, the column where the code of every fenced block in a node starts. */
-function recordCodeColumns(source: string, node: RootContent, columns: Map<number, number>): void {
-  if ("children" in node)
-    node.children.forEach((child) => recordCodeColumns(source, child, columns));
-  if (node.type !== "code") return;
-  const { start, end } = node.position!;
-  if (!/[`~]/.test(source[start.offset!])) return;
-  const codeColumn = expandTabs(
-    source.slice(start.offset! - (start.column - 1), start.offset),
-  ).length;
-  for (let line = start.line + 1; line <= end.line; line++) columns.set(line, codeColumn);
+/** The column where code starts on each line of the fenced blocks in a range, by line number. */
+function codeColumnsIn(
+  source: string,
+  root: FenceContainer,
+  from: number,
+  to: number,
+): Map<number, number> {
+  const columns = new Map<number, number>();
+  function visit(node: RootContent): void {
+    const { start, end } = node.position!;
+    if (end.offset! <= from || start.offset! >= to) return;
+    if ("children" in node) node.children.forEach(visit);
+    if (node.type !== "code" || !/[`~]/.test(source[start.offset!])) return;
+    const codeColumn = expandTabs(
+      source.slice(start.offset! - (start.column - 1), start.offset),
+    ).length;
+    for (let line = start.line + 1; line <= end.line; line++) columns.set(line, codeColumn);
+  }
+  visit(root);
+  return columns;
 }
 
 function containerPrefixes(
@@ -251,8 +260,7 @@ export function markdownAfterFence(
   let from = node.position!.end.offset!;
   if (containers.length === 0) return source.slice(from, end);
 
-  const codeColumns = new Map<number, number>();
-  recordCodeColumns(source, containers[0], codeColumns);
+  const codeColumns = codeColumnsIn(source, containers[0], from, end);
   let startLine = node.position!.end.line;
   const parts: Part[] = [];
   // Innermost first, which is the order they end in. The document is around all of them.
