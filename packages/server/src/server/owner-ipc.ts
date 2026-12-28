@@ -135,17 +135,16 @@ export async function startOwnerListener(
   options?: StartOwnerListenerOptions,
 ): Promise<OwnerListener | null> {
   const windows = (options?.platform ?? process.platform) === "win32";
-  let endpoint: string;
-  let unixDirectory: string | undefined;
-  let unixUid: number | undefined;
-  if (windows) {
-    endpoint = `\\\\.\\pipe\\paseo-owner-${randomBytes(16).toString("hex")}`;
-  } else {
-    const resolved = resolveUnixOwnerSocketPath(paseoHome, options);
-    endpoint = resolved.socketPath;
-    unixDirectory = resolved.directory;
-    unixUid = resolved.uid;
-  }
+  const unix = windows ? null : resolveUnixOwnerSocketPath(paseoHome, options);
+  const endpoint =
+    unix?.socketPath ?? `\\\\.\\pipe\\paseo-owner-${randomBytes(16).toString("hex")}`;
+
+  const unlinkEndpoint = async () => {
+    if (!unix) return;
+    await unlink(endpoint).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  };
 
   const makeServer = options?.createServer ?? createServer;
   const clients = new Set<Socket>();
@@ -154,12 +153,12 @@ export async function startOwnerListener(
     new Promise<void>((done) => server.close(() => done()));
 
   const bindServer = async (): Promise<ReturnType<typeof makeServer>> => {
-    if (!windows) {
-      await ensurePrivateUnixDirectory(unixDirectory!, unixUid!);
+    if (unix) {
+      await ensurePrivateUnixDirectory(unix.directory, unix.uid);
       await removeStaleUnixSocket(endpoint);
     }
 
-    let ready = windows;
+    let ready = !unix;
     const pendingClients = new Set<Socket>();
     const server = makeServer((socket) => {
       clients.add(socket);
@@ -185,21 +184,21 @@ export async function startOwnerListener(
       });
     });
 
-    if (!windows) {
+    if (unix) {
+      const destroyPendingClients = () => {
+        for (const socket of pendingClients) socket.destroy();
+        pendingClients.clear();
+      };
       try {
-        await enforceUnixSocketMode(endpoint, unixUid!);
-        for (const socket of pendingClients) socket.destroy();
-        pendingClients.clear();
-        ready = true;
+        await enforceUnixSocketMode(endpoint, unix.uid);
       } catch (error) {
-        for (const socket of pendingClients) socket.destroy();
-        pendingClients.clear();
-        await closeNetServer(server).catch(() => undefined);
-        await unlink(endpoint).catch((unlinkError: NodeJS.ErrnoException) => {
-          if (unlinkError.code !== "ENOENT") throw unlinkError;
-        });
+        destroyPendingClients();
+        await closeNetServer(server);
+        await unlinkEndpoint();
         throw error;
       }
+      destroyPendingClients();
+      ready = true;
     }
 
     return server;
@@ -233,7 +232,7 @@ export async function startOwnerListener(
 
   const checkIntervalMs = options?.socketCheckIntervalMs ?? DEFAULT_UNIX_SOCKET_CHECK_INTERVAL_MS;
   const checkTimer =
-    !windows && checkIntervalMs > 0
+    unix && checkIntervalMs > 0
       ? setInterval(() => {
           if (isClosed || restoring) return;
           restoring = restoreUnixSocketIfMissing()
@@ -254,11 +253,7 @@ export async function startOwnerListener(
       for (const socket of clients) socket.destroy();
       if (currentServer) await closeNetServer(currentServer);
       await Promise.allSettled(retiredCloses);
-      if (!windows) {
-        await unlink(endpoint).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
-      }
+      await unlinkEndpoint();
     })();
     return closed;
   };

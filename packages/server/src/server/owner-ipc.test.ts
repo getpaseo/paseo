@@ -11,7 +11,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, get } from "node:http";
 import {
   createConnection,
   type ListenOptions,
@@ -22,6 +22,19 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { isOwnerSocket, removeStaleUnixSocket, startOwnerListener } from "./owner-ipc.js";
+
+function probeOwner(socketPath: string): Promise<number | undefined> {
+  return new Promise((resolve, reject) => {
+    const request = get(
+      { socketPath, agent: false, signal: AbortSignal.timeout(500) },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      },
+    );
+    request.on("error", reject);
+  });
+}
 
 describe("owner-ipc", () => {
   test.skipIf(process.platform === "win32")(
@@ -38,8 +51,8 @@ describe("owner-ipc", () => {
       await mkdir(paseoHome, { recursive: true });
       await chmod(paseoHome, 0o755);
 
-      const httpServer = createHttpServer((_req, res) => {
-        res.end("ok");
+      const httpServer = createHttpServer((req, res) => {
+        res.writeHead(isOwnerSocket(req.socket) ? 200 : 403).end();
       });
       const listener = await startOwnerListener(paseoHome, httpServer, {
         env: { XDG_RUNTIME_DIR: xdgRuntimeDir },
@@ -58,12 +71,7 @@ describe("owner-ipc", () => {
         expect((await stat(paseoHome)).mode & 0o777).toBe(0o755);
 
         // Connected sockets are marked as owner sockets and forwarded to httpServer.
-        const observedOwner = new Promise<boolean>((resolve) => {
-          httpServer.once("connection", (socket) => resolve(isOwnerSocket(socket)));
-        });
-        const client = createConnection(endpoint);
-        await expect(observedOwner).resolves.toBe(true);
-        client.destroy();
+        await expect(probeOwner(endpoint)).resolves.toBe(200);
 
         // A live socket cannot be hijacked by another startOwnerListener call.
         await expect(
@@ -120,8 +128,8 @@ describe("owner-ipc", () => {
       await mkdir(customTmp, { recursive: true });
       await mkdir(paseoHome, { recursive: true });
 
-      const httpServer = createHttpServer((_req, res) => {
-        res.end("ok");
+      const httpServer = createHttpServer((req, res) => {
+        res.writeHead(isOwnerSocket(req.socket) ? 200 : 403).end();
       });
       const listener = await startOwnerListener(paseoHome, httpServer, {
         env: {},
@@ -140,19 +148,12 @@ describe("owner-ipc", () => {
 
         await vi.waitFor(
           async () => {
-            expect((await stat(endpoint)).isSocket()).toBe(true);
+            await expect(probeOwner(endpoint)).resolves.toBe(200);
           },
           { timeout: 2_000 },
         );
         expect((await stat(dir)).mode & 0o777).toBe(0o700);
         expect((await stat(endpoint)).mode & 0o777).toBe(0o600);
-
-        const observedOwner = new Promise<boolean>((resolve) => {
-          httpServer.once("connection", (socket) => resolve(isOwnerSocket(socket)));
-        });
-        const client = createConnection(endpoint);
-        await expect(observedOwner).resolves.toBe(true);
-        client.destroy();
 
         existing.write("GET / HTTP/1.0\r\n\r\n");
         const [response] = await once(existing, "data");
