@@ -2391,23 +2391,9 @@ function pushTeammateEdit(workspace: RemoteWorkspace, file: string, content: str
 function pushTeammateCommits(workspace: RemoteWorkspace, subjects: string[]): void {
   pushAsTeammate(workspace, (clonePath) => {
     for (const subject of subjects) {
-      execFileSync(
-        "git",
-        [
-          "-c",
-          "user.name=Teammate",
-          "-c",
-          "user.email=teammate@paseo.test",
-          "-c",
-          "commit.gpgsign=false",
-          "commit",
-          "--quiet",
-          "--allow-empty",
-          "-m",
-          subject,
-        ],
-        { cwd: clonePath },
-      );
+      execFileSync("git", ["commit", "--quiet", "--allow-empty", "-m", subject], {
+        cwd: clonePath,
+      });
     }
   });
 }
@@ -2416,7 +2402,15 @@ function pushTeammateCommits(workspace: RemoteWorkspace, subjects: string[]): vo
 function pushAsTeammate(workspace: RemoteWorkspace, commit: (clonePath: string) => void): void {
   const clonePath = mkdtempSync(path.join(path.dirname(workspace.repoPath), "changes-teammate-"));
   try {
-    execFileSync("git", ["clone", "--quiet", workspace.remotePath, clonePath]);
+    execFileSync("git", [
+      "clone",
+      "--quiet",
+      "--config=user.name=Teammate",
+      "--config=user.email=teammate@paseo.test",
+      "--config=commit.gpgsign=false",
+      workspace.remotePath,
+      clonePath,
+    ]);
     commit(clonePath);
     execFileSync("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: clonePath });
   } finally {
