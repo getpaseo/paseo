@@ -11,7 +11,6 @@ import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
-import { dispatchScrollDrag } from "@/test/scroll-drag";
 import type { StreamItem } from "@/types/stream";
 import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
@@ -97,6 +96,36 @@ function Shell({ children }: { children: ReactNode }) {
       </ShellLayoutProvider>
     </ViewportProvider>
   );
+}
+
+function triggerScrollDragEvent(
+  scroller: HTMLElement,
+  eventName: "onScrollBeginDrag" | "onScrollEndDrag",
+) {
+  const fiberKey = Object.keys(scroller).find((key) => key.startsWith("__reactFiber$"));
+  if (!fiberKey) throw new Error("Expected React fiber on scroller element");
+  let fiber = (
+    scroller as unknown as Record<
+      string,
+      { return?: unknown; memoizedProps?: Record<string, unknown> }
+    >
+  )[fiberKey];
+  while (fiber) {
+    const handler = fiber.memoizedProps?.[eventName];
+    if (typeof handler === "function") {
+      handler({
+        nativeEvent: {
+          contentOffset: { x: scroller.scrollLeft, y: scroller.scrollTop },
+          contentSize: { width: scroller.scrollWidth, height: scroller.scrollHeight },
+          layoutMeasurement: { width: scroller.clientWidth, height: scroller.clientHeight },
+        },
+        timeStamp: Date.now(),
+      });
+      return;
+    }
+    fiber = fiber.return as typeof fiber;
+  }
+  throw new Error(`Expected ${eventName} handler in ScrollView fiber tree`);
 }
 
 async function openMobileSidebar() {
@@ -354,13 +383,13 @@ describe("NativeStreamViewport", () => {
 
       // 4. Begin user drag -> immediately promotes reserve to full 2000 dp.
       await act(async () => {
-        dispatchScrollDrag(scroller, "onScrollBeginDrag");
+        triggerScrollDragEvent(scroller, "onScrollBeginDrag");
       });
       await expect.poll(countRenderedRows).toBeGreaterThan(rowsRestoredIdle + 6);
       expect(host.querySelector(`[data-testid="${scrollReserveRowTestId}"]`)).not.toBeNull();
       const rowsAtScroll = countRenderedRows();
       await act(async () => {
-        dispatchScrollDrag(scroller, "onScrollEndDrag");
+        triggerScrollDragEvent(scroller, "onScrollEndDrag");
       });
       await waitForCommitsToStop();
       expect(countRenderedRows()).toBe(rowsAtScroll);

@@ -12,7 +12,7 @@ export type {
   WorkingDiffWorkspaceFileDragScope,
 } from "./types";
 export { diffFocusRequestKey } from "./use-focus-request";
-export { resetDiffScrollStates, useDiffScrollStateRef } from "./scroll-state";
+export { useDiffScrollStateRef } from "./scroll-state";
 
 type ThemedDiffDocumentProps = DiffDocumentProps & {
   palette: DiffPalette;

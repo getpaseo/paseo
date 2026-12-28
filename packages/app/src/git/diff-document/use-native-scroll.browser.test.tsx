@@ -1,10 +1,15 @@
-import React, { act, useLayoutEffect, useMemo, useRef } from "react";
+import React, { act, forwardRef, useLayoutEffect, useMemo, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ScrollView, View } from "react-native";
+import {
+  ScrollView,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewProps,
+} from "react-native";
 import { createAnimatedComponent } from "react-native-reanimated";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
-import { dispatchScrollDrag } from "@/test/scroll-drag";
 import { buildDiffDocumentModel } from "./model";
 import { createTestDiffModelInput } from "./testing";
 import type { DiffDocumentModel, DiffScrollState } from "./types";
@@ -12,7 +17,16 @@ import { useNativeScroll } from "./use-native-scroll";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const AnimatedScrollView = createAnimatedComponent(ScrollView);
+let beginDrag: ScrollViewProps["onScrollBeginDrag"];
+
+/** The browser `ScrollView` never reports a drag, so tests call the handler it was given. */
+const DraggableScrollView = forwardRef<ScrollView, ScrollViewProps>(
+  function DraggableScrollView(props, ref) {
+    beginDrag = props.onScrollBeginDrag;
+    return <ScrollView {...props} ref={ref} />;
+  },
+);
+const AnimatedScrollView = createAnimatedComponent(DraggableScrollView);
 const VIEWPORT_HEIGHT = 400;
 const SCROLL_STYLE = { height: VIEWPORT_HEIGHT };
 const MONOSPACE = { measure: (text: string) => text.length * 7 };
@@ -84,6 +98,13 @@ function nativeScroller(): HTMLElement {
   return scroller;
 }
 
+function startDrag() {
+  if (!beginDrag) throw new Error("Expected the scroll view to listen for drags");
+  const { scrollLeft, scrollTop } = nativeScroller();
+  const nativeEvent = { contentOffset: { x: scrollLeft, y: scrollTop } };
+  beginDrag({ nativeEvent } as NativeSyntheticEvent<NativeScrollEvent>);
+}
+
 function savedAt(verticalOffset: number): { current: DiffScrollState } {
   return { current: { verticalOffset, horizontalOffsets: {} } };
 }
@@ -147,7 +168,11 @@ describe("useNativeScroll", () => {
     const scrollStateRef = savedAt(900);
     await render({ model, mountedHeight: VIEWPORT_HEIGHT, scrollStateRef });
 
-    act(() => dispatchScrollDrag(nativeScroller(), "onScrollBeginDrag"));
+    expect(scroll.readDrawnTop()).toBe(900);
+
+    act(() => startDrag());
+    expect(scroll.readDrawnTop()).toBe(0);
+
     await render({ model, mountedHeight: model.height, scrollStateRef });
     nativeScroller().scrollTop = 40;
     await expect.poll(() => scroll.scrollTop.value).toBe(40);

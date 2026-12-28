@@ -8,7 +8,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cdp, page } from "vitest/browser";
-import { DiffDocument, resetDiffScrollStates } from "@/git/diff-document";
+import { DiffDocument } from "@/git/diff-document";
 import { RetainedPanel, useRetainedPanelActive } from "@/components/retained-panel";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-context";
@@ -173,12 +173,15 @@ function TestProviders({
 
 let root: ReturnType<typeof createRegistriesRoot> | null = null;
 let container: HTMLDivElement | null = null;
+/** Scroll positions outlive a mounted tab, so each test opens its own. */
+let changesTabId: string;
+let testCount = 0;
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
   resetReviewDraftStore();
   resetWorkingDiffComparisons();
-  resetDiffScrollStates();
+  changesTabId = `changes-tab-${(testCount += 1)}`;
   useSessionStore.setState((state) => ({ ...state, sessions: {} }));
   selectWorkingDiffComparison({
     serverId: "srv-1",
@@ -326,7 +329,7 @@ describe("Changes in the phone Explorer sidebar", () => {
   function Phone({
     queryClient,
     workspaceActive = true,
-    tabId = "changes-tab",
+    tabId = changesTabId,
   }: {
     queryClient: QueryClient;
     workspaceActive?: boolean;
@@ -461,7 +464,7 @@ describe("inactive DiffDocument unmounting", () => {
           <RetainedPanel active={active}>
             <ChangesSurface
               workspace={TEST_WORKSPACE}
-              tabId="changes-tab"
+              tabId={changesTabId}
               cwd="/repo"
               presentation="diff"
               state={changesState}
@@ -616,7 +619,7 @@ describe("inactive DiffDocument unmounting", () => {
           <RetainedPanel active={active}>
             <ChangesSurface
               workspace={TEST_WORKSPACE}
-              tabId="changes-tab"
+              tabId={changesTabId}
               cwd="/repo"
               presentation="diff"
               focusPath="src/second.ts"
@@ -854,7 +857,7 @@ describe("ChangesSurface worktree path translation", () => {
             <div style={TREE_DROP_PANE_STYLE}>
               <ChangesSurface
                 workspace={TEST_WORKSPACE}
-                tabId="changes-tab"
+                tabId={changesTabId}
                 cwd={input.cwd}
                 presentation="tree"
                 onOpenFile={input.onOpenFile}
