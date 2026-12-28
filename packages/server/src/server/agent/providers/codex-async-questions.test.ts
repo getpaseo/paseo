@@ -735,7 +735,8 @@ test("an autonomous proposal retains one timeline key through an answer", async 
     await finish();
     const started = waitForNextEvent(session, "turn_started");
     appServer.startsTurn({ threadId: "thread-1", turnId: "native-turn" });
-    await started;
+    const start = await started;
+    expect(start.turnId).toMatch(/^autonomous-/);
     await ask();
     appServer.child.stdout.write(
       JSON.stringify({
@@ -757,7 +758,7 @@ test("an autonomous proposal retains one timeline key through an answer", async 
         : [],
     );
     expect(keys).toHaveLength(3);
-    expect(keys[0]).toBeTruthy();
+    expect(keys[0]).toBe(start.turnId);
     expect(new Set(keys).size).toBe(1);
   } finally {
     await session.close();

@@ -18893,7 +18893,7 @@ test("PR watches count toward waitingOn across idle runtime cleanup while heartb
     isRunning: () => false,
     subscribe: () => () => {},
     async dispatch() {
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError(error) {
       throw error;
@@ -19381,14 +19381,12 @@ test.each([
         tick = callback;
         return () => {};
       },
-      dispatch: async (request) =>
-        (
-          await startAgentRun(manager, agent.id, request.prompt, logger, {
-            idleOnly: request.idleOnly,
-            replaceRunning: true,
-            activeTurnBehavior: request.activeTurnBehavior,
-          })
-        ).disposition,
+      dispatch: (request) =>
+        startAgentRun(manager, agent.id, request.prompt, logger, {
+          idleOnly: request.idleOnly,
+          replaceRunning: true,
+          activeTurnBehavior: request.activeTurnBehavior,
+        }),
       onError: (error) => {
         throw error;
       },
@@ -19465,12 +19463,10 @@ test.each(["turn_completed", "turn_failed", "turn_canceled"] as const)(
         tick = callback;
         return () => {};
       },
-      dispatch: async (request) =>
-        (
-          await startAgentRun(manager, agent.id, request.prompt, logger, {
-            idleOnly: request.idleOnly,
-          })
-        ).disposition,
+      dispatch: (request) =>
+        startAgentRun(manager, agent.id, request.prompt, logger, {
+          idleOnly: request.idleOnly,
+        }),
       onError: (error) => {
         throw error;
       },
@@ -21596,10 +21592,7 @@ test("wired AgentManager + AgentMessageDelivery keeps user_message before queue 
         runOptions: { clientMessageId: batch.messageIds[0] },
         logger: testLogger,
       });
-      if (dispatched.disposition === "turn_started") {
-        await dispatched.started;
-      }
-      return dispatched.disposition;
+      return dispatched;
     },
     onError: (err) => {
       throw err;

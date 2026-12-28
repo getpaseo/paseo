@@ -4735,7 +4735,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const plan = original ?? {
       callId: requestId,
       text: planText,
-      turnId: this.activeForegroundTurnId ?? this.currentTurnId ?? requestId,
+      turnId: this.managedTurnId() ?? requestId,
     };
     const request: AgentPermissionRequest = {
       id: requestId,
@@ -7817,6 +7817,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  // A proposal can be updated after the turn that created it has ended.
+  // Give an autonomous start and its proposal the same managed identity up front.
+  private managedTurnId(): string | undefined {
+    return (
+      this.activeForegroundTurnId ??
+      (this.currentTurnId ? `autonomous-${this.currentTurnId}` : undefined)
+    );
+  }
+
   private handleTurnStartedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "turn_started" }>,
   ): void {
@@ -7833,7 +7842,11 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
     }
     this.resetTurnTrackingState();
-    this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
+    this.emitEvent({
+      type: "turn_started",
+      provider: CODEX_PROVIDER,
+      turnId: this.managedTurnId(),
+    });
   }
 
   // Codex has written the rollout by the time it announces a thread's turn, including a
