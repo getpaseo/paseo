@@ -1375,6 +1375,13 @@ export class PiRpcAgentSession implements AgentSession {
     });
   }
 
+  private takePendingPromptResult(requestId: string | null | undefined) {
+    if (!requestId) return undefined;
+    const result = this.pendingPromptResults.get(requestId);
+    this.pendingPromptResults.delete(requestId);
+    return result;
+  }
+
   async startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<StartTurnResult> {
     this.requireSessionAfterStop();
     if (this.runtimeExit === "unexpected") {
@@ -1435,12 +1442,7 @@ export class PiRpcAgentSession implements AgentSession {
             if (this.promptPreflight === preflight) this.promptPreflight = null;
           }
           this.activePromptRequestId = ack.requestId ?? null;
-          const correlatedResult = ack.requestId
-            ? this.pendingPromptResults.get(ack.requestId)
-            : undefined;
-          if (ack.requestId) {
-            this.pendingPromptResults.delete(ack.requestId);
-          }
+          const correlatedResult = this.takePendingPromptResult(ack.requestId);
           const agentInvoked = correlatedResult ?? ack.agentInvoked;
           if (agentInvoked === false) {
             await this.completeNoTurnPrompt(turnId);

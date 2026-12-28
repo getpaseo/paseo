@@ -214,10 +214,10 @@ export class MessageReceipts {
         dispatched = true;
       }, onProviderAccepted);
     } catch (error) {
-      const outcome = deliveryFailureOutcome(error);
-      if (!accepted && outcome !== "unknown") {
+      const failure = deliveryFailureOutcome(error);
+      if (!accepted && failure !== "unknown") {
         refused = true;
-        this.table.fail(key, fingerprint, outcome);
+        this.table.fail(key, fingerprint, failure);
       }
       if (accepted) throw new MessageDeliveryError({ outcome: "unknown", cause: error });
       throw error;

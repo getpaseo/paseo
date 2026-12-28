@@ -937,6 +937,13 @@ export class OmpAgentSession implements AgentSession {
     });
   }
 
+  private takePendingPromptResult(requestId: string | null | undefined) {
+    if (!requestId) return undefined;
+    const result = this.pendingPromptResults.get(requestId);
+    this.pendingPromptResults.delete(requestId);
+    return result;
+  }
+
   async startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<StartTurnResult> {
     return this.startPrompt({ prompt, options });
   }
@@ -1001,12 +1008,7 @@ export class OmpAgentSession implements AgentSession {
           });
           accepted();
           this.activePromptRequestId = ack.requestId ?? null;
-          const correlatedResult = ack.requestId
-            ? this.pendingPromptResults.get(ack.requestId)
-            : undefined;
-          if (ack.requestId) {
-            this.pendingPromptResults.delete(ack.requestId);
-          }
+          const correlatedResult = this.takePendingPromptResult(ack.requestId);
           this.activePromptAgentInvoked =
             correlatedResult?.agentInvoked ?? ack.agentInvoked ?? null;
           this.activePromptError = correlatedResult?.error ?? null;

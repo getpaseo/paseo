@@ -1693,7 +1693,8 @@ describe("PiRpcAgentSession", () => {
 
     // Pi answers `prompt` after before_agent_start, where extensions inject hidden context.
     fakeSession.holdNextPrompt();
-    const { turnId } = await session.startTurn("hello", { clientMessageId: "client-hello" });
+    const starting = session.startTurn("hello", { clientMessageId: "client-hello" });
+    await flushTurnScheduling();
     fakeSession.emit({
       type: "message_end",
       message: {
@@ -1708,6 +1709,7 @@ describe("PiRpcAgentSession", () => {
     fakeSession.emit({ type: "agent_start" });
     fakeSession.emit({ type: "turn_start" });
     await answered;
+    const { turnId } = await starting;
     fakeSession.finishSubmittedUserMessage({ id: "entry-hello", parentId: null, text: "hello" });
 
     expect(events.turnCompletedEvents()).toHaveLength(0);
@@ -1731,7 +1733,8 @@ describe("PiRpcAgentSession", () => {
     const fakeSession = pi.latestSession();
 
     fakeSession.holdNextPrompt();
-    const { turnId } = await session.startTurn("hello");
+    const starting = session.startTurn("hello");
+    await flushTurnScheduling();
     fakeSession.emit({
       type: "message_end",
       message: {
@@ -1742,6 +1745,7 @@ describe("PiRpcAgentSession", () => {
     });
     fakeSession.state = { ...fakeSession.state, isStreaming: true };
     await fakeSession.answerHeldPrompt();
+    const { turnId } = await starting;
     await flushTurnScheduling();
     expect(events.turnCompletedEvents()).toHaveLength(0);
 
@@ -1756,7 +1760,8 @@ describe("PiRpcAgentSession", () => {
     const fakeSession = pi.latestSession();
 
     fakeSession.holdNextPrompt();
-    const { turnId } = await session.startTurn("show status");
+    const starting = session.startTurn("show status");
+    await flushTurnScheduling();
     fakeSession.emit({
       type: "message_end",
       message: { role: "custom", content: [{ type: "text", text: "Extension output" }] },
@@ -1764,6 +1769,7 @@ describe("PiRpcAgentSession", () => {
     expect(events.turnCompletedEvents()).toHaveLength(0);
 
     await fakeSession.answerHeldPrompt();
+    const { turnId } = await starting;
     expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
     await session.close();
   });
@@ -2987,21 +2993,28 @@ describe("PiRpcAgentSession", () => {
   test("closing Pi before prompt acknowledgement preserves the unfinished turn", async () => {
     const { pi, session, events } = await createSession();
     pi.latestSession().holdNextPrompt();
-    await session.startTurn("keep working");
+    const failedAdmission = expect(session.startTurn("keep working")).rejects.toMatchObject({
+      deliveryOutcome: "unknown",
+    });
+    await flushTurnScheduling();
     expect(pi.latestSession().prompts).toHaveLength(1);
     const before = events.turnLifecycleEvents();
 
     await session.close();
-
+    await failedAdmission;
     expect(events.turnLifecycleEvents()).toEqual(before);
   });
 
   test("a rejected prompt still fails an open Pi session", async () => {
     const { pi, session, events } = await createSession();
     pi.latestSession().holdNextPrompt();
-    await session.startTurn("keep working");
+    const failedAdmission = expect(session.startTurn("keep working")).rejects.toMatchObject({
+      deliveryOutcome: "unknown",
+    });
+    await flushTurnScheduling();
 
     await pi.latestSession().failHeldPrompt(new Error("Prompt rejected"));
+    await failedAdmission;
 
     await expect(events.nextTurnFailure()).resolves.toMatchObject({ error: "Prompt rejected" });
     await session.close();

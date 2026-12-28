@@ -6022,6 +6022,20 @@ export class AgentManager {
     }
   }
 
+  private async recordRejectedPrompt(
+    agent: ActiveManagedAgent,
+    prompt: AgentPromptInput,
+    options: AgentPromptSubmissionOptions | undefined,
+  ): Promise<void> {
+    if (!options?.clientMessageId) return;
+    await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "rejected", {
+      messageId: options.clientMessageId,
+      uploadedImages: options.uploadedImages,
+      uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+      authorsByMessageId: options.authorsByMessageId,
+    });
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -6052,20 +6066,7 @@ export class AgentManager {
       this.clearPendingSubmittedPrompt(agentId, options);
       if (error instanceof AgentTurnStartCanceledError) {
         if (!pendingRun.settled) {
-          if (options?.clientMessageId) {
-            await this.recordSubmittedPrompt(
-              agent,
-              effectivePrompt,
-              options.clientMessageId,
-              "rejected",
-              {
-                messageId: options.clientMessageId,
-                uploadedImages: options.uploadedImages,
-                uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-                authorsByMessageId: options.authorsByMessageId,
-              },
-            );
-          }
+          await this.recordRejectedPrompt(agent, effectivePrompt, options);
           await this.handleStreamEvent(agent, {
             type: "turn_canceled",
             provider: agent.provider,
@@ -6092,32 +6093,18 @@ export class AgentManager {
         throw error;
       }
       agent.pendingTurnClaim = null;
-      const errorMsg = error instanceof Error ? error.message : "Failed to start turn";
+      const startError = error instanceof Error ? error : new Error("Failed to start turn");
       this.runs.settleForegroundStart(pendingRun, {
         status: "failed",
-        error: errorMsg,
-        ...(error instanceof Error ? { cause: error } : {}),
+        error: startError.message,
+        cause: startError,
       });
       try {
-        // A terminal rejection belongs after the submitted prompt even though no provider turn exists.
-        if (options?.clientMessageId) {
-          await this.recordSubmittedPrompt(
-            agent,
-            effectivePrompt,
-            options.clientMessageId,
-            "rejected",
-            {
-              messageId: options.clientMessageId,
-              uploadedImages: options.uploadedImages,
-              uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-              authorsByMessageId: options.authorsByMessageId,
-            },
-          );
-        }
+        await this.recordRejectedPrompt(agent, effectivePrompt, options);
         await this.handleStreamEvent(agent, {
           type: "turn_failed",
           provider: agent.provider,
-          error: errorMsg,
+          error: startError.message,
         });
         const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_failed" });
         if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
