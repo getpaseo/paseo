@@ -84,6 +84,49 @@ function matchPackedRefLine(
 }
 
 /**
+ * Verifies that `idx` is the exact `refStart` of a valid non-comment, non-peeled line in `buf`.
+ * Returns `{ lineStart, separator }` when valid, or `null` otherwise.
+ */
+function matchPackedRefStartAt(
+  buf: Buffer,
+  idx: number,
+  len: number,
+): { readonly lineStart: number; readonly separator: number } | null {
+  if (idx === 0) {
+    return null;
+  }
+  const prevByte = buf[idx - 1];
+  if (prevByte > 0x20 || prevByte === 0x0a) {
+    return null;
+  }
+  const prevNewline = buf.lastIndexOf(0x0a, idx - 1);
+  let lineStart = prevNewline === -1 ? 0 : prevNewline + 1;
+  if (prevNewline === -1) {
+    while (lineStart < len && isAsciiWhitespaceByte(buf[lineStart])) {
+      lineStart += 1;
+    }
+  }
+  if (lineStart >= idx) {
+    return null;
+  }
+  const firstByte = buf[lineStart];
+  // Skip '#' (0x23) comment/header lines and '^' (0x5e) peeled-tag lines.
+  if (firstByte === 0x23 || firstByte === 0x5e) {
+    return null;
+  }
+  const separator = buf.indexOf(0x20, lineStart);
+  if (separator <= lineStart || separator >= idx) {
+    return null;
+  }
+  for (let cursor = separator + 1; cursor < idx; cursor += 1) {
+    if (buf[cursor] > 0x20) {
+      return null;
+    }
+  }
+  return { lineStart, separator };
+}
+
+/**
  * Byte-level scanner checking whether a raw `packed-refs` Buffer contains any ref whose name
  * starts with `prefix` (e.g. `refs/replace/`). Reuses the same `#` / `^` skipping and CRLF-safe
  * trimming as `scanPackedRefsBufferForRef` without allocating UTF-8 strings.
@@ -91,19 +134,35 @@ function matchPackedRefLine(
 export function bufferHasPackedRefWithPrefix(buf: Buffer, prefix: string): boolean {
   const prefixBytes = Buffer.from(prefix, "utf8");
   const len = buf.length;
-  let lineStart = 0;
-  while (lineStart < len && isAsciiWhitespaceByte(buf[lineStart])) {
-    lineStart += 1;
+  const prefixLen = prefixBytes.length;
+
+  if (prefixLen === 0 || prefixBytes[0] <= 0x20 || prefixBytes[prefixLen - 1] <= 0x20) {
+    let lineStart = 0;
+    while (lineStart < len && isAsciiWhitespaceByte(buf[lineStart])) {
+      lineStart += 1;
+    }
+    while (lineStart < len) {
+      const nextNewline = buf.indexOf(0x0a, lineStart);
+      const lineEnd = nextNewline === -1 ? len : nextNewline;
+      const parsed = parsePackedRefLineRange(buf, lineStart, lineEnd);
+      if (parsed && bufferStartsWithAt(buf, parsed.refStart, parsed.refEnd, prefixBytes)) {
+        return true;
+      }
+      lineStart = nextNewline === -1 ? len : nextNewline + 1;
+    }
+    return false;
   }
 
-  while (lineStart < len) {
-    const nextNewline = buf.indexOf(0x0a, lineStart);
-    const lineEnd = nextNewline === -1 ? len : nextNewline;
-    const parsed = parsePackedRefLineRange(buf, lineStart, lineEnd);
-    if (parsed && bufferStartsWithAt(buf, parsed.refStart, parsed.refEnd, prefixBytes)) {
+  let searchFrom = 0;
+  while (searchFrom < len) {
+    const idx = buf.indexOf(prefixBytes, searchFrom);
+    if (idx === -1) {
+      return false;
+    }
+    if (matchPackedRefStartAt(buf, idx, len) !== null) {
       return true;
     }
-    lineStart = nextNewline === -1 ? len : nextNewline + 1;
+    searchFrom = idx + 1;
   }
 
   return false;
@@ -113,7 +172,7 @@ export function bufferHasPackedRefWithPrefix(buf: Buffer, prefix: string): boole
  * Scans a raw `packed-refs` Buffer for `targetRef` without decoding or splitting the whole file.
  * Skips `#` header/comment lines and `^` peeled-tag lines at the byte level, handles CRLF line
  * endings safely while preserving trailing non-ASCII bytes (such as UTF-8 NBSP), and applies
- * last-match-wins semantics.
+ * last-match-wins semantics via backward `lastIndexOf`.
  */
 export function scanPackedRefsBufferForRef(
   buf: Buffer,
@@ -124,35 +183,69 @@ export function scanPackedRefsBufferForRef(
   | { readonly kind: "invalid_format" } {
   const targetBytes = Buffer.from(targetRef, "utf8");
   const len = buf.length;
-  let lineStart = 0;
-  while (lineStart < len && isAsciiWhitespaceByte(buf[lineStart])) {
-    lineStart += 1;
-  }
+  const targetLen = targetBytes.length;
 
-  let matchedOidStart = -1;
-  let matchedOidEnd = -1;
-
-  while (lineStart < len) {
-    const nextNewline = buf.indexOf(0x0a, lineStart);
-    const lineEnd = nextNewline === -1 ? len : nextNewline;
-    const separator = matchPackedRefLine(buf, lineStart, lineEnd, targetBytes);
-    if (separator !== -1) {
-      matchedOidStart = lineStart;
-      matchedOidEnd = separator;
+  if (targetLen === 0 || targetBytes[0] <= 0x20 || targetBytes[targetLen - 1] <= 0x20) {
+    let lineStart = 0;
+    while (lineStart < len && isAsciiWhitespaceByte(buf[lineStart])) {
+      lineStart += 1;
     }
-    lineStart = nextNewline === -1 ? len : nextNewline + 1;
+    let matchedOidStart = -1;
+    let matchedOidEnd = -1;
+    while (lineStart < len) {
+      const nextNewline = buf.indexOf(0x0a, lineStart);
+      const lineEnd = nextNewline === -1 ? len : nextNewline;
+      const separator = matchPackedRefLine(buf, lineStart, lineEnd, targetBytes);
+      if (separator !== -1) {
+        matchedOidStart = lineStart;
+        matchedOidEnd = separator;
+      }
+      lineStart = nextNewline === -1 ? len : nextNewline + 1;
+    }
+    if (matchedOidStart === -1) {
+      return { kind: "missing" };
+    }
+    const oidText = buf.toString("ascii", matchedOidStart, matchedOidEnd);
+    const oid = parseObjectId(oidText);
+    return oid ? { kind: "oid", oid } : { kind: "invalid_format" };
   }
 
-  if (matchedOidStart === -1) {
-    return { kind: "missing" };
+  let searchFrom = len - targetLen;
+  while (searchFrom >= 0) {
+    const idx = buf.lastIndexOf(targetBytes, searchFrom);
+    if (idx === -1) {
+      return { kind: "missing" };
+    }
+    searchFrom = idx - 1;
+
+    // Trailing bytes up to '\n' or EOF must all be <= 0x20 (trimmed by parsePackedRefLineRange).
+    let after = idx + targetLen;
+    let trailingValid = true;
+    while (after < len && buf[after] !== 0x0a) {
+      if (buf[after] > 0x20) {
+        trailingValid = false;
+        break;
+      }
+      after += 1;
+    }
+    if (!trailingValid) {
+      continue;
+    }
+
+    const matched = matchPackedRefStartAt(buf, idx, len);
+    if (!matched) {
+      continue;
+    }
+
+    const oidText = buf.toString("ascii", matched.lineStart, matched.separator);
+    const oid = parseObjectId(oidText);
+    if (!oid) {
+      return { kind: "invalid_format" };
+    }
+    return { kind: "oid", oid };
   }
 
-  const oidText = buf.toString("ascii", matchedOidStart, matchedOidEnd);
-  const oid = parseObjectId(oidText);
-  if (!oid) {
-    return { kind: "invalid_format" };
-  }
-  return { kind: "oid", oid };
+  return { kind: "missing" };
 }
 
 /**
