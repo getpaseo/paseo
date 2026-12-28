@@ -31,7 +31,9 @@ function recordStatuses(manager: ProviderSnapshotManager, provider: string) {
   const invalidated: string[][] = [];
   manager.on("change", ({ current, invalidatedProviders }) => {
     const entry = current.records.find((record) => record.entry.provider === provider)?.entry;
-    statuses.push(entry ? (entry.signInCommand ?? NO_COMMAND) : NOT_LISTED);
+    const status = entry ? (entry.signInCommand ?? NO_COMMAND) : NOT_LISTED;
+    // The provider's models arrive in their own time, in a status that repeats the command.
+    if (statuses.at(-1) !== status) statuses.push(status);
     if (invalidatedProviders) invalidated.push([...invalidatedProviders]);
   });
   return { statuses, invalidated };
