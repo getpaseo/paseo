@@ -11290,12 +11290,13 @@ export class Session {
   private async setProvisionalTitle(agentId: string, text: string): Promise<void> {
     const stored = await this.agentStorage.get(agentId);
     if (stored && !stored.title && !stored.lastUserMessageAt) {
-      const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: text });
+      const { provisionalTitle } = resolveCreateAgentTitles({
+        initialPrompt: text,
+      });
       if (!provisionalTitle) return;
-      // A stored agent is named without waiting for its history to load.
-      if (this.agentManager.getAgent(agentId))
-        await this.agentManager.setTitle(agentId, provisionalTitle);
-      else await this.agentManager.updateAgentMetadata(agentId, { title: provisionalTitle });
+      await this.agentManager.updateAgentMetadata(agentId, {
+        title: provisionalTitle,
+      });
     }
   }
 
@@ -11506,30 +11507,6 @@ export class Session {
       : false;
   }
 
-  /**
-   * Save a direct send, then load the chat. It reads as an ordinary send while the client waits:
-   * the row stays hidden, and a load that fails by then takes the message back and is thrown.
-   * A slower load is answered as queued, and the row is shown.
-   */
-  private async saveThenLoad(input: {
-    agentId: string;
-    messageId: string;
-    enqueue: () => Promise<AgentMessageReceipt>;
-  }): Promise<void> {
-    const { agentId, messageId } = input;
-    const alreadyQueued = this.agentMessages.pendingMessageIds(agentId).includes(messageId);
-    const reveal = alreadyQueued ? undefined : this.agentQueue.hide({ agentId, messageId });
-    try {
-      const receipt = await input.enqueue();
-      if (receipt.status !== "queued" || receipt.dispatchError === undefined) return;
-      const taken = await this.agentMessages.withdraw(agentId, messageId);
-      if (taken.status === "withdrawn") throw receipt.dispatchError;
-    } finally {
-      reveal?.();
-      await this.agentQueue.flush({ agentId });
-    }
-  }
-
   /** Save a message in the agent's queue, which delivers it in order. */
   private async enqueueAgentMessage(input: {
     agentId: string;
@@ -11581,6 +11558,7 @@ export class Session {
       activeTurnBehavior,
       sessionMode: input.sessionMode,
       providerSwitch: input.providerSwitch,
+      direct: input.direct,
       clearPendingPermissions: input.direct === true,
     });
     void receipt.dispatched.catch((error) => {
@@ -11671,11 +11649,8 @@ export class Session {
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
         if (this.mustSaveBeforeLoading(agentId)) {
           const direct = { messageId: messageId ?? uuidv4() };
-          await this.saveThenLoad({
-            agentId,
-            ...direct,
-            enqueue: () => enqueue(direct),
-          });
+          await enqueue(direct);
+          await this.agentQueue.flush({ agentId });
           return "queued";
         }
         await this.enforceAgentMessagePolicy({

@@ -10,12 +10,7 @@ export type AgentQueueBackend = MemoryCollectionBackend<
   { agentId: string },
   QueuedAgentMessagePayload,
   { held: boolean }
-> & {
-  /** Keeps a row from clients that already show the message as sending. Returns the undo. */
-  hide(args: { agentId: string; messageId: string }): () => void;
-  /** True while `messageId` is hidden from clients during its initial send wait. */
-  isHidden(messageId: string): boolean;
-};
+>;
 
 function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): QueuedMessageSender {
   if (!source) return { kind: "user" };
@@ -68,36 +63,15 @@ export function createAgentQueueBackend(options: {
   onError?: (error: unknown, args: { agentId: string }) => void;
 }): AgentQueueBackend {
   const { agentMessages } = options;
-  const hidden = new Set<string>();
-  const revealed = new Set<(args: { agentId: string }) => void>();
-  const backend = createMemoryCollectionBackend({
+  return createMemoryCollectionBackend({
     resource: AgentQueueCollection,
     read: async ({ agentId }) => {
-      const { held, items } = await agentMessages.list(agentId);
-      const visible = items.filter((item) => !hidden.has(item.id));
-      return { items: visible.map(toQueuedAgentMessagePayload), meta: { held } };
+      const { held, items } = await agentMessages.list(agentId, {
+        visibleOnly: true,
+      });
+      return { items: items.map(toQueuedAgentMessagePayload), meta: { held } };
     },
-    onChange: (notify) => {
-      revealed.add(notify);
-      const unsubscribe = agentMessages.onChange((agentId) => notify({ agentId }));
-      return () => {
-        revealed.delete(notify);
-        unsubscribe();
-      };
-    },
+    onChange: (notify) => agentMessages.onChange((agentId) => notify({ agentId })),
     onError: options.onError,
   });
-  return {
-    ...backend,
-    hide({ agentId, messageId }) {
-      hidden.add(messageId);
-      return () => {
-        hidden.delete(messageId);
-        for (const notify of revealed) notify({ agentId });
-      };
-    },
-    isHidden(messageId) {
-      return hidden.has(messageId);
-    },
-  };
 }

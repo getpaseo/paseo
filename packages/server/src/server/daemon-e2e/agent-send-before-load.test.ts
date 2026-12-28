@@ -15,7 +15,9 @@ afterEach(async () => {
 
 /** The queued messages on disk, which are what survives a crash. */
 function savedMessages(paseoHome: string): string {
-  const database = new DatabaseSync(join(paseoHome, "paseo.db"), { readOnly: true });
+  const database = new DatabaseSync(join(paseoHome, "paseo.db"), {
+    readOnly: true,
+  });
   try {
     return JSON.stringify(database.prepare("SELECT * FROM agent_message_queue_items").all());
   } finally {
@@ -23,31 +25,58 @@ function savedMessages(paseoHome: string): string {
   }
 }
 
-/** A restarted daemon with one stored chat. Loading that chat stops at `load`. */
-async function restartWithStoredChat() {
-  const root = await createTempDir("paseo-send-before-load-", { cleanup: "manual" });
-  cleanups.push(() => removeTempDir(root));
-  const load = gate();
-  const prompts: unknown[] = [];
-  let failLoad = false;
-  const start = async (options: Parameters<typeof createTestAgentClients>[0]) => {
+function restartFixture(root: string, release: () => void) {
+  return async (options: Parameters<typeof createTestAgentClients>[0]) => {
     const daemon = await createTestPaseoDaemon({
       agentClients: createTestAgentClients(options),
       paseoHomeRoot: root,
       cleanup: false,
     });
-    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    let closed = false;
+    let disconnect: (() => Promise<void>) | undefined;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      try {
+        await disconnect?.();
+      } finally {
+        await daemon.close();
+      }
+    };
+    cleanups.push(async () => {
+      release();
+      await close();
+    });
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+    });
+    disconnect = async () => {
+      await client.close();
+    };
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
-    const close = async () => {
-      await client.close();
-      await daemon.close();
-    };
-    return { client, close, paseoHome: daemon.paseoHome };
+    return { client, close, paseoHome: daemon.paseoHome, port: daemon.port };
   };
+}
+
+/** A restarted daemon with one stored chat. Loading that chat stops at `load`. */
+async function restartWithStoredChat() {
+  const root = await createTempDir("paseo-send-before-load-", {
+    cleanup: "manual",
+  });
+  cleanups.push(() => removeTempDir(root));
+  const load = gate();
+  const prompts: unknown[] = [];
+  let failLoad = false;
+  const start = restartFixture(root, () => {
+    load.release();
+  });
 
   const first = await start({});
-  const agent = await first.client.createAgent({ provider: "claude", cwd: root });
+  const agent = await first.client.createAgent({
+    provider: "claude",
+    cwd: root,
+  });
   await first.client.sendMessage(agent.id, "First question");
   await first.client.waitForFinish(agent.id, 10_000);
   await first.close();
@@ -59,10 +88,7 @@ async function restartWithStoredChat() {
     },
     onStartTurn: (prompt) => prompts.push(prompt),
   });
-  cleanups.push(async () => {
-    load.release();
-    await second.close();
-  });
+
   return {
     client: second.client,
     paseoHome: second.paseoHome,
@@ -97,7 +123,9 @@ test.each([
     await sent;
     await expect.poll(() => prompts, { timeout: 10_000 }).toEqual(["Second question"]);
     await expect
-      .poll(async () => (await client.listAgentQueue(agentId)).items, { timeout: 10_000 })
+      .poll(async () => (await client.listAgentQueue(agentId)).items, {
+        timeout: 10_000,
+      })
       .toEqual([]);
 
     if (messageId) {
@@ -110,93 +138,105 @@ test.each([
   },
 );
 
-test("an archived unloaded chat saves before load, and a fast load failure re-archives it", async () => {
-  const root = await createTempDir("paseo-send-before-load-archived-", { cleanup: "manual" });
-  cleanups.push(() => removeTempDir(root));
-  const load = gate();
-  const start = async (options: Parameters<typeof createTestAgentClients>[0]) => {
-    const daemon = await createTestPaseoDaemon({
-      agentClients: createTestAgentClients(options),
-      paseoHomeRoot: root,
-      cleanup: false,
+test.each(["alone", "same chat", "other chat"])(
+  "failed archived load preserves acknowledged messages (%s)",
+  async (scenario) => {
+    const root = await createTempDir("paseo-send-before-load-archived-", {
+      cleanup: "manual",
     });
-    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-    await client.connect();
-    await client.fetchAgents({ subscribe: {} });
-    return {
-      client,
-      paseoHome: daemon.paseoHome,
-      close: async () => {
-        await client.close();
-        await daemon.close();
+    cleanups.push(() => removeTempDir(root));
+    const load = gate();
+    const turn = gate();
+    const start = restartFixture(root, () => {
+      turn.release();
+      load.release();
+    });
+
+    const first = await start({});
+    const agent = await first.client.createAgent({
+      provider: "claude",
+      cwd: root,
+    });
+    await first.client.sendMessage(agent.id, "First question");
+    await first.client.waitForFinish(agent.id, 10_000);
+    await first.client.archiveAgent(agent.id);
+    await first.close();
+
+    const second = await start({
+      onStartTurn: async () => {
+        await turn.pass();
       },
-    };
-  };
+      beforeResumeSession: async () => {
+        await load.pass();
+        throw new Error("archived history is broken");
+      },
+    });
 
-  const first = await start({});
-  const agent = await first.client.createAgent({ provider: "claude", cwd: root });
-  await first.client.sendMessage(agent.id, "First question");
-  await first.client.waitForFinish(agent.id, 10_000);
-  await first.client.archiveAgent(agent.id);
-  await first.close();
-
-  const second = await start({
-    beforeResumeSession: async () => {
-      await load.pass();
-      throw new Error("archived history is broken");
-    },
-  });
-  cleanups.push(async () => {
+    const sent = second.client.sendAgentMessage(agent.id, "Wake up", {
+      activeTurnBehavior: "steer",
+      messageId: "wake-1",
+    });
+    const refused = expect(sent).rejects.toThrow("archived history is broken");
+    await load.entered;
+    expect(savedMessages(second.paseoHome)).toContain("Wake up");
+    if (scenario !== "alone") {
+      const sender = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws` });
+      cleanups.push(async () => {
+        turn.release();
+        load.release();
+        await sender.close();
+      });
+      await sender.connect();
+      const other = scenario === "other chat";
+      const id = other
+        ? (await second.client.createAgent({ provider: "claude", cwd: root })).id
+        : agent.id;
+      if (other) {
+        await second.client.sendMessage(id, "Hold turn");
+        await turn.entered;
+      }
+      await sender.sendAgentMessage(id, "Keep me", {
+        activeTurnBehavior: "queue",
+        messageId: other ? "wake-1" : "wake-2",
+      });
+      const visible = (await second.client.listAgentQueue(id)).items;
+      load.release();
+      await refused;
+      expect(visible).toMatchObject([{ text: "Keep me" }]);
+      expect(savedMessages(second.paseoHome)).toContain("Keep me");
+      return;
+    }
     load.release();
-    await second.close();
-  });
 
-  const sent = second.client.sendAgentMessage(agent.id, "Wake up", {
-    activeTurnBehavior: "steer",
-    messageId: "wake-1",
-  });
-  const refused = expect(sent).rejects.toThrow("archived history is broken");
-  await load.entered;
-  expect(savedMessages(second.paseoHome)).toContain("Wake up");
-  load.release();
-
-  await refused;
-  expect(savedMessages(second.paseoHome)).toBe("[]");
-  const { entries } = await second.client.fetchAgents();
-  expect(entries.find((entry) => entry.agent.id === agent.id)).toBeUndefined();
-});
+    await refused;
+    expect(savedMessages(second.paseoHome)).toBe("[]");
+    const { entries } = await second.client.fetchAgents();
+    expect(entries.find((entry) => entry.agent.id === agent.id)).toBeUndefined();
+  },
+);
 
 test("an unloaded chat with held rows saves a direct send first, runs it ahead of held rows, then reopens them", async () => {
-  const root = await createTempDir("paseo-send-before-load-held-", { cleanup: "manual" });
+  const root = await createTempDir("paseo-send-before-load-held-", {
+    cleanup: "manual",
+  });
   cleanups.push(() => removeTempDir(root));
   const turn = gate();
   const load = gate();
   const prompts: unknown[] = [];
-  const start = async (options: Parameters<typeof createTestAgentClients>[0]) => {
-    const daemon = await createTestPaseoDaemon({
-      agentClients: createTestAgentClients(options),
-      paseoHomeRoot: root,
-      cleanup: false,
-    });
-    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-    await client.connect();
-    await client.fetchAgents({ subscribe: {} });
-    return {
-      client,
-      paseoHome: daemon.paseoHome,
-      close: async () => {
-        await client.close();
-        await daemon.close();
-      },
-    };
-  };
+  const start = restartFixture(root, () => {
+    turn.release();
+    load.release();
+  });
 
   const first = await start({
     onStartTurn: async (prompt) => {
       if (prompt === "Hold turn") await turn.pass();
     },
   });
-  const agent = await first.client.createAgent({ provider: "claude", cwd: root });
+  const agent = await first.client.createAgent({
+    provider: "claude",
+    cwd: root,
+  });
   await first.client.sendMessage(agent.id, "First question");
   await first.client.waitForFinish(agent.id, 10_000);
   await first.client.sendMessage(agent.id, "Hold turn");
@@ -215,10 +255,6 @@ test("an unloaded chat with held rows saves a direct send first, runs it ahead o
       await load.pass();
     },
     onStartTurn: (prompt) => prompts.push(prompt),
-  });
-  cleanups.push(async () => {
-    load.release();
-    await second.close();
   });
 
   const sent = second.client.sendAgentMessage(agent.id, "Direct after stop", {

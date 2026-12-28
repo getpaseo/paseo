@@ -68,6 +68,7 @@ interface Message {
   /** The recipient moves to this provider before the message runs there, alone. */
   providerSwitch?: QueuedProviderSwitch;
   unarchive?: boolean;
+  direct?: boolean;
   clearPendingPermissions?: boolean;
   /** Absent: queue. */
   activeTurnBehavior?: AgentMessageBehavior;
@@ -92,8 +93,6 @@ export interface QueuedAgentMessageReceipt {
   /** What happens to the message, and how the sender can change it. */
   guidance: string;
   dispatched: Promise<PromptDispatchDisposition>;
-  /** Error from an immediate dispatch attempt that failed before returning queued. */
-  dispatchError?: unknown;
 }
 export type AgentMessageReceipt = DispatchedAgentMessageReceipt | QueuedAgentMessageReceipt;
 export type ProjectedAgentMessageReceipt =
@@ -167,6 +166,7 @@ interface Admitted extends QueuedContent {
   immediateAttempt: Promise<AgentMessageReceipt> | null;
   /** Error from the latest failed dispatch attempt for this message. */
   lastDispatchError?: unknown;
+  pendingDirect?: boolean;
   receipt: AgentMessageReceipt;
   resolve(disposition: PromptDispatchDisposition): void;
   reject(error: unknown): void;
@@ -227,6 +227,7 @@ interface DispatchRequest {
   providerSwitch?: QueuedProviderSwitch;
   clearPendingPermissions: boolean;
   unarchive: boolean;
+  rearchiveOnLoadFailure?: () => boolean;
 }
 /** A prompt that does not wait its turn: a person's, or the daemon's own. */
 interface DirectPrompt {
@@ -352,7 +353,10 @@ export interface AgentMessageDelivery {
    */
   runInOrder<Result>(recipientId: string, operation: () => Promise<Result>): Promise<Result>;
   /** The saved queue in delivery order. `held`: it waits for the recipient's next prompt. */
-  list(recipientId: string): Promise<{ held: boolean; items: PersistedQueuedMessage[] }>;
+  list(
+    recipientId: string,
+    options?: { visibleOnly: boolean },
+  ): Promise<{ held: boolean; items: PersistedQueuedMessage[] }>;
   /** Settles with the delivery of a message still in the queue. Undefined once it has left. */
   dispatchOf(recipientId: string, messageId: string): Promise<unknown> | undefined;
   /** Take one message back, unless a dispatch already has it. */
@@ -700,6 +704,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         if (messages.some(isWithdrawn) || stopped()) return false;
         for (const message of messages) message.state = "claimed";
         return true;
+      },
+      rearchiveOnLoadFailure: () => {
+        // Restoring the archive clears the whole inbox, including later admissions.
+        const pending = inboxes.get(recipientId)?.messages;
+        return (
+          pending?.length === 1 &&
+          pending[0]?.pendingDirect === true &&
+          messages.includes(pending[0])
+        );
       },
       messageIds: idsOf(messages),
       prompt: formatBatch(batch),
@@ -1824,9 +1837,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
     const receipt = classifyPostAttemptQueuedReceipt(item, outcome.kind === "timeout");
     item.receipt = receipt;
-    return item.lastDispatchError !== undefined
-      ? { ...receipt, dispatchError: item.lastDispatchError }
-      : receipt;
+    if (item.pendingDirect && outcome.kind !== "timeout" && item.lastDispatchError !== undefined) {
+      const result = await withdraw(item.recipientId, item.id);
+      if (result.status === "withdrawn") throw item.lastDispatchError;
+    }
+    return receipt;
   }
 
   function findDuplicate(
@@ -1908,6 +1923,21 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return item;
   }
 
+  async function withdraw(recipientId: string, messageId: string): Promise<WithdrawStoreResult> {
+    const result = await store.withdraw(recipientId, messageId);
+    const message = inboxes.get(recipientId)?.messages.find((entry) => entry.id === messageId);
+    if (result.status === "withdrawn") {
+      if (message) withdrawFromInbox(message, "withdrawn");
+      holdIfNothingReopensIt(recipientId);
+      changed(recipientId);
+      await announceWithdrawn(recipientId, messageId, "withdrawn", result.item.source);
+    }
+    // The provider admitted it and the store already let it go.
+    if (result.status === "not_found" && message?.state === "claimed")
+      return { status: "already_dispatching" };
+    return result;
+  }
+
   async function enqueueMessage(message: Message): Promise<AgentMessageReceipt> {
     if (closed) throw new Error("Agent message delivery is closed");
     const { recipientId, fingerprint } = message;
@@ -1920,6 +1950,19 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (duplicate) return await awaitDuplicate(duplicate);
 
     const item = buildAdmittedItem(message, id, attachments);
+    item.pendingDirect = message.direct;
+    try {
+      return await admitAndWait(item);
+    } finally {
+      if (item.pendingDirect) {
+        item.pendingDirect = false;
+        changed(recipientId);
+      }
+    }
+  }
+
+  async function admitAndWait(item: Admitted): Promise<AgentMessageReceipt> {
+    const { recipientId, id } = item;
     const admitted = admit(item);
     item.saved = save(item);
     item.saved.catch(() => undefined);
@@ -2057,31 +2100,22 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         });
       });
     },
-    async list(recipientId) {
-      const stale = unclearedIds.get(recipientId);
-      const items = (await store.listByRecipient(recipientId)).filter(
-        (item) => !stale?.has(item.id),
-      );
+    async list(recipientId, options) {
+      const records = await store.listByRecipient(recipientId);
+      const hidden = new Set(unclearedIds.get(recipientId));
+      if (options?.visibleOnly) {
+        for (const message of inboxes.get(recipientId)?.messages ?? []) {
+          if (message.pendingDirect) hidden.add(message.id);
+        }
+      }
+      const items = records.filter((item) => !hidden.has(item.id));
       return { held: isHeld(recipientId), items };
     },
     dispatchOf(recipientId, messageId) {
       return inboxes.get(recipientId)?.messages.find((message) => message.id === messageId)?.receipt
         .dispatched;
     },
-    async withdraw(recipientId, messageId) {
-      const result = await store.withdraw(recipientId, messageId);
-      const message = inboxes.get(recipientId)?.messages.find((entry) => entry.id === messageId);
-      if (result.status === "withdrawn") {
-        if (message) withdrawFromInbox(message, "withdrawn");
-        holdIfNothingReopensIt(recipientId);
-        changed(recipientId);
-        await announceWithdrawn(recipientId, messageId, "withdrawn", result.item.source);
-      }
-      // The provider admitted it and the store already let it go.
-      if (result.status === "not_found" && message?.state === "claimed")
-        return { status: "already_dispatching" };
-      return result;
-    },
+    withdraw,
     async promote(recipientId, messageId, urgency) {
       if (closed) throw new Error("Agent message delivery is closed");
       const before = inboxes.get(recipientId);
