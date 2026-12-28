@@ -2266,6 +2266,8 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
       workspaceId: undefined,
     });
     agentId = agent.id;
+    const admitted = vi.fn();
+    manager.onPromptAdmission(admitted);
     session.pushEvent({ type: "turn_started", provider: "claude", turnId: "active-turn-0" });
     await vi.waitFor(() => expect(manager.getAgent(agent.id)?.activeTurnId).toBe("active-turn-0"));
 
@@ -2275,6 +2277,7 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
     });
 
     expect(result).toEqual({ disposition: "steered" });
+    expect(admitted.mock.calls).toEqual([[agent.id]]);
     expect(session.steerCount).toBe(1);
     expect(session.interruptCount).toBe(0);
     expect(manager.getAgent(agent.id)?.activeTurnId).toBe("active-turn-0");
@@ -2286,6 +2289,16 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
         clientMessageId: "autonomous-follow-up-client",
       }),
     );
+
+    admitted.mockClear();
+    await manager.steerAgentRun(agent.id, "/status");
+    await manager.steerAgentRun(agent.id, "resume", { resumesTurn: true });
+    session.steerResult = "unavailable";
+    await manager.steerAgentRun(agent.id, "refused");
+    expect(admitted).not.toHaveBeenCalled();
+    session.steerResult = "accepted";
+    await manager.steerAgentRun(agent.id, "continue");
+    expect(admitted.mock.calls).toEqual([[agent.id]]);
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });

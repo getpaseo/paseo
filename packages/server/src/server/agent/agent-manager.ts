@@ -2305,7 +2305,7 @@ export class AgentManager {
   private notifyPromptAdmission(
     agentId: string,
     prompt: AgentPromptInput,
-    options?: AgentPromptSubmissionOptions,
+    options?: Pick<AgentPromptSubmissionOptions, "resumesTurn">,
   ): void {
     if (options?.resumesTurn || isCommandPrompt(prompt)) return;
     for (const listener of this.promptAdmissionListeners) listener(agentId);
@@ -6620,6 +6620,7 @@ export class AgentManager {
         expectedTurnId,
       });
       if (admission.status === "accepted") {
+        this.notifyPromptAdmission(agentId, prompt, options);
         this.applySteerCaller(agent, expectedTurnId, options?.caller);
         this.runs.noteSteeredNotificationSources(
           agent.id,
@@ -6669,6 +6670,7 @@ export class AgentManager {
             expectedTurnId,
           });
           if (admission.status === "accepted") {
+            this.notifyPromptAdmission(agentId, prompt, options);
             this.applySteerCaller(agent, expectedTurnId, options?.caller);
             this.runs.noteSteeredNotificationSources(
               agent.id,
