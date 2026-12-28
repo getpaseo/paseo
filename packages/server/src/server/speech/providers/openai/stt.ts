@@ -99,6 +99,14 @@ const OPENAI_STT_SAMPLE_RATE = 16000;
 // 10 min at 16 kHz mono PCM16 is ~19.2 MB (+44 B WAV header), safely under OpenAI's 25 MB limit.
 const OPENAI_STT_AUTO_COMMIT_SECONDS = 600;
 
+// The SDK default is a 10 minute timeout with two retries. A dictation or voice turn has long given up by
+// then, while the request keeps the connection (and a self-hosted server's decode) busy. One request can
+// carry minutes of audio, so it gets a minute plus the length of the recording.
+function sttRequestOptions(wavBytes: number) {
+  const audioMs = Math.ceil(wavBytes / ((OPENAI_STT_SAMPLE_RATE * 2) / 1000));
+  return { timeout: 60_000 + audioMs, maxRetries: 0 };
+}
+
 export class OpenAISTT implements SpeechToTextProvider {
   private readonly openaiClient: OpenAI;
   private readonly config: STTConfig;
@@ -301,7 +309,10 @@ export class OpenAISTT implements SpeechToTextProvider {
         }
       }
 
-      const response = await this.openaiClient.audio.transcriptions.create(request);
+      const response = await this.openaiClient.audio.transcriptions.create(
+        request,
+        sttRequestOptions(audioBuffer.length),
+      );
 
       const duration = Date.now() - startTime;
       const confidenceThreshold = this.config.confidenceThreshold ?? -3.0;
