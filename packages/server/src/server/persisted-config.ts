@@ -388,7 +388,14 @@ export const PersistedConfigSchema = z
           .strict()
           .optional(),
         autoArchiveAfterMerge: z.boolean().optional(),
-        enableTerminalAgentHooks: z.boolean().optional(),
+        // COMPAT(terminalAgentHooksRemoved): removed in favor of native OSC 7501, remove after 2027-06-01.
+        // Parsed and ignored so existing config.json files do not fail strict validation on boot.
+        enableTerminalAgentHooks: z
+          .boolean()
+          .optional()
+          .describe(
+            "Deprecated and ignored. Terminal agent status is now reported natively via OSC 7501.",
+          ),
         appendSystemPrompt: z.string().optional(),
         defaultSystemPrompt: z.boolean().optional(),
         terminalProfiles: z.array(TerminalProfileSchema).optional(),

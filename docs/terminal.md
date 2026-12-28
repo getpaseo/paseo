@@ -41,14 +41,9 @@ Measure before and after a change to the pipeline:
 
 For native rendering, use the scripts in `packages/app/e2e/mobile/terminal-rendering`. Focus the terminal first on iOS. In a debug build, the dev client's gear button covers some ruler cells and fails them.
 
-## Agent hooks
-
-Installing terminal agent hooks edits the user's real agent config, so it is opt-in. Hooks fail open, and uninstalling removes only Paseo's own entries.
-
 ## Known limits
 
 - macOS can miss a HUP-ignoring child of a shell that exited before cleanup started.
 - Linux never signals a job that cleared its environment (`env -i`). It reports the pid as unconfirmed.
-- A shell keeps the activity URL it started with, even if the daemon's listen address changes.
 - Terminals are not restored after a reboot.
 - Shells measure width with the C library, so a line editor can disagree with the terminal on emoji and Indic conjuncts.

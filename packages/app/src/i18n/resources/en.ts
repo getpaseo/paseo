@@ -4135,14 +4135,6 @@ export const en = {
         },
         unavailable: "Connect to this host to manage workspaces",
       },
-      terminalAgents: {
-        title: "Terminal agents",
-        hooks: {
-          label: "Enable terminal agent hooks",
-          description:
-            "Get notifications and status from terminal agents. This installs hooks in your agent config files.",
-        },
-      },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
         sectionTitle: "Terminal profiles",

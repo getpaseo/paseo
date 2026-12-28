@@ -617,8 +617,8 @@ paseo auth disconnect <source-id>
 
 :::
 
-:::entry[`paseo hooks <agent> <event>` — 上报终端 Agent 活动状态 {#paseo-hooks}]
-将终端 Agent 生命周期事件上报给 daemon，用于驱动终端活动状态指示。从环境变量读取 `PASEO_TERMINAL_ID`、`PASEO_ACTIVITY_TOKEN` 和 `PASEO_TERMINAL_ACTIVITY_URL`（以及可选的 stdin 事件 JSON）；当这些变量未设置时静默退出。
+:::entry[`paseo hooks [agent] [event]` — 已弃用的空操作 {#paseo-hooks}]
+作为静默以退出码 0 返回的空操作保留，避免未清理的旧 Agent 配置文件中的遗留钩子导致会话失败。终端 Agent 状态现已通过原生 OSC 7501 上报。
 
 ```bash
 paseo hooks claude stop

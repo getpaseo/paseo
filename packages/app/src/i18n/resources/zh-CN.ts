@@ -3997,13 +3997,6 @@ export const zhCN: TranslationResources = {
         },
         unavailable: "连接到这个主机以管理工作区",
       },
-      terminalAgents: {
-        title: "终端智能体",
-        hooks: {
-          label: "启用终端智能体钩子",
-          description: "获取终端智能体的通知和状态。此操作会在智能体配置文件中安装钩子。",
-        },
-      },
       terminalProfiles: {
         unavailable: "连接到此主机以管理终端配置",
         sectionTitle: "终端配置",

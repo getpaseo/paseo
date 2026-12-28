@@ -465,9 +465,9 @@ try {
   });
   console.log(`Competing listener owns released port ${releasedPort}`);
 
-  // Protocols 0–6 have no draining adapter. Protocol 7 is the supported previous wire;
+  // Protocols 0–7 have no draining adapter. Protocol 8 is the supported previous wire;
   // its classification is covered by terminal-worker-protocol.test.ts.
-  for (const protocolVersion of [0, 1, 2, 3, 4, 5, 6]) {
+  for (const protocolVersion of [0, 1, 2, 3, 4, 5, 6, 7]) {
     console.log(`Test 4: obsolete protocol ${protocolVersion} is closed before serving terminals`);
     const obsolete = await leaveWorkerWithProtocol(
       a,
