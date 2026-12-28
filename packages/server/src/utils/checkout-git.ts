@@ -5609,7 +5609,7 @@ export function pushCurrentBranch(
 
 async function pushCurrentBranchUnqueued(
   cwd: string,
-  options: PushOptions,
+  options: PushOptions & { expectedRemoteOid?: string },
   deadline: UserOperationDeadline,
   context?: CheckoutContext,
 ): Promise<GitOperationResult> {
@@ -5627,9 +5627,13 @@ async function pushCurrentBranchUnqueued(
   }
   const destination = resolvePushDestination(target, storedBranchName);
   const { remoteName, headRef } = destination;
-  const lease = options.forceWithLease
-    ? [await resolvePushLease(cwd, storedBranchName, destination, context)]
-    : [];
+  const expectedOid = options.forceWithLease
+    ? await resolveReplaceableRemoteOid(cwd, storedBranchName, destination, context)
+    : options.expectedRemoteOid;
+  const lease =
+    expectedOid === undefined
+      ? []
+      : [`--force-with-lease=refs/heads/${destination.headRef}:${expectedOid}`];
   const push = (args: readonly string[]) => runPush(cwd, [...lease, ...args], deadline, context);
   switch (target.kind) {
     case "configured": {
@@ -5657,52 +5661,56 @@ function resolvePushDestination(target: PushTarget, storedBranchName: string): P
   };
 }
 
-/** The commit the remote branch was last seen at, or null when no remote-tracking ref has it. */
-async function readPushDestinationOid(
+/** The remote-tracking ref of the remote branch and its commit. Null when Git keeps none. */
+async function readPushDestinationRef(
   cwd: string,
   storedBranchName: string,
   destination: PushDestination,
   context?: CheckoutContext,
-): Promise<string | null> {
+): Promise<{ ref: string; oid: string } | null> {
   // A pull request checkout can push through a remote that keeps no remote-tracking refs while
   // tracking the same branch through another.
   const tracking = await readBranchTracking(cwd, storedBranchName, context);
   const trackingRemote =
     (await findTrackingRemoteOfPushTarget(cwd, tracking, destination, context)) ??
     destination.remoteName;
+  const ref = `refs/remotes/${trackingRemote}/${destination.headRef}`;
   const { stdout } = await getRunGitCommand(context)(
-    [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      `refs/remotes/${trackingRemote}/${destination.headRef}^{commit}`,
-    ],
+    ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
     { cwd, envOverlay: READ_ONLY_GIT_ENV, acceptExitCodes: [0, 1] },
   );
-  return stdout.trim() || null;
+  const oid = stdout.trim();
+  return oid ? { ref, oid } : null;
 }
 
-const PUSH_REJECTED_MESSAGE =
-  "Push rejected: fetch and integrate remote changes before pushing again.";
+/** The push would drop commits from the remote branch, or that branch is not where it was expected. */
+class PushRejectedError extends Error {
+  override name = "PushRejectedError";
+
+  constructor(options?: ErrorOptions) {
+    super("Push rejected: fetch and integrate remote changes before pushing again.", options);
+  }
+}
 
 /**
- * The lease that lets a push replace the remote branch only while it is still at the commit this
- * branch last held. Background fetch moves the remote-tracking ref, so a bare --force-with-lease
- * would drop commits nobody here has looked at. --force-if-includes does not cover that: it reads
- * the reflog of the local branch named like the remote one, which can be another branch or none.
+ * The commit a force push may replace, which has to be one this branch has held. Empty when the
+ * remote branch must not exist, because no remote-tracking ref has it.
+ *
+ * Background fetch moves the remote-tracking ref, so a bare --force-with-lease would drop commits
+ * nobody here has looked at. --force-if-includes does not cover that: it reads the reflog of the
+ * local branch named like the remote one, which can be another branch or none.
  */
-async function resolvePushLease(
+async function resolveReplaceableRemoteOid(
   cwd: string,
   storedBranchName: string,
   destination: PushDestination,
   context?: CheckoutContext,
 ): Promise<string> {
-  const remoteOid = await readPushDestinationOid(cwd, storedBranchName, destination, context);
-  if (remoteOid && !(await hasBranchHeldCommit(cwd, storedBranchName, remoteOid, context))) {
-    throw new Error(PUSH_REJECTED_MESSAGE);
+  const remote = await readPushDestinationRef(cwd, storedBranchName, destination, context);
+  if (remote && !(await hasBranchHeldCommit(cwd, storedBranchName, remote.oid, context))) {
+    throw new PushRejectedError();
   }
-  // Without a remote-tracking ref the empty value requires that the remote branch not exist.
-  return `--force-with-lease=refs/heads/${destination.headRef}:${remoteOid ?? ""}`;
+  return remote?.oid ?? "";
 }
 
 // Whether the commit is, or ever was, part of the branch, going by its reflog.
@@ -5750,7 +5758,7 @@ async function runPush(
     return { output: formatGitOutput(pushed) };
   } catch (error) {
     if (error instanceof GitCommandError && PUSH_WOULD_DROP_COMMITS.test(error.stderr)) {
-      throw new Error(PUSH_REJECTED_MESSAGE, { cause: error });
+      throw new PushRejectedError({ cause: error });
     }
     throw error;
   }
@@ -5906,9 +5914,9 @@ async function syncCurrentBranchUnqueued(
     outputs.push(pulled.output);
   }
   const after = behind === 0 ? before : await readSyncState(cwd, context);
-  const ahead = await countUnpushedCommits(cwd, after, context);
+  const { ahead, upstreamOid } = await readUnpushedCommits(cwd, after, context);
   if (ahead !== 0) {
-    const pushed = await pushCurrentBranchUnqueued(cwd, {}, deadline, context);
+    const pushed = await pushForSync(cwd, upstreamOid, deadline, context);
     outputs.push(pushed.output);
   }
   return {
@@ -5973,29 +5981,67 @@ async function readSyncState(cwd: string, context?: CheckoutContext): Promise<Sy
   };
 }
 
+interface UnpushedCommits {
+  /** Null when only trying will tell. */
+  ahead: number | null;
+  /** Where the push must find the remote branch. Set when it goes to an upstream already pulled. */
+  upstreamOid?: string;
+}
+
 // What a push would send, which need not be what the branch is ahead of its upstream by: the two
-// can be different remote branches. Null when only trying will tell.
-async function countUnpushedCommits(
+// can be different remote branches.
+async function readUnpushedCommits(
   cwd: string,
   { storedBranchName, upstream, pushTarget }: SyncState,
   context?: CheckoutContext,
-): Promise<number | null> {
+): Promise<UnpushedCommits> {
   if (pushTarget.kind === "refused") {
-    return countCommits(upstream, "ahead");
+    return { ahead: countCommits(upstream, "ahead") };
   }
   if (pushTarget.kind === "publish") {
-    return null;
+    return { ahead: null };
   }
   const destination = resolvePushDestination(pushTarget, storedBranchName);
-  const remoteOid = await readPushDestinationOid(cwd, storedBranchName, destination, context);
-  if (remoteOid === null) {
-    return null;
+  const remote = await readPushDestinationRef(cwd, storedBranchName, destination, context);
+  if (remote === null) {
+    return { ahead: null };
   }
   const { stdout } = await getRunGitCommand(context)(
-    ["rev-list", "--count", `${remoteOid}..HEAD`],
+    ["rev-list", "--count", `${remote.oid}..HEAD`],
     { cwd, envOverlay: READ_ONLY_GIT_ENV },
   );
-  return Number(stdout.trim());
+  const isPulledUpstream =
+    upstream.state === "tracked" &&
+    upstream.ref === remote.ref &&
+    upstream.aheadBehind.behind === 0;
+  return {
+    ahead: Number(stdout.trim()),
+    ...(isPulledUpstream ? { upstreamOid: remote.oid } : {}),
+  };
+}
+
+// A fetch can leave the upstream's remote-tracking ref behind, as when the remote's fetch rules
+// exclude that branch. Naming the commit makes Git refuse to bring back a branch that is gone. It
+// cannot drop commits, since the current branch contains that one.
+async function pushForSync(
+  cwd: string,
+  upstreamOid: string | undefined,
+  deadline: UserOperationDeadline,
+  context?: CheckoutContext,
+): Promise<GitOperationResult> {
+  try {
+    return await pushCurrentBranchUnqueued(
+      cwd,
+      { expectedRemoteOid: upstreamOid },
+      deadline,
+      context,
+    );
+  } catch (error) {
+    if (upstreamOid !== undefined && error instanceof PushRejectedError) {
+      throw new Error("Sync stopped: the remote branch was changed or deleted.", { cause: error });
+    }
+    throw error;
+  }
 }
 
 // Null when Git keeps no remote-tracking ref for the upstream, so only trying will tell.

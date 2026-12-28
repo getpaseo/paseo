@@ -376,6 +376,30 @@ describe("sync", () => {
     expect(git(remote, "branch", "--list", "feature")).toBe("");
   });
 
+  it("notices the deletion of a branch that the remote's fetch rules exclude", async () => {
+    const { mine, theirs, remote } = clones;
+    git(mine, "config", "--add", "remote.origin.fetch", "^refs/heads/feature");
+    git(theirs, "push", "-q", "origin", "--delete", "feature");
+    commit(mine, "mine.txt", "mine\n");
+
+    const failure = await failureOf(syncCurrentBranch(mine));
+
+    expect(failure.message).toBe("Sync stopped: the remote branch was changed or deleted.");
+    expect(failure.output).toContain("[rejected]");
+    expect(git(remote, "branch", "--list", "feature")).toBe("");
+  });
+
+  it("still syncs a branch that a narrowed fetch rule no longer tracks", async () => {
+    const { mine, theirs, remote } = clones;
+    git(mine, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main");
+    git(mine, "config", "pull.rebase", "true");
+    commitAndPush(theirs, "theirs.txt", "theirs\n");
+    commit(mine, "mine.txt", "mine\n");
+
+    expect((await syncCurrentBranch(mine)).summary).toBe("Synced with the remote.");
+    expect(git(remote, "rev-parse", "feature")).toBe(git(mine, "rev-parse", "HEAD"));
+  });
+
   it("pushes to the branch's own push remote when it is level with its upstream", async () => {
     const { mine, theirs, root, remote } = clones;
     const forkDir = join(root, "fork.git");
