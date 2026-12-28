@@ -8504,6 +8504,10 @@ export class AgentManager {
       },
       "agent.manager.dequeue",
     );
+    if (event.type === "process_output_handled") {
+      await this.saveHandledOutput(current.id, event.save);
+      return;
+    }
     await this.dispatchSessionEvent(current, event, delivery);
   }
 
@@ -8603,10 +8607,6 @@ export class AgentManager {
       }
       if (!update) return;
       this.publishProviderSubagent(update);
-      return;
-    }
-    if (event.type === "process_output_handled") {
-      await this.saveHandledOutput(agent.id, event.save);
       return;
     }
     if (event.type === "usage_observed") {

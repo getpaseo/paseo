@@ -3812,7 +3812,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private async spawnProcess(): Promise<SpawnedACPProcess> {
     const { child, connection, processError } = await this.openProcess();
-    const { PROTOCOL_VERSION } = await loadAcpSdkModule();
     const initialize = await this.runACPRequest(() =>
       Promise.race([
         connection.initialize({
@@ -3855,7 +3854,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         overlays: [this.launchEnv],
       }),
     };
-    const { ClientSideConnection } = await loadAcpSdkModule();
     const wire = this.processHost
       ? new AcpProcessWire({
           host: this.processHost,

@@ -123,7 +123,7 @@ import type { LocalSpeechProviderConfig } from "./speech/providers/local/config.
 import type { RequestedSpeechProviders } from "./speech/speech-types.js";
 import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
 import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
-import { ensureUnarchivedAgentLoaded } from "./agent/agent-loading.js";
+import { ensureAgentLoaded } from "./agent/agent-loading.js";
 import { AgentProcessStore } from "./agent/agent-process/agent-process-store.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { AgentProjector } from "./agent/agent-projections.js";
@@ -1368,7 +1368,12 @@ async function assemblePaseoDaemon({
     processes: {
       agentIds: () => agentProcesses.interruptedAgentIds(),
       takeOver: async (agentId) => {
-        await ensureUnarchivedAgentLoaded(agentId, { agentManager, agentStorage, logger });
+        await ensureAgentLoaded(agentId, {
+          agentManager,
+          agentStorage,
+          logger,
+          purpose: "interactive",
+        });
         return agentProcesses.wasTakenOver(agentId);
       },
       discard: (agentId) => agentProcesses.discard(agentId),

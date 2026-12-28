@@ -122,10 +122,11 @@ export function createRestartRecovery(deps: Dependencies) {
     // A shutdown or a takeover can arrive during any of these awaits.
     const dropped = () => closed || pending.get(agentId) !== resume;
     if (dropped()) return;
-    if (await takeOver(agentId)) {
+    if (running.has(agentId) && (await takeOver(agentId))) {
       await deps.storage.clearResumeOnStartup(agentId);
       return;
     }
+    if (dropped()) return;
     // Cleared only now that the resume has a slot, so a shutdown leaves queued agents marked.
     await deps.storage.clearResumeOnStartup(agentId);
     const record = await deps.storage.get(agentId);
