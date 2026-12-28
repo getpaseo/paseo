@@ -3657,6 +3657,12 @@ export const WorkspaceMarkUnreadRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const WorkspaceChangeRequestRefreshRequestSchema = z.object({
+  type: z.literal("workspace.change_request.refresh.request"),
+  workspaceId: z.string(),
+  requestId: z.string(),
+});
+
 // Highlighted diff token schema
 // Note: style can be a compound class name (e.g., "heading meta") from the syntax highlighter
 const HighlightTokenSchema = z.object({
@@ -4551,6 +4557,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   CreationSubscribeRequestSchema,
   WorkspaceClearAttentionRequestSchema,
   WorkspaceMarkUnreadRequestSchema,
+  WorkspaceChangeRequestRefreshRequestSchema,
   FileExplorerRequestSchema,
   FileSubscribeRequestSchema,
   FileUnsubscribeRequestSchema,
@@ -5140,6 +5147,8 @@ export const ServerInfoStatusPayloadSchema = z
         // The host keeps its password and access control apart, so an owner can turn access
         // control on or off while a password is set. Older hosts hold it on.
         independentHostPassword: z.boolean().optional(),
+        // COMPAT(workspaceChangeRequest): added in v0.23.0, remove gate after 2027-06-28.
+        workspaceChangeRequest: z.boolean().optional(),
       })
       .optional(),
   })
@@ -5432,6 +5441,71 @@ export const WorkspaceGitHubRuntimePayloadSchema = z
   .optional()
   .nullable();
 
+export const ChangeRequestCheckSchema = z.object({
+  name: z.string(),
+  status: z.enum(["success", "failure", "pending", "skipped", "cancelled"]),
+  /** The check's page on the forge. Null when the forge gives none. */
+  url: z.string().nullable(),
+  /** The workflow or pipeline the check belongs to. */
+  workflow: z.string().optional(),
+  /** How long the check ran, as the forge words it. */
+  duration: z.string().optional(),
+  /** Extra facts about the check, such as `manual`. New values can appear. */
+  traits: z.array(z.string()).optional(),
+});
+
+/** A pull request or merge request, in the same shape for every forge. */
+export const ChangeRequestSchema = z.object({
+  number: z.number(),
+  url: z.string(),
+  title: z.string(),
+  /** Path of the repository it targets, such as `owner/name` or `group/subgroup/name`. */
+  repository: z.string(),
+  state: z.enum(["open", "closed", "merged"]),
+  isDraft: z.boolean(),
+  base: z.object({ ref: z.string() }),
+  head: z.object({
+    ref: z.string(),
+    /** Absent when the forge does not report it. */
+    sha: z.string().optional(),
+  }),
+  mergeable: z.enum(["mergeable", "conflicting", "unknown"]),
+  /** Null when no review is required or the forge reports none. */
+  reviewDecision: z.enum(["approved", "changes_requested", "pending"]).nullable(),
+  checks: z.object({
+    status: z.enum(["none", "pending", "success", "failure"]),
+    items: z.array(ChangeRequestCheckSchema),
+  }),
+});
+
+/** What the host knows about the change request for the branch checked out in a workspace. */
+export const WorkspaceChangeRequestSchema = z.discriminatedUnion("status", [
+  /** The forge has not answered for this branch yet. */
+  z.object({ status: z.literal("loading") }),
+  z.object({
+    status: z.literal("ready"),
+    /** The kind of forge, such as `github`, `gitlab` or `gitea`. */
+    forge: z.string(),
+    /** Web host of the forge. */
+    host: z.string(),
+    /** When the forge last answered, as an ISO timestamp. */
+    checkedAt: z.string(),
+    /** Null when the branch has no change request. */
+    value: ChangeRequestSchema.nullable(),
+  }),
+  z.object({
+    status: z.literal("unavailable"),
+    /** `no_remote`: the workspace has no branch on a hosted Git remote to look up. */
+    reason: z.enum(["no_remote", "cli_missing", "unauthenticated"]),
+  }),
+  z.object({
+    status: z.literal("error"),
+    message: z.string(),
+    /** The last change request the host saw for this branch. */
+    last: ChangeRequestSchema.nullable(),
+  }),
+]);
+
 export const WorkspaceDescriptorPayloadSchema = z
   .object({
     // Informational creation ancestry; independent of placement and lifecycle.
@@ -5504,10 +5578,10 @@ export const WorkspaceDescriptorPayloadSchema = z
       .optional(),
     scripts: z.array(WorkspaceScriptPayloadSchema).default([]),
     gitRuntime: WorkspaceGitRuntimePayloadSchema,
-    // COMPAT(githubRuntimeName): legacy wire-field name now carries
-    // forge-neutral runtime data. Introduce and migrate to a neutral
-    // forgeRuntime field before consumers stop using this name. Target cleanup
-    // after 2027-01-17 once the supported client floor is >= v0.2.0.
+    /** Absent from hosts older than v0.23.0. */
+    changeRequest: WorkspaceChangeRequestSchema.optional(),
+    // COMPAT(githubRuntimeName): replaced by `changeRequest` in v0.23.0, remove after 2027-06-28.
+    /** @deprecated Use `changeRequest`. */
     githubRuntime: WorkspaceGitHubRuntimePayloadSchema,
     // COMPAT(forge): added in v0.2.0-beta.1. Treat an absent forge as GitHub
     // until 2027-01-17; remove the consumer fallback once the supported daemon
@@ -6571,6 +6645,14 @@ export const WorkspaceMarkUnreadResponseSchema = z.object({
     markedAgentId: z.string().nullable(),
     success: z.boolean(),
     error: z.string().nullable(),
+  }),
+});
+
+export const WorkspaceChangeRequestRefreshResponseSchema = z.object({
+  type: z.literal("workspace.change_request.refresh.response"),
+  payload: z.object({
+    requestId: z.string(),
+    changeRequest: WorkspaceChangeRequestSchema,
   }),
 });
 
@@ -9190,6 +9272,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   CreationSubscribeResponseSchema,
   WorkspaceClearAttentionResponseSchema,
   WorkspaceMarkUnreadResponseSchema,
+  WorkspaceChangeRequestRefreshResponseSchema,
   SendAgentMessageResponseMessageSchema,
   AgentProviderSwitchResponseMessageSchema,
   SetVoiceModeResponseMessageSchema,
@@ -9375,6 +9458,9 @@ export type ProjectCheckoutLitePayload = z.infer<typeof ProjectCheckoutLitePaylo
 export type ProjectPlacementPayload = z.infer<typeof ProjectPlacementPayloadSchema>;
 export type WorkspaceStateBucket = z.infer<typeof WorkspaceStateBucketSchema>;
 export type WorkspaceDescriptorPayload = z.infer<typeof WorkspaceDescriptorPayloadSchema>;
+export type ChangeRequestCheck = z.infer<typeof ChangeRequestCheckSchema>;
+export type ChangeRequest = z.infer<typeof ChangeRequestSchema>;
+export type WorkspaceChangeRequest = z.infer<typeof WorkspaceChangeRequestSchema>;
 export type WorkspaceProjectDescriptorPayload = z.infer<
   typeof WorkspaceProjectDescriptorPayloadSchema
 >;
@@ -9801,6 +9887,9 @@ export type ProjectGithubCloneProtocol = z.infer<typeof ProjectGithubCloneProtoc
 export type ArchiveWorkspaceRequest = z.infer<typeof ArchiveWorkspaceRequestSchema>;
 export type WorkspaceClearAttentionRequest = z.infer<typeof WorkspaceClearAttentionRequestSchema>;
 export type WorkspaceMarkUnreadRequest = z.infer<typeof WorkspaceMarkUnreadRequestSchema>;
+export type WorkspaceChangeRequestRefreshRequest = z.infer<
+  typeof WorkspaceChangeRequestRefreshRequestSchema
+>;
 export type FileExplorerRequest = z.infer<typeof FileExplorerRequestSchema>;
 export type FileExplorerResponse = z.infer<typeof FileExplorerResponseSchema>;
 export type FileVersion = z.infer<typeof FileVersionSchema>;

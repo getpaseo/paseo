@@ -6522,13 +6522,20 @@ export interface PullRequestStatusResult {
   authState: ForgeAuthState;
   /** Kept in sync with {@link authState} for back-compat; true iff authenticated. */
   githubFeaturesEnabled: boolean;
+  /** When this was found out, as an ISO timestamp. A cached result keeps its original time. */
+  checkedAt: string;
 }
 
 function buildPullRequestStatusResult(
   status: PullRequestStatus | null,
   authState: ForgeAuthState,
 ): PullRequestStatusResult {
-  return { status, authState, githubFeaturesEnabled: authState === "authenticated" };
+  return {
+    status,
+    authState,
+    githubFeaturesEnabled: authState === "authenticated",
+    checkedAt: new Date().toISOString(),
+  };
 }
 
 /** True for the CLI-missing / authentication errors of any supported forge. */

@@ -479,6 +479,9 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
     onSnapshotUpdated: () => ({
       unsubscribe: () => {},
     }),
+    onSnapshotRechecked: () => ({
+      unsubscribe: () => {},
+    }),
     onSnapshotInvalidated: () => ({
       unsubscribe: () => {},
     }),
@@ -496,6 +499,7 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
       return { cwd: snapshotCwd, git, ...(forgeWeb ? { forgeWeb } : {}) };
     },
     getSnapshot: async (cwd: string) => createFallbackWorkspaceGitSnapshot(cwd),
+    refreshForge: async (cwd: string) => createFallbackWorkspaceGitSnapshot(cwd),
     resolveForge: async () => null,
     getCheckoutDiff: async () => ({ diff: "" }),
     validateBranchRef: async () => ({ kind: "not-found" }),
@@ -2525,7 +2529,7 @@ export class VoiceAssistantWebSocketServer {
       getTransportBufferedAmount: options.getTransportBufferedAmount,
       onLifecycleIntent: options.onLifecycleIntent,
       logger: options.connectionLogger.child({ module: "session" }),
-      publishWorkspaceArchiveUpdates: (workspaceIds) => this.publishWorkspaceUpdates(workspaceIds),
+      publishWorkspaceUpdates: (workspaceIds) => this.publishWorkspaceUpdates(workspaceIds),
       onWorkspaceRecovered: async (workspace) => {
         await Promise.all(
           this.listSessions().map((activeSession) =>
@@ -3866,6 +3870,8 @@ export class VoiceAssistantWebSocketServer {
         workspacePinning: true,
         // COMPAT(workspaceMarkUnread): added in v0.5.0, remove after 2027-08-20.
         workspaceMarkUnread: true,
+        // COMPAT(workspaceChangeRequest): added in v0.23.0, remove gate after 2027-06-28.
+        workspaceChangeRequest: true,
         // COMPAT(hubRelationship): added in v0.1.X, drop the gate when floor >= v0.1.X.
         hubRelationship: true,
         // COMPAT(projectGithubClone): added in v0.1.108, remove gate after 2027-01-15.

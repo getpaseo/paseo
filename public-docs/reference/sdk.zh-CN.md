@@ -364,30 +364,31 @@ if (result.status === "blocked") {
 
 工作区句柄提供：
 
-| 成员                                     | 结果                                    | 行为                                                                   |
-| ---------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------- |
-| `id`                                     | `string`                                | 稳定的 daemon 工作区 ID。                                              |
-| `projectId`                              | `string \| null`                        | 拥有该工作区的项目 ID。                                                |
-| `directory`                              | `string \| null`                        | 文件系统工作目录。                                                     |
-| `name`                                   | `string \| null`                        | 显示标题或推导出的工作区名称。                                         |
-| `status`                                 | 工作区状态或 `null`                     | 当前聚合工作区状态。                                                   |
-| `metadata`                               | `Record<string, JsonValue> \| null`     | 插件保存在该工作区上的数据。Paseo 从不读取其中的键。                   |
-| `agents.create(options)`                 | `Promise<PaseoAgentHandle>`             | 在该工作区内创建 Agent，无需重复提供工作区 ID 或目录。                 |
-| `terminals`                              | `PaseoWorkspaceTerminalActions`         | 绑定到该工作区 ID 的 `create(options?)` 和 `list(options?)`。          |
-| `current()`                              | `PaseoWorkspace \| null`                | 最近观察到的工作区快照；从不发起请求。                                 |
-| `refresh(options?)`                      | `Promise<PaseoWorkspace \| null>`       | 获取最新的工作区快照。选项：`requestId`。                              |
-| `setTitle(title, requestId?)`            | `Promise<{ title: string \| null }>`    | 设置自定义标题；传入 `null` 恢复推导出的工作区名称。                   |
-| `setMetadata(patch)`                     | `Promise<void>`                         | 替换顶层插件元数据键；`null` 移除该键。需要主机支持 `entityMetadata`。 |
-| `setPinned(pinned)`                      | `Promise<{ pinnedAt: string \| null }>` | 在侧边栏中置顶或取消置顶该工作区。                                     |
-| `setLabel(name, { assigned, color? })`   | `Promise<{ labels: string[] }>`         | 分配或移除标签。`color` 只对目录中的新名称生效。                       |
-| `setBaseBranch({ baseRef, requestId? })` | `Promise<{ baseRef: string \| null }>`  | 更新用于 diff 和变更请求的基础分支引用。                               |
-| `archive(options?)`                      | `Promise<PaseoWorkspaceArchiveResult>`  | 归档该工作区。见[工作区归档](#workspace-archive)。                     |
-| `subscribe(handler)`                     | 取消订阅函数                            | 将工作区目录更新过滤到此 ID 的本地监听器。                             |
-| `clearAttention(options?)`               | `Promise<void>`                         | 清除该工作区中 Agent 的待关注状态。                                    |
-| `markUnread(options?)`                   | `Promise<void>`                         | 把最近更新的已读 Agent 标为未读。没有可标记的 Agent 时拒绝。           |
-| `scripts`                                | `PaseoWorkspaceScriptsHandle`           | `paseo.json` 中的脚本和服务。见[工作区脚本](#workspace-scripts)。      |
-| `inspectRecovery(options?)`              | `Promise<PaseoWorkspaceRecoveryState>`  | 说明已归档的工作区能否恢复。                                           |
-| `restore(options?)`                      | `Promise<void>`                         | 恢复已归档的工作区。未设置 `timeoutMs` 时一直等待。                    |
+| 成员                                     | 结果                                    | 行为                                                                                          |
+| ---------------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `id`                                     | `string`                                | 稳定的 daemon 工作区 ID。                                                                     |
+| `projectId`                              | `string \| null`                        | 拥有该工作区的项目 ID。                                                                       |
+| `directory`                              | `string \| null`                        | 文件系统工作目录。                                                                            |
+| `name`                                   | `string \| null`                        | 显示标题或推导出的工作区名称。                                                                |
+| `status`                                 | 工作区状态或 `null`                     | 当前聚合工作区状态。                                                                          |
+| `metadata`                               | `Record<string, JsonValue> \| null`     | 插件保存在该工作区上的数据。Paseo 从不读取其中的键。                                          |
+| `agents.create(options)`                 | `Promise<PaseoAgentHandle>`             | 在该工作区内创建 Agent，无需重复提供工作区 ID 或目录。                                        |
+| `terminals`                              | `PaseoWorkspaceTerminalActions`         | 绑定到该工作区 ID 的 `create(options?)` 和 `list(options?)`。                                 |
+| `current()`                              | `PaseoWorkspace \| null`                | 最近观察到的工作区快照；从不发起请求。                                                        |
+| `refresh(options?)`                      | `Promise<PaseoWorkspace \| null>`       | 获取最新的工作区快照。选项：`requestId`。                                                     |
+| `setTitle(title, requestId?)`            | `Promise<{ title: string \| null }>`    | 设置自定义标题；传入 `null` 恢复推导出的工作区名称。                                          |
+| `setMetadata(patch)`                     | `Promise<void>`                         | 替换顶层插件元数据键；`null` 移除该键。需要主机支持 `entityMetadata`。                        |
+| `setPinned(pinned)`                      | `Promise<{ pinnedAt: string \| null }>` | 在侧边栏中置顶或取消置顶该工作区。                                                            |
+| `setLabel(name, { assigned, color? })`   | `Promise<{ labels: string[] }>`         | 分配或移除标签。`color` 只对目录中的新名称生效。                                              |
+| `setBaseBranch({ baseRef, requestId? })` | `Promise<{ baseRef: string \| null }>`  | 更新用于 diff 和变更请求的基础分支引用。                                                      |
+| `archive(options?)`                      | `Promise<PaseoWorkspaceArchiveResult>`  | 归档该工作区。见[工作区归档](#workspace-archive)。                                            |
+| `subscribe(handler)`                     | 取消订阅函数                            | 将工作区目录更新过滤到此 ID 的本地监听器。                                                    |
+| `clearAttention(options?)`               | `Promise<void>`                         | 清除该工作区中 Agent 的待关注状态。                                                           |
+| `markUnread(options?)`                   | `Promise<void>`                         | 把最近更新的已读 Agent 标为未读。没有可标记的 Agent 时拒绝。                                  |
+| `refreshChangeRequest(options?)`         | `Promise<WorkspaceChangeRequest>`       | 查询当前分支的 pull request 或 merge request。见[工作区变更请求](#workspace-change-request)。 |
+| `scripts`                                | `PaseoWorkspaceScriptsHandle`           | `paseo.json` 中的脚本和服务。见[工作区脚本](#workspace-scripts)。                             |
+| `inspectRecovery(options?)`              | `Promise<PaseoWorkspaceRecoveryState>`  | 说明已归档的工作区能否恢复。                                                                  |
+| `restore(options?)`                      | `Promise<void>`                         | 恢复已归档的工作区。未设置 `timeoutMs` 时一直等待。                                           |
 
 ### 工作区归档 {#workspace-archive}
 
@@ -396,6 +397,61 @@ if (result.status === "blocked") {
 `PaseoArchiveWarning` 为 `{ message, code?, params?, plugin? }`。警告由插件报告时，`plugin` 为 `{ id, name }`。
 
 位置参数形式 `archive(workspaceOrId, requestId)` 和 `handle.archive(requestId)` 已弃用，请改为传入 `{ requestId }`。
+
+### 工作区变更请求 {#workspace-change-request}
+
+`workspace.changeRequest` 是工作区当前检出分支的 pull request 或 merge request，所有代码托管平台使用同一种结构。工作区列表、`refresh()` 和工作区更新都会携带它。
+
+```ts
+type WorkspaceChangeRequest =
+  | { status: "loading" }
+  | {
+      status: "ready";
+      forge: string;
+      host: string;
+      checkedAt: string;
+      value: ChangeRequest | null;
+    }
+  | { status: "unavailable"; reason: "no_remote" | "cli_missing" | "unauthenticated" }
+  | { status: "error"; message: string; last: ChangeRequest | null };
+```
+
+| 状态          | 含义                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------- |
+| `loading`     | 主机还没有这个分支的结果。                                                                              |
+| `ready`       | 平台在 `checkedAt` 时返回了结果。分支没有变更请求时，`value` 为 `null`。                                |
+| `unavailable` | 主机无法查询。`no_remote` 表示没有位于托管远程仓库上的分支可查。其他原因表示平台的 CLI 未安装或未登录。 |
+| `error`       | 最近一次查询失败。`last` 是主机已知的该分支最近的变更请求，没有时为 `null`。                            |
+
+`ChangeRequest` 包含以下字段：
+
+| 字段                     | 值                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `number`、`url`、`title` | 在平台上的标识。                                                                                                   |
+| `repository`             | 所属仓库的路径，例如 `acme/app`。                                                                                  |
+| `state`、`isDraft`       | `state` 为 `open`、`closed` 或 `merged`。                                                                          |
+| `base`、`head`           | `{ ref }` 和 `{ ref, sha? }`。                                                                                     |
+| `mergeable`              | `mergeable`、`conflicting` 或 `unknown`。                                                                          |
+| `reviewDecision`         | `approved`、`changes_requested`、`pending` 或 `null`。                                                             |
+| `checks`                 | `{ status, items }`。`status` 为 `none`、`pending`、`success` 或 `failure`。每一项包含 `name`、`status` 和 `url`。 |
+
+列出工作区不会访问平台，因此没有人查看的工作区可能一直是 `loading`。调用 `refreshChangeRequest()` 发起查询：
+
+```ts
+const workspace = client.workspaces.ref(workspaceId);
+const changeRequest = await workspace.refreshChangeRequest();
+
+if (changeRequest.status === "ready" && changeRequest.value) {
+  const { number, title, state, checks } = changeRequest.value;
+  console.log(`#${number} ${title}: ${state}, checks ${checks.status}`);
+}
+```
+
+它返回新状态，并把新状态发送给所有订阅了工作区的客户端。五秒内的多次调用共用一次查询，除非分支、分支的提交或远程仓库发生了变化。它接受 `{ requestId?, timeoutMs? }`，需要 `workspace.read` 权限；工作区未知、已归档或其文件夹不存在时会 reject。查询失败时，返回 `status: "error"`。
+
+有客户端打开该工作区时，主机还会在后台查询。后台查询没有发现变化时，不会发送工作区更新。
+
+较旧的主机不提供 `changeRequest`，`refreshChangeRequest()` 会抛出 `HostFeatureUnsupportedError`。`githubRuntime` 已弃用，请改用 `changeRequest`。
 
 ### 已归档的工作区 {#archived-workspaces}
 

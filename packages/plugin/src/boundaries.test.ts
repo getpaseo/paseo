@@ -95,7 +95,7 @@ const typeCheckFile = path.resolve(
 // on a slow runner.
 const sharedSourceFiles = new Map<string, ts.SourceFile | undefined>();
 
-function typeErrors(code: string): string[] {
+function compileSnippet(code: string): ts.Program {
   const host = ts.createCompilerHost(typeCheckOptions);
   const getSourceFile = host.getSourceFile;
   host.getSourceFile = (name, language, ...rest) => {
@@ -106,11 +106,32 @@ function typeErrors(code: string): string[] {
     return sharedSourceFiles.get(name);
   };
   host.fileExists = (name) => path.resolve(name) === typeCheckFile || ts.sys.fileExists(name);
-  const program = ts.createProgram([typeCheckFile], typeCheckOptions, host);
+  return ts.createProgram([typeCheckFile], typeCheckOptions, host);
+}
+
+function typeErrors(code: string): string[] {
   return ts
-    .getPreEmitDiagnostics(program)
+    .getPreEmitDiagnostics(compileSnippet(code))
     .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
 }
+
+/** The properties an editor strikes through on a type exported by `@getpaseo/client`. */
+function deprecatedProperties(typeName: string): string[] {
+  const program = compileSnippet(`
+    import type { ${typeName} } from "@getpaseo/client";
+    export type Inspected = ${typeName};
+  `);
+  const checker = program.getTypeChecker();
+  const inspected = program
+    .getSourceFile(typeCheckFile)!
+    .statements.find((statement) => ts.isTypeAliasDeclaration(statement))!;
+  return checker
+    .getTypeAtLocation(inspected)
+    .getProperties()
+    .filter((property) => property.getJsDocTags(checker).some((tag) => tag.name === "deprecated"))
+    .map((property) => property.name);
+}
+
 describe("plugin SDK import boundaries", () => {
   it("publishes server capabilities without their Windows implementation helpers", () => {
     expect(Object.keys(server).sort()).toEqual([
@@ -2619,6 +2640,77 @@ describe("plugin code block renderer SDK boundary", () => {
       }
     `),
     ).toEqual([]);
+  }, 30_000);
+});
+
+describe("workspace change request SDK boundary", () => {
+  it("reads every state from a listing and refreshes one workspace", () => {
+    expect(
+      typeErrors(`
+      import type {
+        ChangeRequest,
+        ChangeRequestCheck,
+        PaseoApi,
+        PaseoWorkspace,
+        WorkspaceChangeRequest,
+      } from "@getpaseo/client";
+      import { usePaseo } from "@getpaseo/plugin/client";
+      import type { PluginServerContext } from "@getpaseo/plugin/server";
+
+      function describeState(state: WorkspaceChangeRequest): string {
+        switch (state.status) {
+          case "loading":
+            return "Loading";
+          case "unavailable": {
+            const reason: "no_remote" | "cli_missing" | "unauthenticated" = state.reason;
+            return reason;
+          }
+          case "error":
+            return state.message + (state.last?.title ?? "");
+          case "ready": {
+            const at: string = state.forge + state.host + state.checkedAt;
+            return state.value ? describeChangeRequest(state.value) : at;
+          }
+        }
+      }
+
+      function describeChangeRequest(value: ChangeRequest): string {
+        const state: "open" | "closed" | "merged" = value.state;
+        const mergeable: "mergeable" | "conflicting" | "unknown" = value.mergeable;
+        const review: "approved" | "changes_requested" | "pending" | null = value.reviewDecision;
+        const failed: ChangeRequestCheck[] = value.checks.items.filter(
+          (check) => check.status === "failure",
+        );
+        const sha: string | undefined = value.head.sha;
+        return [value.repository, value.number, value.base.ref, value.head.ref, value.isDraft,
+          value.checks.status, state, mergeable, review, failed.length, sha].join(" ");
+      }
+
+      async function read(paseo: PaseoApi) {
+        const { entries }: { entries: PaseoWorkspace[] } = await paseo.workspaces.list();
+        // @ts-expect-error an older host sends no change request
+        describeState(entries[0]!.changeRequest);
+        const known = entries.flatMap((entry) => entry.changeRequest ?? []).map(describeState);
+        const workspace = paseo.workspaces.ref(entries[0]!);
+        const fresh: WorkspaceChangeRequest = await workspace.refreshChangeRequest({
+          requestId: "refresh",
+          timeoutMs: 1_000,
+        });
+        // Deprecated: the forge-shaped field keeps compiling.
+        const legacy: string | undefined = entries[0]!.githubRuntime?.pullRequest?.title;
+        return [...known, describeState(fresh), legacy];
+      }
+
+      export const contribute = (server: PluginServerContext) => [
+        read(server.paseo),
+        read(usePaseo()),
+      ];
+    `),
+    ).toEqual([]);
+  }, 30_000);
+
+  it("marks githubRuntime deprecated where a plugin author reads it", () => {
+    expect(deprecatedProperties("PaseoWorkspace")).toEqual(["githubRuntime"]);
   }, 30_000);
 });
 

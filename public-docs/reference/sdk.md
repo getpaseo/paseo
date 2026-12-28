@@ -366,30 +366,31 @@ With `force: true`, Paseo skips the checks, including plugin checks, and removes
 
 Workspace handles expose:
 
-| Member                                   | Result                                  | Behavior                                                                                               |
-| ---------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `id`                                     | `string`                                | Stable daemon workspace ID.                                                                            |
-| `projectId`                              | `string \| null`                        | Project ID owning this workspace.                                                                      |
-| `directory`                              | `string \| null`                        | Filesystem working directory.                                                                          |
-| `name`                                   | `string \| null`                        | Display title or derived workspace name.                                                               |
-| `status`                                 | Workspace status or `null`              | Current aggregate workspace status.                                                                    |
-| `metadata`                               | `Record<string, JsonValue> \| null`     | Data plugins stored on the workspace. Paseo never reads a key.                                         |
-| `agents.create(options)`                 | `Promise<PaseoAgentHandle>`             | Creates an agent in this workspace without repeating the workspace ID or directory.                    |
-| `terminals`                              | `PaseoWorkspaceTerminalActions`         | Scoped `create(options?)` and `list(options?)` bound to this workspace ID.                             |
-| `current()`                              | `PaseoWorkspace \| null`                | Last observed workspace snapshot; never fetches.                                                       |
-| `refresh(options?)`                      | `Promise<PaseoWorkspace \| null>`       | Fetches the latest workspace snapshot. Options: `requestId`.                                           |
-| `setTitle(title, requestId?)`            | `Promise<{ title: string \| null }>`    | Sets a custom title; pass `null` to restore the derived workspace name.                                |
-| `setMetadata(patch)`                     | `Promise<void>`                         | Replaces top-level plugin metadata keys; `null` removes a key. Requires host feature `entityMetadata`. |
-| `setPinned(pinned)`                      | `Promise<{ pinnedAt: string \| null }>` | Pins or unpins the workspace in the sidebar.                                                           |
-| `setLabel(name, { assigned, color? })`   | `Promise<{ labels: string[] }>`         | Assigns or removes a label. `color` applies only to a name new to the catalog.                         |
-| `setBaseBranch({ baseRef, requestId? })` | `Promise<{ baseRef: string \| null }>`  | Updates the base branch reference used for diffs and change requests.                                  |
-| `archive(options?)`                      | `Promise<PaseoWorkspaceArchiveResult>`  | Archives this workspace. See [Workspace archive](#workspace-archive).                                  |
-| `subscribe(handler)`                     | Unsubscribe function                    | Local listener filtering workspace-directory updates to this ID.                                       |
-| `clearAttention(options?)`               | `Promise<void>`                         | Clears the attention state of the workspace's agents.                                                  |
-| `markUnread(options?)`                   | `Promise<void>`                         | Marks the most recently updated read agent unread. Rejects when there is none.                         |
-| `scripts`                                | `PaseoWorkspaceScriptsHandle`           | Scripts and services from `paseo.json`. See [Workspace scripts](#workspace-scripts).                   |
-| `inspectRecovery(options?)`              | `Promise<PaseoWorkspaceRecoveryState>`  | Says whether an archived workspace can be restored.                                                    |
-| `restore(options?)`                      | `Promise<void>`                         | Restores an archived workspace. Waits without a deadline unless `timeoutMs` is set.                    |
+| Member                                   | Result                                  | Behavior                                                                                                             |
+| ---------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `id`                                     | `string`                                | Stable daemon workspace ID.                                                                                          |
+| `projectId`                              | `string \| null`                        | Project ID owning this workspace.                                                                                    |
+| `directory`                              | `string \| null`                        | Filesystem working directory.                                                                                        |
+| `name`                                   | `string \| null`                        | Display title or derived workspace name.                                                                             |
+| `status`                                 | Workspace status or `null`              | Current aggregate workspace status.                                                                                  |
+| `metadata`                               | `Record<string, JsonValue> \| null`     | Data plugins stored on the workspace. Paseo never reads a key.                                                       |
+| `agents.create(options)`                 | `Promise<PaseoAgentHandle>`             | Creates an agent in this workspace without repeating the workspace ID or directory.                                  |
+| `terminals`                              | `PaseoWorkspaceTerminalActions`         | Scoped `create(options?)` and `list(options?)` bound to this workspace ID.                                           |
+| `current()`                              | `PaseoWorkspace \| null`                | Last observed workspace snapshot; never fetches.                                                                     |
+| `refresh(options?)`                      | `Promise<PaseoWorkspace \| null>`       | Fetches the latest workspace snapshot. Options: `requestId`.                                                         |
+| `setTitle(title, requestId?)`            | `Promise<{ title: string \| null }>`    | Sets a custom title; pass `null` to restore the derived workspace name.                                              |
+| `setMetadata(patch)`                     | `Promise<void>`                         | Replaces top-level plugin metadata keys; `null` removes a key. Requires host feature `entityMetadata`.               |
+| `setPinned(pinned)`                      | `Promise<{ pinnedAt: string \| null }>` | Pins or unpins the workspace in the sidebar.                                                                         |
+| `setLabel(name, { assigned, color? })`   | `Promise<{ labels: string[] }>`         | Assigns or removes a label. `color` applies only to a name new to the catalog.                                       |
+| `setBaseBranch({ baseRef, requestId? })` | `Promise<{ baseRef: string \| null }>`  | Updates the base branch reference used for diffs and change requests.                                                |
+| `archive(options?)`                      | `Promise<PaseoWorkspaceArchiveResult>`  | Archives this workspace. See [Workspace archive](#workspace-archive).                                                |
+| `subscribe(handler)`                     | Unsubscribe function                    | Local listener filtering workspace-directory updates to this ID.                                                     |
+| `clearAttention(options?)`               | `Promise<void>`                         | Clears the attention state of the workspace's agents.                                                                |
+| `markUnread(options?)`                   | `Promise<void>`                         | Marks the most recently updated read agent unread. Rejects when there is none.                                       |
+| `refreshChangeRequest(options?)`         | `Promise<WorkspaceChangeRequest>`       | Looks up the pull or merge request of the current branch. See [Workspace change request](#workspace-change-request). |
+| `scripts`                                | `PaseoWorkspaceScriptsHandle`           | Scripts and services from `paseo.json`. See [Workspace scripts](#workspace-scripts).                                 |
+| `inspectRecovery(options?)`              | `Promise<PaseoWorkspaceRecoveryState>`  | Says whether an archived workspace can be restored.                                                                  |
+| `restore(options?)`                      | `Promise<void>`                         | Restores an archived workspace. Waits without a deadline unless `timeoutMs` is set.                                  |
 
 ### Workspace archive {#workspace-archive}
 
@@ -398,6 +399,61 @@ Workspace handles expose:
 `PaseoArchiveWarning` is `{ message, code?, params?, plugin? }`. `plugin` is `{ id, name }` when a plugin reported the warning.
 
 The positional `archive(workspaceOrId, requestId)` and `handle.archive(requestId)` forms are deprecated. Pass `{ requestId }` instead.
+
+### Workspace change request {#workspace-change-request}
+
+`workspace.changeRequest` is the pull or merge request of the branch checked out in the workspace, in one shape for every forge. Listings, `refresh()`, and workspace updates carry it.
+
+```ts
+type WorkspaceChangeRequest =
+  | { status: "loading" }
+  | {
+      status: "ready";
+      forge: string;
+      host: string;
+      checkedAt: string;
+      value: ChangeRequest | null;
+    }
+  | { status: "unavailable"; reason: "no_remote" | "cli_missing" | "unauthenticated" }
+  | { status: "error"; message: string; last: ChangeRequest | null };
+```
+
+| Status        | Meaning                                                                                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loading`     | The host has no answer for this branch yet.                                                                                                             |
+| `ready`       | The forge answered at `checkedAt`. `value` is `null` when the branch has no change request.                                                             |
+| `unavailable` | The host cannot ask. `no_remote` means there is no branch on a hosted remote to look up. The other reasons mean the forge CLI is missing or signed out. |
+| `error`       | The last lookup failed. `last` is the most recent change request the host knows for this branch, or `null`.                                             |
+
+`ChangeRequest` has these fields:
+
+| Field                    | Value                                                                                                                   |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `number`, `url`, `title` | Identity on the forge.                                                                                                  |
+| `repository`             | Path of the repository that owns it, such as `acme/app`.                                                                |
+| `state`, `isDraft`       | `state` is `open`, `closed`, or `merged`.                                                                               |
+| `base`, `head`           | `{ ref }` and `{ ref, sha? }`.                                                                                          |
+| `mergeable`              | `mergeable`, `conflicting`, or `unknown`.                                                                               |
+| `reviewDecision`         | `approved`, `changes_requested`, `pending`, or `null`.                                                                  |
+| `checks`                 | `{ status, items }`. `status` is `none`, `pending`, `success`, or `failure`. Each item has `name`, `status`, and `url`. |
+
+Listing workspaces does not contact the forge, so a workspace nobody is viewing can stay `loading`. Call `refreshChangeRequest()` to ask:
+
+```ts
+const workspace = client.workspaces.ref(workspaceId);
+const changeRequest = await workspace.refreshChangeRequest();
+
+if (changeRequest.status === "ready" && changeRequest.value) {
+  const { number, title, state, checks } = changeRequest.value;
+  console.log(`#${number} ${title}: ${state}, checks ${checks.status}`);
+}
+```
+
+It returns the new state and sends it to every client that subscribes to workspaces. Calls within five seconds share one lookup, unless the branch, its commit, or the remote changed. It takes `{ requestId?, timeoutMs? }`, needs the `workspace.read` permission, and rejects when the workspace is unknown or archived, or when its folder is missing. A failed lookup resolves with `status: "error"`.
+
+The host also checks in the background while a client has the workspace open. A background check that finds nothing new sends no workspace update.
+
+An older host omits `changeRequest`, and `refreshChangeRequest()` throws `HostFeatureUnsupportedError`. `githubRuntime` is deprecated. Read `changeRequest` instead.
 
 ### Archived workspaces {#archived-workspaces}
 

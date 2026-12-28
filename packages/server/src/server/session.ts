@@ -108,6 +108,7 @@ import {
   type DirectorySuggestionsRequest,
   type ProjectPlacementPayload,
   type WorkspaceSetupSnapshot,
+  type WorkspaceChangeRequest,
   type WorkspaceDescriptorPayload,
 } from "./messages.js";
 import type {
@@ -368,7 +369,9 @@ import {
   resolveWorkspaceRootAgent,
   summarizeFetchWorkspacesEntries,
   WorkspaceDirectory,
+  workspaceIdsOnCheckout,
 } from "./workspace-directory.js";
+import { projectWorkspaceChangeRequest } from "./workspace-change-request/index.js";
 import {
   createPaseoWorktree,
   type CreatePaseoWorktreeInput,
@@ -669,7 +672,7 @@ export interface SessionOptions {
   onBinaryMessageToSource?: (source: object, frame: Uint8Array) => Promise<void>;
   getTransportBufferedAmount?: (source?: object) => number | null;
   onLifecycleIntent?: (intent: SessionLifecycleIntent) => void;
-  publishWorkspaceArchiveUpdates?: (workspaceIds: Iterable<string>) => Promise<void>;
+  publishWorkspaceUpdates?: (workspaceIds: Iterable<string>) => Promise<void>;
   onWorkspaceRecovered?: (workspace: PersistedWorkspaceRecord) => Promise<void>;
   publishScriptStatusUpdate?: (message: ScriptStatusUpdateMessage) => void;
   logger: pino.Logger;
@@ -1035,7 +1038,7 @@ export class Session {
     | null;
   private readonly getTransportBufferedAmount: (source?: object) => number | null;
   private readonly onLifecycleIntent: ((intent: SessionLifecycleIntent) => void) | null;
-  private readonly onWorkspaceArchiveUpdate: SessionOptions["publishWorkspaceArchiveUpdates"];
+  private readonly onWorkspaceUpdate: SessionOptions["publishWorkspaceUpdates"];
   private readonly onWorkspaceRecovered:
     | ((workspace: PersistedWorkspaceRecord) => Promise<void>)
     | null;
@@ -1236,7 +1239,7 @@ export class Session {
       : null;
     this.getTransportBufferedAmount = getTransportBufferedAmount ?? (() => 0);
     this.onLifecycleIntent = onLifecycleIntent ?? null;
-    this.onWorkspaceArchiveUpdate = options.publishWorkspaceArchiveUpdates;
+    this.onWorkspaceUpdate = options.publishWorkspaceUpdates;
     this.onWorkspaceRecovered = onWorkspaceRecovered ?? null;
     this.pushNotifications = pushNotifications;
     this.paseoHome = paseoHome;
@@ -2153,10 +2156,8 @@ export class Session {
     await this.workspaceUpdates.emitForWorkspaceIds([workspaceId]);
   }
 
-  private readonly publishWorkspaceArchiveUpdates = (
-    workspaceIds: Iterable<string>,
-  ): Promise<void> =>
-    this.onWorkspaceArchiveUpdate?.(workspaceIds) ??
+  private readonly publishWorkspaceUpdates = (workspaceIds: Iterable<string>): Promise<void> =>
+    this.onWorkspaceUpdate?.(workspaceIds) ??
     this.workspaceUpdates.emitForWorkspaceIds(workspaceIds);
 
   async emitWorkspaceUpdatesForExternalWorkspaceIds(workspaceIds: Iterable<string>): Promise<void> {
@@ -4594,6 +4595,8 @@ export class Session {
         return this.handleWorkspaceClearAttentionRequest(msg);
       case "workspace.mark_unread.request":
         return this.handleWorkspaceMarkUnreadRequest(msg);
+      case "workspace.change_request.refresh.request":
+        return this.handleWorkspaceChangeRequestRefreshRequest(msg);
       default:
         return undefined;
     }
@@ -5480,7 +5483,7 @@ export class Session {
     this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
     try {
       if (activeWorkspaceIds.length > 0) {
-        await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
+        await this.publishWorkspaceUpdates(activeWorkspaceIds);
       }
       for (const workspaceId of activeWorkspaceIds) {
         const archivedAt = new Date().toISOString();
@@ -5508,7 +5511,7 @@ export class Session {
     } finally {
       this.clearWorkspaceArchiving(activeWorkspaceIds);
       if (activeWorkspaceIds.length > 0) {
-        await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
+        await this.publishWorkspaceUpdates(activeWorkspaceIds);
       }
     }
 
@@ -8112,6 +8115,7 @@ export class Session {
         aheadOfOrigin: null,
         behindOfOrigin: null,
       },
+      changeRequest: { status: "loading" },
       githubRuntime: null,
     };
   }
@@ -9902,7 +9906,7 @@ export class Session {
       listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
       archiveWorkspaceRecord: (workspaceId, archivedAt, context) =>
         this.archiveWorkspaceRecord(workspaceId, archivedAt, context),
-      emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceArchiveUpdates,
+      emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceUpdates,
       markWorkspaceArchiving: (workspaceIds, archivingAt) =>
         this.markWorkspaceArchiving(workspaceIds, archivingAt),
       clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
@@ -10212,6 +10216,52 @@ export class Session {
                 .join("; "),
       },
     });
+  }
+
+  private async handleWorkspaceChangeRequestRefreshRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.change_request.refresh.request" }>,
+  ): Promise<void> {
+    try {
+      this.emit({
+        type: "workspace.change_request.refresh.response",
+        payload: {
+          requestId: request.requestId,
+          changeRequest: await this.refreshWorkspaceChangeRequest(request.workspaceId),
+        },
+      });
+    } catch (error) {
+      this.sessionLogger.warn(
+        { err: error, workspaceId: request.workspaceId },
+        "Failed to refresh workspace change request",
+      );
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: request.requestId,
+          requestType: request.type,
+          error: getErrorMessage(error),
+          code: error instanceof SessionRequestError ? error.code : "change_request_refresh_failed",
+        },
+      });
+    }
+  }
+
+  private async refreshWorkspaceChangeRequest(
+    workspaceId: string,
+  ): Promise<WorkspaceChangeRequest> {
+    const workspace = await this.workspaceRegistry.get(workspaceId);
+    if (!workspace || workspace.archivedAt) {
+      throw new SessionRequestError("workspace_not_found", `Workspace not found: ${workspaceId}`);
+    }
+    if (workspace.kind === "directory") {
+      return projectWorkspaceChangeRequest(workspace.kind, null);
+    }
+    const snapshot = await this.workspaceGitService.refreshForge(workspace.cwd);
+    // Sessions follow Git changes only for the checkouts they observe, so tell them about this one.
+    await this.publishWorkspaceUpdates(
+      workspaceIdsOnCheckout(await this.workspaceRegistry.listActive(), workspace.cwd),
+    );
+    return projectWorkspaceChangeRequest(workspace.kind, snapshot);
   }
 
   private async handleWorkspaceMarkUnreadRequest(

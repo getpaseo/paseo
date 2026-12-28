@@ -744,6 +744,7 @@ export const INBOUND_SCOPE_CHECKERS: {
       "Workspace",
     ),
   "workspace.mark_unread.request": loc,
+  "workspace.change_request.refresh.request": loc,
   "workspace.create.request": async (msg, ctx) => {
     if (msg.callerAgentId && !(await ctx.allowsAgentId(msg.callerAgentId))) {
       return deny(`Agent ${msg.callerAgentId} is outside session scope`);
@@ -1320,6 +1321,7 @@ const OUTBOUND_FILTERS: {
   "workspace.label.update": "unrestricted",
   "workspace.label.update.response": "unrestricted",
   "workspace.mark_unread.response": "unrestricted",
+  "workspace.change_request.refresh.response": "unrestricted",
   "workspace.metadata.update.response": "unrestricted",
   "workspace.pin.set.response": "unrestricted",
   "workspace.recovery.inspect.response": "unrestricted",

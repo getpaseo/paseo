@@ -132,6 +132,7 @@ function createPullRequestStatusResult(title = "Update feature"): PullRequestSta
     authState: "authenticated",
     featuresEnabled: true,
     githubFeaturesEnabled: true,
+    checkedAt: "2026-04-12T00:00:00.000Z",
   };
 }
 
@@ -276,6 +277,7 @@ function createSnapshot(cwd: string, overrides?: SnapshotOverrides): WorkspaceGi
       ...(forge ? { forge } : {}),
       pullRequest: resolveSnapshotPullRequest(base, overrides),
       error: resolveSnapshotError(base, overrides),
+      ...(authState === "authenticated" ? { checkedAt: "2026-04-12T00:00:00.000Z" } : {}),
     },
     // Every remote these fixtures use is on github.com.
     ...(forge ? { forgeWeb: { host: "github.com" } } : {}),
@@ -416,6 +418,7 @@ function buildDefaultServiceDeps() {
       filterEvents: (events) => events,
       verify: vi.fn(async () => {}),
     })),
+    workspaceFolderExists: vi.fn(async () => true),
     now: () => new Date("2026-04-12T00:00:00.000Z"),
   };
 }
@@ -1843,6 +1846,192 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     await flushPromises();
 
     expect(getCheckoutStatus).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe("WorkspaceGitServiceImpl forge state for the SDK", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A checkout on a forge that is polled through the generic poll, observed by the runtime store. */
+  function createPolledCheckout(
+    options: {
+      getPullRequestStatus?: ReturnType<typeof vi.fn>;
+      workspaceFolderExists?: () => Promise<boolean>;
+    } = {},
+  ) {
+    let nowMs = Date.parse("2026-04-12T00:00:00.000Z");
+    let head = { branch: "feature", sha: "1".repeat(40) };
+    const answer = vi.fn(async (): Promise<CurrentPullRequestStatus | null> => null);
+    const remoteUrl = "https://forge-sdk.test/acme/repo.git";
+    const unregister = defaultForgeRegistry.register("forge-sdk-test", {
+      createService: () => ({
+        ...createGitHubServiceStub(),
+        retainCurrentPullRequestStatusPoll: undefined,
+        getCurrentPullRequestStatus: answer,
+      }),
+      matchesHost: (host) => host === "forge-sdk.test",
+    });
+    const getPullRequestStatus =
+      options.getPullRequestStatus ??
+      vi.fn(async () => ({
+        status: await answer(),
+        authState: "authenticated",
+        githubFeaturesEnabled: true,
+        checkedAt: new Date(nowMs).toISOString(),
+      }));
+    const service = createService({
+      now: () => new Date(nowMs),
+      ...(options.workspaceFolderExists
+        ? { workspaceFolderExists: options.workspaceFolderExists }
+        : {}),
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) =>
+        createCheckoutFacts(cwd, {
+          currentBranch: head.branch,
+          headSha: head.sha,
+          remoteUrl,
+          pullRequestLookupTarget: { headRef: head.branch, headSha: head.sha },
+        }),
+      ),
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, { currentBranch: head.branch, remoteUrl }),
+      ),
+      getPullRequestStatus,
+    });
+    const store = createWorkspaceRuntimeStore();
+    connectWorkspaceGitToRuntimeStore(service, store);
+    const updates = vi.fn();
+    service.onSnapshotUpdated(updates);
+    onTestFinished(async () => {
+      await service.dispose();
+      unregister();
+    });
+    return {
+      service,
+      answer,
+      getPullRequestStatus,
+      updates,
+      forge: () => store.get(REPO_CWD)?.forge,
+      snapshot: () => store.get(REPO_CWD)!,
+      switchBranch: (branch: string) => {
+        head = { branch, sha: "2".repeat(40) };
+      },
+      advance: async (ms: number) => {
+        nowMs += ms;
+        await vi.advanceTimersByTimeAsync(ms);
+      },
+    };
+  }
+
+  test("a failed first poll is reported and still leaves the forge state to be loaded", async () => {
+    const checkout = createPolledCheckout();
+    checkout.answer.mockRejectedValue(new Error("HTTP 502"));
+    const subscription = checkout.service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    await checkout.service.getGitSnapshot(REPO_CWD);
+    await checkout.advance(0);
+
+    expect(checkout.forge()).toMatchObject({
+      pollError: { message: "HTTP 502" },
+      pullRequest: null,
+      error: null,
+    });
+    expect(snapshotHasLoadedForge(checkout.snapshot())).toBe(false);
+
+    checkout.answer.mockResolvedValue(createCurrentPullRequestStatus());
+    const loaded = await checkout.service.getSnapshot(REPO_CWD, { includeForge: true });
+    expect(loaded.forge.pullRequest?.number).toBe(14);
+    expect(loaded.forge.pollError).toBeUndefined();
+    subscription.unsubscribe();
+  });
+
+  test("a failed later poll keeps the change request until the forge answers again", async () => {
+    const checkout = createPolledCheckout();
+    checkout.answer.mockResolvedValue(createCurrentPullRequestStatus());
+    await checkout.service.getSnapshot(REPO_CWD, { includeForge: true });
+    const subscription = checkout.service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+
+    checkout.answer.mockRejectedValueOnce(new Error("HTTP 502"));
+    await checkout.advance(120_000);
+    expect(checkout.forge()).toMatchObject({
+      pollError: { message: "HTTP 502" },
+      pullRequest: { number: 14 },
+      error: null,
+    });
+
+    await checkout.advance(120_000);
+    expect(checkout.forge()?.pollError).toBeUndefined();
+    expect(checkout.forge()?.pullRequest?.number).toBe(14);
+    subscription.unsubscribe();
+  });
+
+  test("a poll that confirms the same facts pushes nothing and moves the check time", async () => {
+    const checkout = createPolledCheckout();
+    checkout.answer.mockResolvedValue(createCurrentPullRequestStatus());
+    await checkout.service.getSnapshot(REPO_CWD, { includeForge: true });
+    const listener = vi.fn();
+    const subscription = checkout.service.registerWorkspace({ cwd: REPO_CWD }, listener);
+    await checkout.advance(120_000);
+    const before = checkout.forge()?.checkedAt;
+    listener.mockClear();
+    checkout.updates.mockClear();
+
+    await checkout.advance(120_000);
+    expect(Date.parse(checkout.forge()!.checkedAt!)).toBeGreaterThan(Date.parse(before!));
+    expect(listener).not.toHaveBeenCalled();
+    expect(checkout.updates).not.toHaveBeenCalled();
+    subscription.unsubscribe();
+  });
+
+  test("refreshing asks the forge once for a commit and again after a branch switch", async () => {
+    const checkout = createPolledCheckout();
+    checkout.answer.mockResolvedValue(createCurrentPullRequestStatus());
+
+    const [first, second] = await Promise.all([
+      checkout.service.refreshForge(REPO_CWD),
+      checkout.service.refreshForge(REPO_CWD),
+    ]);
+    expect(first.forge.pullRequest?.number).toBe(14);
+    expect(second.forge).toEqual(first.forge);
+    expect(checkout.getPullRequestStatus).toHaveBeenCalledTimes(1);
+    expect(checkout.forge()).toEqual(first.forge);
+
+    checkout.switchBranch("other");
+    checkout.answer.mockResolvedValue(null);
+    const other = await checkout.service.refreshForge(REPO_CWD);
+    expect(other.git.currentBranch).toBe("other");
+    expect(other.forge.pullRequest).toBeNull();
+    expect(checkout.getPullRequestStatus).toHaveBeenCalledTimes(2);
+  });
+
+  test("a refresh rejects while the workspace folder is missing and keeps the last answer", async () => {
+    let folderExists = true;
+    const checkout = createPolledCheckout({ workspaceFolderExists: async () => folderExists });
+    checkout.answer.mockResolvedValue(createCurrentPullRequestStatus());
+    const { forge } = await checkout.service.refreshForge(REPO_CWD);
+
+    folderExists = false;
+    await expect(checkout.service.refreshForge(REPO_CWD)).rejects.toThrow("folder is missing");
+    expect(checkout.forge()).toEqual(forge);
+  });
+
+  test("a refresh finishes when the last observer leaves during the lookup", async () => {
+    const lookup = createDeferred<PullRequestStatusResult>();
+    const checkout = createPolledCheckout({ getPullRequestStatus: vi.fn(() => lookup.promise) });
+    const subscription = checkout.service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    const refresh = checkout.service.refreshForge(REPO_CWD);
+    await vi.waitFor(() => expect(checkout.getPullRequestStatus).toHaveBeenCalled());
+    subscription.unsubscribe();
+    lookup.resolve(createPullRequestStatusResult("Found"));
+
+    expect((await refresh).forge.pullRequest?.title).toBe("Found");
+    const again = await checkout.service.refreshForge(REPO_CWD);
+    expect(again.forge.pullRequest?.title).toBe("Found");
+    expect(checkout.getPullRequestStatus).toHaveBeenCalledTimes(1);
   });
 });
 

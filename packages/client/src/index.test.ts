@@ -3408,6 +3408,10 @@ const requestOptionCalls: Record<string, RequestCall> = {
     feature: "workspaceMarkUnread",
     call: (c, o) => c.workspaces.ref("w").markUnread(o),
   },
+  "workspace.refreshChangeRequest": {
+    feature: "workspaceChangeRequest",
+    call: (c, o) => c.workspaces.ref("w").refreshChangeRequest(o),
+  },
   "workspace.inspectRecovery": {
     feature: "workspaceRecovery",
     call: (c, o) => c.workspaces.ref("w").inspectRecovery(o),
@@ -3896,6 +3900,7 @@ const WORKSPACE_FEATURES = {
   workspaceTerminals: true,
   workspaceLabels: true,
   workspaceMarkUnread: true,
+  workspaceChangeRequest: true,
   workspaceRecovery: true,
   workspaceArchiveList: true,
   archiveHeads: true,
@@ -3936,6 +3941,31 @@ test("workspace handle clears attention and marks itself unread", async () => {
     error: "Nothing to mark",
   });
   await expect(unread).rejects.toThrow("Nothing to mark");
+  await client.close();
+});
+
+test("workspace handle refreshes its change request and keeps the answer", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const workspace = client.workspaces.ref(
+    createWorkspace({ id: "workspace_sdk", changeRequest: { status: "loading" } }),
+  );
+
+  const refreshed = workspace.refreshChangeRequest({ requestId: "refresh-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "workspace.change_request.refresh.request",
+    workspaceId: "workspace_sdk",
+    requestId: "refresh-1",
+  });
+  const changeRequest = {
+    status: "ready",
+    forge: "github",
+    host: "github.com",
+    checkedAt: "2026-06-28T10:00:00.000Z",
+    value: null,
+  };
+  answer(ws, "workspace.change_request.refresh.response", { changeRequest });
+  await expect(refreshed).resolves.toEqual(changeRequest);
+  expect(workspace.current()?.changeRequest).toEqual(changeRequest);
   await client.close();
 });
 

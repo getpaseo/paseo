@@ -42,6 +42,9 @@ export function createNoopWorkspaceGitService(
     onSnapshotUpdated: () => ({
       unsubscribe: () => {},
     }),
+    onSnapshotRechecked: () => ({
+      unsubscribe: () => {},
+    }),
     onSnapshotInvalidated: () => ({
       unsubscribe: () => {},
     }),
@@ -60,6 +63,7 @@ export function createNoopWorkspaceGitService(
       return { cwd: snapshotCwd, git, ...(forgeWeb ? { forgeWeb } : {}) };
     },
     getSnapshot: async (cwd: string) => createNoGitWorkspaceRuntimeSnapshot(cwd),
+    refreshForge: async (cwd: string) => createNoGitWorkspaceRuntimeSnapshot(cwd),
     getCheckoutDiff: async (): Promise<CheckoutDiffResult> => ({ diff: "" }),
     validateBranchRef: async () => ({ kind: "not-found" }),
     hasLocalBranch: async () => false,

@@ -603,6 +603,7 @@ interface WorkspaceSessionOptions {
   onMessage?: (message: SessionOutboundMessage) => void;
   onMessageToSource?: SessionOptions["onMessageToSource"];
   onWorkspaceRecovered?: SessionOptions["onWorkspaceRecovered"];
+  publishWorkspaceUpdates?: SessionOptions["publishWorkspaceUpdates"];
   workspaceArchiveOperations?: WorkspaceArchiveOperations;
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   workspaceGitService?: ReturnType<typeof createNoopWorkspaceGitService>;
@@ -725,6 +726,7 @@ function createSessionForWorkspaceTests(options: WorkspaceSessionOptions = {}): 
       onMessage: options.onMessage ?? vi.fn(),
       onMessageToSource: options.onMessageToSource,
       onWorkspaceRecovered: options.onWorkspaceRecovered,
+      publishWorkspaceUpdates: options.publishWorkspaceUpdates,
       logger: asSessionLogger(logger),
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
@@ -2238,6 +2240,79 @@ test("workspace mark unread rejects workspaces without a read root agent", async
     success: false,
     error: `Workspace has no read agent to mark unread: ${workspace.workspaceId}`,
   });
+});
+
+test("refreshing a change request answers and tells every session about each workspace on the checkout", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const published: string[][] = [];
+  const record = (workspaceId: string, archivedAt: string | null = null) =>
+    createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: REPO_CWD,
+      cwd: REPO_CWD,
+      kind: "local_checkout",
+      displayName: workspaceId,
+      createdAt: "2026-03-30T15:00:00.000Z",
+      updatedAt: "2026-03-30T15:00:00.000Z",
+      archivedAt,
+    });
+  const workspaces = [
+    record("ws-a"),
+    record("ws-b"),
+    record("ws-gone", "2026-04-01T00:00:00.000Z"),
+  ];
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    publishWorkspaceUpdates: async (workspaceIds) => {
+      published.push([...workspaceIds]);
+    },
+    workspaceGitService: createNoopWorkspaceGitService({
+      refreshForge: async (cwd) =>
+        createWorkspaceRuntimeSnapshot(cwd, {
+          forge: {
+            authState: "authenticated",
+            forge: "github",
+            pullRequest: null,
+            checkedAt: "2026-06-28T10:00:00.000Z",
+          },
+        }),
+    }),
+  });
+  session.workspaceRegistry.listAll = async () => workspaces;
+  session.workspaceRegistry.listActive = async () => workspaces.filter((w) => !w.archivedAt);
+  session.workspaceRegistry.get = async (id: string) =>
+    workspaces.find((workspace) => workspace.workspaceId === id) ?? null;
+
+  await session.handleMessage({
+    type: "workspace.change_request.refresh.request",
+    workspaceId: "ws-a",
+    requestId: "refresh",
+  });
+  expect(findByType(emitted, "workspace.change_request.refresh.response").payload).toEqual({
+    requestId: "refresh",
+    changeRequest: {
+      status: "ready",
+      forge: "github",
+      host: "github.com",
+      checkedAt: "2026-06-28T10:00:00.000Z",
+      value: null,
+    },
+  });
+  expect(published).toEqual([["ws-a", "ws-b"]]);
+
+  for (const workspaceId of ["ws-gone", "ws-unknown"]) {
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "workspace.change_request.refresh.request",
+      workspaceId,
+      requestId: "refresh-missing",
+    });
+    expect(findByType(emitted, "rpc_error").payload).toMatchObject({
+      requestId: "refresh-missing",
+      code: "workspace_not_found",
+    });
+  }
+  expect(published).toHaveLength(1);
 });
 
 test("close_items_request archives agents and kills terminals in one batch", async () => {

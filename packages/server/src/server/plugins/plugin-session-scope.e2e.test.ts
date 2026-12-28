@@ -288,6 +288,7 @@ export default function contribute(server: PluginServerContext) {
     const sdkArchivedB = aliceSdk.workspaces.ref(archivedB.workspace.id);
     await expectAccessDenied(sdkWsB.clearAttention(), "workspace.clear_attention B");
     await expectAccessDenied(sdkWsB.markUnread(), "workspace.mark_unread B");
+    await expectAccessDenied(sdkWsB.refreshChangeRequest(), "workspace.change_request.refresh B");
     const sdkTerminalB = aliceSdk.terminals.ref(termB.terminal!.id);
     await expectAccessDenied(sdkTerminalB.rename("Hacked"), "terminal.rename B");
     await expectAccessDenied(sdkTerminalB.subscribe(() => {}).ready, "subscribe_terminal B");
