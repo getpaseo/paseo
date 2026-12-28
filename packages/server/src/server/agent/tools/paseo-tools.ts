@@ -138,6 +138,7 @@ import {
 } from "../../workspace-directory.js";
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
 import { resolveWorktreeSourceCwd } from "../../workspace-source.js";
+import { resolveTerminalWorkspace } from "./resolve-terminal-workspace.js";
 import type { WorkspaceScriptsService } from "../../session/workspace-scripts/workspace-scripts-service.js";
 import {
   type ArchiveCommandDependencies,
@@ -179,6 +180,7 @@ export interface PaseoToolHostDependencies {
     WorkspaceGitService,
     "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
   >;
+  getCheckout?: WorkspaceGitService["getCheckout"];
   projectConfigStore: ArchiveDependencies["projectConfigStore"];
   findWorkspaceIdForCwd?: ArchiveDependencies["findWorkspaceIdForCwd"];
   worktreeManagers?: ArchiveDependencies["worktreeManagers"];
@@ -1154,24 +1156,30 @@ function createToolCatalog(
     return expandUserPath(trimmedCwd);
   };
 
-  async function resolveTerminalWorkspaceId(resolvedCwd: string): Promise<string> {
-    // An agent-spawned terminal belongs to the caller agent's workspace. Only if
-    // the caller has no workspace do we mint one for the cwd.
-    const callerAgent = callerAgentId ? agentManager.getAgent(callerAgentId) : null;
-    if (callerAgent?.workspaceId) {
-      return callerAgent.workspaceId;
-    }
-
-    if (!options.ensureWorkspaceForCreate) {
-      if (callerAgentId) {
-        throw new Error(
-          `Caller agent ${callerAgentId} has no workspace and workspace minting is not configured`,
+  async function resolveTerminalWorkspaceId(
+    cwd: string,
+    requestedWorkspaceId?: string,
+  ): Promise<string> {
+    // An agent-spawned terminal belongs to the caller agent's workspace.
+    const ownWorkspaceId = resolveCallerAgent()?.workspaceId;
+    if (ownWorkspaceId) {
+      if (requestedWorkspaceId && requestedWorkspaceId !== ownWorkspaceId) {
+        throw new PaseoToolInputError(
+          `Your terminals open in your own workspace ${ownWorkspaceId}. Omit workspaceId.`,
         );
       }
-      throw new PaseoToolInputError("workspaceId is required outside an agent-scoped session");
+      return ownWorkspaceId;
     }
 
-    return options.ensureWorkspaceForCreate(resolvedCwd);
+    if (!options.workspaceRegistry) {
+      throw new Error("Workspace registry is not configured");
+    }
+    return resolveTerminalWorkspace({
+      cwd,
+      workspaceId: requestedWorkspaceId,
+      activeWorkspaces: await options.workspaceRegistry.listActive(),
+      readMainRepoRoot: async () => (await options.getCheckout?.(cwd))?.mainRepoRoot ?? null,
+    });
   }
 
   function resolveWorkspaceIdForRename(requestedWorkspaceId?: string): string {
@@ -3372,23 +3380,32 @@ function createToolCatalog(
     "create_terminal",
     {
       title: "Create terminal",
-      description: "Create a terminal session for a working directory.",
+      description:
+        "Create a terminal session in an open workspace. Never creates a workspace or project.",
       inputSchema: {
         cwd: z
           .string()
           .optional()
           .describe("Optional working directory. Defaults to your current working directory."),
+        workspaceId: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe(
+            "Open workspace that owns the terminal. Agents always use their own. Otherwise defaults to the workspace that covers cwd, and is required when several do.",
+          ),
         name: z.string().optional().describe("Optional terminal name."),
       },
       outputSchema: TerminalSummarySchema.shape,
     },
-    async ({ cwd, name }) => {
+    async ({ cwd, workspaceId: requestedWorkspaceId, name }) => {
       if (!terminalManager) {
         throw new Error("Terminal manager is not configured");
       }
 
       const resolvedCwd = resolveScopedCwd(cwd, { required: true });
-      const workspaceId = await resolveTerminalWorkspaceId(resolvedCwd);
+      const workspaceId = await resolveTerminalWorkspaceId(resolvedCwd, requestedWorkspaceId);
 
       const terminal = await terminalManager.createTerminal({
         origin: { source: "agent", caller: resolveToolCaller() },

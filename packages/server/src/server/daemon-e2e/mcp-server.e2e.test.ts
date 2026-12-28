@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, symlink } from "node:fs/promises";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import path from "node:path";
 import pino from "pino";
@@ -482,6 +483,186 @@ describe("MCP Server", () => {
       await writeClient.close();
     }
   }, 60_000);
+
+  describe("create_terminal placement", () => {
+    let mcp: McpClient;
+    let repo: string;
+
+    beforeEach(async () => {
+      const mcpUrl = await startMcpServer();
+      const { token } = await owner.createMcpServerToken({
+        label: "Terminals",
+        permissions: [...MCP_SERVER_PERMISSION_PRESETS.full],
+      });
+      mcp = await connectMcp(mcpUrl, token);
+      cleanup.push(mcp.close.bind(mcp));
+
+      repo = path.join(daemon.workDir, "repo");
+      await mkdir(path.join(repo, "nested"), { recursive: true });
+      git("init", "-b", "main");
+      git("commit", "--allow-empty", "-m", "init");
+    }, 60_000);
+
+    function git(...args: string[]): void {
+      const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+      execFileSync("git", [...identity, "-c", "commit.gpgsign=false", ...args], {
+        cwd: repo,
+        stdio: "pipe",
+      });
+    }
+
+    async function call(
+      name: string,
+      args: Record<string, unknown>,
+      client = mcp,
+    ): Promise<Record<string, unknown>> {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+      return result.structuredContent as Record<string, unknown>;
+    }
+
+    async function refusal(args: Record<string, unknown>, client = mcp): Promise<string> {
+      const result = await client.callTool({ name: "create_terminal", arguments: args });
+      expect(result.isError, JSON.stringify(result.structuredContent)).toBe(true);
+      return JSON.stringify(result.content);
+    }
+
+    async function openWorkspace(args: Record<string, unknown>): Promise<{
+      id: string;
+      cwd: string;
+    }> {
+      const workspace = await call("create_workspace", args);
+      return { id: String(workspace.workspaceId), cwd: String(workspace.cwd) };
+    }
+
+    async function openTerminal(args: Record<string, unknown>, client = mcp) {
+      const terminal = await call("create_terminal", args, client);
+      const id = String(terminal.id);
+      const workspaceId = daemon.daemon.terminalManager.getTerminal(id)?.workspaceId;
+      await call("kill_terminal", { terminalId: id });
+      return { workspaceId, name: terminal.name, cwd: terminal.cwd };
+    }
+
+    /** Every registered project and open workspace, background ones included. */
+    async function openRecords() {
+      const { workspaces } = await call("list_workspaces", { includeBackground: true, limit: 100 });
+      return {
+        projects: (await owner.listProjects()).projects,
+        workspaces: (workspaces as Record<string, unknown>[]).map(
+          ({ workspaceId, projectId, cwd, background }) => ({
+            workspaceId,
+            projectId,
+            cwd,
+            background,
+          }),
+        ),
+      };
+    }
+
+    test("100 terminals join the workspaces already open and add no project or workspace", async () => {
+      const main = await openWorkspace({ isolation: "local", path: repo });
+      const feature = await openWorkspace({
+        isolation: "worktree",
+        path: repo,
+        baseBranch: "main",
+        branchName: "feature",
+      });
+      await mkdir(path.join(feature.cwd, "nested"));
+      const linked = path.join(daemon.workDir, "linked");
+      git("worktree", "add", "-b", "linked", linked);
+      const alias = path.join(daemon.workDir, "alias");
+      await symlink(repo, alias, "junction");
+      const places = [
+        { cwd: repo, workspaceId: main.id },
+        { cwd: path.join(repo, "nested"), workspaceId: main.id },
+        { cwd: path.join(alias, "nested"), workspaceId: main.id },
+        { cwd: feature.cwd, workspaceId: feature.id },
+        { cwd: path.join(feature.cwd, "nested"), workspaceId: feature.id },
+        // A linked worktree nobody opened belongs with its main checkout.
+        { cwd: linked, workspaceId: main.id },
+      ];
+      const before = await openRecords();
+
+      for (let index = 0; index < 100; index += 1) {
+        const place = places[index % places.length]!;
+        const name = `terminal ${index}`;
+        expect(await openTerminal({ cwd: place.cwd, name })).toEqual({ ...place, name });
+      }
+      expect(await openTerminal({ cwd: linked, workspaceId: main.id })).toMatchObject({
+        cwd: linked,
+        workspaceId: main.id,
+      });
+
+      expect(await openRecords()).toEqual(before);
+    }, 120_000);
+
+    test("a directory with several workspaces, or none, needs an explicit choice", async () => {
+      const first = await openWorkspace({ isolation: "local", path: repo });
+      const second = await openWorkspace({ isolation: "local", path: repo });
+      const archived = await openWorkspace({ isolation: "local", path: repo });
+      await call("archive_workspace", { workspaceId: archived.id });
+      const hiddenDir = path.join(repo, "hidden");
+      const elsewhereDir = path.join(daemon.workDir, "elsewhere");
+      const unknownDir = path.join(daemon.workDir, "unknown");
+      for (const directory of [hiddenDir, elsewhereDir, unknownDir]) await mkdir(directory);
+      const hidden = await openWorkspace({ isolation: "local", path: hiddenDir, background: true });
+      const elsewhere = await openWorkspace({ isolation: "local", path: elsewhereDir });
+      const before = await openRecords();
+
+      const ambiguous = await refusal({ cwd: repo });
+      expect(ambiguous).toContain(first.id);
+      expect(ambiguous).toContain(second.id);
+      expect(ambiguous).not.toContain(archived.id);
+
+      expect(await refusal({ cwd: unknownDir })).toContain("No open workspace");
+      const hiddenRefusal = await refusal({ cwd: hiddenDir });
+      expect(hiddenRefusal).toContain("No open workspace");
+      expect(hiddenRefusal).not.toContain(hidden.id);
+
+      for (const workspaceId of [archived.id, "wks_missing"]) {
+        expect(await refusal({ cwd: repo, workspaceId })).toContain("not active or does not exist");
+      }
+      expect(await refusal({ cwd: repo, workspaceId: elsewhere.id })).toContain("does not cover");
+      expect(await refusal({ cwd: unknownDir, workspaceId: first.id })).toContain("does not cover");
+      expect(await call("list_terminals", { all: true })).toEqual({ terminals: [] });
+
+      for (const [cwd, workspaceId] of [
+        [repo, second.id],
+        [hiddenDir, hidden.id],
+        // A workspace opened on a subfolder shares the checkout around it.
+        [repo, hidden.id],
+      ]) {
+        expect(await openTerminal({ cwd, workspaceId })).toMatchObject({ cwd, workspaceId });
+      }
+      expect(await openRecords()).toEqual(before);
+    }, 60_000);
+
+    test("an agent's terminal stays in the agent's workspace", async () => {
+      const own = await openWorkspace({ isolation: "local", path: repo });
+      const otherDir = path.join(daemon.workDir, "other");
+      await mkdir(otherDir);
+      const other = await openWorkspace({ isolation: "local", path: otherDir });
+      const agent = await owner.createAgent({
+        provider: "claude",
+        cwd: repo,
+        workspaceId: own.id,
+        title: "Terminal owner",
+      });
+      const token = daemon.daemon.agentManager.getAgentMcpToken(agent.id);
+      const agentMcp = await connectMcp(
+        `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`,
+        token!,
+      );
+      cleanup.push(agentMcp.close.bind(agentMcp));
+      const before = await openRecords();
+
+      for (const args of [{}, { cwd: otherDir }, { workspaceId: own.id }]) {
+        expect((await openTerminal(args, agentMcp)).workspaceId).toBe(own.id);
+      }
+      expect(await refusal({ cwd: otherDir, workspaceId: other.id }, agentMcp)).toContain(own.id);
+      expect(await openRecords()).toEqual(before);
+    }, 60_000);
+  });
 });
 
 describe("MCP Server on a password-protected daemon", () => {

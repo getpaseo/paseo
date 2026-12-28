@@ -1992,6 +1992,7 @@ async function assemblePaseoDaemon({
     },
     github,
     workspaceGitService,
+    getCheckout: (cwd) => workspaceGitService.getCheckout(cwd),
     projectConfigStore,
     worktreeManagers: pluginRuntime,
     workspaceArchiveOperations,
