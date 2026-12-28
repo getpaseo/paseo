@@ -3,6 +3,7 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildAgentProfileSettingsRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
+import { answerDialog } from "./dialog";
 import { dragGripAboveTarget } from "./drag-reorder";
 import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
@@ -631,21 +632,6 @@ async function chooseFromPageMenu(page: Page, item: "duplicate" | "remove"): Pro
 /** Duplicates from the open page when it holds no unsaved changes, so nothing is asked. */
 export async function duplicateOpenAgentProfile(page: Page): Promise<void> {
   await chooseFromPageMenu(page, "duplicate");
-}
-
-/** Answers the one question `ask` raises and resolves with what it said. */
-async function answerDialog(
-  page: Page,
-  decision: "accept" | "dismiss",
-  ask: () => Promise<unknown>,
-): Promise<string> {
-  const asked = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    await dialog[decision]();
-    return message;
-  });
-  await ask();
-  return asked;
 }
 
 /** Answers the page's Remove question and resolves with what it asked. */

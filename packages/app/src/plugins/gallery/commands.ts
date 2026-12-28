@@ -104,16 +104,17 @@ export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands 
       const required = copies.filter((copy) => copy.plugin.required);
       const [first] = required;
       if (!first) return true;
+      // macOS does not draw the title of a desktop dialog, so the message names the plugin too.
+      const name = pluginDisplayName(first.plugin);
       const message =
         hosts.length === 1
-          ? t("settings.plugins.disableRequiredMessage")
+          ? t("settings.plugins.disableRequiredMessage", { name })
           : t("settings.plugins.disableRequiredHostsMessage", {
+              name,
               hosts: required.map((copy) => copy.host.label).join(", "),
             });
       return confirmDialog({
-        title: t("settings.plugins.disableRequiredTitle", {
-          name: pluginDisplayName(first.plugin),
-        }),
+        title: t("settings.plugins.disableRequiredTitle", { name }),
         message,
         confirmLabel: t("settings.plugins.actions.disable"),
         cancelLabel: t("common.actions.cancel"),
@@ -140,8 +141,10 @@ export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands 
 
     function removeMessage(copies: readonly HostCopy[]): string {
       const files = removedFiles(copies);
-      if (!copies.some((copy) => copy.plugin.required)) return files;
-      return `${files}\n\n${t("settings.plugins.removeRequiredNote")}`;
+      const required = copies.find((copy) => copy.plugin.required);
+      if (!required) return files;
+      const name = pluginDisplayName(required.plugin);
+      return `${files}\n\n${t("settings.plugins.removeRequiredNote", { name })}`;
     }
 
     return {

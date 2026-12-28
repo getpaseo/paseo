@@ -102,24 +102,6 @@ export async function turnPluginOn(page: Page, name: string): Promise<void> {
   await expectPluginOn(page, name);
 }
 
-/**
- * Presses a control that asks first, answers it, and returns what it asked. The page is blocked
- * while the question is up, so the press resolves only after the answer.
- */
-export async function answerConfirmation(
-  page: Page,
-  press: () => Promise<void>,
-  answer: "accept" | "dismiss",
-): Promise<string> {
-  const raised = page.waitForEvent("dialog");
-  const pressed = press();
-  const dialog = await raised;
-  const question = dialog.message();
-  await dialog[answer]();
-  await pressed;
-  return question;
-}
-
 /** The switch stays disabled while an action on the plugin runs, so a second one cannot start. */
 export async function expectPluginActionPending(page: Page, name: string): Promise<void> {
   await expect(pluginSwitch(page, name, "Disable")).toBeDisabled();

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Locator } from "@playwright/test";
+import type { Dialog, Locator } from "@playwright/test";
 import {
   npmPluginPackages,
   startNpmRegistry,
@@ -76,7 +76,6 @@ import {
   selectInstalledTab,
   selectPluginPageAction,
   submitSourceInstall,
-  answerConfirmation,
   changePluginRequiredFromPage,
   pluginSwitch,
   turnOffPluginsFromMenu,
@@ -86,6 +85,7 @@ import {
   turnPluginOn,
   updatePlugin,
 } from "../support/helpers/plugin-gallery";
+import { answerDialog } from "../support/helpers/dialog";
 import { readHost, withHostClientsScenario } from "../support/helpers/plugin-hosts";
 import { expectProviderIcon, readIconPaths } from "../support/helpers/plugin-provider-icons";
 import {
@@ -1106,10 +1106,9 @@ managementTest(
       "Required v1",
     );
     const question =
-      `Disable ${id}?\n\nIt is marked as required. Disabling it removes that mark, ` +
+      `Disable ${id}?\n\n${id} is marked as required. Disabling it removes that mark, ` +
       "so new and reopened agents can run without it.";
     const stored = async () => (await client.listPlugins()).find((plugin) => plugin.id === id);
-    const unprompted: string[] = [];
     const disable = () => pluginSwitch(page, id, "Disable").click();
 
     await gotoAppShell(page);
@@ -1121,14 +1120,14 @@ managementTest(
     await expectPluginRequiredBadge(page, id);
 
     await test.step("cancelling on the list leaves it enabled and required", async () => {
-      expect(await answerConfirmation(page, disable, "dismiss")).toBe(question);
+      expect(await answerDialog(page, "dismiss", disable)).toBe(question);
       await expectPluginOn(page, id);
       await expectPluginRequiredBadge(page, id);
       expect(await stored()).toMatchObject({ enabled: true, required: true });
     });
 
     await test.step("confirming on the list disables it", async () => {
-      await answerConfirmation(page, disable, "accept");
+      await answerDialog(page, "accept", disable);
       await expectPluginOff(page, id);
       await expectNoPluginRequiredBadge(page, id);
       expect(await stored()).toMatchObject({ enabled: false });
@@ -1139,23 +1138,28 @@ managementTest(
       await client.setPluginRequired(id, true);
       await expectPluginRequiredBadge(page, id);
       await openPluginPage(page, id);
-      expect(await answerConfirmation(page, disable, "dismiss")).toBe(question);
+      expect(await answerDialog(page, "dismiss", disable)).toBe(question);
       await expectPluginOn(page, id);
       expect(await stored()).toMatchObject({ enabled: true, required: true });
-      await answerConfirmation(page, disable, "accept");
+      await answerDialog(page, "accept", disable);
       await expectPluginOff(page, id);
       expect(await stored()).toMatchObject({ enabled: false });
     });
 
     await test.step("a plugin that is not required disables at once", async () => {
       await turnPluginOn(page, id);
-      page.on("dialog", (dialog) => {
+      const unprompted: string[] = [];
+      const record = (dialog: Dialog) => {
         unprompted.push(dialog.message());
         void dialog.dismiss();
-      });
-      await turnPluginOff(page, id);
-      expect(unprompted).toEqual([]);
-      page.removeAllListeners("dialog");
+      };
+      page.on("dialog", record);
+      try {
+        await turnPluginOff(page, id);
+        expect(unprompted).toEqual([]);
+      } finally {
+        page.off("dialog", record);
+      }
     });
 
     await test.step("uninstalling says that it is required", async () => {
@@ -1165,9 +1169,9 @@ managementTest(
         page.getByText("required", { exact: true }).filter({ visible: true }),
       ).toBeVisible();
       const uninstall = () => selectPluginPageAction(page, id, "Uninstall");
-      expect(await answerConfirmation(page, uninstall, "dismiss")).toBe(
+      expect(await answerDialog(page, "dismiss", uninstall)).toBe(
         `Uninstall ${id}?\n\nIts download and settings on this host are deleted.\n\n` +
-          "It is marked as required. New and reopened agents can run without it.",
+          `${id} is marked as required. New and reopened agents can run without it.`,
       );
       expect(await stored()).toMatchObject({ enabled: true, required: true });
     });

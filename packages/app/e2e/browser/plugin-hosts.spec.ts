@@ -5,6 +5,7 @@ import {
   openForkedListing,
   test,
 } from "../support/helpers/plugin-directory";
+import { answerDialog } from "../support/helpers/dialog";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   confirmInstall,
@@ -21,7 +22,6 @@ import {
   toggleInstallHost,
 } from "../support/helpers/plugins-across-hosts";
 import {
-  answerConfirmation,
   backToPlugins,
   expectPluginsOff,
   expectPluginsOn,
@@ -99,15 +99,15 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
     await expectToast(page, "Marked Directory example as required");
 
     const disable = () => selectHostAction(page, workstation.serverId, "Disable");
-    expect(await answerConfirmation(page, disable, "dismiss")).toBe(
-      "Disable Directory example?\n\nIt is marked as required on workstation. Disabling it " +
-        "removes that mark, so new and reopened agents can run without it.",
+    expect(await answerDialog(page, "dismiss", disable)).toBe(
+      "Disable Directory example?\n\nDirectory example is marked as required on workstation. " +
+        "Disabling it removes that mark, so new and reopened agents can run without it.",
     );
     await openHostsMenu(page);
     await expect(hostMenuRow(page, workstation.serverId)).toContainText("Enabled");
     await page.keyboard.press("Escape");
 
-    await answerConfirmation(page, disable, "accept");
+    await answerDialog(page, "accept", disable);
     await expectPluginStatus(page, "Disabled on workstation");
   });
 
