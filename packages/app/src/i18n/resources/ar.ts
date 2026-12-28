@@ -4044,6 +4044,10 @@ export const ar: TranslationResources = {
           accessibilityLabel: "تمكين الأدوات",
           updateFailed: "تعذر تحديث الأدوات.",
         },
+        defaultSystemPrompt: {
+          title: "موجه النظام الافتراضي",
+          hint: "إخبار الوكلاء بأنهم يعملون داخل Paseo وبميزات Paseo المفعّلة",
+        },
         systemPrompt: {
           title: "موجه النظام",
           hint: "إضافة موجه النظام إلى كافة الوكلاء",

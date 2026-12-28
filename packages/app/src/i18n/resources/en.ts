@@ -4095,6 +4095,10 @@ export const en = {
           accessibilityLabel: "Enable tools",
           updateFailed: "Unable to update tools.",
         },
+        defaultSystemPrompt: {
+          title: "Default system prompt",
+          hint: "Tell agents they are running in Paseo and which Paseo features are enabled",
+        },
         systemPrompt: {
           title: "System prompt",
           hint: "Adds a system prompt to all agents",

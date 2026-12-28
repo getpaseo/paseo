@@ -4088,6 +4088,10 @@ export const fr: TranslationResources = {
           accessibilityLabel: "Activer les outils",
           updateFailed: "Impossible de mettre à jour les outils.",
         },
+        defaultSystemPrompt: {
+          title: "Prompt système par défaut",
+          hint: "Indique aux agents qu’ils s’exécutent dans Paseo et quelles fonctionnalités de Paseo sont activées",
+        },
         systemPrompt: {
           title: "Prompt système",
           hint: "Ajoute un prompt système à tous les agents",
