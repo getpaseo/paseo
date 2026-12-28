@@ -6,7 +6,7 @@ import type {
 } from "./descriptor.js";
 
 // Wire schemas stay structural (no transform/catch/preprocess) so zod-aot can compile them.
-// See docs/protocol-validation.md.
+// See docs/protocol-compatibility.md.
 
 const seq = () => z.number().int().nonnegative();
 
@@ -85,6 +85,8 @@ function buildSyncSchemas<
         snapshot: snapshot.optional(),
         delta: delta.optional(),
         error: z.string().nullable(),
+        // Open, so a code added later does not make an older client reject the response.
+        errorCode: z.string().optional(),
       }),
     }),
     update: z.object({

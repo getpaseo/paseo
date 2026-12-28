@@ -85,7 +85,7 @@ Set `provider` to `openai` and configure credentials inline at each site that us
       "stt": {
         "provider": "openai",
         "apiKey": "sk-...",
-        "model": "gpt-4o-mini-transcribe"
+        "model": "gpt-transcribe"
       }
     },
     "voiceMode": {
@@ -94,12 +94,12 @@ Set `provider` to `openai` and configure credentials inline at each site that us
         "provider": "openai",
         "apiKey": "sk-...",
         "baseUrl": "https://api.openai.com/v1",
-        "model": "gpt-4o-transcribe",
+        "model": "gpt-transcribe",
         "language": "en"
       },
       "tts": {
         "provider": "openai",
-        "apiKey": "sk-...",
+        "baseUrl": "https://your-server/v1",
         "model": "tts-1",
         "voice": "alloy"
       }
@@ -115,7 +115,11 @@ Set `provider` to `openai` and configure credentials inline at each site that us
 
 Fields other than `provider` are optional; omit `model` to use the provider's default. OpenAI `model` and `voice` fields accept custom IDs for OpenAI-compatible servers. Saved API keys are write-only in the app.
 
-A saved inline `apiKey` or `baseUrl` takes precedence over environment variables. Without saved inline values, speech-to-text checks `OPENAI_STT_API_KEY` and `OPENAI_STT_BASE_URL`, text-to-speech checks `OPENAI_TTS_API_KEY` and `OPENAI_TTS_BASE_URL`, and both fall back to `OPENAI_API_KEY` and `OPENAI_BASE_URL`. These credentials apply only to Paseo speech traffic.
+OpenAI discontinued hosted Text-to-Speech (`/v1/audio/speech` on `api.openai.com`) on January 6, 2027. For `features.voiceMode.tts` with `provider: "openai"`, Paseo requires a custom non-OpenAI `baseUrl` (either on the site or through `OPENAI_TTS_BASE_URL` / `OPENAI_BASE_URL`). Existing `config.json` files without a custom `baseUrl` remain readable, and Paseo reports text-to-speech as unavailable until you switch to `local` or set an OpenAI-compatible server URL.
+
+A saved inline `apiKey` or `baseUrl` takes precedence over environment variables. When a saved `baseUrl` points to a custom OpenAI-compatible server (any host other than `api.openai.com`), Paseo uses only that site's saved `apiKey` (never falling back to `OPENAI_STT_API_KEY`, `OPENAI_TTS_API_KEY`, or `OPENAI_API_KEY`), omits `OpenAI-Organization` and `OpenAI-Project`, and allows running without an API key. Without a saved `baseUrl`, speech-to-text checks `OPENAI_STT_BASE_URL`, text-to-speech checks `OPENAI_TTS_BASE_URL`, and both fall back to `OPENAI_BASE_URL`; an env-provided custom URL can use env keys or run without one. For `api.openai.com` speech-to-text, Paseo checks `OPENAI_STT_API_KEY` and falls back to `OPENAI_API_KEY`.
+
+On `api.openai.com`, speech-to-text defaults to `gpt-transcribe` and upgrades retiring model IDs (`whisper-1`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, and dated snapshots) to `gpt-transcribe` at runtime without changing `config.json`. On custom `baseUrl` servers, Paseo keeps the configured `model` unchanged (or defaults to `whisper-1` when omitted). These credentials apply only to Paseo speech traffic.
 
 Legacy `providers.openai` settings load automatically into OpenAI sites that lack inline values and migrate to the inline shape on the next save. A legacy key with no OpenAI site to receive it is dropped with a warning.
 
@@ -123,7 +127,7 @@ Under the configured OpenAI `baseUrl`, Paseo calls:
 
 - Dictation STT: `/v1/audio/transcriptions`
 - Voice mode STT: `/v1/audio/transcriptions`
-- Voice mode TTS: `/v1/audio/speech`
+- Voice mode TTS (custom OpenAI-compatible `baseUrl` required): `/v1/audio/speech`
 
 ## Transcription prompt
 

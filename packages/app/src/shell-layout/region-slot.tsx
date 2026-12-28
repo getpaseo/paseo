@@ -2,7 +2,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { isNative, isWeb } from "@/constants/platform";
-import { useIsLeadingResizeActive, useTrailingRegionLayout } from "./provider";
+import { useContentArea, useIsLeadingResizeActive, useTrailingRegionLayout } from "./provider";
 import type { RegionGeometry } from "./types";
 
 const CenterSlotActiveContext = createContext(false);
@@ -38,6 +38,7 @@ export interface RegionSlotProps {
  * gesture hosts stay attached across Android in-place size changes.
  */
 export function RegionSlot({ geometry, children, testID }: RegionSlotProps) {
+  const contentArea = useContentArea();
   const isOverlay = geometry.placement === "overlay";
   const isHidden = geometry.placement === "hidden";
   const isVisible = geometry.visible;
@@ -47,7 +48,11 @@ export function RegionSlot({ geometry, children, testID }: RegionSlotProps) {
     if (isOverlay) {
       return [
         styles.overlay,
-        { opacity: isVisible ? 1 : 0 },
+        {
+          left: contentArea.x,
+          width: contentArea.width,
+          opacity: isVisible ? 1 : 0,
+        },
         // DOM descendants can override pointer-events: none when visually hidden.
         isWeb && !isVisible ? styles.hidden : null,
       ];
@@ -56,7 +61,7 @@ export function RegionSlot({ geometry, children, testID }: RegionSlotProps) {
       return styles.hidden;
     }
     return styles.dock;
-  }, [isHidden, isOverlay, isVisible]);
+  }, [contentArea.width, contentArea.x, isHidden, isOverlay, isVisible]);
 
   return (
     <View
@@ -123,9 +128,8 @@ const styles = StyleSheet.create({
   overlay: {
     position: "absolute",
     top: 0,
-    right: 0,
     bottom: 0,
-    left: 0,
+    overflow: "hidden",
     zIndex: 1,
   },
   hidden: {

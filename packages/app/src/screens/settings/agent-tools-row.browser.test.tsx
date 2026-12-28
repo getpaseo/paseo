@@ -1,24 +1,38 @@
 import React, { act, useCallback, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it } from "vitest";
 import { I18nextProvider } from "react-i18next";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { SettingsCard } from "@/components/settings";
+import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { queryClient } from "@/data/query-client";
 import { i18n } from "@/i18n/i18next";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import {
+  connectHostRuntime,
+  createConnectedHostClient,
+  createHostConnection,
+} from "@/test/connected-host";
 import {
   DEFAULT_AGENT_TOOL_GROUPS,
   type AgentToolGroupId,
   type AgentToolGroupsState,
 } from "./agent-tools-config";
-import { AgentToolsRow } from "./agent-tools-row";
+import { AgentToolsRow, HostAgentToolsRow } from "./agent-tools-row";
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
+let activeStore: HostRuntimeStore | null = null;
 
 afterEach(() => {
   act(() => root?.unmount());
   container?.remove();
+  activeStore?.dispose();
+  queryClient.clear();
   root = null;
   container = null;
+  activeStore = null;
 });
 
 function Harness({
@@ -143,5 +157,72 @@ describe("AgentToolsRow collapsible behavior", () => {
     expect(document.body.textContent).toContain(
       "Update this host to configure individual tool groups",
     );
+  });
+
+  it("keeps HostAgentToolsRow visible with preserved description and disabled switches across disconnect", async () => {
+    const serverId = "srv-tools-offline";
+    const initialConfig: MutableDaemonConfig = {
+      mcp: { injectIntoAgents: true },
+      browserTools: { enabled: true },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+    };
+    const connection = createHostConnection();
+    const client = createConnectedHostClient({
+      serverId,
+      connection,
+      features: { daemonToolsConfig: true },
+      answers: {
+        getDaemonConfig: async () => ({
+          requestId: "cfg-1",
+          config: initialConfig,
+        }),
+      },
+    });
+    const store = await connectHostRuntime({ serverId, client });
+    activeStore = store;
+    queryClient.setQueryData(daemonConfigQueryKey(serverId), initialConfig);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <HostRuntimeStoreProvider store={store}>
+          <QueryClientProvider client={queryClient}>
+            <I18nextProvider i18n={i18n}>
+              <SettingsCard>
+                <HostAgentToolsRow serverId={serverId} />
+              </SettingsCard>
+            </I18nextProvider>
+          </QueryClientProvider>
+        </HostRuntimeStoreProvider>,
+      );
+    });
+
+    const requireMasterSwitch = () => {
+      const node = byTestId("host-page-tools-master-switch");
+      if (!node) throw new Error("Missing host-page-tools-master-switch");
+      return node;
+    };
+
+    const normalHint = i18n.t("settings.host.orchestration.enableTools.hint");
+    expect(requireMasterSwitch().getAttribute("aria-disabled")).not.toBe("true");
+    expect(document.body.textContent).toContain(normalHint);
+
+    await act(async () => {
+      connection.disconnect();
+    });
+    await expect.poll(() => requireMasterSwitch().getAttribute("aria-disabled")).toBe("true");
+    expect(document.body.textContent).toContain(normalHint);
+    expect(document.body.textContent).not.toContain(i18n.t("workspace.terminal.hostDisconnected"));
+
+    await act(async () => {
+      connection.reconnect();
+    });
+    await expect.poll(() => requireMasterSwitch().getAttribute("aria-disabled")).not.toBe("true");
   });
 });

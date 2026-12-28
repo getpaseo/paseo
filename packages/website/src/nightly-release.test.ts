@@ -23,9 +23,18 @@ function githubNightly(
   {
     desktop = true,
     android = true,
+    gpuiMacos = false,
+    gpuiLinux = false,
     prerelease = true,
     draft = false,
-  }: { desktop?: boolean; android?: boolean; prerelease?: boolean; draft?: boolean } = {},
+  }: {
+    desktop?: boolean;
+    android?: boolean;
+    gpuiMacos?: boolean;
+    gpuiLinux?: boolean;
+    prerelease?: boolean;
+    draft?: boolean;
+  } = {},
 ): NightlyGitHubRelease {
   const assets: { name: string }[] = [];
   if (desktop) {
@@ -41,6 +50,12 @@ function githubNightly(
   }
   if (android) {
     assets.push({ name: `Paseo-${version}-android.apk` });
+  }
+  if (gpuiMacos) {
+    assets.push({ name: `Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-${version}.dmg` });
+  }
+  if (gpuiLinux) {
+    assets.push({ name: `Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-${version}.tar.gz` });
   }
   return { tag_name: `v${version}`, assets, prerelease, draft };
 }
@@ -72,6 +87,8 @@ describe("selectNightlyRelease", () => {
       npm: "0.21.5-nightly.20261215.1",
       android: "0.21.4-nightly.20261214.1",
       ios: "0.21.5-nightly.20261215.1",
+      gpuiMacos: null,
+      gpuiLinux: null,
       windowsX64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-x64.exe",
       windowsArm64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-arm64.exe",
     });
@@ -96,6 +113,29 @@ describe("selectNightlyRelease", () => {
         "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261215.1/Paseo-0.21.5-nightly.20261215.1-x86_64.rpm",
       androidApk:
         "https://github.com/getpaseo/paseo/releases/download/v0.21.4-nightly.20261214.1/Paseo-0.21.4-nightly.20261214.1-android.apk",
+      gpuiMacAppleSilicon: null,
+      gpuiLinuxX64: null,
+    });
+  });
+
+  it("offers the newest native build of each platform, even from an older Nightly", () => {
+    const release = selectNightlyRelease([
+      githubNightly("0.21.5-nightly.20261216.1"),
+      githubNightly("0.21.5-nightly.20261215.1", { gpuiMacos: true }),
+      githubNightly("0.21.5-nightly.20261214.1", { gpuiMacos: true, gpuiLinux: true }),
+    ]);
+
+    expect(release).toMatchObject({
+      newest: "0.21.5-nightly.20261216.1",
+      gpuiMacos: "0.21.5-nightly.20261215.1",
+      gpuiLinux: "0.21.5-nightly.20261214.1",
+    });
+    expect(isNightlyRelease(release)).toBe(true);
+    expect(nightlyDownloadUrls(release!)).toMatchObject({
+      gpuiMacAppleSilicon:
+        "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261215.1/Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-0.21.5-nightly.20261215.1.dmg",
+      gpuiLinuxX64:
+        "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261214.1/Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-0.21.5-nightly.20261214.1.tar.gz",
     });
   });
 
@@ -110,6 +150,8 @@ describe("selectNightlyRelease", () => {
       npm: null,
       android: "0.21.5-nightly.20261215.1",
       ios: null,
+      gpuiMacos: null,
+      gpuiLinux: null,
       windowsX64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-x64.exe",
       windowsArm64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-arm64.exe",
     });
@@ -161,7 +203,7 @@ describe("selectNightlyRelease", () => {
 });
 
 describe("parseNightlyRecord", () => {
-  it("treats pendingPlatforms.ios as unavailable while keeping published platforms available", () => {
+  it("treats pendingPlatforms.ios as unavailable while keeping published npm available", () => {
     const release = parseNightlyRecord({
       schemaVersion: 1,
       nightlies: [
@@ -178,56 +220,30 @@ describe("parseNightlyRecord", () => {
       ],
     });
 
+    expect(release).toEqual({ npm: "0.21.5-nightly.20261215.1", ios: null });
+  });
+
+  it("finds the newest Nightly that published each of npm and iOS", () => {
+    const release = parseNightlyRecord({
+      schemaVersion: 1,
+      nightlies: [
+        nightly("0.21.5-nightly.20261216.1", ["macos"]),
+        nightly("0.21.5-nightly.20261215.1", ["npm"]),
+        nightly("0.21.5-nightly.20261214.1", ["npm", "ios"]),
+      ],
+    });
+
     expect(release).toEqual({
-      newest: "0.21.5-nightly.20261215.1",
-      macos: "0.21.5-nightly.20261215.1",
-      windows: "0.21.5-nightly.20261215.1",
-      linux: "0.21.5-nightly.20261215.1",
       npm: "0.21.5-nightly.20261215.1",
-      android: "0.21.5-nightly.20261215.1",
-      ios: null,
+      ios: "0.21.5-nightly.20261214.1",
     });
-    expect(nightlyDownloadUrls(release!).androidApk).toBe(
-      "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261215.1/Paseo-0.21.5-nightly.20261215.1-android.apk",
-    );
   });
 
-  it("handles mobile-only Nightly availability for either Android or iOS", () => {
-    const androidOnly = parseNightlyRecord({
-      schemaVersion: 1,
-      nightlies: [nightly("0.21.5-nightly.20261215.1", ["android"])],
-    });
-    expect(androidOnly).toEqual({
-      newest: "0.21.5-nightly.20261215.1",
-      macos: null,
-      windows: null,
-      linux: null,
+  it("offers neither before the first one publishes, and nothing when the record is unreadable", () => {
+    expect(parseNightlyRecord({ schemaVersion: 1, nightlies: [] })).toEqual({
       npm: null,
-      android: "0.21.5-nightly.20261215.1",
       ios: null,
     });
-
-    const iosOnly = parseNightlyRecord({
-      schemaVersion: 1,
-      nightlies: [nightly("0.21.5-nightly.20261215.1", ["ios"])],
-    });
-    expect(iosOnly).toEqual({
-      newest: "0.21.5-nightly.20261215.1",
-      macos: null,
-      windows: null,
-      linux: null,
-      npm: null,
-      android: null,
-      ios: "0.21.5-nightly.20261215.1",
-    });
-    expect(nightlyDownloadUrls(iosOnly!).androidApk).toBeNull();
-  });
-
-  it("has no Nightly before the first one publishes or when the record is unreadable", () => {
-    expect(parseNightlyRecord({ schemaVersion: 1, nightlies: [] })).toBeNull();
-    expect(
-      parseNightlyRecord({ nightlies: [nightly("0.21.4-nightly.20261215.1", [])] }),
-    ).toBeNull();
     expect(parseNightlyRecord("not json")).toBeNull();
     expect(
       isNightlyRelease({

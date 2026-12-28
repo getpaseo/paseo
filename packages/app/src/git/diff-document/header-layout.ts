@@ -30,6 +30,15 @@ export function stickyHeaderOffsetY(input: {
   return Math.min(0, input.fileBottom - input.scrollOffset - input.headerHeight);
 }
 
+/** Where a file's header sits in the document: at the viewport top while the file is behind it. */
+export function pinnedHeaderTop(
+  file: Pick<DiffFileSection, "top" | "bottom" | "headerHeight">,
+  scrollTop: number,
+): number {
+  "worklet";
+  return Math.max(file.top, Math.min(scrollTop, file.bottom - file.headerHeight));
+}
+
 export function resolveVisibleFileSections(input: {
   files: readonly DiffFileSection[];
   scrollTop: number;

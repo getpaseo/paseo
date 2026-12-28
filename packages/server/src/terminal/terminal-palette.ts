@@ -7,13 +7,11 @@ export interface RgbColor {
 }
 
 export type TerminalColorScheme = "dark" | "light";
-export type TerminalOscColorCode = 10 | 11 | 12;
 
 export interface ResolvedTerminalPalette {
   readonly foreground: RgbColor;
   readonly background: RgbColor;
   readonly cursor: RgbColor;
-  readonly oscResponses: ReadonlyMap<TerminalOscColorCode, string>;
   readonly colorScheme: TerminalColorScheme;
   readonly colorFgBg: "15;0" | "0;15";
 }
@@ -73,11 +71,6 @@ function resolveColor(
   return parsed ? compositeColor(parsed, background) : fallback;
 }
 
-function toOscColor(color: RgbColor): string {
-  const channel = (value: number): string => value.toString(16).padStart(2, "0").repeat(2);
-  return `rgb:${channel(color.red)}/${channel(color.green)}/${channel(color.blue)}`;
-}
-
 function deriveColorScheme(background: RgbColor): TerminalColorScheme {
   // Rec. 709 perceived luminance normalized to [0, 1].
   const luma =
@@ -92,9 +85,9 @@ function rgbEquals(left: RgbColor, right: RgbColor): boolean {
 export function resolveTerminalPalette(
   defaultColors?: TerminalDefaultColors,
 ): ResolvedTerminalPalette {
-  // OSC RGB responses cannot carry alpha. xterm blends the foreground and cursor over the
-  // terminal background; use the existing dark fallback as the backdrop for a translucent
-  // background because the protocol does not carry another compositing surface.
+  // OSC RGB responses cannot carry alpha. Blend foreground and cursor over the terminal
+  // background; use the existing dark fallback as the backdrop for a translucent background
+  // because the protocol does not carry another compositing surface.
   const background = resolveColor(
     defaultColors?.background,
     DEFAULT_TERMINAL_BACKGROUND,
@@ -116,11 +109,6 @@ export function resolveTerminalPalette(
     foreground,
     background,
     cursor,
-    oscResponses: new Map<TerminalOscColorCode, string>([
-      [10, toOscColor(foreground)],
-      [11, toOscColor(background)],
-      [12, toOscColor(cursor)],
-    ]),
     colorScheme,
     colorFgBg: colorScheme === "light" ? "0;15" : "15;0",
   };
@@ -141,13 +129,9 @@ export function formatColorSchemeReport(colorScheme: TerminalColorScheme): strin
   return colorScheme === "light" ? "\x1b[?997;2n" : "\x1b[?997;1n";
 }
 
-export function formatColorSchemeModeReport(enabled: boolean): string {
-  return `\x1b[?2031;${enabled ? 1 : 2}$y`;
-}
-
 /**
  * The unsolicited report DEC mode 2031 owes a program when the palette's color scheme changes,
- * or undefined when nothing is owed. Both VT engines report through this.
+ * or undefined when nothing is owed.
  */
 export function formatColorSchemeChangeReport(input: {
   previous: ResolvedTerminalPalette;

@@ -106,6 +106,8 @@ export interface StreamRenderInput {
   onNearHistoryStart: () => Promise<boolean>;
   isLoadingOlderHistory: boolean;
   hasOlderHistory: boolean;
+  isLocalHistoryReveal?: boolean;
+  canAutoLoadOlderHistory?: boolean;
   olderHistoryProgressKey: string | null;
   scrollEnabled: boolean;
   listStyle: StyleProp<ViewStyle>;
@@ -114,6 +116,8 @@ export interface StreamRenderInput {
   // The chat column's max width. The web viewport estimates unmeasured row heights with it.
   contentMaxWidth: number | undefined;
   outlineInset?: number;
+  /** Room kept under the last content so bottom overlays do not cover it. */
+  bottomOverlayInset?: number;
 }
 
 export interface ResolveStreamRenderStrategyInput {

@@ -6,8 +6,10 @@ import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
 import { i18n } from "@/i18n/i18next";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { createConnectedHostClient } from "@/test/connected-host";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { workspaceRef } from "@/workspace/ref";
 import {
@@ -75,16 +77,18 @@ function Harness({ serverId, client }: TunnelHost) {
   return null;
 }
 
-function render(host: TunnelHost) {
+function render(host: TunnelHost, runtime: HostRuntimeStore) {
   root ??= createRoot(document.createElement("div"));
   act(() =>
     root?.render(
       <I18nextProvider i18n={i18n}>
-        <QueryClientProvider client={queryClient}>
-          <ToastProvider>
-            <Harness {...host} />
-          </ToastProvider>
-        </QueryClientProvider>
+        <HostRuntimeStoreProvider store={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <ToastProvider>
+              <Harness {...host} />
+            </ToastProvider>
+          </QueryClientProvider>
+        </HostRuntimeStoreProvider>
       </I18nextProvider>,
     ),
   );
@@ -122,18 +126,22 @@ describe("useWorkspaceScriptActions rebound to another host", () => {
   it("asks the new host only when its menu does, and never lists the old host's providers", async () => {
     const hostA = tunnelHost(HOST_A, "provider-a");
     const hostB = tunnelHost(HOST_B, "provider-b");
+    const runtime = fakeHostRuntime({
+      [hostA.serverId]: { client: hostA.client },
+      [hostB.serverId]: { client: hostB.client },
+    });
     act(() => {
       openSession(hostA);
       openSession(hostB);
     });
 
-    render(hostA);
+    render(hostA, runtime);
     act(() => actions?.loadTunnelProviders());
     hostA.answer();
     await until(() => actions?.tunnelProvidersStatus === "ready");
     expect(providerIds()).toEqual(["provider-a"]);
 
-    render(hostB);
+    render(hostB, runtime);
     await act(async () => {});
     expect(hostB.asked).toBe(false);
     expect(actions?.tunnelProvidersStatus).toBe("idle");

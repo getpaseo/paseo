@@ -13,6 +13,7 @@ import {
   createAgentMessageDelivery,
   createSqliteAgentMessageQueueStore,
   parseAgentMessages,
+  prepareAgentMessage,
 } from "../agent-messages/index.js";
 import type {
   AgentClient,
@@ -21,7 +22,7 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
 } from "../agent-sdk-types.js";
-import { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
 import { createAgentSubscriptions } from "./index.js";
@@ -107,6 +108,11 @@ class ControllableSession implements AgentSession {
 
   push(event: AgentStreamEvent): void {
     for (const listener of this.subscribers) listener(event);
+  }
+
+  tryHandleOutOfBand(prompt: AgentPromptInput) {
+    if (prompt !== "/compact") return null;
+    return { settlesOnReturn: true, run: async () => {} };
   }
 
   async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
@@ -204,6 +210,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     options: {
       canSteer?: boolean;
       manualTimers?: boolean;
+      onCommandProcessed?: () => void;
       waitForResume?: (agentId: string) => Promise<void>;
       onTurnStart?: (
         agentId: string,
@@ -344,6 +351,21 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       logger,
       retryDelayMs: 1,
       ...observation,
+      async open(...args) {
+        const session = await observation.open(...args);
+        if (!options.onCommandProcessed) return session;
+        let command = false;
+        return {
+          ...session,
+          async next() {
+            // The serial watch asks for another event only after handling the previous one.
+            if (command) options.onCommandProcessed?.();
+            const event = await session.next();
+            command = event.kind === "out_of_band_completed";
+            return event;
+          },
+        };
+      },
     });
     manager.setAwaitedAgents(subscriptions);
     await delivery.start(
@@ -421,7 +443,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       await subscriptions.subscribe({
         subscriberAgentId: callerId,
         targetAgentId: targetId,
-        initiallyActive: true,
+        initialState: { kind: "active" },
       });
       return delivery.enqueue({
         recipientId: targetId,
@@ -828,6 +850,56 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     }
   });
 
+  test("agent compaction waits for background work without replaying the previous reply", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-compact-"));
+    homes.push(home);
+    let processed = false;
+    const daemon = await openIntegratedDaemon(home, {
+      canSteer: false,
+      manualTimers: true,
+      onCommandProcessed: () => {
+        processed = true;
+      },
+    });
+    try {
+      const parent = await daemon.createAgent("Parent");
+      const child = await daemon.createAgent("Child");
+      await daemon.subscribeAndPrompt(parent.id, child.id, "First task", "queue");
+      await daemon.tickTimers();
+      await until(() => child.session.turns.length === 1);
+      child.session.completeTurn("Earlier reply");
+      await until(() => daemon.delivery.hasPending(parent.id));
+      await daemon.tickTimers();
+      await until(() => parent.session.turns.length === 1);
+      parent.session.completeTurn("Done");
+      const source = { kind: "agent-message" as const, agentId: parent.id };
+      const compact = prepareAgentMessage("/compact", source).prompt;
+      child.session.push({
+        type: "background_work",
+        provider: "codex",
+        items: [{ id: "task", kind: "shell", description: "build" }],
+      });
+      await until(() => daemon.manager.getAgentWaitingOn(child.id) === 1);
+      expect(await daemon.manager.tryRunOutOfBand(child.id, compact)).toBe(true);
+      await until(() => processed || daemon.delivery.hasPending(parent.id));
+      expect(daemon.delivery.hasPending(parent.id)).toBe(false);
+      expect(daemon.notificationsReceived(parent.session)).toBe(1);
+      child.session.push({ type: "background_work", provider: "codex", items: [] });
+      await until(() => daemon.delivery.hasPending(parent.id));
+      await daemon.tickTimers();
+      await until(() => parent.session.turns.length === 2);
+      expect(parent.session.turns[1]!.prompt).not.toContain("Earlier reply");
+      parent.session.completeTurn("Done again");
+      expect(await daemon.manager.tryRunOutOfBand(child.id, compact)).toBe(true);
+      await until(() => daemon.delivery.hasPending(parent.id));
+      await daemon.tickTimers();
+      await until(() => parent.session.turns.length === 3);
+      expect(parent.session.turns[2]!.prompt).not.toContain("Earlier reply");
+    } finally {
+      await daemon.close();
+    }
+  });
+
   test("real queued prompts and #6346 background wakeups hold settled idle until final completion", async () => {
     const home = await mkdtemp(join(tmpdir(), "subs-real-work-"));
     homes.push(home);
@@ -980,6 +1052,25 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     }
   });
 
+  test("an agent still waiting for its restart resume has local root work", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-pending-resume-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, {});
+
+    try {
+      const child = await daemon.createAgent("Child");
+      daemon.manager.setPendingResumes({
+        hasPending: (agentId) => agentId === child.id,
+        supersedePending: () => false,
+        cancelPending: () => null,
+      });
+
+      expect(daemon.observation.hasLocalRootWork(child.id)).toBe(true);
+    } finally {
+      await daemon.close();
+    }
+  });
+
   test("queued finish notice does not count as local root work for its sender across SQLite daemon restart", async () => {
     const home = await mkdtemp(join(tmpdir(), "subs-sqlite-restart-"));
     homes.push(home);
@@ -1093,11 +1184,8 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
           const ev = await observation.next();
           if (ev.kind === "outcome") finalOutcome = ev;
         }
-        expect(finalOutcome).toMatchObject({
-          kind: "outcome",
-          status: "idle",
-          lastMessage: "Recovered cleanly",
-        });
+        expect(finalOutcome).toMatchObject({ kind: "outcome", status: "idle" });
+        expect(await observation.readTurnReply(finalOutcome.turnId)).toBe("Recovered cleanly");
       } finally {
         controller.abort();
         await observation.close();

@@ -5,6 +5,7 @@ export const usesCompactBottomSheet = false;
 export const usesDesktopPopoverSpacing = true;
 export const showsSidebarServiceStatus = true;
 export const opensSupportingViewsInWorkspace = true;
+export const supportsDesktopPaneSplits = true;
 export const initialUiBaseFontSize = FONT_SIZE.base;
 export const initialContentFontSize = FONT_SIZE.content;
 export const usesMobileContentFontMigration = false;
