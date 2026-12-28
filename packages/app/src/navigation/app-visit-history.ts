@@ -71,6 +71,12 @@ export function createAppVisitHistory() {
     | undefined;
   const queuedDirections: AppVisitDirection[] = [];
 
+  function cancelReplay(replay: AppVisitReplay): void {
+    if (replaying?.replay !== replay) return;
+    replaying = undefined;
+    queuedDirections.length = 0;
+  }
+
   return {
     record(visit: AppVisit, { selectedByReconciliation = false } = {}) {
       const previous = observed;
@@ -109,10 +115,13 @@ export function createAppVisitHistory() {
       return replaying?.replay === replay;
     },
 
-    cancelReplay(replay: AppVisitReplay): void {
-      if (replaying?.replay !== replay) return;
-      replaying = undefined;
-      queuedDirections.length = 0;
+    cancelReplay,
+
+    observeRouteChange(route: ActiveVisitRoute): void {
+      // A detour can unmount a scheduled workspace before its layout effect records the visit.
+      if (replaying && !visitMatchesActiveRoute(replaying.replay.visit, route)) {
+        cancelReplay(replaying.replay);
+      }
     },
 
     retryReplay(replay: AppVisitReplay, { discardVisit = false } = {}): boolean {

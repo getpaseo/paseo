@@ -153,6 +153,26 @@ describe("app visit history", () => {
     expect(history.move(-1, fourth, available)?.visit).toEqual(second);
   });
 
+  it.each([first, dashboard])(
+    "releases a dispatched $kind replay when Settings interrupts presentation",
+    (target) => {
+      const history = historyFromVisits(target, third);
+      const replay = history.move(-1, third, available)!;
+      expect(replay.visit).toEqual(target);
+      history.observeRouteChange(target);
+      expect(history.isCurrentReplay(replay)).toBe(true);
+      expect(history.move(-1, target, available)).toBeNull();
+
+      history.observeRouteChange(null);
+      expect(history.isCurrentReplay(replay)).toBe(false);
+      expect(history.move(-1, null, available)?.visit).toEqual(third);
+      expect(history.record(third)).toBe(false);
+      expect(history.move(-1, third, available)?.visit).toEqual(target);
+      history.record(target);
+      expect(history.move(1, target, available)?.visit).toEqual(third);
+    },
+  );
+
   it("cancels a pending terminal replay and its queue when leaving for a detour", () => {
     const history = historyFromVisits(first, third, second);
     const terminalReplay = history.move(-1, second, available)!;

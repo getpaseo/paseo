@@ -35,13 +35,17 @@ type TerminalVisitAvailability = "available" | "closed" | "unavailable";
 let currentPathname: string | undefined;
 let pendingReplayBeforeNavigation: AppVisitReplay | undefined;
 
-export function observeAppVisitHistoryPathname(pathname: string): void {
+export function observeAppVisitHistoryPathname(
+  pathname: string,
+  activeWorkspace: ActiveWorkspaceSelection | null,
+): void {
   if (currentPathname === pathname) return;
   currentPathname = pathname;
   if (pendingReplayBeforeNavigation) {
     appVisitHistory.cancelReplay(pendingReplayBeforeNavigation);
     pendingReplayBeforeNavigation = undefined;
   }
+  appVisitHistory.observeRouteChange(activeWorkspace ?? parsePluginSurfaceRoute(pathname));
 }
 
 export function navigateAppVisitHistory(
@@ -49,7 +53,7 @@ export function navigateAppVisitHistory(
   pathname: string,
   activeWorkspace: ActiveWorkspaceSelection | null,
 ): void {
-  observeAppVisitHistoryPathname(pathname);
+  observeAppVisitHistoryPathname(pathname, activeWorkspace);
   appVisitHistory.enqueue(direction);
   replayNextVisit(activeWorkspace ?? parsePluginSurfaceRoute(pathname));
 }

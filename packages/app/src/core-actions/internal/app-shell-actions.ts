@@ -75,9 +75,9 @@ export function useAppShellActions({
   const openProjectPicker = useOpenAddProject();
   const pendingJumpRef = useRef<PendingWorkspaceJump | null>(null);
 
-  useSubscribeRouteLocation(({ pathname }) => {
+  useSubscribeRouteLocation(({ pathname, activeWorkspace }) => {
     pendingJumpRef.current = null;
-    observeAppVisitHistoryPathname(pathname);
+    observeAppVisitHistoryPathname(pathname, activeWorkspace);
   });
 
   const readSelectedWorkspace = () => {
