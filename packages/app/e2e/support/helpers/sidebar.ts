@@ -74,12 +74,16 @@ export async function focusWorkspaceRowWithKeyboard(
   await expect(row).toBeFocused();
 }
 
-/** Scrolls down the list until `row` is on screen; a row far from view is not in the page yet. */
+/** Brings `row` on screen, moving through the list if the row is too far from view to be in the page. */
 export async function scrollSidebarTo(page: Page, row: Locator): Promise<void> {
   const list = page.getByTestId("sidebar-project-workspace-list-scroll");
-  await list.evaluate((element) => element.scrollTo({ top: 0 }));
   await expect(async () => {
-    await list.evaluate((element) => element.scrollBy({ top: element.clientHeight / 2 }));
+    if ((await row.count()) === 0) {
+      await list.evaluate((element) => {
+        const atEnd = element.scrollTop + element.clientHeight >= element.scrollHeight - 1;
+        element.scrollTop = atEnd ? 0 : element.scrollTop + element.clientHeight / 2;
+      });
+    }
     await expect(row).toBeAttached({ timeout: 250 });
   }).toPass({ timeout: 30_000, intervals: [0] });
   await row.scrollIntoViewIfNeeded();
@@ -197,12 +201,10 @@ export async function expectWorkspaceContextMenuActions(
 }
 
 export async function openProjectContextMenu(page: Page, projectViewKey: string): Promise<void> {
+  const rowTestID = `sidebar-project-row-${projectViewKey}`;
   const menuTestID = `sidebar-project-context-menu-${projectViewKey}`;
-  const anchor = await openContextMenuAtRowPoint(
-    page,
-    `sidebar-project-row-${projectViewKey}`,
-    menuTestID,
-  );
+  await scrollSidebarTo(page, page.getByTestId(rowTestID));
+  const anchor = await openContextMenuAtRowPoint(page, rowTestID, menuTestID);
   await expectContextMenuAtPointer(page, menuTestID, anchor);
 }
 
