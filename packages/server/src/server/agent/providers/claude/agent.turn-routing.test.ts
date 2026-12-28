@@ -204,7 +204,11 @@ test("a steer an older Claude Code has read no longer counts as pending", async 
 describe("Stop", () => {
   test("a rejected interrupt keeps the active prompt visible and allows Stop to retry", async () => {
     const { claude, session, events } = await connectDuringAlpha();
-    claude.interrupt.mockRejectedValueOnce(new Error("stop refused"));
+    claude.interrupt.mockImplementationOnce(async () => {
+      claude.emit(says("DURING STOP"));
+      await claude.drained();
+      throw new Error("stop refused");
+    });
     const stopResults = await Promise.allSettled([session.interrupt(), session.interrupt()]);
     expect(stopResults).toEqual([
       { status: "rejected", reason: new Error("stop refused") },
@@ -213,6 +217,12 @@ describe("Stop", () => {
     expect(claude.interrupt).toHaveBeenCalledTimes(1);
     expect(events.some((e) => e.type === "turn_canceled")).toBe(false);
 
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({ type: "assistant_message", text: "DURING STOP" }),
+      }),
+    );
     claude.emit(says("STILL WORKING"));
     await claude.drained();
     expect(events).toContainEqual(

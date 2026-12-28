@@ -3287,7 +3287,9 @@ class ClaudeAgentSession implements AgentSession {
 
     // A prompt running in Claude can still produce output if Claude refuses Stop.
     // A prompt held back during startup must be canceled before it can be sent.
-    const stopped = this.stopMainSession(needsAck ? cancelPrompt : undefined);
+    const stopped = this.stopMainSession(
+      needsAck ? { promptId: prompt.messageId, acknowledge: cancelPrompt } : undefined,
+    );
     if (this.autonomousTurn) {
       this.flushPendingToolCalls();
       this.completeAutonomousTurn();
@@ -5744,8 +5746,11 @@ class ClaudeAgentSession implements AgentSession {
    * interrupt with nothing to stop reaches only background subagents and no result follows (and
    * kills them on a CLI that ignores perTaskStopAffordance).
    */
-  private async stopMainSession(acknowledge?: () => void): Promise<void> {
-    const messageIds = this.runs.stop();
+  private async stopMainSession(pending?: {
+    promptId: string;
+    acknowledge: () => void;
+  }): Promise<void> {
+    const messageIds = this.runs.stop(pending?.promptId);
     const query = this.query;
     if (!query || !this.runs.hasStoppedWork) return;
     let current = true;
@@ -5758,7 +5763,10 @@ class ClaudeAgentSession implements AgentSession {
       }
       const settled = this.runs.stoppedWorkSettled();
       await query.interrupt();
-      if (current) acknowledge?.();
+      if (current && pending) {
+        this.runs.confirmStop(pending.promptId);
+        pending.acknowledge();
+      }
       await settled;
     };
     try {

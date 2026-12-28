@@ -40,7 +40,7 @@ interface WaitingMessage {
 interface Run {
   openedBy: string | null;
   promptId: string | null;
-  stopped: boolean;
+  stopState: "running" | "pending" | "stopped";
 }
 
 /**
@@ -122,7 +122,7 @@ export class ClaudeMainSessionRuns {
   /** Whose work Claude's main session is doing now. */
   get owner(): MainSessionOwner {
     if (!this.run) return { kind: "none" };
-    if (this.run.stopped) return { kind: "stopped" };
+    if (this.run.stopState === "stopped") return { kind: "stopped" };
     if (this.run.promptId) return { kind: "prompt", promptId: this.run.promptId };
     return { kind: "autonomous" };
   }
@@ -151,31 +151,40 @@ export class ClaudeMainSessionRuns {
   }
 
   /**
-   * Marks everything Claude was sent as stopped, and returns the messages it may still be holding.
-   * Whatever they produce from here on is "stopped".
+   * Withdraw queued messages immediately. A running prompt still owns its output until
+   * Claude acknowledges Stop, including tool results received during the control request.
    */
-  stop(): string[] {
+  stop(awaitingPromptId?: string): string[] {
     const messageIds: string[] = [];
     for (const [messageId, message] of this.waiting) {
       if (!message.sent) continue;
       message.stopped = true;
       messageIds.push(messageId);
     }
-    if (this.run) this.run.stopped = true;
+    if (this.run) {
+      this.run.stopState = this.run.promptId === awaitingPromptId ? "pending" : "stopped";
+    }
     return messageIds;
+  }
+
+  confirmStop(promptId: string): void {
+    if (this.run?.promptId === promptId && this.run.stopState === "pending") {
+      this.run.stopState = "stopped";
+    }
   }
 
   /** An interrupt rejection leaves the active prompt running and eligible for a retry. */
   resumeAfterRejectedStop(promptId: string): boolean {
-    if (this.run?.promptId !== promptId || !this.run.stopped) return false;
-    this.run.stopped = false;
+    if (this.run?.promptId !== promptId || this.run.stopState !== "pending") return false;
+    this.run.stopState = "running";
     this.notifyIfSettled();
     return true;
   }
 
   get hasStoppedWork(): boolean {
     return (
-      this.run?.stopped === true || [...this.waiting.values()].some((message) => message.stopped)
+      (this.run !== null && this.run.stopState !== "running") ||
+      [...this.waiting.values()].some((message) => message.stopped)
     );
   }
 
@@ -200,7 +209,8 @@ export class ClaudeMainSessionRuns {
     const endsRun = state === "cancelled" && this.run?.openedBy === messageId;
     const neverStarted = state === "cancelled" && message?.kind === "prompt" && !message.stopped;
     const dropped =
-      neverStarted || (endsRun && this.run?.promptId === messageId && !this.run.stopped);
+      neverStarted ||
+      (endsRun && this.run?.promptId === messageId && this.run.stopState !== "stopped");
     if (endsRun) this.closeRun();
     this.notifyIfSettled();
     return dropped ? { kind: "dropped", promptId: messageId } : this.owner;
@@ -208,20 +218,20 @@ export class ClaudeMainSessionRuns {
 
   private startMessage(messageId: string, message: WaitingMessage | undefined): void {
     const promptId = message?.kind === "prompt" ? messageId : null;
-    const stopped = message?.stopped ?? false;
+    const stopState = message?.stopped ? "stopped" : "running";
     if (!this.run) {
-      this.run = { openedBy: messageId, promptId, stopped };
+      this.run = { openedBy: messageId, promptId, stopState };
     } else if (promptId) {
       // Claude merged the prompt into the run, and the rest of the run answers it.
       this.run.promptId = promptId;
-      this.run.stopped = stopped;
+      this.run.stopState = stopState;
     }
     this.notifyIfSettled();
   }
 
   private observeRun(message: SDKMessage): MainSessionStep {
     const isInit = isClaudeTurnInit(message);
-    if (isInit) this.run ??= { openedBy: null, promptId: null, stopped: false };
+    if (isInit) this.run ??= { openedBy: null, promptId: null, stopState: "running" };
     const owner = this.owner;
     if (message.type === "result") this.closeRun();
     // Only the main session's own init opens a turn. Everything a background subagent emits (its
@@ -233,7 +243,8 @@ export class ClaudeMainSessionRuns {
 
   private claimForNewestPrompt(message: SDKMessage): boolean {
     const isWork = isTurnOutput(message) && message.type !== "user";
-    const isTaken = this.run !== null && (this.run.stopped || this.run.promptId !== null);
+    const isTaken =
+      this.run !== null && (this.run.stopState !== "running" || this.run.promptId !== null);
     if (!isClaudeTurnInit(message) && (!isWork || isTaken)) return false;
     const prompts = [...this.waiting].filter(([, waiting]) => waiting.kind === "prompt");
     // An error while a stopped prompt is still out is how that one ends, not the prompt behind it.
@@ -243,7 +254,11 @@ export class ClaudeMainSessionRuns {
     if (!claimant) return false;
     const [messageId, { stopped }] = claimant;
     this.waiting.delete(messageId);
-    this.run = { openedBy: messageId, promptId: messageId, stopped };
+    this.run = {
+      openedBy: messageId,
+      promptId: messageId,
+      stopState: stopped ? "stopped" : "running",
+    };
     this.notifyIfSettled();
     return true;
   }
@@ -259,7 +274,7 @@ export class ClaudeMainSessionRuns {
       for (const [messageId, message] of this.waiting) {
         if (message.stopped) this.waiting.delete(messageId);
       }
-      if (this.run?.stopped) this.run = null;
+      if (this.run && this.run.stopState !== "running") this.run = null;
     }
     if (this.run?.promptId === null) this.run = null;
     const hasPrompt = [...this.waiting.values()].some((message) => message.kind === "prompt");
