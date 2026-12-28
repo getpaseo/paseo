@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import {
   chmod,
   lstat,
@@ -20,7 +20,7 @@ import {
 } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { isOwnerSocket, removeStaleUnixSocket, startOwnerListener } from "./owner-ipc.js";
 
 describe("owner-ipc", () => {
@@ -133,24 +133,17 @@ describe("owner-ipc", () => {
         expect(listener).not.toBeNull();
         const endpoint = listener!.endpoint;
         const dir = dirname(endpoint);
-        const initialInode = (await stat(endpoint)).ino;
 
-        // Simulate another process wiping the runtime socket directory while the daemon is live.
+        const existing = createConnection(endpoint);
+        await once(existing, "connect");
         await rm(dir, { recursive: true, force: true });
 
-        // Wait for the periodic check to recreate the directory and socket.
-        const deadline = Date.now() + 2_000;
-        let recreated = false;
-        while (Date.now() < deadline) {
-          const info = await stat(endpoint).catch(() => null);
-          if (info && info.ino !== initialInode) {
-            recreated = true;
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-
-        expect(recreated).toBe(true);
+        await vi.waitFor(
+          async () => {
+            expect((await stat(endpoint)).isSocket()).toBe(true);
+          },
+          { timeout: 2_000 },
+        );
         expect((await stat(dir)).mode & 0o777).toBe(0o700);
         expect((await stat(endpoint)).mode & 0o777).toBe(0o600);
 
@@ -160,6 +153,11 @@ describe("owner-ipc", () => {
         const client = createConnection(endpoint);
         await expect(observedOwner).resolves.toBe(true);
         client.destroy();
+
+        existing.write("GET / HTTP/1.0\r\n\r\n");
+        const [response] = await once(existing, "data");
+        expect(response.toString()).toContain("200 OK");
+        existing.destroy();
       } finally {
         await listener?.close();
         await rm(root, { recursive: true, force: true });

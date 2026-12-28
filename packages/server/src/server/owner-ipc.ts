@@ -205,7 +205,7 @@ export async function startOwnerListener(
     return server;
   };
 
-  let currentServer = await bindServer();
+  let currentServer: ReturnType<typeof makeServer> | null = await bindServer();
   let isClosed = false;
   let closed: Promise<void> | null = null;
   let restoring: Promise<void> | null = null;
@@ -221,19 +221,14 @@ export async function startOwnerListener(
     }
     if (isClosed) return;
 
-    const nextServer = await bindServer();
-    if (isClosed) {
-      await closeNetServer(nextServer).catch(() => undefined);
-      await unlink(endpoint).catch((unlinkError: NodeJS.ErrnoException) => {
-        if (unlinkError.code !== "ENOENT") throw unlinkError;
-      });
-      return;
+    // Node unlinks the path on close. Stop listening before binding its replacement,
+    // but let existing clients finish without blocking the new listener.
+    if (currentServer) {
+      const retired = closeNetServer(currentServer).finally(() => retiredCloses.delete(retired));
+      retiredCloses.add(retired);
+      currentServer = null;
     }
-
-    const previousServer = currentServer;
-    currentServer = nextServer;
-    const retired = closeNetServer(previousServer).finally(() => retiredCloses.delete(retired));
-    retiredCloses.add(retired);
+    currentServer = await bindServer();
   };
 
   const checkIntervalMs = options?.socketCheckIntervalMs ?? DEFAULT_UNIX_SOCKET_CHECK_INTERVAL_MS;
@@ -257,8 +252,8 @@ export async function startOwnerListener(
     closed = (async () => {
       if (restoring) await restoring;
       for (const socket of clients) socket.destroy();
-      await closeNetServer(currentServer);
-      await Promise.allSettled([...retiredCloses]);
+      if (currentServer) await closeNetServer(currentServer);
+      await Promise.allSettled(retiredCloses);
       if (!windows) {
         await unlink(endpoint).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error;
