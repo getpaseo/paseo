@@ -1,12 +1,10 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
-import {
-  clickNewChat,
-  gotoWorkspace,
-  pressDirectNewTabShortcut,
-} from "../support/helpers/launcher";
+import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
 
@@ -39,9 +37,41 @@ test.describe("Direct terminal shortcut pane placement", () => {
       const focusedPane = page.getByTestId(focusedPaneId!);
       const originalPane = page.getByTestId(originalPaneId!);
 
-      await pressDirectNewTabShortcut(page, "t");
+      await page.keyboard.press("Control+j");
 
       await expect(focusedPane.locator('[data-testid^="workspace-tab-terminal_"]')).toHaveCount(1, {
+        timeout: 30_000,
+      });
+      await expect(originalPane.locator('[data-testid^="workspace-tab-terminal_"]')).toHaveCount(0);
+
+      // Inside a focused non-Mac terminal, Ctrl+J stays with the shell (LF) while
+      // the silent Ctrl+` and Ctrl+Shift+` aliases still open new terminals.
+      const firstTerminalSurface = focusedPane
+        .getByTestId("terminal-surface")
+        .filter({ visible: true });
+      await expect(firstTerminalSurface).toHaveCount(1, { timeout: 30_000 });
+      await firstTerminalSurface.click();
+      await expect(firstTerminalSurface.locator(".xterm-helper-textarea")).toBeFocused();
+
+      const markerPath = path.join(workspace.repoPath, ".ctrl-j-sentinel");
+      await page.keyboard.type(`touch "${markerPath}"`);
+      await page.keyboard.press("Control+j");
+      await expect.poll(() => existsSync(markerPath), { timeout: 15_000 }).toBe(true);
+      await expect(focusedPane.locator('[data-testid^="workspace-tab-terminal_"]')).toHaveCount(1);
+
+      await page.keyboard.press("Control+Backquote");
+      await expect(focusedPane.locator('[data-testid^="workspace-tab-terminal_"]')).toHaveCount(2, {
+        timeout: 30_000,
+      });
+      const secondTerminalSurface = focusedPane
+        .getByTestId("terminal-surface")
+        .filter({ visible: true });
+      await expect(secondTerminalSurface).toHaveCount(1, { timeout: 30_000 });
+      await secondTerminalSurface.click();
+      await expect(secondTerminalSurface.locator(".xterm-helper-textarea")).toBeFocused();
+
+      await page.keyboard.press("Control+Shift+Backquote");
+      await expect(focusedPane.locator('[data-testid^="workspace-tab-terminal_"]')).toHaveCount(3, {
         timeout: 30_000,
       });
       await expect(originalPane.locator('[data-testid^="workspace-tab-terminal_"]')).toHaveCount(0);

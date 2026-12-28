@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getLatestAndroidVersionFromReleases,
-  selectReleaseChannels,
+  selectStableRelease,
   type GitHubRelease,
 } from "./latest-release";
 
@@ -57,39 +57,16 @@ describe("getLatestAndroidVersionFromReleases", () => {
   });
 });
 
-describe("selectReleaseChannels", () => {
-  it("offers the newest prerelease when it leads stable", () => {
-    const channels = selectReleaseChannels([
-      desktopRelease({ version: "0.3.0-beta.2", prerelease: true }),
+describe("selectStableRelease", () => {
+  it("skips prereleases, drafts and releases whose desktop assets are still uploading", () => {
+    const stable = selectStableRelease([
       desktopRelease({ version: "0.3.0-beta.1", prerelease: true }),
-      desktopRelease({ version: "0.2.5" }),
-    ]);
-
-    expect(channels.stable.version).toBe("0.2.5");
-    expect(channels.beta?.version).toBe("0.3.0-beta.2");
-    expect(channels.beta?.windowsArm64Asset).toBe("Paseo-Setup-0.3.0-beta.2-arm64.exe");
-  });
-
-  it("retires the beta channel once stable ships the same version", () => {
-    const channels = selectReleaseChannels([
-      desktopRelease({ version: "0.3.0" }),
-      desktopRelease({ version: "0.3.0-beta.2", prerelease: true }),
-    ]);
-
-    expect(channels.stable.version).toBe("0.3.0");
-    expect(channels.beta).toBeNull();
-  });
-
-  it("skips drafts and releases whose desktop assets are still uploading", () => {
-    const channels = selectReleaseChannels([
-      desktopRelease({ version: "0.3.0-beta.3", prerelease: true, draft: true }),
-      release({ version: "0.3.0-beta.2", hasApk: true, prerelease: true }),
-      desktopRelease({ version: "0.3.0-beta.1", prerelease: true }),
+      desktopRelease({ version: "0.2.6", draft: true }),
       release({ version: "0.2.5", hasApk: true }),
       desktopRelease({ version: "0.2.4" }),
     ]);
 
-    expect(channels.stable.version).toBe("0.2.4");
-    expect(channels.beta?.version).toBe("0.3.0-beta.1");
+    expect(stable.version).toBe("0.2.4");
+    expect(stable.windowsArm64Asset).toBe("Paseo-Setup-0.2.4-arm64.exe");
   });
 });

@@ -1,9 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { env } from "cloudflare:workers";
 import { getWebsiteCacheContext } from "~/cloudflare-cache";
+import { resolveCategories } from "./categories";
 import {
   loadInstallCounts,
-  loadPluginCount,
+  loadPluginShowcase,
   loadRegistryIndex,
   loadRegistryPlugin,
   type RegistryEnvironment,
@@ -21,6 +22,7 @@ export const getRegistry = createServerFn({ method: "GET" }).handler(async () =>
   ]);
   return {
     plugins: index.plugins,
+    categories: resolveCategories(index.categories),
     featured: index.featured,
     reviewPolicyUrl: index.registry.reviewPolicyUrl,
     installs,
@@ -31,7 +33,7 @@ export const getRegistryPlugin = createServerFn({ method: "GET" })
   .validator((id: string) => id)
   .handler(({ data }) => loadRegistryPlugin(registryBase(), data, getWebsiteCacheContext()));
 
-/** Listed plugin count from the cached registry index. */
-export const getPluginCount = createServerFn({ method: "GET" }).handler(() =>
-  loadPluginCount(registryBase(), getWebsiteCacheContext()),
+/** The registry's size and featured plugins for the landing pages, which never wait on it. */
+export const getPluginShowcase = createServerFn({ method: "GET" }).handler(() =>
+  loadPluginShowcase(registryBase(), getWebsiteCacheContext()),
 );

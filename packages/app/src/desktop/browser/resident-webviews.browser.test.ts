@@ -13,6 +13,7 @@ import {
   resizeResidentBrowserWebview,
   suspendBrowserSurfacePointerEvents,
   takeResidentBrowserWebview,
+  waitForGuestViewport,
 } from "./resident-webviews";
 import {
   setCommandCenterFocusRestoreElement,
@@ -240,6 +241,29 @@ describe("resident browser webviews", () => {
     expect(webview.parentElement.style.height).toBe("600px");
   });
 
+  it("uses a browser user agent without Electron or Paseo tokens", () => {
+    const userAgent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue(
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Paseo/0.20.3 Electron/44.2.0",
+      );
+    const webview = document.createElement("webview");
+
+    try {
+      prepareTestBrowser(webview, {
+        browserId: "browser-user-agent",
+        workspaceId: "workspace-user-agent",
+        initialUrl: "https://example.com",
+      });
+
+      expect(webview.getAttribute("useragent")).toBe(
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+      );
+    } finally {
+      userAgent.mockRestore();
+    }
+  });
+
   it("creates a resident webview for an agent-created unfocused tab", () => {
     const webview = ensureTestBrowser({
       browserId: "browser-agent",
@@ -295,7 +319,9 @@ describe("resident browser webviews", () => {
     const readSecondId = vi
       .fn()
       .mockImplementationOnce(() => {
-        throw new Error("Guest ID pending");
+        throw new Error(
+          "The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.",
+        );
       })
       .mockReturnValue(202);
     Object.assign(secondWebview, { getWebContentsId: readSecondId });
@@ -559,5 +585,95 @@ describe("resident browser webviews", () => {
 
     releaseSecond();
     expect(surface.style.pointerEvents).toBe("auto");
+  });
+});
+
+describe("guest viewport confirmation", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    clearResidentBrowserWebviewsForTests();
+  });
+
+  function resize(read: () => Promise<boolean>, guestId = () => 42) {
+    const browserId = "resizing";
+    const webview = ensureTestBrowser({
+      browserId,
+      workspaceId: "workspace",
+      url: "https://example.com",
+    });
+    if (!webview) throw new Error("Missing webview");
+    Object.assign(webview, { getWebContentsId: guestId, executeJavaScript: read });
+    return waitForGuestViewport(browserId, { width: 1024, height: 768 });
+  }
+
+  function startResize(read: () => Promise<boolean>, guestId = () => 42) {
+    const results: boolean[] = [];
+    void resize(read, guestId).then((value) => results.push(value));
+    return results;
+  }
+
+  async function expectTimeout(results: boolean[]) {
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(results).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(results).toEqual([false]);
+  }
+
+  it("times out at five seconds when the first read stalls", async () => {
+    const stalled = new Promise<boolean>(() => {});
+    await expectTimeout(startResize(() => stalled));
+  });
+
+  it("times out at five seconds when dimensions stay wrong", async () => {
+    await expectTimeout(startResize(async () => false));
+  });
+
+  it("propagates unexpected guest lookup errors", async () => {
+    const failure = new Error("Guest destroyed");
+    const result = resize(
+      async () => true,
+      () => {
+        throw failure;
+      },
+    );
+    const check = expect(result).rejects.toBe(failure);
+    await vi.advanceTimersByTimeAsync(5000);
+    await check;
+  });
+
+  it("waits for attachment before reading the viewport", async () => {
+    let id = 0;
+    const reads: number[] = [];
+    const results = startResize(
+      async () => {
+        reads.push(id);
+        return true;
+      },
+      () => id,
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    expect(reads).toEqual([]);
+    expect(results).toEqual([]);
+    id = 42;
+    await vi.advanceTimersByTimeAsync(4949);
+    expect(results).toEqual([true]);
+  });
+
+  it("ignores a matching read from a guest replaced during evaluation", async () => {
+    let id = 42;
+    const results = startResize(
+      async () => {
+        const original = id === 42;
+        await Promise.resolve();
+        id = 43;
+        return original;
+      },
+      () => id,
+    );
+    await expectTimeout(results);
   });
 });

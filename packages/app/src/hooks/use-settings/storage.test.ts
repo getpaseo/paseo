@@ -29,6 +29,26 @@ import { DEFAULT_CONTENT_MAX_WIDTH, THEME_OPTIONS } from "@/styles/theme";
 
 const LEGACY_SETTINGS_KEY = "@paseo:settings";
 
+const MOCHA_SNAPSHOT = {
+  id: "catppuccin/theme/mocha",
+  serverId: "host-a",
+  contribution: {
+    id: "mocha",
+    name: "Catppuccin Mocha",
+    appearance: "dark" as const,
+    colors: {
+      background: "#1e1e2e",
+      foreground: "#cdd6f4",
+      raised: "#313244",
+      control: "#45475a",
+      border: "#45475a",
+      accent: "#cba6f7",
+      mutedForeground: "#a6adc8",
+      ring: "#6c7086",
+    },
+  },
+};
+
 function makeDeps(
   overrides: {
     storage?: ReturnType<typeof createInMemoryKeyValueStorage>;
@@ -102,6 +122,7 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.sidebarRowItems.host).toBe(false);
     // Settings saved before the item existed show the count.
     expect(result.sidebarRowItems.waitingCount).toBe(true);
+    expect(result.sidebarRowItems.heartbeats).toBe(true);
     expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toEqual(stored);
   });
   it("migrates a stored interrupt to steer and persists it", async () => {
@@ -161,8 +182,24 @@ describe("loadAppSettingsFromStorage", () => {
     expect((await loadAppSettingsFromStorage(deps)).sendBehavior).toBe("interrupt");
   });
 
-  it("defaults theme to auto when storage is empty", async () => {
+  it("starts a new install on System", async () => {
     const deps = makeDeps();
+
+    const result = await loadAppSettingsFromStorage(deps);
+
+    expect(result.theme).toBe("system");
+    expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null").theme).toBe("system");
+  });
+
+  it.each([
+    ["the older System theme", APP_SETTINGS_KEY, { theme: "auto" }],
+    ["no theme", APP_SETTINGS_KEY, { sendBehavior: "queue" }],
+    ["a theme this version does not know", APP_SETTINGS_KEY, { theme: "retired" }],
+    ["no theme under the legacy key", LEGACY_SETTINGS_KEY, { sendBehavior: "queue" }],
+  ])("keeps an existing install with %s on the older System look", async (_case, key, stored) => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({ [key]: JSON.stringify(stored) }),
+    });
 
     const result = await loadAppSettingsFromStorage(deps);
 
@@ -488,7 +525,7 @@ describe("loadAppSettingsFromStorage", () => {
         [LEGACY_SETTINGS_KEY]: JSON.stringify({
           theme: "dark",
           manageBuiltInDaemon: false,
-          releaseChannel: "beta",
+          releaseChannel: "nightly",
         }),
       }),
     });
@@ -503,7 +540,7 @@ describe("loadAppSettingsFromStorage", () => {
     });
     expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toEqual({
       manageBuiltInDaemon: false,
-      releaseChannel: "beta",
+      releaseChannel: "nightly",
       ...result,
     });
   });
@@ -658,7 +695,7 @@ describe("loadSettingsFromStorage", () => {
     const desktop = createFakeDesktopBridge({
       isElectron: true,
       settings: {
-        releaseChannel: "beta",
+        releaseChannel: "nightly",
         updates: { mode: "automatic" },
         notifications: { playSound: true },
         daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
@@ -669,7 +706,7 @@ describe("loadSettingsFromStorage", () => {
         [APP_SETTINGS_KEY]: JSON.stringify({
           theme: "light",
           manageBuiltInDaemon: false,
-          releaseChannel: "beta",
+          releaseChannel: "nightly",
         }),
       }),
       desktop,
@@ -678,7 +715,7 @@ describe("loadSettingsFromStorage", () => {
     const result = await loadSettingsFromStorage(deps);
 
     expect(desktop.migrationsApplied).toEqual([
-      { manageBuiltInDaemon: false, releaseChannel: "beta" },
+      { manageBuiltInDaemon: false, releaseChannel: "nightly" },
     ]);
     expect(result).toEqual({
       ...DEFAULT_APP_SETTINGS,
@@ -686,7 +723,7 @@ describe("loadSettingsFromStorage", () => {
       contentFontSize: DEFAULT_UI_BASE_FONT_SIZE,
       chatDisplay: "full",
       manageBuiltInDaemon: false,
-      releaseChannel: "beta",
+      releaseChannel: "nightly",
     });
   });
 
@@ -786,19 +823,91 @@ describe("saveAppSettings", () => {
     });
   });
 
-  it("persists a selected plugin theme", async () => {
+  it("persists a selected plugin theme with its palette", async () => {
     const deps = makeDeps();
     const queryClient = new QueryClient();
 
     await saveAppSettings({
       queryClient,
-      updates: { theme: "plugin", pluginThemeId: "catppuccin/theme/mocha" },
+      updates: {
+        theme: "plugin",
+        pluginThemeId: MOCHA_SNAPSHOT.id,
+        pluginThemeSnapshot: MOCHA_SNAPSHOT,
+      },
       deps,
     });
 
     const loaded = await loadAppSettingsFromStorage(deps);
     expect(loaded.theme).toBe("plugin");
-    expect(loaded.pluginThemeId).toBe("catppuccin/theme/mocha");
+    expect(loaded.pluginThemeId).toBe(MOCHA_SNAPSHOT.id);
+    expect(loaded.pluginThemeSnapshot).toEqual(MOCHA_SNAPSHOT);
+  });
+
+  // A translated theme name is resolved without the length limit of a plain name, so the snapshot
+  // must keep the resolved text as it was, or a start falls back to the default colors.
+  it("keeps a plugin palette whose resolved name is long and padded", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+    const snapshot = {
+      ...MOCHA_SNAPSHOT,
+      contribution: { ...MOCHA_SNAPSHOT.contribution, name: ` ${"Catppuccin Mocha ".repeat(5)}` },
+    };
+
+    await saveAppSettings({
+      queryClient,
+      updates: { theme: "plugin", pluginThemeId: snapshot.id, pluginThemeSnapshot: snapshot },
+      deps,
+    });
+
+    const loaded = await loadAppSettingsFromStorage(deps);
+    expect(loaded.pluginThemeSnapshot).toEqual(snapshot);
+  });
+
+  it("clears pluginThemeSnapshot when switching to a built-in theme", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+
+    await saveAppSettings({
+      queryClient,
+      updates: {
+        theme: "plugin",
+        pluginThemeId: MOCHA_SNAPSHOT.id,
+        pluginThemeSnapshot: MOCHA_SNAPSHOT,
+      },
+      deps,
+    });
+    await saveAppSettings({
+      queryClient,
+      updates: { theme: "dark" },
+      deps,
+    });
+
+    const loaded = await loadAppSettingsFromStorage(deps);
+    expect(loaded.theme).toBe("dark");
+    expect(loaded.pluginThemeSnapshot).toBeNull();
+  });
+
+  it("drops a stored plugin palette that no longer parses and keeps the selection", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({
+          theme: "plugin",
+          pluginThemeId: MOCHA_SNAPSHOT.id,
+          pluginThemeSnapshot: {
+            ...MOCHA_SNAPSHOT,
+            contribution: {
+              ...MOCHA_SNAPSHOT.contribution,
+              colors: { ...MOCHA_SNAPSHOT.contribution.colors, background: "mauve" },
+            },
+          },
+        }),
+      }),
+    });
+
+    const loaded = await loadAppSettingsFromStorage(deps);
+    expect(loaded.theme).toBe("plugin");
+    expect(loaded.pluginThemeId).toBe(MOCHA_SNAPSHOT.id);
+    expect(loaded.pluginThemeSnapshot).toBeNull();
   });
 
   // The row items are written as one object through one strict schema, so an item the schema
@@ -1229,6 +1338,7 @@ describe("notification preferences storage", () => {
     const queryClient = new QueryClient();
     const notifications = {
       enabled: true,
+      hidePreviews: true,
       events: {
         agentPermission: true,
         agentError: false,
@@ -1253,6 +1363,7 @@ describe("notification preferences storage", () => {
           vimKeybindings: true,
           notifications: {
             enabled: "invalid",
+            hidePreviews: "nope",
             events: {
               agentFinished: true,
               agentError: "nope",
@@ -1270,6 +1381,7 @@ describe("notification preferences storage", () => {
     expect(settings.vimKeybindings).toBe(true);
     expect(settings.notifications).toEqual({
       enabled: true,
+      hidePreviews: false,
       events: {
         ...DEFAULT_NOTIFICATION_PREFERENCES.events,
         agentFinished: true,
@@ -1279,5 +1391,31 @@ describe("notification preferences storage", () => {
         muted: ["alpha", "zeta"],
       },
     });
+  });
+
+  it("defaults muteAudioWhileDictating to true when absent or malformed and preserves explicit false", async () => {
+    const missingDeps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ vimKeybindings: true }),
+      }),
+    });
+    const missingSettings = await loadAppSettingsFromStorage(missingDeps);
+    expect(missingSettings.muteAudioWhileDictating).toBe(true);
+    expect(missingSettings.vimKeybindings).toBe(true);
+
+    const malformedDeps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ muteAudioWhileDictating: "yes" }),
+      }),
+    });
+    expect((await loadAppSettingsFromStorage(malformedDeps)).muteAudioWhileDictating).toBe(true);
+
+    const queryClient = new QueryClient();
+    await saveAppSettings({
+      queryClient,
+      deps: missingDeps,
+      updates: { muteAudioWhileDictating: false },
+    });
+    expect((await loadAppSettingsFromStorage(missingDeps)).muteAudioWhileDictating).toBe(false);
   });
 });

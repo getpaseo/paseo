@@ -10,6 +10,7 @@ import {
   resolveAgentUsageView,
   replaceReport,
   resolveUsageRefresh,
+  isUsageHostPending,
   resolveUsageHostId,
   resolveUsageModalHostId,
   resolveUsageView,
@@ -95,6 +96,37 @@ describe("resolveUsageView", () => {
     ).toEqual({ kind: "error", message: "boom" });
   });
 
+  it("keeps cached reports when the host disconnects and shows unavailable only without cache", () => {
+    const reports = [entry({})];
+    expect(
+      resolveUsageView({
+        hostLabel: "Laptop",
+        isConnected: false,
+        supportsUsage: true,
+        query: ready(reports),
+      }),
+    ).toEqual({ kind: "ready", reports, isRefreshing: false, refreshFailed: false });
+
+    expect(
+      resolveUsageView({
+        hostLabel: "Laptop",
+        isConnected: false,
+        supportsUsage: true,
+        query: { data: undefined, error: null, isFetching: false },
+      }),
+    ).toEqual({ kind: "unavailable", message: "Connect to Laptop to see usage" });
+
+    expect(
+      resolveUsageView({
+        hostLabel: "Laptop",
+        isConnected: false,
+        supportsUsage: true,
+        enabled: false,
+        query: ready(reports),
+      }),
+    ).toMatchObject({ kind: "off" });
+  });
+
   it("shows a failed Refresh all alongside the reports still on screen", () => {
     const reports = [entry({})];
     expect(
@@ -114,11 +146,50 @@ afterEach(async () => {
 });
 
 const hosts: UsageHost[] = [
-  { serverId: "offline", label: "Offline", isConnected: false, supportsUsage: true },
-  { serverId: "old", label: "Old", isConnected: true, supportsUsage: false },
-  { serverId: "a", label: "Alpha", isConnected: true, supportsUsage: true },
-  { serverId: "b", label: "Beta", isConnected: true, supportsUsage: true },
+  {
+    serverId: "offline",
+    label: "Offline",
+    isConnected: false,
+    isConnecting: false,
+    supportsUsage: true,
+  },
+  { serverId: "old", label: "Old", isConnected: true, isConnecting: false, supportsUsage: false },
+  { serverId: "a", label: "Alpha", isConnected: true, isConnecting: false, supportsUsage: true },
+  { serverId: "b", label: "Beta", isConnected: true, isConnecting: false, supportsUsage: true },
 ];
+
+describe("isUsageHostPending", () => {
+  const connecting: UsageHost = {
+    serverId: "connecting",
+    label: "Connecting",
+    isConnected: false,
+    isConnecting: true,
+    supportsUsage: false,
+  };
+
+  it("waits while no host reports usage yet and one is still connecting", () => {
+    expect(
+      isUsageHostPending({
+        pickedServerId: null,
+        activeServerId: null,
+        hosts: [hosts[1]!, connecting],
+      }),
+    ).toBe(true);
+  });
+
+  it("stops waiting once a host reports usage, or once no host is left connecting", () => {
+    expect(
+      isUsageHostPending({
+        pickedServerId: null,
+        activeServerId: null,
+        hosts: [...hosts, connecting],
+      }),
+    ).toBe(false);
+    expect(
+      isUsageHostPending({ pickedServerId: null, activeServerId: null, hosts: hosts.slice(0, 2) }),
+    ).toBe(false);
+  });
+});
 
 describe("resolveUsageHostId", () => {
   const choose = (pickedServerId: string | null, activeServerId: string | null) =>
@@ -140,12 +211,23 @@ describe("resolveUsageHostId", () => {
     expect(choose(null, "old")).toBe("a");
   });
 
+  it("keeps a disconnected host that reports usage while no connected host does", () => {
+    const away = hosts.map((host) => ({ ...host, isConnected: false }));
+    expect(resolveUsageHostId({ pickedServerId: "b", activeServerId: "a", hosts: away })).toBe("b");
+    expect(resolveUsageHostId({ pickedServerId: null, activeServerId: "a", hosts: away })).toBe(
+      "a",
+    );
+    expect(resolveUsageHostId({ pickedServerId: null, activeServerId: null, hosts: away })).toBe(
+      "offline",
+    );
+  });
+
   it("has no host when none reports usage", () => {
     expect(
       resolveUsageHostId({
         pickedServerId: "old",
         activeServerId: "old",
-        hosts: hosts.slice(0, 2),
+        hosts: [hosts[1]!],
       }),
     ).toBeNull();
   });
@@ -181,6 +263,16 @@ describe("resolveUsageModalHostId", () => {
     expect(
       resolveUsageModalHostId({ pickedServerId: null, activeServerId: null, hosts: [] }),
     ).toBeNull();
+  });
+
+  it("keeps an away host that reports usage when no connected host is available", () => {
+    const away = hosts.map((host) => Object.assign({}, host, { isConnected: false }));
+    expect(resolveUsageModalHostId({ pickedServerId: "b", activeServerId: "a", hosts: away })).toBe(
+      "b",
+    );
+    expect(
+      resolveUsageModalHostId({ pickedServerId: null, activeServerId: "a", hosts: away }),
+    ).toBe("a");
   });
 });
 
@@ -476,6 +568,37 @@ describe("resolveAgentUsageView", () => {
         query: { data: [report], error: new Error("Unknown agent"), isFetching: false },
       }),
     ).toEqual({ kind: "error", message: "Unable to load usage: Unknown agent" });
+  });
+
+  it("keeps cached agent reports across disconnect and shows nothing when disconnected without cache", () => {
+    expect(
+      resolveAgentUsageView({
+        canReport: true,
+        isConnected: false,
+        query: { data: [report], error: null, isFetching: false },
+      }),
+    ).toEqual({ kind: "ready", reports: [report] });
+    expect(
+      resolveAgentUsageView({
+        canReport: true,
+        isConnected: false,
+        query: { data: [report], error: new Error("Host is not connected"), isFetching: false },
+      }),
+    ).toEqual({ kind: "ready", reports: [report] });
+    expect(
+      resolveAgentUsageView({
+        canReport: true,
+        isConnected: false,
+        query: idle,
+      }),
+    ).toEqual({ kind: "none" });
+    expect(
+      resolveAgentUsageView({
+        canReport: false,
+        isConnected: false,
+        query: { data: [report], error: null, isFetching: false },
+      }),
+    ).toEqual({ kind: "none" });
   });
 });
 

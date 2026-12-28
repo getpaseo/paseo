@@ -198,6 +198,24 @@ describe("keyboard-shortcuts", () => {
       action: "paseo/command-center.files",
     },
     {
+      name: "matches Cmd+Y to show archived on mac",
+      event: { key: "y", code: "KeyY", metaKey: true },
+      context: { isMac: true, commandCenterOpen: false },
+      action: "paseo/command-center.archived",
+    },
+    {
+      name: "matches Cmd+Y to show archived while the command center is open",
+      event: { key: "y", code: "KeyY", metaKey: true },
+      context: { isMac: true, commandCenterOpen: true },
+      action: "paseo/command-center.archived",
+    },
+    {
+      name: "matches Ctrl+Y to show archived on non-mac",
+      event: { key: "y", code: "KeyY", ctrlKey: true },
+      context: { isMac: false, commandCenterOpen: true, focusScope: "other" },
+      action: "paseo/command-center.archived",
+    },
+    {
       name: "matches question-mark shortcut to toggle the shortcuts dialog",
       event: { key: "?", code: "Slash", shiftKey: true },
       context: { focusScope: "other" },
@@ -337,6 +355,18 @@ describe("keyboard-shortcuts", () => {
       },
       context: { isMac: true },
       action: "paseo/workspace.pane.move-tab.down",
+    },
+    {
+      name: "matches Cmd+Shift+Enter to maximize the pane on macOS",
+      event: { key: "Enter", code: "Enter", metaKey: true, shiftKey: true },
+      context: { isMac: true },
+      action: "paseo/workspace.pane.maximize.toggle",
+    },
+    {
+      name: "matches Ctrl+Shift+Enter to maximize the pane on non-mac",
+      event: { key: "Enter", code: "Enter", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "message-input" },
+      action: "paseo/workspace.pane.maximize.toggle",
     },
     {
       name: "matches Cmd+Shift+W to close pane on macOS",
@@ -502,8 +532,9 @@ describe("keyboard-shortcuts", () => {
       context: { isMac: true },
     },
     {
-      name: "does not keep old Alt+Shift+T binding",
+      name: "does not match web Alt+Shift+T binding on desktop",
       event: { key: "T", code: "KeyT", altKey: true, shiftKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
     },
     {
       name: "does not keep old Cmd+Shift+O open-project binding after rebind to Cmd+O",
@@ -531,6 +562,11 @@ describe("keyboard-shortcuts", () => {
       context: { isMac: true, commandCenterOpen: true },
     },
     {
+      name: "leaves Ctrl+Y to the terminal on non-mac",
+      event: { key: "y", code: "KeyY", ctrlKey: true },
+      context: { isMac: false, focusScope: "terminal" },
+    },
+    {
       name: "does not close tab with Ctrl+W on mac desktop (Cmd+W only)",
       event: { key: "w", code: "KeyW", ctrlKey: true },
       context: { isMac: true, usesDesktopBindings: true },
@@ -539,6 +575,16 @@ describe("keyboard-shortcuts", () => {
       name: "does not close tab with Ctrl+W on non-mac desktop when terminal is focused",
       event: { key: "w", code: "KeyW", ctrlKey: true },
       context: { isMac: false, usesDesktopBindings: true, focusScope: "terminal" },
+    },
+    {
+      name: "leaves Ctrl+W to the command center search field on non-mac desktop",
+      event: { key: "w", code: "KeyW", ctrlKey: true },
+      context: {
+        isMac: false,
+        usesDesktopBindings: true,
+        focusScope: "command-center",
+        commandCenterOpen: true,
+      },
     },
     {
       name: "does not switch tabs with Alt+Shift+] on mac desktop (Cmd+Shift+] only)",
@@ -599,6 +645,11 @@ describe("keyboard-shortcuts", () => {
       name: "does not interrupt agent when command center is open",
       event: { key: "Escape", code: "Escape" },
       context: { commandCenterOpen: true },
+    },
+    {
+      name: "leaves Ctrl+Shift+Enter to a focused terminal",
+      event: { key: "Enter", code: "Enter", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "terminal" },
     },
     {
       name: "does not bind pane shortcuts on non-mac platforms",
@@ -967,6 +1018,14 @@ describe("shortcut sections", () => {
       expect(rowChord({}, "paseo/workspace.new")).toEqual([["mod", "N"]]);
     });
 
+    it("lists a rebindable pane-maximize row on macOS and elsewhere", () => {
+      const maximize = "paseo/workspace.pane.maximize.toggle";
+      const nonMac = { isMac: false, usesDesktopBindings: false };
+
+      expect(rowChord({}, maximize)).toEqual([["mod", "shift", "Enter"]]);
+      expect(findRow(sectionsFor(nonMac), maximize)?.chord).toEqual([["ctrl", "shift", "Enter"]]);
+    });
+
     // An arrow override used to render as the raw `ARROWLEFT` code, because the
     // display path uppercased key names past the table that maps them to arrows.
     it("renders an arrow override as an arrow", () => {
@@ -1061,20 +1120,32 @@ describe("shortcut sections", () => {
 
   // A row edits one binding, so an action with two keys needs two rows or the
   // second key is invisible and cannot be rebound.
-  it("lists a row for each binding of a core action with several, the first under the action id", () => {
-    const rows = sectionsFor({ isMac: true, usesDesktopBindings: true })
+  it("lists a row for each non-silent binding of a core action with several, the first under the action id", () => {
+    const core = createRecordingCoreRegistries();
+    core.keybindings.registerBinding({
+      id: "sidebar-toggle-right-alt-e",
+      actionId: "paseo/sidebar.toggle.right",
+      combo: "Alt+E",
+      when: { mac: true, commandCenter: false },
+    });
+    const rows = buildShortcutSections({
+      bindings: core.keybindings.getBindings(),
+      platform: { isMac: true, usesDesktopBindings: true },
+      translate,
+    })
       .flatMap((section) => section.rows)
       .filter((row) => row.binding.actionId === "paseo/sidebar.toggle.right");
 
     expect(rows.map((row) => row.binding.id)).toEqual([
       "sidebar-toggle-right-cmd-e-mac",
-      "sidebar-toggle-right-ctrl-backquote",
+      "sidebar-toggle-right-alt-e",
     ]);
     expect(rows.map((row) => row.id)).toEqual([
       "paseo/sidebar.toggle.right",
-      "paseo/sidebar.toggle.right#sidebar-toggle-right-ctrl-backquote",
+      "paseo/sidebar.toggle.right#sidebar-toggle-right-alt-e",
     ]);
     expect(new Set(rows.map((row) => row.label)).size).toBe(1);
+    core.keybindings.dispose();
   });
 
   it("lists a row for each binding of a plugin action", () => {
@@ -1350,13 +1421,19 @@ describe("unassigned shortcuts", () => {
     it("leaves other shortcuts firing when one is unassigned", () => {
       const overrides = { [TAB_NEW_BINDING]: UNASSIGNED_COMBO };
 
-      const result = resolveShortcut({
+      const reopenResult = resolveShortcut({
         event: { key: "t", code: "KeyT", ctrlKey: true, shiftKey: true },
         context: desktopNonMac,
         overrides,
       });
+      const terminalResult = resolveShortcut({
+        event: { key: "~", code: "Backquote", ctrlKey: true, shiftKey: true },
+        context: desktopNonMac,
+        overrides,
+      });
 
-      expect(result.match?.action).toBe("paseo/workspace.terminal.new");
+      expect(reopenResult.match?.action).toBe("paseo/workspace.tab.reopen-closed");
+      expect(terminalResult.match?.action).toBe("paseo/workspace.terminal.new");
     });
 
     it("restores the default when the override is removed", () => {
@@ -1757,5 +1834,245 @@ describe("shipped bindings collisions", () => {
       }
     }
     keybindings.dispose();
+  });
+});
+
+describe("tab recovery and terminal shortcuts", () => {
+  it("routes Cmd+Shift+T (Mac desktop), Ctrl+Shift+T (non-Mac desktop), and Alt+Shift+T (Web) to Reopen closed tab", () => {
+    expectShortcutResolution({
+      event: { key: "T", code: "KeyT", metaKey: true, shiftKey: true },
+      context: { isMac: true, usesDesktopBindings: true, focusScope: "other" },
+      action: "paseo/workspace.tab.reopen-closed",
+    });
+    expectShortcutResolution({
+      event: { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, usesDesktopBindings: true, focusScope: "other" },
+      action: "paseo/workspace.tab.reopen-closed",
+    });
+    expectNoShortcutResolution({
+      event: { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, usesDesktopBindings: true, focusScope: "terminal" },
+    });
+    expectShortcutResolution({
+      event: { key: "T", code: "KeyT", altKey: true, shiftKey: true },
+      context: { isMac: true, usesDesktopBindings: false, focusScope: "other" },
+      action: "paseo/workspace.tab.reopen-closed",
+    });
+    expectShortcutResolution({
+      event: { key: "T", code: "KeyT", altKey: true, shiftKey: true },
+      context: { isMac: false, usesDesktopBindings: false, focusScope: "other" },
+      action: "paseo/workspace.tab.reopen-closed",
+    });
+  });
+
+  it("uses Cmd+J (Mac) and Ctrl+J (non-Mac, outside terminals) as the primary advertised New terminal shortcut", () => {
+    for (const context of [
+      { isMac: true, usesDesktopBindings: true, focusScope: "other" as const },
+      { isMac: true, usesDesktopBindings: true, focusScope: "terminal" as const },
+      { isMac: true, usesDesktopBindings: false, focusScope: "other" as const },
+    ]) {
+      expectShortcutResolution({
+        event: { key: "j", code: "KeyJ", metaKey: true },
+        context,
+        action: "paseo/workspace.terminal.new",
+      });
+    }
+    for (const context of [
+      { isMac: false, usesDesktopBindings: true, focusScope: "other" as const },
+      { isMac: false, usesDesktopBindings: false, focusScope: "other" as const },
+    ]) {
+      expectShortcutResolution({
+        event: { key: "j", code: "KeyJ", ctrlKey: true },
+        context,
+        action: "paseo/workspace.terminal.new",
+      });
+    }
+    expectNoShortcutResolution({
+      event: { key: "j", code: "KeyJ", ctrlKey: true },
+      context: { isMac: false, usesDesktopBindings: true, focusScope: "terminal" },
+    });
+    expectNoShortcutResolution({
+      event: { key: "j", code: "KeyJ", ctrlKey: true },
+      context: { isMac: true, usesDesktopBindings: true, focusScope: "terminal" },
+    });
+
+    const macDesktop = { isMac: true, usesDesktopBindings: true };
+    const nonMacDesktop = { isMac: false, usesDesktopBindings: true };
+    expect(displayKeys("paseo/workspace.terminal.new", {}, macDesktop)).toEqual([["mod", "J"]]);
+    expect(displayKeys("paseo/workspace.terminal.new", {}, nonMacDesktop)).toEqual([["ctrl", "J"]]);
+
+    for (const [platform, expectedChord] of [
+      [macDesktop, [["mod", "J"]]],
+      [nonMacDesktop, [["ctrl", "J"]]],
+    ] as const) {
+      const terminalRows = sectionsFor(platform)
+        .flatMap((section) => section.rows)
+        .filter((row) => row.binding.actionId === "paseo/workspace.terminal.new");
+      expect(terminalRows).toHaveLength(1);
+      expect(terminalRows[0]?.chord).toEqual(expectedChord);
+    }
+  });
+
+  it("keeps Ctrl+Shift+Backquote and Ctrl+Backquote as silent New terminal aliases across Mac, non-Mac, and Web", () => {
+    for (const context of [
+      { isMac: true, usesDesktopBindings: true, focusScope: "other" as const },
+      { isMac: true, usesDesktopBindings: true, focusScope: "terminal" as const },
+      { isMac: false, usesDesktopBindings: true, focusScope: "other" as const },
+      { isMac: false, usesDesktopBindings: true, focusScope: "terminal" as const },
+      { isMac: true, usesDesktopBindings: false, focusScope: "other" as const },
+      { isMac: false, usesDesktopBindings: false, focusScope: "other" as const },
+    ]) {
+      expectShortcutResolution({
+        event: { key: "~", code: "Backquote", ctrlKey: true, shiftKey: true },
+        context,
+        action: "paseo/workspace.terminal.new",
+      });
+      expectShortcutResolution({
+        event: { key: "`", code: "Backquote", ctrlKey: true },
+        context,
+        action: "paseo/workspace.terminal.new",
+      });
+    }
+  });
+
+  it("keeps Cmd+E and Ctrl+E toggling the right sidebar after removing the redundant Ctrl+Backquote binding", () => {
+    expectShortcutResolution({
+      event: { key: "e", code: "KeyE", metaKey: true },
+      context: { isMac: true, usesDesktopBindings: true, focusScope: "other" },
+      action: "paseo/sidebar.toggle.right",
+    });
+    expectShortcutResolution({
+      event: { key: "e", code: "KeyE", ctrlKey: true },
+      context: { isMac: false, usesDesktopBindings: true, focusScope: "other" },
+      action: "paseo/sidebar.toggle.right",
+    });
+    const rows = sectionsFor({ isMac: false, usesDesktopBindings: true })
+      .flatMap((section) => section.rows)
+      .filter((row) => row.binding.actionId === "paseo/sidebar.toggle.right");
+    expect(rows.map((row) => row.binding.id)).toEqual(["sidebar-toggle-right-ctrl-e-non-mac"]);
+  });
+
+  it("lets users override another action onto Ctrl+Backquote or Ctrl+Shift+Backquote with no conflict", () => {
+    const core = createRecordingCoreRegistries({
+      "command-center-toggle-ctrl-k-non-mac": "Ctrl+`",
+      "theme-cycle-ctrl-alt-t-non-mac": "Ctrl+Shift+`",
+    });
+    expect(core.keybindings.getConflicts({ mac: false, desktop: true })).toEqual([]);
+    expect(
+      core.keybindings.checkCapture("command-center-toggle-ctrl-k-non-mac", "Ctrl+`", {
+        mac: false,
+        desktop: true,
+      }),
+    ).toEqual({ canFire: true, conflicts: [] });
+    expect(
+      core.keybindings.checkCapture("theme-cycle-ctrl-alt-t-non-mac", "Ctrl+Shift+`", {
+        mac: false,
+        desktop: true,
+      }),
+    ).toEqual({ canFire: true, conflicts: [] });
+
+    const nonMacOther = {
+      isMac: false,
+      usesDesktopBindings: true,
+      focusScope: "other" as const,
+      commandCenterOpen: false,
+    };
+    expect(
+      core.keybindings.dispatchKeyDown(
+        keyboardInput({ key: "`", code: "Backquote", ctrlKey: true }),
+        nonMacOther,
+      ).binding?.actionId,
+    ).toBe("paseo/command-center.toggle");
+    expect(
+      core.keybindings.dispatchKeyDown(
+        keyboardInput({ key: "~", code: "Backquote", ctrlKey: true, shiftKey: true }),
+        nonMacOther,
+      ).binding?.actionId,
+    ).toBe("paseo/theme.cycle");
+    core.keybindings.dispose();
+  });
+
+  it("preserves custom user overrides and suppresses silent aliases per platform when New terminal is rebound or unassigned", () => {
+    const macOverrides = { "workspace-terminal-new-cmd-shift-t-mac": "Cmd+Alt+Y" };
+    const nonMacOverrides = { "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+Alt+Y" };
+
+    expect(
+      resolveShortcut({
+        event: { key: "y", code: "KeyY", metaKey: true, altKey: true },
+        context: { isMac: true, usesDesktopBindings: true },
+        overrides: macOverrides,
+      }).match?.action,
+    ).toBe("paseo/workspace.terminal.new");
+    expect(
+      resolveShortcut({
+        event: { key: "y", code: "KeyY", ctrlKey: true, altKey: true },
+        context: { isMac: false, usesDesktopBindings: true, focusScope: "terminal" },
+        overrides: nonMacOverrides,
+      }).match?.action,
+    ).toBe("paseo/workspace.terminal.new");
+    // Unrelated saved overrides keep their terminal exclusion so shells retain Ctrl+R.
+    expect(
+      resolveShortcut({
+        event: { key: "r", code: "KeyR", ctrlKey: true },
+        context: { isMac: false, usesDesktopBindings: true, focusScope: "terminal" },
+        overrides: { "agent-new-ctrl-shift-o-non-mac": "Ctrl+R" },
+      }).match,
+    ).toBeNull();
+    expect(
+      resolveShortcut({
+        event: { key: "y", code: "KeyY", ctrlKey: true, altKey: true },
+        context: { isMac: false, usesDesktopBindings: true },
+        overrides: nonMacOverrides,
+      }).match?.action,
+    ).toBe("paseo/workspace.terminal.new");
+
+    for (const event of [
+      { key: "~", code: "Backquote", ctrlKey: true, shiftKey: true },
+      { key: "`", code: "Backquote", ctrlKey: true },
+    ]) {
+      expect(
+        resolveShortcut({
+          event,
+          context: { isMac: true, usesDesktopBindings: true },
+          overrides: macOverrides,
+        }).match,
+      ).toBeNull();
+      // Overriding Mac leaves non-Mac aliases intact.
+      expect(
+        resolveShortcut({
+          event,
+          context: { isMac: false, usesDesktopBindings: true },
+          overrides: macOverrides,
+        }).match?.action,
+      ).toBe("paseo/workspace.terminal.new");
+      expect(
+        resolveShortcut({
+          event,
+          context: { isMac: false, usesDesktopBindings: true },
+          overrides: nonMacOverrides,
+        }).match,
+      ).toBeNull();
+      expect(
+        resolveShortcut({
+          event,
+          context: { isMac: false, usesDesktopBindings: true },
+          overrides: { "workspace-terminal-new-ctrl-shift-t-non-mac": UNASSIGNED_COMBO },
+        }).match,
+      ).toBeNull();
+    }
+  });
+
+  it("places Reopen closed tab in the tabs-panes Settings section right after Close current tab", () => {
+    const sections = sectionsFor({ isMac: true, usesDesktopBindings: true });
+    const tabsSection = sections.find((section) => section.id === "tabs-panes");
+    expect(tabsSection).toBeDefined();
+    const rowIds = tabsSection!.rows.map((row) => row.id);
+    const closeIndex = rowIds.indexOf("paseo/workspace.tab.close-current");
+    const reopenIndex = rowIds.indexOf("paseo/workspace.tab.reopen-closed");
+    expect(closeIndex).toBeGreaterThanOrEqual(0);
+    expect(reopenIndex).toBe(closeIndex + 1);
+    const reopenRow = findRow(sections, "paseo/workspace.tab.reopen-closed");
+    expect(reopenRow?.label).toBe("t:settings.shortcuts.help.reopenClosedTab");
+    expect(reopenRow?.chord).toEqual([["mod", "shift", "T"]]);
   });
 });

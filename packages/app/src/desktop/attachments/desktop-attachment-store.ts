@@ -211,6 +211,35 @@ export function createDesktopAttachmentStore(bridge: DesktopAttachmentBridge): A
       });
     },
 
+    async find(input): Promise<AttachmentMetadata | null> {
+      if (!bridge.findFile) {
+        return null;
+      }
+      const mimeType = normalizeMimeType(input.mimeType);
+      const extension = extensionForAttachment({
+        fileName: input.fileName,
+        sourcePath: input.storageKey,
+        mimeType,
+      });
+      const result = await bridge
+        .findFile({
+          attachmentId: input.id,
+          extension,
+          path: input.storageKey ?? null,
+        })
+        .catch(() => null);
+      if (!result) {
+        return null;
+      }
+      return toDesktopMetadata({
+        id: input.id,
+        mimeType,
+        storagePath: result.path,
+        byteSize: result.byteSize,
+        fileName: input.fileName,
+      });
+    },
+
     async encodeBase64({ attachment }): Promise<string> {
       assertDesktopAttachment(attachment);
       return await bridge.readFileBase64(attachment.storageKey);

@@ -287,6 +287,74 @@
             }
           },
           "additionalProperties": false
+        },
+        "mcpServer": {
+          "description": "MCP Server: Paseo's tools over HTTP at /mcp for clients outside Paseo.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Serve Paseo tools to outside MCP clients at /mcp. Defaults to false.",
+              "type": "boolean"
+            },
+            "tunnelProviderId": {
+              "description": "Tunnel provider that adds a public HTTPS URL for the MCP Server. Requires auth.bearerTokens or auth.oauth to stay true. null means none.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "publicUrl": {
+              "description": "Your own URL for a reverse proxy or domain in front of the daemon. null means none.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uri"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "auth": {
+              "description": "Authentication settings for the MCP Server.",
+              "type": "object",
+              "properties": {
+                "bearerTokens": {
+                  "description": "Accept Bearer tokens created in Paseo. Defaults to true. When this and oauth are both false, /mcp accepts requests without a token and grants them defaultPermissions.",
+                  "type": "boolean"
+                },
+                "oauth": {
+                  "description": "Accept OAuth 2.1 sign-ins, each approved by the owner from a connected device. Defaults to false.",
+                  "type": "boolean"
+                },
+                "defaultPermissions": {
+                  "description": "Permissions granted to every request while bearerTokens and oauth are both false.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "daemon.read",
+                      "daemon.manage",
+                      "tunnel.manage",
+                      "access.manage",
+                      "workspace.read",
+                      "workspace.write",
+                      "workspace.manage",
+                      "automation.manage",
+                      "hub.execute"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -355,6 +423,9 @@
                 "minLength": 1
               },
               "enabled": {
+                "type": "boolean"
+              },
+              "required": {
                 "type": "boolean"
               }
             },
@@ -558,6 +629,13 @@
               },
               "order": {
                 "type": "number"
+              },
+              "instanceSettings": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
               }
             }
           }
@@ -827,10 +905,12 @@
                       "const": "openai"
                     },
                     "apiKey": {
+                      "description": "Optional API key for custom OpenAI-compatible servers.",
                       "type": "string",
                       "minLength": 1
                     },
                     "baseUrl": {
+                      "description": "Base URL of your OpenAI-compatible text-to-speech server (for example, https://your-server/v1). Must not be api.openai.com.",
                       "type": "string",
                       "minLength": 1
                     },
@@ -844,7 +924,8 @@
                     }
                   },
                   "required": ["provider"],
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "description": "OpenAI-compatible text-to-speech server. OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027), so a custom non-OpenAI baseUrl is required here or via OPENAI_TTS_BASE_URL / OPENAI_BASE_URL. Existing configs without baseUrl remain readable but TTS is marked unavailable until updated."
                 }
               ]
             }

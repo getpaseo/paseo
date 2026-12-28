@@ -5,6 +5,7 @@ import { connectToDaemon } from "../../utils/client.js";
 
 type PluginFeature =
   | "pluginManagement"
+  | "pluginRequired"
   | "pluginLogs"
   | "pluginSourceUpdates"
   | "pluginSourceInstallation";
@@ -39,6 +40,19 @@ export async function withPluginManagementClient<T>(
     target,
     "pluginManagement",
     "Update the host to use plugin management.",
+    run,
+  );
+}
+
+export async function withPluginRequiredClient<T>(
+  target: DaemonTarget,
+  run: (client: DaemonClient) => Promise<T>,
+): Promise<T> {
+  // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09 once daemon floor supports required plugins.
+  return withPluginClient(
+    target,
+    "pluginRequired",
+    "Update the host to configure required plugins.",
     run,
   );
 }

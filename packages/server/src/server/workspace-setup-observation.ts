@@ -30,6 +30,12 @@ export class WorkspaceSetupObservation {
     for (const listener of this.listeners) listener(workspaceId, snapshot, statusChanged);
   }
 
+  /** Forgets an archived or removed workspace's setup. */
+  remove(workspaceId: string): void {
+    this.statuses.delete(workspaceId);
+    this.snapshots.delete(workspaceId);
+  }
+
   status(
     workspace: Pick<PersistedWorkspaceRecord, "workspaceId" | "untrustedSource">,
   ): WorkspaceSetupSnapshot["status"] | null {

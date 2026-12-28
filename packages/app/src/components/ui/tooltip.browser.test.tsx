@@ -187,3 +187,67 @@ it("positions content that mounts after the tooltip opened against the trigger's
   await expect.element(tooltip).toBeVisible();
   await expect.poll(gap).toBeCloseTo(offset, 0);
 });
+
+function renderTooltip(enabled: boolean, recordChange: (open: boolean) => void) {
+  act(() => {
+    root.render(
+      <Tooltip enabledOnDesktop={enabled} onOpenChange={recordChange}>
+        <TooltipTrigger accessibilityRole="button">
+          <Text>Send</Text>
+        </TooltipTrigger>
+        <TooltipContent>
+          <Text>Send message</Text>
+        </TooltipContent>
+      </Tooltip>,
+    );
+  });
+}
+
+it("keeps a tooltip closed after disabling and re-enabling it under the pointer", async () => {
+  const changes: boolean[] = [];
+  const recordChange = (open: boolean) => changes.push(open);
+  renderTooltip(true, recordChange);
+  await page.getByRole("button", { name: "Send" }).hover();
+  const tooltip = page.getByRole("tooltip");
+  await expect.element(tooltip).toBeVisible();
+  renderTooltip(false, recordChange);
+  expect(changes.at(-1)).toBe(false);
+  await expect.element(tooltip).not.toBeInTheDocument();
+  renderTooltip(true, recordChange);
+  await expect.element(tooltip).not.toBeInTheDocument();
+});
+
+it("keeps keyboard focus on a disabled-on-mobile tooltip trigger across 600px resizes", async () => {
+  await page.viewport(1000, 700);
+  act(() => {
+    root.render(
+      <>
+        <button type="button">Before link</button>
+        <Tooltip enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <a href="#details">Open details</a>
+          </TooltipTrigger>
+          <TooltipContent>
+            <Text>Details tooltip</Text>
+          </TooltipContent>
+        </Tooltip>
+      </>,
+    );
+  });
+
+  const link = page.getByRole("link", { name: "Open details" });
+  const initialElement = link.element();
+  await page.getByRole("button", { name: "Before link" }).click();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(link).toHaveFocus();
+
+  await page.viewport(480, 700);
+  await expect.poll(() => window.innerWidth).toBe(480);
+  expect(link.element()).toBe(initialElement);
+  await expect.element(link).toHaveFocus();
+
+  await page.viewport(1000, 700);
+  await expect.poll(() => window.innerWidth).toBe(1000);
+  expect(link.element()).toBe(initialElement);
+  await expect.element(link).toHaveFocus();
+});

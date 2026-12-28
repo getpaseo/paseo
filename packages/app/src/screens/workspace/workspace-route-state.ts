@@ -36,6 +36,17 @@ export type WorkspaceRouteState =
  */
 export type WorkspaceLoadingSource = "cache" | "connection" | "workspace";
 
+/** The route states that cover the workspace with a gate view. */
+export type GatedWorkspaceRouteState = Exclude<
+  WorkspaceRouteState,
+  { kind: "ready" | "reconnecting" }
+>;
+
+/** The state to cover the workspace with, or null when the workspace can be shown. */
+export function selectGatedRouteState(state: WorkspaceRouteState): GatedWorkspaceRouteState | null {
+  return state.kind === "ready" || state.kind === "reconnecting" ? null : state;
+}
+
 export function resolveWorkspaceRouteState(input: {
   hostName: string;
   connectionStatus: HostRuntimeConnectionStatus;
@@ -46,11 +57,13 @@ export function resolveWorkspaceRouteState(input: {
   /** The host's cached directory has been read, so a workspace it holds is in the store. */
   hasRestoredCachedDirectory: boolean;
   recovery: WorkspaceRecoveryModel;
+  /** The host has not yet said whether it holds this workspace archived. */
+  isLookingUpArchive: boolean;
 }): WorkspaceRouteState {
   const helloRejection = input.helloRejection ?? null;
   if (input.workspace) {
     if (input.connectionStatus === "online") {
-      if (input.recovery.kind === "recoverable" && input.recovery.phase === "restoring") {
+      if (input.recovery.kind === "recoverable" && input.recovery.phase === "unarchiving") {
         return { kind: "archived", hostName: input.hostName, recovery: input.recovery };
       }
       return { kind: "ready" };
@@ -88,6 +101,9 @@ export function resolveWorkspaceRouteState(input: {
     return { kind: "loading", hostName: input.hostName, waitingFor: "workspace" };
   }
   if (input.recovery.kind === "idle") {
+    if (input.isLookingUpArchive) {
+      return { kind: "loading", hostName: input.hostName, waitingFor: "workspace" };
+    }
     return { kind: "missing", hostName: input.hostName };
   }
 
@@ -108,7 +124,7 @@ export function resolveWorkspaceRouteState(input: {
       return {
         kind: "recoveryUnavailable",
         hostName: input.hostName,
-        message: "Update Paseo to recover this workspace.",
+        message: "Update Paseo to unarchive this workspace.",
       };
     case "inspectionFailed":
       return {

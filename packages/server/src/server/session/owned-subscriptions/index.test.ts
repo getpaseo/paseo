@@ -206,3 +206,84 @@ test("owned send completion retains source proofs and reports physical failures 
   );
   await delivery.close();
 });
+
+test("releaseDisallowed stops disallowed watches and blocks further emits without outbound filtering", async () => {
+  const sent: string[] = [];
+  const source = {};
+  const delivery = new SessionDelivery((_socket, message) => {
+    sent.push(message.type);
+  });
+  delivery.attach(source, true);
+  let allowed = true;
+  let stopped = 0;
+
+  let owner!: ReturnType<SessionDelivery["begin"]>;
+  await delivery.request(
+    source,
+    {
+      type: "fs.file.subscribe.request",
+      requestId: "req-1",
+      subscriptionId: "sub-1",
+      cwd: "/repo/a",
+      path: "hello.txt",
+    },
+    async () => {
+      owner = delivery.begin(
+        "files",
+        undefined,
+        () => {
+          stopped += 1;
+        },
+        "file:sub-1",
+        { allow: () => allowed },
+      );
+      owner.emit({
+        type: "fs.file.update",
+        payload: {
+          subscriptionId: owner.responseId,
+          version: {
+            status: "ready",
+            cwd: "/repo/a",
+            path: "hello.txt",
+            modifiedAt: "2026-01-01T00:00:00.000Z",
+            size: 1,
+            revision: "r1",
+            content: "hi",
+            contentEncoding: "utf8",
+            truncated: false,
+            binary: false,
+            language: null,
+          },
+        },
+      });
+    },
+  );
+  expect(sent).toEqual(["fs.file.update"]);
+
+  allowed = false;
+  await delivery.releaseDisallowed({ family: "files" });
+  expect(stopped).toBe(1);
+  expect(owner.signal.aborted).toBe(true);
+
+  owner.emit({
+    type: "fs.file.update",
+    payload: {
+      subscriptionId: owner.responseId,
+      version: {
+        status: "ready",
+        cwd: "/repo/a",
+        path: "hello.txt",
+        modifiedAt: "2026-01-01T00:00:01.000Z",
+        size: 2,
+        revision: "r2",
+        content: "no",
+        contentEncoding: "utf8",
+        truncated: false,
+        binary: false,
+        language: null,
+      },
+    },
+  });
+  expect(sent).toEqual(["fs.file.update"]);
+  await delivery.close();
+});

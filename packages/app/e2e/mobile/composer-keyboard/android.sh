@@ -215,6 +215,45 @@ clear_input
 ad keyboard dismiss || true
 ad wait 'label="Message, @files, /commands"' 10000
 
+# Hold Fabric at the old bounds while Android edits the text. A settled
+# screenshot alone misses both premature scrolling and vertical recentering.
+capture_pending_edit() {
+  local key="$1" output="$2"
+  : >"${output}.log"
+  node "${STALL_HERMES}" "${METRO_PORT}" 4000 "${APP_ID}" >"${output}.log" &
+  local stall_pid="$!"
+  until grep -q '^sent$' "${output}.log" 2>/dev/null; do
+    kill -0 "${stall_pid}" || return 1
+    sleep 0.05
+  done
+  sleep 0.25
+  adb shell input keyevent "${key}"
+  sleep 0.25
+  capture_screen "${output}"
+  wait "${stall_pid}"
+}
+
+assert_intrinsic_resize() {
+  local top height
+  local prefix="${ARTIFACTS_DIR}/resize"
+  adb shell input text ALPHAALPHA
+  adb shell input keyevent ENTER
+  sleep 0.5
+  # Use the actual line bounds Android sends to Gboard. Its accessibility
+  # snapshot can omit the focused editor while the keyboard is visible.
+  read -r top height < <(adb shell dumpsys input_method | node "${ASSERT}" first-line "${APP_ID}")
+  capture_screen "${prefix}-two.png"
+  capture_pending_edit ENTER "${prefix}-grow.png"
+  node "${ASSERT}" same-region "${prefix}-two.png" "${prefix}-grow.png" \
+    "${top}" "${height}" "First line disappeared before composer growth"
+  sleep 0.5
+  capture_pending_edit DEL "${prefix}-shrink.png"
+  sleep 0.5
+  capture_screen "${prefix}-back.png"
+  node "${ASSERT}" same-region "${prefix}-back.png" "${prefix}-shrink.png" \
+    "${top}" "${height}" "First line jumped while shrinking the composer"
+}
+
 # Chat-only invariants, then the long-draft checks on New workspace.
 run_chat_baseline() {
   snapshot_json "${ARTIFACTS_DIR}/baseline.json"
@@ -236,6 +275,8 @@ run_chat_baseline() {
   adb shell am start -n "${APP_ID}/.MainActivity" >/dev/null
   sleep 1
   open_gboard "${input_x}" "${input_y}"
+  clear_focused_input_with_adb
+  assert_intrinsic_resize
   clear_focused_input_with_adb
   keyboard_shift="$(read_keyboard_shift)"
   adb shell input keyevent 76

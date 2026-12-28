@@ -16,6 +16,7 @@ import { ScrollableCodeSurface, SurfaceCard } from "@/components/ui/scrollable-c
 import { useToast } from "@/contexts/toast-context";
 import {
   formatAppDiagnosticHeader,
+  formatDiagnosticError,
   formatDiagnosticSection,
   formatHostRuntimeSection,
   formatServerInfoSection,
@@ -186,6 +187,7 @@ export function AppDiagnosticSheet({
       visible={visible}
       onClose={onClose}
       snapPoints={SNAP_POINTS}
+      desktopHeight="auto"
       scrollable={false}
       testID="app-diagnostic-sheet"
     >
@@ -268,15 +270,11 @@ async function collectHostDiagnosticSections(
   } catch (error) {
     sections.push(
       formatDiagnosticSection(`Host diagnostics: ${host.label}`, [
-        { label: "Error", value: toMessage(error) },
+        { label: "Error", value: formatDiagnosticError(error) },
       ]),
     );
     return { sections, status: "failed" };
   }
-}
-
-function toMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function formatProgressStatus(status: ProgressStatus): string {

@@ -3,7 +3,13 @@ import { expandUserPath } from "../../classify.js";
 import { createInterface } from "node:readline/promises";
 import { reviewPluginUpdates, type UpdateOutcome } from "./update.js";
 import { Command } from "commander";
-import type { PluginListItem, PluginLogEntry } from "@getpaseo/protocol/messages";
+import {
+  PluginIdSchema,
+  type PluginListItem,
+  type PluginLogEntry,
+} from "@getpaseo/protocol/messages";
+import { readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { readPersistedConfig, savePersistedConfig } from "@getpaseo/server/configuration";
 import {
   formatPluginSourceReference,
   parsePluginSourceReference,
@@ -17,6 +23,7 @@ import {
   withPluginLogsClient,
   withPluginUpdateClient,
   withPluginManagementClient,
+  withPluginRequiredClient,
   withPluginSourceClient,
 } from "./shared.js";
 
@@ -29,6 +36,8 @@ interface PluginOptions extends CommandOptions {
   version?: string;
   check?: boolean;
   yes?: boolean;
+  serverOnly?: boolean;
+  offline?: boolean;
 }
 
 const pluginSchema: OutputSchema<PluginListItem> = {
@@ -37,6 +46,7 @@ const pluginSchema: OutputSchema<PluginListItem> = {
     { header: "PLUGIN", field: "id", width: 20 },
     { header: "STATUS", field: "status", width: 10 },
     { header: "ENABLED", field: (plugin) => (plugin.enabled ? "yes" : "no"), width: 8 },
+    { header: "REQUIRED", field: (plugin) => (plugin.required ? "yes" : "no"), width: 9 },
     {
       header: "SOURCE",
       field: (plugin) =>
@@ -50,6 +60,23 @@ const pluginSchema: OutputSchema<PluginListItem> = {
     },
     { header: "DIRECTORY", field: "path", width: 40 },
     { header: "ERROR", field: (plugin) => plugin.error ?? "", width: 40 },
+  ],
+};
+
+interface OfflinePluginItem {
+  id: string;
+  enabled: boolean;
+  required?: boolean;
+  path: string;
+}
+
+const offlinePluginSchema: OutputSchema<OfflinePluginItem> = {
+  idField: "id",
+  columns: [
+    { header: "PLUGIN", field: "id", width: 20 },
+    { header: "ENABLED", field: (plugin) => (plugin.enabled ? "yes" : "no"), width: 8 },
+    { header: "REQUIRED", field: (plugin) => (plugin.required ? "yes" : "no"), width: 9 },
+    { header: "DIRECTORY", field: "path", width: 40 },
   ],
 };
 
@@ -91,7 +118,10 @@ export async function runPluginInitCommand(
 ): Promise<SingleResult<PluginScaffold>> {
   return {
     type: "single",
-    data: await scaffoldPluginDirectory(directory, options.id),
+    data: await scaffoldPluginDirectory(directory, {
+      id: options.id,
+      serverOnly: options.serverOnly,
+    }),
     schema: scaffoldSchema,
   };
 }
@@ -193,6 +223,66 @@ async function act(
   return { type: "single", data, schema: pluginSchema };
 }
 
+export async function runPluginSetRequiredCommand(
+  pluginId: string,
+  required: boolean,
+  options: PluginOptions,
+): Promise<SingleResult<PluginListItem> | SingleResult<OfflinePluginItem>> {
+  if (options.offline) {
+    if (options.daemonTarget.kind !== "instance") {
+      throw new Error("Offline plugin configuration requires a local daemon (--home), not --host");
+    }
+    const home = options.daemonTarget.home;
+    const instance = await readDaemonInstance(home);
+    if (instance) {
+      throw new Error("Daemon is running; omit --offline to update the running daemon.");
+    }
+    PluginIdSchema.parse(pluginId);
+    const persisted = readPersistedConfig(home);
+    const source = persisted.plugins?.[pluginId];
+    if (!source) {
+      throw new Error(`Plugin is not configured: ${pluginId}`);
+    }
+    const { required: _ignored, ...rest } = source;
+    const nextSource = required ? { ...rest, required: true } : rest;
+    savePersistedConfig(home, {
+      ...persisted,
+      plugins: {
+        ...persisted.plugins,
+        [pluginId]: nextSource,
+      },
+    });
+    return {
+      type: "single",
+      data: {
+        id: pluginId,
+        path: nextSource.path,
+        enabled: nextSource.enabled !== false,
+        required,
+      },
+      schema: offlinePluginSchema,
+    };
+  }
+  try {
+    const data = await withPluginRequiredClient(options.daemonTarget, (client) =>
+      client.setPluginRequired(pluginId, required),
+    );
+    return { type: "single", data, schema: pluginSchema };
+  } catch (error) {
+    if (options.daemonTarget.kind === "instance") {
+      const instance = await readDaemonInstance(options.daemonTarget.home).catch(() => null);
+      if (!instance) {
+        const subcommand = required ? "require" : "unrequire";
+        throw new Error(
+          `Daemon is not running. Pass --offline to edit config.json directly: paseo plugin ${subcommand} ${pluginId} --offline`,
+          { cause: error },
+        );
+      }
+    }
+    throw error;
+  }
+}
+
 async function remove(
   pluginId: string,
   options: PluginOptions,
@@ -214,7 +304,11 @@ export function createPluginCommand(): Command {
       .command("init")
       .description("Create a typecheckable local plugin")
       .argument("<directory>")
-      .option("--id <id>", "Manifest plugin ID (defaults to the directory name)"),
+      .option("--id <id>", "Manifest plugin ID (defaults to the directory name)")
+      .option(
+        "--server-only",
+        "Create a server-only plugin without client UI files or React dependencies",
+      ),
   ).action(withOutput(runPluginInitCommand));
   addJsonAndDaemonHostOptions(
     plugin.command("ls").description("List configured plugins").argument("[id]"),
@@ -260,6 +354,30 @@ export function createPluginCommand(): Command {
       ),
     );
   }
+  addJsonAndDaemonHostOptions(
+    plugin
+      .command("require")
+      .description("Mark a plugin as required for the daemon to start and stay running")
+      .argument("<id>")
+      .option("--offline", "Edit local config.json directly when the daemon is stopped"),
+  ).action(
+    withOutput<PluginListItem | OfflinePluginItem, [string]>(
+      (id: string, options: PluginOptions, _command: Command) =>
+        runPluginSetRequiredCommand(id, true, options),
+    ),
+  );
+  addJsonAndDaemonHostOptions(
+    plugin
+      .command("unrequire")
+      .description("Clear the required flag from a plugin")
+      .argument("<id>")
+      .option("--offline", "Edit local config.json directly when the daemon is stopped"),
+  ).action(
+    withOutput<PluginListItem | OfflinePluginItem, [string]>(
+      (id: string, options: PluginOptions, _command: Command) =>
+        runPluginSetRequiredCommand(id, false, options),
+    ),
+  );
   addJsonAndDaemonHostOptions(
     plugin.command("remove").description("Remove plugin configuration").argument("<id>"),
   ).action(withOutput(remove));

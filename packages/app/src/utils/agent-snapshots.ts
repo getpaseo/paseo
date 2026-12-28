@@ -27,13 +27,20 @@ function normalizeTurn(
   lastUserMessageAt: Date | null,
 ): TurnLiveness {
   const activeTurn = normalizeActiveTurn(snapshot, lastUserMessageAt);
-  return activeTurn
-    ? { phase: "open", ...activeTurn, cancellationRequestId: null }
-    : TURN_LIVENESS_IDLE;
+  if (activeTurn) {
+    return { phase: "open", ...activeTurn, cancellationRequestId: null };
+  }
+  if (snapshot.nextTurnPending) {
+    return { phase: "pending_next", cancellationRequestId: null };
+  }
+  return TURN_LIVENESS_IDLE;
 }
 
-function projectActiveTurn(agent: Agent): Pick<AgentSnapshotPayload, "activeTurn"> {
+function projectActiveTurn(
+  agent: Agent,
+): Pick<AgentSnapshotPayload, "activeTurn" | "nextTurnPending"> {
   if (agent.turn.phase === "idle") return { activeTurn: null };
+  if (agent.turn.phase === "pending_next") return { activeTurn: null, nextTurnPending: true };
   if (agent.turn.turnId === null) return {};
   return {
     activeTurn: {

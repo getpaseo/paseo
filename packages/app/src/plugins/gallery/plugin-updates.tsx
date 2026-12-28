@@ -15,10 +15,10 @@ import {
   type PluginRevision,
 } from "@getpaseo/protocol/plugin-registry";
 import { SettingsCard } from "@/components/settings";
+import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { ExternalLink } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { settingsStyles } from "@/styles/settings";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { formatPluginDate } from "./listing";
 
@@ -42,15 +42,7 @@ function reviewPrSuffix(url: string): string {
   return match ? ` #${match[1]}` : "";
 }
 
-function RevisionRow({
-  revision,
-  current,
-  first,
-}: {
-  revision: PluginRevision;
-  current: boolean;
-  first: boolean;
-}) {
+function RevisionRow({ revision, current }: { revision: PluginRevision; current: boolean }) {
   const { t } = useTranslation();
   const href = pluginSafeHttpsUrl(revision.url);
   const reviewHref = pluginSafeHttpsUrl(revision.reviewUrl);
@@ -105,18 +97,14 @@ function RevisionRow({
       <PressHighlight
         accessibilityRole="link"
         onPress={open}
-        style={[settingsStyles.row, styles.row, !first && settingsStyles.rowBorder]}
+        style={styles.row}
         highlightStyle={styles.pressed}
       >
         {content}
       </PressHighlight>
     );
   }
-  return (
-    <View style={[settingsStyles.row, styles.row, !first && settingsStyles.rowBorder]}>
-      {content}
-    </View>
-  );
+  return <View style={styles.row}>{content}</View>;
 }
 
 export function PluginUpdatesTab({
@@ -139,11 +127,10 @@ export function PluginUpdatesTab({
             key={`${revision.kind}-${revision.label}-${revision.publishedAt}`}
             revision={revision}
             current={index === 0}
-            first={index === 0}
           />
         ))}
         {footerHref ? (
-          <View style={[styles.footer, settingsStyles.rowBorder]}>
+          <View style={styles.footer}>
             <ExternalLink
               href={footerHref}
               label={
@@ -161,7 +148,10 @@ export function PluginUpdatesTab({
 
 const styles = StyleSheet.create((theme) => ({
   container: { gap: theme.spacing[4] },
-  row: { justifyContent: "space-between", gap: theme.spacing[3] },
+  row: {
+    ...createCardRowGeometry(theme),
+    gap: theme.spacing[3],
+  },
   pressed: { backgroundColor: theme.colors.surface2 },
   left: { flex: 1, minWidth: 0, gap: theme.spacing[1] },
   topLine: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },

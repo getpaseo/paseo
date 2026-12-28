@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { Agent as IpcAgent } from "undici";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -19,6 +20,7 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
 import { exportPublicKey, generateKeyPair, openDaemonSecureChannel } from "@getpaseo/relay/e2ee";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
+import { createIsolatedTestDaemonEnv } from "../../server/src/test-utils/isolated-daemon-env.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptDir, "..");
@@ -1064,20 +1066,23 @@ async function verifyRoutedHostBrowsing({ page, targetServer, targetUrl }) {
   };
 }
 
-async function createMcpClient({ daemonPort, password, callerAgentId }) {
-  const url = new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`);
+async function createMcpClient({ daemonPort, password, paseoHome, callerAgentId }) {
+  const url = new URL(`http://127.0.0.1:${daemonPort}/_internal/mcp/agents`);
   if (callerAgentId) {
     url.searchParams.set("callerAgentId", callerAgentId);
   }
-  const transport = new StreamableHTTPClientTransport(
-    url,
-    password ? { requestInit: { headers: { Authorization: `Bearer ${password}` } } } : undefined,
-  );
+  let requestInit;
+  if (password) requestInit = { headers: { Authorization: `Bearer ${password}` } };
+  else if (paseoHome) {
+    const pidLock = JSON.parse(fs.readFileSync(path.join(paseoHome, "paseo.pid"), "utf8"));
+    requestInit = { dispatcher: new IpcAgent({ socketPath: pidLock.ownerEndpoint }) };
+  }
+  const transport = new StreamableHTTPClientTransport(url, { requestInit });
   return await experimental_createMCPClient({ transport });
 }
 
-async function createMcpCallerAgent({ daemonPort, password, workspaceId }) {
-  const client = await createMcpClient({ daemonPort, password });
+async function createMcpCallerAgent({ daemonPort, password, paseoHome, workspaceId }) {
+  const client = await createMcpClient({ daemonPort, password, paseoHome });
   try {
     const response = await client.callTool({
       name: "create_agent",
@@ -1116,6 +1121,7 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   localDaemonPort,
   localDaemonPassword,
   remoteDaemonPort,
+  remoteHome,
   sharedWorkspaceId,
   targetUrl,
   runtimeDir,
@@ -1130,6 +1136,7 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   });
   const remoteAgentId = await createMcpCallerAgent({
     daemonPort: remoteDaemonPort,
+    paseoHome: remoteHome,
     workspaceId: sharedWorkspaceId,
   });
 
@@ -1140,6 +1147,7 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   });
   const remoteClient = await createMcpClient({
     daemonPort: remoteDaemonPort,
+    paseoHome: remoteHome,
     callerAgentId: remoteAgentId,
   });
 
@@ -1354,14 +1362,21 @@ async function main() {
       PASEO_NODE_ENV: "development",
     };
 
+    const supervisorEntry = path.join(rootDir, "packages/server/scripts/supervisor-entrypoint.ts");
+    const daemonEnvFor = (name) => {
+      const home = path.join(runtimeDir, `${name}-home`);
+      fs.mkdirSync(home, { recursive: true });
+      return createIsolatedTestDaemonEnv(baseEnv, home);
+    };
+
     const localDaemon = spawnLogged(
       "local-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
-          ...baseEnv,
+          ...daemonEnvFor("local-daemon"),
           PASEO_HOME: localHome,
           PASEO_LISTEN: `127.0.0.1:${localDaemonPort}`,
           PASEO_SERVER_ID: "e2e-local-host",
@@ -1376,11 +1391,11 @@ async function main() {
     const remoteDaemon = spawnLogged(
       "remote-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
-          ...baseEnv,
+          ...daemonEnvFor("remote-daemon"),
           PASEO_HOME: remoteHome,
           PASEO_LISTEN: `127.0.0.1:${remoteDaemonPort}`,
           PASEO_SERVER_ID: "e2e-remote-host",
@@ -1393,11 +1408,11 @@ async function main() {
     const oldDaemon = spawnLogged(
       "old-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
-          ...baseEnv,
+          ...daemonEnvFor("old-daemon"),
           PASEO_HOME: oldHome,
           PASEO_LISTEN: `127.0.0.1:${oldDaemonPort}`,
           PASEO_SERVER_ID: "e2e-old-host",
@@ -1410,11 +1425,11 @@ async function main() {
     const routedDaemon = spawnLogged(
       "routed-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
-          ...baseEnv,
+          ...daemonEnvFor("routed-daemon"),
           PASEO_HOME: routedHome,
           PASEO_LISTEN: `127.0.0.1:${routedDaemonPort}`,
           PASEO_SERVER_ID: "e2e-routed-host",
@@ -1762,6 +1777,7 @@ async function main() {
       localDaemonPort,
       localDaemonPassword,
       remoteDaemonPort,
+      remoteHome,
       sharedWorkspaceId,
       targetUrl,
       runtimeDir,

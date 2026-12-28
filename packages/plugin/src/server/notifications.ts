@@ -8,7 +8,10 @@ export type PluginNotificationOpenTarget =
 export interface PluginNotificationSendInput {
   title: string;
   body: string;
-  /** Identical keys from the same plugin within 60 s are dropped as deduplicated. */
+  /**
+   * A key already `sent` in the last 60 s is dropped as deduplicated. Keys are compared per agent
+   * when `open` targets an agent, and across the plugin otherwise.
+   */
   key?: string;
   /** Declarative navigation on tap when no client `onNotificationOpen` handler handles it. */
   open?: PluginNotificationOpenTarget;
@@ -18,6 +21,8 @@ export interface PluginNotificationSendInput {
 
 export type PluginNotificationSendResult =
   | { status: "sent"; notificationId: string }
+  /** Nothing was raised or pushed, and `key` stays free for a later send. */
+  | { status: "suppressed"; reason: "focused" }
   | { status: "deduplicated" }
   | { status: "rate_limited" };
 

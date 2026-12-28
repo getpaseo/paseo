@@ -14,6 +14,12 @@ module.exports = {
   ),
   project: { desktop: {} },
   dependencies: {
+    "@paseo/gpui-ghostty-terminal": {
+      root: path.resolve(__dirname, "../../paseo-ghostty-terminal"),
+    },
+    "@paseo/gpui-masked-view": {
+      root: path.resolve(__dirname, "masked-view"),
+    },
     "react-native-enriched-markdown": {
       root: path.resolve(__dirname, "../../react-native-enriched-markdown"),
     },

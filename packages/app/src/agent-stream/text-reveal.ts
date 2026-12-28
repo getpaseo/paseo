@@ -270,6 +270,9 @@ export function visibleRevealedText(
   state: TextRevealState,
   options?: { streaming?: boolean },
 ): string {
+  if (options?.streaming === false) {
+    return state.target;
+  }
   if (state.revealed >= state.target.length) {
     return options?.streaming
       ? withholdPartialClosingFence(trimIncompleteTrailingCluster(state.target))

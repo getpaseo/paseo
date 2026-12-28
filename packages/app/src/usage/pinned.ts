@@ -20,6 +20,7 @@ import {
   type UsagePin,
   type UsagePreferences,
 } from "./preferences";
+import { usageSourceTags } from "./source-tags";
 import { windowTone } from "./tone";
 import type { UsageBalance, UsageReportEntry, UsageTone, UsageWindow } from "./types";
 
@@ -42,9 +43,51 @@ export interface PinnedUsageValue {
 export interface PinnedUsageSource {
   key: string;
   icon: string | null;
+  /** Tells this account from its source's others; null when the source's icon is enough. */
+  tag: string | null;
   /** The displayed values are retained from before a failed refresh. */
   hasError: boolean;
   values: PinnedUsageValue[];
+}
+
+/**
+ * What the sidebar Usage item shows: a placeholder until its host and first report list settle,
+ * then the pinned values, or a plain Usage entry when none has data.
+ */
+export type UsageSidebarItemState =
+  | { kind: "loading" }
+  /** `complete` once the report list has loaded; before that, more sources may still arrive. */
+  | { kind: "summary"; sources: readonly PinnedUsageSource[]; complete: boolean }
+  | { kind: "entry" };
+
+export function resolveUsageSidebarItem(input: {
+  /** No host reports usage yet, and one is still connecting. */
+  hostPending: boolean;
+  /** The host's report list has loaded once, or there is nothing to load. */
+  reportsSettled: boolean;
+  sources: readonly PinnedUsageSource[];
+}): UsageSidebarItemState {
+  if (input.sources.length > 0) {
+    return { kind: "summary", sources: input.sources, complete: input.reportsSettled };
+  }
+  if (input.hostPending || !input.reportsSettled) return { kind: "loading" };
+  return { kind: "entry" };
+}
+
+/** Changes whenever the summary's text could take a different width. */
+export function pinnedUsageMeasureKey(sources: readonly PinnedUsageSource[]): string {
+  return sources
+    .map((source) =>
+      [
+        source.key,
+        source.tag ?? "",
+        source.hasError ? "error" : "",
+        ...source.values.map((value) =>
+          [value.valueText, value.shortLabel, value.compactLabel].join(" "),
+        ),
+      ].join("\u0000"),
+    )
+    .join("\u0001");
 }
 
 /**
@@ -192,7 +235,7 @@ export function resolvePinnedUsage(
   t: TFunction = i18n.t,
 ): PinnedUsageSource[] {
   const pins = effectiveUsagePins(preferences, reports);
-  return usageReportsOn(reports, preferences).flatMap((entry) => {
+  const shown = usageReportsOn(reports, preferences).flatMap((entry) => {
     const snapshot = resolveUsageSnapshot(entry);
     if (!snapshot) return [];
     const { sourceId } = entry;
@@ -205,13 +248,15 @@ export function resolvePinnedUsage(
       .map((balance) => pinnedBalance(entry, balance, t));
     const values = [...windows, ...balances].filter((value) => value !== null);
     if (values.length === 0) return [];
-    return [
-      {
-        key: entry.id,
-        icon: entry.icon ?? null,
-        hasError: entry.report.status === "error",
-        values,
-      },
-    ];
+    return [{ entry, values }];
   });
+  // Only the accounts the sidebar draws can be mistaken for each other.
+  const tags = usageSourceTags(shown.map((source) => source.entry));
+  return shown.map(({ entry, values }) => ({
+    key: entry.id,
+    icon: entry.icon ?? null,
+    tag: tags.get(entry.id) ?? null,
+    hasError: entry.report.status === "error",
+    values,
+  }));
 }

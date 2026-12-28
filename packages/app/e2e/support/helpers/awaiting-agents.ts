@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { getE2EDaemonPort } from "./daemon-port";
+import { getE2EDaemonPort, getE2EMcpRequestInit } from "./daemon-port";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { seedWorkspace, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
@@ -46,7 +46,10 @@ export async function seedLeadAwaitingWorkers(workerCount: number): Promise<Lead
     await lead.client.clearWorkspaceAttention(lead.workspaceId);
     await mcp.connect(
       new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents?callerAgentId=${lead.agentId}`),
+        new URL(
+          `http://127.0.0.1:${getE2EDaemonPort()}/_internal/mcp/agents?callerAgentId=${lead.agentId}`,
+        ),
+        { requestInit: getE2EMcpRequestInit() },
       ),
     );
     const workers: AwaitedWorker[] = [];
@@ -62,7 +65,7 @@ export async function seedLeadAwaitingWorkers(workerCount: number): Promise<Lead
           provider: "mock/e2e-fast-stream",
           settings: { modeId: "load-test" },
           initialPrompt: `Please hold a running shell tool call for ${HOLD_WORKER_MS}ms.`,
-          notifyOnFinish: true,
+          subscribe: true,
         },
       });
       expect(response, `create worker ${index}`).not.toMatchObject({ isError: true });

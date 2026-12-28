@@ -126,6 +126,9 @@ const FindField = forwardRef<
         placeholder={label}
         autoCapitalize="none"
         autoCorrect={false}
+        // Enter steps through matches, so the input keeps focus. GPUI reads
+        // `submitBehavior`; react-native-web reads `blurOnSubmit`.
+        submitBehavior="submit"
         blurOnSubmit={false}
         returnKeyType={returnKeyType}
         style={styles.input}
@@ -333,7 +336,7 @@ const styles = StyleSheet.create((theme) => {
       gap: theme.spacing[1],
       backgroundColor: theme.colors.surface1,
       borderWidth: theme.borderWidth[1],
-      borderColor: theme.colors.border,
+      borderColor: theme.colors.borderAccent,
       borderRadius: theme.borderRadius.lg,
       ...theme.shadow.md,
     },
