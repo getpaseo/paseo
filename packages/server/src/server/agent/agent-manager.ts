@@ -1072,6 +1072,8 @@ interface ManagedAgentBase {
   sessionMetrics?: AgentMetric[];
   latestTurnChanges?: AgentTurnChanges | null;
   pendingTurnBaseline?: TurnTreeSnapshot | null;
+  /** Repository with stale comparison refs. Independent of the next turn's baseline. */
+  pendingTurnComparisonCleanup?: string | null;
   pendingTurnChanges?: { turnId: string; before: TurnTreeSnapshot | null; checkoutRoot: string };
   lastError?: string;
   lastSettledTurnId?: string | null;
@@ -6164,6 +6166,7 @@ export class AgentManager {
       const checkoutRoot =
         before?.checkoutRoot ?? agent.latestTurnChanges?.checkoutRoot ?? agent.cwd;
       if (shouldCapture) {
+        if (agent.latestTurnChanges) agent.pendingTurnComparisonCleanup = checkoutRoot;
         agent.latestTurnChanges = null;
         agent.pendingTurnChanges = {
           turnId: result.turnId,
@@ -6222,16 +6225,22 @@ export class AgentManager {
     for (const record of await registry.listAll()) {
       const baseline = record.pendingTurnBaseline;
       // Older records can have a pending ref without a durable baseline marker.
-      if (!baseline && record.lastStatus !== "running") continue;
+      const cleanup = record.pendingTurnComparisonCleanup;
+      if (!baseline && !cleanup && record.lastStatus !== "running") continue;
       try {
-        const cwd = baseline?.checkoutRoot ?? record.latestTurnChanges?.checkoutRoot ?? record.cwd;
+        const cwd =
+          baseline?.checkoutRoot ?? record.latestTurnChanges?.checkoutRoot ?? cleanup ?? record.cwd;
         // Before runs resume, any pending ref is stale. A crash between persisting a
         // replacement marker and pinning its tree can leave the previous commit in the ref.
         const released = record.latestTurnChanges
           ? await releaseTurnBaseline(cwd, record.id)
           : await releaseTurnComparison(cwd, record.id, true);
-        if (released && baseline)
-          await registry.upsert({ ...record, pendingTurnBaseline: undefined });
+        if (released && (baseline || cleanup))
+          await registry.upsert({
+            ...record,
+            pendingTurnBaseline: undefined,
+            pendingTurnComparisonCleanup: undefined,
+          });
       } catch (error) {
         this.logger.warn({ err: error, agentId: record.id }, "Could not recover turn baseline");
       }
@@ -6239,10 +6248,12 @@ export class AgentManager {
   }
 
   private async clearLatestTurnChanges(agent: ActiveManagedAgent) {
-    if (!agent.latestTurnChanges) return;
-    const cwd = agent.latestTurnChanges.checkoutRoot ?? agent.cwd;
+    if (!agent.latestTurnChanges && !agent.pendingTurnComparisonCleanup) return;
+    const cwd =
+      agent.latestTurnChanges?.checkoutRoot ?? agent.pendingTurnComparisonCleanup ?? agent.cwd;
     agent.latestTurnChanges = null;
-    await this.tryReleaseTurnComparison(cwd, agent.id);
+    agent.pendingTurnComparisonCleanup = cwd;
+    await this.tryReleaseTurnComparison(cwd, agent);
   }
 
   private async captureSettledTurn(
@@ -6259,6 +6270,7 @@ export class AgentManager {
         const comparison = { turnId, before: before.commit, after: after.commit, checkoutRoot };
         await retainTurnComparison(checkoutRoot, agent.id, comparison);
         agent.pendingTurnBaseline = null;
+        agent.pendingTurnComparisonCleanup = null;
         agent.latestTurnChanges = comparison;
       }
     } catch (error) {
@@ -6266,16 +6278,16 @@ export class AgentManager {
     }
     if (!agent.latestTurnChanges) {
       if (before) await this.tryReleaseTurnBaseline(agent, before);
-      await this.tryReleaseTurnComparison(checkoutRoot, agent.id);
+      await this.tryReleaseTurnComparison(checkoutRoot, agent);
     }
     return before ? "core" : undefined;
   }
 
-  private async tryReleaseTurnComparison(cwd: string, agentId: string) {
+  private async tryReleaseTurnComparison(cwd: string, agent: ManagedAgent) {
     try {
-      await releaseTurnComparison(cwd, agentId);
+      if (await releaseTurnComparison(cwd, agent.id)) agent.pendingTurnComparisonCleanup = null;
     } catch (error) {
-      this.logger.warn({ err: error, agentId }, "Could not release turn comparison");
+      this.logger.warn({ err: error, agentId: agent.id }, "Could not release turn comparison");
     }
   }
 
@@ -8516,7 +8528,7 @@ export class AgentManager {
       // Finish cleanup before a reopened agent can retain a new baseline.
       const cleanup = (async () => {
         if (before) await this.tryReleaseTurnBaseline(agent, before);
-        await this.tryReleaseTurnComparison(checkoutRoot, agent.id);
+        await this.tryReleaseTurnComparison(checkoutRoot, agent);
       })();
       this.trackBackgroundTask(cleanup);
       await cleanup;

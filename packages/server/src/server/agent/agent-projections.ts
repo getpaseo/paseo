@@ -165,6 +165,7 @@ export function toStoredAgentRecord(
     ...projectPersistedSessionTruth(agent),
     persistence,
     latestTurnChanges: agent.latestTurnChanges ?? undefined,
+    pendingTurnComparisonCleanup: agent.pendingTurnComparisonCleanup ?? undefined,
     pendingTurnBaseline: baseline
       ? { checkoutRoot: baseline.checkoutRoot, commit: baseline.commit }
       : undefined,

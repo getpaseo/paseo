@@ -135,6 +135,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   lastCommands: z.array(STORED_AGENT_SLASH_COMMAND_SCHEMA).nullable().optional().catch(undefined),
   persistence: PERSISTENCE_HANDLE_SCHEMA,
   latestTurnChanges: AgentTurnChangesSchema.optional(),
+  pendingTurnComparisonCleanup: z.string().min(1).optional(),
   pendingTurnBaseline: z
     .object({ checkoutRoot: z.string().min(1), commit: AgentTurnChangesSchema.shape.before })
     .optional(),
@@ -273,6 +274,20 @@ function preserveSameProviderSessionTruth(
   }
 }
 
+// Dormant agents can be persisted without hydrating the pending Git cleanup state.
+function preserveTurnCleanup(
+  record: StoredAgentRecord,
+  agent: ManagedAgent,
+  existing: StoredAgentRecord | null | undefined,
+): void {
+  if (agent.pendingTurnComparisonCleanup === undefined && !record.latestTurnChanges) {
+    record.pendingTurnComparisonCleanup = existing?.pendingTurnComparisonCleanup;
+  }
+  if (agent.pendingTurnBaseline === undefined) {
+    record.pendingTurnBaseline = existing?.pendingTurnBaseline;
+  }
+}
+
 function mergeStoredAgentSnapshot(
   agent: ManagedAgent,
   existing: StoredAgentRecord | null | undefined,
@@ -288,9 +303,7 @@ function mergeStoredAgentSnapshot(
   },
 ): StoredAgentRecord {
   const record = toStoredAgentRecord(agent, resolveSnapshotFields(agent, existing, overrides));
-  if (agent.pendingTurnBaseline === undefined) {
-    record.pendingTurnBaseline = existing?.pendingTurnBaseline;
-  }
+  preserveTurnCleanup(record, agent, existing);
   preserveSameProviderSessionTruth(record, existing);
   if (existing && existing.archivedAt !== undefined) {
     record.archivedAt = existing.archivedAt;
