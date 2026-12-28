@@ -103,6 +103,7 @@ export class TestOpenCodeClient {
     appAgentsOptions: [] as unknown[],
     commandList: [] as unknown[],
     eventSubscribe: [] as unknown[],
+    configGet: [] as unknown[],
     experimentalSessionList: [] as unknown[],
     globalEvent: [] as unknown[],
     mcpAdd: [] as unknown[],
@@ -128,6 +129,7 @@ export class TestOpenCodeClient {
   };
 
   appAgentsResponse: OpenCodeResponse = { data: [] };
+  configGetResponse: OpenCodeResponse = { data: {} };
   appAgentsImplementation:
     | ((parameters: unknown, options: unknown) => Promise<OpenCodeResponse>)
     | null = null;
@@ -154,6 +156,7 @@ export class TestOpenCodeClient {
     | ((parameters: unknown, options: unknown) => Promise<OpenCodeResponse>)
     | null = null;
   questionReplyResponse: OpenCodeResponse = {};
+  questionReplyImplementation: ((parameters: unknown) => Promise<OpenCodeResponse>) | null = null;
   sessionAbortResponse: OpenCodeResponse = {};
   sessionAbortImplementation: ((parameters: unknown) => Promise<OpenCodeResponse>) | null = null;
   sessionCommandError: unknown = null;
@@ -185,6 +188,7 @@ export class TestOpenCodeClient {
   sessionSummarizeEvents: unknown[] = [idleEvent()];
   sessionSummarizeResponse: OpenCodeResponse = { data: {} };
   sessionUpdateResponse: OpenCodeResponse = {};
+  appendSessionPermissions = false;
   private readonly queuedEventStream = createQueuedEventStream();
   private eventObserver: ((event: unknown) => void) | null = null;
 
@@ -212,6 +216,12 @@ export class TestOpenCodeClient {
             return await this.appAgentsImplementation(parameters, options);
           }
           return this.appAgentsResponse;
+        },
+      },
+      config: {
+        get: async (parameters: unknown) => {
+          this.calls.configGet.push(parameters);
+          return this.configGetResponse;
         },
       },
       command: {
@@ -290,7 +300,9 @@ export class TestOpenCodeClient {
         },
         reply: async (parameters: unknown) => {
           this.calls.questionReply.push(parameters);
-          return this.questionReplyResponse;
+          return this.questionReplyImplementation
+            ? await this.questionReplyImplementation(parameters)
+            : this.questionReplyResponse;
         },
       },
       session: {
@@ -363,6 +375,16 @@ export class TestOpenCodeClient {
         },
         update: async (parameters: unknown) => {
           this.calls.sessionUpdate.push(parameters);
+          if (this.appendSessionPermissions && !this.sessionUpdateResponse.error) {
+            const added = (parameters as { permission?: unknown[] })?.permission;
+            const data = this.sessionGetResponse.data as { permission?: unknown[] } | undefined;
+            if (Array.isArray(added) && data) {
+              data.permission = [
+                ...(Array.isArray(data.permission) ? data.permission : []),
+                ...added,
+              ];
+            }
+          }
           return this.sessionUpdateResponse;
         },
       },

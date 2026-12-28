@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildDraftStoreKey } from "./draft-keys";
+import {
+  buildDraftStoreKey,
+  buildNewWorkspaceDraftKey,
+  buildNewWorkspaceTerminalDraftKey,
+  isLegacyNewWorkspaceDraftKey,
+} from "./draft-keys";
 
 describe("buildDraftStoreKey", () => {
   it("isolates agent drafts by server and agent ids", () => {
@@ -29,5 +34,14 @@ describe("buildDraftStoreKey", () => {
     });
 
     expect(key).toBe("draft:server-a:draft-123");
+  });
+});
+
+describe("buildNewWorkspaceTerminalDraftKey", () => {
+  it.each([undefined, "draft-123"])("names a draft of its own for draft id %s", (draftId) => {
+    const key = buildNewWorkspaceTerminalDraftKey(draftId);
+    expect(key).not.toBe(buildNewWorkspaceDraftKey(draftId));
+    // The store's migration folds legacy keys into the chat draft.
+    expect(isLegacyNewWorkspaceDraftKey(key)).toBe(false);
   });
 });

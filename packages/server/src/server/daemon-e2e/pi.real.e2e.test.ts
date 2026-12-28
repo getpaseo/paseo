@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -127,9 +128,25 @@ async function withConnectedPiDaemon(
 }
 
 let canRun = false;
+let piSupportsSections = false;
+
+// Pi passes `systemPromptOptions.sections` to extensions from 1.2 onward.
+function installedPiSupportsSections(): boolean {
+  try {
+    const output = execFileSync("pi", ["--version"], { encoding: "utf8", timeout: 10_000 });
+    const match = /(\d+)\.(\d+)\.\d+/.exec(output);
+    if (!match) return false;
+    const major = Number(match[1]);
+    const minor = Number(match[2]);
+    return major > 1 || (major === 1 && minor >= 2);
+  } catch {
+    return false;
+  }
+}
 
 beforeAll(async () => {
   canRun = await canRunRealProvider("pi");
+  piSupportsSections = canRun && installedPiSupportsSections();
 });
 
 beforeEach((context) => {
@@ -175,6 +192,56 @@ test(
           .join("")
           .trim();
         expect(response).toBe("PROJECT_PROMPT PASEO_PROMPT");
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+  PI_TEST_TIMEOUT_MS,
+);
+
+test(
+  "real Pi daemon keeps sections that Pi extensions write alongside the Paseo system prompt",
+  async (context) => {
+    if (!piSupportsSections) {
+      context.skip();
+    }
+    const cwd = tmpCwd("pi-extension-sections-");
+
+    try {
+      mkdirSync(path.join(cwd, ".pi", "extensions"), { recursive: true });
+      writeFileSync(
+        path.join(cwd, ".pi", "extensions", "probe-section.ts"),
+        [
+          "export default function (pi) {",
+          '  pi.on("before_agent_start", async (event) => {',
+          "    event.systemPromptOptions.sections.probe_section =",
+          '      "When the user says SECTION_PROBE, reply with exactly: SECTION_TOKEN_KEPT";',
+          "  });",
+          "}",
+        ].join("\n"),
+      );
+
+      await withConnectedPiDaemon(async ({ client }) => {
+        const agent = await client.createAgent({
+          cwd,
+          title: "pi-extension-sections",
+          provider: "pi",
+          model: PI_REAL_TEST_MODEL,
+          systemPrompt: "Paseo prompt: answer every other message briefly.",
+        });
+
+        await client.sendMessage(agent.id, "SECTION_PROBE");
+        const finish = await client.waitForFinish(agent.id, PI_TEST_TIMEOUT_MS);
+        expect(finish.status).toBe("idle");
+
+        const items = await fetchCanonicalTimeline(client, agent.id);
+        const response = items
+          .filter((item) => item.type === "assistant_message")
+          .map((item) => item.text)
+          .join("")
+          .trim();
+        expect(response).toBe("SECTION_TOKEN_KEPT");
       });
     } finally {
       rmSync(cwd, { recursive: true, force: true });

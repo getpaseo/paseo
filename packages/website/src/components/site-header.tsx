@@ -2,6 +2,7 @@ import { useHydrated, useLocation } from "@tanstack/react-router";
 import { Menu } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { DISCORD_URL } from "~/community";
 import { DiscordIcon, GitHubIcon } from "~/components/brand-icons";
 import { ghostControlClass, MenuRowContent, menuRowClass } from "~/components/controls";
 import { SlideOverDrawer } from "~/components/drawer";
@@ -14,6 +15,7 @@ import { useStars } from "~/routes/__root";
 import "~/styles.css";
 
 const NAV_ITEMS = [
+  { path: "/hub", key: "nav.hub" as const },
   ...(PLUGINS_LINKED ? [{ path: "/plugins", key: "nav.plugins" as const }] : []),
   { path: "/blog", key: "nav.blog" as const },
   { path: "/docs", key: "nav.docs" as const },
@@ -22,7 +24,6 @@ const NAV_ITEMS = [
   { path: "/sponsor", key: "nav.sponsor" as const },
 ] as const;
 
-const DISCORD_URL = "https://discord.gg/jz8T2uahpH";
 const GITHUB_URL = "https://github.com/getpaseo/paseo";
 
 function isNavPathActive(currentPath: string, itemPath: string): boolean {
@@ -82,7 +83,8 @@ export function SiteHeader() {
         <PaseoLockup className="h-[22px] w-auto" />
       </a>
 
-      <nav aria-label={t("nav.primaryLabel")} className="hidden items-center gap-1 lg:flex">
+      {/* Below xl the links close up, so the row still fits centered between the two sides. */}
+      <nav aria-label={t("nav.primaryLabel")} className="hidden items-center lg:flex xl:gap-1">
         {NAV_ITEMS.map((item) => {
           const active = isNavPathActive(currentPath, item.path);
           return (
@@ -90,7 +92,7 @@ export function SiteHeader() {
               key={item.path}
               href={localize(item.path)}
               aria-current={active ? "page" : undefined}
-              className={`rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              className={`rounded-md px-2 py-1.5 text-sm whitespace-nowrap transition-colors xl:px-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 active
                   ? "bg-surface-hover font-medium text-foreground"
                   : "text-muted-foreground hover:bg-surface-hover hover:text-foreground"

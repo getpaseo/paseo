@@ -8,8 +8,10 @@ import pino from "pino";
 import { PluginAgentClientRegistry } from "../plugin-provider.js";
 import { AgentTimeline } from "../timeline/index.js";
 import { AgentManager } from "../agent-manager.js";
-import { AgentStorage } from "../agent-storage.js";
+import { openDaemonDatabase } from "../../database/index.js";
+import { AgentStorage, agentStorageSchema } from "../agent-storage.js";
 import { buildProviderRegistry } from "../provider-registry.js";
+import { readAllTimelineRows } from "./read-timeline.js";
 
 if (!global.gc) throw new Error("Run with --expose-gc");
 const logger = pino({ level: "silent" });
@@ -68,10 +70,16 @@ const registrations: ProviderRegistration[] = Array.from({ length: 3 }, (_, inde
 }));
 plugins.replace(registrations);
 const timeline = new AgentTimeline();
+const database = openDaemonDatabase({
+  path: ":memory:",
+  modules: [agentStorageSchema],
+  logger,
+});
+const storage = new AgentStorage(root, logger, { database });
 const manager = new AgentManager({
   clients: plugins.clients(),
   providerDefinitions: buildProviderRegistry(logger, { pluginProviders: plugins.definitions() }),
-  registry: new AgentStorage(root, logger),
+  registry: storage,
   timeline,
   logger,
 });
@@ -143,7 +151,9 @@ global.gc();
 const retained = process.memoryUsage().heapUsed - before;
 assert(retained < 24 * 1024 * 1024, `Retained heap exceeded 24 MiB: ${retained} bytes`);
 for (let index = 0; index < sessions.length; index++) {
-  const items = (await timeline.readRows({ agentId: agents[index]!.id })).map((row) => row.item);
+  const items = (await readAllTimelineRows(timeline, { agentId: agents[index]!.id })).map(
+    (row) => row.item,
+  );
   assert.equal(items.length, steps * 2);
   for (let step = 0; step < steps; step++) {
     const item = items[step * 2]!;
@@ -165,7 +175,10 @@ for (let index = 0; index < sessions.length; index++) {
     false,
   );
   // An archived chat reads its history and provider children without its provider.
-  assert.equal((await timeline.readRows({ agentId: agents[index]!.id })).length, steps * 2);
+  assert.equal(
+    (await readAllTimelineRows(timeline, { agentId: agents[index]!.id })).length,
+    steps * 2,
+  );
   assert.equal((await timeline.listChildren(agents[index]!.id)).length, 1);
 }
 global.gc();
@@ -183,6 +196,7 @@ for (const agent of agents) {
 }
 await plugins.shutdown();
 await manager.flushForShutdown();
+database.close();
 await rm(root, { recursive: true, force: true });
 global.gc();
 const closed = process.memoryUsage().heapUsed - before;

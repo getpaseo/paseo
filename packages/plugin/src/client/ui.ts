@@ -19,7 +19,7 @@ import type {
   TextProps,
 } from "react-native";
 import type { PluginIconProps } from "../icons.js";
-import type { ProjectRef } from "../refs.js";
+import type { ProjectRef, WorkspaceRef } from "../refs.js";
 import type { PluginIcon, PluginProviderIconProps } from "./contracts.js";
 
 export interface ModalProps {
@@ -196,6 +196,30 @@ export interface SidebarRowProps {
 }
 /** A sidebar navigation row. Render it from a sidebar item's `Component`. */
 export declare const SidebarRow: ComponentType<SidebarRowProps>;
+export type SidebarFooterIconBadgeTone = "default" | "accent" | "warning" | "danger";
+
+export interface SidebarFooterIconBadge {
+  text: string;
+  tone?: SidebarFooterIconBadgeTone;
+  /** Spoken label appended to the button accessibility label. Defaults to `text`. */
+  accessibilityLabel?: string;
+}
+
+export interface SidebarFooterIconProps {
+  /** A Lucide icon name, inline SVG, or a component. */
+  icon: PluginIcon;
+  /** Tooltip, accessibility label, and overflow menu label. Defaults to the registered title. */
+  label?: string;
+  active?: boolean;
+  badge?: SidebarFooterIconBadge;
+  onPress(): void;
+}
+/**
+ * Action control for an `addSidebarFooterIcon` contribution.
+ * Renders as an icon button inline in the bottom strip and as a menu row
+ * when moved into the overflow menu or compact phone More sheet.
+ */
+export declare const SidebarFooterIcon: ComponentType<SidebarFooterIconProps>;
 /** A line between groups of rows. Render it from a sidebar item's `Component`. */
 export declare const SidebarSeparator: ComponentType;
 
@@ -320,6 +344,12 @@ export declare const HtmlFrame: ForwardRefExoticComponent<
 
 export interface MarkdownProps {
   children: string;
+  /**
+   * The workspace the Markdown belongs to: its ref, or its ID on this plugin's host. Relative file
+   * links, images and forge references such as `#12` resolve against it. Omit it to use the
+   * workspace around the component, if there is one.
+   */
+  workspace?: WorkspaceRef | string;
 }
 
 /** Renders Markdown using Paseo’s theme, selection, and link behavior. */

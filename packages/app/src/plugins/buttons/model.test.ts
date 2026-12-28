@@ -6,9 +6,11 @@ import type { PluginButton } from "@getpaseo/plugin/client";
 import type { InstalledPlugin } from "../types";
 import { PluginButtonStore, buttonMatches } from "./model";
 import { buttonPageId } from "./validation";
+import { emptyPluginContributions } from "../empty-contributions";
 
 function installation(): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     lifetime: new AbortController(),
     locale: "en",
     i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
@@ -22,27 +24,6 @@ function installation(): InstalledPlugin {
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-    chatFooterItems: [],
   };
 }
 
@@ -83,10 +64,10 @@ describe("plugin buttons", () => {
     expect(buttonMatches(buttons.getSnapshot()[1], "host-a", "workspace", "other-agent")).toBe(
       false,
     );
-    buttons.setOpen(first.key, true);
+    buttons.setOpen(first.key, "control", true);
     header.update({ visible: false, label: "3 reviews" });
     expect(buttonMatches(buttons.getSnapshot()[0], "host-a", "workspace", null)).toBe(false);
-    expect(buttons.getSnapshot()[0].open).toBe(false);
+    expect(buttons.getSnapshot()[0].openIn).toBeNull();
     header.update({ visible: true });
     expect(buttons.getSnapshot().map((entry) => entry.key)).toEqual([first.key, first.key + 1]);
     expect(buttons.getSnapshot()[0].button.label).toBe("3 reviews");
@@ -232,12 +213,12 @@ it("updates translated tooltips and nested menu labels without closing open cont
     },
   });
   const original = buttons.getSnapshot()[0];
-  buttons.setOpen(original.key, true);
+  buttons.setOpen(original.key, "control", true);
   locale = "zh-CN";
   for (const listener of listeners) listener();
   const translated = buttons.getSnapshot()[0];
   expect(translated.key).toBe(original.key);
-  expect(translated.open).toBe(true);
+  expect(translated.openIn).toBe("control");
   expect(translated.button.title).toBe("笔记");
   expect(translated.button.behavior).toMatchObject({
     kind: "menu",
@@ -285,34 +266,34 @@ it("keeps an open popover open when update keeps the same popover Content refere
     },
   });
   const key = buttons.getSnapshot()[0].key;
-  buttons.setOpen(key, true);
-  expect(buttons.getSnapshot()[0].open).toBe(true);
+  buttons.setOpen(key, "pill", true);
+  expect(buttons.getSnapshot()[0].openIn).toBe("pill");
 
   registration.update({
     label: "2 decisions",
     behavior: { kind: "popover", Content: FirstPopover },
   });
-  expect(buttons.getSnapshot()[0].open).toBe(true);
+  expect(buttons.getSnapshot()[0].openIn).toBe("pill");
   expect(buttons.getSnapshot()[0].button.label).toBe("2 decisions");
 
   registration.update({
     behavior: { kind: "popover", Content: SecondPopover },
   });
-  expect(buttons.getSnapshot()[0].open).toBe(false);
+  expect(buttons.getSnapshot()[0].openIn).toBeNull();
 
-  buttons.setOpen(key, true);
+  buttons.setOpen(key, "pill", true);
   registration.update({ disabled: true, behavior: { kind: "popover", Content: SecondPopover } });
-  expect(buttons.getSnapshot()[0].open).toBe(false);
+  expect(buttons.getSnapshot()[0].openIn).toBeNull();
 
   registration.update({ disabled: false });
-  buttons.setOpen(key, true);
+  buttons.setOpen(key, "pill", true);
   registration.update({ visible: false, behavior: { kind: "popover", Content: SecondPopover } });
-  expect(buttons.getSnapshot()[0].open).toBe(false);
+  expect(buttons.getSnapshot()[0].openIn).toBeNull();
 
   registration.update({ visible: true });
-  buttons.setOpen(key, true);
+  buttons.setOpen(key, "pill", true);
   registration.update({ behavior: { kind: "action", onPress() {} } });
-  expect(buttons.getSnapshot()[0].open).toBe(false);
+  expect(buttons.getSnapshot()[0].openIn).toBeNull();
 
   registration.remove();
   plugin.i18n.dispose();
@@ -500,4 +481,26 @@ it("warns and skips buttons or menu entries with unknown behavior/item kinds whi
   } finally {
     vi.restoreAllMocks();
   }
+});
+
+it("opens only the control that was pressed when one button renders in two places", () => {
+  const plugin = installation();
+  const buttons = store();
+  buttons.addComposerPill(plugin, {
+    id: "status",
+    workspaceId: "workspace",
+    agentId: "agent",
+    button: { title: "Status", icon: "Scan", behavior: { kind: "popover", Content: () => null } },
+  });
+  const { key } = buttons.getSnapshot()[0];
+
+  buttons.setOpen(key, "visible-pill", true);
+  expect(buttons.getSnapshot()[0].openIn).toBe("visible-pill");
+
+  // The hidden copy closing, as a dismissed or unmounting surface does, leaves the open one alone.
+  buttons.setOpen(key, "hidden-pill", false);
+  expect(buttons.getSnapshot()[0].openIn).toBe("visible-pill");
+
+  buttons.setOpen(key, "visible-pill", false);
+  expect(buttons.getSnapshot()[0].openIn).toBeNull();
 });

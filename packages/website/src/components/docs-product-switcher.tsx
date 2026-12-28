@@ -1,4 +1,4 @@
-import { Braces, ChevronsUpDown, Layers, Puzzle } from "lucide-react";
+import { ChevronsUpDown, Layers } from "lucide-react";
 import type { ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { Menu, MenuLink } from "~/components/menu";
@@ -6,12 +6,10 @@ import { PaseoHubMark } from "~/components/paseo-brand";
 import { type DocsProductId, getDocsProducts } from "~/docs";
 import { useLocale, useLocalizePath } from "~/i18n";
 
-// Core has a neutral icon so the Paseo logo appears once on the page.
+// Paseo (core) has a neutral icon so the Paseo logo appears once on the page.
 const PRODUCT_ICONS: Record<DocsProductId, ComponentType<{ className?: string }>> = {
   core: Layers,
   hub: PaseoHubMark,
-  plugins: Puzzle,
-  sdk: Braces,
 };
 
 function ProductTile({ id, large }: { id: DocsProductId; large?: boolean }) {

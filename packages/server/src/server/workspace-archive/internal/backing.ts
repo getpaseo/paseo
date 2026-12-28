@@ -25,6 +25,7 @@ import {
   setPaseoWorktreeUntrustedSource,
 } from "../../../utils/worktree-metadata.js";
 import { commandRunHook } from "../../command-run-hook.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 import type { ActiveWorkspaceRef, ArchiveDependencies } from "../../workspace-archive-service.js";
 import {
   WorkspaceAutomationBlockedError,
@@ -41,6 +42,7 @@ export interface WorkspaceBackingPrepareDisposalOptions {
   checkoutWorkspaceIds: readonly string[];
   requestId: string;
   checkpoint: () => void;
+  caller?: DaemonCaller;
 }
 
 export type WorkspaceBackingPrepareDisposalResult =
@@ -50,6 +52,7 @@ export type WorkspaceBackingPrepareDisposalResult =
 export interface WorkspaceBackingDisposeOptions {
   force: boolean;
   signal: AbortSignal;
+  caller?: DaemonCaller;
 }
 
 export interface WorkspaceBacking {
@@ -237,6 +240,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
       | "paseoWorktreesBaseRoot"
       | "worktreeManagers"
       | "workspaceGitService"
+      | "projectConfigStore"
       | "github"
       | "sessionLogger"
       | "assertWorkspaceAutomationAllowed"
@@ -271,11 +275,13 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
         await runWorktreeTeardownCommands({
           worktreePath: this.path,
           teardownCwd: teardownTarget.cwd,
+          projectConfigStore: this.dependencies.projectConfigStore,
           repoRootPath: this.descriptor.mainRepoRoot ?? undefined,
           prepareCommand: commandRunHook(this.dependencies.lifecycle, {
             workspaceId: teardownTarget.workspaceId,
             cwd: teardownTarget.cwd,
             purpose: "teardown",
+            caller: options.caller,
           }),
         });
       }
@@ -313,6 +319,8 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
         removeReason: "archive",
         force: options.force,
         untrusted: this.untrustedBacking,
+        caller: options.caller,
+        projectConfigStore: this.dependencies.projectConfigStore,
       });
       this.dependencies.workspaceGitService.invalidateWorktrees();
       if (this.descriptor.mainRepoRoot) {
@@ -345,6 +353,7 @@ export function createBackingFromDescriptor(
     | "paseoWorktreesBaseRoot"
     | "worktreeManagers"
     | "workspaceGitService"
+    | "projectConfigStore"
     | "github"
     | "sessionLogger"
     | "assertWorkspaceAutomationAllowed"

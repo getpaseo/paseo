@@ -16,7 +16,6 @@ export interface ClosedWorkspaceTabEntry {
   afterTabId?: string;
   closeKind: "tab" | "archive" | "layout-only";
   agentSnapshot?: Agent;
-  archivePromise?: Promise<void>;
   batchId?: string;
 }
 

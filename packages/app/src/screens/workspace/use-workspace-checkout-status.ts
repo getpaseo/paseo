@@ -1,10 +1,12 @@
-import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { checkoutStatusQueryKey } from "@/git/query-keys";
-import { fetchCheckoutStatus } from "@/git/checkout-status-cache";
-import { canCreateWorkspaceTerminal } from "@/screens/workspace/terminals/state";
+import { useHostQuery } from "@/data/host-query";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import {
+  buildWorkspaceCheckoutStatusQuerySpec,
+  createWorkspaceCheckoutStatusFocusTracker,
+  isWorkspaceCheckoutStatusLoading,
+} from "@/screens/workspace/workspace-checkout-status-query";
 
 interface UseWorkspaceCheckoutStatusInput {
   client: ReturnType<typeof useHostRuntimeClient>;
@@ -13,44 +15,66 @@ interface UseWorkspaceCheckoutStatusInput {
   normalizedServerId: string;
   normalizedWorkspaceId: string;
   workspaceDirectory: string | null;
+  /** A refresh of a status the app already holds is read once this resolves. */
+  beforeRefresh?: () => Promise<void>;
 }
 
 export function useWorkspaceCheckoutStatus(input: UseWorkspaceCheckoutStatusInput) {
   const { t } = useTranslation();
-  const isCheckoutQueryEnabled = useMemo(
+  const disconnectedMessage = t("workspace.terminal.hostDisconnected");
+  const querySpec = useMemo(
     () =>
-      canCreateWorkspaceTerminal({
-        isRouteFocused: input.isRouteFocused,
+      buildWorkspaceCheckoutStatusQuerySpec({
         client: input.client,
         isConnected: input.isConnected,
+        isRouteFocused: input.isRouteFocused,
+        normalizedServerId: input.normalizedServerId,
+        normalizedWorkspaceId: input.normalizedWorkspaceId,
         workspaceDirectory: input.workspaceDirectory,
+        disconnectedMessage,
       }),
-    [input.client, input.isConnected, input.isRouteFocused, input.workspaceDirectory],
-  );
-  const checkoutQuery = useQuery({
-    queryKey: checkoutStatusQueryKey(
+    [
+      disconnectedMessage,
+      input.client,
+      input.isConnected,
+      input.isRouteFocused,
       input.normalizedServerId,
-      input.workspaceDirectory ?? `missing-workspace-directory:${input.normalizedWorkspaceId}`,
-    ),
-    enabled: isCheckoutQueryEnabled,
-    queryFn: async () => {
-      if (!input.client || !input.workspaceDirectory) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
+      input.normalizedWorkspaceId,
+      input.workspaceDirectory,
+    ],
+  );
+  const { activeQueryIdentity, ...hostQuery } = querySpec;
+  const checkoutQuery = useHostQuery({
+    ...hostQuery,
+    // The header's title waits on the first status, so only a refresh can wait.
+    read: async (hostClient, context) => {
+      if (context.client.getQueryData(context.queryKey) !== undefined) {
+        await input.beforeRefresh?.();
       }
-      return await fetchCheckoutStatus({
-        client: input.client,
-        serverId: input.normalizedServerId,
-        cwd: input.workspaceDirectory,
-      });
+      if (typeof hostQuery.read !== "function") {
+        throw new Error(disconnectedMessage);
+      }
+      return await hostQuery.read(hostClient, context);
     },
-    staleTime: Infinity,
-    refetchOnMount: true,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
   });
+  const [focusTracker] = useState(() =>
+    createWorkspaceCheckoutStatusFocusTracker(activeQueryIdentity),
+  );
+  const { refetch } = checkoutQuery;
+  useEffect(() => {
+    if (focusTracker.shouldRefetchOnFocusTransition(activeQueryIdentity)) {
+      void refetch({ cancelRefetch: false });
+    }
+  }, [focusTracker, activeQueryIdentity, refetch]);
+
   const isCheckoutStatusLoading = useMemo(
-    () => isCheckoutQueryEnabled && checkoutQuery.data === undefined && !checkoutQuery.isError,
-    [checkoutQuery.data, checkoutQuery.isError, isCheckoutQueryEnabled],
+    () =>
+      isWorkspaceCheckoutStatusLoading({
+        enabled: querySpec.enabled,
+        data: checkoutQuery.data,
+        isError: checkoutQuery.isError,
+      }),
+    [checkoutQuery.data, checkoutQuery.isError, querySpec.enabled],
   );
 
   return { checkoutQuery, isCheckoutStatusLoading };

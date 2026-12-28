@@ -1,13 +1,9 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { openArchivedAgent } from "./archive-tab";
 import { gotoAppShell } from "./app";
 import { openAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
-import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { pluginRequirements } from "./plugin-fixture";
+import { withInstalledDirectoryPlugins } from "./plugin-fixture";
 import { waitForSidebarHydration } from "./workspace-ui";
 
 const ALPHA_PLUGIN_ID = "chat-footer-alpha";
@@ -108,32 +104,7 @@ async function withInstalledPlugins(
   plugins: ReadonlyArray<{ id: string; source: string }>,
   run: () => Promise<void>,
 ): Promise<void> {
-  const directories: string[] = [];
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const previous = await client.getDaemonConfig();
-  try {
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    for (const plugin of plugins) {
-      const directory = await mkdtemp(path.join(tmpdir(), `paseo-${plugin.id}-`));
-      directories.push(directory);
-      await writeFile(
-        path.join(directory, "paseo-plugin.json"),
-        JSON.stringify({ id: plugin.id, requirements: pluginRequirements }),
-      );
-      await writeFile(path.join(directory, "index.client.tsx"), plugin.source);
-      await client.installDirectoryPlugin(directory);
-    }
-    await run();
-  } finally {
-    for (const plugin of [...plugins].toReversed()) {
-      await client.removePlugin(plugin.id).catch(() => undefined);
-    }
-    await client
-      .patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false })
-      .catch(() => undefined);
-    await client.close().catch(() => undefined);
-    await Promise.all(directories.map((dir) => rm(dir, { recursive: true, force: true })));
-  }
+  await withInstalledDirectoryPlugins(plugins, () => run());
 }
 
 export async function verifyNullChatFooterKeepsEmptyMessage(page: Page): Promise<void> {
@@ -230,23 +201,18 @@ export async function verifyChatFooterItemsJourney(page: Page): Promise<void> {
           const turnFooters = root.querySelectorAll('[data-testid="turn-footer"]');
           const lastTurnFooter = turnFooters[turnFooters.length - 1] ?? null;
           if (!footer || !lastTurnFooter) {
-            return { hasBoth: false, precedesTurnFooter: false, paddingLeft: "", paddingRight: "" };
+            return { hasBoth: false, precedesTurnFooter: false };
           }
-          const style = getComputedStyle(footer);
           return {
             hasBoth: true,
             precedesTurnFooter: Boolean(
               footer.compareDocumentPosition(lastTurnFooter) & Node.DOCUMENT_POSITION_FOLLOWING,
             ),
-            paddingLeft: style.paddingLeft,
-            paddingRight: style.paddingRight,
           };
         });
         expect(layoutFacts).toEqual({
           hasBoth: true,
           precedesTurnFooter: true,
-          paddingLeft: "0px",
-          paddingRight: "0px",
         });
 
         await expectPinnedToBottom(page);

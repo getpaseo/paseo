@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
-import { parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 import {
   navigateToLastWorkspace,
   navigateToWorkspace,
-  parseActiveWorkspaceSelection,
   type NavigateToLastWorkspaceDeps,
   type NavigateToWorkspaceDeps,
 } from "./navigation";
@@ -19,7 +17,6 @@ interface RecordedTab {
 
 function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
   const navigations: string[] = [];
-  const remembered: ActiveWorkspaceSelection[] = [];
   const openedTabs: RecordedTab[] = [];
   const deferredTabs: unknown[] = [];
   const revealed: Array<string | null> = [];
@@ -30,6 +27,7 @@ function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
     revealWorkspace: () => {
       revealed.push(null);
     },
+    openFirstVisitTabs: () => {},
     deferOpenTab: (input) => {
       deferredTabs.push(input);
       return null;
@@ -40,11 +38,10 @@ function createFakeDeps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
       openedTabs.push({ workspaceKey, target, pin });
       return target.kind === "agent" ? target.agentId : null;
     },
-    rememberLastWorkspace: (selection) => remembered.push(selection),
     navigateToRoute: (route) => navigations.push(route),
     ...overrides,
   };
-  return { deps, navigations, remembered, openedTabs, deferredTabs, revealed };
+  return { deps, navigations, openedTabs, deferredTabs, revealed };
 }
 
 function createLastSelectionDeps(
@@ -53,20 +50,16 @@ function createLastSelectionDeps(
 ): {
   deps: NavigateToLastWorkspaceDeps;
   navigations: string[];
-  remembered: ActiveWorkspaceSelection[];
+  rememberSelection: (selection: ActiveWorkspaceSelection) => void;
 } {
   let lastSelection = initial;
-  const base = createFakeDeps({
-    rememberLastWorkspace: (selection) => {
-      lastSelection = selection;
-      base.remembered.push(selection);
-    },
-    ...overrides,
-  });
+  const base = createFakeDeps(overrides);
   return {
     deps: { ...base.deps, getLastWorkspaceSelection: () => lastSelection },
     navigations: base.navigations,
-    remembered: base.remembered,
+    rememberSelection: (selection) => {
+      lastSelection = selection;
+    },
   };
 }
 
@@ -126,13 +119,12 @@ describe("workspace navigation", () => {
     expect(navigateToLastWorkspace(deps)).toBe(false);
   });
 
-  it("navigates to a workspace route and remembers the selection", () => {
-    const { deps, navigations, remembered } = createFakeDeps();
+  it("navigates to a workspace route without persisting pre-commit", () => {
+    const { deps, navigations } = createFakeDeps();
 
     navigateToWorkspace({ serverId: "server-1", workspaceId: "workspace-a" }, deps);
 
     expect(navigations).toEqual(["/h/server-1/workspace/workspace-a"]);
-    expect(remembered).toEqual([{ serverId: "server-1", workspaceId: "workspace-a" }]);
   });
 
   it("reveals the workspace without choosing a different tab", () => {
@@ -147,6 +139,48 @@ describe("workspace navigation", () => {
     navigateToWorkspace({ serverId: "server-1", workspaceId: "workspace-a" }, deps);
 
     expect(openedTabs).toEqual([]);
+  });
+
+  describe("first visit tabs", () => {
+    const workspace = { id: "workspace-a" } as WorkspaceDescriptor;
+    const input = { serverId: "server-1", workspaceId: workspace.id };
+
+    /** What each navigation did to the workspace's tabs and the route, in order. */
+    function recordSteps(overrides: Partial<NavigateToWorkspaceDeps> = {}) {
+      const steps: string[] = [];
+      const { deps } = createFakeDeps({
+        getSessionWorkspaces: () => new Map([[workspace.id, workspace]]),
+        openFirstVisitTabs: (ref) => steps.push(`open ${ref.key}`),
+        revealWorkspace: () => steps.push("reveal"),
+        navigateToRoute: () => steps.push("route"),
+        ...overrides,
+      });
+      return { deps, steps };
+    }
+
+    it("opens before the route mounts the workspace's screen", () => {
+      const { deps, steps } = recordSteps();
+      navigateToWorkspace(input, deps);
+      expect(steps).toEqual(["reveal", "open server-1:workspace-a", "route"]);
+    });
+
+    it("leaves them to the screen while saved tabs are still loading", () => {
+      const { deps, steps } = recordSteps({ isWorkspaceLayoutHydrated: () => false });
+      navigateToWorkspace(input, deps);
+      expect(steps).toEqual(["reveal", "route"]);
+    });
+
+    it("leaves them to the screen for a workspace the host has not listed", () => {
+      const { deps, steps } = recordSteps({ getSessionWorkspaces: () => new Map() });
+      navigateToWorkspace(input, deps);
+      expect(steps).toEqual(["reveal", "route"]);
+    });
+
+    it("opens only the tab a navigation asks for", () => {
+      const { deps, steps } = recordSteps();
+      navigateToWorkspace({ ...input, target: { kind: "agent", agentId: "root" } }, deps);
+      expect(steps).toEqual(["route"]);
+    });
   });
 
   it("opens an explicitly requested tab", () => {
@@ -236,68 +270,10 @@ describe("workspace navigation", () => {
     expect(deferredTabs).toHaveLength(1);
   });
 
-  it("reads the active workspace from the current route", () => {
-    const selection = parseActiveWorkspaceSelection({
-      pathname: "/h/server-1/workspace/workspace-a",
-      params: {},
-    });
+  it("navigates to the last workspace once a selection has been remembered", () => {
+    const { deps, navigations, rememberSelection } = createLastSelectionDeps(null);
 
-    expect(selection).toEqual({ serverId: "server-1", workspaceId: "workspace-a" });
-  });
-
-  it("falls back to workspace route params during cold route mount", () => {
-    const selection = parseActiveWorkspaceSelection({
-      pathname: "/",
-      params: {
-        serverId: "server-1",
-        workspaceId: "b64_L3RtcC9wYXNlby1taXNzaW5nLXdvcmtzcGFjZQ",
-      },
-    });
-
-    expect(selection).toEqual({
-      serverId: "server-1",
-      workspaceId: "/tmp/paseo-missing-workspace",
-    });
-  });
-
-  // Desktop cold-starts at "/" (packages/desktop/src/main.ts) and restores the
-  // remembered workspace, so a workspace is mounted while the pathname carries
-  // no workspace at all. Anything that identifies the active workspace from the
-  // pathname alone silently gets nothing there — and reports that workspace's
-  // panes as closed.
-  it("resolves a workspace the pathname alone cannot identify", () => {
-    const params = { serverId: "server-1", workspaceId: "workspace-a" };
-
-    expect(parseHostWorkspaceRouteFromPathname("/")).toBeNull();
-    expect(parseActiveWorkspaceSelection({ pathname: "/", params })).toEqual({
-      serverId: "server-1",
-      workspaceId: "workspace-a",
-    });
-  });
-
-  it("ignores stale workspace route params while an app-wide route is active", () => {
-    const selection = parseActiveWorkspaceSelection({
-      pathname: "/settings/general",
-      params: {
-        serverId: "server-1",
-        workspaceId: "workspace-a",
-      },
-    });
-
-    expect(selection).toBeNull();
-  });
-
-  it("navigates to the last workspace once a route observation has been remembered", () => {
-    const { deps, navigations } = createLastSelectionDeps(null);
-
-    const observed = parseActiveWorkspaceSelection({
-      pathname: "/h/server-1/workspace/workspace-a",
-      params: {},
-    });
-    expect(observed).not.toBeNull();
-    if (observed) {
-      deps.rememberLastWorkspace(observed);
-    }
+    rememberSelection({ serverId: "server-1", workspaceId: "workspace-a" });
 
     expect(navigateToLastWorkspace(deps)).toBe(true);
     expect(navigations).toEqual(["/h/server-1/workspace/workspace-a"]);
@@ -311,7 +287,6 @@ describe("workspace navigation", () => {
       beforeNavigate: () => order.push("beforeNavigate"),
       clearSettingsSidebarReturn: () => order.push("clearSettingsSidebarReturn"),
       revealWorkspace: () => order.push("revealWorkspace"),
-      rememberLastWorkspace: () => order.push("rememberLastWorkspace"),
       navigateToRoute: () => order.push("navigateToRoute"),
     };
 
@@ -321,7 +296,6 @@ describe("workspace navigation", () => {
       "beforeNavigate",
       "clearSettingsSidebarReturn",
       "revealWorkspace",
-      "rememberLastWorkspace",
       "navigateToRoute",
     ]);
   });

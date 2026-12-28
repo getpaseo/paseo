@@ -10,6 +10,26 @@ type PluginFeature =
   | "pluginSourceUpdates"
   | "pluginSourceInstallation";
 
+const PLUGIN_REQUIRED_UPDATE_MESSAGE = "Update the host to configure required plugins.";
+
+function assertPluginFeature(
+  client: DaemonClient,
+  feature: PluginFeature,
+  updateMessage: string,
+): void {
+  if (client.getLastServerInfoMessage()?.features?.[feature] !== true) {
+    throw {
+      code: "DAEMON_UPDATE_REQUIRED",
+      message: updateMessage,
+    } satisfies CommandError;
+  }
+}
+
+export function assertPluginRequiredSupport(client: DaemonClient): void {
+  // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09 once daemon floor supports required plugins.
+  assertPluginFeature(client, "pluginRequired", PLUGIN_REQUIRED_UPDATE_MESSAGE);
+}
+
 async function withPluginClient<T>(
   target: DaemonTarget,
   feature: PluginFeature,
@@ -17,14 +37,8 @@ async function withPluginClient<T>(
   run: (client: DaemonClient) => Promise<T>,
 ): Promise<T> {
   const client = await connectToDaemon({ target });
-  if (client.getLastServerInfoMessage()?.features?.[feature] !== true) {
-    await client.close().catch(() => undefined);
-    throw {
-      code: "DAEMON_UPDATE_REQUIRED",
-      message: updateMessage,
-    } satisfies CommandError;
-  }
   try {
+    assertPluginFeature(client, feature, updateMessage);
     return await run(client);
   } finally {
     await client.close().catch(() => undefined);
@@ -49,12 +63,7 @@ export async function withPluginRequiredClient<T>(
   run: (client: DaemonClient) => Promise<T>,
 ): Promise<T> {
   // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09 once daemon floor supports required plugins.
-  return withPluginClient(
-    target,
-    "pluginRequired",
-    "Update the host to configure required plugins.",
-    run,
-  );
+  return withPluginClient(target, "pluginRequired", PLUGIN_REQUIRED_UPDATE_MESSAGE, run);
 }
 
 export async function withPluginLogsClient<T>(
