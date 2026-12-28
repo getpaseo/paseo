@@ -1,4 +1,4 @@
-import { lightHighlightColors, type HighlightStyle } from "@getpaseo/highlight";
+import { lightHighlightColors, type HighlightStyle } from "@getpaseo/highlight/themes";
 import { describe, expect, it } from "vitest";
 import { appearanceStyleBoundaryKey } from "@/components/appearance-style-boundary";
 import { lightTheme } from "./theme";

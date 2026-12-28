@@ -4,7 +4,7 @@ import invariant from "tiny-invariant";
 import { useTranslation } from "react-i18next";
 import { FilePanelLoading } from "@/file-panels/loading";
 import { createLazyPanel } from "@/panels/lazy-panel";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneTarget, usePanelRevision } from "@/panels/pane-context";
 import { definePanel } from "@/panels/panel-registry";
 import { fileTabLabel } from "@/panels/tab-labels";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
@@ -43,7 +43,10 @@ function useFilePanelDescriptor(target: { kind: "file"; path: string }) {
 
 function FilePanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, target, panelRevision } = usePaneContext();
+  const { workspace } = usePaneContext();
+  const target = usePaneTarget();
+  const panelRevision = usePanelRevision();
+  const { serverId, workspaceId } = workspace;
   const workspaceDirectory = useWorkspaceDirectory(serverId, workspaceId);
   invariant(target.kind === "file", "FilePanel requires file target");
   if (!workspaceDirectory) {
@@ -59,7 +62,7 @@ function FilePanel() {
       workspaceId={workspaceId}
       workspaceRoot={workspaceDirectory}
       location={target}
-      navigationRevision={panelRevision ?? 0}
+      navigationRevision={panelRevision}
     />
   );
 }

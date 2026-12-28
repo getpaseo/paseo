@@ -26,11 +26,23 @@ interface PresentQueueContext {
   /** The current title of an agent this app knows about. */
   agentTitle: (agentId: string, serverId?: string) => string | null;
   providerLabel: (provider: string) => string;
+  /** Accepted message ids already committed to the live timeline (only hides `dispatching` rows). */
+  deliveredIds?: ReadonlySet<string>;
 }
 
 export function presentQueue(queue: AgentQueueSnapshot, context: PresentQueueContext): QueueView {
+  let anyDelivered = false;
+  const visibleItems = context.deliveredIds?.size
+    ? queue.items.filter((item) => {
+        if (item.state === "dispatching" && context.deliveredIds!.has(item.id)) {
+          anyDelivered = true;
+          return false;
+        }
+        return true;
+      })
+    : queue.items;
   return {
-    rows: queue.items.map((item) => ({
+    rows: visibleItems.map((item) => ({
       id: item.id,
       ...presentSender(item, context),
       attachmentLabel: item.attachments?.length
@@ -44,7 +56,10 @@ export function presentQueue(queue: AgentQueueSnapshot, context: PresentQueueCon
       canEdit: item.sender.kind === "user",
       disabled: item.state === "dispatching" || queue.busy.has(item.id),
     })),
-    notice: queue.held && queue.items.length > 0 ? context.t("composer.queue.paused") : null,
+    notice:
+      queue.held && visibleItems.length > 0 && !anyDelivered
+        ? context.t("composer.queue.paused")
+        : null,
   };
 }
 

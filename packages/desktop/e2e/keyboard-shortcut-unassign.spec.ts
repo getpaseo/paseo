@@ -10,6 +10,12 @@ import { openSettingsSection } from "../../app/e2e/support/helpers/settings";
 // checks for `window.paseoDesktop` -- so this belongs in the desktop suite even
 // though no `.electron.*` module sits in the surface's import path.
 const SHORTCUTS_ROW = "paseo/shortcuts-dialog.toggle";
+const INTERRUPT_ROW = "paseo/agent.interrupt";
+const JUMP_TO_TAB_ROW = "paseo/workspace.tab.navigate.index";
+
+function shortcutRow(page: Page, action: string) {
+  return page.getByTestId(`shortcut-row-${action}`);
+}
 
 /**
  * The smallest bridge that makes the app believe it is Electron. The built-in
@@ -84,23 +90,23 @@ async function captureShortcut(page: Page, label: string, action: string, keys: 
 }
 
 async function expectInterruptShortcut(page: Page, chord: string) {
-  const row = page.getByText("Interrupt agent", { exact: true }).locator("..");
+  const row = shortcutRow(page, INTERRUPT_ROW);
   await expect(row.getByText(chord, { exact: true })).toBeVisible();
 }
 
 async function finishInterruptCapture(page: Page, action: "Done" | "Cancel") {
-  const row = page.getByText("Interrupt agent", { exact: true }).locator("..");
+  const row = shortcutRow(page, INTERRUPT_ROW);
   await row.getByRole("button", { name: action }).click();
 }
 
 async function eraseLastCapturedCombo(page: Page, firstCombo: string, secondCombo: string) {
-  await captureShortcut(page, "Interrupt agent", "paseo/agent.interrupt", "Alt+K");
+  await captureShortcut(page, "Interrupt agent", INTERRUPT_ROW, "Alt+K");
   await page.keyboard.press("Alt+J");
   await expectInterruptShortcut(page, firstCombo);
   await expectInterruptShortcut(page, secondCombo);
   await page.keyboard.press("Backspace");
   await expectInterruptShortcut(page, firstCombo);
-  const row = page.getByText("Interrupt agent", { exact: true }).locator("..");
+  const row = shortcutRow(page, INTERRUPT_ROW);
   await expect(row.getByText(secondCombo, { exact: true })).toHaveCount(0);
 }
 
@@ -217,12 +223,12 @@ for (const { platform, keys, label, firstCombo, secondCombo } of [
 }
 
 async function rebindTabNumbers(page: Page) {
-  await captureShortcut(page, "Jump to tab", "paseo/workspace.tab.navigate.index", "Control+1");
+  await captureShortcut(page, "Jump to tab", JUMP_TO_TAB_ROW, "Control+1");
   await page.getByRole("button", { name: "Done", exact: true }).click();
 }
 
 async function expectTabNumberRange(page: Page) {
-  const row = page.getByText("Jump to tab", { exact: true }).locator("..");
+  const row = shortcutRow(page, JUMP_TO_TAB_ROW);
   await expect(row.getByText("⌃1-9", { exact: true })).toBeVisible();
 }
 
@@ -264,14 +270,14 @@ test("rebinding Jump to tab preserves the number group after reload", async ({
   await expectTabNumberRange(page);
 });
 
-async function expectNumberRequiredBeforeSaving(page: Page, label: string) {
-  const row = page.getByText(label, { exact: true }).locator("..");
+async function expectNumberRequiredBeforeSaving(page: Page, action: string) {
+  const row = shortcutRow(page, action);
   await expect(row.getByRole("button", { name: "Done", exact: true })).toBeDisabled();
   await expect(row.getByText("End with a number from 1 to 9.", { exact: true })).toBeVisible();
 }
 
-async function completeNumberShortcut(page: Page, label: string) {
-  const row = page.getByText(label, { exact: true }).locator("..");
+async function completeNumberShortcut(page: Page, action: string) {
+  const row = shortcutRow(page, action);
   await page.keyboard.press("Backspace");
   await page.keyboard.press("Control+2");
   await expect(row.getByRole("button", { name: "Done", exact: true })).toBeEnabled();
@@ -281,7 +287,7 @@ async function completeNumberShortcut(page: Page, label: string) {
 }
 
 for (const { label, action } of [
-  { label: "Jump to tab", action: "paseo/workspace.tab.navigate.index" },
+  { label: "Jump to tab", action: JUMP_TO_TAB_ROW },
   { label: "Jump to workspace", action: "paseo/workspace.navigate.index" },
 ]) {
   test(`${label} requires a final number before a recorded shortcut can be saved`, async ({
@@ -289,9 +295,9 @@ for (const { label, action } of [
   }) => {
     await openShortcutsSettings(page);
     await captureShortcut(page, label, action, "Control+K");
-    await expectNumberRequiredBeforeSaving(page, label);
+    await expectNumberRequiredBeforeSaving(page, action);
     await page.keyboard.press("Control+0");
-    await expectNumberRequiredBeforeSaving(page, label);
-    await completeNumberShortcut(page, label);
+    await expectNumberRequiredBeforeSaving(page, action);
+    await completeNumberShortcut(page, action);
   });
 }

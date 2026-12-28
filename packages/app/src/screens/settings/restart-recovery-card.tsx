@@ -4,6 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { Alert } from "@/components/ui/alert";
 import { FormTextInput } from "@/components/ui/form-field";
 import { SettingsInfoTip, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
@@ -67,7 +68,7 @@ export function RestartRecoveryRow({ serverId }: { serverId: string }) {
     [t],
   );
 
-  if (!isConnected || !isSupported || !config) return null;
+  if (!isSupported || !config) return null;
 
   const isEnabled = config.resumeOnStartup === true;
 
@@ -84,7 +85,7 @@ export function RestartRecoveryRow({ serverId }: { serverId: string }) {
           <Button
             variant="outline"
             onPress={handleOpen}
-            disabled={!isEnabled || mutation.isPending}
+            disabled={!isConnected || !isEnabled || mutation.isPending}
             accessibilityLabel={t("settings.host.agents.resumeOnStartup.editAccessibilityLabel")}
             testID="host-page-restart-recovery-edit"
           >
@@ -93,7 +94,7 @@ export function RestartRecoveryRow({ serverId }: { serverId: string }) {
           <Switch
             value={isEnabled}
             onValueChange={handleValueChange}
-            disabled={mutation.isPending}
+            disabled={!isConnected || mutation.isPending}
             accessibilityLabel={t("settings.host.agents.resumeOnStartup.title")}
             testID="host-page-restart-recovery-switch"
           />
@@ -104,6 +105,7 @@ export function RestartRecoveryRow({ serverId }: { serverId: string }) {
         <ResumePromptSheet
           initialPrompt={config.resumePrompt ?? DEFAULT_RESUME_PROMPT}
           isSaving={mutation.isPending}
+          isOffline={!isConnected}
           error={mutation.error?.message ?? null}
           onSave={handleSave}
           onClose={handleClose}
@@ -116,12 +118,14 @@ export function RestartRecoveryRow({ serverId }: { serverId: string }) {
 function ResumePromptSheet({
   initialPrompt,
   isSaving,
+  isOffline,
   error,
   onSave,
   onClose,
 }: {
   initialPrompt: string;
   isSaving: boolean;
+  isOffline: boolean;
   error: string | null;
   onSave: (prompt: string) => void;
   onClose: () => void;
@@ -132,9 +136,12 @@ function ResumePromptSheet({
     () => ({ title: t("settings.host.agents.resumeOnStartup.prompt") }),
     [t],
   );
-  const canSave = draft !== initialPrompt && draft.trim().length > 0 && !isSaving;
+  const canSave = !isOffline && draft !== initialPrompt && draft.trim().length > 0 && !isSaving;
 
-  const handleSave = useCallback(() => onSave(draft), [draft, onSave]);
+  const handleSave = useCallback(() => {
+    if (isOffline) return;
+    onSave(draft);
+  }, [draft, isOffline, onSave]);
 
   return (
     <AdaptiveModalSheet
@@ -153,6 +160,14 @@ function ResumePromptSheet({
         onChangeText={setDraft}
         placeholder={DEFAULT_RESUME_PROMPT}
       />
+      {isOffline ? (
+        <Alert
+          size="sm"
+          variant="warning"
+          title={t("workspace.terminal.hostDisconnected")}
+          testID="host-page-restart-recovery-offline"
+        />
+      ) : null}
       {error ? (
         <Text style={settingsStyles.rowError} testID="host-page-restart-recovery-error">
           {error}

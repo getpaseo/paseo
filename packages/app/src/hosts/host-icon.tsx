@@ -8,18 +8,13 @@ import Terminal from "lucide-react-native/icons/terminal";
 import Waypoints from "lucide-react-native/icons/waypoints";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TailscaleIcon } from "@/components/icons/tailscale-icon";
-import {
-  describeActiveConnection,
-  describeHostConnection,
-  type HostConnectionKind,
-} from "@/hosts/connection-display";
+import { describeDisplayedConnection, type HostConnectionKind } from "@/hosts/connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
-import type { HostProfile } from "@/types/host-connection";
 import { formatLatency } from "@/utils/latency";
 
 export { HostIconGlyph, HostStatusIcon };
@@ -82,51 +77,31 @@ function ConnectionKindGlyph({ kind }: { kind: HostConnectionKind }): ReactEleme
   }
 }
 
-function resolvePreferredConnection(host: HostProfile | undefined) {
-  if (!host || host.connections.length === 0) return null;
-  if (host.preferredConnectionId) {
-    const preferred = host.connections.find(
-      (connection) => connection.id === host.preferredConnectionId,
-    );
-    if (preferred) return preferred;
-  }
-  return host.connections[0] ?? null;
-}
-
 export function HostConnectionLine({ serverId }: { serverId: string }): ReactElement | null {
   const { t } = useTranslation();
   const snapshot = useHostRuntimeSnapshot(serverId);
   const localServerId = useLocalDaemonServerId();
   const hosts = useHosts();
-  const activeConnection = snapshot?.activeConnection ?? null;
   const hostProfile = useMemo(
     () => hosts.find((candidate) => candidate.serverId === serverId),
     [hosts, serverId],
   );
-  const fallbackConnection = useMemo(
-    () => (activeConnection ? null : resolvePreferredConnection(hostProfile)),
-    [activeConnection, hostProfile],
-  );
+  const activeConnection = snapshot?.activeConnection ?? null;
 
-  const described = useMemo(() => {
-    const options = { isLocalHost: serverId === localServerId };
-    if (activeConnection) {
-      return describeActiveConnection(activeConnection, options);
-    }
-    if (fallbackConnection) {
-      return describeHostConnection(fallbackConnection, options);
-    }
-    return null;
-  }, [activeConnection, fallbackConnection, localServerId, serverId]);
+  const described = useMemo(
+    () =>
+      describeDisplayedConnection({
+        host: hostProfile,
+        activeConnection,
+        isLocalHost: serverId === localServerId,
+        hosts,
+      })?.compact ?? null,
+    [activeConnection, hostProfile, hosts, localServerId, serverId],
+  );
 
   if (!described) {
     return null;
   }
-
-  const endpoint =
-    described.kind === "routed" && described.endpoint
-      ? (hosts.find((host) => host.serverId === described.endpoint)?.label ?? described.endpoint)
-      : described.endpoint;
 
   return (
     <View style={styles.connectionRow}>
@@ -136,9 +111,9 @@ export function HostConnectionLine({ serverId }: { serverId: string }): ReactEle
       <Text style={styles.connectionKind} numberOfLines={1}>
         {t(`settings.host.connectionKinds.${described.kind}`)}
       </Text>
-      {endpoint ? (
+      {"endpoint" in described ? (
         <Text style={styles.connectionEndpoint} numberOfLines={1}>
-          {endpoint}
+          {described.endpoint}
         </Text>
       ) : null}
     </View>

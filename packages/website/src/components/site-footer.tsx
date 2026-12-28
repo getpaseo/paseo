@@ -1,15 +1,20 @@
 import { useTranslation } from "react-i18next";
-import { PAGE_INSET_CLASS, PAGE_RAIL_CLASS } from "~/components/page-frame";
+import { PAGE_CONTAINER_CLASS, PAGE_INSET_CLASS, PAGE_RAIL_CLASS } from "~/components/page-frame";
 import { SponsorsSection } from "~/components/sponsorship";
 import { getAlternativePages } from "~/data/alternative-pages";
 import { appStoreUrl, playStoreUrl, webAppUrl } from "~/downloads";
 import { useLocale, useLocalizePath } from "~/i18n";
 import { PLUGINS_LINKED } from "~/plugins/launch";
 
-interface SiteFooterProps {
+export interface SiteFooterProps {
   width?: "default" | "prose" | "wide";
-  /** Pages that show the sponsors in their content turn the footer band off. */
-  sponsors?: boolean;
+  /**
+   * The surface the footer's sponsor links are tagged with. Pages that show the
+   * sponsors in their content turn the band off.
+   */
+  sponsors?: "footer" | "sponsor-page" | false;
+  /** Whether the default width continues the page's rules and rails. */
+  framed?: boolean;
 }
 
 const NON_DEFAULT_WIDTH_CLASSES: Record<
@@ -32,7 +37,11 @@ function ExternalLink({ href, children }: { href: string; children: React.ReactN
   );
 }
 
-export function SiteFooter({ width = "default", sponsors = true }: SiteFooterProps) {
+export function SiteFooter({
+  width = "default",
+  sponsors = "footer",
+  framed = true,
+}: SiteFooterProps) {
   const { t } = useTranslation();
   const locale = useLocale();
   const localize = useLocalizePath();
@@ -66,6 +75,7 @@ export function SiteFooter({ width = "default", sponsors = true }: SiteFooterPro
           {page("/codex", "Codex")}
           {page("/opencode", "OpenCode")}
           {page("/antigravity", "Antigravity")}
+          {page("/mistral-vibe", "Mistral Vibe")}
           {page("/muse-code", "Muse Code")}
           {page("/agents", t("footer.allProviders"))}
         </div>
@@ -102,13 +112,23 @@ export function SiteFooter({ width = "default", sponsors = true }: SiteFooterPro
     </div>
   );
 
+  if (width === "default" && !framed) {
+    return (
+      <footer
+        className={`${PAGE_CONTAINER_CLASS} ${PAGE_INSET_CLASS} pt-24 pb-12 md:pt-30 md:pb-14`}
+      >
+        {columns}
+      </footer>
+    );
+  }
+
   if (width === "default") {
     return (
-      <footer className="border-t border-white/[0.07]">
+      <footer className="border-t border-hairline">
         {sponsors ? (
-          <div className="border-b border-white/[0.07]">
+          <div className="border-b border-hairline">
             <div className={`${PAGE_RAIL_CLASS} ${PAGE_INSET_CLASS}`}>
-              <SponsorsSection placement="footer" />
+              <SponsorsSection surface={sponsors} />
             </div>
           </div>
         ) : null}
@@ -119,8 +139,8 @@ export function SiteFooter({ width = "default", sponsors = true }: SiteFooterPro
 
   return (
     <footer className={`${NON_DEFAULT_WIDTH_CLASSES[width]} mx-auto mt-12 md:mt-16`}>
-      {sponsors ? <SponsorsSection placement="footer" /> : null}
-      <div className="border-t border-white/10 pt-8 pb-4">{columns}</div>
+      {sponsors ? <SponsorsSection surface={sponsors} /> : null}
+      <div className="border-t border-hairline pt-8 pb-4">{columns}</div>
     </footer>
   );
 }

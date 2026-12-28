@@ -70,6 +70,7 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
   let syncFailure: string | null = null;
   let withdrawRefusal: "not_found" | "already_dispatching" | null = null;
   let promoteRefusal: "not_found" | "already_dispatching" | null = null;
+  let promoteDispatchedIds: string[] | null = null;
   let commandGate: Promise<void> | null = null;
   let releaseCommandGate: (() => void) | null = null;
 
@@ -123,21 +124,39 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
         const item = current?.items.find((entry) => entry.id === messageId);
         const reason = promoteRefusal ?? (item ? null : "not_found");
         if (reason === null && current) {
-          queues.set(agentId, {
-            held: false,
-            items: current.items.map((entry) =>
-              entry.id === messageId
-                ? Object.assign({}, entry, { state: "dispatching" as const, held: false })
-                : entry,
-            ),
-          });
-          void backend.notifyChanged({ agentId });
+          if (promoteDispatchedIds !== null) {
+            const removed = new Set(promoteDispatchedIds);
+            queues.set(agentId, {
+              held: promoteDispatchedIds.length === 0 ? current.held : false,
+              items: current.items.filter((entry) => !removed.has(entry.id)),
+            });
+            await backend.notifyChanged({ agentId });
+          } else {
+            queues.set(agentId, {
+              held: false,
+              items: current.items.map((entry) =>
+                entry.id === messageId
+                  ? Object.assign({}, entry, { state: "dispatching" as const, held: false })
+                  : entry,
+              ),
+            });
+            void backend.notifyChanged({ agentId });
+          }
         }
-        return { promoted: reason === null, reason };
+        return {
+          promoted: reason === null,
+          ...(reason === null && promoteDispatchedIds !== null
+            ? { dispatchedIds: promoteDispatchedIds }
+            : {}),
+          reason,
+        };
       }),
     ],
   });
-  const client = await connectDaemonClient(host, undefined);
+  // Longer than any test, so a sync request after a failure is one the test itself caused.
+  const client = await connectDaemonClient(host, undefined, {
+    syncBackoff: { initialMs: 60_000, maxMs: 60_000 },
+  });
   const commandTypes = new Set(["agent.queue.withdraw.request", "agent.queue.promote.request"]);
   const received = () => host.connections.flatMap((connection) => connection.received);
 
@@ -179,6 +198,9 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
     },
     refusePromotions(reason: "not_found" | "already_dispatching") {
       promoteRefusal = reason;
+    },
+    setPromoteDispatchedIds(ids: string[] | null) {
+      promoteDispatchedIds = ids;
     },
     /** Holds command replies until `releaseCommands()` is called, to inspect optimistic UI. */
     holdCommands() {

@@ -6,6 +6,7 @@ import type {
   AgentProvider,
   AgentStreamEvent,
   AgentTimelineItem,
+  McpToolIdentity,
 } from "../../agent-sdk-types.js";
 import type { MeasuredStep } from "../turn-metrics.js";
 import { ompReplayedTurns } from "./metrics.js";
@@ -14,7 +15,6 @@ import { OmpHistoryMapper, type OmpCapturedUserMessageEntry } from "./message-hi
 import type { OmpAgentMessage } from "./rpc-types.js";
 import type { OmpRuntimeSession } from "./runtime.js";
 import { OMP_HISTORY_MAPPER_HOOKS } from "./history-hooks.js";
-import type { OmpBridgedToolIdentity } from "./mcp-bridge.js";
 import { formatOmpSubagentTitle } from "./subagent-title.js";
 import { mapOmpTodoPhases } from "./todo-mapper.js";
 import { OmpTodoPhaseSchema } from "./rpc-types.js";
@@ -84,7 +84,7 @@ interface OmpHistoryStreamInput {
   sessionFile?: string;
   runtimeSession?: OmpRuntimeSession;
   provider: AgentProvider;
-  bridgedTools?: ReadonlyMap<string, OmpBridgedToolIdentity>;
+  bridgedTools?: ReadonlyMap<string, McpToolIdentity>;
   visitedSessionFiles?: Set<string>;
   blobDirectory?: string;
 }

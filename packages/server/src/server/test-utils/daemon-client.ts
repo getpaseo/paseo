@@ -1,3 +1,4 @@
+import { connect } from "node:net";
 import { WebSocket } from "ws";
 import {
   DaemonClient as SharedDaemonClient,
@@ -12,7 +13,7 @@ import {
 export type DaemonClientConfig = Omit<
   SharedDaemonClientConfig,
   "webSocketFactory" | "transportFactory" | "clientId"
-> & { clientId?: string };
+> & { clientId?: string; socketPath?: string };
 export type CreateAgentOptions = CreateAgentRequestOptions;
 export { type SendMessageOptions, type DaemonEvent, type DaemonEventHandler };
 
@@ -23,6 +24,12 @@ function nextTestClientId(): string {
   return `clid_test_client_${testClientCounter}`;
 }
 
+/**
+ * Test WebSocket client for driving an in-process daemon.
+ *
+ * Pass `appVersion >= "0.1.45"` when testing non-legacy providers; the daemon
+ * hides them from older or missing versions (see `session.ts`).
+ */
 export class DaemonClient extends SharedDaemonClient {
   constructor(config: DaemonClientConfig) {
     const clientId = config.clientId ?? nextTestClientId();
@@ -32,6 +39,7 @@ export class DaemonClient extends SharedDaemonClient {
       webSocketFactory: (url, options) =>
         new WebSocket(url, options?.protocols, {
           headers: options?.headers,
+          ...(config.socketPath ? { createConnection: () => connect(config.socketPath!) } : {}),
         }) as unknown as WebSocketLike,
     });
   }

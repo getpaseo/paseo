@@ -23,10 +23,10 @@ import {
 } from "../../../../../server/src/server/test-utils/paseo-daemon.js";
 import { hashDaemonPassword } from "../../../../../server/src/server/auth.js";
 import { loadOrCreateDaemonKeyPair } from "../../../../../server/src/server/daemon-keypair.js";
-import { readLocalCredential } from "../../../../../server/src/server/local-credential.js";
 import { createBrowserProxyManager, type BrowserProxySessionLike } from "./proxy-manager.js";
 import {
   openTunnelWireConnection,
+  resolveTunnelTarget,
   TunnelHandshakeError,
   type TunnelWireConnection,
 } from "./tunnel-transport.js";
@@ -314,22 +314,41 @@ describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => 
     expect(await httpGetThroughWire(wire, port)).toMatch(/hello from B through A$/);
   });
 
-  test("routed: a local origin authenticates with the desktop-managed local credential", async () => {
+  test("routed: a local origin authenticates with the owner socket", async () => {
     const port = await httpTarget("local origin ok");
     const pair = await routedPair({ originPassword: "origin-secret" });
-    const asked: string[] = [];
     const wire = await open(
-      { via: `tcp://127.0.0.1:${pair.a.port}`, serverId: pair.serverId },
+      { via: pair.a.ownerEndpoint!, serverId: pair.serverId },
       await pair.mintTicket(),
-      {
-        localCredential: (listen: string) => {
-          asked.push(listen);
-          return readLocalCredential(pair.a.paseoHome);
-        },
-      },
     );
-    expect(asked).toEqual([`127.0.0.1:${pair.a.port}`]);
     expect(await httpGetThroughWire(wire, port)).toMatch(/local origin ok$/);
+  });
+
+  test("routed: refreshes a rotated Windows owner pipe for a matching origin identity", async () => {
+    const oldPipe = "\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const newPipe = "\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    const refreshed = await resolveTunnelTarget(
+      { via: `pipe://${oldPipe}`, serverId: "srv_dest", originServerId: "srv_origin" },
+      async (target) => (target.serverId === "srv_origin" ? newPipe : target.transportPath),
+    );
+    expect(refreshed).toEqual({
+      via: `pipe://${newPipe}`,
+      serverId: "srv_dest",
+      originServerId: "srv_origin",
+    });
+
+    // Non-pipe origins pass through unchanged without calling the pipe resolver.
+    const unixTarget = {
+      via: "unix:///tmp/paseo.sock",
+      serverId: "srv_dest",
+      originServerId: "srv_origin",
+    };
+    expect(
+      await resolveTunnelTarget(unixTarget, async () => {
+        throw new Error("should not refresh non-pipe target");
+      }),
+    ).toBe(unixTarget);
   });
 
   test("routed: an invalid ticket rejects with tunnel_error and releases the origin session", async () => {

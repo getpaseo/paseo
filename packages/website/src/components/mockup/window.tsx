@@ -1,4 +1,10 @@
-import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "framer-motion";
+import {
+  AnimatePresence,
+  MotionConfig,
+  motion,
+  PresenceContext,
+  useReducedMotion,
+} from "framer-motion";
 import type * as React from "react";
 import { useMemo } from "react";
 import {
@@ -16,6 +22,7 @@ import { ORCHESTRATION } from "./orchestration";
 import { DiffReviewPane, RemoteTerminalPane } from "./panes";
 import {
   createScenePlayer,
+  type Frames,
   type ScenePlayer,
   ScenePlayerContext,
   usePlayerScene,
@@ -27,16 +34,20 @@ import type { ProviderId } from "./providers";
 import { type PanelId, panelWidth, RightPanel } from "./right-panel";
 import type { SceneScript } from "./script";
 import { Sidebar } from "./sidebar";
-import { DEFAULT_MOCKUP_STATE, hasRightPanel, type MockupStateId } from "./states";
+import { DEFAULT_MOCKUP_STATE, type MockupStateId } from "./states";
 import { TabStrip, TitleBar } from "./titlebar";
 
 const WINDOW_STYLE = { width: DESIGN_WIDTH, height: DESIGN_HEIGHT };
 const PANEL_COLLAPSED = { width: 0, opacity: 0 };
 
-/** Which panel is docked on the right. The plugin's panel exists once the plugin is installed. */
-function dockedPanel(state: MockupStateId, pluginIsInstalled: boolean): PanelId {
+/**
+ * Which panel is docked on the right. The plugins scene has none until the plugin is installed, so
+ * the chat has the window to itself and the panel the agent built is the only one that opens.
+ */
+function useDockedPanel(state: MockupStateId): PanelId | null {
+  const installed = useSceneClock("extend", pluginInstalled);
   if (state === "ship") return "ship";
-  if (state === "extend" && pluginIsInstalled) return "plugin";
+  if (state === "extend") return installed ? "plugin" : null;
   return "changes";
 }
 
@@ -51,13 +62,23 @@ const SCRIPTED_SCENES: Partial<
   extend: { script: PLUGIN_BUILD, agent: "codex" },
 };
 
-/** A player for the mockup's scenes. It opens on the default scene. */
-export function createMockupPlayer(): ScenePlayer {
-  return createScenePlayer(DEFAULT_MOCKUP_STATE, {
+/**
+ * A player for the mockup's scenes.
+ *
+ * @param opensOnMessage Starts the opening scene as the user's first message is sent. For a picture
+ * that crops the composer out, where the typing before it would play as an empty chat.
+ */
+export function createMockupPlayer(
+  opening: MockupStateId = DEFAULT_MOCKUP_STATE,
+  { opensOnMessage = false, frames }: { opensOnMessage?: boolean; frames?: Frames } = {},
+): ScenePlayer {
+  const durations = {
     orchestrate: ORCHESTRATION.duration,
     extend: PLUGIN_BUILD.duration,
     review: REVIEW.duration,
-  });
+  };
+  const openAt = opensOnMessage ? SCRIPTED_SCENES[opening]?.script.firstMessageAt : 0;
+  return createScenePlayer(opening, durations, { openAt, frames });
 }
 
 export { usePlayerScene as useMockupScene };
@@ -125,10 +146,10 @@ function PanelCrossfade({ panel }: { panel: PanelId }) {
 }
 
 /** The middle content column: its own header, then the tab strip, then the pane. */
-function CenterColumn({ state }: { state: MockupStateId }) {
+function CenterColumn({ state, panelOpen }: { state: MockupStateId; panelOpen: boolean }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <TitleBar state={state} />
+      <TitleBar state={state} panelOpen={panelOpen} />
       <TabStrip state={state} />
       <div className="relative min-h-0 flex-1">
         <AnimatePresence initial={false}>
@@ -139,7 +160,11 @@ function CenterColumn({ state }: { state: MockupStateId }) {
             exit={FADE_OUT}
             className="absolute inset-0 flex flex-col"
           >
-            <CenterPane state={state} />
+            {/* The scene the page opens with skips its own fade. Without the reset, everything the
+                script adds to that scene later would skip its entrance too. */}
+            <PresenceContext value={null}>
+              <CenterPane state={state} />
+            </PresenceContext>
           </motion.div>
         </AnimatePresence>
       </div>
@@ -148,8 +173,7 @@ function CenterColumn({ state }: { state: MockupStateId }) {
 }
 
 /** The docked right panel. Its width follows the panel it shows, plus one pixel for the divider. */
-function DockedPanel({ state }: { state: MockupStateId }) {
-  const panel = dockedPanel(state, useSceneClock("extend", pluginInstalled));
+function DockedPanel({ panel }: { panel: PanelId }) {
   const open = useMemo(() => ({ width: panelWidth(panel) + 1, opacity: 1 }), [panel]);
   return (
     <motion.div
@@ -164,6 +188,24 @@ function DockedPanel({ state }: { state: MockupStateId }) {
   );
 }
 
+/**
+ * Three full-height columns, each owning its own header. The middle header stops at the divider. It
+ * never spans over the right panel.
+ */
+function Columns({ state }: { state: MockupStateId }) {
+  const panel = useDockedPanel(state);
+  return (
+    <>
+      <Sidebar state={state} />
+      <div className="w-px shrink-0 bg-mock-border" />
+      <CenterColumn state={state} panelOpen={panel !== null} />
+      <AnimatePresence initial={false}>
+        {panel ? <DockedPanel key="right-panel" panel={panel} /> : null}
+      </AnimatePresence>
+    </>
+  );
+}
+
 export function MockupWindow({ player }: { player: ScenePlayer }) {
   const reduceMotion = useReducedMotion();
   const state = usePlayerScene(player);
@@ -175,14 +217,7 @@ export function MockupWindow({ player }: { player: ScenePlayer }) {
           className="relative flex select-none overflow-hidden bg-mock-surface0 text-mock-fg antialiased"
           style={WINDOW_STYLE}
         >
-          {/* Three full-height columns, each owning its own header. The middle
-            header stops at the divider — it never spans over the right panel. */}
-          <Sidebar state={state} />
-          <div className="w-px shrink-0 bg-mock-border" />
-          <CenterColumn state={state} />
-          <AnimatePresence initial={false}>
-            {hasRightPanel(state) ? <DockedPanel key="right-panel" state={state} /> : null}
-          </AnimatePresence>
+          <Columns state={state} />
           {/* The remote scene opens the hosts modal over the whole window, as the app dims
             everything behind a modal. */}
           <AnimatePresence initial={false}>
@@ -192,7 +227,7 @@ export function MockupWindow({ player }: { player: ScenePlayer }) {
                 initial={FADE_OUT}
                 animate={FADE_IN}
                 exit={FADE_OUT}
-                className="absolute inset-0 flex items-center justify-center bg-black/55"
+                className="absolute inset-0 flex items-center justify-center bg-overlay-backdrop"
               >
                 <HostsModal />
               </motion.div>

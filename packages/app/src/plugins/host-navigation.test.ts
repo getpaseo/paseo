@@ -4,7 +4,7 @@ import { createPluginHostNavigation } from "./host-navigation-model";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
 
 describe("plugin host navigation", () => {
-  function setup(electron = true) {
+  function setup(electron = true, onNavigate?: () => void) {
     const destinations: unknown[] = [];
     const browsers: string[] = [];
     const focusedHosts: string[] = [];
@@ -30,6 +30,7 @@ describe("plugin host navigation", () => {
         browsers.push(initialUrl);
         return { browserId: `browser-${browsers.length}` };
       },
+      onNavigate,
     });
     return { navigation, destinations, browsers, workspaces, focusedHosts };
   }
@@ -223,5 +224,33 @@ describe("plugin host navigation", () => {
       "workspaceId",
     );
     expect(browsers).toEqual([]);
+  });
+
+  it("reports each navigation that succeeds, after it happened", () => {
+    const destinationsAtReport: number[] = [];
+    const { navigation, destinations } = setup(true, () =>
+      destinationsAtReport.push(destinations.length),
+    );
+
+    navigation.openAgent({ agentId: "agent-1" });
+    navigation.openWorkspace({ workspaceId: "one" });
+    navigation.openBrowser!({ url: "https://example.com", workspaceId: "one" });
+
+    expect(destinationsAtReport).toEqual([1, 2, 3]);
+  });
+
+  it("reports nothing when navigation rejects the target", () => {
+    let reported = 0;
+    const { navigation } = setup(true, () => {
+      reported += 1;
+    });
+
+    expect(() =>
+      navigation.openBrowser!({ url: "ftp://example.com", workspaceId: "one" }),
+    ).toThrow();
+    expect(() =>
+      navigation.openBrowser!({ url: "https://example.com", workspaceId: "missing" }),
+    ).toThrow();
+    expect(reported).toBe(0);
   });
 });

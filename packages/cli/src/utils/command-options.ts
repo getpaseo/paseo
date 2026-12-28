@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { Command, CommanderError, type Option } from "commander";
 import { selectDaemonTarget } from "./daemon-target.js";
 
 const JSON_OPTION_DESCRIPTION = "Output in JSON format";
@@ -11,6 +11,122 @@ export function addLocalDaemonOptions<T extends Command>(command: T): T {
   localCommands.add(command);
   command.option("--home <path>", "Local daemon home (default: ~/.paseo)");
   return command;
+}
+
+export interface ResolvedLeadingCommand {
+  name: string;
+  restArgv: readonly string[];
+}
+
+export function addGlobalCliOptions<T extends Command>(program: T): T {
+  program
+    .option("-o, --format <format>", "output format: table, json, yaml", "table")
+    .option("--json", "output in JSON format (alias for --format json)")
+    .option("-q, --quiet", "minimal output (IDs only)")
+    .option("--no-headers", "omit table headers")
+    .option("--no-color", "disable colored output");
+  return addDaemonHostOption(program);
+}
+
+let cachedGlobalCliOptions: readonly Option[] | undefined;
+
+export function getGlobalCliOptions(): readonly Option[] {
+  if (!cachedGlobalCliOptions) {
+    cachedGlobalCliOptions = addGlobalCliOptions(new Command()).options;
+  }
+  return cachedGlobalCliOptions;
+}
+
+export interface SubcommandSelectionQuery {
+  argv: readonly string[];
+  parentName: string;
+  options: readonly Option[];
+  subcommandNames: readonly string[];
+  version?: string;
+  enablePositional?: boolean;
+  keepStubHelp?: boolean;
+  allowDoubleDash?: boolean;
+}
+
+const DOUBLE_DASH_SENTINEL = "__PASEO_DOUBLE_DASH__";
+
+function runDrySubcommandParse(
+  argv: readonly string[],
+  query: Omit<SubcommandSelectionQuery, "argv" | "allowDoubleDash">,
+): ResolvedLeadingCommand | null {
+  const silent = { writeOut: () => {}, writeErr: () => {} };
+  let picked: string | null = null;
+  let restArgv: readonly string[] = [];
+
+  const dryParent = new Command(query.parentName)
+    .allowUnknownOption(true)
+    .exitOverride()
+    .configureOutput(silent)
+    .configureHelp({ formatHelp: () => "" });
+
+  if (query.enablePositional) {
+    dryParent.enablePositionalOptions();
+  }
+  if (query.version) {
+    dryParent.version(query.version, "-v, --version");
+  }
+  for (const option of query.options) {
+    if (option.long !== "--version") {
+      dryParent.addOption(option);
+    }
+  }
+
+  for (const name of query.subcommandNames) {
+    const stub = new Command(name)
+      .allowUnknownOption(true)
+      .allowExcessArguments(true)
+      .exitOverride()
+      .configureOutput(silent)
+      .configureHelp({
+        formatHelp: (cmd) => {
+          picked = cmd.name();
+          restArgv = [];
+          return "";
+        },
+      })
+      .argument("[rest...]")
+      .action((args: string[], _opts, cmd: Command) => {
+        picked = cmd.name();
+        restArgv = args.map((token) => (token === DOUBLE_DASH_SENTINEL ? "--" : token));
+      });
+    if (!query.keepStubHelp) {
+      stub.helpOption(false);
+    }
+    if (query.enablePositional) {
+      stub.passThroughOptions();
+    }
+    dryParent.addCommand(stub);
+  }
+
+  try {
+    dryParent.parse(["node", query.parentName, ...argv]);
+  } catch (error) {
+    if (!(error instanceof CommanderError)) {
+      throw error;
+    }
+  }
+
+  return picked ? { name: picked, restArgv } : null;
+}
+
+/**
+ * Use Commander itself on lightweight stubs to resolve which subcommand will be dispatched,
+ * matching Commander's exact option, cluster, `--`, and `help` parsing behavior.
+ */
+export function selectSubcommandWithCommander({
+  argv,
+  allowDoubleDash = false,
+  ...restQuery
+}: SubcommandSelectionQuery): ResolvedLeadingCommand | null {
+  const scanArgv = allowDoubleDash
+    ? argv
+    : argv.map((token) => (token === "--" ? DOUBLE_DASH_SENTINEL : token));
+  return runDrySubcommandParse(scanArgv, restQuery);
 }
 
 export function collectMultiple(value: string, previous: string[]): string[] {

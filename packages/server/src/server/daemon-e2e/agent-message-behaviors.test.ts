@@ -8,7 +8,10 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { OpenCodeBridge } from "../agent/providers/opencode/bridge.js";
 import { OpenCodeV2AgentClient } from "../agent/providers/opencode/v2/agent.js";
 import { V2Harness } from "../agent/providers/opencode/test-utils/v2-harness.js";
-import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import {
+  createTestAgentClients,
+  type TestAgentClientOptions,
+} from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 
@@ -45,7 +48,7 @@ async function createWorkingRecipient(options: { olderClient?: boolean } = {}) {
       }),
     },
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
   });
   const client = new DaemonClient({
@@ -85,11 +88,12 @@ test("an agent's message without a behavior steers a steering turn and can be ov
     const steered = await client.sendAgentMessage(recipient.id, "Adjust approach", {
       sourceAgentId: sender.id,
     });
-    expect(steered).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "steer" });
+    expect(steered).toMatchObject({ disposition: "steered", activeTurnBehavior: "steer" });
+    expect(steered).not.toHaveProperty("deliveryStatus");
     expect(steered.guidance).toBe(
-      "Steering the running turn. The agent reads your message at its next step and keeps working.",
+      "Steered the running turn. The agent reads your message at its next step and keeps working.",
     );
-    await expect.poll(() => runtime.prompts.length).toBe(2);
+    expect(runtime.prompts).toHaveLength(2);
     expect(runtime.prompts[1]).toContain("Adjust approach");
 
     const queued = await client.sendAgentMessage(recipient.id, "Report when done", {
@@ -116,11 +120,12 @@ test("an agent's steer joins the running turn at once", async () => {
       sourceAgentId: sender.id,
       activeTurnBehavior: "steer",
     });
-    expect(receipt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "steer" });
+    expect(receipt).toMatchObject({ disposition: "steered", activeTurnBehavior: "steer" });
+    expect(receipt).not.toHaveProperty("deliveryStatus");
     expect(receipt.guidance).toBe(
-      "Steering the running turn. The agent reads your message at its next step and keeps working.",
+      "Steered the running turn. The agent reads your message at its next step and keeps working.",
     );
-    await expect.poll(() => runtime.prompts.length).toBe(2);
+    expect(runtime.prompts).toHaveLength(2);
     expect(runtime.prompts[1]).toContain("Use the other API");
   } finally {
     await close();
@@ -174,6 +179,29 @@ test("a non-agent queued prompt waits behind a running turn without interrupting
   }
 });
 
+test("a retry of a delivered queued message is not delivered again", async () => {
+  const { client, runtime, recipient, close } = await createWorkingRecipient();
+  try {
+    const send = () =>
+      client.sendAgentMessage(recipient.id, "Decision approved", {
+        activeTurnBehavior: "queue",
+        messageId: "decision",
+      });
+    expect(await send()).toMatchObject({ deliveryStatus: "queued" });
+    runtime.finishExecution();
+    // The message leaves the queue once its delivery is recorded.
+    await expect
+      .poll(async () => (await client.listAgentQueue(recipient.id)).items, { timeout: 10_000 })
+      .toEqual([]);
+
+    expect(await send()).not.toHaveProperty("deliveryStatus");
+    expect((await client.listAgentQueue(recipient.id)).items).toEqual([]);
+    expect(runtime.prompts).toEqual(["Long work", "Decision approved"]);
+  } finally {
+    await close();
+  }
+});
+
 test("paseo.agents.ref().send with activeTurnBehavior queue works while running and starts immediately when idle", async () => {
   const { client, runtime, recipient, close } = await createWorkingRecipient();
   try {
@@ -222,6 +250,7 @@ async function createModeBoundaryRecipient(input: {
   title: string;
   initialPrompt: string;
   heldPrompts: readonly string[];
+  steerActiveTurn?: TestAgentClientOptions["steerActiveTurn"];
 }) {
   const artifacts = path.resolve(".artifacts");
   await mkdir(artifacts, { recursive: true });
@@ -235,28 +264,24 @@ async function createModeBoundaryRecipient(input: {
     });
     gates.set(prompt, { promise, release });
   }
+  const gateFor = (prompt: string) => [...gates].find(([needle]) => prompt.includes(needle))?.[1];
   const daemon = await createTestPaseoDaemon({
     agentClients: createTestAgentClients({
       onStartTurn: (prompt, config) => {
         executedTurns.push({ prompt: String(prompt), modeId: config.modeId });
       },
+      // An interrupt ends only the running turn. A held prompt that replaces it stays held.
       onInterrupt: () => {
-        for (const gate of gates.values()) {
-          gate.release();
-        }
+        const running = executedTurns.at(-1);
+        if (running) gateFor(running.prompt)?.release();
       },
       beforeTurnComplete: async (prompt) => {
-        const text = String(prompt);
-        for (const [needle, gate] of gates) {
-          if (text.includes(needle)) {
-            await gate.promise;
-            return;
-          }
-        }
+        await gateFor(String(prompt))?.promise;
       },
+      ...(input.steerActiveTurn ? { steerActiveTurn: input.steerActiveTurn } : {}),
     }),
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
   });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
@@ -457,7 +482,7 @@ test("agent steer falls back to queue on a non-steering provider without interru
       opencode: opencodeClient,
     },
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
   });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
@@ -491,8 +516,13 @@ test("agent steer falls back to queue on a non-steering provider without interru
       sourceAgentId: sender.id,
       activeTurnBehavior: "interrupt",
     });
-    expect(interrupt).toMatchObject({ deliveryStatus: "queued", activeTurnBehavior: "interrupt" });
-    await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(3);
+    expect(interrupt).toMatchObject({
+      disposition: "turn_started",
+      activeTurnBehavior: "interrupt",
+      guidance: "Interrupted the running turn and started a new turn with your message.",
+    });
+    expect(interrupt).not.toHaveProperty("deliveryStatus");
+    expect(runtime.prompts).toHaveLength(3);
     expect(interrupts).toBeGreaterThanOrEqual(1);
     expect(runtime.prompts[2]).toContain("Urgent stop");
   } finally {
@@ -500,5 +530,36 @@ test("agent steer falls back to queue on a non-steering provider without interru
     await daemon.close();
     await bridge.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("agent steer refused mid-turn by a steering-capable provider returns queued refusal guidance over WebSocket", async () => {
+  const { agent, client, releaseTurn, waitForTurn, close } = await createModeBoundaryRecipient({
+    initialModeId: "default",
+    title: "Refusing Steer Worker",
+    initialPrompt: "Long initial turn",
+    heldPrompts: [],
+    steerActiveTurn: async () => ({ status: "unavailable" }),
+  });
+  try {
+    const sender = await client.createAgent({ provider: "claude", cwd: agent.cwd });
+    const refused = await client.sendAgentMessage(agent.id, "Do not push yet", {
+      sourceAgentId: sender.id,
+      activeTurnBehavior: "steer",
+    });
+    expect(refused).toMatchObject({
+      deliveryStatus: "queued",
+      activeTurnBehavior: "queue",
+    });
+    expect(refused).not.toHaveProperty("disposition");
+    expect(refused.guidance).toContain("could not be steered mid-turn");
+    expect(refused.guidance).not.toContain("Steering the running turn");
+
+    releaseTurn("Long initial turn");
+    expect(await waitForTurn(1)).toMatchObject({
+      prompt: expect.stringContaining("Do not push yet"),
+    });
+  } finally {
+    await close();
   }
 });

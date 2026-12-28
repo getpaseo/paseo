@@ -3,6 +3,7 @@ import {
   balanceToneFromRemaining,
   unavailable,
   type UsageAccount,
+  type UsageBalance,
   type UsageReport,
   type UsageScope,
 } from "@getpaseo/plugin/server/usage";
@@ -76,26 +77,20 @@ export async function fetchUsage(
     : creditsReport(creditsResponse.parse(body).data);
 }
 
-const usd = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 4,
-});
-
 function keyReport(key: z.infer<typeof keyResponse>["data"]): UsageReport {
   return {
     status: "available",
     windows: [],
-    details: [
-      { id: "spend_daily", label: "Spent today (UTC)", value: usd.format(key.usage_daily) },
-      { id: "spend_weekly", label: "Spent this week (UTC)", value: usd.format(key.usage_weekly) },
-      {
-        id: "spend_monthly",
-        label: "Spent this month (UTC)",
-        value: usd.format(key.usage_monthly),
-      },
+    balances: [
+      spend("spend_daily", "Spent today (UTC)", "today", key.usage_daily),
+      spend("spend_weekly", "Spent this week (UTC)", "wk", key.usage_weekly),
+      spend("spend_monthly", "Spent this month (UTC)", "mo", key.usage_monthly),
     ],
   };
+}
+
+function spend(id: string, label: string, shortLabel: string, used: number): UsageBalance {
+  return { id, label, shortLabel, used, unit: "usd" };
 }
 
 function creditsReport(credits: z.infer<typeof creditsResponse>["data"]): UsageReport {
@@ -107,6 +102,8 @@ function creditsReport(credits: z.infer<typeof creditsResponse>["data"]): UsageR
       {
         id: "credits",
         label: "Credits",
+        // The dollar sign already says what the amount is.
+        shortLabel: "",
         remaining,
         unit: "usd",
         tone: balanceToneFromRemaining(remaining),

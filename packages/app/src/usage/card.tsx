@@ -9,12 +9,13 @@ import {
   iconButtonChromeGlyphSize,
   smallIconButtonChromeFrameSize,
 } from "@/components/ui/icon-button-chrome";
-import { DraggableListHandle } from "@/components/draggable-list";
+import { DragHandle } from "@/dnd";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { TFunction } from "i18next";
 import { useCallback } from "react";
 import { UsageBalanceBar } from "./balance-bar";
@@ -24,11 +25,13 @@ import {
   formatProviderUsageLabel,
   formatRetryLabel,
   formatUsageAccountName,
+  formatUsageSourceName,
 } from "./format";
 import { resolveUsageReport, type UsageRefresh } from "./model";
+import { canPinBalance } from "./pinned";
 import { useReportRefresh } from "./queries";
 import { UsageSourceIcon } from "./source-icon";
-import type { UsageReport, UsageReportEntry, UsageWindow } from "./types";
+import type { UsageBalance, UsageReport, UsageReportEntry, UsageWindow } from "./types";
 import { UsageWindowBar } from "./window-bar";
 import { useRelativeTimeTick } from "./use-relative-time-tick";
 
@@ -74,6 +77,7 @@ export function UsageCard({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const revealsWithoutHover = useRevealsWithoutHover();
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const { refresh, refreshState } = useReportRefresh(serverId, entry, agentId);
   // Where there is no hover the freshness is printed on the card; elsewhere the Refresh tooltip.
   const showsFreshnessInline = revealsWithoutHover || !refreshable;
@@ -88,6 +92,7 @@ export function UsageCard({
         Boolean(entry.deferredRefreshAcknowledged)),
   });
   const report = resolveUsageReport(entry, t, now);
+  const sourceName = formatUsageSourceName(entry);
   const { planLabel, successfulAt, retained, deferredRetryAt } = report;
 
   const containerStyle = useMemo(
@@ -113,8 +118,12 @@ export function UsageCard({
           />
         ) : null}
         <UsageSourceIcon svg={entry.icon ?? null} size={14} />
-        <Text style={styles.name} numberOfLines={1}>
-          {entry.sourceLabel}
+        {/* A shared card names several providers, which a phone cannot fit on one line. */}
+        <Text
+          style={styles.name}
+          numberOfLines={(entry.providerInstances?.length ?? 0) > 1 ? 2 : 1}
+        >
+          {sourceName}
         </Text>
         {planLabel ? <StatusBadge label={planLabel} variant="muted" size="xs" /> : null}
         <View style={styles.headerSpacer} />
@@ -126,11 +135,12 @@ export function UsageCard({
         ) : null}
         {refreshable ? (
           <UsageRefreshButton
-            sourceLabel={entry.sourceLabel}
+            sourceName={sourceName}
             successfulAt={successfulAt}
             retained={retained}
             deferredRetryAt={deferredRetryAt}
             refreshState={refreshState}
+            disabled={!isConnected}
             onRefresh={refresh}
             compact={isCompact}
           />
@@ -207,7 +217,14 @@ function UsageCardBody({
             />
           ))}
           {balances.map((balance) => (
-            <UsageBalanceBar key={balance.id} balance={balance} retained={retained} />
+            <CardBalanceBar
+              key={balance.id}
+              entry={entry}
+              balance={balance}
+              retained={retained}
+              display={display}
+              pinnable={pinnable}
+            />
           ))}
         </View>
       ) : null}
@@ -260,13 +277,13 @@ function UsageCardBody({
 function UsageCardDragHandle({ name, visible }: { name: string; visible: boolean }) {
   const { t } = useTranslation();
   return (
-    <DraggableListHandle
+    <DragHandle
       accessibilityLabel={t("providerUsage.reorderCard", { source: name })}
       style={visible ? styles.dragHandle : styles.dragHandleHidden}
       testID="usage-card-drag-handle"
     >
       <ThemedGripVertical size={DRAG_GRIP_SIZE} uniProps={extraMutedIconColorMapping} />
-    </DraggableListHandle>
+    </DragHandle>
   );
 }
 
@@ -301,52 +318,90 @@ function CardWindowBar({
       pinnable={pinnable}
       pinned={display.isPinned(pin)}
       onTogglePin={toggle}
-      pinLabel={`${t("providerUsage.pin")} ${entry.sourceLabel} ${formatProviderUsageLabel(window.id, window.label, t)}`}
+      pinLabel={`${t("providerUsage.pin")} ${formatUsageSourceName(entry)} ${formatProviderUsageLabel(window.id, window.label, t)}`}
       pinTestID={`usage-pin-${entry.sourceId}-${window.id}`}
+    />
+  );
+}
+
+function CardBalanceBar({
+  entry,
+  balance,
+  display,
+  pinnable,
+  retained,
+}: {
+  entry: UsageReportEntry;
+  balance: UsageBalance;
+  display: UsageDisplay;
+  pinnable: boolean;
+  retained: boolean;
+}) {
+  const { t } = useTranslation();
+  const pin = useMemo(
+    () => ({ sourceId: entry.sourceId, balanceId: balance.id }),
+    [entry.sourceId, balance.id],
+  );
+  const { togglePin } = display;
+  const toggle = useCallback(() => togglePin(pin), [pin, togglePin]);
+  return (
+    <UsageBalanceBar
+      balance={balance}
+      retained={retained}
+      pinnable={pinnable && canPinBalance(balance)}
+      pinned={display.isPinned(pin)}
+      onTogglePin={toggle}
+      pinLabel={`${t("providerUsage.pin")} ${formatUsageSourceName(entry)} ${formatProviderUsageLabel(balance.id, balance.label, t)}`}
+      pinTestID={`usage-pin-${entry.sourceId}-balance-${balance.id}`}
     />
   );
 }
 
 /** Refreshes this one report. Its tooltip says when the report on screen was fetched. */
 function UsageRefreshButton({
-  sourceLabel,
+  sourceName,
   successfulAt,
   retained,
   deferredRetryAt,
   refreshState,
+  disabled,
   onRefresh,
   compact,
 }: {
-  sourceLabel: string;
+  sourceName: string;
   successfulAt: string | null;
   retained: boolean;
   deferredRetryAt: string | null;
   refreshState: UsageRefresh;
+  disabled: boolean;
   onRefresh: () => void;
   compact: boolean;
 }) {
   const { t } = useTranslation();
   const isPending = refreshState === "pending";
   const iconSize = paneContentToolbarIconSize(compact);
-  const freshness = useMemo(
-    () => (
-      <UsageFreshness
-        successfulAt={successfulAt}
-        retained={retained}
-        deferredRetryAt={deferredRetryAt}
-        style={styles.tooltipText}
-        testID="usage-freshness-tooltip"
-      />
-    ),
-    [successfulAt, retained, deferredRetryAt],
+  const tooltip = useMemo(
+    () =>
+      disabled && !isPending ? (
+        <Text style={styles.tooltipText}>{t("workspace.terminal.hostDisconnected")}</Text>
+      ) : (
+        <UsageFreshness
+          successfulAt={successfulAt}
+          retained={retained}
+          deferredRetryAt={deferredRetryAt}
+          style={styles.tooltipText}
+          testID="usage-freshness-tooltip"
+        />
+      ),
+    [deferredRetryAt, disabled, isPending, retained, successfulAt, t],
   );
   return (
     <ToolbarButton
-      label={`${t("providerUsage.refresh")} ${sourceLabel}`}
-      tooltip={freshness}
+      label={`${t("providerUsage.refresh")} ${sourceName}`}
+      tooltip={tooltip}
       tooltipSide="top"
       compact={compact}
-      disabled={isPending}
+      disabled={isPending || disabled}
       onPress={onRefresh}
       style={compact ? styles.refreshButtonCompact : styles.refreshButton}
       testID="usage-refresh"
@@ -472,7 +527,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
-  // Window rows carry their own vertical padding, which already separates them.
+  // Window and balance rows carry their own vertical padding, which already separates them.
   bars: {
     gap: theme.spacing[1],
   },

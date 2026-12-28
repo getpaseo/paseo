@@ -3,6 +3,7 @@ import type {
   AgentPermissionResponse,
   ToolCallDetail,
   AgentTimelineItem,
+  McpToolIdentity,
 } from "../../../agent-sdk-types.js";
 import type { PiRuntimeEvent } from "../rpc-types.js";
 import type { PiToolResult } from "../tool-call-mapper.js";
@@ -11,6 +12,8 @@ import type { PiAgentMessage } from "../rpc-types.js";
 
 export interface PiExtensionToolCall {
   callId: string;
+  /** The call whose timeline row covers this one: itself, unless another tool made it. */
+  rowCallId?: string;
   toolName: string;
   args: unknown;
   status: "running" | "completed" | "failed";
@@ -19,7 +22,10 @@ export interface PiExtensionToolCall {
 
 export interface PiExtensionToolMapping {
   name?: string;
+  mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
+  /** What a failed call shows as its error, in place of Pi's raw result. */
+  error?: string;
   timeline?: AgentTimelineItem[];
   subagents?: ProviderSubagentInputEvent[];
   childSessions?: PiChildSessionFile[];
@@ -72,6 +78,11 @@ export interface PiExtensionSession {
   ): PiExtensionUiReply | undefined;
 }
 
+export interface PiExtensionSessionContext {
+  /** MCP servers Paseo configured for this Pi session. */
+  mcpServerNames?: readonly string[];
+}
+
 export interface PiExtension {
   id: string;
   /**
@@ -79,5 +90,5 @@ export interface PiExtension {
    * state that Pi's RPC stream omits through `ctx.ui.notify`, which reaches `mapRuntimeNotification`.
    */
   runtimeBridge?: string;
-  createSession(): PiExtensionSession;
+  createSession(context?: PiExtensionSessionContext): PiExtensionSession;
 }

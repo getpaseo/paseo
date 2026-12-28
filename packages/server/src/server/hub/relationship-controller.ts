@@ -3,9 +3,12 @@ import { existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import type pino from "pino";
 import { z } from "zod";
+import { daemonKeyFingerprint, isDaemonKeyFingerprint } from "../daemon-keypair.js";
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
 import type { WebSocketLike } from "../websocket-server.js";
 import {
+  PermissionCeilingError,
+  assertPermissionsWithinCeiling,
   isDaemonPermission,
   parseDaemonPermissions,
   permissionsForLegacyHubScopes,
@@ -68,7 +71,7 @@ const PendingSchema = z.object({
   relationship: RelationshipSchema,
   credential: CredentialSchema,
   enrollment: z.object({ token: z.string().min(1) }),
-  identity: z.object({ serverId: z.string().min(1), daemonPublicKey: z.string().min(1) }),
+  identity: z.object({ serverId: z.string().min(1), daemonKeyFingerprint: z.string().min(1) }),
 });
 const ActiveSchema = z.object({
   version: z.literal(2),
@@ -134,10 +137,12 @@ export interface HubRelationshipManagement {
     hubUrl: string;
     token: string;
     permissions: readonly string[];
+    callerPermissions: () => readonly DaemonPermission[];
   }): Promise<HubRelationshipStatus>;
   updatePermissions(input: {
     grant: readonly string[];
     revoke: readonly string[];
+    callerPermissions: () => readonly DaemonPermission[];
   }): Promise<HubRelationshipStatus>;
   status(): HubRelationshipStatus;
   disconnect(input: {
@@ -162,7 +167,7 @@ export interface HubRelationshipControllerOptions {
   paseoHome: string;
   hostname: string;
   serverId: string;
-  daemonPublicKey: string;
+  daemonKeyFingerprint: string;
   logger: pino.Logger;
   remote: HubRelationshipRemote;
   clock?: HubRelationshipClock;
@@ -223,6 +228,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
   private enrollmentGeneration = 0;
   private retryAttempt = 0;
   private readonly inFlightEnrollments = new Set<Promise<void>>();
+  private permissionUpdateQueue: Promise<void> = Promise.resolve();
   private executionAgents: { daemonId: string; value: HubExecutionAgents } | null = null;
 
   constructor(private readonly options: HubRelationshipControllerOptions) {
@@ -284,12 +290,16 @@ export class HubRelationshipController implements HubRelationshipManagement {
     hubUrl: string;
     token: string;
     permissions: readonly string[];
+    callerPermissions: () => readonly DaemonPermission[];
   }): Promise<HubRelationshipStatus> {
     const permissions = parseDaemonPermissions(input.permissions);
+    const callerPermissions = parseDaemonPermissions(input.callerPermissions());
+    assertPermissionsWithinCeiling(permissions, callerPermissions);
     if (this.record?.state === "pending") {
       if (normalizeHubUrl(input.hubUrl) !== this.record.relationship.hubOrigin) {
         throw new Error("A pending Hub enrollment already exists for a different Hub");
       }
+      assertPermissionsWithinCeiling(this.record.relationship.permissions, callerPermissions);
       this.record = { ...this.record, enrollment: { token: input.token } };
       const enrollmentGeneration = this.beginEnrollmentAttempt();
       this.persist(this.record);
@@ -313,7 +323,10 @@ export class HubRelationshipController implements HubRelationshipManagement {
       },
       credential: { secret: randomBytes(32).toString("base64url") },
       enrollment: { token: input.token },
-      identity: { serverId: this.options.serverId, daemonPublicKey: this.options.daemonPublicKey },
+      identity: {
+        serverId: this.options.serverId,
+        daemonKeyFingerprint: this.options.daemonKeyFingerprint,
+      },
     };
     this.persist(pending);
     this.record = pending;
@@ -326,32 +339,94 @@ export class HubRelationshipController implements HubRelationshipManagement {
   async updatePermissions(input: {
     grant: readonly string[];
     revoke: readonly string[];
+    callerPermissions: () => readonly DaemonPermission[];
   }): Promise<HubRelationshipStatus> {
-    if (!this.record || this.record.state !== "active") {
-      throw new Error("This daemon is not connected to a Hub");
-    }
     const grant = parseDaemonPermissions(input.grant);
     const revoke = parseDaemonPermissions(input.revoke);
-    const permissions = parseDaemonPermissions([
-      ...this.record.relationship.permissions.filter((permission) => !revoke.includes(permission)),
-      ...grant,
-    ]);
-    const result = await this.options.remote.updatePermissions({
-      daemonId: this.record.relationship.daemonId,
-      hubOrigin: this.record.relationship.hubOrigin,
-      credential: this.record.credential.secret,
-      permissions,
-    });
-    if (!samePermissions(result.permissions, permissions)) {
-      throw new Error("Hub permission response did not match the local grant");
+    this.assertCallerUpdateAuthority(grant, parseDaemonPermissions(input.callerPermissions()));
+    const submitted = this.record;
+    if (!submitted || submitted.state !== "active") {
+      throw new Error("This daemon is not connected to a Hub");
     }
-    this.record = {
-      ...this.record,
-      relationship: { ...this.record.relationship, permissions },
+    const expectedRelationship = {
+      daemonId: submitted.relationship.daemonId,
+      hubOrigin: submitted.relationship.hubOrigin,
+      credentialSecret: submitted.credential.secret,
     };
-    this.persist(this.record);
-    this.options.updateAttachedPermissions(hubPrincipalId(this.record), permissions);
-    return this.status();
+    return this.enqueuePermissionUpdate(async () => {
+      const record = this.requireMatchingActiveRelationship(expectedRelationship);
+      this.assertCallerUpdateAuthority(grant, parseDaemonPermissions(input.callerPermissions()));
+      const existingPermissions = record.relationship.permissions;
+      const permissions = parseDaemonPermissions([
+        ...existingPermissions.filter((permission) => !revoke.includes(permission)),
+        ...grant,
+      ]);
+      const result = await this.options.remote.updatePermissions({
+        daemonId: expectedRelationship.daemonId,
+        hubOrigin: expectedRelationship.hubOrigin,
+        credential: expectedRelationship.credentialSecret,
+        permissions,
+      });
+      const currentCallerPermissions = parseDaemonPermissions(input.callerPermissions());
+      this.assertCallerUpdateAuthority(grant, currentCallerPermissions);
+      const returnedPermissions = parseDaemonPermissions(result.permissions);
+      const allowedCeiling = parseDaemonPermissions([
+        ...currentCallerPermissions,
+        ...existingPermissions.filter((permission) => !revoke.includes(permission)),
+      ]);
+      assertPermissionsWithinCeiling(returnedPermissions, allowedCeiling);
+      if (!samePermissions(result.permissions, permissions)) {
+        throw new Error("Hub permission response did not match the local grant");
+      }
+      const current = this.requireMatchingActiveRelationship(expectedRelationship);
+      this.record = {
+        ...current,
+        relationship: { ...current.relationship, permissions },
+      };
+      this.persist(this.record);
+      this.options.updateAttachedPermissions(hubPrincipalId(this.record), permissions);
+      return this.status();
+    });
+  }
+
+  private assertCallerUpdateAuthority(
+    grant: readonly DaemonPermission[],
+    callerPermissions: readonly DaemonPermission[],
+  ): void {
+    if (!callerPermissions.includes("access.manage")) {
+      throw new PermissionCeilingError(
+        ["access.manage"],
+        "Caller lacks permission to manage Hub access: access.manage",
+      );
+    }
+    assertPermissionsWithinCeiling(grant, callerPermissions);
+  }
+
+  private requireMatchingActiveRelationship(expected: {
+    daemonId: string;
+    hubOrigin: string;
+    credentialSecret: string;
+  }): ActiveRecord {
+    const current = this.record;
+    if (
+      !current ||
+      current.state !== "active" ||
+      current.relationship.daemonId !== expected.daemonId ||
+      current.relationship.hubOrigin !== expected.hubOrigin ||
+      current.credential.secret !== expected.credentialSecret
+    ) {
+      throw new Error("Hub relationship changed while updating permissions");
+    }
+    return current;
+  }
+
+  private enqueuePermissionUpdate<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.permissionUpdateQueue.then(task, task);
+    this.permissionUpdateQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   async disconnect(input: {
@@ -412,7 +487,7 @@ export class HubRelationshipController implements HubRelationshipManagement {
       token: pending.enrollment.token,
       hostname: this.options.hostname,
       serverId: pending.identity.serverId,
-      daemonPublicKey: pending.identity.daemonPublicKey,
+      daemonPublicKey: pending.identity.daemonKeyFingerprint,
       credentialVerifier: verifier,
       permissions: pending.relationship.permissions,
     });
@@ -620,10 +695,11 @@ export class HubRelationshipController implements HubRelationshipManagement {
   private load(): HubRelationshipRecord | null {
     if (!existsSync(this.filePath)) return null;
     let record: HubRelationshipRecord;
+    let shouldPersistMigrated = false;
     try {
       const raw = JSON.parse(readFileSync(this.filePath, "utf8"));
       record = RecordSchema.parse(raw);
-      if (isLegacyRecord(raw)) this.persist(record);
+      shouldPersistMigrated = isLegacyRecord(raw) || hasLegacyPendingIdentity(raw);
     } catch (error) {
       const quarantinePath = path.join(
         path.dirname(this.filePath),
@@ -636,6 +712,16 @@ export class HubRelationshipController implements HubRelationshipManagement {
         "Quarantined invalid Hub relationship authority",
       );
       return null;
+    }
+    if (shouldPersistMigrated) {
+      try {
+        this.persist(record);
+      } catch (error) {
+        this.options.logger.warn(
+          { err: error, daemonId: record.relationship.daemonId },
+          "Failed to persist migrated Hub relationship authority",
+        );
+      }
     }
     ensurePrivateFile(this.filePath);
     return record;
@@ -657,22 +743,52 @@ function isLegacyRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && Reflect.get(value, "version") === 1;
 }
 
-function migrateLegacyRecord(value: unknown): unknown {
-  if (!isLegacyRecord(value)) return value;
-  const relationship = Reflect.get(value, "relationship");
-  if (typeof relationship !== "object" || relationship === null) return value;
-  const scopes = Reflect.get(relationship, "scopes");
-  if (!Array.isArray(scopes) || !scopes.every((scope) => typeof scope === "string")) return value;
-  const { scopes: _legacyScopes, ...relationshipWithoutScopes } = relationship as Record<
-    string,
-    unknown
-  >;
+function hasLegacyPendingIdentity(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  if (Reflect.get(value, "state") !== "pending") return false;
+  const identity = Reflect.get(value, "identity");
+  if (typeof identity !== "object" || identity === null) return false;
+  return (
+    typeof Reflect.get(identity, "daemonPublicKey") === "string" &&
+    Reflect.get(identity, "daemonKeyFingerprint") === undefined
+  );
+}
+
+// COMPAT(hubPendingIdentityFingerprint): added after v0.20.3, remove after 2027-06-10 once legacy pending records have aged out.
+function migrateLegacyPendingIdentity(value: Record<string, unknown>): Record<string, unknown> {
+  if (!hasLegacyPendingIdentity(value)) return value;
+  const identity = Reflect.get(value, "identity") as Record<string, unknown>;
+  const { daemonPublicKey, ...identityRest } = identity;
+  const rawKey = daemonPublicKey as string;
   return {
-    ...(value as Record<string, unknown>),
-    version: 2,
-    relationship: {
-      ...relationshipWithoutScopes,
-      permissions: permissionsForLegacyHubScopes(scopes),
+    ...value,
+    identity: {
+      ...identityRest,
+      daemonKeyFingerprint: isDaemonKeyFingerprint(rawKey) ? rawKey : daemonKeyFingerprint(rawKey),
     },
   };
+}
+
+function migrateLegacyRecord(value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  let migrated = value as Record<string, unknown>;
+  if (isLegacyRecord(migrated)) {
+    const relationship = Reflect.get(migrated, "relationship");
+    if (typeof relationship !== "object" || relationship === null) return value;
+    const scopes = Reflect.get(relationship, "scopes");
+    if (!Array.isArray(scopes) || !scopes.every((scope) => typeof scope === "string")) return value;
+    const { scopes: _legacyScopes, ...relationshipWithoutScopes } = relationship as Record<
+      string,
+      unknown
+    >;
+    migrated = {
+      ...migrated,
+      version: 2,
+      relationship: {
+        ...relationshipWithoutScopes,
+        permissions: permissionsForLegacyHubScopes(scopes),
+      },
+    };
+  }
+  return migrateLegacyPendingIdentity(migrated);
 }
