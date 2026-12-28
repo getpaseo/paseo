@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createHeadlessTerminalEmulator } from "./headless-terminal.js";
+import { TerminalActivityTracker } from "./activity/terminal-activity-tracker.js";
+import { createHeadlessTerminalEmulator, type TerminalProgramStatus } from "./headless-terminal.js";
 import { resolveTerminalPalette } from "./terminal-palette.js";
 import { cursorColAfter } from "./test-utils/emulator-cursor.js";
 
@@ -7,7 +8,14 @@ const EMOJI_ROW = "A😀👍❤️👋🏽🇰🇷👨‍👩‍👧B";
 // A, six two-column emoji clusters, B.
 const EMOJI_ROW_END_COL = 1 + 6 * 2 + 1;
 
-async function createEmulator(replies: string[] = []) {
+async function createEmulator(
+  replies: string[] = [],
+  extras: {
+    programStatuses?: TerminalProgramStatus[];
+    onPromptStart?: () => void;
+    onCommandFinished?: (info: { exitCode: number | null }) => void;
+  } = {},
+) {
   return createHeadlessTerminalEmulator({
     rows: 4,
     cols: 20,
@@ -15,7 +23,9 @@ async function createEmulator(replies: string[] = []) {
     callbacks: {
       onWritePty: (data) => replies.push(data),
       onTitleChange: () => {},
-      onCommandFinished: () => {},
+      onCommandFinished: extras.onCommandFinished ?? (() => {}),
+      onPromptStart: extras.onPromptStart ?? (() => {}),
+      onProgramStatus: (status) => extras.programStatuses?.push(status),
     },
   });
 }
@@ -144,6 +154,51 @@ describe("createHeadlessTerminalEmulator", () => {
       terminal.dispose();
     }
   });
+
+  it("passes OSC 7501 query replies through toPaseoReply and forwards status events", async () => {
+    const replies: string[] = [];
+    const programStatuses: TerminalProgramStatus[] = [];
+    const terminal = await createEmulator(replies, { programStatuses });
+    try {
+      terminal.write(
+        "\x1b]7501;?\x1b\\" +
+          "\x1b]7501;state=working:app=claude-code\x1b\\" +
+          "\x1b]7501;state=blocked:kind=permission:id=sub/1\x1b\\",
+      );
+
+      expect(replies).toEqual([
+        "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\",
+      ]);
+      expect(programStatuses).toEqual([
+        { id: "", state: "working" },
+        { id: "sub/1", state: "blocked" },
+      ]);
+    } finally {
+      terminal.dispose();
+    }
+  });
+
+  it("fires onPromptStart for OSC 633;A and ignores OSC 133;A", async () => {
+    let prompts = 0;
+    const finished: Array<number | null> = [];
+    const terminal = await createEmulator([], {
+      onPromptStart: () => {
+        prompts += 1;
+      },
+      onCommandFinished: (info) => finished.push(info.exitCode),
+    });
+    try {
+      terminal.write("\x1b]633;C\x07\x1b]133;A\x07");
+      expect(prompts).toBe(0);
+      expect(finished).toEqual([]);
+
+      terminal.write("\x1b]633;D;0\x07\x1b]633;A\x07");
+      expect(finished).toEqual([0]);
+      expect(prompts).toBe(1);
+    } finally {
+      terminal.dispose();
+    }
+  });
 });
 
 describe("retained history", () => {
@@ -171,7 +226,8 @@ describe("retained history", () => {
 });
 
 describe("recovery after a WASM trap", () => {
-  it("replays no input modes from the screen it lost", async () => {
+  it("replays no input modes from the screen it lost and clears program status", async () => {
+    const programStatuses: TerminalProgramStatus[] = [];
     const terminal = await createHeadlessTerminalEmulator({
       rows: 4,
       cols: 20,
@@ -182,18 +238,177 @@ describe("recovery after a WASM trap", () => {
         },
         onTitleChange: () => {},
         onCommandFinished: () => {},
+        onPromptStart: () => {},
+        onProgramStatus: (status) => programStatuses.push(status),
       },
     });
     try {
-      terminal.write("\x1b[>1u");
+      terminal.write("\x1b[>1u\x1b]7501;state=working:app=x\x1b\\");
       expect(terminal.getInputModePreamble()).toBe("\x1b[=1;1u");
 
-      // The reply to this query traps; the Kitty flags set above go with the old screen.
+      // The reply to this query traps; the Kitty flags and program status go with the old screen.
       terminal.write("\x1b[5n\x1b[>2u");
 
       expect(terminal.getInputModePreamble()).toBe("");
+      expect(programStatuses.at(-1)).toEqual({ id: "", state: "clear" });
     } finally {
       terminal.dispose();
     }
   });
+});
+
+describe("OSC 7501 recorded agent replays", () => {
+  const osc7501 = (body: string) => `\x1b]7501;${body}\x1b\\`;
+  const EXPECTED_QUERY_REPLY =
+    "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+
+  // Sanitized minimal streams matching the 8 captured live agent sessions.
+  const fixtures = [
+    {
+      name: "claude-turn",
+      stream: [
+        osc7501("?"),
+        osc7501("state=idle:app=claude-code"),
+        osc7501("state=working:app=claude-code"),
+        osc7501("state=done:app=claude-code"),
+        osc7501("state=working:app=claude-code"),
+        osc7501("state=idle:app=claude-code"),
+        osc7501("state=clear"),
+      ],
+      expectedQueryReplies: 1,
+      expectedTransitions: [
+        { state: "idle", attentionReason: null },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "finished" },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "finished" },
+        { state: null, attentionReason: null },
+      ],
+    },
+    {
+      name: "claude-perm",
+      stream: [
+        osc7501("?"),
+        osc7501("state=idle:app=claude-code"),
+        osc7501("state=working:app=claude-code"),
+        osc7501(
+          "state=blocked:app=claude-code:kind=permission:msg=YXBwcm92ZSBCYXNoOiB0b3VjaCBwcm9iZS50eHQ=",
+        ),
+        osc7501("state=idle:app=claude-code"),
+        osc7501("state=clear"),
+      ],
+      expectedQueryReplies: 1,
+      expectedTransitions: [
+        { state: "idle", attentionReason: null },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "needs_input" },
+        { state: "idle", attentionReason: null },
+        { state: null, attentionReason: null },
+      ],
+    },
+    {
+      name: "codex-turn2",
+      stream: [
+        osc7501("state=idle:app=codex"),
+        osc7501("state=working:app=codex"),
+        osc7501("state=done:app=codex"),
+        osc7501("state=idle:app=codex"),
+        osc7501("state=clear"),
+      ],
+      expectedQueryReplies: 0,
+      expectedTransitions: [
+        { state: "idle", attentionReason: null },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "finished" },
+        { state: null, attentionReason: null },
+      ],
+    },
+    {
+      name: "codex-perm",
+      stream: [
+        osc7501("state=idle:app=codex"),
+        osc7501("state=working:app=codex"),
+        osc7501("state=blocked:app=codex:kind=permission"),
+        osc7501("state=working:app=codex"),
+        osc7501("state=idle:app=codex"),
+        osc7501("state=clear"),
+      ],
+      expectedQueryReplies: 0,
+      expectedTransitions: [
+        { state: "idle", attentionReason: null },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "needs_input" },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "finished" },
+        { state: null, attentionReason: null },
+      ],
+    },
+    {
+      name: "pi-idle",
+      stream: [osc7501("?"), osc7501("state=idle:app=pi"), osc7501("state=clear")],
+      expectedQueryReplies: 1,
+      expectedTransitions: [
+        { state: "idle", attentionReason: null },
+        { state: null, attentionReason: null },
+      ],
+    },
+    {
+      name: "copilot-idle",
+      stream: [osc7501("state=idle:app=copilot")],
+      expectedQueryReplies: 0,
+      expectedTransitions: [{ state: "idle", attentionReason: null }],
+    },
+    {
+      name: "agy-idle",
+      stream: [
+        osc7501("?"),
+        osc7501("state=blocked:kind=permission:app=antigravity:msg=VHJ1c3QgdGhpcyBmb2xkZXI/"),
+      ],
+      expectedQueryReplies: 1,
+      expectedTransitions: [{ state: "idle", attentionReason: "needs_input" }],
+    },
+    {
+      name: "grok-idle",
+      stream: [osc7501("?"), osc7501("state=blocked:kind=auth:app=grok:msg=U2lnbiBpbiB0byBHcm9r")],
+      expectedQueryReplies: 1,
+      expectedTransitions: [{ state: "idle", attentionReason: "needs_input" }],
+    },
+  ];
+
+  it.each(fixtures)(
+    "replays $name through headless emulator and activity tracker",
+    async ({ stream, expectedQueryReplies, expectedTransitions }) => {
+      const replies: string[] = [];
+      const tracker = new TerminalActivityTracker();
+      const transitions: Array<{ state: string | null; attentionReason: string | null }> = [];
+      tracker.onChange((snapshot) => {
+        transitions.push({ state: snapshot.state, attentionReason: snapshot.attentionReason });
+      });
+
+      const terminal = await createHeadlessTerminalEmulator({
+        rows: 24,
+        cols: 80,
+        palette: resolveTerminalPalette(undefined),
+        callbacks: {
+          onWritePty: (data) => replies.push(data),
+          onTitleChange: () => {},
+          onCommandFinished: () => tracker.clear(),
+          onPromptStart: () => tracker.clear(),
+          onProgramStatus: (status) => tracker.applyProgramStatus(status),
+        },
+      });
+      try {
+        for (const chunk of stream) {
+          terminal.write(chunk);
+        }
+
+        const queryReplies = replies.filter((reply) => reply === EXPECTED_QUERY_REPLY);
+        expect(queryReplies).toHaveLength(expectedQueryReplies);
+        expect(transitions).toEqual(expectedTransitions);
+      } finally {
+        tracker.dispose();
+        terminal.dispose();
+      }
+    },
+  );
 });
