@@ -105,3 +105,29 @@ Hub frames the webhook body and delivery metadata (`contentType` and `receivedAt
 If your `run.prompt` omits `${{ paseo.prompt }}`, Hub appends the framed webhook payload to the end of your instructions automatically. To control where the payload appears inside your prompt, insert `${{ paseo.prompt }}` where you want it placed.
 
 Include `${{ paseo.context }}` if you also want the structured `webhook` metadata object (`contentType` and `receivedAt`). To post findings to Slack or Discord from a webhook run, add [Integration tools](/docs/hub/tools).
+
+## Start a run from Kaneo
+
+A self-hosted Hub can connect one Kaneo project to one webhook trigger. Only use a project where you trust the people who can label and move tasks to start agents on your daemon.
+
+1. Create a dedicated webhook trigger as described above. Save its endpoint ID and Bearer secret.
+2. Set these environment variables on the Hub server and restart Hub. Keep credentials out of the trigger YAML and the agent environment.
+   - `PASEO_HUB_KANEO_ORIGIN` is the Kaneo API origin, such as `https://cloud.kaneo.app`, without a trailing slash or `/api`.
+   - `PASEO_HUB_KANEO_PROJECT_ID` is the Kaneo project ID.
+   - `PASEO_HUB_KANEO_STATUS` and `PASEO_HUB_KANEO_LABEL` select the destination column slug and exact label name, for example `in-progress` and `agent`.
+   - `PASEO_HUB_KANEO_API_KEY` needs task and label read access. Replies also need task update access.
+   - `PASEO_HUB_KANEO_SECRET` is a separate random signing secret of at least 16 characters.
+   - `PASEO_HUB_KANEO_ENDPOINT_ID` and `PASEO_HUB_KANEO_ENDPOINT_TOKEN` are the Hub trigger's `wh_...` ID and `whsec_...` secret. Update the token and restart Hub whenever you rotate the trigger secret.
+
+3. In Kaneo, configure a generic webhook for task status changes. Set the URL to `https://<hub-host>/api/integrations/kaneo/events` and the signing secret to the value of `PASEO_HUB_KANEO_SECRET`. Replacing an existing webhook stops delivery to its previous destination.
+4. Add the label to a test task, then move it into the selected column. Check Hub activity for one run. Hub verifies the signature and a five-minute timestamp window, then reads the current task and labels. The task title and description count toward the 32 KiB delivery limit.
+
+To let the agent comment on the triggering task, add the following under `run` and ask the agent to call `reply` with its findings in your prompt.
+
+```yaml
+outputs:
+  kaneo.reply:
+    max: 1
+```
+
+The grant allows one comment. It does not guarantee a completion report or change the task status. Ordinary Bearer webhook requests cannot use this grant.
