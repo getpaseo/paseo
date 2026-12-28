@@ -900,6 +900,38 @@ export default function contribute(client) {
 }
 `;
 
+const ROW_MENU_EXAMPLE_ID = "workspace-row-menu-items";
+const ROW_MENU_PLUGIN_ID = "row-menu-e2e";
+
+const ROW_MENU_SOURCE = `import { WorkspaceRowMenuItem } from "@getpaseo/plugin/client/ui";
+
+function Sync({ workspaceId }) {
+  return (
+    <WorkspaceRowMenuItem
+      icon="RefreshCw"
+      onSelect={async () => {
+        throw new Error("Sync failed for " + workspaceId);
+      }}
+    />
+  );
+}
+
+function Quiet() {
+  return null;
+}
+
+function Broken() {
+  throw new Error("menu item failed");
+}
+
+export default function contribute(client) {
+  client.addWorkspaceRowMenuItem({ id: "quiet", title: "Quiet item", Component: Quiet });
+  client.addWorkspaceRowMenuItem({ id: "broken", title: "Broken item", Component: Broken });
+  client.addWorkspaceRowMenuItem({ id: "sync", title: "Sync workspace", Component: Sync });
+  return () => {};
+}
+`;
+
 function botRow(page: Page, rowId: string): Locator {
   return headerRow(page, BOTS_PLUGIN_ID, `bots-${rowId}`);
 }
@@ -959,6 +991,36 @@ async function toggleShowItem(page: Page, label: string, touch: boolean) {
   } else {
     await closeSidebarDisplayPreferences(page);
   }
+}
+
+function sidebarRow(page: Page, workspaceId: string, serverId = getServerId()): Locator {
+  return page.getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`);
+}
+
+async function openRowMenu(
+  page: Page,
+  workspaceId: string,
+  serverId = getServerId(),
+): Promise<void> {
+  const row = sidebarRow(page, workspaceId, serverId);
+  await row.hover();
+  await row.getByTestId(`sidebar-workspace-kebab-${serverId}:${workspaceId}`).click();
+}
+
+function menuItem(page: Page, name: string): Locator {
+  return page.getByRole("menuitem", { name, exact: true });
+}
+
+/**
+ * The menu focuses its first item twice: while it measures off-screen, and a frame after it is
+ * placed. A key pressed between the two is undone by the second.
+ */
+async function waitForMenuFocus(page: Page, firstItem: string): Promise<void> {
+  await expect(menuItem(page, firstItem)).toBeInViewport();
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  await expect(menuItem(page, firstItem)).toBeFocused();
 }
 
 async function expectPageTitle(page: Page, title: string): Promise<void> {
@@ -2200,5 +2262,106 @@ test("workspace row badges show, hide quietly, and follow Show toggle on desktop
     );
   } finally {
     await workspace.cleanup().catch(() => undefined);
+  }
+});
+
+test("workspace row menu items act on the row's workspace from every menu surface", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const example = await copyPluginExample(ROW_MENU_EXAMPLE_ID);
+  const failing = await mkdtemp(path.join(tmpdir(), "paseo-row-menu-"));
+  await writeFile(
+    path.join(failing, "paseo-plugin.json"),
+    JSON.stringify({ id: ROW_MENU_PLUGIN_ID, requirements: pluginRequirements }),
+  );
+  await writeFile(path.join(failing, "index.client.tsx"), ROW_MENU_SOURCE);
+  const open = await seedWorkspace({ repoPrefix: "row-menu-open-", title: "Open workspace" });
+  const other = await seedWorkspace({ repoPrefix: "row-menu-other-", title: "Other workspace" });
+  const secondHost = await startIsolatedHostDaemon("row-menu-second-host");
+  const remote = await seedWorkspace({
+    repoPrefix: "row-menu-remote-",
+    title: "Remote workspace",
+    port: secondHost.port,
+  });
+  try {
+    await withInstalledPreparedPlugins(
+      [
+        { id: ROW_MENU_EXAMPLE_ID, directory: example.directory },
+        { id: ROW_MENU_PLUGIN_ID, directory: failing },
+      ],
+      async () => {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await gotoWorkspace(page, open.workspaceId);
+        await approveClientPluginsInUi(page, [ROW_MENU_EXAMPLE_ID, ROW_MENU_PLUGIN_ID]);
+        const openUrl = page.url();
+        const otherRow = sidebarRow(page, other.workspaceId);
+
+        await test.step("items follow Paseo's own, and null and throwing items draw nothing", async () => {
+          await openRowMenu(page, other.workspaceId);
+          await expect(menuItem(page, "Sync workspace")).toBeVisible();
+          const labels = await page.getByRole("menuitem").allInnerTexts();
+          expect(labels.slice(-3)).toEqual(["Archive", "Sync workspace", "Flag for follow-up"]);
+        });
+
+        await test.step("the keyboard runs an item on its own workspace without opening it", async () => {
+          await waitForMenuFocus(page, "Copy path");
+          await page.keyboard.press("ArrowUp");
+          await expect(menuItem(page, "Flag for follow-up")).toBeFocused();
+          await page.keyboard.press("Enter");
+          await expect(otherRow.getByLabel("Follow up", { exact: true })).toBeVisible();
+          await expect(
+            sidebarRow(page, open.workspaceId).getByLabel("Follow up", { exact: true }),
+          ).toHaveCount(0);
+          expect(page.url()).toBe(openUrl);
+        });
+
+        await test.step("the right-click menu shows the item's current state", async () => {
+          await otherRow.click({ button: "right" });
+          await menuItem(page, "Clear follow-up flag").click();
+          await expect(otherRow.getByLabel("Follow up", { exact: true })).toHaveCount(0);
+          expect(page.url()).toBe(openUrl);
+        });
+
+        await test.step("a rejected onSelect shows its error after the menu closes", async () => {
+          await openRowMenu(page, other.workspaceId);
+          await menuItem(page, "Sync workspace").click();
+          await expect(page.getByText(`Sync failed for ${other.workspaceId}`)).toBeVisible();
+          await expect(page.getByRole("menuitem")).toHaveCount(0);
+        });
+
+        await test.step("the phone sheet carries the items", async () => {
+          await page.setViewportSize(COMPACT);
+          await openMobileAgentSidebar(page);
+          await openRowMenu(page, other.workspaceId);
+          await expect(page.getByText("Workspace actions", { exact: true })).toBeVisible();
+          await menuItem(page, "Flag for follow-up").click();
+          await expect(otherRow.getByLabel("Follow up", { exact: true })).toBeVisible();
+        });
+
+        await test.step("a host without the plugin keeps Paseo's own menu", async () => {
+          await page.setViewportSize({ width: 1280, height: 900 });
+          await addConnectedHostAndReload(page, {
+            serverId: secondHost.serverId,
+            label: "Second host",
+            port: secondHost.port,
+            primaryLabel: "Primary host",
+          });
+          await openRowMenu(page, remote.workspaceId, secondHost.serverId);
+          await expect(menuItem(page, "Archive")).toBeVisible();
+          await expect(menuItem(page, "Flag for follow-up")).toHaveCount(0);
+          await page.keyboard.press("Escape");
+          await openRowMenu(page, other.workspaceId);
+          await expect(menuItem(page, "Clear follow-up flag")).toBeVisible();
+        });
+      },
+    );
+  } finally {
+    await remote.cleanup().catch(() => undefined);
+    await secondHost.close().catch(() => undefined);
+    await other.cleanup().catch(() => undefined);
+    await open.cleanup().catch(() => undefined);
+    await example.cleanup();
+    await rm(failing, { recursive: true, force: true });
   }
 });

@@ -14,6 +14,7 @@ export { SidebarFooterIcon } from "@/plugins/sidebar-items/footer-icon";
 export { SidebarRow, SidebarSeparator } from "@/plugins/sidebar-items/kit";
 export { ComposerPill } from "@/plugins/composer-pill-items/kit";
 export { WorkspaceRowBadge } from "@/plugins/workspace-row-badge-items/kit";
+export { WorkspaceRowMenuItem } from "@/plugins/workspace-row-menu-items/kit";
 
 export { DocumentFrame } from "@/file-panels/document-frame";
 

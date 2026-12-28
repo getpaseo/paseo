@@ -11,7 +11,7 @@ nav: 插件 API
 本地插件是安装到某个 Paseo daemon 中的目录来源。插件可以贡献：
 
 - 为 Paseo 客户端添加 React Native 界面，以及侧边栏顶部和底部项；
-- 替换侧边栏列表的[侧边栏视图](/docs/plugins/sidebar-views)，以及工作区行上的[徽标](#workspace-row-badge-items)；
+- 替换侧边栏列表的[侧边栏视图](/docs/plugins/sidebar-views)，以及工作区行上的[徽标](#workspace-row-badge-items)和[菜单项](#workspace-row-menu-items)；
 - 作为工作区标签页打开的工作区面板和 Agent 面板，以及这些标签页的[布局](#workspace-layout)；
 - 用于查看或编辑匹配文件的[文件面板](#file-panels)；
 - Command Center 中的全局、工作区和 Agent 操作，以及它们的[键盘快捷键](#actions)；
@@ -2321,6 +2321,56 @@ client.addWorkspaceRowBadgeItem({
 早于此 API 的应用没有 `addWorkspaceRowBadgeItem`；调用前请先检查它是否存在。
 
 参见[工作区行徽章示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/workspace-row-badges)。
+
+### 工作区行菜单项 {#workspace-row-menu-items}
+
+`addWorkspaceRowMenuItem({ id, title, Component })` 在侧边栏每个工作区的菜单中添加一项，位于 Paseo 自带的各项之后。无论是点击该行的 `⋮` 按钮、右键点击，还是手机上的底部面板，都会显示同一项。
+
+`Component` 在菜单打开期间挂载，并接收 `PluginWorkspaceRowMenuItemProps`：`theme`、`host`、`layout`，以及该行的 `workspaceId`，它不一定是当前打开的工作区。渲染 `@getpaseo/plugin/client/ui` 中的 `WorkspaceRowMenuItem`；该项不适用于此工作区时返回 `null`。有多个操作对象时（例如工作区中的每个 Agent），可以渲染多项：
+
+| 属性       | 含义                                                                                   |
+| ---------- | -------------------------------------------------------------------------------------- |
+| `icon`     | 任意[图标](#icons)形式。                                                               |
+| `label`    | 可选。默认为该项的 `title`。传入它可以说明该项当前的作用，例如“Clear flag”。           |
+| `disabled` | 可选。使该项变暗并忽略点击。                                                           |
+| `onSelect` | 在菜单关闭后运行。可以返回 promise。它抛出或拒绝的错误会由 Paseo 显示在错误 toast 中。 |
+
+`onSelect` 返回的 promise 完成时，该组件已经卸载，所以不要在那里设置它的状态。请读取已经加载的状态，例如 `useWorkspace`、`useAgents` 或已缓存的查询：需要等待数据的项会在菜单打开之后才出现。
+
+```tsx
+import type { PluginWorkspaceRowMenuItemProps } from "@getpaseo/plugin/client";
+import { usePaseo, useWorkspace } from "@getpaseo/plugin/client";
+import { WorkspaceRowMenuItem } from "@getpaseo/plugin/client/ui";
+
+function FollowUp({ workspaceId }: PluginWorkspaceRowMenuItemProps) {
+  const paseo = usePaseo();
+  const flagged = useWorkspace(
+    workspaceId,
+    (workspace) => workspace.metadata["follow-up.flagged"] === true,
+  );
+  return (
+    <WorkspaceRowMenuItem
+      icon={flagged ? "FlagOff" : "Flag"}
+      label={flagged ? "Clear follow-up flag" : "Flag for follow-up"}
+      onSelect={() =>
+        paseo.workspaces
+          .ref(workspaceId)
+          .setMetadata({ "follow-up.flagged": flagged ? null : true })
+      }
+    />
+  );
+}
+
+client.addWorkspaceRowMenuItem({
+  id: "follow-up",
+  title: "Flag for follow-up",
+  Component: FollowUp,
+});
+```
+
+需要高于 0.22.4 的 Paseo 应用。旧版应用没有 `addWorkspaceRowMenuItem`；请设置 [`requirements.app`](#requirements)，或在调用前检查它是否存在。
+
+参见[工作区行菜单项示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/workspace-row-menu-items)。
 
 ## 宿主 UI {#host-ui}
 

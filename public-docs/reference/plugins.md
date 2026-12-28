@@ -13,7 +13,7 @@ Start with the [plugin quickstart](/docs/plugins) to create your first plugin.
 Local plugins are directory sources installed into one Paseo daemon. A plugin can contribute:
 
 - React Native screens and sidebar header and footer items to Paseo clients;
-- a [sidebar view](/docs/plugins/sidebar-views) that replaces the sidebar list, and [badges](#workspace-row-badge-items) on workspace rows;
+- a [sidebar view](/docs/plugins/sidebar-views) that replaces the sidebar list, and [badges](#workspace-row-badge-items) and [menu items](#workspace-row-menu-items) on workspace rows;
 - workspace and agent panels opened as workspace tabs, and the [layout](#workspace-layout) of those tabs;
 - [file panels](#file-panels) for viewing or editing matching files;
 - global, workspace, and agent actions in the Command Center, with [keyboard shortcuts](#actions);
@@ -2821,6 +2821,64 @@ client.addWorkspaceRowBadgeItem({
 Apps older than this API have no `addWorkspaceRowBadgeItem`; check for it before calling.
 
 See the [workspace row badges example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/workspace-row-badges).
+
+### Workspace row menu items
+
+`addWorkspaceRowMenuItem({ id, title, Component })` adds an item to every workspace's menu in the
+sidebar, after Paseo's own items. The same item appears from the row's `⋮` button, from a right click,
+and in the menu's bottom sheet on phones.
+
+`Component` mounts while a menu is open and receives `PluginWorkspaceRowMenuItemProps`: `theme`, `host`,
+`layout`, and the `workspaceId` of the row, which need not be the open workspace. Render
+`WorkspaceRowMenuItem` from `@getpaseo/plugin/client/ui`, or `null` when the item does not apply to the
+workspace. Render several when there is more than one thing to act on, such as each agent in the workspace:
+
+| Prop       | Meaning                                                                                                            |
+| ---------- | ------------------------------------------------------------------------------------------------------------------ |
+| `icon`     | Any [icon](#icons) form.                                                                                           |
+| `label`    | Optional. Defaults to the item's `title`. Pass one to name what the item does now, such as "Clear flag".           |
+| `disabled` | Optional. Dims the item and ignores presses.                                                                       |
+| `onSelect` | Runs after the menu closes. It may return a promise. Paseo shows what it throws or rejects with in an error toast. |
+
+The component has unmounted by the time a promise from `onSelect` settles, so do not set its state from
+there. Read state that is already loaded, such as `useWorkspace`, `useAgents`, or a cached query: an item
+that waits for data appears in the menu after it opens.
+
+```tsx
+import type { PluginWorkspaceRowMenuItemProps } from "@getpaseo/plugin/client";
+import { usePaseo, useWorkspace } from "@getpaseo/plugin/client";
+import { WorkspaceRowMenuItem } from "@getpaseo/plugin/client/ui";
+
+function FollowUp({ workspaceId }: PluginWorkspaceRowMenuItemProps) {
+  const paseo = usePaseo();
+  const flagged = useWorkspace(
+    workspaceId,
+    (workspace) => workspace.metadata["follow-up.flagged"] === true,
+  );
+  return (
+    <WorkspaceRowMenuItem
+      icon={flagged ? "FlagOff" : "Flag"}
+      label={flagged ? "Clear follow-up flag" : "Flag for follow-up"}
+      onSelect={() =>
+        paseo.workspaces
+          .ref(workspaceId)
+          .setMetadata({ "follow-up.flagged": flagged ? null : true })
+      }
+    />
+  );
+}
+
+client.addWorkspaceRowMenuItem({
+  id: "follow-up",
+  title: "Flag for follow-up",
+  Component: FollowUp,
+});
+```
+
+Requires a Paseo app newer than 0.22.4. Older apps have no `addWorkspaceRowMenuItem`; set
+[`requirements.app`](#requirements), or check for it before calling.
+
+See the [workspace row menu items example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/workspace-row-menu-items).
 
 ## Host UI
 
