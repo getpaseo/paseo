@@ -42,10 +42,10 @@ async function analyzeEntryStaticGraph(entryRelPath: string): Promise<string[]> 
     external: ["bufferutil", "utf-8-validate"],
     plugins: [
       {
-        name: "external-server-except-daemon-files",
+        name: "external-server-except-thin-subpaths",
         setup(buildContext) {
           buildContext.onResolve({ filter: /^@getpaseo\/server(\/.*)?$/ }, (args) => {
-            if (args.path === "@getpaseo/server/daemon-files") return null;
+            if (/\/(daemon-files|compile-cache)$/.test(args.path)) return null;
             return { path: args.path, external: true };
           });
         },
@@ -68,7 +68,8 @@ function isForbiddenImport(value: string): boolean {
 
 describe("CLI startup import boundary", () => {
   it.each([
-    ["CLI entrypoint (--version / --help)", "src/index.ts"],
+    ["CLI entrypoint before the compile cache is on", "src/index.ts"],
+    ["CLI program (--version / --help)", "src/run.ts"],
     ["thin agent ls command", "src/commands/agent/ls.ts"],
     ["thin host command", "src/commands/host/index.ts"],
     ["thin provider ls command", "src/commands/provider/ls.ts"],
@@ -137,7 +138,8 @@ describe("CLI startup import boundary", () => {
         .map((line) => line.slice("LOAD:".length))
         .filter((url) => url.startsWith("file://"));
       expect(loadedFileUrls.length).toBeGreaterThan(0);
-      expect(loadedFileUrls.length).toBeLessThan(12);
+      // The entry resolves the Paseo home for the compile cache before it loads run.js.
+      expect(loadedFileUrls.length).toBeLessThan(13);
       const forbiddenLoaded = loadedFileUrls.filter(isForbiddenImport);
       expect(forbiddenLoaded).toEqual([]);
     },
