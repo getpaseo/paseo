@@ -262,7 +262,7 @@ interface PluginNotificationState {
 }
 
 type Admission =
-  | { status: "admitted"; recordKey: () => void }
+  | { status: "admitted"; releaseKey: () => void }
   | Extract<PluginNotificationSendResult, { status: "deduplicated" | "rate_limited" }>;
 
 function notificationScopeId(open: PluginNotificationOpenTarget | undefined): string {
@@ -324,11 +324,10 @@ export class PluginNotificationDispatcher {
   private readonly createId: () => string;
   private readonly deliver: (
     notification: ValidatedPluginNotification,
-  ) => PluginNotificationDelivery;
+  ) => Promise<PluginNotificationDelivery>;
 
   constructor(options: {
-    // Synchronous, so no other send can run between the dedup check and the key being recorded.
-    deliver: (notification: ValidatedPluginNotification) => PluginNotificationDelivery;
+    deliver: (notification: ValidatedPluginNotification) => Promise<PluginNotificationDelivery>;
     now?: () => number;
     createId?: () => string;
   }) {
@@ -345,20 +344,24 @@ export class PluginNotificationDispatcher {
     }
 
     const notificationId = this.createId();
-    const delivery = this.deliver({
-      pluginId,
-      notificationId,
-      title: input.title,
-      body: input.body,
-      ...(input.open ? { open: input.open } : {}),
-      ...(input.data ? { data: input.data } : {}),
-    });
-    if (delivery.status === "suppressed") {
-      return delivery;
+    let delivered = false;
+    try {
+      const delivery = await this.deliver({
+        pluginId,
+        notificationId,
+        title: input.title,
+        body: input.body,
+        ...(input.open ? { open: input.open } : {}),
+        ...(input.data ? { data: input.data } : {}),
+      });
+      if (delivery.status === "suppressed") {
+        return delivery;
+      }
+      delivered = true;
+      return { status: "sent", notificationId };
+    } finally {
+      if (!delivered) admission.releaseKey();
     }
-
-    admission.recordKey();
-    return { status: "sent", notificationId };
   }
 
   clearPlugin(pluginId: string): void {
@@ -374,7 +377,10 @@ export class PluginNotificationDispatcher {
     return this.stateByPlugin.get(pluginId)?.scopes.size ?? 0;
   }
 
-  /** Charges the send to its scope's rate limit, or says why it must not be delivered. */
+  /**
+   * Charges the send to its scope's rate limit, or says why it must not be delivered. An admitted
+   * send holds its key from here on, so that no other can run while it is being delivered.
+   */
   private admit(pluginId: string, input: NormalizedPluginNotificationInput): Admission {
     const nowMs = this.now();
     const state = this.stateByPlugin.get(pluginId) ?? createPluginState(nowMs);
@@ -397,11 +403,15 @@ export class PluginNotificationDispatcher {
     scope.lastAdmittedMs = nowMs;
     state.scopes.set(scopeId, scope);
     this.stateByPlugin.set(pluginId, state);
+    const expiresAt = nowMs + PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS;
+    if (key !== undefined) {
+      scope.keys.set(key, expiresAt);
+    }
     return {
       status: "admitted",
-      recordKey: () => {
-        if (key !== undefined) {
-          scope.keys.set(key, nowMs + PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS);
+      releaseKey: () => {
+        if (key !== undefined && scope.keys.get(key) === expiresAt) {
+          scope.keys.delete(key);
         }
       },
     };

@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename } from "node:fs/promises";
 import path from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -7,7 +7,7 @@ import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   type NotificationPreferences,
 } from "@getpaseo/protocol/notification-preferences";
-import { createTempDir } from "../../test-utils/temp-dir.js";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { hashDaemonPassword } from "../auth.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import {
@@ -40,6 +40,7 @@ interface SharedHost {
   dirA: string;
   dirB: string;
   deliveries: Delivery[];
+  pushTokensFile: string;
   owner: DaemonClient;
   signIn(person: "alice" | "bob"): Promise<DaemonClient>;
 }
@@ -97,7 +98,10 @@ export default function contribute(server: PluginServerContext) {
   );
 
   const deliveries: Delivery[] = [];
-  const home = await createTempDir("paseo-shared-host-push-");
+  const pushTokensFile = path.join(
+    await createTempDir("paseo-shared-host-push-"),
+    "push-tokens.json",
+  );
   const daemon = await createTestPaseoDaemon({
     daemonVersion: VERSION,
     pluginsEnabled: true,
@@ -105,7 +109,7 @@ export default function contribute(server: PluginServerContext) {
     plugins: { team: { source: "directory", path: pluginDir, enabled: true } },
     pushNotifications: createPushNotifications({
       logger: pino({ level: "silent" }),
-      filePath: path.join(home, "push-tokens.json"),
+      filePath: pushTokensFile,
       deliver: async (tokens, payload) => {
         deliveries.push({ tokens: [...tokens].sort(), payload });
       },
@@ -120,6 +124,7 @@ export default function contribute(server: PluginServerContext) {
     dirA,
     dirB,
     deliveries,
+    pushTokensFile,
     owner,
     async signIn(person) {
       const client = makeTestDaemonClient(`ws://127.0.0.1:${daemon.port}/ws`, VERSION, person, {
@@ -211,6 +216,28 @@ test("evicting an account stops pushes to its phone while the phone is offline",
   expect((await nextDelivery()).tokens).toEqual([OWNER_PHONE]);
 }, 60_000);
 
+test("an eviction that cannot be saved is reported, and still ends the connection and the pushes", async () => {
+  await registerPhone(host.owner, OWNER_PHONE);
+  const bob = await host.signIn("bob");
+  await registerPhone(bob, BOB_PHONE);
+  const { accounts } = await host.owner.listAccessAccounts();
+  const bobAccount = accounts.find((account) => account.label === "bob");
+
+  // A directory in the file's place makes every write fail.
+  const savedFile = `${host.pushTokensFile}.saved`;
+  await rename(host.pushTokensFile, savedFile);
+  await mkdir(host.pushTokensFile);
+  await expect(host.owner.evictAccessSessions({ accountId: bobAccount!.id })).rejects.toThrow(
+    /could not be saved/,
+  );
+  await removeTempDir(host.pushTokensFile);
+  await rename(savedFile, host.pushTokensFile);
+
+  await expect(bob.fetchAgents()).rejects.toThrow();
+  await finishAgentIn(host.dirB);
+  expect((await nextDelivery()).tokens).toEqual([OWNER_PHONE]);
+}, 60_000);
+
 test("a phone belongs to whoever signed in on it last, and only they can unregister it", async () => {
   const sharedPhone = "ExponentPushToken[shared]";
   await registerPhone(host.owner, OWNER_PHONE);
@@ -220,12 +247,14 @@ test("a phone belongs to whoever signed in on it last, and only they can unregis
   await registerPhone(bob, sharedPhone);
 
   // Activity on a connection renews the phone it registered. Alice's must not take this one back.
-  alice.sendHeartbeat({
-    deviceType: "mobile",
-    focusedAgentId: null,
-    lastActivityAt: new Date().toISOString(),
-    appVisible: false,
-  });
+  const useAlicesConnection = () =>
+    alice.sendHeartbeat({
+      deviceType: "mobile",
+      focusedAgentId: null,
+      lastActivityAt: new Date().toISOString(),
+      appVisible: false,
+    });
+  useAlicesConnection();
   await expect(alice.unregisterPushToken(sharedPhone)).rejects.toThrow();
   await finishAgentIn(host.dirA);
   expect((await nextDelivery()).tokens).toEqual([OWNER_PHONE]);
@@ -233,7 +262,9 @@ test("a phone belongs to whoever signed in on it last, and only they can unregis
   expect((await nextDelivery()).tokens).toEqual([OWNER_PHONE, sharedPhone]);
 
   await bob.unregisterPushToken(sharedPhone);
-  await finishAgentIn(host.dirB);
+  useAlicesConnection();
+  await alice.fetchAgents();
+  await finishAgentIn(host.dirA);
   expect((await nextDelivery()).tokens).toEqual([OWNER_PHONE]);
 }, 60_000);
 

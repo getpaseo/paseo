@@ -110,6 +110,8 @@ function parsePersistedSubscription(value: unknown): [string, StoredSubscription
 export class PushTokenStore {
   private readonly logger: pino.Logger;
   private subscriptions = new Map<string, StoredSubscriptionEntry>();
+  /** Whether a failed write left the file with more than `subscriptions` allows. */
+  private unsaved = false;
   private readonly filePath: string;
   private readonly now: () => number;
   private readonly leaseMs: number;
@@ -162,6 +164,7 @@ export class PushTokenStore {
       const withoutToken = new Map(this.subscriptions);
       withoutToken.delete(normalized);
       this.subscriptions = withoutToken;
+      this.unsaved = true;
     }
     this.persist(next);
     this.subscriptions = next;
@@ -181,20 +184,20 @@ export class PushTokenStore {
 
   /**
    * Drops every subscription `matches` accepts. Unlike `revokeToken`, it holds in this process even
-   * when the file cannot be written: the login is already gone.
+   * when it throws because the file cannot be written. Later reads and changes write it again.
    */
   revokeWhere(matches: (auth: PushSubscriptionAuth | null) => boolean): void {
     const next = new Map(this.subscriptions);
     for (const [token, entry] of this.subscriptions) {
       if (matches(entry.auth)) next.delete(token);
     }
-    if (next.size !== this.subscriptions.size) this.applyNow(next);
+    if (next.size !== this.subscriptions.size || this.unsaved) this.applyNow(next);
   }
 
   /** Replaces the `auth` of each bound subscription `update` changes. Holds like `revokeWhere`. */
   updateAuth(update: (auth: PushSubscriptionAuth) => PushSubscriptionAuth): void {
     const next = new Map(this.subscriptions);
-    let changed = false;
+    let changed = this.unsaved;
     for (const [token, entry] of this.subscriptions) {
       if (entry.auth === null) continue;
       const auth = update(entry.auth);
@@ -207,11 +210,8 @@ export class PushTokenStore {
 
   private applyNow(next: Map<string, StoredSubscriptionEntry>): void {
     this.subscriptions = next;
-    try {
-      this.persist(next);
-    } catch {
-      // `persist` logged it, and the next successful write stores these subscriptions.
-    }
+    this.unsaved = true;
+    this.persist(next);
   }
 
   getActiveSubscriptions(): PushTokenSubscription[] {
@@ -222,7 +222,7 @@ export class PushTokenStore {
         active.delete(token);
       }
     }
-    if (active.size !== this.subscriptions.size) {
+    if (active.size !== this.subscriptions.size || this.unsaved) {
       try {
         this.persist(active);
         this.subscriptions = active;
@@ -306,6 +306,7 @@ export class PushTokenStore {
           2,
         ) + "\n";
       this.write(this.filePath, payload);
+      this.unsaved = false;
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       this.logger.warn({ err }, "Failed to persist push tokens");

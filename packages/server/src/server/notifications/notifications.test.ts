@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { PluginAccessAdmitDecision, PluginAccessAdmitRequest } from "@getpaseo/plugin/server";
 import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/access";
@@ -13,11 +13,10 @@ import type { ClientPresenceState } from "../agent-attention-policy.js";
 import { hashDaemonPassword } from "../auth.js";
 import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { OWNER_PERMISSIONS } from "../authorization/index.js";
-import type { SessionOutboundMessage } from "../messages.js";
 import { combineAdmissionDecisions } from "../plugins/access-policy.js";
 import { createPushNotifications, type PushNotifications } from "../push/index.js";
 import { createSessionScopeResolver } from "../session/session-scope-guard.js";
-import { createTempDirSync } from "../../test-utils/temp-dir.js";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { createTestServerAuth, createTestServerResources } from "../test-utils/session-stubs.js";
 import { Notifications, type NotificationClient, type PushLogin } from "./index.js";
 
@@ -87,6 +86,7 @@ function start(): void {
     createScopeResolver: (authorization) =>
       createSessionScopeResolver({
         authorization,
+        isAttachmentFile: () => false,
         listProjects: async () => [],
         listWorkspaces: async () => WORKSPACES,
         peekWorkspacesAtSync: () => [],
@@ -155,25 +155,26 @@ async function finish(
   options: { clients?: NotificationClient[]; at?: number } = {},
 ): Promise<string[]> {
   pushedTo = [];
-  const event = {
-    type: "agent_attention_required" as const,
-    payload: {
-      agentId,
-      reason: "finished" as const,
-      timestamp: new Date().toISOString(),
-      shouldNotify: false,
-    },
-  };
   finishes += 1;
-  await notifications.notify({
-    event: event as Extract<SessionOutboundMessage, { type: "agent_attention_required" }>,
+  const outcome = await notifications.notify({
+    event: {
+      type: "agent_attention_required",
+      payload: {
+        agentId,
+        reason: "finished",
+        timestamp: new Date().toISOString(),
+        shouldNotify: false,
+        notification: {
+          title: "Agent finished",
+          body: "Done",
+          data: { serverId: "srv-test", agentId, reason: "finished" },
+        },
+      },
+    },
     clients: options.clients ?? [],
-    focusTarget: { kind: "agent", id: agentId },
-    pushEligible: true,
-    push: { title: "Agent finished", body: "Done" },
-    kind: { kind: "agent", reason: "finished" },
-    unreadFinish: { agentId, at: options.at ?? finishes },
-  }).pushed;
+    unreadSinceMs: options.at ?? finishes,
+  });
+  await outcome.pushed;
   return [...pushedTo].sort();
 }
 
@@ -417,10 +418,10 @@ describe("a shared host", () => {
     expect(present.heard).toEqual([true]);
   });
 
-  test("says a notification was suppressed only when nobody was told", () => {
+  test("says a notification was suppressed only when nobody was told", async () => {
     const watching = clientOf(bob.accountId!, { focusedAgentId: "agent-b" });
-    const notifyWatcher = () =>
-      notifications.notify({
+    const notifyWatcher = async () => {
+      const { suppressedByFocus } = await notifications.notify({
         event: {
           type: "plugin.notification",
           payload: {
@@ -429,19 +430,19 @@ describe("a shared host", () => {
             notificationId: "n-1",
             title: "Deploy",
             body: "Done",
+            open: { type: "agent", agentId: "agent-b" },
             shouldNotify: false,
           },
         },
         clients: [watching],
-        focusTarget: { kind: "agent", id: "agent-b" },
-        pushEligible: true,
-        push: { title: "Deploy", body: "Done" },
-        kind: { kind: "plugin", pluginId: "ci" },
-      }).suppressedByFocus;
+      });
+      return suppressedByFocus;
+    };
 
-    expect(notifyWatcher()).toBe(false);
-    push.revokeWhere((auth) => auth?.accountId !== bob.accountId);
-    expect(notifyWatcher()).toBe(true);
+    expect(await notifyWatcher()).toBe(false);
+    // Alice cannot open the agent, so her phone does not count as telling someone.
+    push.revokeWhere((auth) => auth?.accountId === "owner");
+    expect(await notifyWatcher()).toBe(true);
   });
 
   test("a phone keeps the last login that registered it", () => {
@@ -458,6 +459,41 @@ describe("a shared host", () => {
 
     registrarOf(bob).revoke("bob-phone");
     expect(ownerOf("bob-phone")).toBeUndefined();
+  });
+
+  test("activity renews only the login the phone is registered with now", () => {
+    const loginBehind = (token: string) =>
+      push.registrations().find((registration) => registration.token === token)?.auth?.sessionId;
+    registerPhone("alice-phone", bob);
+    registrarOf(bob).revoke("alice-phone");
+    registrarOf(alice).renew("alice-phone");
+    expect(loginBehind("alice-phone")).toBeUndefined();
+
+    // The same person's older session may reach more than the one that registered last.
+    registerPhone("bob-phone", { ...bob, sessionId: "bob-new-session" });
+    registrarOf({ ...bob, scope: null }).renew("bob-phone");
+    expect(loginBehind("bob-phone")).toBe("bob-new-session");
+  });
+
+  test("a manager hears when an eviction or a new scope could not be saved", async () => {
+    // A directory in the place of the file cannot be written.
+    const tokenFile = path.join(home, "push-tokens.json");
+    renameSync(tokenFile, `${tokenFile}.old`);
+    mkdirSync(tokenFile);
+
+    expect(() =>
+      notifications.setSessionScope("bob-session", { workspaceIds: ["workspace-a"] }),
+    ).toThrow(/could not be saved/);
+    expect(() => notifications.revokeSession("alice-session")).toThrow(/could not be saved/);
+    expect(() => notifications.revokeAccount(bob.accountId!)).toThrow(/could not be saved/);
+    // These logins are judged again before every push, so nothing depends on forgetting them.
+    expect(() => notifications.revokeLapsed({})).not.toThrow();
+    expect(await finish("agent-a")).toEqual(["owner-phone"]);
+
+    removeTempDirSync(tokenFile);
+    await finish("agent-a");
+    start();
+    expect(await finish("agent-b")).toEqual(["owner-phone"]);
   });
 
   test("asks an access plugin before every push, and pushes no further than it allows", async () => {

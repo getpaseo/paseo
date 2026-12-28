@@ -50,7 +50,9 @@ export interface PushNotifications {
   renew(renewal: PushTokenRenewal): void;
   revoke(token: string): void;
   registrations(): readonly PushRegistration[];
+  /** Holds until a restart even when it throws because the file could not be written. */
   revokeWhere(matches: (auth: PushSubscriptionAuth | null) => boolean): void;
+  /** Holds like `revokeWhere`. */
   updateAuth(update: (auth: PushSubscriptionAuth) => PushSubscriptionAuth): void;
   /**
    * Delivers to `recipients`, as `registrations()` returned them. One that was revoked, or whose

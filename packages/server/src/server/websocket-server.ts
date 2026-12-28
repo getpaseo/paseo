@@ -204,10 +204,7 @@ import type { ScriptHealthState } from "./script-health-monitor.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import type { SpeechReadinessSnapshot, SpeechService } from "./speech/speech-runtime.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "./voice-types.js";
-import {
-  isPushEligibleAttentionReason,
-  type ClientPresenceState,
-} from "./agent-attention-policy.js";
+import type { ClientPresenceState } from "./agent-attention-policy.js";
 import { createDaemonScopeResolver } from "./session/daemon-scope-resolver.js";
 import {
   buildAgentAttentionNotificationPayload,
@@ -4475,7 +4472,7 @@ export class VoiceAssistantWebSocketServer {
     ];
   }
 
-  private evictAccountSessions(
+  private async evictAccountSessions(
     accountId: string,
     options: {
       closeReason: string;
@@ -4484,8 +4481,8 @@ export class VoiceAssistantWebSocketServer {
     },
   ): Promise<number> {
     this.networkTunnel.revokePrincipal(accountId);
-    this.notifications.revokeAccount(accountId);
-    return this.evictSessionsMatching({
+    // Its connections end even if forgetting its phones cannot be saved.
+    const eviction = this.evictSessionsMatching({
       shouldEvict: (connection) =>
         connection.accountId === accountId || connection.principalId === accountId,
       shouldEvictPending: (_ws, pending) =>
@@ -4495,6 +4492,12 @@ export class VoiceAssistantWebSocketServer {
       auditReason: options.auditReason,
       broadcastServerInfo: true,
     });
+    try {
+      this.notifications.revokeAccount(accountId);
+    } finally {
+      await eviction;
+    }
+    return eviction;
   }
 
   private async evictAccessSessions(
@@ -4518,13 +4521,18 @@ export class VoiceAssistantWebSocketServer {
       caller,
       this.accountsBehindSession(target.sessionId, matched),
     );
-    this.notifications.revokeSession(target.sessionId);
-    return this.evictConnections(matched, {
+    const eviction = this.evictConnections(matched, {
       closeReason: "Session evicted",
       logReason: "Session evicted by access manager",
       auditReason: "evicted",
       broadcastServerInfo: true,
     });
+    try {
+      this.notifications.revokeSession(target.sessionId);
+    } finally {
+      await eviction;
+    }
+    return eviction;
   }
 
   private async setAccessSessionScope(
@@ -4543,13 +4551,19 @@ export class VoiceAssistantWebSocketServer {
     );
     const normalized = toWireSessionScope(scope ?? undefined);
     const hasPhones = this.notifications.accountsOfSession(sessionId).length > 0;
-    this.notifications.setSessionScope(sessionId, normalized);
     for (const connection of matched) {
       if (!isScopedPluginConnectionOf(connection, sessionId)) {
         connection.pluginSessionScope = normalized ?? undefined;
       }
     }
-    await Promise.all(matched.map((connection) => connection.session.applyScope(normalized)));
+    const applied = Promise.all(
+      matched.map((connection) => connection.session.applyScope(normalized)),
+    );
+    try {
+      this.notifications.setSessionScope(sessionId, normalized);
+    } finally {
+      await applied;
+    }
     return { sessionId, updated: matched.length > 0 || hasPhones, scope: normalized };
   }
 
@@ -5581,14 +5595,13 @@ export class VoiceAssistantWebSocketServer {
    */
   private notificationClientsFor<Event extends NotificationEvent>(
     candidates: ReadonlyArray<readonly [WebSocketLike, SessionConnection]>,
-    eventFor: (shouldNotify: boolean) => Event,
+    event: Event,
     legacyMessageFor: (
       event: Event,
       ws: WebSocketLike,
       session: Session,
-    ) => SessionOutboundMessage = (event) => event,
+    ) => SessionOutboundMessage = (addressed) => addressed,
   ): NotificationClient[] {
-    const event = eventFor(false);
     return candidates.flatMap(([ws, connection]) => {
       const { session } = connection;
       const holder = this.loginHolderOf(connection) ?? connection;
@@ -5605,7 +5618,7 @@ export class VoiceAssistantWebSocketServer {
           presence: this.getClientActivityState(session, ws),
           wantsNotification: session.wantsSourceNotification(ws, event.type),
           deliver: (shouldNotify) => {
-            const addressed = eventFor(shouldNotify);
+            const addressed = { ...event, payload: { ...event.payload, shouldNotify } };
             if (session.delivery.isModern(ws)) session.publishToSource(ws, addressed);
             else {
               this.sendToClient(ws, wrapSessionMessage(legacyMessageFor(addressed, ws, session)));
@@ -5646,19 +5659,19 @@ export class VoiceAssistantWebSocketServer {
       permissionRequest: findLatestPermissionRequest(agent.pendingPermissions),
     });
     const timestamp = new Date().toISOString();
-    const eventFor = (shouldNotify: boolean) => ({
+    const event = {
       type: "agent_attention_required" as const,
       payload: {
         agentId: params.agentId,
         reason: params.reason,
         timestamp,
-        shouldNotify,
+        shouldNotify: false,
         notification,
       },
-    });
-    const clients = this.notificationClientsFor(candidates, eventFor, (event, ws, session) => {
-      if (session.supportsForSource(CLIENT_CAPS.selectiveAgentTimeline, ws)) return event;
-      const { agentId, ...attention } = event.payload;
+    };
+    const clients = this.notificationClientsFor(candidates, event, (addressed, ws, session) => {
+      if (session.supportsForSource(CLIENT_CAPS.selectiveAgentTimeline, ws)) return addressed;
+      const { agentId, ...attention } = addressed.payload;
       return {
         type: "agent_stream",
         payload: {
@@ -5669,17 +5682,12 @@ export class VoiceAssistantWebSocketServer {
       };
     });
 
-    await this.notifications.notify({
-      event: eventFor(false),
+    const { pushed } = await this.notifications.notify({
+      event,
       clients,
-      focusTarget: { kind: "agent", id: params.agentId },
-      pushEligible: isPushEligibleAttentionReason(params.reason),
-      push: notification,
-      kind: { kind: "agent", reason: params.reason },
-      ...(params.reason === "finished" && params.attentionTimestamp !== null
-        ? { unreadFinish: { agentId: params.agentId, at: params.attentionTimestamp.getTime() } }
-        : {}),
-    }).pushed;
+      unreadSinceMs: params.attentionTimestamp?.getTime(),
+    });
+    await pushed;
   }
 
   public evictAgentNotificationState(agentId: string): void {
@@ -5709,57 +5717,53 @@ export class VoiceAssistantWebSocketServer {
       candidates.push([ws, connection]);
     }
 
-    const title = terminalAttentionTitle(params.reason);
-    const body = params.terminalName;
-    const target = { serverId: this.serverId, terminalId: params.terminalId, ...location };
-    const eventFor = (shouldNotify: boolean) => ({
+    const event = {
       type: "terminal_attention_required" as const,
-      payload: { ...target, reason: params.reason, title, body, shouldNotify },
+      payload: {
+        serverId: this.serverId,
+        terminalId: params.terminalId,
+        ...location,
+        reason: params.reason,
+        title: terminalAttentionTitle(params.reason),
+        body: params.terminalName,
+        shouldNotify: false,
+      },
+    };
+    const { pushed } = await this.notifications.notify({
+      event,
+      clients: this.notificationClientsFor(candidates, event),
     });
-    await this.notifications.notify({
-      event: eventFor(false),
-      clients: this.notificationClientsFor(candidates, eventFor),
-      focusTarget: { kind: "terminal", id: params.terminalId },
-      pushEligible: true,
-      push: { title, body, data: target },
-      kind: { kind: "terminal", reason: params.reason },
-    }).pushed;
+    await pushed;
   }
 
-  public sendPluginNotification(params: {
+  public async sendPluginNotification(params: {
     pluginId: string;
     notificationId: string;
     title: string;
     body: string;
     open?: import("@getpaseo/protocol/messages").PluginNotificationOpenTarget;
     data?: Record<string, import("@getpaseo/protocol/agent-types").JsonValue>;
-  }): PluginNotificationDelivery {
-    const { title, body } = params;
-    const details = {
-      serverId: this.serverId,
-      pluginId: params.pluginId,
-      notificationId: params.notificationId,
-      ...(params.open ? { open: params.open } : {}),
-      ...(params.data ? { data: params.data } : {}),
-    };
-    const eventFor = (shouldNotify: boolean) => ({
+  }): Promise<PluginNotificationDelivery> {
+    const event = {
       type: "plugin.notification" as const,
-      payload: { ...details, title, body, shouldNotify },
-    });
+      payload: {
+        serverId: this.serverId,
+        pluginId: params.pluginId,
+        notificationId: params.notificationId,
+        title: params.title,
+        body: params.body,
+        ...(params.open ? { open: params.open } : {}),
+        ...(params.data ? { data: params.data } : {}),
+        shouldNotify: false,
+      },
+    };
     const candidates = [...this.sessions].filter(
       ([ws, { session }]) =>
         !this.isAnyPluginSocket(ws) && session.wantsSourceEvent(ws, "plugin.notification"),
     );
-    const { suppressedByFocus } = this.notifications.notify({
-      event: eventFor(false),
-      clients: this.notificationClientsFor(candidates, eventFor),
-      focusTarget:
-        params.open?.type === "agent" && "agentId" in params.open
-          ? { kind: "agent", id: params.open.agentId }
-          : null,
-      pushEligible: true,
-      push: { title, body, data: { kind: "plugin", ...details } },
-      kind: { kind: "plugin", pluginId: params.pluginId },
+    const { suppressedByFocus } = await this.notifications.notify({
+      event,
+      clients: this.notificationClientsFor(candidates, event),
     });
     return suppressedByFocus
       ? { status: "suppressed", reason: "focused" }

@@ -1,20 +1,13 @@
 import type pino from "pino";
 import { BUILT_IN_OWNER_ACCOUNT_ID } from "@getpaseo/protocol/access";
-import type {
-  NotificationKind,
-  NotificationPreferencesInput,
-} from "@getpaseo/protocol/notification-preferences";
+import type { NotificationPreferencesInput } from "@getpaseo/protocol/notification-preferences";
 import type { SessionScope } from "@getpaseo/protocol/session-scope";
 
 import { AccessError } from "../access/index.js";
-import {
-  computeNotificationPlan,
-  type AttentionFocusTarget,
-  type ClientPresenceState,
-} from "../agent-attention-policy.js";
-import { intersectPermissions } from "../authorization/index.js";
-import type { SessionOutboundMessage } from "../messages.js";
-import type { PushNotifications, PushPayload, PushSubscriptionAuth } from "../push/index.js";
+import { computeNotificationPlan, type ClientPresenceState } from "../agent-attention-policy.js";
+import { intersectPermissions, toWireSessionScope } from "../authorization/index.js";
+import type { PushNotifications, PushRegistration, PushSubscriptionAuth } from "../push/index.js";
+import { notificationContentOf, type NotificationEvent } from "./internal/notification-content.js";
 import {
   createPushAuthorizer,
   type PushAuthorizer,
@@ -22,14 +15,10 @@ import {
 } from "./internal/push-authorizer.js";
 import { UnreadFinishes, type UnreadFinish } from "./internal/unread-finishes.js";
 
+export type { NotificationEvent };
+
 /** What the daemon knows about a signed-in connection, kept with the phones it registers. */
 export type PushLogin = Omit<PushSubscriptionAuth, "version">;
-
-/** The daemon events that can notify a person. */
-export type NotificationEvent = Extract<
-  SessionOutboundMessage,
-  { type: "agent_attention_required" | "terminal_attention_required" | "plugin.notification" }
->;
 
 /** A connected client that receives the event. The caller checks that it may. */
 export interface NotificationClient {
@@ -41,15 +30,11 @@ export interface NotificationClient {
 }
 
 export interface NotificationRequest {
-  /** Decides which phones may be told. `push` is what they are sent. */
+  /** What happened. Who may hear of it, and what they are told, both follow from it. */
   event: NotificationEvent;
   clients: readonly NotificationClient[];
-  focusTarget: AttentionFocusTarget | null;
-  pushEligible: boolean;
-  push: PushPayload;
-  kind: NotificationKind;
-  /** Set for a finished agent the user has not read: each account hears of it once. */
-  unreadFinish?: UnreadFinish;
+  /** Since when the agent has waited to be read. Each account hears of one unread finish once. */
+  unreadSinceMs?: number;
 }
 
 export interface NotificationOutcome {
@@ -63,7 +48,7 @@ export interface NotificationOutcome {
 export interface PushRegistrar {
   /** Registers a phone for this login, taking it over from any other. */
   register(token: string, preferences?: NotificationPreferencesInput): void;
-  /** Extends the lease of a phone this login registered, unless another account has it now. */
+  /** Extends the lease of a phone, if this session is the one it is registered with. */
   renew(token: string): void;
   revoke(token: string): void;
 }
@@ -90,42 +75,45 @@ export class Notifications {
     this.authorizer = createPushAuthorizer(deps);
   }
 
-  /** Clients are told before this returns. Pushes follow once their logins are checked. */
-  notify(request: NotificationRequest): NotificationOutcome {
+  /**
+   * Clients are told before this first waits. It waits for the phones' logins to be checked only
+   * when that decides whether anybody was told, and never for the pushes themselves.
+   */
+  async notify(request: NotificationRequest): Promise<NotificationOutcome> {
+    const { event, clients } = request;
+    const content = notificationContentOf(event);
+    const unreadFinish = unreadFinishOf(request);
     const nowMs = Date.now();
-    const recipients: PushRecipients = [];
+    const candidates: PushRegistration[] = [];
     const notified = new Set<NotificationClient>();
     let someoneWatching = false;
-    let someoneReached = false;
 
-    for (const [accountId, { clients, phones }] of this.groupByAccount(request.clients)) {
+    for (const [accountId, account] of this.groupByAccount(clients)) {
       const plan = this.unreadFinishes.planOnce(
         accountId,
-        request.unreadFinish,
+        unreadFinish,
         computeNotificationPlan({
-          allStates: clients.map((client) => client.presence),
-          focusTarget: request.focusTarget,
-          pushEligible: request.pushEligible,
+          allStates: account.clients.map((client) => client.presence),
+          focusTarget: content.focusTarget,
+          pushEligible: content.pushEligible,
           nowMs,
         }),
       );
       if (plan.suppressedByFocus) someoneWatching = true;
       if (plan.inAppRecipientIndex !== null) {
-        notified.add(clients[plan.inAppRecipientIndex]);
-        someoneReached = true;
+        notified.add(account.clients[plan.inAppRecipientIndex]);
       }
-      if (plan.shouldPush && phones.length > 0) {
-        recipients.push(...phones);
-        someoneReached = true;
-      }
+      if (plan.shouldPush) candidates.push(...account.phones);
     }
 
-    for (const client of request.clients) {
+    for (const client of clients) {
       client.deliver(notified.has(client));
     }
+    const phones = this.allowedPhones(candidates, event);
+    const pushed = phones.then((allowed) => this.pushTo(allowed, content));
     return {
-      suppressedByFocus: someoneWatching && !someoneReached,
-      pushed: this.pushTo(recipients, request),
+      suppressedByFocus: someoneWatching && notified.size === 0 && (await phones).length === 0,
+      pushed,
     };
   }
 
@@ -139,9 +127,8 @@ export class Notifications {
     getLogin: () => PushLogin | null;
     canManageAccess: () => boolean;
   }): PushRegistrar {
-    const ownerOf = (token: string) =>
-      this.push.registrations().find((registration) => registration.token === token.trim())?.auth
-        ?.accountId;
+    const authOf = (token: string) =>
+      this.push.registrations().find((registration) => registration.token === token.trim())?.auth;
     const store = (login: PushLogin, token: string, preferences?: NotificationPreferencesInput) =>
       this.push.renew({
         token,
@@ -155,12 +142,10 @@ export class Notifications {
       },
       renew: (token) => {
         const login = session.getLogin();
-        if (!login) return;
-        const owner = ownerOf(token);
-        if (owner === undefined || owner === login.accountId) store(login, token);
+        if (login && authOf(token)?.sessionId === login.sessionId) store(login, token);
       },
       revoke: (token) => {
-        const owner = ownerOf(token);
+        const owner = authOf(token)?.accountId;
         const isOwn = owner === undefined || owner === session.getLogin()?.accountId;
         if (!isOwn && !session.canManageAccess()) {
           throw new AccessError("invalid_input", "This device is registered to another account");
@@ -170,27 +155,37 @@ export class Notifications {
     };
   }
 
+  /** Throws when it could not be saved. The phones are forgotten until the daemon restarts. */
   revokeAccount(accountId: string): void {
-    this.push.revokeWhere((auth) => (auth?.accountId ?? BUILT_IN_OWNER_ACCOUNT_ID) === accountId);
+    this.saveForManager(() =>
+      this.push.revokeWhere((auth) => (auth?.accountId ?? BUILT_IN_OWNER_ACCOUNT_ID) === accountId),
+    );
+  }
+
+  /**
+   * Forgets the phones a session registered, itself or through a session opened on its behalf.
+   * Throws like `revokeAccount`.
+   */
+  revokeSession(sessionId: string): void {
+    this.saveForManager(() =>
+      this.push.revokeWhere((auth) => auth !== null && belongsToSession(auth, sessionId)),
+    );
   }
 
   revokeCredential(credentialId: string): void {
-    this.push.revokeWhere((auth) => auth?.credentialId === credentialId);
-  }
-
-  /** Forgets the phones a session registered, itself or through a session opened on its behalf. */
-  revokeSession(sessionId: string): void {
-    this.push.revokeWhere((auth) => auth !== null && belongsToSession(auth, sessionId));
+    this.tidyUp(() => this.push.revokeWhere((auth) => auth?.credentialId === credentialId));
   }
 
   /** Forgets every phone whose login the host no longer accepts, after its rules changed. */
   revokeLapsed(options: { exceptSessionId?: string }): void {
-    this.push.revokeWhere((auth) => {
-      if (auth === null) return !this.deps.access.isOpenToOwnerAlone();
-      const { exceptSessionId } = options;
-      if (exceptSessionId !== undefined && belongsToSession(auth, exceptSessionId)) return false;
-      return !this.deps.access.stillAcceptsLogin(auth);
-    });
+    this.tidyUp(() =>
+      this.push.revokeWhere((auth) => {
+        if (auth === null) return !this.deps.access.isOpenToOwnerAlone();
+        const { exceptSessionId } = options;
+        if (exceptSessionId !== undefined && belongsToSession(auth, exceptSessionId)) return false;
+        return !this.deps.access.stillAcceptsLogin(auth);
+      }),
+    );
   }
 
   /** The accounts whose phones a session registered, so changing it can be authorized. */
@@ -201,29 +196,61 @@ export class Notifications {
     return [...new Set(accounts)];
   }
 
+  /** Throws when it could not be saved. The scope applies until the daemon restarts. */
   setSessionScope(sessionId: string, scope: SessionScope | null): void {
-    this.push.updateAuth((auth) =>
-      belongsToSession(auth, sessionId) ? { ...auth, scope: toStoredScope(scope) } : auth,
+    this.saveForManager(() =>
+      this.push.updateAuth((auth) =>
+        belongsToSession(auth, sessionId)
+          ? { ...auth, scope: toWireSessionScope(scope ?? undefined) }
+          : auth,
+      ),
     );
   }
 
   /** Carries a change in what a live session rests on over to the phones it registered. */
   rebindSession(login: PushLogin): void {
-    this.push.updateAuth((auth) => {
-      if (auth.sessionId === login.sessionId) return { version: 1, ...login };
-      if (auth.parentSessionId !== login.sessionId) return auth;
-      return {
-        version: 1,
-        ...login,
-        sessionId: auth.sessionId,
-        parentSessionId: auth.parentSessionId,
-        permissionCeiling: narrowCeiling(auth.permissionCeiling, login.permissionCeiling),
-      };
-    });
+    this.tidyUp(() =>
+      this.push.updateAuth((auth) => {
+        if (auth.sessionId === login.sessionId) return { version: 1, ...login };
+        if (auth.parentSessionId !== login.sessionId) return auth;
+        return {
+          version: 1,
+          ...login,
+          sessionId: auth.sessionId,
+          parentSessionId: auth.parentSessionId,
+          permissionCeiling: narrowCeiling(auth.permissionCeiling, login.permissionCeiling),
+        };
+      }),
+    );
+  }
+
+  /** For a manager's decision that is recorded only with the phones. The push store logs why. */
+  private saveForManager(change: () => void): void {
+    try {
+      change();
+    } catch {
+      throw new AccessError(
+        "not_saved",
+        "The change is in effect, but it could not be saved for phones that are offline. " +
+          "Restarting the daemon before it can be saved undoes it for them.",
+      );
+    }
+  }
+
+  /** For a change recorded elsewhere, which every push is checked against anyway. */
+  private tidyUp(change: () => void): void {
+    try {
+      change();
+    } catch {
+      // The push store logged it, and writes it again later.
+    }
   }
 
   private groupByAccount(clients: readonly NotificationClient[]) {
-    const accounts = new Map<string, { clients: NotificationClient[]; phones: PushRecipients }>();
+    const accounts = new Map<
+      string,
+      { clients: NotificationClient[]; phones: PushRegistration[] }
+    >();
     const accountOf = (accountId: string) => {
       const existing = accounts.get(accountId);
       if (existing) return existing;
@@ -243,18 +270,39 @@ export class Notifications {
     return accounts;
   }
 
-  private async pushTo(phones: PushRecipients, request: NotificationRequest): Promise<void> {
+  private async allowedPhones(
+    phones: readonly PushRegistration[],
+    event: NotificationEvent,
+  ): Promise<PushRegistration[]> {
+    try {
+      return await this.authorizer.filterAllowed(phones, event);
+    } catch (err) {
+      this.logger.warn({ err, type: event.type }, "Failed to authorize push recipients");
+      return [];
+    }
+  }
+
+  private async pushTo(
+    phones: readonly PushRegistration[],
+    { push, kind }: ReturnType<typeof notificationContentOf>,
+  ): Promise<void> {
     if (phones.length === 0) return;
     try {
-      const allowed = await this.authorizer.filterAllowed(phones, request.event);
-      if (allowed.length > 0) await this.push.send(allowed, request.push, request.kind);
+      await this.push.send(phones, push, kind);
     } catch (err) {
-      this.logger.warn({ err, kind: request.kind }, "Failed to send push notification");
+      this.logger.warn({ err, kind }, "Failed to send push notification");
     }
   }
 }
 
-type PushRecipients = ReturnType<PushNotifications["registrations"]>[number][];
+function unreadFinishOf({ event, unreadSinceMs }: NotificationRequest): UnreadFinish | undefined {
+  if (event.type !== "agent_attention_required" || event.payload.reason !== "finished") {
+    return undefined;
+  }
+  return unreadSinceMs === undefined
+    ? undefined
+    : { agentId: event.payload.agentId, at: unreadSinceMs };
+}
 
 function belongsToSession(auth: PushSubscriptionAuth, sessionId: string): boolean {
   return auth.sessionId === sessionId || auth.parentSessionId === sessionId;
@@ -266,13 +314,4 @@ function narrowCeiling(
 ): PushSubscriptionAuth["permissionCeiling"] {
   if (left === null) return right;
   return intersectPermissions(left, right ?? undefined);
-}
-
-function toStoredScope(scope: SessionScope | null): PushSubscriptionAuth["scope"] {
-  if (scope === null) return null;
-  return {
-    ...(scope.projectIds ? { projectIds: [...scope.projectIds] } : {}),
-    ...(scope.workspaceIds ? { workspaceIds: [...scope.workspaceIds] } : {}),
-    ...(scope.pathPrefixes ? { pathPrefixes: [...scope.pathPrefixes] } : {}),
-  };
 }

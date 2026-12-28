@@ -316,7 +316,7 @@ describe("PushTokenStore ownership", () => {
     expect(store.getActiveTokens()).toEqual([]);
   });
 
-  test("revoking and narrowing a login hold even when they cannot be stored", () => {
+  test("a removed or narrowed login holds and is stored later when the file cannot be written", () => {
     let diskFull = false;
     const store = openStore((filePath, payload) => {
       if (diskFull) throw new Error("disk full");
@@ -324,14 +324,21 @@ describe("PushTokenStore ownership", () => {
     });
     store.renewToken({ token: "owner", auth: OWNER_PUSH_AUTH });
     store.renewToken({ token: "bob", auth: BOB });
+    const narrowed = { ...BOB, scope: { workspaceIds: [] } };
+    const isOwner = (auth: PushSubscriptionAuth | null) => auth?.accountId === "owner";
+    const narrowBob = (auth: PushSubscriptionAuth) => (auth.accountId === "bob" ? narrowed : auth);
+    const isNobody = () => false;
     diskFull = true;
 
-    store.revokeWhere((auth) => auth?.accountId === "owner");
-    store.updateAuth((auth) => ({ ...auth, scope: { workspaceIds: [] } }));
+    expect(() => store.revokeWhere(isOwner)).toThrow("disk full");
+    expect(() => store.updateAuth(narrowBob)).toThrow("disk full");
+    expect(store.getActiveSubscriptions()).toMatchObject([{ token: "bob", auth: narrowed }]);
+    // Trying again does not succeed quietly, though there is nothing left to change.
+    expect(() => store.revokeWhere(isNobody)).toThrow("disk full");
 
-    expect(store.getActiveSubscriptions()).toEqual([
-      { token: "bob", auth: { ...BOB, scope: { workspaceIds: [] } }, expiresAt: now + LEASE_MS },
-    ]);
+    diskFull = false;
+    store.getActiveSubscriptions();
+    expect(openStore().getActiveSubscriptions()).toMatchObject([{ token: "bob", auth: narrowed }]);
   });
 
   test("an older daemon can read the file, and what it writes back belongs to nobody", () => {

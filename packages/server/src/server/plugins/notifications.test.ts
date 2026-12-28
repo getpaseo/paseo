@@ -12,6 +12,7 @@ import {
   PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS,
   PLUGIN_NOTIFICATION_REFILL_INTERVAL_MS,
   PluginNotificationDispatcher,
+  type PluginNotificationDelivery,
   type ValidatedPluginNotification,
 } from "./notifications.js";
 
@@ -23,7 +24,7 @@ function createTestDispatcher(initialNowMs = 1_000_000) {
   const dispatcher = new PluginNotificationDispatcher({
     now: () => nowMs,
     createId: () => `notif-${++nextId}`,
-    deliver: (notification) => {
+    deliver: async (notification) => {
       if (notification.open?.type === "agent" && notification.open.agentId === watchedAgentId) {
         return { status: "suppressed", reason: "focused" };
       }
@@ -357,6 +358,24 @@ describe("PluginNotificationDispatcher", () => {
 
     expect(results.map((result) => result.status)).toEqual(["sent", "deduplicated"]);
     expect(delivered).toHaveLength(1);
+  });
+
+  it("holds a key while it is not known whether the send reached anyone", async () => {
+    const outcomes: Array<(delivery: PluginNotificationDelivery) => void> = [];
+    const dispatcher = new PluginNotificationDispatcher({
+      deliver: () => new Promise((resolve) => outcomes.push(resolve)),
+    });
+
+    const first = dispatcher.dispatch("plugin-a", aboutAgent("agent-1"));
+    await expect(dispatcher.dispatch("plugin-a", aboutAgent("agent-1"))).resolves.toEqual({
+      status: "deduplicated",
+    });
+    outcomes[0]({ status: "suppressed", reason: "focused" });
+    await expect(first).resolves.toEqual({ status: "suppressed", reason: "focused" });
+
+    const second = dispatcher.dispatch("plugin-a", aboutAgent("agent-1"));
+    outcomes[1]({ status: "delivered" });
+    await expect(second).resolves.toMatchObject({ status: "sent" });
   });
 
   it("keeps a noisy agent from spending another agent's or the plugin's rate limit", async () => {
