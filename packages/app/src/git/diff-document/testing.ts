@@ -1,4 +1,5 @@
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
+import type { InlineReviewActions } from "@/review";
 import type { BuildDiffDocumentModelInput, DiffPalette, TextMeasurer } from "./types";
 
 export const testDiffPalette: DiffPalette = {
@@ -57,5 +58,21 @@ export function createTestDiffModelInput(
     palette: testDiffPalette,
     labels: { binary: "Binary", tooLarge: "Too large" },
     ...overrides,
+  };
+}
+
+/** Review actions that do nothing, with an empty editor open on `target`. */
+export function createTestReviewActions(
+  target: NonNullable<InlineReviewActions["editor"]>["target"] | null,
+): InlineReviewActions {
+  return {
+    commentsByTarget: new Map(),
+    editor: target ? { target, body: "", commentId: null } : null,
+    onStartComment() {},
+    onChangeEditorBody() {},
+    onCancelEditor() {},
+    onSaveEditor() {},
+    onEditComment() {},
+    onDeleteComment() {},
   };
 }
