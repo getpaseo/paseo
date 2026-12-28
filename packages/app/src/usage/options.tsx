@@ -1,7 +1,5 @@
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
-import Settings from "lucide-react-native/icons/settings";
-import { withUnistyles } from "react-native-unistyles";
 import { useCallback, useMemo } from "react";
 import {
   DropdownMenu,
@@ -12,16 +10,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { HostMenuItem } from "@/components/hosts/host-menu-item";
 import { getHostPickerLabel } from "@/components/hosts/host-picker";
-import {
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
-} from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
+import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { MenuSettingsRows, SettingsRow, SettingsSwitch } from "@/components/settings";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Alert } from "@/components/ui/alert";
-import { useHosts } from "@/runtime/host-runtime";
+import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import { formatUsageSourceName } from "./format";
 import { useUsageSetting } from "./setting";
@@ -31,8 +27,6 @@ import { hasHostChoice, type UsageHostSelection } from "./hosts";
 import type { UsageDisplayAs } from "./preferences";
 import { UsageSourceIcon } from "./source-icon";
 import type { UsageReportEntry } from "./types";
-
-const ThemedSettings = withUnistyles(Settings);
 
 const HOST_PAGE = "host";
 const SOURCES_PAGE = "sources";
@@ -57,6 +51,7 @@ export function UsageOptions({
   onOpenChange?: (open: boolean) => void;
 }) {
   const setting = useUsageSetting(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const hostLabel = useHosts().find((host) => host.serverId === serverId)?.label ?? serverId;
   const { t } = useTranslation();
   const displayAsOptions: SegmentedControlOption<UsageDisplayAs>[] = [
@@ -106,7 +101,7 @@ export function UsageOptions({
         compact={compact}
         testID="usage-options-menu"
       >
-        <ThemedSettings size={glyphSize} uniProps={mutedIconColorMapping} />
+        <Icon name="settings" bareSize={glyphSize} />
       </ToolbarButton>
       <DropdownMenuContent
         align="end"
@@ -145,8 +140,12 @@ export function UsageOptions({
             {setting.supported ? (
               <SettingsSwitch
                 label={t("providerUsage.checkUsage")}
-                hint={t("providerUsage.checkUsageHint", { host: hostLabel })}
-                disabled={!setting.ready}
+                hint={
+                  isConnected
+                    ? t("providerUsage.checkUsageHint", { host: hostLabel })
+                    : t("workspace.terminal.hostDisconnected")
+                }
+                disabled={!setting.ready || !isConnected}
                 value={setting.enabled}
                 onValueChange={setting.setEnabled}
               />

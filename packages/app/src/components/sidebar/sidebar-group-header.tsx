@@ -13,6 +13,7 @@ import Plus from "lucide-react-native/icons/plus";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import ChevronUp from "lucide-react-native/icons/chevron-up";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { bySizing, iconSizeFor, TOUCH_TARGET } from "@/components/ui/control-geometry";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -50,12 +51,6 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => {
       alignItems: "center",
       gap: theme.spacing[2],
       userSelect: "none",
-    },
-    headerHovered: {
-      backgroundColor: theme.colors.surfaceSidebarHover,
-    },
-    headerPressed: {
-      backgroundColor: theme.colors.surfaceSidebarSelected,
     },
     // Between the row title's 14 and the section title's 12; there is no token at 13. The section
     // titles' muted colour, never brighter than a row title: the rows are what the list is for.
@@ -156,6 +151,7 @@ export function SidebarGroupNewWorkspaceButton({
   testID: string;
 }) {
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
   const pressableStyle = useCallback(
     () => [newWorkspaceStyles.button, !visible && newWorkspaceStyles.hidden],
     [visible],
@@ -184,7 +180,7 @@ export function SidebarGroupNewWorkspaceButton({
               <View
                 style={[
                   newWorkspaceStyles.visual,
-                  (Boolean(hovered) || pressed) && newWorkspaceStyles.visualHovered,
+                  (Boolean(hovered) || pressed) && surfaceStyles.hover,
                 ]}
               >
                 <ThemedPlus
@@ -231,9 +227,6 @@ const newWorkspaceStyles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     alignItems: "center",
     justifyContent: "center",
-  },
-  visualHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   hidden: {
     opacity: 0,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderInstallationUpdate } from "@getpaseo/protocol/messages";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
-import type { ProviderInstallationRead } from "@/components/provider-installation";
+import type { ProviderInstallationRead } from "./use-provider-installation";
 import { readRowSummary } from "./row-summary";
 
 type Read = Pick<ProviderInstallationRead, "state" | "updates" | "action">;

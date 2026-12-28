@@ -19,6 +19,7 @@ import Link from "lucide-react-native/icons/link";
 import Link2 from "lucide-react-native/icons/link-2";
 import type { HostProfile } from "@/types/host-connection";
 import { useHosts, useHostMutations } from "@/runtime/host-runtime";
+import type { AddHostSession } from "./model";
 import { buildConnectionFailureCopy } from "@/components/connection-failure-copy";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
@@ -128,21 +129,14 @@ export interface AddHostModalProps {
     hostname: string | null;
     isNewHost: boolean;
   }) => void;
+  attempt: AddHostSession["attempt"];
 }
 
-export function AddHostModal({ visible, onClose, onCancel, onSaved }: AddHostModalProps) {
-  return (
-    <AddHostModalContent
-      key={String(visible)}
-      visible={visible}
-      onClose={onClose}
-      onCancel={onCancel}
-      onSaved={onSaved}
-    />
-  );
+export function AddHostModal(props: AddHostModalProps) {
+  return <AddHostModalContent key={String(props.visible)} {...props} />;
 }
 
-function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostModalProps) {
+function AddHostModalContent({ visible, onClose, onCancel, onSaved, attempt }: AddHostModalProps) {
   const { t } = useTranslation();
   const daemons = useHosts();
   const { beginLinkPairing } = useHostMutations();
@@ -235,14 +229,16 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
   );
 
   const connect = useCallback(
-    (connection: ResolvedDirectConnection) => {
-      if (connection.kind === "relay") {
-        return linkPairing.submit(connection.link, connection.password);
-      }
-      const { endpoint, useTls, invite } = connection;
-      return linkPairing.submitDirect({ endpoint, useTls, invite }, connection.password);
-    },
-    [linkPairing],
+    (connection: ResolvedDirectConnection) =>
+      attempt((signal) => {
+        if (connection.kind === "relay") {
+          return linkPairing.submit(connection.link, connection.password, signal);
+        }
+        const { endpoint, useTls, invite } = connection;
+        const target = { endpoint, useTls, invite };
+        return linkPairing.submitDirect(target, connection.password, signal);
+      }),
+    [attempt, linkPairing],
   );
 
   const describeFailure = useCallback(

@@ -1,6 +1,7 @@
 import { useMemo } from "react";
-import { View } from "react-native";
+import { View, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { projectIconRadius } from "@/components/project-icon-view";
 import {
   SkeletonPulse,
@@ -21,11 +22,13 @@ function SkeletonSection({
   sectionOpacity,
   sectionIdx,
   inset,
+  fillStyle,
 }: {
   pulse: SkeletonPulseHandle;
   sectionOpacity: number;
   sectionIdx: number;
   inset: boolean;
+  fillStyle: ViewStyle;
 }) {
   const sectionStyle = useMemo(
     () => [styles.section, inset && styles.sectionInset, { opacity: sectionOpacity }],
@@ -34,17 +37,17 @@ function SkeletonSection({
   return (
     <View style={sectionStyle}>
       <View style={styles.sectionHeader}>
-        <SkeletonPulse pulse={pulse} style={styles.chevron} />
-        <SkeletonPulse pulse={pulse} style={styles.projectIcon} />
-        <SkeletonPulse pulse={pulse} style={styles.sectionTitle} />
+        <SkeletonPulse pulse={pulse} style={[styles.chevron, fillStyle]} />
+        <SkeletonPulse pulse={pulse} style={[styles.projectIcon, fillStyle]} />
+        <SkeletonPulse pulse={pulse} style={[styles.sectionTitle, fillStyle]} />
       </View>
 
       <View style={styles.rows}>
         {ROW_KEYS_BY_SECTION[sectionIdx]?.map((key) => (
           <View key={key} style={styles.row}>
-            <SkeletonPulse pulse={pulse} style={styles.rowDot} />
-            <SkeletonPulse pulse={pulse} style={styles.rowTitle} />
-            <SkeletonPulse pulse={pulse} style={styles.rowBadge} />
+            <SkeletonPulse pulse={pulse} style={[styles.rowDot, fillStyle]} />
+            <SkeletonPulse pulse={pulse} style={[styles.rowTitle, fillStyle]} />
+            <SkeletonPulse pulse={pulse} style={[styles.rowBadge, fillStyle]} />
           </View>
         ))}
       </View>
@@ -60,6 +63,7 @@ export function SidebarAgentListSkeleton({
   inset?: boolean;
 } = {}) {
   const pulse = useSkeletonPulse();
+  const surfaceStyles = useSidebarSurfaceStyles();
 
   return (
     <View style={styles.container} testID={testID}>
@@ -70,6 +74,7 @@ export function SidebarAgentListSkeleton({
           sectionOpacity={sectionOpacity}
           sectionIdx={sectionIdx}
           inset={inset}
+          fillStyle={surfaceStyles.selected}
         />
       ))}
     </View>
@@ -101,20 +106,17 @@ const styles = StyleSheet.create((theme) => ({
     width: 14,
     height: 14,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   projectIcon: {
     width: PROJECT_ICON_SIZE,
     height: PROJECT_ICON_SIZE,
     // Matches the real icon it stands in for, so the skeleton doesn't change shape on load.
     borderRadius: projectIconRadius(PROJECT_ICON_SIZE),
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   sectionTitle: {
     width: "45%",
     height: 12,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   rows: {
     gap: theme.spacing[1],
@@ -131,18 +133,15 @@ const styles = StyleSheet.create((theme) => ({
     width: 8,
     height: 8,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   rowTitle: {
     flex: 1,
     height: 12,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   rowBadge: {
     width: 40,
     height: 20,
     borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
 }));

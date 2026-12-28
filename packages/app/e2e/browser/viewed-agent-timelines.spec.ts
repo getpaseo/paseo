@@ -571,6 +571,7 @@ test.describe("Viewed agent timelines", () => {
 
   test("hidden chats beyond the limit are released and read again when shown", async ({ page }) => {
     test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
     const subscriptions = observeTimelineSubscriptions(page);
     const scenario = await seedViewedTimelineScenario();
     const crowded = await seedWorkspace({ repoPrefix: "released-timelines-" });
@@ -588,10 +589,16 @@ test.describe("Viewed agent timelines", () => {
       await crowded.client.sendAgentMessage(oldest.id, "Said before the release.");
       await crowded.client.waitForFinish(oldest.id, 30_000);
 
+      // This chat's tab stays mounted while its history is still on the way.
+      gate.holdTimelineResponses(chats[chatCount - 3].id);
+
       await openAgent(page, scenario, scenario.firstAgentId);
       await subscriptions.waitForSubscribedAgents([scenario.firstAgentId]);
       await selectWorkspaceInSidebar(page, crowded.workspaceId);
-      for (const chat of chats) await selectAgent(page, chat.title);
+      for (const chat of chats.slice(0, -2)) await selectAgent(page, chat.title);
+      // Leave that last chat only once its history is known to be held.
+      await gate.waitForHeldTimelineResponse();
+      for (const chat of chats.slice(-2)) await selectAgent(page, chat.title);
       // Switching back to a mounted tab applies the limit to what is mounted now.
       await selectAgent(page, chats[chatCount - 2].title);
 
@@ -610,6 +617,7 @@ test.describe("Viewed agent timelines", () => {
         });
       });
     } finally {
+      gate.releaseHeldTimelineResponses();
       await crowded.cleanup();
       await scenario.cleanup();
     }

@@ -1,9 +1,11 @@
+import type { DaemonDatabase } from "../../../database/index.js";
 import { ProviderInstanceConfigurationError } from "./hook-adapter.js";
 import { createInstanceDirectories, type InstanceDirectories } from "./directories.js";
 import { createInstanceSecrets, type InstanceSecrets } from "./secrets.js";
 
 /** What the removal of an instance may read while it runs. */
 export interface OwnedInstanceAccess {
+  ownsDirectory(): Promise<boolean>;
   /**
    * The instance's stored secrets, or undefined when the state on disk does not belong to this
    * instance's provider: another provider used the ID last, or nothing was ever saved under it.
@@ -26,8 +28,6 @@ export interface InstanceState {
   track<T>(work: Promise<T>): Promise<T>;
   /** Whether this state was retired or replaced by a newer one for the same ID. Neither accepts further use. */
   isRetired(): boolean;
-  /** The instance's directory path, without creating it. */
-  directoryPath(): string;
   /** Create the directory (mode 0700) if needed and return its path. */
   ensureDirectory(): Promise<string>;
   /** Everything stored for the instance. */
@@ -46,7 +46,7 @@ export interface InstanceState {
   retire(work: (owned: OwnedInstanceAccess) => Promise<void>): Promise<void>;
 }
 
-/** The daemon-home files instances own: `providers/<id>/` and `provider-secrets.json`. */
+/** The daemon-home state instances own: `providers/<id>/` and rows in `paseo.db`. */
 export interface ProviderInstanceStorage {
   /** The state of instance `id` when it runs as `baseProvider`. Throws on an invalid ID. */
   forInstance(id: string, baseProvider: string): InstanceState;
@@ -56,9 +56,11 @@ export interface ProviderInstanceStorage {
 
 export function createProviderInstanceStorage(options: {
   paseoHome: string;
+  /** Daemon database opened with `providerInstancesSchema`. */
+  database: DaemonDatabase;
   /** How instance directories are created and removed. Defaults to `providers/<id>/` under the home. */
   directories?: InstanceDirectories;
-  /** Where secrets and owners are kept. Defaults to `provider-secrets.json` under the home. */
+  /** Where secrets and owners are kept. Defaults to SQLite tables in `database`. */
   secrets?: InstanceSecrets;
 }): ProviderInstanceStorage {
   const queues = new Map<string, Promise<void>>();
@@ -79,7 +81,7 @@ export function createProviderInstanceStorage(options: {
   // IDs whose removal failed in this process: the next claim of one removes it first.
   const failed = new Set<string>();
   const directories = options.directories ?? createInstanceDirectories(options.paseoHome);
-  const secrets = options.secrets ?? createInstanceSecrets(options.paseoHome);
+  const secrets = options.secrets ?? createInstanceSecrets(options.database);
 
   // Everything that deletes an ID's state runs here, one at a time per ID, so a claim and a
   // retirement of the same ID never interleave.
@@ -98,12 +100,16 @@ export function createProviderInstanceStorage(options: {
     return run;
   }
 
+  async function removeOwnedDirectory(id: string): Promise<void> {
+    if (await secrets.ownsDirectory(id)) await directories.remove(id);
+  }
+
   /** Delete both even when the first fails, so one stuck file never keeps the keys. */
   async function removeState(id: string): Promise<void> {
     const failures: unknown[] = [];
     let directoryRemoved = true;
     try {
-      await directories.remove(id);
+      await removeOwnedDirectory(id);
     } catch (error) {
       directoryRemoved = false;
       failures.push(error);
@@ -123,12 +129,13 @@ export function createProviderInstanceStorage(options: {
     directoryPath: (id) => directories.pathFor(id),
     forInstance(id, baseProvider) {
       // An invalid ID never reaches the secrets file or the filesystem.
-      const directoryPath = directories.pathFor(id);
+      directories.pathFor(id);
       generations += 1;
       const generation = generations;
       current.set(id, generation);
       let retired = false;
       let claimed: Promise<void> | undefined;
+      let ensuring: Promise<string> | undefined;
 
       const isSuperseded = () => current.get(id) !== generation;
 
@@ -149,7 +156,7 @@ export function createProviderInstanceStorage(options: {
       /** Nothing is handed to this state while anything of the previous one may remain. */
       async function removePrevious(): Promise<void> {
         try {
-          await directories.remove(id);
+          await removeOwnedDirectory(id);
           await secrets.deleteInstance(id);
         } catch (error) {
           throw new ProviderInstanceConfigurationError(
@@ -177,6 +184,13 @@ export function createProviderInstanceStorage(options: {
         assertNotRetired();
       }
 
+      async function createOrOpenDirectory(): Promise<string> {
+        const owned = await secrets.ownsDirectory(id);
+        return directories.ensure(id, {
+          recordOwnership: owned ? undefined : () => secrets.recordDirectory(id),
+        });
+      }
+
       return {
         track(work) {
           const entry = {
@@ -192,10 +206,13 @@ export function createProviderInstanceStorage(options: {
           return work;
         },
         isRetired: () => retired || isSuperseded(),
-        directoryPath: () => directoryPath,
         async ensureDirectory() {
           await open();
-          return directories.ensure(id);
+          // Between creating the directory and recording it, it looks like a folder the user owns.
+          ensuring ??= createOrOpenDirectory().finally(() => {
+            ensuring = undefined;
+          });
+          return ensuring;
         },
         async readSecrets() {
           await open();
@@ -222,6 +239,7 @@ export function createProviderInstanceStorage(options: {
             try {
               await settleWork(id, generation);
               await beforeRemoval({
+                ownsDirectory: () => secrets.ownsDirectory(id),
                 async readSecrets() {
                   return (await secrets.owner(id)) === baseProvider ? secrets.get(id) : undefined;
                 },

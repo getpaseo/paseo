@@ -1,5 +1,7 @@
 import type { createDaemonListeners } from "../../listeners.js";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
+import type { RelayCaller, RelayControl } from "../../relay-control.js";
+import { RelaySettingsError } from "../../relay-settings.js";
 import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
 import type {
@@ -38,14 +40,8 @@ export interface DaemonRuntimeConfig {
     | Promise<ReturnType<ReturnType<typeof createDaemonListeners>["status"]>>;
   isTailscaleEndpoint?: (localEndpoint?: string) => boolean;
   setTailscaleEnabled?: DaemonConfigStore["setTailscaleEnabled"];
-  getRelayConfig(): {
-    enabled: boolean;
-    endpoint: string;
-    publicEndpoint: string;
-    useTls: boolean;
-    publicUseTls: boolean;
-    requireProtectedSecurity?: boolean;
-  } | null;
+  /** Null when this daemon cannot use a relay. */
+  relay: RelayControl | null;
 }
 
 export interface DaemonSessionHost {
@@ -57,6 +53,13 @@ export interface DaemonSessionHost {
     reason: string;
     keepTerminals: boolean;
   }): void;
+}
+
+export interface DaemonPasswordChangeOutcome {
+  passwordConfigured: boolean;
+  disconnectedSessionCount: number;
+  /** The saved sign-in stored for the calling device during the change. */
+  enrolledCredentialId: string | null;
 }
 
 export interface DaemonSessionOptions {
@@ -83,7 +86,7 @@ export interface DaemonSessionOptions {
   setDaemonPassword?: (input: {
     password: string | null;
     currentPassword?: string;
-  }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
+  }) => Promise<DaemonPasswordChangeOutcome>;
   logger: pino.Logger;
   getPermissions: () => readonly DaemonPermission[];
   hubRelationships?: HubRelationshipManagement;
@@ -235,6 +238,31 @@ export class DaemonSession {
     });
   }
 
+  async handleSetRelayRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.relay.set.request" }>,
+    caller: RelayCaller,
+  ): Promise<void> {
+    const { type, requestId, ...change } = msg;
+    try {
+      const relay = this.daemonRuntimeConfig?.relay;
+      if (!relay) throw new Error("Relay controls are unavailable");
+      const result = await relay.set(change, caller);
+      this.host.emit({ type: "daemon.relay.set.response", payload: { requestId, ...result } });
+    } catch (error) {
+      const code = error instanceof RelaySettingsError ? error.code : "handler_error";
+      if (code === "handler_error") this.logger.error({ err: error }, "Failed to change relay");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: type,
+          error: error instanceof Error ? error.message : String(error),
+          code,
+        },
+      });
+    }
+  }
+
   async handleListClientsRequest(
     msg: Extract<SessionInboundMessage, { type: "daemon.clients.list.request" }>,
     delivery: SessionDelivery,
@@ -284,7 +312,7 @@ export class DaemonSession {
 
   async handleGetStatusRequest(
     msg: Extract<SessionInboundMessage, { type: "daemon.get_status.request" }>,
-    localEndpoint?: string,
+    caller: RelayCaller & { localEndpoint?: string } = { usesRelay: false },
   ): Promise<void> {
     // Read outside the degraded-status fallback below: a status that cannot say whether
     // terminal cleanup finished must fail the request, not report that nothing is left.
@@ -292,7 +320,7 @@ export class DaemonSession {
       ({ pid, role, reason, detail }) => ({ pid, role, reason, detail }),
     );
     const terminalsUnavailable = this.getTerminalsUnavailable();
-    const listenStatus = await this.daemonRuntimeConfig?.getListenStatus?.(localEndpoint);
+    const listenStatus = await this.daemonRuntimeConfig?.getListenStatus?.(caller.localEndpoint);
     const passwordStatus = this.getPasswordStatus?.();
     const passwordFields = passwordStatus
       ? {
@@ -300,6 +328,17 @@ export class DaemonSession {
           passwordManagedByEnv: passwordStatus.managedByEnv,
         }
       : {};
+    const known = {
+      requestId: msg.requestId,
+      serverId: this.serverId ?? "",
+      version: this.daemonVersion ?? null,
+      pid: process.pid,
+      nodePath: process.execPath,
+      terminalCleanupUnconfirmed,
+      ...listenStatus,
+      ...passwordFields,
+      ...(terminalsUnavailable ? { terminalsUnavailable } : {}),
+    };
     try {
       const pidInfo = await getPidLockInfo(this.paseoHome);
       const availability =
@@ -316,19 +355,11 @@ export class DaemonSession {
       this.host.emit({
         type: "daemon.get_status.response",
         payload: {
-          requestId: msg.requestId,
-          serverId: this.serverId ?? "",
-          version: this.daemonVersion ?? null,
-          pid: process.pid,
-          nodePath: process.execPath,
           startedAt: pidInfo?.startedAt ?? null,
           listen: this.daemonRuntimeConfig?.listen ?? null,
-          relay: this.daemonRuntimeConfig?.getRelayConfig() ?? null,
+          relay: this.daemonRuntimeConfig?.relay?.status(caller) ?? null,
           providers,
-          terminalCleanupUnconfirmed,
-          ...listenStatus,
-          ...passwordFields,
-          ...(terminalsUnavailable ? { terminalsUnavailable } : {}),
+          ...known,
         },
       });
     } catch (error) {
@@ -336,19 +367,11 @@ export class DaemonSession {
       this.host.emit({
         type: "daemon.get_status.response",
         payload: {
-          requestId: msg.requestId,
-          serverId: this.serverId ?? "",
-          version: this.daemonVersion ?? null,
-          pid: process.pid,
-          nodePath: process.execPath,
           startedAt: null,
           listen: null,
           relay: null,
           providers: [],
-          terminalCleanupUnconfirmed,
-          ...listenStatus,
-          ...passwordFields,
-          ...(terminalsUnavailable ? { terminalsUnavailable } : {}),
+          ...known,
         },
       });
     }
@@ -358,7 +381,7 @@ export class DaemonSession {
     msg: Extract<SessionInboundMessage, { type: "daemon.get_pairing_offer.request" }>,
   ): Promise<void> {
     try {
-      const relay = this.daemonRuntimeConfig?.getRelayConfig();
+      const relay = this.daemonRuntimeConfig?.relay?.settings();
       const pairing = await generateLocalPairingOffer({
         paseoHome: this.paseoHome,
         relayEnabled: relay?.enabled ?? false,
@@ -432,6 +455,7 @@ export class DaemonSession {
           requestId: msg.requestId,
           passwordConfigured: result.passwordConfigured,
           disconnectedSessionCount: result.disconnectedSessionCount,
+          enrolledCredentialId: result.enrolledCredentialId,
         },
       });
     } catch (error) {

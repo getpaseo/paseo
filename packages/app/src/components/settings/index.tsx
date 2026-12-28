@@ -1,13 +1,14 @@
 import {
-  Children,
-  isValidElement,
   useCallback,
   useImperativeHandle,
   useMemo,
   useRef,
+  Children,
+  isValidElement,
   type ReactNode,
 } from "react";
 import { View } from "react-native";
+import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { AppearanceText as Text } from "@/appearance/text";
 import type {
@@ -22,22 +23,34 @@ import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
+import { DropdownTrigger, DropdownTriggerView } from "@/components/ui/dropdown-trigger";
+import {
+  SelectField,
+  type SelectCustomValueProps,
+  type SelectFieldOption,
+  type SelectFieldTriggerProps,
+} from "@/components/ui/select-field";
 import { settingsStyles } from "@/styles/settings";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { SeparateSettingsCards, useIsNestedCard } from "./nested-cards";
 import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
 import { SettingsRowMenu } from "./row-menu";
+export { NestedSettingsCards, SeparateSettingsCards, SettingsCardHeader } from "./nested-cards";
 export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
 export { SettingsSection } from "./headings/settings-section";
+export { SettingsChoiceRow } from "./choice-row";
 export { SettingsCollapsibleRow } from "./collapsible-row";
 export { SettingsDetailRow } from "./detail-row";
-export type { SettingsRowHintStatus } from "./row-header";
+export { SettingsItemRow } from "./item-row";
+export { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
 export { SettingsRowMenu } from "./row-menu";
+export { SettingsIconButton, SettingsIconButtons } from "./icon-button";
+export type { SettingsRowHeaderMenu } from "./row-header-menu";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
 export { ListSettingsRows, MenuSettingsRows } from "./row-density";
@@ -79,16 +92,18 @@ interface AppSettingsRowProps extends Omit<SettingsRowProps, "label" | "hint">, 
 }
 
 export function SettingsCard({ children, testID }: { children: ReactNode; testID?: string }) {
+  const nested = useIsNestedCard();
+  const rows = Children.toArray(children).map((child, index) => (
+    <View
+      key={isValidElement(child) ? child.key : index}
+      style={index ? settingsStyles.rowBorder : undefined}
+    >
+      {child}
+    </View>
+  ));
   return (
-    <View style={settingsStyles.card} testID={testID}>
-      {Children.toArray(children).map((child, index) => (
-        <View
-          key={isValidElement(child) ? child.key : index}
-          style={index ? settingsStyles.rowBorder : undefined}
-        >
-          {child}
-        </View>
-      ))}
+    <View style={nested ? styles.nestedCard : settingsStyles.card} testID={testID}>
+      {nested ? <SeparateSettingsCards>{rows}</SeparateSettingsCards> : rows}
     </View>
   );
 }
@@ -109,7 +124,12 @@ export function SettingsRow({
   const layout = useSettingsRowLayout();
   const hasLinks = links !== undefined && links.length > 0;
   const hasSubtext = Boolean(hint || hintStatus || hasLinks || error);
-  const rowStyle = useMemo(() => [layout.row, styles.adaptiveRow], [layout]);
+  // A plugin may put a row beside its cards.
+  const looseInCard = useIsNestedCard();
+  const rowStyle = useMemo(
+    () => [layout.row, styles.adaptiveRow, looseInCard && styles.fullBleed],
+    [layout, looseInCard],
+  );
   const leadStyle = useMemo(
     () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
     [hasSubtext],
@@ -123,6 +143,11 @@ export function SettingsRow({
     fill: styles.controlFluid,
     stacked: styles.controlStacked,
   }[controlLayout];
+  const errorLine = error ? (
+    <Text accessibilityRole="alert" style={settingsStyles.rowError} testID={errorTestID}>
+      {error}
+    </Text>
+  ) : null;
 
   return (
     <View style={rowStyle} testID={testID}>
@@ -138,11 +163,7 @@ export function SettingsRow({
               ))}
             </View>
           ) : null}
-          {error ? (
-            <Text accessibilityRole="alert" style={settingsStyles.rowError} testID={errorTestID}>
-              {error}
-            </Text>
-          ) : null}
+          {errorLine}
         </View>
       </View>
       {children ? (
@@ -164,7 +185,7 @@ function RowHint({
   hintStyle: SettingsRowLayout["hint"];
 }) {
   if (status && (typeof hint === "string" || hint === undefined)) {
-    return <RowHintLine hint={hint} status={status} hintStyle={hintStyle} />;
+    return <RowHintLine hint={hint} status={status} hintStyle={hintStyle} wraps />;
   }
   return typeof hint === "string" ? <Text style={hintStyle}>{hint}</Text> : hint;
 }
@@ -203,7 +224,7 @@ export function SettingsSwitch({
   return (
     <SettingsRow {...row}>
       <View style={styles.switchWithMenu}>
-        <SettingsRowMenu label={menu.label} inline testID={menu.testID}>
+        <SettingsRowMenu label={menu.label} placement="beforeControl" testID={menu.testID}>
           {menu.items}
         </SettingsRowMenu>
         {control}
@@ -235,22 +256,82 @@ export function SettingsSelect<Value extends string>({
   onValueChange,
   disabled,
   placeholder,
+  searchable = false,
+  searchPlaceholder,
+  allowCustomValue,
+  customValuePrefix,
+  onCustomValue,
+  emptyText,
   ...row
 }: Omit<SettingsSelectProps<Value>, "value"> &
   AppRowExtras & {
     /** Undefined while nothing is chosen, which no option stands for. */
     value: Value | undefined;
     placeholder?: string;
-  }) {
+    searchable?: boolean;
+    searchPlaceholder?: string;
+    emptyText?: string;
+  } & SelectCustomValueProps<(value: string) => void>) {
+  const { t } = useTranslation();
   const selectedLabel =
     options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
-  return (
-    <SettingsRow {...row}>
+  const accessibilityLabel = `${row.label}: ${selectedLabel}`;
+  const selectOptions = useMemo<SelectFieldOption<Value>[]>(
+    () =>
+      options.map((option) => ({
+        id: option.value,
+        value: option.value,
+        label: option.label,
+      })),
+    [options],
+  );
+  const handleSelectChange = useCallback(
+    (nextValue: Value) => {
+      onValueChange(nextValue);
+    },
+    [onValueChange],
+  );
+  const renderTrigger = useCallback(
+    (triggerProps: SelectFieldTriggerProps) => (
+      <DropdownTriggerView disabled={triggerProps.disabled} pressed={triggerProps.active}>
+        {triggerProps.display?.label ?? triggerProps.placeholder}
+      </DropdownTriggerView>
+    ),
+    [],
+  );
+  const selectedDisplay = useMemo(
+    () => (value !== undefined || placeholder ? { label: selectedLabel } : null),
+    [placeholder, selectedLabel, value],
+  );
+  const customValueProps: SelectCustomValueProps<(value: string) => void> = allowCustomValue
+    ? { allowCustomValue: true, customValuePrefix, onCustomValue }
+    : { allowCustomValue: false };
+  const control =
+    searchable || allowCustomValue ? (
+      <SelectField<Value>
+        field={false}
+        label={row.label}
+        value={value ?? null}
+        selectedDisplay={selectedDisplay}
+        options={selectOptions}
+        onChange={handleSelectChange}
+        placeholder={placeholder ?? ""}
+        emptyText={emptyText ?? t("common.empty.noOptionsMatchSearch")}
+        disabled={disabled}
+        searchable={searchable}
+        searchPlaceholder={searchPlaceholder}
+        desktopPlacement="bottom-end"
+        desktopMinWidth={220}
+        triggerAccessibilityLabel={accessibilityLabel}
+        renderTrigger={renderTrigger}
+        {...customValueProps}
+      />
+    ) : (
       <DropdownMenu>
         <DropdownTrigger
           disabled={disabled}
           accessibilityRole="button"
-          accessibilityLabel={`${row.label}: ${selectedLabel}`}
+          accessibilityLabel={accessibilityLabel}
         >
           {selectedLabel}
         </DropdownTrigger>
@@ -265,8 +346,8 @@ export function SettingsSelect<Value extends string>({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-    </SettingsRow>
-  );
+    );
+  return <SettingsRow {...row}>{control}</SettingsRow>;
 }
 
 export function SettingsInput({
@@ -276,9 +357,10 @@ export function SettingsInput({
   placeholder,
   disabled,
   secureTextEntry,
+  trailing,
   ref,
   ...row
-}: SettingsInputProps & AppRowExtras & { onSubmitEditing?: () => void }) {
+}: SettingsInputProps & AppRowExtras & { onSubmitEditing?: () => void; trailing?: ReactNode }) {
   const input = useRef<EditingTextInputHandle>(null);
   useImperativeHandle(
     ref,
@@ -300,6 +382,7 @@ export function SettingsInput({
         placeholder={placeholder}
         editable={!disabled}
         secureTextEntry={secureTextEntry}
+        trailing={trailing}
         accessibilityLabel={row.label}
       />
     </SettingsRow>
@@ -322,6 +405,9 @@ export function SettingsAction({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // In a card inside another, rows reach the edges of the one around them, past its inset.
+  fullBleed: { marginHorizontal: -theme.spacing[4] },
+  nestedCard: { marginHorizontal: -theme.spacing[4], marginBottom: -theme.spacing[2] },
   switchWithMenu: {
     flexDirection: "row",
     alignItems: "center",
@@ -332,6 +418,8 @@ const styles = StyleSheet.create((theme) => ({
   // card rails.
   adaptiveRow: {
     flexWrap: "wrap",
+    // Center single-line rows shorter than `minHeight` (such as device rows with no action button).
+    alignContent: "center",
     columnGap: theme.spacing[3],
     rowGap: theme.spacing[3],
   },

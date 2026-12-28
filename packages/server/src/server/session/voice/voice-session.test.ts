@@ -145,6 +145,7 @@ async function settle(): Promise<void> {
 describe("VoiceSession streaming transcription", () => {
   test("interrupts playback and the agent on speech detection without partial transcripts", async () => {
     const tts: TextToSpeechProvider = {
+      id: "fake",
       async synthesizeSpeech() {
         return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
       },
@@ -175,6 +176,7 @@ describe("VoiceSession streaming transcription", () => {
 
   test("session abort stops later audio even when the speak tool supplies its own signal", async () => {
     const tts: TextToSpeechProvider = {
+      id: "fake",
       async synthesizeSpeech() {
         return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
       },
@@ -341,6 +343,7 @@ describe("VoiceSession streaming transcription", () => {
     vi.useFakeTimers();
     try {
       const tts: TextToSpeechProvider = {
+        id: "fake",
         async synthesizeSpeech() {
           return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
         },
@@ -369,6 +372,7 @@ describe("VoiceSession streaming transcription", () => {
 
   test("holds a speak call that arrives while the user is talking until the turn ends", async () => {
     const tts: TextToSpeechProvider = {
+      id: "fake",
       async synthesizeSpeech() {
         return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
       },
@@ -404,6 +408,7 @@ describe("VoiceSession streaming transcription", () => {
 
   test("drops a held speak call when voice mode is turned off during the user's turn", async () => {
     const tts: TextToSpeechProvider = {
+      id: "fake",
       async synthesizeSpeech() {
         return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
       },
