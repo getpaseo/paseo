@@ -16,7 +16,8 @@ const BUNDLED_SERVER_SUBPATHS = new Set([
   "@getpaseo/server/compile-cache",
 ]);
 
-const externalServerExceptThinSubpaths = {
+// Exported so the startup boundary test analyzes the same graph the build ships.
+export const externalServerExceptThinSubpaths = {
   name: "external-server-except-thin-subpaths",
   setup(buildContext) {
     buildContext.onResolve({ filter: /^@getpaseo\/server(\/.*)?$/ }, (args) => {

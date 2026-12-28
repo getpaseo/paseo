@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
+import { externalServerExceptThinSubpaths } from "../scripts/build.mjs";
 import { collectStaticImportGraph } from "../../../scripts/test-support/static-import-graph.mts";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -40,17 +41,7 @@ async function analyzeEntryStaticGraph(entryRelPath: string): Promise<string[]> 
     write: false,
     metafile: true,
     external: ["bufferutil", "utf-8-validate"],
-    plugins: [
-      {
-        name: "external-server-except-thin-subpaths",
-        setup(buildContext) {
-          buildContext.onResolve({ filter: /^@getpaseo\/server(\/.*)?$/ }, (args) => {
-            if (/\/(daemon-files|compile-cache)$/.test(args.path)) return null;
-            return { path: args.path, external: true };
-          });
-        },
-      },
-    ],
+    plugins: [externalServerExceptThinSubpaths],
     logLevel: "silent",
   });
 

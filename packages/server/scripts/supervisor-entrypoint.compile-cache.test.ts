@@ -1,12 +1,13 @@
 import { expect, test } from "vitest";
 import { getPidLockInfo } from "../src/server/pid-lock.js";
+import { compileCacheReadOf, compileCacheWriteOf } from "../src/test-utils/compile-cache-report.js";
 import { spawnIsolatedSupervisor } from "../src/test-utils/isolated-supervisor.js";
 import { createTempDir } from "../src/test-utils/temp-dir.js";
 import { signalProcessTree } from "../src/utils/tree-kill.js";
 
 // One module from each process that loads only after that process's static imports.
-const SUPERVISOR_MODULE = String.raw`[\\/]scripts[\\/]supervisor\.ts`;
-const WORKER_MODULE = String.raw`[\\/]src[\\/]server[\\/]bootstrap\.ts`;
+const SUPERVISOR_MODULE = "scripts/supervisor.ts";
+const WORKER_MODULE = "src/server/bootstrap.ts";
 
 // Boots the real supervisor, waits for Node to report `expected` for both processes, then kills
 // the whole daemon so nothing gets the chance to write at exit.
@@ -47,12 +48,6 @@ test("a killed daemon leaves a compile cache that its next start reads", async (
   // Removed last, after both daemons are dead.
   const home = await createTempDir("paseo-supervisor-compile-cache-");
 
-  await bootUntilNodeReports(
-    home,
-    (module) => new RegExp(String.raw`writing cache for .*${module} .*success`),
-  );
-  await bootUntilNodeReports(
-    home,
-    (module) => new RegExp(String.raw`cache for .*${module} was accepted`),
-  );
+  await bootUntilNodeReports(home, compileCacheWriteOf);
+  await bootUntilNodeReports(home, compileCacheReadOf);
 }, 150_000);

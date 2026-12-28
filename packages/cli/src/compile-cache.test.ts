@@ -6,6 +6,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test } from "vitest";
+import {
+  compileCacheReadOf,
+  compileCacheWriteOf,
+} from "../../server/src/test-utils/compile-cache-report.js";
 
 const CLI_ENTRY = fileURLToPath(new URL("./index.ts", import.meta.url));
 const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
@@ -33,8 +37,8 @@ test("the CLI caches its command code under the Paseo home", async () => {
     const first = runCliVersion(home);
     const second = runCliVersion(home);
 
-    expect(first).toMatch(/writing cache for .*[\\/]src[\\/]run\.ts .*success/);
-    expect(second).toMatch(/cache for .*[\\/]src[\\/]run\.ts was accepted/);
+    expect(first).toMatch(compileCacheWriteOf("src/run.ts"));
+    expect(second).toMatch(compileCacheReadOf("src/run.ts"));
     expect(existsSync(path.join(home, "cache", "compile"))).toBe(true);
   } finally {
     await rm(home, { recursive: true, force: true });
