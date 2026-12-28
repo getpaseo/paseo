@@ -1746,10 +1746,10 @@ function PermissionRequestCard({
     () =>
       request.detail ?? {
         type: "unknown" as const,
-        input: request.input ?? null,
+        input: request.actionPreview ?? request.input ?? null,
         output: null,
       },
-    [request.detail, request.input],
+    [request.actionPreview, request.detail, request.input],
   );
   const resolvedActions = useMemo((): AgentPermissionAction[] => {
     if (request.kind === "question") {

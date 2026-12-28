@@ -132,6 +132,7 @@ import {
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
 import { codexAppServerStartup } from "./codex/app-server-startup.js";
+import { projectCodexMcpApproval } from "./codex/mcp-approval-preview.js";
 import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
 import {
   type CodexHistoryRow,
@@ -8995,11 +8996,23 @@ export class CodexAppServerAgentSession implements AgentSession {
     const persistOptions = readCodexMcpElicitationPersistOptions(parsed._meta);
     const requestId = `permission-${randomUUID()}`;
     const mcp = readCodexMcpToolApproval(parsed.serverName, parsed._meta);
+    const actionPreview = projectCodexMcpApproval({
+      server: parsed.serverName,
+      tool: mcp?.tool,
+      meta: parsed._meta,
+      mode: parsed.mode,
+      threadId: parsed.threadId,
+      turnId: parsed.turnId,
+      currentThreadId: this.currentThreadId,
+      currentTurnId: this.currentTurnId,
+      configuredServer: this.config.mcpServers?.[parsed.serverName] !== undefined,
+    });
     const request: AgentPermissionRequest = {
       id: requestId,
       provider: CODEX_PROVIDER,
       name: mcp ? `${mcp.server}.${mcp.tool}` : "CodexMcpElicitation",
       ...(mcp ? { mcp } : {}),
+      ...(actionPreview ? { actionPreview } : {}),
       kind: "tool",
       title: `MCP approval: ${parsed.serverName}`,
       description: parsed.message,

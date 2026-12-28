@@ -574,12 +574,23 @@ export interface AgentPermissionAction {
   intent?: "implement" | "implement_resume" | "dismiss";
 }
 
+/** Display-only data tied to the pending approval. Coverage never attests to the tool's effects. */
+export interface AgentPermissionActionPreview {
+  source: "codex_approval";
+  coverage: "partial" | "unavailable";
+  routine?: string;
+  inputCount?: number;
+  contactAllowed?: boolean;
+  truncated?: true;
+}
+
 export interface AgentPermissionRequest {
   id: string;
   provider: AgentProvider;
   name: string;
   /** Set when the request is for an MCP tool. */
   mcp?: McpToolIdentity;
+  actionPreview?: AgentPermissionActionPreview;
   kind: AgentPermissionRequestKind;
   title?: string;
   description?: string;

@@ -1,6 +1,7 @@
 import { setTimeout as pause } from "node:timers/promises";
 import type { Logger } from "pino";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import { withoutPermissionActionPreview } from "../agent-projections.js";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 
 type AgentStatus = AgentSnapshotPayload["status"];
@@ -972,7 +973,9 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           title: await watchTitle(event.snapshot.title),
           reason: "needs permission",
           reply: { turnId: undefined },
-          permissionRequest: request,
+          permissionRequest: watch.record.boundToParent
+            ? request
+            : withoutPermissionActionPreview(request),
           messageId: `permission:${request.id}`,
         });
         deliveredPermissions.add(request.id);

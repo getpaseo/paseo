@@ -72,7 +72,7 @@ class StubSession implements AgentSession {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
-  requestPermission(requestId: string) {
+  requestPermission(requestId: string, actionPreview?: AgentPermissionRequest["actionPreview"]) {
     const request: AgentPermissionRequest = {
       id: requestId,
       provider: this.provider,
@@ -80,6 +80,7 @@ class StubSession implements AgentSession {
       kind: "tool",
       title: "Approve Bash",
       input: { command: "echo hi" },
+      ...(actionPreview ? { actionPreview } : {}),
     };
     this.pending.set(requestId, request);
     this.emit({ type: "permission_requested", provider: this.provider, request });
@@ -669,6 +670,37 @@ describe("agent MCP caller authorization policy", () => {
     });
   });
 
+  it("shows remote approval previews only to a verified parent", async () => {
+    const h = await createHarness();
+    const parent = await h.spawn("claude", { modeId: "default" });
+    const other = await h.spawn("claude", { modeId: "default" });
+    const actionPreview = { source: "codex_approval", coverage: "partial" };
+    const agents = new Map([
+      [
+        "remote-child",
+        {
+          id: "remote-child",
+          status: "running",
+          labels: { [PARENT_AGENT_ID_LABEL]: parent.id, [PARENT_SERVER_ID_LABEL]: "srv_local" },
+          pendingPermissions: [{ id: "request-1", actionPreview }],
+        },
+      ],
+    ]);
+    const status = (callerId: string) =>
+      remoteResolverFor(h, callerId, agents).resolver.use("srv_other", (host) =>
+        host.getStatus({ agentId: "remote-child" }, {}),
+      );
+    expect((await status(parent.id)).structuredContent).toMatchObject({
+      snapshot: { pendingPermissions: [{ id: "request-1", actionPreview }] },
+    });
+    expect((await status(other.id)).structuredContent).toMatchObject({
+      snapshot: { pendingPermissions: [{ id: "request-1" }] },
+    });
+    expect(JSON.stringify((await status(other.id)).structuredContent)).not.toContain(
+      "actionPreview",
+    );
+  });
+
   it("blocks self-approval and scopes permission listing and responses to descendants", async () => {
     const h = await createHarness();
     const parent = await h.spawn("claude", { modeId: "bypassPermissions" });
@@ -695,7 +727,8 @@ describe("agent MCP caller authorization policy", () => {
       cycleASession,
     ] = h.clients.claude.sessions;
     parentSession!.requestPermission("perm-parent");
-    childSession!.requestPermission("perm-child");
+    const actionPreview = { source: "codex_approval", coverage: "partial", inputCount: 1 } as const;
+    childSession!.requestPermission("perm-child", actionPreview);
     grandchildSession!.requestPermission("perm-grandchild");
     unrelatedSession!.requestPermission("perm-unrelated");
     foreignSession!.requestPermission("perm-foreign");
@@ -717,6 +750,24 @@ describe("agent MCP caller authorization policy", () => {
     expect(await visibleTo(parentCatalog)).toEqual([child.id, grandchild.id].sort());
     expect(await visibleTo(childCatalog)).toEqual([grandchild.id]);
     expect(await visibleTo(siblingCatalog)).toEqual([]);
+    const listed = await parentCatalog.executeTool("list_pending_permissions", {});
+    expect(listed.structuredContent?.permissions).toContainEqual(
+      expect.objectContaining({
+        agentId: child.id,
+        request: expect.objectContaining({ actionPreview }),
+      }),
+    );
+    const parentStatus = await parentCatalog.executeTool("get_agent_status", { agentId: child.id });
+    const siblingStatus = await siblingCatalog.executeTool("get_agent_status", {
+      agentId: child.id,
+    });
+    expect(parentStatus.structuredContent).toMatchObject({
+      snapshot: { pendingPermissions: [{ id: "perm-child", actionPreview }] },
+    });
+    expect(siblingStatus.structuredContent).toMatchObject({
+      snapshot: { pendingPermissions: [{ id: "perm-child" }] },
+    });
+    expect(JSON.stringify(siblingStatus.structuredContent)).not.toContain("actionPreview");
 
     const respond = (agentId: string, requestId: string) => ({
       agentId,

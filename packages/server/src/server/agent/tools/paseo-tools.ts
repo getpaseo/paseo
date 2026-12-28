@@ -52,7 +52,11 @@ import {
   AgentSnapshotPayloadSchema,
   WorkspaceScriptPayloadSchema,
 } from "../../messages.js";
-import { AgentProjector, toAgentPayload } from "../agent-projections.js";
+import {
+  AgentProjector,
+  toAgentPayload,
+  withoutPermissionActionPreview,
+} from "../agent-projections.js";
 import {
   AgentDiscoveryItemSchema,
   toAgentMcpListItem,
@@ -1858,8 +1862,7 @@ function createToolCatalog(
             }),
           };
         },
-        projectLive: (agent) =>
-          projectLiveAgentSnapshot({ agentManager, agentStorage, logger: childLogger }, agent),
+        projectLive: projectLiveAgent,
         projectStored: (record, registeredProviders) =>
           agentProjector.projectStored(record, { registeredProviders }),
         isProviderVisible: () => true,
@@ -2846,8 +2849,18 @@ function createToolCatalog(
   );
 
   // Match the WebSocket snapshot: idle agents can still own background work.
-  function projectLiveAgent(agent: ManagedAgent) {
-    return projectLiveAgentSnapshot({ agentManager, agentStorage, logger: childLogger }, agent);
+  async function projectLiveAgent(agent: ManagedAgent) {
+    const snapshot = await projectLiveAgentSnapshot(
+      { agentManager, agentStorage, logger: childLogger },
+      agent,
+    );
+    if (
+      snapshot.pendingPermissions.some((request) => request.actionPreview) &&
+      !(await callerPolicy.isDescendant({ agentId: agent.id, labels: agent.labels }))
+    ) {
+      snapshot.pendingPermissions = snapshot.pendingPermissions.map(withoutPermissionActionPreview);
+    }
+    return snapshot;
   }
 
   function projectStoredAgent(record: StoredAgentRecord) {

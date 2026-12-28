@@ -766,6 +766,19 @@ export const AgentPermissionRequestPayloadSchema: z.ZodType<AgentPermissionReque
     provider: AgentProviderSchema,
     name: z.string(),
     mcp: McpToolIdentitySchema.optional(),
+    actionPreview: z
+      .object({
+        source: z.literal("codex_approval"),
+        coverage: z.enum(["partial", "unavailable"]),
+        routine: z
+          .string()
+          .regex(/^workflow:wf_[A-Za-z0-9]{1,64}$/)
+          .optional(),
+        inputCount: z.number().int().min(0).max(0xffffffff).optional(),
+        contactAllowed: z.boolean().optional(),
+        truncated: z.literal(true).optional(),
+      })
+      .optional(),
     kind: z.enum(["tool", "plan", "question", "mode", "other"]),
     title: z.string().optional(),
     description: z.string().optional(),
@@ -4930,6 +4943,8 @@ export const ServerInfoStatusPayloadSchema = z
         mcpServer: z.boolean().optional(),
         // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
         mcpServerOAuth: z.boolean().optional(),
+        // COMPAT(codexMcpApprovalPreview): optional display data on capable, opted-in hosts.
+        codexMcpApprovalPreview: z.boolean().optional(),
         // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
         // Daemons with tunnelProviders but not this flag neither report a script's tunnel
         // nor close it when the service stops.

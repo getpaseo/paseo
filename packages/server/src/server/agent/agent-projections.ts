@@ -650,6 +650,15 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
   return Object.keys(serializable).length ? serializable : null;
 }
 
+/** Observer-only data is withheld from permission hooks and non-approving agents. */
+export function withoutPermissionActionPreview(
+  request: AgentPermissionRequest,
+): AgentPermissionRequest {
+  if (!request.actionPreview) return request;
+  const { actionPreview: _actionPreview, ...permission } = request;
+  return permission;
+}
+
 function sanitizePendingPermissions(
   pending: Map<string, AgentPermissionRequest>,
 ): AgentPermissionRequest[] {

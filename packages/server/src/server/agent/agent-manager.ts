@@ -106,6 +106,7 @@ import {
   dedupeSlashCommands,
   normalizeThinkingOptionId,
   toStoredAgentRecord,
+  withoutPermissionActionPreview,
 } from "./agent-projections.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
@@ -9423,7 +9424,7 @@ export class AgentManager {
     const combined = await this.pluginLifecycle.evaluatePermissionBefore(
       {
         agent: describeHookAgent({ ...agent, title: agent.config.title }),
-        request,
+        request: withoutPermissionActionPreview(request),
       },
       caller,
     );

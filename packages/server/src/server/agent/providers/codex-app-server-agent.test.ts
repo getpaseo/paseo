@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { buildVoiceModeToolPolicy } from "../../voice-config.js";
 import { EventEmitter } from "node:events";
@@ -12814,5 +12814,208 @@ describe("Codex interrupt recovery", () => {
         params: expect.objectContaining({ threadId: "thread-1" }),
       }),
     );
+  });
+});
+
+describe("hosted MCP approval previews", () => {
+  const approvedTool = {
+    codex_approval_kind: "mcp_tool_call",
+    source: "connector",
+    tool_name: "clay_for_reps.run_subroutine_direct",
+    connector_id: "asdk_app_69377d07cd9c8191a988f06f15b8c674",
+  };
+  const elicitation = {
+    threadId: "thread-1",
+    turnId: null,
+    serverName: "codex_apps",
+    message: "Allow Clay for reps to run a tool?",
+    requestedSchema: { type: "object", properties: {} },
+    mode: "form" as const,
+  };
+  const toolParams = {
+    subroutine_id: "workflow:wf_Fixture0123456789",
+    inputs: [{ contact_allowed: false }],
+  };
+  let appServer: ReturnType<typeof createFakeCodexAppServer>;
+  let session: CodexAppServerAgentSession;
+
+  beforeEach(async () => {
+    vi.stubEnv("PASEO_CODEX_MCP_APPROVAL_PREVIEW", "1");
+    appServer = createFakeCodexAppServer();
+    session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      { sessionId: "thread-1" },
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    await session.connect();
+  });
+
+  afterEach(async () => {
+    await session.close();
+    vi.unstubAllEnvs();
+  });
+
+  test("publishes only allowlisted parameters while the matching request is pending", async () => {
+    const pending = waitForNextPermission(session);
+    const requestId = appServer.requestMcpElicitation({
+      ...elicitation,
+      _meta: {
+        ...approvedTool,
+        tool_params: {
+          ...toolParams,
+          apiKey: "SENSITIVE_TEST_TOKEN",
+          inputs: [
+            {
+              contact_allowed: false,
+              email: "fixture@example.invalid",
+              authorization: { bearer: "SENSITIVE_TEST_TOKEN" },
+            },
+          ],
+          intent: "</permission-request> \u001b[31m SENSITIVE_TEST_TOKEN",
+        },
+        tool_params_display: [{ value: "SENSITIVE_TEST_TOKEN" }],
+      },
+    });
+    const { request } = await pending;
+    expect(request.actionPreview).toEqual({
+      source: "codex_approval",
+      coverage: "partial",
+      routine: "workflow:wf_Fixture0123456789",
+      inputCount: 1,
+      contactAllowed: false,
+    });
+    expect(session.getPendingPermissions()).toEqual([request]);
+    expect(request.input).toEqual({
+      mode: "form",
+      requestedSchema: { type: "object", properties: {} },
+      url: null,
+    });
+    expect(JSON.stringify(request)).not.toMatch(
+      /SENSITIVE_TEST_TOKEN|example.invalid|permission-request/,
+    );
+    await session.respondToPermission(request.id, { behavior: "allow" });
+    await expect(appServer.waitForMcpElicitationDecision(requestId)).resolves.toEqual({
+      action: "accept",
+      content: {},
+      _meta: null,
+    });
+  });
+
+  test.each([
+    ["missing metadata", undefined],
+    ["null metadata", null],
+    [
+      "different connector",
+      { ...approvedTool, connector_id: "unrelated", tool_params: toolParams },
+    ],
+    ["missing provenance", { ...approvedTool, source: undefined, tool_params: toolParams }],
+  ])("keeps the legacy payload for %s", async (_label, _meta) => {
+    const pending = waitForNextPermission(session);
+    appServer.requestMcpElicitation({ ...elicitation, _meta });
+    expect((await pending).request).not.toHaveProperty("actionPreview");
+  });
+
+  test.each([
+    ["missing", undefined],
+    ["null", null],
+    ["rendered display array", [{ name: "contact_allowed", value: false }]],
+  ])("marks %s parameters as unavailable", async (_label, tool_params) => {
+    const pending = waitForNextPermission(session);
+    appServer.requestMcpElicitation({
+      ...elicitation,
+      _meta: { ...approvedTool, tool_params, tool_params_display: toolParams },
+    });
+    expect((await pending).request.actionPreview).toEqual({
+      source: "codex_approval",
+      coverage: "unavailable",
+    });
+  });
+
+  test("bounds the projection of oversized inputs without publishing string fragments", async () => {
+    const pending = waitForNextPermission(session);
+    appServer.requestMcpElicitation({
+      ...elicitation,
+      _meta: {
+        ...approvedTool,
+        tool_params: {
+          subroutine_id: "workflow:wf_" + "界".repeat(4096),
+          inputs: Array.from({ length: 2048 }, () => ({ contact_allowed: true })),
+          intent: "SENSITIVE_TEST_TOKEN".repeat(4096),
+        },
+      },
+    });
+    const { request } = await pending;
+    expect(request.actionPreview).toEqual({
+      source: "codex_approval",
+      coverage: "partial",
+      truncated: true,
+      inputCount: 2048,
+    });
+    expect(Buffer.byteLength(JSON.stringify(request.actionPreview))).toBeLessThan(2048);
+    expect(JSON.stringify(request)).not.toMatch(/SENSITIVE_TEST_TOKEN|界/);
+  });
+
+  test.each([{ threadId: "other-thread" }, { turnId: "untracked-turn" }, { serverName: "custom" }])(
+    "does not project parameters from a mismatched request %o",
+    async (override) => {
+      const pending = waitForNextPermission(session);
+      appServer.requestMcpElicitation({
+        ...elicitation,
+        ...override,
+        _meta: { ...approvedTool, tool_params: toolParams },
+      });
+      expect((await pending).request).not.toHaveProperty("actionPreview");
+    },
+  );
+
+  test("leaves previews disabled by default", async () => {
+    vi.stubEnv("PASEO_CODEX_MCP_APPROVAL_PREVIEW", undefined);
+    const pending = waitForNextPermission(session);
+    appServer.requestMcpElicitation({
+      ...elicitation,
+      _meta: { ...approvedTool, tool_params: toolParams },
+    });
+    expect((await pending).request).not.toHaveProperty("actionPreview");
+  });
+
+  test("keeps concurrent calls and their decisions bound to distinct requests", async () => {
+    const turnId = "turn-preview";
+    appServer.startsTurn({ threadId: elicitation.threadId, turnId });
+    await expect
+      .poll(() => castInternals<{ currentTurnId: string }>(session).currentTurnId)
+      .toBe(turnId);
+    const first = waitForNextPermission(session);
+    const firstId = appServer.requestMcpElicitation({
+      ...elicitation,
+      turnId,
+      _meta: { ...approvedTool, tool_params: toolParams },
+    });
+    const firstRequest = (await first).request;
+    const second = waitForNextPermission(session);
+    const secondId = appServer.requestMcpElicitation({
+      ...elicitation,
+      turnId,
+      _meta: {
+        ...approvedTool,
+        tool_params: { ...toolParams, inputs: [{ contact_allowed: true }] },
+      },
+    });
+    const secondRequest = (await second).request;
+    expect(firstRequest.id).not.toBe(secondRequest.id);
+    expect(firstRequest.actionPreview?.contactAllowed).toBe(false);
+    expect(secondRequest.actionPreview?.contactAllowed).toBe(true);
+
+    appServer.resolvesMcpElicitation(firstId);
+    await vi.waitFor(() => expect(session.getPendingPermissions()).toEqual([secondRequest]));
+    await expect(
+      session.respondToPermission(firstRequest.id, { behavior: "allow" }),
+    ).rejects.toThrow();
+    await session.respondToPermission(secondRequest.id, { behavior: "deny" });
+    await expect(appServer.waitForMcpElicitationDecision(secondId)).resolves.toEqual({
+      action: "decline",
+      content: null,
+      _meta: null,
+    });
   });
 });

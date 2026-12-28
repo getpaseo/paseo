@@ -25,6 +25,7 @@ import {
 } from "./agent/agent-prompt.js";
 import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
+import { codexMcpApprovalPreviewEnabled } from "./agent/providers/codex/mcp-approval-preview.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
 import type { PaseoMcpServer } from "./mcp-server/index.js";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
@@ -3772,6 +3773,7 @@ export class VoiceAssistantWebSocketServer {
         ...(this.mcpServer ? { mcpServer: true } : {}),
         // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
         ...(this.mcpServer ? { mcpServerOAuth: true } : {}),
+        ...(codexMcpApprovalPreviewEnabled() ? { codexMcpApprovalPreview: true } : {}),
         // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
         usageReportUpdates: true,
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.

@@ -4714,12 +4714,13 @@ class HeldTurnAgentSession implements AgentSession {
 
   async setMode(): Promise<void> {}
 
-  requestPermission(id: string): void {
+  requestPermission(id: string, actionPreview?: AgentPermissionRequest["actionPreview"]): void {
     const request: AgentPermissionRequest = {
       id,
       name: "Write",
       kind: "tool",
       input: { path: id },
+      ...(actionPreview ? { actionPreview } : {}),
     };
     this.permissions.set(id, request);
     this.pushEvent({ type: "permission_requested", provider: this.provider, request });
@@ -6267,6 +6268,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       storage,
       agentManager,
       parent,
+      parentClient,
       server,
       createChild,
       parentPrompts,
@@ -6437,9 +6439,30 @@ describe("finish notifications for a child that ends its turn with work pending"
 
   it("a permission request after waking up reaches the parent, and the settled turn still reports", async () => {
     const context = await setup();
-    const { workdir, storage, agentManager, server, createChild, parentPrompts } = context;
+    const { workdir, storage, agentManager, parentClient, server, createChild, parentPrompts } =
+      context;
     try {
       const child = await createChild(server, "Planner");
+      const observer = await agentManager.createAgent(
+        { provider: "claude", cwd: existingCwd, modeId: "bypassPermissions" },
+        undefined,
+        { workspaceId: "wks_parent" },
+      );
+      const observerServer = await createAgentMcpServer(
+        {
+          agentManager,
+          agentStorage: storage,
+          callerAgentId: observer.id,
+          providerSnapshotManager: createOpenCodeManager().manager,
+          logger,
+        },
+        undefined,
+        undefined,
+        server,
+      );
+      await invokeToolWithParsedInput(registeredTool(observerServer, "subscribe_agent"), {
+        agentId: child.id,
+      });
       child.session.pendingWakeup = true;
       child.session.finishTurn("Waiting for research");
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -6447,10 +6470,19 @@ describe("finish notifications for a child that ends its turn with work pending"
 
       child.session.startAutonomousTurn();
       child.session.pendingWakeup = false;
-      child.session.requestPermission("plan-approval");
+      child.session.requestPermission("plan-approval", {
+        source: "codex_approval",
+        coverage: "partial",
+        contactAllowed: false,
+      });
       await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
       expect(parentPrompts()[0]).toContain("needs permission");
       expect(parentPrompts()[0]).toContain("plan-approval");
+      expect(parentPrompts()[0]).toContain('"contactAllowed": false');
+      const observerPrompts = parentClient.sessions[1]!.prompts;
+      await vi.waitFor(() => expect(observerPrompts).toHaveLength(1));
+      expect(observerPrompts[0]).toContain("plan-approval");
+      expect(observerPrompts[0]).not.toContain("actionPreview");
 
       await invokeToolWithParsedInput(registeredTool(server, "respond_to_permission"), {
         agentId: child.id,

@@ -1,5 +1,5 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
+import { getParentAddressFromLabels, parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type {
   AgentActiveTurnBehavior,
@@ -44,6 +44,7 @@ import {
   type PaseoToolResult,
 } from "../tools/types.js";
 import type { AgentCallerPolicy } from "../agent-caller-policy.js";
+import { withoutPermissionActionPreview } from "../agent-projections.js";
 import {
   describeSubscribedUpdates,
   TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
@@ -574,7 +575,21 @@ export function createHostResolver(input: {
           async getStatus(args) {
             const agent = (await client.fetchAgent(args.agentId as string))?.agent;
             if (!agent) throw new Error(`Agent ${args.agentId} not found`);
-            return result({ status: agent.status, snapshot: agent });
+            const parent = getParentAddressFromLabels(agent.labels, destination);
+            const maySeePreview =
+              !input.callerAgentId ||
+              (parent?.agentId === input.callerAgentId && parent.serverId === input.serverId);
+            return result({
+              status: agent.status,
+              snapshot: maySeePreview
+                ? agent
+                : {
+                    ...agent,
+                    pendingPermissions: agent.pendingPermissions.map(
+                      withoutPermissionActionPreview,
+                    ),
+                  },
+            });
           },
           async getActivity(args) {
             const requestedId = args.agentId as string;

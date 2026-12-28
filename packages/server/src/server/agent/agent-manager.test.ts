@@ -20299,9 +20299,9 @@ describe("tool policy", () => {
   } as const;
   const question = { kind: "question", name: "AskUserQuestion" } as const;
 
-  type ScriptedRequest = Pick<AgentPermissionRequest, "kind" | "name" | "mcp">;
+  type ScriptedRequest = Pick<AgentPermissionRequest, "kind" | "name" | "mcp" | "actionPreview">;
 
-  function createPermissionPromptHarness() {
+  function createPermissionPromptHarness(pluginLifecycle?: PluginLifecycle) {
     const workdir = mkdtempSync(join(tmpdir(), "agent-manager-tool-policy-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const sessions = new Map<string, ScriptedPermissionSession>();
@@ -20407,6 +20407,7 @@ describe("tool policy", () => {
       clients: { codex: new ScriptedPermissionClient() },
       registry: storage,
       logger,
+      pluginLifecycle,
       onAgentAttention: ({ agentId, reason }) => {
         attentionReasons.push({ agentId, reason });
       },
@@ -20572,8 +20573,42 @@ describe("tool policy", () => {
     },
   );
 
+  test("keeps approval previews out of hooks and leaves the request pending for a person", async () => {
+    const evaluatePermissionBefore = vi.fn<
+      NonNullable<PluginLifecycle["evaluatePermissionBefore"]>
+    >(async () => ({ type: "passthrough" }));
+    const h = createPermissionPromptHarness({
+      evaluatePermissionBefore,
+      emit: () => {},
+      before: async (_name, request) => request,
+    });
+    const actionPreview = { source: "codex_approval", coverage: "partial", inputCount: 1 } as const;
+    try {
+      const agent = await h.createAgent();
+      const run = await h.runPrompted(agent.id, { ...echoPing, actionPreview });
+      expect(run.permission?.actionPreview).toEqual(actionPreview);
+      expect(run.pending).toBe(1);
+      expect(evaluatePermissionBefore).toHaveBeenCalledTimes(1);
+      expect(evaluatePermissionBefore.mock.calls).toEqual([
+        [
+          expect.objectContaining({ request: expect.not.objectContaining({ actionPreview }) }),
+          expect.anything(),
+        ],
+      ]);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   test.each([
     ["a tool permission", bash],
+    [
+      "an MCP permission with a preview",
+      {
+        ...echoPing,
+        actionPreview: { source: "codex_approval", coverage: "partial", inputCount: 1 } as const,
+      },
+    ],
     ["a question", question],
   ])("denies %s the policy does not cover when unmatched is deny", async (_label, request) => {
     const h = createPermissionPromptHarness();

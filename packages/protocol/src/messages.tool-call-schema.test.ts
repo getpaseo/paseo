@@ -258,3 +258,42 @@ describe("MCP tool identity on the wire", () => {
     expect(request).toMatchObject({ mcp });
   });
 });
+
+describe("MCP approval previews on the wire", () => {
+  const request = {
+    id: "permission-1",
+    provider: "codex",
+    name: "codex_apps.clay_for_reps.run_subroutine_direct",
+    kind: "tool",
+  };
+
+  it("keeps old requests valid and strips unknown preview fields", () => {
+    expect(AgentPermissionRequestPayloadSchema.parse(request)).toEqual(request);
+    const actionPreview = {
+      source: "codex_approval",
+      coverage: "partial",
+      routine: "workflow:wf_Fixture",
+      inputCount: 1,
+      contactAllowed: false,
+    };
+    expect(
+      AgentPermissionRequestPayloadSchema.parse({
+        ...request,
+        actionPreview: { ...actionPreview, apiKey: "SENSITIVE_TEST_TOKEN" },
+      }),
+    ).toEqual({ ...request, actionPreview });
+  });
+
+  it("rejects invalid routine references in previews", () => {
+    expect(
+      AgentPermissionRequestPayloadSchema.safeParse({
+        ...request,
+        actionPreview: {
+          source: "codex_approval",
+          coverage: "partial",
+          routine: "<opaque-secret>",
+        },
+      }).success,
+    ).toBe(false);
+  });
+});
