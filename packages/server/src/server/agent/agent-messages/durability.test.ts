@@ -1,7 +1,7 @@
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import {
@@ -9,7 +9,7 @@ import {
   waitForDispatchOrEnqueueFailure,
 } from "../../test-utils/agent-messages.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
-import { AgentTurnStartRejectedError } from "../agent-prompt.js";
+import { AgentTurnStartRejectedError, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
 import { AgentTimeline, createStoredAgentTimeline, type DeliveryKeys } from "../timeline/index.js";
 import { openTestTimelineDatabase, switchProvider } from "../timeline/testing.js";
@@ -53,6 +53,7 @@ interface DaemonOptions {
   running?: boolean;
   /** The provider takes the prompt and the daemon dies before hearing back. */
   neverAnswers?: boolean;
+  firstStart?: Promise<void>;
   refuseStart?: () => boolean;
   failClearRecipient?: () => boolean;
   /** The histories the restarted daemon reads. */
@@ -175,6 +176,8 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
       purgedClearedIds.push({ recipientId, ids });
     },
     ...timelineEvidence(options.timeline),
+    awaitStart: (id, started) =>
+      waitForAgentRunStartWithTimeout({ getAgent: () => null }, id, started),
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
       if (options.refuseStart?.()) throw new AgentTurnStartRejectedError("no turn");
@@ -185,9 +188,13 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
         authors: request.authorsByMessageId,
       });
       dispatchTracker.record(request.messageIds);
+
       if (options.neverAnswers) await new Promise<never>(() => {});
       running = true;
-      return "turn_started";
+      return {
+        disposition: "turn_started",
+        started: sent.length === 1 && options.firstStart ? options.firstStart : Promise.resolve(),
+      };
     },
     onError: (error) => {
       errors.push(error);
@@ -632,6 +639,53 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   await second.delivery.close();
 });
 
+async function timeOutFirstStart() {
+  const start = Promise.withResolvers<void>();
+  const daemon = openDaemon(await createHome(), { firstStart: start.promise });
+  vi.useFakeTimers();
+  const queued = queue(daemon.delivery, "once", { activeTurnBehavior: "steer" });
+  try {
+    await daemon.waitForSent("once");
+    await vi.advanceTimersByTimeAsync(120_000);
+  } finally {
+    vi.useRealTimers();
+  }
+  await daemon.settle();
+  expect(daemon.errors).toMatchObject([{ name: "AbortError" }]);
+  expect(await daemon.saved("parent")).toMatchObject([{ id: "once", state: "dispatching" }]);
+  return { start, daemon, queued };
+}
+
+test("a late refusal returns the batch to the held queue", async () => {
+  const { start, daemon } = await timeOutFirstStart();
+  start.reject(new AgentTurnStartRejectedError("refused"));
+  await daemon.settle();
+  expect(await daemon.saved("parent")).toEqual([{ id: "once", state: "queued", held: true }]);
+  await daemon.delivery.close();
+});
+
+test("a start acknowledged after the queue deadline is not replayed by the next prompt", async () => {
+  const { start, daemon, queued } = await timeOutFirstStart();
+  await daemon.delivery.sendDirect(
+    { recipientId: "parent", prompt: "pending", messageId: "during" },
+    async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
+  );
+  expect(daemon.ids()).toEqual([["once"]]);
+  start.resolve();
+  await daemon.settle();
+  await daemon.endTurn();
+  await daemon.delivery.sendDirect(
+    { recipientId: "parent", prompt: "continue", messageId: "next" },
+    async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
+  );
+  await daemon.settle();
+  await daemon.endTurn();
+  expect(daemon.ids()).toEqual([["once"]]);
+  expect(await daemon.saved("parent")).toEqual([]);
+  await expect((await queued).dispatched).resolves.toBe("turn_started");
+  await daemon.delivery.close();
+});
+
 test("a provider that refuses to start the turn leaves the queue held, not retried", async () => {
   let refuse = true;
   const daemon = openDaemon(await createHome(), { refuseStart: () => refuse });
@@ -940,7 +994,7 @@ test("archive during store.enqueue continuation gap still captures already-commi
   const delivery = createAgentMessageDelivery({
     store: pausedStore,
     isRunning: () => true,
-    dispatch: async () => "turn_started",
+    dispatch: async () => ({ disposition: "turn_started", started: Promise.resolve() }),
     onError: () => undefined,
   });
 
@@ -974,4 +1028,25 @@ test("archive during store.enqueue continuation gap still captures already-commi
   expect(restarted.ids()).toEqual([]);
   expect(await restarted.saved("gap-target")).toEqual([]);
   await restarted.delivery.close();
+});
+
+test("a cleared start timing out cannot hold new messages for the same recipient", async () => {
+  const start = Promise.withResolvers<void>();
+  const daemon = openDaemon(await createHome(), { firstStart: start.promise });
+  vi.useFakeTimers();
+  try {
+    const old = queue(daemon.delivery, "old", { activeTurnBehavior: "steer" });
+    await waitForDispatchOrEnqueueFailure(daemon.waitForSent("old"), [old]);
+    await daemon.delivery.clearRecipient("parent", "archived");
+    void queue(daemon.delivery, "fresh", { activeTurnBehavior: "steer" });
+    await vi.advanceTimersByTimeAsync(120_000);
+  } finally {
+    vi.useRealTimers();
+  }
+  await daemon.waitForSent("fresh");
+  start.resolve();
+  await daemon.settle();
+  expect(daemon.ids()).toEqual([["old"], ["fresh"]]);
+  expect(await daemon.saved("parent")).toEqual([]);
+  await daemon.delivery.close();
 });

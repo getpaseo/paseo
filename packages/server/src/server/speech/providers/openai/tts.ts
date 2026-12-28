@@ -30,7 +30,7 @@ export interface TTSConfig {
 
 export class OpenAITTS implements TextToSpeechProvider {
   public readonly id = "openai" as const;
-  private readonly openaiClient: OpenAI;
+  private readonly openaiClient: () => Promise<OpenAI>;
   private readonly config: TTSConfig;
   private readonly logger: pino.Logger;
 
@@ -67,7 +67,8 @@ export class OpenAITTS implements TextToSpeechProvider {
         "Synthesizing speech",
       );
 
-      const response = await this.openaiClient.audio.speech.create({
+      const openai = await this.openaiClient();
+      const response = await openai.audio.speech.create({
         model: this.config.model!,
         voice: this.config.voice!,
         input: text,

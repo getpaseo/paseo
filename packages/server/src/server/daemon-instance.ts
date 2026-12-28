@@ -267,11 +267,19 @@ export async function startDaemonInstance(input: {
       resolve(code ?? 1);
     });
   });
+  let treeKilled: Promise<void> | undefined;
   const cancel = () => {
-    if (child.pid && !exit) {
-      child.ref();
+    if (!child.pid || exit) return;
+    child.ref();
+    if (process.platform !== "win32") {
       child.kill("SIGTERM");
+      return;
     }
+    // Windows has no SIGTERM: a kill ends the supervisor before it can stop its worker, and the
+    // worker would keep the install folder locked. End both.
+    treeKilled ??= killTree(child.pid, "SIGKILL").catch(() => {
+      child.kill();
+    });
   };
   signal?.addEventListener("abort", cancel, { once: true });
   if (!foreground) child.unref();
@@ -279,8 +287,9 @@ export async function startDaemonInstance(input: {
   let acquired: PidLockInfo | undefined;
   async function waitUntilReady() {
     while (true) {
-      signal?.throwIfAborted();
       const instance = await readDaemonInstance(input.home);
+      // After the read: it can still return a ready daemon that a cancel is already killing.
+      signal?.throwIfAborted();
       if (instance && instance.pid !== child.pid) return { instance, spawned: false };
       if (instance && !acquired) {
         acquired = instance;
@@ -326,6 +335,7 @@ export async function startDaemonInstance(input: {
         await killTree(child.pid, "SIGKILL");
         await exited;
       }
+      await treeKilled;
     }
     throw error;
   } finally {

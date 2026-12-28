@@ -120,11 +120,56 @@ describe("paintScene", () => {
     expect(yOf(items, "a header")).toBe(0);
   });
 
-  it("has the next file push the pinned header out", () => {
+  it("keeps the active pinned header on top at y = 0 while the next header slides underneath", () => {
     const items = paintedFrom({ top: 510 });
-    expect(yOf(items, "a header")).toBe(-10);
-    expect(yOf(items, "header fill")).toBe(-10);
+    expect(yOf(items, "a header")).toBe(0);
     expect(yOf(items, "b header")).toBe(20);
+    const headers = items.filter((item) => item.what.endsWith("header")).map((item) => item.what);
+    // Non-pinned incoming header paints BEFORE the active pinned header so it tucks cleanly behind
+    // the pinned header's opaque background and bottom border.
+    expect(headers).toEqual(["b header", "a header"]);
+    const bHeaderIndex = items.findIndex((item) => item.what === "b header");
+    const aHeaderIndex = items.findIndex((item) => item.what === "a header");
+    const bHeaderFill = items[bHeaderIndex - 1];
+    const aHeaderFill = items[aHeaderIndex - 1];
+    expect(bHeaderFill).toEqual({ what: "header fill", x: 0, y: 20 });
+    expect(aHeaderFill).toEqual({ what: "header fill", x: 0, y: 0 });
+    expect(aHeaderIndex).toBeGreaterThan(bHeaderIndex);
+  });
+
+  it("culls an incoming header completely tucked behind the active pinned header at the same snapped pixel", () => {
+    // At DPR 3.5, 529.99 dp rounds to the same device pixel as 530 dp (1855 px).
+    const items = paintedFrom({ top: 529.99, pixelRatio: 3.5 });
+    const headers = items.filter((item) => item.what.endsWith("header"));
+    expect(headers.map((item) => item.what)).toEqual(["a header"]);
+    expect(headers[0]?.y).toBe(0);
+  });
+
+  it("positions headers accurately at mid-handoff and earlier offsets", () => {
+    const mid = paintedFrom({ top: 515 });
+    expect(yOf(mid, "a header")).toBe(0);
+    expect(yOf(mid, "b header")).toBe(15);
+
+    const backedUp = paintedFrom({ top: 505 });
+    expect(yOf(backedUp, "a header")).toBe(0);
+    expect(yOf(backedUp, "b header")).toBe(25);
+  });
+
+  it("keeps consecutive short files underneath the sole active pinned header at y = 0", () => {
+    const files = [
+      { ...scene.files[0]!, top: 0, bottom: 48, chunks: [] },
+      { ...scene.files[1]!, top: 48, bottom: 96, chunks: [] },
+      { path: "c.ts", top: 96, headerHeight: HEADER, bottom: 160, header: "c header", chunks: [] },
+    ];
+    const items = paintedFrom({ top: 30 }, { files });
+    expect(yOf(items, "a header")).toBe(0);
+    expect(yOf(items, "b header")).toBe(18);
+    expect(yOf(items, "c header")).toBe(66);
+    expect(items.filter((item) => item.what.endsWith("header")).map((item) => item.what)).toEqual([
+      "b header",
+      "c header",
+      "a header",
+    ]);
   });
 
   it("hands over at the exact offset one file ends", () => {
@@ -188,7 +233,8 @@ describe("paintScene", () => {
     const fills = paintedFrom({ top: 400, activePath: "b.ts" })
       .map((item) => item.what)
       .filter((what) => what.endsWith("fill"));
-    expect(fills).toEqual(["header fill", "active fill"]);
+    // Non-pinned b.ts paints before pinned a.ts.
+    expect(fills).toEqual(["active fill", "header fill"]);
   });
 
   // Each boundary puts a file on half a device pixel at that density.

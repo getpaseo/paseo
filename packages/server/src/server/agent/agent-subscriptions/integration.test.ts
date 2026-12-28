@@ -24,7 +24,7 @@ import type {
 } from "../agent-sdk-types.js";
 import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { createAgentCommand } from "../create-agent/create.js";
-import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
+import { sendPreparedPromptToAgent, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
 import { createAgentSubscriptions } from "./index.js";
 import { createSubscriptionObservation } from "./internal/observation.js";
 import {
@@ -297,6 +297,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
           { replayState: false },
         ),
       onStop: (notify) => manager.onStop(notify),
+      awaitStart: (id, started) => waitForAgentRunStartWithTimeout(manager, id, started),
       dispatch: async (request) => {
         const result = await sendPreparedPromptToAgent({
           agentManager: manager,
@@ -312,10 +313,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
           runOptions: { clientMessageId: request.messageIds[0] },
           logger,
         });
-        if (result.disposition === "turn_started") {
-          await waitForQueuedRunStart(manager, request.recipientId, result.started);
-        }
-        return result.disposition;
+        return result;
       },
       onError: (error) => {
         throw error;

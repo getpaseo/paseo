@@ -113,7 +113,10 @@ import { createOwnedWindowRegistry } from "./window/owned-window-registry.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
+  endDesktopDaemonStarts,
+  isDesktopDaemonStarting,
   isDesktopManagedDaemonRunningSync,
+  prestartManagedDaemon,
   stopDesktopDaemonViaCli,
 } from "./daemon/daemon-manager.js";
 import {
@@ -1174,10 +1177,6 @@ async function runCliPassthroughIfRequested(): Promise<boolean> {
 }
 
 async function bootstrap(): Promise<void> {
-  if (!setupSingleInstanceLock()) {
-    return;
-  }
-
   await app.whenReady();
   installAppSessionPermissions(session.defaultSession, {
     trustedOrigin: APP_TRUSTED_ORIGIN,
@@ -1285,6 +1284,8 @@ void runDesktopStartup({
   hasPendingGuiLaunchRequest,
   runCliPassthroughIfRequested,
   inheritLoginShellEnv,
+  acquireSingleInstance: setupSingleInstanceLock,
+  prestartManagedDaemon,
   bootstrapGui: bootstrap,
 }).catch((error) => {
   const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
@@ -1310,6 +1311,8 @@ const quitLifecycle = createQuitLifecycle({
   stopDesktopManagedDaemonIfNeeded: () =>
     stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: getDesktopSettingsStore(),
+      isDaemonStarting: isDesktopDaemonStarting,
+      endDaemonStarts: endDesktopDaemonStarts,
       isDesktopManagedDaemonRunning: isDesktopManagedDaemonRunningSync,
       stopDaemon: () => stopDesktopDaemonViaCli("quit"),
       showShutdownFeedback: showDaemonShutdownDialog,
