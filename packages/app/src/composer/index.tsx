@@ -1186,8 +1186,8 @@ function ComposerContentImpl({
   const handleCancelStagedSwitch = useCallback(() => {
     clearStagedProviderSwitch(serverId, agentId);
     // Dropping the staged provider is not a new report, so what Reload agent said stays.
-    setKeyedSendError(null);
-  }, [agentId, serverId, setKeyedSendError]);
+    updateSendError(null);
+  }, [agentId, serverId, updateSendError]);
 
   const handleRetryFailedStartupSettings = useCallback(() => {
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "retry");

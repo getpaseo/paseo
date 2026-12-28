@@ -1265,7 +1265,7 @@ test.describe("Agent message submission", () => {
           page.getByRole("alert").filter({ hasText: "Delivery is still unconfirmed" }),
         ).toBeVisible();
         await expect(page.getByTestId("user-message-highlight")).toHaveCount(0);
-        await expectComposerDraft(page, prompt);
+        await expectComposerText(page, prompt);
       },
     });
   });
@@ -1280,7 +1280,7 @@ test.describe("Agent message submission", () => {
     await page.evaluate(() => window.dispatchEvent(new Event("offline")));
     await page.getByRole("button", { name: "Find message", exact: true }).click();
     await expect(page.getByTestId("user-message-highlight")).toContainText(prompt);
-    await expectComposerDraft(page, prompt);
+    await expectComposerText(page, prompt);
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
   });
 
@@ -1618,6 +1618,6 @@ test.describe("compact message recovery", () => {
     await page.getByRole("button", { name: "Find message", exact: true }).click();
     await expect(page.getByTestId("user-message-highlight")).toContainText(prompt);
     await expect(page.getByTestId("user-message-highlight")).toBeInViewport();
-    await expectComposerDraft(page, prompt);
+    await expectComposerText(page, prompt);
   });
 });

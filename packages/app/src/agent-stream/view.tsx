@@ -255,6 +255,14 @@ interface FocusedSubmittedMessage {
   hasScrolled: boolean;
 }
 
+function focusedSubmissionId(
+  focused: FocusedSubmittedMessage | null,
+  serverId: string,
+  agentId: string,
+): string | null {
+  return focused?.agentId === agentId && focused.serverId === serverId ? focused.rowId : null;
+}
+
 export interface AgentStreamViewHandle {
   focusSubmittedMessage(clientMessageId: string): Promise<boolean>;
   scrollToBottom(reason?: BottomAnchorLocalRequest["reason"]): void;
@@ -561,10 +569,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const expandedToolCallGroups = useExpandedToolCallGroups(toolCallExpansion);
     // Get serverId (fallback to agent's serverId if not provided)
     const resolvedServerId = serverId ?? context.serverId ?? "";
-    const highlightedMessageId =
-      focusedSubmission?.agentId === agentId && focusedSubmission.serverId === resolvedServerId
-        ? focusedSubmission.rowId
-        : null;
+    const highlightedMessageId = focusedSubmissionId(focusedSubmission, resolvedServerId, agentId);
     const transformTimelineItem = useInstalledTimelineTransform(resolvedServerId);
 
     const client = useSessionStore((state) => state.sessions[resolvedServerId]?.client ?? null);
