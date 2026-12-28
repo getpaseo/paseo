@@ -44,6 +44,10 @@ export class AgentModeUnavailableError extends Error {}
 /** The provider took a queued prompt and then refused to start a turn with it. */
 export class AgentTurnStartRejectedError extends Error {}
 
+export class AgentTurnStartTimeoutError extends Error {
+  override name = "AbortError";
+}
+
 export interface StartAgentRunOptions {
   idleOnly?: boolean;
   admit?: () => boolean;
@@ -470,7 +474,7 @@ export async function waitForAgentRunStartWithTimeout(
   const startTimeout = setTimeout(
     () =>
       startAbort.abort(
-        new Error(
+        new AgentTurnStartTimeoutError(
           `${provider} run did not start within ${AGENT_RUN_START_TIMEOUT_MS / 1000} seconds (phase: run start)`,
         ),
       ),
@@ -480,7 +484,12 @@ export async function waitForAgentRunStartWithTimeout(
   const abortSignal = signal ? AbortSignal.any([startAbort.signal, signal]) : startAbort.signal;
   let onAbort: (() => void) | null = null;
   const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(createStartAbortError(abortSignal.reason));
+    onAbort = () =>
+      reject(
+        startAbort.signal.aborted
+          ? startAbort.signal.reason
+          : createStartAbortError(abortSignal.reason),
+      );
     if (abortSignal.aborted) onAbort();
     else abortSignal.addEventListener("abort", onAbort, { once: true });
   });
@@ -489,23 +498,6 @@ export async function waitForAgentRunStartWithTimeout(
   } finally {
     clearTimeout(startTimeout);
     if (onAbort) abortSignal.removeEventListener("abort", onAbort);
-  }
-}
-
-/**
- * The start wait for a queued prompt. A refused start means the prompt was not delivered; a
- * timed out one stays an abort, since the provider may still run it.
- */
-export async function waitForQueuedRunStart(
-  agentManager: Pick<AgentManager, "getAgent">,
-  agentId: string,
-  started: Promise<void>,
-): Promise<void> {
-  try {
-    await waitForAgentRunStartWithTimeout(agentManager, agentId, started);
-  } catch (error) {
-    if (!(error instanceof Error) || error.name === "AbortError") throw error;
-    throw new AgentTurnStartRejectedError(error.message, { cause: error });
   }
 }
 

@@ -112,7 +112,6 @@ describe("LiveHeartbeatsBackend", () => {
     await agentStorage.initialize();
     await agentStorage.upsert(makeStoredAgent(AGENT_A, WS_A, tempDir));
     ({ scheduleService, advanceClock } = createTestScheduleService(tempDir, agentStorage));
-    await scheduleService.start();
     backend = createLiveHeartbeatsBackend({ scheduleService });
   });
 

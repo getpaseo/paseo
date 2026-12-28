@@ -78,6 +78,7 @@ export function useSidebarWorkspaceReveal(
       groupMode: useSidebarViewStore.getState().groupMode,
       visibleWorkspaceKey: path && pending.kind === "workspace" ? pending.key : null,
       projectKey: path?.at(-1)?.orderKey ?? undefined,
+      ancestorKeys: path?.map((section) => `project:${section.orderKey ?? section.key}`),
       expandIfClipped: pending.kind === "workspace" ? expandIfClipped : undefined,
     });
   }, [active, expandIfClipped, pending, projection, store, workspaceSelected]);

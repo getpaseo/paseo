@@ -33,6 +33,7 @@ import {
   SidebarToastClearance,
   useSidebarToastOverlap,
 } from "@/components/sidebar/sidebar-toast-region";
+import { ViewportWindow, ViewportWindowCell } from "@/components/viewport-window";
 import { isNative } from "@/constants/platform";
 import { useDragScrollContainer, type ScrollableRef } from "@/dnd";
 
@@ -41,6 +42,7 @@ interface RowReveal {
   expandIfClipped?: () => boolean;
   key: string;
   projectKey?: string;
+  ancestorKeys?: readonly string[];
   complete: boolean;
   alignTop?: boolean;
 }
@@ -51,6 +53,33 @@ export function createSidebarRowRevealStore() {
 export const SidebarRowRevealContext = createContext<ReturnType<
   typeof createSidebarRowRevealStore
 > | null>(null);
+/** A jump can only measure its row once every cell on the path has mounted. */
+export function SidebarWindowCell({
+  itemKey,
+  estimatedHeight,
+  children,
+}: {
+  itemKey: string;
+  estimatedHeight: number;
+  children: ReactNode;
+}) {
+  const store = useContext(SidebarRowRevealContext);
+  const shouldRetain = useCallback(() => {
+    const request = store?.getState().request;
+    return request?.key === itemKey || request?.ancestorKeys?.includes(itemKey) === true;
+  }, [store, itemKey]);
+  const retained = useSyncExternalStore(
+    isNative ? subscribeToNothing : (store?.subscribe ?? subscribeToNothing),
+    shouldRetain,
+    shouldRetain,
+  );
+  return (
+    <ViewportWindowCell estimatedHeight={estimatedHeight} retained={retained}>
+      {children}
+    </ViewportWindowCell>
+  );
+}
+
 interface RowFollow {
   target: RowReveal;
   current: () => boolean;
@@ -441,17 +470,19 @@ export function SidebarListScroll({
           testID={testID}
         />
       ) : (
-        <ScrollView
-          ref={scrollRef as unknown as Ref<ScrollView>}
-          style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          {...scrollProps}
-          onScroll={onWebScroll}
-          testID={testID}
-        >
-          {content}
-        </ScrollView>
+        <ViewportWindow scrollRef={scrollRef}>
+          <ScrollView
+            ref={scrollRef as unknown as Ref<ScrollView>}
+            style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
+            contentContainerStyle={styles.listContent}
+            showsVerticalScrollIndicator={false}
+            {...scrollProps}
+            onScroll={onWebScroll}
+            testID={testID}
+          >
+            {content}
+          </ScrollView>
+        </ViewportWindow>
       )}
       {topScrimStyle ? (
         <EdgeFade

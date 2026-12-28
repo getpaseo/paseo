@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   createSidebarRowRevealStore,
   SidebarListScroll,
+  SidebarWindowCell,
   SidebarRowRevealContext,
   useSidebarRevealRow,
 } from "./sidebar-list-scroll";
@@ -281,3 +282,39 @@ it.each(["workspace", "project"])(
     expect(tree.getByTestId("scroll").scrollTop).toBe(beforeRow.height);
   },
 );
+
+it("reveals a workspace inside an offscreen windowed project", async () => {
+  const store = createSidebarRowRevealStore();
+  const tree = render(
+    <View style={containerStyle}>
+      <SidebarRowRevealContext.Provider value={store}>
+        <SidebarListScroll testID="scroll">
+          <View style={gapStyle} />
+          <SidebarWindowCell itemKey="project:far" estimatedHeight={40}>
+            <SidebarWindowCell itemKey="workspace:target" estimatedHeight={40}>
+              <Row id="workspace:target" />
+            </SidebarWindowCell>
+          </SidebarWindowCell>
+          <View style={gapStyle} />
+        </SidebarListScroll>
+      </SidebarRowRevealContext.Provider>
+    </View>,
+  );
+  const scroll = tree.getByTestId("scroll");
+  expect(tree.queryByTestId("workspace:target")).toBeNull();
+  const pending = { kind: "workspace" as const, key: "target" };
+  act(() => {
+    useSidebarJump.setState({ pending });
+    takeSidebarJump(pending, store, {
+      groupMode: "project",
+      visibleWorkspaceKey: pending.key,
+      projectKey: "far",
+      ancestorKeys: ["project:far"],
+    });
+  });
+  await waitFor(() => expect(scroll.scrollTop).toBeGreaterThan(0));
+  const bounds = tree.getByTestId("workspace:target").getBoundingClientRect();
+  const viewport = scroll.getBoundingClientRect();
+  expect(bounds.top).toBeGreaterThanOrEqual(viewport.top - 1);
+  expect(bounds.bottom).toBeLessThanOrEqual(viewport.bottom + 1);
+});

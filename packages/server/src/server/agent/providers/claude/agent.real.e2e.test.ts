@@ -18,7 +18,7 @@ import {
 } from "../../../daemon-e2e/real-provider-test-config.js";
 import { findExecutable } from "../../../../executable-resolution/executable-resolution.js";
 import { withTimeout } from "../../../../utils/promise-timeout.js";
-import { claudeQuery } from "./query.js";
+import { claudeQuery, loadClaudeQuery } from "./query.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
 
 const logger = pino({ level: "silent" });
@@ -251,6 +251,7 @@ describe("ClaudeAgentSession integration", () => {
         runtimeSettings: getRealProviderRuntimeSettings("claude"),
         launchEnv: undefined,
         wrap: undefined,
+        queryFactory: await loadClaudeQuery(),
       },
     );
 

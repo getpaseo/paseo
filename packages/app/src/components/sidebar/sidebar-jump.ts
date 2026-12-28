@@ -37,6 +37,7 @@ export function takeSidebarJump(
     groupMode: SidebarGroupMode;
     visibleWorkspaceKey: string | null;
     projectKey?: string;
+    ancestorKeys?: readonly string[];
     expandIfClipped?: () => boolean;
   },
 ): boolean {
@@ -54,6 +55,8 @@ export function takeSidebarJump(
   if (
     previous?.jump === pending &&
     previous.projectKey === target.projectKey &&
+    previous.ancestorKeys?.length === target.ancestorKeys?.length &&
+    (previous.ancestorKeys?.every((key, index) => key === target.ancestorKeys?.[index]) ?? true) &&
     previous.expandIfClipped === target.expandIfClipped
   )
     return true;
@@ -63,6 +66,7 @@ export function takeSidebarJump(
       expandIfClipped: target.expandIfClipped,
       key: isProject ? `project:${target.projectKey}` : `workspace:${pending.key}`,
       projectKey: target.projectKey,
+      ancestorKeys: target.ancestorKeys,
       alignTop: previous?.jump === pending ? previous.alignTop : undefined,
       complete: false,
     },
