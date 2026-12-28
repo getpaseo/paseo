@@ -23,6 +23,7 @@ import { useSidebarSurface } from "@/components/sidebar-surface";
 import { withContentDrag } from "@/components/ui/content-drag";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
+import { ViewportWindow } from "@/components/viewport-window";
 import { isNative } from "@/constants/platform";
 import { useDragScrollContainer, type ScrollableRef } from "@/dnd";
 
@@ -190,16 +191,18 @@ export function SidebarListScroll({
           testID={testID}
         />
       ) : (
-        <ScrollView
-          ref={scrollRef as unknown as Ref<ScrollView>}
-          style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          {...scrollProps}
-          testID={testID}
-        >
-          {content}
-        </ScrollView>
+        <ViewportWindow scrollRef={scrollRef}>
+          <ScrollView
+            ref={scrollRef as unknown as Ref<ScrollView>}
+            style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
+            contentContainerStyle={styles.listContent}
+            showsVerticalScrollIndicator={false}
+            {...scrollProps}
+            testID={testID}
+          >
+            {content}
+          </ScrollView>
+        </ViewportWindow>
       )}
       {topScrimStyle ? (
         <EdgeFade

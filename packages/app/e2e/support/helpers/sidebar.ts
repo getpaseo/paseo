@@ -388,6 +388,33 @@ export async function openMobileAgentSidebar(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Open menu" }).click();
 }
 
+/**
+ * Opens the drawer and counts the frames it was painted in without `row`, from the first frame
+ * it shows in through the slide.
+ */
+export async function countOpeningFramesWithout(page: Page, rowTestID: string): Promise<number> {
+  const watching = await page.evaluateHandle((rowId) => {
+    const isPainted = (testId: string) =>
+      (document.querySelector(`[data-testid="${testId}"]`)?.getClientRects().length ?? 0) > 0;
+    const frames = { painted: 0, withoutRow: 0 };
+    const finished = new Promise<number>((resolve) => {
+      // A task queued from an animation frame runs once that frame has been painted.
+      const afterPaint = () => {
+        if (isPainted("agent-list-panel")) {
+          frames.painted += 1;
+          if (!isPainted(rowId)) frames.withoutRow += 1;
+        }
+        if (frames.painted === 10) resolve(frames.withoutRow);
+        else requestAnimationFrame(() => setTimeout(afterPaint));
+      };
+      afterPaint();
+    });
+    return { finished };
+  }, rowTestID);
+  await openMobileAgentSidebar(page);
+  return watching.evaluate(({ finished }) => finished);
+}
+
 export async function closeMobileAgentSidebar(page: Page): Promise<void> {
   const closeButton = page.getByTestId("sidebar-close");
   await expect(closeButton).toBeInViewport({ ratio: 1, timeout: 5_000 });
