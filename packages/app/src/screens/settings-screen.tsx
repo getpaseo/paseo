@@ -33,7 +33,6 @@ import Smartphone from "lucide-react-native/icons/smartphone";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import Mic from "lucide-react-native/icons/mic";
 import Blocks from "lucide-react-native/icons/blocks";
-import PanelLeft from "lucide-react-native/icons/panel-left";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import Layers from "lucide-react-native/icons/layers";
 import Laptop from "lucide-react-native/icons/laptop";
@@ -180,6 +179,7 @@ import {
 } from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
 import { useOpenOnboarding } from "@/onboarding";
+import { lucideIcon } from "@/components/ui/icon";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
 
 // ---------------------------------------------------------------------------
@@ -209,7 +209,7 @@ const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
   {
     id: "sidebar",
     labelKey: "settings.sections.sidebar",
-    icon: PanelLeft,
+    icon: lucideIcon("sidebar-left"),
     Content: SidebarNavSection,
   },
   { id: "chat", labelKey: "settings.sections.chatAndPanes", icon: MessageSquare },
@@ -253,7 +253,7 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   {
     id: "usage",
     labelKey: "settings.hostSections.usage",
-    icon: builtinSidebarNavIcon("usage"),
+    icon: lucideIcon(builtinSidebarNavIcon("usage")),
   },
   { id: "terminals", labelKey: "settings.hostSections.terminals", icon: SquareTerminal },
   { id: "plugins", labelKey: "settings.hostSections.plugins", icon: Blocks },

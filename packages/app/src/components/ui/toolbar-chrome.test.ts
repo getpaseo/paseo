@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { BAR_HEIGHT } from "@/constants/layout";
 import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "./floating-control";
 import {
+  hasRenderableChild,
   resolveToolbarStyle,
   resolveWideTopRowClearance,
   resolveWideTouchTopRowPadding,
-} from "./toolbar-chrome-model";
+} from "./toolbar-chrome";
 
 describe("resolveToolbarStyle", () => {
   it("uses pill chrome whenever touch is the primary pointer", () => {
@@ -41,5 +42,25 @@ describe("resolveWideTouchTopRowPadding", () => {
     // Guard prevents clipping 2pt overhang above y=0 when topInset is 0 (e.g. tablet browser).
     expect(resolveWideTouchTopRowPadding(0)).toEqual({ paddingTop: 2, paddingBottom: 12 });
     expect(2 + BAR_HEIGHT.touch + 12).toBe(resolveWideTopRowClearance(0, "pill"));
+  });
+});
+
+describe("hasRenderableChild", () => {
+  it("returns false for nullish, boolean, empty arrays, and empty iterables", () => {
+    expect(hasRenderableChild(null)).toBe(false);
+    expect(hasRenderableChild(undefined)).toBe(false);
+    expect(hasRenderableChild(false)).toBe(false);
+    expect(hasRenderableChild(true)).toBe(false);
+    expect(hasRenderableChild([])).toBe(false);
+    expect(hasRenderableChild([null, false, [undefined, []]])).toBe(false);
+    expect(hasRenderableChild(new Set())).toBe(false);
+    expect(hasRenderableChild(new Set([null, false]))).toBe(false);
+  });
+
+  it("returns true when any primitive text, number, or iterable entry is present", () => {
+    expect(hasRenderableChild("x")).toBe(true);
+    expect(hasRenderableChild(0)).toBe(true);
+    expect(hasRenderableChild([null, [false, "ok"]])).toBe(true);
+    expect(hasRenderableChild(new Set([null, "item"]))).toBe(true);
   });
 });

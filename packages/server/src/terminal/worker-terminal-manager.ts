@@ -40,6 +40,7 @@ import {
   NoTerminalWorkerAvailableError,
   TerminalWorkerIncompatibleError,
   type TerminalWorkerPoolMember,
+  type TerminalWorkerPool,
 } from "./terminal-worker-pool.js";
 import { pruneTerminalWorkerRuntimes } from "./terminal-worker-runtime.js";
 import type {
@@ -1039,11 +1040,6 @@ export interface StartWorkerTerminalManagerOptions {
   logger: Logger;
   getTerminalActivityUrl?: () => string | null;
   requestTimeoutMs?: number;
-  /**
-   * When false, skip launching a fresh terminal worker until the first terminal
-   * is created (existing workers are still adopted). Production leaves this true.
-   */
-  eagerLaunch?: boolean;
   /** Probes whether a drained worker's record is still there. Defaults to `fs.access`. */
   checkRecordAccess?: (recordPath: string) => Promise<void>;
 }
@@ -1064,15 +1060,15 @@ interface LiveWorkerRecord {
  * Connects the daemon to its terminal workers. A worker of this daemon's protocol is adopted
  * (restart, crash, `stop --keep-terminals`); one a protocol older is adopted to drain; anything
  * older is shut down, its terminals closed; one from a newer Paseo is left running and the
- * terminal service reports it as incompatible. A worker is launched only when none is current,
- * none is incompatible and fewer than two run; when two run, the first terminal created after one
- * of them exits launches it. Records that cannot be adopted (a cleanup that
- * never finished, a dead worker whose programs survived it) go through the reaper first, so a
- * daemon never adopts terminals someone asked to close.
+ * terminal service reports it as incompatible. Starting adopts only: `launchWorker` or the first
+ * terminal creation launches a worker, when none is current, none is incompatible and fewer than
+ * two run; when two run, the first terminal created after one of them exits launches it. Records
+ * that cannot be adopted (a cleanup that never finished, a dead worker whose programs survived it)
+ * go through the reaper first, so a daemon never adopts terminals someone asked to close.
  */
 export async function startWorkerTerminalManager(
   options: StartWorkerTerminalManagerOptions,
-): Promise<DaemonTerminalManager> {
+): Promise<TerminalWorkerPool> {
   const logger = options.logger.child({ module: "terminal-worker" });
   const inspector = createTerminalWorkerProcessInspector();
   const log = (message: string, fields?: Record<string, unknown>) => logger.info(fields, message);
@@ -1328,30 +1324,24 @@ export async function startWorkerTerminalManager(
   };
 
   await prune();
-  if (!current && options.eagerLaunch !== false) {
-    try {
-      current = await startCurrent();
-    } catch (error) {
-      if (error instanceof NoTerminalWorkerAvailableError) {
-        logger.warn(error.message);
-      } else {
-        // The daemon starts without terminals rather than not at all. A worker that cannot start
-        // here is launched again by the first terminal creation, which reports the same error
-        // if it still cannot.
-        logger.error(
-          { err: error },
-          "Terminal worker did not start; terminals are unavailable until one starts",
-        );
-      }
-    }
-  }
-
   return createTerminalWorkerPool({
     current,
     draining,
     incompatible: null,
     startCurrent,
     closeAll,
+    onLaunchFailed: (error) => {
+      if (error instanceof NoTerminalWorkerAvailableError) {
+        logger.warn(error.message);
+        return;
+      }
+      // The daemon runs without terminals rather than not at all. The first terminal creation
+      // launches again, and reports the same error if it still cannot.
+      logger.error(
+        { err: error },
+        "Terminal worker did not start; terminals are unavailable until one starts",
+      );
+    },
     onDrained: (member) => {
       log("Released drained terminal worker", { pid: member.workerPid });
       void pruneAfterExit(member.workerPid).catch((error: unknown) => {

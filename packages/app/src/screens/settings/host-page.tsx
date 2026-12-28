@@ -62,6 +62,7 @@ import { ICON_SIZE } from "@/styles/theme";
 import type { Theme } from "@/styles/theme";
 import { useProviderIcon } from "@/components/provider-icons";
 import { HostAgentToolsRow } from "./agent-tools-row";
+import { HostDefaultSystemPromptRow } from "./default-system-prompt-row";
 import { RestartRecoveryRow } from "./restart-recovery-card";
 import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
@@ -361,6 +362,8 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config } = useDaemonConfig(serverId);
   const hasConfig = Boolean(config);
+  // COMPAT(defaultSystemPrompt): added in v0.23.0, remove gate after 2027-06-28.
+  const supportsDefaultSystemPrompt = useHostFeature(serverId, "defaultSystemPrompt");
 
   if (!host) {
     return <HostNotFound />;
@@ -373,6 +376,9 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
         <>
           <SettingsSection title={t("settings.host.tools.instructionsTitle")}>
             <SettingsCard>
+              {supportsDefaultSystemPrompt ? (
+                <HostDefaultSystemPromptRow serverId={serverId} />
+              ) : null}
               <AppendSystemPromptRow serverId={serverId} />
             </SettingsCard>
           </SettingsSection>

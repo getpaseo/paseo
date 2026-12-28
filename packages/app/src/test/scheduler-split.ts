@@ -1,3 +1,4 @@
+import { useEffect, useLayoutEffect } from "react";
 import {
   unstable_IdlePriority as IdlePriority,
   unstable_ImmediatePriority as ImmediatePriority,
@@ -41,6 +42,20 @@ export function markCommitTaskEnd(events: string[], label: string): void {
   scheduleTask(ImmediatePriority, () => {
     events.push(label);
   });
+}
+
+/** Records a workspace's commit into `events`, for `expectPassiveEffectsAfterTaskEnd` to read. */
+export function useWorkspaceCommitEvents(events: string[], workspaceId: string | null): void {
+  useLayoutEffect(() => {
+    events.push(`layout:${workspaceId}`);
+    markCommitTaskEnd(events, `task-end:${workspaceId}`);
+  }, [events, workspaceId]);
+  useEffect(() => {
+    events.push(`passive-mount:${workspaceId}`);
+    return () => {
+      events.push(`passive-unmount:${workspaceId}`);
+    };
+  }, [events, workspaceId]);
 }
 
 export function expectPassiveEffectsAfterTaskEnd(

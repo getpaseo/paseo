@@ -176,10 +176,12 @@ describe("ToolbarChrome", () => {
           {false}
           {null}
         </ToolbarCapsule>
+        <ToolbarCapsule testID="empty-nested-capsule">{[null, [false, undefined]]}</ToolbarCapsule>
       </>,
     );
 
     expect(host.querySelector('[data-testid="empty-capsule"]')).toBeNull();
+    expect(host.querySelector('[data-testid="empty-nested-capsule"]')).toBeNull();
     expect(getComputedStyle(byTestId("live-capsule")).borderTopWidth).toBe("0px");
     act(() => pointer.setTouchPrimaryPointer(true));
 

@@ -4,6 +4,7 @@ import { expect, isolatedHostTest, test, type Page } from "../support/fixtures";
 import {
   awaitAssistantMessage,
   expectAgentIdle,
+  expectInlineWorkingIndicator,
   expectVisibleAgentSurfacesIdle,
 } from "../support/helpers/agent-stream";
 import {
@@ -47,11 +48,13 @@ import {
   expectQueuedMessageButton,
   expectWorkspaceHeaderHidden,
   expectWorkspaceHeaderVisible,
+  failImageSaves,
   fillComposerDraft,
   moveComposerCaretAndPressBeforeRender,
   openAttachmentMenu,
   openGithubPickerFromMenu,
   openGithubWorkspace,
+  openImageChooserFromMenu,
   openImageLightbox,
   pasteClipboardIntoComposer,
   pasteComposerTestImage,
@@ -1355,6 +1358,65 @@ test.describe("Composer attachments", () => {
     await expect(pending).toHaveCount(0);
     await expect(page.getByTestId("composer-file-attachment-pill")).toContainText(TEST_JSON.name);
     await expectComposerEditable(page);
+  });
+
+  test("Send waits for an image that is still being added", async ({ page, withWorkspace }) => {
+    const workspace = await withWorkspace({ prefix: "attach-image-pending-" });
+    await workspace.navigateTo();
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+    await fillComposerDraft(page, "What is in this photo?");
+    const send = page.getByRole("button", { name: "Send message", exact: true });
+    await expect(send).toBeEnabled();
+
+    const chooser = await openImageChooserFromMenu(page);
+    await expect(send).toBeDisabled();
+
+    await chooser.setFiles([TEST_IMAGE]);
+    await expectAttachmentPill(page, "composer-image-attachment-pill");
+    await expect(send).toBeEnabled();
+  });
+
+  test("Send cannot stop a running agent while an image is still being added", async ({ page }) => {
+    const agent = await startRunningMockAgent(page, {
+      prefix: "attach-image-running-",
+      model: "one-minute-stream",
+      prompt: "Stay running while an image is added.",
+    });
+    try {
+      await fillComposerDraft(page, "What is in this photo?");
+      const send = page.getByRole("button", { name: /^(send|queue|interrupt)\b/i });
+      await expect(send).toBeEnabled();
+
+      const chooser = await openImageChooserFromMenu(page);
+      await expect(send).toBeDisabled();
+
+      await chooser.setFiles([TEST_IMAGE]);
+      await expectAttachmentPill(page, "composer-image-attachment-pill");
+      await expect(send).toBeEnabled();
+      await expectInlineWorkingIndicator(page);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("an image that cannot be saved shows an error and keeps the draft", async ({
+    page,
+    withWorkspace,
+  }) => {
+    await failImageSaves(page);
+    const workspace = await withWorkspace({ prefix: "attach-image-failure-" });
+    await workspace.navigateTo();
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+    await fillComposerDraft(page, "What is in this photo?");
+
+    await attachImageFromMenu(page, TEST_IMAGE);
+
+    await expect(page.getByText("Failed to select image", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+    await expectComposerText(page, "What is in this photo?");
+    await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
   });
 
   test("drops files in New Workspace and locks the composer while creating an agent", async ({

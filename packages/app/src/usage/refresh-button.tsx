@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Text } from "react-native";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { Icon } from "@/components/ui/icon";
 import {
   mutedIconColorMapping,
   useIconButtonChromeGlyphSize,
@@ -11,7 +12,6 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
 
-const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
 /**
@@ -51,7 +51,7 @@ export function UsageRefreshButton({
       {busy ? (
         <ThemedLoadingSpinner size={iconSize} uniProps={mutedIconColorMapping} />
       ) : (
-        <ThemedRotateCw size={iconSize} uniProps={mutedIconColorMapping} />
+        <Icon source={RotateCw} bareSize={iconSize} />
       )}
     </ToolbarButton>
   );

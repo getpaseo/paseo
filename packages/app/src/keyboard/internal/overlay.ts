@@ -13,6 +13,20 @@ export interface OverlayHandle {
   actionScope: ScopeActivation | null;
 }
 
+export type OverlayKeyRegistration = Omit<
+  OverlayRegistration,
+  "manageFocus" | "restoreFocusRef" | "initialFocus"
+>;
+
+/**
+ * Registers a key-only overlay layer without taking focus or requiring an ActionRegistryProvider.
+ * Fixes `manageFocus: false` internally so focus-managing overlays stay coupled to
+ * `useOverlayRegistration` and its action-scope cover.
+ */
+export function useOverlayKeyHandler(input: OverlayKeyRegistration): void {
+  useOverlayKeys({ ...input, manageFocus: false });
+}
+
 /**
  * Registers an overlay for keys and focus, in the same layer model used for painting. Only the
  * highest painted overlay receives keyboard input first. An overlay that takes focus also covers
@@ -22,7 +36,7 @@ export interface OverlayHandle {
 export function useOverlayRegistration(input: OverlayRegistration): OverlayHandle {
   const manageFocus = input.manageFocus ?? true;
   const ref = useOverlayKeys({ ...input, manageFocus });
-  const actionScope = useActionScope(input.name ?? "paseo/overlay", {
+  const actionScope = useActionScope(input.name ?? "paseo.overlay", {
     active: input.active && manageFocus,
     covers: true,
   });

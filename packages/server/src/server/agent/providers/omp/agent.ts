@@ -72,7 +72,7 @@ import {
   type ResolvedProviderLaunch,
 } from "../../provider-launch-config.js";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
-import { composeSystemPromptParts } from "../../system-prompt.js";
+import { composeAgentSystemPrompt } from "../../system-prompt.js";
 import {
   buildBinaryDiagnosticRows,
   buildCommandResolutionDiagnosticRows,
@@ -452,11 +452,7 @@ function buildResumeStartInput(input: {
       (input.authoritativeConfig ? DEFAULT_OMP_THINKING_LEVEL : undefined),
     ...(input.launchMode.modeId ? { modeId: input.launchMode.modeId } : {}),
     ...(input.launchMode.extraArgs ? { extraArgs: input.launchMode.extraArgs } : {}),
-    systemPrompt: composeSystemPromptParts(
-      input.resumeConfig.systemPrompt,
-      input.resumeConfig.daemonAppendSystemPrompt,
-      ...(input.resumeConfig.pluginAppendSystemPrompt ?? []),
-    ),
+    systemPrompt: composeAgentSystemPrompt(input.resumeConfig),
   };
 }
 
@@ -2883,11 +2879,7 @@ export class OmpAgentClient implements AgentClient {
       noSession: config.internal === true,
       modeId: launchMode.modeId,
       extraArgs: launchMode.extraArgs,
-      systemPrompt: composeSystemPromptParts(
-        config.systemPrompt,
-        config.daemonAppendSystemPrompt,
-        ...(config.pluginAppendSystemPrompt ?? []),
-      ),
+      systemPrompt: composeAgentSystemPrompt(config),
       env: launchContext?.env,
       wrap: launchContext?.wrap,
     };

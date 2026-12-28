@@ -6,8 +6,7 @@ import Plus from "lucide-react-native/icons/plus";
 import { StyleSheet } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { DraggableList } from "@/components/draggable-list";
-import type { DraggableRenderItemInfo } from "@/components/draggable-list.types";
+import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
 import { SettingsAddRow } from "@/components/settings";
 import {
   SettingsListAndItem,
@@ -100,8 +99,8 @@ function RosterCardContent({
   searchQuery,
   rowLayout,
   entries,
-  renderDraggableItem,
-  onDragEnd,
+  renderSortableItem,
+  onReorder,
   onAddOpen,
   onEditOpen,
   onDuplicate,
@@ -120,8 +119,8 @@ function RosterCardContent({
   searchQuery: string;
   rowLayout: AgentProfileRowLayout;
   entries: readonly ProviderSnapshotEntry[] | undefined;
-  renderDraggableItem: (info: DraggableRenderItemInfo<AgentProfile>) => ReactElement;
-  onDragEnd: (next: AgentProfile[]) => void;
+  renderSortableItem: (info: SortableListRenderItemInfo<AgentProfile>) => ReactElement;
+  onReorder: (next: AgentProfile[]) => void;
   onAddOpen: () => void;
   onEditOpen: (id: string) => void;
   onDuplicate: (id: string) => void;
@@ -192,13 +191,13 @@ function RosterCardContent({
           ))}
         </View>
       ) : (
-        <DraggableList
+        <SortableList
           data={filteredProfiles}
           keyExtractor={profileKey}
-          renderItem={renderDraggableItem}
-          extraData={renderDraggableItem}
-          onDragEnd={onDragEnd}
-          scrollEnabled={false}
+          renderItem={renderSortableItem}
+          onReorder={onReorder}
+          disabled={isOffline}
+          handleOnly
         />
       )}
       <View style={settingsStyles.rowBorder}>
@@ -251,7 +250,7 @@ function useAgentProfileRosterActions({
     [reportError],
   );
 
-  const handleDragEnd = useCallback(
+  const handleReorder = useCallback(
     (reordered: AgentProfile[]) => {
       const orderedIds = reordered.map((entry) => entry.id);
       void writeFromList(() => actions.reorder(orderedIds));
@@ -308,7 +307,7 @@ function useAgentProfileRosterActions({
   );
 
   return {
-    handleDragEnd,
+    handleReorder,
     handleMoveUp,
     handleMoveDown,
     handleMoveToTop,
@@ -409,7 +408,7 @@ function AgentProfilesList({
   const handleAddOpen = useCallback(() => onOpenProfile(null), [onOpenProfile]);
 
   const {
-    handleDragEnd,
+    handleReorder,
     handleMoveUp,
     handleMoveDown,
     handleMoveToTop,
@@ -444,8 +443,8 @@ function AgentProfilesList({
   const isOffline = !isConnected;
   const totalCount = profiles?.length ?? 0;
 
-  const renderDraggableItem = useCallback(
-    ({ item, index, isActive }: DraggableRenderItemInfo<AgentProfile>) => (
+  const renderSortableItem = useCallback(
+    ({ item, index, isDragging }: SortableListRenderItemInfo<AgentProfile>) => (
       <AgentProfileRow
         serverId={serverId}
         profile={item}
@@ -453,7 +452,7 @@ function AgentProfilesList({
         isFirst={index === 0}
         isLast={index === filteredProfiles.length - 1}
         selected={selectedProfileId === item.id}
-        dragging={isActive}
+        dragging={isDragging}
         layout={rowLayout}
         reorderable={!isOffline}
         disabled={isOffline}
@@ -512,8 +511,8 @@ function AgentProfilesList({
           searchQuery={searchQuery}
           rowLayout={rowLayout}
           entries={entries}
-          renderDraggableItem={renderDraggableItem}
-          onDragEnd={handleDragEnd}
+          renderSortableItem={renderSortableItem}
+          onReorder={handleReorder}
           onAddOpen={handleAddOpen}
           onEditOpen={onOpenProfile}
           onDuplicate={handleDuplicate}

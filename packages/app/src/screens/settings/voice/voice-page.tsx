@@ -34,7 +34,7 @@ import {
 type SavePatch = (patch: SpeechSettingsPatch) => Promise<unknown>;
 const EMPTY_ENV_OVERRIDES: Record<string, string> = {};
 
-// The sheet mounts fresh for every open (docs/forms.md); `openCount` keys each mount.
+// The sheet mounts fresh for every open; `openCount` keys each mount.
 interface OpenSheet {
   siteId: SpeechSiteId;
   visible: boolean;

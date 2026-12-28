@@ -5,14 +5,16 @@
  * wide screens, a bottom sheet on compact ones — and two trigger shapes, which live in the
  * `dropdown-menu` and `context-menu` wrappers.
  *
- * See docs/menus.md.
+ * See docs/design.md §6.
  */
 
 export {
   MenuRoot,
   MenuTrigger,
+  MenuTriggerButton,
   useMenuTrigger,
   type MenuTriggerBinding,
+  type MenuTriggerButtonProps,
   type MenuTriggerProps,
   type MenuTriggerState,
 } from "./menu-root";

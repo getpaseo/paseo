@@ -560,6 +560,17 @@ export type PluginCodeBlockRenderInput = PluginHostProps &
     language: string;
     /** `"streaming"` while this block is still being written. */
     phase: "streaming" | "complete";
+    /**
+     * Whether the line that closes the fence is in the Markdown. A block without one can still be
+     * `"complete"`: its message, or the quote or list item around it, ended first.
+     */
+    closed: boolean;
+    /**
+     * `"streaming"` until the message around the block has finished and its text has stopped
+     * appearing. Paseo can shorten a very long message, and then the rest is not on screen.
+     * Always `"complete"` in Markdown that does not stream, such as a file preview.
+     */
+    messagePhase: "streaming" | "complete";
   };
 
 export interface PluginCodeBlockRendererContribution {

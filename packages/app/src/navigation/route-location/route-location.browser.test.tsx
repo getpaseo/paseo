@@ -58,7 +58,10 @@ import {
   registerWorkspaceRouteNavigationRef,
 } from "@/navigation/workspace-route-navigation";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { useDeckWorkspace } from "@/screens/workspace/use-deck-workspace";
+import {
+  PresentedWorkspaceProvider,
+  useDeckWorkspace,
+} from "@/screens/workspace/presented-workspace";
 import { useHostWorkspaceRoute } from "@/screens/workspace/use-host-workspace-route";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import {
@@ -351,21 +354,24 @@ function mountRealPaseoRouter(options: TestRouterAppOptions = {}) {
       <RootStack.Screen name="schedules" component={EmptyScreen} />
     </RootStack.Navigator>
   );
+  const profiledRootStack = options.onRootStackRender ? (
+    <React.Profiler id="root-stack" onRender={options.onRootStackRender}>
+      {rootStackElement}
+    </React.Profiler>
+  ) : (
+    rootStackElement
+  );
 
   const rendered = render(
     <TestRouterHarnessContext.Provider value={runtime}>
       <NavigationIndependentTree>
         <BaseNavigationContainer ref={navigationRef as never} initialState={initialState as never}>
           <RouteLocationProvider onCommitActiveWorkspace={options.onCommitActiveWorkspace}>
-            <RefBridge />
-            {options.shellChildren}
-            {options.onRootStackRender ? (
-              <React.Profiler id="root-stack" onRender={options.onRootStackRender}>
-                {rootStackElement}
-              </React.Profiler>
-            ) : (
-              rootStackElement
-            )}
+            <PresentedWorkspaceProvider>
+              <RefBridge />
+              {options.shellChildren}
+              {profiledRootStack}
+            </PresentedWorkspaceProvider>
           </RouteLocationProvider>
         </BaseNavigationContainer>
       </NavigationIndependentTree>
@@ -927,12 +933,12 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
       null;
     act(() => {
       // Press 1: host-a/ws-1 -> host-b/ws-2 via POP_TO on rootStack.
-      expect(dispatchAction("paseo/workspace.next")).toBe(true);
+      expect(dispatchAction("paseo.workspace.next")).toBe(true);
       // Before React flushes HostRouteLayout's child StackRouter state, the nested hostStack
       // still reflects the outgoing host-a/ws-1.
       locationBetweenPresses = getCurrentRouteLocation().activeWorkspace;
       // Press 2 in the same tick must advance from pending host-b/ws-2 -> host-b/ws-3.
-      expect(dispatchAction("paseo/workspace.next")).toBe(true);
+      expect(dispatchAction("paseo.workspace.next")).toBe(true);
     });
 
     expect(locationBetweenPresses).toEqual({ serverId: "host-a", workspaceId: "ws-1" });
@@ -956,7 +962,7 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
     expect(getCurrentRouteLocation().activeWorkspace).toBeNull();
     // Stepping from /settings starts cleanly from null -> first target (host-a/ws-1), not a leaked jump.
     act(() => {
-      expect(dispatchAction("paseo/workspace.next")).toBe(true);
+      expect(dispatchAction("paseo.workspace.next")).toBe(true);
     });
     expect(getCurrentRouteLocation().activeWorkspace).toEqual({
       serverId: "host-a",
@@ -1081,6 +1087,39 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
       workspaceId: "ws-2",
     });
     expect(commitSpy).toHaveBeenCalledExactlyOnceWith({ serverId: "srv-1", workspaceId: "ws-2" });
+
+    app.unmount();
+  });
+
+  it("cross-host switches render the deck once per destination, in a commit of its own, in both directions", async () => {
+    const deckRenders: (string | null)[] = [];
+    const deckEvents: string[] = [];
+    const app = mountRealPaseoRouter({
+      knownHosts: ["host-a", "host-b"],
+      initialServerId: "host-a",
+      initialWorkspaceId: "ws-1",
+      onDeckWorkspaceRender: (workspace) => {
+        deckRenders.push(workspace?.key ?? null);
+      },
+      deckEvents,
+    });
+    await flushScheduler();
+
+    async function switchTo(serverId: string, workspaceId: string) {
+      deckRenders.length = 0;
+      deckEvents.length = 0;
+      navigateToHostWorkspaceRoute(buildHostWorkspaceRoute(serverId, workspaceId));
+      await flushScheduler();
+    }
+
+    // A deck remounted under the new host would render the last host's workspace again first.
+    await switchTo("host-b", "ws-2");
+    expect(deckRenders).toEqual(["host-b:ws-2"]);
+    expectPassiveEffectsAfterTaskEnd(deckEvents, { fromId: "ws-1", toId: "ws-2" });
+
+    await switchTo("host-a", "ws-1");
+    expect(deckRenders).toEqual(["host-a:ws-1"]);
+    expectPassiveEffectsAfterTaskEnd(deckEvents, { fromId: "ws-2", toId: "ws-1" });
 
     app.unmount();
   });
@@ -1306,9 +1345,9 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
       });
 
       // Pin, Rename, and Archive all immediately target ws-2 BEFORE deferred REPLACE_PARAMS runs.
-      expect(dispatchAction("paseo/workspace.pin")).toBe(true);
-      expect(dispatchAction("paseo/workspace.rename")).toBe(true);
-      expect(dispatchAction("paseo/workspace.archive")).toBe(true);
+      expect(dispatchAction("paseo.workspace.pin")).toBe(true);
+      expect(dispatchAction("paseo.workspace.rename")).toBe(true);
+      expect(dispatchAction("paseo.workspace.archive")).toBe(true);
       expect(getCommittedRouteParams(app.navigationRef)).toMatchObject({
         serverId: "srv-1",
         workspaceId: "ws-1",
