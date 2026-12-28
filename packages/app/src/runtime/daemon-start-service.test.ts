@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { DaemonStartService, upsertDesktopDaemonConnection } from "./daemon-start-service";
+import {
+  DaemonStartService,
+  upsertDesktopDaemonConnection,
+  type DaemonStartServiceDeps,
+} from "./daemon-start-service";
 import type { HostRuntimeStore } from "./host-runtime";
 import type { DesktopDaemonStatus } from "@/desktop/daemon/desktop-daemon";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -13,10 +17,7 @@ interface RecordedUpsert {
 }
 
 function createFakeStore(hosts: HostProfile[] = []): {
-  store: Pick<
-    HostRuntimeStore,
-    "getHosts" | "upsertConnectionFromListen" | "probeNowIfUnconnected"
-  >;
+  store: DaemonStartServiceDeps["store"];
   upserts: RecordedUpsert[];
 } {
   const upserts: RecordedUpsert[] = [];

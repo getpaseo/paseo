@@ -611,11 +611,32 @@ function nextHostConfirmationChange(store: HostRuntimeStore): Promise<void> {
 }
 
 /** Relay dials that never settle, as while the daemon behind the relay is down. */
-function withUnansweredRelay(base: HostRuntimeControllerDeps): HostRuntimeControllerDeps {
-  return {
+function withUnansweredRelay(onDial: () => void) {
+  return (base: HostRuntimeControllerDeps): HostRuntimeControllerDeps => ({
     ...base,
-    connectToDaemon: (input) =>
-      input.connection.type === "relay" ? new Promise(() => {}) : base.connectToDaemon(input),
+    connectToDaemon: (input) => {
+      if (input.connection.type !== "relay") return base.connectToDaemon(input);
+      onDial();
+      return new Promise(() => {});
+    },
+  });
+}
+
+/** What the desktop start command returns for a managed daemon that is up. */
+function runningDaemonStatus(input: { serverId: string; ownerEndpoint: string }) {
+  return {
+    status: "running" as const,
+    home: "/home",
+    desktopManaged: true,
+    ownedByDesktop: true,
+    startedAt: "2026-01-01T00:00:00.000Z",
+    pid: 1234,
+    listen: "127.0.0.1:6767",
+    ownerEndpoint: input.ownerEndpoint,
+    serverId: input.serverId,
+    hostname: "desktop",
+    version: "1.0.0",
+    error: null,
   };
 }
 
@@ -2482,20 +2503,10 @@ describe("HostRuntimeController", () => {
           if (snap) observedStatuses.push(snap.connectionStatus);
         });
 
-        const result = await upsertDesktopDaemonConnection(store, {
-          status: "running",
-          home: "/home",
-          desktopManaged: true,
-          ownedByDesktop: true,
-          startedAt: "2026-01-01T00:00:00.000Z",
-          pid: 1234,
-          listen: "127.0.0.1:6767",
-          ownerEndpoint,
-          serverId: initialHost.serverId,
-          hostname: "desktop",
-          version: "1.0.0",
-          error: null,
-        });
+        const result = await upsertDesktopDaemonConnection(
+          store,
+          runningDaemonStatus({ serverId: initialHost.serverId, ownerEndpoint }),
+        );
         expect(result).toEqual({ ok: true });
         await vi.advanceTimersByTimeAsync(0);
 
@@ -2556,20 +2567,8 @@ describe("HostRuntimeController", () => {
 
       const daemonStart = new DaemonStartService({
         store,
-        startDesktopDaemon: async () => ({
-          status: "running",
-          home: "/home",
-          desktopManaged: true,
-          ownedByDesktop: true,
-          startedAt: "2026-01-01T00:00:00.000Z",
-          pid: 1234,
-          listen: "127.0.0.1:6767",
-          ownerEndpoint,
-          serverId: host.serverId,
-          hostname: "desktop",
-          version: "1.0.0",
-          error: null,
-        }),
+        startDesktopDaemon: async () =>
+          runningDaemonStatus({ serverId: host.serverId, ownerEndpoint }),
       });
       return {
         clients,
@@ -2603,7 +2602,16 @@ describe("HostRuntimeController", () => {
         daemonPublicKeyB64: "pk_test",
       };
       const latencies: Record<string, number | Error> = { [ownerSocket.id]: new Error("ENOENT") };
-      const app = await launchSavedHost([ownerSocket, relay], latencies, withUnansweredRelay);
+      let relayDials = 0;
+      const countDial = () => {
+        relayDials += 1;
+      };
+      const app = await launchSavedHost(
+        [ownerSocket, relay],
+        latencies,
+        withUnansweredRelay(countDial),
+      );
+      expect(relayDials).toBe(1);
 
       latencies[ownerSocket.id] = 1;
       await app.daemonReportsReady();
