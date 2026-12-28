@@ -1,0 +1,5 @@
+{
+  "id": "workspace-row-menu-items",
+  "requirements": { "paseo": ">=0.22.0", "app": ">0.22.4" },
+  "description": "Flags a workspace for follow-up from its sidebar menu"
+}

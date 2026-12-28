@@ -1669,6 +1669,59 @@ describe("composer pill item SDK boundary", () => {
   });
 });
 
+describe("workspace row menu item SDK boundary", () => {
+  it("types addWorkspaceRowMenuItem, PluginWorkspaceRowMenuItemProps, and WorkspaceRowMenuItem", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginClientContext,
+        PluginWorkspaceRowMenuItemContribution,
+        PluginWorkspaceRowMenuItemProps,
+      } from "@getpaseo/plugin/client";
+      import { WorkspaceRowMenuItem, type WorkspaceRowMenuItemProps } from "@getpaseo/plugin/client/ui";
+
+      function Flag({ workspaceId, host, layout, presentation }: PluginWorkspaceRowMenuItemProps) {
+        if (layout.compact) return null;
+        if (presentation === "button") {
+          return <WorkspaceRowMenuItem icon="Flag" onSelect={() => {}} />;
+        }
+        const props: WorkspaceRowMenuItemProps = {
+          icon: "Flag",
+          label: \`\${host.id}:\${workspaceId}\`,
+          disabled: false,
+          async onSelect() {},
+        };
+        return (
+          <>
+            <WorkspaceRowMenuItem {...props} />
+            <WorkspaceRowMenuItem icon="Flag" onSelect={() => {}} />
+          </>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        const contribution: PluginWorkspaceRowMenuItemContribution = {
+          id: "flag",
+          title: "Flag",
+          button: { icon: "Flag" },
+          Component: Flag,
+        };
+        const remove: () => void = client.addWorkspaceRowMenuItem(contribution);
+        // @ts-expect-error a button needs an icon
+        client.addWorkspaceRowMenuItem({ id: "bare-button", title: "Bare", button: {}, Component: Flag });
+        // @ts-expect-error title is required on workspace row menu item contribution
+        client.addWorkspaceRowMenuItem({ id: "missing-title", Component: Flag });
+        // @ts-expect-error icon is required on WorkspaceRowMenuItem
+        void (<WorkspaceRowMenuItem onSelect={() => {}} />);
+        // @ts-expect-error onSelect is required on WorkspaceRowMenuItem
+        void (<WorkspaceRowMenuItem icon="Flag" />);
+        return remove;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("HtmlFrame SDK boundary", () => {
   it("exposes HtmlFrame and its evolvable event, CSP, and handle contracts from client UI", () => {
     expect(

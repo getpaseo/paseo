@@ -1535,6 +1535,7 @@ export const ja: TranslationResources = {
         labels: "ラベル",
         waitingCount: "待機数",
         heartbeats: "ハートビート",
+        rowButtons: "行のボタン（最大 {{max}} 個）",
         diff: "差分統計",
         timestamp: "最終アクティビティ",
       },

@@ -900,6 +900,99 @@ export default function contribute(client) {
 }
 `;
 
+const ROW_MENU_EXAMPLE_ID = "workspace-row-menu-items";
+const ROW_MENU_PLUGIN_ID = "row-menu-e2e";
+
+const ROW_MENU_SOURCE = `import { WorkspaceRowMenuItem } from "@getpaseo/plugin/client/ui";
+
+function Sync({ workspaceId }) {
+  return (
+    <WorkspaceRowMenuItem
+      icon="RefreshCw"
+      onSelect={async () => {
+        throw new Error("Sync failed for " + workspaceId);
+      }}
+    />
+  );
+}
+
+function Quiet() {
+  return null;
+}
+
+function Broken() {
+  throw new Error("menu item failed");
+}
+
+export default function contribute(client) {
+  client.addWorkspaceRowMenuItem({ id: "quiet", title: "Quiet item", Component: Quiet });
+  client.addWorkspaceRowMenuItem({ id: "broken", title: "Broken item", Component: Broken });
+  client.addWorkspaceRowMenuItem({ id: "sync", title: "Sync workspace", Component: Sync });
+  return () => {};
+}
+`;
+
+const ROW_BUTTON_PLUGIN_ID = "row-button-e2e";
+const ROW_BUTTON_TITLE = "Investigate why the nightly export drops rows when the queue restarts";
+
+const ROW_BUTTON_SOURCE = `import { WorkspaceRowMenuItem } from "@getpaseo/plugin/client/ui";
+
+const probe = (globalThis.__rowButtonProbe = { mounts: 0, runs: 0, finish: () => {} });
+
+function Quiet() {
+  probe.mounts += 1;
+  return null;
+}
+
+function Broken() {
+  probe.mounts += 1;
+  throw new Error("button item failed");
+}
+
+function Slow({ workspaceId }) {
+  return (
+    <WorkspaceRowMenuItem
+      icon="RefreshCw"
+      onSelect={() => {
+        probe.runs += 1;
+        return new Promise((_resolve, reject) => {
+          probe.finish = () => reject(new Error("Sync failed for " + workspaceId));
+        });
+      }}
+    />
+  );
+}
+
+function Several() {
+  return ["First agent", "Second agent"].map((label) => (
+    <WorkspaceRowMenuItem key={label} icon="Bot" label={label} onSelect={() => {}} />
+  ));
+}
+
+function PerAgent({ presentation }) {
+  if (presentation === "button") {
+    return <WorkspaceRowMenuItem icon="Bot" label="Main agent" onSelect={() => {}} />;
+  }
+  return Several();
+}
+
+function Off() {
+  return <WorkspaceRowMenuItem icon="Ban" disabled onSelect={() => { probe.runs += 1; }} />;
+}
+
+export default function contribute(client) {
+  const add = (id, title, Component) =>
+    client.addWorkspaceRowMenuItem({ id, title, button: { icon: "Blocks" }, Component });
+  add("quiet", "Quiet item", Quiet);
+  add("broken", "Broken item", Broken);
+  add("slow", "Sync workspace", Slow);
+  add("several", "Several items", Several);
+  add("off", "Unavailable item", Off);
+  add("per-agent", "One per agent", PerAgent);
+  return () => {};
+}
+`;
+
 function botRow(page: Page, rowId: string): Locator {
   return headerRow(page, BOTS_PLUGIN_ID, `bots-${rowId}`);
 }
@@ -959,6 +1052,70 @@ async function toggleShowItem(page: Page, label: string, touch: boolean) {
   } else {
     await closeSidebarDisplayPreferences(page);
   }
+}
+
+function sidebarRow(page: Page, workspaceId: string, serverId = getServerId()): Locator {
+  return page.getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`);
+}
+
+async function openRowMenu(
+  page: Page,
+  workspaceId: string,
+  serverId = getServerId(),
+): Promise<void> {
+  const row = sidebarRow(page, workspaceId, serverId);
+  await row.hover();
+  await row.getByTestId(`sidebar-workspace-kebab-${serverId}:${workspaceId}`).click();
+}
+
+/** Swaps which two plugin buttons show, through the sidebar's Show menu. */
+async function chooseRowButtons(page: Page, hide: string[], show: string[]): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-show");
+  for (const [names, checked] of [
+    [hide, "false"],
+    [show, "true"],
+  ] as const) {
+    for (const name of names) {
+      await menuItem(page, name).click();
+      await expect(menuItem(page, name)).toHaveAttribute("aria-checked", checked);
+    }
+  }
+  await closeSidebarDisplayPreferences(page);
+}
+
+function rowButtonProbe(page: Page): Promise<{ mounts: number; runs: number }> {
+  return page.evaluate(() => {
+    const { mounts, runs } = (
+      globalThis as unknown as { __rowButtonProbe: { mounts: number; runs: number } }
+    ).__rowButtonProbe;
+    return { mounts, runs };
+  });
+}
+
+async function expectRowButtonsMounted(page: Page): Promise<void> {
+  await expect.poll(async () => (await rowButtonProbe(page)).mounts).toBeGreaterThan(0);
+}
+
+function finishSlowRowButton(page: Page): Promise<void> {
+  return page.evaluate(() =>
+    (globalThis as unknown as { __rowButtonProbe: { finish(): void } }).__rowButtonProbe.finish(),
+  );
+}
+
+function menuItem(page: Page, name: string): Locator {
+  return page.getByRole("menuitem", { name, exact: true });
+}
+
+/**
+ * The menu focuses its first item twice: while it measures off-screen, and a frame after it is
+ * placed. A key pressed between the two is undone by the second.
+ */
+async function waitForMenuFocus(page: Page, firstItem: string): Promise<void> {
+  await expect(menuItem(page, firstItem)).toBeInViewport();
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  await expect(menuItem(page, firstItem)).toBeFocused();
 }
 
 async function expectPageTitle(page: Page, title: string): Promise<void> {
@@ -2200,5 +2357,302 @@ test("workspace row badges show, hide quietly, and follow Show toggle on desktop
     );
   } finally {
     await workspace.cleanup().catch(() => undefined);
+  }
+});
+
+test("workspace row menu items act on the row's workspace from every menu surface", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const example = await copyPluginExample(ROW_MENU_EXAMPLE_ID);
+  const failing = await mkdtemp(path.join(tmpdir(), "paseo-row-menu-"));
+  await writeFile(
+    path.join(failing, "paseo-plugin.json"),
+    JSON.stringify({ id: ROW_MENU_PLUGIN_ID, requirements: pluginRequirements }),
+  );
+  await writeFile(path.join(failing, "index.client.tsx"), ROW_MENU_SOURCE);
+  const open = await seedWorkspace({ repoPrefix: "row-menu-open-", title: "Open workspace" });
+  const other = await seedWorkspace({ repoPrefix: "row-menu-other-", title: "Other workspace" });
+  const secondHost = await startIsolatedHostDaemon("row-menu-second-host");
+  const remote = await seedWorkspace({
+    repoPrefix: "row-menu-remote-",
+    title: "Remote workspace",
+    port: secondHost.port,
+  });
+  try {
+    await withInstalledPreparedPlugins(
+      [
+        { id: ROW_MENU_EXAMPLE_ID, directory: example.directory },
+        { id: ROW_MENU_PLUGIN_ID, directory: failing },
+      ],
+      async () => {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await gotoWorkspace(page, open.workspaceId);
+        await approveClientPluginsInUi(page, [ROW_MENU_EXAMPLE_ID, ROW_MENU_PLUGIN_ID]);
+        const openUrl = page.url();
+        const otherRow = sidebarRow(page, other.workspaceId);
+
+        await test.step("items follow Paseo's own, and null and throwing items draw nothing", async () => {
+          await openRowMenu(page, other.workspaceId);
+          await expect(menuItem(page, "Sync workspace")).toBeVisible();
+          const labels = await page.getByRole("menuitem").allInnerTexts();
+          expect(labels.slice(-3)).toEqual(["Archive", "Sync workspace", "Flag for follow-up"]);
+        });
+
+        await test.step("the keyboard runs an item on its own workspace without opening it", async () => {
+          await waitForMenuFocus(page, "Copy path");
+          await page.keyboard.press("ArrowUp");
+          await expect(menuItem(page, "Flag for follow-up")).toBeFocused();
+          await page.keyboard.press("Enter");
+          await expect(otherRow.getByLabel("Follow up", { exact: true })).toBeVisible();
+          await expect(
+            sidebarRow(page, open.workspaceId).getByLabel("Follow up", { exact: true }),
+          ).toHaveCount(0);
+          expect(page.url()).toBe(openUrl);
+        });
+
+        await test.step("the right-click menu shows the item's current state", async () => {
+          await otherRow.click({ button: "right" });
+          await menuItem(page, "Clear follow-up flag").click();
+          await expect(otherRow.getByLabel("Follow up", { exact: true })).toHaveCount(0);
+          expect(page.url()).toBe(openUrl);
+        });
+
+        await test.step("a rejected onSelect shows its error after the menu closes", async () => {
+          await openRowMenu(page, other.workspaceId);
+          await menuItem(page, "Sync workspace").click();
+          await expect(page.getByText(`Sync failed for ${other.workspaceId}`)).toBeVisible();
+          await expect(page.getByRole("menuitem")).toHaveCount(0);
+        });
+
+        await test.step("the phone sheet carries the items", async () => {
+          await page.setViewportSize(COMPACT);
+          await openMobileAgentSidebar(page);
+          await openRowMenu(page, other.workspaceId);
+          await expect(page.getByText("Workspace actions", { exact: true })).toBeVisible();
+          await menuItem(page, "Flag for follow-up").click();
+          await expect(otherRow.getByLabel("Follow up", { exact: true })).toBeVisible();
+        });
+
+        await test.step("a host without the plugin keeps Paseo's own menu", async () => {
+          await page.setViewportSize({ width: 1280, height: 900 });
+          await addConnectedHostAndReload(page, {
+            serverId: secondHost.serverId,
+            label: "Second host",
+            port: secondHost.port,
+            primaryLabel: "Primary host",
+          });
+          await openRowMenu(page, remote.workspaceId, secondHost.serverId);
+          await expect(menuItem(page, "Archive")).toBeVisible();
+          await expect(menuItem(page, "Flag for follow-up")).toHaveCount(0);
+          await page.keyboard.press("Escape");
+          await openRowMenu(page, other.workspaceId);
+          await expect(menuItem(page, "Clear follow-up flag")).toBeVisible();
+        });
+      },
+    );
+  } finally {
+    await remote.cleanup().catch(() => undefined);
+    await secondHost.close().catch(() => undefined);
+    await other.cleanup().catch(() => undefined);
+    await open.cleanup().catch(() => undefined);
+    await example.cleanup();
+    await rm(failing, { recursive: true, force: true });
+  }
+});
+
+test("workspace row buttons act from the row, and the user chooses which ones show", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const example = await copyPluginExample(ROW_MENU_EXAMPLE_ID);
+  const buttons = await mkdtemp(path.join(tmpdir(), "paseo-row-button-"));
+  await writeFile(
+    path.join(buttons, "paseo-plugin.json"),
+    JSON.stringify({ id: ROW_BUTTON_PLUGIN_ID, requirements: pluginRequirements }),
+  );
+  await writeFile(path.join(buttons, "index.client.tsx"), ROW_BUTTON_SOURCE);
+  const open = await seedWorkspace({ repoPrefix: "row-button-open-", title: "Open workspace" });
+  const other = await seedWorkspace({ repoPrefix: "row-button-other-", title: ROW_BUTTON_TITLE });
+  const secondHost = await startIsolatedHostDaemon("row-button-second-host");
+  const remote = await seedWorkspace({
+    repoPrefix: "row-button-remote-",
+    title: "Remote workspace",
+    port: secondHost.port,
+  });
+  try {
+    await withInstalledPreparedPlugins(
+      [
+        { id: ROW_MENU_EXAMPLE_ID, directory: example.directory },
+        { id: ROW_BUTTON_PLUGIN_ID, directory: buttons },
+      ],
+      async () => {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await gotoWorkspace(page, open.workspaceId);
+        await approveClientPluginsInUi(page, [ROW_MENU_EXAMPLE_ID, ROW_BUTTON_PLUGIN_ID]);
+        const openUrl = page.url();
+        const row = sidebarRow(page, other.workspaceId);
+        const title = row.getByText(ROW_BUTTON_TITLE);
+        const archive = row.getByLabel("Archive workspace", { exact: true });
+        const scrim = row.getByTestId("sidebar-workspace-trailing-scrim");
+        const pluginButtons = row.locator('[data-testid^="workspace-row-button-plugin-item-"]');
+        const flag = row.getByLabel("Flag for follow-up", { exact: true });
+        const clear = row.getByLabel("Clear follow-up flag", { exact: true });
+        const badge = row.getByLabel("Follow up", { exact: true });
+        const away = page.getByTestId("sidebar-display-preferences-menu");
+        await away.hover();
+        const restingTitle = await title.boundingBox();
+
+        await test.step("null and throwing items leave the row's own actions as they were", async () => {
+          expect(await rowButtonProbe(page)).toEqual({ mounts: 0, runs: 0 });
+          await row.hover();
+          await expect(archive).toBeVisible();
+          await expectRowButtonsMounted(page);
+          await expect(pluginButtons).toHaveCount(0);
+          const withPlugins = {
+            scrim: await scrim.boundingBox(),
+            archive: await archive.boundingBox(),
+          };
+
+          await chooseRowButtons(page, ["Quiet item", "Broken item"], []);
+          await row.hover();
+          expect(await scrim.boundingBox()).toEqual(withPlugins.scrim);
+          expect(await archive.boundingBox()).toEqual(withPlugins.archive);
+        });
+
+        await test.step("the Show menu stops at two buttons until the user frees a place", async () => {
+          await openSidebarDisplayPage(page, "sidebar-display-show");
+          await expect(page.getByText("Row buttons (up to 2)", { exact: true })).toBeVisible();
+          await expect(menuItem(page, "Flag for follow-up")).toHaveAttribute(
+            "aria-checked",
+            "false",
+          );
+          await menuItem(page, "Flag for follow-up").click();
+          await menuItem(page, "Sync workspace").click();
+          await expect(menuItem(page, "Quiet item")).toBeDisabled();
+          await expect(menuItem(page, "Sync workspace")).toBeEnabled();
+          await closeSidebarDisplayPreferences(page);
+          await row.hover();
+          await expect(pluginButtons).toHaveCount(2);
+        });
+
+        await test.step("buttons sit left of Archive without moving the title", async () => {
+          expect(await title.boundingBox()).toEqual(restingTitle);
+          const archiveBox = (await archive.boundingBox())!;
+          const flagBox = (await flag.boundingBox())!;
+          const scrimBox = (await scrim.boundingBox())!;
+          expect(flagBox.x + flagBox.width).toBeLessThan(archiveBox.x);
+          expect({ width: flagBox.width, height: flagBox.height, y: flagBox.y }).toEqual({
+            width: archiveBox.width,
+            height: archiveBox.height,
+            y: archiveBox.y,
+          });
+          expect(scrimBox.x).toBeLessThan((await pluginButtons.first().boundingBox())!.x);
+          await away.hover();
+          await expect(pluginButtons).toHaveCount(0);
+        });
+
+        await test.step("a click toggles the row's workspace without opening it", async () => {
+          await row.hover();
+          await flag.hover();
+          await expect(page.getByText("Flag for follow-up", { exact: true })).toBeVisible();
+          await flag.click();
+          await expect(badge).toBeVisible();
+          await expect(
+            sidebarRow(page, open.workspaceId).getByLabel("Follow up", { exact: true }),
+          ).toHaveCount(0);
+          await expect(clear).toBeVisible();
+          expect(page.url()).toBe(openUrl);
+          await clear.focus();
+          await page.keyboard.press("Enter");
+          await expect(badge).toHaveCount(0);
+          await page.keyboard.press("Space");
+          await expect(badge).toBeVisible();
+          await clear.click();
+          await expect(badge).toHaveCount(0);
+          expect(page.url()).toBe(openUrl);
+        });
+
+        await test.step("a pending button ignores presses, then reports its error", async () => {
+          const slow = row.getByLabel("Sync workspace", { exact: true });
+          await slow.click();
+          await expect(slow).toHaveAttribute("aria-busy", "true");
+          await slow.click();
+          expect((await rowButtonProbe(page)).runs).toBe(1);
+          await away.hover();
+          await expect(pluginButtons).toHaveCount(0);
+          await row.hover();
+          await expect(slow).toHaveAttribute("aria-busy", "true");
+          await slow.click();
+          expect((await rowButtonProbe(page)).runs).toBe(1);
+          expect(page.url()).toBe(openUrl);
+          await finishSlowRowButton(page);
+          await expect(page.getByText(`Sync failed for ${other.workspaceId}`)).toBeVisible();
+          await expect(slow).toHaveAttribute("aria-busy", "false");
+        });
+
+        await test.step("a disabled item does nothing, and one with several rows stays in the menu", async () => {
+          await chooseRowButtons(
+            page,
+            ["Sync workspace", "Flag for follow-up"],
+            ["Several items", "Unavailable item"],
+          );
+          await row.hover();
+          await expect(pluginButtons).toHaveCount(1);
+          await row.getByLabel("Unavailable item", { exact: true }).click();
+          expect((await rowButtonProbe(page)).runs).toBe(1);
+          expect(page.url()).toBe(openUrl);
+          await openRowMenu(page, other.workspaceId);
+          await expect(menuItem(page, "Second agent")).toHaveCount(2);
+          await expect(menuItem(page, "Flag for follow-up")).toBeVisible();
+          await page.keyboard.press("Escape");
+          await chooseRowButtons(
+            page,
+            ["Several items", "Unavailable item"],
+            ["Flag for follow-up", "One per agent"],
+          );
+          await row.hover();
+          await expect(row.getByLabel("Main agent", { exact: true })).toBeVisible();
+          await expect(pluginButtons).toHaveCount(2);
+          await chooseRowButtons(page, ["One per agent"], []);
+        });
+
+        await test.step("a compact layout has no buttons and no toggles for them", async () => {
+          await page.setViewportSize(COMPACT);
+          await openMobileAgentSidebar(page);
+          await expect(row).toBeVisible();
+          await expect(pluginButtons).toHaveCount(0);
+          await openSidebarDisplayPage(page, "sidebar-display-show");
+          await expect(menuItem(page, "Heartbeats")).toBeVisible();
+          await expect(page.getByTestId("sidebar-plugin-row-buttons-label")).toHaveCount(0);
+        });
+
+        await test.step("a host without the plugin has no button, and the choice survives a reload", async () => {
+          await page.setViewportSize({ width: 1280, height: 900 });
+          await addConnectedHostAndReload(page, {
+            serverId: secondHost.serverId,
+            label: "Second host",
+            port: secondHost.port,
+            primaryLabel: "Primary host",
+          });
+          await row.hover();
+          await expect(flag).toBeVisible();
+          await expect(pluginButtons).toHaveCount(1);
+          const remoteRow = sidebarRow(page, remote.workspaceId, secondHost.serverId);
+          await remoteRow.hover();
+          await expect(remoteRow.getByLabel("Archive workspace", { exact: true })).toBeVisible();
+          await expect(
+            remoteRow.locator('[data-testid^="workspace-row-button-plugin-item-"]'),
+          ).toHaveCount(0);
+        });
+      },
+    );
+  } finally {
+    await remote.cleanup().catch(() => undefined);
+    await secondHost.close().catch(() => undefined);
+    await other.cleanup().catch(() => undefined);
+    await open.cleanup().catch(() => undefined);
+    await example.cleanup();
+    await rm(buttons, { recursive: true, force: true });
   }
 });

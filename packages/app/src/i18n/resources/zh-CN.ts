@@ -1525,6 +1525,7 @@ export const zhCN: TranslationResources = {
         labels: "标签",
         waitingCount: "等待数量",
         heartbeats: "心跳",
+        rowButtons: "行按钮（最多 {{max}} 个）",
         diff: "差异统计",
         timestamp: "最近活动",
       },

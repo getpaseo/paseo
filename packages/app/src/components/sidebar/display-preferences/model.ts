@@ -16,6 +16,11 @@ import {
   isWorkspaceRowBadgeItemVisible,
   type PluginWorkspaceRowBadgeItemGroup,
 } from "@/plugins/workspace-row-badge-items";
+import {
+  resolveWorkspaceRowButtons,
+  toggleWorkspaceRowButton,
+  type PluginWorkspaceRowButton,
+} from "@/plugins/workspace-row-menu-items";
 import { DEFAULT_SIDEBAR_CHECKS_DISPLAY, type SidebarChecksDisplay } from "./checks-display";
 import { DEFAULT_SIDEBAR_ROW_ITEMS, type SidebarRowItem, type SidebarRowItems } from "./row-items";
 
@@ -37,6 +42,9 @@ export interface SidebarDisplayPreferences {
   pluginRowBadgeItems: readonly PluginWorkspaceRowBadgeItemGroup[];
   isPluginRowBadgeItemVisible: (key: string) => boolean;
   togglePluginRowBadgeItem: (key: string) => void;
+  /** Hover buttons offered by installed plugins, and which of them show. */
+  pluginRowButtons: readonly PluginWorkspaceRowButton[];
+  togglePluginRowButton: (key: string) => void;
   checksDisplay: SidebarChecksDisplay;
   setChecksDisplay: (display: SidebarChecksDisplay) => void;
   trailing: SidebarWorkspaceTrailing;
@@ -86,6 +94,7 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       sidebarRowItems,
       sidebarChecksDisplay,
       sidebarPluginRowBadgeItems,
+      sidebarPluginRowButtons,
     },
     updateSettings,
   } = useAppSettings();
@@ -108,6 +117,21 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       });
     },
     [updateSettings, sidebarPluginRowBadgeItems],
+  );
+  const pluginRowButtons = useMemo(
+    () => resolveWorkspaceRowButtons(installedPlugins, sidebarPluginRowButtons),
+    [installedPlugins, sidebarPluginRowButtons],
+  );
+  const togglePluginRowButton = useCallback(
+    (key: string) => {
+      void updateSettings({
+        sidebarPluginRowButtons: {
+          ...sidebarPluginRowButtons,
+          ...toggleWorkspaceRowButton(pluginRowButtons, key),
+        },
+      });
+    },
+    [updateSettings, sidebarPluginRowButtons, pluginRowButtons],
   );
 
   const setTitleSource = useCallback(
@@ -157,6 +181,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       pluginRowBadgeItems,
       isPluginRowBadgeItemVisible,
       togglePluginRowBadgeItem,
+      pluginRowButtons,
+      togglePluginRowButton,
       checksDisplay: sidebarChecksDisplay,
       setChecksDisplay,
       trailing: sidebarWorkspaceTrailing,
@@ -185,6 +211,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       pluginRowBadgeItems,
       isPluginRowBadgeItemVisible,
       togglePluginRowBadgeItem,
+      pluginRowButtons,
+      togglePluginRowButton,
       sidebarChecksDisplay,
       setChecksDisplay,
       sidebarWorkspaceTrailing,

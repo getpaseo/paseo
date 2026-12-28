@@ -1545,6 +1545,7 @@ export const fr: TranslationResources = {
         labels: "Libellés",
         waitingCount: "Nombre en attente",
         heartbeats: "Battements périodiques",
+        rowButtons: "Boutons de ligne ({{max}} max.)",
         diff: "Statistiques du diff",
         timestamp: "Dernière activité",
       },

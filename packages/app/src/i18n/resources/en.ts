@@ -1529,6 +1529,7 @@ export const en = {
         labels: "Labels",
         waitingCount: "Waiting count",
         heartbeats: "Heartbeats",
+        rowButtons: "Row buttons (up to {{max}})",
         diff: "Diff stats",
         timestamp: "Last activity",
       },

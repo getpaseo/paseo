@@ -117,6 +117,7 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addSidebarHeaderItem({ id: "main", title: "Main", Component }),
           plugin.addSidebarFooterItem({ id: "status", title: "Status", Component }),
           plugin.addWorkspaceRowBadgeItem({ id: "status", title: "Status", icon: "Blocks", Component }),
+          plugin.addWorkspaceRowMenuItem({ id: "flag", title: "Flag", Component }),
           plugin.addComposerPillItem({ id: "pill-item", title: "Pill", Component }),
           plugin.addWorkspacePanel({ id: "panel", title: "Panel", icon: "Blocks", context: "workspace", Component }),
           plugin.addCommandCenterItem({ id: "command", title: "Command", icon: "Blocks", context: "global", onSelect() {} }),
@@ -156,6 +157,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.sidebarItems.header,
         plugin.sidebarItems.footer,
         plugin.workspaceRowBadgeItems,
+        plugin.workspaceRowMenuItems,
         plugin.composerPillItems,
         plugin.workspacePanels,
         plugin.commandCenterItems,
@@ -183,6 +185,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.sidebarItems.header,
         plugin.sidebarItems.footer,
         plugin.workspaceRowBadgeItems,
+        plugin.workspaceRowMenuItems,
         plugin.composerPillItems,
         plugin.workspacePanels,
         plugin.commandCenterItems,
@@ -436,6 +439,51 @@ describe("evaluatePluginClientBundle", () => {
         row(`id: "status", title: "Status", icon: "Blocks", Component: "Item"`),
       ),
     ).toThrow("Workspace row badge item status is not a component");
+  });
+
+  it("collects workspace row menu items, releases ids on removal, and rejects malformed ones", () => {
+    const evaluateRow = (...items: string[]) =>
+      evaluatePluginClientBundle(
+        "example",
+        bundle(`
+          function Item() { return null; }
+          ${items.map((fields) => `plugin.addWorkspaceRowMenuItem({ ${fields} });`).join("\n")}
+        `),
+      );
+    const plugin = evaluatePluginClientBundle(
+      "example",
+      bundle(`
+        function Item() { return null; }
+        const remove = plugin.addWorkspaceRowMenuItem({ id: "flag", title: "Old", Component: Item });
+        remove();
+        plugin.addWorkspaceRowMenuItem({ id: "flag", title: " Flag ", Component: Item });
+        plugin.addWorkspaceRowMenuItem({
+          id: "mark", title: "Mark", button: { icon: " Bookmark " }, Component: Item,
+        });
+      `),
+    );
+    expect(
+      plugin.workspaceRowMenuItems.map(({ id, title, button }) => ({ id, title, button })),
+    ).toEqual([
+      { id: "flag", title: "Flag", button: undefined },
+      { id: "mark", title: "Mark", button: { icon: "Bookmark" } },
+    ]);
+
+    expect(() =>
+      evaluateRow(
+        `id: "flag", title: "One", Component: Item`,
+        `id: "flag", title: "Two", Component: Item`,
+      ),
+    ).toThrow("Duplicate workspace row menu item: flag");
+    expect(() => evaluateRow(`id: "flag", title: " ", Component: Item`)).toThrow(
+      "Workspace row menu item flag has no title",
+    );
+    expect(() => evaluateRow(`id: "flag", title: "Flag", Component: "Item"`)).toThrow(
+      "Workspace row menu item flag is not a component",
+    );
+    expect(() =>
+      evaluateRow(`id: "flag", title: "Flag", button: { icon: "" }, Component: Item`),
+    ).toThrow("Workspace row menu item flag button has no icon");
   });
 
   it("collects composer pill items, releases ids on removal, and rejects invalid or duplicate ones", () => {

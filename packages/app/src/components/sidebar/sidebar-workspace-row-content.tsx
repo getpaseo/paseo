@@ -3,7 +3,7 @@ import {
   TRAILING_TEXT_END_MARGIN,
   TRAILING_TEXT_OVERHANG,
 } from "@/components/sidebar/sidebar-metrics";
-import { memo, useMemo, useCallback, useState, type ReactNode } from "react";
+import { memo, useMemo, useCallback, useState, type ComponentProps, type ReactNode } from "react";
 import { Text, View, type PointerEvent, type ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -51,10 +51,9 @@ import { StatusWaitingRing } from "@/components/status-ring/waiting";
 import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { SCRIM_WIDTH, TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
-import {
-  ARCHIVE_BUTTON_FOOTPRINT,
-  SidebarWorkspaceArchiveButton,
-} from "@/components/sidebar/sidebar-workspace-menu";
+import { SidebarWorkspaceArchiveButton } from "@/components/sidebar/sidebar-workspace-menu";
+import { SIDEBAR_WORKSPACE_ROW_BUTTON_FOOTPRINT } from "@/components/sidebar/sidebar-workspace-row-button";
+import { PluginWorkspaceRowButtons } from "@/plugins/workspace-row-menu-items";
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
 
 const needsInputColorMapping = (theme: Theme) => ({
@@ -706,7 +705,7 @@ export function SidebarWorkspaceTrailingActionBase({
 export function SidebarWorkspaceTrailingActionOverlay({
   visible,
   scrimBackdrop,
-  workspaceKey,
+  workspace,
   onArchiveButtonPress,
   showArchiveIndicator = false,
   indicatorLabel,
@@ -715,10 +714,11 @@ export function SidebarWorkspaceTrailingActionOverlay({
   visible: boolean;
   /** Fade the row into the kebab when something (the diff stat) is still rendered behind it. */
   scrimBackdrop?: SidebarSurfaceBackdrop;
-  workspaceKey: string;
+  workspace: Pick<SidebarWorkspaceEntry, "workspaceKey" | "serverId" | "workspaceId">;
   /**
-   * Shows the archive button left of the kebab. It overlays the title like the kebab does, so
-   * the scrim widens to cover it rather than the slot reserving its width.
+   * Shows the archive button left of the kebab, and the plugins' buttons left of that. They overlay
+   * the title like the kebab does, so the scrim widens to cover them rather than the slot reserving
+   * their width.
    */
   onArchiveButtonPress?: () => void;
   /** Replaces hover actions with a neutral spinner in the same trailing slot. */
@@ -756,21 +756,57 @@ export function SidebarWorkspaceTrailingActionOverlay({
   }
   if (!visible || !children) return null;
   return (
+    <TrailingActions
+      scrimBackdrop={scrimBackdrop}
+      workspace={workspace}
+      onArchiveButtonPress={onArchiveButtonPress}
+    >
+      {children}
+    </TrailingActions>
+  );
+}
+
+/** Its own component so only a row that is showing its actions holds state for them. */
+function TrailingActions({
+  scrimBackdrop,
+  workspace,
+  onArchiveButtonPress,
+  children,
+}: Pick<
+  ComponentProps<typeof SidebarWorkspaceTrailingActionOverlay>,
+  "scrimBackdrop" | "workspace" | "onArchiveButtonPress" | "children"
+>) {
+  // Counted as they draw, not as they are registered: the scrim must not hide the title behind a
+  // button that rendered nothing on this row.
+  const [pluginButtonCount, setPluginButtonCount] = useState(0);
+  const handlePluginButtonDrawn = useCallback(() => {
+    setPluginButtonCount((count) => count + 1);
+    return () => setPluginButtonCount((count) => count - 1);
+  }, []);
+  const buttonCount = onArchiveButtonPress ? pluginButtonCount + 1 : 0;
+  return (
     <>
       {scrimBackdrop ? (
         <TrailingActionScrim
           backdrop={scrimBackdrop}
-          width={onArchiveButtonPress ? SCRIM_WIDTH + ARCHIVE_BUTTON_FOOTPRINT : SCRIM_WIDTH}
+          width={SCRIM_WIDTH + buttonCount * SIDEBAR_WORKSPACE_ROW_BUTTON_FOOTPRINT}
           overhang={TRAILING_TEXT_OVERHANG}
           testID="sidebar-workspace-trailing-scrim"
         />
       ) : null}
       <View style={sidebarWorkspaceRowStyles.trailingActionOverlay}>
         {onArchiveButtonPress ? (
-          <SidebarWorkspaceArchiveButton
-            workspaceKey={workspaceKey}
-            onArchive={onArchiveButtonPress}
-          />
+          <>
+            <PluginWorkspaceRowButtons
+              serverId={workspace.serverId}
+              workspaceId={workspace.workspaceId}
+              onDrawn={handlePluginButtonDrawn}
+            />
+            <SidebarWorkspaceArchiveButton
+              workspaceKey={workspace.workspaceKey}
+              onArchive={onArchiveButtonPress}
+            />
+          </>
         ) : null}
         {children}
       </View>

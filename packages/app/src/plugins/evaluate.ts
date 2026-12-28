@@ -43,6 +43,7 @@ import type {
   PluginSidebarItemContribution,
   PluginWorkspacePanelContribution,
   PluginWorkspaceRowBadgeItemContribution,
+  PluginWorkspaceRowMenuItemContribution,
   PluginComposerPillItemContribution,
 } from "./types";
 import type { ComponentType } from "react";
@@ -230,6 +231,7 @@ export function runPluginClientBundle(
     footer: new Set(),
   };
   const workspaceRowItemIds = new Set<string>();
+  const workspaceRowMenuItemIds = new Set<string>();
   const filePanelIds = new Set<string>();
   const composerItemIds = new Set<string>();
   const composerPillItemIds = new Set<string>();
@@ -547,6 +549,25 @@ export function runPluginClientBundle(
         collector.workspaceRowBadgeItems,
         { id: itemId, title, icon, Component: contribution.Component },
         () => workspaceRowItemIds.delete(itemId),
+      );
+    },
+    addWorkspaceRowMenuItem(contribution: PluginWorkspaceRowMenuItemContribution) {
+      const itemId = requireId(contribution.id, "workspace row menu item id");
+      if (workspaceRowMenuItemIds.has(itemId))
+        throw new Error(`Duplicate workspace row menu item: ${itemId}`);
+      const title = normalizePluginText(contribution.title);
+      if (!title) throw new Error(`Workspace row menu item ${itemId} has no title`);
+      if (!isComponentType(contribution.Component)) {
+        throw new Error(`Workspace row menu item ${itemId} is not a component`);
+      }
+      const button = contribution.button && {
+        icon: parsePluginIcon(`Workspace row menu item ${itemId} button`, contribution.button.icon),
+      };
+      workspaceRowMenuItemIds.add(itemId);
+      return register(
+        collector.workspaceRowMenuItems,
+        { id: itemId, title, button, Component: contribution.Component },
+        () => workspaceRowMenuItemIds.delete(itemId),
       );
     },
     // COMPAT(pluginSidebarAliases): added in v0.11.0, remove after 2027-03-29
@@ -1085,6 +1106,7 @@ export function runPluginClientBundle(
     sidebarItems: collector.sidebarItems,
     legacySidebarItems: collector.legacySidebarItems,
     workspaceRowBadgeItems: collector.workspaceRowBadgeItems,
+    workspaceRowMenuItems: collector.workspaceRowMenuItems,
     filePanels: collector.filePanels,
     composerItems: collector.composerItems,
     composerPillItems: collector.composerPillItems,

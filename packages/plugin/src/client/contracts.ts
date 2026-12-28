@@ -188,6 +188,33 @@ export interface PluginWorkspaceRowBadgeItemContribution<Text extends PluginText
   Component: ComponentType<PluginWorkspaceRowBadgeItemProps>;
 }
 
+export interface PluginWorkspaceRowMenuItemProps extends PluginHostProps {
+  /** The row the menu belongs to, which need not be the workspace on screen. */
+  workspaceId: string;
+  /** Where `WorkspaceRowMenuItem` draws: `button` is the row itself, for an item with `button`. */
+  presentation: "menu" | "button";
+}
+
+/**
+ * An item in the menu of every sidebar workspace row on the plugin's host, mounted while the menu
+ * is open. Render `WorkspaceRowMenuItem`, or nothing when the item does not apply to this workspace.
+ *
+ * With `button`, the same component also mounts while the pointer is over a row, and its
+ * `WorkspaceRowMenuItem` draws there as an icon button beside Archive.
+ */
+export interface PluginWorkspaceRowMenuItemContribution<Text extends PluginText = string> {
+  id: string;
+  /** The item's label, unless `WorkspaceRowMenuItem` passes its own. */
+  title: Text;
+  /**
+   * Offers the item as a button on the row too. Users choose which buttons show in the sidebar's
+   * Show menu, where `icon` and `title` label the toggle. When `presentation` is `button`, the
+   * component may render at most one `WorkspaceRowMenuItem`.
+   */
+  button?: { icon: PluginIcon };
+  Component: ComponentType<PluginWorkspaceRowMenuItemProps>;
+}
+
 /**
  * A Lucide icon name, inline SVG markup, or a component. Components receive the surface's size
  * and color; buttons widen the props with their host and target context.
@@ -360,6 +387,9 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addAgentPanel(contribution: PluginAgentPanelContribution<PluginText>): PluginCleanup;
   addWorkspaceRowBadgeItem(
     contribution: PluginWorkspaceRowBadgeItemContribution<PluginText>,
+  ): PluginCleanup;
+  addWorkspaceRowMenuItem(
+    contribution: PluginWorkspaceRowMenuItemContribution<PluginText>,
   ): PluginCleanup;
   /**
    * Registers a workspace-scoped panel.
