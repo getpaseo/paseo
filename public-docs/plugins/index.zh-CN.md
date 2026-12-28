@@ -80,6 +80,8 @@ export default function contribute(server: PluginServerContext) {
 }
 ```
 
+> **插件 RPC 和订阅默认仅限所有者调用。** 任何省略 `permissions` 的 `defineRpc` 或 `defineSubscription` 都需要 `["daemon.manage"]`。`collaborator` 账号仍能看到插件界面，但每次调用都会被拒绝，除非你显式声明它们拥有的权限（例如 `permissions: ["workspace.read"]` 或 `["workspace.write"]`）。在处理函数中使用 `context.paseo` 让 Paseo 执行调用方的实时权限，而不要使用所有者级别的 `server.paseo` 服务账户。详见 [daemon 端 RPC](/docs/reference/plugins#add-plugin-specific-backend-behavior)。
+
 目录就是边界。`client/` 下的代码只编译进应用的包，`server/` 下的代码只编译进 daemon 的包，`shared/` 则编译进两者。跨越这条边界导入、在根目录添加代码文件，或在客户端代码中导入 `node:` 模块，都会导致编译错误。没有 daemon 端工作的插件可以省略 `index.server.ts`；没有 UI 的插件可以省略 `index.client.tsx`。
 
 客户端代码既在浏览器中运行，也在手机上运行。项目在不包含 DOM 库的情况下进行类型检查，因此在 `client/web.ts` 之外使用 `document` 和 `window` 都会报错；`client/web.ts` 演示了如何用 `Platform.OS` 把浏览器 API 隔离开，并提供原生端的后备实现。编写 UI 之前，请先阅读[跨平台规则](/docs/reference/plugins#cross-platform-rules)。

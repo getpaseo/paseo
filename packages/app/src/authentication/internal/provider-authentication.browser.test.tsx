@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -202,6 +203,21 @@ function findButton(label: string): HTMLElement {
   return found;
 }
 
+async function startSignIn(attempt: AuthAttempt) {
+  await AsyncStorage.clear();
+  const connection = createHostConnection();
+  const { client } = createAuthClient({ connection, attempt });
+  const store = await connectHostRuntime({ serverId: SERVER_ID, client });
+  runtimeStore = store;
+  mount(store, <ProviderAuthentication serverId={SERVER_ID} entry={ENTRY} />);
+  await vi.waitFor(() => {
+    expect(findButton("Sign in").getAttribute("aria-disabled")).not.toBe("true");
+  });
+  await act(async () => {
+    findButton("Sign in").click();
+  });
+}
+
 describe("ProviderAuthentication reconnect lifecycle", () => {
   it("never flashes Host offline on a normal online mount", async () => {
     const connection = createHostConnection();
@@ -349,5 +365,42 @@ describe("ProviderAuthentication reconnect lifecycle", () => {
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain("Connected · bob@example.com");
     });
+  });
+
+  it("renders the actions it knows from a sign-in step and ignores the rest", async () => {
+    const attempt: AuthAttempt = {
+      ...WAITING_ATTEMPT,
+      state: "awaiting_approval",
+      prompt: undefined,
+      step: {
+        message: "Approve this sign-in.",
+        actions: [
+          { type: "future_action", foo: 1 },
+          { type: "show_code", code: "ABCD-1234", instruction: "Enter this code" },
+        ],
+      },
+    };
+    await startSignIn(attempt);
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("ABCD-1234");
+    });
+    expect(document.body.textContent).toContain("Signing in...");
+    expect(document.body.textContent).not.toContain("Update Paseo");
+  });
+
+  it("says to update when it can act on nothing in a sign-in step", async () => {
+    const attempt: AuthAttempt = {
+      ...WAITING_ATTEMPT,
+      prompt: undefined,
+      step: { message: "Approve this sign-in.", actions: [{ type: "future_action" }] },
+    };
+    await startSignIn(attempt);
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Update Paseo to continue this sign-in");
+    });
+    expect(document.body.textContent).toContain("Approve this sign-in.");
+    expect(findButton("Cancel sign-in")).toBeDefined();
   });
 });

@@ -219,7 +219,7 @@ function findFileOnlyPaste(transfer: DataTransfer | null): File | null {
 }
 
 // Grapheme widths match the daemon and native buffers. Legacy hosts keep the
-// Unicode 11 table web used before. See docs/terminal-rendering.md.
+// Unicode 11 table web used before. See docs/terminal.md.
 function applyCharacterWidths(terminal: Terminal, widths: TerminalCharacterWidths): void {
   terminal.unicode.activeVersion = widths === "graphemes" ? "15-graphemes" : "11";
 }

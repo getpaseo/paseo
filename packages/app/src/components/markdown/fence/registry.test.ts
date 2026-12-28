@@ -2,7 +2,13 @@ import { createElement, type ReactElement } from "react";
 import { describe, expect, it } from "vitest";
 import { createCodeFenceRegistry, type CodeFence, type CodeFenceRenderer } from "./registry";
 
-const fence: CodeFence = { code: "a,b", language: "csv", phase: "complete" };
+const fence: CodeFence = {
+  code: "a,b",
+  language: "csv",
+  phase: "complete",
+  closed: true,
+  messagePhase: "complete",
+};
 
 function element(name: string): ReactElement {
   return createElement(name);

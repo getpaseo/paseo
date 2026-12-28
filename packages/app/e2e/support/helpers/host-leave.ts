@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { readAccessList, type IsolatedHostDaemon } from "./isolated-host-daemon";
 
-const LEAVE_HINT = "Revokes this device's access and removes its saved connections";
+const LEAVE_HINT = "Signs this device out and removes this host";
 
 function dangerZone(page: Page) {
   return page.getByTestId("host-page-remove-host-card");
@@ -31,7 +31,9 @@ export async function expectLeaveConfirmation(page: Page): Promise<void> {
   const dialog = confirmation(page);
   // The dialog title and the destructive button.
   await expect(dialog.getByText("Leave host", { exact: true })).toHaveCount(2);
-  await expect(dialog.getByText(/This revokes this device's access/)).toBeVisible();
+  await expect(
+    dialog.getByText(/Signs this device out and removes it from your host list/),
+  ).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Leave host", exact: true })).toBeVisible();
 }
 

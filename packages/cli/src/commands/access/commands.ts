@@ -105,7 +105,8 @@ function policySchema(
         lines.push(PASSWORD_NOTE);
       }
       if (view.disconnectedSessionCount) {
-        lines.push(`Disconnected ${view.disconnectedSessionCount} other session(s).`);
+        const noun = view.disconnectedSessionCount === 1 ? "connection" : "connections";
+        lines.push(`Disconnected ${view.disconnectedSessionCount} other ${noun}.`);
       }
       return lines.join("\n");
     },

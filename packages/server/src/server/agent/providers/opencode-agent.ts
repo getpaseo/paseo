@@ -18,6 +18,7 @@ import fs from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { createPathEquivalenceMatcher } from "../../../utils/path.js";
+import { AGENT_IDENTITY_ENV_KEYS } from "../../paseo-env.js";
 import pLimit from "p-limit";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -112,7 +113,7 @@ import {
 } from "./provider-image-output.js";
 import { runProviderTurn } from "./provider-runner.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
-import { composeSystemPromptParts } from "../system-prompt.js";
+import { composeAgentSystemPrompt } from "../system-prompt.js";
 import { normalizeProviderReplayTimestamp } from "../provider-history-timestamps.js";
 import { revertOpenCodeConversationAndFiles } from "./opencode/rewind.js";
 import {
@@ -365,18 +366,12 @@ type OpenCodeAgentConfig = Omit<AgentSessionConfig, "providerOptions"> & {
   providerOptions: OpenCodeProviderOptions;
 };
 
-const OPENCODE_SESSION_ENV_KEYS = new Set([
-  "PASEO_AGENT_ID",
-  "PASEO_AGENT_CWD",
-  "PASEO_WORKSPACE_ID",
-]);
-
 function requiresDedicatedOpenCodeServer(
   config: OpenCodeAgentConfig,
   launchContext?: AgentLaunchContext,
 ): boolean {
   if (config.mcpServers && Object.keys(config.mcpServers).length > 0) return true;
-  return Object.keys(launchContext?.env ?? {}).some((key) => !OPENCODE_SESSION_ENV_KEYS.has(key));
+  return Object.keys(launchContext?.env ?? {}).some((key) => !AGENT_IDENTITY_ENV_KEYS.has(key));
 }
 type OpenCodeMessageRole = "user" | "assistant";
 type OpenCodePersistedSession = OpenCodeSession | OpenCodeGlobalSession;
@@ -3899,11 +3894,7 @@ class OpenCodeAgentSession implements AgentSession {
     this.pendingSteerSubmissions.push(pending);
 
     const parts = buildOpenCodePromptParts(prompt);
-    const systemPrompt = composeSystemPromptParts(
-      this.config.systemPrompt,
-      this.config.daemonAppendSystemPrompt,
-      ...(this.config.pluginAppendSystemPrompt ?? []),
-    );
+    const systemPrompt = composeAgentSystemPrompt(this.config);
     const model = this.parseModel(this.config.model);
     const effectiveMode = resolveOpenCodeRuntimeAgentId(this.currentMode);
     const effectiveVariant = this.config.thinkingOptionId ?? undefined;
@@ -4287,11 +4278,7 @@ class OpenCodeAgentSession implements AgentSession {
           partTypes: parts.map((p) => p.type),
         });
         try {
-          const systemPrompt = composeSystemPromptParts(
-            this.config.systemPrompt,
-            this.config.daemonAppendSystemPrompt,
-            ...(this.config.pluginAppendSystemPrompt ?? []),
-          );
+          const systemPrompt = composeAgentSystemPrompt(this.config);
           const promptResponse = await this.client.session.promptAsync({
             sessionID: this.sessionId,
             directory: this.config.cwd,

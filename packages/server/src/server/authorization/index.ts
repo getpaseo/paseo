@@ -1,7 +1,8 @@
 import type { PluginAccount, PluginCallOrigin } from "@getpaseo/plugin/server";
-import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
+import type { SessionOutboundMessage } from "../messages.js";
 import { DAEMON_PERMISSIONS, type DaemonPermission } from "@getpaseo/protocol/messages";
 import {
+  type InboundOperationMessage,
   type PermissionRequirement,
   requiredPermissionForInbound,
   requiredPermissionForOutbound,
@@ -181,14 +182,14 @@ export class SessionAuthorization {
     this.replaceScope(scope);
   }
 
-  allowsInbound(message: Pick<SessionInboundMessage, "type">): boolean {
+  allowsInbound(message: InboundOperationMessage): boolean {
     return this.checkInbound(message).allowed;
   }
 
   checkInbound(
-    message: Pick<SessionInboundMessage, "type">,
+    message: InboundOperationMessage,
   ): { allowed: true } | { allowed: false; requirement: PermissionRequirement } {
-    const requirement = requiredPermissionForInbound(message.type);
+    const requirement = requiredPermissionForInbound(message);
     return this.allows(requirement) ? { allowed: true } : { allowed: false, requirement };
   }
 

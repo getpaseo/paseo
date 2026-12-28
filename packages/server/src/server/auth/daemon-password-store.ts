@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { compare } from "bcryptjs";
 import {
   DAEMON_PASSWORD_MAX_UTF8_BYTES,
@@ -173,6 +173,19 @@ export class DaemonPasswordStore {
 
   getVersion(): number {
     return this.version;
+  }
+
+  /**
+   * Names the password in force, so a stored login can tell whether it changed since, even across
+   * restarts. Safe to store: it is a digest of the salted hash. Null when no password is set.
+   * `PASEO_PASSWORD` is hashed afresh at every start, so its epoch changes with every start.
+   */
+  getEpoch(): string | null {
+    if (!this.passwordHash) return null;
+    return createHash("sha256")
+      .update(`paseo-password-epoch:${this.passwordHash}`, "utf8")
+      .digest("base64url")
+      .slice(0, 22);
   }
 
   getStatus(): DaemonPasswordStatus {

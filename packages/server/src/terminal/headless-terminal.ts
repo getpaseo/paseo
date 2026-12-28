@@ -146,7 +146,7 @@ function toPaseoReply(reply: string): string | undefined {
  * Creates a libghostty-vt terminal emulator. Grapheme-cluster widths (DEC mode 2027) give every
  * emoji cluster (VS16, skin-tone, flags, ZWJ sequences) one two-column cell, matching color-emoji
  * fonts and Paseo clients so cells and the cursor line up after reconnect. See
- * docs/terminal-rendering.md.
+ * docs/terminal.md.
  */
 export async function createHeadlessTerminalEmulator(
   options: HeadlessTerminalOptions,

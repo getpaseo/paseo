@@ -1,3 +1,4 @@
+import { createFixedRelayControl } from "./test-utils/relay-control.js";
 import { createTerminalManager } from "../terminal/terminal-manager.js";
 import {
   createWorkspaceRuntimeStore,
@@ -58,6 +59,7 @@ import type { AgentManagerEvent } from "./agent/agent-manager.js";
 import type { TimelineHead, TimelineScope } from "./agent/timeline/index.js";
 import { DeferredTimelineBackend } from "./agent/timeline/testing.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import { AccessError } from "./access/index.js";
 import { WorkspaceLabelError, type WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
   createPersistedProjectRecord,
@@ -2279,12 +2281,14 @@ describe("project config RPC authorization", () => {
 });
 
 test("push token registration can be revoked by the connected client", async () => {
+  const registered: string[] = [];
   const renewed: string[] = [];
   const revoked: string[] = [];
   const messages: unknown[] = [];
   const session = createSessionForTest({
     messages,
     pushNotifications: asPushNotifications({
+      register: (token: string) => registered.push(token),
       renew: (token: string) => renewed.push(token),
       revoke: (token: string) => revoked.push(token),
     }),
@@ -2307,7 +2311,8 @@ test("push token registration can be revoked by the connected client", async () 
     appVisible: false,
   });
 
-  expect(renewed).toEqual(["ExponentPushToken[test-device]"]);
+  expect(registered).toEqual(["ExponentPushToken[test-device]"]);
+  expect(renewed).toEqual([]);
   expect(revoked).toEqual(["ExponentPushToken[test-device]"]);
   expect(messages).toEqual([
     {
@@ -2317,11 +2322,11 @@ test("push token registration can be revoked by the connected client", async () 
   ]);
 });
 
-test("push token registration forwards notification preferences to pushNotifications.renew", async () => {
-  const renewed: Array<{ token: string; preferences: unknown }> = [];
+test("push token registration forwards notification preferences", async () => {
+  const registered: Array<{ token: string; preferences: unknown }> = [];
   const session = createSessionForTest({
     pushNotifications: asPushNotifications({
-      renew: (token: string, preferences?: unknown) => renewed.push({ token, preferences }),
+      register: (token: string, preferences?: unknown) => registered.push({ token, preferences }),
     }),
   });
 
@@ -2346,7 +2351,7 @@ test("push token registration forwards notification preferences to pushNotificat
     preferences,
   });
 
-  expect(renewed).toEqual([
+  expect(registered).toEqual([
     {
       token: "ExponentPushToken[prefs-device]",
       preferences,
@@ -2355,11 +2360,13 @@ test("push token registration forwards notification preferences to pushNotificat
 });
 
 test("push token revocation only acknowledges durable removal", async () => {
+  const registered: string[] = [];
   const renewed: string[] = [];
   const messages: SessionOutboundMessage[] = [];
   const session = createSessionForTest({
     messages,
     pushNotifications: asPushNotifications({
+      register: (token: string) => registered.push(token),
       renew: (token: string) => renewed.push(token),
       revoke: () => {
         throw new Error("disk full");
@@ -2384,7 +2391,8 @@ test("push token revocation only acknowledges durable removal", async () => {
     appVisible: false,
   });
 
-  expect(renewed).toEqual(["ExponentPushToken[test-device]", "ExponentPushToken[test-device]"]);
+  expect(registered).toEqual(["ExponentPushToken[test-device]"]);
+  expect(renewed).toEqual(["ExponentPushToken[test-device]"]);
   expect(messages.some((message) => message.type === "push.unregister.response")).toBe(false);
   expect(messages).toContainEqual({
     type: "rpc_error",
@@ -2395,6 +2403,39 @@ test("push token revocation only acknowledges durable removal", async () => {
       code: "handler_error",
     },
   });
+});
+
+test("refusing to unregister someone else's phone is an answer, not a failure", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    pushNotifications: asPushNotifications({
+      revoke: () => {
+        throw new AccessError("permission_denied", "This device is registered to another account", {
+          kind: "any_permission",
+          permissions: ["access.manage"],
+        });
+      },
+    }),
+  });
+
+  await session.handleMessage({
+    type: "push.unregister.request",
+    token: "ExponentPushToken[test-device]",
+    requestId: "revoke-refused",
+  });
+
+  expect(messages).toEqual([
+    {
+      type: "rpc_error",
+      payload: {
+        requestId: "revoke-refused",
+        requestType: "push.unregister.request",
+        error: "This device is registered to another account",
+        code: "permission_denied",
+      },
+    },
+  ]);
 });
 
 describe("daemon status + pairing RPC", () => {
@@ -2419,7 +2460,7 @@ describe("daemon status + pairing RPC", () => {
       paseoHome: makeHome(),
       serverId: "srv-test",
       daemonVersion: "9.9.9",
-      daemonRuntimeConfig: { listen: "127.0.0.1:6767", getRelayConfig: () => null },
+      daemonRuntimeConfig: { listen: "127.0.0.1:6767", relay: null },
       agentManager: {
         listProviderAvailability: vi.fn().mockResolvedValue([
           { provider: "claude", available: true },
@@ -2479,7 +2520,7 @@ describe("daemon status + pairing RPC", () => {
       paseoHome,
       serverId: "srv-test",
       daemonVersion: "9.9.9",
-      daemonRuntimeConfig: { listen: "127.0.0.1:6767", getRelayConfig: () => null },
+      daemonRuntimeConfig: { listen: "127.0.0.1:6767", relay: null },
       agentManager: { listProviderAvailability: vi.fn().mockResolvedValue([]) },
     });
 
@@ -2504,7 +2545,7 @@ describe("daemon status + pairing RPC", () => {
       paseoHome,
       serverId: "srv-test",
       daemonVersion: "9.9.9",
-      daemonRuntimeConfig: { listen: "127.0.0.1:6767", getRelayConfig: () => null },
+      daemonRuntimeConfig: { listen: "127.0.0.1:6767", relay: null },
       agentManager: { listProviderAvailability: vi.fn().mockResolvedValue([]) },
     });
 
@@ -2531,7 +2572,7 @@ describe("daemon status + pairing RPC", () => {
       paseoHome: makeHome(),
       serverId: "srv-test",
       daemonVersion: "9.9.9",
-      daemonRuntimeConfig: { listen: "127.0.0.1:6767", getRelayConfig: () => null },
+      daemonRuntimeConfig: { listen: "127.0.0.1:6767", relay: null },
       agentManager: {
         listProviderAvailability: vi.fn().mockRejectedValue(new Error("provider listing failed")),
       },
@@ -2568,12 +2609,13 @@ describe("daemon status + pairing RPC", () => {
       paseoHome: makeHome(),
       daemonRuntimeConfig: {
         listen: "127.0.0.1:6767",
-        getRelayConfig: () => ({
+        relay: createFixedRelayControl({
           enabled: false,
           endpoint: "relay.paseo.sh:443",
           publicEndpoint: "relay.paseo.sh:443",
           useTls: true,
           publicUseTls: true,
+          requireProtectedSecurity: true,
         }),
       },
     });
@@ -3083,7 +3125,7 @@ diff --git a/file.txt b/file.txt
     agentResponseMocks.generateStructuredAgentResponseWithFallback.mockResolvedValue({
       message: "Update file",
     });
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
     const session = createSessionForTest({ workspaceGitService });
 
     await session.handleMessage({
@@ -3108,7 +3150,7 @@ diff --git a/file.txt b/file.txt
     };
     const session = createSessionForTest({ checkoutDiffManager, workspaceGitService, messages });
 
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
 
     await session.handleMessage({
       type: "checkout_commit_request",
@@ -3118,10 +3160,11 @@ diff --git a/file.txt b/file.txt
       requestId: "request-commit",
     });
 
-    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith("/tmp/request-worktree", {
-      message: "Ship it",
-      addAll: true,
-    });
+    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { message: "Ship it", addAll: true },
+      undefined,
+    );
     expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledTimes(1);
     expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
@@ -3162,7 +3205,7 @@ diff --git a/file.txt b/file.txt
     agentResponseMocks.generateStructuredAgentResponseWithFallback.mockResolvedValue({
       message: "Update file",
     });
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
     const session = createSessionForTest({ workspaceGitService, messages });
 
     await session.handleMessage({
@@ -3187,10 +3230,11 @@ diff --git a/file.txt b/file.txt
         }),
       }),
     );
-    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith("/tmp/request-worktree", {
-      message: "Update file",
-      addAll: true,
-    });
+    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { message: "Update file", addAll: true },
+      undefined,
+    );
     expect(messages).toContainEqual({
       type: "checkout_commit_response",
       payload: {
@@ -3267,7 +3311,7 @@ diff --git a/file.txt b/file.txt
     agentResponseMocks.generateStructuredAgentResponseWithFallback.mockRejectedValue(
       new StructuredAgentFallbackError([]),
     );
-    checkoutGitMocks.commitChanges.mockResolvedValue(undefined);
+    checkoutGitMocks.commitChanges.mockResolvedValue({});
     const session = createSessionForTest({ workspaceGitService, messages });
 
     await session.handleMessage({
@@ -3278,10 +3322,11 @@ diff --git a/file.txt b/file.txt
       requestId: "request-generated-commit-fallback",
     });
 
-    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith("/tmp/request-worktree", {
-      message: "Update files",
-      addAll: true,
-    });
+    expect(checkoutGitMocks.commitChanges).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { message: "Update files", addAll: true },
+      undefined,
+    );
     expect(messages).toContainEqual({
       type: "checkout_commit_response",
       payload: {
@@ -4313,7 +4358,7 @@ describe("session checkout pull and push handling", () => {
     const github = { invalidate: vi.fn() };
     const workspaceGitService = { getSnapshot: vi.fn().mockResolvedValue({}) };
     const session = createSessionForTest({ github, workspaceGitService, messages });
-    checkoutGitMocks.pullCurrentBranch.mockResolvedValue(undefined);
+    checkoutGitMocks.pullCurrentBranch.mockResolvedValue({ output: "Fast-forward" });
 
     await session.handleMessage({
       type: "checkout_pull_request",
@@ -4321,7 +4366,11 @@ describe("session checkout pull and push handling", () => {
       requestId: "request-pull",
     });
 
-    expect(checkoutGitMocks.pullCurrentBranch).toHaveBeenCalledWith("/tmp/request-worktree");
+    expect(checkoutGitMocks.pullCurrentBranch).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      { rebase: undefined },
+      undefined,
+    );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
       includeForge: true,
@@ -4333,6 +4382,7 @@ describe("session checkout pull and push handling", () => {
       payload: {
         cwd: "/tmp/request-worktree",
         success: true,
+        output: "Fast-forward",
         error: null,
         requestId: "request-pull",
       },
@@ -4344,7 +4394,7 @@ describe("session checkout pull and push handling", () => {
     const github = { invalidate: vi.fn() };
     const workspaceGitService = { getSnapshot: vi.fn().mockResolvedValue({}) };
     const session = createSessionForTest({ github, workspaceGitService, messages });
-    checkoutGitMocks.pushCurrentBranch.mockResolvedValue(undefined);
+    checkoutGitMocks.pushCurrentBranch.mockResolvedValue({ output: "main -> main" });
 
     await session.handleMessage({
       type: "checkout_push_request",
@@ -4354,7 +4404,7 @@ describe("session checkout pull and push handling", () => {
 
     expect(checkoutGitMocks.pushCurrentBranch).toHaveBeenCalledWith(
       "/tmp/request-worktree",
-      undefined,
+      { forceWithLease: undefined },
       { paseoHome: "/tmp/paseo-home", worktreesRoot: undefined },
     );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
@@ -4368,6 +4418,7 @@ describe("session checkout pull and push handling", () => {
       payload: {
         cwd: "/tmp/request-worktree",
         success: true,
+        output: "main -> main",
         error: null,
         requestId: "request-push",
       },
@@ -4478,6 +4529,7 @@ describe("session checkout status handling", () => {
         mainRepoRoot: null,
         currentBranch: "feature/service",
         isDirty: true,
+        headShortSha: null,
         baseRef: "main",
         aheadBehind: { ahead: 2, behind: 1 },
         aheadOfOrigin: 2,

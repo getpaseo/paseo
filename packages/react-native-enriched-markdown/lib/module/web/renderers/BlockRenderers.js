@@ -142,7 +142,8 @@ function CodeBlockRenderer({
       children: /*#__PURE__*/_jsx(CustomCodeBlock, {
         code: extractNodeText(node),
         language: language ?? '',
-        endsDocument: endsDocument
+        endsDocument: endsDocument,
+        closed: node.attributes?.fenceClosed === 'true'
       })
     });
   }

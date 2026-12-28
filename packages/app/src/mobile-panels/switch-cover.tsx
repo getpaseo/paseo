@@ -43,9 +43,8 @@ import {
   SWITCH_SPINNER_DELAY_MS,
   SwitchCoverDeckView,
   SwitchMountMarker,
-  useSwitchCoverSurfaceDriver,
-  type SwitchCoverSurfaceDriver,
-  type SwitchCoverSurfaceState,
+  useSwitchCoverSurface,
+  type SwitchCoverSurface,
 } from "./switch-cover-surface";
 import {
   createWorkspaceSwitch,
@@ -98,11 +97,11 @@ function prepareHistory(destination: ActiveWorkspaceSelection) {
 
 interface SwitchControllerRuntime {
   controller: WorkspaceSwitchController;
-  surfaceState: SwitchCoverSurfaceState;
+  cover: SwitchCoverSurface;
 }
 
 function createRuntime(
-  surfaceDriver: SwitchCoverSurfaceDriver,
+  cover: SwitchCoverSurface,
   overrides?: {
     prepare?: (destination: ActiveWorkspaceSelection) => () => void;
     navigate?: (destination: ActiveWorkspaceSelection) => void;
@@ -110,17 +109,14 @@ function createRuntime(
 ): SwitchControllerRuntime {
   const controller = createWorkspaceSwitch({
     diagnostics: watchdog?.workspaceSwitch,
-    present(next) {
-      surfaceDriver.present(next);
-    },
-    onCoverCommand: surfaceDriver.onCoverCommand,
+    cover,
     prepare: overrides?.prepare ?? prepareHistory,
     navigate:
       overrides?.navigate ??
       (({ serverId, workspaceId }) => navigateToWorkspace({ serverId, workspaceId })),
     afterPaint: afterPaintScheduler,
   });
-  return { controller, surfaceState: surfaceDriver.state };
+  return { controller, cover };
 }
 
 const SwitchContext = createContext<SwitchControllerRuntime | null>(null);
@@ -144,8 +140,8 @@ export function WorkspaceSwitchProvider({
   /** Set false in isolated harnesses that mount outside a NavigationContainer. */
   bindNavigation?: boolean;
 }) {
-  const surfaceDriver = useSwitchCoverSurfaceDriver();
-  const [runtime] = useState(() => createRuntime(surfaceDriver, overrides));
+  const cover = useSwitchCoverSurface();
+  const [runtime] = useState(() => createRuntime(cover, overrides));
   const { controller } = runtime;
   const settled = useContext(SettledPanelContext);
 
@@ -261,7 +257,7 @@ export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => voi
  * Returns a stable reader for whether any compact native workspace switch is active.
  * Never subscribes the caller to switch state.
  */
-export function useGetIsWorkspaceSwitchActive(): () => boolean {
+function useGetIsWorkspaceSwitchActive(): () => boolean {
   const controller = useContext(SwitchContext)?.controller ?? null;
   return useCallback(() => controller?.isActive() ?? false, [controller]);
 }
@@ -270,20 +266,13 @@ export function useGetIsWorkspaceSwitchActive(): () => boolean {
  * Returns a stable subscriber notified whenever compact native workspace switch activity flips
  * between idle and active.
  */
-export function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) => () => void {
+function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) => () => void {
   const controller = useContext(SwitchContext)?.controller ?? null;
   return useCallback(
     (listener: () => void) =>
       controller ? controller.subscribeActivity(listener) : noopUnsubscribe,
     [controller],
   );
-}
-
-/** True from the start of a compact native workspace switch until its destination has painted. */
-export function useIsWorkspaceSwitchActive(): boolean {
-  const subscribe = useSubscribeToWorkspaceSwitchActivity();
-  const getSnapshot = useGetIsWorkspaceSwitchActive();
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /**
@@ -386,11 +375,6 @@ export function useScopedSwitchDestination(
       activeScopeRef.current.parent === parent && activeScopeRef.current.scopeKey === scopeKey;
     return {
       id: parent.id,
-      measure: parent.measure
-        ? (signal) => {
-            if (isCurrent()) parent.measure?.(signal);
-          }
-        : undefined,
       laidOut() {
         if (!isCurrent()) return;
         parent.laidOut();
@@ -437,7 +421,7 @@ export function WorkspaceSwitchDeck({ children }: { children: ReactNode }) {
   if (!runtime) {
     return <View style={rnStyles.deck}>{children}</View>;
   }
-  return <SwitchCoverDeckView state={runtime.surfaceState}>{children}</SwitchCoverDeckView>;
+  return <SwitchCoverDeckView cover={runtime.cover}>{children}</SwitchCoverDeckView>;
 }
 
 const rnStyles = RNStyleSheet.create({

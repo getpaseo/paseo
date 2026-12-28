@@ -203,7 +203,7 @@ import {
 import { withTimeout } from "../../../../utils/promise-timeout.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { execCommand } from "../../../../utils/spawn.js";
-import { composeSystemPromptParts } from "../../system-prompt.js";
+import { composeAgentSystemPrompt } from "../../system-prompt.js";
 import { createPaseoMcpServer } from "../../mcp-server.js";
 import { PASEO_MCP_SERVER_NAME } from "../../runtime-mcp-config.js";
 import type { PaseoToolCatalog } from "../../tools/types.js";
@@ -4632,13 +4632,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private buildAppendedSystemPrompt(): string {
-    return (
-      composeSystemPromptParts(
-        this.config.systemPrompt,
-        this.config.daemonAppendSystemPrompt,
-        ...(this.config.pluginAppendSystemPrompt ?? []),
-      ) ?? ""
-    );
+    return composeAgentSystemPrompt(this.config) ?? "";
   }
 
   /**
@@ -5717,8 +5711,8 @@ class ClaudeAgentSession implements AgentSession {
    * any more. Rejects while that is uncertain.
    *
    * Claude is interrupted only when withdrawing its queued messages leaves something running: an
-   * interrupt with nothing to stop would reach only background helpers (and kill them on a CLI
-   * that ignores perTaskStopAffordance).
+   * interrupt with nothing to stop reaches only background subagents and no result follows (and
+   * kills them on a CLI that ignores perTaskStopAffordance).
    */
   private async stopMainSession(): Promise<void> {
     const messageIds = this.runs.stop();

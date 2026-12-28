@@ -1,6 +1,8 @@
 import React, {
   act,
   createRef,
+  memo,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -11,19 +13,21 @@ import React, {
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
-import type { GestureType } from "react-native-gesture-handler";
+import { Gesture, GestureHandlerRootView, type GestureType } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import {
   unstable_UserBlockingPriority as UserBlockingPriority,
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import {
   BottomSheetScope,
   useAttachSheetContentDrag,
   type SheetContentDragGesture,
 } from "@/components/ui/bottom-sheet-scope";
-import { withContentDrag } from "@/components/ui/content-drag";
+import { useContentDrag, withContentDrag } from "@/components/ui/content-drag";
+import { nextFrames } from "@/test/resize";
 import {
   expectPassiveEffectsAfterTaskEnd,
   flushScheduler,
@@ -31,6 +35,7 @@ import {
 } from "@/test/scheduler-split";
 import type { DragAxis, DragPayload } from "../../types";
 import { createDragSession, type DragSession } from "../session";
+import { NativeDragGroupContext, type NativeDragGroupController } from "./native-drag-group";
 import {
   PointerDragGroup,
   PointerDragHandle,
@@ -52,6 +57,7 @@ afterEach(() => {
   container?.remove();
   root = null;
   container = null;
+  vi.restoreAllMocks();
 });
 
 function FakeSheetScroll({
@@ -119,6 +125,7 @@ function SheetGroupHarness({
           <View testID="list-root">
             <PointerDriverHost
               source={source1}
+              isDragging={false}
               session={session}
               overlayX={overlayX}
               overlayY={overlayY}
@@ -130,6 +137,7 @@ function SheetGroupHarness({
             </PointerDriverHost>
             <PointerDriverHost
               source={source2}
+              isDragging={false}
               session={session}
               overlayX={overlayX}
               overlayY={overlayY}
@@ -194,6 +202,7 @@ function WorkspaceGroupProbe({
       <View>
         <PointerDriverHost
           source={source}
+          isDragging={false}
           session={session}
           overlayX={overlayX}
           overlayY={overlayY}
@@ -227,6 +236,160 @@ function SwitchGroupHarness({
       session={session}
       events={events}
     />
+  );
+}
+
+const RetainedProbeRow = memo(function RetainedProbeRow({
+  id,
+  session,
+  drawn,
+}: {
+  id: string;
+  session: DragSession;
+  drawn: string[];
+}) {
+  const overlayX = useSharedValue(0);
+  const overlayY = useSharedValue(0);
+  drawn.push(id);
+  const source = useMemo(
+    () => ({
+      id,
+      payload: ITEM_1,
+      disabled: false,
+      handleOnly: true,
+      axis: "vertical" as const,
+    }),
+    [id],
+  );
+  return (
+    <PointerDriverHost
+      source={source}
+      isDragging={false}
+      session={session}
+      overlayX={overlayX}
+      overlayY={overlayY}
+      testID={`retained-${id}`}
+    >
+      <PointerDragHandle variant="container" testID={`retained-handle-${id}`}>
+        <View testID={`retained-inner-${id}`} />
+      </PointerDragHandle>
+    </PointerDriverHost>
+  );
+});
+
+function RetainedListHarness({ session, drawn }: { session: DragSession; drawn: string[] }) {
+  const overlayX = useSharedValue(0);
+  const overlayY = useSharedValue(0);
+  return (
+    <PointerDragGroup axis="vertical" retainedGestureHost overlayX={overlayX} overlayY={overlayY}>
+      <View>
+        <RetainedProbeRow id="first" session={session} drawn={drawn} />
+        <RetainedProbeRow id="second" session={session} drawn={drawn} />
+      </View>
+    </PointerDragGroup>
+  );
+}
+
+const NestedContentDragList = memo(function NestedContentDragList({
+  id,
+  session,
+  listRenders,
+  setActiveRef,
+}: {
+  id: string;
+  session: DragSession;
+  listRenders: string[];
+  setActiveRef?: { current: ((active: boolean) => void) | null };
+}) {
+  listRenders.push(id);
+  const overlayX = useSharedValue(0);
+  const overlayY = useSharedValue(0);
+  const { setActive } = useContentDrag();
+  if (setActiveRef) setActiveRef.current = setActive;
+  const source = useMemo(
+    () => ({
+      id: `${id}:row`,
+      payload: ITEM_1,
+      disabled: false,
+      handleOnly: true,
+      axis: "vertical" as const,
+    }),
+    [id],
+  );
+  return (
+    <PointerDragGroup axis="vertical" overlayX={overlayX} overlayY={overlayY}>
+      <View>
+        <PointerDriverHost
+          source={source}
+          isDragging={false}
+          session={session}
+          overlayX={overlayX}
+          overlayY={overlayY}
+        >
+          <PointerDragHandle variant="container">
+            <View />
+          </PointerDragHandle>
+        </PointerDriverHost>
+      </View>
+    </PointerDragGroup>
+  );
+});
+
+const OuterContentDragScroll = withContentDrag(FakeSheetScroll);
+
+function NativeGroupControllerProbe({
+  controllerRef,
+}: {
+  controllerRef: { current: NativeDragGroupController | null };
+}) {
+  controllerRef.current = useContext(NativeDragGroupContext);
+  return null;
+}
+
+function UnmountRowHarness({
+  session,
+  preserveActiveOnUnmount,
+  mountRow,
+  controllerRef,
+}: {
+  session: DragSession;
+  preserveActiveOnUnmount: boolean;
+  mountRow: boolean;
+  controllerRef: { current: NativeDragGroupController | null };
+}) {
+  const overlayX = useSharedValue(0);
+  const overlayY = useSharedValue(0);
+  const source = useMemo(
+    () => ({
+      id: "unmount-row",
+      payload: ITEM_1,
+      disabled: false,
+      handleOnly: true,
+      axis: "vertical" as const,
+    }),
+    [],
+  );
+  return (
+    <PointerDragGroup axis="vertical" overlayX={overlayX} overlayY={overlayY}>
+      <View>
+        <NativeGroupControllerProbe controllerRef={controllerRef} />
+        {mountRow ? (
+          <PointerDriverHost
+            source={source}
+            isDragging={false}
+            preserveActiveOnUnmount={preserveActiveOnUnmount}
+            session={session}
+            overlayX={overlayX}
+            overlayY={overlayY}
+            testID="unmount-host"
+          >
+            <PointerDragHandle variant="container" testID="unmount-handle">
+              <View />
+            </PointerDragHandle>
+          </PointerDriverHost>
+        ) : null}
+      </View>
+    </PointerDragGroup>
   );
 }
 
@@ -327,6 +490,184 @@ describe("PointerDragGroup native driver mount", () => {
       root = null;
     } finally {
       (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+    }
+  });
+
+  it("reattaches native handlers across retained host hide/show/hide without re-rendering rows (H6)", async () => {
+    const session = createDragSession();
+    const drawn: string[] = [];
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const list = (
+      <GestureHandlerRootView>
+        <RetainedListHarness session={session} drawn={drawn} />
+      </GestureHandlerRootView>
+    );
+    const renderActive = async (active: boolean) => {
+      await act(() =>
+        root?.render(<RetainedPanelActivity active={active}>{list}</RetainedPanelActivity>),
+      );
+      await act(() => nextFrames());
+    };
+
+    await renderActive(true);
+    expect(drawn).toEqual(["first", "second"]);
+    // Container handle omits button semantics so nested buttons stay accessible.
+    const handleEl = document.querySelector('[data-testid="retained-handle-first"]');
+    expect(handleEl?.getAttribute("role")).toBeNull();
+    expect(handleEl?.getAttribute("aria-label")).toBeNull();
+
+    drawn.length = 0;
+    const disabledGesture = vi.spyOn(Gesture, "Manual");
+    const lastHandlerTag = () => disabledGesture.mock.results.at(-1)?.value.handlerTag;
+
+    await renderActive(false);
+    expect(disabledGesture).toHaveBeenCalledTimes(1);
+    expect(lastHandlerTag()).toBeGreaterThan(0);
+
+    await renderActive(true);
+    expect(disabledGesture).toHaveBeenCalledTimes(1);
+
+    await renderActive(false);
+    expect(disabledGesture).toHaveBeenCalledTimes(2);
+    expect(lastHandlerTag()).toBeGreaterThan(0);
+
+    expect(drawn).toEqual([]);
+  });
+
+  it("pauses outer scroll via withContentDrag without re-rendering sibling nested lists (#629)", () => {
+    const session = createDragSession();
+    const listRenders: string[] = [];
+    const setActiveRef = createRef<((active: boolean) => void) | null>();
+
+    const children = (
+      <View>
+        <NestedContentDragList
+          id="project-a"
+          session={session}
+          listRenders={listRenders}
+          setActiveRef={setActiveRef}
+        />
+        <NestedContentDragList id="project-b" session={session} listRenders={listRenders} />
+        <NestedContentDragList id="project-c" session={session} listRenders={listRenders} />
+      </View>
+    );
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root?.render(
+        <GestureHandlerRootView>
+          <OuterContentDragScroll>{children}</OuterContentDragScroll>
+        </GestureHandlerRootView>,
+      );
+    });
+
+    const scrollEl = document.querySelector('[data-testid="sheet-scroll"]');
+    expect(scrollEl?.getAttribute("data-scroll-enabled")).toBe("true");
+    expect(listRenders).toEqual(["project-a", "project-b", "project-c"]);
+
+    listRenders.length = 0;
+    act(() => {
+      setActiveRef.current?.(true);
+    });
+    expect(scrollEl?.getAttribute("data-scroll-enabled")).toBe("false");
+    expect(listRenders).toEqual([]);
+
+    act(() => {
+      setActiveRef.current?.(false);
+    });
+    expect(scrollEl?.getAttribute("data-scroll-enabled")).toBe("true");
+    expect(listRenders).toEqual([]);
+  });
+
+  it("wires preserveActiveOnUnmount through GroupedPointerDriverHost to preserve or cancel an active drag on row unmount", () => {
+    vi.useFakeTimers();
+    try {
+      const drops: string[] = [];
+      const session = createDragSession();
+      session.registerTarget({
+        id: "list-zone",
+        disabled: false,
+        priority: 0,
+        depth: 0,
+        scrollContainerIds: [],
+        measure: (cb) => cb({ x: 0, y: 0, width: 300, height: 300 }),
+        match: (p) => ({ onDrop: () => void drops.push(p.kind) }),
+      });
+      const controllerRef = createRef<NativeDragGroupController | null>();
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      const renderState = (preserveActiveOnUnmount: boolean, mountRow: boolean) => {
+        act(() => {
+          root?.render(
+            <GestureHandlerRootView>
+              <UnmountRowHarness
+                session={session}
+                preserveActiveOnUnmount={preserveActiveOnUnmount}
+                mountRow={mountRow}
+                controllerRef={controllerRef}
+              />
+            </GestureHandlerRootView>,
+          );
+        });
+      };
+
+      const armViaNativeHandle = (sid: number) => {
+        const handleEl = document.querySelector('[data-testid="unmount-handle"]');
+        if (!(handleEl instanceof HTMLElement)) throw new Error("Missing unmount-handle");
+        const touch = new Touch({
+          identifier: sid,
+          target: handleEl,
+          pageX: 20,
+          pageY: 20,
+          clientX: 20,
+          clientY: 20,
+        });
+        act(() => {
+          handleEl.dispatchEvent(
+            new TouchEvent("touchstart", {
+              bubbles: true,
+              cancelable: true,
+              touches: [touch],
+              targetTouches: [touch],
+              changedTouches: [touch],
+            }),
+          );
+          controllerRef.current?.beginPanTouch(sid, 20, 20);
+          vi.advanceTimersByTime(220);
+        });
+      };
+
+      // With preserveActiveOnUnmount=true (virtualized list): unmounting the dragged row keeps drag active and drops cleanly.
+      renderState(true, true);
+      armViaNativeHandle(1);
+      expect(session.getStatus()).toBe("active");
+      renderState(true, false);
+      expect(session.getStatus()).toBe("active");
+      act(() => {
+        controllerRef.current?.move(1, 20, 80);
+        controllerRef.current?.end(1, true, 20, 80);
+      });
+      expect(session.getStatus()).toBe("idle");
+      expect(drops).toEqual(["sortable-item"]);
+
+      // With preserveActiveOnUnmount=false (default): unmounting the dragged row cancels the drag immediately.
+      renderState(false, true);
+      armViaNativeHandle(2);
+      expect(session.getStatus()).toBe("active");
+      renderState(false, false);
+      expect(session.getStatus()).toBe("idle");
+      expect(drops).toEqual(["sortable-item"]);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -4,10 +4,8 @@ import GitBranch from "lucide-react-native/icons/git-branch";
 import { withUnistyles } from "react-native-unistyles";
 import { DropdownMenuSubTrigger, type MenuPageDefinition } from "@/components/ui/dropdown-menu";
 import { GitActionMenuItem, GitActionsSplitButton } from "@/git/actions-split-button";
-import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { actionsWithoutPrimary } from "@/git/policy";
 import { useGitActionRunner, useGitActions } from "@/git/use-actions";
-import { useShortcutKeys } from "@/keyboard";
 import type { Theme } from "@/styles/theme";
 
 const ThemedGitBranch = withUnistyles(GitBranch);
@@ -17,17 +15,11 @@ const GIT_MENU_PAGE_ID = "workspace-git-actions";
 
 interface WorkspaceActionsProps {
   serverId: string;
-  workspaceId: string;
   cwd: string;
 }
 
-export function WorkspaceActions({ serverId, workspaceId, cwd }: WorkspaceActionsProps) {
-  const { gitActions } = useGitActions({
-    serverId,
-    workspaceId,
-    cwd,
-    icons: GIT_ACTION_ICONS,
-  });
+export function WorkspaceActions({ serverId, cwd }: WorkspaceActionsProps) {
+  const { gitActions } = useGitActions({ serverId, cwd });
 
   return <GitActionsSplitButton gitActions={gitActions} />;
 }
@@ -43,22 +35,14 @@ export interface WorkspaceGitMenuPage {
  */
 export function useWorkspaceGitMenuPage({
   serverId,
-  workspaceId,
   cwd,
 }: {
   serverId: string;
-  workspaceId: string;
   cwd: string | null;
 }): WorkspaceGitMenuPage {
   const { t } = useTranslation();
   const runGitAction = useGitActionRunner();
-  const archiveShortcutKeys = useShortcutKeys("paseo/workspace.archive");
-  const { gitActions } = useGitActions({
-    serverId,
-    workspaceId,
-    cwd: cwd ?? "",
-    icons: GIT_ACTION_ICONS,
-  });
+  const { gitActions } = useGitActions({ serverId, cwd: cwd ?? "" });
 
   return useMemo(() => {
     if (!cwd) {
@@ -92,7 +76,6 @@ export function useWorkspaceGitMenuPage({
               key={action.id}
               action={action}
               onSelect={runGitAction}
-              archiveShortcutKeys={archiveShortcutKeys}
               needsSeparator={action.startsGroup}
               showSeparator={index > 0}
             />
@@ -100,5 +83,5 @@ export function useWorkspaceGitMenuPage({
         },
       ],
     };
-  }, [archiveShortcutKeys, cwd, gitActions, runGitAction, t]);
+  }, [cwd, gitActions, runGitAction, t]);
 }

@@ -96,6 +96,18 @@ describe("SessionAuthorization", () => {
     ).toBe(false);
   });
 
+  test("a message that switches provider needs the permission a provider switch needs", () => {
+    const send = inboundMessage("send_agent_message_request");
+    const sendWithSwitch = { ...send, providerSwitch: { provider: "codex" } } as typeof send;
+    const execute = new SessionAuthorization(["hub.execute"]);
+    const switcher = new SessionAuthorization(["workspace.write"]);
+
+    expect(execute.allowsInbound(send)).toBe(true);
+    expect(execute.allowsInbound(inboundMessage("agent.provider.switch.request"))).toBe(false);
+    expect(execute.allowsInbound(sendWithSwitch)).toBe(false);
+    expect(switcher.allowsInbound(sendWithSwitch)).toBe(true);
+  });
+
   test("Hub can operate ordinary agents and recover workspaces without daemon administration", () => {
     const authorization = new SessionAuthorization(["hub.execute"]);
     for (const type of [

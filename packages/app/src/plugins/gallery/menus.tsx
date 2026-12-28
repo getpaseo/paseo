@@ -10,7 +10,6 @@ import Globe from "lucide-react-native/icons/globe";
 import Heart from "lucide-react-native/icons/heart";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
 import MessageSquare from "lucide-react-native/icons/message-square";
-import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import Package from "lucide-react-native/icons/package";
 import PackagePlus from "lucide-react-native/icons/package-plus";
 import Power from "lucide-react-native/icons/power";
@@ -43,7 +42,8 @@ import {
   useIconButtonChromeScope,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
-import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { Icon } from "@/components/ui/icon";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
 import { useHostQuery } from "@/data/host-query";
@@ -59,7 +59,6 @@ import { toErrorMessage } from "@/utils/error-messages";
 
 const SUBMIT_PLUGIN_URL =
   "https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml";
-const ThemedMore = withUnistyles(MoreHorizontal);
 const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedPower = withUnistyles(Power);
 const ThemedArrow = withUnistyles(ArrowUpRight);
@@ -134,10 +133,7 @@ export function MenuTrigger({ label, testID }: { label: string; testID: string }
       testID={testID}
     >
       {({ hovered, open }: TriggerState) => (
-        <ThemedMore
-          size={glyphSize}
-          uniProps={hovered || open ? foregroundIconColorMapping : mutedIconColorMapping}
-        />
+        <Icon name="more" bareSize={glyphSize} tone={hovered || open ? "foreground" : undefined} />
       )}
     </DropdownMenuTrigger>
   );
