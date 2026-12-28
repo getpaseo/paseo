@@ -295,7 +295,7 @@ class HostedAcpAgent {
         }
         this.failure = error.message;
         reader.close();
-        void this.end().catch(() => undefined);
+        this.stopAfterStreamFailure();
       },
     );
     try {
@@ -508,6 +508,10 @@ class HostedAcpAgent {
   private saveSession(change: Partial<Notes>): void {
     this.saved = { ...this.saved, ...change };
     this.options.host.note({ ...this.saved, prompts: this.prompts });
+  }
+
+  private stopAfterStreamFailure(): void {
+    void this.end().catch(() => undefined);
   }
 
   private async end(): Promise<void> {

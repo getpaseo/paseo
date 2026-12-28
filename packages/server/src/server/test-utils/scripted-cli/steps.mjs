@@ -47,7 +47,7 @@ export async function runSteps(steps, agent, signal) {
           () => {
             agent.finishTool(id, value);
             agent.say("background done");
-            agent.endReply();
+            return agent.endReply();
           },
           () => undefined,
         );

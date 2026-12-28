@@ -2225,20 +2225,27 @@ export class PluginRuntime {
     }
   }
 
+  private handleProviderTombstone(
+    loaded: LoadedPlugin,
+    message: PluginProcessMessage & { connectionId: string },
+  ): void {
+    if (!loaded.providerConnectionTombstones.has(message.connectionId)) return;
+    if (message.type === "provider.connected" && loaded.child?.connected) {
+      void send(loaded.child, {
+        type: "provider.close",
+        connectionId: message.connectionId,
+      }).catch(() => undefined);
+    }
+    if (message.type === "provider.closed" || message.type === "provider.connect_failed") {
+      loaded.providerConnectionTombstones.delete(message.connectionId);
+    }
+  }
+
   private handleProviderMessage(loaded: LoadedPlugin, message: PluginProcessMessage): void {
     if (!("connectionId" in message)) return;
     const state = loaded.providerConnections.get(message.connectionId);
     if (!state) {
-      if (!loaded.providerConnectionTombstones.has(message.connectionId)) return;
-      if (message.type === "provider.connected" && loaded.child?.connected) {
-        void send(loaded.child, {
-          type: "provider.close",
-          connectionId: message.connectionId,
-        }).catch(() => undefined);
-      }
-      if (message.type === "provider.closed" || message.type === "provider.connect_failed") {
-        loaded.providerConnectionTombstones.delete(message.connectionId);
-      }
+      this.handleProviderTombstone(loaded, message);
       return;
     }
     if (message.type === "provider.connected") {

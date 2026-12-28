@@ -689,6 +689,29 @@ function beginOrderedLoad(historyLane: Promise<void>): OrderedLoad {
   return { historyLane, liveReady, releaseLive };
 }
 
+function resolveProcessLaunch(
+  options: StartRuntimeOptions,
+  command: readonly string[],
+): ProviderLaunch {
+  // COMPAT(pluginProviderLaunch): added in v0.10.0, remove after 2027-03-29 once plugin host floor >= v0.10.0.
+  // Standalone callers and older hosts do not send a daemon-resolved launch.
+  const launch = options.launch ?? {
+    command: command[0],
+    args: command.slice(1),
+    env: process.env,
+  };
+  const effectiveEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(launch.env)) {
+    if (typeof value === "string") effectiveEnv[key] = value;
+  }
+  Object.assign(effectiveEnv, options.env);
+  return {
+    command: launch.command,
+    args: [...launch.args],
+    env: effectiveEnv,
+  };
+}
+
 class AcpRuntime {
   readonly connection: ClientSideConnection;
   agentCapabilities: AgentCapabilities = {};
@@ -779,23 +802,7 @@ class AcpRuntime {
     let onPartialWireRead: (() => void) | null = null;
     let onStreamLimit: ((error: ProviderStreamLimitError) => void) | null = null;
     if (options.options.command) {
-      // COMPAT(pluginProviderLaunch): added in v0.10.0, remove after 2027-03-29 once plugin host floor >= v0.10.0.
-      // Standalone callers and older hosts do not send a daemon-resolved launch.
-      const launch = options.launch ?? {
-        command: options.options.command[0],
-        args: options.options.command.slice(1),
-        env: process.env,
-      };
-      const effectiveEnv: Record<string, string> = {};
-      for (const [key, value] of Object.entries(launch.env)) {
-        if (typeof value === "string") effectiveEnv[key] = value;
-      }
-      Object.assign(effectiveEnv, options.env);
-      effectiveLaunch = {
-        command: launch.command,
-        args: [...launch.args],
-        env: effectiveEnv,
-      };
+      effectiveLaunch = resolveProcessLaunch(options, options.options.command);
       if (options.openProcess) {
         hosted = options.openProcess({
           ...effectiveLaunch,
@@ -811,10 +818,10 @@ class AcpRuntime {
         closeConnector = owned.close;
         whenConnectorClosed = owned.whenClosed;
       } else {
-        child = spawnProcess(launch.command, launch.args, {
+        child = spawnProcess(effectiveLaunch.command, effectiveLaunch.args, {
           wrap: options.wrap,
           cwd: options.cwd,
-          env: effectiveEnv,
+          env: effectiveLaunch.env,
           stdio: "pipe",
         });
         spawnFailure = new Promise<never>((_resolve, reject) => child!.once("error", reject));
