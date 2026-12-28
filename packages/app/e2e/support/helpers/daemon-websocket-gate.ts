@@ -5,6 +5,7 @@ import {
 } from "@getpaseo/protocol/binary-frames/terminal-wire";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
 import { createDroppableSockets } from "./droppable-sockets";
+import { stripServerInfoFeaturesFromText, type ServerFeature } from "./server-features";
 import { createWsFrameAssembler, sendWsFrames } from "./ws-frames";
 
 export interface DirectoryBootstrapCounts {
@@ -39,7 +40,16 @@ export interface ClientRequest {
   activeTurnBehavior?: unknown;
 }
 
+export interface ClientRequestRouteReply {
+  type: string;
+  payload: Record<string, unknown>;
+}
+
 export type ClientRequestRouteDecision = "answer" | "refuse" | "hold";
+
+export type ClientRequestRouteAction =
+  | ClientRequestRouteDecision
+  | { reply: ClientRequestRouteReply };
 
 interface ClientRequestReply {
   type: "session";
@@ -55,6 +65,8 @@ type InternalClientRequestRouteDecision =
   | { close: { code: number; reason: string } };
 
 export interface ClientRequestRouteHandle {
+  /** Number of requests currently buffered by this route. */
+  heldCount(): number;
   /** Releases held requests onto the server and returns their non-null request IDs. */
   release(): string[];
   /** Stops matching new requests on this route. */
@@ -167,22 +179,6 @@ function stripAssistantMessageId(
   const event = (envelope.message?.payload ?? envelope.payload)?.event;
   if (event?.type !== "timeline" || event.item?.type !== "assistant_message") return null;
   delete event.item.messageId;
-  return JSON.stringify(envelope);
-}
-
-function stripCanonicalSubmittedPrompts(
-  text: string | null,
-  enabled: boolean,
-  messageType: unknown,
-): string | null {
-  if (!enabled || messageType !== "status" || text === null) return null;
-  const envelope = JSON.parse(text) as {
-    message?: { payload?: { status?: unknown; features?: Record<string, unknown> } };
-    payload?: { status?: unknown; features?: Record<string, unknown> };
-  };
-  const payload = envelope.message?.payload ?? envelope.payload;
-  if (payload?.status !== "server_info" || !payload.features) return null;
-  delete payload.features.canonicalSubmittedPrompts;
   return JSON.stringify(envelope);
 }
 
@@ -436,13 +432,16 @@ function createKeyedWaiters() {
 }
 
 /** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
-export async function installDaemonWebSocketGate(page: Page, options: { port?: number } = {}) {
+export async function installDaemonWebSocketGate(
+  page: Page,
+  options: { port?: number; stripServerFeatures?: readonly ServerFeature[] } = {},
+) {
   const sockets = createDroppableSockets();
+  const strippedServerFeatures = new Set<ServerFeature>(options.stripServerFeatures ?? []);
   let reconnectWithFreshClient = false;
   let suppressAgentStream = false;
   let forceTimelineEpochReset = false;
   let stripAssistantMessageIds = false;
-  let stripCanonicalSubmittedPromptsFeature = false;
   let shellToolCommandOverride: string | null = null;
   let failingTimelineAgentId: string | null = null;
   let holdingTimelineAgentId: string | null = null;
@@ -819,11 +818,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     apply(stripAssistantMessageId(current, stripAssistantMessageIds, serverMessage?.type));
     apply(rewriteShellToolCommand(current, shellToolCommandOverride));
     apply(
-      stripCanonicalSubmittedPrompts(
-        current,
-        stripCanonicalSubmittedPromptsFeature,
-        serverMessage?.type,
-      ),
+      serverMessage?.type === "status"
+        ? stripServerInfoFeaturesFromText(current, strippedServerFeatures)
+        : null,
     );
     if (isTimelineResponse) {
       apply(failTimelineResponse(current, failingTimelineAgentId));
@@ -1307,7 +1304,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       stripAssistantMessageIds = stripped;
     },
     setCanonicalSubmittedPromptsStripped(stripped: boolean): void {
-      stripCanonicalSubmittedPromptsFeature = stripped;
+      if (stripped) {
+        strippedServerFeatures.add("canonicalSubmittedPrompts");
+      } else {
+        strippedServerFeatures.delete("canonicalSubmittedPrompts");
+      }
     },
     setShellToolCommandOverride(command: string | null): void {
       shellToolCommandOverride = command;
@@ -1373,10 +1374,21 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         .toBeGreaterThanOrEqual(count);
     },
     routeClientRequests(
-      decide: (request: ClientRequest) => ClientRequestRouteDecision | null,
+      decide: (request: ClientRequest) => ClientRequestRouteAction | null,
       error: string,
     ): ClientRequestRouteHandle {
-      return addClientRequestRoute(decide, error);
+      return addClientRequestRoute((request) => {
+        const decision = decide(request);
+        if (decision && typeof decision === "object" && "reply" in decision) {
+          return {
+            reply: {
+              type: "session",
+              message: decision.reply,
+            },
+          };
+        }
+        return decision;
+      }, error);
     },
     replyToNextClientRequest(
       matches: (request: ClientRequest) => boolean,

@@ -1,16 +1,15 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import PanelRight from "lucide-react-native/icons/panel-right";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { HeaderToggleButton, headerIconSlotStyle } from "@/components/headers/header-toggle-button";
 import { SidebarCloseButton } from "@/components/headers/sidebar-close-button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { Icon, lucideIcon } from "@/components/ui/icon";
 import {
-  extraMutedIconColorMapping,
   mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
+  useIconButtonChromeScope,
 } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor, WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
 import { useDesktopFocusMode } from "@/screens/workspace/use-desktop-focus-mode";
@@ -20,10 +19,10 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
 
-const ThemedPanelRight = withUnistyles(PanelRight);
+const ThemedSidebarRight = withUnistyles(lucideIcon("sidebar-right"));
 
 const EXPLORER_TOGGLE_KEYS: ShortcutKey[] = ["mod", "E"];
-const EXPLORER_OVERFLOW_ICON = <ThemedPanelRight size={16} uniProps={mutedIconColorMapping} />;
+const EXPLORER_OVERFLOW_ICON = <ThemedSidebarRight size={16} uniProps={mutedIconColorMapping} />;
 
 interface WorkspaceExplorerToggleProps {
   onPress: () => void;
@@ -42,7 +41,7 @@ function WorkspaceExplorerToggle({
   mobile,
   style,
 }: WorkspaceExplorerToggleProps) {
-  const glyphSize = useIconButtonChromeGlyphSize("large");
+  const isPill = useIconButtonChromeScope() === "pill";
   return (
     <HeaderToggleButton
       testID="workspace-explorer-toggle"
@@ -50,16 +49,13 @@ function WorkspaceExplorerToggle({
       tooltipLabel={tooltipLabel}
       tooltipKeys={EXPLORER_TOGGLE_KEYS}
       tooltipSide="left"
-      style={style}
+      style={isPill ? undefined : style}
       accessible
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={accessibilityState}
     >
-      <ThemedPanelRight
-        size={glyphSize}
-        uniProps={mobile ? mutedIconColorMapping : extraMutedIconColorMapping}
-      />
+      <Icon name="sidebar-right" bareTone={mobile ? undefined : "extraMuted"} />
     </HeaderToggleButton>
   );
 }

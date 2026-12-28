@@ -313,6 +313,30 @@ it("keeps measured row sizes while the list is not laid out", async () => {
   expect(rows.map((row) => list.rowSize(row.id))).toEqual([40, 40, 40]);
 });
 
+function renderEndAnchoredDrawDistanceList(
+  rows: Row[],
+  listRef: React.RefObject<LegendListRef | null>,
+  drawDistance: number,
+) {
+  act(() => {
+    root.render(
+      <LegendList
+        ref={listRef}
+        data={rows}
+        renderItem={renderRow}
+        keyExtractor={keyExtractor}
+        estimatedListSize={ESTIMATED_LIST_SIZE}
+        recycleItems={false}
+        getEstimatedItemSize={rowHeight}
+        drawDistance={drawDistance}
+        alignItemsAtEnd
+        initialScrollAtEnd
+        style={LIST_STYLE}
+      />,
+    );
+  });
+}
+
 it("expands the draw distance of a placed end-anchored list without moving its bottom row", async () => {
   const rows: Row[] = Array.from({ length: 99 }, (_, index) => ({
     id: `row-${index}`,
@@ -322,27 +346,7 @@ it("expands the draw distance of a placed end-anchored list without moving its b
   rows.push(lastRow);
   const listRef = React.createRef<LegendListRef>();
 
-  function render(drawDistance: number) {
-    act(() => {
-      root.render(
-        <LegendList
-          ref={listRef}
-          data={rows}
-          renderItem={renderRow}
-          keyExtractor={keyExtractor}
-          estimatedListSize={ESTIMATED_LIST_SIZE}
-          recycleItems={false}
-          getEstimatedItemSize={rowHeight}
-          drawDistance={drawDistance}
-          alignItemsAtEnd
-          initialScrollAtEnd
-          style={LIST_STYLE}
-        />,
-      );
-    });
-  }
-
-  render(50);
+  renderEndAnchoredDrawDistanceList(rows, listRef, 50);
   await wait(300);
   const initial = listRef.current?.getState();
   const lastRowTop = initial?.positionByKey(lastRow.id);
@@ -350,13 +354,49 @@ it("expands the draw distance of a placed end-anchored list without moving its b
   expect(initial?.sizes.size).toBeLessThan(8);
   expect(initial?.scroll).toBe(Number(lastRowTop) + lastRow.height - VIEWPORT_HEIGHT);
 
-  render(1000);
+  renderEndAnchoredDrawDistanceList(rows, listRef, 1000);
   await wait(150);
 
   const expanded = listRef.current?.getState();
   expect(expanded?.sizes.size).toBeGreaterThan(20);
   expect(expanded?.scroll).toBe(initial?.scroll);
   expect(expanded?.positionByKey(lastRow.id)).toBe(lastRowTop);
+});
+
+it("prunes off-screen containers when drawDistance shrinks without moving visible rows or scroll offset", async () => {
+  const rows: Row[] = Array.from({ length: 40 }, (_, index) => ({
+    id: `row-${index}`,
+    height: 100,
+  }));
+  const lastRow = rows[rows.length - 1]!;
+  const listRef = React.createRef<LegendListRef>();
+
+  const countMountedRows = () => host.querySelectorAll('[data-testid^="row-"]').length;
+
+  renderEndAnchoredDrawDistanceList(rows, listRef, 100);
+  await expect.poll(() => listRef.current?.getState().sizes.get(lastRow.id)).toBe(lastRow.height);
+  const initialMounted = countMountedRows();
+  const initialScroll = listRef.current?.getState().scroll;
+  const lastRowTop = listRef.current?.getState().positionByKey(lastRow.id);
+
+  renderEndAnchoredDrawDistanceList(rows, listRef, 1500);
+  await expect.poll(countMountedRows).toBeGreaterThan(initialMounted + 10);
+  const expandedMounted = countMountedRows();
+  expect(listRef.current?.getState().scroll).toBe(initialScroll);
+
+  // Shrinking drawDistance prunes off-screen containers while leaving visible rows & scroll intact.
+  renderEndAnchoredDrawDistanceList(rows, listRef, 100);
+  await expect.poll(countMountedRows).toBeLessThan(expandedMounted - 8);
+  expect(countMountedRows()).toBeLessThanOrEqual(initialMounted + 2);
+  expect(host.querySelector(`[data-testid="row-${lastRow.id}"]`)).not.toBeNull();
+  expect(listRef.current?.getState().scroll).toBe(initialScroll);
+  expect(listRef.current?.getState().positionByKey(lastRow.id)).toBe(lastRowTop);
+
+  // Re-expanding restores off-screen reserve cleanly with zero scroll jump.
+  renderEndAnchoredDrawDistanceList(rows, listRef, 500);
+  await expect.poll(countMountedRows).toBeGreaterThan(initialMounted + 2);
+  expect(listRef.current?.getState().scroll).toBe(initialScroll);
+  expect(listRef.current?.getState().positionByKey(lastRow.id)).toBe(lastRowTop);
 });
 
 it.each([2, 4])("reveals an end-anchored list with a footer %sx the viewport", async (scale) => {

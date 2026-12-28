@@ -133,6 +133,18 @@ import {
   type OwnedSubscription,
 } from "./connection/index.js";
 import { subscribeTimeline } from "./timeline-subscription/index.js";
+import {
+  fetchAllAgentTimeline,
+  iterateAgentTimelinePages,
+  type PaseoAgentTimelineFetchAllOptions,
+  type PaseoAgentTimelineFetchAllResult,
+  type PaseoAgentTimelinePagesOptions,
+} from "./timeline-paging/index.js";
+export type {
+  PaseoAgentTimelineFetchAllOptions,
+  PaseoAgentTimelineFetchAllResult,
+  PaseoAgentTimelinePagesOptions,
+};
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";
 import type { DaemonClientConfig } from "./daemon-client.js";
 export type { FrameCodec } from "@getpaseo/protocol/frame-transport";
@@ -210,8 +222,11 @@ export {
   type DeviceKeyStore,
   type DictationStreamErrorOptions,
   type PerDaemonDeviceKeys,
+  type SetRelayConfigInput,
+  type SetRelayConfigResult,
   type StartDictationStreamOptions,
 } from "./daemon-client.js";
+export type { DaemonRelayStatus } from "@getpaseo/protocol/messages";
 export type {
   AccessAccountAvatarGetResponse,
   AccessAccountAvatarSetResponse,
@@ -244,6 +259,7 @@ export {
   ARCHIVE_HEAD_LIMIT,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
 } from "@getpaseo/protocol/sync/resources";
 export type {
   SyncCollectionDescriptor,
@@ -297,6 +313,7 @@ export type {
 import type { PluginTimelineItem } from "@getpaseo/protocol/agent-types";
 import type {
   AgentBackgroundWorkItem,
+  AgentProviderSwitchTarget,
   AgentQueueItem,
   AgentQueueListResult,
   AgentQueuePromoteResult,
@@ -307,6 +324,7 @@ import type {
   AgentForkContextPayload,
   FetchAgentTimelineCursor,
   FetchAgentTimelineDirection,
+  FetchAgentTimelineOptions,
   FetchAgentTimelinePayload,
   FetchAgentTimelineProjection,
   SendMessageOptions,
@@ -578,16 +596,23 @@ export interface PaseoAgentRefetchResult {
 export interface PaseoAgentTimelineRefetchOptions {
   direction?: FetchAgentTimelineDirection;
   cursor?: FetchAgentTimelineCursor;
+  /**
+   * Maximum projected entries to return, capped at the host's page budget (200 rows / 512 KiB).
+   * Omitted or `0` returns one default bounded page.
+   */
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   /**
-   * Extends a `tail` or `before` page back to the start of the oldest turn it touches, so
-   * `{ direction: "tail", limit: 1, wholeTurns: true }` returns the latest turn.
+   * Extends `tail` and `before` pages back toward the start of the oldest turn reached while
+   * staying within the host's page budget. A large turn can span multiple pages; while `hasOlder`
+   * is true, follow `startCursor` with `before` requests or use `pages()`.
    */
   wholeTurns?: boolean;
   requestId?: string;
   /** How long to wait for the host to answer. */
   timeoutMs?: number;
+  /** Cancels the request if aborted before the host answers. */
+  signal?: AbortSignal;
 }
 
 export interface PaseoAgentTimelineSearchOptions extends PaseoRequestOptions {
@@ -623,7 +648,24 @@ export interface PaseoAgentTimelinePromptsResult {
   readonly prompts: readonly PaseoAgentTimelinePrompt[];
 }
 
-export type PaseoAgentSendOptions = SendMessageOptions;
+/** The provider and settings a chat moves to. Settings you leave out use the provider default. */
+export interface PaseoAgentProviderSwitchTarget {
+  provider: PaseoAgentProvider;
+  /** Model ID. `null` or omitted uses the provider default. */
+  model?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+  /** Provider options for the new session. */
+  options?: Record<string, unknown>;
+}
+
+export interface PaseoAgentSendOptions extends Omit<SendMessageOptions, "providerSwitch"> {
+  /**
+   * Switches the chat to this provider when the message leaves the queue, then runs the message
+   * there. Requires `activeTurnBehavior: "queue"`. Set the mode with `modeId`, not `sessionMode`.
+   */
+  providerSwitch?: PaseoAgentProviderSwitchTarget;
+}
 
 export interface PaseoAgentRunOptions extends PaseoAgentSendOptions {
   timeoutMs?: number;
@@ -694,27 +736,18 @@ export interface PaseoAgentForkContextResult {
   readonly boundaryCursor: FetchAgentTimelineCursor | null;
 }
 
-export interface PaseoAgentSwitchProviderOptions extends PaseoRequestOptions {
-  provider: PaseoAgentProvider;
-  /** Model ID. `null` or omitted uses the provider default. */
-  model?: string | null;
-  modeId?: string | null;
-  thinkingOptionId?: string | null;
-  /** Provider options for the new session. */
-  options?: Record<string, unknown>;
-  /** The prompt the new provider receives. */
-  text: string;
-  messageId?: string;
-  images?: PaseoAgentSendOptions["images"];
-  attachments?: PaseoAgentSendOptions["attachments"];
-  /** Switch after the running turn ends instead of right away. */
-  activeTurnBehavior?: "queue";
+export interface PaseoAgentSwitchProviderOptions
+  extends PaseoAgentProviderSwitchTarget, PaseoRequestOptions {
+  /**
+   * What to do with a running turn. `"reject"` (the default) refuses the switch; `"interrupt"`
+   * stops the turn once the new provider is known to be available. A turn waiting for a
+   * permission answer always refuses the switch.
+   */
+  activeTurnBehavior?: "reject" | "interrupt";
 }
 
 export interface PaseoAgentSwitchProviderResult {
-  /** `"queued"` means the switch has not happened yet. */
-  readonly deliveryStatus: "switched" | "queued";
-  readonly agent?: PaseoAgent;
+  readonly agent: PaseoAgent;
 }
 
 export interface PaseoAgentCommandsOptions {
@@ -760,6 +793,21 @@ export interface PaseoAgentTimelineHandle {
    * that value.
    */
   refetch(options?: PaseoAgentTimelineRefetchOptions): Promise<FetchAgentTimelinePayload>;
+  /**
+   * Walks bounded timeline pages one RPC at a time (`tail` -> `before`, or `after` when starting
+   * forward from a cursor). Validates monotonic cursors, honors `signal`, rejects if history resets
+   * or changes epoch mid-walk, and never issues `limit: 0`.
+   */
+  pages(options?: PaseoAgentTimelinePagesOptions): AsyncIterable<FetchAgentTimelinePayload>;
+  /**
+   * Fetches timeline history into memory in chronological order by walking bounded `pages()` RPCs.
+   * Never issues an unbounded `limit: 0` request.
+   *
+   * Avoid on long chats: buffering an entire history uses memory proportional to chat length and
+   * issues many round trips. Prefer `refetch()` for a single recent window or `pages()` to stream
+   * and stop early. Pass `maxEntries` and `signal` when you must bound work.
+   */
+  fetchAll(options?: PaseoAgentTimelineFetchAllOptions): Promise<PaseoAgentTimelineFetchAllResult>;
   /**
    * Delivers live events only. After reconnect, subscription_restored precedes
    * subsequent updates. History may have been missed; use refetch() to request
@@ -920,8 +968,9 @@ export interface PaseoAgentHandle {
   /** Packages the agent's history as an attachment for a new agent. */
   buildForkContext(options?: PaseoAgentForkContextOptions): Promise<PaseoAgentForkContextResult>;
   /**
-   * Moves the chat to another provider and sends it `text`. Throws `AgentProviderSwitchError`
-   * when the host rejects the switch.
+   * Moves the chat to another provider without sending a prompt. The next prompt you send runs
+   * there and carries the earlier conversation. Throws `AgentProviderSwitchError` when the host
+   * rejects the switch.
    */
   switchProvider(options: PaseoAgentSwitchProviderOptions): Promise<PaseoAgentSwitchProviderResult>;
   respondToPermission(options: PaseoAgentRespondToPermissionOptions): Promise<void>;
@@ -1148,6 +1197,23 @@ export interface PaseoClient extends PaseoApi {
   close(): Promise<void>;
   ensureConnected(): void;
   getConnectionState(): ConnectionState;
+}
+
+function toProviderSwitchTarget({
+  options,
+  ...target
+}: PaseoAgentProviderSwitchTarget): AgentProviderSwitchTarget {
+  return { ...target, ...(options !== undefined ? { providerOptions: options } : {}) };
+}
+
+function toSendMessageOptions({
+  providerSwitch,
+  ...options
+}: PaseoAgentSendOptions = {}): SendMessageOptions {
+  return {
+    ...options,
+    ...(providerSwitch ? { providerSwitch: toProviderSwitchTarget(providerSwitch) } : {}),
+  };
 }
 
 export function createPaseoClient(config: PaseoClientConfig): PaseoClient {
@@ -1728,6 +1794,14 @@ function createAgentHandleFactory(
       }
     };
 
+    const fetchTimelinePageWithSnapshot = async (options: FetchAgentTimelineOptions = {}) => {
+      const result = await daemonClient.fetchAgentTimeline(id, options);
+      if (result.agent) {
+        current = result.agent;
+      }
+      return result;
+    };
+
     let serverId = daemonClient.getLastServerInfoMessage()?.serverId;
     const handle: PaseoAgentHandle = {
       id,
@@ -1738,16 +1812,13 @@ function createAgentHandleFactory(
       },
       timeline: {
         append: (item) => daemonClient.appendAgentTimelineItem(id, item),
-        refetch: async ({ requestId, timeoutMs, ...options } = {}) => {
-          const result = await daemonClient.fetchAgentTimeline(id, {
+        refetch: ({ requestId, timeoutMs, ...options } = {}) =>
+          fetchTimelinePageWithSnapshot({
             ...options,
             ...toRequestOptions({ requestId, timeoutMs }),
-          });
-          if (result.agent) {
-            current = result.agent;
-          }
-          return result;
-        },
+          }),
+        pages: (options) => iterateAgentTimelinePages(fetchTimelinePageWithSnapshot, options),
+        fetchAll: (options) => fetchAllAgentTimeline(fetchTimelinePageWithSnapshot, options),
         subscribe: (handler) =>
           subscribeAgentTimeline(id, (message) => {
             switch (message.type) {
@@ -1955,7 +2026,7 @@ function createAgentHandleFactory(
         return result;
       },
       send: async (text, options) => {
-        await daemonClient.sendAgentMessage(id, text, options);
+        await daemonClient.sendAgentMessage(id, text, toSendMessageOptions(options));
       },
       setOptions: async (patch) => {
         await daemonClient.setAgentOptions(id, patch);
@@ -2030,15 +2101,15 @@ function createAgentHandleFactory(
           boundaryCursor: result.boundaryCursor ?? null,
         };
       },
-      switchProvider: async ({ options: providerOptions, requestId, timeoutMs, ...input }) => {
+      switchProvider: async ({ activeTurnBehavior, requestId, timeoutMs, ...target }) => {
         try {
-          const result = await daemonClient.switchAgentProvider(
+          const switched = await daemonClient.switchAgentProvider(
             id,
-            { ...input, providerOptions },
+            { ...toProviderSwitchTarget(target), activeTurnBehavior },
             toRequestOptions({ requestId, timeoutMs }),
           );
-          if (result.agent) current = result.agent;
-          return { ...result, deliveryStatus: result.deliveryStatus ?? "switched" };
+          current = switched.agent;
+          return switched;
         } catch (error) {
           if (error instanceof AgentProviderSwitchError && error.agent) current = error.agent;
           throw error;
@@ -2046,7 +2117,7 @@ function createAgentHandleFactory(
       },
       run: async (text, options) => {
         const { timeoutMs, ...sendOptions } = options ?? {};
-        await daemonClient.sendAgentMessage(id, text, sendOptions);
+        await daemonClient.sendAgentMessage(id, text, toSendMessageOptions(sendOptions));
         const result = await daemonClient.waitForFinish(
           id,
           timeoutMs ?? DEFAULT_WAIT_FOR_FINISH_MS,

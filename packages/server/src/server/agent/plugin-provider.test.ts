@@ -49,6 +49,7 @@ import {
   isStaleProviderSessionError,
   StaleProviderSessionError,
 } from "./stale-provider-session-error.js";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 
 test("long concurrent plugin and child streams retain text-sized history through archive and release it on delete", () => {
   const fixture = fileURLToPath(new URL("./test-utils/plugin-stream-memory.ts", import.meta.url));
@@ -693,7 +694,7 @@ async function withRewindAgent(
     { workspaceId: undefined },
   );
   const messages = async () =>
-    (await manager.getTimeline(agent.id)).flatMap((item) =>
+    (await readAllAgentTimelineItems(manager, agent.id)).flatMap((item) =>
       item.type === "user_message" || item.type === "assistant_message" ? [item.text] : [],
     );
   try {
@@ -3572,7 +3573,7 @@ describe("plugin provider launch and status", () => {
     }
   });
 
-  test("exposes the session launch for usage discovery", async () => {
+  test("exposes the session launch for usage discovery without per-agent identity vars", async () => {
     const harness = createProviderHarness();
     const registry = new PluginAgentClientRegistry(createTestLogger());
     registry.replace([{ ...harness.registration, command: [process.execPath, "acp"] }]);
@@ -3580,15 +3581,40 @@ describe("plugin provider launch and status", () => {
       const client = registry.clients()[harness.registration.id]!;
       const session = await client.createSession(
         { provider: harness.registration.id, cwd: "/workspace" },
-        { env: { HOME: "/session-home" } },
+        {
+          env: {
+            HOME: "/session-home",
+            PASEO_AGENT_ID: "agent-1",
+            PASEO_AGENT_CWD: "/workspace",
+            PASEO_WORKSPACE_ID: "ws-1",
+          },
+        },
       );
-      expect(session.usageSession?.()).toMatchObject({
+      const opened = harness.inputs.find((value) => value.type === "session.open");
+      expect(opened).toMatchObject({
+        config: {
+          env: {
+            HOME: "/session-home",
+            PASEO_AGENT_ID: "agent-1",
+            PASEO_AGENT_CWD: "/workspace",
+            PASEO_WORKSPACE_ID: "ws-1",
+          },
+        },
+      });
+      const usageSession = session.usageSession?.();
+      expect(usageSession).toMatchObject({
         provider: harness.registration.id,
         model: "plugin-model",
         env: { HOME: "/session-home" },
         launch: { command: process.execPath, args: ["acp"], env: { HOME: "/session-home" } },
         sessionKey: expect.any(String),
       });
+      expect(usageSession?.env).not.toHaveProperty("PASEO_AGENT_ID");
+      expect(usageSession?.env).not.toHaveProperty("PASEO_AGENT_CWD");
+      expect(usageSession?.env).not.toHaveProperty("PASEO_WORKSPACE_ID");
+      expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_AGENT_ID");
+      expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_AGENT_CWD");
+      expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_WORKSPACE_ID");
       await session.close();
       expect(session.usageSession?.()).toBeNull();
     } finally {
@@ -4986,7 +5012,7 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
       expect(JSON.stringify(promptInput)).not.toContain("uploadedImage");
     }
 
-    const timeline = await manager.getTimeline(agent.id);
+    const timeline = await readAllAgentTimelineItems(manager, agent.id);
     const firstUser = timeline.find(
       (item) => item.type === "user_message" && item.clientMessageId === "client-img-1",
     );

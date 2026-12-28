@@ -2959,6 +2959,81 @@ const x = 1;
     expect(invalidatedCwds).toEqual([repoDir]);
   });
 
+  it.each(["merge", "rebase"])(
+    "preserves a staged resolution when pulling during an existing %s",
+    async (operation) => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+      const file = join(repoDir, "file.txt");
+      checkoutNewBranch(repoDir, "topic");
+      writeFileSync(file, "topic\n");
+      git("commit", "-am", "topic");
+      git("checkout", "main");
+      writeFileSync(file, "main\n");
+      git("commit", "-am", "main");
+      expect(() => git(operation, "topic")).toThrow();
+      writeFileSync(file, "manual resolution\n");
+      git("add", "file.txt");
+      const marker = operation === "merge" ? "MERGE_HEAD" : "REBASE_HEAD";
+      const stoppedAt = git("rev-parse", "--verify", marker);
+
+      await expect(pullCurrentBranch(repoDir)).rejects.toThrow(
+        `Finish or abort the current ${operation} before pulling.`,
+      );
+
+      expect(readTextFile(file)).toBe("manual resolution\n");
+      expect(git("show", ":file.txt")).toBe("manual resolution");
+      expect(git("rev-parse", "--verify", marker)).toBe(stoppedAt);
+    },
+  );
+
+  it("names a paused git am session when refusing pull", async () => {
+    setupRemoteTrackingMain(repoDir, tempDir);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" });
+    const file = join(repoDir, "file.txt");
+    checkoutNewBranch(repoDir, "topic");
+    writeFileSync(file, "topic\n");
+    git("commit", "-am", "topic");
+    const patch = join(tempDir, "topic.patch");
+    writeFileSync(patch, git("format-patch", "-1", "--stdout"));
+    git("checkout", "main");
+    writeFileSync(file, "main\n");
+    git("commit", "-am", "main");
+    expect(() => git("am", patch)).toThrow();
+
+    await expect(pullCurrentBranch(repoDir)).rejects.toThrow("Finish or abort the current git am");
+    expect(existsSync(join(repoDir, ".git", "rebase-apply", "applying"))).toBe(true);
+  });
+
+  it("restores the branch when pull conflicts replaying a merge", async () => {
+    const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    addGitConfig(repoDir, { "pull.rebase": "merges" });
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    const file = join(repoDir, "file.txt");
+    checkoutNewBranch(repoDir, "topic");
+    writeFileSync(file, "topic\n");
+    git("commit", "-am", "topic");
+    git("checkout", "main");
+    writeFileSync(file, "main\n");
+    git("commit", "-am", "main");
+    expect(() => git("merge", "topic")).toThrow();
+    writeFileSync(file, "resolved\n");
+    git("commit", "-am", "resolve merge");
+    const original = git("rev-parse", "HEAD");
+    commitUpstream({ remoteDir, files: { "other.txt": "new\n" }, message: "upstream" });
+
+    await expect(pullCurrentBranch(repoDir)).rejects.toThrow();
+
+    expect(git("branch", "--show-current")).toBe("main");
+    expect(git("rev-parse", "HEAD")).toBe(original);
+    expect(git("status", "--porcelain")).toBe("");
+    expect(existsSync(join(repoDir, ".git", "rebase-merge"))).toBe(false);
+    expect(existsSync(join(repoDir, ".git", "MERGE_HEAD"))).toBe(false);
+  });
+
   it("aborts pull on merge conflicts and leaves no merge in progress", async () => {
     const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
 
@@ -4870,6 +4945,35 @@ const x = 1;
 });
 
 describe("discardChanges", () => {
+  it("keeps a replacement directory when discarding a staged file deletion", async () => {
+    const { repoDir } = initRepo();
+    execFileSync("git", ["rm", "file.txt"], { cwd: repoDir });
+    mkdirSync(join(repoDir, "file.txt"));
+    const notes = join(repoDir, "file.txt", "notes.txt");
+    writeFileSync(notes, "unsaved work\n");
+
+    await expect(discardChanges(repoDir, ["file.txt"])).rejects.toThrow(/file.txt/);
+
+    expect(readTextFile(notes)).toBe("unsaved work\n");
+    expect(
+      execFileSync("git", ["diff", "--cached", "--name-status"], { cwd: repoDir }).toString(),
+    ).toBe("D\tfile.txt\n");
+  });
+
+  it("keeps an untracked file blocking restoration of a deleted child", async () => {
+    const { repoDir } = initRepo();
+    const parent = join(repoDir, "src");
+    mkdirSync(parent);
+    writeFileSync(join(parent, "old.txt"), "original\n");
+    await commitAll(repoDir, "add nested file");
+    removeTempDirSync(parent);
+    writeFileSync(parent, "unsaved work\n");
+
+    await expect(discardChanges(repoDir, ["src/old.txt"])).rejects.toThrow(/src/);
+
+    expect(readTextFile(parent)).toBe("unsaved work\n");
+  });
+
   it("discards staged and unstaged modifications, deletions, and untracked files", async () => {
     const { repoDir } = initRepo();
     writeFileSync(join(repoDir, "file.txt"), "changed\n");

@@ -9,7 +9,7 @@ import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { providersSnapshotQuery, providersSnapshotQueryKey } from "@/data/providers-snapshot";
-import { replicaQueryOptions } from "@/data/query";
+import { withFreshness } from "@/data/query";
 import { createProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import { draftAgentCommandsQueryKey } from "@/agent-commands/cache";
 import {
@@ -603,8 +603,12 @@ describe("server data push router", () => {
     const queryClient = new QueryClient();
     const fake = createFakeClient();
     const serverId = "server-1";
-    const pairingOfferKey = daemonPairingOfferQueryKey(serverId);
-    queryClient.setQueryData(pairingOfferKey, { relayEnabled: true, url: "https://pairing" });
+    const connectivityKeys = [
+      ["daemon-pairing-offer", serverId],
+      ["host-status", serverId],
+      ["invite-endpoints-status", serverId],
+    ];
+    for (const key of connectivityKeys) queryClient.setQueryData(key, {});
     const snapshotKey = providersSnapshotQueryKey(serverId);
     queryClient.setQueryData(snapshotKey, { entries: [], generatedAt: "seed", requestId: "seed" });
     const unsubscribeSnapshot = new QueryObserver(queryClient, {
@@ -628,7 +632,9 @@ describe("server data push router", () => {
         requestId: "providers_snapshot_update",
       });
     expect(queryClient.getQueryData(daemonConfigQueryKey(serverId))).toEqual(daemonConfig);
-    expect(queryClient.getQueryState(pairingOfferKey)?.isInvalidated).toBe(true);
+    for (const key of connectivityKeys) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, key[0]).toBe(true);
+    }
 
     unmount();
     fake.emit(providerUpdate("2026-01-01T00:00:01.000Z"));
@@ -1129,9 +1135,12 @@ describe("applyProvidersSnapshotUpdate by observation", () => {
     const observe = () =>
       new QueryObserver(
         queryClient,
-        replicaQueryOptions(
-          providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
-        ),
+        withFreshness({
+          ...providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
+          dataShape: "value",
+          staleTimeMs: "untilInvalidated",
+          gcTime: Infinity,
+        }),
       );
     const announce = () =>
       applyProvidersSnapshotUpdate({

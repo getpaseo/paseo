@@ -8,7 +8,7 @@ function Tab({ active, children }: { active: boolean; children: React.ReactNode 
   return (
     <span
       className={`flex h-[32px] shrink-0 items-center gap-[5px] rounded-[6px] px-[8px] text-[14px] whitespace-nowrap tabular-nums ${
-        active ? "bg-mock-sidebar-selected text-mock-fg" : "text-mock-fg-muted"
+        active ? "bg-mock-fg/10 text-mock-fg" : "text-mock-fg-muted"
       }`}
     >
       {children}
@@ -24,7 +24,7 @@ export function MobileExplorerTabs({ active }: { active: "changes" | "plugin" })
   const { t } = useTranslation();
   const onPlugin = active === "plugin";
   return (
-    <div className="flex shrink-0 items-center h-[50px] gap-[20px] bg-mock-sidebar pl-[6px] pt-[6px] pr-[16px]">
+    <div className="flex shrink-0 items-center h-[50px] gap-[20px] bg-mock-surface0 pl-[6px] pt-[6px] pr-[16px]">
       <div
         className={`flex min-w-0 flex-1 items-center gap-[4px] overflow-hidden ${
           onPlugin ? "justify-end" : ""
@@ -50,7 +50,7 @@ export function MobileExplorerTabs({ active }: { active: "changes" | "plugin" })
         ) : null}
       </div>
       <Plus size={20} className="shrink-0 text-mock-fg-muted" />
-      <X size={18} className="shrink-0 text-mock-fg-muted" strokeWidth={1.9} />
+      <X size={22} className="shrink-0 text-mock-fg" strokeWidth={1.8} />
     </div>
   );
 }

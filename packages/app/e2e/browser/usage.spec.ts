@@ -1,6 +1,4 @@
-import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import type { Page } from "@playwright/test";
 import type { UsageReport, UsageReportEntry } from "@getpaseo/protocol/messages";
 import { expect, test } from "../support/fixtures";
@@ -95,31 +93,6 @@ import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 const WIDE = { width: 1440, height: 900 };
 const COMPACT = { width: 390, height: 844 };
 const ICON = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="currentColor"/></svg>';
-
-const emptyHome = path.join(tmpdir(), `paseo-usage-empty-${randomUUID()}`);
-test.use({
-  e2eDaemonEnvironment: {
-    HOME: emptyHome,
-    USERPROFILE: emptyHome,
-    CODEX_HOME: emptyHome,
-    CLAUDE_CONFIG_DIR: emptyHome,
-    XDG_DATA_HOME: emptyHome,
-    PI_CODING_AGENT_DIR: emptyHome,
-    COPILOT_TOKEN: "",
-    GITHUB_TOKEN: "",
-    GITHUB_PAT: "",
-    CURSOR_ACCESS_TOKEN: "",
-    CURSOR_TOKEN: "",
-    GROK_API_KEY: "",
-    GROK_TOKEN: "",
-    KIMI_TOKEN: "",
-    KIMI_API_KEY: "",
-    KIMI_CODE_HOME: emptyHome,
-    MINIMAX_API_KEY: "",
-    ZAI_API_KEY: "",
-    GLM_API_KEY: "",
-  },
-});
 
 function forcedRefreshes(usage: UsageReportsFixture): UsageListRequest[] {
   return usage.listRequests().filter((request) => request.forceRefresh);
@@ -462,6 +435,14 @@ test.describe("usage modal and settings", () => {
       .getByRole("button", { name: "Reorder alpha plan", exact: true });
     await alphaHandle.focus();
     await expect(alphaHandle).toBeFocused();
+    // Escape cancels a lifted keyboard reorder without closing the Usage dialog.
+    await page.keyboard.press("Space");
+    await expect(alphaHandle).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Escape");
+    await expect(alphaHandle).not.toHaveAttribute("aria-pressed", "true");
+    await expect(usageModal(page)).toBeVisible();
+    await expectUsageCardOrder(page, ["alpha:a", "beta:home", "beta:work"]);
     await alphaHandle.blur();
 
     // Turning a source off in the dedicated Sources list removes its card and sidebar summary.
@@ -959,14 +940,18 @@ test.describe("login usage, clocks, and backoff", () => {
       await gotoAppShell(page);
       await openUsageFromItem(page);
       await expect(
-        page.getByText("Claude: Login expired 1h ago. Run claude to refresh it.", { exact: true }),
+        page.getByText("Claude: Sign-in expired 1h ago. Run claude to refresh it.", {
+          exact: true,
+        }),
       ).toBeVisible();
       await expect(page.getByText("Unavailable", { exact: true })).toBeVisible();
 
       await fixture.setReport(loginWindows);
       await refreshLoginUsage(page);
       await expect(
-        page.getByText("Claude: Login expired 1h ago. Run claude to refresh it.", { exact: true }),
+        page.getByText("Claude: Sign-in expired 1h ago. Run claude to refresh it.", {
+          exact: true,
+        }),
       ).toHaveCount(0);
       await expectPinnedUsage(page, ["31% 5h", "54% wk"]);
 
@@ -1075,9 +1060,9 @@ test.describe("login usage, clocks, and backoff", () => {
       await openUsageFromItem(page);
       await expectLoginErrors(page, [
         "Codex: Usage API returned 500. Try again.",
-        "OpenCode: Login rejected (HTTP 401). Run opencode to refresh it.",
+        "OpenCode: Sign-in rejected (HTTP 401). Run opencode to refresh it.",
         "Pi: No active plan",
-        "OMP: Login rejected (HTTP 403). Run omp to refresh it.",
+        "OMP: Sign-in rejected (HTTP 403). Run omp to refresh it.",
       ]);
       await fixture.setReport([
         {
@@ -1229,6 +1214,48 @@ test.describe("login usage, clocks, and backoff", () => {
       await expect(card.getByTestId("provider-usage-balance-credits-reset")).toHaveText(
         /^resets in (28|29)m\s·\s/,
       );
+    } finally {
+      await login.cleanup();
+    }
+  });
+
+  test("keeps cached usage reports visible across disconnect with Refresh disabled until reconnect", async ({
+    page,
+  }) => {
+    await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
+    const reading = new Date();
+    const login = await installLoginUsage(usageReading(reading, 40));
+    try {
+      const transport = await installDaemonWebSocketGate(page);
+      await page.setViewportSize(WIDE);
+      await gotoAppShell(page);
+      await openUsageFromItem(page);
+      const modal = usageModal(page);
+      const refreshAll = page.getByRole("button", { name: "Refresh all", exact: true });
+      const cardRefresh = modal.getByRole("button", { name: "Refresh Claude", exact: true });
+
+      await test.step("shows loaded usage reports with Refresh enabled while online", async () => {
+        await expect(modal.getByText("40% used", { exact: true })).toBeVisible();
+        await expect(refreshAll).toBeEnabled({ timeout: 30_000 });
+        await expect(cardRefresh).toBeEnabled();
+      });
+
+      await test.step("keeps cached reports visible and disables Refresh while disconnected", async () => {
+        transport.drop();
+        await expect(refreshAll).toBeDisabled({ timeout: 15_000 });
+        await expect(cardRefresh).toBeDisabled();
+        await expect(modal.getByText("40% used", { exact: true })).toBeVisible();
+        await expect(modal.getByText(/Connect to /)).toHaveCount(0);
+      });
+
+      await test.step("re-enables Refresh after reconnect and refreshes cleanly", async () => {
+        await login.setReport(usageReading(reading, 55));
+        transport.restore();
+        await expect(refreshAll).toBeEnabled({ timeout: 30_000 });
+        await expect(cardRefresh).toBeEnabled();
+        await refreshAllUsage(page);
+        await expect(modal.getByText("55% used", { exact: true })).toBeVisible();
+      });
     } finally {
       await login.cleanup();
     }
@@ -1471,6 +1498,11 @@ test.describe("sidebar usage item and polling", () => {
     await page.setViewportSize(COMPACT);
     await expect(usageItem(page)).toHaveCount(0);
     const requestsBeforeHiding = usage.listRequests();
+    // Advance past the compact drawer's 50ms requestIdleCallback warmup before jumping 5 minutes.
+    // When the fold completes in <50ms, Playwright's fastForward clamps both the 50ms idle callback
+    // and TanStack Query's 5-minute gcTime to the same tick and runs gcTime first (lower timer ID),
+    // evicting cached reports right before the offscreen UsageSidebarItem mounts.
+    await fastForwardUsageClock(page, usage, 50);
     await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeHiding);
 

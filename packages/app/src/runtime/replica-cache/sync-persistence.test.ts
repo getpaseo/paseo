@@ -3,6 +3,7 @@ import {
   AgentQueueCollection,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
 } from "@getpaseo/protocol/sync/resources";
 import { IDBKeyRange as FakeIDBKeyRange, indexedDB as fakeIndexedDb } from "fake-indexeddb";
 import { afterEach, describe, expect, it } from "vitest";
@@ -466,5 +467,49 @@ describe("ReplicaCache sync persistence", () => {
     expect(await cache.readSyncRow("srv-1", bobQueue)).toEqual(
       makeQueueEntry(["b1"], { accountId: "acc_bob" }),
     );
+  });
+
+  it("persists heartbeat.live ScheduleSummary rows and overwrites cleanly with empty items", async () => {
+    const store = sqliteStore();
+    const cache = createCache(store);
+    const key = formatSyncPartitionKey(LiveHeartbeatCollection, {});
+    const heartbeat = {
+      id: "hb-1",
+      name: "Daily probe",
+      prompt: "Check upstream",
+      cadence: { type: "cron" as const, expression: "0 8 * * *" },
+      target: { type: "agent" as const, agentId: "11111111-1111-4111-8111-111111111111" },
+      status: "active" as const,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      nextRunAt: "2026-12-09T08:00:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+    };
+
+    const entry: CachedSyncEntry = {
+      accountId: "acc_owner",
+      cursor: { epoch: "epoch-hb", afterSeq: 1 },
+      hasOlder: false,
+      state: { items: [{ seq: 1, value: heartbeat }], meta: null },
+    };
+    cache.commitSyncRow("srv-1", key, entry);
+    await cache.flush();
+
+    expect(await createCache(store).readSyncRow("srv-1", key)).toEqual(entry);
+
+    // Overwriting with an empty live set must persist `items: []` (not keep stale heartbeats).
+    const empty: CachedSyncEntry = {
+      accountId: "acc_owner",
+      cursor: { epoch: "epoch-hb", afterSeq: 2 },
+      hasOlder: false,
+      state: { items: [], meta: null },
+    };
+    cache.commitSyncRow("srv-1", key, empty);
+    await cache.flush();
+
+    expect(await createCache(store).readSyncRow("srv-1", key)).toEqual(empty);
   });
 });

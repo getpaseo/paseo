@@ -1,11 +1,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 
 import type { AgentTimelineFetchResult, AgentTimelineRow } from "./agent-timeline-store-types.js";
-import {
-  projectTimelineRows,
-  selectTimelineWindowByProjectedLimit,
-  type TimelineLimitDirection,
-} from "./timeline-projection.js";
+import { projectTimelineRows, type TimelineLimitDirection } from "./timeline-projection.js";
 import { TIMELINE_CONTRACT_BACKENDS, type InspectableTimelineBackend } from "./timeline/testing.js";
 
 describe("projectTimelineRows", () => {
@@ -305,281 +301,6 @@ describe("projectTimelineRows", () => {
   });
 });
 
-describe("selectTimelineWindowByProjectedLimit", () => {
-  test("tail limit selects canonical rows for the latest projected entries", () => {
-    const rows: AgentTimelineRow[] = [
-      {
-        seq: 1,
-        timestamp: "2026-02-13T00:00:00.000Z",
-        item: { type: "assistant_message", text: "Hel" },
-      },
-      {
-        seq: 2,
-        timestamp: "2026-02-13T00:00:00.010Z",
-        item: { type: "assistant_message", text: "lo" },
-      },
-      {
-        seq: 3,
-        timestamp: "2026-02-13T00:00:00.020Z",
-        item: { type: "user_message", text: "next" },
-      },
-      {
-        seq: 4,
-        timestamp: "2026-02-13T00:00:00.030Z",
-        item: { type: "assistant_message", text: "Wor" },
-      },
-      {
-        seq: 5,
-        timestamp: "2026-02-13T00:00:00.040Z",
-        item: { type: "assistant_message", text: "ld" },
-      },
-    ];
-
-    const selected = selectTimelineWindowByProjectedLimit({
-      rows,
-      direction: "tail",
-      limit: 1,
-    });
-
-    expect(selected.minSeq).toBe(4);
-    expect(selected.maxSeq).toBe(5);
-    expect(selected.selectedRows.map((row) => row.seq)).toEqual([4, 5]);
-    expect(selected.projectedEntries).toHaveLength(1);
-    expect(selected.projectedEntries[0]?.item).toEqual({
-      type: "assistant_message",
-      text: "World",
-    });
-  });
-
-  test("after limit selects canonical rows for the earliest projected entries", () => {
-    const rows: AgentTimelineRow[] = [
-      {
-        seq: 10,
-        timestamp: "2026-02-13T00:00:00.000Z",
-        item: { type: "assistant_message", text: "A" },
-      },
-      {
-        seq: 11,
-        timestamp: "2026-02-13T00:00:00.010Z",
-        item: { type: "assistant_message", text: "B" },
-      },
-      {
-        seq: 12,
-        timestamp: "2026-02-13T00:00:00.020Z",
-        item: { type: "user_message", text: "u1" },
-      },
-      {
-        seq: 13,
-        timestamp: "2026-02-13T00:00:00.030Z",
-        item: { type: "user_message", text: "u2" },
-      },
-    ];
-
-    const selected = selectTimelineWindowByProjectedLimit({
-      rows,
-      direction: "after",
-      limit: 2,
-    });
-
-    expect(selected.minSeq).toBe(10);
-    expect(selected.maxSeq).toBe(12);
-    expect(selected.selectedRows.map((row) => row.seq)).toEqual([10, 11, 12]);
-    expect(selected.projectedEntries).toHaveLength(2);
-  });
-
-  test("uses max seqEnd across selected projected entries when tool lifecycle seqEnd is non-monotonic", () => {
-    const rows: AgentTimelineRow[] = [
-      {
-        seq: 1,
-        timestamp: "2026-02-13T00:00:00.000Z",
-        item: {
-          type: "tool_call",
-          callId: "call_1",
-          name: "shell",
-          status: "running",
-          error: null,
-          detail: {
-            type: "unknown",
-            input: { cmd: "pwd" },
-            output: null,
-          },
-        },
-      },
-      {
-        seq: 2,
-        timestamp: "2026-02-13T00:00:00.100Z",
-        item: { type: "assistant_message", text: "working" },
-      },
-      {
-        seq: 3,
-        timestamp: "2026-02-13T00:00:00.200Z",
-        item: {
-          type: "tool_call",
-          callId: "call_1",
-          name: "shell",
-          status: "completed",
-          error: null,
-          detail: {
-            type: "unknown",
-            input: { cmd: "pwd" },
-            output: { stdout: "/tmp" },
-          },
-        },
-      },
-    ];
-
-    const selected = selectTimelineWindowByProjectedLimit({
-      rows,
-      direction: "tail",
-      limit: 2,
-    });
-
-    expect(selected.projectedEntries).toHaveLength(2);
-    expect(selected.minSeq).toBe(1);
-    expect(selected.maxSeq).toBe(3);
-    expect(selected.selectedRows.map((row) => row.seq)).toEqual([1, 2, 3]);
-  });
-
-  test("expands projected entries for overlapping seq ranges", () => {
-    const rows: AgentTimelineRow[] = [
-      {
-        seq: 1,
-        timestamp: "2026-02-13T00:00:00.000Z",
-        item: {
-          type: "tool_call",
-          callId: "call_1",
-          name: "shell",
-          status: "running",
-          error: null,
-          detail: {
-            type: "unknown",
-            input: { cmd: "pwd" },
-            output: null,
-          },
-        },
-      },
-      {
-        seq: 2,
-        timestamp: "2026-02-13T00:00:00.100Z",
-        item: { type: "assistant_message", text: "work" },
-      },
-      {
-        seq: 3,
-        timestamp: "2026-02-13T00:00:00.200Z",
-        item: { type: "assistant_message", text: "ing" },
-      },
-      {
-        seq: 4,
-        timestamp: "2026-02-13T00:00:00.300Z",
-        item: {
-          type: "tool_call",
-          callId: "call_1",
-          name: "shell",
-          status: "completed",
-          error: null,
-          detail: {
-            type: "unknown",
-            input: { cmd: "pwd" },
-            output: { stdout: "/tmp" },
-          },
-        },
-      },
-    ];
-
-    const selected = selectTimelineWindowByProjectedLimit({
-      rows,
-      direction: "after",
-      limit: 1,
-    });
-
-    expect(selected.minSeq).toBe(1);
-    expect(selected.maxSeq).toBe(4);
-    expect(selected.selectedRows.map((row) => row.seq)).toEqual([1, 2, 3, 4]);
-    expect(selected.projectedEntries).toHaveLength(2);
-    expect(selected.projectedEntries.map((entry) => entry.item.type)).toEqual([
-      "tool_call",
-      "assistant_message",
-    ]);
-  });
-
-  test("before direction selects the latest projected entries from the earlier window", () => {
-    const rows: AgentTimelineRow[] = [
-      {
-        seq: 1,
-        timestamp: "2026-02-13T00:00:00.000Z",
-        item: { type: "assistant_message", text: "a" },
-      },
-      {
-        seq: 2,
-        timestamp: "2026-02-13T00:00:00.100Z",
-        item: { type: "assistant_message", text: "b" },
-      },
-      {
-        seq: 3,
-        timestamp: "2026-02-13T00:00:00.200Z",
-        item: { type: "user_message", text: "u1" },
-      },
-      {
-        seq: 4,
-        timestamp: "2026-02-13T00:00:00.300Z",
-        item: { type: "user_message", text: "u2" },
-      },
-    ];
-
-    const selected = selectTimelineWindowByProjectedLimit({
-      rows,
-      direction: "before",
-      limit: 1,
-    });
-
-    expect(selected.minSeq).toBe(4);
-    expect(selected.maxSeq).toBe(4);
-    expect(selected.selectedRows.map((row) => row.seq)).toEqual([4]);
-    expect(selected.projectedEntries).toHaveLength(1);
-    expect(selected.projectedEntries[0]?.item).toEqual({
-      type: "user_message",
-      text: "u2",
-    });
-  });
-
-  test("tail limit treats a repeated running tool call as one projected item", () => {
-    const rows: AgentTimelineRow[] = [
-      ...Array.from({ length: 6 }, (_, index) => ({
-        seq: index + 1,
-        timestamp: `2026-02-13T00:00:00.00${index}Z`,
-        item: { type: "assistant_message" as const, text: `old ${index}` },
-      })),
-      ...Array.from({ length: 20 }, (_, index) => ({
-        seq: index + 7,
-        timestamp: `2026-02-13T00:00:01.0${index}Z`,
-        item: {
-          type: "tool_call" as const,
-          callId: "call_1",
-          name: "shell",
-          status: "running" as const,
-          error: null,
-          detail: {
-            type: "unknown" as const,
-            input: { cmd: "sleep 10" },
-            output: { progress: index },
-          },
-        },
-      })),
-    ];
-
-    const selected = selectTimelineWindowByProjectedLimit({
-      rows,
-      direction: "tail",
-      limit: 100,
-    });
-
-    const tools = selected.projectedEntries.filter((entry) => entry.item.type === "tool_call");
-    expect(tools).toHaveLength(1);
-    expect(tools[0]?.collapsed).toContain("tool_lifecycle");
-    expect(selected.projectedEntries).toHaveLength(2);
-  });
-});
-
 describe("selectProjectedTimelinePage", () => {
   let backends: InspectableTimelineBackend[];
 
@@ -763,7 +484,7 @@ describe("selectProjectedTimelinePage", () => {
     ).toEqual([25, 26]);
   });
 
-  test("whole-turn tails close interleaved source coverage without changing forward catch-up", async () => {
+  test("whole-turn tails partition by row start without chasing interleaved updates while keeping forward catch-up", async () => {
     const rows: AgentTimelineRow[] = [
       {
         seq: 1,
@@ -789,9 +510,9 @@ describe("selectProjectedTimelinePage", () => {
     expect(
       await selectProjectedTimelinePage({ rows, direction: "tail", limit: 1, wholeTurns: true }),
     ).toMatchObject({
-      startSeq: 1,
+      startSeq: 3,
       endSeq: 5,
-      hasOlder: false,
+      hasOlder: true,
       hasNewer: false,
     });
     expect(
@@ -1034,7 +755,7 @@ describe("selectProjectedTimelinePage", () => {
     expect(anchoredPage.hasOlder).toBe(false);
   });
 
-  test("tail page includes a wide tool when its completion is the newest seq", async () => {
+  test("tail page partitions by row start instead of pulling a wide tool across history (#12909)", async () => {
     const rows: AgentTimelineRow[] = [
       toolRow(1, "running"),
       ...Array.from({ length: 499 }, (_, index) => ({
@@ -1047,7 +768,20 @@ describe("selectProjectedTimelinePage", () => {
 
     const page = await selectProjectedTimelinePage({ rows, direction: "tail", limit: 100 });
 
-    expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(true);
+    expect(page.entries).toHaveLength(100);
+    expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(false);
+    expect(page.startSeq).toBe(401);
     expect(page.endSeq).toBe(501);
+    expect(page.hasOlder).toBe(true);
+
+    const forward = await selectProjectedTimelinePage({
+      rows,
+      direction: "after",
+      cursorSeq: 500,
+      limit: 100,
+    });
+    expect(forward.entries.map((entry) => entry.seqStart)).toEqual([1]);
+    expect(forward.endSeq).toBe(501);
+    expect(forward.hasNewer).toBe(false);
   });
 });

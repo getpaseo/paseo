@@ -1,8 +1,10 @@
-import type {
-  AccessAccountEntry,
-  AccessCredentialSummary,
-  AccessInvitationSummary,
-  AccessPolicy,
+import {
+  BUILT_IN_OWNER_ACCOUNT_ID,
+  classifyHumanAccountRole,
+  type AccessAccountEntry,
+  type AccessCredentialSummary,
+  type AccessInvitationSummary,
+  type AccessPolicy,
 } from "@getpaseo/protocol/access";
 import type {
   DaemonSessionSummary,
@@ -31,9 +33,6 @@ import { describeSignOut, type SignOutEffects, type SignOutHost } from "./sign-o
  */
 
 export type AccountRole = "owner" | "collaborator";
-
-/** The built-in owner is the root of trust: only that account may change it. */
-const BUILT_IN_OWNER_ID = "owner";
 
 export interface AccessSnapshot {
   policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">;
@@ -154,6 +153,8 @@ export type DevicesScreenModel =
       sharedAccounts: AccountView[];
       /** Pending invites to anyone but you. */
       sharedInvitations: InvitationView[];
+      /** True only while access control is on. */
+      canInvitePeople: boolean;
       turnOn: AccessControlEffects;
       /** Set while the relay lets in a device that brings nothing. */
       requireRelayInvites: AccessControlEffects | null;
@@ -168,6 +169,8 @@ export type DevicesScreenModel =
       yourAccount: YourAccountView;
       sharedAccounts: AccountView[];
       sharedInvitations: InvitationView[];
+      /** True only while access control is on. */
+      canInvitePeople: boolean;
       /** Live sessions no account card stands for: local, hub, password, legacy and service. */
       otherConnections: DaemonSessionSummary[];
     };
@@ -185,7 +188,7 @@ export function describeSignedInAccount(input: {
 }): AccountIdentity | null {
   const { isConnected, currentAccount, serverPermissions } = input;
   if (!isConnected || !currentAccount) return null;
-  const role = roleOfEntry({ id: currentAccount.id, permissions: serverPermissions });
+  const role = classifyHumanAccountRole({ id: currentAccount.id, permissions: serverPermissions });
   return { ...currentAccount, role };
 }
 
@@ -202,7 +205,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
   const account = buildYourAccount(context);
   const sharedAccounts = accounts
     .filter((entry) => entry.id !== currentAccount.id && !entry.service)
-    .map((entry) => buildAccountView(entry, roleOfEntry(entry), context));
+    .map((entry) => buildAccountView(entry, classifyHumanAccountRole(entry), context));
   const invitations = buildPendingInvitations(context, [account, ...sharedAccounts]);
   const yourAccount: YourAccountView = { ...account, pendingInvitations: invitations.yours };
   if (!canManageAccess(input.serverPermissions)) {
@@ -219,21 +222,19 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     accounts: cards,
     connections: input.connections,
   };
+  const hasAnySavedDevice = cards.some((card) => card.devices.length > 0);
   if (policy.mode === "open") {
     return {
       mode: "owner_open",
       hostAccess,
-      otherConnections: cards.some((card) => card.devices.length > 0)
-        ? buildOtherConnections(context, cards)
-        : null,
+      otherConnections: hasAnySavedDevice ? buildOtherConnections(context, cards) : null,
       yourAccount:
-        policy.relayRequiresAuth ||
-        yourAccount.devices.length > 0 ||
-        yourAccount.pendingInvitations.length > 0
+        policy.relayRequiresAuth || hasAnySavedDevice || yourAccount.pendingInvitations.length > 0
           ? yourAccount
           : null,
       sharedAccounts,
       sharedInvitations: invitations.shared,
+      canInvitePeople: hostAccess.accessControl.on,
       turnOn: describeAccessControlChange("turn_on", accessControlHost),
       requireRelayInvites: isRelayOpen(accessControlHost)
         ? describeAccessControlChange("require_relay_invites", accessControlHost)
@@ -250,6 +251,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     yourAccount,
     sharedAccounts,
     sharedInvitations: invitations.shared,
+    canInvitePeople: hostAccess.accessControl.on,
     otherConnections: buildOtherConnections(context, cards),
   };
 }
@@ -281,7 +283,10 @@ function buildAccessControl(host: {
 }
 
 function mayChangeAccount(context: Context, accountId: string): boolean {
-  return accountId !== BUILT_IN_OWNER_ID || context.access.currentAccount.id === BUILT_IN_OWNER_ID;
+  return (
+    accountId !== BUILT_IN_OWNER_ACCOUNT_ID ||
+    context.access.currentAccount.id === BUILT_IN_OWNER_ACCOUNT_ID
+  );
 }
 
 /** The host refuses an invitation that grants more than the inviting session holds. */
@@ -289,15 +294,6 @@ function holdsAllOf(entry: AccessAccountEntry, context: Context): boolean {
   const held = context.serverPermissions;
   if (held === undefined || entry.id === context.access.currentAccount.id) return true;
   return (entry.permissions ?? []).every((permission) => held.includes(permission));
-}
-
-function roleOfEntry(entry: {
-  id: string;
-  permissions?: readonly DaemonPermission[];
-}): AccountRole {
-  return entry.id === BUILT_IN_OWNER_ID || entry.permissions?.includes("access.manage")
-    ? "owner"
-    : "collaborator";
 }
 
 function buildYourAccount(context: Context): AccountView {
@@ -311,7 +307,7 @@ function buildYourAccount(context: Context): AccountView {
     permissions: [...currentAccount.permissions],
     credentials: listed?.credentials,
   };
-  return buildAccountView(entry, roleOfEntry(entry), context);
+  return buildAccountView(entry, classifyHumanAccountRole(entry), context);
 }
 
 function buildAccountView(
@@ -326,7 +322,9 @@ function buildAccountView(
     .sort(compareDevices);
   // Your own account is neither extended nor removed from here, and nobody removes the built-in owner.
   const canRemove =
-    !isCurrentAccount && entry.id !== BUILT_IN_OWNER_ID && mayChangeAccount(context, entry.id);
+    !isCurrentAccount &&
+    entry.id !== BUILT_IN_OWNER_ACCOUNT_ID &&
+    mayChangeAccount(context, entry.id);
   return {
     id: entry.id,
     label: entry.label,

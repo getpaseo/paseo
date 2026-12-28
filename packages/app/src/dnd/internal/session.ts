@@ -58,7 +58,15 @@ export interface DragSessionClock {
 
 export interface OverlaySnapshot {
   dragId: number;
+  startPointer: { x: number; y: number };
   renderPreview: () => ReactNode;
+}
+
+export interface ActiveDragInfo {
+  dragId: number;
+  sourceId: string;
+  startPointer: { x: number; y: number };
+  pointer: DragPointer;
 }
 
 type Ref = { id: string; token: number } | null;
@@ -350,6 +358,15 @@ export function createDragSession(options?: {
 
   return {
     getStatus: (): "idle" | "active" => (active ? "active" : "idle"),
+    getActiveDrag: (): ActiveDragInfo | null =>
+      active
+        ? {
+            dragId: active.dragId,
+            sourceId: active.sourceId,
+            startPointer: { x: active.sx, y: active.sy },
+            pointer: { ...active.pointer },
+          }
+        : null,
     isDraggingSource: (id: string) => active?.sourceId === id,
     isTargetOver: (id: string) => active?.hovered?.id === id,
     canTargetDrop: (id: string) => Boolean(active && matched.has(id)),
@@ -401,6 +418,10 @@ export function createDragSession(options?: {
         evalHit(false);
       }
       return true;
+    },
+    remeasureTarget: (id: string) => {
+      const e = targets.get(id);
+      if (e) measureTarget(e);
     },
     registerContainer: (spec: ScrollContainerSpec) => {
       const e = { token: ++nextToken, spec, m: { offset: 0, content: 0, viewport: 0, echo: null } };
@@ -470,7 +491,9 @@ export function createDragSession(options?: {
         sy,
         pointer: { x: sx, y: sy, dx: 0, dy: 0 },
         hovered: null,
-        overlay: renderPreview ? { dragId, renderPreview: () => renderPreview(payload) } : null,
+        overlay: renderPreview
+          ? { dragId, startPointer: { x: sx, y: sy }, renderPreview: () => renderPreview(payload) }
+          : null,
         notifyEnd: onDragEnd ? (dropped) => onDragEnd({ payload, dropped }) : undefined,
         onRevoke: input.onRevoke,
       };

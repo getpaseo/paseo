@@ -1,10 +1,10 @@
 import { ActionScope } from "@/actions";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, ReactNode, Ref } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Keyboard, Platform, Text, View } from "react-native";
+import { Keyboard, Platform, type ScrollView as RNScrollView, Text, View } from "react-native";
 import type {
   DimensionValue,
   StyleProp,
@@ -23,10 +23,7 @@ import {
 } from "@gorhom/bottom-sheet";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated from "react-native-reanimated";
-import type { LucideIcon } from "lucide-react-native";
-import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import Search from "lucide-react-native/icons/search";
-import X from "lucide-react-native/icons/x";
 import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
@@ -36,6 +33,8 @@ import {
 } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { useSheetReveal, type SheetReveal } from "@/components/ui/sheet-reveal";
+import { useDragScrollContainer } from "@/dnd";
 import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
@@ -49,12 +48,14 @@ import {
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
   IconButtonChromeProvider,
-  iconButtonChromeGlyphSize,
   iconButtonChromeHang,
   mutedIconColorMapping,
+  useIconButtonChromeGlyphSize,
 } from "@/components/ui/icon-button-chrome";
+import { Icon, type IconSource } from "@/components/ui/icon";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { ToolbarPill, useToolbarStyle } from "@/components/ui/toolbar-chrome";
 
 // Horizontal indent token shared by the sheet header (title, back arrow,
 // leading icon, search input icon) and any row primitive rendered inside the
@@ -126,6 +127,17 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     padding: theme.spacing[6],
   },
+  desktopLayerTop: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    padding: theme.spacing[6],
+  },
+  // With the card's `maxHeight` this leaves room below it.
+  desktopTopSpace: {
+    height: "10%",
+    flexShrink: 0,
+    pointerEvents: "none" as const,
+  },
   desktopCard: {
     overflow: "hidden",
     width: "100%",
@@ -187,6 +199,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     flexShrink: 0,
+  },
+  headerTrailingHang: {
     marginVertical: HEADER_BUTTON_HANG,
     marginRight: HEADER_BUTTON_HANG,
   },
@@ -362,22 +376,23 @@ export function SheetBottomInset(props: ViewProps) {
  * the compact sheet ended up rendering its cards flush to the screen edges. See
  * docs/unistyles.md "Main Gotcha: contentContainerStyle".
  */
-function SheetContent({ style, children }: { style: StyleProp<ViewStyle>; children: ReactNode }) {
-  return <View style={[styles.sheetContent, style]}>{children}</View>;
+function SheetContent({
+  ref,
+  style,
+  children,
+}: {
+  ref?: Ref<View>;
+  style: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
+  return (
+    <View ref={ref} collapsable={false} style={[styles.sheetContent, style]}>
+      {children}
+    </View>
+  );
 }
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-const ThemedHeaderGlyph = withUnistyles(function HeaderGlyph({
-  icon: Icon,
-  size,
-  color,
-}: {
-  icon: LucideIcon;
-  size: number;
-  color?: string;
-}) {
-  return <Icon size={size} color={color} />;
-});
 
 /**
  * The one icon button of a sheet header: the back arrow, the close X, and every action passed
@@ -392,7 +407,7 @@ export function SheetHeaderIconButton({
   disabled = false,
   testID,
 }: {
-  icon: LucideIcon;
+  icon: IconSource;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
   onPress: () => void;
@@ -401,7 +416,7 @@ export function SheetHeaderIconButton({
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
-  const glyphSize = iconButtonChromeGlyphSize("large", compact);
+  const glyphSize = useIconButtonChromeGlyphSize("large", compact);
   return (
     <ToolbarButton
       label={label}
@@ -413,7 +428,7 @@ export function SheetHeaderIconButton({
       {busy ? (
         <ThemedLoadingSpinner size={glyphSize} uniProps={mutedIconColorMapping} />
       ) : (
-        <ThemedHeaderGlyph icon={icon} size={glyphSize} uniProps={mutedIconColorMapping} />
+        <Icon source={icon} bareSize="md" />
       )}
     </ToolbarButton>
   );
@@ -426,7 +441,7 @@ export function SheetHeaderMenuButton({
   disabled = false,
   testID,
 }: {
-  icon: LucideIcon;
+  icon: IconSource;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
   disabled?: boolean;
@@ -435,27 +450,26 @@ export function SheetHeaderMenuButton({
   const compact = useIsCompactFormFactor();
   return (
     <ToolbarButton kind="menu" label={label} compact={compact} disabled={disabled} testID={testID}>
-      <ThemedHeaderGlyph
-        icon={icon}
-        size={iconButtonChromeGlyphSize("large", compact)}
-        uniProps={mutedIconColorMapping}
-      />
+      <Icon source={icon} bareSize="md" />
     </ToolbarButton>
   );
 }
 
 function SheetHeaderBackButton({ back }: { back: SheetHeaderBack }) {
   const { t } = useTranslation();
-  return (
-    <View style={styles.headerBack}>
+  const toolbarStyle = useToolbarStyle();
+  const button = (
+    <ToolbarPill floating={false} testID="sheet-header-back-pill">
       <SheetHeaderIconButton
-        icon={ArrowLeft}
+        icon="back"
         label={back.accessibilityLabel ?? back.label ?? t("common.actions.back")}
         onPress={back.onPress}
         testID="sheet-header-back"
       />
-    </View>
+    </ToolbarPill>
   );
+  if (toolbarStyle === "pill") return button;
+  return <View style={styles.headerBack}>{button}</View>;
 }
 
 /** A plain-text header subtitle: one muted line under the title that truncates, never the title. */
@@ -516,6 +530,8 @@ export function SheetHeaderView({
     [search],
   );
 
+  const toolbarStyle = useToolbarStyle();
+
   return (
     <View style={styles.headerContainer} testID={testID}>
       <IconButtonChromeProvider value="header-island">
@@ -526,15 +542,22 @@ export function SheetHeaderView({
             <SheetHeaderTitle header={header} style={titleStyle} />
             {header.subtitle}
           </View>
-          <View style={styles.headerTrailing}>
+          <View
+            style={[
+              styles.headerTrailing,
+              !(toolbarStyle === "pill" && showCloseButton) && styles.headerTrailingHang,
+            ]}
+          >
             {header.actions}
             {showCloseButton ? (
-              <SheetHeaderIconButton
-                icon={X}
-                label={t("common.actions.close")}
-                onPress={onClose}
-                testID={closeTestID}
-              />
+              <ToolbarPill floating={false} testID="sheet-header-close-pill">
+                <SheetHeaderIconButton
+                  icon="close"
+                  label={t("common.actions.close")}
+                  onPress={onClose}
+                  testID={closeTestID}
+                />
+              </ToolbarPill>
             ) : null}
           </View>
         </View>
@@ -576,7 +599,11 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
             <Text style={styles.inlineTitle} numberOfLines={1} testID={header.titleTestID}>
               {header.title}
             </Text>
-            {header.actions ? <View style={styles.headerTrailing}>{header.actions}</View> : null}
+            {header.actions ? (
+              <View style={[styles.headerTrailing, styles.headerTrailingHang]}>
+                {header.actions}
+              </View>
+            ) : null}
           </View>
         </IconButtonChromeProvider>
       ) : null}
@@ -620,6 +647,8 @@ export function SheetFooter({
   return <View style={[styles.footer, style]}>{children}</View>;
 }
 
+type DesktopAnchor = "center" | "top";
+
 interface AdaptiveModalSheetBaseProps {
   /**
    * The title row with the close button. Leave it out when the body draws its own chrome, such as
@@ -639,6 +668,8 @@ interface AdaptiveModalSheetBaseProps {
    * the close button, backdrop, drag, Back and Escape all do nothing. Default true.
    */
   dismissible?: boolean;
+  /** Disable swipe-down and auto backdrop/Back dismiss so `onClose` can confirm before dismissal. */
+  preventAutoDismiss?: boolean;
   onDismiss?: () => void;
   children: ReactNode;
   /** Sticky footer rendered below the scrollable content. */
@@ -648,6 +679,13 @@ interface AdaptiveModalSheetBaseProps {
   testID?: string;
   /** Override the max width of the desktop card. */
   desktopMaxWidth?: number;
+  /**
+   * `top` holds the desktop card's top edge while its content grows and shrinks, for a sheet whose
+   * choices reveal more under them. The default keeps the card centered.
+   */
+  desktopAnchor?: DesktopAnchor;
+  /** Scrolls the body to something in it the user has to see. */
+  bodyRef?: Ref<SheetReveal>;
   presentation?: "push" | "replace";
   /** Full body viewport below the header, including space beyond the content. */
   bodyStyle?: StyleProp<ViewStyle>;
@@ -710,6 +748,7 @@ function CompactSheetBody({
   testID,
   footer,
   scrollable,
+  bodyRef,
   bodyStyle,
   contentStyle,
   children,
@@ -720,6 +759,7 @@ function CompactSheetBody({
   testID?: string;
   footer: ReactNode;
   scrollable: boolean;
+  bodyRef?: Ref<SheetReveal>;
   bodyStyle?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;
   children: ReactNode;
@@ -729,6 +769,13 @@ function CompactSheetBody({
   // while a scrollable body without a footer pads its scroll content so items scroll behind the
   // system bar and still clear it at rest.
   const bodyClearanceStyle = useBottomSheetSafeAreaPaddingStyle(scrollable && !footer);
+  const scrollRef = useRef<RNScrollView>(null);
+  const { viewportRef, contentRef } = useSheetReveal(bodyRef, scrollRef);
+  const { scrollProps: dragScrollProps, ScrollScope } = useDragScrollContainer({
+    scrollRef,
+    axis: "vertical",
+    disabled: !scrollable,
+  });
   return (
     <SheetVisibleFrame footer={footer} safeAreaInset={scrollable ? "footer" : "frame"}>
       {header ? (
@@ -739,17 +786,23 @@ function CompactSheetBody({
           testID={testID}
         />
       ) : null}
-      <View style={[styles.compactStaticContent, bodyStyle]}>
+      <View ref={viewportRef} collapsable={false} style={[styles.compactStaticContent, bodyStyle]}>
         {scrollable ? (
           <ScrollView
+            ref={scrollRef}
+            {...dragScrollProps}
             style={styles.bottomSheetVisibleScroll}
             contentContainerStyle={SCROLL_CONTENT_GROW}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-            <Animated.View style={[SCROLL_CONTENT_GROW, bodyClearanceStyle]}>
-              <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
-            </Animated.View>
+            <ScrollScope>
+              <Animated.View style={[SCROLL_CONTENT_GROW, bodyClearanceStyle]}>
+                <SheetContent ref={contentRef} style={[styles.contentGrow, contentStyle]}>
+                  {children}
+                </SheetContent>
+              </Animated.View>
+            </ScrollScope>
           </ScrollView>
         ) : (
           <View style={styles.compactStaticContent}>
@@ -887,14 +940,29 @@ function ignoreClose() {}
 /** A sheet that must stay open ignores every way of closing it, including its own close button. */
 function resolveDismissal({
   dismissible = true,
+  preventAutoDismiss = false,
   onClose,
   showCloseButton = true,
-}: Pick<AdaptiveModalSheetProps, "dismissible" | "onClose" | "showCloseButton">) {
+}: Pick<
+  AdaptiveModalSheetProps,
+  "dismissible" | "preventAutoDismiss" | "onClose" | "showCloseButton"
+>) {
+  const effectiveClose = dismissible ? onClose : ignoreClose;
   return {
     dismissible,
-    onClose: dismissible ? onClose : ignoreClose,
+    onClose: effectiveClose,
     showCloseButton: showCloseButton && dismissible,
+    autoDismissible: dismissible && !preventAutoDismiss,
+    onBackdropPress: dismissible && preventAutoDismiss ? effectiveClose : undefined,
   };
+}
+
+function desktopLayerStyle(anchor: DesktopAnchor | undefined) {
+  return anchor === "top" ? styles.desktopLayerTop : styles.desktopLayer;
+}
+
+function DesktopTopSpace({ anchor }: { anchor: DesktopAnchor | undefined }) {
+  return anchor === "top" ? <View style={styles.desktopTopSpace} /> : null;
 }
 
 function AdaptiveModalSheetPresentation({
@@ -903,6 +971,7 @@ function AdaptiveModalSheetPresentation({
   visible,
   onClose: requestedClose,
   dismissible: requestedDismissible,
+  preventAutoDismiss = false,
   layout,
   dialog,
   onSheetDismissed,
@@ -912,8 +981,10 @@ function AdaptiveModalSheetPresentation({
   snapPoints,
   testID,
   desktopMaxWidth,
+  desktopAnchor,
   desktopHeight,
   scrollable = true,
+  bodyRef,
   presentation,
   contentStyle,
   bodyStyle,
@@ -926,11 +997,13 @@ function AdaptiveModalSheetPresentation({
   onSheetDismissed: () => void;
 }) {
   const { t } = useTranslation();
-  const { dismissible, onClose, showCloseButton } = resolveDismissal({
-    dismissible: requestedDismissible,
-    onClose: requestedClose,
-    showCloseButton: requestedShowCloseButton,
-  });
+  const { dismissible, onClose, showCloseButton, autoDismissible, onBackdropPress } =
+    resolveDismissal({
+      dismissible: requestedDismissible,
+      preventAutoDismiss,
+      onClose: requestedClose,
+      showCloseButton: requestedShowCloseButton,
+    });
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
   const { surface, host, back } = layout;
   const hostsInStack = host === "stack";
@@ -956,12 +1029,12 @@ function AdaptiveModalSheetPresentation({
       headerBack();
       return true;
     }
-    if (back === "close") {
+    if (back === "close" || preventAutoDismiss) {
       onClose();
       return true;
     }
     return false;
-  }, [dismissible, headerBack, back, onClose]);
+  }, [dismissible, headerBack, back, preventAutoDismiss, onClose]);
   // A dialog stays on screen while it fades out and while it holds the dim for one above it.
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible: surface === "dialog" ? dialog.present : visible,
@@ -1020,6 +1093,17 @@ function AdaptiveModalSheetPresentation({
     onKeyDown: handleOverlayKeyDown,
     initialFocus,
   });
+  const desktopScrollRef = useRef<RNScrollView>(null);
+  const desktopReveal = useSheetReveal(
+    surface === "dialog" ? bodyRef : undefined,
+    desktopScrollRef,
+  );
+  const { scrollProps: desktopDragScrollProps, ScrollScope: DesktopScrollScope } =
+    useDragScrollContainer({
+      scrollRef: desktopScrollRef,
+      axis: "vertical",
+      disabled: surface !== "dialog" || !scrollable,
+    });
 
   if (surface === "sheet") {
     return (
@@ -1032,8 +1116,9 @@ function AdaptiveModalSheetPresentation({
         onChange={handleSheetChange}
         onDismiss={handleDismiss}
         backdropOpacity={0.45}
-        enablePanDownToClose={dismissible}
-        backdropDismissible={dismissible}
+        enablePanDownToClose={autoDismissible}
+        backdropDismissible={autoDismissible}
+        onBackdropPress={onBackdropPress}
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
         keyboardBehavior={getCompactSheetKeyboardBehavior(resolvedSnapPoints)}
@@ -1050,6 +1135,7 @@ function AdaptiveModalSheetPresentation({
               testID={testID}
               footer={footerView}
               scrollable={scrollable}
+              bodyRef={bodyRef}
               bodyStyle={bodyStyle}
               contentStyle={contentStyle}
             >
@@ -1069,15 +1155,28 @@ function AdaptiveModalSheetPresentation({
       {header ? (
         <SheetHeaderView header={header} onClose={onClose} showCloseButton={showCloseButton} />
       ) : null}
-      <View style={[scrollable ? styles.desktopScrollContainer : desktopStaticStyle, bodyStyle]}>
+      <View
+        ref={desktopReveal.viewportRef}
+        collapsable={false}
+        style={[scrollable ? styles.desktopScrollContainer : desktopStaticStyle, bodyStyle]}
+      >
         {scrollable ? (
           <ScrollView
+            ref={desktopScrollRef}
+            {...desktopDragScrollProps}
             style={styles.desktopScroll}
             contentContainerStyle={SCROLL_CONTENT_GROW}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator
           >
-            <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
+            <DesktopScrollScope>
+              <SheetContent
+                ref={desktopReveal.contentRef}
+                style={[styles.contentGrow, contentStyle]}
+              >
+                {children}
+              </SheetContent>
+            </DesktopScrollScope>
           </ScrollView>
         ) : (
           <SheetContent style={[desktopStaticStyle, contentStyle]}>{children}</SheetContent>
@@ -1087,7 +1186,13 @@ function AdaptiveModalSheetPresentation({
       {header || !dismissible ? null : (
         <IconButtonChromeProvider value="header-island">
           <View style={styles.floatingClose}>
-            <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />
+            <ToolbarPill floating={false} testID="sheet-header-close-pill">
+              <SheetHeaderIconButton
+                icon="close"
+                label={t("common.actions.close")}
+                onPress={onClose}
+              />
+            </ToolbarPill>
           </View>
         </IconButtonChromeProvider>
       )}
@@ -1101,10 +1206,11 @@ function AdaptiveModalSheetPresentation({
       dim={dialog.dim}
       backdropColor={DESKTOP_BACKDROP_COLOR}
       style={desktopOverlayStyle}
-      layerStyle={styles.desktopLayer}
+      layerStyle={desktopLayerStyle(desktopAnchor)}
       testID={testID}
     >
       <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
+      <DesktopTopSpace anchor={desktopAnchor} />
       <View ref={overlayHandle.ref} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
         <ActionScope activation={overlayHandle.actionScope}>{cardInner}</ActionScope>
       </View>

@@ -136,4 +136,53 @@ describe("AdaptiveModalSheet lazy mount lifecycle", () => {
     expect(sheetRecorder.stats.unmounts).toBe(3);
     expect(container.querySelector("[data-portal-probe]")?.textContent).toBe("");
   });
+
+  it("invokes onClose without auto-dismissing on Back when preventAutoDismiss is true", async () => {
+    const { systemBackPress } = await import("@/components/ui/isolated-bottom-sheet-modal");
+    const listeners: (() => boolean)[] = [];
+    const spy = vi.spyOn(systemBackPress, "subscribe").mockImplementation((fn) => {
+      listeners.push(fn);
+      return () => void listeners.splice(listeners.indexOf(fn), 1);
+    });
+    const onClose = vi.fn();
+    let allow = false;
+    function Guarded() {
+      const [visible, setVisible] = useState(true);
+      const close = useCallback(() => {
+        onClose();
+        if (allow) setVisible(false);
+      }, []);
+      return (
+        <I18nextProvider i18n={i18n}>
+          <SafeAreaProvider initialMetrics={SAFE_AREA}>
+            <CoreRegistriesProvider>
+              <AdaptiveModalSheet
+                visible={visible}
+                onClose={close}
+                preventAutoDismiss
+                contextBridge={null}
+              >
+                <Text>Dirty body</Text>
+              </AdaptiveModalSheet>
+              <PortalProbe />
+            </CoreRegistriesProvider>
+          </SafeAreaProvider>
+        </I18nextProvider>
+      );
+    }
+    try {
+      act(() => root.render(<Guarded />));
+      act(() => sheetRecorder.emitChange(0));
+      act(() => expect(listeners.at(-1)?.()).toBe(true));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(sheetRecorder.stats.events).toEqual(["present"]);
+      expect(container.querySelector("[data-portal-probe]")?.textContent).toContain("Dirty body");
+      allow = true;
+      act(() => expect(listeners.at(-1)?.()).toBe(true));
+      expect(onClose).toHaveBeenCalledTimes(2);
+      expect(sheetRecorder.stats.events).toEqual(["present", "dismiss"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

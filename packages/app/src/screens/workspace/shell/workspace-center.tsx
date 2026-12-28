@@ -80,15 +80,7 @@ export function WorkspaceCenter({
   isFocused: boolean;
   explorerControls: ReturnType<typeof useWorkspaceExplorerControls>;
 }) {
-  const {
-    focusedPane,
-    gate,
-    headerFields,
-    terminals,
-    isTerminalCreateActive,
-    showWorkspaceSetup,
-    openSetupTab,
-  } = screen;
+  const { focusedPane, gate, headerFields, terminals, showWorkspaceSetup, openSetupTab } = screen;
   const { liveTerminalIds } = terminals;
   const { serverId, workspaceId, key: workspaceKey } = useWorkspaceRef();
   const { commands } = useWorkspaceScreenModel();
@@ -141,7 +133,6 @@ export function WorkspaceCenter({
         fields={headerFields}
         paneTabs={paneTabs}
         liveTerminalIds={liveTerminalIds}
-        createTerminalDisabled={isTerminalCreateActive}
         explorerAction={explorerControls.compactAction}
         inDesktopTitlebar={explorerControls.inDesktopTitlebar}
         showWorkspaceSetup={showWorkspaceSetup}
@@ -153,7 +144,6 @@ export function WorkspaceCenter({
       gate.isPaneRouteFocused,
       headerFields,
       liveTerminalIds,
-      isTerminalCreateActive,
       explorerControls.compactAction,
       explorerControls.inDesktopTitlebar,
       showWorkspaceSetup,

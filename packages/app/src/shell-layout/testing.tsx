@@ -4,12 +4,13 @@ import type { ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 import { View, type ViewStyle } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { SafeAreaInsetsContext } from "react-native-safe-area-context";
+import { SafeAreaInsetsContext, type EdgeInsets } from "react-native-safe-area-context";
 import { LeftSidebar } from "@/components/left-sidebar";
 import { SidebarModelProvider } from "@/components/sidebar/workspaces";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
+import { DragProvider } from "@/dnd";
 import { AddHostProvider } from "@/hosts/add-host";
 import { i18n } from "@/i18n/i18next";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
@@ -36,7 +37,9 @@ export function ShellBaseProviders({
       <I18nextProvider i18n={i18n}>
         <CoreActionsProvider>
           <ToastProvider>
-            <PortalProvider>{children}</PortalProvider>
+            <PortalProvider>
+              <DragProvider>{children}</DragProvider>
+            </PortalProvider>
           </ToastProvider>
         </CoreActionsProvider>
       </I18nextProvider>
@@ -67,15 +70,17 @@ function LeadingShellInner({
 export function LeadingShellProviders({
   queryClient,
   style = SHELL_FILL_STYLE,
+  safeArea = ZERO_SAFE_AREA_INSETS,
   children,
 }: {
   queryClient: QueryClient;
   style?: ViewStyle;
+  safeArea?: EdgeInsets;
   children: ReactNode;
 }) {
   return (
     <GestureHandlerRootView style={style}>
-      <SafeAreaInsetsContext.Provider value={ZERO_SAFE_AREA_INSETS}>
+      <SafeAreaInsetsContext.Provider value={safeArea}>
         <LeadingShellInner queryClient={queryClient}>{children}</LeadingShellInner>
       </SafeAreaInsetsContext.Provider>
     </GestureHandlerRootView>
@@ -110,6 +115,7 @@ export function LeadingShellFixture({
   initialPathname,
   rootStyle,
   rowStyle = SHELL_ROW_STYLE,
+  safeArea,
   renderSiblings,
 }: {
   queryClient: QueryClient;
@@ -117,11 +123,12 @@ export function LeadingShellFixture({
   initialPathname?: string;
   rootStyle?: ViewStyle;
   rowStyle?: ViewStyle;
+  safeArea?: EdgeInsets;
   renderSiblings?: (layout: ShellStructuralLayout) => { before?: ReactNode; after?: ReactNode };
 }) {
   const region = <LeadingShellRegion rowStyle={rowStyle} renderSiblings={renderSiblings} />;
   return (
-    <LeadingShellProviders queryClient={queryClient} style={rootStyle}>
+    <LeadingShellProviders queryClient={queryClient} style={rootStyle} safeArea={safeArea}>
       <ShellLayoutProvider intent={intent}>
         <MobilePanelsProvider>
           {initialPathname ? (

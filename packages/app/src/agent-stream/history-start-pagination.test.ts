@@ -1,11 +1,17 @@
 import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
 import { describe, expect, it, vi } from "vitest";
 import {
+  AUTO_LOAD_OLDER_MAX_BYTES,
+  canManuallyLoadOlderHistory,
   createHistoryStartPagination,
+  estimateStreamItemBytes,
   isHistoryStartVisible,
+  isLoadedHistoryWithinAutoLoadBudget,
   isNativeHistoryVisible,
+  MAX_AUTO_FILL_PAGES,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
+import type { StreamItem } from "@/types/stream";
 import { createHistoryStartSettleScheduler } from "./history-start-settle-scheduler";
 
 const initial: HistoryStartPaginationInput = {
@@ -594,4 +600,163 @@ it("reveals history immediately when revealInitialHistory flips true before pagi
   expect(isNativeHistoryVisible(true, false, false)).toBe(false);
   expect(isNativeHistoryVisible(true, false, true)).toBe(true);
   expect(isNativeHistoryVisible(true, true, false)).toBe(true);
+});
+
+it("stops auto-loading an underfilled folded split turn when canAutoLoadOlder is false and supports manual load", async () => {
+  const h = harness(false);
+  h.set({ isUnderfilled: true, hasOlderHistory: true, canAutoLoadOlder: false });
+  expect(h.requests).toHaveLength(0);
+  expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
+
+  // Manual click loads exactly one page and does not loop afterward.
+  h.pagination.loadManual();
+  expect(h.requests).toHaveLength(1);
+  expect(h.pagination.state.status).toBe("loading");
+  h.set({ progressKey: "10" });
+  h.requests[0]!(true);
+  await Promise.resolve();
+  expect(h.pagination.settle()).toBe("done");
+  expect(h.requests).toHaveLength(1);
+  expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
+  h.pagination.dispose();
+});
+
+it("recovers from a failed manual load via a subsequent manual retry", async () => {
+  const h = harness(true);
+  h.set({ isUnderfilled: true, hasOlderHistory: true, canAutoLoadOlder: false });
+  h.pagination.loadManual();
+  expect(h.requests).toHaveLength(1);
+  h.requests[0]!(false);
+  await Promise.resolve();
+  expect(h.pagination.state).toEqual({ status: "failed", visible: true });
+
+  h.pagination.loadManual();
+  expect(h.requests).toHaveLength(2);
+  expect(h.pagination.state.status).toBe("loading");
+  h.set({ progressKey: "10" });
+  h.requests[1]!(true);
+  await Promise.resolve();
+  expect(h.pagination.settle()).toBe("done");
+  expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
+  h.pagination.dispose();
+});
+
+it("safely no-ops manual load while history is painted without an authoritative cursor", () => {
+  const h = harness(true);
+  h.set({ isReady: false, progressKey: null, hasOlderHistory: true, canAutoLoadOlder: false });
+  h.pagination.loadManual();
+  expect(h.requests).toHaveLength(0);
+  expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
+  h.pagination.dispose();
+});
+
+it("shares manual load eligibility across host sync and cursor presence", () => {
+  expect(
+    canManuallyLoadOlderHistory({ isAuthoritativeHistoryReady: false, progressKey: "epoch:1" }),
+  ).toBe(false);
+  expect(
+    canManuallyLoadOlderHistory({ isAuthoritativeHistoryReady: true, progressKey: null }),
+  ).toBe(false);
+  expect(
+    canManuallyLoadOlderHistory({ isAuthoritativeHistoryReady: true, progressKey: "epoch:1" }),
+  ).toBe(true);
+});
+
+async function completePendingRequest(
+  h: ReturnType<typeof harness>,
+  requestIndex: number,
+  patch: Partial<HistoryStartPaginationInput>,
+) {
+  const settlesBefore = h.settles;
+  h.set(patch);
+  h.requests[requestIndex]!(true);
+  await vi.waitFor(() => expect(h.settles).toBeGreaterThan(settlesBefore));
+  expect(h.pagination.settle()).toBe("done");
+}
+
+it("runs exactly MAX_AUTO_FILL_PAGES remote loads on an underfilled viewport and stops before a fourth", async () => {
+  const h = harness(false);
+  h.pagination.update();
+  for (let page = 1; page <= MAX_AUTO_FILL_PAGES; page += 1) {
+    expect(h.requests).toHaveLength(page);
+    await completePendingRequest(h, page - 1, { progressKey: `page-${page}` });
+  }
+  expect(h.requests).toHaveLength(MAX_AUTO_FILL_PAGES);
+  expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
+
+  // Stray upward wheel rearm on an already-capped underfilled view does not trigger a 4th load.
+  h.pagination.rearm();
+  expect(h.requests).toHaveLength(MAX_AUTO_FILL_PAGES);
+  expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
+  h.pagination.dispose();
+});
+
+it("caps filled-viewport continuations at MAX_AUTO_FILL_PAGES remote requests and stops before a fourth", async () => {
+  const h = harness(true);
+  h.set({ isUnderfilled: false, distanceFromHistoryStart: 0 });
+  h.pagination.rearm();
+  for (let page = 1; page <= MAX_AUTO_FILL_PAGES; page += 1) {
+    expect(h.requests).toHaveLength(page);
+    await completePendingRequest(h, page - 1, {
+      isUnderfilled: false,
+      distanceFromHistoryStart: 0,
+      progressKey: `filled-page-${page}`,
+    });
+  }
+  expect(h.requests).toHaveLength(MAX_AUTO_FILL_PAGES);
+  expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
+  h.pagination.dispose();
+});
+
+it("does not count local history reveals toward the remote auto-fill page cap", async () => {
+  const h = harness(false);
+  // Local reveal 1 (free)
+  h.set({ isLocalHistoryReveal: true, progressKey: "epoch:60:20" });
+  expect(h.requests).toHaveLength(1);
+  await completePendingRequest(h, 0, { isLocalHistoryReveal: false, progressKey: "epoch:60:0" });
+
+  // Remote page 1 -> lands with two local reveal steps
+  expect(h.requests).toHaveLength(2);
+  await completePendingRequest(h, 1, { isLocalHistoryReveal: true, progressKey: "epoch:40:40" });
+  expect(h.requests).toHaveLength(3);
+  await completePendingRequest(h, 2, { isLocalHistoryReveal: true, progressKey: "epoch:40:20" });
+  expect(h.requests).toHaveLength(4);
+  await completePendingRequest(h, 3, { isLocalHistoryReveal: false, progressKey: "epoch:40:0" });
+
+  // Remote page 2 and remote page 3 still run (3 local reveals + 3 remote pages = 6 total).
+  expect(h.requests).toHaveLength(5);
+  await completePendingRequest(h, 4, { isLocalHistoryReveal: false, progressKey: "epoch:20:0" });
+  expect(h.requests).toHaveLength(6);
+  await completePendingRequest(h, 5, { isLocalHistoryReveal: false, progressKey: "epoch:10:0" });
+
+  // After all 3 remote pages, no 4th remote page starts.
+  expect(h.requests).toHaveLength(6);
+  expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
+  h.pagination.rearm();
+  expect(h.requests).toHaveLength(6);
+  h.pagination.dispose();
+});
+
+it("counts tool_call payload.data bytes toward the auto-load budget instead of only StreamItem.text", () => {
+  const bigOutput = "a".repeat(Math.ceil(AUTO_LOAD_OLDER_MAX_BYTES / 4));
+  const toolCalls: StreamItem[] = Array.from({ length: 5 }, (_, index) => ({
+    kind: "tool_call",
+    id: `call-${index}`,
+    timestamp: new Date(1000 + index),
+    payload: {
+      source: "agent",
+      data: {
+        provider: "claude",
+        callId: `call-${index}`,
+        name: "Bash",
+        status: "completed",
+        error: null,
+        detail: { type: "shell", command: "cat big.log", output: bigOutput },
+      },
+    },
+  }));
+
+  expect(estimateStreamItemBytes(toolCalls[0]!)).toBeGreaterThanOrEqual(bigOutput.length);
+  expect(isLoadedHistoryWithinAutoLoadBudget(toolCalls.slice(0, 2))).toBe(true);
+  expect(isLoadedHistoryWithinAutoLoadBudget(toolCalls)).toBe(false);
 });

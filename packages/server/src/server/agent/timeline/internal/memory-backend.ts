@@ -147,15 +147,14 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
   append(scope: TimelineScope, entries: readonly TimelineEntry[]): TimelineBackendAppendResult {
     const state = this.requireState(scope);
     const timestamp = new Date().toISOString();
-    const rows = entries.map((entry, index) =>
-      buildSourceRow(entry, state.nextSeq + index, timestamp),
-    );
-    for (const row of rows) {
-      state.projection.append(row);
+    const committed = entries.map((entry) => {
+      const row = buildSourceRow(entry, state.nextSeq, timestamp);
+      const projected = state.projection.append(row);
       state.nextSeq = row.seq + 1;
       if (state.minSeq === 0) state.minSeq = row.seq;
-    }
-    return { rows: rows.map(cloneRow), head: this.describe(state) };
+      return { row: cloneRow(row), seqStart: projected.seqStart };
+    });
+    return { committed, head: this.describe(state) };
   }
 
   isRetired(scope: TimelineScope, entry: TimelineEntry): boolean {
@@ -286,6 +285,7 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
         epoch: state.epoch,
         minSeq: state.minSeq,
         nextSeq: state.nextSeq,
+        size: state.projection.size,
         retirementCount: state.retirementCount,
         activeSegmentStartSeq: state.projection.getActiveSegmentStartSeq(),
       },
@@ -306,10 +306,6 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     options: { afterSeq?: number; limit: number },
   ): ProjectedTimelineRow[] {
     return this.requireState(scope).projection.rowsAfter(options);
-  }
-
-  readRows(scope: TimelineScope): ProjectedTimelineRow[] {
-    return this.requireState(scope).projection.getRows().map(cloneRow);
   }
 
   lastItem(scope: TimelineScope): AgentTimelineItem | null {

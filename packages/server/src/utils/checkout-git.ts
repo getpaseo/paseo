@@ -14,6 +14,7 @@ import { resolve, dirname, basename } from "path";
 import {
   open as openFile,
   readFile,
+  lstat,
   stat as statFile,
   mkdtemp,
   copyFile,
@@ -1831,46 +1832,18 @@ export async function resolveAbsoluteGitDir(
   }
 }
 
-async function abortGitPullConflictState(cwd: string, context?: CheckoutContext): Promise<void> {
-  const gitDir = await resolveAbsoluteGitDir(cwd, context);
-  if (!gitDir) {
-    return;
-  }
-  const runGit = getRunGitCommand(context);
-
-  const mergeHeadPath = resolve(gitDir, "MERGE_HEAD");
-  const rebaseMergePath = resolve(gitDir, "rebase-merge");
-  const rebaseApplyPath = resolve(gitDir, "rebase-apply");
-
-  if (
-    await access(mergeHeadPath).then(
-      () => true,
-      () => false,
-    )
-  ) {
+async function readPullOperation(gitDir: string): Promise<"merge" | "rebase" | "git am" | null> {
+  // Replaying a merge during a rebase can leave both markers. Abort the enclosing rebase.
+  for (const marker of ["rebase-merge", "rebase-apply/applying", "rebase-apply", "MERGE_HEAD"]) {
     try {
-      await runGit(["merge", "--abort"], { cwd, timeout: 120_000 });
-    } catch {
-      // ignore
+      await access(resolve(gitDir, marker));
+      if (marker === "rebase-apply/applying") return "git am";
+      return marker === "MERGE_HEAD" ? "merge" : "rebase";
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
     }
   }
-
-  if (
-    (await access(rebaseMergePath).then(
-      () => true,
-      () => false,
-    )) ||
-    (await access(rebaseApplyPath).then(
-      () => true,
-      () => false,
-    ))
-  ) {
-    try {
-      await runGit(["rebase", "--abort"], { cwd, timeout: 120_000 });
-    } catch {
-      // ignore
-    }
-  }
+  return null;
 }
 
 // Tags and commits stand for no branch. Legacy metadata and callers name a branch bare.
@@ -4981,6 +4954,53 @@ export async function commitAll(cwd: string, message: string): Promise<void> {
   await commitChanges(cwd, { message, addAll: true });
 }
 
+// Git checkout can remove a whole directory to restore a file, or remove a file
+// to recreate a parent directory. Refuse before reset changes the index.
+async function checkDiscardDeletions(
+  runGit: RunGitCommand,
+  cwd: string,
+  pathspecs: string[],
+): Promise<void> {
+  const { stdout, truncated } = await runGit(
+    [
+      "--literal-pathspecs",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--no-renames",
+      "--untracked-files=no",
+      "--",
+      ...pathspecs,
+    ],
+    { cwd, timeout: DISCARD_CHANGES_TIMEOUT_MS, envOverlay: READ_ONLY_GIT_ENV },
+  );
+  if (truncated) throw new Error("Too many changes to check for conflicting paths.");
+  for (const entry of stdout.split("\0")) {
+    if (!entry.slice(0, 2).includes("D")) continue;
+    const file = entry.slice(3);
+    const parts = file.split("/");
+    let path = cwd;
+    for (const [index, part] of parts.entries()) {
+      path = resolve(path, part);
+      try {
+        const stats = await lstat(path);
+        const isParent = index < parts.length - 1;
+        if (!isParent && stats.isDirectory()) {
+          throw new Error(`Move the folder at "${file}" before restoring the file.`);
+        }
+        if (isParent && !stats.isDirectory()) {
+          throw new Error(
+            `Move "${parts.slice(0, index + 1).join("/")}" before restoring "${file}".`,
+          );
+        }
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") break;
+        throw error;
+      }
+    }
+  }
+}
+
 export async function discardChanges(
   cwd: string,
   pathspecs: string[],
@@ -4991,6 +5011,7 @@ export async function discardChanges(
     return;
   }
   const runGit = getRunGitCommand(context);
+  await checkDiscardDeletions(runGit, worktreeRoot, pathspecs);
   try {
     await runGit(["--literal-pathspecs", "reset", "-q", "HEAD", "--", ...pathspecs], {
       cwd: worktreeRoot,
@@ -5309,8 +5330,14 @@ export async function pullCurrentBranch(
   forgeService?: ForgeService,
   context?: CheckoutContext,
 ): Promise<void> {
-  await requireGitRepo(cwd, context);
-  const currentBranch = await getCurrentBranch(cwd, context);
+  const gitDir = await resolveAbsoluteGitDir(cwd, context);
+  if (!gitDir) throw new NotGitRepoError(cwd);
+  // Pull failure cleanup must never abort a merge or rebase the user started.
+  const pending = await readPullOperation(gitDir);
+  if (pending) {
+    throw new Error(`Finish or abort the current ${pending} before pulling.`);
+  }
+  const currentBranch = await getCurrentBranch(cwd, context, gitDir);
   if (!currentBranch || currentBranch === "HEAD") {
     throw new Error("Unable to determine current branch for pull");
   }
@@ -5320,7 +5347,12 @@ export async function pullCurrentBranch(
     await getRunGitCommand(context)(["pull"], { cwd, timeout: 120_000 });
     forgeService?.invalidate({ cwd });
   } catch (error) {
-    await abortGitPullConflictState(cwd, context);
+    const operation = await readPullOperation(gitDir).catch(() => null);
+    if (operation === "merge" || operation === "rebase") {
+      await getRunGitCommand(context)([operation, "--abort"], { cwd, timeout: 120_000 }).catch(
+        () => undefined,
+      );
+    }
     throw error;
   }
 }

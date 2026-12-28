@@ -11,6 +11,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingBar, floatingBarClearance } from "@/components/ui/floating-bar";
 import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "@/components/ui/floating-control";
+import { ToolbarChrome } from "@/components/ui/toolbar-chrome";
 import { HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
@@ -43,7 +44,7 @@ type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
  * providers reach it.
  *
  * The keyboard moves the results and the bar as one view, the way the chat moves its list and
- * composer (docs/agent-stream-disclosure.md): it never resizes the list, so no row lays out during
+ * composer (docs/chat-timeline.md): it never resizes the list, so no row lays out during
  * the motion. The band and the results frame stay put, and the frame clips what rises past it; the
  * list's far end keeps room to scroll those rows back into view (`KeyboardLiftReservation`). As in the
  * chat, a flick toward the far end drops the keyboard.
@@ -95,9 +96,11 @@ export function CommandCenterFullscreen({
   return (
     <View ref={panelRef} testID="command-center-panel" style={frameStyle}>
       <SafeAreaInsetsContext.Provider value={contentInsets}>
-        <View style={styles.scopeBar} testID="command-center-scope-bar">
-          {scopeBar}
-        </View>
+        <ToolbarChrome bareChromeScope="header-island">
+          <View style={styles.scopeBar} testID="command-center-scope-bar">
+            {scopeBar}
+          </View>
+        </ToolbarChrome>
         <View style={styles.results}>
           <KeyboardTranslateView style={LIFTED_STYLE}>
             {children({

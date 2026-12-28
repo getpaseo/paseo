@@ -235,7 +235,7 @@ function ProfileForm({
     () =>
       profile ? (
         <SettingsRowMenu
-          inline
+          placement="heading"
           label={t("settings.host.agentProfiles.profileActions", { name: title })}
           disabled={state.isSubmitting}
           testID="agent-profile-page-more"

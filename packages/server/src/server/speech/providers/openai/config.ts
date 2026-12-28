@@ -1,4 +1,9 @@
-import { classifyOpenAiBaseUrl as classifySharedOpenAiBaseUrl } from "@getpaseo/protocol/speech/openai-endpoint";
+import {
+  DEFAULT_CUSTOM_STT_MODEL,
+  DEFAULT_OPENAI_STT_MODEL,
+  classifyOpenAiBaseUrl as classifySharedOpenAiBaseUrl,
+  getDefaultOpenAiSttModel,
+} from "@getpaseo/protocol/speech/openai-endpoint";
 import { OpenAI } from "openai";
 import { z } from "zod";
 
@@ -7,8 +12,7 @@ import type { RequestedSpeechProviders } from "../../speech-types.js";
 import type { STTConfig } from "./stt.js";
 import type { TTSConfig } from "./tts.js";
 
-export const DEFAULT_OPENAI_STT_MODEL = "gpt-transcribe";
-export const DEFAULT_CUSTOM_STT_MODEL = "whisper-1";
+export { DEFAULT_CUSTOM_STT_MODEL, DEFAULT_OPENAI_STT_MODEL };
 export const DEFAULT_OPENAI_TTS_MODEL = "tts-1";
 export type OpenAiSttFeature = "dictation" | "voiceMode";
 export type OpenAiEndpointKind = "official_openai" | "custom_compatible";
@@ -81,13 +85,14 @@ export function resolveOpenAiSttModel(
   configuredModel: string | undefined,
 ): string {
   const configured = firstNonEmptyString(configuredModel);
-  if (endpointKind === "official_openai") {
-    if (configured === undefined || isRetiringOpenAiSttModel(configured)) {
-      return DEFAULT_OPENAI_STT_MODEL;
-    }
-    return configured;
+  if (
+    endpointKind === "official_openai" &&
+    configured !== undefined &&
+    isRetiringOpenAiSttModel(configured)
+  ) {
+    return DEFAULT_OPENAI_STT_MODEL;
   }
-  return configured ?? DEFAULT_CUSTOM_STT_MODEL;
+  return configured ?? getDefaultOpenAiSttModel(endpointKind);
 }
 
 export function resolveOpenAiClientTarget(site: {

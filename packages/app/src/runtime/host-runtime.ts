@@ -15,6 +15,7 @@ import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import {
   createContext,
   createElement,
+  useCallback,
   useContext,
   useMemo,
   useSyncExternalStore,
@@ -105,6 +106,7 @@ import {
   archiveProviderSubagentsOptimistic,
   type ArchiveProviderSubagentsOptimisticResult,
 } from "@/subagents/provider-store";
+import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import {
   useSessionStore,
   toDaemonServerInfo,
@@ -125,7 +127,6 @@ import {
   mountBrowserAutomationDaemonClientHandler,
 } from "@/desktop/browser/automation/handler";
 import { schedulesQueryBaseKey } from "@/schedules/aggregated-schedules";
-import { mountHeartbeatSync } from "@/schedules/heartbeat-sync";
 import {
   applyFailedStartupSettings,
   discardFailedStartupSettings,
@@ -143,7 +144,7 @@ import {
   createTimelineReplica,
   createViewedTimelineOwner,
   type TimelineReplica,
-  type TimelineResponseApplyOptions,
+  type TimelineFetchOptions,
   type TimelineSettledOutcome,
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
@@ -307,7 +308,6 @@ export interface HostRuntimeControllerDeps {
     clientId: string;
     runtimeGeneration: number;
     deviceKeys: DeviceKeyStore;
-    enrollNewKey?: boolean;
     /** Live getter for the controller's current serverId, following placeholder reconciliation. */
     getServerId?: () => string;
   }) => DaemonClient;
@@ -316,7 +316,6 @@ export interface HostRuntimeControllerDeps {
     connection: HostConnection;
     timeoutMs?: number;
     invite?: string;
-    enrollNewKey?: boolean;
     acceptServerId?: DaemonClientConfig["acceptServerId"];
     deviceKeys: DeviceKeyStore;
     /** Ends the sign-in, unless the host has admitted it. */
@@ -808,8 +807,6 @@ export function buildRuntimeClientConfig(input: {
   syncPersistence?: DaemonClientConfig["syncPersistence"];
   getConnectedOrigin: (serverId: string) => DaemonClient;
   getDeviceKeyStore?: () => DeviceKeyStore;
-  /** Sign in with a new key, replacing this device's saved one once the host takes it. */
-  enrollNewKey?: boolean;
 }): DaemonClientConfig {
   const { host, connection, clientId, runtimeGeneration } = input;
   const appIdentity = resolveAppClientIdentity();
@@ -832,7 +829,6 @@ export function buildRuntimeClientConfig(input: {
       : { deviceKeyStore: (input.getDeviceKeyStore ?? getAppDeviceKeyStore)() }),
     ...(host.serverId && !isPlaceholderServerId(host.serverId) ? { serverId: host.serverId } : {}),
     ...(host.password ? { password: host.password } : {}),
-    ...(input.enrollNewKey ? { deviceAuthMode: "enroll" as const } : {}),
   } satisfies Omit<DaemonClientConfig, "url">;
   return buildRuntimeClientTransportConfig({
     host,
@@ -866,15 +862,7 @@ function createDefaultDeps(
   };
 
   return {
-    createClient: ({
-      host,
-      connection,
-      clientId,
-      runtimeGeneration,
-      deviceKeys,
-      enrollNewKey,
-      getServerId,
-    }) =>
+    createClient: ({ host, connection, clientId, runtimeGeneration, deviceKeys, getServerId }) =>
       new DaemonClient(
         buildRuntimeClientConfig({
           host,
@@ -887,12 +875,10 @@ function createDefaultDeps(
             : {}),
           getConnectedOrigin,
           getDeviceKeyStore: () => deviceKeys,
-          enrollNewKey,
         }),
       ),
     connectToDaemon: async (input) => {
-      const { host, connection, timeoutMs, invite, enrollNewKey, deviceKeys, signal, getServerId } =
-        input;
+      const { host, connection, timeoutMs, invite, deviceKeys, signal, getServerId } = input;
       const { acceptServerId } = input;
       if (connection.type === "routed") {
         const client = new DaemonClient(
@@ -920,7 +906,6 @@ function createDefaultDeps(
           ...(host.serverId ? { serverId: host.serverId } : {}),
           ...(host.password ? { password: host.password } : {}),
           ...(invite ? { invite } : {}),
-          ...(enrollNewKey ? { enrollNewKey } : {}),
           ...(acceptServerId ? { acceptServerId } : {}),
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           ...(signal ? { signal } : {}),
@@ -939,13 +924,8 @@ function createDefaultDeps(
         queryClient,
         serverId: host.serverId,
       });
-      const unmountHeartbeatSync = mountHeartbeatSync({ queryClient, serverId: host.serverId });
-      const unmountServerData = () => {
-        unmountHeartbeatSync();
-        unmountPushRouter();
-      };
       if (!browserHostRegistration) {
-        return unmountServerData;
+        return unmountPushRouter;
       }
       const unmountBrowserAutomation = mountBrowserAutomationDaemonClientHandler(
         client,
@@ -954,7 +934,7 @@ function createDefaultDeps(
       );
       return () => {
         unmountBrowserAutomation();
-        unmountServerData();
+        unmountPushRouter();
       };
     },
   };
@@ -1130,7 +1110,6 @@ export class HostRuntimeController {
         clientId,
         runtimeGeneration: this.snapshot.clientGeneration + 1,
         deviceKeys: this.deviceKeys,
-        enrollNewKey: true,
         getServerId: () => this.host.serverId,
       });
       client.setReconnectEnabled(false);
@@ -2422,6 +2401,18 @@ interface AgentDirectoryRefreshInput {
   page?: FetchAgentsOptions["page"];
 }
 
+/**
+ * On a host that keeps passwords separate from saved sign-ins, a non-null credential ID means
+ * admission came from the device's saved sign-in and the host never verified any password sent.
+ */
+function admittedWithoutCheckingPassword(client: DaemonClient): boolean {
+  const serverInfo = client.getLastServerInfoMessage();
+  return (
+    serverInfo?.features?.independentHostPassword === true &&
+    typeof serverInfo.currentCredentialId === "string"
+  );
+}
+
 export class HostRuntimeStore {
   private controllers = new Map<string, HostRuntimeController>();
   private hostObservations = new Map<
@@ -2925,18 +2916,17 @@ export class HostRuntimeStore {
       host: probeHost,
       connection,
       ...(invite ? { invite } : {}),
-      // A password someone typed is a new login.
-      ...(password ? { enrollNewKey: true } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       ...(signal ? { signal } : {}),
       ...(acceptServerId ? { acceptServerId } : {}),
       deviceKeys: this.deviceKeys,
     });
     const serverId = input.serverId || probe.serverId;
+    const savedPassword = admittedWithoutCheckingPassword(probe.client) ? undefined : password;
     const profile = await this.upsertHostConnection({
       serverId,
       label: input.label ?? probe.hostname ?? undefined,
-      password,
+      password: savedPassword,
       connection,
       adopt: probe.client,
     });
@@ -3229,10 +3219,14 @@ export class HostRuntimeStore {
       return { status: "failed", message: "Host not found" };
     }
 
-    const saved = this.updateHost(serverId, (host) => withPassword(host, password), {
-      connectionId,
-      existingClient: client,
-    });
+    const saved = this.updateHost(
+      serverId,
+      (host) => (admittedWithoutCheckingPassword(client) ? host : withPassword(host, password)),
+      {
+        connectionId,
+        existingClient: client,
+      },
+    );
     // Taken before anything else can change the host, so it is this login's adoption.
     const adoption = controller.waitForHostUpdate();
     try {
@@ -3986,7 +3980,7 @@ export class HostRuntimeStore {
     serverId: string,
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
-    options?: TimelineResponseApplyOptions,
+    options?: TimelineFetchOptions,
   ): Promise<{
     page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
     outcome: TimelineSettledOutcome;
@@ -3997,11 +3991,10 @@ export class HostRuntimeStore {
     // A page served before a rewind this client applied is asked for again. Seqs only grow within
     // an epoch, so the next page includes the rewind unless another one landed meanwhile.
     for (let attempt = 1; ; attempt += 1) {
-      const page = await directory.fetchTimeline(agentId, request);
+      const page = await directory.fetchTimeline(agentId, request, options);
       if (!owner || useSessionStore.getState().sessions[serverId]?.viewedTimelineSync !== owner) {
         return { page, outcome: "discarded" };
       }
-      owner.flushStreamAgent(agentId);
       const outcome = owner.applyTimelineResponse(page, options);
       if (outcome !== "stale") return { page, outcome };
       if (attempt === MAX_STALE_TIMELINE_PAGE_ATTEMPTS) {
@@ -4017,6 +4010,14 @@ export class HostRuntimeStore {
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const { page } = await this.fetchAgentTimelinePage(serverId, agentId, request);
     return page;
+  }
+
+  /** Reads the latest rows again and shows them in place of everything the chat has loaded. */
+  async replaceAgentTimeline(serverId: string, agentId: string): Promise<void> {
+    await this.fetchAgentTimelinePage(serverId, agentId, planTimelineTailFetch(), {
+      fresh: true,
+      replaceLoaded: true,
+    });
   }
 
   createViewedTimelineOwner(
@@ -4235,12 +4236,21 @@ export function useHostRuntimeIsDirectoryLoading(serverId: string): boolean {
   );
 }
 
-export function useHosts(): HostProfile[] {
+const NO_HOST_SUBSCRIBE = () => () => {};
+const EMPTY_HOST_LIST: HostProfile[] = [];
+const GET_EMPTY_HOST_LIST = () => EMPTY_HOST_LIST;
+
+export function useHosts(enabled = true): HostProfile[] {
   const store = useHostRuntimeStore();
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => store.subscribeHostList(onStoreChange),
+    [store],
+  );
+  const getHosts = useCallback(() => store.getHosts(), [store]);
   return useSyncExternalStore(
-    (onStoreChange) => store.subscribeHostList(onStoreChange),
-    () => store.getHosts(),
-    () => store.getHosts(),
+    enabled ? subscribe : NO_HOST_SUBSCRIBE,
+    enabled ? getHosts : GET_EMPTY_HOST_LIST,
+    enabled ? getHosts : GET_EMPTY_HOST_LIST,
   );
 }
 

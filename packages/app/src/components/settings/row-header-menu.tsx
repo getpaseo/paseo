@@ -65,7 +65,7 @@ export function useRowHeaderMenu(
           label={menu.label}
           disabled={menu.disabled}
           testID={menu.testID}
-          inline
+          placement="beforeControl"
           {...menuProps}
         >
           {menu.items}

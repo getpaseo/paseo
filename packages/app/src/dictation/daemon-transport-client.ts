@@ -1,5 +1,6 @@
 import { DictationStreamError } from "@getpaseo/client";
-import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import type { DictationTransportClient } from "./transcription-transport";
 
 export type DaemonDictationClientSource = Pick<
@@ -14,9 +15,7 @@ export type DaemonDictationClientSource = Pick<
 >;
 
 function isDaemonConnectionLost(error: unknown): boolean {
-  if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {
-    return true;
-  }
+  if (isDaemonConnectionLostError(error)) return true;
   return error instanceof DictationStreamError && isDaemonConnectionLost(error.cause);
 }
 
@@ -53,6 +52,14 @@ export function createDaemonDictationTransportClient(
             type: "ack",
             dictationId: message.payload.dictationId,
             ackSeq: message.payload.ackSeq,
+          });
+          return;
+        }
+        if (message.type === "dictation_stream_partial") {
+          listener({
+            type: "partial",
+            dictationId: message.payload.dictationId,
+            text: message.payload.text ?? "",
           });
           return;
         }

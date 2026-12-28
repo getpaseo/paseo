@@ -12,25 +12,23 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { router } from "expo-router";
 import { NavigationContext } from "expo-router/react-navigation";
-import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { FLOATING_RAIL } from "@/components/ui/floating-control";
+import { Icon } from "@/components/ui/icon";
 import {
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
-} from "@/components/ui/icon-button-chrome";
-import {
+  resolveWideTouchTopRowPadding,
   ToolbarCapsule,
   ToolbarChrome,
   ToolbarPill,
   ToolbarPillGroup,
   useToolbarStyle,
 } from "@/components/ui/toolbar-chrome";
+import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import {
   BAR_HEIGHT,
   compactHeaderInnerHeight,
@@ -40,7 +38,11 @@ import {
 import { usesCompactHeaderTitlebarHeight } from "@/shell-layout/solver";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
-import { WindowChromeSafeArea } from "@/utils/desktop-window";
+import {
+  useHasOwnedWindowChromeObstruction,
+  useOwnedTopBandTrailingObstructionWidth,
+  WindowChromeSafeArea,
+} from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
   filterPresentVerticalBarGroups,
@@ -49,8 +51,6 @@ import {
   VerticalBarSlot,
   type VerticalBarGroupSpec,
 } from "@/window-layout";
-
-const ThemedArrowLeft = withUnistyles(ArrowLeft);
 
 const NO_SHORTCUT: ShortcutKey[] = [];
 const EMPTY_BAR_GROUPS: readonly VerticalBarGroupSpec<ReactNode>[] = [];
@@ -131,7 +131,7 @@ function InlineBarGroups({ groups }: { groups: readonly VerticalBarGroupSpec<Rea
   );
 }
 
-/** Renders `barGroups` inline as bare controls inside wide `ScreenHeader` right slots. */
+/** Renders `barGroups` inline as 48pt capsules on wide touch, or bare controls on pointer. */
 export function WideHeaderBarGroups({
   rightContent,
   barGroups,
@@ -139,6 +139,7 @@ export function WideHeaderBarGroups({
   rightContent?: ReactNode;
   barGroups?: readonly VerticalBarGroupSpec<ReactNode>[];
 }) {
+  const toolbarStyle = useToolbarStyle();
   const presentGroups = useMemo(
     () => (barGroups ? filterPresentVerticalBarGroups(barGroups) : EMPTY_BAR_GROUPS),
     [barGroups],
@@ -147,13 +148,17 @@ export function WideHeaderBarGroups({
   return (
     <>
       {rightContent}
-      {presentGroups.map((group) => (
-        <Fragment key={group.id}>
-          {group.triggers.map((trigger) => (
-            <Fragment key={trigger.id}>{trigger.node}</Fragment>
-          ))}
-        </Fragment>
-      ))}
+      {toolbarStyle === "pill" ? (
+        <InlineBarGroups groups={presentGroups} />
+      ) : (
+        presentGroups.map((group) => (
+          <Fragment key={group.id}>
+            {group.triggers.map((trigger) => (
+              <Fragment key={trigger.id}>{trigger.node}</Fragment>
+            ))}
+          </Fragment>
+        ))
+      )}
     </>
   );
 }
@@ -203,7 +208,11 @@ export function CompactHeader({
 }: CompactHeaderProps) {
   const insets = useSafeAreaInsets();
   const { fontScale } = useViewportSnapshot();
+  const isCompactFormFactor = useIsCompactFormFactor();
   const inTopBand = useTopBand() !== null;
+  const topBandTrailingObstructionWidth = useOwnedTopBandTrailingObstructionWidth();
+  const hasTopLeftObstruction = useHasOwnedWindowChromeObstruction("top-left");
+  const hasTopRightObstruction = useHasOwnedWindowChromeObstruction("top-right");
   const barUse = useVerticalBarUse("center");
   const toolbarStyle = useToolbarStyle();
   const navigationInBar = barUse === "everything";
@@ -214,21 +223,43 @@ export function CompactHeader({
     barUse,
   });
   const usesPillRail = toolbarStyle === "pill" || actionsInBar;
+  const usesWideTouchClearance =
+    !isCompactFormFactor && toolbarStyle === "pill" && usesTitlebarHeight;
   const titlebarHeight = toolbarStyle === "pill" ? BAR_HEIGHT.touch : BAR_HEIGHT.pointer;
-  const rootStyle = useMemo(
-    () => [
+  const rootStyle = useMemo(() => {
+    const padding = usesWideTouchClearance
+      ? resolveWideTouchTopRowPadding(insets.top)
+      : { paddingTop: insets.top + (usesTitlebarHeight ? 0 : HEADER_TOP_PADDING_MOBILE) };
+    return [
       styles.root,
       usesPillRail && styles.pillRoot,
-      {
-        paddingTop: insets.top + (usesTitlebarHeight ? 0 : HEADER_TOP_PADDING_MOBILE),
-      },
-    ],
-    [usesPillRail, usesTitlebarHeight, insets.top],
-  );
-  const navigationNode = useMemo(
-    () => (navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />),
-    [navigation, onBack],
-  );
+      usesPillRail && topBandTrailingObstructionWidth > 0 && styles.pillRootFlushTrailing,
+      padding,
+    ];
+  }, [
+    insets.top,
+    topBandTrailingObstructionWidth,
+    usesPillRail,
+    usesTitlebarHeight,
+    usesWideTouchClearance,
+  ]);
+  const navigationNode = useMemo(() => {
+    if (!navigationInBar && navigation === "menu") return null;
+    return navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />;
+  }, [navigation, navigationInBar, onBack]);
+  const inlineNavigationNode = useMemo(() => {
+    if (navigationInBar) return null;
+    if (navigation === "menu") {
+      return <SidebarMenuToggle pill pillTestID="compact-header-navigation" />;
+    }
+    return (
+      <View style={styles.island}>
+        <ToolbarPill floating={false} testID="compact-header-navigation">
+          {navigationNode}
+        </ToolbarPill>
+      </View>
+    );
+  }, [navigation, navigationInBar, navigationNode]);
   const resolvedBarGroups = barGroups ?? EMPTY_BAR_GROUPS;
 
   const rowStyle = useMemo(
@@ -241,37 +272,44 @@ export function CompactHeader({
     [fontScale, inDesktopTitlebar, titlebarHeight, usesTitlebarHeight],
   );
 
-  return (
-    <>
-      <CompactHeaderChrome>
-        <View style={rootStyle} testID={testID}>
-          <View style={rowStyle}>
-            {navigationInBar ? null : (
-              <View style={styles.island}>
-                <ToolbarPill floating={false} testID="compact-header-navigation">
-                  {navigationNode}
-                </ToolbarPill>
-              </View>
-            )}
-            <View style={styles.titleGroup}>
-              <CompactHeaderTitle
-                loading={loading}
-                title={title}
-                titleTestID={titleTestID}
-                subtitle={subtitle}
-              />
-            </View>
-            {actions || (!actionsInBar && resolvedBarGroups.length > 0) ? (
-              <View style={styles.actionsIsland}>
-                {actions}
-                {!actionsInBar && resolvedBarGroups.length > 0 ? (
-                  <InlineBarGroups groups={resolvedBarGroups} />
-                ) : null}
-              </View>
+  let headerBody: ReactNode = (
+    <View style={rootStyle} testID={testID}>
+      <View style={rowStyle}>
+        {inlineNavigationNode}
+        <View style={styles.titleGroup}>
+          <CompactHeaderTitle
+            loading={loading}
+            title={title}
+            titleTestID={titleTestID}
+            subtitle={subtitle}
+          />
+        </View>
+        {actions || (!actionsInBar && resolvedBarGroups.length > 0) ? (
+          <View style={styles.actionsIsland}>
+            {actions}
+            {!actionsInBar && resolvedBarGroups.length > 0 ? (
+              <InlineBarGroups groups={resolvedBarGroups} />
             ) : null}
           </View>
-        </View>
-      </CompactHeaderChrome>
+        ) : null}
+      </View>
+    </View>
+  );
+
+  if (hasTopLeftObstruction || hasTopRightObstruction) {
+    headerBody = <WindowChromeSafeArea placement="inline">{headerBody}</WindowChromeSafeArea>;
+  }
+  if (inDesktopTitlebar || desktopWindowChromeHost.getSnapshot().mode !== null) {
+    headerBody = (
+      <TitlebarDragSurface style={styles.chromeContainer}>{headerBody}</TitlebarDragSurface>
+    );
+  }
+
+  return (
+    <>
+      <ToolbarChrome toolbarStyle={toolbarStyle} bareChromeScope="header-island">
+        {headerBody}
+      </ToolbarChrome>
       {actionsInBar ? (
         <CenterVerticalBarSlot
           activeOverride={verticalBarActive}
@@ -280,16 +318,6 @@ export function CompactHeader({
         />
       ) : null}
     </>
-  );
-}
-
-function CompactHeaderChrome({ children }: { children: ReactNode }) {
-  return (
-    <ToolbarChrome bareChromeScope="header-island">
-      <TitlebarDragSurface style={styles.chromeContainer}>
-        <WindowChromeSafeArea placement="inline">{children}</WindowChromeSafeArea>
-      </TitlebarDragSurface>
-    </ToolbarChrome>
   );
 }
 
@@ -322,7 +350,6 @@ function CompactHeaderTitle({
 
 function BackButton({ onBack }: { onBack?: () => void }) {
   const { t } = useTranslation();
-  const glyphSize = useIconButtonChromeGlyphSize("large");
   const handlePress = useCallback(() => {
     if (onBack) {
       onBack();
@@ -340,7 +367,7 @@ function BackButton({ onBack }: { onBack?: () => void }) {
       accessibilityRole="button"
       accessibilityLabel={t("common.actions.back")}
     >
-      <ThemedArrowLeft size={glyphSize} uniProps={mutedIconColorMapping} />
+      <Icon name="back" />
     </HeaderToggleButton>
   );
 }
@@ -354,6 +381,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   pillRoot: {
     paddingHorizontal: FLOATING_RAIL,
+  },
+  pillRootFlushTrailing: {
+    paddingRight: 0,
   },
   row: {
     flexDirection: "row",

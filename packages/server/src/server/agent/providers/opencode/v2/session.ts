@@ -201,13 +201,16 @@ export class OpenCodeV2Session implements AgentSession {
           "OpenCode turn reconciliation failed; retrying",
         ),
       clearPermissions: async () => {
-        for (const request of this.permissions.list())
+        for (const request of this.permissions.list()) {
+          if (this.permissions.isQuestionOwnedBy(request.id, info.id)) continue;
           await this.permissions.respondToPermission(request.id, {
             behavior: "deny",
             message:
               "The user answered with a message instead of approving. Their message follows.",
           });
+        }
       },
+      hasPendingQuestion: () => this.permissions.hasPendingQuestionForSession(info.id),
     });
     this.usage = new SessionUsage({
       client: () => this.client,
@@ -770,6 +773,8 @@ export class OpenCodeV2Session implements AgentSession {
     };
     if (attemptConnected) resetWatchdog();
     try {
+      // Do not use session.wait (long turns hit Node's headers timeout). The live event feed has
+      // no replay, so reconnect reconciles state from history.
       for await (const event of this.client.event.subscribe({
         signal: attempt.signal,
         onActivity: resetWatchdog,

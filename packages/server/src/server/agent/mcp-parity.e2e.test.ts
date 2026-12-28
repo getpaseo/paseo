@@ -15,6 +15,8 @@ import type { AgentClient, AgentProvider, AgentSessionConfig } from "./agent-sdk
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { parseAgentMessage } from "./agent-messages/index.js";
+import { createHostResolver, type HostOperations } from "./host-operations/index.js";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 
 interface StructuredContent {
   [key: string]: unknown;
@@ -600,7 +602,7 @@ describe("Suite A: Core Fixes", () => {
         timeoutMs: 10000,
         label: "finish after reload",
         check: async () => {
-          for (const item of await manager.getTimeline(parentAgentId)) {
+          for (const item of await readAllAgentTimelineItems(manager, parentAgentId)) {
             if (
               item.type === "tool_call" &&
               item.name === "agent_finished" &&
@@ -648,7 +650,7 @@ describe("Suite A: Core Fixes", () => {
           label: `${outcome} notification`,
           check: async () => {
             const items = (
-              await daemonHandle.daemon.agentManager.getTimeline(parentAgentId)
+              await readAllAgentTimelineItems(daemonHandle.daemon.agentManager, parentAgentId)
             ).filter(
               (item) =>
                 item.type === "tool_call" &&
@@ -1751,6 +1753,54 @@ describe("Suite E: Workspace Tools", () => {
       expect(fullLines.slice(2)).toEqual(
         Array.from({ length: 250 }, (_, offset) => `[User] entry-${offset + 1}`),
       );
+
+      // Wire fetch emits O(1) totalCount so remote get_agent_activity matches local output exactly.
+      const tailPage = await client.fetchAgentTimeline(caller.id, {
+        direction: "tail",
+        limit: 200,
+      });
+      expect(tailPage.totalCount).toBe(250);
+      expect(tailPage.entries).toHaveLength(200);
+
+      const unusedLocalOperation: HostOperations["getActivity"] = async () => {
+        throw new Error("Unexpected local host operation call");
+      };
+      const unusedLocal: HostOperations = {
+        createAgent: unusedLocalOperation,
+        createWorkspace: unusedLocalOperation,
+        listWorkspaces: unusedLocalOperation,
+        inspectWorkspace: unusedLocalOperation,
+        updateWorkspace: unusedLocalOperation,
+        sendPrompt: unusedLocalOperation,
+        getStatus: unusedLocalOperation,
+        getActivity: unusedLocalOperation,
+        listAgents: unusedLocalOperation,
+      };
+      const remoteResolver = createHostResolver({
+        serverId: "origin",
+        caller: () => null,
+        callerPolicy: { assertMutableLabels() {} },
+        local: unusedLocal,
+        hosts: () => ({
+          directory: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),
+          use: (_serverId, action) => action(client),
+        }),
+      });
+      const { serverId: _defaultServerId, ...localDefault } = defaultActivity;
+      const remoteDefault = (
+        await remoteResolver.use("srv_remote", (host) =>
+          host.getActivity({ agentId: caller.id }, {}),
+        )
+      ).structuredContent;
+      expect(remoteDefault).toEqual(localDefault);
+
+      const { serverId: _fullServerId, ...localFull } = fullActivity;
+      const remoteFull = (
+        await remoteResolver.use("srv_remote", (host) =>
+          host.getActivity({ agentId: caller.id, limit: 250 }, {}),
+        )
+      ).structuredContent;
+      expect(remoteFull).toEqual(localFull);
     } finally {
       await mcp?.close();
       await client.close();

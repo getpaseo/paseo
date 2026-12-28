@@ -14,10 +14,11 @@ import {
 } from "../../../../server/src/server/test-utils/owner-request";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "@playwright/test";
 import { WebSocket } from "ws";
+import { createIsolatedTestDaemonEnv } from "../../../../server/src/test-utils/isolated-daemon-env.mjs";
 import { withDisabledE2ESpeechEnv } from "./speech-env";
 import { killProcessTree, spawnTsx } from "./spawn-node";
 
@@ -37,6 +38,7 @@ export interface IsolatedHostDaemon {
   serverId: string;
   port: number;
   paseoHome: string;
+  home: string;
   getPid(): number | undefined;
   restart(): Promise<void>;
   close(): Promise<void>;
@@ -53,10 +55,13 @@ export async function readAccessList(daemon: IsolatedHostDaemon): Promise<{
 export interface IsolatedHostDaemonOptions {
   /** Written to the daemon's config.json; `mutableRelay` adds `daemon.relay` to it. */
   config?: { daemon?: Record<string, unknown>; [key: string]: unknown };
-  environment?: NodeJS.ProcessEnv;
+  environment?: Record<string, string | undefined>;
+  /** Give the daemon a throwaway HOME and blank provider logins (default true). */
+  isolateHome?: boolean;
   mutableRelay?: {
     enabled: boolean;
-    endpoint?: string;
+    /** Null leaves the relay Paseo hosts, for a test that keeps Relay off until it picks another. */
+    endpoint?: string | null;
   };
   paseoHome?: string;
   preserveHome?: boolean;
@@ -156,6 +161,9 @@ function withMutableRelay(
   config: NonNullable<IsolatedHostDaemonOptions["config"]>,
   relay: NonNullable<IsolatedHostDaemonOptions["mutableRelay"]>,
 ): NonNullable<IsolatedHostDaemonOptions["config"]> {
+  if (relay.endpoint === null) {
+    return { ...config, daemon: { ...config.daemon, relay: { enabled: relay.enabled } } };
+  }
   const endpoint =
     relay.endpoint ??
     (process.env.E2E_RELAY_PORT ? `127.0.0.1:${process.env.E2E_RELAY_PORT}` : "127.0.0.1:9");
@@ -185,7 +193,25 @@ export async function startIsolatedHostDaemon(
 
   const paseoHome =
     options.paseoHome ?? (await mkdtemp(path.join(tmpdir(), "paseo-e2e-secondary-host-")));
+  const isolateHome = options.isolateHome !== false;
+  const callerSuppliedHome = options.environment?.HOME?.trim() || undefined;
+  const ownedHome =
+    isolateHome && !callerSuppliedHome
+      ? await mkdtemp(path.join(tmpdir(), "paseo-e2e-daemon-home-"))
+      : null;
+  const home = ownedHome ?? callerSuppliedHome ?? homedir();
   let publishedPackageRoot: string | null = null;
+  const cleanupOwnedDirectories = async (): Promise<void> => {
+    if (!options.preserveHome) {
+      await rm(paseoHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+    if (ownedHome && !options.preserveHome) {
+      await rm(ownedHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+    if (publishedPackageRoot) {
+      await rm(publishedPackageRoot, { recursive: true, force: true });
+    }
+  };
   if (options.publishedVersion) {
     publishedPackageRoot = await mkdtemp(path.join(tmpdir(), "paseo-e2e-published-server-"));
     await writeFile(
@@ -217,10 +243,7 @@ export async function startIsolatedHostDaemon(
       const testInfo = test.info();
       testInfo.setTimeout(testInfo.timeout + (Date.now() - installStartedAt));
     } catch (error) {
-      if (!options.preserveHome) {
-        await rm(paseoHome, { recursive: true, force: true });
-      }
-      await rm(publishedPackageRoot, { recursive: true, force: true });
+      await cleanupOwnedDirectories();
       throw error;
     }
   }
@@ -243,10 +266,12 @@ export async function startIsolatedHostDaemon(
     await killProcessTree(child);
   };
   const spawnDaemon = async (): Promise<ChildProcess> => {
+    const baseEnv = withDisabledE2ESpeechEnv(process.env);
+    const daemonBaseEnv = isolateHome ? createIsolatedTestDaemonEnv(baseEnv, home) : baseEnv;
     const spawnOptions: SpawnOptions = {
       cwd: serverDir,
       env: {
-        ...withDisabledE2ESpeechEnv(process.env),
+        ...daemonBaseEnv,
         ...options.environment,
         PASEO_HOME: paseoHome,
         PASEO_SERVER_ID: serverId,
@@ -308,12 +333,7 @@ export async function startIsolatedHostDaemon(
     await startOnFreePort();
   } catch (error) {
     await stopDaemon();
-    if (!options.preserveHome) {
-      await rm(paseoHome, { recursive: true, force: true });
-    }
-    if (publishedPackageRoot) {
-      await rm(publishedPackageRoot, { recursive: true, force: true });
-    }
+    await cleanupOwnedDirectories();
     throw error;
   }
   let closed = false;
@@ -322,6 +342,7 @@ export async function startIsolatedHostDaemon(
     serverId,
     port,
     paseoHome,
+    home,
     getPid: () => child?.pid,
     restart: async () => {
       if (closed) throw new Error(`Cannot restart closed isolated daemon ${serverId}`);
@@ -331,12 +352,7 @@ export async function startIsolatedHostDaemon(
     close: async () => {
       if (closed) return;
       await stopDaemon();
-      if (!options.preserveHome) {
-        await rm(paseoHome, { recursive: true, force: true });
-      }
-      if (publishedPackageRoot) {
-        await rm(publishedPackageRoot, { recursive: true, force: true });
-      }
+      await cleanupOwnedDirectories();
       closed = true;
     },
   };

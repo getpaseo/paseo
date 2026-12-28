@@ -178,20 +178,21 @@ export class LocalSpeechWorkerRuntime {
     if (existing) {
       return existing;
     }
-    const modelDir = this.workerPaths.resolveRelative(
+    const created = this.workerPaths.loadFromModelDir(
       modelsDir,
       getLocalSpeechModelDir(modelsDir, modelId),
-    );
-    const created = new SherpaOfflineRecognizerEngine(
-      {
-        modelDir,
-        engine: getLocalSttEngine(modelId),
-        numThreads: this.sttThreads,
-        debug: 0,
-        loadNative: this.loadNative,
-        fileExists: this.fileExists,
-      },
-      this.logger,
+      () =>
+        new SherpaOfflineRecognizerEngine(
+          {
+            modelDir: ".",
+            engine: getLocalSttEngine(modelId),
+            numThreads: this.sttThreads,
+            debug: 0,
+            loadNative: this.loadNative,
+            fileExists: this.fileExists,
+          },
+          this.logger,
+        ),
     );
     this.sttEngines.set(key, created);
     return created;

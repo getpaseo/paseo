@@ -10,7 +10,6 @@ import {
 } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
 import { useHostQuery, type HostQueryInput } from "@/data/host-query";
-import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -308,8 +307,9 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: UsageHostR
   const query = useHostReportsQuery(serverId, {
     enabled: setting.enabled,
     // Respect `staleTimeMs` instead of the `"always"` default so hiding and
-    // reopening the sidebar does not trigger an extra fetch or reset `dataUpdatedAt`.
-    refetchOnMount: true,
+    // reopening the sidebar does not trigger an extra fetch or reset `dataUpdatedAt`, and do not
+    // refetch stale cached reports when an inactive offscreen drawer warms up on idle.
+    refetchOnMount: shouldPoll,
     // Re-read after every update of the reports, so the next poll is due five minutes after the
     // last one landed, however often the summary was hidden in between.
     refetchInterval: shouldPoll ? pollDelay : false,
@@ -332,15 +332,16 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: UsageHostR
  */
 export function useAgentUsage(serverId: string, agentId: string): AgentUsageView {
   const queryClient = useQueryClient();
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const canReport = useHostReportsUsage(serverId);
   const usageScopeKey = useAgentUsageScopeKey(serverId, agentId);
   const queryKey = agentUsageQueryKey(serverId, agentId, usageScopeKey);
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey,
     // Consuming the signal cancels the request when the details close, so a report still on its
     // way cannot land under a scope the agent has since left.
-    queryFn: ({ signal }) =>
-      streamReports({ client: requireClient(serverId), queryClient, queryKey, agentId, signal }),
+    read: (client, { signal }) => streamReports({ client, queryClient, queryKey, agentId, signal }),
     enabled: canReport,
     // Another agent's reports never stand in while this one's load.
     dataShape: "value",
@@ -352,17 +353,16 @@ export function useAgentUsage(serverId: string, agentId: string): AgentUsageView
     retry: false,
     staleTimeMs: REPORTS_STALE_TIME_MS,
   });
-  useLiveUsageReports(serverId, canReport);
+  useLiveUsageReports(serverId, isConnected && canReport);
   const { t } = useTranslation();
-  return resolveAgentUsageView({ canReport, query: toQueryState(query) }, t);
+  return resolveAgentUsageView({ canReport, isConnected, query: toQueryState(query) }, t);
 }
 
-/** Whether a host is connected and reports usage, read without fetching anything. */
+/** Whether a host reports usage (even while transiently away), read without fetching anything. */
 export function useHostReportsUsage(serverId: string): boolean {
-  const isConnected = useHostRuntimeIsConnected(serverId);
   const isSupported = useSessionStore((state) => supportsUsage(state.sessions[serverId]));
   const setting = useUsageSetting(serverId);
-  return isConnected && isSupported && setting.enabled;
+  return isSupported && setting.enabled;
 }
 
 /** Every host with whether it is connected and reports usage, in host order. */

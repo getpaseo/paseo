@@ -11,8 +11,10 @@ import {
   ArchivedWorkspaceHead,
   ArchivedWorkspaceHeadItemSchema,
   ArchiveHeadMetaSchema,
+  LiveHeartbeatCollection,
   QueuedAgentMessagePayloadSchema,
 } from "@getpaseo/protocol/messages";
+import { ScheduleSummarySchema } from "@getpaseo/protocol/schedule/types";
 import type {
   SyncCollectionSnapshot,
   SyncCursor,
@@ -64,6 +66,14 @@ export const SYNC_PERSIST_RESOURCES: ReadonlyMap<string, SyncPersistenceResource
     {
       item: ArchivedWorkspaceHeadItemSchema,
       meta: ArchiveHeadMetaSchema,
+      max: 1,
+    },
+  ],
+  [
+    LiveHeartbeatCollection.prefix,
+    {
+      item: ScheduleSummarySchema,
+      meta: z.null(),
       max: 1,
     },
   ],
