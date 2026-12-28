@@ -291,7 +291,11 @@ interface Dependencies {
   resolveSenderAccount?: (sender: QueuedMessageSender) => PluginAccount | null;
   /** Hand a batch to the recipient. Return the pending start for delivery to track. */
   dispatch(request: DispatchRequest): Promise<PromptDispatchResult>;
-  /** Bound the wait for the provider to admit a prompt. Unbounded when absent. */
+  /**
+   * Bound prompt admission with waitForAgentRunStartWithTimeout. Omit for an unbounded wait.
+   * Preserve AgentTurnStartTimeoutError so delivery keeps the batch claimed while the
+   * provider can still start it. Other failures return the batch to the queue.
+   */
   awaitStart?(recipientId: string, started: Promise<void>): Promise<void>;
   onError(error: unknown, context: ErrorContext): void;
   /** Return a cancellation function. Production uses the daemon's event loop. */
