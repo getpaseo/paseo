@@ -1,7 +1,8 @@
 import { statSync, type Stats } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
-import { parseInternalLink, type PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
+import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 import { KNOWN_CLI_COMMANDS } from "./cli.js";
 import { getGlobalCliOptions } from "./utils/command-options.js";
 
@@ -76,6 +77,22 @@ function openFirstDroppedDirectory(pathArgs: string[], cwd: string): CliInvocati
   }
   const directory = dropped.find((entry) => entry.stats.isDirectory());
   return directory ? { kind: "open-project", resolvedPath: directory.resolvedPath } : null;
+}
+
+const loadModule = createRequire(import.meta.url);
+let parseInternalLinkFn: ((raw: string) => PaseoInternalLinkTarget | null) | undefined;
+
+// Keep the protocol parser off the CLI startup graph until a `paseo:` argument arrives.
+function parseInternalLink(raw: string): PaseoInternalLinkTarget | null {
+  if (!/^paseo:/i.test(raw)) {
+    return null;
+  }
+  parseInternalLinkFn ??= (
+    loadModule(
+      "@getpaseo/protocol/internal-link",
+    ) as typeof import("@getpaseo/protocol/internal-link")
+  ).parseInternalLink;
+  return parseInternalLinkFn(raw);
 }
 
 function findInternalLink(args: string[]): CliInvocation | null {
