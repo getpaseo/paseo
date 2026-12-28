@@ -33,7 +33,7 @@ describe("DOM source adapter", () => {
       cancelable: true,
     });
     input.dispatchEvent(event);
-    expect(core.ranIds()).toEqual(["paseo/command-center.toggle"]);
+    expect(core.ranIds()).toEqual(["paseo.command-center.toggle"]);
     expect(event.defaultPrevented).toBe(true);
     detach();
     input.dispatchEvent(

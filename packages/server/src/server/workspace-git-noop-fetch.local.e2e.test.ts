@@ -8,12 +8,13 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 
 import {
   getGitCommandMetrics,
+  runGitCommand,
   startGitCommandMetrics,
   stopGitCommandMetrics,
   waitForGitCommandMetricsIdle,
 } from "../utils/run-git-command.js";
 import { isGitVersionAtLeast, readGitVersion } from "../utils/git-version.js";
-import { fetchWorkspaceGitRemote } from "./workspace-git-fetch.js";
+import { fetchWorkspaceGitRemotes } from "./workspace-git-fetch.js";
 import {
   WorkspaceGitServiceImpl,
   getWorkspaceGitSelfHealPhaseMs,
@@ -197,7 +198,9 @@ async function measureFetchScenario(
       runGitFetch: async (cwd, observer) => {
         fetchStarted.resolve();
         await releaseFetch.promise;
-        const result = await fetchWorkspaceGitRemote(cwd, observer);
+        const result = await fetchWorkspaceGitRemotes(cwd, observer, runGitCommand, {
+          remotes: ["origin"],
+        });
         fetchChangedNonRemoteRefs = result.nonRemoteRefsChanged;
         fetchCount += 1;
         return result;
@@ -285,7 +288,9 @@ async function measureExternalFetchScenario(
     paseoHome: fixture.paseoHome,
     deps: {
       runGitFetch: async (cwd, observer) => {
-        const result = await fetchWorkspaceGitRemote(cwd, observer);
+        const result = await fetchWorkspaceGitRemotes(cwd, observer, runGitCommand, {
+          remotes: ["origin"],
+        });
         initialFetchCompleted.resolve();
         return result;
       },
@@ -346,6 +351,7 @@ async function measureExternalFetchScenario(
   }
 }
 
+// Every fetch sends each sibling one update when it finishes, for the time of the last fetch.
 testWithPorcelainFetch(
   "a no-op fetch does not refresh sibling worktrees",
   async () => {
@@ -354,7 +360,7 @@ testWithPorcelainFetch(
       gitCommands: 4,
       nonRemoteRefsChanged: false,
       operations: { fetch: 1, "for-each-ref": 2, "rev-parse": 1 },
-      snapshotUpdates: 0,
+      snapshotUpdates: SIBLING_COUNT,
     });
   },
   240_000,
@@ -369,19 +375,17 @@ testWithPorcelainFetch(
       }),
     ).toEqual({
       fetchCount: 1,
-      gitCommands: 241,
+      gitCommands: 65,
       nonRemoteRefsChanged: false,
       operations: {
-        diff: 59,
         fetch: 1,
         "for-each-ref": 2,
-        "ls-files": 59,
-        "merge-base": 59,
+        "merge-base": 1,
         "rev-list": 59,
         "rev-parse": 1,
         "update-ref": 1,
       },
-      snapshotUpdates: 59,
+      snapshotUpdates: 2 * SIBLING_COUNT,
     });
   },
   240_000,
@@ -401,7 +405,7 @@ testWithPorcelainFetch(
       gitCommands: 4,
       nonRemoteRefsChanged: false,
       operations: { fetch: 1, "for-each-ref": 2, "rev-parse": 1 },
-      snapshotUpdates: 0,
+      snapshotUpdates: SIBLING_COUNT,
     });
   },
   240_000,
@@ -420,19 +424,17 @@ testWithPorcelainFetch(
     );
     expect(result).toEqual({
       fetchCount: 1,
-      gitCommands: 242,
+      gitCommands: 66,
       nonRemoteRefsChanged: false,
       operations: {
-        diff: 59,
         fetch: 1,
         "for-each-ref": 3,
-        "ls-files": 59,
-        "merge-base": 59,
+        "merge-base": 1,
         "rev-list": 59,
         "rev-parse": 1,
         "update-ref": 1,
       },
-      snapshotUpdates: 59,
+      snapshotUpdates: 2 * SIBLING_COUNT,
     });
   },
   240_000,
@@ -454,7 +456,7 @@ testWithPorcelainFetch(
       gitCommands: 6,
       nonRemoteRefsChanged: false,
       operations: { fetch: 1, "for-each-ref": 3, "rev-parse": 1, "update-ref": 1 },
-      snapshotUpdates: 0,
+      snapshotUpdates: SIBLING_COUNT,
     });
   },
   240_000,
@@ -479,19 +481,17 @@ testWithPorcelainFetch(
     );
     expect(result).toEqual({
       fetchCount: 1,
-      gitCommands: 477,
+      gitCommands: 125,
       nonRemoteRefsChanged: false,
       operations: {
-        diff: 118,
         fetch: 1,
         "for-each-ref": 2,
-        "ls-files": 118,
-        "merge-base": 118,
+        "merge-base": 2,
         "rev-list": 118,
         "rev-parse": 1,
         "update-ref": 1,
       },
-      snapshotUpdates: 118,
+      snapshotUpdates: 3 * SIBLING_COUNT,
     });
   },
   240_000,

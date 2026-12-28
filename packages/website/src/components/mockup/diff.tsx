@@ -14,6 +14,7 @@ import type * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Code, DiffStat } from "./atoms";
 import { TABBAR_H } from "./geometry";
+import { HOMEPAGE_PR } from "./homepage-pr";
 import { ReactFileIcon } from "./icons";
 
 // Row height and the gutter width are the two numbers that make a diff read as a
@@ -328,7 +329,7 @@ type ChangesTreeDepth = 0 | 1 | 2 | 3 | 4;
 type ChangeStatus = "added" | "modified" | "deleted";
 
 const CHANGES_TREE: ChangesTreeEntry[] = [
-  { kind: "folder", name: "packages/website/src", depth: 0, add: "1.9k", remove: "684" },
+  { kind: "folder", name: "packages/website/src", depth: 0, ...HOMEPAGE_PR.changes },
   { kind: "folder", name: "components", depth: 1, add: "1.5k", remove: "512" },
   { kind: "folder", name: "mockup", depth: 2, add: "1.3k", remove: "389" },
   { kind: "folder", name: "mobile", depth: 3, add: "480", remove: "231" },
@@ -583,8 +584,8 @@ export function ChangesScopeRow() {
         <ChevronDown size={12} />
       </span>
       <span className="ml-[9px] flex items-center gap-[5px] text-[11.5px] tabular-nums">
-        <span className="text-mock-success">+1.9k</span>
-        <span className="text-mock-danger">-684</span>
+        <span className="text-mock-success">+{HOMEPAGE_PR.changes.add}</span>
+        <span className="text-mock-danger">-{HOMEPAGE_PR.changes.remove}</span>
       </span>
       <span className="flex-1" />
       <span className="flex items-center gap-[12px] text-mock-fg-muted">

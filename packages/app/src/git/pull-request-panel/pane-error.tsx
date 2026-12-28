@@ -1,3 +1,4 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
@@ -12,8 +13,9 @@ export function PullRequestPaneError({
   message?: string;
 }) {
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
   return (
-    <View style={styles.root} testID="pr-pane-error">
+    <View style={[styles.root, surfaceStyles.base]} testID="pr-pane-error">
       <Text style={styles.message}>{message ?? t("workspace.git.diff.failedRefresh")}</Text>
       <Button variant="ghost" size="sm" leftIcon={RotateCw} onPress={onRetry}>
         {t("common.actions.retry")}
@@ -29,7 +31,6 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     gap: theme.spacing[3],
     paddingHorizontal: theme.spacing[4],
-    backgroundColor: theme.colors.surfaceSidebar,
   },
   message: {
     fontSize: theme.fontSize.sm,

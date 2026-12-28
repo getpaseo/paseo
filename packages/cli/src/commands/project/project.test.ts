@@ -1,5 +1,8 @@
 import path from "node:path";
-import { ProjectRemoveBlockedError } from "@getpaseo/client/internal/daemon-client-core";
+import {
+  ProjectAddError,
+  ProjectRemoveBlockedError,
+} from "@getpaseo/client/internal/daemon-client-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveProjectPath, runCreateCommand } from "./create.js";
 import { formatProjectRemoveBlockedMessage, runDeleteCommand } from "./delete.js";
@@ -60,6 +63,27 @@ describe("project commands", () => {
       name: "Paseo",
       kind: "git",
       path: "/tmp/paseo",
+    });
+    expect(close).toHaveBeenCalled();
+  });
+
+  it("reports why the host refused to create a project", async () => {
+    addProject.mockRejectedValueOnce(
+      new ProjectAddError({
+        reason: "Directory not found: /tmp/gone",
+        errorCode: "directory_not_found",
+      }),
+    );
+
+    await expect(
+      runCreateCommand(
+        "/tmp/gone",
+        { daemonTarget: { kind: "instance", home: "/tmp/project-test" } },
+        {} as never,
+      ),
+    ).rejects.toEqual({
+      code: "PROJECT_CREATE_FAILED",
+      message: "Directory not found: /tmp/gone",
     });
     expect(close).toHaveBeenCalled();
   });

@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /**
  * The stored value meaning "the user deliberately unassigned this shortcut".
  * Distinct from a missing key, which means "no override, use the default".
@@ -6,6 +8,30 @@ export const UNASSIGNED_COMBO = null;
 
 /** User rebinds keyed by binding id. Storage is unvalidated JSON. */
 export type ShortcutOverrides = Record<string, string | null>;
+
+// COMPAT(dotOnlyPluginShortcutIds): added in v0.23.0, remove after 2027-06-28. Rebinds of plugin
+// shortcuts were saved as `plugin-<pluginId>/<bareId>`; the binding id is now `<pluginId>.<bareId>`.
+const SLASH_PLUGIN_BINDING_ID = /^plugin-([a-z][a-z0-9-]*)\/(.+)$/;
+
+/** A rebind already saved under the current id wins over its slash id. */
+function upgradePluginBindingIds(saved: ShortcutOverrides): ShortcutOverrides {
+  const upgraded: ShortcutOverrides = {};
+  const current: ShortcutOverrides = {};
+  for (const [bindingId, combo] of Object.entries(saved)) {
+    const slash = SLASH_PLUGIN_BINDING_ID.exec(bindingId);
+    if (slash) {
+      upgraded[`${slash[1]}.${slash[2]}`] = combo;
+    } else {
+      current[bindingId] = combo;
+    }
+  }
+  return { ...upgraded, ...current };
+}
+
+/** Parses the persisted override map into current binding ids. */
+export const ShortcutOverridesSchema = z
+  .record(z.string(), z.string().nullable())
+  .transform(upgradePluginBindingIds);
 
 const EMPTY_OVERRIDES: ShortcutOverrides = {};
 

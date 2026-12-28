@@ -1,30 +1,10 @@
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
-
-/** The fields a form shows for these settings: those whose `visibleWhen` condition holds. */
-export function visibleFields(
-  fields: readonly ProviderConfigField[],
-  settings: Readonly<Record<string, JsonValue>>,
-): ProviderConfigField[] {
-  const values: Record<string, JsonValue | undefined> = Object.assign(
-    Object.create(null) as Record<string, JsonValue | undefined>,
-    Object.fromEntries(
-      fields.flatMap((field) =>
-        "default" in field && field.default !== undefined ? [[field.key, field.default]] : [],
-      ),
-    ),
-    settings,
-  );
-  return fields.filter((field) => {
-    if (!field.visibleWhen) return true;
-    const expected = field.visibleWhen.equals;
-    const actual = values[field.visibleWhen.key];
-    return Array.isArray(expected)
-      ? expected.some((candidate) => candidate === actual)
-      : expected === actual;
-  });
-}
+import {
+  missingRequiredSecretFields,
+  visibleProviderConfigFields,
+  type ProviderConfigField,
+} from "@getpaseo/protocol/provider-config";
 
 /** A stored secret is an own, non-empty string: a key named like an Object property is not one. */
 export function storedSecret(
@@ -43,24 +23,33 @@ export function visibleSecrets(
   stored: Readonly<Record<string, string>>,
 ): Record<string, string> {
   return Object.fromEntries(
-    visibleFields(fields, settings)
+    visibleProviderConfigFields(fields, settings)
       .filter((field) => field.type === "secret" && storedSecret(stored, field.key) !== undefined)
       .map((field) => [field.key, stored[field.key]]),
   );
 }
 
-/** The visible required secret fields that have no value. */
+/** The labels of the visible required secret fields that have no value. */
 export function missingRequiredSecrets(
   fields: readonly ProviderConfigField[],
   settings: Readonly<Record<string, JsonValue>>,
   secrets: Readonly<Record<string, string>>,
 ): string[] {
-  return visibleFields(fields, settings)
-    .filter(
-      (field) =>
-        field.type === "secret" && field.required && storedSecret(secrets, field.key) === undefined,
-    )
-    .map((field) => field.key);
+  return missingRequiredSecretFields(
+    fields,
+    settings,
+    (key) => storedSecret(secrets, key) !== undefined,
+  ).map((field) => field.label);
+}
+
+/** What the user reads when a launch is refused. Every surface shows this text as it is. */
+export function missingSecretsMessage(
+  providerLabel: string,
+  fieldLabels: readonly string[],
+): string {
+  const missing = new Intl.ListFormat("en").format(fieldLabels);
+  const pronoun = fieldLabels.length === 1 ? "it" : "them";
+  return `${providerLabel} is missing its ${missing}. Add ${pronoun} in the provider's settings.`;
 }
 
 /** What hooks see for an instance: the settings the schema accepts and the secrets of visible fields. */

@@ -31,6 +31,11 @@ import { z } from "zod";
 export { DirectTcpHostConnectionSchema };
 export type DirectTcpHostConnection = Omit<WireDirectTcpHostConnection, "password">;
 
+/** A `local:` id stands in for a host until its daemon reports the real one. */
+export function isPlaceholderServerId(serverId: string): boolean {
+  return serverId.startsWith("local:");
+}
+
 export interface DirectSocketHostConnection {
   id: string;
   type: "directSocket";
@@ -104,9 +109,9 @@ export function normalizeHostLabel(value: string | null | undefined, serverId: s
 }
 
 export function orderHostsLocalFirst<T extends { serverId: string }>(
-  hosts: T[],
+  hosts: readonly T[],
   localServerId: string | null,
-): T[] {
+): readonly T[] {
   if (!localServerId) {
     return hosts;
   }
@@ -319,11 +324,9 @@ export interface UpsertHostConnectionResult {
 
 function resolveUpsertedHostPassword(input: {
   password?: string;
-  clearPassword?: boolean;
   savedPassword?: string;
   identityReplaced: boolean;
 }): string | undefined {
-  if (input.clearPassword) return undefined;
   return input.password || (input.identityReplaced ? undefined : input.savedPassword);
 }
 
@@ -334,7 +337,6 @@ export function upsertHostConnectionInProfiles(input: {
   connection: HostConnection;
   preferConnection?: boolean;
   password?: string;
-  clearPassword?: boolean;
   now?: string;
 }): UpsertHostConnectionResult {
   const serverId = input.serverId.trim();
@@ -404,7 +406,6 @@ export function upsertHostConnectionInProfiles(input: {
   const { password: savedPassword, ...prevWithoutPassword } = prev;
   const nextPassword = resolveUpsertedHostPassword({
     password,
-    clearPassword: input.clearPassword,
     savedPassword,
     identityReplaced,
   });

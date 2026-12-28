@@ -1,11 +1,20 @@
-import { forwardRef, type ReactNode } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   Animated,
+  Platform,
   type ScrollView,
   type ScrollViewProps,
   View,
   type ViewStyle,
 } from "react-native";
+import { schedulePostCommitTask } from "./post-commit-task";
 
 // While the stream follows its end, React Native's native content-position keeping holds a
 // zero-height view at the bottom of the content still. It runs on the UI thread around each mount,
@@ -38,9 +47,75 @@ const END_ANCHOR_POSITION = { minIndexForVisible: 0 };
 
 export type EndPinMode = "off" | "initial" | "following";
 
-interface EndPinnedScrollViewProps extends ScrollViewProps {
+/**
+ * How the native scroll view places the initial end-anchored frame:
+ * - `"none"`: JS scrolls to the end after layout (iOS, web).
+ * - `"native"`: the scroll view pins to the end on layout, before LegendList settles (Android).
+ * - `"synchronous"`: the scroll view pins to the end synchronously before Frame 1 paints, so
+ *   cached history can render visible on Commit 1 (GPUI).
+ */
+export type InitialEndPinMode = "none" | "native" | "synchronous";
+
+export interface EndPinnedScrollViewProps extends ScrollViewProps {
   endPinMode: EndPinMode;
   children?: ReactNode;
+}
+
+export function resolveInitialEndPinMode(os: string): InitialEndPinMode {
+  // On iOS, EnrichedMarkdown triggers an async post-mount height update (`requestHeightUpdate` on
+  // `oldState == nullptr`), so settling on the first `onContentSizeChange` reveals before the
+  // tail row reaches its final height (`5/5` switches jumped by `+140..+470 pt` in live QA).
+  // Keep initial native end-pinning active on Android until iOS markdown reports its final height
+  // on initial layout. `PaseoScrollViewComponentView.mm` remains accurate and ready once enabled.
+  return os === "android" ? "native" : "none";
+}
+
+export function getInitialEndPinMode(): InitialEndPinMode {
+  return resolveInitialEndPinMode(Platform.OS);
+}
+
+type MeasurableContentView = View & {
+  getBoundingClientRect?: () => { width: number; height: number };
+};
+
+type ScrollViewWithInnerRef = ScrollView & {
+  getInnerViewRef?: () => MeasurableContentView | null;
+};
+
+/**
+ * Reports the committed content size of the initial end-pinned frame in a microtask after its
+ * commit, ahead of deferred passive effects.
+ *
+ * Fabric computes the ScrollView content layout synchronously during the commit. The native
+ * `onContentSizeChange` event (`onLayout`) is delivered by a UI-frame Choreographer tick, so on a
+ * workspace switch it can queue behind the content frame mount and behind deferred passive effects,
+ * stalling `list_ready` on both first visits and revisits. Reading the committed bounds in a
+ * post-commit microtask avoids waiting on a UI frame while keeping Commit 1 free of synchronous
+ * layout-effect state updates.
+ */
+function useCommittedContentSize(
+  isPlacing: boolean,
+  onContentSizeChange: ScrollViewProps["onContentSizeChange"],
+  scrollRef: RefObject<ScrollView | null>,
+): RefObject<View | null> {
+  const contentRef = useRef<View>(null);
+  const reportRef = useRef(onContentSizeChange);
+  reportRef.current = onContentSizeChange;
+  useLayoutEffect(() => {
+    if (!isPlacing) return;
+    return schedulePostCommitTask(() => {
+      const content =
+        (contentRef.current as MeasurableContentView | null) ??
+        (scrollRef.current as ScrollViewWithInnerRef | null)?.getInnerViewRef?.() ??
+        null;
+      if (!content || typeof content.getBoundingClientRect !== "function") return;
+      const { width, height } = content.getBoundingClientRect();
+      if (height > 0) {
+        reportRef.current?.(width, height);
+      }
+    });
+  });
+  return contentRef;
 }
 
 export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewProps>(
@@ -48,6 +123,23 @@ export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewPro
     { endPinMode, children, maintainVisibleContentPosition, ...rest },
     ref,
   ) {
+    const localScrollRef = useRef<ScrollView>(null);
+    const mergedRef = useCallback(
+      (node: ScrollView | null) => {
+        localScrollRef.current = node;
+        if (typeof ref === "function") {
+          ref(node);
+        } else if (ref) {
+          ref.current = node;
+        }
+      },
+      [ref],
+    );
+    const contentRef = useCommittedContentSize(
+      endPinMode === "initial",
+      rest.onContentSizeChange,
+      localScrollRef,
+    );
     let anchorNativeId: string | null = null;
     if (endPinMode === "following") {
       anchorNativeId = END_PIN_NATIVE_ID;
@@ -57,7 +149,8 @@ export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewPro
     return (
       <Animated.ScrollView
         {...rest}
-        ref={ref}
+        ref={mergedRef}
+        innerViewRef={contentRef as RefObject<View>}
         maintainVisibleContentPosition={
           endPinMode === "following" ? END_ANCHOR_POSITION : maintainVisibleContentPosition
         }

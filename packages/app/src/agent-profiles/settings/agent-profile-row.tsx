@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useMemo, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import ArrowDown from "lucide-react-native/icons/arrow-down";
@@ -13,8 +13,10 @@ import Trash2 from "lucide-react-native/icons/trash";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { DraggableListHandle } from "@/components/draggable-list";
-import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
+import { DragHandle } from "@/dnd";
+import { useSelectedRowRef } from "@/components/settings/item-row";
+import { useRowPointer, useRowSelection } from "@/components/settings/row-header";
+import { useRowAffordanceVisibility } from "@/components/settings/row-header-menu";
 import {
   bySizing,
   ICON_BUTTON_SIZES,
@@ -34,8 +36,6 @@ import {
 } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { PressRow } from "@/components/ui/press-row";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
@@ -83,6 +83,12 @@ const HIDDEN_FROM_ASSISTIVE_TECH = {
   "aria-hidden": true,
 } as const;
 
+/**
+ * `table` is the three columns under the roster header, `column` the narrow 320px column beside an
+ * open profile, and `stacked` everything under the name where three columns do not fit.
+ */
+export type AgentProfileRowLayout = "table" | "column" | "stacked";
+
 export interface AgentProfileRowProps {
   serverId: string;
   profile: AgentProfile;
@@ -91,10 +97,11 @@ export interface AgentProfileRowProps {
   isLast: boolean;
   selected?: boolean;
   dragging?: boolean;
-  /** Stacked layout when narrow or on compact form factors. */
-  compactLayout?: boolean;
+  layout: AgentProfileRowLayout;
   /** Hides the drag handle when showing filtered search results while preserving the rail. */
   reorderable?: boolean;
+  /** Disables host-mutating row actions while the host is disconnected. */
+  disabled?: boolean;
   onEdit: (id: string) => void;
   onDuplicate: (id: string) => void;
   onRemove: (id: string) => void;
@@ -109,6 +116,7 @@ function AgentProfileRowMenu({
   isFirst,
   isLast,
   reorderable,
+  disabled,
   menuProps,
   onEdit,
   onDuplicate,
@@ -122,6 +130,7 @@ function AgentProfileRowMenu({
   isFirst: boolean;
   isLast: boolean;
   reorderable: boolean;
+  disabled: boolean;
   menuProps: { open: boolean; onOpenChange: (open: boolean) => void };
   onEdit: () => void;
   onDuplicate: () => void;
@@ -151,6 +160,7 @@ function AgentProfileRowMenu({
         </DropdownMenuItem>
         <DropdownMenuItem
           leading={duplicateMenuIcon}
+          disabled={disabled}
           onSelect={onDuplicate}
           testID={`agent-profile-duplicate-${profileId}`}
         >
@@ -162,6 +172,7 @@ function AgentProfileRowMenu({
             {!isFirst ? (
               <DropdownMenuItem
                 leading={moveUpMenuIcon}
+                disabled={disabled}
                 onSelect={onMoveUp}
                 testID={`agent-profile-move-up-${profileId}`}
               >
@@ -171,6 +182,7 @@ function AgentProfileRowMenu({
             {!isLast ? (
               <DropdownMenuItem
                 leading={moveDownMenuIcon}
+                disabled={disabled}
                 onSelect={onMoveDown}
                 testID={`agent-profile-move-down-${profileId}`}
               >
@@ -180,6 +192,7 @@ function AgentProfileRowMenu({
             {!isFirst ? (
               <DropdownMenuItem
                 leading={moveTopMenuIcon}
+                disabled={disabled}
                 onSelect={onMoveToTop}
                 testID={`agent-profile-move-top-${profileId}`}
               >
@@ -192,6 +205,7 @@ function AgentProfileRowMenu({
         <DropdownMenuItem
           destructive
           leading={removeMenuIcon}
+          disabled={disabled}
           onSelect={onRemove}
           testID={`agent-profile-remove-${profileId}`}
         >
@@ -209,7 +223,8 @@ function AgentProfileRowContent({
   providerLabel,
   runtimeSubline,
   fullSummary,
-  isStacked,
+  layout,
+  highlighted,
 }: {
   serverId: string;
   profile: AgentProfile;
@@ -217,11 +232,12 @@ function AgentProfileRowContent({
   providerLabel: string;
   runtimeSubline: string;
   fullSummary: string;
-  isStacked: boolean;
+  layout: AgentProfileRowLayout;
+  highlighted: boolean;
 }): ReactElement {
   const { t } = useTranslation();
   const iconTile = (
-    <View style={styles.iconTile}>
+    <View style={[styles.iconTile, highlighted && styles.iconTileHighlighted]}>
       <AgentProfileGlyph
         icon={profile.icon}
         color={profile.color}
@@ -232,7 +248,23 @@ function AgentProfileRowContent({
     </View>
   );
 
-  if (isStacked) {
+  if (layout === "column") {
+    return (
+      <>
+        {iconTile}
+        <View style={styles.columnText}>
+          <Text style={styles.nameText} numberOfLines={1}>
+            {profile.name}
+          </Text>
+          <Text style={styles.stackedSpecText} numberOfLines={1}>
+            {fullSummary}
+          </Text>
+        </View>
+      </>
+    );
+  }
+
+  if (layout === "stacked") {
     return (
       <>
         {iconTile}
@@ -310,8 +342,9 @@ export function AgentProfileRow({
   isLast,
   selected = false,
   dragging = false,
-  compactLayout = false,
+  layout,
   reorderable = true,
+  disabled = false,
   onEdit,
   onDuplicate,
   onRemove,
@@ -320,18 +353,12 @@ export function AgentProfileRow({
   onMoveToTop,
 }: AgentProfileRowProps): ReactElement {
   const { t } = useTranslation();
-  const isCompactFormFactor = useIsCompactFormFactor();
-  const { finePointer, touchScreen } = usePointerCapabilities();
-  const [isHovered, setIsHovered] = useState(false);
-
-  const alwaysShowAffordances = !finePointer || touchScreen || isCompactFormFactor;
-  const { showKebab, menuProps } = useOpenKebabMenuVisibility(
-    isHovered || dragging || alwaysShowAffordances,
-  );
-  const showRowAffordances = showKebab;
-
-  const handlePointerEnter = useCallback(() => setIsHovered(true), []);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const rowRef = useSelectedRowRef(selected);
+  const pointer = useRowPointer(dragging);
+  const affordances = useRowAffordanceVisibility(pointer.engaged);
+  const selection = useRowSelection(selected);
+  const showRowAffordances = affordances.shown;
+  const { menuProps } = affordances;
 
   const handleEdit = useCallback(() => onEdit(profile.id), [onEdit, profile.id]);
   const handleDuplicate = useCallback(() => onDuplicate(profile.id), [onDuplicate, profile.id]);
@@ -369,33 +396,30 @@ export function AgentProfileRow({
     [rosterSummary.runtimeDetails],
   );
 
-  const isStacked = compactLayout || isCompactFormFactor;
+  const isStacked = layout === "stacked";
+  const isHighlighted = selected || pointer.engaged || menuProps.open;
 
   const rowContainerStyle = useMemo(
     () => [
       styles.row,
+      layout === "column" && styles.rowColumn,
       !isFirst && settingsStyles.rowBorder,
-      selected && styles.rowSelected,
-      (isHovered || menuProps.open) && !selected && styles.rowHovered,
-      dragging && styles.rowDragging,
+      isHighlighted && styles.rowHighlighted,
     ],
-    [dragging, isFirst, isHovered, menuProps.open, selected],
+    [isFirst, isHighlighted, layout],
   );
 
   const gripStyle = useMemo(
     () => (showRowAffordances ? styles.grip : [styles.grip, styles.affordanceHidden]),
     [showRowAffordances],
   );
-  const kebabVisibilityStyle = useMemo(
-    () => [styles.kebabSlot, !showRowAffordances && styles.affordanceHidden],
-    [showRowAffordances],
-  );
-  const stackedKebabStyle = useMemo(
-    () => [styles.kebabStacked, !showRowAffordances && styles.affordanceHidden],
-    [showRowAffordances],
+  const kebabStyle = useMemo(
+    () => [getKebabStyle(layout), !showRowAffordances && styles.affordanceHidden],
+    [layout, showRowAffordances],
   );
 
-  const chevronColor = isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping;
+  const chevronColor =
+    pointer.engaged || selected ? foregroundIconColorMapping : mutedIconColorMapping;
   const trailingChevron = useMemo(
     () =>
       isStacked ? null : (
@@ -408,30 +432,33 @@ export function AgentProfileRow({
 
   return (
     <PressRow
+      ref={rowRef}
       style={rowContainerStyle}
-      onPointerEnter={handlePointerEnter}
-      onPointerLeave={handlePointerLeave}
+      {...pointer.handlers}
+      onFocusWithin={affordances.onFocus}
+      onBlurWithin={affordances.onBlur}
+      {...selection.webProps}
       testID={`agent-profile-row-${profile.id}`}
       accessibilityRole="button"
+      accessibilityState={selection.accessibilityState}
       accessibilityLabel={`${profile.name}, ${fullSummary}`}
       onPress={handleEdit}
       highlightStyle={styles.rowPressed}
       pressTestID={`agent-profile-row-press-${profile.id}`}
-      contentStyle={isStacked ? styles.stackedMain : styles.columns}
+      contentStyle={getContentStyle(layout)}
+      decoration={selection.mark}
       actions={
         <>
           {/* A stacked row opens on tap like the wide one; the kebab alone ends it, on the
               trailing rail. */}
-          <View
-            style={isStacked ? stackedKebabStyle : kebabVisibilityStyle}
-            pointerEvents={showRowAffordances ? "auto" : "none"}
-          >
+          <View style={kebabStyle} pointerEvents={showRowAffordances ? "auto" : "none"}>
             <AgentProfileRowMenu
               profileId={profile.id}
               profileName={profile.name}
               isFirst={isFirst}
               isLast={isLast}
-              reorderable={reorderable}
+              reorderable={reorderable && !disabled}
+              disabled={disabled}
               menuProps={menuProps}
               onEdit={handleEdit}
               onDuplicate={handleDuplicate}
@@ -441,8 +468,8 @@ export function AgentProfileRow({
               onRemove={handleRemove}
             />
           </View>
-          {reorderable ? (
-            <DraggableListHandle
+          {reorderable && !disabled ? (
+            <DragHandle
               accessibilityLabel={t("settings.host.agentProfiles.reorderProfile", {
                 name: profile.name,
               })}
@@ -450,14 +477,13 @@ export function AgentProfileRow({
               testID={`agent-profile-drag-${profile.id}`}
             >
               <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
-            </DraggableListHandle>
+            </DragHandle>
           ) : null}
         </>
       }
       trailing={trailingChevron}
       trailingStyle={styles.chevron}
     >
-      {selected ? <View style={styles.selectedIndicator} /> : null}
       <AgentProfileRowContent
         serverId={serverId}
         profile={profile}
@@ -465,7 +491,8 @@ export function AgentProfileRow({
         providerLabel={rosterSummary.providerLabel}
         runtimeSubline={runtimeSubline}
         fullSummary={fullSummary}
-        isStacked={isStacked}
+        layout={layout}
+        highlighted={isHighlighted}
       />
     </PressRow>
   );
@@ -486,28 +513,16 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     gap: theme.spacing[2],
   },
-  rowHovered: {
+  rowHighlighted: {
     backgroundColor: theme.colors.surface2,
   },
-  rowSelected: {
-    backgroundColor: theme.colors.surface3,
-  },
-  // In the content, which spans the row inside its padding: the bar reaches back to the row's
-  // edge and ends a little inside its top and bottom.
-  selectedIndicator: {
-    position: "absolute",
-    left: -theme.spacing[4],
-    top: theme.spacing[2] - theme.spacing[3],
-    bottom: theme.spacing[2] - theme.spacing[3],
-    width: theme.borderWidth[2],
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.accent,
+  // Two single-line rows fit in the 56px height the three columns give a row, so rows keep a
+  // uniform height in the 320px split column.
+  rowColumn: {
+    paddingVertical: theme.spacing[2],
   },
   rowPressed: {
     backgroundColor: theme.colors.surface3,
-  },
-  rowDragging: {
-    backgroundColor: theme.colors.surface2,
   },
   // The grip hangs in the row's leading padding, as on a Usage card, so the icon tile sits on the
   // card's rail with or without it and revealing it on hover moves nothing. It takes the padding's
@@ -532,6 +547,22 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
+  },
+  iconTileHighlighted: {
+    backgroundColor: theme.colors.surface1,
+  },
+  columnMain: {
+    flex: 1,
+    minWidth: 0,
+    alignSelf: "stretch",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+  },
+  columnText: {
+    flex: 1,
+    minWidth: 0,
+    gap: theme.spacing[0.5],
   },
   columns: {
     flex: 1,
@@ -629,6 +660,11 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  kebabColumn: {
+    marginVertical: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
+    alignItems: "center",
+    justifyContent: "center",
+  },
   kebabStacked: {
     marginRight: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
     marginVertical: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
@@ -642,3 +678,27 @@ const styles = StyleSheet.create((theme) => ({
     marginRight: -theme.spacing[1],
   },
 }));
+
+// Read style keys lazily during render so importing this module does not materialize Unistyles
+// proxies before the persisted theme loads.
+function getContentStyle(layout: AgentProfileRowLayout) {
+  switch (layout) {
+    case "table":
+      return styles.columns;
+    case "column":
+      return styles.columnMain;
+    case "stacked":
+      return styles.stackedMain;
+  }
+}
+
+function getKebabStyle(layout: AgentProfileRowLayout) {
+  switch (layout) {
+    case "table":
+      return styles.kebabSlot;
+    case "column":
+      return styles.kebabColumn;
+    case "stacked":
+      return styles.kebabStacked;
+  }
+}

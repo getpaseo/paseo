@@ -131,60 +131,6 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
   return record;
 }
 
-function allocateSequence(input: {
-  sql: WriteSql;
-  recipientId: string;
-  insertBeforeId: string | undefined;
-}): { seq: number; nextSeq: number } {
-  const { sql, recipientId, insertBeforeId } = input;
-  const recipientRow = sql.get<{ next_seq: number }>(
-    "SELECT next_seq FROM agent_message_queue_recipients WHERE recipient_id = ?",
-    recipientId,
-  );
-  const currentNextSeq = recipientRow?.next_seq ?? 1;
-  const targetRow = insertBeforeId
-    ? sql.get<{ seq: number }>(
-        "SELECT seq FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?",
-        recipientId,
-        encodeText(insertBeforeId),
-      )
-    : undefined;
-
-  if (!targetRow) {
-    return { seq: currentNextSeq, nextSeq: currentNextSeq + 1 };
-  }
-
-  const tailRows = sql.all<{ id_json: string; seq: number }>(
-    "SELECT id_json, seq FROM agent_message_queue_items " +
-      "WHERE recipient_id = ? AND seq >= ? ORDER BY seq ASC",
-    recipientId,
-    targetRow.seq,
-  );
-  let previousSeq = targetRow.seq;
-  const shifts: Array<{ idJson: string; nextSeq: number }> = [];
-  for (const item of tailRows) {
-    const shiftedSeq = Math.max(item.seq, previousSeq + 1);
-    if (shiftedSeq !== item.seq) {
-      shifts.push({ idJson: item.id_json, nextSeq: shiftedSeq });
-    }
-    previousSeq = shiftedSeq;
-  }
-  // Shift in descending seq order so UNIQUE (recipient_id, seq) holds at every step.
-  for (let index = shifts.length - 1; index >= 0; index -= 1) {
-    const shift = shifts[index]!;
-    sql.run(
-      "UPDATE agent_message_queue_items SET seq = ? WHERE recipient_id = ? AND id_json = ?",
-      shift.nextSeq,
-      recipientId,
-      shift.idJson,
-    );
-  }
-  return {
-    seq: targetRow.seq,
-    nextSeq: Math.max(currentNextSeq + 1, previousSeq + 1),
-  };
-}
-
 function buildInsertedRecord(input: {
   message: EnqueueStoreInput;
   seq: number;
@@ -270,17 +216,16 @@ function enqueueInTransaction(input: {
     return { status: "full", limit: MAX_AGENT_QUEUE_DEPTH };
   }
 
-  const { seq, nextSeq } = allocateSequence({
-    sql,
-    recipientId: message.recipientId,
-    insertBeforeId: message.insertBeforeId,
-  });
-
+  const recipientRow = sql.get<{ next_seq: number }>(
+    "SELECT next_seq FROM agent_message_queue_recipients WHERE recipient_id = ?",
+    message.recipientId,
+  );
+  const seq = recipientRow?.next_seq ?? 1;
   sql.run(
     "INSERT INTO agent_message_queue_recipients (recipient_id, next_seq) VALUES (?, ?) " +
       "ON CONFLICT (recipient_id) DO UPDATE SET next_seq = excluded.next_seq",
     message.recipientId,
-    nextSeq,
+    seq + 1,
   );
 
   const record = buildInsertedRecord({ message, seq });
