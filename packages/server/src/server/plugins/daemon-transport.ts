@@ -16,17 +16,21 @@ function normalizeFrame(data: string | Uint8Array | ArrayBuffer): string | Uint8
 
 export function createPluginDaemonTransportFactory(
   port: PluginProcessPort,
+  callScopeId?: string,
 ): DaemonTransportFactory {
+  const scopeField = callScopeId === undefined ? {} : { callScopeId };
   return () => {
     const messageHandlers = new Set<(data: unknown, isBinary: boolean) => void>();
     const openHandlers = new Set<() => void>();
     const closeHandlers = new Set<(event?: unknown) => void>();
     let isOpen = true;
     const unsubscribe = port.onMessage((message) => {
-      if (message.type === "paseo_frame") {
+      if (message.type === "paseo_frame" && message.callScopeId === callScopeId) {
         for (const handler of messageHandlers) handler(message.data, message.isBinary);
       }
-      if (message.type === "paseo_close") closeTransport();
+      if (message.type === "paseo_close" && message.callScopeId === callScopeId) {
+        closeTransport();
+      }
     });
 
     function closeTransport(): void {
@@ -45,11 +49,16 @@ export function createPluginDaemonTransportFactory(
       send(data) {
         if (!isOpen) throw new Error("Plugin daemon transport is closed");
         const frame = normalizeFrame(data);
-        port.send({ type: "paseo_frame", data: frame, isBinary: typeof frame !== "string" });
+        port.send({
+          type: "paseo_frame",
+          data: frame,
+          isBinary: typeof frame !== "string",
+          ...scopeField,
+        });
       },
       close() {
         if (!isOpen) return;
-        port.send({ type: "paseo_close" });
+        port.send({ type: "paseo_close", ...scopeField });
         closeTransport();
       },
       onMessage(handler) {

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
+import { DISCORD_URL } from "~/community";
 import { DiscordIcon, GitHubIcon, RedditIcon } from "~/components/brand-icons";
 import { SiteShell } from "~/components/site-shell";
 import { SponsorSection } from "~/components/sponsorship";
@@ -36,7 +37,7 @@ const COMMUNITY = [
     name: "Discord",
     icon: <DiscordIcon className="h-6 w-6" />,
     body: "discord",
-    href: "https://discord.gg/jz8T2uahpH",
+    href: DISCORD_URL,
   },
   {
     name: "GitHub",

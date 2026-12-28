@@ -1,9 +1,9 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import os from "node:os";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import pino from "pino";
 import { afterEach, expect, test } from "vitest";
 
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
@@ -14,8 +14,8 @@ afterEach(async () => {
 });
 
 async function startAcpEchoDaemon(fixtureArgs: string[] = []) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-acp-child-exit-"));
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const root = await createTempDir("paseo-acp-child-exit-", { cleanup: "manual" });
+  cleanups.push(() => removeTempDir(root));
   const pidFile = path.join(root, "acp-pids");
   const logLines: string[] = [];
   const daemon = await createTestPaseoDaemon({

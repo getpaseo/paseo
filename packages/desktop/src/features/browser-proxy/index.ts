@@ -8,7 +8,6 @@ import {
   type BrowserProxyStatusSnapshot,
 } from "./internal/proxy-manager.js";
 import { parseBrowserProxyTarget } from "./internal/target.js";
-import { openTunnelWireConnection } from "./internal/tunnel-transport.js";
 
 export {
   createBrowserProxyManager,
@@ -92,7 +91,6 @@ export function createElectronBrowserProxyController(): {
 
   const manager = createBrowserProxyManager({
     requestTicket: requestTicketFromRenderer,
-    openTunnelWire: (input) => openTunnelWireConnection(input),
     getSessionForPartition: (partition) => electronSession.fromPartition(partition),
     onStatusChange: broadcastStatus,
     log: {

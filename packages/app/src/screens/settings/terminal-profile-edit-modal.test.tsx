@@ -120,6 +120,18 @@ vi.mock("@/components/ui/text-input", async () => {
   return { EditingTextInput };
 });
 
+vi.mock("@/components/ui/alert", async () => {
+  const ReactModule = await import("react");
+  return {
+    Alert: ({ title, variant, testID }: { title?: string; variant?: string; testID?: string }) =>
+      ReactModule.createElement(
+        "div",
+        { role: "alert", "data-testid": testID, "data-variant": variant },
+        title,
+      ),
+  };
+});
+
 vi.mock("@/components/ui/button", async () => {
   const ReactModule = await import("react");
   return {
@@ -184,6 +196,7 @@ interface RenderOptions {
   visible?: boolean;
   title?: string;
   initialDraft?: ProfileDraft;
+  isOffline?: boolean;
   onClose?: () => void;
   onSave?: (draft: ProfileDraft) => Promise<void>;
 }
@@ -193,6 +206,7 @@ function renderModal(options: RenderOptions = {}): void {
     visible = true,
     title = "Add terminal profile",
     initialDraft = { name: "", command: "", args: "" },
+    isOffline = false,
     onClose = vi.fn(),
     onSave = vi.fn().mockResolvedValue(undefined),
   } = options;
@@ -202,6 +216,7 @@ function renderModal(options: RenderOptions = {}): void {
         visible={visible}
         title={title}
         initialDraft={initialDraft}
+        isOffline={isOffline}
         onClose={onClose}
         onSave={onSave}
         testID="terminal-profile-edit-modal"
@@ -385,5 +400,27 @@ describe("TerminalProfileEditModal", () => {
       command: "codex",
       args: "",
     });
+  });
+
+  it("shows a warning alert and disables Save while keeping inputs editable when offline", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    renderModal({
+      initialDraft: { name: "Claude", command: "claude", args: "" },
+      isOffline: true,
+      onSave,
+    });
+
+    const alert = queryError("terminal-profile-offline-alert");
+    expect(alert?.getAttribute("role")).toBe("alert");
+    expect(alert?.getAttribute("data-variant")).toBe("warning");
+    expect(querySubmit()?.disabled).toBe(true);
+    expect(queryInput("terminal-profile-name-input")?.disabled).toBe(false);
+
+    typeInto("terminal-profile-name-input", "Claude Offline Draft");
+    expect(queryInput("terminal-profile-name-input")?.value).toBe("Claude Offline Draft");
+
+    click(querySubmit());
+    await flush();
+    expect(onSave).not.toHaveBeenCalled();
   });
 });

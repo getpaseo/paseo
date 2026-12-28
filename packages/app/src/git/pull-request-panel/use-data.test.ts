@@ -138,9 +138,8 @@ describe("extractPrRepoIdentity", () => {
     });
   });
 
-  it("reports no PR number when the status omits it", () => {
-    const status = prStatus();
-    delete status.number;
+  it("reports no PR number when neither the status nor its URL names one", () => {
+    const status = prStatus({ number: undefined, url: "https://example.com/x" });
     expect(extractPrRepoIdentity(status).prNumber).toBeNull();
   });
 });
@@ -364,6 +363,16 @@ describe("selectPrPaneState", () => {
 
     expect(state.data).toBeNull();
     expect(state.prNumber).toBeNull();
+  });
+
+  it("identifies a pull request by its URL when an older daemon leaves out the number", () => {
+    const state = selectPrPaneState({
+      ...baseSelectInput,
+      status: prStatus({ number: undefined, mergeable: "CONFLICTING" }),
+    });
+
+    expect(state.prNumber).toBe(42);
+    expect(state.data).toMatchObject({ number: 42, conflictsWith: "main" });
   });
 
   it("composes data from status and timeline when both are present", () => {

@@ -750,14 +750,16 @@ describe("push notification preferences protocol compatibility", () => {
     });
   });
 
-  test("parses pushNotificationPreferences feature flag on server_info", () => {
+  test("parses pushNotificationPreferences and pushNotificationHidePreviews feature flags on server_info", () => {
     const parsed = parseServerInfoStatusPayload({
       status: "server_info",
       serverId: "srv-1",
       features: {
         pushNotificationPreferences: true,
+        pushNotificationHidePreviews: true,
       },
     });
     expect(parsed.features?.pushNotificationPreferences).toBe(true);
+    expect(parsed.features?.pushNotificationHidePreviews).toBe(true);
   });
 });

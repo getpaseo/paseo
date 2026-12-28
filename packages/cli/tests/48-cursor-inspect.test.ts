@@ -54,6 +54,9 @@ try {
   }
 
   const auto = await runCli(["inspect", autoAgent]);
+  const quiet = await runPaseoCli(daemon, ["inspect", autoAgent.slice(0, 8), "-q"]);
+  assert.equal(quiet.exitCode, 0, quiet.stderr);
+  assert.equal(quiet.stdout, `${autoAgent}\n`);
   const named = await runCli(["inspect", namedAgent]);
   const agents = await runCli(["ls", "--global"]);
   function findProvider(agentId: string): string | undefined {

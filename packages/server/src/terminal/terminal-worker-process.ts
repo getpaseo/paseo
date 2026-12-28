@@ -526,7 +526,6 @@ function runWorker(argv: string[]): void {
       return {
         terminal: toTerminalInfo(session),
         state: terminalMetadata(session),
-        activityToken: manager.getTerminalActivityToken(session.id),
         replayPreamble: session.getReplayPreamble(),
       };
     });
@@ -548,6 +547,17 @@ function runWorker(argv: string[]): void {
       case "setActivity": {
         await manager.setTerminalActivity(message.terminalId, message.state);
         sendToController({ type: "response", requestId: message.requestId, ok: true });
+        return;
+      }
+
+      case "setTitle": {
+        const renamed = await manager.setTerminalTitle(message.terminalId, message.title);
+        sendToController({
+          type: "response",
+          requestId: message.requestId,
+          ok: true,
+          result: renamed,
+        });
         return;
       }
 

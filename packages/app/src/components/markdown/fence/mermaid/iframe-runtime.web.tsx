@@ -80,6 +80,7 @@ export function MermaidIframeRuntime({
       source: current.source,
       colorScheme: current.colorScheme,
       interactive: false,
+      thinGanttLabels: true,
     };
     target.postMessage(message, "*");
   }, []);

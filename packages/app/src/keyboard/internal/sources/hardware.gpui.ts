@@ -1,4 +1,4 @@
-import type { ClaimedShortcut, HardwareKeyboardEvent } from "./hardware";
+import type { ClaimedShortcut, HardwareKeyboardEvent, ShortcutClaimPolicy } from "./hardware";
 
 /**
  * The `nativeEvent` of a GPUI `onKeyDown`/`onKeyUp`: web key names, the
@@ -15,8 +15,10 @@ export interface GpuiKeyEvent {
 }
 
 // GPUI sends a key to the focused view and it bubbles through React to the
-// app's `KeyboardRoot`, which forwards every press here. Nothing native sits in
-// between, so there are no overlay keys or claimed shortcuts to hand over.
+// app's `KeyboardRoot`, which forwards every press here. An interactive native
+// component is the exception: a press it claims never reaches React, so it needs
+// the app's shortcuts up front to leave them unclaimed. Overlay keys are not
+// handed over.
 const handlers = new Set<(event: HardwareKeyboardEvent) => void>();
 
 export function forwardGpuiKeyEvent(event: GpuiKeyEvent, phase: "down" | "up"): void {
@@ -42,10 +44,89 @@ export function subscribeHardwareKeyboard(
     handlers.delete(handler);
   };
 }
-export function setHardwareKeyboardOverlayKeys(_keys: readonly string[]): void {}
-// @react-native-gpui/core@paseo-4 moves Tab focus natively in node_view.rs without a claim API;
-// suppressing Tab focus changes for claimed shortcuts requires a runtime update.
-export function setHardwareKeyboardClaimedShortcuts(_shortcuts: readonly ClaimedShortcut[]): void {}
+/**
+ * Whether native `Tab` / `Shift+Tab` focus traversal should be suppressed on a
+ * GPUI window so JavaScript key handlers receive those keys without moving focus.
+ */
+export interface TabNavigationSuppression {
+  tab: boolean;
+  shiftTab: boolean;
+}
+
+/**
+ * Computes which plain Tab directions JavaScript currently owns from the active
+ * overlay's declared keys and the app's claimed shortcuts. Modified shortcuts
+ * (such as `Ctrl+Tab` or `Cmd+Tab`) never suppress unmodified Tab traversal.
+ */
+export function resolveTabNavigationSuppression(
+  overlayKeys: readonly string[],
+  claimedShortcuts: readonly ClaimedShortcut[],
+): TabNavigationSuppression {
+  let tab = overlayKeys.includes("Tab");
+  let shiftTab = overlayKeys.includes("Shift+Tab");
+  for (const shortcut of claimedShortcuts) {
+    if (shortcut.code !== "Tab" || shortcut.ctrl || shortcut.meta || shortcut.alt) {
+      continue;
+    }
+    if (shortcut.shift) {
+      shiftTab = true;
+    } else {
+      tab = true;
+    }
+    if (tab && shiftTab) break;
+  }
+  return { tab, shiftTab };
+}
+
+let overlayKeys: readonly string[] = [];
+let claimedShortcuts: readonly ClaimedShortcut[] = [];
+let tabSuppression: TabNavigationSuppression = { tab: false, shiftTab: false };
+const claimListeners = new Set<(shortcuts: readonly ClaimedShortcut[]) => void>();
+const tabSuppressionListeners = new Set<(next: TabNavigationSuppression) => void>();
+
+function notifyTabSuppressionIfChanged(): void {
+  const next = resolveTabNavigationSuppression(overlayKeys, claimedShortcuts);
+  if (next.tab === tabSuppression.tab && next.shiftTab === tabSuppression.shiftTab) {
+    return;
+  }
+  tabSuppression = next;
+  for (const listener of tabSuppressionListeners) listener(next);
+}
+
+export function setHardwareKeyboardOverlayKeys(keys: readonly string[]): void {
+  overlayKeys = keys;
+  notifyTabSuppressionIfChanged();
+}
+
+export const hardwareKeyboardClaimPolicy: ShortcutClaimPolicy = "every-shortcut";
+
+export function setHardwareKeyboardClaimedShortcuts(shortcuts: readonly ClaimedShortcut[]): void {
+  claimedShortcuts = shortcuts;
+  for (const listener of claimListeners) listener(shortcuts);
+  notifyTabSuppressionIfChanged();
+}
+
+/** Calls `listener` with the current shortcuts, then on every change. */
+export function subscribeHardwareKeyboardClaimedShortcuts(
+  listener: (shortcuts: readonly ClaimedShortcut[]) => void,
+): () => void {
+  claimListeners.add(listener);
+  listener(claimedShortcuts);
+  return () => {
+    claimListeners.delete(listener);
+  };
+}
+
+/** Calls `listener` with the current Tab suppression state, then whenever it changes. */
+export function subscribeHardwareKeyboardTabSuppression(
+  listener: (next: TabNavigationSuppression) => void,
+): () => void {
+  tabSuppressionListeners.add(listener);
+  listener(tabSuppression);
+  return () => {
+    tabSuppressionListeners.delete(listener);
+  };
+}
 
 /** A desktop window always has a keyboard. */
 export function getHardwareKeyboardPresent(): boolean {

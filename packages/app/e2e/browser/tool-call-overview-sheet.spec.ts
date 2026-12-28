@@ -10,7 +10,7 @@ import {
   parseWsJsonFrame,
   sendWsFrames,
 } from "../support/helpers/ws-frames";
-import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { openAgentChat, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
   readReactRenders,
   recordReactRenders,
@@ -187,7 +187,7 @@ async function openOverviewAgent(
   page: Page,
   agent: Awaited<ReturnType<typeof seedMockAgentWorkspace>>,
 ): Promise<void> {
-  await openAgentRoute(page, {
+  await openAgentChat(page, {
     workspaceId: agent.workspaceId,
     agentId: agent.agentId,
   });

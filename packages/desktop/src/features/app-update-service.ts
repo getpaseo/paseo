@@ -4,9 +4,8 @@ import {
   isPacedRelease,
   rolloutManifestSchema,
   shouldAdmitAppUpdate,
-  type AppReleaseChannel,
-  type AppUpdateCheckIntent,
 } from "./app-update-rollout.js";
+import type { AppReleaseChannel, AppUpdateCheckIntent } from "./app-update-types.js";
 import { isNextPatchRelease } from "./app-update-version.js";
 
 export interface AppUpdateDownloadProgress {

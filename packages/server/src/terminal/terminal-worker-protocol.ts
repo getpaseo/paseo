@@ -7,7 +7,6 @@ export interface WorkerTerminalState {
   cols: number;
   hasOutput: boolean;
   title?: string;
-  /** COMPAT(terminal-worker-v6-drain): v7; v6 draining workers omit this, remove when bumping to v8. */
   defaultColors?: TerminalDefaultColors;
 }
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
@@ -34,8 +33,6 @@ export interface WorkerCreateTerminalOptions {
   args?: string[];
   rows?: number;
   cols?: number;
-  activityToken?: string;
-  activityUrl?: string | null;
   // The worker outlives the daemon that started it, so the controlling daemon
   // sends its own environment and Paseo CLI path with every create instead of
   // letting the worker reuse whatever it inherited at launch.
@@ -47,25 +44,8 @@ export interface WorkerCreateTerminalOptions {
 // across versions: the frame format, `hello`/`helloAck`, the `listTerminals` info fields, and
 // `shutdown`. A daemon drives a worker of its own version, drains one a version older (no new
 // terminals; it exits after its last terminal), shuts down anything older, and leaves a newer
-// worker running untouched. See docs/terminal-worker.md.
-export const TERMINAL_WORKER_PROTOCOL_VERSION = 7;
-
-/**
- * COMPAT(terminal-worker-v6-drain): added in v0.18.0 for worker protocol v7;
- * remove when bumping to v8 once v6 workers are obsolete.
- *
- * Returns true when a request carries a v7-only command that a draining v6
- * worker does not support and must not receive over its socket.
- */
-export function isUnsupportedForWorkerProtocol(
-  request: { type: TerminalWorkerRequest["type"]; message?: ClientMessage },
-  workerProtocolVersion: number,
-): boolean {
-  if (workerProtocolVersion >= TERMINAL_WORKER_PROTOCOL_VERSION) {
-    return false;
-  }
-  return request.type === "send" && request.message?.type === "palette";
-}
+// worker running untouched. See docs/terminal.md.
+export const TERMINAL_WORKER_PROTOCOL_VERSION = 9;
 
 // Test-only: the protocol version a worker reports, so tests can stand up older and newer
 // workers from one build.
@@ -101,7 +81,6 @@ export interface TerminalWorkerHelloAck {
 export interface WorkerListedTerminal {
   terminal: WorkerTerminalInfo;
   state: WorkerTerminalState;
-  activityToken: string | null;
   replayPreamble: string;
 }
 
@@ -127,6 +106,12 @@ export type TerminalWorkerRequest =
       requestId: string;
       terminalId: string;
       state: TerminalActivityState;
+    }
+  | {
+      type: "setTitle";
+      requestId: string;
+      terminalId: string;
+      title: string;
     }
   | {
       type: "clearAttention";

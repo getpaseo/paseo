@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { StreamItem } from "@/types/stream";
+import type { AgentToolCallItem, StreamItem } from "@/types/stream";
 import { buildAgentStreamRenderModel } from "./model";
+import { findMountedWindowStart } from "./history-window";
 import { layoutStream } from "./layout";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
 import { continuesRuntimeTurn, continuesTurn } from "./turn-membership";
@@ -17,7 +18,7 @@ function assistant(id: string, second: number, turnId: string): StreamItem {
   return { kind: "assistant_message", id, text: id, timestamp: at(second), turnId };
 }
 
-function runningTool(id: string, second: number, turnId: string): StreamItem {
+function runningTool(id: string, second: number, turnId: string): AgentToolCallItem {
   return {
     kind: "tool_call",
     id,
@@ -67,11 +68,26 @@ function completedFooterIds(layout: ReturnType<typeof layoutFor>["layout"]): str
 }
 
 describe("canonical turn membership", () => {
+  it("keeps the original prompt in cached history when a raw peer message shares its turn", () => {
+    const peer = runningTool("peer", 3, "turn");
+    peer.payload.data.name = "agent_message";
+    peer.payload.data.agentMessage = {
+      event: "message",
+      sender: { id: "sender" },
+      text: "Follow up",
+    };
+    const items = [
+      user("prompt", 1, "turn"),
+      assistant("reply", 2, "turn"),
+      peer,
+      assistant("done", 4, "turn"),
+    ];
+    expect(findMountedWindowStart({ items, minMountedCount: 2 })).toBe(0);
+  });
+
   it("uses trigger fallback for missing IDs without pretending to recover batching", () => {
     const previous = assistant("reply", 1, "first");
     const trigger = runningTool("heartbeat", 2, "first");
-    if (trigger.kind !== "tool_call" || trigger.payload.source !== "agent")
-      throw new Error("Expected agent tool");
     trigger.payload.data.name = "heartbeat";
     expect(continuesTurn(previous, trigger)).toBe(true);
     delete trigger.turnId;
@@ -80,6 +96,23 @@ describe("canonical turn membership", () => {
     expect(continuesTurn(previous, trigger)).toBe(false);
     trigger.payload.data.name = "agent_finished";
     expect(continuesTurn(previous, trigger)).toBe(false);
+  });
+
+  it("waits for work after a heartbeat and keeps its footer above a steer", () => {
+    const trigger = runningTool("delivery", 1, "same");
+    trigger.payload.data.name = "heartbeat";
+    expect(completedFooterIds(layoutFor([trigger], false).layout)).toEqual([]);
+    const thought: StreamItem = {
+      kind: "thought",
+      id: "work",
+      text: "done",
+      status: "ready",
+      timestamp: at(5),
+      turnId: "same",
+    };
+    const { layout, model } = layoutFor([trigger, thought, user("steer", 6, "same")], true);
+    expect(completedFooterIds(layout)).toEqual(["work"]);
+    expect(model.turnTiming.byItemId.get("work")?.durationMs).toBe(4000);
   });
 
   it("stops tagged traversal at every mismatching turn ID", () => {

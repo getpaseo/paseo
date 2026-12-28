@@ -4,23 +4,24 @@ import { app, ipcMain, powerMonitor } from "electron";
 import log from "electron-log/main";
 import {
   resolvePaseoHome,
-  startDaemonInstance,
-  DaemonInstanceError,
-  stopDaemonInstance,
   readDaemonInstance,
   isSameDaemonInstance,
   type DaemonInstance,
-} from "@getpaseo/server/daemon-control";
+} from "@getpaseo/server/daemon-files";
 import {
   createDesktopAttachmentManager,
   type DesktopAttachmentManager,
 } from "../features/attachments.js";
-import {
-  checkForAppUpdate,
-  downloadAndInstallUpdate,
-  type AppUpdateCheckIntent,
-  type AppReleaseChannel,
-} from "../features/auto-updater.js";
+import type { stopDaemonInstance } from "@getpaseo/server/daemon-control";
+import type { AppUpdateCheckIntent, AppReleaseChannel } from "../features/app-update-types.js";
+
+function loadDaemonControl() {
+  return import("@getpaseo/server/daemon-control");
+}
+
+function loadAutoUpdater() {
+  return import("../features/auto-updater.js");
+}
 import {
   getBundledCliShimPath,
   getCliInstallStatus,
@@ -38,6 +39,10 @@ import {
   createDesktopSettingsCommandHandlers,
   type DesktopCommandHandler,
 } from "../settings/desktop-settings-commands.js";
+import {
+  createOutputMuteCommandHandlers,
+  type OutputMuteController,
+} from "../features/output-mute/index.js";
 import type { DesktopSettings } from "../settings/desktop-settings.js";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 import { isRunningUnderARM64Translation } from "../system/arm64-translation.js";
@@ -298,6 +303,7 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
     }
   }
 
+  const { startDaemonInstance, DaemonInstanceError } = await loadDaemonControl();
   const home = getPaseoHome();
   const invocation = createNodeEntrypointInvocation({
     entrypoint: resolveDaemonRunnerEntrypoint(),
@@ -306,21 +312,41 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
     baseEnv: process.env,
   });
   try {
-    await startDaemonInstance({
+    const { instance, spawned } = await startDaemonInstance({
       home,
       timeoutMs: 30_000,
       ...invocation,
       env: { ...invocation.env, PASEO_CLI: getBundledCliShimPath() },
       mode: "managed",
       desktopManaged: true,
-      onAcquired: (instance) => {
-        ownedLaunch = { home, instance };
+      onAcquired: (acquired) => {
+        ownedLaunch = { home, instance: acquired };
       },
     });
+    if (spawned) return statusOfSpawnedDaemon(home, instance);
   } catch (error) {
     if (!(error instanceof DaemonInstanceError && error.code === "DAEMON_NOT_READY")) throw error;
   }
+  // Another supervisor took the home, or ours is not ready yet: only a status check can tell.
   return resolveDesktopDaemonStatus();
+}
+
+/** For a daemon just spawned from this app's bundle, paseo.pid and the app version say it all. */
+function statusOfSpawnedDaemon(home: string, instance: DaemonInstance): DesktopDaemonStatus {
+  return {
+    serverId: instance.serverId ?? "",
+    status: "running",
+    listen: instance.listen,
+    ownerEndpoint: instance.ownerEndpoint,
+    hostname: instance.hostname,
+    pid: instance.pid,
+    home,
+    version: resolveDesktopAppVersion(),
+    desktopManaged: true,
+    ownedByDesktop: true,
+    startedAt: instance.startedAt,
+    error: null,
+  };
 }
 
 export async function stopDesktopDaemon(
@@ -389,7 +415,7 @@ export interface StopCapturedDaemonInput {
 
 /** Stops the supervisor desktop captured, keeping its terminals when asked and supported. */
 export async function stopCapturedDaemon(input: StopCapturedDaemonInput): Promise<void> {
-  const stopInstance = input.stopInstance ?? stopDaemonInstance;
+  const stopInstance = input.stopInstance ?? (await loadDaemonControl()).stopDaemonInstance;
   const runCliJson = input.runCliJson ?? runExternalCliJsonCommand;
   const logLifecycle = input.log ?? logDesktopDaemonLifecycle;
   const stop = (keep: boolean) =>
@@ -491,12 +517,14 @@ async function resolveRequestedReleaseChannel(
 // IPC registration
 // ---------------------------------------------------------------------------
 
-export function createDaemonCommandHandlers(options?: {
+export function createDaemonCommandHandlers(options: {
   attachments?: DesktopAttachmentManager;
+  outputMute: OutputMuteController;
 }): Record<string, DesktopCommandHandler> {
-  const attachments = options?.attachments ?? createDesktopAttachmentManager();
+  const attachments = options.attachments ?? createDesktopAttachmentManager();
   return {
     ...createDesktopSettingsCommandHandlers({ settingsStore: getDesktopSettingsStore() }),
+    ...createOutputMuteCommandHandlers({ controller: options.outputMute }),
     desktop_get_runtime_info: () => ({
       appVersion: resolveDesktopAppVersion(),
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
@@ -553,6 +581,7 @@ export function createDaemonCommandHandlers(options?: {
       const currentVersion = resolveDesktopAppVersion();
       const releaseChannel = await resolveRequestedReleaseChannel(args);
       const intent = parseAppUpdateCheckIntent(args);
+      const { checkForAppUpdate } = await loadAutoUpdater();
       return checkForAppUpdate({
         currentVersion,
         releaseChannel,
@@ -561,9 +590,11 @@ export function createDaemonCommandHandlers(options?: {
     },
     install_app_update: async (args) => {
       const currentVersion = resolveDesktopAppVersion();
+      const { downloadAndInstallUpdate } = await loadAutoUpdater();
       return downloadAndInstallUpdate(
         { currentVersion, releaseChannel: await resolveRequestedReleaseChannel(args) },
         async () => {
+          await options.outputMute.restoreAll();
           await stopDesktopDaemon("app_update");
         },
       );
@@ -577,7 +608,10 @@ export function createDaemonCommandHandlers(options?: {
   };
 }
 
-export function registerDaemonManager(options?: { attachments?: DesktopAttachmentManager }): void {
+export function registerDaemonManager(options: {
+  attachments?: DesktopAttachmentManager;
+  outputMute: OutputMuteController;
+}): void {
   const handlers = createDaemonCommandHandlers(options);
 
   ipcMain.handle("paseo:invoke", async (event, command: string, args?: Record<string, unknown>) => {

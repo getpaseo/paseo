@@ -1,4 +1,5 @@
 import { buildAgentForkContextAttachment } from "../../activity-curator.js";
+import { AgentTimeline } from "../../timeline/index.js";
 import { readPiTranscript } from "./transcript.js";
 import { describe, expect, test } from "vitest";
 
@@ -268,6 +269,100 @@ describe("Pi history mapper", () => {
       },
     ]);
   });
+
+  test("replays grep and find tool results with object text as search details", async () => {
+    await expect(
+      collectHistory([
+        {
+          role: "assistant",
+          responseId: "response-search",
+          content: [
+            { type: "toolCall", id: "tool-grep-1", name: "grep", arguments: { pattern: "needle" } },
+            {
+              type: "toolCall",
+              id: "tool-find-1",
+              name: "find",
+              arguments: { pattern: "needle", path: "src" },
+            },
+          ],
+        },
+        {
+          role: "toolResult",
+          toolCallId: "tool-grep-1",
+          toolName: "grep",
+          content: [
+            { type: "text", text: "src/alpha.ts:12:needle" },
+            { type: "text", text: "src/beta.ts:5:needle" },
+          ],
+        },
+        {
+          role: "toolResult",
+          toolCallId: "tool-find-1",
+          toolName: "find",
+          content: [{ type: "text", text: "src/alpha.ts:12:needle" }],
+        },
+      ]),
+    ).resolves.toEqual([
+      {
+        type: "timeline",
+        provider: "pi",
+        item: {
+          type: "tool_call",
+          callId: "tool-grep-1",
+          name: "grep",
+          status: "running",
+          detail: { type: "search", query: "needle", toolName: "grep", content: undefined },
+          error: null,
+        },
+      },
+      {
+        type: "timeline",
+        provider: "pi",
+        item: {
+          type: "tool_call",
+          callId: "tool-find-1",
+          name: "find",
+          status: "running",
+          detail: { type: "search", query: "needle", toolName: "search", content: undefined },
+          error: null,
+        },
+      },
+      {
+        type: "timeline",
+        provider: "pi",
+        item: {
+          type: "tool_call",
+          callId: "tool-grep-1",
+          name: "grep",
+          status: "completed",
+          detail: {
+            type: "search",
+            query: "needle",
+            toolName: "grep",
+            content: "src/alpha.ts:12:needle\nsrc/beta.ts:5:needle",
+          },
+          error: null,
+        },
+      },
+      {
+        type: "timeline",
+        provider: "pi",
+        item: {
+          type: "tool_call",
+          callId: "tool-find-1",
+          name: "find",
+          status: "completed",
+          detail: {
+            type: "search",
+            query: "needle",
+            toolName: "search",
+            content: "src/alpha.ts:12:needle",
+          },
+          error: null,
+        },
+      },
+    ]);
+  });
 });
 
 describe("Pi tool-result image replay", () => {
@@ -521,8 +616,11 @@ test("Fork chat stops at a restored pre-compaction reply on the active branch", 
       timestamp: "2026-10-31T00:00:00.000Z",
       item: event.item,
     }));
-  const fork = buildAgentForkContextAttachment({
-    rows,
+  const timeline = new AgentTimeline();
+  const scope = { agentId: "pi-fork-test" };
+  await timeline.create(scope, { epoch: "test", rows });
+  const fork = await buildAgentForkContextAttachment({
+    walkBack: (options) => timeline.walkBack(scope, options),
     cursorBoundary: { cursor: { epoch: "test", seq: 2 }, timelineEpoch: "test" },
   });
   expect(fork.attachment.text).toContain("retained question");
@@ -658,5 +756,30 @@ test("restores native Paseo tool identity from persisted toolResult details duri
     name: "list_agents",
     mcp: { server: "paseo", tool: "list_agents" },
     status: "completed",
+  });
+});
+
+test("keeps a failed grep diagnostic only in the error on replay", async () => {
+  const events = await collectHistory([
+    {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "missing", name: "grep", arguments: { pattern: "needle" } },
+      ],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "missing",
+      toolName: "grep",
+      content: [{ type: "text", text: "Missing path\nCheck directory" }],
+      isError: true,
+    },
+  ]);
+  expect(events.at(-1)).toMatchObject({
+    item: {
+      status: "failed",
+      error: "Missing path\nCheck directory",
+      detail: { type: "search", query: "needle", content: undefined },
+    },
   });
 });
