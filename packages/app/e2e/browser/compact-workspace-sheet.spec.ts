@@ -5,6 +5,7 @@ import { expectComposerVisible } from "../support/helpers/composer";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { tapSettledRow } from "../support/helpers/sheet-layout";
 import {
   expectSubagentRowGone,
   expectSubagentRowVisible,
@@ -56,6 +57,7 @@ test("compact offers file actions from a link and from the file sheet", async ({
     await linkMenu.getByRole("menuitem", { name: "Open file" }).click();
 
     await expect(sheet(page, "linked.ts")).toBeVisible();
+    await expectSheetAtSnap(page, "linked.ts");
     await page.getByTestId("sheet-file-menu-trigger").click();
     const sheetMenu = page.getByTestId("sheet-file-menu-content");
     await expect(sheetMenu.getByRole("menuitem")).toHaveText([
@@ -99,6 +101,7 @@ test("a narrow desktop window keeps the desktop actions in the file sheet menu",
     await page.getByText(FILE_LINK, { exact: true }).click();
 
     await expect(sheet(page, "linked.ts")).toBeVisible({ timeout: 15_000 });
+    await expectSheetAtSnap(page, "linked.ts");
     await page.getByTestId("sheet-file-menu-trigger").click();
     await expect(page.getByTestId("sheet-file-menu-content").getByRole("menuitem")).toHaveText([
       "Reveal in Files",
@@ -116,6 +119,7 @@ test("a narrow desktop window keeps the desktop actions in the file sheet menu",
 test("compact opens files and subagents in a sheet, leaving the tabs for agents", async ({
   page,
 }) => {
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
   const workspace = await seedMockAgentWorkspace({
     repoPrefix: "compact-workspace-sheet-",
@@ -159,6 +163,7 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
         "Ten second stream · Low · Load test",
       );
       await tapSheetBackdrop(page);
+      await expectNoSheetOpen(page);
     });
 
     await test.step("a subagent opens in place of the subagents list", async () => {
@@ -185,7 +190,8 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
     });
 
     await test.step("Close closes the list with the subagent", async () => {
-      await page.getByTestId(`subagents-track-row-${child.id}`).click();
+      await tapSettledRow(page.getByTestId(`subagents-track-row-${child.id}`));
+      await expectSheetAtSnap(page, child.title);
       await closeSheet(page, child.title);
       await expectSubagentRowGone(page, child.id);
       await expectNoSheetOpen(page);
@@ -205,6 +211,7 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
     await test.step("a nested subagent's parent box lands on its parent's sheet", async () => {
       await openSubagentFromCompactTrack(page, child.id);
       const childSheet = sheet(page, child.title);
+      await expectSheetAtSnap(page, child.title);
       await openSubagentFromCompactTrack(page, grandchild.id, childSheet);
       const grandchildSheet = sheet(page, grandchild.title);
       await expectSheetAtSnap(page, grandchild.title);

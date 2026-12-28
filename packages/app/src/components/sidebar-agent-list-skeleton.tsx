@@ -1,8 +1,13 @@
 import { useMemo } from "react";
-import { Animated, View } from "react-native";
+import { View, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { projectIconRadius } from "@/components/project-icon-view";
-import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
+import {
+  SkeletonPulse,
+  type SkeletonPulseHandle,
+  useSkeletonPulse,
+} from "@/components/ui/skeleton";
 
 const PROJECT_ICON_SIZE = 16;
 
@@ -16,29 +21,33 @@ function SkeletonSection({
   pulse,
   sectionOpacity,
   sectionIdx,
+  inset,
+  fillStyle,
 }: {
-  pulse: Animated.Value;
+  pulse: SkeletonPulseHandle;
   sectionOpacity: number;
   sectionIdx: number;
+  inset: boolean;
+  fillStyle: ViewStyle;
 }) {
   const sectionStyle = useMemo(
-    () => [styles.section, { opacity: sectionOpacity }],
-    [sectionOpacity],
+    () => [styles.section, inset && styles.sectionInset, { opacity: sectionOpacity }],
+    [inset, sectionOpacity],
   );
   return (
     <View style={sectionStyle}>
       <View style={styles.sectionHeader}>
-        <SkeletonPulse pulse={pulse} style={styles.chevron} />
-        <SkeletonPulse pulse={pulse} style={styles.projectIcon} />
-        <SkeletonPulse pulse={pulse} style={styles.sectionTitle} />
+        <SkeletonPulse pulse={pulse} style={[styles.chevron, fillStyle]} />
+        <SkeletonPulse pulse={pulse} style={[styles.projectIcon, fillStyle]} />
+        <SkeletonPulse pulse={pulse} style={[styles.sectionTitle, fillStyle]} />
       </View>
 
       <View style={styles.rows}>
         {ROW_KEYS_BY_SECTION[sectionIdx]?.map((key) => (
           <View key={key} style={styles.row}>
-            <SkeletonPulse pulse={pulse} style={styles.rowDot} />
-            <SkeletonPulse pulse={pulse} style={styles.rowTitle} />
-            <SkeletonPulse pulse={pulse} style={styles.rowBadge} />
+            <SkeletonPulse pulse={pulse} style={[styles.rowDot, fillStyle]} />
+            <SkeletonPulse pulse={pulse} style={[styles.rowTitle, fillStyle]} />
+            <SkeletonPulse pulse={pulse} style={[styles.rowBadge, fillStyle]} />
           </View>
         ))}
       </View>
@@ -48,10 +57,13 @@ function SkeletonSection({
 
 export function SidebarAgentListSkeleton({
   testID = "sidebar-agent-list-skeleton",
+  inset = true,
 }: {
   testID?: string;
+  inset?: boolean;
 } = {}) {
   const pulse = useSkeletonPulse();
+  const surfaceStyles = useSidebarSurfaceStyles();
 
   return (
     <View style={styles.container} testID={testID}>
@@ -61,6 +73,8 @@ export function SidebarAgentListSkeleton({
           pulse={pulse}
           sectionOpacity={sectionOpacity}
           sectionIdx={sectionIdx}
+          inset={inset}
+          fillStyle={surfaceStyles.selected}
         />
       ))}
     </View>
@@ -74,8 +88,10 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[4],
   },
   section: {
-    marginHorizontal: theme.spacing[2],
     marginBottom: theme.spacing[2],
+  },
+  sectionInset: {
+    marginHorizontal: theme.spacing[2],
   },
   sectionHeader: {
     flexDirection: "row",
@@ -90,20 +106,17 @@ const styles = StyleSheet.create((theme) => ({
     width: 14,
     height: 14,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   projectIcon: {
     width: PROJECT_ICON_SIZE,
     height: PROJECT_ICON_SIZE,
     // Matches the real icon it stands in for, so the skeleton doesn't change shape on load.
     borderRadius: projectIconRadius(PROJECT_ICON_SIZE),
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   sectionTitle: {
     width: "45%",
     height: 12,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   rows: {
     gap: theme.spacing[1],
@@ -120,18 +133,15 @@ const styles = StyleSheet.create((theme) => ({
     width: 8,
     height: 8,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   rowTitle: {
     flex: 1,
     height: 12,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   rowBadge: {
     width: 40,
     height: 20,
     borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
 }));

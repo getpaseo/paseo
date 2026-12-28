@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
+import { renderWebProbe } from "./test-web-probe";
 
 const CANONICAL_SVG = readFileSync(
   path.resolve(import.meta.dirname, "../../../../../assets/brand/marks/paseo-white.svg"),
@@ -18,30 +17,6 @@ const CANONICAL_LOCKUP_PATHS = [...CANONICAL_LOCKUP_SVG.matchAll(/<path d="([^"]
 );
 const CANONICAL_LOCKUP_MARK_PATH = CANONICAL_LOCKUP_PATHS[0] ?? "";
 const CANONICAL_LOCKUP_WORDMARK_PATH = CANONICAL_LOCKUP_PATHS[1] ?? "";
-
-async function renderWebProbe(contents: string) {
-  const { outputFiles } = await build({
-    stdin: {
-      contents,
-      resolveDir: path.resolve(import.meta.dirname, "../../.."),
-      loader: "jsx",
-    },
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    write: false,
-    mainFields: ["browser", "module", "main"],
-    conditions: ["browser"],
-    resolveExtensions: [".web.tsx", ".web.ts", ".web.js", ".tsx", ".ts", ".js", ".json"],
-    alias: { "react-native": "react-native-web", "@": path.resolve(import.meta.dirname, "../..") },
-    jsx: "automatic",
-    define: { __DEV__: "true", "process.env.NODE_ENV": '"development"' },
-  });
-  return spawnSync(process.execPath, ["-"], {
-    input: outputFiles[0].text,
-    encoding: "utf8",
-  });
-}
 
 describe("PaseoLogo", () => {
   it("renders the canonical single-line stroked butterfly mark and tracks theme foreground color", async () => {
@@ -61,15 +36,17 @@ describe("PaseoLogo", () => {
 
       const explicit = renderToStaticMarkup(<PaseoLogo size={24} color="#123456" />);
       const light = renderToStaticMarkup(<PaseoLogo size={32} />);
+      const cropped = renderToStaticMarkup(<PaseoLogo size={72} cropped />);
       UnistylesRuntime.setTheme("dark");
       const dark = renderToStaticMarkup(<PaseoLogo size={32} />);
-      console.log(JSON.stringify({ explicit, light, dark }));
+      console.log(JSON.stringify({ explicit, light, cropped, dark }));
     `);
 
     expect(result.status, result.stderr).toBe(0);
     const rendered = JSON.parse(result.stdout) as {
       explicit: string;
       light: string;
+      cropped: string;
       dark: string;
     };
 
@@ -83,6 +60,9 @@ describe("PaseoLogo", () => {
     expect(rendered.explicit).toContain('stroke-linecap="round"');
     expect(rendered.explicit).toContain('stroke-linejoin="round"');
     expect(rendered.explicit).toContain('fill="none"');
+
+    expect(rendered.cropped).toContain('width="72"');
+    expect(rendered.cropped).toContain('viewBox="86.4 86.4 527.4 527.4"');
 
     expect(rendered.light).toContain('width="32"');
     expect(rendered.light).toContain('stroke="#111111"');

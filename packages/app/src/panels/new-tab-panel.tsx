@@ -76,11 +76,11 @@ function LauncherShortcut({ actionId }: { actionId: string }): ReactElement | nu
 }
 
 const NEW_TAB_PANEL_ACTIONS = [
-  "paseo/workspace.tab.target.agent",
-  "paseo/workspace.terminal.new",
-  "paseo/workspace.tab.target.browser",
-  "paseo/workspace.tab.target.changes",
-  "paseo/workspace.tab.target.files",
+  "paseo.workspace.tab.target.agent",
+  "paseo.workspace.terminal.new",
+  "paseo.workspace.tab.target.browser",
+  "paseo.workspace.tab.target.changes",
+  "paseo.workspace.tab.target.files",
 ] as const;
 
 function launcherForAction(
@@ -88,15 +88,15 @@ function launcherForAction(
   itemsById: ReadonlyMap<string, WorkspaceTabLaunchItem>,
 ): WorkspaceTabLaunchItem | undefined {
   switch (actionId) {
-    case "paseo/workspace.tab.target.agent":
+    case "paseo.workspace.tab.target.agent":
       return itemsById.get("agent");
-    case "paseo/workspace.terminal.new":
+    case "paseo.workspace.terminal.new":
       return itemsById.get("terminal");
-    case "paseo/workspace.tab.target.browser":
+    case "paseo.workspace.tab.target.browser":
       return itemsById.get("browser");
-    case "paseo/workspace.tab.target.changes":
+    case "paseo.workspace.tab.target.changes":
       return itemsById.get("changes") ?? itemsById.get("diff");
-    case "paseo/workspace.tab.target.files":
+    case "paseo.workspace.tab.target.files":
       return itemsById.get("files");
     default:
       return undefined;
@@ -273,7 +273,8 @@ function useNewTabDescriptor() {
 
 const NewTabPanel = memo(function NewTabPanel(): ReactElement {
   const { t } = useTranslation();
-  const { host, serverId, workspaceId, tabId } = usePaneContext();
+  const { host, workspace, tabId } = usePaneContext();
+  const { serverId } = workspace;
   const { isInteractive, focusPane } = usePaneFocus();
   const containerRef = useRef<View | null>(null);
   const [scrollViewportHeight, setScrollViewportHeight] = useState<number | null>(null);
@@ -285,11 +286,7 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
     surface: "panel",
   });
   const showArchivedAgents = host === "main";
-  const archivedWorkspace = useMemo(
-    () => (showArchivedAgents && serverId && workspaceId ? { serverId, workspaceId } : null),
-    [serverId, showArchivedAgents, workspaceId],
-  );
-  const archived = useArchivedAgentsLauncher(archivedWorkspace);
+  const archived = useArchivedAgentsLauncher(showArchivedAgents ? workspace : null);
   const showArchivedGroup = showArchivedAgents && archived.agents.length > 0;
   const itemsById = useMemo(
     () => new Map(groups.flatMap((group) => group.items).map((item) => [item.id, item])),
@@ -370,7 +367,7 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
 
   // The panel stands in for the tab it will replace, so its launchers take the
   // new-tab keys ahead of the workspace while it holds the pane's focus.
-  const actionScope = useActionScope("paseo/new-tab", { active: handlesWorkspaceShortcuts });
+  const actionScope = useActionScope("paseo.new-tab", { active: handlesWorkspaceShortcuts });
   useActionHandler(
     NEW_TAB_PANEL_ACTIONS,
     ({ actionId }) => {

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import pino from "pino";
 import { ProjectConfigSession, type ProjectConfigSessionHost } from "./project-config-session.js";
 import { statPaseoConfigPath } from "../../../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import type { PersistedProjectRecord } from "../../workspace-registry.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "../../../utils/run-git-command.js";
@@ -42,6 +43,7 @@ function makeSubsystem(records: PersistedProjectRecord[]) {
   const subsystem = new ProjectConfigSession({
     host,
     projectRegistry: { list: async () => records },
+    projectConfigStore: createTestProjectConfigStore(),
     logger: pino({ level: "silent" }),
   });
   return { subsystem, emitted };
@@ -312,6 +314,7 @@ describe("ProjectConfigSession", () => {
           return [projectRecord(repoRoot)];
         },
       },
+      projectConfigStore: createTestProjectConfigStore(),
       logger: pino({ level: "silent" }),
     });
 

@@ -16,14 +16,34 @@ import type { AgentStreamEvent } from "../../agent/agent-sdk-types.js";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { CreateAgentRequestMessageSchema } from "@getpaseo/protocol/messages";
+import {
+  applyAdmissionStateToRequest,
+  combineAdmissionDecisions,
+  decisionHookParsers,
+  parseAccessAdmitDecision,
+  toAdmissionState,
+  type CombinedAdmissionDenied,
+  type CombinedAdmissionResult,
+  type CombinedPermissionDecisionResult,
+  type CombinedPolicyGateResult,
+  type PluginDecisionHookName,
+} from "../access-policy.js";
 import type {
+  PluginAccessAdmitRequest,
+  PluginAccessInvitationRequest,
+  PluginAccessPolicyChangeRequest,
+  PluginAccount,
+  PluginAgentMessageBeforeRequest,
+  PluginCallOrigin,
   PluginHookAgent,
   PluginHookPayload,
   PluginHookContext,
   PluginLifecycleRegistration,
 } from "@getpaseo/plugin/server";
+import { toDaemonCaller } from "../../authorization/index.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type {
+  PluginArchiveWarning,
   PluginHookRequests,
   PluginHookWorkspace,
   PluginHookEvents,
@@ -173,7 +193,7 @@ const beforeSchemas = {
     .object({
       workspaceId: z.string().nullable(),
       cwd: z.string(),
-      purpose: z.enum(["setup", "teardown"]),
+      purpose: z.enum(["setup", "teardown", "port"]),
       command: z.string(),
       env: z.record(z.string(), z.string()),
       wrap: launchWrapSchema,
@@ -296,16 +316,50 @@ const sessionOpenLocalResultSchema = beforeSchemas["agent.open.before"]
   })
   .strip();
 
+export interface PluginLifecycleEmitContext {
+  account?: PluginAccount;
+  origin?: PluginCallOrigin;
+}
+
+export type { PluginDecisionHookName };
+
 export interface PluginLifecycle {
+  hasHook?(name: keyof PluginHookEvents | PluginDecisionHookName): boolean;
   wait(
     name: "worktree.create.after",
     payload: PluginHookPayload<"worktree.create.after">,
+    context?: PluginLifecycleEmitContext,
   ): Promise<void>;
-  emit<Name extends keyof PluginHookEvents>(name: Name, event: PluginHookEvents[Name]): void;
+  emit<Name extends keyof PluginHookEvents>(
+    name: Name,
+    event: PluginHookEvents[Name],
+    context?: PluginLifecycleEmitContext,
+  ): void;
   before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     request: PluginWireBeforeRequests[Name],
+    context?: PluginLifecycleEmitContext,
   ): Promise<PluginWireBeforeRequests[Name]>;
+  checkAccessAdmitBefore?(
+    request: PluginAccessAdmitRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedAdmissionResult | CombinedAdmissionDenied>;
+  checkAccessPolicyBefore?(
+    request: PluginAccessPolicyChangeRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPolicyGateResult>;
+  checkAccessInvitationBefore?(
+    request: PluginAccessInvitationRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPolicyGateResult>;
+  evaluatePermissionBefore?(
+    payload: PluginHookPayload<"agent.permission.before">,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPermissionDecisionResult>;
+  checkAgentMessageBefore?(
+    request: PluginAgentMessageBeforeRequest,
+    context?: PluginLifecycleEmitContext,
+  ): Promise<CombinedPolicyGateResult>;
 }
 
 export function validateBeforeRequest<Name extends keyof PluginWireBeforeRequests>(
@@ -313,6 +367,32 @@ export function validateBeforeRequest<Name extends keyof PluginWireBeforeRequest
   value: unknown,
 ): PluginWireBeforeRequests[Name] {
   return beforeSchemas[name].parse(value) as PluginWireBeforeRequests[Name];
+}
+
+const archiveCheckResultSchema = z
+  .object({
+    warnings: z.array(
+      z
+        .object({
+          message: z.string().refine((message) => message.trim().length > 0, "Expected a message"),
+          code: z.string().optional(),
+        })
+        // Paseo attributes each warning to its plugin; a plugin cannot set `plugin` itself.
+        .strip(),
+    ),
+  })
+  .strip();
+
+/** Reads what a `workspace.archive.before` check returned. Throws when the shape is wrong. */
+export function validateArchiveCheckResult(value: unknown): { warnings: PluginArchiveWarning[] } {
+  const parsed = archiveCheckResultSchema.safeParse(value);
+  if (parsed.success) {
+    return parsed.data;
+  }
+  const issues = parsed.error.issues
+    .map((issue) => `${issue.path.join(".") || "result"}: ${issue.message}`)
+    .join("; ");
+  throw new Error(`workspace.archive.before returned an invalid result (${issues})`);
 }
 
 export function describeHookWorkspace(workspace: PersistedWorkspaceRecord): PluginHookWorkspace {
@@ -353,35 +433,50 @@ export function publishAgentStream(
   lifecycle: PluginLifecycle,
   agent: PluginHookAgent,
   event: AgentStreamEvent,
+  context?: PluginLifecycleEmitContext,
 ): void {
   if (event.type === "turn_started") {
-    lifecycle.emit("agent.turn.before", { agent, turnId: event.turnId ?? null });
+    lifecycle.emit("agent.turn.before", { agent, turnId: event.turnId ?? null }, context);
   } else if (event.type === "turn_completed") {
-    lifecycle.emit("agent.turn.after", {
-      agent,
-      turnId: event.turnId ?? null,
-      outcome: { kind: "completed" },
-    });
+    lifecycle.emit(
+      "agent.turn.after",
+      {
+        agent,
+        turnId: event.turnId ?? null,
+        outcome: { kind: "completed" },
+      },
+      context,
+    );
   } else if (event.type === "turn_failed") {
-    lifecycle.emit("agent.turn.after", {
-      agent,
-      turnId: event.turnId ?? null,
-      outcome: { kind: "failed", error: { message: event.error, code: event.code } },
-    });
+    lifecycle.emit(
+      "agent.turn.after",
+      {
+        agent,
+        turnId: event.turnId ?? null,
+        outcome: { kind: "failed", error: { message: event.error, code: event.code } },
+      },
+      context,
+    );
   } else if (event.type === "turn_canceled") {
-    lifecycle.emit("agent.turn.after", {
-      agent,
-      turnId: event.turnId ?? null,
-      outcome: { kind: "canceled", reason: event.reason },
-    });
-  } else if (event.type === "permission_requested") {
-    lifecycle.emit("agent.permission.before", { agent, request: event.request });
+    lifecycle.emit(
+      "agent.turn.after",
+      {
+        agent,
+        turnId: event.turnId ?? null,
+        outcome: { kind: "canceled", reason: event.reason },
+      },
+      context,
+    );
   } else if (event.type === "permission_resolved") {
-    lifecycle.emit("agent.permission.after", {
-      agent,
-      requestId: event.requestId,
-      resolution: event.resolution,
-    });
+    lifecycle.emit(
+      "agent.permission.after",
+      {
+        agent,
+        requestId: event.requestId,
+        resolution: event.resolution,
+      },
+      context,
+    );
   }
 }
 
@@ -540,27 +635,72 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     return [...this.handlers.keys()];
   }
 
+  private async runAdmitBeforeHandlers(
+    input: unknown,
+    context: PluginHookContext,
+    signal: AbortSignal,
+  ): Promise<unknown[]> {
+    const initial = input as { request: PluginAccessAdmitRequest };
+    let currentRequest = initial.request;
+    let state = toAdmissionState(currentRequest);
+    const decisions: unknown[] = [];
+    for (const handler of this.handlers.get("access.admit.before") ?? []) {
+      signal.throwIfAborted();
+      const result = await handler(structuredClone({ request: currentRequest }), context);
+      const parsed = parseAccessAdmitDecision(result);
+      if (parsed === undefined) continue;
+      decisions.push(parsed);
+      const combined = combineAdmissionDecisions(state, [parsed]);
+      if (combined.kind === "deny") return decisions;
+      state = combined;
+      currentRequest = applyAdmissionStateToRequest(initial.request, combined);
+    }
+    return decisions;
+  }
+
   async invoke(
     id: string,
     name: string,
     input: unknown,
     paseo: PluginHookContext["paseo"],
+    caller?: PluginLifecycleEmitContext,
   ): Promise<unknown> {
     const controller = new AbortController();
     this.active.set(id, controller);
+    const context: PluginHookContext = {
+      paseo,
+      signal: controller.signal,
+      ...toDaemonCaller(caller),
+    };
     try {
+      if (name === "workspace.archive.before") {
+        return await this.checkArchive(input, context);
+      }
+      if (name === "access.admit.before") {
+        return await this.runAdmitBeforeHandlers(input, context, controller.signal);
+      }
+      if (Object.hasOwn(decisionHookParsers, name)) {
+        const parse = decisionHookParsers[name as PluginDecisionHookName];
+        const decisions: unknown[] = [];
+        for (const handler of this.handlers.get(name) ?? []) {
+          controller.signal.throwIfAborted();
+          const result = await handler(structuredClone(input), context);
+          const parsed = parse(result);
+          if (parsed !== undefined) {
+            decisions.push(parsed);
+          }
+        }
+        return decisions;
+      }
       if (Object.hasOwn(beforeSchemas, name)) {
         const hookName = name as keyof PluginHookRequests;
         if (hookName === "agent.open.before") {
-          return await this.openSession(input, { paseo, signal: controller.signal });
+          return await this.openSession(input, context);
         }
         let request = validateBeforeRequest(hookName, input);
         for (const handler of this.handlers.get(name) ?? []) {
           controller.signal.throwIfAborted();
-          const result = await handler(
-            { request: structuredClone(request) },
-            { paseo, signal: controller.signal },
-          );
+          const result = await handler({ request: structuredClone(request) }, context);
           if (result !== undefined) request = await validateBeforeResult(hookName, request, result);
         }
         return request;
@@ -568,7 +708,7 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
       for (const handler of this.handlers.get(name) ?? []) {
         controller.signal.throwIfAborted();
         try {
-          await handler(structuredClone(input), { paseo, signal: controller.signal });
+          await handler(structuredClone(input), context);
         } catch (error) {
           if (
             Object.hasOwn(pluginHookRegistry, name) &&
@@ -582,6 +722,36 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     } finally {
       this.active.delete(id);
     }
+  }
+
+  // Checks are independent and only add warnings, so they run together. One failure fails the
+  // plugin's whole check, so it aborts the others and reports once they have all settled.
+  private async checkArchive(
+    input: unknown,
+    context: PluginHookContext,
+  ): Promise<{ warnings: PluginArchiveWarning[] }> {
+    const handlers = [...(this.handlers.get("workspace.archive.before") ?? [])];
+    const failed = new AbortController();
+    const signal = AbortSignal.any([context.signal, failed.signal]);
+    const results = await Promise.allSettled(
+      handlers.map(async (handler) => {
+        try {
+          const result = await handler(structuredClone(input), { ...context, signal });
+          return result === undefined ? [] : validateArchiveCheckResult(result).warnings;
+        } catch (error) {
+          failed.abort(error);
+          throw error;
+        }
+      }),
+    );
+    const warnings: PluginArchiveWarning[] = [];
+    for (const result of results) {
+      if (result.status === "rejected") {
+        throw failed.signal.reason;
+      }
+      warnings.push(...result.value);
+    }
+    return { warnings };
   }
 
   private async openSession(

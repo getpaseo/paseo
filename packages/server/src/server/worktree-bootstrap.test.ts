@@ -13,6 +13,7 @@ import {
 import { ensureWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { buildServiceTunnelExposureId } from "./tunnels/index.js";
 import { TunnelManager } from "./tunnels/index.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import {
   createWorktree as createWorktreePrimitive,
@@ -183,6 +184,7 @@ describe("runWorktreeAutoTerminals", () => {
       worktree: worktreeBootstrap.worktree,
       workspaceCwd: worktreeBootstrap.worktree.worktreePath,
       runtimeEnv: await resolveWorktreeRuntimeEnv(worktreeBootstrap.worktree),
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager: {
         async getTerminals() {
           return [];
@@ -325,16 +327,13 @@ describe("runWorktreeAutoTerminals", () => {
         return session;
       },
       registerCwdEnv() {},
-      validateTerminalActivityToken() {
-        return "unknown" as const;
-      },
       getTerminal(id) {
         return sessionsById.get(id);
       },
       async getTerminalState() {
         return null;
       },
-      setTerminalTitle() {
+      async setTerminalTitle() {
         return false;
       },
       async setTerminalActivity() {
@@ -442,6 +441,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-socket-service",
       scriptName: "web",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager: createStubTerminalManager(createTerminalCalls, terminalRecords),
     });
 
@@ -482,6 +482,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-script-exit",
       scriptName: "typecheck",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager,
     });
 
@@ -517,6 +518,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-script-rerun",
       scriptName: "typecheck",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager,
     });
 
@@ -534,6 +536,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-script-rerun",
       scriptName: "typecheck",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager,
     });
 
@@ -589,6 +592,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-script-existing-terminal",
       scriptName: "typecheck",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager,
     });
 
@@ -627,6 +631,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-script-terminal-exit",
       scriptName: "typecheck",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager,
     });
 
@@ -660,6 +665,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-script-duplicate",
       scriptName: "typecheck",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager,
     });
 
@@ -670,6 +676,7 @@ describe("runWorktreeAutoTerminals", () => {
         branchName: "feature-script-duplicate",
         scriptName: "typecheck",
         runtimeStore,
+        projectConfigStore: createTestProjectConfigStore(),
         terminalManager,
       }),
     ).rejects.toThrow("Script 'typecheck' is already running");
@@ -701,6 +708,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-socket-service",
       scriptName: "api",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager: createStubTerminalManager(createTerminalCalls, terminalRecords),
     });
 
@@ -734,6 +742,7 @@ describe("runWorktreeAutoTerminals", () => {
       workspaceId: repoDir,
       branchName: "feature-added-service",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager: createStubTerminalManager(createTerminalCalls, terminalRecords),
     };
     const backendResult = await spawnWorkspaceScript({ ...options, scriptName: "backend-dev" });
@@ -822,6 +831,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-respawn-service",
       scriptName: "api",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager,
       tunnelManager,
     });
@@ -832,6 +842,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-respawn-service",
       scriptName: "worker",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager,
       tunnelManager,
     });
@@ -893,6 +904,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-respawn-service",
       scriptName: "api",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager,
       tunnelManager,
     });
@@ -950,6 +962,7 @@ describe("runWorktreeAutoTerminals", () => {
         branchName: "feature-collision-service",
         scriptName: "app-server",
         runtimeStore,
+        projectConfigStore: createTestProjectConfigStore(),
         terminalManager: createStubTerminalManager(createTerminalCalls),
       }),
     ).rejects.toThrow("Service env name collision for APP_SERVER: app-server, app.server");
@@ -978,6 +991,7 @@ describe("runWorktreeAutoTerminals", () => {
       branchName: "feature-collision-service",
       scriptName: "app-server",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager: createStubTerminalManager(createTerminalCalls),
     });
 
@@ -1027,6 +1041,7 @@ describe("runWorktreeAutoTerminals", () => {
       scriptName: "web",
       daemonListenHost: "100.64.0.20",
       runtimeStore,
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager: createStubTerminalManager(createTerminalCalls),
     });
 

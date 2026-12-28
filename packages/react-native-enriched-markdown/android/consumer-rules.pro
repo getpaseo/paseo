@@ -9,6 +9,9 @@
 -keep class com.swmansion.enriched.markdown.parser.TextLinkMatching { *; }
 -keep class com.swmansion.enriched.markdown.utils.common.LinkRegexConfig { *; }
 
+# TurboModule methods are invoked from C++ by name.
+-keep class com.swmansion.enriched.markdown.CodeHighlighterModule { *; }
+
 # Reflection: Math classes loaded via Class.forName when enableMath=true.
 -keep class com.swmansion.enriched.markdown.spans.MathInlineSpan { *; }
 -keep class com.swmansion.enriched.markdown.spans.MathInlinePlaceholderSpan { *; }

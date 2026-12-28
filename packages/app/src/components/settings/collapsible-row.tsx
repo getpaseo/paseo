@@ -8,6 +8,8 @@ interface SettingsCollapsibleRowProps {
   label: string;
   /** An icon or status indicator shown before the label. */
   leading?: ReactNode;
+  /** Shown beside the label, such as a role badge. */
+  labelAccessory?: ReactNode;
   /** A line under the label explaining the group. */
   hint?: string;
   hintStatus?: SettingsRowHintStatus;
@@ -33,6 +35,7 @@ interface SettingsCollapsibleRowProps {
 export function SettingsCollapsibleRow({
   label,
   leading,
+  labelAccessory,
   hint,
   hintStatus,
   summary,
@@ -57,6 +60,7 @@ export function SettingsCollapsibleRow({
       <SettingsRowHeader
         label={label}
         leading={leading}
+        labelAccessory={labelAccessory}
         hint={hint}
         hintStatus={hintStatus}
         summary={summary}

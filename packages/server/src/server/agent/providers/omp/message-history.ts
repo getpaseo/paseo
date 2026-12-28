@@ -1,3 +1,4 @@
+import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import type {
   AgentStreamEvent,
@@ -330,7 +331,7 @@ function toToolResultTimelineItem(input: {
       name: input.name,
       ...(input.mcp ? { mcp: input.mcp } : {}),
       status: "failed",
-      detail: input.detail,
+      detail: failedToolDetail(input.detail, input.errorText),
       error: input.errorText,
     };
   }

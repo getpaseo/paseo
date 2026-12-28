@@ -55,6 +55,51 @@ describe("copilot usage source", () => {
     for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
     for (const key in originalEnv) process.env[key] = originalEnv[key];
   });
+  it("reports bounded chat and completion windows without a disabled premium window", async () => {
+    process.env["COPILOT_TOKEN"] = "fixture";
+    const resetsAt = "2027-01-01T00:00:00.000Z";
+    const report = await fetchFirst(async () =>
+      jsonResponse({
+        copilot_plan: "individual",
+        access_type_sku: "free_limited_copilot",
+        quota_reset_date_utc: resetsAt,
+        quota_snapshots: {
+          chat: {
+            has_quota: true,
+            unlimited: false,
+            entitlement: 200,
+            percent_remaining: 100,
+            token_based_billing: true,
+          },
+          completions: {
+            has_quota: true,
+            unlimited: false,
+            entitlement: 2000,
+            percent_remaining: 100,
+          },
+          premium_interactions: {
+            has_quota: false,
+            unlimited: false,
+            entitlement: 0,
+            percent_remaining: 0,
+          },
+        },
+      }),
+    );
+    expect(report).toMatchObject({
+      status: "available",
+      windows: [
+        { id: "chat", label: "Chat credits", remainingPct: 100, resetsAt },
+        {
+          id: "completions",
+          label: "Inline completions",
+          remainingPct: 100,
+          resetsAt,
+        },
+      ],
+    });
+  });
+
   function service(
     _options: {
       platform?: typeof process.platform;
@@ -233,6 +278,23 @@ it("clamps negative remaining counts and percentages when premium quota is excee
         label: "Premium requests remaining",
         value: "0 / 20000",
       },
+    ]),
+  });
+});
+
+it("shows a used-up premium quota when GitHub clears has_quota", async () => {
+  const report = await fetchPremiumQuota({
+    has_quota: false,
+    entitlement: 1500,
+    remaining: -3,
+    percent_remaining: 0,
+    unlimited: false,
+  });
+  expect(report).toMatchObject({
+    status: "available",
+    windows: [{ id: "premium_interactions", usedPct: 100, remainingPct: 0 }],
+    details: expect.arrayContaining([
+      { id: "premium_remaining", label: "Premium requests remaining", value: "0 / 1500" },
     ]),
   });
 });

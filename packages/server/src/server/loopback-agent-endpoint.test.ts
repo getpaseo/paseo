@@ -1,11 +1,9 @@
 import http from "node:http";
 import net from "node:net";
-import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   createAgentMcpBaseUrl,
   createLoopbackAgentEndpoint,
-  createTerminalActivityUrl,
   resolvePrimaryLoopbackTarget,
   type LoopbackAgentEndpoint,
 } from "./loopback-agent-endpoint.js";
@@ -58,39 +56,10 @@ describe("resolvePrimaryLoopbackTarget", () => {
   });
 });
 
-async function postCompressedTerminalActivity(
-  port: number,
-  payload: Record<string, unknown>,
-): Promise<number> {
-  const compressed = gzipSync(Buffer.from(JSON.stringify(payload), "utf8"));
-  return await new Promise<number>((resolve, reject) => {
-    const req = http.request(
-      {
-        host: "127.0.0.1",
-        port,
-        path: "/api/terminal-activity",
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "content-encoding": "gzip",
-          "content-length": compressed.byteLength,
-        },
-      },
-      (res) => {
-        res.resume();
-        res.once("end", () => resolve(res.statusCode ?? 0));
-      },
-    );
-    req.once("error", reject);
-    req.end(compressed);
-  });
-}
-
 describe("createLoopbackAgentEndpoint", () => {
   test("reuses a loopback TCP primary listener without binding a dedicated server", async () => {
     const endpoint = createLoopbackAgentEndpoint({
       handleAgentMcpRequest: (_req, res) => res.json({ ok: true }),
-      handleTerminalActivityRequest: (_req, res) => res.status(204).end(),
     });
     endpoints.push(endpoint);
 
@@ -100,12 +69,10 @@ describe("createLoopbackAgentEndpoint", () => {
       dedicated: false,
     });
     expect(endpoint.getMcpBaseUrl()).toBe("http://127.0.0.1:6767/_internal/mcp/agents");
-    expect(endpoint.getTerminalActivityUrl()).toBe("http://127.0.0.1:6767/api/terminal-activity");
 
     await endpoint.stop();
     expect(endpoint.getTarget()).toBeNull();
     expect(endpoint.getMcpBaseUrl()).toBeNull();
-    expect(endpoint.getTerminalActivityUrl()).toBeNull();
   });
 
   test.each([
@@ -119,15 +86,10 @@ describe("createLoopbackAgentEndpoint", () => {
     "binds a dedicated 127.0.0.1 server for $name serving only agent endpoints and closes cleanly",
     async ({ primary }) => {
       const mcpBodies: unknown[] = [];
-      const activityBodies: unknown[] = [];
       const endpoint = createLoopbackAgentEndpoint({
         handleAgentMcpRequest: (req, res) => {
           mcpBodies.push(req.body);
           res.status(200).json({ ok: true });
-        },
-        handleTerminalActivityRequest: (req, res) => {
-          activityBodies.push(req.body);
-          res.status(204).end();
         },
       });
       endpoints.push(endpoint);
@@ -138,9 +100,7 @@ describe("createLoopbackAgentEndpoint", () => {
       expect(started.target.port).toBeGreaterThan(0);
 
       const mcpUrl = endpoint.getMcpBaseUrl();
-      const activityUrl = endpoint.getTerminalActivityUrl();
       expect(mcpUrl).toBe(createAgentMcpBaseUrl(started.target));
-      expect(activityUrl).toBe(createTerminalActivityUrl(started.target));
 
       const mcpResponse = await fetch(mcpUrl!, {
         method: "POST",
@@ -150,20 +110,16 @@ describe("createLoopbackAgentEndpoint", () => {
       expect(mcpResponse.status).toBe(200);
       expect(mcpBodies).toEqual([{ jsonrpc: "2.0", method: "ping" }]);
 
-      const activityResponse = await fetch(activityUrl!, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ terminalId: "t1", token: "tok", state: "running" }),
-      });
-      expect(activityResponse.status).toBe(204);
-      expect(activityBodies).toEqual([{ terminalId: "t1", token: "tok", state: "running" }]);
-
-      const compressedActivityStatus = await postCompressedTerminalActivity(started.target.port, {
-        terminalId: "t1",
-        token: "tok",
-        state: "running",
-      });
-      expect(compressedActivityStatus).toBe(415);
+      // Removed terminal-activity route and unmounted daemon routes return 404.
+      const activityResponse = await fetch(
+        `http://127.0.0.1:${started.target.port}/api/terminal-activity`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ terminalId: "t1", token: "tok", state: "running" }),
+        },
+      );
+      expect(activityResponse.status).toBe(404);
 
       // Unmounted daemon routes are never served on the internal loopback server.
       const legacyResponse = await fetch(`http://127.0.0.1:${started.target.port}/mcp/agents`, {

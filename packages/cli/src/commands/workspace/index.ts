@@ -67,9 +67,9 @@ export function createWorkspaceCommand(): Command {
   addJsonAndDaemonHostOptions(
     workspace
       .command("archive")
-      .description("Archive a workspace and keep any worktree with uncommitted changes")
+      .description("Archive a workspace")
       .argument("<workspace-id>", "Workspace id")
-      .option("--force", "Remove the worktree even if it has uncommitted changes"),
+      .option("--force", "Archive anyway even if checks report warnings"),
   ).action(withOutput(runArchiveCommand));
 
   return workspace;

@@ -4,7 +4,6 @@ import {
   useId,
   useMemo,
   useRef,
-  useState,
   type ReactElement,
   type RefObject,
 } from "react";
@@ -22,7 +21,8 @@ import {
   type ComboboxOption,
   type ComboboxProps,
 } from "@/components/ui/combobox";
-import { useFetchQuery } from "@/data/query";
+import { useKeyedState } from "@/hooks/use-keyed-state";
+import { useLocalQuery } from "@/data/query";
 import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { PluginIconView } from "../icons";
@@ -52,6 +52,7 @@ interface InstalledAttachmentSource {
 }
 
 interface PluginAttachmentPickerInput {
+  targetKey: string;
   serverId: string;
   attachments: UserComposerAttachment[];
   onChangeAttachments: (attachments: UserComposerAttachment[]) => void;
@@ -113,7 +114,7 @@ function useAttachmentSearch({
     active?.remote && !connected ? sourceOfflineMessage(active.hostLabel) : null;
   const sourceKey = active ? [active.plugin.serverId, active.plugin.id, active.source.id] : [];
   const trimmedQuery = query.trim();
-  const search = useFetchQuery(
+  const search = useLocalQuery(
     {
       queryKey: ["plugin-attachment-search", ...sourceKey, trimmedQuery],
       queryFn: async () => {
@@ -158,9 +159,12 @@ export function usePluginAttachmentPicker(
     () => installedAttachmentSources(plugins, input.serverId, hosts),
     [input.serverId, plugins, hosts],
   );
-  const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [approvedRemoteKey, setApprovedRemoteKey] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const [activeKey, setActiveKey] = useKeyedState<string | null>(input.targetKey, null);
+  const [approvedRemoteKey, setApprovedRemoteKey] = useKeyedState<string | null>(
+    input.targetKey,
+    null,
+  );
+  const [query, setQuery] = useKeyedState(input.targetKey, "");
   const active = sources.find((candidate) => candidate.key === activeKey) ?? null;
   const destinationConnected = useHostRuntimeIsConnected(input.serverId);
   const awaitingRemoteConsent = active?.remote === true && approvedRemoteKey !== active.key;
@@ -174,7 +178,7 @@ export function usePluginAttachmentPicker(
     setActiveKey(null);
     setApprovedRemoteKey(null);
     setQuery("");
-  }, []);
+  }, [setActiveKey, setApprovedRemoteKey, setQuery]);
   const handleOpenChange = useCallback(
     (open: boolean) => {
       if (!open) close();
@@ -183,7 +187,7 @@ export function usePluginAttachmentPicker(
   );
   const handleApproveRemote = useCallback(() => {
     if (active) setApprovedRemoteKey(active.key);
-  }, [active]);
+  }, [active, setApprovedRemoteKey]);
   const handleSelect = useCallback(
     (itemId: string) => {
       if (!active) return;
@@ -217,7 +221,7 @@ export function usePluginAttachmentPicker(
           onSelect: () => setActiveKey(key),
         };
       }),
-    [sources, t],
+    [setActiveKey, sources, t],
   );
   const newAgentShortcutItems = useMemo(() => {
     const shortcutIds = new Set(

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import type { SidebarSort } from "@/components/sidebar/sidebar-sort";
 import type {
   SidebarProjectEntry,
@@ -6,14 +7,20 @@ import type {
   SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import { i18n } from "@/i18n/i18next";
-import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
+import {
+  resolveProjectCreateHost,
+  resolveSidebarProjectIconTargets,
+} from "@/utils/sidebar-project-row-model";
 import {
   buildSidebarProjection,
   buildSidebarShortcutsProjection,
+  collectVisibleKeys,
   NO_PROJECT_GROUP_KEY,
   PINNED_EXPAND_KEY,
+  resolveEffectiveSidebarSelection,
+  resolveNoProjectCreateServerId,
 } from "./projection";
-import type { Block, ProjectionInput, SidebarRowModel, SidebarSection } from "./types";
+import type { ProjectionInput, SidebarRowPlacement, SidebarSection } from "./types";
 
 function makeWorkspace(
   id: string,
@@ -133,19 +140,16 @@ function baseInput(overrides: Partial<ProjectionInput> = {}): ProjectionInput {
     collapsedProjectKeys: new Set(),
     collapsedWorkspaceGroupKeys: new Set(),
     t: i18n.t,
-    selected: null,
-    selectionEnabled: true,
     expanded: new Set(),
-    showShortcutBadges: false,
     badges: new Map(),
     icons: new Map(),
     pinning: new Set(["srv"]),
-    preferredServerId: "srv",
     allServerIds: ["srv"],
     connected: new Set(["srv"]),
     capabilities: new Map([["srv", { workspaceMultiplicity: true, projectlessWorkspaces: true }]]),
     hasActiveFilter: false,
     sidebarFilterEmpty: false,
+    isInitialLoad: false,
     ...overrides,
   };
 }
@@ -163,25 +167,33 @@ function findSection(sections: readonly SidebarSection[], key: string): SidebarS
   return undefined;
 }
 
-function sectionRowIds(section: SidebarSection | undefined): string[] {
+function workspaceIdFromKey(key: string): string {
+  return key.slice(key.indexOf(":") + 1);
+}
+
+function sectionRowIds(
+  section: SidebarSection | undefined,
+  activeSelectionKey: string | null = null,
+): string[] {
   if (!section) return [];
+  const resolved = resolveSidebarGroupVisibility(section.rows, activeSelectionKey);
   const ids: string[] = [];
-  if (section.leading) ids.push(section.leading.entry.workspaceId);
-  for (const block of section.body) {
-    if (block.kind === "rows") {
-      for (const row of block.items) ids.push(row.entry.workspaceId);
-    }
-  }
+  if (resolved.leading) ids.push(workspaceIdFromKey(resolved.leading.key));
+  for (const row of resolved.items) ids.push(workspaceIdFromKey(row.key));
   return ids;
 }
 
-function collectAllRows(sections: readonly SidebarSection[]): SidebarRowModel[] {
-  const rows: SidebarRowModel[] = [];
+function collectAllRows(
+  sections: readonly SidebarSection[],
+  activeSelectionKey: string | null = null,
+): SidebarRowPlacement[] {
+  const rows: SidebarRowPlacement[] = [];
   const visit = (section: SidebarSection) => {
-    if (section.leading) rows.push(section.leading);
+    const resolved = resolveSidebarGroupVisibility(section.rows, activeSelectionKey);
+    if (resolved.leading) rows.push(resolved.leading);
+    rows.push(...resolved.items);
     for (const block of section.body) {
-      if (block.kind === "rows") rows.push(...block.items);
-      else if (block.kind === "sections") block.items.forEach(visit);
+      if (block.kind === "sections") block.items.forEach(visit);
     }
   };
   sections.forEach(visit);
@@ -195,19 +207,8 @@ function childSectionsOf(section: SidebarSection | undefined): SidebarSection[] 
   );
 }
 
-function rowWorkspaceIds(rows: readonly SidebarRowModel[]): string[] {
-  return rows.map((row) => row.entry.workspaceId);
-}
-
-function findRowById(
-  sections: readonly SidebarSection[],
-  workspaceId: string,
-): SidebarRowModel | undefined {
-  return collectAllRows(sections).find((row) => row.entry.workspaceId === workspaceId);
-}
-
-function rowsByKey(sections: readonly SidebarSection[]): Map<string, SidebarRowModel> {
-  return new Map(collectAllRows(sections).map((row) => [row.key, row]));
+function rowWorkspaceIds(rows: readonly SidebarRowPlacement[]): string[] {
+  return rows.map((row) => workspaceIdFromKey(row.key));
 }
 
 function sectionKeys(sections: readonly SidebarSection[]): string[] {
@@ -248,15 +249,16 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         makeProject([first.placement], "project"),
         makeProject([second.placement], "other-project", { projectName: "Other project" }),
       ];
+      const entriesByKey = new Map([
+        [first.entry.workspaceKey, first.entry],
+        [second.entry.workspaceKey, second.entry],
+      ]);
       const projection = buildSidebarProjection(
         baseInput({
           groupMode,
           projects,
           pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
-          workspaceEntriesByKey: new Map([
-            [first.entry.workspaceKey, first.entry],
-            [second.entry.workspaceKey, second.entry],
-          ]),
+          workspaceEntriesByKey: entriesByKey,
           projectNamesByViewKey: new Map([
             ["project", "Project"],
             ["other-project", "Other project"],
@@ -268,7 +270,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         resolveSidebarProjectIconTargets(projects).map((target) => target.projectViewKey),
       );
       const renderedProjectKeys = new Set(
-        collectAllRows(projection.sections).map((row) => row.entry.projectViewKey),
+        collectAllRows(projection.sections).map((row) => entriesByKey.get(row.key)?.projectViewKey),
       );
       expect([...renderedProjectKeys].sort()).toEqual(["other-project", "project"]);
       for (const key of renderedProjectKeys) {
@@ -288,10 +290,10 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       const pinned = projection.sections[0]!;
       expect(pinned.header?.testID).toBe("sidebar-pinned-section-header");
       expect(pinned.header?.ruled).toBe(false);
-      expect(pinned.body[0]).toMatchObject({
-        kind: "rows",
+      expect(pinned.rows).toMatchObject({
+        kind: "all",
         order: { kind: "pins" },
-        testID: "sidebar-pinned-list",
+        listTestID: "sidebar-pinned-list",
       });
       expect(sectionRowIds(pinned)).toEqual(["pinned"]);
 
@@ -346,21 +348,23 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
           groupMode,
           pinnedCollapsed: true,
           workspacesCollapsed: true,
-          selected: { serverId: "srv", workspaceId: "unpinned" },
         }),
       );
+      const activeKey = "srv:unpinned";
       const pinned = findSection(projection.sections, "section:pinned")!;
-      expect(pinned.leading).toBeNull();
-      expect(pinned.body).toEqual([]);
+      const resolvedPinned = resolveSidebarGroupVisibility(pinned.rows, activeKey);
+      expect(resolvedPinned.leading).toBeNull();
+      expect(resolvedPinned.items).toEqual([]);
 
       const workspaces = findSection(projection.sections, "section:workspaces")!;
-      expect(workspaces.leading?.entry.workspaceId).toBe("unpinned");
-      expect(workspaces.leading?.project?.name).toBe("Project");
-      expect(workspaces.header?.peek).toBe(true);
-      expect(workspaces.body).toEqual([]);
+      const resolvedWorkspaces = resolveSidebarGroupVisibility(workspaces.rows, activeKey);
+      expect(resolvedWorkspaces.leading?.key).toBe("srv:unpinned");
+      expect(resolvedWorkspaces.leading?.project?.name).toBe("Project");
+      expect(resolvedWorkspaces.items).toEqual([]);
 
       // Visible keys include the peek for Shift range; shortcuts exclude folded sections.
-      expect(projection.visibleKeys).toEqual(["srv:unpinned"]);
+      expect(collectVisibleKeys(projection.sections, activeKey)).toEqual(["srv:unpinned"]);
+      expect(collectVisibleKeys(projection.sections, null)).toEqual([]);
       expect(projection.shortcuts.shortcutTargets).toEqual([]);
     }
   });
@@ -397,11 +401,12 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
           }),
         );
         const section = findSection(projection.sections, "project:project")!;
+        const resolved = resolveSidebarGroupVisibility(section.rows, null);
         expect(sectionRowIds(section)).toHaveLength(expectedVisible);
-        expect(section.more).toEqual(
+        expect(resolved.more).toEqual(
           expectedMore ? { ...expectedMore, testID: "sidebar-project-show-more-project" } : null,
         );
-        expect(projection.visibleKeys).toHaveLength(expectedVisible);
+        expect(collectVisibleKeys(projection.sections, null)).toHaveLength(expectedVisible);
         // Shortcuts include capped rows in original position (numbered 1-9).
         expect(projection.shortcuts.shortcutTargets).toHaveLength(count);
       },
@@ -426,8 +431,9 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
           }),
         );
         const pinned = findSection(projection.sections, "section:pinned")!;
+        const resolvedPinned = resolveSidebarGroupVisibility(pinned.rows, null);
         expect(sectionRowIds(pinned)).toHaveLength(expectedVisible);
-        expect(pinned.more).toEqual(
+        expect(resolvedPinned.more).toEqual(
           expectedMore ? { ...expectedMore, testID: "sidebar-pinned-show-more" } : null,
         );
       },
@@ -440,24 +446,29 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
           projects: [makeProject(placements)],
           pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
           workspaceEntriesByKey: entries,
-          selected: { serverId: "srv", workspaceId: "w-8" },
-          showShortcutBadges: true,
         }),
       );
       const section = findSection(projection.sections, "project:project")!;
-      expect(section.leading?.entry.workspaceId).toBe("w-8");
-      expect(section.leading?.shortcut).toBe(8);
-      expect(section.leading?.selected).toBe(true);
-      const bodyRows = (section.body[0] as Extract<Block, { kind: "rows" }>).items;
-      expect(rowWorkspaceIds(bodyRows)).toEqual(["w-1", "w-2", "w-3", "w-4", "w-5", "w-6", "w-7"]);
+      const resolved = resolveSidebarGroupVisibility(section.rows, "srv:w-8");
+      expect(resolved.leading?.key).toBe("srv:w-8");
+      expect(projection.shortcuts.shortcutIndexByWorkspaceKey.get("srv:w-8")).toBe(8);
+      expect(rowWorkspaceIds(resolved.items)).toEqual([
+        "w-1",
+        "w-2",
+        "w-3",
+        "w-4",
+        "w-5",
+        "w-6",
+        "w-7",
+      ]);
       // Only w-9 remains hidden (w-8 is promoted, not counted in hiddenCount).
-      expect(section.more).toEqual({
+      expect(resolved.more).toEqual({
         expanded: false,
         hiddenCount: 1,
         testID: "sidebar-project-show-more-project",
       });
       // visibleKeys walks leading first, then baseline visible rows.
-      expect(projection.visibleKeys).toEqual([
+      expect(collectVisibleKeys(projection.sections, "srv:w-8")).toEqual([
         "srv:w-8",
         "srv:w-1",
         "srv:w-2",
@@ -476,13 +487,13 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
           projects: [makeProject(placements)],
           pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
           workspaceEntriesByKey: entries,
-          selected: { serverId: "srv", workspaceId: "w-8" },
         }),
       );
       const section = findSection(projection.sections, "project:project")!;
-      expect(section.leading).toBeNull();
-      expect(section.more).toBeNull();
-      expect(sectionRowIds(section)).toEqual([
+      const resolved = resolveSidebarGroupVisibility(section.rows, "srv:w-8");
+      expect(resolved.leading).toBeNull();
+      expect(resolved.more).toBeNull();
+      expect(sectionRowIds(section, "srv:w-8")).toEqual([
         "w-1",
         "w-2",
         "w-3",
@@ -514,7 +525,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         "w-7",
         "w-9",
       ]);
-      expect(section.more?.hiddenCount).toBe(2);
+      expect(resolveSidebarGroupVisibility(section.rows, null).more?.hiddenCount).toBe(2);
 
       const expandedMore = buildSidebarProjection(
         baseInput({
@@ -526,7 +537,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       );
       const expandedSection = findSection(expandedMore.sections, "project:project")!;
       expect(sectionRowIds(expandedSection)).toHaveLength(10);
-      expect(expandedSection.more).toEqual({
+      expect(resolveSidebarGroupVisibility(expandedSection.rows, null).more).toEqual({
         expanded: true,
         hiddenCount: 2,
         testID: "sidebar-project-show-more-project",
@@ -545,7 +556,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       );
       const section = findSection(projection.sections, "project:project")!;
       expect(sectionRowIds(section)).toEqual(["w-1", "w-2", "w-4", "w-5", "w-6", "w-7"]);
-      expect(projection.visibleKeys).not.toContain("srv:w-3");
+      expect(collectVisibleKeys(projection.sections, null)).not.toContain("srv:w-3");
     });
   });
 
@@ -627,16 +638,21 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       expect(noProject.header?.mark).toEqual({ kind: "folder" });
       expect(noProject.header?.create).toEqual({
         kind: "noProject",
-        serverId: "srv-2",
+        fallbackServerId: "srv-2",
+        connectedCapableServerIds: ["srv-2"],
         testID: "sidebar-no-project-new-workspace",
       });
+      if (noProject.header?.create?.kind === "noProject") {
+        expect(resolveNoProjectCreateServerId(noProject.header.create, "srv-1")).toBe("srv-2");
+        expect(resolveNoProjectCreateServerId(noProject.header.create, "srv-2")).toBe("srv-2");
+      }
       expect(noProject.header?.menu).toBeNull();
-      expect(noProject.body[0]).toMatchObject({ kind: "rows", order: null });
+      expect(noProject.rows).toMatchObject({ kind: "all", order: null });
 
       const project = findSection(projection.sections, "project:project")!;
       expect(project.orderKey).toBe("project");
-      expect(project.body[0]).toMatchObject({
-        kind: "rows",
+      expect(project.rows).toMatchObject({
+        kind: "all",
         order: { kind: "workspaces", viewKey: "project" },
       });
 
@@ -748,28 +764,67 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
     });
 
     it("applies cold root selectionEnabled gate in project mode while keeping status/none direct", () => {
-      const projectProjection = buildSidebarProjection(
-        baseInput({
+      const selected = { serverId: "srv", workspaceId: "unpinned" };
+      expect(
+        resolveEffectiveSidebarSelection({
           groupMode: "project",
-          selected: { serverId: "srv", workspaceId: "unpinned" },
+          selected,
           selectionEnabled: false,
         }),
-      );
-      expect(findRowById(projectProjection.sections, "unpinned")?.selected).toBe(false);
-
-      const statusProjection = buildSidebarProjection(
-        baseInput({
+      ).toBeNull();
+      expect(
+        resolveEffectiveSidebarSelection({
+          groupMode: "project",
+          selected,
+          selectionEnabled: true,
+        }),
+      ).toBe(selected);
+      expect(
+        resolveEffectiveSidebarSelection({
           groupMode: "status",
-          selected: { serverId: "srv", workspaceId: "unpinned" },
+          selected,
           selectionEnabled: false,
         }),
-      );
-      expect(findRowById(statusProjection.sections, "unpinned")?.selected).toBe(true);
+      ).toBe(selected);
+      expect(
+        resolveEffectiveSidebarSelection({
+          groupMode: "none",
+          selected,
+          selectionEnabled: false,
+        }),
+      ).toBe(selected);
+    });
+
+    it("resolves preferred online capable host imperatively for multi-host project and No project create targets", () => {
+      const host1 = { serverId: "srv-1", projectId: "prj-1", iconWorkingDir: "/repo/a" };
+      const host2 = { serverId: "srv-2", projectId: "prj-2", iconWorkingDir: "/repo/b" };
+      const target = {
+        kind: "inProject" as const,
+        fallbackHost: host1,
+        connectedHosts: [host2],
+        displayName: "Project",
+        testID: "test",
+        ghostTestID: "ghost",
+      };
+      expect(resolveProjectCreateHost(target, "srv-2").serverId).toBe("srv-2");
+      // Offline active host falls back to fallbackHost.
+      expect(resolveProjectCreateHost(target, "srv-1").serverId).toBe("srv-1");
+      expect(resolveProjectCreateHost(target, null).serverId).toBe("srv-1");
+
+      const noProjectTarget = {
+        kind: "noProject" as const,
+        fallbackServerId: "srv-1",
+        connectedCapableServerIds: ["srv-1", "srv-2"],
+        testID: "test-no-project",
+      };
+      expect(resolveNoProjectCreateServerId(noProjectTarget, "srv-2")).toBe("srv-2");
+      expect(resolveNoProjectCreateServerId(noProjectTarget, "srv-offline")).toBe("srv-1");
+      expect(resolveNoProjectCreateServerId(noProjectTarget, null)).toBe("srv-1");
     });
   });
 
   describe("structural sharing", () => {
-    it("reuses unchanged rows, sections, shortcuts, and visibleKeys on a single-row diff update", () => {
+    it("reuses the entire projection on an in-place single-row diffStat/title update", () => {
       const a = makeWorkspace("a", "done", [], "p1", { projectName: "P1" });
       const b = makeWorkspace("b", "done", [], "p2", { projectName: "P2" });
       const p1 = makeProject([a.placement], "p1", { projectName: "P1" });
@@ -788,7 +843,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       });
 
       const first = buildSidebarProjection(initialInput);
-      const updatedB = { ...b.entry, diffStat: { additions: 10, deletions: 2 } };
+      const updatedB = { ...b.entry, name: "renamed-b", diffStat: { additions: 10, deletions: 2 } };
       const second = buildSidebarProjection(
         {
           ...initialInput,
@@ -800,48 +855,47 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         first,
       );
 
+      // Because live entry fields do not live in SidebarRowPlacement, the entire structural
+      // projection keeps its exact reference identity.
+      expect(second).toBe(first);
+      expect(second.sections).toBe(first.sections);
       expect(second.shortcuts).toBe(first.shortcuts);
-      expect(second.visibleKeys).toBe(first.visibleKeys);
-      expect(findSection(second.sections, "project:p1")).toBe(
-        findSection(first.sections, "project:p1"),
-      );
-      expect(findSection(second.sections, "project:p2")).not.toBe(
-        findSection(first.sections, "project:p2"),
-      );
     });
 
-    it("reuses every unaffected row and project section on same-host selection change A -> B", () => {
+    it("moves a row between sections cleanly when its status bucket changes in status mode", () => {
       const a = makeWorkspace("a", "done", [], "p1", { projectName: "P1" });
-      const b = makeWorkspace("b", "done", [], "p1", { projectName: "P1" });
-      const c = makeWorkspace("c", "done", [], "p2", { projectName: "P2" });
-      const p1 = makeProject([a.placement, b.placement], "p1", { projectName: "P1" });
-      const p2 = makeProject([c.placement], "p2", { projectName: "P2" });
-      const base = baseInput({
-        projects: [p1, p2],
+      const b = makeWorkspace("b", "done", [], "p2", { projectName: "P2" });
+      const initialInput = baseInput({
+        groupMode: "status",
+        projects: [
+          makeProject([a.placement], "p1", { projectName: "P1" }),
+          makeProject([b.placement], "p2", { projectName: "P2" }),
+        ],
         pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
         workspaceEntriesByKey: new Map([
           [a.entry.workspaceKey, a.entry],
           [b.entry.workspaceKey, b.entry],
-          [c.entry.workspaceKey, c.entry],
         ]),
-        selected: { serverId: "srv", workspaceId: "a" },
       });
 
-      const first = buildSidebarProjection(base);
+      const first = buildSidebarProjection(initialInput);
+      expect(sectionRowIds(findSection(first.sections, "status:done"))).toEqual(["a", "b"]);
+      expect(findSection(first.sections, "status:running")).toBeUndefined();
+
       const second = buildSidebarProjection(
-        { ...base, selected: { serverId: "srv", workspaceId: "b" } },
+        {
+          ...initialInput,
+          workspaceEntriesByKey: new Map([
+            [a.entry.workspaceKey, a.entry],
+            [b.entry.workspaceKey, { ...b.entry, statusBucket: "running" }],
+          ]),
+        },
         first,
       );
 
-      expect(findSection(second.sections, "project:p2")).toBe(
-        findSection(first.sections, "project:p2"),
-      );
-      expect(second.shortcuts).toBe(first.shortcuts);
-      const firstRows = rowsByKey(first.sections);
-      const secondRows = rowsByKey(second.sections);
-      expect(secondRows.get("srv:a")).not.toBe(firstRows.get("srv:a"));
-      expect(secondRows.get("srv:b")).not.toBe(firstRows.get("srv:b"));
-      expect(secondRows.get("srv:c")).toBe(firstRows.get("srv:c"));
+      expect(second).not.toBe(first);
+      expect(sectionRowIds(findSection(second.sections, "status:running"))).toEqual(["b"]);
+      expect(sectionRowIds(findSection(second.sections, "status:done"))).toEqual(["a"]);
     });
   });
 

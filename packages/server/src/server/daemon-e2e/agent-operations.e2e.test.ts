@@ -1,12 +1,10 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import path from "path";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "../messages.js";
 
 function tmpCwd(): string {
-  return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
+  return createTempDirSync("daemon-e2e-");
 }
 
 // Use gpt-5.4-mini with low thinking preset for faster test execution
@@ -83,9 +81,6 @@ describe("timestamp behavior", () => {
 
     // Timestamp should STILL not have changed
     expect(clearResult?.agent.updatedAt).toBe(initialUpdatedAt);
-
-    // Cleanup
-    rmSync(cwd, { recursive: true, force: true });
   }, 60000);
 
   test("sending message DOES update timestamp", async () => {
@@ -119,9 +114,6 @@ describe("timestamp behavior", () => {
     // The timestamp SHOULD have been updated (should be later than initial)
     const finalUpdatedAt = new Date(finalState.final?.updatedAt ?? 0);
     expect(finalUpdatedAt.getTime()).toBeGreaterThan(initialUpdatedAt.getTime());
-
-    // Cleanup
-    rmSync(cwd, { recursive: true, force: true });
   }, 180000);
 });
 
@@ -192,9 +184,6 @@ describe("cancelAgent", () => {
     } catch {
       // pgrep returns non-zero when no processes found - this is expected
     }
-
-    // Cleanup
-    rmSync(cwd, { recursive: true, force: true });
   }, 60000);
 });
 
@@ -304,9 +293,6 @@ describe("setAgentMode", () => {
     });
 
     expect(stateAfterFullAccess.currentModeId).toBe("full-access");
-
-    // Cleanup
-    rmSync(cwd, { recursive: true, force: true });
   }, 30_000);
 });
 
@@ -385,7 +371,5 @@ describe("listAgents", () => {
 
     // Cleanup
     await ctx.client.deleteAgent(agent2.id);
-    rmSync(cwd1, { recursive: true, force: true });
-    rmSync(cwd2, { recursive: true, force: true });
   }, 60000); // 1 minute timeout
 });

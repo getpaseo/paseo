@@ -179,12 +179,7 @@ export async function waitForWorkspaceSetupDialogToClose(
 }
 
 export async function expectSetupPanel(page: Page): Promise<void> {
-  // If the setup panel is already visible (auto-opened), we're done.
   const panel = page.getByTestId("workspace-setup-panel");
-  if (await panel.isVisible().catch(() => false)) {
-    return;
-  }
-  // Otherwise open it manually via workspace header actions menu.
   // Use the specific testID to avoid matching the sidebar kebab which shares
   // the same "Workspace actions" accessibility label.
   const actionsButton = page.getByTestId("workspace-header-menu-trigger");
