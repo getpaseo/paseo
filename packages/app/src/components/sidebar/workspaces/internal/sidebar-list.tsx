@@ -25,7 +25,6 @@ export interface SidebarWorkspaceListProps {
   onImportSession?: () => void;
   /** Gesture ref for coordinating with parent gestures (e.g., sidebar close). */
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
-  dragGestureHostActive?: boolean;
   /** Scrolls ahead of the first section. */
   leading?: ReactNode;
 }
@@ -39,7 +38,6 @@ export function SidebarWorkspaceList({
   onAddProject,
   onImportSession,
   parentGestureRef,
-  dragGestureHostActive,
   leading,
 }: SidebarWorkspaceListProps) {
   const stores = useSidebarModelStores();
@@ -89,10 +87,8 @@ export function SidebarWorkspaceList({
       onAddProject,
       onImportSession,
       parentGestureRef,
-      dragGestureHostActive,
     }),
     [
-      dragGestureHostActive,
       onAddProject,
       onBeforeCreateNavigate,
       onImportSession,

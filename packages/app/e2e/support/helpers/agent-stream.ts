@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { readScrollMetrics, waitForContentGrowth, expectNearBottom } from "./agent-bottom-anchor";
 import { agentStopButton } from "./composer";
+import { getServerId } from "./server-id";
 
 /**
  * Waits until the agent's chat shows its history, or that it has none. A cold chat shows its
@@ -16,6 +17,44 @@ export async function awaitAssistantMessage(page: Page, hasText?: string | RegEx
   const messages = page.getByTestId("assistant-message");
   const target = hasText === undefined ? messages.first() : messages.filter({ hasText }).first();
   await expect(target).toBeVisible({ timeout: 30_000 });
+}
+
+export async function waitForNextPaint(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+}
+
+/**
+ * Lets every row the daemon sent so far reach the screen. The answer to a ping follows those rows
+ * over the same ordered socket, so once the page has it, its client has handled them.
+ */
+export async function waitForSentRowsToShow(page: Page): Promise<void> {
+  await page.evaluate(async (serverId) => {
+    const runtime = Reflect.get(globalThis, "__paseoHostRuntimeStore") as {
+      getClient(id: string): { ping(): Promise<unknown> } | null;
+    };
+    const client = runtime.getClient(serverId);
+    if (!client) throw new Error("The page has no connection to the daemon");
+    await client.ping();
+  }, getServerId());
+  await waitForNextPaint(page);
+}
+
+export async function expectNoReplyShown(page: Page): Promise<void> {
+  await waitForSentRowsToShow(page);
+  await expect(page.getByTestId("assistant-message")).toHaveCount(0);
+}
+
+export async function expectReplyStartsWith(page: Page, beginning: string): Promise<void> {
+  await expect
+    .poll(async () => (await page.getByTestId("assistant-message").allInnerTexts())[0], {
+      timeout: 30_000,
+    })
+    .toMatch(new RegExp(`^${beginning}`));
 }
 
 export async function awaitToolCall(page: Page, toolName: string | RegExp): Promise<void> {

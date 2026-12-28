@@ -107,6 +107,7 @@ test("a jump only extends an allowlist that is active after selecting the projec
           serverName: serverId,
           isOnline: true,
           repoRoot: "/" + viewKey,
+          worktreeSupport: "supported",
           workspaceCount: 0,
           workspaces: [],
         },

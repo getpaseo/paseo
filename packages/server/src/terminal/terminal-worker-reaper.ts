@@ -518,7 +518,7 @@ async function collectCandidates(
   return { candidates: Array.from(candidates.values()), tableError: null };
 }
 
-// A terminal's programs inherit PASEO_TERMINAL_ID (terminal-manager.ts) from its PTY program.
+// A terminal's programs inherit PASEO_TERMINAL_ID (terminal.ts) from its PTY program.
 // A process in a later session that happens to reuse the session id does not carry it.
 async function proveTerminalMember(
   inspector: TerminalWorkerProcessInspector,

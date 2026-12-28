@@ -1,4 +1,5 @@
 import appPackage from "../../package.json";
+import { catalogFixture } from "./catalog-fixture";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry } from "./registry";
 
@@ -35,11 +36,13 @@ export function installTestPlugins(
     }
     pluginRegistry.installCatalog(
       host,
-      hostEntries.map((entry) => ({
-        id: entry.id,
-        clientBundle: entry.clientBundle,
-        requirements: { paseo: `>=${appPackage.version}` },
-      })),
+      hostEntries.map((entry) =>
+        catalogFixture({
+          id: entry.id,
+          clientBundle: entry.clientBundle,
+          requirements: { paseo: `>=${appPackage.version}` },
+        }),
+      ),
       { audio: { play: async () => 0 } },
     );
   }

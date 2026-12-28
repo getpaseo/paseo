@@ -1034,7 +1034,7 @@ export class UsageSourceRegistry {
         const instance = {
           id: providerEnv.id,
           label: providerEnv.label,
-          ...(providerEnv.instanceDir ? { dir: providerEnv.instanceDir } : {}),
+          ...(providerEnv.managedDirPath ? { dir: providerEnv.managedDirPath } : {}),
         };
         let scope: Extract<UsageScope, { kind: "session" }>;
         if (isOwner) {

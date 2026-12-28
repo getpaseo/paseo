@@ -86,7 +86,7 @@ function describeConnectionRemedy(code: string, target: DaemonTarget, message: s
   if (code === "AUTH_REQUIRED")
     return "The daemon requires a password. Set PASEO_PASSWORD and retry.";
   if (code === "PAIRING_REQUIRED")
-    return "This daemon only admits paired devices. Ask its owner to run paseo access invite, then connect once with the full link it prints: paseo --host '<link>' ls.";
+    return "This host requires an invite. Ask its owner to run paseo access invite, then connect once with the full link it prints: paseo --host '<link>' ls.";
   if (code === "INVITE_REJECTED")
     return "The invite was already used, has expired, or was revoked. Ask the owner for a new one.";
   if (code === "ACCOUNT_REVOKED")
@@ -247,12 +247,16 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
     ...(legacyLocalCredential ? { legacyLocalCredential } : {}),
     // Owner IPC admits without a key; password-only CLI commands stay stateless instead of
     // silently enrolling a lasting device key, while invite and key-auth flows use the key store.
+    // An invite enrolls a new key, so one home can move to another account on a host.
     ...(shouldAttachCliDeviceKeyStore({
       hasOwnerEndpoint: Boolean(target.ownerEndpoint),
       password,
       invite,
     })
-      ? { deviceKeyStore: createFileDeviceKeyStore({ paseoHome: home }) }
+      ? {
+          deviceKeyStore: createFileDeviceKeyStore({ paseoHome: home }),
+          deviceAuthMode: "enroll" as const,
+        }
       : {}),
     connectTimeoutMs: timeout,
     reconnect: { enabled: false },

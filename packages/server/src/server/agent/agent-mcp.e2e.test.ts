@@ -825,7 +825,7 @@ describe("agent MCP end-to-end (offline)", () => {
   }, 30_000);
 
   test.skipIf(process.platform === "win32")(
-    "Unix-socket daemon serves MCP and terminal activity on a dedicated loopback endpoint and closes it on stop",
+    "Unix-socket daemon serves MCP on a dedicated loopback endpoint and closes it on stop",
     async () => {
       const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-u-"));
       const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-"));
@@ -851,7 +851,6 @@ describe("agent MCP end-to-end (offline)", () => {
       let mcpClient: McpClient | null = null;
       let loopbackPort: number | null = null;
       let agentId: string | null = null;
-      let terminalId: string | null = null;
       try {
         expect(daemon.getListenTarget()).toEqual({ type: "socket", path: socketPath });
 
@@ -930,52 +929,7 @@ describe("agent MCP end-to-end (offline)", () => {
         ) {
           throw new Error("Expected create_workspace over loopback MCP to return a workspaceId");
         }
-
-        // Terminal activity URL points to the same loopback endpoint and accepts reports.
-        const envPath = path.join(agentCwd, "terminal-activity-env.json");
-        const terminal = await daemon.terminalManager.createTerminal({
-          workspaceId: createdWorkspace.workspaceId,
-          cwd: agentCwd,
-          command: process.execPath,
-          args: [
-            "-e",
-            `
-              const fs = require("node:fs");
-              const envPath = ${JSON.stringify(envPath)};
-              fs.writeFileSync(envPath + ".tmp", JSON.stringify({
-                terminalId: process.env.PASEO_TERMINAL_ID,
-                token: process.env.PASEO_ACTIVITY_TOKEN,
-                url: process.env.PASEO_TERMINAL_ACTIVITY_URL,
-              }));
-              fs.renameSync(envPath + ".tmp", envPath);
-              setInterval(() => {}, 1000);
-            `,
-          ],
-        });
-        terminalId = terminal.id;
-        await waitForPathExists({ targetPath: envPath, timeoutMs: 10_000 });
-        const terminalEnv = JSON.parse(await readFile(envPath, "utf8")) as {
-          terminalId: string;
-          token: string;
-          url: string;
-        };
-        expect(terminalEnv.url).toBe(`http://127.0.0.1:${loopbackPort}/api/terminal-activity`);
-
-        const activityResponse = await fetch(terminalEnv.url, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            terminalId: terminalEnv.terminalId,
-            token: terminalEnv.token,
-            state: "running",
-          }),
-        });
-        expect(activityResponse.status).toBe(204);
-        await expect.poll(() => terminal.getActivity()?.state, { timeout: 5_000 }).toBe("working");
       } finally {
-        if (terminalId) {
-          await daemon.terminalManager.killTerminalAndWait(terminalId).catch(() => undefined);
-        }
         if (agentId) {
           await daemon.agentManager.closeAgent(agentId).catch(() => undefined);
         }

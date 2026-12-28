@@ -7,20 +7,25 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ComponentProps,
+  type ComponentType,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   ScrollView,
   View,
   type CellRendererProps,
-  type ViewStyle,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type FlatList as RNFlatList,
+  type FlatListProps,
+  type ViewStyle,
 } from "react-native";
-import { createStore } from "zustand/vanilla";
-import { NestableScrollContainer } from "react-native-draggable-flatlist";
+import { FlatList as GHFlatList } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
+import { useSidebarSurface } from "@/components/sidebar-surface";
+import { withContentDrag } from "@/components/ui/content-drag";
+import { createStore } from "zustand/vanilla";
 import { finishSidebarJump, useSidebarJump, type SidebarJump } from "./sidebar-jump";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -29,6 +34,7 @@ import {
   useSidebarToastOverlap,
 } from "@/components/sidebar/sidebar-toast-region";
 import { isNative } from "@/constants/platform";
+import { useDragScrollContainer, type ScrollableRef } from "@/dnd";
 
 interface RowReveal {
   jump?: SidebarJump;
@@ -56,7 +62,7 @@ const RevealContext = createContext<((block: View, follow?: RowFollow) => Promis
 );
 
 /** A request survives a folded section mounting its row, and is consumed only after layout. */
-export function useSidebarRevealRow(key: string, dragRef?: (node: unknown) => void) {
+export function useSidebarRevealRow(key: string) {
   const store = useContext(SidebarRowRevealContext);
   const readTarget = useCallback(() => {
     const request = store?.getState().request;
@@ -69,13 +75,9 @@ export function useSidebarRevealRow(key: string, dragRef?: (node: unknown) => vo
   );
   const reveal = useContext(RevealContext);
   const node = useRef<View | null>(null);
-  const ref = useCallback(
-    (view: View | null) => {
-      node.current = view;
-      dragRef?.(view);
-    },
-    [dragRef],
-  );
+  const ref = useCallback((view: View | null) => {
+    node.current = view;
+  }, []);
   const retry = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     if (!target || target.complete || !reveal) return;
@@ -121,7 +123,11 @@ function FillingCell({ children, style, onLayout }: CellRendererProps<number>) {
 }
 
 const FILL = { flexGrow: 1 } as const;
-const NATIVE_FILL_PROPS = { CellRendererComponent: FillingCell } as object;
+const CONTENT_CELL: readonly number[] = [0];
+const contentCellKey = () => "content";
+const ContentDragFlatList = withContentDrag<FlatListProps<number>, RNFlatList<number>>(
+  GHFlatList as unknown as ComponentType<FlatListProps<number> & { ref?: Ref<RNFlatList<number>> }>,
+);
 // Web vertical ScrollViews default to touch-action: auto, which makes Chromium
 // fire pointercancel on horizontal swipes instead of letting closeGesture run.
 const WEB_VIEWPORT_TOUCH_STYLE = isNative
@@ -235,10 +241,14 @@ export function SidebarListScroll({
 }) {
   const viewportRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
+  const scrollRef = useRef<ScrollableRef | null>(null);
+  const { scrollProps, scrollTo, ScrollScope } = useDragScrollContainer({
+    scrollRef,
+    axis: "vertical",
+  });
   const tailRef = useRef<View>(null);
   const [tailHeight, setTailHeight] = useState(0);
   const tailStyle = useMemo(() => ({ height: tailHeight }), [tailHeight]);
-  const scrollRef = useRef<ScrollView>(null);
   const { list: bottomInset, toasts: toastInset } = useSidebarListBottomInsets();
   const toastCoverage = useSidebarToastOverlap();
   const bottomOverlap =
@@ -255,56 +265,59 @@ export function SidebarListScroll({
   const measurement = useRef(0);
   const rowStore = useContext(SidebarRowRevealContext);
   const panelActive = useRetainedPanelActive();
-  const reveal = useCallback(async (block: View, follow?: RowFollow) => {
-    const revision = ++measurement.current;
-    const [bounds, tail] = await Promise.all([
-      measureRowBounds(viewportRef.current, contentRef.current, block),
-      follow ? measure(tailRef.current) : null,
-    ]);
-    if (!bounds || revision !== measurement.current || (follow && !follow.current())) return;
-    const { viewport, content, group } = bounds;
-    const offset = viewport.y - content.y;
-    let next = offset;
-    if (follow) {
-      if (!tail) return;
-      const overlap = overlapRef.current;
-      if (overlap === null) {
-        lastReveal.current = { block, follow, offset };
-        return;
+  const reveal = useCallback(
+    async (block: View, follow?: RowFollow) => {
+      const revision = ++measurement.current;
+      const [bounds, tail] = await Promise.all([
+        measureRowBounds(viewportRef.current, contentRef.current, block),
+        follow ? measure(tailRef.current) : null,
+      ]);
+      if (!bounds || revision !== measurement.current || (follow && !follow.current())) return;
+      const { viewport, content, group } = bounds;
+      const offset = viewport.y - content.y;
+      let next = offset;
+      if (follow) {
+        if (!tail) return;
+        const overlap = overlapRef.current;
+        if (overlap === null) {
+          lastReveal.current = { block, follow, offset };
+          return;
+        }
+        const {
+          alignTop,
+          offset: destination,
+          room,
+          needsLayout,
+        } = rowJumpLayout(group, viewport, content, tail, overlap, follow.target.alignTop === true);
+        follow.target.alignTop = alignTop;
+        if (alignTop && !follow.target.complete && follow.target.expandIfClipped?.()) {
+          follow.retry();
+          return;
+        }
+        setTailHeight(room);
+        if (needsLayout) {
+          lastReveal.current = { block, follow, offset };
+          return; // Retry once the tail has enlarged the scroll range.
+        }
+        next = destination;
+        lastReveal.current = alignTop ? { block, follow, offset: next } : null;
+      } else {
+        lastReveal.current = null;
+        next += Math.max(
+          0,
+          Math.min(group.y + group.height - viewport.y - viewport.height, group.y - viewport.y),
+        );
       }
-      const {
-        alignTop,
-        offset: destination,
-        room,
-        needsLayout,
-      } = rowJumpLayout(group, viewport, content, tail, overlap, follow.target.alignTop === true);
-      follow.target.alignTop = alignTop;
-      if (alignTop && !follow.target.complete && follow.target.expandIfClipped?.()) {
-        follow.retry();
-        return;
+      if (Math.abs(next - offset) > 0.5) {
+        scrollTo(next, { animated: !follow });
       }
-      setTailHeight(room);
-      if (needsLayout) {
-        lastReveal.current = { block, follow, offset };
-        return; // Retry once the tail has enlarged the scroll range.
+      if (follow) {
+        follow.target.complete = true;
+        finishSidebarJump(follow.target.jump);
       }
-      next = destination;
-      lastReveal.current = alignTop ? { block, follow, offset: next } : null;
-    } else {
-      lastReveal.current = null;
-      next += Math.max(
-        0,
-        Math.min(group.y + group.height - viewport.y - viewport.height, group.y - viewport.y),
-      );
-    }
-    if (Math.abs(next - offset) > 0.5) {
-      scrollRef.current?.scrollTo({ y: next, animated: !follow });
-    }
-    if (follow) {
-      follow.target.complete = true;
-      finishSidebarJump(follow.target.jump);
-    }
-  }, []);
+    },
+    [scrollTo],
+  );
 
   const followLastReveal = useCallback(() => {
     const last = lastReveal.current;
@@ -350,55 +363,91 @@ export function SidebarListScroll({
       prevScrollResetKeyRef.current = scrollResetKey;
       stopFollowing();
       setTailHeight(0);
-      scrollRef.current?.scrollTo({ y: 0, animated: false });
+      scrollTo(0, { animated: false });
     }
-  }, [scrollResetKey, stopFollowing]);
+  }, [scrollResetKey, scrollTo, stopFollowing]);
   const topScrimHeight = useContext(TopScrimHeightContext);
+  const sidebarSurface = useSidebarSurface();
   const topScrimStyle = useMemo(
     () => (topScrimHeight > 0 ? [styles.topScrim, { height: topScrimHeight }] : null),
     [topScrimHeight],
   );
 
-  const content = (
-    <View ref={contentRef} style={FILL} collapsable={false}>
-      {leading}
-      <View style={styles.rows}>
-        <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
-      </View>
-      <SidebarToastClearance />
-      {bottomInset > 0 ? <View style={overlapStyle} /> : null}
-      <View ref={tailRef} style={tailStyle} collapsable={false} onLayout={followLastReveal} />
-    </View>
+  const onContentSizeChange = useCallback(
+    (width: number, height: number) => {
+      scrollProps.onContentSizeChange(width, height);
+      followLastReveal();
+    },
+    [scrollProps, followLastReveal],
   );
+  const onWebScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrollProps.onScroll(event);
+      onScroll(event);
+    },
+    [scrollProps, onScroll],
+  );
+
+  const content = useMemo(
+    () => (
+      <ScrollScope>
+        <View ref={contentRef} style={FILL} collapsable={false}>
+          {leading}
+          <View style={styles.rows}>
+            <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
+          </View>
+          <SidebarToastClearance />
+          {bottomInset > 0 ? <View style={overlapStyle} /> : null}
+          <View ref={tailRef} style={tailStyle} collapsable={false} onLayout={followLastReveal} />
+        </View>
+      </ScrollScope>
+    ),
+    [
+      ScrollScope,
+      bottomInset,
+      children,
+      overlapStyle,
+      leading,
+      reveal,
+      followLastReveal,
+      tailStyle,
+    ],
+  );
+  const renderNativeContent = useCallback(() => content, [content]);
 
   return (
     <View ref={viewportRef} style={styles.viewport} collapsable={false} onLayout={followLastReveal}>
       {isNative ? (
-        <NestableScrollContainer
+        <ContentDragFlatList
           // Keep vertical scroll and the sidebar close pan mutually exclusive: whichever activates
           // first cancels the other so slow vertical drift during a close drag never scrolls the list.
-          {...NATIVE_FILL_PROPS}
-          // The container hands out the host scroll view, typed as gesture-handler's.
-          ref={scrollRef as unknown as ComponentProps<typeof NestableScrollContainer>["ref"]}
+          // A one-cell FlatList lets nested virtualized SortableLists window rows against this
+          // container's viewport so a closed sidebar does not mount every offscreen project.
+          ref={scrollRef as unknown as Ref<RNFlatList<number>>}
+          data={CONTENT_CELL}
+          keyExtractor={contentCellKey}
+          renderItem={renderNativeContent}
+          extraData={content}
+          CellRendererComponent={FillingCell}
           style={styles.viewport}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          onContentSizeChange={followLastReveal}
+          keyboardShouldPersistTaps="handled"
+          {...scrollProps}
+          onContentSizeChange={onContentSizeChange}
           onScrollBeginDrag={onDragStart}
           onScrollEndDrag={onScroll}
           onMomentumScrollEnd={onScroll}
           testID={testID}
-        >
-          {content}
-        </NestableScrollContainer>
+        />
       ) : (
         <ScrollView
-          ref={scrollRef}
+          ref={scrollRef as unknown as Ref<ScrollView>}
           style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          onScroll={onScroll}
-          scrollEventThrottle={16}
+          {...scrollProps}
+          onScroll={onWebScroll}
           testID={testID}
         >
           {content}
@@ -408,7 +457,7 @@ export function SidebarListScroll({
         <EdgeFade
           edge="top"
           solidFraction={0}
-          backdrop="surfaceSidebar"
+          backdrop={sidebarSurface}
           style={topScrimStyle}
           testID="sidebar-top-scrim"
         />

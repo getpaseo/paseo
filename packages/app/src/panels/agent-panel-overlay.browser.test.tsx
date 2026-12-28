@@ -1,16 +1,22 @@
 import { PortalProvider } from "@gorhom/portal";
+import { DragProvider } from "@/dnd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CommandCenterProvider } from "@/command-center/provider";
+import { MessageInput } from "@/composer/input/input";
+import { spyForwardRefRenders } from "@/test/spy-forward-ref-render";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
+import { RetainedPanelActivity } from "@/components/retained-panel";
+import { hiddenTimelineRetentionLimit } from "@/constants/resource-budget";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
-import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
+import { AgentConversationPanel, useChatAgentState } from "@/panels/agent-panel";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane/host";
@@ -24,6 +30,8 @@ import {
 } from "@/test/connected-host";
 import { testPane } from "@/test/pane";
 import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
+import { createTimelineReplica, createViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
@@ -36,11 +44,6 @@ const WORKSPACE = workspaceRef(SERVER_ID, "ws-overlay-scope");
 const NOOP = () => {};
 const SHEET_PANE_HOST = { isWorkspaceFocused: true };
 const AGENT_TARGET = { kind: "agent" as const, agentId: AGENT_ID };
-const SURFACE: ConversationSurface = {
-  kind: "pane",
-  id: "tab-agent-1",
-  host: "main",
-};
 const PANE_FOCUS_VALUE = {
   isWorkspaceFocused: true,
   isPaneFocused: true,
@@ -68,10 +71,12 @@ let root: Root | null = null;
 let runtimeStore: HostRuntimeStore | null = null;
 let hostConnection = createHostConnection();
 let workspaceModel: ReturnType<typeof createTestWorkspaceScreenModel> | null = null;
+let paneQueryClient: QueryClient;
 
 beforeEach(async () => {
   await page.viewport(1280, 800);
   hostConnection = createHostConnection();
+  paneQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const client = createConnectedHostClient({
     serverId: SERVER_ID,
     features: { providersSnapshot: true },
@@ -134,7 +139,9 @@ function AppTestProviders({
         <I18nextProvider i18n={i18n}>
           <CoreActionsProvider>
             <ToastProvider>
-              <PortalProvider>{children}</PortalProvider>
+              <PortalProvider>
+                <DragProvider>{children}</DragProvider>
+              </PortalProvider>
             </ToastProvider>
           </CoreActionsProvider>
         </I18nextProvider>
@@ -165,12 +172,11 @@ function WorkspacePaneTestProviders({
   );
 }
 
-async function renderAgentPanel() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
+/** The agent tab as a pane mounts it: in front, kept behind another tab, or closed. */
+async function renderAgentPanel(tab: "active" | "hidden" | "closed" = "active") {
   await act(async () => {
     root?.render(
-      <AppTestProviders queryClient={queryClient} hostRuntime={runtimeStore!}>
+      <AppTestProviders queryClient={paneQueryClient} hostRuntime={runtimeStore!}>
         <WorkspacePaneTestProviders model={workspaceModel!}>
           <PaneFocusProvider value={PANE_FOCUS_VALUE}>
             <PaneProvider
@@ -180,13 +186,11 @@ async function renderAgentPanel() {
                 target: AGENT_TARGET,
               })}
             >
-              <AgentPanelContent
-                serverId={SERVER_ID}
-                workspace={WORKSPACE}
-                target={AGENT_TARGET}
-                surface={SURFACE}
-                isPaneFocused
-              />
+              {tab === "closed" ? null : (
+                <RetainedPanelActivity active={tab === "active"}>
+                  <AgentConversationPanel />
+                </RetainedPanelActivity>
+              )}
             </PaneProvider>
           </PaneFocusProvider>
         </WorkspacePaneTestProviders>
@@ -298,4 +302,152 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
     await userEvent.click(page.getByTestId("agent-timeline-sync-retry"));
     expect(retried).toEqual([AGENT_ID]);
   });
+});
+
+/** The real timeline owner on a host that has not connected, so no history ever arrives. */
+function openOfflineTimelines() {
+  let demanded: string[] = [];
+  const unused = () => {
+    throw new Error("A disconnected timeline owner does not call its host");
+  };
+  const owner = createViewedTimelineOwner({
+    serverId: SERVER_ID,
+    replica: createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: { readTimeline: async () => undefined, commitTimeline: NOOP },
+      prepareAgent: async () => {},
+    }),
+    replaceDemandedAgentIds: (agentIds) => {
+      demanded = agentIds;
+    },
+    applyTurnLiveness: NOOP,
+    ports: {
+      afterPaint: createManualAfterPaintScheduler(),
+      canCheckFreshness: () => false,
+      observe: unused,
+      fetchPage: unused,
+      fetchLatestTail: unused,
+      reportError: unused,
+    },
+  });
+  return { owner, demanded: () => demanded };
+}
+
+describe("AgentPanel tab hidden before its history arrives", () => {
+  it("keeps the chat demanded until the tab closes", async () => {
+    const timelines = openOfflineTimelines();
+    useSessionStore.getState().setViewedTimelineSync(SERVER_ID, timelines.owner);
+    const onScreen = (agentId: string) =>
+      act(async () => timelines.owner.replaceVisibleAgentIds(WORKSPACE.key, [agentId]));
+
+    await onScreen(AGENT_ID);
+    await renderAgentPanel("active");
+    await renderAgentPanel("hidden");
+    // One more than the hidden limit: the last is on screen, the rest are hidden and unmounted.
+    for (let index = 0; index <= hiddenTimelineRetentionLimit; index++) {
+      await onScreen(`other-${index}`);
+    }
+
+    expect(timelines.demanded()).toContain(AGENT_ID);
+    expect(timelines.demanded()).toContain("other-0");
+
+    await renderAgentPanel("closed");
+    await onScreen("other-0");
+    await onScreen("another");
+
+    expect(timelines.demanded()).not.toContain(AGENT_ID);
+    timelines.owner.dispose();
+  });
+});
+
+it("commits the next agent once when the outgoing pane clears focus", () => {
+  const store = useSessionStore.getState();
+  const next = { ...makeAgent(), id: "next" };
+  store.setAgents(
+    SERVER_ID,
+    new Map([
+      [AGENT_ID, makeAgent()],
+      [next.id, next],
+    ]),
+  );
+  const commits: (string | null)[] = [];
+  function Focus({ id }: { id: string }) {
+    React.useEffect(() => {
+      store.setFocusedAgentId(SERVER_ID, id);
+      return () => store.setFocusedAgentId(SERVER_ID, null);
+    }, [id]);
+    return null;
+  }
+  function Panel({ id }: { id: string }) {
+    const agent = useChatAgentState(SERVER_ID, id);
+    React.useLayoutEffect(() => {
+      commits.push(agent.id);
+    });
+    return <Focus key={id} id={id} />;
+  }
+  act(() => root?.render(<Panel id={AGENT_ID} />));
+  act(() => root?.render(<Panel id={next.id} />));
+  expect(commits).toEqual([AGENT_ID, next.id]);
+});
+
+it("renders MessageInput once during an AgentPanel switch between ready agents", async () => {
+  const agentBId = "agent-overlay-scope-b";
+  const store = useSessionStore.getState();
+  store.setAgents(
+    SERVER_ID,
+    new Map([
+      [AGENT_ID, makeAgent()],
+      [agentBId, { ...makeAgent(), id: agentBId, title: "Second Ready Agent" }],
+    ]),
+  );
+  store.setViewedTimelineSync(SERVER_ID, {
+    ...PENDING_VIEWED_TIMELINE,
+    getAgentTimelineStatus: () => "ready",
+  });
+  for (const id of [AGENT_ID, agentBId]) {
+    store.applyAgentTimelineResponseState(SERVER_ID, id, {
+      items: [],
+      head: [],
+      range: null,
+      older: "none",
+      newer: false,
+      synchronized: true,
+      acknowledgedClientMessageIds: [],
+    });
+  }
+
+  const renderForAgent = (agentId: string) => (
+    <AppTestProviders queryClient={paneQueryClient} hostRuntime={runtimeStore!}>
+      <WorkspacePaneTestProviders model={workspaceModel!}>
+        <PaneFocusProvider value={PANE_FOCUS_VALUE}>
+          <PaneProvider
+            {...testPane({
+              workspace: WORKSPACE,
+              tabId: "tab-agent-1",
+              target: { kind: "agent", agentId },
+            })}
+          >
+            <RetainedPanelActivity active>
+              <AgentConversationPanel />
+            </RetainedPanelActivity>
+          </PaneProvider>
+        </PaneFocusProvider>
+      </WorkspacePaneTestProviders>
+    </AppTestProviders>
+  );
+
+  await act(async () => {
+    root?.render(renderForAgent(AGENT_ID));
+  });
+
+  const renderSpy = spyForwardRefRenders(MessageInput);
+  try {
+    renderSpy.mockClear();
+    flushSync(() => {
+      root?.render(renderForAgent(agentBId));
+    });
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    renderSpy.mockRestore();
+  }
 });

@@ -19,18 +19,25 @@ const native = vi.hoisted(() => ({
   contentSizeChanged: undefined as ComponentProps<typeof ScrollView>["onContentSizeChange"],
   beginDrag: undefined as (() => void) | undefined,
 }));
-type NativeContainerProps = Omit<ComponentProps<typeof ScrollView>, "onScrollBeginDrag"> & {
+type NativeContainerProps = Pick<
+  ComponentProps<typeof ScrollView>,
+  "style" | "testID" | "onContentSizeChange"
+> & {
+  ref?: React.Ref<ScrollView>;
   onScrollBeginDrag: () => void;
+  renderItem: () => React.ReactNode;
 };
-vi.mock("react-native-draggable-flatlist", () => ({
-  NestableScrollContainer({
-    onContentSizeChange,
-    onScrollBeginDrag,
-    ...props
-  }: NativeContainerProps) {
+vi.mock("react-native-gesture-handler", async (original) => ({
+  ...(await original<typeof import("react-native-gesture-handler")>()),
+  FlatList({ onContentSizeChange, onScrollBeginDrag, renderItem, ...props }: NativeContainerProps) {
     native.contentSizeChanged = onContentSizeChange;
     native.beginDrag = onScrollBeginDrag;
-    return <ScrollView {...props} />;
+    const { style, testID, ref } = props;
+    return (
+      <ScrollView ref={ref} style={style} testID={testID}>
+        {renderItem()}
+      </ScrollView>
+    );
   },
 }));
 

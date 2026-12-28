@@ -2,6 +2,7 @@
 //! delivery are the caller's.
 
 mod keys;
+mod pointer;
 mod wheel;
 
 #[cfg(test)]
@@ -10,13 +11,15 @@ mod tests;
 use gpui::{Keystroke, Modifiers, Pixels, Point, ScrollDelta, Size};
 use paseo_ghostty_vt::{
     Error, Key, KeyAction, KeyEncoder, KeyEvent, Mods, MouseAction, MouseEncoder, MouseEvent,
-    MouseTracking, Pointer, SurfaceGeometry, Terminal, WheelDirection,
+    MouseTracking, Terminal, WheelDirection,
 };
 use rn_gpui_module::{log_error, ModuleError};
 
 use crate::session::{TerminalSession, Wheeled};
-use keys::{is_app_shortcut, physical_key, PhysicalKey};
+use keys::{is_app_shortcut, is_held_back, physical_key, types_character, PhysicalKey};
 pub use keys::{AppShortcut, Intent, Platform, INTERRUPT};
+pub use pointer::{Action, Mouse};
+use pointer::{GridPointer, Press};
 use wheel::WheelAccumulator;
 
 /// One wheel or trackpad event over the grid.
@@ -40,6 +43,8 @@ pub struct TerminalInput {
     shortcuts: Vec<AppShortcut>,
     /// The keys whose press the program was sent, so that their release is too.
     held: Vec<String>,
+    /// The mouse button that is down, and whose it is.
+    press: Option<Press>,
 }
 
 impl TerminalInput {
@@ -52,6 +57,7 @@ impl TerminalInput {
             platform,
             shortcuts: Vec::new(),
             held: Vec::new(),
+            press: None,
         }
     }
 
@@ -62,6 +68,32 @@ impl TerminalInput {
     /// See [`keys::intent`].
     pub fn intent(&self, keystroke: &Keystroke) -> Option<Intent> {
         keys::intent(keystroke, self.platform, &self.shortcuts)
+    }
+
+    /// Stops waiting for the releases of the keys that are down.
+    pub fn forget_held(&mut self) {
+        self.held.clear();
+    }
+
+    /// Whether the terminal takes a press before the platform's input method
+    /// can. `composing` says one is in the middle of composing.
+    pub fn claims(&self, keystroke: &Keystroke, composing: bool) -> bool {
+        let mods = keystroke.modifiers;
+        // Keys edit and commit a composition. Chords stay the terminal's.
+        if composing && !(mods.control || mods.platform) {
+            return false;
+        }
+        // A claimed press never reaches AppKit, which has to see every one that
+        // types in order to compose dead keys.
+        if self.platform == Platform::Mac && types_character(keystroke) {
+            return false;
+        }
+        // GPUI composes on Linux, and names no character for a key it is
+        // holding back as part of a Compose sequence.
+        if self.platform == Platform::Linux && is_held_back(keystroke) {
+            return false;
+        }
+        self.intent(keystroke).is_some()
     }
 
     /// The bytes for a press of a key the program is to encode.
@@ -87,8 +119,43 @@ impl TerminalInput {
         Some(self.encode(terminal, keystroke, KeyAction::Release))
     }
 
-    /// What the input method typed, if it is the program's to have.
-    pub fn text<'a>(&self, text: &'a str) -> Option<&'a str> {
+    /// The bytes for what the input method typed. `key` is the press it may have
+    /// typed it for.
+    pub fn committed(
+        &mut self,
+        terminal: &Terminal,
+        text: &str,
+        key: Option<&Keystroke>,
+    ) -> Vec<u8> {
+        // On a Mac the keys that type come through AppKit. One that typed its
+        // own character is still that key to the program; anything composed is
+        // only text.
+        let key = key.filter(|key| {
+            self.platform == Platform::Mac
+                && types_character(key)
+                && key
+                    .key_char
+                    .as_ref()
+                    .is_some_and(|typed| typed.to_lowercase() == text.to_lowercase())
+        });
+        let Some(key) = key else {
+            let text = self.text(text).unwrap_or_default();
+            return text.as_bytes().to_vec();
+        };
+        if self.intent(key) != Some(Intent::Encode) {
+            return Vec::new();
+        }
+        let repeat = self.held.contains(&key_name(key));
+        let keystroke = Keystroke {
+            // With Caps Lock, which only AppKit's character has.
+            key_char: Some(text.to_string()),
+            ..key.clone()
+        };
+        self.press(terminal, &keystroke, repeat)
+    }
+
+    /// Text that no key press stands for, if it is the program's to have.
+    fn text<'a>(&self, text: &'a str) -> Option<&'a str> {
         if text.chars().all(char::is_control) {
             return None;
         }
@@ -163,30 +230,8 @@ impl TerminalInput {
         up: bool,
         steps: usize,
     ) -> Vec<u8> {
-        let size = |logical: Pixels| {
-            std::num::NonZeroU32::new((f32::from(logical) * wheel.scale).round().max(1.) as u32)
-                .expect("at least a pixel")
-        };
-        let cell_width = size(wheel.cell.width);
-        let cell_height = size(wheel.cell.height);
-        let geometry = SurfaceGeometry {
-            screen_width: u32::from(terminal.cols()) * cell_width.get(),
-            screen_height: std::num::NonZeroU32::new(
-                u32::from(terminal.rows()) * cell_height.get(),
-            )
-            .expect("a terminal has a row"),
-            cell_width,
-            cell_height,
-            padding_top: 0,
-            padding_bottom: 0,
-            padding_left: 0,
-            padding_right: 0,
-        };
-        // In cells, then pixels, so that rounding the cell cannot move a column.
-        let pointer = Pointer {
-            x: wheel.position.x / wheel.cell.width * cell_width.get() as f32,
-            y: wheel.position.y / wheel.cell.height * cell_height.get() as f32,
-        };
+        let grid = (terminal.cols(), terminal.rows());
+        let at = GridPointer::new(grid, wheel.position, wheel.cell, wheel.scale);
         let event = MouseEvent {
             action: MouseAction::Wheel(if up {
                 WheelDirection::Up
@@ -194,10 +239,10 @@ impl TerminalInput {
                 WheelDirection::Down
             }),
             mods: mods(wheel.modifiers, false),
-            pointer,
+            pointer: at.pointer,
             any_button_pressed: false,
         };
-        let report = self.mouse.encode(terminal, &geometry, &event);
+        let report = self.mouse.encode(terminal, &at.geometry, &event);
         encoded("mouse", report).repeat(steps)
     }
 

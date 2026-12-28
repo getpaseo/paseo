@@ -9,8 +9,10 @@ import vm from "node:vm";
 
 const script = path.resolve("scripts", "postinstall-patches.mjs");
 const bin = path.resolve("node_modules", ".bin");
-const packageName = "react-native-draggable-flatlist";
-const patchFile = `${packageName}+4.0.3.patch`;
+// Registered package name used only for an isolated synthetic package/patch checkout in tmpdir.
+const packageName = "expo-router";
+const packageVersion = "1.0.0";
+const patchFile = `${packageName}+${packageVersion}.patch`;
 
 test("a nested native list mounts its reveal target outside the current window", () => {
   // The package ships Flow/JSX. Load its real render mask and list with the native view
@@ -253,7 +255,7 @@ function createCheckout() {
   mkdirSync(packageDir, { recursive: true });
   writeFileSync(
     path.join(packageDir, "package.json"),
-    JSON.stringify({ name: packageName, version: "4.0.3" }),
+    JSON.stringify({ name: packageName, version: packageVersion }),
   );
   writeFileSync(path.join(packageDir, "index.js"), "export const value = 1;\n");
   mkdirSync(path.join(root, "patches"));

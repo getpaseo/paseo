@@ -1,8 +1,12 @@
-use paseo_ghostty_vt::Terminal;
+use gpui::{point, px, size, Modifiers};
+use paseo_ghostty_vt::{MouseButton, Terminal};
 
 use super::keys::Platform::{Linux, Mac, Windows};
 use super::*;
-use crate::session::tests::options;
+use crate::session::tests::{create, options};
+use std::sync::Arc;
+
+use crate::session::SessionRegistry;
 
 /// A press as the platform delivers it, such as `ctrl-shift-c` or `A`.
 fn keystroke(source: &'static str) -> Keystroke {
@@ -252,4 +256,84 @@ fn the_second_key_of_an_app_chord_is_not_typed() {
     // Composed text arrives whole.
     assert_eq!(input.text("ss"), Some("ss"));
     assert_eq!(input.text("\r"), None);
+}
+
+#[test]
+fn a_fractional_cell_width_does_not_move_a_column_far_along_the_row() {
+    let registry = SessionRegistry::default();
+    create(&registry, "a");
+    let session = registry.get("a").unwrap();
+    session.resize(250, 24).unwrap();
+    // 7.8 logical pixels round to 8 device pixels per cell, a fifth of a cell
+    // of error every column if a position were not mapped by its share of one.
+    let cell = size(px(7.8), px(16.));
+    let middle_of = |column: f32| Mouse {
+        action: Action::Down {
+            button: MouseButton::Left,
+            clicks: 1,
+        },
+        modifiers: Modifiers::default(),
+        position: point(cell.width * (column + 0.5), px(8.)),
+        cell,
+        scale: 1.,
+    };
+    let report = |modes: &str, column| {
+        session.write(modes.as_bytes());
+        let bytes = TerminalInput::new(Linux).mouse(&session, &middle_of(column));
+        String::from_utf8(bytes).unwrap()
+    };
+
+    assert_eq!(report("\x1b[?1000h\x1b[?1006h", 200.), "\x1b[<0;201;1M");
+    assert_eq!(report("", 249.), "\x1b[<0;250;1M");
+    assert_eq!(report("\x1b[?1016h", 200.), "\x1b[<0;1604;8M");
+}
+
+#[test]
+fn option_takes_the_mouse_back_on_macos_only() {
+    let registry = SessionRegistry::default();
+    create(&registry, "a");
+    let session = registry.get("a").unwrap();
+    session.write(b"\x1b[?1000h\x1b[?1006h");
+    let press = Mouse {
+        action: Action::Down {
+            button: MouseButton::Left,
+            clicks: 1,
+        },
+        modifiers: Modifiers::alt(),
+        position: point(px(4.), px(8.)),
+        cell: size(px(8.), px(16.)),
+        scale: 1.,
+    };
+
+    let sent = |platform| TerminalInput::new(platform).mouse(&session, &press);
+
+    assert_eq!(sent(Linux), b"\x1b[<8;1;1M");
+    assert_eq!(sent(Mac), b"");
+}
+
+#[test]
+fn a_press_held_still_does_not_wake_the_views() {
+    let registry = Arc::<SessionRegistry>::default();
+    create(&registry, "a");
+    let session = registry.get("a").unwrap();
+    let (viewer, wakeups) = registry.attach("a", true);
+    let mut input = TerminalInput::new(Linux);
+    let mut held = Mouse {
+        action: Action::Down {
+            button: MouseButton::Left,
+            clicks: 1,
+        },
+        modifiers: Modifiers::default(),
+        position: point(px(4.), px(8.)),
+        cell: size(px(8.), px(16.)),
+        scale: 1.,
+    };
+    input.mouse(&session, &held);
+    wakeups.try_recv().unwrap();
+    viewer.claim_repaint();
+
+    held.action = Action::Autoscroll;
+    input.mouse(&session, &held);
+
+    assert!(wakeups.try_recv().is_err());
 }

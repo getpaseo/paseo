@@ -7,8 +7,9 @@ import { useDraftStore } from "@/stores/draft-store";
 import type { AttachmentMetadata, ComposerAttachment } from "@/attachments/types";
 import { createWorkspaceFileAttachment } from "@/attachments/workspace-file";
 
-const { asyncStorage } = vi.hoisted(() => ({
+const { asyncStorage, useAgentFormStateSpy } = vi.hoisted(() => ({
   asyncStorage: new Map<string, string>(),
+  useAgentFormStateSpy: vi.fn(),
 }));
 
 vi.hoisted(() => {
@@ -32,84 +33,89 @@ vi.mock("@/attachments/service", () => ({
 }));
 
 vi.mock("@/hooks/use-agent-form-state", () => ({
-  useAgentFormState: () => ({
-    selectedServerId: "host-1",
-    selectedProvider: "codex",
-    setProviderFromUser: () => undefined,
-    selectedMode: "auto",
-    setModeFromUser: () => undefined,
-    selectedModel: "",
-    setModelFromUser: () => undefined,
-    selectedThinkingOptionId: "",
-    setThinkingOptionFromUser: () => undefined,
-    workingDir: "/repo",
-    providerDefinitions: [{ id: "codex", label: "Codex", modes: [{ id: "auto", label: "Auto" }] }],
-    providerDefinitionMap: new Map(),
-    agentDefinition: undefined,
-    modeOptions: [{ id: "auto", label: "Auto" }],
-    availableModels: [
-      {
-        provider: "codex",
-        id: "gpt-5.4",
-        label: "gpt-5.4",
-        isDefault: true,
-        defaultThinkingOptionId: "high",
-        thinkingOptions: [
-          { id: "medium", label: "Medium" },
-          { id: "high", label: "High", isDefault: true },
-        ],
-      },
-    ],
-    allProviderModels: new Map([
-      [
-        "codex",
-        [
-          {
-            provider: "codex",
-            id: "gpt-5.4",
-            label: "gpt-5.4",
-            isDefault: true,
-            defaultThinkingOptionId: "high",
-            thinkingOptions: [
-              { id: "medium", label: "Medium" },
-              { id: "high", label: "High", isDefault: true },
-            ],
-          },
-        ],
+  useAgentFormState: (...args: unknown[]) => {
+    useAgentFormStateSpy(...args);
+    return {
+      selectedServerId: "host-1",
+      selectedProvider: "codex",
+      setProviderFromUser: () => undefined,
+      selectedMode: "auto",
+      setModeFromUser: () => undefined,
+      selectedModel: "",
+      setModelFromUser: () => undefined,
+      selectedThinkingOptionId: "",
+      setThinkingOptionFromUser: () => undefined,
+      workingDir: "/repo",
+      providerDefinitions: [
+        { id: "codex", label: "Codex", modes: [{ id: "auto", label: "Auto" }] },
       ],
-    ]),
-    modelSelectorProviders: [
-      {
-        id: "codex",
-        label: "Codex",
-        modelSelection: {
-          kind: "models",
-          rows: [
-            {
-              favoriteKey: "codex:gpt-5.4",
-              provider: "codex",
-              providerLabel: "Codex",
-              modelId: "gpt-5.4",
-              modelLabel: "gpt-5.4",
-              isDefault: true,
-            },
+      providerDefinitionMap: new Map(),
+      agentDefinition: undefined,
+      modeOptions: [{ id: "auto", label: "Auto" }],
+      availableModels: [
+        {
+          provider: "codex",
+          id: "gpt-5.4",
+          label: "gpt-5.4",
+          isDefault: true,
+          defaultThinkingOptionId: "high",
+          thinkingOptions: [
+            { id: "medium", label: "Medium" },
+            { id: "high", label: "High", isDefault: true },
           ],
         },
-      },
-    ],
-    isAllModelsLoading: false,
-    isProviderModelsRefreshing: false,
-    availableThinkingOptions: [
-      { id: "medium", label: "Medium" },
-      { id: "high", label: "High", isDefault: true },
-    ],
-    isModelLoading: false,
-    modelError: null,
-    refreshProviderModels: () => undefined,
-    setProviderAndModelFromUser: () => undefined,
-    workingDirIsEmpty: false,
-    persistFormPreferences: async () => undefined,
-  }),
+      ],
+      allProviderModels: new Map([
+        [
+          "codex",
+          [
+            {
+              provider: "codex",
+              id: "gpt-5.4",
+              label: "gpt-5.4",
+              isDefault: true,
+              defaultThinkingOptionId: "high",
+              thinkingOptions: [
+                { id: "medium", label: "Medium" },
+                { id: "high", label: "High", isDefault: true },
+              ],
+            },
+          ],
+        ],
+      ]),
+      modelSelectorProviders: [
+        {
+          id: "codex",
+          label: "Codex",
+          modelSelection: {
+            kind: "models",
+            rows: [
+              {
+                favoriteKey: "codex:gpt-5.4",
+                provider: "codex",
+                providerLabel: "Codex",
+                modelId: "gpt-5.4",
+                modelLabel: "gpt-5.4",
+                isDefault: true,
+              },
+            ],
+          },
+        },
+      ],
+      isAllModelsLoading: false,
+      isProviderModelsRefreshing: false,
+      availableThinkingOptions: [
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High", isDefault: true },
+      ],
+      isModelLoading: false,
+      modelError: null,
+      refreshProviderModels: () => undefined,
+      setProviderAndModelFromUser: () => undefined,
+      workingDirIsEmpty: false,
+      persistFormPreferences: async () => undefined,
+    };
+  },
 }));
 
 const mountedRoots = new Set<Root>();
@@ -132,11 +138,12 @@ Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
   value: true,
   configurable: true,
 });
-const { useAgentInputDraft } = await import("./input-draft");
+const { useAgentInputDraft, useLiveAgentInputDraft } = await import("./input-draft");
 
 describe("useAgentInputDraft live contract", () => {
   beforeEach(() => {
     asyncStorage.clear();
+    useAgentFormStateSpy.mockClear();
     document.body.innerHTML = "<div id='root'></div>";
     localStorage.clear();
 
@@ -209,6 +216,7 @@ describe("useAgentInputDraft live contract", () => {
     const hydratedTextReplacement = getLatest().textReplacement;
     // The editor applies a retained caret to the hydrated text, so hydration announces itself.
     expect(hydratedTextReplacement.kind).toBe("hydrated");
+    expect(hydratedTextReplacement.documentKey).toBe("draft:setup");
 
     await act(async () => {
       getLatest().editText("hello world");
@@ -518,6 +526,53 @@ describe("useAgentInputDraft live contract", () => {
     expect(getLatest().textSource.getSnapshot()).toBe("from away");
   });
 
+  it("adds to the text of an open draft, and starts over once the draft was sent", () => {
+    const draftKey = "draft:updated";
+    const { stageDraftText, updateDraftText, clearDraftInput } = useDraftStore.getState();
+    const addWord = (current: string) => `${current}|added`;
+    const text = () => useDraftStore.getState().drafts[draftKey].input.text;
+
+    // The input stages its keystrokes, and the update must not lose them.
+    stageDraftText({ draftKey, text: "typed" });
+    updateDraftText({ draftKey, update: addWord });
+    expect(text()).toBe("typed|added");
+
+    clearDraftInput({ draftKey, lifecycle: "sent" });
+    updateDraftText({ draftKey, update: addWord });
+    expect(text()).toBe("|added");
+  });
+
+  it("names the draft its text belongs to from the first render with a new key", async () => {
+    const published: string[] = [];
+    function Probe({ draftKey }: { draftKey: string }) {
+      const { textReplacement } = useAgentInputDraft({ draftKey });
+      published.push(`${textReplacement.kind}:${textReplacement.documentKey}`);
+      return null;
+    }
+
+    const container = document.getElementById("root");
+    if (!container) {
+      throw new Error("Missing root container");
+    }
+    const queryClient = new QueryClient();
+    const root = createTestRoot(container);
+    const show = (draftKey: string) =>
+      act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <Probe draftKey={draftKey} />
+          </QueryClientProvider>,
+        );
+      });
+
+    await show("draft:first");
+    published.length = 0;
+    await show("draft:second");
+
+    expect(published[0]).toBe("initial:draft:second");
+    expect(published.at(-1)).toBe("hydrated:draft:second");
+  });
+
   it("clear resets text and attachments", async () => {
     let latest: ReturnType<typeof useAgentInputDraft> | null = null;
     const image: AttachmentMetadata = {
@@ -637,5 +692,50 @@ describe("useAgentInputDraft live contract", () => {
       lifecycle: "abandoned",
       input: { text: "", attachments: [] },
     });
+  });
+
+  it("useLiveAgentInputDraft skips useAgentFormState and switches drafts in one synchronous render pass", async () => {
+    const published: string[] = [];
+    let latest: ReturnType<typeof useLiveAgentInputDraft> | null = null;
+    function getLatest(): ReturnType<typeof useLiveAgentInputDraft> {
+      if (!latest) throw new Error("Expected live draft result");
+      return latest;
+    }
+    let rendersDuringSwitch = 0;
+
+    function Probe({ draftKey }: { draftKey: string }) {
+      rendersDuringSwitch += 1;
+      latest = useLiveAgentInputDraft(draftKey);
+      published.push(`${latest.textReplacement.kind}:${latest.textReplacement.documentKey}`);
+      return null;
+    }
+
+    const container = document.getElementById("root");
+    if (!container) {
+      throw new Error("Missing root container");
+    }
+    const root = createTestRoot(container);
+
+    await act(async () => {
+      root.render(<Probe draftKey="agent:first" />);
+    });
+
+    expect(useAgentFormStateSpy).not.toHaveBeenCalled();
+    expect(getLatest().composerState).toBeNull();
+    expect(getLatest().textReplacement.kind).toBe("hydrated");
+
+    // Switching away after hydration must execute a single initial render (no render-phase retry)
+    // before the async hydration effect settles.
+    published.length = 0;
+    rendersDuringSwitch = 0;
+    await act(async () => {
+      root.render(<Probe draftKey="agent:second" />);
+    });
+
+    expect(useAgentFormStateSpy).not.toHaveBeenCalled();
+    expect(published[0]).toBe("initial:agent:second");
+    expect(published.at(-1)).toBe("hydrated:agent:second");
+    // 1 initial switch render + 1 hydration completion render = 2 total (no render-phase retry!).
+    expect(rendersDuringSwitch).toBe(2);
   });
 });

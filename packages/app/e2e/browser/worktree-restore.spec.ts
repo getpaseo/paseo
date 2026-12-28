@@ -1,14 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import {
-  openArchivedWorkspaceFromSidebar,
-  unarchiveFromArchivedScreen,
-  expectCommittedFile,
-  expectCommittedFileAfterReload,
-} from "../support/helpers/workspace-recovery";
-import { archiveWorkspaceFromSidebar } from "../support/helpers/sidebar";
+import { existsSync } from "node:fs";
+import { openArchivedWorkspaceFromSidebar } from "../support/helpers/workspace-recovery";
 import { rename } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
@@ -134,32 +127,6 @@ test.describe("Worktree restore", () => {
       createdWorktreeDirectories,
       tempRepo,
     });
-  });
-
-  async function createWorkspaceWithCommittedChange() {
-    const worktree = await createWorktreeViaDaemon(worktreeClient, {
-      cwd: tempRepo.path,
-      slug: `restore-diff-${randomUUID().slice(0, 8)}`,
-    });
-    createdWorktreeDirectories.add(worktree.workspaceDirectory);
-    commitRestorableChange(worktree.workspaceDirectory);
-    const agent = await createIdleAgent(client, {
-      cwd: worktree.workspaceDirectory,
-      workspaceId: worktree.workspaceId,
-      title: "Restore committed changes",
-    });
-    const route = `${buildHostWorkspaceRoute(getServerId(), worktree.workspaceId)}?open=${encodeURIComponent(`agent:${agent.id}`)}`;
-
-    return { worktree, route };
-  }
-
-  test("committed changes survive archive, restore and page reload", async ({ page }) => {
-    const { worktree, route } = await createWorkspaceWithCommittedChange();
-    await openCommittedWorkspace(page, route);
-    await archiveCommittedWorkspace(page, worktree);
-    await restoreCommittedWorkspace(page, route);
-    await expectCommittedFileAfterReload(page, "restored-change.txt");
-    await expectRestoredCommitDiff(page);
   });
 
   test("opening an active agent navigates without restoring or unarchiving", async ({ page }) => {
@@ -455,39 +422,3 @@ test.describe("Worktree restore", () => {
     }
   });
 });
-
-function commitRestorableChange(cwd: string): void {
-  writeFileSync(path.join(cwd, "restored-change.txt"), "preserved after restore\n");
-  execFileSync("git", ["add", "restored-change.txt"], { cwd, stdio: "pipe" });
-  execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "Preserve restored diff"], {
-    cwd,
-    stdio: "pipe",
-  });
-}
-
-async function openCommittedWorkspace(page: Page, route: string): Promise<void> {
-  await page.goto(route);
-  await expectCommittedFile(page, "restored-change.txt");
-}
-
-async function archiveCommittedWorkspace(
-  page: Page,
-  worktree: { workspaceId: string; workspaceDirectory: string },
-): Promise<void> {
-  await archiveWorkspaceFromSidebar(page, worktree.workspaceId);
-  await expectDirectoryPresence(worktree.workspaceDirectory, false);
-}
-
-async function restoreCommittedWorkspace(page: Page, route: string): Promise<void> {
-  await page.goto(route);
-  await unarchiveFromArchivedScreen(page);
-}
-
-async function expectRestoredCommitDiff(page: Page): Promise<void> {
-  await page.getByRole("button", { name: /Commits/i }).click();
-  await page.getByText("Preserve restored diff", { exact: true }).click();
-  // Diff file headers have no semantic role; their accessible names identify the file and counts.
-  await expect(
-    page.getByTestId("commit-diff-panel").filter({ visible: true }).getByTestId("diff-file-0"),
-  ).toHaveAccessibleName("restored-change.txt, +1, -0");
-}

@@ -18,10 +18,12 @@ type HoverState = PressableStateCallbackType & { hovered?: boolean };
 export function SettingsAddRow({
   label,
   onPress,
+  disabled,
   testID,
 }: {
   label: string;
   onPress: () => void;
+  disabled?: boolean;
   testID?: string;
 }) {
   const layout = useSettingsRowLayout();
@@ -31,20 +33,23 @@ export function SettingsAddRow({
       styles.row,
       hovered && styles.hovered,
       pressed && styles.pressed,
+      disabled && styles.disabled,
     ],
-    [layout],
+    [disabled, layout],
   );
+  const iconSize = layout.controlSize === "sm" ? ICON_SIZE.sm : ICON_SIZE.md;
   return (
     <PressHighlight
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
+      disabled={disabled}
       style={rowStyle}
       highlightStyle={styles.pressed}
       testID={testID}
     >
       <View style={styles.leading}>
-        <ThemedPlus size={ICON_SIZE.md} uniProps={mutedIconColorMapping} />
+        <ThemedPlus size={iconSize} uniProps={mutedIconColorMapping} />
       </View>
       <Text style={[layout.title, styles.label]}>{label}</Text>
     </PressHighlight>
@@ -53,8 +58,16 @@ export function SettingsAddRow({
 
 const styles = StyleSheet.create((theme) => ({
   row: { justifyContent: "flex-start" },
-  leading: { marginRight: theme.spacing[3], alignItems: "center", justifyContent: "center" },
+  // 20px slot matches avatars, status dots, and alert leading icons so every row's icon centers on
+  // the same rail and labels share one left edge.
+  leading: {
+    width: ICON_SIZE.lg,
+    marginRight: theme.spacing[3],
+    alignItems: "center",
+    justifyContent: "center",
+  },
   label: { color: theme.colors.foregroundMuted },
   hovered: { backgroundColor: theme.colors.surface2 },
   pressed: { backgroundColor: theme.colors.surface3 },
+  disabled: { opacity: theme.opacity[50] },
 }));

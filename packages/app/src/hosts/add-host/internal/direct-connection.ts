@@ -355,7 +355,7 @@ export function resolveFriendlyHostName(
   return host && host.label !== host.serverId ? host.label : null;
 }
 
-export function uriHostLabel(uri: string): string | null {
+function uriHostLabel(uri: string): string | null {
   const trimmed = uri.trim();
   if (isPairingLink(trimmed)) {
     try {

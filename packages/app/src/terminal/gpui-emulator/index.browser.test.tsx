@@ -6,12 +6,23 @@ import { RetainedPanelActivity } from "@/components/retained-panel";
 import type {
   TerminalEmulatorHandle,
   TerminalEmulatorProps,
+  TerminalFindHandle,
+  TerminalLocalFileLinkSource,
   TerminalTheme,
 } from "@/components/terminal-emulator-contract";
 import { i18n } from "@/i18n/i18next";
 import type { ClaimedShortcut } from "@/keyboard";
-import type { InputModeChange, SessionConfig } from "../../../../paseo-ghostty-terminal/src";
-import { createGpuiTerminalEmulator, type GhosttySurfaceHandle, type GhosttySurfaceProps } from ".";
+import type {
+  InputModeChange,
+  SearchResult,
+  SessionConfig,
+} from "../../../../paseo-ghostty-terminal/src";
+import {
+  createGpuiTerminalEmulator,
+  type GhosttySurfaceHandle,
+  type GhosttySurfaceProps,
+  type TextSpan,
+} from ".";
 
 // A different color for each, so that one in another's place shows.
 const THEME = {
@@ -43,10 +54,12 @@ const THEME = {
 function createTerminalHost() {
   const calls: unknown[][] = [];
   const modeListeners = new Set<(change: InputModeChange) => void>();
+  const searchListeners = new Set<(result: SearchResult) => void>();
   const shortcutListeners = new Set<(shortcuts: readonly ClaimedShortcut[]) => void>();
   let surface: GhosttySurfaceProps | null = null;
   let selection = "";
   let creation = Promise.resolve();
+  let replayEndCommit = Promise.resolve();
   let nextCreationError: Error | null = null;
 
   const record =
@@ -59,6 +72,7 @@ function createTerminalHost() {
     focus: record("focus"),
     blur: record("blur"),
     paste: record("paste"),
+    showLinks: record("showLinks"),
   };
 
   function Surface(props: GhosttySurfaceProps) {
@@ -89,17 +103,29 @@ function createTerminalHost() {
       writeOutput: record("writeOutput"),
       replayBegin: record("replayBegin"),
       replayData: record("replayData"),
-      replayEnd: record("replayEnd"),
+      replayEnd: async (sessionId: string) => {
+        calls.push(["replayEnd", sessionId]);
+        const pending = replayEndCommit;
+        replayEndCommit = Promise.resolve();
+        await pending;
+      },
       resize: record("resize"),
       setTheme: record("setTheme"),
       clear: record("clear"),
       getSelection: async () => selection,
+      search: record("search"),
+      clearSearch: record("clearSearch"),
+      onSearchResult: (listener) => {
+        searchListeners.add(listener);
+        return () => void searchListeners.delete(listener);
+      },
       onInputModeChange: (listener) => {
         modeListeners.add(listener);
         return () => void modeListeners.delete(listener);
       },
     },
     Surface,
+    openExternalUrl: async (url) => record("openInBrowser")(url),
     subscribeAppShortcuts: (listener) => {
       shortcutListeners.add(listener);
       listener([]);
@@ -123,6 +149,13 @@ function createTerminalHost() {
       });
       return () => finish();
     },
+    holdNextReplayEnd(): () => void {
+      let finish = () => {};
+      replayEndCommit = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return () => finish();
+    },
     failNextCreation(error: Error): void {
       nextCreationError = error;
     },
@@ -142,10 +175,25 @@ function createTerminalHost() {
         });
       }
     },
+    reportSearch(result: Partial<SearchResult>) {
+      for (const listener of searchListeners) {
+        listener({
+          sessionId: surface?.sessionId ?? "",
+          query: "",
+          resultCount: 0,
+          resultIndex: -1,
+          matchRow: -1,
+          matchEndColumn: -1,
+          columns: 80,
+          rows: 24,
+          ...result,
+        });
+      }
+    },
     bindShortcuts(shortcuts: readonly ClaimedShortcut[]) {
       for (const listener of shortcutListeners) listener(shortcuts);
     },
-    listeners: () => modeListeners.size + shortcutListeners.size,
+    listeners: () => modeListeners.size + shortcutListeners.size + searchListeners.size,
   };
 }
 
@@ -182,6 +230,8 @@ function mount(initial: Partial<TerminalEmulatorProps> = {}) {
     onInput: (input) => void events.push(["input", input]),
     onFocus: () => void events.push(["focus"]),
     onInputModeChange: (state) => void events.push(["modes", state]),
+    onSelectionChange: (hasSelection) => void events.push(["selection", hasSelection]),
+    onFindResult: (result) => void events.push(["find", result]),
     ...initial,
   };
   let active = true;
@@ -203,6 +253,10 @@ function mount(initial: Partial<TerminalEmulatorProps> = {}) {
       return ref.current;
     },
     render,
+    find(): TerminalFindHandle {
+      if (!ref.current?.find) throw new Error("The terminal cannot be searched");
+      return ref.current.find;
+    },
     async update(next: Partial<TerminalEmulatorProps>) {
       props = { ...props, ...next };
       await render();
@@ -243,6 +297,8 @@ describe("GPUI terminal emulator", () => {
             cursor: 0x03,
             // Black to bright white, in the terminal's color order.
             ansi: Array.from({ length: 16 }, (_, index) => 0x10 + index),
+            selectionBackground: 0xff000005,
+            selectionForeground: 0x06,
           },
         },
       ],
@@ -322,22 +378,33 @@ describe("GPUI terminal emulator", () => {
     ]);
   });
 
-  it("replays at the recorded size and returns to the view's size", async () => {
+  it("replays at the recorded size, returns to the view's size, and resolves once replayEnd commits", async () => {
     const terminal = mount();
     await terminal.render();
     await terminal.measure(80, 24);
     const id = terminal.host.surface().sessionId;
     terminal.host.calls.length = 0;
+    const finishReplayEnd = terminal.host.holdNextReplayEnd();
+    let result: string | undefined;
 
     act(() => {
       terminal.handle().replay({ type: "begin", cols: 120, rows: 40 });
       terminal.handle().replay({ type: "data", data: new Uint8Array([1, 2]) });
     });
     await terminal.measure(90, 30);
+    let replayEnd!: ReturnType<TerminalEmulatorHandle["replay"]>;
     act(() => {
-      terminal.handle().replay({ type: "end" });
+      replayEnd = terminal.handle().replay({ type: "end" });
       terminal.handle().writeOutput(new Uint8Array([3]));
     });
+    const done = (async () => {
+      result = (await replayEnd) ?? undefined;
+    })();
+    await Promise.resolve();
+    expect(result).toBeUndefined();
+    finishReplayEnd();
+    await done;
+    expect(result).toBe("committed");
 
     expect(terminal.host.calls).toEqual([
       ["replayBegin", id],
@@ -347,6 +414,23 @@ describe("GPUI terminal emulator", () => {
       ["replayEnd", id],
       ["writeOutput", id, new Uint8Array([3])],
     ]);
+  });
+
+  it("reports discarded when a session stops before replayEnd finishes", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+    const finishReplayEnd = terminal.host.holdNextReplayEnd();
+
+    let replayEnd!: ReturnType<TerminalEmulatorHandle["replay"]>;
+    act(() => {
+      terminal.handle().replay({ type: "begin", cols: 80, rows: 24 });
+      replayEnd = terminal.handle().replay({ type: "end" });
+    });
+    await terminal.update({ streamKey: "two" });
+    finishReplayEnd();
+
+    await expect(replayEnd).resolves.toBe("discarded");
   });
 
   it("forwards input, focus, paste, copy and theme changes", async () => {
@@ -382,6 +466,38 @@ describe("GPUI terminal emulator", () => {
     expect(terminal.host.named("createSession")).toHaveLength(1);
   });
 
+  it("passes the view's selection changes on", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    act(() => {
+      terminal.host.surface().onSelectionChange(true);
+      terminal.host.surface().onSelectionChange(false);
+    });
+
+    expect(terminal.named("selection")).toEqual([true, false]);
+  });
+
+  it("gives the terminal the theme's selection colors", async () => {
+    const terminal = mount({
+      terminalTheme: { ...THEME, selectionBackground: "rgba(255, 255, 255, 0.2)" },
+    });
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    expect(terminal.host.named("createSession")[0]?.[2]).toMatchObject({
+      theme: { selectionBackground: 0x33ffffff, selectionForeground: 0x000006 },
+    });
+
+    await terminal.update({ terminalTheme: { ...THEME, selectionForeground: "#000007" } });
+
+    expect(terminal.host.named("setTheme").at(-1)?.[2]).toMatchObject({
+      selectionBackground: 0xff000005,
+      selectionForeground: 0x000007,
+    });
+  });
+
   it("reports the input modes of its own terminal", async () => {
     const terminal = mount();
     await terminal.render();
@@ -410,6 +526,7 @@ describe("GPUI terminal emulator", () => {
     );
 
     expect(terminal.host.surface().appShortcuts).toEqual([
+      { code: "KeyF", shift: false, alt: false, ctrl: true, meta: false },
       { code: "KeyK", shift: false, alt: false, ctrl: false, meta: true },
       { code: "KeyT", shift: true, alt: false, ctrl: true, meta: false },
     ]);
@@ -438,5 +555,321 @@ describe("GPUI terminal emulator", () => {
     expect(container.textContent).toBe(i18n.t("workspace.terminal.updateHost"));
     expect(terminal.named("ready")).toEqual([{ streamKey: "one", isReady: false }]);
     expect(terminal.host.calls).toEqual([]);
+  });
+
+  it("keeps the terminal mounted while host input-mode replay support is still unknown", async () => {
+    const terminal = mount({ supportsTerminalInputModeReplay: null });
+
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    expect(container.textContent).not.toContain(i18n.t("workspace.terminal.updateHost"));
+    expect(terminal.host.named("createSession")).toHaveLength(1);
+    expect(terminal.named("ready")).toEqual([{ streamKey: "one", isReady: true }]);
+  });
+
+  it("searches its terminal as the find bar asks", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+    const id = terminal.host.surface().sessionId;
+
+    act(() => {
+      terminal.find().search("err");
+      terminal.find().search("err", "previous");
+      terminal.find().search("err", "next");
+      terminal.find().clear();
+    });
+
+    expect(terminal.host.named("search")).toEqual([
+      ["search", id, "err", "current"],
+      ["search", id, "err", "previous"],
+      ["search", id, "err", "next"],
+    ]);
+    expect(terminal.host.named("clearSearch")).toEqual([["clearSearch", id]]);
+    expect(terminal.named("find")).toEqual([
+      { resultIndex: -1, resultCount: 0, limited: false, placement: "top" },
+    ]);
+  });
+
+  it("ends the search when the query is emptied", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    act(() => {
+      terminal.find().search("err");
+      terminal.find().search("");
+    });
+    act(() => terminal.host.reportSearch({ query: "err", resultCount: 3, resultIndex: 2 }));
+
+    expect(terminal.host.named("search")).toHaveLength(1);
+    expect(terminal.host.named("clearSearch")).toHaveLength(1);
+    expect(terminal.named("find")).toEqual([
+      { resultIndex: -1, resultCount: 0, limited: false, placement: "top" },
+    ]);
+  });
+
+  it("reports only the results of its own terminal's current query", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    act(() => {
+      terminal.find().search("e");
+      terminal.find().search("er");
+    });
+    act(() => {
+      terminal.host.reportSearch({ query: "e", resultCount: 9, resultIndex: 8 });
+      terminal.host.reportSearch({ sessionId: "another", query: "er", resultCount: 5 });
+      terminal.host.reportSearch({ query: "er", resultCount: 3, resultIndex: 2 });
+    });
+
+    expect(terminal.named("find")).toEqual([
+      { resultIndex: 2, resultCount: 3, limited: false, placement: "top" },
+    ]);
+  });
+
+  it("moves the find bar down while it would cover the current match", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+    act(() => {
+      // Cells of 10 by 20, and a bar over the four top rows' right 30 columns.
+      terminal.host.surface().onViewResize({ width: 800, height: 480 });
+      terminal.find().setWidgetSize({ width: 300, height: 80 });
+      terminal.find().search("err");
+    });
+    const report = (matchRow: number, matchEndColumn: number) =>
+      act(() =>
+        terminal.host.reportSearch({
+          query: "err",
+          resultCount: 1,
+          resultIndex: 0,
+          matchRow,
+          matchEndColumn,
+        }),
+      );
+
+    report(3, 51);
+    report(4, 51);
+    report(3, 50);
+    report(-1, -1);
+
+    expect(terminal.named("find")).toMatchObject([
+      { placement: "bottom" },
+      { placement: "top" },
+      { placement: "top" },
+      { placement: "top" },
+    ]);
+  });
+
+  it("stops listening for results once its stream is replaced", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+    act(() => terminal.find().search("err"));
+    const first = terminal.host.surface().sessionId;
+
+    await terminal.update({ streamKey: "two" });
+    act(() => terminal.host.reportSearch({ sessionId: first, query: "err", resultCount: 3 }));
+
+    expect(terminal.named("find")).toEqual([]);
+  });
+
+  /** A view told of a hovered line, answering as the native one would. */
+  async function hover(
+    text: string,
+    options: Partial<TerminalEmulatorProps> & { hyperlinks?: [string, string][] } = {},
+  ) {
+    const { hyperlinks = [], ...props } = options;
+    const opened: unknown[][] = [];
+    const terminal = mount({
+      onOpenExternalUrl: (url) => void opened.push(["url", url]),
+      onOpenLocalFileLink: (target, disposition) => void opened.push(["file", target, disposition]),
+      ...props,
+    });
+    await terminal.render();
+    await terminal.measure(80, 24);
+    const spanOf = (needle: string) => {
+      const start = text.indexOf(needle);
+      return { start, end: start + needle.length };
+    };
+    const tell = (line: number, told = text) =>
+      act(async () => {
+        terminal.host.surface().onLinkLine({
+          line,
+          text: told,
+          hyperlinks: hyperlinks.map(([uri, needle]) => {
+            const { start, end } = spanOf(needle);
+            return { uri, start, end };
+          }),
+        });
+      });
+    await tell(1);
+
+    /** The linked text the view was last told to underline. */
+    const links = (): string[] => {
+      const [, , spans] = terminal.host.named("showLinks").at(-1) as [string, number, TextSpan[]];
+      return spans.map(({ start, end }) => text.slice(start, end)).sort();
+    };
+    const click = (needle: string, side = false, line = 1) =>
+      act(async () => {
+        terminal.host.surface().onLinkClick({ line, offset: text.indexOf(needle), side });
+      });
+    return { terminal, opened, links, click, tell };
+  }
+
+  const asTarget = ({ text, path }: TerminalLocalFileLinkSource) => ({ raw: text, path });
+  const resolveAsFile = async (source: TerminalLocalFileLinkSource) => asTarget(source);
+
+  it("links the URLs of a line, without the punctuation around them", async () => {
+    const line = await hover(
+      "👉 see https://paseo.sh/docs?q=1#a, (http://localhost:8081/x) and http:// nothing.",
+    );
+
+    expect(line.links()).toEqual(["http://localhost:8081/x", "https://paseo.sh/docs?q=1#a"]);
+    await line.click("https://paseo.sh", true);
+    expect(line.opened).toEqual([["url", "https://paseo.sh/docs?q=1#a"]]);
+  });
+
+  it("opens the target of an OSC 8 link, whatever its text says", async () => {
+    const line = await hover("docs and https://shown.example", {
+      hyperlinks: [
+        ["https://docs.example", "docs"],
+        ["https://real.example", "https://shown.example"],
+      ],
+    });
+
+    expect(line.links()).toEqual(["docs", "https://shown.example"]);
+    await line.click("docs");
+    await line.click("https://shown");
+    expect(line.opened).toEqual([
+      ["url", "https://docs.example"],
+      ["url", "https://real.example"],
+    ]);
+  });
+
+  it("ignores an OSC 8 link that is not to the web", async () => {
+    const line = await hover("run this or https://paseo.sh", {
+      hyperlinks: [
+        ["javascript:alert(1)", "run"],
+        ["file:///etc/passwd", "this"],
+        ["mailto:a@b.c", "https://paseo.sh"],
+      ],
+    });
+
+    // The text is still a link if it is one by itself.
+    expect(line.links()).toEqual(["https://paseo.sh"]);
+    await line.click("https://");
+    expect(line.opened).toEqual([["url", "https://paseo.sh"]]);
+  });
+
+  it("links the files the workspace resolves, and opens them beside on request", async () => {
+    const asked: unknown[] = [];
+    const target = { raw: "src/app.ts:12:3", path: "/w/src/app.ts", lineStart: 12 };
+    const line = await hover("at src/app.ts:12:3 and missing.ts, see https://x.example/a.ts", {
+      onResolveLocalFileLink: async (source) => {
+        asked.push(source);
+        return source.path === "src/app.ts" ? target : null;
+      },
+    });
+
+    expect(asked).toContainEqual({ text: "src/app.ts:12:3", path: "src/app.ts", lineStart: 12 });
+    expect(line.links()).toEqual(["https://x.example/a.ts", "src/app.ts:12:3"]);
+    await line.click("src/app.ts");
+    await line.click("src/app.ts", true);
+    expect(line.opened).toEqual([
+      ["file", target, "main"],
+      ["file", target, "side"],
+    ]);
+  });
+
+  it("shows URLs while files are still being looked for", async () => {
+    const line = await hover("src/app.ts https://paseo.sh", {
+      onResolveLocalFileLink: () => new Promise(() => {}),
+    });
+
+    expect(line.links()).toEqual(["https://paseo.sh"]);
+  });
+
+  /** A workspace that answers about a file only when released. */
+  function slowWorkspace() {
+    const asked: TerminalLocalFileLinkSource[] = [];
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const resolveFile = async (source: TerminalLocalFileLinkSource) => {
+      asked.push(source);
+      await released;
+      return asTarget(source);
+    };
+    return { asked, resolveFile, release: () => act(async () => release()) };
+  }
+
+  it("drops files resolved for a line the pointer has left", async () => {
+    const workspace = slowWorkspace();
+    const line = await hover("open src/old.ts", {
+      onResolveLocalFileLink: workspace.resolveFile,
+    });
+    expect(workspace.asked).toMatchObject([{ path: "src/old.ts" }]);
+    await line.tell(2, "nothing here");
+
+    await workspace.release();
+
+    expect(line.terminal.host.named("showLinks").at(-1)).toEqual(["showLinks", 2, []]);
+    await line.click("src/old.ts");
+    await line.click("src/old.ts", false, 2);
+    expect(line.opened).toEqual([]);
+  });
+
+  it("drops files resolved for a stream that was replaced", async () => {
+    const workspace = slowWorkspace();
+    const line = await hover("open src/old.ts", {
+      onResolveLocalFileLink: workspace.resolveFile,
+    });
+    expect(workspace.asked).toMatchObject([{ path: "src/old.ts" }]);
+    const shown = line.terminal.host.named("showLinks").length;
+    await line.terminal.update({ streamKey: "two" });
+
+    await workspace.release();
+
+    expect(line.terminal.host.named("showLinks")).toHaveLength(shown);
+  });
+
+  it("keeps the other links of a line when resolving a file fails", async () => {
+    const line = await hover("src/app.ts https://paseo.sh", {
+      onResolveLocalFileLink: async () => {
+        throw new Error("the daemon is gone");
+      },
+    });
+
+    expect(line.links()).toEqual(["https://paseo.sh"]);
+  });
+
+  it("opens a URL in the browser when the app gives no opener", async () => {
+    const line = await hover("https://paseo.sh", { onOpenExternalUrl: undefined });
+
+    await line.click("https://");
+
+    expect(line.terminal.host.named("openInBrowser")).toEqual([
+      ["openInBrowser", "https://paseo.sh"],
+    ]);
+  });
+
+  it("asks for no files when the app cannot resolve them", async () => {
+    const line = await hover("src/app.ts", { onResolveLocalFileLink: undefined });
+
+    expect(line.links()).toEqual([]);
+  });
+
+  it("resolves a file with the workspace the app has now", async () => {
+    const line = await hover("src/app.ts", { onResolveLocalFileLink: async () => null });
+    await line.terminal.update({ onResolveLocalFileLink: resolveAsFile });
+
+    await line.tell(2);
+
+    expect(line.links()).toEqual(["src/app.ts"]);
   });
 });

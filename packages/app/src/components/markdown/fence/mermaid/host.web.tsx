@@ -7,11 +7,8 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
 import { ZoomableViewport } from "@/components/zoomable-viewport";
-import {
-  MARKDOWN_COPY_FENCE_SOURCE_ATTRIBUTE,
-  MARKDOWN_COPY_LANGUAGE_ATTRIBUTE,
-} from "@/assistant-selection-copy/markup";
 import type { Theme } from "@/styles/theme";
+import { fenceSourceAttributes } from "../drawing";
 import type { MarkdownFenceRendererProps } from "./types";
 import { MermaidFullscreenViewer } from "./fullscreen-viewer.web";
 import { MermaidIframeRuntime, type MermaidRenderedMessage } from "./iframe-runtime.web";
@@ -99,10 +96,7 @@ function MermaidFenceHostImpl({
   // revision renders. The source view copies as its own code block.
   const diagramCopyAttributes =
     diagramVisible && visible
-      ? {
-          [MARKDOWN_COPY_FENCE_SOURCE_ATTRIBUTE]: visible.source,
-          [MARKDOWN_COPY_LANGUAGE_ATTRIBUTE]: "mermaid",
-        }
+      ? fenceSourceAttributes({ code: visible.source, language: "mermaid" })
       : null;
   const viewportStyle = diagramVisible ? diagramStyle : measuringStyle;
 

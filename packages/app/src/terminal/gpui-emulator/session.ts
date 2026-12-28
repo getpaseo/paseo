@@ -3,22 +3,27 @@ import {
   DEFAULT_TERMINAL_INPUT_MODE_STATE,
   type TerminalInputModeState,
 } from "@getpaseo/protocol/terminal-input-mode";
-import type { TerminalResizeEvent } from "../../components/terminal-emulator-contract";
+import type {
+  TerminalFindResult,
+  TerminalReplayCommitResult,
+  TerminalResizeEvent,
+} from "../../components/terminal-emulator-contract";
 import type {
   InputModeChange,
   SessionConfig,
   TerminalPalette,
 } from "../../../../paseo-ghostty-terminal/src";
 import type { TerminalCharacterWidths } from "../character-widths";
+import { GhosttySearch, type GhosttySearchNative } from "./find";
 
 /** The native terminals, by session id. */
-export interface GhosttyTerminalNative {
+export interface GhosttyTerminalNative extends GhosttySearchNative {
   createSession(sessionId: string, config: SessionConfig): Promise<void>;
   destroySession(sessionId: string): void;
   writeOutput(sessionId: string, data: Uint8Array): void;
   replayBegin(sessionId: string): void;
   replayData(sessionId: string, data: Uint8Array): void;
-  replayEnd(sessionId: string): void;
+  replayEnd(sessionId: string): Promise<void>;
   resize(sessionId: string, cols: number, rows: number): void;
   setTheme(sessionId: string, theme: TerminalPalette): void;
   clear(sessionId: string): void;
@@ -36,6 +41,7 @@ export interface TerminalSessionEvents {
   onResize(event: TerminalResizeEvent): void;
   onReady(isReady: boolean): void;
   onInputModeChange(state: TerminalInputModeState): void;
+  onFindResult(result: TerminalFindResult): void;
 }
 
 export interface TerminalSessionOptions {
@@ -57,6 +63,7 @@ let sessionCount = 0;
  */
 export class TerminalSession {
   readonly id: string;
+  readonly find: GhosttySearch;
   private readonly options: TerminalSessionOptions;
   private size: TerminalGridSize | null = null;
   private running = false;
@@ -70,6 +77,9 @@ export class TerminalSession {
     sessionCount += 1;
     this.id = `${options.streamKey}#${sessionCount}`;
     this.options = options;
+    this.find = new GhosttySearch(options.native, this.id, (result) =>
+      options.events.onFindResult(result),
+    );
   }
 
   start(): void {
@@ -84,11 +94,13 @@ export class TerminalSession {
       });
     });
     events.onInputModeChange(DEFAULT_TERMINAL_INPUT_MODE_STATE);
+    this.find.start();
     void this.create();
   }
 
   stop(): void {
     this.running = false;
+    this.find.stop();
     this.stopModes?.();
     this.stopModes = null;
     if (this.status === "none") return;
@@ -126,7 +138,7 @@ export class TerminalSession {
     this.options.native.writeOutput(this.id, data);
   }
 
-  replay(event: TerminalReplayEvent): void {
+  replay(event: TerminalReplayEvent): Promise<TerminalReplayCommitResult> | void {
     const { native } = this.options;
     if (event.type === "begin") {
       this.replaying = true;
@@ -139,9 +151,14 @@ export class TerminalSession {
       return;
     }
     this.replaying = false;
+    if (this.status === "none") return Promise.resolve("discarded");
+    const attempt = this.attempt;
     if (this.size) native.resize(this.id, this.size.cols, this.size.rows);
-    native.replayEnd(this.id);
+    const committed = native.replayEnd(this.id);
     this.reportSize({ shouldClaim: false });
+    return committed.then(() =>
+      this.status !== "none" && this.attempt === attempt ? "committed" : "discarded",
+    );
   }
 
   setTheme(theme: TerminalPalette): void {

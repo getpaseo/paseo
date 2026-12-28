@@ -62,16 +62,24 @@ export async function seedMockAgentWorkspace(
   }
 }
 
+/**
+ * Resolves once the daemon reports the turn running. After a submit from the UI, running chrome
+ * and Stop appear before that, and the daemon ignores a Stop that arrives too early.
+ */
+export async function waitForMockAgentRunning(agent: MockAgentWorkspace): Promise<void> {
+  await agent.client.waitForAgentUpsert(
+    agent.agentId,
+    (snapshot) => snapshot.status === "running",
+    15_000,
+  );
+}
+
 export async function seedRunningMockAgentWorkspace(
   options: MockAgentOptions,
 ): Promise<MockAgentWorkspace> {
   const agent = await seedMockAgentWorkspace(options);
   try {
-    await agent.client.waitForAgentUpsert(
-      agent.agentId,
-      (snapshot) => snapshot.status === "running",
-      15_000,
-    );
+    await waitForMockAgentRunning(agent);
     return agent;
   } catch (error) {
     await agent.cleanup();

@@ -182,6 +182,7 @@ describe("command center tabs", () => {
       projectCustomName: null,
       isOnline: true,
       repoRoot,
+      worktreeSupport: "supported",
       workspaceCount: 0,
       workspaces: [],
     });

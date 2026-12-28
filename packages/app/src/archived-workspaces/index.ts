@@ -12,4 +12,3 @@ export {
   unarchiveWorkspace,
   useWorkspaceUnarchiving,
 } from "./internal/actions";
-export { toArchiveErrorMessage } from "./internal/errors";

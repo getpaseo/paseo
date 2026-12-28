@@ -6,6 +6,7 @@ import {
   useRef,
 } from "react";
 import { subscribeHardwareKeyboardClaimedShortcuts } from "@/keyboard";
+import { openExternalUrl } from "@/utils/open-external-url";
 import {
   createGpuiTerminalEmulator,
   type GhosttySurfaceProps,
@@ -36,9 +37,24 @@ const terminal: GhosttyTerminalNative = {
     const subscription = native.onInputModeChange(listener);
     return () => subscription.remove();
   },
+  search: (id, query, step) => native.search(id, query, step),
+  clearSearch: (id) => native.clearSearch(id),
+  onSearchResult: (listener) => {
+    const subscription = native.onSearchResult(listener);
+    return () => subscription.remove();
+  },
 };
 
-function GhosttySurface({ ref, onInput, onGridResize, ...props }: GhosttySurfaceProps) {
+function GhosttySurface({
+  ref,
+  onInput,
+  onGridResize,
+  onSelectionChange,
+  onViewResize,
+  onLinkLine,
+  onLinkClick,
+  ...props
+}: GhosttySurfaceProps) {
   const view = useRef<ElementRef<typeof GhosttyTerminalView>>(null);
 
   useImperativeHandle(
@@ -53,6 +69,10 @@ function GhosttySurface({ ref, onInput, onGridResize, ...props }: GhosttySurface
       paste: (text) => {
         if (view.current) commands.paste(view.current, text);
       },
+      showLinks: (line, links) => {
+        const spans = links.flatMap(({ start, end }) => [start, end]);
+        if (view.current) commands.setLinks(view.current, line, spans);
+      },
     }),
     [],
   );
@@ -65,6 +85,32 @@ function GhosttySurface({ ref, onInput, onGridResize, ...props }: GhosttySurface
     ({ nativeEvent: { cols, rows } }) => onGridResize({ cols, rows }),
     [onGridResize],
   );
+  const handleSelectionChange = useCallback<NonNullable<NativeProps["onTerminalSelectionChange"]>>(
+    ({ nativeEvent }) => onSelectionChange(nativeEvent.hasSelection),
+    [onSelectionChange],
+  );
+
+  const handleLinkLine = useCallback<NonNullable<NativeProps["onTerminalLinkLine"]>>(
+    ({ nativeEvent: { line, text, hyperlinkUris, hyperlinkSpans } }) => {
+      // The view sends the spans flat, a start and an end for each URI.
+      const hyperlinks = hyperlinkUris.map((uri, index) => ({
+        uri,
+        start: hyperlinkSpans[index * 2],
+        end: hyperlinkSpans[index * 2 + 1],
+      }));
+      onLinkLine({ line, text, hyperlinks });
+    },
+    [onLinkLine],
+  );
+  const handleLinkClick = useCallback<NonNullable<NativeProps["onTerminalLinkActivate"]>>(
+    ({ nativeEvent }) => onLinkClick(nativeEvent),
+    [onLinkClick],
+  );
+
+  const handleLayout = useCallback<NonNullable<NativeProps["onLayout"]>>(
+    ({ nativeEvent: { layout } }) => onViewResize({ width: layout.width, height: layout.height }),
+    [onViewResize],
+  );
 
   return (
     <GhosttyTerminalView
@@ -72,6 +118,10 @@ function GhosttySurface({ ref, onInput, onGridResize, ...props }: GhosttySurface
       ref={view}
       onTerminalInput={handleInput}
       onTerminalResize={handleResize}
+      onTerminalSelectionChange={handleSelectionChange}
+      onTerminalLinkLine={handleLinkLine}
+      onTerminalLinkActivate={handleLinkClick}
+      onLayout={handleLayout}
     />
   );
 }
@@ -80,4 +130,5 @@ export default createGpuiTerminalEmulator({
   native: terminal,
   Surface: GhosttySurface,
   subscribeAppShortcuts: subscribeHardwareKeyboardClaimedShortcuts,
+  openExternalUrl,
 });
