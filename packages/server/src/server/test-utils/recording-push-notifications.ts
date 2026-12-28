@@ -29,11 +29,14 @@ export class RecordingPushNotifications implements PushNotifications {
   readonly sent: PushPayload[] = [];
   readonly sentWithKind: Array<{ payload: PushPayload; kind?: NotificationKind }> = [];
   private phones: PushRegistration[] = [
-    { token: "ExponentPushToken[owner-phone]", auth: OWNER_PUSH_AUTH },
+    { token: "ExponentPushToken[owner-phone]", auth: OWNER_PUSH_AUTH, revision: 0 },
   ];
 
   renew({ token, auth }: PushTokenRenewal): void {
-    this.phones = [...this.phones.filter((phone) => phone.token !== token), { token, auth }];
+    this.phones = [
+      ...this.phones.filter((phone) => phone.token !== token),
+      { token, auth, revision: 0 },
+    ];
   }
 
   revoke(token: string): void {
@@ -49,7 +52,10 @@ export class RecordingPushNotifications implements PushNotifications {
   }
 
   updateAuth(update: (auth: PushSubscriptionAuth) => PushSubscriptionAuth): void {
-    this.phones = this.phones.map(({ token, auth }) => ({ token, auth: auth && update(auth) }));
+    this.phones = this.phones.map((phone) => ({
+      ...phone,
+      auth: phone.auth && update(phone.auth),
+    }));
   }
 
   async send(

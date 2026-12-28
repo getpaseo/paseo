@@ -218,6 +218,7 @@ describe("PushTokenStore persistence", () => {
           token: "ExponentPushToken[device-1]",
           expiresAt: hiddenPersistedNow + leaseMs,
           auth: OWNER_PUSH_AUTH,
+          revision: 1,
           preferences: hiddenPreviewsPrefs,
         },
       ]);
@@ -294,7 +295,7 @@ describe("PushTokenStore ownership", () => {
     openStore().renewToken({ token: TOKEN, auth: BOB });
 
     expect(openStore().getActiveSubscriptions()).toEqual([
-      { token: TOKEN, auth: BOB, expiresAt: now + LEASE_MS },
+      { token: TOKEN, auth: BOB, revision: 1, expiresAt: now + LEASE_MS },
     ]);
   });
 
@@ -355,7 +356,7 @@ describe("PushTokenStore ownership", () => {
     writeSubscriptions({ token, expiresAt });
 
     expect(openStore().getActiveSubscriptions()).toEqual([
-      { token: TOKEN, auth: null, expiresAt: now + LEASE_MS },
+      { token: TOKEN, auth: null, revision: 1, expiresAt: now + LEASE_MS },
     ]);
   });
 
@@ -370,7 +371,7 @@ describe("PushTokenStore ownership", () => {
     );
 
     expect(openStore().getActiveSubscriptions()).toEqual([
-      { token: "extra-field", auth: BOB, expiresAt: now + LEASE_MS },
+      { token: "extra-field", auth: BOB, revision: 1, expiresAt: now + LEASE_MS },
     ]);
   });
 });

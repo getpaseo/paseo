@@ -354,6 +354,34 @@ describe("a shared host", () => {
     expect(await finish("agent-a")).toEqual(["alice-phone", "bob-phone", "owner-phone"]);
   });
 
+  test("a session that acts for another keeps its own limits when the other changes", async () => {
+    const owner = loginOf({
+      sessionId: "owner-session",
+      authMethod: "local_credential",
+      route: "local",
+    });
+    registerPhone("limited-phone", {
+      ...owner,
+      sessionId: "limited-session",
+      parentSessionId: owner.sessionId,
+      scope: { workspaceIds: ["workspace-a"] },
+    });
+
+    notifications.rebindSession(owner);
+    expect(await finish("agent-b")).not.toContain("limited-phone");
+    expect(await finish("agent-a")).toContain("limited-phone");
+
+    notifications.setSessionScope(owner.sessionId, null);
+    expect(await finish("agent-b")).not.toContain("limited-phone");
+    notifications.setSessionScope("limited-session", null);
+    expect(await finish("agent-b")).not.toContain("limited-phone");
+    expect(await finish("agent-a")).toContain("limited-phone");
+
+    notifications.rebindSession({ ...owner, scope: { workspaceIds: ["workspace-b"] } });
+    expect(await finish("agent-a")).not.toContain("limited-phone");
+    expect(await finish("agent-b")).not.toContain("limited-phone");
+  });
+
   test("a scope that changes while a push is being authorized stops that push", async () => {
     admitHook = async () => {
       notifications.setSessionScope("bob-session", { workspaceIds: ["workspace-a"] });
@@ -452,13 +480,30 @@ describe("a shared host", () => {
     registrarOf(alice).renew("alice-phone");
     expect(ownerOf("alice-phone")).toBe(bob.accountId);
 
-    expect(() => registrarOf(alice).revoke("alice-phone")).toThrow(/another account/);
+    expect(() => registrarOf(alice).revoke("alice-phone")).toThrow(
+      expect.objectContaining({ code: "permission_denied" }),
+    );
     expect(ownerOf("alice-phone")).toBe(bob.accountId);
     registrarOf(alice, true).revoke("alice-phone");
     expect(ownerOf("alice-phone")).toBeUndefined();
 
     registrarOf(bob).revoke("bob-phone");
     expect(ownerOf("bob-phone")).toBeUndefined();
+  });
+
+  test("a phone registered before the daemon recorded logins is the owner's to remove", () => {
+    storeUnboundPhone("old-phone");
+    start();
+
+    expect(() => registrarOf(alice).revoke("old-phone")).toThrow(
+      expect.objectContaining({ code: "permission_denied" }),
+    );
+    expect(push.registrations().map(({ token }) => token)).toEqual(["old-phone"]);
+    registrarOf({}).revoke("old-phone");
+    expect(push.registrations()).toEqual([]);
+
+    // It is gone, which is all that anybody could ask for.
+    expect(() => registrarOf(alice).revoke("old-phone")).not.toThrow();
   });
 
   test("activity renews only the login the phone is registered with now", () => {
@@ -552,6 +597,34 @@ describe("an unread finish", () => {
     expect(await finish("agent-a", { at: 1 })).toEqual(["bob-phone"]);
     expect(await finish("agent-a", { at: 1 })).toEqual([]);
     expect(await finish("agent-a", { at: 2 })).toEqual(["bob-phone", "owner-phone"]);
+  });
+
+  test("is not used up by an attempt that reached nobody", async () => {
+    const bob = collaborator("bob");
+    const awayBob = clientOf(bob, { lastActivityAtMs: null });
+    expect(await finish("agent-a", { at: 1, clients: [awayBob] })).toEqual([]);
+
+    registerPhone("bob-phone", { accountId: bob, sessionId: "bob", authMethod: "plugin" });
+    admitHook = () => Promise.reject(new Error("plugin crashed"));
+    expect(await finish("agent-a", { at: 1 })).toEqual([]);
+
+    admitHook = () => ({ type: "allow" });
+    expect(await finish("agent-a", { at: 1 })).toEqual(["bob-phone"]);
+    expect(await finish("agent-a", { at: 1 })).toEqual([]);
+  });
+
+  test("is announced once when it is reported again while the phones are being checked", async () => {
+    registerPhone("phone");
+    let allow = () => {};
+    const decision = new Promise<PluginAccessAdmitDecision>((resolve) => {
+      allow = () => resolve({ type: "allow" });
+    });
+    admitHook = () => decision;
+
+    const reports = [finish("agent-a", { at: 1 }), finish("agent-a", { at: 1 })];
+    allow();
+    await Promise.all(reports);
+    expect(pushedTo).toEqual(["phone"]);
   });
 
   test("is announced again once the agent is forgotten, by name or for a newer one", async () => {

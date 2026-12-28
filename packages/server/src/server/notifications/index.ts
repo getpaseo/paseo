@@ -5,7 +5,11 @@ import type { SessionScope } from "@getpaseo/protocol/session-scope";
 
 import { AccessError } from "../access/index.js";
 import { computeNotificationPlan, type ClientPresenceState } from "../agent-attention-policy.js";
-import { intersectPermissions, toWireSessionScope } from "../authorization/index.js";
+import {
+  intersectPermissions,
+  intersectSessionScopes,
+  toWireSessionScope,
+} from "../authorization/index.js";
 import {
   PushChangeNotSavedError,
   type PushNotifications,
@@ -55,6 +59,10 @@ export interface PushRegistrar {
   register(token: string, preferences?: NotificationPreferencesInput): void;
   /** Extends the lease of a phone, if this session is the one it is registered with. */
   renew(token: string): void;
+  /**
+   * Forgets a phone of this login's account. Throws a `permission_denied` `AccessError` for someone
+   * else's, unless the session manages access.
+   */
   revoke(token: string): void;
 }
 
@@ -94,19 +102,17 @@ export class Notifications {
     let someoneWatching = false;
 
     for (const [accountId, account] of this.groupByAccount(clients)) {
-      const plan = this.unreadFinishes.planOnce(
-        accountId,
-        unreadFinish,
-        computeNotificationPlan({
-          allStates: account.clients.map((client) => client.presence),
-          focusTarget: content.focusTarget,
-          pushEligible: content.pushEligible,
-          nowMs,
-        }),
-      );
+      if (unreadFinish && this.unreadFinishes.hasHeard(accountId, unreadFinish)) continue;
+      const plan = computeNotificationPlan({
+        allStates: account.clients.map((client) => client.presence),
+        focusTarget: content.focusTarget,
+        pushEligible: content.pushEligible,
+        nowMs,
+      });
       if (plan.suppressedByFocus) someoneWatching = true;
       if (plan.inAppRecipientIndex !== null) {
         notified.add(account.clients[plan.inAppRecipientIndex]);
+        if (unreadFinish) this.unreadFinishes.markHeard(accountId, unreadFinish);
       }
       if (plan.shouldPush) candidates.push(...account.phones);
     }
@@ -114,7 +120,9 @@ export class Notifications {
     for (const client of clients) {
       client.deliver(notified.has(client));
     }
-    const phones = this.allowedPhones(candidates, event);
+    const phones = this.allowedPhones(candidates, event).then((allowed) =>
+      unreadFinish ? this.takeUnheard(allowed, unreadFinish) : allowed,
+    );
     const pushed = phones.then((allowed) => this.pushTo(allowed, content));
     return {
       suppressedByFocus: someoneWatching && notified.size === 0 && (await phones).length === 0,
@@ -132,8 +140,8 @@ export class Notifications {
     getLogin: () => PushLogin | null;
     canManageAccess: () => boolean;
   }): PushRegistrar {
-    const authOf = (token: string) =>
-      this.push.registrations().find((registration) => registration.token === token.trim())?.auth;
+    const registrationOf = (token: string) =>
+      this.push.registrations().find((registration) => registration.token === token.trim());
     const store = (login: PushLogin, token: string, preferences?: NotificationPreferencesInput) =>
       this.push.renew({
         token,
@@ -147,13 +155,19 @@ export class Notifications {
       },
       renew: (token) => {
         const login = session.getLogin();
-        if (login && authOf(token)?.sessionId === login.sessionId) store(login, token);
+        const holderId = registrationOf(token)?.auth?.sessionId;
+        if (login && holderId === login.sessionId) store(login, token);
       },
       revoke: (token) => {
-        const owner = authOf(token)?.accountId;
-        const isOwn = owner === undefined || owner === session.getLogin()?.accountId;
+        const registration = registrationOf(token);
+        if (!registration) return;
+        const isOwn = accountOfPhone(registration) === session.getLogin()?.accountId;
         if (!isOwn && !session.canManageAccess()) {
-          throw new AccessError("invalid_input", "This device is registered to another account");
+          throw new AccessError(
+            "permission_denied",
+            "This device is registered to another account",
+            { kind: "any_permission", permissions: ["access.manage"] },
+          );
         }
         this.push.revoke(token);
       },
@@ -163,7 +177,7 @@ export class Notifications {
   /** Throws when it could not be saved. The phones are forgotten until the daemon restarts. */
   revokeAccount(accountId: string): void {
     this.saveForManager(() =>
-      this.push.revokeWhere((auth) => (auth?.accountId ?? BUILT_IN_OWNER_ACCOUNT_ID) === accountId),
+      this.push.revokeWhere((auth) => accountOfPhone({ auth }) === accountId),
     );
   }
 
@@ -201,14 +215,18 @@ export class Notifications {
     return [...new Set(accounts)];
   }
 
-  /** Throws when it could not be saved. The scope applies until the daemon restarts. */
+  /**
+   * Throws when it could not be saved. The scope applies until the daemon restarts. It can only
+   * narrow a session that acts for another, whose stored scope does not say which of the two set a
+   * limit. If it is connected, its next activity stores what it may reach now.
+   */
   setSessionScope(sessionId: string, scope: SessionScope | null): void {
     this.saveForManager(() =>
-      this.push.updateAuth((auth) =>
-        belongsToSession(auth, sessionId)
-          ? { ...auth, scope: toWireSessionScope(scope ?? undefined) }
-          : auth,
-      ),
+      this.push.updateAuth((auth) => {
+        if (!belongsToSession(auth, sessionId)) return auth;
+        const isOwnLogin = auth.parentSessionId === null;
+        return { ...auth, scope: narrowScope(isOwnLogin ? null : auth.scope, scope) };
+      }),
     );
   }
 
@@ -224,6 +242,7 @@ export class Notifications {
           sessionId: auth.sessionId,
           parentSessionId: auth.parentSessionId,
           permissionCeiling: narrowCeiling(auth.permissionCeiling, login.permissionCeiling),
+          scope: narrowScope(auth.scope, login.scope),
         };
       }),
     );
@@ -272,9 +291,7 @@ export class Notifications {
       if (client.wantsNotification) account.clients.push(client);
     }
     for (const registration of this.push.registrations()) {
-      accountOf(registration.auth?.accountId ?? BUILT_IN_OWNER_ACCOUNT_ID).phones.push(
-        registration,
-      );
+      accountOf(accountOfPhone(registration)).phones.push(registration);
     }
     return accounts;
   }
@@ -289,6 +306,21 @@ export class Notifications {
       this.logger.warn({ err, type: event.type }, "Failed to authorize push recipients");
       return [];
     }
+  }
+
+  /**
+   * Counts the finish as heard by the accounts of `phones`, and returns the phones of those that had
+   * not heard of it. It may have been reported again while the phones were being checked.
+   */
+  private takeUnheard(
+    phones: readonly PushRegistration[],
+    finish: UnreadFinish,
+  ): PushRegistration[] {
+    const unheard = phones.filter(
+      (phone) => !this.unreadFinishes.hasHeard(accountOfPhone(phone), finish),
+    );
+    for (const phone of unheard) this.unreadFinishes.markHeard(accountOfPhone(phone), finish);
+    return unheard;
   }
 
   private async pushTo(
@@ -313,6 +345,11 @@ function unreadFinishOf({ event, unreadSinceMs }: NotificationRequest): UnreadFi
     : { agentId: event.payload.agentId, at: unreadSinceMs };
 }
 
+/** A phone stored by a daemon that did not record logins counts as the Owner's. */
+function accountOfPhone({ auth }: Pick<PushRegistration, "auth">): string {
+  return auth?.accountId ?? BUILT_IN_OWNER_ACCOUNT_ID;
+}
+
 function belongsToSession(auth: PushSubscriptionAuth, sessionId: string): boolean {
   return auth.sessionId === sessionId || auth.parentSessionId === sessionId;
 }
@@ -323,4 +360,11 @@ function narrowCeiling(
 ): PushSubscriptionAuth["permissionCeiling"] {
   if (left === null) return right;
   return intersectPermissions(left, right ?? undefined);
+}
+
+function narrowScope(
+  left: SessionScope | null,
+  right: SessionScope | null,
+): PushSubscriptionAuth["scope"] {
+  return toWireSessionScope(intersectSessionScopes(left ?? undefined, right ?? undefined));
 }

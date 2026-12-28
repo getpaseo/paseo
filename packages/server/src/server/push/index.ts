@@ -40,6 +40,8 @@ export interface PushRegistration {
   readonly token: string;
   /** Null for a token stored by a daemon that did not record who registered it. */
   readonly auth: PushSubscriptionAuth | null;
+  /** Differs whenever the token is registered to another login, or `auth` changes. */
+  readonly revision: number;
 }
 
 /**
@@ -90,7 +92,11 @@ export function createPushNotifications(options: {
       store.revokeToken(token);
     },
     registrations() {
-      return store.getActiveSubscriptions().map(({ token, auth }) => ({ token, auth }));
+      return store.getActiveSubscriptions().map(({ token, auth, revision }) => ({
+        token,
+        auth,
+        revision,
+      }));
     },
     revokeWhere(matches) {
       store.revokeWhere(matches);
@@ -99,10 +105,10 @@ export function createPushNotifications(options: {
       store.updateAuth(update);
     },
     async send(recipients, payload, kind) {
-      const authByToken = new Map(recipients.map(({ token, auth }) => [token, auth]));
+      const revisions = new Map(recipients.map(({ token, revision }) => [token, revision]));
       const active = store.getActiveSubscriptions();
       const subscriptions = active.filter(
-        ({ token, auth }) => authByToken.has(token) && authByToken.get(token) === auth,
+        ({ token, revision }) => revisions.get(token) === revision,
       );
       const fullTokens: string[] = [];
       const redactedTokens: string[] = [];

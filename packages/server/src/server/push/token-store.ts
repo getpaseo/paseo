@@ -15,6 +15,7 @@ export interface PushTokenSubscription {
   expiresAt: number;
   /** Null for a token stored by a daemon that did not record who registered it. */
   auth: PushSubscriptionAuth | null;
+  revision: number;
   preferences?: NotificationPreferences;
 }
 
@@ -24,10 +25,15 @@ export interface PushTokenRenewal {
   preferences?: NotificationPreferencesInput;
 }
 
-interface StoredSubscriptionEntry {
+interface PersistedSubscriptionEntry {
   expiresAt: number;
   auth: PushSubscriptionAuth | null;
   preferences?: NotificationPreferences;
+}
+
+interface StoredSubscriptionEntry extends PersistedSubscriptionEntry {
+  /** Identifies this `auth` on this token, and is never reused. Lives as long as the process. */
+  revision: number;
 }
 
 // COMPAT(pushNotificationHidePreviews): added in v0.22.0, remove after 2027-06-18. A client that does
@@ -66,7 +72,7 @@ function areNotificationPreferencesEqual(
 }
 
 /** Returns null for a subscription that must not be used, including one whose `auth` is unreadable. */
-function parsePersistedSubscription(value: unknown): [string, StoredSubscriptionEntry] | null {
+function parsePersistedSubscription(value: unknown): [string, PersistedSubscriptionEntry] | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as {
     token?: unknown;
@@ -102,11 +108,6 @@ function parsePersistedSubscription(value: unknown): [string, StoredSubscription
   ];
 }
 
-/**
- * Store for Expo push tokens.
- *
- * Tokens are persisted to disk so pushes still work after daemon restarts.
- */
 /** Thrown after a change that is in effect, but that a restart undoes unless a later write succeeds. */
 export class PushChangeNotSavedError extends Error {
   constructor(cause: unknown) {
@@ -115,9 +116,15 @@ export class PushChangeNotSavedError extends Error {
   }
 }
 
+/**
+ * Store for Expo push tokens.
+ *
+ * Tokens are persisted to disk so pushes still work after daemon restarts.
+ */
 export class PushTokenStore {
   private readonly logger: pino.Logger;
   private subscriptions = new Map<string, StoredSubscriptionEntry>();
+  private lastRevision = 0;
   /** Whether a failed write left the file with more than `subscriptions` allows. */
   private unsaved = false;
   private readonly filePath: string;
@@ -164,7 +171,8 @@ export class PushTokenStore {
     const next = new Map(this.subscriptions);
     next.set(normalized, {
       expiresAt: now + this.leaseMs,
-      auth: current && !authChanged ? current.auth : auth,
+      auth,
+      revision: current && !authChanged ? current.revision : this.nextRevision(),
       ...(nextPreferences !== undefined ? { preferences: nextPreferences } : {}),
     });
     if (current && authChanged) {
@@ -211,10 +219,15 @@ export class PushTokenStore {
       if (entry.auth === null) continue;
       const auth = update(entry.auth);
       if (isDeepStrictEqual(auth, entry.auth)) continue;
-      next.set(token, { ...entry, auth });
+      next.set(token, { ...entry, auth, revision: this.nextRevision() });
       changed = true;
     }
     if (changed) this.applyNow(next);
+  }
+
+  private nextRevision(): number {
+    this.lastRevision += 1;
+    return this.lastRevision;
   }
 
   private applyNow(next: Map<string, StoredSubscriptionEntry>): void {
@@ -248,6 +261,7 @@ export class PushTokenStore {
       token,
       expiresAt: entry.expiresAt,
       auth: entry.auth,
+      revision: entry.revision,
       ...(entry.preferences !== undefined ? { preferences: entry.preferences } : {}),
     }));
   }
@@ -269,7 +283,8 @@ export class PushTokenStore {
       for (const value of subscriptions) {
         const parsedEntry = parsePersistedSubscription(value);
         if (parsedEntry) {
-          loaded.set(parsedEntry[0], parsedEntry[1]);
+          const [token, entry] = parsedEntry;
+          loaded.set(token, { ...entry, revision: this.nextRevision() });
         } else {
           this.logger.warn("Dropped an unreadable push subscription");
         }
@@ -289,6 +304,7 @@ export class PushTokenStore {
             migrated.set(normalized, {
               expiresAt,
               auth: existing?.auth ?? null,
+              revision: existing?.revision ?? this.nextRevision(),
               ...(existing?.preferences !== undefined ? { preferences: existing.preferences } : {}),
             });
           }

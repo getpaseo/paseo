@@ -9,7 +9,7 @@ import {
 } from "@getpaseo/protocol/notification-preferences";
 
 import { OWNER_PUSH_AUTH } from "../test-utils/recording-push-notifications.js";
-import type { PushPayload, PushSubscriptionAuth } from "./index.js";
+import type { PushPayload, PushRegistration, PushSubscriptionAuth } from "./index.js";
 import { createPushNotifications } from "./index.js";
 
 function createLogger(): pino.Logger {
@@ -75,6 +75,43 @@ describe("push notifications", () => {
     });
 
     expect(deliveries).toEqual([]);
+  });
+
+  test("a push reaches a phone only while the registration it was meant for lasts", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
+    homes.push(home);
+    const token = "ExponentPushToken[phone]";
+    const deliveries: string[][] = [];
+    const pushNotifications = createPushNotifications({
+      logger: createLogger(),
+      filePath: path.join(home, "push-tokens.json"),
+      deliver: async (tokens) => deliveries.push(tokens),
+    });
+    const sendTo = async (recipients: readonly PushRegistration[]) => {
+      deliveries.length = 0;
+      await pushNotifications.send(recipients, { title: "Agent finished", body: "Done" });
+      return deliveries;
+    };
+
+    pushNotifications.renew({ token, auth: OWNER_PUSH_AUTH });
+    const first = structuredClone(pushNotifications.registrations());
+    // Renewing with the same login, or with other preferences, is still the same registration.
+    pushNotifications.renew({
+      token,
+      auth: structuredClone(OWNER_PUSH_AUTH),
+      preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+    });
+    expect(await sendTo(first)).toEqual([[token]]);
+
+    pushNotifications.updateAuth((auth) => ({ ...auth, scope: { workspaceIds: ["w-1"] } }));
+    expect(await sendTo(first)).toEqual([]);
+    const second = pushNotifications.registrations();
+    expect(await sendTo(second)).toEqual([[token]]);
+
+    pushNotifications.revoke(token);
+    pushNotifications.renew({ token, auth: second[0].auth! });
+    expect(await sendTo(second)).toEqual([]);
+    expect(await sendTo(pushNotifications.registrations())).toEqual([[token]]);
   });
 
   test("tokens registered without preferences retain legacy push filtering while explicit defaults apply new defaults", async () => {

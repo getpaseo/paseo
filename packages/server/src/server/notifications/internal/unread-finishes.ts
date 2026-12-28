@@ -1,5 +1,4 @@
 import { LRUCache } from "lru-cache";
-import type { NotificationPlan } from "../../agent-attention-policy.js";
 
 const MAX_AGENTS = 2048;
 
@@ -11,30 +10,22 @@ export interface UnreadFinish {
 
 /**
  * An agent can finish many times while its first finish is unread, for example when it reacts to
- * each event of a background task. Each account hears about an unread finish once. A finish that was
- * not delivered, because the user had the agent on screen, does not count.
+ * each event of a background task. Each account hears about an unread finish once. An attempt that
+ * told nobody, because the user had the agent on screen or no phone was allowed to know, does not
+ * count.
  */
 export class UnreadFinishes {
   /** Per agent, the finish each account was told of. */
   private readonly heard = new LRUCache<string, Map<string, number>>({ max: MAX_AGENTS });
 
-  planOnce(
-    accountId: string,
-    finish: UnreadFinish | undefined,
-    plan: NotificationPlan,
-  ): NotificationPlan {
-    if (!finish) return plan;
-    const heardByAccount = this.heard.get(finish.agentId);
-    if (heardByAccount?.get(accountId) === finish.at) {
-      return { inAppRecipientIndex: null, shouldPush: false, suppressedByFocus: false };
-    }
-    if (plan.shouldPush || plan.inAppRecipientIndex !== null) {
-      this.heard.set(
-        finish.agentId,
-        new Map([...(heardByAccount ?? []), [accountId, finish.at] as const]),
-      );
-    }
-    return plan;
+  hasHeard(accountId: string, finish: UnreadFinish): boolean {
+    return this.heard.get(finish.agentId)?.get(accountId) === finish.at;
+  }
+
+  markHeard(accountId: string, finish: UnreadFinish): void {
+    const byAccount = this.heard.get(finish.agentId) ?? new Map<string, number>();
+    byAccount.set(accountId, finish.at);
+    this.heard.set(finish.agentId, byAccount);
   }
 
   forget(agentId: string): void {

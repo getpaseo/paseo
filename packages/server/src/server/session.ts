@@ -28,7 +28,7 @@ import {
   TunnelSession,
   type TunnelManager,
 } from "./tunnels/index.js";
-import type { AccessCallerContext, AccessService } from "./access/index.js";
+import { AccessError, type AccessCallerContext, type AccessService } from "./access/index.js";
 import {
   type AccessPolicyAppliedEvent,
   AccessSession,
@@ -4683,14 +4683,7 @@ export class Session {
         this.handleRegisterPushToken(msg.token, msg.preferences);
         return;
       case "push.unregister.request":
-        this.pushNotifications.revoke(msg.token);
-        if (this.currentClientMetadata().pushToken?.trim() === msg.token.trim()) {
-          this.currentClientMetadata().pushToken = null;
-        }
-        this.emit({
-          type: "push.unregister.response",
-          payload: { requestId: msg.requestId },
-        });
+        this.handleUnregisterPushToken(msg);
         return;
       case "network.tunnel.create_ticket.request": {
         if (!this.createNetworkTunnelTicket) {
@@ -7057,6 +7050,37 @@ export class Session {
     this.currentClientMetadata().pushToken = token;
     this.pushNotifications.register(token, preferences);
     this.sessionLogger.info("Registered push token");
+  }
+
+  private handleUnregisterPushToken(
+    msg: Extract<SessionInboundMessage, { type: "push.unregister.request" }>,
+  ): void {
+    try {
+      this.pushNotifications.revoke(msg.token);
+    } catch (error) {
+      if (!(error instanceof AccessError) || !error.denial) throw error;
+      this.emitAccessDenied({
+        operation: msg.type,
+        requirement: error.denial,
+        reason: error.message,
+      });
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: error.message,
+          code: error.code,
+        },
+      });
+      return;
+    }
+    const metadata = this.currentClientMetadata();
+    if (metadata.pushToken?.trim() === msg.token.trim()) metadata.pushToken = null;
+    this.emit({
+      type: "push.unregister.response",
+      payload: { requestId: msg.requestId },
+    });
   }
 
   /**

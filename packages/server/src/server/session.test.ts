@@ -59,6 +59,7 @@ import type { AgentManagerEvent } from "./agent/agent-manager.js";
 import type { TimelineHead, TimelineScope } from "./agent/timeline/index.js";
 import { DeferredTimelineBackend } from "./agent/timeline/testing.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import { AccessError } from "./access/index.js";
 import { WorkspaceLabelError, type WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
   createPersistedProjectRecord,
@@ -2402,6 +2403,39 @@ test("push token revocation only acknowledges durable removal", async () => {
       code: "handler_error",
     },
   });
+});
+
+test("refusing to unregister someone else's phone is an answer, not a failure", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    pushNotifications: asPushNotifications({
+      revoke: () => {
+        throw new AccessError("permission_denied", "This device is registered to another account", {
+          kind: "any_permission",
+          permissions: ["access.manage"],
+        });
+      },
+    }),
+  });
+
+  await session.handleMessage({
+    type: "push.unregister.request",
+    token: "ExponentPushToken[test-device]",
+    requestId: "revoke-refused",
+  });
+
+  expect(messages).toEqual([
+    {
+      type: "rpc_error",
+      payload: {
+        requestId: "revoke-refused",
+        requestType: "push.unregister.request",
+        error: "This device is registered to another account",
+        code: "permission_denied",
+      },
+    },
+  ]);
 });
 
 describe("daemon status + pairing RPC", () => {

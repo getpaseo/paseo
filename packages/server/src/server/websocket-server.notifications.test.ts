@@ -205,7 +205,12 @@ function connectClient(
     appVisible: boolean;
     appVisibilityChangedAt?: Date;
   } | null,
-  options: { subscribed?: boolean; supportsAgentWorkspace?: boolean; mayReceive?: boolean } = {},
+  options: {
+    subscribed?: boolean;
+    supportsAgentWorkspace?: boolean;
+    mayReceive?: boolean;
+    actsFor?: Record<string, unknown>;
+  } = {},
 ) {
   const ws = createOpenSocket();
   const delivery = new SessionDelivery(() => {});
@@ -221,6 +226,7 @@ function connectClient(
         options.supportsAgentWorkspace ?? true,
       ),
       delivery,
+      getSessionId: () => "session-test",
       wantsSourceNotification: () => true,
       mayReceive: () => options.mayReceive ?? true,
     },
@@ -229,6 +235,7 @@ function connectClient(
     connectionLogger: createLogger(),
     sockets: new Set([ws]),
     externalDisconnectCleanupTimeout: null,
+    ...options.actsFor,
   });
   return ws;
 }
@@ -318,6 +325,44 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     });
 
     expect(outsider.send).not.toHaveBeenCalled();
+    expect(pushNotifications.sent).toHaveLength(1);
+  });
+
+  it.each([
+    ["a routed client", { viaSessionId: "session-that-ended" }],
+    [
+      "a plugin's client",
+      {
+        lifecycle: "ephemeral-plugin",
+        pluginScope: "caller",
+        parentSessionId: "session-that-ended",
+      },
+    ],
+    [
+      "a plugin's client that never said whom it acts for",
+      { lifecycle: "ephemeral-plugin", pluginScope: "caller" },
+    ],
+  ])("tells nothing to %s once the login it acts with is gone", async (_name, actsFor) => {
+    const { server, pushNotifications } = createServer();
+    const orphan = connectClient(
+      server,
+      {
+        deviceType: "web",
+        appVisible: true,
+        focusedAgentId: "agent-1",
+        lastActivityAt: new Date(),
+      },
+      { actsFor },
+    );
+
+    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+      agentId: "agent-1",
+      provider: "claude",
+      reason: "finished",
+      attentionTimestamp: new Date(),
+    });
+
+    expect(orphan.send).not.toHaveBeenCalled();
     expect(pushNotifications.sent).toHaveLength(1);
   });
 

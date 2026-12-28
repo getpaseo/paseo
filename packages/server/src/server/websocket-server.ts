@@ -258,6 +258,7 @@ import type {
 import { DirectorySyncService } from "./directory-sync/index.js";
 import {
   intersectPermissions,
+  intersectSessionScopes,
   OWNER_PERMISSIONS,
   toWireSessionScope,
   type DaemonPermission,
@@ -4338,10 +4339,9 @@ export class VoiceAssistantWebSocketServer {
    * a caller have no login of their own. Null once that connection is gone.
    */
   private loginHolderOf(connection: SessionConnection): SessionConnection | null {
-    const holderId = isScopedPluginConnection(connection)
-      ? connection.parentSessionId
-      : connection.viaSessionId;
-    if (holderId === null) return connection;
+    const isPluginCaller = isScopedPluginConnection(connection);
+    if (!isPluginCaller && connection.viaSessionId === null) return connection;
+    const holderId = isPluginCaller ? connection.parentSessionId : connection.viaSessionId;
     return (
       this.snapshotSessionConnections().find(
         (candidate) => candidate.session.getSessionId() === holderId,
@@ -4354,14 +4354,18 @@ export class VoiceAssistantWebSocketServer {
     const holder = this.loginHolderOf(connection);
     if (!holder?.accountId) return null;
     const isOwnLogin = holder === connection;
+    const { session } = connection;
+    const scope = isOwnLogin
+      ? session.getScope()
+      : intersectSessionScopes(session.getScope(), holder.session.getScope());
     const permissionCeiling = isOwnLogin
       ? holder.permissionCeiling
-      : intersectPermissions(connection.session.getPermissions(), holder.permissionCeiling);
+      : intersectPermissions(session.getPermissions(), holder.permissionCeiling);
     const viaRelay = this.connectionUsesRelayTransport(holder);
     const signInRoute = viaRelay ? "relay" : "direct";
     return {
       accountId: holder.accountId,
-      sessionId: connection.session.getSessionId(),
+      sessionId: session.getSessionId(),
       parentSessionId: isOwnLogin ? null : holder.session.getSessionId(),
       credentialId: holder.credentialId ?? null,
       authMethod: holder.authMethod,
@@ -4371,7 +4375,7 @@ export class VoiceAssistantWebSocketServer {
           ? signInRoute
           : this.classifyAccessTransport(holder.lastIdentity),
       permissionCeiling: permissionCeiling ? [...permissionCeiling] : null,
-      scope: toWireSessionScope(holder.session.getScope()),
+      scope: toWireSessionScope(scope),
       sessionExpiresAt:
         holder.expiresAt === undefined ? null : new Date(holder.expiresAt).toISOString(),
       sessionMetadata: holder.sessionMetadata ?? null,
@@ -5611,8 +5615,9 @@ export class VoiceAssistantWebSocketServer {
   ): NotificationClient[] {
     return candidates.flatMap(([ws, connection]) => {
       const { session } = connection;
-      const holder = this.loginHolderOf(connection) ?? connection;
+      const holder = this.loginHolderOf(connection);
       if (
+        !holder ||
         this.sessions.get(ws) !== connection ||
         !holder.session.mayReceive(event) ||
         !session.mayReceive(event)
