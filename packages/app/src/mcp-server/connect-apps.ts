@@ -10,6 +10,7 @@ export type ConnectAppId =
   | "codex"
   | "cursor"
   | "openclaw"
+  | "hermes"
   | "other";
 
 /**
@@ -47,6 +48,8 @@ export interface ConnectApp {
   /** An HTTPS page that opens the app, with Paseo filled in when the app supports it. */
   open?(url: string): string;
   snippet?: ConnectSnippet;
+  /** The app's own documentation for adding an MCP server. */
+  docsUrl?: string;
 }
 
 const SERVER_NAME = "paseo";
@@ -65,6 +68,14 @@ export function shellWord(value: string): string {
   return SHELL_SAFE.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+/**
+ * One YAML scalar. A JSON string is a valid YAML double-quoted scalar, so a URL or token with
+ * `:`, `#`, or quotes stays one value.
+ */
+function yamlString(value: string): string {
+  return JSON.stringify(value);
+}
+
 function authorization(token: string): string {
   return `Authorization: Bearer ${token}`;
 }
@@ -75,6 +86,8 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
   {
     id: "claude",
     name: "Claude",
+    docsUrl:
+      "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
     reach: "internet",
     open: (url) =>
       `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=${encoded(DISPLAY_NAME)}&connectorUrl=${encoded(url)}`,
@@ -82,12 +95,14 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
   {
     id: "chatgpt",
     name: "ChatGPT",
+    docsUrl: "https://developers.openai.com/plugins/deploy/connect-chatgpt",
     reach: "internet",
     open: () => "https://chatgpt.com/plugins",
   },
   {
     id: "poke",
     name: "Poke",
+    docsUrl: "https://poke.com/docs/mcp-servers",
     reach: "internet",
     open: (url) =>
       `https://poke.com/integrations/new?name=${encoded(DISPLAY_NAME)}&url=${encoded(url)}`,
@@ -95,6 +110,7 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
   {
     id: "grok",
     name: "Grok Bot",
+    docsUrl: "https://docs.grok.com/grok-bot/mcp",
     reach: "internet",
     open: () => "https://x.ai/bot",
     snippet: { kind: "message", text: ({ url }) => `Add the MCP server ${url} and connect it.` },
@@ -102,6 +118,7 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
   {
     id: "claude-code",
     name: "Claude Code",
+    docsUrl: "https://code.claude.com/docs/en/mcp",
     reach: "local",
     snippet: {
       kind: "command",
@@ -114,6 +131,7 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
   {
     id: "codex",
     name: "Codex",
+    docsUrl: "https://learn.chatgpt.com/docs/extend/mcp?surface=cli",
     reach: "local",
     snippet: {
       kind: "command",
@@ -132,6 +150,7 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
   {
     id: "cursor",
     name: "Cursor",
+    docsUrl: "https://cursor.com/docs/context/mcp",
     reach: "local",
     snippet: {
       kind: "config",
@@ -144,6 +163,7 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
   {
     id: "openclaw",
     name: "OpenClaw",
+    docsUrl: "https://docs.openclaw.ai/tools/mcp",
     reach: "local",
     snippet: {
       kind: "command",
@@ -160,6 +180,24 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
         const entry: Record<string, unknown> = { url, transport: "streamable-http" };
         if (token) entry.headers = { Authorization: `Bearer ${token}` };
         return `openclaw mcp set ${SERVER_NAME} ${shellWord(JSON.stringify(entry))}`;
+      },
+    },
+  },
+  {
+    id: "hermes",
+    name: "Hermes Agent",
+    docsUrl: "https://hermesagent.com/docs/user-guide/features/mcp",
+    reach: "local",
+    snippet: {
+      kind: "config",
+      text: ({ url, mode, token }) => {
+        const lines = ["mcp_servers:", `  ${SERVER_NAME}:`, `    url: ${yamlString(url)}`];
+        if (token) {
+          lines.push("    headers:", `      Authorization: ${yamlString(`Bearer ${token}`)}`);
+        } else if (mode === "signIn") {
+          lines.push("    auth: oauth");
+        }
+        return lines.join("\n");
       },
     },
   },

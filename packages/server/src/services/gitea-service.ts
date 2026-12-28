@@ -3,15 +3,15 @@ import { CHECK_TRAIT_ACTION_REQUIRED, CHECK_TRAIT_WARNING } from "@getpaseo/prot
 import { mapGiteaCommitState } from "@getpaseo/protocol/gitea-status";
 import pLimit from "p-limit";
 import { parseGitHubRemoteIdentity, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
-import { runGitCommand } from "../utils/run-git-command.js";
+import { createRunGitCommand } from "../utils/run-git-command.js";
 import {
+  describeHeadRepository,
   buildForkLocalBranchName,
   buildPullHeadCheckoutRefs,
 } from "../utils/change-request-checkout.js";
 import { execCommand } from "../utils/spawn.js";
 import {
-  createCachedCliPathResolver,
+  createForgeCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
@@ -29,8 +29,11 @@ import {
   normalizeForgeSearchKinds,
   isOnDefaultBranch,
   parseOptionalTime,
+  resolveForgeRemoteUrl,
+  resolveForgeRemoteUrlOrLoad,
 } from "./forge-service.js";
 import type {
+  ChangeRequestHeadTrust,
   CheckDetails,
   CreatePullRequestOptions,
   CurrentPullRequestLookup,
@@ -395,10 +398,6 @@ interface GiteaTimelineBucket<T> {
   truncated: boolean;
 }
 
-async function resolveTeaPath(): Promise<string | null> {
-  return findExecutable("tea");
-}
-
 const teaCliRunner = createForgeCliRunner({
   binary: "tea",
   envOverlay: TEA_ENV,
@@ -422,9 +421,11 @@ async function runTeaCommand(
   return teaCliRunner.run(args, options);
 }
 
+const runGiteaBranchGit = createRunGitCommand("forge:gitea-branch");
+
 async function defaultResolveCurrentBranch(cwd: string): Promise<string | null> {
   try {
-    const { stdout } = await runGitCommand(["branch", "--show-current"], { cwd });
+    const { stdout } = await runGiteaBranchGit(["branch", "--show-current"], { cwd });
     const branch = stdout.trim();
     return branch.length > 0 ? branch : null;
   } catch {
@@ -1065,16 +1066,18 @@ function redactTeaArgs(args: string[]): string[] {
  * holds a usable token for it. Mirrors the role of `glab auth status` for GitLab.
  */
 export async function probeGiteaHost(host: string): Promise<boolean> {
-  const teaPath = await findExecutable("tea");
-  if (!teaPath) {
-    return false;
-  }
   try {
-    const { stdout } = await execCommand(teaPath, ["login", "list", "-o", "json"], {
-      envOverlay: TEA_ENV,
-      timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+    return await runWithResolvedCliPath({
+      resolvePath: createForgeCliPathResolver("tea"),
+      createMissingError: () => new Error("tea CLI not found"),
+      run: async (teaPath) => {
+        const { stdout } = await execCommand(teaPath, ["login", "list", "-o", "json"], {
+          envOverlay: TEA_ENV,
+          timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+        });
+        return hostHasLogin(stdout, host);
+      },
     });
-    return hostHasLogin(stdout, host);
   } catch {
     return false;
   }
@@ -1102,7 +1105,7 @@ export interface DetectGiteaFamilyOptions {
 }
 
 function createDefaultRunTea(): TeaApiRunner {
-  const resolveTea = createCachedCliPathResolver(resolveTeaPath);
+  const resolveTea = createForgeCliPathResolver("tea");
   return async (args: string[]): Promise<{ stdout: string; stderr: string }> => {
     const teaPath = await resolveTea();
     if (!teaPath) {
@@ -1243,15 +1246,31 @@ function throwFirstNonTeaAuthSearchRejection(results: PromiseSettledResult<unkno
   }
 }
 
+type GiteaHeadRepository = Pick<
+  PullRequestCheckoutTarget,
+  "headOwnerLogin" | "headRepositorySshUrl" | "headRepositoryUrl"
+>;
+
 export function createGiteaService(options: CreateGiteaServiceOptions = {}): ForgeService {
   const runner = options.runner ?? runTeaCommand;
-  const resolveTea = createCachedCliPathResolver(options.resolveTeaPath ?? resolveTeaPath);
+  const resolveTea = createForgeCliPathResolver("tea", options.resolveTeaPath);
   const resolveRemoteUrl = options.resolveRemoteUrl ?? defaultResolveRemoteUrl;
   const resolveCurrentBranch = options.resolveCurrentBranch ?? defaultResolveCurrentBranch;
   const now = options.now ?? Date.now;
   const statusPausedUntilByHost = new Map<string, number>();
-  const sharedStatusReads = new Map<string, { result: Promise<string>; expiresAt: number }>();
+  const sharedStatusReads = new Map<
+    string,
+    { repositoryKey: string; result: Promise<string>; expiresAt: number }
+  >();
   const currentPrHeadShaCache = new Map<string, { sha: string; expiresAt: number }>();
+
+  function clearSharedStatusReadsForRepository(repositoryKey: string): void {
+    for (const [readKey, entry] of sharedStatusReads) {
+      if (entry.repositoryKey === repositoryKey) {
+        sharedStatusReads.delete(readKey);
+      }
+    }
+  }
 
   async function runRaw(
     args: string[],
@@ -1331,16 +1350,21 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     if (shared) return shared.result;
 
     const read = {
+      repositoryKey: statusRepositoryKey,
       result: runStatusRead(args, commandOptions, statusHost),
       expiresAt: Infinity,
     };
     sharedStatusReads.set(key, read);
     try {
       const result = await read.result;
-      read.expiresAt = now() + CURRENT_PR_LIST_SHARE_MS;
+      if (sharedStatusReads.get(key) === read) {
+        read.expiresAt = now() + CURRENT_PR_LIST_SHARE_MS;
+      }
       return result;
     } catch (error) {
-      sharedStatusReads.delete(key);
+      if (sharedStatusReads.get(key) === read) {
+        sharedStatusReads.delete(key);
+      }
       throw error;
     }
   }
@@ -1402,16 +1426,31 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     return isPullRefOnly ? "pull-ref" : "branch";
   }
 
+  // A pull-ref head can report the base repository without being one of its branches.
+  function resolveHeadTrust(
+    pr: z.infer<typeof GiteaPullRequestApiSchema>,
+    headRefKind: "branch" | "pull-ref",
+    headRepository: GiteaHeadRepository,
+  ): ChangeRequestHeadTrust {
+    const isBaseRepositoryBranch =
+      pr.head.repo?.id === pr.base.repo.id &&
+      headRefKind === "branch" &&
+      Boolean(pr.head.ref) &&
+      !pr.head.ref?.startsWith("refs/");
+    if (isBaseRepositoryBranch) return { trusted: true };
+    return { trusted: false, headRepository: describeHeadRepository(headRepository) };
+  }
+
   async function resolveForkCheckoutFacts(
     cwd: string,
     summary: PullRequestSummary,
-  ): Promise<{
-    isCrossRepository: boolean;
-    headRefKind: "branch" | "pull-ref";
-    headOwnerLogin: string | null;
-    headRepositorySshUrl: string | null;
-    headRepositoryUrl: string | null;
-  }> {
+  ): Promise<
+    GiteaHeadRepository & {
+      isCrossRepository: boolean;
+      headRefKind: "branch" | "pull-ref";
+      headTrust: ChangeRequestHeadTrust;
+    }
+  > {
     // `{owner}/{repo}` expand from the same tea repository context `tea pr <n>` used
     // to read the summary, so this targets the same repository on any instance,
     // including ones served under a URL sub-path.
@@ -1422,6 +1461,13 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     );
     const headRepo = pr.head.repo ?? null;
     const headRefKind = resolveHeadRefKind(pr, summary.number);
+    // headRepo is null when the fork was deleted
+    const headRepository: GiteaHeadRepository = {
+      headOwnerLogin: headRepo?.owner?.login ?? null,
+      headRepositorySshUrl: headRepo?.ssh_url ?? null,
+      headRepositoryUrl: headRepo?.html_url ?? null,
+    };
+    const headTrust = resolveHeadTrust(pr, headRefKind, headRepository);
     if (headRepo?.id === pr.base.repo.id) {
       return {
         isCrossRepository: false,
@@ -1429,16 +1475,10 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
         headOwnerLogin: null,
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
+        headTrust,
       };
     }
-    // headRepo is null when the fork was deleted
-    return {
-      isCrossRepository: true,
-      headRefKind,
-      headOwnerLogin: headRepo?.owner?.login ?? null,
-      headRepositorySshUrl: headRepo?.ssh_url ?? null,
-      headRepositoryUrl: headRepo?.html_url ?? null,
-    };
+    return { isCrossRepository: true, headRefKind, ...headRepository, headTrust };
   }
 
   async function listPullRequestItems(input: {
@@ -1515,17 +1555,29 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   }
 
   async function loadCurrentPullRequestStatus(
-    input: CurrentPullRequestLookup,
+    input: CurrentPullRequestLookup & ForgeReadOptions,
   ): Promise<CurrentPullRequestStatus | null> {
-    const location = input.pollRemoteUrl ? parseGitRemoteLocation(input.pollRemoteUrl) : null;
+    const providedRemoteUrl = resolveForgeRemoteUrl(input);
+    const location = providedRemoteUrl ? parseGitRemoteLocation(providedRemoteUrl) : null;
+    const repositoryKey = location
+      ? JSON.stringify([location.host, location.port, location.path])
+      : undefined;
+    if (input.force && repositoryKey) {
+      // Drop cached and in-flight shared poll responses for this repo so neither
+      // this forced read nor a subsequent poll within 15 s observes stale PR state.
+      clearSharedStatusReadsForRepository(repositoryKey);
+    }
     const statusRead = {
       cwd: input.cwd,
       statusHost: location?.host,
-      statusRepositoryKey: location
-        ? JSON.stringify([location.host, location.port, location.path])
-        : undefined,
+      statusRepositoryKey: input.force ? undefined : repositoryKey,
     };
-    const match = await findCurrentPullRequestForHeadRef(input, location, statusRead);
+    const match = await findCurrentPullRequestForHeadRef({
+      input,
+      location,
+      statusRead,
+      providedRemoteUrl,
+    });
     if (!match) {
       return null;
     }
@@ -1533,10 +1585,15 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     return loadCurrentPullRequestChecks(match, status, statusRead);
   }
 
-  async function resolveCurrentRepoIdentity(
-    cwd: string,
-  ): Promise<{ owner: string; name: string } | null> {
-    const remoteUrl = await resolveRemoteUrl(cwd);
+  async function resolveCurrentRepoIdentity(input: {
+    cwd: string;
+    remoteUrl?: string | null;
+  }): Promise<{ owner: string; name: string } | null> {
+    const remoteUrl = await resolveForgeRemoteUrlOrLoad({
+      cwd: input.cwd,
+      remoteUrl: input.remoteUrl,
+      loadRemoteUrl: resolveRemoteUrl,
+    });
     if (!remoteUrl) {
       return null;
     }
@@ -1558,14 +1615,22 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       : "repos/{owner}/{repo}";
   }
 
-  async function findCurrentPullRequestForHeadRef(
-    input: CurrentPullRequestLookup,
-    location?: ReturnType<typeof parseGitRemoteLocation>,
-    statusRead: TeaStatusReadOptions = { cwd: input.cwd },
-  ): Promise<GiteaPrListItem | null> {
-    const repoIdentity = location
-      ? parseGitHubRemoteIdentity(location.path)
-      : await resolveCurrentRepoIdentity(input.cwd);
+  async function findCurrentPullRequestForHeadRef(params: {
+    input: CurrentPullRequestLookup & ForgeReadOptions;
+    location?: ReturnType<typeof parseGitRemoteLocation>;
+    statusRead?: TeaStatusReadOptions;
+    providedRemoteUrl?: string | null;
+  }): Promise<GiteaPrListItem | null> {
+    const { input, location, providedRemoteUrl } = params;
+    const statusRead = params.statusRead ?? { cwd: input.cwd };
+    let repoIdentity: { owner: string; name: string } | null;
+    if (location) {
+      repoIdentity = parseGitHubRemoteIdentity(location.path);
+    } else if (providedRemoteUrl !== undefined) {
+      repoIdentity = null;
+    } else {
+      repoIdentity = await resolveCurrentRepoIdentity({ cwd: input.cwd });
+    }
     const repoPath = repositoryApiPath(repoIdentity);
     const expectedHeadOwner = repoIdentity?.owner ?? null;
     const openMatch = await findOpenPullRequestForHeadRef(
@@ -1869,7 +1934,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     if (cached && cached.expiresAt > nowMs) {
       return cached.sha;
     }
-    const match = await findCurrentPullRequestForHeadRef({ cwd, headRef });
+    const match = await findCurrentPullRequestForHeadRef({ input: { cwd, headRef } });
     const number = match ? parseGiteaInt(match.index) : null;
     if (!match || number === null) {
       throw new Error(`Gitea pull request for branch ${headRef} was not found`);
@@ -1968,7 +2033,11 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       if (!teaPath) {
         return false;
       }
-      const remoteUrl = await resolveRemoteUrl(input.cwd);
+      const remoteUrl = await resolveForgeRemoteUrlOrLoad({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+        loadRemoteUrl: resolveRemoteUrl,
+      });
       const host = remoteUrl ? parseGiteaHostFromRemoteUrl(remoteUrl) : null;
       if (!host) {
         return false;
@@ -1982,7 +2051,10 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     },
 
     async getReferenceRepository(input): Promise<string | null> {
-      const repo = await resolveCurrentRepoIdentity(input.cwd);
+      const repo = await resolveCurrentRepoIdentity({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+      });
       if (!repo) {
         return null;
       }
@@ -2044,6 +2116,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
         headRepositoryUrl: fork.headRepositoryUrl,
         isCrossRepository: fork.isCrossRepository,
         headRefKind: fork.headRefKind,
+        headTrust: fork.headTrust,
       };
     },
 

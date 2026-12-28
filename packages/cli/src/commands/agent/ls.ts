@@ -80,12 +80,12 @@ export const agentLsSchema: OutputSchema<AgentListItem> = {
   ],
 };
 
-/** Inclusive listings mark background agents so they read apart from visible ones. */
 const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
   ...agentLsSchema,
   columns: [
     ...agentLsSchema.columns,
     { header: "BACKGROUND", field: (item) => (item.background ? "yes" : "-"), width: 10 },
+    { header: "ARCHIVED", field: (item) => (item.archivedAt ? "yes" : "-"), width: 8 },
   ],
 };
 

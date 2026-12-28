@@ -19,6 +19,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
+import { useWindowExit } from "@/hooks/use-window-exit";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import {
   CHAT_OUTLINE_CAPPED_RAIL_HEIGHT,
@@ -132,11 +133,26 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
     [clearCloseTimer],
   );
 
+  const dismissShortOutline = useCallback(() => {
+    hoverIntent.leave();
+    setFocusedIndex(null);
+  }, [hoverIntent]);
+
   useEffect(() => {
     if (!isLong || !panelActive) {
       dismissLongOutline();
     }
   }, [dismissLongOutline, isLong, panelActive]);
+
+  useEffect(() => {
+    if (!panelActive) {
+      dismissShortOutline();
+    }
+  }, [dismissShortOutline, panelActive]);
+
+  // A hidden pane and a blurred window fire no pointerleave, so the short rail would keep its
+  // hovered tick and show the preview card again with nothing pointing at it.
+  useWindowExit({ enabled: !isLong, onExit: dismissShortOutline });
 
   useEffect(() => {
     if (isLong) {
@@ -197,7 +213,10 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
         clearCloseTimer();
         if (isListOpenRef.current) return;
       }
-      hoverIntent.enter({ x: event.nativeEvent.clientX, y: event.nativeEvent.clientY });
+      hoverIntent.enter({
+        x: event.nativeEvent.clientX,
+        y: event.nativeEvent.clientY,
+      });
     },
     [clearCloseTimer, hoverIntent, isLong],
   );
@@ -206,7 +225,10 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
     (event: RNPointerEvent) => {
       if (event.nativeEvent.pointerType === "touch") return;
       if (isLong && isListOpenRef.current) return;
-      hoverIntent.move({ x: event.nativeEvent.clientX, y: event.nativeEvent.clientY });
+      hoverIntent.move({
+        x: event.nativeEvent.clientX,
+        y: event.nativeEvent.clientY,
+      });
     },
     [hoverIntent, isLong],
   );

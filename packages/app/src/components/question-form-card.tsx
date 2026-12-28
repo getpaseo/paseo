@@ -19,6 +19,7 @@ import type { PendingPermission } from "@/types/shared";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { isWeb } from "@/constants/platform";
 import { FormTextInput } from "@/components/ui/form-field";
+import { CONTROL_FOCUS_RING_EXTENT } from "@/components/ui/control-geometry";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
@@ -56,12 +57,13 @@ const CARD_MAX_HEIGHT_FRACTION = 0.45;
 
 // Links are independent actions. Ignore repeat clicks so double-click text selection
 // toggles an option only once.
-function isNonAnsweringClick(event: GestureResponderEvent): boolean {
+function isNonAnsweringClick(event: GestureResponderEvent | KeyboardEvent): boolean {
   if (!IS_WEB) return false;
-  const click = event.nativeEvent as unknown as MouseEvent;
-  if (click.detail > 1) return true;
-  const target = click.target as Element | null;
-  return Boolean(target?.closest("a"));
+  // React Native Web passes a native event for keyboard activation and a wrapped event for clicks.
+  const nativeEvent = "nativeEvent" in event ? event.nativeEvent : event;
+  if (nativeEvent instanceof MouseEvent && nativeEvent.detail > 1) return true;
+  const target = nativeEvent.target;
+  return target instanceof Element && target.closest("a") !== null;
 }
 
 function getQuestionInputPlaceholder({
@@ -100,7 +102,7 @@ function QuestionOptionRow({
   const { theme } = useUnistyles();
 
   const handlePress = useCallback(
-    (event: GestureResponderEvent) => {
+    (event: GestureResponderEvent | KeyboardEvent) => {
       if (isNonAnsweringClick(event)) return;
       onToggle(qIndex, optIndex, multiSelect);
     },
@@ -400,9 +402,9 @@ export function QuestionFormCard({
       setSelections((prev) => ({ ...prev, [qIndex]: next }));
 
       // Single-select: an option and a custom answer replace each other, as in Claude Code.
-      // Multi-select keeps both. The editing surface owns its text and never replays state
-      // (docs/forms.md), so clearing state alone would leave stale text on screen that
-      // submit ignores; clear the surface explicitly.
+      // Multi-select keeps both. The editing surface owns its text and never replays state,
+      // so clearing state alone would leave stale text on screen that submit ignores;
+      // clear the surface explicitly.
       if (!multiSelect && otherTexts[qIndex]) {
         setOtherTexts((prev) => {
           const nextTexts = { ...prev };
@@ -688,9 +690,11 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     flexShrink: 1,
     minHeight: 0,
+    margin: -CONTROL_FOCUS_RING_EXTENT,
   },
   bodyContent: {
     gap: theme.spacing[3],
+    padding: CONTROL_FOCUS_RING_EXTENT,
   },
   questionBlock: {
     gap: theme.spacing[2],
@@ -752,7 +756,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   optionPreviewText: {
     lineHeight: 20,
-    ...(isWeb ? { whiteSpace: "pre-wrap", overflowWrap: "break-word" } : null),
   },
   selectionControl: {
     width: 18,

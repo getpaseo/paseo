@@ -234,7 +234,40 @@ describe("PaseoMcpServer", () => {
     await expect(fetch(ephemeralUrl, { method: "POST" })).rejects.toThrow();
   });
 
-  test("closes the ephemeral tunnel listener when the provider closes the tunnel on its own", async () => {
+  test("reports connecting, then the provider's error, when a tunnel fails to open", async () => {
+    let failOpen!: () => void;
+    tunnels.registerProvider({
+      id: "fake",
+      pluginId: "fake-plugin",
+      label: "Fake",
+      status: async () => ({ status: "available" }),
+      open(_exposureId, _target, callbacks) {
+        failOpen = () => callbacks.onClosed("cloudflared is not installed or not on PATH.");
+        return { close: async () => callbacks.onClosed() };
+      },
+    });
+
+    const connecting = await mcpServer.configure(
+      { enabled: true, tunnelProviderId: "fake" },
+      OWNER,
+    );
+    expect(connecting.tunnel).toMatchObject({ providerId: "fake", state: "connecting" });
+
+    const failed = nextStatus((status) => status.tunnel?.state === "error");
+    failOpen();
+    const status = await failed;
+    expect(status.tunnel).toEqual({
+      providerId: "fake",
+      state: "error",
+      url: null,
+      stability: null,
+      detail: null,
+      error: "cloudflared is not installed or not on PATH.",
+    });
+    expect(status.mcpUrls).toEqual([daemonMcpUrl()]);
+  });
+
+  test("reports an error and closes the ephemeral listener when the provider ends the tunnel on its own", async () => {
     let triggerClose!: (error?: string) => void;
     let openedPort = 0;
     tunnels.registerProvider({
@@ -262,9 +295,12 @@ describe("PaseoMcpServer", () => {
     const ephemeralUrl = `http://127.0.0.1:${openedPort}/mcp`;
     expect((await fetch(ephemeralUrl, { method: "POST" })).status).toBe(401);
 
-    const closed = nextStatus((status) => status.tunnel?.state === "closed");
+    const failed = nextStatus((status) => status.tunnel?.state === "error");
     triggerClose("tunnel exited");
-    await closed;
+    const status = await failed;
+    expect(status.tunnel).toMatchObject({ state: "error", error: "tunnel exited" });
+    // The dead tunnel URL is no longer offered.
+    expect(status.mcpUrls).toEqual([daemonMcpUrl()]);
     await expect
       .poll(async () => {
         try {
@@ -275,6 +311,46 @@ describe("PaseoMcpServer", () => {
         }
       })
       .toBe("closed");
+  });
+
+  test("configuring the same provider again reopens a live tunnel that reports an error", async () => {
+    const opened: number[] = [];
+    let reportError!: () => void;
+    tunnels.registerProvider({
+      id: "fake",
+      pluginId: "fake-plugin",
+      label: "Fake",
+      status: async () => ({ status: "available" }),
+      open(_exposureId, target, callbacks) {
+        opened.push(target.port);
+        reportError = () =>
+          callbacks.onEvent({ type: "error", message: "edge unreachable", recoverable: true });
+        queueMicrotask(() =>
+          callbacks.onEvent({
+            type: "ready",
+            url: `https://retry-${opened.length}.tunnel.example`,
+            stability: "ephemeral",
+          }),
+        );
+        return { close: async () => callbacks.onClosed() };
+      },
+    });
+
+    const ready = nextStatus((status) => status.tunnel?.state === "ready");
+    await mcpServer.configure({ enabled: true, tunnelProviderId: "fake" }, OWNER);
+    await ready;
+
+    const failed = nextStatus((status) => status.tunnel?.state === "error");
+    reportError();
+    expect((await failed).tunnel).toMatchObject({ state: "error", error: "edge unreachable" });
+
+    const reopened = nextStatus(
+      (status) =>
+        status.tunnel?.state === "ready" && status.tunnel.url === "https://retry-2.tunnel.example",
+    );
+    await mcpServer.configure({ tunnelProviderId: "fake" }, OWNER);
+    await reopened;
+    expect(opened).toHaveLength(2);
   });
 
   test("refuses configuring or keeping a tunnel while tokens and sign-in are both off", async () => {

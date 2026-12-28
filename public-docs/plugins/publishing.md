@@ -1,12 +1,12 @@
 ---
-title: Publish a plugin
-description: Prepare, publish and submit a Paseo plugin to the reviewed registry.
+title: Publishing plugins
+description: Prepare, publish, and submit a Paseo plugin to the reviewed registry.
 nav: Publishing
-order: 45
-category: Getting started
+order: 53
+category: Extend
 ---
 
-# Publish a plugin
+# Publishing plugins
 
 Start with a working [plugin project](/docs/plugins). Prepare its listing, publish it on npm
 or push it to GitHub, then submit it to the registry. After approval, users install the reviewed
@@ -135,7 +135,7 @@ These metadata fields require Paseo 0.11.0 or later.
 | Field   | Listing behavior                                                                                                                                                    |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`  | Optional display name; defaults to a humanized plugin ID.                                                                                                           |
-| `icon`  | Optional package-relative PNG. Provider registration icons have a separate [SVG contract](/docs/plugins/reference#providers).                                       |
+| `icon`  | Optional package-relative PNG. Provider registration icons have a separate [SVG contract](/docs/reference/plugins#providers).                                       |
 | `media` | Package-relative paths or public HTTPS URLs. Images: PNG, JPG, JPEG, WebP or GIF. Videos: MP4 or WebM. The first image is the card thumbnail; videos supplement it. |
 
 Public media URLs need a supported file extension, matched case-insensitively, and must return
@@ -294,7 +294,7 @@ paseo plugin add git:acme/monorepo:plugins/review
 
 Use `--ref` to select a branch, tag or commit for the initial installation. Direct installation
 also supports private repositories and other Git hosts when the daemon has access; see
-[plugin sources](/docs/plugins/reference#plugin-sources). Registry submission accepts public
+[plugin sources](/docs/reference/plugins#plugin-sources). Registry submission accepts public
 GitHub sources and public npm packages.
 
 ## Plugin registry
@@ -325,7 +325,7 @@ paseo plugin add owner/slug
 
 npm releases receive automatic update PRs. Submit Git updates manually with the desired revision.
 Existing registry installations use approved pins; direct npm/Git installs follow their own update
-rules in the [source reference](/docs/plugins/reference#plugin-sources).
+rules in the [source reference](/docs/reference/plugins#plugin-sources).
 
 ## Plugins with a build step
 

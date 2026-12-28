@@ -15,6 +15,8 @@ import { performance } from "node:perf_hooks";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "../src/utils/run-git-command.js";
 import { DaemonClient } from "../src/server/test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../src/server/test-utils/paseo-daemon.js";
+import { copyStoredAgents } from "../../../scripts/copy-stored-agents.mjs";
+import { copyStoredWorkspaces } from "../../../scripts/copy-stored-workspaces.mjs";
 
 type Scenario = "snapshotOnly" | "legacyPrFanout";
 
@@ -85,8 +87,9 @@ async function freezeHome(sourceHome: string, requestedRoot: string | null): Pro
   rmSync(frozenHome, { recursive: true, force: true });
   mkdirSync(frozenHome, { recursive: true });
 
-  copyJsonTree(path.join(sourceHome, "agents"), path.join(frozenHome, "agents"));
+  copyStoredAgents(sourceHome, frozenHome, copyJsonTree);
   copyJsonTree(path.join(sourceHome, "projects"), path.join(frozenHome, "projects"));
+  copyStoredWorkspaces(sourceHome, frozenHome);
 
   const configPath = path.join(sourceHome, "config.json");
   if (existsSync(configPath)) {

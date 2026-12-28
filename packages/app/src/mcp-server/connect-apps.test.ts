@@ -164,6 +164,37 @@ describe("setup snippets", () => {
     );
   });
 
+  it("writes an mcp_servers entry for Hermes Agent's config.yaml", () => {
+    const hermes = app("hermes");
+    expect(snippetText(hermes, { url, mode: tokensOn, token: "pmcp_x" })).toBe(
+      [
+        "mcp_servers:",
+        "  paseo:",
+        `    url: "${url}"`,
+        "    headers:",
+        '      Authorization: "Bearer pmcp_x"',
+      ].join("\n"),
+    );
+    expect(snippetText(hermes, { url, mode: tokensOff, token: null })).toBe(
+      ["mcp_servers:", "  paseo:", `    url: "${url}"`].join("\n"),
+    );
+    expect(snippetText(hermes, { url, mode: signIn, token: null })).toBe(
+      ["mcp_servers:", "  paseo:", `    url: "${url}"`, "    auth: oauth"].join("\n"),
+    );
+    // A YAML comment marker or quote in the URL stays inside the value.
+    expect(
+      snippetText(hermes, { url: 'https://x.example/a#b"c', mode: tokensOff, token: null }),
+    ).toContain('    url: "https://x.example/a#b\\"c"');
+  });
+
+  it("gives every named app an HTTPS docs link, and Other none", () => {
+    const named = CONNECT_APPS.filter((entry) => entry.id !== "other");
+    expect(named.map((entry) => new URL(entry.docsUrl ?? "").protocol)).toEqual(
+      named.map(() => "https:"),
+    );
+    expect(app("other").docsUrl).toBeUndefined();
+  });
+
   it("opens Claude and Poke with Paseo filled in, and gives Grok a message to send", () => {
     const tunnelUrl = "https://abc.tunnel.example/mcp";
     expect(app("claude").open?.(tunnelUrl)).toBe(
