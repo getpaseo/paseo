@@ -18,7 +18,7 @@ import {
   FLOATING_CONTROL_SIZE,
   floatingChrome,
 } from "@/components/ui/floating-control";
-import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
 
 const ThemedSearch = withUnistyles(Search);
 const ThemedX = withUnistyles(X);
@@ -125,16 +125,13 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       if (variant === "floating") {
         return (
           <View style={styles.floatingLeadingSlot}>
-            <ThemedSearch
-              size={iconButtonChromeGlyphSize("floating", isCompact)}
-              uniProps={mutedColorMapping}
-            />
+            <Icon name="search" size="lg" tone="muted" />
           </View>
         );
       }
       const icon = <ThemedSearch size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
       return variant === "card" ? <View style={styles.leadingSlot}>{icon}</View> : icon;
-    }, [isCompact, variant]);
+    }, [variant]);
     const trailingContent = useMemo(() => {
       if (variant !== "floating") return trailing;
       return (

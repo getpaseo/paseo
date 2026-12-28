@@ -1,5 +1,6 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { QueryClient } from "@tanstack/react-query";
-import { useHostQuery } from "@/data/host-query";
+import { useHostQuery, type HostQueryInput } from "@/data/host-query";
 import { checkoutPrStatusQueryKey } from "@/git/query-keys";
 import { normalizeForge } from "@/git/forge";
 import { selectPrHintFromStatus, type PrHint } from "@/git/pr-hint";
@@ -25,15 +26,20 @@ export function getCachedCheckoutForge(queryClient: QueryClient, serverId: strin
   return normalizeForge(cached?.forge);
 }
 
-export function useCheckoutPrStatusQuery({
+export function checkoutPrStatusQueryInput({
   serverId,
   cwd,
   enabled = true,
-}: UseCheckoutPrStatusQueryOptions) {
-  const query = useHostQuery({
+}: UseCheckoutPrStatusQueryOptions): HostQueryInput<
+  CheckoutPrStatusPayload,
+  Error,
+  CheckoutPrStatusPayload,
+  ReturnType<typeof checkoutPrStatusQueryKey>
+> {
+  return {
     serverId,
     queryKey: checkoutPrStatusQueryKey(serverId, cwd),
-    read: async (hostClient) =>
+    read: async (hostClient: DaemonClient) =>
       normalizeCheckoutPrStatusPayload(await hostClient.checkoutPrStatus(cwd)),
     enabled: Boolean(cwd) && enabled,
     dataShape: "value",
@@ -41,7 +47,11 @@ export function useCheckoutPrStatusQuery({
     // Refetch on mount only after explicit invalidation (e.g. reconnect) — see
     // useCheckoutStatusQuery for the rationale.
     refetchOnMount: true,
-  });
+  };
+}
+
+export function useCheckoutPrStatusQuery(options: UseCheckoutPrStatusQueryOptions) {
+  const query = useHostQuery(checkoutPrStatusQueryInput(options));
 
   return {
     status: query.data?.status ?? null,

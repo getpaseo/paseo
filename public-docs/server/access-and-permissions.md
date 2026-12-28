@@ -44,7 +44,7 @@ In foreground deployments (`paseo daemon run` or Docker), you can also set `PASE
 - **Local route bypass**: Local CLI commands and Paseo Desktop connect over the host's user-private IPC socket (`ownerEndpoint`, mode `0600` on Unix or a random user-scoped named pipe on Windows) and sign in as Owner without the host password.
 - **Separate from access control**: Turning access control on or off never sets or removes the host password. An earlier Nightly turned access control on when you set a password; a host that ran it keeps access control on until you turn it off.
 - **Route confidentiality**: Relay connections send the host password inside the [end-to-end encrypted relay channel](/docs/security/relay-encryption), so the relay never sees it. Direct HTTP and WebSocket connections do not encrypt traffic on their own, so terminate TLS at a reverse proxy or VPN on untrusted networks.
-- **Exempt paths**: `GET /api/health`, CORS `OPTIONS` preflights, and static [self-hosted web UI](/docs/server/web-ui) assets load without the host password so health checks and the login screen work. All API and WebSocket agent endpoints require sign-in.
+- **Exempt paths**: `GET /api/health`, CORS `OPTIONS` preflights, and static [self-hosted web UI](/docs/server/web-ui) assets load without the host password so health checks and the sign-in screen work. All API and WebSocket agent endpoints require sign-in.
 
 ## Access control
 
@@ -125,6 +125,8 @@ When creating an invite with `paseo access invite --role <role>`, the CLI expand
 | `collaborator` | `daemon.read`, `workspace.read`, `workspace.write`, `workspace.manage`, `automation.manage`, `hub.execute` | `daemon.manage`, `access.manage`, `tunnel.manage` |
 
 Presets expand at creation time and are not stored as dynamic roles, so future permission additions never silently widen an existing account.
+
+Plugin RPCs and subscriptions default to `daemon.manage` (Owner-only). Collaborators still see installed plugin UI through `daemon.read`, but RPC and subscription calls fail unless the plugin declares a permission they hold (see [Plugin RPC permissions](/docs/reference/plugins#add-plugin-specific-backend-behavior)).
 
 External [MCP](/docs/mcp) server Bearer tokens are managed separately and use presets (`read`, `orchestrate`, `full`) tailored to MCP tools.
 

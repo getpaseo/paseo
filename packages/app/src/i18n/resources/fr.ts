@@ -69,6 +69,16 @@ export const fr: TranslationResources = {
     noCadences: "Aucune fréquence trouvée",
     retry: "Réessayer",
     hostLoadFailed: "Échec du chargement des planifications",
+    deleteScheduleTitle: "Supprimer la planification ?",
+    deleteHeartbeatTitle: "Supprimer le heartbeat ?",
+    deleteScheduleMessage: "Supprimer « {{name}} » ? Les prochaines exécutions s’arrêteront.",
+    deleteHeartbeatMessage: "Supprimer « {{name}} » ? Les prochaines vérifications s’arrêteront.",
+    deleteConfirm: "Supprimer",
+  },
+  hostChooser: {
+    searchPlaceholder: "Rechercher des hôtes…",
+    clearSearch: "Effacer la recherche",
+    empty: "Aucun hôte correspondant",
   },
   pluginCombobox: {
     searching: "Recherche…",
@@ -138,11 +148,10 @@ export const fr: TranslationResources = {
       unableToCopy: "Impossible de copier",
       nameRequired: "Le nom est requis",
       daemonUnavailable: "Daemon indisponible",
-      daemonClientUnavailable: "Client du daemon indisponible",
-      daemonClientDisconnected: "Le client du daemon est déconnecté",
+      daemonClientUnavailable: "Connexion à l’hôte indisponible",
+      daemonClientDisconnected: "L’hôte est déconnecté",
       noFileFound: "Aucun fichier trouvé pour {{token}}",
       folderOutsideWorkspace: "{{path}} se trouve en dehors de cet espace de travail",
-      unexpectedDictationError: "Une erreur inattendue s’est produite pendant la dictée.",
     },
     connectionStatus: {
       online: "En ligne",
@@ -192,7 +201,7 @@ export const fr: TranslationResources = {
       newAgent: "Nouvel agent",
       searchFiles: "Rechercher des fichiers",
       switchModel: "Changer de modèle",
-      applyProfile: "Appliquer un profil",
+      applyProfile: "Appliquer un profil d’agent",
       changeTheme: "Changer de thème",
       open: "Ouvrir {{name}}",
       openInSidePane: "Ouvrir {{name}} dans le panneau latéral",
@@ -284,6 +293,7 @@ export const fr: TranslationResources = {
     attachments: {
       addImage: "Ajouter une image",
       pasteImage: "Coller une image",
+      takePhoto: "Prendre une photo",
       addFile: "Importer un fichier",
       addIssueOrPr: "Ajouter un ticket ou une PR",
       addIssueOrPr_mr: "Ajouter un ticket ou une MR",
@@ -309,7 +319,7 @@ export const fr: TranslationResources = {
       removePluginCommandAttachments: "Retirez les pièces jointes pour exécuter /{{command}}.",
       failedToSend: "Impossible d’envoyer le message",
       sendConnectionLost:
-        "La connexion a été interrompue. Paseo n’a pas pu confirmer l’envoi de votre message.",
+        "Connexion perdue. Reconnectez-vous pour vérifier si votre message a été envoyé.",
       failedToCreateAgent: "Impossible de créer l’agent",
       noHostSelected: "Aucun hôte sélectionné",
       initialPromptRequired: "Un prompt initial est requis",
@@ -404,20 +414,18 @@ export const fr: TranslationResources = {
       timelineSyncFailed: "Impossible d’actualiser l’historique de l’agent.",
       timelineSyncRetrying: "Nouvelle tentative…",
       archivingTitle: "Archivage de l’agent…",
-      archivingSubtitle: "Veuillez patienter pendant l’archivage de cet agent.",
     },
     unavailable: {
       selectedHost: "Hôte sélectionné",
       unknownHost:
         "Impossible d’ouvrir cet agent, car {{serverLabel}} n’est pas configuré sur cet appareil.",
-      addHost:
-        "Pour continuer, ajoutez l’hôte dans Paramètres ou ouvrez un agent sur un serveur configuré.",
+      addHost: "Ajoutez cet hôte dans Paramètres ou passez à un autre hôte.",
       preparingSession: "Préparation de la session {{serverLabel}}…",
       connecting: "Connexion à {{serverLabel}}…",
-      showSoon: "Cet agent va s’afficher dans un instant.",
-      showWhenOnline: "Cet agent s’affichera dès que l’hôte sera en ligne.",
+      showSoon: "Ouverture de l’agent…",
+      showWhenOnline: "En attente de la mise en ligne de {{serverLabel}}…",
       reconnectingTo: "Reconnexion à {{serverLabel}}…",
-      showAgainWhenReachable: "Cet agent s’affichera de nouveau dès que l’hôte sera joignable.",
+      showAgainWhenReachable: "En attente d’une réponse de {{serverLabel}}…",
     },
     archived: {
       callout: "Cet agent est archivé",
@@ -489,17 +497,24 @@ export const fr: TranslationResources = {
       noMicrophone: "Connectez un microphone, puis réessayez.",
       permissionDenied: "Autorisez l’accès au microphone, puis réessayez.",
       startFailed: "Impossible de lancer la dictée. Réessayez.",
-      paused: "Microphone interrompu. En attente de reprise…",
-      start: "Démarrer la dictée vocale",
       cancel: "Annuler la dictée",
+      discard: "Supprimer l’enregistrement",
       retry: "Relancer la dictée",
       insert: "Insérer la transcription",
       insertAndSend: "Insérer la transcription et envoyer",
-      failed: "Échec de la dictée : {{error}}",
-      failedRetry: "La dictée a échoué. Appuyez sur Réessayer.",
+      saveRecording: "Enregistrer l’audio",
+      saveFailed: "Impossible d’enregistrer l’audio",
+      saveFailedReason: "Impossible d’enregistrer l’audio : {{reason}}",
+      transcriptionFailed: "Échec de la transcription",
+      transcriptionFailedReason: "Échec de la transcription : {{reason}}",
+      recordingInterrupted: "Enregistrement interrompu",
+      recordingPaused: "Enregistrement en pause",
+      microphoneBusy: "Enregistrement déjà en cours dans un autre chat",
+      savedToDraft: "Transcription enregistrée dans le brouillon",
+      returnToChat: "Revenir au chat",
       empty: {
-        noAudio: "Aucun son n'a été enregistré. Une autre app utilise-t-elle le micro ?",
-        noTranscript: "Aucune transcription reçue. Appuyez sur Réessayer.",
+        noTranscript: "Aucune parole détectée",
+        noAudio: "Aucun son capté",
       },
     },
     question: {
@@ -528,7 +543,7 @@ export const fr: TranslationResources = {
       dismiss: "Fermer",
       stop: "Arrêter",
       stopping: "Arrêt…",
-      stopError: "Impossible de confirmer l’arrêt.",
+      stopError: "Impossible de l’arrêter. Vérifiez s’il est encore en cours d’exécution.",
       label: "Arrière-plan",
       title: "Travail en arrière-plan",
       waiting: "En attente des détails",
@@ -931,13 +946,15 @@ export const fr: TranslationResources = {
           "Cet onglet contient des modifications non enregistrées. Le fermer supprimera le brouillon.",
         closeWithoutSaving: "Fermer sans enregistrer",
         closePaneTitle: "Fermer le panneau ?",
-        bulkUnsaved:
-          "{{count}} onglet(s) contiennent des modifications non enregistrées. Les fermer supprimera ces brouillons.",
+        bulkUnsaved_one:
+          "{{count}} onglet contient des modifications non enregistrées. Le fermer supprimera le brouillon.",
+        bulkUnsaved_other:
+          "{{count}} onglets contiennent des modifications non enregistrées. Les fermer supprimera ces brouillons.",
         close: "Fermer",
         cancel: "Annuler",
         archive: "Archiver",
         closeTerminalTitle: "Fermer le terminal ?",
-        closeTerminalMessage: "Tout processus en cours dans ce terminal sera arrêté immédiatement.",
+        closeTerminalMessage: "Les processus en cours dans ce terminal s’arrêteront.",
         archiveRunningAgentTitle: "Archiver l’agent en cours ?",
         archiveRunningAgentMessage:
           "Cet agent est toujours en cours d’exécution. L’archiver arrêtera l’agent et fermera l’onglet.",
@@ -945,17 +962,16 @@ export const fr: TranslationResources = {
         closeTabsRightTitle: "Fermer les onglets à droite ?",
         closeOtherTabsTitle: "Fermer les autres onglets ?",
         bulk: {
-          all: "Cette action archivera {{agents}} agent(s), fermera {{terminals}} terminal(s) et fermera {{tabs}} onglet(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
-          agentsAndTerminals:
-            "Cette action archivera {{agents}} agent(s) et fermera {{terminals}} terminal(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
-          terminalsAndTabs:
-            "Cette action fermera {{terminals}} terminal(s) et {{tabs}} onglet(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
-          agentsAndTabs:
-            "Cette action archivera {{agents}} agent(s) et fermera {{tabs}} onglet(s).",
-          terminals:
-            "Cette action fermera {{terminals}} terminal(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
-          tabs: "Cette action fermera {{tabs}} onglet(s).",
-          agents: "Cette action archivera {{agents}} agent(s).",
+          archiveAgents_one: "archiver {{count}} agent",
+          archiveAgents_other: "archiver {{count}} agents",
+          closeTerminals_one: "fermer {{count}} terminal",
+          closeTerminals_other: "fermer {{count}} terminaux",
+          closeTabs_one: "fermer {{count}} onglet",
+          closeTabs_other: "fermer {{count}} onglets",
+          oneItem: "Cette action va {{first}}.",
+          twoItems: "Cette action va {{first}} et {{second}}.",
+          threeItems: "Cette action va {{first}}, {{second}} et {{third}}.",
+          terminalWarning: "Les processus en cours dans les terminaux s’arrêteront.",
         },
       },
     },
@@ -1099,59 +1115,41 @@ export const fr: TranslationResources = {
           disabled: "Fusion automatique désactivée",
         },
         unavailable: {
-          viewPrNoForge:
-            "Impossible de voir la {{noun}} pour l’instant : {{brand}} n’est pas connecté",
-          pullNoRemote:
-            "Pull indisponible : cette branche n’est pas encore liée à un dépôt distant",
-          pullDirty:
-            "Pull indisponible tant que vous avez des modifications locales : commitez-les ou remisez-les d’abord",
-          pullUpToDate: "Pull indisponible : cette branche est déjà à jour",
-          pushNoRemote:
-            "Push indisponible : cette branche n’est pas encore liée à un dépôt distant",
-          pushBehind:
-            "Push indisponible pour l’instant : des modifications plus récentes doivent d’abord être récupérées",
-          pushNothing: "Push indisponible : il n’y a rien de nouveau à pousser",
-          pushUpstreamGone: "Push indisponible : la branche suivie par cette branche n’existe plus",
-          pullAndPushNoRemote:
-            "Pull et push indisponibles : cette branche n’est pas encore liée à un dépôt distant",
+          viewPrNoForge: "Connectez {{brand}} pour voir les {{noun}}.",
+          pullNoRemote: "Aucun dépôt distant configuré pour cette branche.",
+          pullDirty: "Commitez ou remisez les modifications locales avant le pull.",
+          pullUpToDate: "Déjà à jour.",
+          pushNoRemote: "Aucun dépôt distant configuré pour cette branche.",
+          pushBehind: "Récupérez les modifications plus récentes avant de pousser.",
+          pushNothing: "Rien à pousser.",
+          pushUpstreamGone: "La branche distante n’existe plus.",
+          pullAndPushNoRemote: "Aucun dépôt distant configuré pour cette branche.",
           pullAndPushDirty:
-            "Pull et push indisponibles tant que vous avez des modifications locales : commitez-les ou remisez-les d’abord",
-          pullAndPushNoIncoming:
-            "Pull et push indisponibles : aucune modification entrante à récupérer",
-          pullAndPushInSync: "Pull et push indisponibles : cette branche est déjà synchronisée",
-          pullAndPushNothingToPush:
-            "Pull et push indisponibles : il n’y aurait rien de nouveau à pousser après le pull",
-          createPrNoForge:
-            "Impossible de créer une {{noun}} pour l’instant : {{brand}} n’est pas connecté",
-          createPrNoCommits:
-            "Impossible de créer une PR : cette branche n’a pas encore de nouveau commit",
-          mergeNoBase: "Fusion indisponible : impossible de déterminer la branche de base",
-          mergeDirty:
-            "Fusion indisponible tant que vous avez des modifications locales : commitez-les ou remisez-les d’abord",
-          mergeNothing:
-            "Fusion indisponible : cette branche n’a encore rien de nouveau à fusionner",
-          updateNoBase: "Mise à jour indisponible : impossible de déterminer la branche de base",
-          updateDirty:
-            "Mise à jour indisponible tant que vous avez des modifications locales : commitez-les ou remisez-les d’abord",
-          updateCurrent:
-            "Mise à jour indisponible : cette branche est déjà à jour avec {{baseRef}}",
-          mergePrNoGithub:
-            "Impossible de fusionner la PR pour l’instant : GitHub n’est pas connecté",
-          archiveNotWorktree:
-            "Archivage indisponible : cet espace de travail n’a pas été créé comme worktree Paseo",
-          mergePrNoForge:
-            "Impossible de fusionner la {{noun}} pour l’instant : {{brand}} n’est pas connecté",
-          mergePrMissing: "Impossible de fusionner la PR : il n’y a pas encore de pull request",
-          mergePrDraft: "Impossible de fusionner la PR : la pull request est encore un brouillon",
-          mergePrMerged: "Impossible de fusionner la PR : la pull request est déjà fusionnée",
-          mergePrClosed: "Impossible de fusionner la PR : la pull request est fermée",
-          mergePrConflicts: "Impossible de fusionner la PR : la pull request a des conflits",
-          mergePrQueue:
-            "Impossible de fusionner la PR ici : ce dépôt utilise une file d’attente de fusion",
+            "Commitez ou remisez les modifications locales avant le pull et le push.",
+          pullAndPushNoIncoming: "Aucune modification entrante à récupérer.",
+          pullAndPushInSync: "La branche est déjà synchronisée.",
+          pullAndPushNothingToPush: "Rien à pousser après le pull.",
+          createPrNoForge: "Connectez {{brand}} pour créer une {{noun}}.",
+          createPrNoCommits: "Aucun nouveau commit sur cette branche pour l’instant.",
+          mergeNoBase: "Branche de base introuvable.",
+          mergeDirty: "Commitez ou remisez les modifications locales avant de fusionner.",
+          mergeNothing: "Rien de nouveau à fusionner.",
+          updateNoBase: "Branche de base introuvable.",
+          updateDirty: "Commitez ou remisez les modifications locales avant la mise à jour.",
+          updateCurrent: "Déjà à jour avec {{baseRef}}.",
+          mergePrNoGithub: "Connectez GitHub pour fusionner cette PR.",
+          archiveNotWorktree: "Seuls les worktrees Paseo peuvent être archivés ici.",
+          mergePrNoForge: "Connectez {{brand}} pour fusionner cette {{noun}}.",
+          mergePrMissing: "Aucune pull request pour l’instant.",
+          mergePrDraft: "La pull request est encore un brouillon.",
+          mergePrMerged: "La pull request est déjà fusionnée.",
+          mergePrClosed: "La pull request est fermée.",
+          mergePrConflicts: "La pull request a des conflits de fusion.",
+          mergePrQueue: "Ce dépôt utilise une file d’attente de fusion.",
           mergePrNotReady:
-            "Impossible de fusionner la {{noun}} tant que {{brand}} n’indique pas que la {{noun}} est prête à être fusionnée",
+            "{{brand}} n’a pas encore marqué cette {{noun}} comme prête à être fusionnée.",
           autoMergeCannotDisable:
-            "La fusion automatique est activée, mais ce compte ne peut pas la désactiver",
+            "La fusion automatique est activée, mais ce compte ne peut pas la désactiver.",
         },
         toasts: {
           failedCommit: "Impossible de commiter",
@@ -1606,7 +1604,7 @@ export const fr: TranslationResources = {
       },
       empty: {
         title: "Aucun projet pour l’instant",
-        addProjectDescription: "Ouvrir un dossier ou dépôt",
+        addProjectDescription: "Ajouter un projet local",
         importSessionDescription: "Reprendre une session d’agent passée",
       },
     },
@@ -1784,7 +1782,7 @@ export const fr: TranslationResources = {
         pause: "Suspendre la gestion",
         workerUpdated: "Worker mis à jour vers la version {{version}}",
         supervisorRefresh:
-          "Le superviseur en cours d’exécution conserve son code d’origine. Son lanceur doit l’arrêter puis le redémarrer pour le mettre à jour.",
+          "Redémarrez le daemon depuis ce qui l’a lancé pour terminer la mise à jour.",
       },
       title: "Daemon",
       status: {
@@ -1875,7 +1873,7 @@ export const fr: TranslationResources = {
         installingTitle: "Installation de la mise à jour",
         failedTitle: "Échec de la mise à jour",
         availableTitle: "Mise à jour disponible",
-        genericError: "Une erreur s’est produite.",
+        genericError: "Impossible de mettre à jour Paseo. Réessayez.",
         whatsNew: "Nouveautés",
         downloadingAction: "Téléchargement…",
         installingAction: "Installation…",
@@ -1888,8 +1886,7 @@ export const fr: TranslationResources = {
         newVersionAvailable: "Une nouvelle version est disponible au téléchargement.",
         versionReady: "La version {{version}} est prête à être installée.",
         newVersionReady: "Une nouvelle version est prête à être installée.",
-        restartWarning:
-          "La mise à jour de l’application arrêtera les agents en cours et fermera les sessions de terminal.",
+        restartWarning: "La mise à jour arrête les agents en cours et ferme les terminaux ouverts.",
       },
     },
     settings: {
@@ -1908,37 +1905,35 @@ export const fr: TranslationResources = {
         allowed: "Les notifications sont autorisées par le système.",
         denied: "Les notifications sont refusées dans les paramètres système.",
         notGranted: "Les notifications n’ont pas encore été autorisées.",
-        webOnly:
-          "L’état des notifications de bureau n’est disponible que dans l’environnement web.",
+        webOnly: "L’état des notifications est uniquement disponible sur le web et sur ordinateur.",
         supported: "Les notifications de bureau sont prises en charge.",
         unsupported:
           "Les notifications de bureau ne sont pas prises en charge sur cette plateforme.",
-        apiUnavailable: "L’API Web Notification n’est pas disponible dans cet environnement.",
+        apiUnavailable: "Les notifications ne sont pas disponibles dans ce navigateur.",
         requestsWebOnly:
-          "Les demandes de notification de bureau ne sont disponibles que dans l’environnement web.",
-        requestUnavailable:
-          "La méthode requestPermission() de l’API Web Notification n’est pas disponible.",
+          "Les demandes de notification sont uniquement disponibles sur le web et sur ordinateur.",
+        requestUnavailable: "Ce navigateur ne peut pas demander l’autorisation de notification.",
         requestFailed: "Échec de la demande d’autorisation de notification : {{message}}",
         unexpectedState: "État d’autorisation de notification inattendu : {{state}}",
       },
       microphone: {
-        webOnly: "L’état du microphone n’est disponible que dans l’environnement web.",
-        navigatorUnavailable: "L’objet navigator n’est pas disponible dans cet environnement.",
+        webOnly: "L’état du microphone est uniquement disponible sur le web et sur ordinateur.",
+        navigatorUnavailable: "L’accès au microphone n’est pas disponible ici.",
         granted: "L’accès au microphone est autorisé.",
         denied: "L’accès au microphone est refusé dans les paramètres système.",
         notGranted: "L’accès au microphone n’a pas encore été autorisé.",
         unexpectedState: "État d’autorisation du microphone inattendu : {{state}}",
         statusApiUnavailable:
-          "L’API d’état du microphone n’est pas disponible dans cet environnement. Utilisez « Demander » pour vérifier l’accès.",
+          "Impossible de vérifier l’état du microphone ici. Utilisez « Demander » pour vérifier l’accès.",
         queryFailed: "Impossible de consulter l’état du microphone : {{message}}",
-        captureUnavailable: "La capture du microphone n’est pas disponible dans cet environnement.",
+        captureUnavailable: "La capture du microphone n’est pas disponible ici.",
         permissionApiUnavailable:
-          "L’API d’état des autorisations n’est pas disponible. Utilisez « Demander » pour vérifier l’accès.",
+          "Impossible de vérifier l’autorisation du microphone ici. Utilisez « Demander » pour vérifier l’accès.",
         requestsWebOnly:
-          "Les demandes d’accès au microphone ne sont disponibles que dans l’environnement web.",
-        captureApiUnavailable:
-          "L’API de capture du microphone n’est pas disponible dans cet environnement.",
-        requestDenied: "L’accès au microphone a été refusé par l’utilisateur ou le système.",
+          "Les demandes d’accès au microphone sont uniquement disponibles sur le web et sur ordinateur.",
+        captureApiUnavailable: "L’accès au microphone n’est pas disponible ici.",
+        requestDenied:
+          "L’accès au microphone est bloqué. Autorisez-le dans les paramètres système.",
         noDevice: "Aucun microphone trouvé.",
         requestFailed: "Échec de la demande d’accès au microphone : {{message}}",
       },
@@ -1965,14 +1960,14 @@ export const fr: TranslationResources = {
     },
   },
   rootError: {
-    title: "Paseo a rencontré un problème.",
-    body: "Réessayez pour recharger l’application. Si le problème persiste, joignez les détails ci-dessous à votre signalement.",
+    title: "Paseo a planté",
+    body: "Rechargez l’application pour continuer. Si cela se reproduit, joignez les détails ci-dessous dans un rapport de bug.",
     details: "Détails",
   },
   startup: {
-    errorTitle: "Une erreur s’est produite",
+    errorTitle: "Impossible de démarrer Paseo",
     errorDescription:
-      "Le serveur local n’a pas pu démarrer. Si le problème persiste, signalez-le sur GitHub en joignant les journaux ci-dessous.",
+      "Le daemon local n’a pas démarré. Consultez les journaux ci-dessous ou signalez le problème sur GitHub avec ces journaux.",
     logs: {
       loading: "Chargement des journaux du daemon…",
       unavailable: "Aucun journal du daemon disponible.",
@@ -2032,8 +2027,10 @@ export const fr: TranslationResources = {
   imageAttachmentPicker: {
     permissionTitle: "Autorisation requise",
     permissionMessage: "Autorisez l’accès à votre photothèque pour joindre des images.",
-    errorTitle: "Erreur",
+    cameraPermissionMessage: "Autorisez l’accès à l’appareil photo pour prendre une photo.",
+    openSettings: "Ouvrir les paramètres",
     failedToSelect: "Impossible de sélectionner l’image",
+    failedToCapture: "Impossible de prendre la photo",
     dialogTitle: "Joindre des images",
     dialogFilterName: "Images",
   },
@@ -2070,7 +2067,7 @@ export const fr: TranslationResources = {
         projects: {
           label: "Projets",
           title: "Ajoutez vos projets",
-          description: "Où voulez-vous que vos agents travaillent",
+          description: "Choisissez les projets dans lesquels vos agents travailleront",
           addProject: "Ajouter un projet",
           added: "Ajouté",
           suggestions: {
@@ -2142,8 +2139,8 @@ export const fr: TranslationResources = {
     model: "Modèle",
     editProfiles: "Modifier",
     editProfilesLabel: "Modifier les profils d’agent",
-    createProfile: "Créer un profil",
-    createProfileFromModel: "Créer un profil à partir de ce modèle",
+    createProfile: "Créer un profil d’agent",
+    createProfileFromModel: "Créer un profil d’agent à partir de ce modèle",
     profileSaved: "« {{name}} » enregistré",
     undo: "Annuler",
     undoProfileSave: "Annuler l’enregistrement du profil",
@@ -2204,13 +2201,13 @@ export const fr: TranslationResources = {
   accounts: {
     profile: {
       edit: "Modifier",
-      title: "Modifier le profil",
+      title: "Modifier le compte",
       name: "Nom",
       avatar: "Avatar",
       chooseImage: "Choisir une image",
       useInitials: "Utiliser les initiales",
       save: "Enregistrer",
-      saved: "Profil mis à jour",
+      saved: "Compte mis à jour",
       imageTooLarge: "L’image est trop volumineuse",
     },
   },
@@ -2219,22 +2216,83 @@ export const fr: TranslationResources = {
     waysToConnect: "Moyens de connexion",
     docs: "Docs",
     docsAccessibility: "Ouvrir la documentation sur la connectivité",
+    refresh: "Actualiser",
+    refreshing: "Actualisation...",
+    updateDocs: "Comment mettre à jour",
+    launchSource: "Défini par {{source}}",
     relay: {
       title: "Relais",
       hint: "Aucune configuration, chiffré de bout en bout, scannez un QR code",
+      connected: "Connecté",
+      connecting: "Connexion...",
+      reconnecting: "Reconnexion...",
+      unreachable: "Connexion impossible",
+      off: "Désactivé",
+      launch: "Défini par PASEO_RELAY_ENABLED ou --relay",
+      update: "Mettez cet hôte à jour pour contrôler le relais",
+      statusError: "Impossible de vérifier le relais",
+      turnOnError: "Impossible d’activer le relais",
+      turnOffError: "Impossible de désactiver le relais",
+      turnOff: {
+        title: "Désactiver le relais ?",
+        confirm: "Désactiver le relais",
+        confirming: "Désactivation...",
+        thisDevice:
+          "Cet appareil utilise le relais et sera déconnecté immédiatement. Il vous faudra un accès local ou direct pour réactiver le relais.",
+        allDevices:
+          "Tous les appareils listés seront déconnectés jusqu’à ce que vous réactiviez le relais.",
+        devices: "Ces appareils seront déconnectés jusqu’à ce que vous réactiviez le relais.",
+        deviceCount_one:
+          "{{count}} appareil connecté sera déconnecté jusqu’à ce que vous réactiviez le relais.",
+        deviceCount_other:
+          "{{count}} appareils connectés seront déconnectés jusqu’à ce que vous réactiviez le relais.",
+      },
+      server: {
+        title: "Serveur relais",
+        default: "Par défaut",
+        defaultHint: "relay.paseo.sh (hébergé par Paseo)",
+        custom: "Personnalisé",
+        customHint: "Votre propre serveur relais",
+        encryption: "Le trafic est chiffré de bout en bout. Le relais ne peut pas le lire.",
+        encryptionDocs: "Fonctionnement du chiffrement du relais",
+        endpoint: "Adresse",
+        endpointEmpty: "Saisissez l’adresse d’un relais",
+        endpointTls: "Utilise wss://{{endpoint}} (TLS)",
+        endpointNoTls: "Utilise ws://{{endpoint}} (sans TLS)",
+        publicDisclosure: "Adresse différente pour les autres appareils",
+        publicEndpoint: "Adresse pour les autres appareils",
+        publicTls: "Les liens d’invitation utiliseront wss://{{endpoint}} (TLS)",
+        publicNoTls: "Les liens d’invitation utiliseront ws://{{endpoint}} (sans TLS)",
+        saving: "Enregistrement…",
+        saveError: "Impossible d’enregistrer le serveur relais",
+        needsNewInvite: {
+          onlyThisDevice:
+            "Cet appareil sera déconnecté et aura besoin d’un nouveau lien d’invitation pour se reconnecter.",
+          thisDevice:
+            "Cet appareil et ceux ci-dessous seront déconnectés et auront besoin d’un nouveau lien d’invitation pour se reconnecter.",
+          devices:
+            "Ces appareils seront déconnectés et auront besoin d’un nouveau lien d’invitation pour se reconnecter.",
+        },
+        reconnects: {
+          onlyThisDevice:
+            "Cet appareil sera brièvement déconnecté pendant que l’hôte se reconnecte.",
+          thisDevice:
+            "Cet appareil et ceux ci-dessous seront brièvement déconnectés pendant que l’hôte se reconnecte.",
+          devices: "Ces appareils seront brièvement déconnectés pendant que l’hôte se reconnecte.",
+        },
+        deviceCount_one: "{{count}} appareil est connecté via le relais.",
+        deviceCount_other: "{{count}} appareils sont connectés via le relais.",
+      },
     },
     tailscale: {
       hint: "Connexion directe via votre tailnet, saisissez une adresse",
       unavailable: "Tailscale ne fonctionne pas sur cet hôte",
       install: "Obtenir Tailscale",
-      refresh: "Actualiser",
-      refreshing: "Actualisation...",
       waiting: "En attente du démarrage de Tailscale sur cet hôte",
-      alwaysOn: "Toujours activé, car cet hôte accepte déjà les connexions Tailscale",
-      socket: "Désactivé, car cet hôte écoute sur un socket local",
-      launch: "Contrôlé par la commande qui démarre cet hôte",
+      alwaysOn: "Toujours activé. Cet hôte écoute déjà sur Tailscale.",
+      socket: "Indisponible sur un socket local",
+      launch: "Défini par PASEO_LISTEN ou --listen",
       update: "Mettez cet hôte à jour pour utiliser Tailscale",
-      updateDocs: "Comment mettre à jour",
       address: "Sur un téléphone avec Tailscale, ajoutez un hôte à cette adresse",
       statusError: "Impossible de vérifier Tailscale",
       turnOnError: "Impossible d’activer Tailscale",
@@ -2246,7 +2304,7 @@ export const fr: TranslationResources = {
     invite: {
       connectDeviceTitle: "Connecter un autre appareil",
       connectDeviceForTitle: "Connecter un appareil pour {{name}}",
-      inviteSomeoneTitle: "Inviter quelqu'un",
+      inviteSomeoneTitle: "Inviter un compte",
       shareTitle: "Inviter {{name}}",
       name: "Nom",
       role: "Rôle",
@@ -2261,11 +2319,11 @@ export const fr: TranslationResources = {
         "Modifier les réglages de l'hôte ou installer des plugins",
       capabilityHostSettingsOwner: "Modifier les réglages de l'hôte et installer des plugins",
       capabilityManagePeopleCollaborator:
-        "Inviter ou retirer des personnes, ou connecter un second appareil",
+        "Inviter ou retirer des comptes, ou connecter un second appareil",
       capabilityManagePeopleOwner:
-        "Inviter ou retirer des personnes, et connecter d'autres appareils",
+        "Inviter ou retirer des comptes, et connecter d’autres appareils",
       capabilityHostUserStatement:
-        "Les agents et les terminaux s'exécutent sous l'utilisateur de l'hôte lui-même, pas sous le collaborateur. Ils peuvent utiliser les fichiers et commandes de cet utilisateur, y compris ceux qui modifient les réglages de l'hôte et qui a accès.",
+        "Les agents et les terminaux s’exécutent sous votre utilisateur système sur cette machine, avec accès à vos fichiers, commandes et réglages de l’hôte.",
       capabilityRemoveFirstOwner: "Retirer le premier propriétaire de cet hôte",
       direct: "Directe",
       create: "Créer l'invitation",
@@ -2290,7 +2348,9 @@ export const fr: TranslationResources = {
       deviceSignedInFallback: "Appareil connecté",
       noLongerActive: "L’invitation n’est plus active",
       createFailed: "Impossible de créer l'invitation",
-      noLink: "L'adresse de l'hôte a changé pendant la création de l'invitation. Réessayez.",
+      noLink: "Impossible de générer le lien d’invitation. Réessayez.",
+      createConnectionLost:
+        "Connexion perdue. Reconnectez-vous pour vérifier si l’invitation a été créée.",
     },
     signIn: {
       notRequired: "Aucune authentification requise",
@@ -2298,7 +2358,7 @@ export const fr: TranslationResources = {
       notRequiredOnDirect: "Aucune authentification requise en connexion directe",
       notRequiredOnDirectHint: "Invitation requise via le relais",
       inviteRequired: "Invitation requise",
-      inviteRequiredHint: "Seules les personnes que vous invitez peuvent se connecter",
+      inviteRequiredHint: "Seuls les comptes invités peuvent se connecter",
       passwordOrInviteRequired: "Mot de passe de l’hôte ou invitation requis",
       passwordOrInviteRequiredHint:
         "Toute personne disposant de l’un ou de l’autre peut se connecter",
@@ -2314,10 +2374,10 @@ export const fr: TranslationResources = {
       passwordSetHint: "Requis pour les connexions distantes",
       passwordEnvHint: "Défini par PASEO_PASSWORD",
       yourAccountTitle: "Votre compte",
-      sharedTitle: "Personnes",
+      sharedTitle: "Comptes",
       enableLabel: "Contrôle d'accès",
       enableHint: "Les appareils doivent s’authentifier pour se connecter",
-      enableWithPasswordHint: "Invitez des personnes sur cet hôte",
+      enableWithPasswordHint: "Invitez des comptes sur cet hôte",
       enableLockedHint: "Toujours activé tant que cet hôte a un mot de passe",
       relayUpgradeLabel: "Les anciens liens de relais se connectent encore sans invitation.",
       relayUpgradeAction: "Exiger une invitation via le relais",
@@ -2337,7 +2397,7 @@ export const fr: TranslationResources = {
       removing: "Retrait...",
       removeTitle: "Retirer {{name}}",
       connectAnotherDevice: "Connecter un autre appareil",
-      inviteSomeone: "Inviter quelqu'un",
+      inviteSomeone: "Inviter un compte",
       inviteExpiresMinutes: "L'invitation expire dans {{count}} min",
       inviteExpiresHours: "L'invitation expire dans {{count}} h",
       inviteExpiresDays: "L'invitation expire dans {{count}} j",
@@ -2345,19 +2405,20 @@ export const fr: TranslationResources = {
       loading: "Chargement de l'accès...",
       loadError: "Impossible de charger l'accès",
       otherConnectionsTitle: "Autres connexions",
-      revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
-      revokeAccountMessage: "Tous ses appareils sont déconnectés et perdent leur accès.",
+      revokeDeviceMessage: "Cet appareil sera déconnecté et sa session fermée.",
+      revokeAccountMessage:
+        "Tous les appareils de ce compte seront déconnectés et leurs sessions fermées.",
       revokeInviteTitle: "Révoquer l'invitation de {{name}} ?",
       revokeInviteMessage: "Le lien d'invitation cesse de fonctionner.",
       revokePasswordNote:
         "Toute personne disposant du mot de passe de l'hôte peut toujours se connecter.",
-      changeError: "Impossible de modifier le contrôle d'accès",
+      changeError: "Impossible de mettre à jour le contrôle d’accès",
       changeBusy: "Une autre modification est en cours d’enregistrement. Réessayez.",
       changeConnectionLost:
-        "La connexion a été interrompue. Paseo n’a pas pu confirmer que la modification a été effectuée.",
-      signOutError: "Impossible de déconnecter",
-      removeError: "Impossible de retirer",
-      revokeError: "Impossible de révoquer",
+        "Connexion perdue. Reconnectez-vous pour vérifier si la modification a été appliquée.",
+      signOutError: "Impossible de déconnecter l’appareil",
+      removeError: "Impossible de retirer le compte",
+      revokeError: "Impossible de révoquer l’invitation",
     },
     accessControl: {
       turnOnTitle: "Activer le contrôle d'accès",
@@ -2372,14 +2433,14 @@ export const fr: TranslationResources = {
       intro: {
         turnOnSignsIn: "Cet appareil se connecte en tant que {{name}}.",
         turnOnSignsInAndClosesRelay:
-          "Cet appareil se connecte en tant que {{name}}. Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+          "Cet appareil se connecte en tant que {{name}}. Les connexions via le relais exigeront définitivement une invitation.",
         turnOnSignsInAndClosesRelayBehindPassword:
-          "Cet appareil se connecte en tant que {{name}}. Si vous désactivez le contrôle d'accès et supprimez le mot de passe de l’hôte plus tard, les connexions via le relais exigeront toujours une invitation.",
+          "Cet appareil se connecte en tant que {{name}}. Les connexions via le relais exigeront définitivement un mot de passe ou une invitation.",
         turnOnStaysSignedIn: "Vous restez connecté.",
         turnOnStaysSignedInAndClosesRelay:
-          "Vous restez connecté. Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+          "Vous restez connecté. Les connexions via le relais exigeront définitivement une invitation.",
         turnOnStaysSignedInAndClosesRelayBehindPassword:
-          "Vous restez connecté. Si vous désactivez le contrôle d'accès et supprimez le mot de passe de l’hôte plus tard, les connexions via le relais exigeront toujours une invitation.",
+          "Vous restez connecté. Les connexions via le relais exigeront définitivement un mot de passe ou une invitation.",
         turnOff: "Tout le monde reste connecté.",
         relaySignsIn:
           "Cette action est irréversible. Cet appareil se connecte en tant que {{name}}.",
@@ -2392,7 +2453,7 @@ export const fr: TranslationResources = {
         "Les appareils ont besoin de Paseo {{version}} ou d'une version ultérieure pour utiliser une invitation.",
       clientsLoading: "Vérification des connexions en cours...",
       clientsUnavailable:
-        "Impossible de vérifier qui est connecté. Certaines connexions pourraient être coupées.",
+        "Impossible de charger les appareils connectés. Certains appareils pourraient être déconnectés.",
     },
     password: {
       setTitle: "Définir le mot de passe de l’hôte",
@@ -2413,7 +2474,7 @@ export const fr: TranslationResources = {
         change:
           "Toutes les personnes utilisant le mot de passe actuel sont déconnectées. Vous restez connecté.",
         changeKeepsSignedInDevices:
-          "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
+          "Les appareils connectés avec un compte restent connectés. Les autres appareils sont déconnectés et doivent utiliser le nouveau mot de passe. Vous restez connecté.",
         removeSignsOut:
           "Toutes les personnes utilisant le mot de passe sont déconnectées. Vous restez connecté.",
         removeSignsOutAndIn:
@@ -2444,12 +2505,12 @@ export const fr: TranslationResources = {
         mismatch: "Les mots de passe ne correspondent pas.",
       },
       toast: {
-        set: "Mot de passe défini.",
-        setDisconnectedOne: "Mot de passe défini. 1 autre appareil déconnecté.",
-        setDisconnectedOther: "Mot de passe défini. {{count}} autres appareils déconnectés.",
-        changed: "Mot de passe modifié.",
-        changedSignedOutOne: "Mot de passe modifié. 1 autre session déconnectée.",
-        changedSignedOutOther: "Mot de passe modifié. {{count}} autres sessions déconnectées.",
+        set: "Mot de passe de l’hôte défini",
+        setDisconnectedOne: "Mot de passe de l’hôte défini · 1 appareil déconnecté",
+        setDisconnectedOther: "Mot de passe de l’hôte défini · {{count}} appareils déconnectés",
+        changed: "Mot de passe de l’hôte modifié",
+        changedSignedOutOne: "Mot de passe de l’hôte modifié · 1 appareil déconnecté",
+        changedSignedOutOther: "Mot de passe de l’hôte modifié · {{count}} appareils déconnectés",
         removed: "Mot de passe de l’hôte supprimé",
       },
     },
@@ -2467,7 +2528,7 @@ export const fr: TranslationResources = {
       updateTitle: "Mettez cet hôte à jour pour voir les appareils connectés",
       updateHint: "Cet hôte ne signale pas encore les appareils connectés",
       permissionTitle: "Gestion des accès requise",
-      permissionHint: "Votre session n’est pas autorisée à voir les appareils connectés",
+      permissionHint: "Votre compte ne peut pas voir les appareils connectés.",
       errorTitle: "Impossible de charger les appareils",
     },
     hosts: {
@@ -2562,12 +2623,12 @@ export const fr: TranslationResources = {
         "Seuls les comptes invités peuvent utiliser {{hostName}}. Demandez une invitation à un propriétaire.",
     },
     accessRevoked: {
-      title: "Accès révoqué",
+      title: "Accès retiré",
       description:
         "Un propriétaire a retiré votre accès à cet hôte. Demandez-lui une nouvelle invitation.",
     },
     deviceRevoked: {
-      title: "Accès de l'appareil révoqué",
+      title: "Appareil déconnecté",
       description:
         "Cet appareil n'a plus accès à {{hostName}}. Demandez une nouvelle invitation à un propriétaire.",
     },
@@ -2592,8 +2653,8 @@ export const fr: TranslationResources = {
         "Ce lien d'invitation est inutilisable. Demandez une nouvelle invitation à un propriétaire.",
     },
     refusedByHost: {
-      title: "Connexion refusée par {{hostName}}",
-      description: "Vérifiez les paramètres de cet hôte et réessayez.",
+      title: "{{hostName}} a refusé cette connexion",
+      description: "Vérifiez les réglages d’accès sur {{hostName}}, puis réessayez.",
     },
     messageFromHost: "Message de {{hostName}} : « {{message}} »",
     shortStatus: {
@@ -2601,7 +2662,7 @@ export const fr: TranslationResources = {
       updateRequired: "Mise à jour requise",
       pairingRequired: "Invitation requise",
       inviteRequired: "Invitation requise",
-      accessRevoked: "Accès révoqué",
+      accessRevoked: "Accès retiré",
       refused: "Refusé",
     },
     actions: {
@@ -2639,9 +2700,9 @@ export const fr: TranslationResources = {
       connect: "Se connecter",
       savedHostLabel: "Hôte enregistré",
       replaceLogin: {
-        title: "Remplacer votre connexion ?",
+        title: "Remplacer votre connexion enregistrée ?",
         description:
-          "Ce lien contient sa propre connexion à « {{label}} ». L’utiliser remplace la connexion enregistrée sur cet appareil, et vous pourriez perdre l’accès dont vous disposez actuellement.",
+          "Cette invitation vous connecte avec un autre compte sur « {{label}} ». Elle remplace la connexion enregistrée sur cet appareil, et vous pourriez perdre votre accès actuel.",
         replace: "Remplacer la connexion",
       },
       keyChanged: {
@@ -2708,15 +2769,14 @@ export const fr: TranslationResources = {
         emptyInvite: "Le lien d'invitation ne contient aucune invitation",
         failedTitle: "Échec de la connexion",
         failedToConnect: "Impossible de se connecter à {{endpoint}}.",
-        noAdditionalDetails: "{{detail}} (aucun détail supplémentaire)",
+        noAdditionalDetails: "{{detail}}",
         timedOut: "Délai de connexion dépassé. Vérifiez l’hôte, le port et votre réseau.",
-        refused: "Connexion refusée. Le serveur est-il bien lancé à cette adresse ?",
+        refused: "Connexion refusée. Vérifiez que Paseo est en cours d’exécution à cette adresse.",
         hostNotFound: "Hôte introuvable. Vérifiez le nom d’hôte et réessayez.",
         hostUnreachable: "Hôte inaccessible. Vérifiez votre réseau et votre pare-feu.",
-        tlsError:
-          "Erreur TLS. Les connexions directes n’utilisent SSL que si un terminateur TLS est placé devant le daemon.",
+        tlsError: "Erreur TLS. Désactivez SSL sauf si HTTPS est configuré devant cet hôte.",
         unableToConnect:
-          "Impossible de se connecter. Vérifiez l’hôte, le port et que le daemon est joignable.",
+          "Impossible de se connecter. Vérifiez l’adresse, le port et que cet hôte est joignable.",
         details: "Détails : {{detail}}",
       },
     },
@@ -2767,7 +2827,7 @@ export const fr: TranslationResources = {
       title: "Scanner le code QR",
       webUnavailableTitle: "Indisponible sur le web",
       webUnavailableBody:
-        "Le scan de code QR n’est pas pris en charge dans la version web. Utilisez plutôt « Coller le lien ».",
+        "Le scan de code QR n’est pas disponible sur le web. Utilisez « Coller le lien d’invitation » à la place.",
       backToSettings: "Retour aux paramètres",
       cameraPermissionTitle: "Autorisation de la caméra",
       cameraPermissionBody:
@@ -2937,8 +2997,7 @@ export const fr: TranslationResources = {
       label: "Pull request",
       subtitle: "Détails de la pull request",
       emptyTitle: "Aucune pull request pour l’instant",
-      emptyDescription:
-        "Créez une pull request pour cette copie de travail afin d’en voir les détails ici.",
+      emptyDescription: "Créez une pull request pour cette branche afin d’en voir les détails ici.",
     },
     diff: {
       changesLabel: "Modifications",
@@ -3461,7 +3520,7 @@ export const fr: TranslationResources = {
         confirmProfileClearTitle: "Effacer les données de {{name}} ?",
         confirmProfileClearMessage:
           "Les sites seront déconnectés et les onglets ouverts utilisant {{name}} seront rechargés.",
-        confirmRemoveTitle: "Supprimer le profil {{name}} ?",
+        confirmRemoveTitle: "Supprimer le profil de navigateur {{name}} ?",
         confirmRemoveMessage:
           "Cela supprime définitivement ses cookies, son cache et ses données de site du disque.",
         confirmRemoveWithTabsMessage:
@@ -3823,8 +3882,7 @@ export const fr: TranslationResources = {
     },
     host: {
       password: {
-        guidance:
-          "Supprimez cet hôte puis ajoutez-le à nouveau avec le mot de passe demandé par ce daemon.",
+        guidance: "Supprimez cet hôte, puis ajoutez-le à nouveau avec son mot de passe.",
       },
       appearance: {
         title: "Apparence",
@@ -3899,14 +3957,15 @@ export const fr: TranslationResources = {
       connections: {
         title: "Connexions",
         removeTitle: "Supprimer la connexion",
-        removeMessage: "Supprimer {{name}} ? Cette action est irréversible.",
+        removeMessage:
+          "Supprimer {{name}} ? Vous devrez l’ajouter à nouveau pour utiliser cette connexion.",
         removeAction: "Supprimer",
         removeErrorTitle: "Erreur",
         removeErrorMessage: "Impossible de supprimer la connexion",
         timeout: "Délai dépassé",
       },
       pairDevices: {
-        rowTitle: "Associer un appareil",
+        rowTitle: "Connecter un appareil",
       },
       skills: {
         sectionTitle: "Skills d’orchestration",
@@ -4019,7 +4078,7 @@ export const fr: TranslationResources = {
       terminalProfiles: {
         unavailable: "Connectez-vous à cet hôte pour gérer les profils de terminal",
         sectionTitle: "Profils de terminal",
-        editProfile: "Modifier le profil",
+        editProfile: "Modifier le profil de terminal",
         addProfileTitle: "Ajouter un profil de terminal",
         editProfileTitle: "Modifier le profil de terminal",
         namePlaceholder: "Claude Code",
@@ -4033,13 +4092,13 @@ export const fr: TranslationResources = {
         argsHint: "Arguments séparés par des espaces, transmis à la commande",
         saving: "Enregistrement…",
         remove: "Supprimer",
-        removeConfirmTitle: "Supprimer le profil ?",
+        removeConfirmTitle: "Supprimer le profil de terminal ?",
         removeConfirmMessage: "Supprimer « {{name}} » ?",
         moveUp: "Monter",
         moveDown: "Descendre",
         save: "Enregistrer",
         emptyState:
-          "Aucun profil pour le moment. Ajoutez-en un pour lancer des terminaux avec une commande précise.",
+          "Aucun profil de terminal pour le moment. Ajoutez-en un pour lancer des terminaux avec une commande précise.",
       },
       agentProfiles: {
         sectionTitle: "Profils d’agent",
@@ -4047,13 +4106,13 @@ export const fr: TranslationResources = {
         sectionDescription:
           "Enregistrez des réglages d’agent à sélectionner rapidement et utilisables par les agents pour déléguer du travail",
         unavailable: "Connectez-vous à cet hôte pour gérer les profils d’agent",
-        unsupported: "Le daemon de cet hôte ne prend pas encore en charge les profils d’agent",
+        unsupported: "Mettez à jour cet hôte pour utiliser les profils d’agent.",
         notFound: "Ce profil n’existe plus",
         emptyState:
-          "Aucun profil pour le moment. Ajoutez-en un pour démarrer des agents avec un fournisseur et un modèle enregistrés.",
+          "Aucun profil d’agent pour le moment. Ajoutez-en un pour démarrer des agents avec un fournisseur et un modèle enregistrés.",
         addProfileTitle: "Ajouter un profil d’agent",
-        newProfile: "Nouveau profil",
-        editProfile: "Modifier le profil",
+        newProfile: "Nouveau profil d’agent",
+        editProfile: "Modifier le profil d’agent",
         editProfileTitle: "Modifier le profil d’agent",
         nameLabel: "Nom",
         namePlaceholder: "Travail sur l’UI",
@@ -4082,7 +4141,7 @@ export const fr: TranslationResources = {
         save: "Enregistrer",
         saving: "Enregistrement…",
         remove: "Supprimer",
-        removeConfirmTitle: "Supprimer le profil ?",
+        removeConfirmTitle: "Supprimer le profil d’agent ?",
         removeConfirmMessage: "Supprimer « {{name}} » ?",
         moveUp: "Monter",
         moveDown: "Descendre",
@@ -4128,16 +4187,15 @@ export const fr: TranslationResources = {
           restarting: "Redémarrage…",
           unableToReconnectTitle: "Impossible de se reconnecter",
           unableToReconnectMessage:
-            "{{name}} n’est pas revenu en ligne. Vérifiez qu’il a bien redémarré.",
+            "{{name}} n’est pas revenu en ligne. Vérifiez que Paseo est en cours d’exécution sur cette machine.",
           unavailableTitle: "Hôte indisponible",
           unavailableMessage:
             "Cet hôte n’est pas connecté. Attendez qu’il soit en ligne avant de redémarrer.",
           offlineTitle: "Hôte hors ligne",
-          offlineMessage:
-            "Cet hôte est hors ligne. Paseo se reconnecte automatiquement : attendez qu’il soit de nouveau en ligne avant de redémarrer.",
+          offlineMessage: "Cet hôte est hors ligne. Attendez qu’il se reconnecte, puis redémarrez.",
           requestFailedTitle: "Erreur",
           requestFailedMessage:
-            "Impossible d’envoyer la demande de redémarrage. Paseo se reconnecte automatiquement : réessayez quand l’hôte apparaît en ligne.",
+            "Impossible d’envoyer la demande de redémarrage. Attendez que l’hôte se reconnecte, puis réessayez.",
           closeTerminals: "Redémarrer et fermer les terminaux",
           closeTerminalsHint: "Redémarre et ferme aussi tous les terminaux ouverts sur cet hôte.",
           closeTerminalsConfirmMessage:
@@ -4161,7 +4219,7 @@ export const fr: TranslationResources = {
           phaseComplete: "Mise à jour terminée, redémarrage…",
           unableToReconnectTitle: "Impossible de se reconnecter",
           unableToReconnectMessage:
-            "{{name}} n’est pas revenu en ligne après la mise à jour. Vérifiez que le daemon a bien redémarré.",
+            "{{name}} n’est pas revenu en ligne après la mise à jour. Vérifiez que Paseo est en cours d’exécution sur cette machine.",
           unavailableTitle: "Hôte indisponible",
           unavailableMessage:
             "Cet hôte n’est pas connecté. Attendez qu’il soit en ligne avant de lancer la mise à jour.",
@@ -4189,9 +4247,9 @@ export const fr: TranslationResources = {
         },
         leave: {
           title: "Quitter l’hôte",
-          hint: "Révoque l’accès de cet appareil et supprime les connexions enregistrées de l’hôte",
+          hint: "Déconnecte cet appareil et supprime cet hôte",
           confirmMessage:
-            "Quitter {{name}} ? L’accès de cet appareil sera révoqué et les connexions enregistrées seront supprimées.",
+            "Quitter {{name}} ? Déconnecte cet appareil et supprime cet hôte de votre liste.",
         },
       },
     },
@@ -4280,7 +4338,7 @@ export const fr: TranslationResources = {
         },
         needsField: "Il manque : {{field}}",
         removeMessageWithoutFolder:
-          "Cette action supprime le fournisseur et ses clés enregistrées. Elle est irréversible.",
+          "Supprime ce fournisseur et ses clés enregistrées. Vous devrez saisir à nouveau les clés si vous l’ajoutez plus tard.",
       },
       actions: {
         menu: "Actions de {{name}}",
@@ -4295,7 +4353,7 @@ export const fr: TranslationResources = {
       remove: {
         confirmTitle: "Supprimer {{name}} ?",
         confirmMessage:
-          "L’entrée du fournisseur sera supprimée de config.json. Cette action est irréversible.",
+          "Supprime ce fournisseur de config.json. Vous pourrez l’ajouter à nouveau plus tard.",
         confirm: "Supprimer",
         errorTitle: "Impossible de supprimer le fournisseur",
       },

@@ -5,7 +5,7 @@ import {
   normalizeWorkspaceDescriptor,
   type Agent,
 } from "@/stores/session-store";
-import type { StreamItem } from "@/types/stream";
+import type { AgentToolCallData, StreamItem } from "@/types/stream";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import {
   createPluginAgentSnapshot,
@@ -52,6 +52,10 @@ class MemoryStorage implements ReplicaRowStore {
 
   private key(row: Pick<ReplicaRow, "serverId" | "kind" | "id">): string {
     return `${row.serverId}:${row.kind}:${row.id}`;
+  }
+
+  replace(row: ReplicaRow): void {
+    this.rows.set(this.key(row), row);
   }
 
   async open(): Promise<void> {}
@@ -1084,7 +1088,7 @@ describe("ReplicaCache", () => {
     const row = requireTimelineRow(storage);
     const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
     delete payload.items[0]?.pluginItemId;
-    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+    storage.replace({
       ...row,
       payload: JSON.stringify(payload),
     });
@@ -1110,7 +1114,7 @@ describe("ReplicaCache", () => {
       items: Array<{ timelineCursor?: Record<string, unknown> }>;
     };
     delete payload.items[0]?.timelineCursor?.anchorSeq;
-    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+    storage.replace({
       ...row,
       payload: JSON.stringify(payload),
     });
@@ -1126,12 +1130,39 @@ describe("ReplicaCache", () => {
     const row = requireTimelineRow(storage);
     const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
     Object.assign(payload.items[0]!, { blockGroupId: "message-1", blockIndex: 0 });
-    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+    storage.replace({
       ...row,
       payload: JSON.stringify(payload),
     });
 
     expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+  });
+
+  it("forgets a chat saved before saved chats had a version, and nothing else", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    commitDirectory(writer, SERVER_ID, directory());
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline());
+    await writer.flush();
+    const row = requireTimelineRow(storage);
+    const { version, ...unversioned } = JSON.parse(row.payload) as Record<string, unknown>;
+    expect(version).toBeDefined();
+    storage.replace({ ...row, payload: JSON.stringify(unversioned) });
+    const otherRows = () => [...storage.rows.values()].filter(({ kind }) => kind !== "timeline");
+    const before = otherRows();
+
+    const cache = createCache(storage);
+    expect(await cache.readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+    expect(storage.rows.has(`${SERVER_ID}:timeline:agent-1`)).toBe(false);
+    expect(otherRows()).toEqual(before);
+    expect(await cache.readAgent(SERVER_ID, "agent-1")).toBeDefined();
+
+    // Read from the daemon again, the chat is saved as before.
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline());
+    await cache.flush();
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toMatchObject({
+      agentId: "agent-1",
+    });
   });
 
   it("reads one requested agent and the focused timeline without scanning directory rows", async () => {
@@ -1632,6 +1663,157 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
   writer.commitTimeline(SERVER_ID, "agent-1", value);
   await writer.flush();
   expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
+});
+
+describe("cached tool_call timeline validation", () => {
+  function makeToolCallRow(
+    id: string,
+    detail: AgentToolCallData["detail"],
+    status: "running" | "completed" | "failed" | "canceled" = "completed",
+  ): StreamItem {
+    const base = {
+      provider: "codex" as const,
+      callId: id,
+      name: detail.type,
+      detail,
+    };
+    return {
+      kind: "tool_call",
+      id,
+      timestamp: new Date("2026-07-18T08:02:00.000Z"),
+      timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
+      payload: {
+        source: "agent",
+        data:
+          status === "failed"
+            ? { ...base, status, error: { message: "boom" } }
+            : { ...base, status, error: null },
+      },
+    };
+  }
+
+  async function seedRawTimeline(items: StreamItem[]) {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    writer.commitTimeline(SERVER_ID, "agent-1", {
+      agentId: "agent-1",
+      items,
+      range: { epoch: "epoch-1", startSeq: 12, endSeq: 12 },
+      hasOlder: true,
+    });
+    await writer.flush();
+    return storage;
+  }
+
+  function rewriteStoredItem(
+    storage: MemoryStorage,
+    mutate: (item: Record<string, unknown>) => void,
+  ) {
+    const row = requireTimelineRow(storage);
+    const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
+    mutate(payload.items[0]!);
+    storage.replace({
+      ...row,
+      payload: JSON.stringify(payload),
+    });
+  }
+
+  it("round-trips valid tool_call items across all detail shapes and statuses", async () => {
+    const items: StreamItem[] = [
+      makeToolCallRow(
+        "tc-worktree",
+        {
+          type: "worktree_setup",
+          worktreePath: "/tmp/wt",
+          branchName: "feat/x",
+          log: "ok",
+          commands: [
+            {
+              index: 1,
+              command: "npm ci",
+              cwd: "/tmp/wt",
+              log: "",
+              status: "completed",
+              exitCode: 0,
+            },
+          ],
+        },
+        "running",
+      ),
+      makeToolCallRow("tc-shell", { type: "shell", command: "ls", exitCode: 0 }, "completed"),
+      makeToolCallRow("tc-read", { type: "read", filePath: "README.md", offset: 1, limit: 20 }),
+      makeToolCallRow(
+        "tc-edit",
+        { type: "edit", filePath: "a.ts", oldString: "a", newString: "b" },
+        "failed",
+      ),
+      makeToolCallRow("tc-write", { type: "write", filePath: "b.ts", content: "hi" }, "canceled"),
+      makeToolCallRow("tc-search", {
+        type: "search",
+        query: "ToolCall",
+        toolName: "grep",
+        filePaths: ["a.ts", "b.ts"],
+      }),
+      makeToolCallRow("tc-fetch", { type: "fetch", url: "https://example.com", code: 200 }),
+      makeToolCallRow("tc-sub-agent", {
+        type: "sub_agent",
+        subAgentType: "Explore",
+        description: "Inspect repo",
+        log: "",
+      }),
+      makeToolCallRow("tc-plain", { type: "plain_text", label: "Note", icon: "wrench" }),
+      makeToolCallRow("tc-plan", { type: "plan", text: "1. Do it" }),
+      makeToolCallRow("tc-unknown", { type: "unknown", input: { a: 1 }, output: null }),
+    ];
+
+    const storage = await seedRawTimeline(items);
+    const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+    expect(restored?.items).toEqual(items);
+  });
+
+  it("rejects non-tool_call payloads in a tool_call slot", async () => {
+    const storage = await seedRawTimeline([
+      makeToolCallRow("tc-1", { type: "shell", command: "pwd" }),
+    ]);
+    rewriteStoredItem(storage, (stored) => {
+      stored.item = { type: "assistant_message", text: "wrong variant" };
+    });
+
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+  });
+
+  it("rejects malformed nested tool_call detail fields", async () => {
+    const storage = await seedRawTimeline([
+      makeToolCallRow("tc-1", {
+        type: "search",
+        query: "foo",
+        filePaths: ["a.ts"],
+      }),
+    ]);
+    rewriteStoredItem(storage, (stored) => {
+      const item = stored.item as { detail: Record<string, unknown> };
+      item.detail.filePaths = "not-an-array";
+    });
+
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+  });
+
+  it("strips unknown extra fields on tool_call payloads and detail objects", async () => {
+    const original = makeToolCallRow("tc-1", {
+      type: "search",
+      query: "foo",
+      filePaths: ["a.ts"],
+    });
+    const storage = await seedRawTimeline([original]);
+    rewriteStoredItem(storage, (stored) => {
+      const item = stored.item as Record<string, unknown> & { detail: Record<string, unknown> };
+      item.extraTopLevel = "strip-me";
+      item.detail.extraDetailField = "strip-me-too";
+    });
+
+    const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+    expect(restored?.items).toEqual([original]);
+  });
 });
 
 it("heals cached user_message rows whose stored id collided on a shared provider messageId", async () => {

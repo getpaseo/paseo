@@ -14,6 +14,7 @@ import {
 } from "./internal/expression.js";
 import { isZodSchema, normalizeJsonSchema, zodToJsonSchema } from "./internal/json-schema.js";
 import { untimedStepRefusal } from "./internal/routes.js";
+import { PACE_FORMAT_REFUSAL, parsePace, UNLIMITED_STEP_REFUSAL } from "./internal/step-limits.js";
 import {
   validateWorkflowIR,
   type AgentSpecIR,
@@ -29,6 +30,8 @@ import {
   type OutcomeIR,
   type SleepStepIR,
   type StepIR,
+  type StepLimitsIR,
+  type StepPaceIR,
   type SubjectConflictPolicy,
   type TerminalStatus,
   type TransitionTargetIR,
@@ -250,7 +253,19 @@ export interface TimedEngineRouteConfig extends EngineRouteConfig {
   readonly onTimeout?: TransitionTargetInput;
 }
 
-export interface AgentStepConfig<TOutcome extends string = string> extends EngineRouteConfig {
+/** `"2 / 1h"`, or the same as an object. */
+export type PaceInput = string | { readonly max: number; readonly per: DurationInput };
+
+/** For agent and integration steps. */
+export interface StepLimitConfig {
+  /** Most attempts of this step running at once, across the workflow's runs. */
+  readonly concurrency?: number;
+  /** Most starts of this step in a rolling window, across the workflow's runs. */
+  readonly pace?: PaceInput;
+}
+
+export interface AgentStepConfig<TOutcome extends string = string>
+  extends EngineRouteConfig, StepLimitConfig {
   readonly when?: ExprNode | string;
   readonly maxLoops?: number;
   readonly target?: AgentTargetInput;
@@ -274,7 +289,7 @@ export interface AgentStepConfig<TOutcome extends string = string> extends Engin
   readonly on?: OutcomeRoutes<NoInfer<TOutcome>>;
 }
 
-export interface IntegrationStepConfig extends TimedEngineRouteConfig {
+export interface IntegrationStepConfig extends TimedEngineRouteConfig, StepLimitConfig {
   readonly when?: ExprNode | string;
   readonly maxLoops?: number;
   readonly input?: Readonly<Record<string, ExprInput>>;
@@ -416,6 +431,7 @@ function buildAgentBlueprint(config: AgentStepConfig): StepBlueprint {
       }
       return canonicalizeStep({
         ...compiled,
+        ...compileStepLimits(id, config),
         outcomes: compileOutcomes(config.outcomes),
         ...compileEngineRoutes(config),
       }) as AgentStepIR;
@@ -470,7 +486,11 @@ function buildIntegrationBlueprint(
       if (config.timeout !== undefined) {
         compiled.timeoutMs = parseDurationMs(config.timeout, `${id}.timeout`);
       }
-      return canonicalizeStep({ ...compiled, ...compileEngineRoutes(config) }) as IntegrationStepIR;
+      return canonicalizeStep({
+        ...compiled,
+        ...compileStepLimits(id, config),
+        ...compileEngineRoutes(config),
+      }) as IntegrationStepIR;
     },
   };
 }
@@ -492,6 +512,7 @@ function buildWaitWorkflowBlueprint(
   return {
     __kind: "step_blueprint",
     compile(id, extraTransitions): WaitWorkflowStepIR {
+      refuseStepLimits(id, config);
       const compiled: {
         id: string;
         kind: "wait_workflow";
@@ -537,6 +558,7 @@ function buildGateBlueprint(config: GateStepConfig): StepBlueprint {
   return {
     __kind: "step_blueprint",
     compile(id, extraTransitions): GateStepIR {
+      refuseStepLimits(id, config);
       const compiled: {
         id: string;
         kind: "gate";
@@ -589,6 +611,7 @@ function buildSleepBlueprint(config: SleepStepConfig): StepBlueprint {
     __kind: "step_blueprint",
     compile(id, extraTransitions): SleepStepIR {
       refuseTimeoutRoute(id, "sleep", config);
+      refuseStepLimits(id, config);
       const compiled: {
         id: string;
         kind: "sleep";
@@ -974,6 +997,8 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     "kind",
     "when",
     "maxLoops",
+    "concurrency",
+    "pace",
     "target",
     "agent",
     "continuation",
@@ -998,6 +1023,8 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     "kind",
     "when",
     "maxLoops",
+    "concurrency",
+    "pace",
     "integration",
     "step",
     "input",
@@ -1159,6 +1186,35 @@ function refuseTimeoutRoute(id: string, kind: "agent" | "sleep", config: object)
     const message = `step "${id}": ${untimedStepRefusal(kind, "onTimeout")}`;
     throw new WorkflowValidationError([{ path: `states.${id}.onTimeout`, message }]);
   }
+}
+
+/** A JavaScript caller or a spread can carry limits past the types. */
+function refuseStepLimits(id: string, config: object): void {
+  for (const field of ["concurrency", "pace"] as const) {
+    if ((config as StepLimitConfig)[field] !== undefined) {
+      const message = `step "${id}": ${UNLIMITED_STEP_REFUSAL}`;
+      throw new WorkflowValidationError([{ path: `states.${id}.${field}`, message }]);
+    }
+  }
+}
+
+function compilePace(id: string, pace: PaceInput): StepPaceIR {
+  if (typeof pace !== "string") {
+    return { max: pace.max, windowMs: parseDurationMs(pace.per, `${id}.pace.per`) };
+  }
+  const parsed = parsePace(pace);
+  if (parsed === undefined) {
+    const message = `step "${id}": pace ${PACE_FORMAT_REFUSAL}`;
+    throw new WorkflowValidationError([{ path: `states.${id}.pace`, message }]);
+  }
+  return parsed;
+}
+
+function compileStepLimits(id: string, config: StepLimitConfig): StepLimitsIR {
+  return {
+    concurrency: config.concurrency,
+    pace: config.pace === undefined ? undefined : compilePace(id, config.pace),
+  };
 }
 
 /** Absent routes stay `undefined`; `canonicalizeStep` drops them. */

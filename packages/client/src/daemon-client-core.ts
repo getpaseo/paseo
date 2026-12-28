@@ -176,6 +176,8 @@ import type {
   UsageReportEntry,
   DaemonGetStatusResponse,
   DaemonTailscaleSetResponse,
+  DaemonRelaySetRequest,
+  DaemonRelaySetResponse,
   DaemonGetPairingOfferResponse,
   DaemonConfigReloadResponse,
   DaemonAuthPasswordSetResponse,
@@ -891,6 +893,15 @@ export interface AgentMessageReceipt {
   messageId?: string;
 }
 
+/** The provider and settings a chat moves to. */
+export interface AgentProviderSwitchTarget {
+  provider: AgentProvider;
+  model?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+  providerOptions?: Record<string, unknown>;
+}
+
 export interface SendMessageOptions {
   sourceAgentId?: string;
   sourceAgentServerId?: string;
@@ -901,16 +912,27 @@ export interface SendMessageOptions {
    * interrupt and may also pass steer or queue.
    */
   activeTurnBehavior?: AgentActiveTurnBehavior;
+  /**
+   * Switch the chat to this provider when the message leaves the queue, then run the message
+   * there. Requires `activeTurnBehavior: "queue"`. Set the mode with `modeId`, not `sessionMode`.
+   */
+  providerSwitch?: AgentProviderSwitchTarget;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: SendAgentMessageRequest["attachments"];
 }
 
-export interface SwitchAgentProviderOptions {
-  provider: AgentProvider;
-  model?: string | null;
-  modeId?: string | null;
-  thinkingOptionId?: string | null;
-  providerOptions?: Record<string, unknown>;
+export interface SwitchAgentProviderOptions extends AgentProviderSwitchTarget {
+  /** What to do with a running turn. Defaults to `"reject"`. */
+  activeTurnBehavior?: "reject" | "interrupt";
+}
+
+export interface SwitchAgentProviderResult {
+  agent: AgentSnapshotPayload;
+}
+
+// COMPAT(legacyCompoundProviderSwitch): added in v0.23.0, remove with
+// `switchAgentProviderAndSendLegacy` after 2027-06-27.
+export interface LegacySwitchAgentProviderAndSendOptions extends AgentProviderSwitchTarget {
   text: string;
   messageId?: string;
   images?: Array<{ data: string; mimeType: string }>;
@@ -919,7 +941,7 @@ export interface SwitchAgentProviderOptions {
   activeTurnBehavior?: "queue";
 }
 
-export interface SwitchAgentProviderResult {
+export interface LegacySwitchAgentProviderAndSendResult {
   agent?: AgentSnapshotPayload;
   /** Set when the host queued the switch instead of running it. */
   deliveryStatus?: "queued";
@@ -1118,6 +1140,9 @@ interface UsageListReportsPayload {
   reports: UsageReportEntry[];
 }
 type DaemonStatusPayload = DaemonGetStatusResponse["payload"];
+/** Omitted settings keep their value. A null address returns to its default. */
+export type SetRelayConfigInput = Omit<DaemonRelaySetRequest, "type" | "requestId">;
+export type SetRelayConfigResult = DaemonRelaySetResponse["payload"];
 type DaemonPairingOfferPayload = DaemonGetPairingOfferResponse["payload"];
 type DiagnosticsPayload = DiagnosticsResponse["payload"];
 type ReadProjectConfigPayload = Extract<
@@ -1211,7 +1236,10 @@ export interface FetchAgentOptions {
 }
 type LegacyFetchAgentOptions = Omit<FetchAgentOptions, "agentId">;
 export interface FetchAgentTimelineOptions {
-  /** Prefer whole-turn pages when supported; older hosts retain item-based paging. */
+  /**
+   * Extends `tail` and `before` pages back toward the start of the oldest turn reached, within the
+   * host's page budget. A large turn can span multiple pages. Older hosts retain item-based paging.
+   */
   wholeTurns?: boolean;
   direction?: FetchAgentTimelineDirection;
   cursor?: FetchAgentTimelineCursor;
@@ -2073,6 +2101,18 @@ function buildFetchAgentsRequest(
       ? { includeBackground: options.includeBackground }
       : {}),
   });
+}
+
+/** Callers can pass a wider object, whose other fields would change what the request does. */
+function pickProviderSwitchTarget(target: AgentProviderSwitchTarget): AgentProviderSwitchTarget {
+  const { provider, model, modeId, thinkingOptionId, providerOptions } = target;
+  return {
+    provider,
+    ...(model !== undefined ? { model } : {}),
+    ...(modeId !== undefined ? { modeId } : {}),
+    ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),
+    ...(providerOptions !== undefined ? { providerOptions } : {}),
+  };
 }
 
 export class DaemonClientCore {
@@ -5531,11 +5571,12 @@ export class DaemonClientCore {
     text: string,
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
-    if (options.sourceAgentId && this.hostFeatures()?.agentMessageProvenance !== true) {
-      throw new Error("Update the Paseo host to send messages with agent provenance.");
-    }
-    if (options.sourceAgentServerId && this.hostFeatures()?.agentMessageBatching !== true) {
-      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
+    this.assertAgentSenderSupported(options);
+    if (options.providerSwitch && this.hostFeatures()?.imperativeProviderSwitch !== true) {
+      return this.sendWithLegacyProviderSwitch(agentId, text, {
+        ...options,
+        providerSwitch: options.providerSwitch,
+      });
     }
     const activeTurnBehavior = this.activeTurnBehaviorForHost(options);
     const requestId = this.createRequestId();
@@ -5550,6 +5591,7 @@ export class DaemonClientCore {
       sessionMode: options.sessionMode,
       ...(messageId ? { messageId } : {}),
       activeTurnBehavior,
+      ...(options.providerSwitch ? { providerSwitch: options.providerSwitch } : {}),
       images: options.images,
       attachments: options.attachments,
     });
@@ -5580,11 +5622,45 @@ export class DaemonClientCore {
     };
   }
 
+  /** Moves the chat to another provider without sending a prompt. */
   async switchAgentProvider(
     agentId: string,
     options: SwitchAgentProviderOptions,
     requestOptions: DaemonRequestOptions = {},
   ): Promise<SwitchAgentProviderResult> {
+    // COMPAT(imperativeProviderSwitch): added in v0.23.0, drop the gate after 2027-06-27.
+    if (this.hostFeatures()?.imperativeProviderSwitch !== true) {
+      throw new HostFeatureUnsupportedError(
+        "imperativeProviderSwitch",
+        "Update the Paseo host to switch providers without sending a prompt.",
+      );
+    }
+    const { activeTurnBehavior } = options;
+    const payload = await this.requestAgentProviderSwitch(
+      {
+        agentId,
+        ...pickProviderSwitchTarget(options),
+        ...(activeTurnBehavior ? { activeTurnBehavior } : {}),
+      },
+      requestOptions,
+    );
+    if (!payload.agent) {
+      throw new AgentProviderSwitchError("The host switched providers but returned no agent.");
+    }
+    return { agent: payload.agent };
+  }
+
+  /**
+   * Switches provider and sends a prompt in one request, the only form older hosts accept.
+   *
+   * COMPAT(legacyCompoundProviderSwitch): added in v0.23.0, remove after 2027-06-27 once daemon
+   * floor >= v0.23.0. Newer hosts take `switchAgentProvider`, or `sendAgentMessage` with
+   * `providerSwitch`.
+   */
+  async switchAgentProviderAndSendLegacy(
+    agentId: string,
+    options: LegacySwitchAgentProviderAndSendOptions,
+  ): Promise<LegacySwitchAgentProviderAndSendResult> {
     if (this.hostFeatures()?.providerSwitching !== true) {
       throw new HostFeatureUnsupportedError(
         "providerSwitching",
@@ -5593,26 +5669,64 @@ export class DaemonClientCore {
     }
     // An older host drops the field and switches right away, so require the queue.
     if (options.activeTurnBehavior === "queue") this.assertAgentMessageQueueSupported();
-    const requestId = this.createRequestId(requestOptions.requestId);
-    const messageId = options.messageId ?? crypto.randomUUID();
-    const message = this.codec.parseInbound({
-      type: "agent.provider.switch.request",
-      requestId,
+    const { text, messageId, images, attachments, activeTurnBehavior } = options;
+    const payload = await this.requestAgentProviderSwitch({
       agentId,
-      provider: options.provider,
-      ...(options.model !== undefined ? { model: options.model } : {}),
-      ...(options.modeId !== undefined ? { modeId: options.modeId } : {}),
-      ...(options.thinkingOptionId !== undefined
-        ? { thinkingOptionId: options.thinkingOptionId }
-        : {}),
-      ...(options.providerOptions !== undefined
-        ? { providerOptions: options.providerOptions }
-        : {}),
-      text: options.text,
+      ...pickProviderSwitchTarget(options),
+      text,
+      messageId: messageId ?? crypto.randomUUID(),
+      images,
+      attachments,
+      ...(activeTurnBehavior ? { activeTurnBehavior } : {}),
+    });
+    return {
+      ...(payload.agent ? { agent: payload.agent } : {}),
+      ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
+    };
+  }
+
+  /**
+   * An older host drops `providerSwitch` from a send and runs the message on the current provider.
+   *
+   * COMPAT(legacyCompoundProviderSwitch): added in v0.23.0, remove after 2027-06-27.
+   */
+  private async sendWithLegacyProviderSwitch(
+    agentId: string,
+    text: string,
+    options: SendMessageOptions & { providerSwitch: AgentProviderSwitchTarget },
+  ): Promise<AgentMessageReceipt> {
+    const isExpressible =
+      options.activeTurnBehavior === "queue" &&
+      !options.sourceAgentId &&
+      !options.sourceAgentServerId &&
+      !options.sessionMode;
+    if (this.hostFeatures()?.providerSwitching !== true || !isExpressible) {
+      throw new HostFeatureUnsupportedError(
+        "imperativeProviderSwitch",
+        "Update the Paseo host to send a message that switches providers.",
+      );
+    }
+    const messageId = options.messageId ?? crypto.randomUUID();
+    const { deliveryStatus } = await this.switchAgentProviderAndSendLegacy(agentId, {
+      ...options.providerSwitch,
+      text,
       messageId,
       images: options.images,
       attachments: options.attachments,
-      ...(options.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),
+      activeTurnBehavior: "queue",
+    });
+    return { ...(deliveryStatus ? { deliveryStatus } : {}), messageId };
+  }
+
+  private async requestAgentProviderSwitch(
+    request: Omit<AgentProviderSwitchRequest, "type" | "requestId">,
+    requestOptions: DaemonRequestOptions = {},
+  ): Promise<AgentProviderSwitchResponseMessage["payload"]> {
+    const requestId = this.createRequestId(requestOptions.requestId);
+    const message = this.codec.parseInbound({
+      type: "agent.provider.switch.request",
+      requestId,
+      ...request,
     });
     const payload: AgentProviderSwitchResponseMessage["payload"] = await this.sendRequest({
       requestId,
@@ -5635,10 +5749,16 @@ export class DaemonClientCore {
         payload.agent,
       );
     }
-    return {
-      ...(payload.agent ? { agent: payload.agent } : {}),
-      ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),
-    };
+    return payload;
+  }
+
+  private assertAgentSenderSupported(options: SendMessageOptions): void {
+    if (options.sourceAgentId && this.hostFeatures()?.agentMessageProvenance !== true) {
+      throw new Error("Update the Paseo host to send messages with agent provenance.");
+    }
+    if (options.sourceAgentServerId && this.hostFeatures()?.agentMessageBatching !== true) {
+      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
+    }
   }
 
   /** The behavior to put on the wire for this host. */
@@ -7856,6 +7976,26 @@ export class DaemonClientCore {
     return this.sendCorrelatedSessionRequest({
       message: { type: "daemon.tailscale.set.request", enabled, confirmed },
       responseType: "daemon.tailscale.set.response",
+    });
+  }
+
+  /**
+   * Turns the relay on or off and changes its address, applied while the host runs.
+   * `endpoint: null` returns to the hosted relay and drops the public address too. A change that
+   * disconnects relay clients does nothing and resolves with `confirmationRequired` until it is
+   * sent again with `confirmed: true`.
+   */
+  async setRelayConfig(input: SetRelayConfigInput): Promise<SetRelayConfigResult> {
+    // COMPAT(relayControls): added in v0.23.0, remove gate after 2027-06-27.
+    if (this.hostFeatures()?.relayControls !== true) {
+      throw new HostFeatureUnsupportedError(
+        "relayControls",
+        "Update the host to change relay settings.",
+      );
+    }
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "daemon.relay.set.request", ...input },
+      responseType: "daemon.relay.set.response",
     });
   }
 

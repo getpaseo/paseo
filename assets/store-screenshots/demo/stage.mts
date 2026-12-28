@@ -20,6 +20,8 @@ const codeRoot = path.join(demoRoot, "code");
 const pluginDir = path.join(here, "preview-deploys");
 const port = Number(process.env.DEMO_PORT ?? 7791);
 const minute = 60_000;
+// The demo change edits real source, so the project stays on a commit it applies to.
+const DEMO_COMMIT = "eee27627bdf41ed60e53e980cb6de47542629366";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "user.name=Mo", "-c", "user.email=mo@paseo.sh", ...args], {
@@ -39,7 +41,7 @@ async function prepareRepos(): Promise<void> {
   await rm(paseo, { recursive: true, force: true });
   await mkdir(codeRoot, { recursive: true });
   execFileSync("git", ["clone", "-q", "--local", repoRoot, paseo]);
-  git(paseo, "checkout", "-q", "-B", "main");
+  git(paseo, "checkout", "-q", "-B", "main", DEMO_COMMIT);
   git(paseo, "remote", "remove", "origin");
   const config = JSON.parse(await readFile(path.join(paseo, "paseo.json"), "utf8"));
   delete config.worktree;

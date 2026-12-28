@@ -73,6 +73,28 @@ describe("PersistedConfigSchema daemon browser tools config", () => {
 });
 
 describe("PersistedConfigSchema daemon relay config", () => {
+  test.each([
+    "relay.example.com:443",
+    "127.0.0.1:8080",
+    "[::1]:8443",
+    "wss://relay.example.com/ws",
+  ])("keeps the saved relay address %j as written", (endpoint) => {
+    const parsed = PersistedConfigSchema.parse({
+      daemon: { relay: { endpoint, publicEndpoint: endpoint } },
+    });
+    expect(parsed.daemon?.relay).toMatchObject({ endpoint, publicEndpoint: endpoint });
+  });
+
+  test("explains what is wrong with a saved relay address", () => {
+    const parsed = PersistedConfigSchema.safeParse({
+      daemon: { relay: { endpoint: "relay.example.com:0", publicEndpoint: "wss://host/path" } },
+    });
+    expect(parsed.error?.issues.map((issue) => [issue.path.join("."), issue.message])).toEqual([
+      ["daemon.relay.endpoint", "Port must be between 1 and 65535"],
+      ["daemon.relay.publicEndpoint", "Remove the path — use host:port or wss://host"],
+    ]);
+  });
+
   test("accepts optional relay TLS setting", () => {
     const parsed = PersistedConfigSchema.parse({
       daemon: {

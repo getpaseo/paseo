@@ -1,18 +1,18 @@
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
 import { memo, useCallback, useMemo, type ReactElement, type RefObject } from "react";
-import { Keyboard, Pressable, Text, View } from "react-native";
+import { Keyboard, Pressable, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet } from "react-native-unistyles";
+import { TabCountIcon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import {
-  useIconButtonChromeGlyphSize,
   useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
+  webExpandedProps,
 } from "@/components/ui/icon-button-chrome";
-import { iconLineWidth, useIconStrokeWidth } from "@/components/ui/icon-stroke";
 import {
   WorkspaceTabPresentationResolver,
   WorkspaceTabOptionRow,
@@ -152,29 +152,27 @@ interface MobileWorkspaceTabSwitcherProps {
   /** Controlled open state owned by the header so the trigger and More menu share it. */
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onDismissed?: () => void;
   /** Anchor ref attached to the externally mounted `MobileWorkspaceTabSwitcherTrigger`. */
   anchorRef: RefObject<View | null>;
 }
 
 export const MobileWorkspaceTabSwitcherTrigger = memo(function MobileWorkspaceTabSwitcherTrigger({
   tabCount,
+  open = false,
   onOpen,
   anchorRef,
 }: {
   tabCount: number;
+  open?: boolean;
   onOpen: () => void;
   anchorRef?: RefObject<View | null>;
 }) {
   const { t } = useTranslation();
-  const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  const triggerStyle = useIconButtonChromeStyle({ size: "large", active: open });
   const chromeHitSlop = useIconButtonChromeHitSlop("large");
-  const glyphSize = useIconButtonChromeGlyphSize("large");
-  // The badge stands in for a header glyph, so it outlines at the line those glyphs draw.
-  const iconStrokeWidth = useIconStrokeWidth();
-  const badgeStyle = useMemo(
-    () => [styles.tabCountBadge, { borderWidth: iconLineWidth(glyphSize, iconStrokeWidth) }],
-    [glyphSize, iconStrokeWidth],
-  );
+  const accessibilityState = useMemo(() => ({ expanded: open }), [open]);
+  const ariaExpandedProps = useMemo(() => webExpandedProps(open), [open]);
   const handlePress = useCallback(() => {
     Keyboard.dismiss();
     onOpen();
@@ -183,16 +181,16 @@ export const MobileWorkspaceTabSwitcherTrigger = memo(function MobileWorkspaceTa
   return (
     <Pressable
       ref={anchorRef}
+      {...ariaExpandedProps}
       testID="workspace-tab-switcher-trigger"
       accessibilityRole="button"
       accessibilityLabel={t("workspace.tabs.switcher.trigger", { count: tabCount })}
+      accessibilityState={accessibilityState}
       hitSlop={chromeHitSlop ?? TAB_SWITCHER_TRIGGER_HIT_SLOP}
       style={triggerStyle}
       onPress={handlePress}
     >
-      <View style={badgeStyle}>
-        <Text style={styles.tabCountText}>{tabCount}</Text>
-      </View>
+      <TabCountIcon count={tabCount} />
     </Pressable>
   );
 });
@@ -382,6 +380,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   onCloseOtherTabs,
   open,
   onOpenChange,
+  onDismissed,
   anchorRef,
 }: MobileWorkspaceTabSwitcherProps) {
   const { t } = useTranslation();
@@ -529,6 +528,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
       searchPlaceholder={t("workspace.tabs.switcher.searchPlaceholder")}
       open={open}
       onOpenChange={onOpenChange}
+      onDismissed={onDismissed}
       anchorRef={anchorRef}
       renderOption={renderTabOption}
       footer={footer}
@@ -545,27 +545,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   tabSwitcherFooterButton: {
     flex: 1,
-  },
-  // Sized like the header glyphs beside it; its outline width comes from their stroke.
-  tabCountBadge: {
-    minWidth: 16,
-    minHeight: 16,
-    paddingHorizontal: 2,
-    paddingVertical: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.sm,
-    borderColor: theme.colors.foregroundMuted,
-  },
-  // Android pads text above the ascender by default, which pushes the digit below center.
-  tabCountText: {
-    fontSize: 10,
-    lineHeight: 12,
-    includeFontPadding: false,
-    textAlign: "center",
-    textAlignVertical: "center",
-    fontWeight: theme.fontWeight.medium,
-    color: theme.colors.foregroundMuted,
-    fontVariant: ["tabular-nums"],
   },
 }));
