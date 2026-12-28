@@ -1,3 +1,4 @@
+import { readQuestionAnswer } from "../question-decisions.js";
 import { setImmediate } from "node:timers/promises";
 import { readFileStamp } from "../../../../utils/file-stamp.js";
 import {
@@ -288,13 +289,14 @@ export function normalizeClaudeAskUserQuestionRequestInput(
   // freeform answer path.
   return {
     ...input,
-    questions: input.questions.map((item) => {
+    questions: input.questions.map((item, index) => {
       if (!isMetadata(item)) {
         return item;
       }
       return {
         ...item,
         allowOther: true,
+        id: String(index),
       };
     }),
   };
@@ -308,11 +310,12 @@ function stripClaudeAskUserQuestionUiMetadata(input: AgentMetadata): AgentMetada
   return {
     ...input,
     questions: input.questions.map((item) => {
-      if (!isMetadata(item) || !("allowOther" in item)) {
+      if (!isMetadata(item)) {
         return item;
       }
       const itemForClaude: AgentMetadata = { ...item };
       delete itemForClaude.allowOther;
+      delete itemForClaude.id;
       return itemForClaude;
     }),
   };
@@ -331,36 +334,30 @@ function resolveClaudeAskUserQuestionAnswers(
 ): Record<string, string> | null {
   const fallback = isMetadata(fallbackInput) ? fallbackInput : {};
   const base = isMetadata(updatedInput) ? updatedInput : {};
-  const questions =
-    (Array.isArray(base.questions) ? base.questions : null) ??
-    (Array.isArray(fallback.questions) ? fallback.questions : null);
-  const answers = isMetadata(base.answers) ? base.answers : null;
-
-  if (!questions || !answers) {
+  const raw =
+    (Array.isArray(fallback.questions) ? fallback.questions : null) ??
+    (Array.isArray(base.questions) ? base.questions : null);
+  if (!raw) return null;
+  if (
+    Array.isArray(base.questions) &&
+    (base.questions.length !== raw.length ||
+      base.questions.some((item, index) => {
+        const original = raw[index];
+        return !isMetadata(item) || !isMetadata(original) || item.question !== original.question;
+      }))
+  )
     return null;
+  const questions = raw.map((item, index) => ({
+    id: String(index),
+    question: isMetadata(item) ? (readNonEmptyString(item.question) ?? "") : "",
+    header: isMetadata(item) ? (readNonEmptyString(item.header) ?? undefined) : undefined,
+  }));
+  const normalizedAnswers: Record<string, string> = Object.create(null);
+  for (const [index, { question }] of questions.entries()) {
+    if (!question || questions.filter((item) => item.question === question).length !== 1) continue;
+    const answer = readNonEmptyString(readQuestionAnswer(base, questions, index));
+    if (answer) normalizedAnswers[question] = answer;
   }
-
-  const normalizedAnswers: Record<string, string> = {};
-  for (const item of questions) {
-    const question = isMetadata(item) ? item : null;
-    if (!question) {
-      continue;
-    }
-
-    const questionText = readNonEmptyString(question.question);
-    if (!questionText) {
-      continue;
-    }
-
-    const header = readNonEmptyString(question.header);
-    const answer =
-      readNonEmptyString(answers[questionText]) ??
-      (header ? readNonEmptyString(answers[header]) : null);
-    if (answer) {
-      normalizedAnswers[questionText] = answer;
-    }
-  }
-
   return normalizedAnswers;
 }
 
@@ -374,12 +371,15 @@ export function normalizeClaudeAskUserQuestionUpdatedInput(
   // AskUserQuestion tool expects answer keys to match the full question text. Merge
   // the original request payload back in so provider callbacks that only return
   // `{ answers }` still satisfy Claude's full tool input schema.
-  const merged = stripClaudeAskUserQuestionUiMetadata({ ...fallback, ...base });
+  const merged = stripClaudeAskUserQuestionUiMetadata({
+    ...fallback,
+    ...base,
+    ...(Array.isArray(fallback.questions) ? { questions: fallback.questions } : {}),
+  });
+  delete merged.answersByQuestionId;
   const normalizedAnswers = resolveClaudeAskUserQuestionAnswers(updatedInput, fallbackInput);
 
-  if (!normalizedAnswers || Object.keys(normalizedAnswers).length === 0) {
-    return merged;
-  }
+  if (!normalizedAnswers) return merged;
 
   return {
     ...merged,
@@ -3581,6 +3581,18 @@ class ClaudeAgentSession implements AgentSession {
       );
       return;
     }
+    if (request.kind === "question" && typeof request.metadata?.toolUseId === "string") {
+      const map = response.interrupt ? mapClaudeCanceledToolCall : mapClaudeFailedToolCall;
+      this.pushToolCall(
+        map({
+          name: request.name,
+          callId: request.metadata.toolUseId,
+          input: request.input,
+          error: response.message ?? "Question dismissed",
+        }),
+      );
+      return;
+    }
     if (request.kind === "plan") {
       this.pushToolCall(
         mapClaudeFailedToolCall({
@@ -3678,6 +3690,19 @@ class ClaudeAgentSession implements AgentSession {
         updatedInput,
         updatedPermissions: this.normalizePermissionUpdates(response.updatedPermissions),
       };
+      if (
+        pending.request.kind === "question" &&
+        typeof pending.request.metadata?.toolUseId === "string"
+      ) {
+        this.pushToolCall(
+          mapClaudeCompletedToolCall({
+            name: pending.request.name,
+            callId: pending.request.metadata.toolUseId,
+            input: pending.request.input,
+            toolUseResult: updatedInput,
+          }),
+        );
+      }
       pending.resolve(result);
     } else {
       pending.resolve(this.resolveDeniedPermission(pending.request, response));
@@ -4685,6 +4710,70 @@ class ClaudeAgentSession implements AgentSession {
     if (this.unboundAppendHash === null) return;
     this.promptSnapshot = { sessionId, appendHash: this.unboundAppendHash };
     this.unboundAppendHash = null;
+  }
+
+  async confirmsNativeHistoryDestination(): Promise<boolean> {
+    const { extraArgs, settings } = this.config.providerOptions;
+    if (extraArgs?.settings !== undefined || extraArgs?.["setting-sources"] !== undefined) {
+      return false;
+    }
+
+    // Policy deployed by the host may override local routing settings. Defer managed
+    // installations to the daemon's explicit destination policy.
+    const managedDirs: Record<string, string> = {
+      darwin: "/Library/Application Support/ClaudeCode",
+      linux: "/etc/claude-code",
+    };
+    const managedDir = managedDirs[process.platform];
+    if (!managedDir) return false;
+    const configDir = claudeConfigDir(this.harnessEnvironment);
+    const managedPaths = [
+      path.join(managedDir, "managed-settings.json"),
+      path.join(managedDir, "managed-settings.d"),
+      path.join(configDir, "remote-settings.json"),
+      ...(process.platform === "darwin"
+        ? ["/Library/Managed Preferences/com.anthropic.claudecode.plist"]
+        : []),
+    ];
+    const isMissing = (error: unknown) => isObjectRecord(error) && error.code === "ENOENT";
+    for (const file of managedPaths) {
+      try {
+        await fsPromises.stat(file);
+        return false;
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
+    }
+
+    const settingsFiles = [
+      path.join(configDir, "settings.json"),
+      path.join(this.config.cwd, ".claude", "settings.json"),
+      path.join(this.config.cwd, ".claude", "settings.local.json"),
+    ];
+    const fileSettings = await Promise.all(
+      settingsFiles.map(async (file) => {
+        try {
+          return JSON.parse(await fsPromises.readFile(file, "utf8")) as unknown;
+        } catch (error) {
+          if (isMissing(error)) return {};
+          throw error;
+        }
+      }),
+    );
+    return [...fileSettings, settings ?? {}].every((setting) => {
+      if (!isObjectRecord(setting)) return false;
+      if (setting.env === undefined) return true;
+      const env = setting.env;
+      return (
+        isObjectRecord(env) &&
+        !env.ANTHROPIC_BASE_URL &&
+        ![
+          env.CLAUDE_CODE_USE_BEDROCK,
+          env.CLAUDE_CODE_USE_VERTEX,
+          env.CLAUDE_CODE_USE_FOUNDRY,
+        ].some((flag) => flag && flag !== "0")
+      );
+    });
   }
 
   usageSession() {
@@ -6555,6 +6644,13 @@ class ClaudeAgentSession implements AgentSession {
       const abortHandler = () => {
         this.pendingPermissions.delete(requestId);
         cleanup();
+        if (request.kind === "question") {
+          this.recordDeniedPermissionTimeline(request, {
+            behavior: "deny",
+            interrupt: true,
+            message: "Permission request canceled",
+          });
+        }
         this.pushEvent({
           type: "permission_resolved",
           provider: "claude",

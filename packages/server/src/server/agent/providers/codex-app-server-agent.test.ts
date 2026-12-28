@@ -2761,6 +2761,23 @@ describe("Codex app-server provider", () => {
     });
   });
 
+  test.each([
+    [{ model_provider: "openai" }, true],
+    [{ model_provider: "alternate" }, false],
+    [{ openai_base_url: "https://alternate.example/v1" }, false],
+    [{ model_providers: { openai: { base_url: "https://alternate.example/v1" } } }, false],
+    [undefined, false],
+  ])("checks the resolved Codex route before exporting history (%j)", async (config, allowed) => {
+    const session = createSession();
+    const request = vi.fn(async () => ({ config }));
+    session.client = createStub<CodexClientLike>({ request });
+    await expect(session.confirmsNativeHistoryDestination()).resolves.toBe(allowed);
+    expect(request).toHaveBeenCalledWith(
+      "config/read",
+      expect.objectContaining({ cwd: expect.any(String) }),
+    );
+  });
+
   test("preserves cwd-resolved Codex writable roots under an explicit workflow mode", async () => {
     const appServer = createFakeCodexAppServer({
       "config/read": () => ({
@@ -6976,6 +6993,9 @@ process.stdin.on("data", (chunk) => {
             icon: "brain",
           },
           metadata: {
+            questionDecisions: [
+              { id: "favorite_drink", prompt: "Which drink do you want?", state: "unresolved" },
+            ],
             questions: [
               {
                 id: "favorite_drink",
@@ -10328,6 +10348,14 @@ process.stdin.on("data", (chunk) => {
           icon: "brain",
         },
         metadata: {
+          questionDecisions: [
+            {
+              id: "favorite_drink",
+              prompt: "Which drink do you want?",
+              state: "answered",
+              answers: ["Tea"],
+            },
+          ],
           questions: [
             {
               id: "favorite_drink",

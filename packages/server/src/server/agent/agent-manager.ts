@@ -129,6 +129,7 @@ import {
 } from "./agent-storage.js";
 import {
   buildProviderSwitchHandoff,
+  isNativeHandoffDestination,
   HANDOFF_TAIL_LIMIT,
   prependHandoffAttachment,
   promptHasChatHistoryAttachment,
@@ -833,6 +834,12 @@ export interface AgentManagerOptions {
   defaultSystemPromptEnabled?: boolean;
   /** The host's built-in tool switches, read at each launch. */
   resolvePaseoToolsConfig?: () => ResolvedDaemonToolsConfig;
+  /** Optional host export policy over the actual target session and bounded attachment. */
+  allowProviderSwitchHistory?: (input: {
+    target: AgentSession;
+    config: AgentSessionConfig;
+    text: string;
+  }) => boolean;
   agentStreamCoalesceWindowMs?: number;
   rescueTimeouts?: AgentManagerRescueTimeouts;
   beforeSteerUnavailableFallback?: (input: {
@@ -1611,6 +1618,7 @@ export class AgentManager {
     RetiredInternalAgent & { expiresAt: number }
   >();
   private readonly sessionStoreProviders = new Map<AgentProvider, readonly AgentProvider[]>();
+  private readonly allowProviderSwitchHistory: AgentManagerOptions["allowProviderSwitchHistory"];
   private readonly clients = new Map<AgentProvider, AgentClient>();
   private readonly providerAvailabilityCache = new Map<
     AgentProvider,
@@ -1719,6 +1727,7 @@ export class AgentManager {
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
+    this.allowProviderSwitchHistory = options.allowProviderSwitchHistory;
     this.pluginLifecycle = options.pluginLifecycle;
     this.pluginSessions = options.pluginSessions;
     this.timeline = options.timeline ?? new AgentTimeline();
@@ -3747,11 +3756,28 @@ export class AgentManager {
     }
   }
 
+  private async providerSwitchExportPolicy(target: AgentSession, config: AgentSessionConfig) {
+    const allowContent = this.allowProviderSwitchHistory;
+    if (allowContent)
+      return { allowContent: (text: string) => allowContent({ target, config, text }) };
+    const native = isNativeHandoffDestination(config.provider, target.usageSession?.());
+    try {
+      return {
+        allowHistory: native && (await target.confirmsNativeHistoryDestination?.()) === true,
+      };
+    } catch {
+      // A route that cannot be verified must not receive the previous conversation.
+      return { allowHistory: false };
+    }
+  }
+
   private async buildPreSwitchHandoff(
     scope: TimelineScope,
     head: TimelineHead,
     fallbackFromProvider: AgentProvider,
-    toProvider: AgentProvider,
+    target: AgentSession,
+    config: AgentSessionConfig,
+    previousSessions: AgentPersistenceHandle[] | undefined,
     agentTitle: string | null,
     cwd: string,
   ) {
@@ -3768,15 +3794,21 @@ export class AgentManager {
     const markerRow = markerPage.rows.find(
       (row) => row.seqStart === head.activeSegmentStartSeq && row.item.type === "provider_switch",
     );
-    const fromProvider =
-      markerRow?.item.type === "provider_switch"
-        ? markerRow.item.fromProvider
-        : fallbackFromProvider;
+    const marker = markerRow?.item.type === "provider_switch" ? markerRow.item : undefined;
+    const fromProvider = marker?.fromProvider ?? fallbackFromProvider;
+    const sourceSession = marker?.fromSessionId
+      ? previousSessions?.find(
+          (session) =>
+            session.provider === fromProvider && session.sessionId === marker.fromSessionId,
+        )
+      : undefined;
     return buildProviderSwitchHandoff({
+      sourceAsyncQuestions: sourceSession?.metadata?.asyncQuestions,
       rows: beforePage.rows,
       hasOlder: beforePage.hasOlder,
       fromProvider,
-      toProvider,
+      toProvider: config.provider,
+      ...(await this.providerSwitchExportPolicy(target, config)),
       agentTitle,
       cwd,
     });
@@ -3785,10 +3817,17 @@ export class AgentManager {
   private async buildActiveSwitchHandoff(
     scope: TimelineScope,
     existingLive: ActiveManagedAgent | null,
-    source: { fromProvider: AgentProvider; persistedTitle: string | null; cwd: string },
-    toProvider: AgentProvider,
+    source: {
+      fromProvider: AgentProvider;
+      fromPersistence: AgentPersistenceHandle | null;
+      persistedTitle: string | null;
+      cwd: string;
+    },
+    target: AgentSession,
+    config: AgentSessionConfig,
   ) {
     if (existingLive) {
+      await this.drainSessionEvents(existingLive.id);
       await this.settleOpenRewind(existingLive, { judge: false });
     }
     const tail = await this.timeline.fetch(scope, {
@@ -3796,10 +3835,13 @@ export class AgentManager {
       limit: HANDOFF_TAIL_LIMIT,
     });
     return buildProviderSwitchHandoff({
+      sourceAsyncQuestions: (existingLive?.session.describePersistence() ?? source.fromPersistence)
+        ?.metadata?.asyncQuestions,
       rows: tail.rows,
       hasOlder: tail.hasOlder,
       fromProvider: source.fromProvider,
-      toProvider,
+      toProvider: config.provider,
+      ...(await this.providerSwitchExportPolicy(target, config)),
       agentTitle: source.persistedTitle,
       cwd: source.cwd,
     });
@@ -3882,7 +3924,8 @@ export class AgentManager {
         scope,
         existingLive,
         source,
-        input.toProvider,
+        targetSession,
+        storedConfig,
       );
 
       intent = await this.timeline.beginProviderSwitch(scope, {
@@ -5964,7 +6007,9 @@ export class AgentManager {
       scope,
       head,
       agent.provider,
-      agent.provider,
+      agent.session,
+      agent.config,
+      stored?.previousSessions,
       stored?.title ?? agent.config.title ?? null,
       agent.cwd,
     );
@@ -9398,6 +9443,9 @@ export class AgentManager {
       if (result?.followUpPrompt) {
         void startAgentRun(this, agent.id, result.followUpPrompt, this.logger, {
           replaceRunning: true,
+          ...(result.followUpClientMessageId
+            ? { runOptions: { clientMessageId: result.followUpClientMessageId } }
+            : {}),
         }).catch((error) => this.logger.warn({ ...details, err: error }, "Follow-up failed"));
       }
       return true;

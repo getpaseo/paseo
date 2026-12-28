@@ -243,6 +243,20 @@ describe("QuestionFormCard explicit navigation", () => {
     });
   });
 
+  it("submits different answers by ID when the header and prompt repeat", () => {
+    const card = mountCard({ ...singleSelectQuestion, id: "first" }, [
+      { ...singleSelectQuestion, id: "second" },
+    ]);
+    card.check("Claude Code");
+    act(() => card.view.getByRole("button", { name: "Next" }).click());
+    card.check("Codex");
+    card.submit();
+    expect(card.onRespond.mock.calls[0]?.[0]).toMatchObject({
+      behavior: "allow",
+      updatedInput: { answersByQuestionId: { first: "Claude Code", second: "Codex" } },
+    });
+  });
+
   it("opens the next question at the top after scrolling down the previous one", () => {
     const tall = (question: string) => ({
       question,

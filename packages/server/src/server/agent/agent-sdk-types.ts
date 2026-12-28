@@ -529,6 +529,7 @@ export function resolveResumeSessionConfig(input: {
  */
 export interface AgentPermissionResult {
   followUpPrompt?: AgentPromptInput;
+  followUpClientMessageId?: string;
 }
 
 export interface AgentUsageSession {
@@ -577,6 +578,8 @@ export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
   usageSession?(): AgentUsageSession | null;
+  /** Inspect provider-owned routing without submitting conversation data. */
+  confirmsNativeHistoryDestination?(): boolean | Promise<boolean>;
   readonly provider: AgentProvider;
   readonly id: string | null;
   readonly capabilities: AgentCapabilityFlags;

@@ -98,6 +98,24 @@ describe("respondToAgentPermission", () => {
     expect(agentManager.replacementRuns).toEqual([]);
   });
 
+  test("preserves the provider's reply message ID for a question follow-up", async () => {
+    const agentManager = new FakePermissionAgentManager();
+    agentManager.permissionResult = {
+      followUpPrompt: "Decision reply",
+      followUpClientMessageId: "reply-id",
+    };
+    await respondToAgentPermission({
+      agentManager,
+      agentId: "agent-1",
+      requestId: "question-1",
+      response: { behavior: "allow" },
+      logger,
+    });
+    expect(agentManager.streamRuns).toEqual([
+      { agentId: "agent-1", prompt: "Decision reply", options: { clientMessageId: "reply-id" } },
+    ]);
+  });
+
   test("does not start a run when the permission response has no follow-up prompt", async () => {
     const agentManager = new FakePermissionAgentManager();
 

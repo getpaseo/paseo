@@ -122,6 +122,16 @@ class E2EFakeSession implements AgentSession {
     this.setModelCalls.push(modelId);
     return modelId ? { model: modelId } : undefined;
   }
+  confirmsNativeHistoryDestination() {
+    return true;
+  }
+  usageSession() {
+    return {
+      provider: this.provider,
+      env: {},
+      launch: { command: this.provider, args: [], env: {} },
+    };
+  }
   async getRuntimeInfo() {
     return { provider: this.provider, sessionId: this.persistence?.sessionId ?? null };
   }

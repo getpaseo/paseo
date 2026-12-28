@@ -1,3 +1,4 @@
+import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -212,6 +213,7 @@ describe("OpenCode v2 question tool", () => {
         id: "question",
         sessionID: "session",
         title: "Questions",
+        metadata: { kind: "question", tool: { id: "question-tool", messageID: "message" } },
         fields: [
           {
             key: "q0",
@@ -236,11 +238,14 @@ describe("OpenCode v2 question tool", () => {
       runtime: harness.runtime,
     });
     const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
     try {
       const [request] = session.getPendingPermissions();
       expect(request.input).toEqual({
         questions: [
           {
+            id: "q0",
             header: "Next task",
             question: "What would you like me to work on next?",
             options: [
@@ -263,6 +268,24 @@ describe("OpenCode v2 question tool", () => {
           answer: { q0: "Write the release notes" },
         },
       ]);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({
+            callId: "question-tool",
+            metadata: {
+              questionDecisions: [
+                {
+                  id: "0",
+                  prompt: "What would you like me to work on next?",
+                  state: "answered",
+                  answers: ["Write the release notes"],
+                },
+              ],
+            },
+          }),
+        }),
+      );
     } finally {
       await session.close();
     }

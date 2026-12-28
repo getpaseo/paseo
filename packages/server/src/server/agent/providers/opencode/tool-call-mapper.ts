@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { McpToolIdentity, ToolCallTimelineItem } from "../../agent-sdk-types.js";
+import { questionDecision, questionStateForToolStatus } from "../question-decisions.js";
 import { normalizeToolCallStatus } from "../tool-call-mapper-utils.js";
 import { deriveOpencodeToolDetail } from "./tool-call-detail-parser.js";
 import { openCodeMcpToolName } from "./v2/session-mcp.js";
@@ -45,6 +46,38 @@ export function readOpenCodeMcpTool(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+const questionInputSchema = z.object({
+  questions: z.array(
+    z.object({
+      question: z.string().min(1),
+      isSecret: z.boolean().optional(),
+    }),
+  ),
+});
+const questionAnswersSchema = z.array(z.array(z.string()));
+
+function openCodeQuestionMetadata(
+  raw: z.infer<typeof OpencodeRawToolCallSchema>,
+  status: ToolCallTimelineItem["status"],
+  rawStatus: string | undefined,
+) {
+  const questions = questionInputSchema.safeParse(raw.input).data?.questions;
+  if (!questions) return raw.metadata;
+  const answers =
+    status === "completed"
+      ? questionAnswersSchema.safeParse(raw.metadata?.answers).data
+      : undefined;
+  const state = questionStateForToolStatus(
+    rawStatus === "aborted" || rawStatus === "cancelled" ? rawStatus : status,
+  );
+  return {
+    ...raw.metadata,
+    questionDecisions: questions.map(({ question, isSecret }, index) =>
+      questionDecision(String(index), question, answers?.[index], state, isSecret),
+    ),
+  };
+}
+
 export function mapOpencodeToolCall(params: OpencodeToolCallParams): ToolCallTimelineItem | null {
   const parsed = OpencodeRawToolCallSchema.safeParse(params);
   if (!parsed.success) {
@@ -63,6 +96,10 @@ export function mapOpencodeToolCall(params: OpencodeToolCallParams): ToolCallTim
   const rawStatus = typeof raw.status === "string" ? raw.status : undefined;
   const status = normalizeToolCallStatus(rawStatus, error, output);
   const detail = deriveOpencodeToolDetail(name, input, output, raw.metadata);
+  const metadata =
+    name === "question" && !params.mcp
+      ? openCodeQuestionMetadata(raw, status, rawStatus)
+      : raw.metadata;
 
   if (status === "failed") {
     return {
@@ -73,7 +110,7 @@ export function mapOpencodeToolCall(params: OpencodeToolCallParams): ToolCallTim
       status: "failed",
       detail,
       error: error ?? { message: "Tool call failed" },
-      ...(raw.metadata ? { metadata: raw.metadata } : {}),
+      ...(metadata ? { metadata } : {}),
     };
   }
   return {
@@ -84,6 +121,6 @@ export function mapOpencodeToolCall(params: OpencodeToolCallParams): ToolCallTim
     status,
     detail,
     error: null,
-    ...(raw.metadata ? { metadata: raw.metadata } : {}),
+    ...(metadata ? { metadata } : {}),
   };
 }

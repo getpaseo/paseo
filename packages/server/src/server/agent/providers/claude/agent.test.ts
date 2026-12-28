@@ -2787,6 +2787,7 @@ describe("normalizeClaudeAskUserQuestionUpdatedInput", () => {
           ],
           multiSelect: false,
           allowOther: true,
+          id: "0",
         },
       ],
     });
@@ -2821,6 +2822,28 @@ describe("normalizeClaudeAskUserQuestionUpdatedInput", () => {
     });
   });
 
+  test("prefers stable IDs and leaves ambiguous legacy headers unanswered", () => {
+    const request = normalizeClaudeAskUserQuestionRequestInput("AskUserQuestion", {
+      questions: [
+        { header: "Choice", question: "Format?", options: [] },
+        { header: "Choice", question: "Theme?", options: [] },
+      ],
+    });
+    const resolved = normalizeClaudeAskUserQuestionUpdatedInput(
+      { answersByQuestionId: { 0: "Markdown", 1: "Blue" }, answers: { Choice: "Blue" } },
+      request,
+    );
+    expect(resolved).toEqual({
+      questions: [
+        { header: "Choice", question: "Format?", options: [] },
+        { header: "Choice", question: "Theme?", options: [] },
+      ],
+      answers: { "Format?": "Markdown", "Theme?": "Blue" },
+    });
+    expect(
+      normalizeClaudeAskUserQuestionUpdatedInput({ answers: { Choice: "Blue" } }, request).answers,
+    ).toEqual({});
+  });
   test("uses fallback request questions when response only includes answers", () => {
     expect(
       normalizeClaudeAskUserQuestionUpdatedInput(

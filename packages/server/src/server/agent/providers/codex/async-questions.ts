@@ -5,9 +5,12 @@ import type {
   ToolCallTimelineItem,
 } from "../../agent-sdk-types.js";
 
+import { questionDecision, readQuestionAnswer } from "../question-decisions.js";
+
 const QuestionSchema = z.object({
   title: z.string().trim().min(1),
   options: z.array(z.string().min(1)).nullish(),
+  isSecret: z.boolean().optional(),
 });
 const ItemSchema = z.object({
   type: z.literal("agentMessage"),
@@ -17,12 +20,26 @@ const ItemSchema = z.object({
 });
 const RecordSchema = z.object({
   item: ItemSchema,
-  resolution: z.union([z.literal("dismissed"), z.array(z.string())]).optional(),
+  replyClientMessageId: z.string().optional(),
+  resolution: z
+    .union([z.literal("dismissed"), z.literal("cancelled"), z.array(z.string())])
+    .optional(),
 });
 type QuestionRecord = z.infer<typeof RecordSchema>;
 
 function requestId(itemId: string): string {
   return `permission-${itemId}`;
+}
+
+function questionFields(record: QuestionRecord) {
+  return record.item.questions.map((question, index) => ({
+    id: String(index),
+    header: `Question ${index + 1}`,
+    question: question.title,
+    options: (question.options ?? []).map((label) => ({ label })),
+    ...(question.isSecret ? { isSecret: true } : {}),
+    isOther: true,
+  }));
 }
 
 function toPermission(record: QuestionRecord): AgentPermissionRequest {
@@ -33,36 +50,51 @@ function toPermission(record: QuestionRecord): AgentPermissionRequest {
     kind: "question",
     title: "Question",
     input: {
-      questions: record.item.questions.map((question, index) => ({
-        id: String(index),
-        header: `Question ${index + 1}`,
-        question: question.title,
-        options: (question.options ?? []).map((label) => ({ label })),
-        isOther: true,
-      })),
+      questions: questionFields(record),
     },
   };
 }
 
 function toTimeline(record: QuestionRecord): ToolCallTimelineItem {
   const answers = Array.isArray(record.resolution) ? record.resolution : undefined;
+  let suffix = "";
+  if (record.resolution === "dismissed") suffix = "\n\nDismissed";
+  if (record.resolution === "cancelled") suffix = "\n\nCancelled";
   return {
     type: "tool_call",
     callId: record.item.id,
     name: "request_user_input_async",
     status: "completed",
     error: null,
+    metadata: {
+      ...(record.replyClientMessageId
+        ? { questionReplyClientMessageId: record.replyClientMessageId }
+        : {}),
+      questionDecisions: record.item.questions.map((question, index) =>
+        questionDecision(
+          String(index),
+          question.title,
+          answers && index in answers ? [answers[index]!] : undefined,
+          record.resolution === "cancelled" || record.resolution === "dismissed"
+            ? record.resolution
+            : "unresolved",
+          question.isSecret,
+        ),
+      ),
+    },
     detail: {
       type: "plain_text",
       icon: "brain",
       text:
         record.item.questions
           .map((question, index) =>
-            [question.title, answers ? answers[index] : (question.options ?? []).join(", ")]
-              .filter(Boolean)
-              .join("\n"),
+            question.isSecret
+              ? "[Secret question]"
+              : [question.title, answers ? answers[index] : (question.options ?? []).join(", ")]
+                  .filter(Boolean)
+                  .join("\n"),
           )
-          .join("\n\n") + (record.resolution === "dismissed" ? "\n\nDismissed" : ""),
+          .join("\n\n") + suffix,
     },
   };
 }
@@ -105,16 +137,18 @@ export class CodexAsyncQuestions {
   prepareResponse(
     id: string,
     response: AgentPermissionResponse,
-  ): { prompt?: string; complete: () => ToolCallTimelineItem } {
+  ): { prompt?: string; complete: (clientMessageId?: string) => ToolCallTimelineItem } {
     const record = this.records.get(id);
     if (!record || record.resolution !== undefined)
       throw new Error("Question is no longer pending");
-    let resolution: QuestionRecord["resolution"] = "dismissed";
+    let resolution: QuestionRecord["resolution"] =
+      response.behavior === "deny" && response.interrupt ? "cancelled" : "dismissed";
     let prompt: string | undefined;
     if (response.behavior === "allow") {
-      const answers = z.record(z.string(), z.string()).parse(response.updatedInput?.answers);
+      const fields = questionFields(record);
       resolution = record.item.questions.map((_, index) => {
-        const answer = (answers[String(index)] ?? answers[`Question ${index + 1}`])?.trim();
+        const raw = readQuestionAnswer(response.updatedInput, fields, index);
+        const answer = typeof raw === "string" ? raw.trim() : "";
         if (!answer) throw new Error(`Answer Question ${index + 1} before submitting`);
         return answer;
       });
@@ -127,7 +161,8 @@ export class CodexAsyncQuestions {
     }
     return {
       prompt,
-      complete: () => {
+      complete: (clientMessageId) => {
+        if (clientMessageId !== undefined) record.replyClientMessageId = clientMessageId;
         record.resolution = resolution;
         return toTimeline(record);
       },
@@ -150,6 +185,15 @@ export class CodexAsyncQuestions {
   }
 
   serialize(): unknown {
-    return Array.from(this.records.values());
+    return Array.from(this.records.values(), (record) => {
+      const { resolution, item } = record;
+      if (!Array.isArray(resolution)) return record;
+      return {
+        ...record,
+        resolution: resolution.map((value, index) =>
+          item.questions[index]?.isSecret ? "" : value,
+        ),
+      };
+    });
   }
 }

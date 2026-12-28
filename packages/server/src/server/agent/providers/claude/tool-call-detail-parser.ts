@@ -215,8 +215,11 @@ const ClaudeToolDetailPass2Schema = z.discriminatedUnion("name", [
   ClaudeSpeakToolDetailSchema,
 ]);
 
-const ClaudeQuestionResultSchema = z.object({
-  questions: z.array(z.object({ question: z.string().min(1) })),
+export const ClaudeQuestionsSchema = z.object({
+  questions: z.array(z.object({ question: z.string().min(1), isSecret: z.boolean().optional() })),
+});
+
+export const ClaudeQuestionResultSchema = ClaudeQuestionsSchema.extend({
   answers: z.record(z.string(), z.string()),
 });
 
@@ -225,7 +228,8 @@ function deriveClaudeQuestionDetail(result: unknown): ToolCallDetail | undefined
   if (!parsed.success) return undefined;
 
   const { questions, answers } = parsed.data;
-  const answered = questions.flatMap(({ question }) => {
+  const answered = questions.flatMap(({ question, isSecret }) => {
+    if (isSecret) return [];
     const answer = answers[question];
     return typeof answer === "string" && answer.trim() ? [{ question, answer }] : [];
   });

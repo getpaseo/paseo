@@ -262,6 +262,7 @@ test("manager snapshots capture pending and answered question state before the t
           delivery: "async",
           questions: questionItem.questions,
         },
+        replyClientMessageId: expect.any(String),
         resolution: ["Green"],
       },
     ]);
@@ -383,7 +384,7 @@ test("keeps a failed answer pending for retry", async () => {
   }
 });
 
-test("Stop dismisses async questions before cancellation and keeps them dismissed after resume", async () => {
+test("Stop persists canceled async questions across resume", async () => {
   const first = await setup();
   let metadata: Record<string, unknown> | undefined;
   try {
@@ -400,13 +401,13 @@ test("Stop dismisses async questions before cancellation and keeps them dismisse
     await interrupted;
     expect(first.session.getPendingPermissions()).toEqual([]);
     expect(metadata?.asyncQuestions).toEqual([
-      expect.objectContaining({ resolution: "dismissed" }),
+      expect.objectContaining({ resolution: "cancelled" }),
     ]);
     expect(first.events).toContainEqual(
       expect.objectContaining({
         type: "permission_resolved",
         requestId: "permission-async-question-1",
-        resolution: { behavior: "deny", message: "Interrupted" },
+        resolution: { behavior: "deny", message: "Interrupted", interrupt: true },
       }),
     );
   } finally {
@@ -430,6 +431,7 @@ test("late answers use the existing follow-up prompt and dismissal does not inte
     await finish();
     expect(session.getPendingPermissions()).toHaveLength(1);
     expect(await session.respondToPermission(permission.id, answer)).toEqual({
+      followUpClientMessageId: expect.any(String),
       followUpPrompt: "Answers to your questions:\n\nWhich color?\nGreen",
     });
     expect(appServer.requests().some((request) => request.method === "turn/interrupt")).toBe(false);

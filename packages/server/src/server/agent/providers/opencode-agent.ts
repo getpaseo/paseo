@@ -1,3 +1,5 @@
+import { readQuestionAnswer } from "./question-decisions.js";
+import { splitMultiSelectAnswer } from "./question-card-answer.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
@@ -3288,7 +3290,7 @@ function appendOpenCodeQuestionAsked(
   if (event.properties.sessionID !== state.sessionId) {
     return;
   }
-  const questions = event.properties.questions.flatMap((q) => {
+  const questions = event.properties.questions.flatMap((q, index) => {
     if (!q.question || !q.header) {
       return [];
     }
@@ -3299,6 +3301,7 @@ function appendOpenCodeQuestionAsked(
       })) ?? [];
     return [
       {
+        id: String(index),
         question: q.question,
         header: q.header,
         options,
@@ -3982,6 +3985,8 @@ class OpenCodeAgentSession implements AgentSession {
   private clearOwnPendingPermissionsOnStop(): void {
     for (const requestId of Array.from(this.pendingPermissions.keys())) {
       if (this.pendingPermissionOwners.get(requestId) !== this.sessionId) continue;
+      const pending = this.pendingPermissions.get(requestId);
+      if (pending?.kind === "question") this.recordQuestionResponse(pending, "canceled");
       const resolved = this.resolvePendingPermission(requestId, {
         behavior: "deny",
         message: "Interrupted",
@@ -5296,19 +5301,32 @@ class OpenCodeAgentSession implements AgentSession {
             requestID: requestId,
             directory,
           });
+          this.recordQuestionResponse(pending, response.interrupt ? "canceled" : "failed");
         } else {
-          const answersRecord = readOpenCodeRecord(response.updatedInput?.answers);
-          const questions = Array.isArray(pending.input?.questions) ? pending.input.questions : [];
-          const answers = questions.map((item) => {
-            const header = readNonEmptyString(readOpenCodeRecord(item)?.header);
-            const rawAnswer = header ? readNonEmptyString(answersRecord?.[header]) : null;
-            if (!rawAnswer) {
-              return [];
-            }
-            return rawAnswer
-              .split(",")
-              .map((entry) => entry.trim())
-              .filter((entry) => entry.length > 0);
+          const raw = Array.isArray(pending.input?.questions) ? pending.input.questions : [];
+          const questions = raw.map((item, index) => {
+            const record = readOpenCodeRecord(item);
+            return {
+              id: readNonEmptyString(record?.id) ?? String(index),
+              question: readNonEmptyString(record?.question) ?? "",
+              header: readNonEmptyString(record?.header) ?? undefined,
+              options: Array.isArray(record?.options) ? record.options : [],
+              multiSelect: record?.multiSelect === true,
+            };
+          });
+          const answers = questions.map((question, index) => {
+            const value = readQuestionAnswer(response.updatedInput, questions, index);
+            if (typeof value !== "string" || !value.trim()) return [];
+            if (!question.multiSelect) return [value.trim()];
+            const { selected, custom } = splitMultiSelectAnswer(
+              value.trim(),
+              question.options.flatMap((option) => {
+                const label = readNonEmptyString(readOpenCodeRecord(option)?.label);
+                return label ? [label] : [];
+              }),
+            );
+            if (custom) selected.push(custom);
+            return selected;
           });
 
           await this.client.question.reply({
@@ -5316,6 +5334,7 @@ class OpenCodeAgentSession implements AgentSession {
             directory,
             answers,
           });
+          this.recordQuestionResponse(pending, "completed", answers);
         }
       } else {
         const reply = resolveOpenCodePermissionReply(response);
@@ -5334,6 +5353,23 @@ class OpenCodeAgentSession implements AgentSession {
     if (resolved) {
       this.notifySubscribers(resolved);
     }
+  }
+
+  private recordQuestionResponse(
+    request: AgentPermissionRequest,
+    status: "completed" | "canceled" | "failed",
+    answers?: string[][],
+  ): void {
+    const callId = readNonEmptyString(request.metadata?.callID);
+    if (!callId || this.pendingPermissionOwners.get(request.id) !== this.sessionId) return;
+    const item = mapOpencodeToolCall({
+      toolName: "question",
+      callId,
+      status,
+      input: request.input,
+      ...(answers ? { metadata: { answers } } : {}),
+    });
+    if (item) this.notifySubscribers({ type: "timeline", provider: "opencode", item });
   }
 
   describePersistence(): AgentPersistenceHandle | null {

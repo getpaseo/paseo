@@ -186,6 +186,22 @@ describe("question form card core", () => {
       { label: "Single page", description: undefined, preview: undefined },
     ]);
   });
+  test("uses stable answer identities even when prompt and header both repeat", () => {
+    const shared = {
+      question: "Continue?",
+      header: "Choice",
+      options: [{ label: "Yes" }, { label: "No" }],
+    };
+    const questions = parseQuestionFormQuestions({
+      questions: [
+        { ...shared, id: "a" },
+        { ...shared, id: "b" },
+      ],
+    })!;
+    expect(
+      buildQuestionFormAnswers(questions, { 0: new Set([0]), 1: new Set([1]) }, {}, true),
+    ).toEqual({ a: "Yes", b: "No" });
+  });
   test("keeps each answer when questions share a header", () => {
     const questions = parseQuestionFormQuestions({
       questions: [

@@ -288,7 +288,7 @@ function QuestionNav({
     >
       {questions.map((question, qIndex) => (
         <QuestionNavButton
-          key={question.question}
+          key={question.id ?? qIndex}
           index={qIndex}
           total={questions.length}
           header={question.header}
@@ -449,6 +449,16 @@ export function QuestionFormCard({
       updatedInput: {
         ...permission.request.input,
         answers: buildQuestionFormAnswers(questions, selections, otherTexts),
+        ...(questions.every((question) => question.id !== undefined)
+          ? {
+              answersByQuestionId: buildQuestionFormAnswers(
+                questions,
+                selections,
+                otherTexts,
+                true,
+              ),
+            }
+          : {}),
       },
     });
   }, [
@@ -470,6 +480,16 @@ export function QuestionFormCard({
         updatedInput: {
           ...permission.request.input,
           answers: buildQuestionFormAnswers(questions, selections, otherTexts),
+          ...(questions.every((question) => question.id !== undefined)
+            ? {
+                answersByQuestionId: buildQuestionFormAnswers(
+                  questions,
+                  selections,
+                  otherTexts,
+                  true,
+                ),
+              }
+            : {}),
         },
       });
       return;

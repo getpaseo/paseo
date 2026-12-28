@@ -275,7 +275,7 @@ class FakeClient implements AgentClient {
   }
 }
 
-function createHarness() {
+function createHarness(allowProviderSwitchHistory = () => true) {
   const dir = mkdtempSync(join(tmpdir(), "paseo-switch-test-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const cwd = mkdtempSync(join(tmpdir(), "paseo-switch-cwd-"));
@@ -287,6 +287,7 @@ function createHarness() {
   const claude = new FakeClient("claude");
   const codex = new FakeClient("codex");
   const pi = new FakeClient("pi");
+  const opencode = new FakeClient("opencode");
   const definitions = buildProviderRegistry(logger);
   /** Every lifecycle hook that ran, in order. */
   const hooks: string[] = [];
@@ -294,13 +295,15 @@ function createHarness() {
   const openManager = () =>
     new AgentManager({
       logger,
+      allowProviderSwitchHistory,
       registry: storage,
       timeline,
-      clients: { claude, codex, pi },
+      clients: { claude, codex, pi, opencode },
       providerDefinitions: {
         claude: definitions.claude,
         codex: definitions.codex,
         pi: definitions.pi,
+        opencode: definitions.opencode,
       },
       pluginLifecycle: {
         wait: async () => {},
@@ -316,7 +319,19 @@ function createHarness() {
     await manager.flush().catch(() => undefined);
     await timeline.close().catch(() => undefined);
   });
-  return { cwd, logger, timeline, storage, claude, codex, pi, manager, openManager, hooks };
+  return {
+    cwd,
+    logger,
+    timeline,
+    storage,
+    claude,
+    codex,
+    pi,
+    opencode,
+    manager,
+    openManager,
+    hooks,
+  };
 }
 
 async function runAndWaitIdle(
@@ -368,6 +383,89 @@ function deliveredPrompts(client: FakeClient): string[] {
 }
 
 describe("AgentManager provider switching", () => {
+  it("hands off resolved questions once across successive providers with scoped call IDs and no grants", async () => {
+    const { cwd, manager, timeline, claude, codex, opencode } = createHarness();
+    const { id: agentId } = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {
+      workspaceId: "workspace-a",
+    });
+    const other = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {
+      workspaceId: "workspace-b",
+    });
+
+    const decision = (
+      name: string,
+      prompt: string,
+      answer: string,
+    ): Extract<AgentStreamEvent, { type: "timeline" }>["item"] => ({
+      type: "tool_call",
+      name,
+      callId: "reused-native-id",
+      status: "completed",
+      error: null,
+      detail: { type: "plain_text", label: "Choice" },
+      metadata: {
+        questionDecisions: [{ id: "0", prompt, state: "answered", answers: [answer] }],
+        updatedPermissions: [{ command: "synthetic grant must not transfer" }],
+      },
+    });
+    const append = (
+      id: string,
+      provider: AgentProvider,
+      item: Extract<AgentStreamEvent, { type: "timeline" }>["item"],
+    ) => timeline.append({ agentId: id }, [{ provider, item }]);
+
+    await append(
+      other.id,
+      "claude",
+      decision("AskUserQuestion", "Foreign?", "foreign workspace answer"),
+    );
+    await append(agentId, "claude", decision("AskUserQuestion", "Format?", "Markdown"));
+    await append(agentId, "claude", {
+      type: "tool_call",
+      callId: "gate",
+      name: "ExitPlanMode",
+      status: "completed",
+      error: null,
+      detail: { type: "plan", text: "synthetic approval payload" },
+      metadata: { approved: true },
+    });
+    await manager.switchAgentProvider(agentId, { toProvider: "codex" });
+    await runAndWaitIdle(manager, agentId, "Continue in Codex", "continue-codex");
+    expect(deliveredPrompts(codex)[0]?.match(/"answers":\["Markdown"\]/g)).toHaveLength(1);
+
+    await append(agentId, "codex", decision("request_user_input_async", "Theme?", "Blue"));
+    await manager.switchAgentProvider(agentId, { toProvider: "opencode" });
+    await runAndWaitIdle(manager, agentId, "Continue in OpenCode", "continue-opencode");
+    expect(deliveredPrompts(opencode)[0]?.match(/Historical question decision/g)).toHaveLength(2);
+
+    await append(agentId, "opencode", decision("question", "Destination?", "sample folder"));
+    await manager.switchAgentProvider(agentId, { toProvider: "claude" });
+    await runAndWaitIdle(manager, agentId, "Continue in Claude", "continue-claude");
+    const prompt = deliveredPrompts(claude).at(-1);
+    expect(prompt?.match(/Historical question decision/g)).toHaveLength(3);
+    expect(prompt?.match(/<chat-history-summary>/g)).toHaveLength(1);
+    expect(prompt).toContain("sample folder");
+    expect(prompt).not.toMatch(
+      /foreign workspace answer|synthetic grant|synthetic approval payload|reused-native-id/,
+    );
+  });
+
+  it("rechecks the policy when sending the first prompt after a prepared switch", async () => {
+    let approved = true;
+    const { cwd, manager, timeline, codex } = createHarness(() => approved);
+    const { id } = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    await runAndWaitIdle(manager, id, "Restricted prior history", "prior");
+    await manager.switchAgentProvider(id, { toProvider: "codex" });
+    approved = false;
+    await runAndWaitIdle(manager, id, "First safe prompt", "safe");
+    expect(deliveredPrompts(codex)).toEqual(["First safe prompt"]);
+    expect(
+      (await readAllTimelineRows(timeline, { agentId: id })).some(
+        (row) => row.item.type === "provider_switch",
+      ),
+    ).toBe(true);
+  });
+
   it("switches a live agent to a provider with null initial persistence, preserves history, keeps <chat-history-summary> out of item.text, and tracks previousSessions", async () => {
     const { cwd, manager, storage, timeline, claude, codex } = createHarness();
     // Simulate Codex/Claude returning persistence: null until turn 1 runs

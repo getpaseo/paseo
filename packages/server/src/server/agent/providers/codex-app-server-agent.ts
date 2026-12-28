@@ -80,6 +80,12 @@ import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-pr
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 import { codexInstanceHome, resolveCodexHomeDir } from "./codex/home.js";
 import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./codex/model-provider.js";
+import {
+  questionDecision,
+  questionStateForToolStatus,
+  readQuestionAnswer,
+} from "./question-decisions.js";
+import { splitMultiSelectAnswer } from "./question-card-answer.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
 import {
   commandExitMessage,
@@ -1525,12 +1531,18 @@ export function mapCodexQuestionRequestToToolCall(params: {
   questions: CodexQuestionPrompt[];
   status: ToolCallTimelineItem["status"];
   answers?: Record<string, string[]>;
+  explicitAnswers?: Record<string, string[]>;
   error?: unknown;
 }): ToolCallTimelineItem {
   const formattedQuestions = formatCodexQuestionPrompts(params.questions);
+  const visibleAnswers = Object.fromEntries(
+    Object.entries(params.answers ?? {}).filter(
+      ([id]) => !params.questions.some((question) => question.id === id && question.isSecret),
+    ),
+  );
   const formattedAnswers =
-    params.answers && Object.keys(params.answers).length > 0
-      ? Object.entries(params.answers)
+    Object.keys(visibleAnswers).length > 0
+      ? Object.entries(visibleAnswers)
           .map(([id, values]) => `${id}: ${values.join(", ")}`)
           .join("\n")
       : null;
@@ -1550,7 +1562,16 @@ export function mapCodexQuestionRequestToToolCall(params: {
     },
     metadata: {
       questions: params.questions,
-      ...(params.answers ? { answers: params.answers } : {}),
+      ...(params.answers ? { answers: visibleAnswers } : {}),
+      questionDecisions: params.questions.map((question) =>
+        questionDecision(
+          question.id,
+          question.question,
+          params.status === "completed" ? params.explicitAnswers?.[question.id] : undefined,
+          questionStateForToolStatus(params.status),
+          question.isSecret,
+        ),
+      ),
     },
   };
 
@@ -1589,30 +1610,23 @@ function mapCodexQuestionResponseByHeader(params: {
   if (params.response.behavior !== "allow") {
     return null;
   }
-  const updatedInputRecord = toObjectRecord(params.response.updatedInput);
-  const answersRecord = toObjectRecord(updatedInputRecord?.answers);
-  if (!answersRecord) {
-    return null;
-  }
-
   const answers: Record<string, { answers: string[] }> = {};
-  for (const question of params.questions) {
-    const rawAnswer = answersRecord[question.header];
-    if (typeof rawAnswer !== "string") {
+  for (const [index, question] of params.questions.entries()) {
+    const raw = readQuestionAnswer(params.response.updatedInput, params.questions, index);
+    if (typeof raw !== "string") continue;
+    const normalized = raw.trim();
+    if (!normalized) {
+      answers[question.id] = { answers: [] };
       continue;
     }
-    const normalizedAnswer = rawAnswer.trim();
-    if (!normalizedAnswer) {
-      continue;
-    }
-    const values = question.multiSelect
-      ? normalizedAnswer
-          .split(",")
-          .map((entry) => entry.trim())
-          .filter((entry) => entry.length > 0)
-      : [normalizedAnswer];
-    if (values.length > 0) {
-      answers[question.id] = { answers: values };
+    if (question.multiSelect) {
+      const { selected, custom } = splitMultiSelectAnswer(
+        normalized,
+        question.options.map((option) => option.label),
+      );
+      answers[question.id] = { answers: custom ? [...selected, custom] : selected };
+    } else {
+      answers[question.id] = { answers: [normalized] };
     }
   }
 
@@ -4428,6 +4442,27 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  async confirmsNativeHistoryDestination(): Promise<boolean> {
+    if (!this.client || this.deps.customCodexConfig) return false;
+    const response = toObjectRecord(
+      await this.client.request("config/read", { cwd: this.config.cwd ?? null }),
+    );
+    const config = toObjectRecord(response?.config);
+    const options = toObjectRecord(this.providerOptions);
+    if (!config || options?.model_providers || toObjectRecord(config.model_providers)?.openai)
+      return false;
+    const modelProvider = options?.model_provider ?? config.model_provider;
+    const apiBase = options?.openai_base_url ?? config.openai_base_url;
+    const chatBase = options?.chatgpt_base_url ?? config.chatgpt_base_url;
+    const matches = (base: unknown, official: string) =>
+      base == null || base === official || base === official + "/";
+    return (
+      (modelProvider == null || modelProvider === "openai") &&
+      matches(apiBase, "https://api.openai.com/v1") &&
+      matches(chatBase, "https://chatgpt.com/backend-api")
+    );
+  }
+
   private async loadResolvedConfig(): Promise<void> {
     if (!this.client) return;
     try {
@@ -5828,6 +5863,15 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
 
+    this.respondToBlockingQuestion(pending, pendingRequest, requestId, response);
+  }
+
+  private respondToBlockingQuestion(
+    pending: CodexPendingPermissionHandler,
+    pendingRequest: AgentPermissionRequest | null,
+    requestId: string,
+    response: AgentPermissionResponse,
+  ): void {
     const questions = pending.questions ?? [];
     const itemId =
       typeof pendingRequest?.metadata?.itemId === "string"
@@ -5858,6 +5902,9 @@ export class CodexAppServerAgentSession implements AgentSession {
           answers: Object.fromEntries(
             Object.entries(answers).map(([id, value]) => [id, value.answers]),
           ),
+          explicitAnswers: Object.fromEntries(
+            Object.entries(mappedAnswers ?? {}).map(([id, value]) => [id, value.answers]),
+          ),
         }),
       });
       pending.resolve({ answers });
@@ -5882,6 +5929,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     response: AgentPermissionResponse,
   ): Promise<AgentPermissionResult | void> {
     const prepared = this.asyncQuestions.prepareResponse(requestId, response);
+    const replyClientMessageId = prepared.prompt ? randomUUID() : undefined;
     let followUpPrompt = prepared.prompt;
     const expectedTurnId = this.activeForegroundTurnId;
     if (prepared.prompt && expectedTurnId) {
@@ -5891,7 +5939,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       const result = admission
         ? await this.submitTurnSteer(
             prepared.prompt,
-            { expectedTurnId, clientMessageId: randomUUID() },
+            { expectedTurnId, clientMessageId: replyClientMessageId! },
             admission,
           )
         : { status: "unavailable" as const };
@@ -5900,7 +5948,11 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       followUpPrompt = undefined;
     }
-    this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: prepared.complete() });
+    this.emitEvent({
+      type: "timeline",
+      provider: CODEX_PROVIDER,
+      item: prepared.complete(replyClientMessageId),
+    });
     this.emitEvent({
       type: "permission_resolved",
       provider: CODEX_PROVIDER,
@@ -5909,7 +5961,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
     if (followUpPrompt) {
       this.pendingLiteralFollowUpPrompt = followUpPrompt;
-      return { followUpPrompt };
+      return { followUpPrompt, followUpClientMessageId: replyClientMessageId };
     }
     return undefined;
   }
@@ -8326,7 +8378,11 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private dismissInterruptedAsyncQuestions(): void {
-    const resolution: AgentPermissionResponse = { behavior: "deny", message: "Interrupted" };
+    const resolution: AgentPermissionResponse = {
+      behavior: "deny",
+      message: "Interrupted",
+      interrupt: true,
+    };
     for (const request of this.asyncQuestions.pending()) {
       const prepared = this.asyncQuestions.prepareResponse(request.id, resolution);
       this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: prepared.complete() });

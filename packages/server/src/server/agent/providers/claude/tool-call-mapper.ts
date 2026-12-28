@@ -2,7 +2,12 @@ import { z } from "zod";
 
 import type { McpToolIdentity, ToolCallTimelineItem } from "../../agent-sdk-types.js";
 import { isSpeakToolName } from "@getpaseo/protocol/tool-name-normalization";
-import { deriveClaudeToolDetail } from "./tool-call-detail-parser.js";
+import { questionDecision, questionStateForToolStatus } from "../question-decisions.js";
+import {
+  ClaudeQuestionResultSchema,
+  ClaudeQuestionsSchema,
+  deriveClaudeToolDetail,
+} from "./tool-call-detail-parser.js";
 
 interface MapperParams {
   callId?: string | null;
@@ -127,6 +132,36 @@ function resolveDetailName(toolKind: ClaudeToolKind, name: string): string {
   }
 }
 
+function claudeQuestionMetadata(
+  raw: z.infer<typeof ClaudeRawToolCallSchema>,
+  status: ClaudeToolCallStatus,
+  isMcp: boolean,
+) {
+  if (raw.name.trim() !== "AskUserQuestion" || isMcp) return raw.metadata;
+  const result =
+    status === "completed"
+      ? ClaudeQuestionResultSchema.safeParse(raw.toolUseResult).data
+      : undefined;
+  const questions = ClaudeQuestionsSchema.safeParse(raw.input).data?.questions ?? result?.questions;
+  const decisions = questions?.map(({ question, isSecret }, index) => {
+    const answer =
+      result &&
+      questions.filter((item) => item.question === question).length === 1 &&
+      Object.hasOwn(result.answers, question)
+        ? result.answers[question]
+        : undefined;
+    return questionDecision(
+      String(index),
+      question,
+      answer === undefined ? undefined : [answer],
+      questionStateForToolStatus(status),
+      isSecret || result?.questions[index]?.isSecret,
+    );
+  });
+
+  return decisions ? { ...raw.metadata, questionDecisions: decisions } : raw.metadata;
+}
+
 function mapClaudeToolCall(
   params: MapperParams,
   status: ClaudeToolCallStatus,
@@ -177,13 +212,15 @@ function mapClaudeToolCall(
     toolUseResult: status === "completed" ? raw.toolUseResult : undefined,
   });
 
+  const metadata = claudeQuestionMetadata(raw, status, Boolean(mcp));
+
   const base = {
     type: "tool_call" as const,
     callId,
     name,
     ...(mcp ? { mcp } : {}),
     detail,
-    ...(raw.metadata ? { metadata: raw.metadata } : {}),
+    ...(metadata ? { metadata } : {}),
   };
   if (raw.status === "failed") {
     return { ...base, status: "failed", error: raw.error ?? { message: "Tool call failed" } };

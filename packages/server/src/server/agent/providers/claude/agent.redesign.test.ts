@@ -2520,6 +2520,9 @@ test("shows the chosen answer in a live completed Claude question", async () => 
     callId,
     status: "completed",
     error: null,
+    metadata: {
+      questionDecisions: [{ id: "0", prompt: question, state: "answered", answers: [answer] }],
+    },
     detail: { type: "plain_text", label: question, text: `${question}\n${answer}` },
   });
 });

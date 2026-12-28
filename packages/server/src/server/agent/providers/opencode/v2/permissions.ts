@@ -7,6 +7,7 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
 } from "../../../agent-sdk-types.js";
+import { questionDecision, readQuestionAnswer } from "../../question-decisions.js";
 import { splitMultiSelectAnswer } from "../../question-card-answer.js";
 import type { SessionMcp } from "./session-mcp.js";
 import { isOpenCodeNotFound } from "../http-error.js";
@@ -17,6 +18,17 @@ const DROPPED: AgentPermissionResponse = {
   behavior: "deny",
   message: "OpenCode no longer has this request.",
 };
+
+function formQuestions(form: FormInfo) {
+  return form.fields.map((field) => ({
+    id: field.key,
+    header: field.title ?? field.key,
+    question: field.description ?? field.title ?? field.key,
+    options: "options" in field ? field.options : [],
+    multiSelect: field.type === "multiselect",
+    allowOther: "custom" in field && field.custom === true,
+  }));
+}
 
 export class SessionPermissions {
   private readonly pending = new Map<string, AgentPermissionRequest>();
@@ -37,6 +49,11 @@ export class SessionPermissions {
       });
     }
     if (event.type === "form.replied" || event.type === "form.cancelled") {
+      if (this.replying.has(event.data.id)) return;
+      const form = this.forms.get(event.data.id);
+      if (form && form.sessionID === event.data.sessionID) {
+        this.recordForm(form, event.type === "form.replied" ? event.data.answer : undefined);
+      }
       this.resolvePending(event.data.id, {
         behavior: event.type === "form.cancelled" ? "deny" : "allow",
       });
@@ -72,6 +89,8 @@ export class SessionPermissions {
       await this.reply(requestId, response);
     } catch (error) {
       if (!isOpenCodeNotFound(error)) throw error;
+      const form = this.forms.get(requestId);
+      if (form) this.recordForm(form);
       this.resolvePending(requestId, DROPPED);
       return;
     } finally {
@@ -82,16 +101,14 @@ export class SessionPermissions {
   private async reply(requestId: string, response: AgentPermissionResponse) {
     const form = this.forms.get(requestId);
     if (form) {
-      if (response.behavior === "deny")
+      if (response.behavior === "deny") {
         await this.getClient().session.form.cancel({ sessionID: form.sessionID, formID: form.id });
-      else {
-        const raw = response.updatedInput?.answers;
+        this.recordForm(form);
+      } else {
+        const questions = formQuestions(form);
         const answer: Record<string, FormValue> = {};
-        if (!raw || typeof raw !== "object" || Array.isArray(raw))
-          throw new Error("OpenCode question response requires answers");
-        for (const field of form.fields) {
-          const value: unknown =
-            Reflect.get(raw, field.key) ?? Reflect.get(raw, field.title ?? field.key);
+        for (const [index, field] of form.fields.entries()) {
+          const value = readQuestionAnswer(response.updatedInput, questions, index);
           const normalized = formAnswer(field, value);
           if (normalized !== undefined) answer[field.key] = normalized;
         }
@@ -100,6 +117,7 @@ export class SessionPermissions {
           formID: form.id,
           answer,
         });
+        this.recordForm(form, answer);
       }
       this.forms.delete(requestId);
     } else {
@@ -121,6 +139,8 @@ export class SessionPermissions {
     const live = new Set([...permissions, ...forms].map((request) => request.id));
     for (const id of this.pending.keys()) {
       if (live.has(id) || this.replying.has(id) || !this.isOwnedBy(id, sessionID)) continue;
+      const form = this.forms.get(id);
+      if (form) this.recordForm(form);
       this.resolvePending(id, DROPPED);
     }
     for (const request of permissions) {
@@ -154,19 +174,46 @@ export class SessionPermissions {
         kind: "question",
         title: form.title,
         input: {
-          questions: form.fields.map((field) => ({
-            header: field.title ?? field.key,
-            question: field.description ?? field.title ?? field.key,
-            options: "options" in field ? field.options : undefined,
-            multiSelect: field.type === "multiselect",
-            allowOther: "custom" in field && field.custom === true,
-          })),
+          questions: formQuestions(form),
         },
       };
       this.forms.set(form.id, form);
       this.pending.set(form.id, pending);
       this.emit({ type: "permission_requested", provider: "opencode", request: pending });
     }
+  }
+  private recordForm(form: FormInfo, answer?: Record<string, FormValue>): void {
+    if (form.sessionID !== this.id || form.metadata?.kind !== "question") return;
+    const tool = form.metadata?.tool;
+    const toolId =
+      tool && typeof tool === "object" && !Array.isArray(tool)
+        ? (tool.callID ?? tool.id)
+        : undefined;
+    if (tool !== undefined && typeof toolId !== "string") return;
+    this.emit({
+      type: "timeline",
+      provider: "opencode",
+      item: {
+        type: "tool_call",
+        name: "question",
+        callId: typeof toolId === "string" ? toolId : `form-${form.id}`,
+        status: answer ? "completed" : "canceled",
+        error: null,
+        detail: { type: "plain_text", text: form.title },
+        metadata: {
+          questionDecisions: formQuestions(form).map((question, index) => {
+            const value = answer?.[question.id];
+            const values = Array.isArray(value) ? value : [value];
+            return questionDecision(
+              typeof toolId === "string" ? String(index) : question.id,
+              question.question,
+              value === undefined ? undefined : values.map(String),
+              answer ? "unresolved" : "cancelled",
+            );
+          }),
+        },
+      },
+    });
   }
   resolvePending(requestId: string, resolution: AgentPermissionResponse) {
     if (!this.pending.delete(requestId)) return;

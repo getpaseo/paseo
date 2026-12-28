@@ -5,6 +5,7 @@ export interface QuestionOption {
 }
 
 export interface QuestionFormQuestion {
+  id?: string;
   question: string;
   header: string;
   options: QuestionOption[];
@@ -51,6 +52,7 @@ export function parseQuestionFormQuestions(input: unknown): QuestionFormQuestion
       });
     }
     questions.push({
+      ...(typeof q.id === "string" ? { id: q.id } : {}),
       question: q.question,
       header: q.header,
       options,
@@ -107,12 +109,17 @@ export function buildQuestionFormAnswers(
   questions: QuestionFormQuestion[],
   selections: QuestionSelections,
   otherTexts: QuestionOtherTexts,
+  byId = false,
 ): Record<string, string> {
   const answers: Record<string, string> = {};
   // Headers may repeat across questions; the question-text key keeps each answer distinct.
   const setAnswer = (q: QuestionFormQuestion, value: string) => {
-    answers[q.header] = value;
-    answers[q.question] = value;
+    if (byId) {
+      if (q.id !== undefined) answers[q.id] = value;
+    } else {
+      answers[q.header] = value;
+      answers[q.question] = value;
+    }
   };
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];

@@ -158,6 +158,11 @@ describe("ClaudeAgentSession persisted history load", () => {
         callId,
         status: "completed",
         error: null,
+        metadata: {
+          questionDecisions: [
+            { id: "0", prompt: question, state: "answered", answers: ["Preview"] },
+          ],
+        },
         detail: { type: "plain_text", label: question, text: `${question}\nPreview` },
       });
     } finally {

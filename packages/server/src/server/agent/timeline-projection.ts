@@ -1,3 +1,4 @@
+import { isQuestionTool, mergeQuestionDecisions } from "./providers/question-decisions.js";
 import {
   findTimelineTurnFooter,
   continuesMetricTurn,
@@ -114,6 +115,20 @@ export function mergeToolCallItems(
     existing.metadata || incoming.metadata
       ? { ...existing.metadata, ...incoming.metadata }
       : undefined;
+
+  if (
+    mergedMetadata &&
+    !incoming.mcp &&
+    !existing.mcp &&
+    incoming.name === existing.name &&
+    isQuestionTool(incoming.name)
+  ) {
+    const decisions = mergeQuestionDecisions(
+      existing.metadata?.questionDecisions,
+      incoming.metadata?.questionDecisions,
+    );
+    if (decisions) mergedMetadata.questionDecisions = decisions;
+  }
 
   const merged: Extract<AgentTimelineItem, { type: "tool_call" }> = {
     ...existing,
