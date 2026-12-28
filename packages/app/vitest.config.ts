@@ -23,7 +23,7 @@ const LUCIDE_ICON_ID_PREFIX = "\0lucide-icon:";
 const LUCIDE_STUB_SOURCE = `import { createElement } from "react";
 function lucideIconStub(file) {
   const name = file.split("-").map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join("");
-  return function LucideIconStub({ color, size }) {
+  return function LucideIconStub({ color, size } = {}) {
     return createElement("span", { "data-icon": name, color, size });
   };
 }`;
