@@ -9,7 +9,7 @@ import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cdp, page } from "vitest/browser";
 import { DiffDocument } from "@/git/diff-document";
-import { RetainedPanel } from "@/components/retained-panel";
+import { RetainedPanel, useRetainedPanelActive } from "@/components/retained-panel";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-context";
 import { WorkspaceScreenModelProvider } from "@/workspace/context";
@@ -35,6 +35,11 @@ import {
   getReviewDraftComments,
   resetReviewDraftStore,
 } from "@/review";
+import { MobilePanelsProvider } from "@/mobile-panels/provider";
+import { ExplorerFrame } from "@/screens/workspace/explorer-sidebar/frame";
+import { makeShellIntent } from "@/screens/workspace/explorer-sidebar/testing";
+import { ShellLayoutProvider } from "@/shell-layout/provider";
+import { usePanelStore } from "@/stores/panel-store";
 import { DragProvider, DropZone, type DropContext } from "@/dnd";
 import { dragElementTo, elementCenter } from "@/dnd/testing";
 import type { WorkspaceFileDragPayload } from "@/attachments/workspace-file-drag";
@@ -168,11 +173,15 @@ function TestProviders({
 
 let root: ReturnType<typeof createRegistriesRoot> | null = null;
 let container: HTMLDivElement | null = null;
+/** Scroll positions outlive a mounted tab, so each test opens its own. */
+let changesTabId: string;
+let testCount = 0;
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
   resetReviewDraftStore();
   resetWorkingDiffComparisons();
+  changesTabId = `changes-tab-${(testCount += 1)}`;
   useSessionStore.setState((state) => ({ ...state, sessions: {} }));
   selectWorkingDiffComparison({
     serverId: "srv-1",
@@ -310,6 +319,120 @@ function TouchReviewOverlayHarness({
 
 const TEST_WORKSPACE = workspaceRef("srv-1", "ws-1");
 
+const PHONE_SHELL = makeShellIntent({ trailingWantedOpen: false });
+
+function PanelActivityProbe() {
+  return <span data-testid="panel-activity">{String(useRetainedPanelActive())}</span>;
+}
+
+describe("Changes in the phone Explorer sidebar", () => {
+  function Phone({
+    queryClient,
+    workspaceActive = true,
+    tabId = changesTabId,
+  }: {
+    queryClient: QueryClient;
+    workspaceActive?: boolean;
+    tabId?: string;
+  }) {
+    const [changesState, setChangesState] = useState<ChangesState>(defaultChangesState);
+    return (
+      <TestProviders queryClient={queryClient}>
+        <ShellLayoutProvider intent={PHONE_SHELL} reconcileOverlayStore={false}>
+          <MobilePanelsProvider>
+            <ExplorerFrame isWorkspaceActive={workspaceActive} persistenceKey="srv-1:ws-1">
+              <PanelActivityProbe />
+              <ChangesSurface
+                workspace={TEST_WORKSPACE}
+                tabId={tabId}
+                cwd="/repo"
+                presentation="diff"
+                state={changesState}
+                onStateChange={setChangesState}
+              />
+            </ExplorerFrame>
+          </MobilePanelsProvider>
+        </ShellLayoutProvider>
+      </TestProviders>
+    );
+  }
+
+  const diff = () => container?.querySelector('[data-testid="git-diff-canvas-root"]') ?? null;
+  const activity = () => container?.querySelector('[data-testid="panel-activity"]')?.textContent;
+
+  async function openSidebar() {
+    await act(async () => usePanelStore.getState().showMobileFileExplorer());
+    await expect.poll(activity).toBe("true");
+  }
+
+  async function closeSidebar() {
+    await act(async () => usePanelStore.getState().showMobileAgent());
+    await expect.poll(activity).toBe("false");
+  }
+
+  beforeEach(async () => {
+    await page.viewport(390, 844);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    usePanelStore.getState().showMobileAgent();
+  });
+
+  afterEach(() => usePanelStore.getState().showMobileAgent());
+
+  it("keeps the opened diff mounted while closed and releases it with its workspace", async () => {
+    const queryClient = seedWorkingDiffQueryClient();
+    await act(async () => root?.render(<Phone queryClient={queryClient} />));
+    // Nobody has opened the sidebar, so there is no diff to keep.
+    expect(diff()).toBeNull();
+
+    await openSidebar();
+    await expect.poll(() => diff() !== null).toBe(true);
+    const opened = diff();
+
+    await closeSidebar();
+    expect(diff()).toBe(opened);
+    await openSidebar();
+    expect(diff()).toBe(opened);
+
+    await closeSidebar();
+    await act(async () =>
+      root?.render(<Phone queryClient={queryClient} workspaceActive={false} />),
+    );
+    expect(diff()).toBeNull();
+
+    // Coming back to the workspace does not rebuild a diff behind the closed sidebar.
+    await act(async () => root?.render(<Phone queryClient={queryClient} />));
+    expect(diff()).toBeNull();
+    await openSidebar();
+    await expect.poll(() => diff() !== null).toBe(true);
+  });
+
+  it("returns a tab to its scroll position after a phone unmounts its workspace", async () => {
+    const queryClient = seedWorkingDiffQueryClient([TALL_SAMPLE_FILE, SECOND_FILE]);
+    const scroller = () =>
+      container?.querySelector<HTMLDivElement>('[data-testid="git-diff-scroll"]') ?? null;
+    await act(async () => root?.render(<Phone queryClient={queryClient} />));
+    await openSidebar();
+    await expect.poll(() => scroller() !== null).toBe(true);
+    act(() => {
+      scroller()!.scrollTop = 120;
+      scroller()!.dispatchEvent(new Event("scroll"));
+    });
+    await expect.poll(() => scroller()?.scrollTop).toBe(120);
+
+    await act(async () => root?.render(null));
+    usePanelStore.getState().showMobileAgent();
+    await act(async () => root?.render(<Phone queryClient={queryClient} />));
+    await openSidebar();
+    await expect.poll(() => scroller()?.scrollTop).toBe(120);
+
+    // Another tab on the same diff has its own position.
+    await act(async () => root?.render(null));
+    await act(async () => root?.render(<Phone queryClient={queryClient} tabId="other-tab" />));
+    await openSidebar();
+    await expect.poll(() => scroller()?.scrollTop).toBe(0);
+  });
+});
+
 describe("inactive DiffDocument unmounting", () => {
   it("unmounts DiffDocument when its RetainedPanel becomes inactive while preserving collapse and review draft state", async () => {
     const queryClient = seedWorkingDiffQueryClient();
@@ -341,6 +464,7 @@ describe("inactive DiffDocument unmounting", () => {
           <RetainedPanel active={active}>
             <ChangesSurface
               workspace={TEST_WORKSPACE}
+              tabId={changesTabId}
               cwd="/repo"
               presentation="diff"
               state={changesState}
@@ -495,6 +619,7 @@ describe("inactive DiffDocument unmounting", () => {
           <RetainedPanel active={active}>
             <ChangesSurface
               workspace={TEST_WORKSPACE}
+              tabId={changesTabId}
               cwd="/repo"
               presentation="diff"
               focusPath="src/second.ts"
@@ -732,6 +857,7 @@ describe("ChangesSurface worktree path translation", () => {
             <div style={TREE_DROP_PANE_STYLE}>
               <ChangesSurface
                 workspace={TEST_WORKSPACE}
+                tabId={changesTabId}
                 cwd={input.cwd}
                 presentation="tree"
                 onOpenFile={input.onOpenFile}

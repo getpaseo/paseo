@@ -4,7 +4,11 @@ import { Text } from "react-native";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginCodeBlockRenderInput } from "@getpaseo/plugin/client";
-import { CodeFenceRegistryContext, type CodeFenceRegistry } from "@/components/markdown/fence";
+import {
+  CodeFenceRegistryContext,
+  type CodeFence,
+  type CodeFenceRegistry,
+} from "@/components/markdown/fence";
 import {
   HostMarkdownMatchersContext,
   type HostMarkdownMatcherSet,
@@ -21,6 +25,14 @@ const HOST_B = "surface-host-b";
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
+
+const CHART: CodeFence = {
+  code: "x",
+  language: "chart",
+  phase: "complete",
+  closed: true,
+  messagePhase: "complete",
+};
 
 function installCodeBlockPlugin(
   serverId: string,
@@ -97,7 +109,7 @@ describe("PluginMarkdownSurface", () => {
     function ReadInner() {
       innerRegistry = useContext(CodeFenceRegistryContext);
       innerMatchers = useContext(HostMarkdownMatchersContext);
-      const rendered = innerRegistry.render({ code: "x", language: "chart", phase: "complete" });
+      const rendered = innerRegistry.render(CHART);
       return rendered ?? <Text>fallback</Text>;
     }
 
@@ -174,13 +186,7 @@ describe("PluginMarkdownSurface", () => {
     // A nested surface for another host with 0 plugins does not inherit HOST_A's plugin renderers.
     expect(otherHostRegistry).not.toBe(outerRegistry);
     expect(otherHostRegistry).not.toBeNull();
-    expect(
-      (otherHostRegistry as CodeFenceRegistry | null)?.render({
-        code: "x",
-        language: "chart",
-        phase: "complete",
-      }),
-    ).toBeNull();
+    expect((otherHostRegistry as CodeFenceRegistry | null)?.render(CHART)).toBeNull();
   });
 
   it("preserves stateful child state when the first extension is installed and the last is removed", () => {
@@ -194,7 +200,7 @@ describe("PluginMarkdownSurface", () => {
       }, []);
       toggleExpanded = () => setExpanded((current) => !current);
       const registry = useContext(CodeFenceRegistryContext);
-      const rendered = registry.render({ code: "x", language: "chart", phase: "complete" });
+      const rendered = registry.render(CHART);
       return (
         <div data-testid="stateful-panel" data-expanded={String(expanded)}>
           {rendered ?? <Text>fallback</Text>}
@@ -249,7 +255,7 @@ describe("PluginMarkdownSurface", () => {
 
     function Probe() {
       const registry = useContext(CodeFenceRegistryContext);
-      return registry.render({ code: "x", language: "chart", phase: "complete" });
+      return registry.render(CHART);
     }
 
     try {

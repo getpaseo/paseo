@@ -1,6 +1,7 @@
 import { withUnistyles } from "react-native-unistyles";
 import Archive from "lucide-react-native/icons/archive";
 import ArrowDownUp from "lucide-react-native/icons/arrow-down-up";
+import CloudDownload from "lucide-react-native/icons/cloud-download";
 import Download from "lucide-react-native/icons/download";
 import GitCommitHorizontal from "lucide-react-native/icons/git-commit-horizontal";
 import GitMerge from "lucide-react-native/icons/git-merge";
@@ -10,6 +11,7 @@ import type { Theme } from "@/styles/theme";
 
 const ThemedGitCommitHorizontal = withUnistyles(GitCommitHorizontal);
 const ThemedDownload = withUnistyles(Download);
+const ThemedCloudDownload = withUnistyles(CloudDownload);
 const ThemedUpload = withUnistyles(Upload);
 const ThemedArrowDownUp = withUnistyles(ArrowDownUp);
 const ThemedGitMerge = withUnistyles(GitMerge);
@@ -20,9 +22,10 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 
 export const GIT_ACTION_ICONS = {
   commit: <ThemedGitCommitHorizontal size={16} uniProps={mutedColorMapping} />,
+  fetch: <ThemedCloudDownload size={16} uniProps={mutedColorMapping} />,
   pull: <ThemedDownload size={16} uniProps={mutedColorMapping} />,
   push: <ThemedUpload size={16} uniProps={mutedColorMapping} />,
-  pullAndPush: <ThemedArrowDownUp size={16} uniProps={mutedColorMapping} />,
+  sync: <ThemedArrowDownUp size={16} uniProps={mutedColorMapping} />,
   merge: <ThemedGitMerge size={16} uniProps={mutedColorMapping} />,
   mergeFromBase: <ThemedRefreshCcw size={16} uniProps={mutedColorMapping} />,
   archive: <ThemedArchive size={16} uniProps={mutedColorMapping} />,

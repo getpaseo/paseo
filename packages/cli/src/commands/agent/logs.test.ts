@@ -97,11 +97,10 @@ function createPagedLogsClient(
 function readItems(
   client: Pick<DaemonClient, "fetchAgentTimelinePages">,
   tail?: number,
-  sinceTimestampMs?: number,
 ): Promise<AgentTimelineItem[]> {
   return readLogHistory(client, "agent", {
     tail,
-    sinceTimestampMs,
+    sinceTimestampMs: undefined,
     filter: undefined,
     view: "items",
   });
@@ -152,21 +151,6 @@ describe("one-shot timeline paging", () => {
       new Error("Timeline changed while paging history; restart from the beginning."),
     );
     await expect(readItems(reset.client)).rejects.toThrow(/Timeline changed/);
-  });
-
-  it("keeps older matches when timestamps are not monotonic", async () => {
-    const newer = {
-      ...page(3, true),
-      entries: [{ ...page(3, true).entries[0], timestamp: "2000-01-01T00:00:00Z" }],
-    };
-    const older = {
-      ...page(1, false),
-      entries: [{ ...page(1, false).entries[0], timestamp: "2100-01-01T00:00:00Z" }],
-    };
-    const nonMonotonic = createPagedLogsClient([newer, older]);
-    expect(await readItems(nonMonotonic.client, undefined, Date.parse("2050-01-01"))).toEqual([
-      { type: "user_message", text: "row 1" },
-    ]);
   });
 });
 
@@ -845,52 +829,97 @@ describe("runFollowMode", () => {
   });
 });
 
-/** A daemon timeline that serves real bounded pages, one row per entry. */
+/**
+ * A daemon timeline that serves real bounded pages. `tail` and `before` split history by where a
+ * row starts; `after` follows every write, so it also returns an older row updated since.
+ */
 function createTimelineHistory(
   items: readonly AgentTimelineItem[],
   timestampAt: (index: number) => string = () => "2026-01-01T00:00:00Z",
 ) {
-  const entries: FetchAgentTimelinePayload["entries"] = [];
+  type Entry = FetchAgentTimelinePayload["entries"][number];
+  const rows = new Map<number, Entry>();
+  /** The row each seq wrote: `writes[seq - 1]` is that row's `seqStart`. A rewind writes no row. */
+  const writes: Array<number | null> = [];
+  const retirements: NonNullable<FetchAgentTimelinePayload["retirements"]> = [];
   const requests: FetchAgentTimelineOptions[] = [];
-  const append = (item: AgentTimelineItem) => {
-    const seq = entries.length + 1;
-    entries.push({
-      ...page(seq, false).entries[0],
-      item,
-      timestamp: timestampAt(entries.length),
-    });
+  let epoch = "epoch";
+
+  const append = (item: AgentTimelineItem, timestamp = timestampAt(writes.length)) => {
+    const seq = writes.length + 1;
+    writes.push(seq);
+    rows.set(seq, { ...page(seq, false).entries[0], item, timestamp });
   };
-  items.forEach(append);
+  const update = (seqStart: number, item: AgentTimelineItem, timestamp: string) => {
+    writes.push(seqStart);
+    rows.set(seqStart, { ...rows.get(seqStart)!, item, timestamp, seqEnd: writes.length });
+  };
+  const rewind = (retireFromSeq: number) => {
+    writes.push(null);
+    retirements.push({ seq: writes.length, retireFromSeq });
+    for (const seqStart of rows.keys()) {
+      if (seqStart >= retireFromSeq) rows.delete(seqStart);
+    }
+  };
+  for (const item of items) append(item);
+
+  const readAfter = (cursorSeq: number, limit: number) => {
+    const selected = new Set<number>();
+    let endSeq = cursorSeq;
+    for (const seqStart of writes.slice(cursorSeq)) {
+      if (seqStart !== null && rows.has(seqStart) && !selected.has(seqStart)) {
+        if (selected.size === limit) break;
+        selected.add(seqStart);
+      }
+      endSeq += 1;
+    }
+    return {
+      seqStarts: [...selected].sort((left, right) => left - right),
+      startSeq: cursorSeq + 1,
+      endSeq,
+    };
+  };
+  const readBack = (beforeSeq: number, limit: number) => {
+    const seqStarts = [...rows.keys()].filter((seqStart) => seqStart < beforeSeq).slice(-limit);
+    return { seqStarts, startSeq: seqStarts[0] ?? 0, endSeq: beforeSeq - 1 };
+  };
 
   const fetchAgentTimeline: DaemonClient["fetchAgentTimeline"] = async (_agentId, options = {}) => {
     requests.push(options);
     const { direction = "tail", cursor, limit = 0 } = options;
-    let selected: FetchAgentTimelinePayload["entries"];
-    if (direction === "after") {
-      selected = entries.filter((entry) => entry.seqStart > (cursor?.seq ?? 0)).slice(0, limit);
-    } else {
-      const older = entries.filter((entry) => !cursor || entry.seqStart < cursor.seq);
-      selected = older.slice(-limit);
-    }
-    const first = selected[0];
-    const last = selected.at(-1);
+    const reset = cursor !== undefined && cursor.epoch !== epoch;
+    const { seqStarts, startSeq, endSeq } =
+      direction === "after" && !reset
+        ? readAfter(cursor?.seq ?? 0, limit)
+        : readBack((!reset && cursor?.seq) || writes.length + 1, limit);
+    const covered = startSeq > 0 && endSeq >= startSeq;
     return {
       ...page(1, false),
       direction,
-      entries: selected,
-      startCursor: first ? { epoch: "epoch", seq: first.seqStart } : null,
-      endCursor: last ? { epoch: "epoch", seq: last.seqEnd } : null,
-      hasOlder: first !== undefined && first.seqStart > 1,
-      hasNewer: last !== undefined && last.seqEnd < entries.length,
+      epoch,
+      reset,
+      staleCursor: reset,
+      entries: seqStarts.map((seqStart) => rows.get(seqStart)!),
+      retirements: retirements.filter(({ seq }) => seq >= startSeq && seq <= endSeq),
+      startCursor: covered ? { epoch, seq: startSeq } : null,
+      endCursor: covered ? { epoch, seq: endSeq } : null,
+      hasOlder: covered && [...rows.keys()].some((seqStart) => seqStart < startSeq),
+      hasNewer: covered && endSeq < writes.length,
     };
   };
 
-  return {
+  const history = {
     append,
+    update,
+    rewind,
+    replace: () => {
+      epoch = "replaced";
+    },
     requests,
     fetchAgentTimeline,
-    fetchAgentTimelinePages: pagesOver(fetchAgentTimeline),
+    fetchAgentTimelinePages: pagesOver((...args) => history.fetchAgentTimeline(...args)),
   };
+  return history;
 }
 
 function userRows(count: number): AgentTimelineItem[] {
@@ -917,9 +946,45 @@ const OLD = "2020-01-01T00:00:00Z";
 const RECENT = "2026-01-01T00:00:00Z";
 const TARGET = { kind: "endpoint", host: "127.0.0.1:1234" } as const;
 
+function bash(status: "running" | "completed"): AgentTimelineItem {
+  return {
+    type: "tool_call",
+    callId: "late",
+    name: "Bash",
+    status,
+    error: null,
+    detail: { type: "unknown", input: "make", output: status === "completed" ? "ok" : null },
+  };
+}
+
+/** A call starts first, `count` old rows follow, and the call finishes after them, recently. */
+function historyWithLateCall(count: number) {
+  const history = createTimelineHistory([bash("running"), ...userRows(count)], () => OLD);
+  history.update(1, bash("completed"), RECENT);
+  return history;
+}
+
+/** Runs `change` right after the daemon answers request number `at`. */
+function changeDuringRead(
+  history: ReturnType<typeof createTimelineHistory>,
+  at: number,
+  change: () => void,
+): void {
+  const fetch = history.fetchAgentTimeline;
+  history.fetchAgentTimeline = async (agentId, options) => {
+    const result = await fetch(agentId, options);
+    if (history.requests.length === at) change();
+    return result;
+  };
+}
+
+function directions(history: ReturnType<typeof createTimelineHistory>) {
+  return history.requests.map((request) => request.direction);
+}
+
 async function printOneShot(
   history: ReturnType<typeof createTimelineHistory>,
-  options: { tail?: string; filter?: string; since?: string },
+  options: { tail?: string; filter?: string; since?: string; json?: boolean },
 ): Promise<string> {
   const lines: string[] = [];
   vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
@@ -961,11 +1026,109 @@ describe("one-shot logs history", () => {
     expect(history.requests).toHaveLength(1);
   });
 
-  it("reads back through history when --since matches fewer than --tail", async () => {
-    const history = createTimelineHistory(userRows(600), (index) => (index < 595 ? OLD : RECENT));
+  it.each([{ rows: 1_000 }, { rows: 10_000 }])(
+    "reads two pages of a $rows row chat when nothing is newer than --since",
+    async ({ rows }) => {
+      const history = createTimelineHistory(userRows(rows), () => OLD);
 
-    expect(await printOneShot(history, { tail: "10", since: RECENT })).toBe(userLines(596, 600));
-    expect(history.requests).toHaveLength(3);
+      expect(await printOneShot(history, { since: RECENT })).toBe("No activity to display.");
+      expect(directions(history)).toEqual(["tail", "after"]);
+    },
+  );
+
+  it.each([{ tail: undefined }, { tail: "20" }])(
+    "stops one page past the --since cutoff with --tail $tail",
+    async ({ tail }) => {
+      const history = createTimelineHistory(userRows(10_000), (index) =>
+        index < 9_990 ? OLD : RECENT,
+      );
+
+      expect(await printOneShot(history, { tail, since: RECENT })).toBe(userLines(9_991, 10_000));
+      expect(directions(history)).toEqual(["tail", "before", "after", "after"]);
+    },
+  );
+
+  it("reads a chat once when every row is newer than --since", async () => {
+    const history = createTimelineHistory(userRows(600));
+
+    expect(await printOneShot(history, { since: OLD })).toBe(userLines(1, 600));
+    expect(directions(history)).toEqual(["tail", "before", "before"]);
+  });
+
+  it.each([{ rows: 0 }, { rows: 50 }])(
+    "reads a $rows row chat once when nothing is newer than --since",
+    async ({ rows }) => {
+      const history = createTimelineHistory(userRows(rows), () => OLD);
+
+      expect(await printOneShot(history, { since: RECENT })).toBe("No activity to display.");
+      expect(directions(history)).toEqual(["tail"]);
+    },
+  );
+
+  it("finds a call that started long before --since and finished after it", async () => {
+    const history = historyWithLateCall(1_000);
+
+    expect(JSON.parse(await printOneShot(history, { since: RECENT, json: true })).items).toEqual([
+      bash("completed"),
+    ]);
+    expect(directions(history)).toEqual(["tail", "after"]);
+  });
+
+  it("prints a late call once, in its place, among the rows newer than --since", async () => {
+    const history = historyWithLateCall(1_000);
+    for (const item of userRows(300)) history.append(item, RECENT);
+    // A second update makes the call appear on two forward pages.
+    history.update(1, bash("completed"), RECENT);
+
+    expect(await printOneShot(history, { since: RECENT })).toBe(`[Bash]\n${userLines(1, 300)}`);
+    expect(await printOneShot(history, { since: RECENT, tail: "301" })).toBe(
+      `[Bash]\n${userLines(1, 300)}`,
+    );
+    expect(await printOneShot(history, { since: RECENT, tail: "300" })).toBe(userLines(1, 300));
+    expect(await printOneShot(history, { since: RECENT, filter: "tools" })).toBe("[Bash]");
+  });
+
+  it("reads past recent rows that --filter hides", async () => {
+    const history = createTimelineHistory(rowsWithErrors(2_000, [100, 1_201]), (index) =>
+      index < 1_200 ? OLD : RECENT,
+    );
+
+    expect(await printOneShot(history, { since: RECENT, filter: "errors" })).toBe(
+      "[Error] boom 1201",
+    );
+  });
+
+  it("reads past a page whose rows this CLI cannot show", async () => {
+    const history = createTimelineHistory(userRows(600), () => RECENT);
+    const fetch = history.fetchAgentTimeline;
+    history.fetchAgentTimeline = async (agentId, options) => {
+      const result = await fetch(agentId, options);
+      return history.requests.length === 1 ? { ...result, entries: [] } : result;
+    };
+
+    expect(await printOneShot(history, { since: RECENT })).toBe(userLines(1, 400));
+  });
+
+  it("leaves out rows that a rewind removes while --since is being read", async () => {
+    for (const request of [1, 2, 3]) {
+      const history = createTimelineHistory(userRows(1_000), (index) =>
+        index < 900 ? OLD : RECENT,
+      );
+      changeDuringRead(history, request, () => history.rewind(951));
+
+      expect(await printOneShot(history, { since: RECENT })).toBe(userLines(901, 950));
+    }
+  });
+
+  it("fails when the history is replaced while --since is being read", async () => {
+    for (const request of [1, 2, 3]) {
+      const history = createTimelineHistory(userRows(1_000), (index) =>
+        index < 900 ? OLD : RECENT,
+      );
+      changeDuringRead(history, request, history.replace);
+
+      await expect(printOneShot(history, { since: RECENT })).rejects.toThrow(/Timeline changed/);
+    }
   });
 
   it("reads back until --filter has --tail matches", async () => {
@@ -1109,14 +1272,23 @@ describe("follow logs history", () => {
     expect(header).toContain("(last 500 entries;");
   });
 
+  it("counts a call that finished after --since and stops reading at the cutoff", async () => {
+    const history = historyWithLateCall(1_000);
+    for (const item of userRows(3)) history.append(item, RECENT);
+
+    const wide = await follow(history, { since: RECENT });
+    expect(wide.transcript).toBe(`[Bash]\n${userLines(1, 3)}`);
+    expect(wide.header).toContain("(last 4 entries;");
+    expect(directions(history)).toEqual(["tail", "before", "after", "after"]);
+
+    const narrow = await follow(history, { since: RECENT, tail: "2" });
+    expect(narrow.transcript).toBe(userLines(2, 3));
+    expect(narrow.header).toContain("(last 2 entries;");
+  });
+
   it("includes rows that arrive while older pages are being read", async () => {
     const history = createTimelineHistory(userRows(600));
-    const fetch = history.fetchAgentTimeline;
-    history.fetchAgentTimeline = async (agentId, options) => {
-      const result = await fetch(agentId, options);
-      if (history.requests.length === 2) history.append({ type: "user_message", text: "row 601" });
-      return result;
-    };
+    changeDuringRead(history, 2, () => history.append({ type: "user_message", text: "row 601" }));
 
     const { transcript } = await follow(history, { tail: "300" });
 

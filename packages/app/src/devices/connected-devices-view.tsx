@@ -36,10 +36,10 @@ import { partitionSessions, type LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
 import { StatusDot, type StatusDotTone } from "@/components/ui/status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
+import { UPDATES_DOCS_URL } from "./updates-docs";
 import { useEveryConnection, useLiveClients } from "./use-live-clients";
 import type { DaemonPasswordMode } from "./daemon-password-form-model";
 
-const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const RELATIVE_TIME_REFRESH_MS = 60_000;
 
 const STATUS_DOTS: Record<StatusDotTone, React.ReactNode> = {
@@ -372,7 +372,7 @@ function ConnectedClientsCardBody({
 }) {
   const { t } = useTranslation();
   const updateLinks = useMemo(
-    () => [{ href: UPDATES_DOCS_URL, label: t("devices.tailscale.updateDocs") }],
+    () => [{ href: UPDATES_DOCS_URL, label: t("devices.updateDocs") }],
     [t],
   );
 

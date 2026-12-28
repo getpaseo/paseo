@@ -1431,6 +1431,8 @@ Declarative `open` targets require no client entry:
 - `{ type: "workspace", workspaceId: string }` opens the workspace.
 - `{ type: "screen", screenId: string, params?: Record<string, string> }` opens your plugin's screen with URL params.
 
+On a host shared by several people, the `open` target also decides who is notified. An `agent` or `workspace` target reaches only the people who can open it. A notification with a `screen` target or no target is not sent to people limited to certain projects, workspaces, or folders.
+
 Deduplication and rate limits apply per scope. A notification with an `agent` target counts against that agent. Every other notification counts against your plugin. Two agents can send the same `key`, and one agent's burst does not limit another. All of your agent-targeted notifications also share a ceiling: a burst of 60, refilling 1 every second.
 
 `server.notifications.send()` resolves to one of:
@@ -3501,15 +3503,26 @@ export default function contribute(client: PluginClientContext) {
 
 `render` receives `PluginCodeBlockRenderInput`:
 
-| Field                     | Meaning                                                                        |
-| ------------------------- | ------------------------------------------------------------------------------ |
-| `code`                    | The text between the fence lines.                                              |
-| `language`                | The block's language in lowercase. One renderer can handle several.            |
-| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`. |
-| `context`                 | Where the Markdown is shown. See the next table.                               |
-| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                     |
+| Field                     | Meaning                                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `code`                    | The text between the fence lines.                                                                                         |
+| `language`                | The block's language in lowercase. One renderer can handle several.                                                       |
+| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`.                                            |
+| `closed`                  | Whether the Markdown has the line that closes the fence.                                                                  |
+| `messagePhase`            | `"streaming"` until the message around the block has finished and its text has stopped appearing, otherwise `"complete"`. |
+| `context`                 | Where the Markdown is shown. See the next table.                                                                          |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                                                |
 
-`phase` is about one block. A block becomes `"complete"` when its fence closes, even if the agent is still writing the rest of the reply.
+`phase` and `closed` are about one block, and `messagePhase` is about the whole message:
+
+| The block                                          | `phase`       | `closed` | `messagePhase` |
+| -------------------------------------------------- | ------------- | -------- | -------------- |
+| Is still being written                             | `"streaming"` | `false`  | `"streaming"`  |
+| Is closed, and the agent is still writing below it | `"complete"`  | `true`   | `"streaming"`  |
+| Is closed in a finished message                    | `"complete"`  | `true`   | `"complete"`   |
+| Has no closing line in a finished message          | `"complete"`  | `false`  | `"complete"`   |
+
+Wait for `messagePhase` to be `"complete"` before you offer an action that should follow the whole reply, such as sending a form. Paseo can shorten a very long message, and `messagePhase` is then `"complete"` without the rest on screen. Check `closed` before you act on a block that may have been cut off. In Markdown that does not stream, such as a file preview, `messagePhase` is always `"complete"`.
 
 `context` decides which IDs you get:
 
@@ -3535,7 +3548,7 @@ When several renderers name a language, Paseo asks them in order of plugin ID an
 Failures leave the user with the code:
 
 - If `render` returns `null` or `undefined`, or throws, Paseo asks the next renderer and then shows the normal code block.
-- If your component throws while rendering, Paseo shows the normal code block. It tries your element again when the block changes or the plugin reloads.
+- If your component throws while rendering, Paseo shows the normal code block. It tries your element again when the block or its message's phase changes, or the plugin reloads.
 
 Your element fills the Markdown column with no padding or card around it. Copying a selection across it on web and desktop copies the original code block. On iOS and Android, a text selection stops at your element.
 
@@ -4442,6 +4455,7 @@ import { z } from "zod";
 
 const refreshReview = defineRpc({
   name: "review.refresh",
+  permissions: ["workspace.write"],
   input: z.object({ agentId: z.string(), scope: z.string().optional() }),
   output: z.object({ refreshed: z.boolean() }),
 });
@@ -5454,6 +5468,7 @@ import { z } from "zod";
 
 export const greeting = defineRpc({
   name: "greeting.create",
+  permissions: ["workspace.read"],
   input: z.object({ name: z.string() }),
   output: z.object({ message: z.string() }),
 });
@@ -5510,15 +5525,15 @@ export default function contribute(server: PluginServerContext) {
 
 Inputs are parsed once in the plugin process; outputs are parsed once on the client. Send schema inputs from the client and return output-schema inputs from the handler; schema transforms run at the receiving side. RPC names start with a lowercase letter and contain lowercase letters, numbers, dots, hyphens, or underscores. `useRpc()` returns a typed async function. Use TanStack Query for request state, caching, and mutations.
 
-`defineRpc` and `defineSubscription` accept an optional `permissions` field (`DaemonPermission | readonly DaemonPermission[]`). Any listed permission grants access. Omitting `permissions` defaults internally to `["daemon.manage"]`.
+`defineRpc` and `defineSubscription` accept an optional `permissions` field (`DaemonPermission | readonly DaemonPermission[]`). Any listed permission grants access. Omitting `permissions` defaults to `["daemon.manage"]` (Owner-only): Collaborators still see the plugin UI (which requires only `daemon.read`), then get denied on every RPC or subscription unless you declare a permission they hold (such as `["workspace.read"]` or `["workspace.write"]`).
 
 Inside an RPC or subscription handler, `context` carries `{ paseo, account, origin }`:
 
-- `context.paseo` acts as the calling `account` over the daemon's IPC channel. The daemon enforces the caller's live permissions (intersected with its session ceiling) and stamps the caller's account automatically. Changes to the caller's permissions or revocation take effect immediately, including mid-subscription. It works until the RPC handler returns, or until the subscription is released. Later calls on it, or on a handle you got from it, fail with `Caller-scoped context.paseo cannot be used after its handler returned`.
+- `context.paseo` runs with the caller's live permissions (intersected with the session ceiling) and stamps the caller's account. Permission changes and revocations apply immediately, including mid-subscription. It stays valid only until the RPC returns or the subscription is released; later calls on it or any handle obtained from it fail with `Caller-scoped context.paseo cannot be used after its handler returned`.
 - `context.account` is the calling `PluginAccount` (`{ id, service, label, permissions, metadata }`).
 - `context.origin` is the `PluginCallOrigin` (`{ sessionId?, agentId?, scheduleId?, transport? }`).
 
-For background timers, webhooks, or explicitly privileged work, use `server.paseo` on `PluginServerContext`. It authenticates as the plugin's own `plugin:<id>` service account (`service: true`) with owner permissions. Service accounts never stamp human chat message attribution.
+Use `context.paseo` for caller-triggered work. Reserve `server.paseo` on `PluginServerContext` for background timers, webhooks, or explicitly privileged work: it runs as the plugin's own `plugin:<id>` service account (`service: true`) with Owner permissions and never stamps human chat attribution.
 
 Backend code can use Node APIs and dependencies installed in the plugin directory. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements.
 
@@ -5536,6 +5551,7 @@ import { z } from "zod";
 
 export const diffWatch = defineSubscription({
   name: "diff.watch",
+  permissions: ["workspace.read"],
   input: z.object({ cwd: z.string(), from: z.string() }),
   event: z.object({ type: z.literal("changes"), files: z.array(z.string()) }),
 });
@@ -5616,6 +5632,7 @@ JSON. The rule applies to subscription events, RPC outputs, and RPC inputs. A No
 ```ts
 export const thumbnail = defineRpc({
   name: "thumbnail.render",
+  permissions: ["workspace.read"],
   input: z.object({ path: z.string(), width: z.number() }),
   output: z.instanceof(Uint8Array),
 });
@@ -5660,6 +5677,7 @@ export function decodeMediaFrame(bytes: Uint8Array) {
 
 export const mediaStream = defineSubscription({
   name: "media.stream",
+  permissions: ["workspace.read"],
   input: z.object({ source: z.string() }),
   event: z.instanceof(Uint8Array),
 });
@@ -5733,6 +5751,7 @@ import { z } from "zod";
 
 export const searchIssues = defineRpc({
   name: "issues.search",
+  permissions: ["workspace.read"],
   input: z.object({ query: z.string() }),
   output: z.object({
     items: z.array(

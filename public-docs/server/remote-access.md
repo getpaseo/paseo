@@ -59,9 +59,12 @@ Relay is disabled on new installations until you enable it.
 
 ### Enable relay from Paseo Desktop
 
-1. Open **Settings → your host → Devices → Relay**.
-2. Select **Enable relay**.
-3. Scan the QR code with Paseo on your phone, or copy the pairing link and paste it into the phone app.
+1. Open **Settings → your host → Devices**.
+2. Under **Ways to connect**, turn on **Relay**.
+3. Select **Connect another device**.
+4. Scan the QR code with Paseo on your phone, or copy the pairing link and paste it into the phone app.
+
+Turning **Relay** off disconnects the devices that use it. Paseo lists them and asks first.
 
 ### Enable relay from the CLI
 
