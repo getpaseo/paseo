@@ -1,3 +1,4 @@
+import { AgentMessageWithdrawnError } from "../agent/agent-messages/index.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
@@ -196,8 +197,12 @@ export class HostInstructionOutbox {
         const accepted = await enqueue({ ...origin, id: receipt.id, text: receipt.reply });
         if (accepted === false) continue;
       } catch (error) {
-        failures.push(error);
-        continue;
+        // Withdrawing the local queue row ends delivery even if enqueue was still
+        // waiting for its first dispatch attempt. Other failures remain retryable.
+        if (!(error instanceof AgentMessageWithdrawnError && error.reason === "withdrawn")) {
+          failures.push(error);
+          continue;
+        }
       }
       await this.update(receipt.id, { replyQueued: true });
     }

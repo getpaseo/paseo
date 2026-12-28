@@ -1,3 +1,4 @@
+import { AgentMessageWithdrawnError } from "../agent/agent-messages/index.js";
 import { readFileSync } from "node:fs";
 import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import path from "node:path";
@@ -79,6 +80,24 @@ describe("host instruction outbox", () => {
     outbox = await HostInstructionOutbox.open(path.join(home, "source"), transport, now);
     await outbox.deliverReplies(enqueue);
     expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not requeue a reply withdrawn during handoff, even after restart", async () => {
+    const origin = {
+      agentId: "sender",
+      destinationId: "receiver",
+      replyBehavior: "steer" as const,
+    };
+    const { id } = await outbox.submit(registration, request, origin);
+    vi.spyOn(transport, "submit").mockResolvedValue({ id, state: "completed", reply: "Done" });
+    await outbox.flush(registration);
+    const enqueue = vi.fn().mockRejectedValue(new AgentMessageWithdrawnError("withdrawn"));
+    await outbox.deliverReplies(enqueue);
+    await outbox.deliverReplies(enqueue);
+    outbox = await HostInstructionOutbox.open(path.join(home, "source"), transport, now);
+    await outbox.deliverReplies(enqueue);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(await outbox.status(id, origin.agentId)).toMatchObject({ reply: "Done" });
   });
 
   it("holds a late reply across Stop and restart until its sender admits a prompt", async () => {

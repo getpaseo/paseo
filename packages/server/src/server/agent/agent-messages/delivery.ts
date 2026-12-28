@@ -1901,7 +1901,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
             reject(error);
             return;
           }
-          if (!direct.resumesTurn && isRequest(direct.source)) {
+          // Host instructions enter directly. Their replies use enqueue as notices
+          // and must leave the original turn's startup resume intact.
+          if (
+            !direct.resumesTurn &&
+            (isRequest(direct.source) || direct.source?.kind === "host-instruction")
+          ) {
             // Beside this step, so later operations do not wait for the turn to start.
             void takeOverOnceAccepted({
               prompt: joined.prompt,
