@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { existsSync } from "node:fs";
@@ -45,17 +46,18 @@ function createLogger() {
   return logger;
 }
 
-/** The updates left once those that only moved the fetch state are dropped. */
+/** Leaves out the updates that differ from the one before only in their fetch state. */
 function withoutFetchProgress(
   snapshots: readonly WorkspaceGitRuntimeSnapshot[],
 ): WorkspaceGitRuntimeSnapshot[] {
-  const updates: WorkspaceGitRuntimeSnapshot[] = [];
-  for (const { fetchState: _fetchState, ...snapshot } of snapshots) {
-    if (JSON.stringify(snapshot) !== JSON.stringify(updates.at(-1))) {
-      updates.push(snapshot);
-    }
-  }
-  return updates;
+  return snapshots.filter((snapshot, index) => {
+    const previous = snapshots[index - 1];
+    return (
+      !previous ||
+      isDeepStrictEqual(previous.fetchState, snapshot.fetchState) ||
+      !isDeepStrictEqual({ ...previous, fetchState: null }, { ...snapshot, fetchState: null })
+    );
+  });
 }
 
 function createSnapshot(
@@ -3561,6 +3563,50 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     subscription.unsubscribe();
     await service.dispose();
   });
+
+  test.each([
+    { answered: true, failed: ["fork"], refreshes: true },
+    { answered: false, failed: ["origin", "fork"], refreshes: false },
+  ])(
+    "a user operation that stops partway refreshes every checkout only if a remote answered ($answered)",
+    async ({ failed, refreshes }) => {
+      const root = await createTemporaryFolder();
+      const gitCommonDir = join(root, "repo.git");
+      const checkouts = [join(root, "first"), join(root, "second")];
+      for (const directory of [gitCommonDir, ...checkouts]) {
+        await mkdir(directory);
+      }
+      const git = createFolderBackedGit({ facts: linkedWorktreeFacts(gitCommonDir) });
+      const service = createService({
+        ...git.deps,
+        fetchCheckoutRemotes: async (_cwd, { onFetched } = {}) => {
+          const failures = failed.map((remote) => ({ remote, error: new Error("unreachable") }));
+          onFetched?.({ attempted: ["origin", "fork"], failures });
+          throw new Error("Could not fetch 'fork'.");
+        },
+      });
+      const latest = new Map<string, WorkspaceGitRuntimeSnapshot>();
+      const remember = (snapshot: WorkspaceGitRuntimeSnapshot) => {
+        latest.set(snapshot.cwd, snapshot);
+      };
+      const subscriptions = checkouts.map((cwd) => service.registerWorkspace({ cwd }, remember));
+      const fetchStatuses = () => checkouts.map((cwd) => latest.get(cwd)?.fetchState?.status);
+      await settle(() => {
+        expect(fetchStatuses()).toEqual(["idle", "idle"]);
+      });
+      await waitForRefreshesToSettle(service);
+      const readsBefore = checkouts.map((cwd) => git.gitCommandsIn(cwd));
+
+      await expect(service.fetchRemotes(checkouts[0])).rejects.toThrow("Could not fetch 'fork'.");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitForRefreshesToSettle(service);
+
+      const wasRead = checkouts.map((cwd, index) => git.gitCommandsIn(cwd) > readsBefore[index]);
+      expect(wasRead).toEqual([refreshes, refreshes]);
+      for (const subscription of subscriptions) subscription.unsubscribe();
+      await service.dispose();
+    },
+  );
 
   test("a sync that fails before it fetches stops showing a fetch", async () => {
     const workspace = await createTemporaryFolder();

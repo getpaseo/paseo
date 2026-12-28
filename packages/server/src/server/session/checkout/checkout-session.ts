@@ -44,7 +44,6 @@ import type {
 import {
   type GitOperationSummary,
   NotGitRepoError,
-  RemoteFetchError,
   commitChanges,
   createPullRequest,
   discardChanges,
@@ -1078,21 +1077,13 @@ export class CheckoutSession {
     | (GitOperationSummary & { success: true; error: null })
     | { success: false; error: CheckoutErrorPayload }
   > {
-    const refresh = async () => {
-      await this.gitMutation.notifyGitMutation(cwd, reason, { invalidateForge: true });
-      await this.scheduleDiffRefresh(cwd);
-    };
     try {
       await this.ensureCheckoutGitRepository(cwd);
       const done = await operation();
-      await refresh();
+      await this.gitMutation.notifyGitMutation(cwd, reason, { invalidateForge: true });
+      await this.scheduleDiffRefresh(cwd);
       return { success: true, ...done, error: null };
     } catch (error) {
-      // Sync can stop after it already pulled. A failed fetch left the checkout alone, and a
-      // forced refresh would only send the background fetch at the same broken remote.
-      if (reason === "sync" && !(error instanceof RemoteFetchError)) {
-        await refresh();
-      }
       return { success: false, error: toCheckoutError(error) };
     }
   }

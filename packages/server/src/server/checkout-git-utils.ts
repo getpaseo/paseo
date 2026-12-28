@@ -1,9 +1,4 @@
-import {
-  CheckoutConflictError,
-  MergeConflictError,
-  MergeFromBaseConflictError,
-  NotGitRepoError,
-} from "../utils/checkout-git.js";
+import { CheckoutConflictError, NotGitRepoError } from "../utils/checkout-git.js";
 import { gitOutputFromError } from "../utils/git-command-output.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 
@@ -45,11 +40,7 @@ function toCheckoutErrorCode(error: unknown): CheckoutErrorCode {
   if (error instanceof NotGitRepoError) {
     return "NOT_GIT_REPO";
   }
-  if (
-    error instanceof CheckoutConflictError ||
-    error instanceof MergeConflictError ||
-    error instanceof MergeFromBaseConflictError
-  ) {
+  if (error instanceof CheckoutConflictError) {
     return "MERGE_CONFLICT";
   }
   return "UNKNOWN";

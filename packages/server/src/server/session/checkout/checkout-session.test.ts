@@ -736,7 +736,7 @@ describe("CheckoutSession", () => {
       });
     });
 
-    it("sends the Git output of a fetch that failed, without refreshing", async () => {
+    it("sends the Git output of a fetch that failed, leaving any refresh to the Git service", async () => {
       const cause = new GitCommandError("git fetch failed", {
         stdout: "",
         stderr: "\u001b[31mfatal: Could not resolve host\u001b[0m\n",
@@ -763,13 +763,9 @@ describe("CheckoutSession", () => {
       });
     });
 
-    it("refreshes after a sync that stopped partway", async () => {
-      const result = await runOperation("sync", new CheckoutConflictError("Sync stopped."));
-
-      expect(result).toMatchObject({
+    it("reports a sync that stopped on a conflict", async () => {
+      expect(await runOperation("sync", new CheckoutConflictError("Sync stopped."))).toMatchObject({
         payload: { success: false, error: { code: "MERGE_CONFLICT", message: "Sync stopped." } },
-        refreshed: [{ cwd: "/repo", reason: "sync" }],
-        refreshedDiffs: ["/repo"],
       });
     });
   });

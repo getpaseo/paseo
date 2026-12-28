@@ -6951,7 +6951,7 @@ describe("checkout operations that wait on Git, hooks, or a credential prompt", 
     });
     clients.push(client);
     const connected = client.connect();
-    mock.triggerOpen();
+    mock.triggerOpen({ features: { checkoutRemoteOps: true } });
     await connected;
     return { client, mock };
   }
@@ -13953,6 +13953,16 @@ const gatedCalls: Record<string, GatedCall> = {
     call: (c) => c.fetchAgentHistory({ filter: { includeBackground: true } }),
   },
   unarchiveAgent: { call: (c) => c.unarchiveAgent("a"), feature: "unarchiveAgent" },
+  checkoutFetch: { call: (c) => c.checkoutFetch("/repo"), feature: "checkoutRemoteOps" },
+  checkoutSync: { call: (c) => c.checkoutSync("/repo"), feature: "checkoutRemoteOps" },
+  "checkoutPull with rebase": {
+    call: (c) => c.checkoutPull("/repo", undefined, { rebase: true }),
+    feature: "checkoutRemoteOps",
+  },
+  "checkoutPush with a lease": {
+    call: (c) => c.checkoutPush("/repo", undefined, { forceWithLease: true }),
+    feature: "checkoutRemoteOps",
+  },
   setAgentMetadata: { call: (c) => c.setAgentMetadata("a", {}) },
   setWorkspaceMetadata: { call: (c) => c.setWorkspaceMetadata("w", {}) },
   "resumeAgent with a tool policy": {

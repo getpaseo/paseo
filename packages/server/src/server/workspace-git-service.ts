@@ -407,9 +407,15 @@ export interface WorkspaceGitService {
   resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string>;
   resolveRepoRemoteUrl(cwd: string, options?: WorkspaceGitReadOptions): Promise<string | null>;
   refresh(cwd: string, options?: { priority?: "normal" | "high" }): Promise<void>;
-  /** Fetches every remote for the user. Remotes that answer resume background fetching. */
+  /**
+   * Fetches every remote for the user. Remotes that answer resume background fetching, and their
+   * checkouts are refreshed even when another remote fails.
+   */
   fetchRemotes(cwd: string): Promise<GitOperationSummary>;
-  /** Fetches, then pulls and pushes the current branch, stopping before a known conflict. */
+  /**
+   * Fetches, then pulls and pushes the current branch, stopping before a known conflict. When it
+   * stops partway the repository's checkouts are refreshed.
+   */
   syncCurrentBranch(cwd: string): Promise<GitOperationSummary>;
   requestWorkingTreeWatch(
     cwd: string,
@@ -5937,23 +5943,26 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
 
     let isFetching = true;
-    const settleFetch = (outcome: RemoteFetchOutcome | null) => {
-      if (!isFetching) {
-        return;
-      }
+    let hasRemoteAnswered = false;
+    const settleFetch = (outcome: RemoteFetchOutcome) => {
       isFetching = false;
+      hasRemoteAnswered = outcome.failures.length < outcome.attempted.length;
       target.userFetchCount -= 1;
-      if (outcome) {
-        this.applyUserFetchOutcome(target, outcome);
-      }
-      this.publishRepoFetchState(target);
+      this.applyUserFetchOutcome(target, outcome);
     };
     target.userFetchCount += 1;
     this.publishRepoFetchState(target);
     try {
       return await operation(cwd, { onFetched: settleFetch }, context);
+    } catch (error) {
+      if (hasRemoteAnswered) {
+        this.scheduleRepoMetadataRefresh(target, "user-fetch-stopped-partway", true);
+      }
+      throw error;
     } finally {
-      settleFetch(null);
+      if (isFetching) {
+        settleFetch({ attempted: [], failures: [] });
+      }
     }
   }
 
@@ -5962,8 +5971,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const isPlanned = (remote: string) => !plan || plan.remotes.includes(remote);
     const attempted = outcome.attempted.filter(isPlanned);
     const failures = outcome.failures.filter(({ remote }) => isPlanned(remote));
-    if (plan === null || target.fetchState.kind === "in-flight") {
+    if (plan === null || target.fetchState.kind === "in-flight" || attempted.length === 0) {
       this.recordRemoteFetch(target, attempted, failures);
+      this.publishRepoFetchState(target);
       return;
     }
     this.scheduleNextRepoFetch(target, plan, attempted, failures);

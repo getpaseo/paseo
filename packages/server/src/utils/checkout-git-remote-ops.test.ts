@@ -1,9 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toCheckoutError } from "../server/checkout-git-utils.js";
-import { createTempDirSync } from "../test-utils/temp-dir.js";
+import {
+  commit,
+  commitAndPush,
+  createRemoteWithClones,
+  git,
+  type RemoteWithClones,
+} from "../test-utils/git-clones.js";
 import {
   commitChanges,
   fetchCheckoutRemotes,
@@ -13,57 +19,19 @@ import {
   syncCurrentBranch,
   type RemoteFetchOutcome,
 } from "./checkout-git.js";
+import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 
 const PUSH_REJECTED = "Push rejected: fetch and integrate remote changes before pushing again.";
 const ESCAPE = String.fromCharCode(27);
 
-interface Clones {
-  root: string;
-  remote: string;
-  /** The checkout under test, on `feature`, which tracks origin/feature. */
-  mine: string;
-  /** Someone else's clone of the same remote, on the same branch. */
-  theirs: string;
-}
-
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
-}
-
-function clone(remote: string, path: string): string {
-  execFileSync("git", ["clone", "-q", remote, path], { stdio: "pipe" });
-  git(path, "config", "user.email", "test@test.com");
-  git(path, "config", "user.name", "Test");
-  git(path, "config", "commit.gpgsign", "false");
-  return path;
-}
-
-function commit(cwd: string, file: string, content: string): string {
-  writeFileSync(join(cwd, file), content);
-  git(cwd, "add", file);
-  git(cwd, "commit", "-qm", `write ${file}`);
-  return git(cwd, "rev-parse", "HEAD");
-}
-
-function commitAndPush(cwd: string, file: string, content: string): string {
-  const sha = commit(cwd, file, content);
-  git(cwd, "push", "-q");
-  return sha;
-}
-
-function createClones(): Clones {
-  const root = createTempDirSync("checkout-remote-ops-");
-  const remote = join(root, "remote.git");
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote], { stdio: "pipe" });
-  const mine = clone(remote, join(root, "mine"));
-  git(mine, "switch", "-qc", "main");
-  commit(mine, "shared.txt", "base\n");
-  git(mine, "push", "-qu", "origin", "main");
-  git(mine, "switch", "-qc", "feature");
-  git(mine, "push", "-qu", "origin", "feature");
-  const theirs = clone(remote, join(root, "theirs"));
-  git(theirs, "switch", "-q", "feature");
-  return { root, remote, mine, theirs };
+// Both clones on `feature`, which tracks origin/feature.
+function createClones(): RemoteWithClones {
+  const created = createRemoteWithClones();
+  git(created.mine, "switch", "-qc", "feature");
+  git(created.mine, "push", "-qu", "origin", "feature");
+  git(created.theirs, "fetch", "-q");
+  git(created.theirs, "switch", "-q", "feature");
+  return created;
 }
 
 async function failureOf(operation: Promise<unknown>) {
@@ -92,7 +60,7 @@ function startConflictedMerge(cwd: string): void {
   expect(() => git(cwd, "merge", "other")).toThrow();
 }
 
-let clones: Clones;
+let clones: RemoteWithClones;
 
 beforeEach(() => {
   clones = createClones();
@@ -227,7 +195,7 @@ describe("pull", () => {
 
       expect(failure.code).toBe("MERGE_CONFLICT");
       expect(failure.message).toBe("Pull stopped: remote changes conflict with local commits.");
-      expect(failure.output).toContain("CONFLICT (content): Merge conflict in shared.txt");
+      expect(failure.output).toContain("shared.txt");
       expect(describeCheckout(mine)).toEqual(before);
     },
   );
@@ -355,7 +323,7 @@ describe("sync", () => {
       code: "MERGE_CONFLICT",
       message: "Sync stopped: pulling remote changes would conflict with local commits.",
     });
-    expect(failure.output).toContain("CONFLICT (content): Merge conflict in shared.txt");
+    expect(failure.output).toContain("shared.txt");
     expect(describeCheckout(mine)).toEqual(before);
     expect(git(mine, "reflog")).toBe(reflog);
     expect(readFileSync(join(mine, "shared.txt"), "utf8")).toBe("mine\n");
@@ -393,6 +361,36 @@ describe("sync", () => {
     expect(git(remote, "branch", "--list", "feature")).toBe("");
   });
 
+  it("notices the deletion on a remote that `git fetch --all` would skip", async () => {
+    const { mine, theirs, remote, root } = clones;
+    const forkDir = join(root, "fork.git");
+    execFileSync("git", ["clone", "-q", "--bare", remote, forkDir], { stdio: "pipe" });
+    git(mine, "remote", "add", "fork", forkDir);
+    git(mine, "config", "remote.origin.skipFetchAll", "true");
+    git(theirs, "push", "-q", "origin", "--delete", "feature");
+    commit(mine, "mine.txt", "mine\n");
+
+    expect((await failureOf(syncCurrentBranch(mine))).message).toBe(
+      "Sync stopped: 'feature' no longer exists on the remote.",
+    );
+    expect(git(remote, "branch", "--list", "feature")).toBe("");
+  });
+
+  it("pushes to the branch's own push remote when it is level with its upstream", async () => {
+    const { mine, theirs, root, remote } = clones;
+    const forkDir = join(root, "fork.git");
+    execFileSync("git", ["clone", "-q", "--bare", remote, forkDir], { stdio: "pipe" });
+    git(mine, "remote", "add", "fork", forkDir);
+    git(mine, "config", "remote.fork.push", "HEAD:refs/heads/feature");
+    git(mine, "config", "branch.feature.pushRemote", "fork");
+    const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+    git(mine, "pull", "-q");
+
+    expect((await syncCurrentBranch(mine)).summary).toBe("Pushed 1 commit.");
+    expect(git(forkDir, "rev-parse", "feature")).toBe(pushed);
+    expect((await syncCurrentBranch(mine)).summary).toBe("Already up to date.");
+  });
+
   it("is held back only by the remotes this branch uses", async () => {
     const { mine, theirs, root } = clones;
     git(mine, "remote", "add", "gone", join(root, "missing.git"));
@@ -409,5 +407,75 @@ describe("sync", () => {
     expect((await failureOf(syncCurrentBranch(clones.mine))).message).toBe(
       "Check out a branch with at least one commit before syncing.",
     );
+  });
+});
+
+describe("an operation that outlasts the client", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Runs real Git through the caller's runner, with each `slow` command taking three minutes.
+  function recordGit(slow: string) {
+    const commands: string[] = [];
+    const run: RunGitCommand = async (args, options) => {
+      commands.push(args[0]);
+      const result = await runGitCommand(args, options);
+      if (args[0] === slow) vi.advanceTimersByTime(180_000);
+      return result;
+    };
+    return { commands, context: { runGitCommand: run } };
+  }
+
+  it("does not start integrating or publishing once the time is up", async () => {
+    const { mine, theirs, root, remote } = clones;
+    const forkDir = join(root, "fork.git");
+    execFileSync("git", ["clone", "-q", "--bare", remote, forkDir], { stdio: "pipe" });
+    git(mine, "remote", "add", "fork", forkDir);
+    const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+    const mineHead = commit(mine, "mine.txt", "mine\n");
+    const { commands, context } = recordGit("fetch");
+
+    const failure = await failureOf(syncCurrentBranch(mine, {}, context));
+
+    expect(failure.message).toBe(
+      "Stopped before finishing, because Git took longer than 5 minutes.",
+    );
+    expect(commands).not.toContain("push");
+    expect(git(mine, "rev-parse", "HEAD")).toBe(mineHead);
+    expect(git(remote, "rev-parse", "feature")).toBe(pushed);
+  });
+
+  it("reports only the remotes it got to", async () => {
+    const { mine, remote } = clones;
+    for (const name of ["second", "third"]) git(mine, "remote", "add", name, remote);
+    const outcomes: RemoteFetchOutcome[] = [];
+    const { context } = recordGit("fetch");
+
+    await failureOf(
+      fetchCheckoutRemotes(mine, { onFetched: (outcome) => outcomes.push(outcome) }, context),
+    );
+
+    expect(outcomes).toEqual([{ attempted: ["origin", "second"], failures: [] }]);
+  });
+
+  it("runs every step of a sync through the caller's Git runner", async () => {
+    const { mine, theirs } = clones;
+    git(mine, "config", "pull.rebase", "true");
+    commitAndPush(theirs, "theirs.txt", "theirs\n");
+    commit(mine, "mine.txt", "mine\n");
+    const { commands, context } = recordGit("none");
+
+    await syncCurrentBranch(mine, {}, context);
+
+    expect(commands.filter((name) => ["fetch", "pull", "push"].includes(name))).toEqual([
+      "fetch",
+      "pull",
+      "push",
+    ]);
   });
 });

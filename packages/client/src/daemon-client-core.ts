@@ -6705,12 +6705,26 @@ export class DaemonClientCore {
     });
   }
 
-  /** `rebase` needs `features.checkoutRemoteOps`; a daemon without it runs a plain pull. */
+  private requireCheckoutRemoteOps(): void {
+    // COMPAT(checkoutRemoteOps): added in v0.23.0, remove gate after 2027-06-28.
+    // An older daemon drops the rebase and forceWithLease options and runs a plain pull or push.
+    if (this.hostFeatures()?.checkoutRemoteOps !== true) {
+      throw new HostFeatureUnsupportedError(
+        "checkoutRemoteOps",
+        "Update the host to fetch, sync, pull with rebase, or force push.",
+      );
+    }
+  }
+
+  /** `rebase` needs `features.checkoutRemoteOps`. */
   async checkoutPull(
     cwd: string,
     requestId?: string,
     options: { rebase?: boolean } = {},
   ): Promise<CheckoutPullPayload> {
+    if (options.rebase) {
+      this.requireCheckoutRemoteOps();
+    }
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -6723,12 +6737,15 @@ export class DaemonClientCore {
     });
   }
 
-  /** `forceWithLease` needs `features.checkoutRemoteOps`; a daemon without it runs a plain push. */
+  /** `forceWithLease` needs `features.checkoutRemoteOps`. */
   async checkoutPush(
     cwd: string,
     requestId?: string,
     options: { forceWithLease?: boolean } = {},
   ): Promise<CheckoutPushPayload> {
+    if (options.forceWithLease) {
+      this.requireCheckoutRemoteOps();
+    }
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -6746,6 +6763,7 @@ export class DaemonClientCore {
     cwd: string,
     requestId?: string,
   ): Promise<CorrelatedResponsePayload<"checkout.fetch.response">> {
+    this.requireCheckoutRemoteOps();
     return this.sendNamespacedCorrelatedSessionRequest<"checkout.fetch.response">({
       requestId,
       message: { type: "checkout.fetch.request", cwd },
@@ -6758,6 +6776,7 @@ export class DaemonClientCore {
     cwd: string,
     requestId?: string,
   ): Promise<CorrelatedResponsePayload<"checkout.sync.response">> {
+    this.requireCheckoutRemoteOps();
     return this.sendNamespacedCorrelatedSessionRequest<"checkout.sync.response">({
       requestId,
       message: { type: "checkout.sync.request", cwd },
