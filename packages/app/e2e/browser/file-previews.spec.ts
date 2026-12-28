@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, truncate, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
@@ -30,6 +30,14 @@ const LONG_MARKDOWN = SCROLL_SECTIONS.map((i) => `## Section ${i}\n\nParagraph $
 const LONG_HTML = `<!doctype html><html><body>${SCROLL_SECTIONS.map((i) => `<h2>Section ${i}</h2><p>Paragraph ${i}</p>`).join("")}</body></html>`;
 
 type FileView = "markdown preview" | "html preview" | "source";
+
+function videoCurrentTime(element: HTMLVideoElement): number {
+  return element.currentTime;
+}
+
+function videoPaused(element: HTMLVideoElement): boolean {
+  return element.paused;
+}
 
 function htmlPreview(page: Page) {
   return {
@@ -192,7 +200,86 @@ async function openLongFile(
   await expect(page.getByTestId("file-mode-preview")).toBeVisible({ timeout: 30_000 });
 }
 
-test.describe("Markdown and image previews", () => {
+test.describe("File previews", () => {
+  test("plays an MP4 preview without autoplay and supports seeking", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const content = await readFile(
+      path.resolve(__dirname, "../support/fixtures/video-preview.mp4"),
+    );
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "file-video-preview-",
+      relativePath: "demo.MP4",
+      content,
+    });
+    const preview = page.getByTestId("video-file-preview");
+    const video = preview.locator("video");
+    await expect(video).toBeVisible();
+    await expect(video).toHaveJSProperty("readyState", 4);
+    await expect(video).toHaveJSProperty("paused", true);
+    await expect(video).toHaveAttribute("controls", "");
+    await video.evaluate(async (element: HTMLVideoElement) => {
+      await element.play();
+    });
+    await expect.poll(() => video.evaluate(videoCurrentTime)).toBeGreaterThan(0);
+    await video.evaluate((element: HTMLVideoElement) => {
+      element.pause();
+      element.currentTime = 1;
+    });
+    await expect.poll(() => video.evaluate(videoCurrentTime)).toBeCloseTo(1, 1);
+    await expect(video).toHaveJSProperty("paused", true);
+    await page.screenshot({ path: test.info().outputPath("video-preview.png") });
+    await video.evaluate(async (element: HTMLVideoElement) => {
+      await element.requestFullscreen();
+    });
+    await expect(page.locator(":fullscreen")).toHaveJSProperty("tagName", "VIDEO");
+    await page.evaluate(() => document.exitFullscreen());
+
+    const videoElement = await video.elementHandle();
+    if (!videoElement) throw new Error("The video preview is missing");
+    await video.evaluate(async (element: HTMLVideoElement) => {
+      element.currentTime = 0;
+      element.loop = true;
+      await element.play();
+    });
+    await openWorkspaceFile(page, "README.md");
+    await expect.poll(() => videoElement.evaluate(videoPaused)).toBe(true);
+  });
+
+  test("offers retry and download when an MP4 cannot be decoded", async ({
+    page,
+    withWorkspace,
+  }) => {
+    await openTrackedFile(page, withWorkspace, {
+      prefix: "file-video-corrupt-",
+      relativePath: "broken.mp4",
+      content: Buffer.from([0, 0, 0, 0, 255]),
+    });
+    const filePane = visibleFilePane(page);
+    await expect(filePane.getByRole("alert")).toContainText("Failed to load file preview");
+    await expect(filePane.getByRole("button", { name: "Download", exact: true })).toBeVisible();
+    await filePane.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(filePane.getByRole("alert")).toContainText("Failed to load file preview");
+  });
+
+  test("offers download without reading an oversized MP4 into memory", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    const workspace = await withWorkspace({ prefix: "file-video-oversized-" });
+    const filePath = path.join(workspace.repoPath, "large.mp4");
+    await writeFile(filePath, Buffer.from([0]));
+    await truncate(filePath, 64 * 1024 * 1024 + 1);
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "large.mp4");
+    const filePane = visibleFilePane(page);
+    await expect(filePane.getByRole("alert")).toContainText("This file is too large to display");
+    await expect(filePane.getByRole("button", { name: "Download", exact: true })).toBeVisible();
+    expect(gate.getFileReadCount("large.mp4")).toBe(0);
+  });
+
   test("refreshes Markdown and preserves edits across Preview and Source without re-reading", async ({
     page,
     withWorkspace,

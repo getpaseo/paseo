@@ -67,6 +67,13 @@ describe("built-in file panels", () => {
     expect(candidateIds({ path: "archive.zip", kind: "binary" })).toEqual([]);
   });
 
+  it("opens MP4 files with the video panel, including uppercase extensions", () => {
+    expect(candidateIds({ path: "videos/demo.mp4", kind: "binary" })).toEqual(["builtin:video"]);
+    expect(panelId({ path: "C:\\videos\\DEMO.MP4", kind: "binary" })).toBe("builtin:video");
+    expect(candidateIds(textFile("demo.mp4"))).toEqual(["builtin:source"]);
+    expect(candidateIds({ path: "archive.zip", kind: "binary" })).toEqual([]);
+  });
+
   it.each(["png", "jpg", "jpeg", "gif", "webp", "svg"])(
     "registers the image extension %s",
     (extension) => {
