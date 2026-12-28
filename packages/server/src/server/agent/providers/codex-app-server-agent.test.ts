@@ -607,6 +607,7 @@ interface CodexClientLike {
 type CodexTestSession = AgentSession & {
   connectionState: "disconnected" | "history-ready" | "connected";
   currentThreadId: string | null;
+  attachedThreadId: string | null;
   savedThreadId: string | null;
   activeForegroundTurnId: string | null;
   client: CodexClientLike | null;
@@ -649,6 +650,7 @@ function createSession(
   ) as CodexTestSession;
   session.connectionState = "connected";
   session.currentThreadId = "test-thread";
+  session.attachedThreadId = "test-thread";
   session.savedThreadId = "test-thread";
   castInternals<{ instructionSnapshot: { recordNewThread(id: string): void } }>(
     session,
@@ -4278,6 +4280,39 @@ describe("Codex app-server provider", () => {
       },
     });
     await session.close();
+  });
+
+  test("resumes a thread another connection loaded, once per connection", async () => {
+    const threadRequests: string[] = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-1"] }),
+      "thread/resume": () => {
+        threadRequests.push("thread/resume");
+        return {};
+      },
+      "turn/start": () => {
+        threadRequests.push("turn/start");
+        return { turn: { id: `turn-${threadRequests.length}` } };
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+      ...archivedThreadHandle(),
+      sessionId: "thread-1",
+    });
+
+    try {
+      for (const prompt of ["first", "second"]) {
+        await session.startTurn(prompt);
+        const completed = waitForNextEvent(session, "turn_completed");
+        appServer.completeTurn({ threadId: "thread-1" });
+        await completed;
+      }
+
+      expect(threadRequests).toEqual(["thread/resume", "turn/start", "turn/start"]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
   });
 
   test("loads archived Codex history without resuming the native thread", async () => {
