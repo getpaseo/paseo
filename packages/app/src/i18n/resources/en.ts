@@ -3424,6 +3424,12 @@ export const en = {
       removeConfirmTitle: "Uninstall {{name}}?",
       removeConfirmMessage: "Its download and settings on this host are deleted.",
       removeConfirmLocalMessage: "Its settings are deleted. Its folder stays on disk.",
+      disableRequiredTitle: "Disable {{name}}?",
+      disableRequiredMessage:
+        "It is marked as required. Disabling it removes that mark, so new and reopened agents can run without it.",
+      disableRequiredHostsMessage:
+        "It is marked as required on {{hosts}}. Disabling it removes that mark, so new and reopened agents can run without it.",
+      removeRequiredNote: "It is marked as required. New and reopened agents can run without it.",
       states: {
         offlineDescription: "Reconnect to this host to manage its plugins.",
         updateTitle: "Update this host to manage plugins",

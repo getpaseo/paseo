@@ -21,9 +21,11 @@ import {
   toggleInstallHost,
 } from "../support/helpers/plugins-across-hosts";
 import {
+  answerConfirmation,
   backToPlugins,
   expectPluginsOff,
   expectPluginsOn,
+  expectToast,
   openPluginPage,
   openPluginsWithHosts,
   pluginPageHost,
@@ -86,6 +88,27 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
     await expect(hostMenuRow(page, workstation.serverId)).toContainText("Disabled");
     await expect(hostMenuRow(page, laptop.serverId)).toContainText("Enabled");
     await page.keyboard.press("Escape");
+  });
+
+  await test.step("disabling a required copy asks first and names its host", async () => {
+    await selectHostAction(page, workstation.serverId, "Enable");
+    await openHostsMenu(page);
+    await expect(hostMenuRow(page, workstation.serverId)).toContainText("Enabled");
+    await hostMenuRow(page, workstation.serverId).click();
+    await page.getByRole("menuitem", { name: /^Mark required/ }).click();
+    await expectToast(page, "Marked Directory example as required");
+
+    const disable = () => selectHostAction(page, workstation.serverId, "Disable");
+    expect(await answerConfirmation(page, disable, "dismiss")).toBe(
+      "Disable Directory example?\n\nIt is marked as required on workstation. Disabling it " +
+        "removes that mark, so new and reopened agents can run without it.",
+    );
+    await openHostsMenu(page);
+    await expect(hostMenuRow(page, workstation.serverId)).toContainText("Enabled");
+    await page.keyboard.press("Escape");
+
+    await answerConfirmation(page, disable, "accept");
+    await expectPluginStatus(page, "Disabled on workstation");
   });
 
   await test.step("uninstalling from one host names only that host", async () => {

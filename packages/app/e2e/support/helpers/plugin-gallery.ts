@@ -43,7 +43,7 @@ export function pluginRow(page: Page, pluginId: string) {
   return page.getByTestId(`plugin-row-${pluginId}`).filter({ visible: true });
 }
 
-function pluginSwitch(page: Page, name: string, action: "Disable" | "Enable") {
+export function pluginSwitch(page: Page, name: string, action: "Disable" | "Enable") {
   return page.getByRole("switch", { name: `${name}: ${action}`, exact: true }).filter({
     visible: true,
   });
@@ -100,6 +100,24 @@ export async function turnPluginOff(page: Page, name: string): Promise<void> {
 export async function turnPluginOn(page: Page, name: string): Promise<void> {
   await pluginSwitch(page, name, "Enable").click();
   await expectPluginOn(page, name);
+}
+
+/**
+ * Presses a control that asks first, answers it, and returns what it asked. The page is blocked
+ * while the question is up, so the press resolves only after the answer.
+ */
+export async function answerConfirmation(
+  page: Page,
+  press: () => Promise<void>,
+  answer: "accept" | "dismiss",
+): Promise<string> {
+  const raised = page.waitForEvent("dialog");
+  const pressed = press();
+  const dialog = await raised;
+  const question = dialog.message();
+  await dialog[answer]();
+  await pressed;
+  return question;
 }
 
 /** The switch stays disabled while an action on the plugin runs, so a second one cannot start. */
