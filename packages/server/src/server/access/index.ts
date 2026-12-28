@@ -215,6 +215,8 @@ export interface AccessCallerContext {
   transport?: AccessTransport;
   /** The caller's live session, so policy changes can leave it connected. */
   sessionId?: string;
+  /** The saved sign-in that session stands on, when it has one. */
+  credentialId?: string | null;
 }
 
 /** Who is making a change, for code that records one rather than checking permission to. */
@@ -984,6 +986,7 @@ export class AccessService {
       publicKeyB64: caller.provenDevice.publicKeyB64,
       label: caller.provenDevice.label,
       clientType: caller.provenDevice.clientType,
+      onSavedSignIn: Boolean(caller.credentialId),
     };
   }
 

@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
+import { DatabaseSync } from "node:sqlite";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test } from "vitest";
 import { join } from "node:path";
@@ -866,6 +867,40 @@ describe("daemon accounts & admission integration", () => {
     expect((await closed).code).toBe(4401);
 
     ownerIpc.ws.close();
+  });
+
+  test("a connection that outlives its sign-in cannot renew it by changing the policy", async () => {
+    const version = resolveDaemonVersion(import.meta.url);
+    const daemon = await bootDaemon({ daemonVersion: version });
+    const owner = makeOwnerIpcClient(daemon.ownerEndpoint!, version, "owner");
+    let device: DaemonClient | undefined;
+    const database = new DatabaseSync(join(daemon.paseoHome, "paseo.db"), { timeout: 5_000 });
+    try {
+      await owner.connect();
+      await owner.setAccessPolicy({ mode: "protected" });
+      const { token } = await owner.createAccessInvitation({
+        targetKind: "existing_account",
+        targetAccountId: "owner",
+      });
+      device = makeTestDaemonClient(`ws://127.0.0.1:${daemon.port}/ws`, version, "laptop", {
+        deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+        invite: token,
+      });
+      await device.connect();
+      const expired = "2000-01-01T00:00:00.000Z";
+      // Nothing writes an expiry yet, so the test plants one under the open connection.
+      database.prepare("UPDATE device_credentials SET expires_at = ?").run(expired);
+
+      await device.setAccessPolicy({ mode: "protected" });
+
+      expect(database.prepare("SELECT expires_at FROM device_credentials").all()).toEqual([
+        { expires_at: expired },
+      ]);
+    } finally {
+      database.close();
+      await device?.close();
+      await owner.close();
+    }
   });
 
   test("revoking one credential disconnects only that device, which then needs an invite", async () => {

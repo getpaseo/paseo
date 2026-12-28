@@ -101,7 +101,16 @@ export interface EnrollCallerDeviceInput {
   publicKeyB64: string;
   label: string;
   clientType: string;
+  /** The caller's connection already stands on a saved sign-in, which this must not renew. */
+  onSavedSignIn: boolean;
 }
+
+/**
+ * What enrolling a key does to the expiry its sign-in already has. A device asking to sign in
+ * clears it. Keeping a caller signed in asks for no such thing: it keeps an expiry still ahead, and
+ * keeps a passed one too for a caller on a saved sign-in, whose connection outlives the expiry.
+ */
+type ExpiryOnEnroll = "clear" | "keep_live" | "keep";
 
 interface UpsertedCredential {
   credential: AccessCredentialSummary;
@@ -484,6 +493,7 @@ export class AccessStore {
       clientType: input.clientType,
       nowIso,
       allowReassignAccount: false,
+      expiry: input.onSavedSignIn ? "keep" : "keep_live",
     });
   }
 
@@ -969,6 +979,7 @@ export class AccessStore {
         clientType: input.clientType,
         nowIso,
         allowReassignAccount: true,
+        expiry: "clear",
       });
       return { account: toResolvedAccount(ownerRow), credential, created, replaced };
     });
@@ -1099,6 +1110,7 @@ export class AccessStore {
           clientType: input.clientType,
           nowIso,
           allowReassignAccount: false,
+          expiry: "clear",
         });
 
         return {
@@ -1145,6 +1157,7 @@ export class AccessStore {
       clientType: string;
       nowIso: string;
       allowReassignAccount: boolean;
+      expiry: ExpiryOnEnroll;
     },
   ): UpsertedCredential {
     const existing = sql.get<CredentialRow>(
@@ -1155,14 +1168,16 @@ export class AccessStore {
     let replaced: ReplacedCredential | null = null;
     if (existing) {
       const isLive = isLiveCredential(existing, Date.parse(input.nowIso));
-      // An expired sign-in is renewed in place: signing the device out has to reach the
-      // connections it already opened under this id.
+      // An expired sign-in keeps its row: signing the device out has to reach the connections
+      // it already opened under this id.
       if (existing.revoked_at === null && existing.account_id === input.accountId) {
+        const keepsExpiry = input.expiry === "keep" || (input.expiry === "keep_live" && isLive);
         sql.run(
-          "UPDATE device_credentials SET label = ?, client_type = ?, last_used_at = ?, expires_at = NULL WHERE id = ?",
+          "UPDATE device_credentials SET label = ?, client_type = ?, last_used_at = ?, expires_at = ? WHERE id = ?",
           input.label,
           input.clientType,
           input.nowIso,
+          keepsExpiry ? existing.expires_at : null,
           existing.id,
         );
         return {
@@ -1172,8 +1187,8 @@ export class AccessStore {
             clientType: input.clientType,
             lastUsedAt: input.nowIso,
           },
-          // An expired one did not work until now, so the caller has stored a sign-in.
-          created: !isLive,
+          // Renewing an expired sign-in stores one that works where none did.
+          created: !isLive && !keepsExpiry,
           replaced: null,
         };
       }

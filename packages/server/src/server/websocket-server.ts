@@ -4204,6 +4204,7 @@ export class VoiceAssistantWebSocketServer {
       provenDevice: connection.provenDevice,
       transport: this.accessTransportOf(connection),
       sessionId: connection.session.getSessionId(),
+      credentialId: connection.credentialId,
     };
   }
 

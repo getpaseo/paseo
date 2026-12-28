@@ -2242,6 +2242,74 @@ describe("AccessService", () => {
     expect(storedCredential(database, device.publicKeyB64)?.expires_at).toBeNull();
   });
 
+  test.each([
+    {
+      action: "a policy change",
+      keepSignedIn: (service: AccessService, device: ProvenDeviceIdentity) => {
+        const caller = { ...LOCAL_OWNER, transport: "direct" as const, provenDevice: device };
+        service.setPolicy(caller, { mode: "protected" });
+      },
+    },
+    {
+      action: "password removal",
+      keepSignedIn: (service: AccessService, device: ProvenDeviceIdentity) => {
+        service.prepareForPasswordRemoval({
+          accountId: "owner",
+          transport: "direct",
+          provenDevice: device,
+        });
+      },
+    },
+  ])("$action keeping the caller signed in leaves its expiry alone", async ({ keepSignedIn }) => {
+    const { service, database } = await createExpiryHarness({ password: "secret-pass" });
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Laptop",
+      clientType: "browser",
+    };
+    const { token } = service.createInvitation(LOCAL_OWNER, {
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+    const signIn = await sayHello(service, device, { invite: token });
+    if (signIn.kind !== "admitted") throw new Error(`expected admission, got ${signIn.kind}`);
+    setExpiry(database, signIn.admission.credentialId!, LATER);
+
+    keepSignedIn(service, { ...device, label: "Work laptop" });
+
+    expect(storedCredential(database, device.publicKeyB64)?.expires_at).toBe(LATER);
+    expect(service.listAccounts(LOCAL_OWNER).accounts[0]?.credentials).toEqual([
+      expect.objectContaining({ id: signIn.admission.credentialId, label: "Work laptop" }),
+    ]);
+  });
+
+  test("a caller on a saved sign-in cannot renew it by keeping itself signed in", async () => {
+    const { service, database } = await createExpiryHarness();
+    const { token } = service.createInvitation(LOCAL_OWNER, {
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Laptop",
+      clientType: "browser",
+    };
+    const signIn = await sayHello(service, device, { invite: token });
+    if (signIn.kind !== "admitted") throw new Error(`expected admission, got ${signIn.kind}`);
+    const { credentialId } = signIn.admission;
+    // The connection outlives its sign-in: nothing closes it when the expiry passes.
+    setExpiry(database, credentialId!, EARLIER);
+
+    service.setPolicy(
+      { ...LOCAL_OWNER, transport: "direct", provenDevice: device, credentialId },
+      { mode: "protected" },
+    );
+
+    expect(storedCredential(database, device.publicKeyB64)?.expires_at).toBe(EARLIER);
+  });
+
   test("an expired sign-in does not hold its key against another account", async () => {
     const { service, database } = await createExpiryHarness();
     const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
