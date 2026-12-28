@@ -156,7 +156,11 @@ interface HostFixture {
 
 let seededServerIds: string[] = [];
 
-function seedHosts(
+/**
+ * Resolves once each host's own restore from disk is done. A restore still running would overwrite
+ * what a case seeds, or, after teardown, what the next case seeds for the same host.
+ */
+async function seedHosts(
   hosts: HostFixture[],
   options: {
     groupMode: SidebarGroupMode;
@@ -164,7 +168,7 @@ function seedHosts(
     collapsedWorkspaces?: boolean;
     collapsedPinned?: boolean;
   },
-): void {
+): Promise<void> {
   const fakeClient = {
     getLastServerInfoMessage: () => null,
     isConnected: true,
@@ -224,6 +228,15 @@ function seedHosts(
     });
     useSidebarSelectionStore.getState().exit();
   });
+  await expect
+    .poll(
+      () => {
+        const { sessions } = useSessionStore.getState();
+        return hosts.filter((host) => !sessions[host.serverId]?.hasRestoredCachedDirectory);
+      },
+      { timeout: 10_000 },
+    )
+    .toEqual([]);
 }
 
 function SidebarListHarness() {
@@ -329,7 +342,7 @@ async function mountSidebarWithCommand(input: {
   readyTestId: string;
 }): Promise<HTMLDivElement> {
   await page.viewport(input.compact ? 390 : 1280, input.compact ? 844 : 800);
-  seedHosts(input.hosts, {
+  await seedHosts(input.hosts, {
     groupMode: input.groupMode,
     pinnedKeys: input.pinnedKeys,
   });
@@ -736,9 +749,8 @@ function withCachedDirectoryUnread(state: ReturnType<typeof useSessionStore.getS
   return { sessions: { ...state.sessions, [SERVER_A]: session } };
 }
 
-/** Resolves once the host's own restore from disk can no longer overwrite what a case seeds. */
 async function seedSwitchTargetHost(): Promise<void> {
-  seedHosts(
+  await seedHosts(
     [
       {
         serverId: SERVER_A,
@@ -748,9 +760,6 @@ async function seedSwitchTargetHost(): Promise<void> {
     ],
     { groupMode: "project" },
   );
-  await expect
-    .poll(() => useSessionStore.getState().sessions[SERVER_A]?.hasRestoredCachedDirectory)
-    .toBe(true);
 }
 
 describe("switch cover over a real agent panel", () => {
@@ -1004,7 +1013,7 @@ describe("shared workspace row parity across grouping modes", () => {
       },
     ];
     await page.viewport(390, 844);
-    seedHosts(hosts, { groupMode: "status" });
+    await seedHosts(hosts, { groupMode: "status" });
 
     let commits = 0;
     let setActive!: (active: boolean) => void;
@@ -1111,7 +1120,7 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
   }) {
     await page.viewport(390, 844);
     const routeStore = createMemoryRouteLocationStore(input.initialRoute ?? "/");
-    seedHosts(input.hosts, { groupMode: input.groupMode });
+    await seedHosts(input.hosts, { groupMode: input.groupMode });
     if (input.collapsedProjectKeys) {
       act(() => {
         useSidebarCollapsedSectionsStore.setState({
