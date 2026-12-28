@@ -4482,6 +4482,47 @@ const x = 1;
     );
   });
 
+  it.each(["unresolved", "staged"] as const)(
+    "preserves an %s merge in progress in the base checkout when merging from another worktree",
+    async (state) => {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+      const file = join(repoDir, "file.txt");
+      writeFileSync(file, "initial\n");
+      git("add", "file.txt");
+      git("commit", "-m", "initial");
+
+      checkoutNewBranch(repoDir, "topic");
+      writeFileSync(file, "topic\n");
+      git("commit", "-am", "topic");
+
+      git("checkout", "main");
+      writeFileSync(file, "main\n");
+      git("commit", "-am", "main");
+
+      const worktreeDir = join(tempDir, "feature-wt");
+      git("worktree", "add", "-b", "feature", worktreeDir, "main");
+      writeFileSync(join(worktreeDir, "feature.txt"), "feature\n");
+      execFileSync("git", ["add", "feature.txt"], { cwd: worktreeDir, stdio: "pipe" });
+      execFileSync("git", ["commit", "-m", "feature commit"], { cwd: worktreeDir, stdio: "pipe" });
+
+      expect(() => git("merge", "topic")).toThrow();
+      const content = state === "staged" ? "manual resolution\n" : "half resolved\n";
+      writeFileSync(file, content);
+      if (state === "staged") {
+        git("add", "file.txt");
+      }
+      const mergeHead = git("rev-parse", "--verify", "MERGE_HEAD");
+
+      await expect(mergeToBase(worktreeDir, { baseRef: "main" }, { paseoHome })).rejects.toThrow(
+        "Finish or abort the current merge in the base checkout before merging.",
+      );
+
+      expect(readTextFile(file)).toBe(content);
+      expect(git("rev-parse", "--verify", "MERGE_HEAD")).toBe(mergeHead);
+    },
+  );
+
   it("honors commit signing configuration for squash merges", async () => {
     checkoutNewBranch(repoDir, "feature");
     writeFileSync(join(repoDir, "feature.txt"), "feature\n");

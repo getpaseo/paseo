@@ -5366,6 +5366,15 @@ async function mergeToBaseUnqueued(
   const baseWorktree = await getWorktreePathForBranch(cwd, normalizedBaseRef);
   const operationCwd = baseWorktree ?? currentWorktreeRoot;
   const isSameCheckout = resolve(operationCwd) === resolve(currentWorktreeRoot);
+  // Refuse before checkout/merge so failure cleanup never aborts or drops an in-progress
+  // merge, rebase, or git am in the target checkout (#15293).
+  const operationGitDir = await resolveAbsoluteGitDir(operationCwd, context);
+  const pending = operationGitDir ? await readPullOperation(operationGitDir) : null;
+  if (pending) {
+    throw new Error(
+      `Finish or abort the current ${pending} in the base checkout before merging.`,
+    );
+  }
   const originalBranch = await getCurrentBranch(operationCwd);
   const sourceRef = `refs/heads/${currentBranch}`;
   const mode = options.mode ?? "merge";
