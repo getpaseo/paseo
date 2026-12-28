@@ -1,5 +1,10 @@
 import { selectionRectangles } from "./hit-testing";
-import { DIFF_BODY_BORDER_HEIGHT, expandedBodyBorderTop, visibleRowRange } from "./model";
+import {
+  DIFF_BODY_BORDER_HEIGHT,
+  expandedBodyBorderTop,
+  visibleFileRange,
+  visibleRowRange,
+} from "./model";
 import { codeLineNumberTone, codeTextColor } from "./palette";
 import {
   DIFF_FILE_HEADER_CONTENT_HEIGHT,
@@ -84,7 +89,10 @@ export function paintWebViewport(input: PaintWebViewportInput): void {
   context.fillStyle = input.palette.border;
   const paintDocumentTop = input.scrollTop + paintTop;
   const paintDocumentBottom = paintDocumentTop + paintHeight;
-  for (const file of input.model.files) {
+  const fileRange = visibleFileRange(input.model.files, paintDocumentTop, paintHeight);
+  for (let fileIndex = fileRange.start; fileIndex < fileRange.end; fileIndex += 1) {
+    const file = input.model.files[fileIndex];
+    if (!file) continue;
     const borderTop = expandedBodyBorderTop(file);
     const isVisible =
       borderTop !== null &&
@@ -94,8 +102,10 @@ export function paintWebViewport(input: PaintWebViewportInput): void {
     context.fillRect(0, borderTop - input.scrollTop, input.viewportWidth, DIFF_BODY_BORDER_HEIGHT);
   }
 
-  for (const file of input.model.files) {
+  for (let fileIndex = fileRange.start; fileIndex < fileRange.end; fileIndex += 1) {
+    const file = input.model.files[fileIndex];
     if (
+      !file ||
       file.headerHeight <= 0 ||
       file.top + file.headerHeight <= paintDocumentTop ||
       file.top >= paintDocumentBottom
@@ -113,7 +123,7 @@ export function paintWebViewport(input: PaintWebViewportInput): void {
     });
   }
 
-  if (input.selection) paintSelection(input, input.selection);
+  if (input.selection) paintSelection(input, input.selection, range);
   context.restore();
 }
 
@@ -368,13 +378,18 @@ function fragmentColorBands(
   return bands;
 }
 
-function paintSelection(input: PaintWebViewportInput, selection: DiffSelection): void {
+function paintSelection(
+  input: PaintWebViewportInput,
+  selection: DiffSelection,
+  visibleRows: { start: number; end: number },
+): void {
   input.context.save();
   input.context.globalAlpha = 0.45;
   input.context.fillStyle = input.palette.selection;
   for (const rectangle of selectionRectangles({
     model: input.model,
     selection,
+    visibleRowRange: visibleRows,
   })) {
     const file = input.model.files[rectangle.fileIndex];
     if (!file) continue;

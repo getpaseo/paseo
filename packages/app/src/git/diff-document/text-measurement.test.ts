@@ -156,6 +156,61 @@ describe("chunked advance measurement", () => {
     // Each distinct grapheme measured once, never a prefix.
     expect(measured).toEqual(["a", "b", "c", " "]);
   });
+
+  it("does not speculatively measure uncached graphemes in a shaped chunk", () => {
+    const measured: string[] = [];
+    const measureAdvances = createMeasuredAdvances((text) => {
+      measured.push(text);
+      return shapingMeasure(text);
+    });
+    // Chunk contains uncached 'x', 'y' followed by ligature '=>'
+    const advances = measureAdvances(["x", "y", "=", ">"]);
+    expect(advances).toEqual(expected("xy=>"));
+    expect(measured).toEqual(["x", "xy", "xy=", "xy=>"]);
+  });
+
+  it("preserves exact advances on warm ASCII, expanded tabs, combining marks, emoji, and RTL", () => {
+    const measureAdvances = createMeasuredAdvances(shapingMeasure);
+    // Warm up ASCII LUT
+    expect(measureAdvances(Array.from("const answer = value + 1;"))).toEqual(
+      expected("const answer = value + 1;"),
+    );
+    // Warm single-pass ASCII run > 64 chars
+    const longAscii = "const hello = world + foo * bar; ".repeat(6);
+    expect(measureAdvances(Array.from(longAscii))).toEqual(expected(longAscii));
+    // Expanded tabs across chunk boundary
+    const tabbed = [...Array.from("a".repeat(62)), "    ", ...Array.from("b".repeat(40))];
+    expect(measureAdvances(tabbed).at(-1)).toBeCloseTo(shapingMeasure(tabbed.join("")), 10);
+    // Combining marks, ZWJ emoji, RTL, and ligature split by empty grapheme
+    expect(measureAdvances(["e\u0301", "a\u0300\u0323", " ", "👨‍👩‍👧‍👦", "مرحبا"])).toEqual([
+      shapingMeasure("e\u0301"),
+      shapingMeasure("e\u0301a\u0300\u0323"),
+      shapingMeasure("e\u0301a\u0300\u0323 "),
+      shapingMeasure("e\u0301a\u0300\u0323 👨‍👩‍👧‍👦"),
+      shapingMeasure("e\u0301a\u0300\u0323 👨‍👩‍👧‍👦مرحبا"),
+    ]);
+    expect(measureAdvances(["=", "", ">"])).toEqual([10, 10, 12]);
+  });
+
+  it("matches shaping classification for all ligatures, punctuation, and control characters", () => {
+    for (const lig of ["==", "===", "!=", "!==", "=>", "<=", ">=", "->", "::", "++", "--"]) {
+      expect(requiresShaping(`a ${lig} b`), lig).toBe(true);
+    }
+    expect(requiresShaping("+= -= *= /= <> <- && || // /* */ ** ?? ?. !!\t")).toBe(false);
+    expect(requiresShaping("a\nb")).toBe(true);
+    expect(requiresShaping("a\x7fb")).toBe(true);
+    expect(requiresShaping("a\0b")).toBe(true);
+  });
+
+  it("handles astral surrogate pairs in cached ASCII text metrics", () => {
+    const metrics = createCachedAsciiTextMetrics({
+      glyphIds: (text) => [text === "🚀" ? 0 : 1],
+      measure: (text) => (text === "👩‍💻" ? 20 : 10),
+    });
+    expect(metrics.hasEveryGlyph("ab🚀cd")).toBe(false);
+    expect(metrics.hasEveryGlyph("ab😀cd")).toBe(true);
+    expect(metrics.measure("a😀b")).toBe(30);
+  });
 });
 
 function primaryFaceWithout(...missing: string[]): PrimaryTextFace {
