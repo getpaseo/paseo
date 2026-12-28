@@ -1155,7 +1155,9 @@ export class AccessStore {
     let replaced: ReplacedCredential | null = null;
     if (existing) {
       const isLive = isLiveCredential(existing, Date.parse(input.nowIso));
-      if (isLive && existing.account_id === input.accountId) {
+      // An expired sign-in is renewed in place: signing the device out has to reach the
+      // connections it already opened under this id.
+      if (existing.revoked_at === null && existing.account_id === input.accountId) {
         sql.run(
           "UPDATE device_credentials SET label = ?, client_type = ?, last_used_at = ?, expires_at = NULL WHERE id = ?",
           input.label,
@@ -1170,7 +1172,8 @@ export class AccessStore {
             clientType: input.clientType,
             lastUsedAt: input.nowIso,
           },
-          created: false,
+          // An expired one did not work until now, so the caller has stored a sign-in.
+          created: !isLive,
           replaced: null,
         };
       }
@@ -1180,8 +1183,8 @@ export class AccessStore {
           "This device is already signed in to another account",
         );
       }
-      // Replace a revoked, expired or reassigned row cleanly under UNIQUE(public_key_b64).
-      if (existing.revoked_at === null && existing.account_id !== input.accountId) {
+      // Replace a revoked or reassigned row cleanly under UNIQUE(public_key_b64).
+      if (existing.revoked_at === null) {
         replaced = { credentialId: existing.id, accountId: existing.account_id };
       }
       sql.run("DELETE FROM device_credentials WHERE id = ?", existing.id);

@@ -2215,9 +2215,10 @@ describe("AccessService", () => {
       targetAccountId: alice.accountId,
     });
 
+    // The id stays, so signing the device out also ends what it opened before the expiry.
     expect(await sayHello(service, alice.provenDevice, { invite: token })).toMatchObject({
       kind: "admitted",
-      admission: { accountId: alice.accountId },
+      admission: { accountId: alice.accountId, credentialId: alice.credentialId },
     });
     expect(storedCredential(database, alice.provenDevice.publicKeyB64)?.expires_at).toBeNull();
   });
