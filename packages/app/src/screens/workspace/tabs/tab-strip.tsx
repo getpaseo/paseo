@@ -1,3 +1,4 @@
+import { tabletTabWidths } from "@/screens/workspace/workspace-tab-layout";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
   createContext,
@@ -304,6 +305,7 @@ export interface TabStripItem {
 }
 
 export interface TabMenuContext {
+  name: string;
   index: number;
   tabCount: number;
   /** For a menu row that covers the tab without the pointer leaving it. */
@@ -635,7 +637,7 @@ function TabChip({
           </View>
         ) : null}
 
-        {renderMenu(tab, { index, tabCount, dismissHover })}
+        {renderMenu(tab, { index, tabCount, dismissHover, name })}
       </ContextMenu>
     </View>
   );
@@ -817,6 +819,13 @@ export function TabStrip({
     const activeTab = tabs.find((item) => item.isActive);
     return activeTab ? tabKeyExtractor(activeTab) : null;
   }, [tabs]);
+  const widths = useMemo(
+    () =>
+      isNative && !isCompact && activeTabKey && tabsContainerWidth > 0
+        ? tabletTabWidths(tabsContainerWidth, tabs.length, layoutMetrics, !allowShrink)
+        : null,
+    [isCompact, activeTabKey, tabsContainerWidth, tabs.length, layoutMetrics, allowShrink],
+  );
   const tabKeys = useMemo(() => tabs.map(tabKeyExtractor), [tabs]);
   const tabsScroll = useWorkspaceTabsScroll(
     layout.requiresHorizontalScrollFallback,
@@ -875,12 +884,12 @@ export function TabStrip({
       flexDirection: "row" as const,
       flexGrow: 0,
       minWidth: TAB_MIN_WIDTH,
-      maxWidth: layout.maxTabWidth,
+      maxWidth: widths?.active ?? layout.maxTabWidth,
       flexShrink: allowShrink ? 1 : 0,
       marginLeft: TAB_CHIP_GAP / 2,
       marginRight: TAB_CHIP_GAP / 2,
     }),
-    [allowShrink, layout.maxTabWidth],
+    [allowShrink, layout.maxTabWidth, widths],
   );
 
   const onSidebar = rail === "sidebar";
@@ -897,6 +906,7 @@ export function TabStrip({
         isDragging={isDragging}
         index={index}
         tabCount={tabs.length}
+        maxWidth={widths && !item.isActive ? widths.inactive : undefined}
         allowCloseButton={layout.closeButtonPolicy === "all"}
         rail={rail}
         onSelect={onSelect}
@@ -907,6 +917,7 @@ export function TabStrip({
     ),
     [
       isFocused,
+      widths,
       layout.closeButtonPolicy,
       onClose,
       onSelect,
@@ -1027,6 +1038,7 @@ export function TabStrip({
 }
 
 const TabSlot = React.memo(function TabSlot({
+  maxWidth,
   tab,
   isActive,
   isClosing,
@@ -1056,9 +1068,10 @@ const TabSlot = React.memo(function TabSlot({
   onClose: TabStripProps["onClose"];
   renderMenu: TabStripProps["renderMenu"];
   renderTooltip: TabStripProps["renderTooltip"];
+  maxWidth?: number;
 }) {
   return (
-    <View style={styles.tabSlot}>
+    <View style={[styles.tabSlot, maxWidth !== undefined && { maxWidth }]}>
       {resolvePresentation(tab, (presentation, name) => (
         <TabChip
           tab={tab}

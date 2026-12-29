@@ -96,3 +96,25 @@ export function selectWorkspaceChrome<Compact, Full>(input: {
 // A count badge is only 16pt wide. Native popovers need a content width floor
 // because their scrolling tab list does not contribute an intrinsic width.
 export const workspaceTabSwitcherPopoverLayout = { desktopMinWidth: 320 } as const;
+
+/** Reserve the other chips' clickable minimum before expanding a tablet's selected tab. */
+export function tabletTabWidths(
+  width: number,
+  count: number,
+  metrics: WorkspaceTabLayoutMetrics,
+  scrolling: boolean,
+) {
+  const available =
+    width -
+    2 * (metrics.rowHorizontalInset + metrics.rowPaddingHorizontal) -
+    metrics.actionsReservedWidth -
+    count * metrics.tabGap;
+  const active = scrolling
+    ? 240
+    : Math.min(240, Math.max(metrics.minTabWidth, available - (count - 1) * metrics.minTabWidth));
+  const inactive =
+    scrolling || count < 2
+      ? metrics.maxTabWidth
+      : Math.min(metrics.maxTabWidth, Math.floor((available - active) / (count - 1)));
+  return { active, inactive };
+}
