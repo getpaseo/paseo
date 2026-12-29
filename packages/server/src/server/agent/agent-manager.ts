@@ -700,7 +700,7 @@ export type AgentAttentionCallback = (event: AgentAttentionEvent) => void;
 export interface AwaitedAgents {
   awaitedCount(agentId: string): number;
   localAwaitedCount?(agentId: string): number;
-  listAwaitedAgentIds?(): string[];
+  listAwaitedAgentIds(): string[];
   onAwaitedChange(listener: (agentId: string) => void): () => void;
   beginAgentArchive?(agentId: string): () => void;
 }
@@ -2929,7 +2929,7 @@ export class AgentManager {
    */
   listBusyAgentIds(): string[] {
     const ids = new Set<string>(this.backgroundWork.listRunningAgentIds());
-    for (const agentId of this.awaitedAgents?.listAwaitedAgentIds?.() ?? []) {
+    for (const agentId of this.awaitedAgents?.listAwaitedAgentIds() ?? []) {
       ids.add(agentId);
     }
     return Array.from(ids);

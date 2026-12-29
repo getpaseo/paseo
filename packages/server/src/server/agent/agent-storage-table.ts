@@ -536,7 +536,7 @@ function appendCwdCondition(
     const base = cwd.normalizedBase.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
     const prefix = `${base}/`;
     const slashed = "replace(cwd, '\\', '/')";
-    const normalizedCwd = `lower(CASE WHEN substr(${slashed}, -1) = '/' THEN substr(${slashed}, 1, length(${slashed}) - 1) ELSE ${slashed} END)`;
+    const normalizedCwd = `unicode_lower(CASE WHEN substr(${slashed}, -1) = '/' THEN substr(${slashed}, 1, length(${slashed}) - 1) ELSE ${slashed} END)`;
     conditions.push(`(${normalizedCwd} = ? OR substr(${normalizedCwd}, 1, length(?)) = ?)`);
     params.push(base, prefix, prefix);
     return;
@@ -665,33 +665,51 @@ function buildAgentQueryWhere(
   return { empty: false, conditions, params };
 }
 
+interface PrefixSeekBranch {
+  conditions: string[];
+  params: SqlValue[];
+  orderBy: string;
+}
+
+function formatOrderBy(terms: readonly OrderTerm[]): string {
+  return [
+    ...terms.map((term) => `${term.expr} ${term.direction === "asc" ? "ASC" : "DESC"}`),
+    "id ASC",
+  ].join(", ");
+}
+
 /**
- * Builds a leading B-tree seek bound plus a strict lexicographic tuple predicate
- * `(e_0, ..., e_{m-1}, id) > (v_0, ..., v_{m-1}, lastId)` respecting each term's direction.
+ * Splits a strict lexicographic keyset seek `(e_0, ..., e_{m-1}, id) > (v_0, ..., v_{m-1}, lastId)`
+ * into disjoint equality-prefix branches ordered from tightest (`e_0 = v_0 AND ... AND id > lastId`)
+ * to widest (`e_0 <op> v_0`). Each branch seeks directly on all leading indexed keys in SQLite so
+ * deep pagination within large equal-priority or equal-attention groups never rescans earlier rows.
  */
-function appendKeysetAfterCondition(
+function buildPrefixSeekBranches(
   terms: readonly OrderTerm[],
   after: AgentQueryPosition,
-  conditions: string[],
-  params: SqlValue[],
-): void {
-  const first = terms[0]!;
-  const leadingOp = first.direction === "asc" ? ">=" : "<=";
-  conditions.push(`${first.expr} ${leadingOp} ?`);
-  params.push(after.values[0]!);
-
-  let tupleSql = "id > ?";
-  for (let i = terms.length - 1; i >= 0; i--) {
-    const term = terms[i]!;
-    const strictOp = term.direction === "asc" ? ">" : "<";
-    tupleSql = `(${term.expr} ${strictOp} ? OR (${term.expr} = ? AND ${tupleSql}))`;
+  fixedLeadingTerms: number,
+): PrefixSeekBranch[] {
+  const branches: PrefixSeekBranch[] = [];
+  for (let branch = terms.length; branch >= fixedLeadingTerms; branch--) {
+    const conditions: string[] = [];
+    const params: SqlValue[] = [];
+    for (let i = fixedLeadingTerms; i < branch; i++) {
+      conditions.push(`${terms[i]!.expr} = ?`);
+      params.push(after.values[i]!);
+    }
+    if (branch === terms.length) {
+      conditions.push("id > ?");
+      params.push(after.id);
+      branches.push({ conditions, params, orderBy: "id ASC" });
+    } else {
+      const term = terms[branch]!;
+      const strictOp = term.direction === "asc" ? ">" : "<";
+      conditions.push(`${term.expr} ${strictOp} ?`);
+      params.push(after.values[branch]!);
+      branches.push({ conditions, params, orderBy: formatOrderBy(terms.slice(branch)) });
+    }
   }
-  conditions.push(tupleSql);
-  for (let i = 0; i < terms.length; i++) {
-    const value = after.values[i]!;
-    params.push(value, value);
-  }
-  params.push(after.id);
+  return branches;
 }
 
 /**
@@ -742,26 +760,8 @@ export class AgentStorageTable {
       return { rows: [], endPosition: null };
     }
 
-    const conditions = [...where.conditions];
-    const params = [...where.params];
-    if (query.after) {
-      appendKeysetAfterCondition(terms, query.after, conditions, params);
-    }
-
     const sortSelects = terms.map((term, index) => `${term.expr} AS sort_${index}`);
-    // When `requiresAttention` is fixed by equality in `attention` order, omitting the constant
-    // leading expression from `ORDER BY` lets SQLite stay on `idx_agents_attention` without a
-    // `TEMP B-TREE` sort.
-    const orderByTerms =
-      query.order.kind === "attention" && typeof query.filter.requiresAttention === "boolean"
-        ? terms.slice(1)
-        : terms;
-    const orderBy = [
-      ...orderByTerms.map((term) => `${term.expr} ${term.direction === "asc" ? "ASC" : "DESC"}`),
-      "id ASC",
-    ].join(", ");
-
-    const sqlQuery =
+    const selectClause =
       "SELECT id, provider, cwd, workspace_id, title, last_status, internal, background, " +
       "archived_at, created_at, updated_at, last_activity_at, last_user_message_at, " +
       `${REQUIRES_ATTENTION_INT_SQL} AS requires_attention, ` +
@@ -770,13 +770,53 @@ export class AgentStorageTable {
       "CASE WHEN json_extract(record_json, '$.requiresAttention') = 1 " +
       "THEN json_extract(record_json, '$.attentionTimestamp') ELSE NULL END AS attention_timestamp, " +
       "COALESCE(json_extract(record_json, '$.runtimeInfo.model'), json_extract(record_json, '$.config.model')) AS model, " +
-      `${sortSelects.join(", ")} ` +
-      `FROM agents WHERE ${conditions.join(" AND ")} ` +
-      `ORDER BY ${orderBy} LIMIT ?`;
+      `${sortSelects.join(", ")} FROM agents WHERE `;
 
-    const rawRows = this.database.read((sql) =>
-      sql.all<QueryRawRow>(sqlQuery, ...params, query.limit),
-    );
+    // When `requiresAttention` is fixed by equality in `attention` order, omitting the constant
+    // leading expression from `ORDER BY` lets SQLite stay on `idx_agents_attention` without a
+    // `TEMP B-TREE` sort.
+    const fixedAttentionTerm =
+      query.order.kind === "attention" && typeof query.filter.requiresAttention === "boolean";
+    let effectiveAfter = query.after;
+    if (effectiveAfter && fixedAttentionTerm) {
+      const fixedAttn = query.filter.requiresAttention ? 1 : 0;
+      const afterAttn = Number(effectiveAfter.values[0]);
+      if (fixedAttn > afterAttn) {
+        return { rows: [], endPosition: null };
+      }
+      if (fixedAttn < afterAttn) {
+        effectiveAfter = undefined;
+      }
+    }
+
+    const fixedLeadingTerms = fixedAttentionTerm ? 1 : 0;
+    const rawRows = this.database.read((sql) => {
+      if (!effectiveAfter) {
+        const orderBy = formatOrderBy(terms.slice(fixedLeadingTerms));
+        return sql.all<QueryRawRow>(
+          `${selectClause}${where.conditions.join(" AND ")} ORDER BY ${orderBy} LIMIT ?`,
+          ...where.params,
+          query.limit,
+        );
+      }
+
+      const collected: QueryRawRow[] = [];
+      const branches = buildPrefixSeekBranches(terms, effectiveAfter, fixedLeadingTerms);
+      for (const branch of branches) {
+        const remaining = query.limit - collected.length;
+        if (remaining <= 0) break;
+        const conditions = [...where.conditions, ...branch.conditions];
+        const rows = sql.all<QueryRawRow>(
+          `${selectClause}${conditions.join(" AND ")} ORDER BY ${branch.orderBy} LIMIT ?`,
+          ...where.params,
+          ...branch.params,
+          remaining,
+        );
+        collected.push(...rows);
+      }
+      return collected;
+    });
+
     const rows = rawRows.map((row) => toQueryRow(row, terms.length));
     const last = rows.at(-1);
     const endPosition =

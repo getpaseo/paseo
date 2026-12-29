@@ -284,7 +284,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   function canWatchReachWork(
     watch: Watch,
     visited: Set<string>,
-    options?: { localOnly?: boolean },
+    options?: { localOnly?: boolean; outgoing?: ReadonlyMap<string, readonly Watch[]> },
   ): boolean {
     const { targetAgentId, targetServerId } = watch.record;
     if (targetServerId !== null) {
@@ -298,7 +298,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     if (deps.hasLocalRootWork(targetAgentId, visited)) return true;
     const nextVisited = new Set(visited);
     nextVisited.add(targetAgentId);
-    for (const childWatch of outgoingWatches(targetAgentId)) {
+    const children = options?.outgoing
+      ? (options.outgoing.get(targetAgentId) ?? [])
+      : outgoingWatches(targetAgentId);
+    for (const childWatch of children) {
       if (canWatchReachWork(childWatch, nextVisited, options)) return true;
     }
     return false;
@@ -330,13 +333,18 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   }
 
   function listAwaitedAgentIds(): string[] {
-    const subscribers = new Set<string>();
+    const outgoing = new Map<string, Watch[]>();
     for (const watch of watches.values()) {
-      subscribers.add(watch.record.subscriberAgentId);
+      const list = outgoing.get(watch.record.subscriberAgentId);
+      if (list) list.push(watch);
+      else outgoing.set(watch.record.subscriberAgentId, [watch]);
     }
     const busy: string[] = [];
-    for (const subscriberId of subscribers) {
-      if (awaitedCount(subscriberId) > 0) busy.push(subscriberId);
+    for (const [subscriberId, subscriberWatches] of outgoing) {
+      const visited = new Set<string>([subscriberId]);
+      if (subscriberWatches.some((watch) => canWatchReachWork(watch, visited, { outgoing }))) {
+        busy.push(subscriberId);
+      }
     }
     return busy;
   }

@@ -364,9 +364,12 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
           limit: 2,
         });
         pages++;
-        // Hard invariant: strictly 1 bounded SQL query per batch (zero tie-expansion queries!)
-        expect(queries).toHaveLength(1);
-        expect(queries[0]!.sql).toMatch(/\bLIMIT\s+\?/i);
+        // Every SQL query executed in the batch must be strictly bounded and skip raw record_json.
+        expect(queries.length).toBeGreaterThanOrEqual(1);
+        for (const query of queries) {
+          expect(query.sql).toMatch(/\bLIMIT\s+\?/i);
+          expect(selectsRawRecordJsonColumn(query.sql)).toBe(false);
+        }
         expect(batch.rows.length).toBeLessThanOrEqual(2);
         collected.push(...batch.rows.map((row) => row.id));
         if (!batch.endPosition) break;
@@ -375,6 +378,122 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
 
       expect(collected).toEqual(tiedIds);
       expect(pages).toBe(4); // 2 + 2 + 2 + 1
+    }
+  });
+
+  test("strict tuple keyset pagination handles mixed sort values where the next page ID decreases across boundaries", async () => {
+    const { storage, queries } = openObserved();
+
+    // IDs are intentionally ordered opposite to sort keys so an ID-only cursor would fail.
+    await storage.upsert(
+      makeRecord("z-01", {
+        title: "alpha",
+        createdAt: "2026-03-05T00:00:00.000Z",
+        updatedAt: "2026-03-05T00:00:00.000Z",
+        archivedAt: "2026-03-05T00:00:00.000Z",
+        lastStatus: "idle",
+        requiresAttention: true,
+        attentionReason: "permission",
+        attentionTimestamp: "2026-03-05T00:00:00.000Z",
+      }),
+    );
+    await storage.upsert(
+      makeRecord("a-02", {
+        title: "beta",
+        createdAt: "2026-03-04T00:00:00.000Z",
+        updatedAt: "2026-03-04T00:00:00.000Z",
+        archivedAt: "2026-03-04T00:00:00.000Z",
+        lastStatus: "error",
+        requiresAttention: true,
+        attentionReason: "error",
+        attentionTimestamp: "2026-03-04T00:00:00.000Z",
+      }),
+    );
+    await storage.upsert(
+      makeRecord("b-02", {
+        title: "beta",
+        createdAt: "2026-03-04T00:00:00.000Z",
+        updatedAt: "2026-03-04T00:00:00.000Z",
+        archivedAt: "2026-03-04T00:00:00.000Z",
+        lastStatus: "error",
+        requiresAttention: true,
+        attentionReason: "error",
+        attentionTimestamp: "2026-03-04T00:00:00.000Z",
+      }),
+    );
+    await storage.upsert(
+      makeRecord("m-03", {
+        title: "gamma",
+        createdAt: "2026-03-03T00:00:00.000Z",
+        updatedAt: "2026-03-03T00:00:00.000Z",
+        archivedAt: "2026-03-03T00:00:00.000Z",
+        lastStatus: "running",
+      }),
+    );
+    await storage.upsert(
+      makeRecord("c-04", {
+        title: "delta",
+        createdAt: "2026-03-02T00:00:00.000Z",
+        updatedAt: "2026-03-02T00:00:00.000Z",
+        archivedAt: "2026-03-02T00:00:00.000Z",
+        lastStatus: "idle",
+      }),
+    );
+
+    const cases: Array<{ name: string; order: AgentRowOrder; expected: string[] }> = [
+      {
+        name: "updated_at DESC",
+        order: { kind: "sort", specs: [{ key: "updated_at", direction: "desc" }] },
+        expected: ["z-01", "a-02", "b-02", "m-03", "c-04"],
+      },
+      {
+        name: "status_priority ASC + updated_at DESC",
+        order: {
+          kind: "sort",
+          specs: [
+            { key: "status_priority", direction: "asc" },
+            { key: "updated_at", direction: "desc" },
+          ],
+        },
+        expected: ["z-01", "a-02", "b-02", "m-03", "c-04"],
+      },
+      {
+        name: "title ASC + created_at DESC",
+        order: {
+          kind: "sort",
+          specs: [
+            { key: "title", direction: "asc" },
+            { key: "created_at", direction: "desc" },
+          ],
+        },
+        expected: ["z-01", "a-02", "b-02", "c-04", "m-03"],
+      },
+      {
+        name: "attention order",
+        order: { kind: "attention" },
+        expected: ["z-01", "a-02", "b-02", "m-03", "c-04"],
+      },
+    ];
+
+    for (const testCase of cases) {
+      const collected: string[] = [];
+      let after: AgentQueryPosition | undefined;
+      for (;;) {
+        queries.length = 0;
+        const batch = await storage.queryRows({
+          filter: { archived: "only" },
+          order: testCase.order,
+          after,
+          limit: 2,
+        });
+        for (const query of queries) {
+          expect(query.sql).toMatch(/\bLIMIT\s+\?/i);
+        }
+        collected.push(...batch.rows.map((r) => r.id));
+        if (!batch.endPosition) break;
+        after = batch.endPosition;
+      }
+      expect(collected, testCase.name).toEqual(testCase.expected);
     }
   });
 
@@ -450,6 +569,30 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
         lastStatus: "closed",
       }),
     );
+    await storage.upsert(
+      makeRecord("r-win-unicode-exact", {
+        workspaceId: "ws-4",
+        provider: "codex",
+        cwd: "C:\\École",
+        lastStatus: "closed",
+      }),
+    );
+    await storage.upsert(
+      makeRecord("r-win-unicode-child", {
+        workspaceId: "ws-4",
+        provider: "codex",
+        cwd: "C:\\ÉCOLE\\Sub\\Dir",
+        lastStatus: "closed",
+      }),
+    );
+    await storage.upsert(
+      makeRecord("r-win-unicode-sibling", {
+        workspaceId: "ws-4",
+        provider: "codex",
+        cwd: "C:\\Écoles",
+        lastStatus: "closed",
+      }),
+    );
 
     const queryIds = async (filter: AgentQueryFilter) => {
       const batch = await storage.queryRows({
@@ -480,6 +623,9 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       "r-posix-root",
       "r-win-root",
       "r-win-sibling",
+      "r-win-unicode-child",
+      "r-win-unicode-exact",
+      "r-win-unicode-sibling",
     ]);
     expect(await queryIds({ archived: "only" })).toEqual(["r-posix-sibling", "r-win-child"]);
 
@@ -488,6 +634,9 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       "r-posix-root",
       "r-win-root",
       "r-win-sibling",
+      "r-win-unicode-child",
+      "r-win-unicode-exact",
+      "r-win-unicode-sibling",
     ]);
 
     // statuses
@@ -495,7 +644,7 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       "r-posix-root",
       "r-win-root",
     ]);
-    expect(await queryIds({ archived: "include", statuses: [] })).toHaveLength(6);
+    expect(await queryIds({ archived: "include", statuses: [] })).toHaveLength(9);
 
     // labels
     expect(await queryIds({ archived: "include", labels: { env: "prod" } })).toEqual([
@@ -514,6 +663,9 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       "r-win-child",
       "r-win-root",
       "r-win-sibling",
+      "r-win-unicode-child",
+      "r-win-unicode-exact",
+      "r-win-unicode-sibling",
     ]);
 
     // cwd POSIX (boundary respected, trailing slash normalized, case-sensitive)
@@ -539,7 +691,7 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       await queryIds({ archived: "include", cwd: { normalizedBase: "/", platform: "linux" } }),
     ).toEqual(["r-posix-child", "r-posix-root", "r-posix-sibling"]);
 
-    // cwd Windows (slash-normalized, case-insensitive, boundary respected)
+    // cwd Windows (slash-normalized, Unicode case-insensitive, boundary respected)
     expect(
       await queryIds({
         archived: "include",
@@ -552,6 +704,24 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
         cwd: { normalizedBase: "c:/users/mo/repo/", platform: "win32" },
       }),
     ).toEqual(["r-win-child", "r-win-root"]);
+    expect(
+      await queryIds({
+        archived: "include",
+        cwd: { normalizedBase: "C:\\École", platform: "win32" },
+      }),
+    ).toEqual(["r-win-unicode-child", "r-win-unicode-exact"]);
+    expect(
+      await queryIds({
+        archived: "include",
+        cwd: { normalizedBase: "c:\\école\\", platform: "win32" },
+      }),
+    ).toEqual(["r-win-unicode-child", "r-win-unicode-exact"]);
+    expect(
+      await storage.countByWorkspace({
+        archived: "include",
+        cwd: { normalizedBase: "C:\\École", platform: "win32" },
+      }),
+    ).toEqual(new Map([["ws-4", 2]]));
 
     // requiresAttention
     expect(await queryIds({ archived: "include", requiresAttention: true })).toEqual([
@@ -563,6 +733,9 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       "r-win-child",
       "r-win-root",
       "r-win-sibling",
+      "r-win-unicode-child",
+      "r-win-unicode-exact",
+      "r-win-unicode-sibling",
     ]);
 
     // thinkingOptionId with runtimeInfo vs config precedence + explicit null
@@ -578,6 +751,9 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       "r-win-child",
       "r-win-root",
       "r-win-sibling",
+      "r-win-unicode-child",
+      "r-win-unicode-exact",
+      "r-win-unicode-sibling",
     ]);
 
     // allowedProviders, excludedProviders, excludeIds
@@ -675,20 +851,72 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
   test("EXPLAIN QUERY PLAN uses SCHEMA_V3 indexes with zero TEMP B-TREE on all 5 single-key sorts and attention order", async () => {
     const { database, storage, queries } = openObserved();
 
-    for (let i = 0; i < 6; i++) {
-      const day = String(i + 1).padStart(2, "0");
-      await storage.upsert(
-        makeRecord(`agent-${day}`, {
-          title: `Title ${day}`,
-          createdAt: `2026-03-${day}T00:00:00.000Z`,
-          updatedAt: `2026-03-${day}T00:00:00.000Z`,
-          archivedAt: `2026-03-${day}T01:00:00.000Z`,
-          lastStatus: i % 2 === 0 ? "running" : "idle",
-          requiresAttention: i === 0,
-          attentionReason: i === 0 ? "permission" : null,
-          attentionTimestamp: i === 0 ? `2026-03-${day}T02:00:00.000Z` : null,
-        }),
-      );
+    // Seed 6 rows with 4 requiring attention and mixed IDs (some decreasing across page boundaries).
+    const fixtures: Array<Parameters<typeof makeRecord>[1] & { id: string }> = [
+      {
+        id: "z-06",
+        title: "Title 01",
+        createdAt: "2026-03-06T00:00:00.000Z",
+        updatedAt: "2026-03-06T00:00:00.000Z",
+        archivedAt: "2026-03-06T01:00:00.000Z",
+        lastStatus: "running",
+        requiresAttention: true,
+        attentionReason: "permission",
+        attentionTimestamp: "2026-03-06T02:00:00.000Z",
+      },
+      {
+        id: "a-05",
+        title: "Title 02",
+        createdAt: "2026-03-05T00:00:00.000Z",
+        updatedAt: "2026-03-05T00:00:00.000Z",
+        archivedAt: "2026-03-05T01:00:00.000Z",
+        lastStatus: "initializing",
+        requiresAttention: true,
+        attentionReason: "error",
+        attentionTimestamp: "2026-03-05T02:00:00.000Z",
+      },
+      {
+        id: "m-04",
+        title: "Title 03",
+        createdAt: "2026-03-04T00:00:00.000Z",
+        updatedAt: "2026-03-04T00:00:00.000Z",
+        archivedAt: "2026-03-04T01:00:00.000Z",
+        lastStatus: "idle",
+        requiresAttention: true,
+        attentionReason: "finished",
+        attentionTimestamp: "2026-03-04T02:00:00.000Z",
+      },
+      {
+        id: "b-03",
+        title: "Title 04",
+        createdAt: "2026-03-03T00:00:00.000Z",
+        updatedAt: "2026-03-03T00:00:00.000Z",
+        archivedAt: "2026-03-03T01:00:00.000Z",
+        lastStatus: "error",
+        requiresAttention: true,
+        attentionReason: "error",
+        attentionTimestamp: "2026-03-03T02:00:00.000Z",
+      },
+      {
+        id: "y-02",
+        title: "Title 05",
+        createdAt: "2026-03-02T00:00:00.000Z",
+        updatedAt: "2026-03-02T00:00:00.000Z",
+        archivedAt: "2026-03-02T01:00:00.000Z",
+        lastStatus: "running",
+      },
+      {
+        id: "c-01",
+        title: "Title 06",
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+        archivedAt: "2026-03-01T01:00:00.000Z",
+        lastStatus: "idle",
+      },
+    ];
+    for (const fixture of fixtures) {
+      const { id, ...rest } = fixture;
+      await storage.upsert(makeRecord(id, rest));
     }
 
     const cases: Array<{
@@ -696,48 +924,66 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       filter: AgentQueryFilter;
       order: AgentRowOrder;
       expectedIndex: string;
+      expectedPage1: string[];
+      expectedPage2: string[];
     }> = [
       {
         name: "created_at DESC",
         filter: { archived: "include" },
         order: { kind: "sort", specs: [{ key: "created_at", direction: "desc" }] },
         expectedIndex: "idx_agents_created",
+        expectedPage1: ["z-06", "a-05"],
+        expectedPage2: ["m-04", "b-03"],
       },
       {
         name: "updated_at DESC",
         filter: { archived: "include" },
         order: { kind: "sort", specs: [{ key: "updated_at", direction: "desc" }] },
         expectedIndex: "idx_agents_updated",
+        expectedPage1: ["z-06", "a-05"],
+        expectedPage2: ["m-04", "b-03"],
       },
       {
         name: "archived_at DESC (archived: only)",
         filter: { archived: "only" },
         order: { kind: "sort", specs: [{ key: "archived_at", direction: "desc" }] },
         expectedIndex: "idx_agents_archived",
+        expectedPage1: ["z-06", "a-05"],
+        expectedPage2: ["m-04", "b-03"],
       },
       {
         name: "title ASC",
         filter: { archived: "include" },
         order: { kind: "sort", specs: [{ key: "title", direction: "asc" }] },
         expectedIndex: "idx_agents_title_lower",
+        expectedPage1: ["z-06", "a-05"],
+        expectedPage2: ["m-04", "b-03"],
       },
       {
         name: "status_priority ASC",
         filter: { archived: "include" },
         order: { kind: "sort", specs: [{ key: "status_priority", direction: "asc" }] },
         expectedIndex: "idx_agents_status_priority",
+        // perm (0): z-06; error (1): a-05, b-03; running (2): y-02
+        expectedPage1: ["z-06", "a-05"],
+        expectedPage2: ["b-03", "y-02"],
       },
       {
         name: "attention order",
         filter: { archived: "include" },
         order: { kind: "attention" },
         expectedIndex: "idx_agents_attention",
+        // requiresAttention=true: running (z-06), init (a-05), idle (m-04), error (b-03)
+        expectedPage1: ["z-06", "a-05"],
+        expectedPage2: ["m-04", "b-03"],
       },
       {
         name: "attention order with requiresAttention=true",
         filter: { archived: "include", requiresAttention: true },
         order: { kind: "attention" },
         expectedIndex: "idx_agents_attention",
+        expectedPage1: ["z-06", "a-05"],
+        expectedPage2: ["m-04", "b-03"],
       },
     ];
 
@@ -749,37 +995,172 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
         order: testCase.order,
         limit: 2,
       });
-      expect(queries, `${testCase.name} page 1`).toHaveLength(1);
-      const firstPlan = queryPlan(database, queries[0]!).join("; ");
-      expect(firstPlan, `${testCase.name} page 1`).toContain(
-        `USING INDEX ${testCase.expectedIndex}`,
-      );
-      expect(firstPlan, `${testCase.name} page 1`).not.toContain("TEMP B-TREE");
       expect(
-        unindexedAgentsScans(queryPlan(database, queries[0]!)),
-        `${testCase.name} page 1`,
-      ).toEqual([]);
-
-      // Page 2 (keyset cursor seek)
-      if (first.endPosition) {
-        queries.length = 0;
-        await storage.queryRows({
-          filter: testCase.filter,
-          order: testCase.order,
-          after: first.endPosition,
-          limit: 2,
-        });
-        expect(queries, `${testCase.name} page 2`).toHaveLength(1);
-        const secondPlan = queryPlan(database, queries[0]!).join("; ");
-        expect(secondPlan, `${testCase.name} page 2`).toContain(
-          `USING INDEX ${testCase.expectedIndex}`,
+        first.rows.map((r) => r.id),
+        `${testCase.name} page 1 ids`,
+      ).toEqual(testCase.expectedPage1);
+      expect(first.endPosition, `${testCase.name} page 1 cursor`).not.toBeNull();
+      expect(queries, `${testCase.name} page 1`).toHaveLength(1);
+      for (const query of queries) {
+        const plan = queryPlan(database, query).join("; ");
+        expect(plan, `${testCase.name} page 1`).toContain(`USING INDEX ${testCase.expectedIndex}`);
+        expect(plan, `${testCase.name} page 1`).not.toContain("TEMP B-TREE");
+        expect(unindexedAgentsScans(queryPlan(database, query)), `${testCase.name} page 1`).toEqual(
+          [],
         );
-        expect(secondPlan, `${testCase.name} page 2`).not.toContain("TEMP B-TREE");
-        expect(
-          unindexedAgentsScans(queryPlan(database, queries[0]!)),
-          `${testCase.name} page 2`,
-        ).toEqual([]);
       }
+
+      // Page 2 (keyset cursor seek — mandatory for every case)
+      queries.length = 0;
+      const second = await storage.queryRows({
+        filter: testCase.filter,
+        order: testCase.order,
+        after: first.endPosition!,
+        limit: 2,
+      });
+      expect(
+        second.rows.map((r) => r.id),
+        `${testCase.name} page 2 ids`,
+      ).toEqual(testCase.expectedPage2);
+      expect(queries.length, `${testCase.name} page 2 query count`).toBeGreaterThanOrEqual(1);
+      for (const query of queries) {
+        expect(query.sql).toMatch(/\bLIMIT\s+\?/i);
+        expect(selectsRawRecordJsonColumn(query.sql)).toBe(false);
+        const plan = queryPlan(database, query).join("; ");
+        expect(plan, `${testCase.name} page 2`).toContain(`USING INDEX ${testCase.expectedIndex}`);
+        expect(plan, `${testCase.name} page 2`).not.toContain("TEMP B-TREE");
+        expect(unindexedAgentsScans(queryPlan(database, query)), `${testCase.name} page 2`).toEqual(
+          [],
+        );
+      }
+    }
+  });
+
+  test("deep keyset pages inside a large equal-priority or equal-attention group seek directly on all indexed keys without rescanning earlier rows", async () => {
+    const dbFile = path.join(tmpDir, "deep-seek.db");
+    const database = openDatabase(dbFile);
+    const queries: RecordedQuery[] = [];
+    const observed = new AgentStorage(storagePath, logger, {
+      database: interceptDatabase(database, { onQuery: (query) => queries.push(query) }),
+    });
+    await observed.initialize();
+
+    // Seed 2,000 idle agents sharing the exact same status_priority (4) and attention tuple (0, 2, ts).
+    const timestamp = "2026-03-01T00:00:00.000Z";
+    const totalRows = 2_000;
+    database.write((sql) => {
+      for (let i = 0; i < totalRows; i++) {
+        const id = String(i).padStart(5, "0");
+        const rec = makeRecord(id, {
+          title: "Same",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          lastStatus: "idle",
+        });
+        sql.run(
+          "INSERT INTO agents (id, provider, cwd, workspace_id, title, last_status, internal, " +
+            "background, owner_daemon_id, owner_execution_id, created_at, updated_at, " +
+            "last_activity_at, last_user_message_at, archived_at, record_json) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          rec.id,
+          rec.provider,
+          rec.cwd,
+          rec.workspaceId!,
+          rec.title!,
+          rec.lastStatus,
+          0,
+          0,
+          null,
+          null,
+          rec.createdAt,
+          rec.updatedAt,
+          null,
+          null,
+          null,
+          JSON.stringify(rec),
+        );
+      }
+    });
+
+    const expectedDeepIds = Array.from({ length: 20 }, (_, idx) =>
+      String(1_901 + idx).padStart(5, "0"),
+    );
+    const timestampMs = Date.parse(timestamp);
+
+    // 1. status_priority deep seek after ID 01900
+    queries.length = 0;
+    const spPage = await observed.queryRows({
+      filter: { archived: "include" },
+      order: { kind: "sort", specs: [{ key: "status_priority", direction: "asc" }] },
+      after: { values: [4], id: "01900" },
+      limit: 20,
+    });
+    expect(spPage.rows.map((r) => r.id)).toEqual(expectedDeepIds);
+    expect(queries).toHaveLength(1);
+    expect(queryPlan(database, queries[0]!).join("; ")).toContain(
+      "SEARCH agents USING INDEX idx_agents_status_priority (<expr>=? AND id>?)",
+    );
+
+    // 2. attention deep seek after ID 01900
+    queries.length = 0;
+    const attnPage = await observed.queryRows({
+      filter: { archived: "include" },
+      order: { kind: "attention" },
+      after: { values: [0, 2, timestampMs], id: "01900" },
+      limit: 20,
+    });
+    expect(attnPage.rows.map((r) => r.id)).toEqual(expectedDeepIds);
+    expect(queries).toHaveLength(1);
+    expect(queryPlan(database, queries[0]!).join("; ")).toContain(
+      "SEARCH agents USING INDEX idx_agents_attention (<expr>=? AND <expr>=? AND <expr>=? AND id>?)",
+    );
+
+    // 3. Measure actual SQLite row evaluations by replaying both recorded SQL statements on an
+    // instrumented connection to prove work stays O(limit), not O(offset).
+    const sqlite = process.getBuiltinModule("node:sqlite");
+    const probeDb = new sqlite.DatabaseSync(dbFile);
+    try {
+      let visited = 0;
+      probeDb.function("count_row", () => {
+        visited++;
+        return 1;
+      });
+      for (const recorded of [
+        {
+          label: "status_priority",
+          after: { values: [4], id: "01900" },
+          order: {
+            kind: "sort",
+            specs: [{ key: "status_priority", direction: "asc" }],
+          } as AgentRowOrder,
+        },
+        {
+          label: "attention",
+          after: { values: [0, 2, timestampMs], id: "01900" },
+          order: { kind: "attention" } as AgentRowOrder,
+        },
+      ]) {
+        queries.length = 0;
+        await observed.queryRows({
+          filter: { archived: "include" },
+          order: recorded.order,
+          after: recorded.after,
+          limit: 20,
+        });
+        const query = queries[0]!;
+        const instrumentedSql = query.sql.replace(" ORDER BY ", " AND count_row() = 1 ORDER BY ");
+        visited = 0;
+        const probeRows = probeDb.prepare(instrumentedSql).all(...query.params) as Array<{
+          id: string;
+        }>;
+        expect(
+          probeRows.map((r) => r.id),
+          recorded.label,
+        ).toEqual(expectedDeepIds);
+        expect(visited, `${recorded.label} SQLite row visits`).toBe(20);
+      }
+    } finally {
+      probeDb.close();
     }
   });
 
