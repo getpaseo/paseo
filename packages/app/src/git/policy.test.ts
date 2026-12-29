@@ -100,6 +100,7 @@ function createInput(
     aheadOfOrigin: 0,
     behindOfOrigin: 0,
     hasConflicts: false,
+    fetchState: null,
     supportsRemoteOps: true,
     changeRequestContext: undefined,
     shipDefault: "pr",

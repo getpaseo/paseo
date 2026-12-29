@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  locateRowAt,
-  resolveStickyFileHeader,
-  stickyHeadersEqual,
-  type RowWindowGeometry,
-} from "./row-window";
+import { locateRowAt, resolveStickyFileIndex, type RowWindowGeometry } from "./row-window";
 import { RowWindowModel } from "./row-window-model";
 
 const GEOMETRY: RowWindowGeometry = {
@@ -20,50 +15,36 @@ const GEOMETRY: RowWindowGeometry = {
   ],
 };
 
-describe("resolveStickyFileHeader", () => {
+describe("resolveStickyFileIndex", () => {
   it("returns null at the top of the document and when scrolled onto a file header boundary", () => {
-    expect(resolveStickyFileHeader(GEOMETRY, 0)).toBeNull();
-    expect(resolveStickyFileHeader(GEOMETRY, -10)).toBeNull();
-    expect(resolveStickyFileHeader(GEOMETRY, 261)).toBeNull();
+    expect(resolveStickyFileIndex(GEOMETRY, 0)).toBeNull();
+    expect(resolveStickyFileIndex(GEOMETRY, -10)).toBeNull();
+    expect(resolveStickyFileIndex(GEOMETRY, 261)).toBeNull();
   });
 
-  it("pins the scrolled expanded file at offsetY 0 until the next file pushes it out", () => {
-    expect(resolveStickyFileHeader(GEOMETRY, 1)).toEqual({ fileIndex: 0, offsetY: 0 });
-    expect(resolveStickyFileHeader(GEOMETRY, 201)).toEqual({ fileIndex: 0, offsetY: 0 });
-    expect(resolveStickyFileHeader(GEOMETRY, 211)).toEqual({ fileIndex: 0, offsetY: -10 });
-    expect(resolveStickyFileHeader(GEOMETRY, 230)).toEqual({ fileIndex: 0, offsetY: -29 });
+  it("keeps the scrolled expanded file pinned until the next file boundary swaps it out", () => {
+    expect(resolveStickyFileIndex(GEOMETRY, 1)).toBe(0);
+    expect(resolveStickyFileIndex(GEOMETRY, 201)).toBe(0);
+    expect(resolveStickyFileIndex(GEOMETRY, 211)).toBe(0);
+    expect(resolveStickyFileIndex(GEOMETRY, 230)).toBe(0);
   });
 
   it("skips collapsed files and pins the next expanded file once scrolled past its header", () => {
-    expect(resolveStickyFileHeader(GEOMETRY, 231)).toBeNull();
-    expect(resolveStickyFileHeader(GEOMETRY, 245)).toBeNull();
-    expect(resolveStickyFileHeader(GEOMETRY, 262)).toEqual({ fileIndex: 2, offsetY: 0 });
-    expect(resolveStickyFileHeader(GEOMETRY, 572)).toEqual({ fileIndex: 2, offsetY: -10 });
-    expect(resolveStickyFileHeader(GEOMETRY, 600)).toBeNull();
+    expect(resolveStickyFileIndex(GEOMETRY, 231)).toBeNull();
+    expect(resolveStickyFileIndex(GEOMETRY, 245)).toBeNull();
+    expect(resolveStickyFileIndex(GEOMETRY, 262)).toBe(2);
+    expect(resolveStickyFileIndex(GEOMETRY, 572)).toBe(2);
+    expect(resolveStickyFileIndex(GEOMETRY, 600)).toBeNull();
   });
 
-  it("treats sub-pixel offsetY changes on the same file as equal", () => {
-    expect(stickyHeadersEqual(null, null)).toBe(true);
-    expect(stickyHeadersEqual({ fileIndex: 0, offsetY: 0 }, null)).toBe(false);
-    expect(
-      stickyHeadersEqual({ fileIndex: 0, offsetY: -10.1 }, { fileIndex: 0, offsetY: -10.4 }),
-    ).toBe(true);
-    expect(stickyHeadersEqual({ fileIndex: 0, offsetY: -10 }, { fileIndex: 0, offsetY: -11 })).toBe(
-      false,
-    );
-    expect(stickyHeadersEqual({ fileIndex: 0, offsetY: 0 }, { fileIndex: 1, offsetY: 0 })).toBe(
-      false,
-    );
-  });
-
-  it("derives anchor and sticky header together in locateRowAt", () => {
+  it("derives anchor and sticky file index together in locateRowAt", () => {
     expect(locateRowAt(GEOMETRY, 50)).toEqual({
       anchor: { fileIndex: 0, rowIndex: 0, into: 19 },
-      sticky: { fileIndex: 0, offsetY: 0 },
+      stickyFileIndex: 0,
     });
     expect(locateRowAt(GEOMETRY, 211)).toEqual({
       anchor: { fileIndex: 0, rowIndex: 1, into: 80 },
-      sticky: { fileIndex: 0, offsetY: -10 },
+      stickyFileIndex: 0,
     });
   });
 
@@ -86,7 +67,7 @@ describe("resolveStickyFileHeader", () => {
         ],
       },
     ];
-    expect(model.commit(files, GEOMETRY, false)).toEqual({ kind: "sticky", sticky: null });
+    expect(model.commit(files, GEOMETRY, false)).toEqual({ kind: "sticky", stickyFileIndex: null });
     expect(model.focusFile("c.ts")).toEqual({ kind: "queued" });
 
     // Measured geometry grows file 0 before scrollReady turns true; the single scroll command uses it.
@@ -99,7 +80,7 @@ describe("resolveStickyFileHeader", () => {
       update: {
         offset: 341,
         position: { path: "c.ts", rowIndex: -1, into: 0 },
-        sticky: null,
+        stickyFileIndex: null,
       },
     });
     expect(model.setScrollReady(true)).toBeNull();
@@ -108,7 +89,7 @@ describe("resolveStickyFileHeader", () => {
       update: {
         offset: 0,
         position: { path: "a.ts", rowIndex: -1, into: 0 },
-        sticky: null,
+        stickyFileIndex: null,
       },
     });
   });

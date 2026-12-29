@@ -2244,6 +2244,16 @@ async function getAheadBehindForComparisonRef(
 // The name git stores a branch's settings and ref under. getCurrentBranch returns git's short
 // spelling of the branch, which gains a "heads/" prefix when another ref, such as a tag, shares
 // the name. That spelling is right for a revision or a refspec and wrong for these lookups.
+async function readAttachedBranch(cwd: string, context?: CheckoutContext): Promise<string | null> {
+  const { stdout } = await getRunGitCommand(context)(["symbolic-ref", "--quiet", "HEAD"], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+    acceptExitCodes: [0, 1],
+  });
+  const ref = stdout.trim();
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
+}
+
 async function readStoredBranchName(
   cwd: string,
   currentBranch: string,
@@ -2254,14 +2264,7 @@ async function readStoredBranchName(
     return currentBranch;
   }
   try {
-    const { stdout } = await getRunGitCommand(context)(["symbolic-ref", "--quiet", "HEAD"], {
-      cwd,
-      envOverlay: READ_ONLY_GIT_ENV,
-    });
-    const headRef = stdout.trim();
-    return headRef.startsWith(branchRefPrefix)
-      ? headRef.slice(branchRefPrefix.length)
-      : currentBranch;
+    return (await readAttachedBranch(cwd, context)) ?? currentBranch;
   } catch {
     return currentBranch;
   }
@@ -2766,6 +2769,7 @@ export async function getCheckoutSnapshotFacts(
 }
 
 interface CollectedBranchHead {
+  attachedBranch: string | null;
   currentBranch: string | null;
   headSha: string | null;
   worktreeStatus: GitWorktreeDirtyState | null;
@@ -2787,17 +2791,19 @@ async function resolveCollectedBranchHead(input: {
       headOid: statusV2.headOid,
     };
     if (statusV2.isUnborn) {
-      return { currentBranch: null, headSha: null, worktreeStatus };
+      return { attachedBranch: null, currentBranch: null, headSha: null, worktreeStatus };
     }
     if (statusV2.isDetached) {
       const rebaseBranch = await getRebaseHeadBranch(cwd, configContext, absoluteGitDir);
       return {
+        attachedBranch: null,
         currentBranch: rebaseBranch,
         headSha: statusV2.headOid,
         worktreeStatus,
       };
     }
     return {
+      attachedBranch: statusV2.branchHead,
       currentBranch: statusV2.branchHead,
       headSha: statusV2.headOid,
       worktreeStatus,
@@ -2805,16 +2811,16 @@ async function resolveCollectedBranchHead(input: {
   }
   if (headOnlyState) {
     return {
+      attachedBranch: headOnlyState.isDetached ? null : headOnlyState.branchName,
       currentBranch: headOnlyState.branchName,
       headSha: headOnlyState.headOid,
       worktreeStatus: null,
     };
   }
-  const fallbackBranch = await getCurrentBranch(cwd, configContext, absoluteGitDir);
+  const attachedBranch = await readAttachedBranch(cwd, configContext).catch(() => null);
   return {
-    currentBranch: fallbackBranch
-      ? await readStoredBranchName(cwd, fallbackBranch, configContext)
-      : null,
+    attachedBranch,
+    currentBranch: attachedBranch ?? (await getCurrentBranch(cwd, configContext, absoluteGitDir)),
     headSha: null,
     worktreeStatus: null,
   };
@@ -3043,10 +3049,12 @@ async function collectCheckoutSnapshotFacts(
     paseoWorktree,
   };
 
-  const pushTargetPromise = storedBranchName
+  // During a rebase the branch name is useful for display, but HEAD is temporary.
+  const { attachedBranch } = collectedHead;
+  const pushTargetPromise = attachedBranch
     ? resolvePushTarget({
         cwd,
-        storedBranchName,
+        storedBranchName: attachedBranch,
         paseoWorktree,
         context: configContext,
       })
@@ -5619,11 +5627,10 @@ async function pushCurrentBranchUnqueued(
   context?: CheckoutContext,
 ): Promise<GitOperationResult> {
   await requireGitRepo(cwd, context);
-  const currentBranch = await getCurrentBranch(cwd, context);
-  if (!currentBranch || currentBranch === "HEAD") {
-    throw new Error("Unable to determine current branch for push");
+  const storedBranchName = await readAttachedBranch(cwd, context);
+  if (!storedBranchName) {
+    throw new Error("Cannot push a detached HEAD. Finish the rebase or check out a branch first.");
   }
-  const storedBranchName = await readStoredBranchName(cwd, currentBranch, context);
   // The status a client acted on can be older than the git configuration, so the destination is
   // resolved again before anything is sent.
   const target = await resolvePushTarget({ cwd, storedBranchName, context });

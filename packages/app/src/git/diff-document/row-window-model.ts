@@ -1,10 +1,9 @@
 import {
   locateRowAt,
-  resolveStickyFileHeader,
+  resolveStickyFileIndex,
   rowAnchorAt,
   rowAnchorOffset,
   type RowWindowGeometry,
-  type StickyFileHeader,
 } from "./row-window";
 import type { DiffScrollState, ScrollPosition } from "./types";
 
@@ -30,7 +29,7 @@ export interface RowSize {
 export interface ScrollStateUpdate {
   offset: number;
   position: ScrollPosition | undefined;
-  sticky: StickyFileHeader | null;
+  stickyFileIndex: number | null;
 }
 
 export type FocusFileResult =
@@ -40,7 +39,7 @@ export type FocusFileResult =
 
 export type CommitResult =
   | { kind: "scroll"; update: ScrollStateUpdate }
-  | { kind: "sticky"; sticky: StickyFileHeader | null };
+  | { kind: "sticky"; stickyFileIndex: number | null };
 
 interface Measurements {
   width: number;
@@ -139,7 +138,7 @@ export class RowWindowModel {
         }
       }
     }
-    return { kind: "sticky", sticky: this.stickyHeader() };
+    return { kind: "sticky", stickyFileIndex: this.stickyFileIndex() };
   }
 
   /** Updates whether the scroll view is measured enough to apply a queued restore or focus. */
@@ -162,7 +161,10 @@ export class RowWindowModel {
       return { kind: "queued" };
     }
     this.pending = null;
-    return { kind: "scroll", update: { offset, position, sticky: this.stickyHeader() } };
+    return {
+      kind: "scroll",
+      update: { offset, position, stickyFileIndex: this.stickyFileIndex() },
+    };
   }
 
   /** Where the window of mounted rows starts when it moves in steps of `step`. */
@@ -186,17 +188,17 @@ export class RowWindowModel {
   }
 
   private describeOffset(offset: number): ScrollStateUpdate {
-    if (!this.onScreen) return { offset, position: undefined, sticky: null };
-    const { anchor, sticky } = locateRowAt(this.onScreen.geometry, offset);
+    if (!this.onScreen) return { offset, position: undefined, stickyFileIndex: null };
+    const { anchor, stickyFileIndex } = locateRowAt(this.onScreen.geometry, offset);
     const path = anchor && this.onScreen.files[anchor.fileIndex]?.path;
     const position =
       anchor && path ? { path, rowIndex: anchor.rowIndex, into: anchor.into } : undefined;
-    return { offset, position, sticky };
+    return { offset, position, stickyFileIndex };
   }
 
-  private stickyHeader(): StickyFileHeader | null {
+  private stickyFileIndex(): number | null {
     if (!this.onScreen) return null;
-    return resolveStickyFileHeader(this.onScreen.geometry, this.offset);
+    return resolveStickyFileIndex(this.onScreen.geometry, this.offset);
   }
 
   private offsetOf(position: ScrollPosition | undefined): number | null {

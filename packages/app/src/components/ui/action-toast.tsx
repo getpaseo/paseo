@@ -40,7 +40,6 @@ export function ActionToast({
 const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: "row",
-    flexWrap: "wrap",
     alignItems: "center",
     gap: theme.spacing[3],
   },
@@ -50,6 +49,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   message: {
     flexShrink: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,

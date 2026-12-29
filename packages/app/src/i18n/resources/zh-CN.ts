@@ -1043,6 +1043,7 @@ export const zhCN: TranslationResources = {
       actions: {
         moreOptions: "更多选项",
         moreActions: "更多操作",
+        gitActions: "Git 操作",
         commit: {
           label: "提交",
           pending: "正在提交...",
@@ -1227,9 +1228,19 @@ export const zhCN: TranslationResources = {
           pluginWarning: "{{plugin}}：{{warning}}",
         },
       },
+      branch: {
+        notPublished: "未发布",
+        upstreamGone: "上游分支已删除",
+        detached: "分离状态",
+        signInFailed: "登录失败",
+        fetchFailed: "获取失败",
+        fetchedAgo: "获取于 {{time}}",
+        lastFetched: "上次获取：{{time}}",
+      },
       diff: {
         baseBranch: {
           title: "基准分支",
+          comparedTo: "对比 {{baseRef}}",
         },
         openChangesTab: "打开“更改”标签页",
         openDiffTab: "打开差异标签页",
@@ -1245,7 +1256,6 @@ export const zhCN: TranslationResources = {
         split: "并排差异",
         switchToUnified: "切换到统一差异视图",
         switchToSplit: "切换到并排差异视图",
-        options: "差异选项",
         inlineDiff: "内联差异",
         hideWhitespace: "隐藏空白差异",
         showWhitespace: "显示空白差异",
@@ -1267,7 +1277,8 @@ export const zhCN: TranslationResources = {
         all: "全部更改",
         uncommitted: "未提交",
         committed: "已提交",
-        branchUnknown: "未知",
+        conflicts_one: "{{count}} 个冲突",
+        conflicts_other: "{{count}} 个冲突",
         base: "基准",
         newFile: "新增",
         deletedFile: "已删除",
@@ -1358,6 +1369,11 @@ export const zhCN: TranslationResources = {
           noActivity: "暂无动态",
         },
         approvals: "{{given}} / {{required}} 批准",
+        readyToMerge: "可以合并",
+        mergeConflicts: {
+          title: "合并冲突",
+          hint: "从 {{baseRef}} 更新并解决冲突",
+        },
         accessibility: {
           pullRequest: "拉取请求 #{{number}}",
           pullRequest_mr: "合并请求 !{{number}}",
@@ -1996,8 +2012,9 @@ export const zhCN: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "无法加载分支，请重新打开选择器以重试。",
-    triggerTooltip: "切换工作区分支",
     currentBranch: "当前分支：{{branchName}}。按下以切换分支。",
+    detachedHead: "分离于 {{commit}}。按下以切换分支。",
+    unknown: "未知分支",
     placeholder: "切换分支...",
     searchPlaceholder: "筛选分支...",
     empty: "没有找到分支。",
@@ -3966,6 +3983,10 @@ export const zhCN: TranslationResources = {
           accessibilityLabel: "启用工具",
           updateFailed: "无法更新工具设置。",
         },
+        defaultSystemPrompt: {
+          title: "默认系统提示词",
+          hint: "告知智能体它们正在 Paseo 中运行，以及启用了哪些 Paseo 功能",
+        },
         systemPrompt: {
           title: "系统提示词",
           hint: "为所有智能体添加系统提示词",
@@ -4000,13 +4021,6 @@ export const zhCN: TranslationResources = {
           description: "拉取请求合并后，自动归档没有未提交更改的 Paseo 工作区",
         },
         unavailable: "连接到这个主机以管理工作区",
-      },
-      terminalAgents: {
-        title: "终端智能体",
-        hooks: {
-          label: "启用终端智能体钩子",
-          description: "获取终端智能体的通知和状态。此操作会在智能体配置文件中安装钩子。",
-        },
       },
       terminalProfiles: {
         unavailable: "连接到此主机以管理终端配置",

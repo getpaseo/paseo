@@ -115,24 +115,56 @@ function paintBody<Picture, Paint>(
   }
 }
 
+function paintHeader<Picture, Paint>(
+  canvas: SceneCanvas<Picture, Paint>,
+  scene: DiffScene<Picture>,
+  file: SceneFile<Picture>,
+  headerY: number,
+  view: SceneView<Paint>,
+): void {
+  "worklet";
+  canvas.drawRect(
+    { x: 0, y: headerY, width: scene.width, height: file.headerHeight },
+    file.path === view.activePath ? view.activeHeaderPaint : view.headerPaint,
+  );
+  canvas.save();
+  canvas.translate(0, headerY);
+  canvas.drawPicture(file.header);
+  canvas.restore();
+}
+
 export function paintScene<Picture, Paint>(
   canvas: SceneCanvas<Picture, Paint>,
   scene: DiffScene<Picture>,
   view: SceneView<Paint>,
 ): void {
   "worklet";
+  let pinnedFile: SceneFile<Picture> | null = null;
   for (const file of scene.files) {
     if (file.bottom <= view.top || file.top >= view.top + view.height) continue;
     paintBody(canvas, scene, file, view);
-    // The header goes last, over the rows that scroll beneath it once it is pinned.
-    const headerY = toCanvasY(pinnedHeaderTop(file, view.top), view);
-    canvas.drawRect(
-      { x: 0, y: headerY, width: scene.width, height: file.headerHeight },
-      file.path === view.activePath ? view.activeHeaderPaint : view.headerPaint,
+    if (file.top <= view.top) {
+      pinnedFile = file;
+    }
+  }
+  // Paint non-pinned visible headers at their natural scroll positions underneath the active
+  // pinned header so incoming headers slide cleanly behind its opaque fill and bottom border.
+  for (const file of scene.files) {
+    if (file.bottom <= view.top || file.top >= view.top + view.height) continue;
+    if (file === pinnedFile) continue;
+    const headerY = toCanvasY(file.top, view);
+    if (headerY >= view.height) continue;
+    if (pinnedFile && headerY + file.headerHeight <= pinnedFile.headerHeight) continue;
+    paintHeader(canvas, scene, file, headerY, view);
+  }
+  // Paint the single active pinned header last (on top) at y = 0, always 100% intact.
+  if (pinnedFile) {
+    paintHeader(
+      canvas,
+      scene,
+      pinnedFile,
+      toCanvasY(pinnedHeaderTop(pinnedFile, view.top), view),
+      view,
     );
-    canvas.save();
-    canvas.translate(0, headerY);
-    canvas.drawPicture(file.header);
-    canvas.restore();
   }
 }

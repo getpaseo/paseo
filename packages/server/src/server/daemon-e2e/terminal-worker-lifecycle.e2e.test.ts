@@ -653,7 +653,11 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
     await client.close();
     const reused = await spawnUnrelated(harness.workDir, "reused");
     const earlierBoot = await spawnUnrelated(harness.workDir, "earlier-boot");
-    const base = await currentWorkerRecord(harness.home);
+    // The daemon is ready before its worker is: no terminal has waited for it here.
+    const base = await waitFor(
+      () => currentWorkerRecord(harness.home),
+      "the daemon did not start a terminal worker",
+    );
     // A reused pid with its old record-specific socket gone must never be signaled.
     writeTerminalWorkerRecord(harness.home, {
       ...base,
@@ -736,6 +740,7 @@ describe("a worker launched from its own copy", { timeout: 240_000 }, () => {
       worker: await connectTerminalWorker({
         socketPath: launched.record.socketPath,
         secret: launched.record.secret,
+        protocolVersion: launched.record.protocolVersion,
       }),
       closeTerminals: async () => {
         await reapTerminalWorkers({ paseoHome: home });

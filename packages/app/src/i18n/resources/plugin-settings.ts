@@ -89,6 +89,13 @@ export const pluginSettings = {
     removeConfirmTitle: "إلغاء تثبيت {{name}}؟",
     removeConfirmMessage: "تُحذف نسختها المنزّلة وإعداداتها على هذا المضيف.",
     removeConfirmLocalMessage: "تُحذف إعداداتها. يبقى مجلدها على القرص.",
+    disableRequiredTitle: "تعطيل {{name}}؟",
+    disableRequiredMessage:
+      "الإضافة {{name}} محددة كمطلوبة. تعطيلها يلغي هذا التحديد، فيمكن تشغيل الوكلاء الجدد والمعاد فتحهم بدونها.",
+    disableRequiredHostsMessage:
+      "الإضافة {{name}} محددة كمطلوبة على {{hosts}}. تعطيلها يلغي هذا التحديد، فيمكن تشغيل الوكلاء الجدد والمعاد فتحهم بدونها.",
+    removeRequiredNote:
+      "الإضافة {{name}} محددة كمطلوبة. يمكن تشغيل الوكلاء الجدد والمعاد فتحهم بدونها.",
     states: {
       offlineDescription: "أعد الاتصال بهذا المضيف لإدارة إضافاته.",
       updateTitle: "حدّث هذا المضيف لإدارة الإضافات",
@@ -181,6 +188,13 @@ export const pluginSettings = {
     removeConfirmTitle: "¿Desinstalar {{name}}?",
     removeConfirmMessage: "Se borran su descarga y sus ajustes en este host.",
     removeConfirmLocalMessage: "Se borran sus ajustes. Su carpeta se queda en el disco.",
+    disableRequiredTitle: "¿Desactivar {{name}}?",
+    disableRequiredMessage:
+      "{{name}} está marcado como obligatorio. Al desactivarlo se quita esa marca, y los agentes nuevos y reabiertos podrán ejecutarse sin él.",
+    disableRequiredHostsMessage:
+      "{{name}} está marcado como obligatorio en {{hosts}}. Al desactivarlo se quita esa marca, y los agentes nuevos y reabiertos podrán ejecutarse sin él.",
+    removeRequiredNote:
+      "{{name}} está marcado como obligatorio. Los agentes nuevos y reabiertos podrán ejecutarse sin él.",
     states: {
       offlineDescription: "Vuelve a conectar este host para gestionar sus plugins.",
       updateTitle: "Actualiza este host para gestionar plugins",
@@ -277,6 +291,13 @@ export const pluginSettings = {
     removeConfirmTitle: "Désinstaller {{name}} ?",
     removeConfirmMessage: "Son téléchargement et ses réglages sur cet hôte sont supprimés.",
     removeConfirmLocalMessage: "Ses réglages sont supprimés. Son dossier reste sur le disque.",
+    disableRequiredTitle: "Désactiver {{name}} ?",
+    disableRequiredMessage:
+      "{{name}} est marqué comme requis. Le désactiver retire cette marque : les agents nouveaux ou rouverts pourront s’exécuter sans lui.",
+    disableRequiredHostsMessage:
+      "{{name}} est marqué comme requis sur {{hosts}}. Le désactiver retire cette marque : les agents nouveaux ou rouverts pourront s’exécuter sans lui.",
+    removeRequiredNote:
+      "{{name}} est marqué comme requis. Les agents nouveaux ou rouverts pourront s’exécuter sans lui.",
     states: {
       offlineDescription: "Reconnectez cet hôte pour gérer ses plugins.",
       updateTitle: "Mettez cet hôte à jour pour gérer les plugins",
@@ -364,6 +385,13 @@ export const pluginSettings = {
     removeConfirmTitle: "{{name}} をアンインストールしますか？",
     removeConfirmMessage: "このホスト上のダウンロードと設定が削除されます。",
     removeConfirmLocalMessage: "設定が削除されます。フォルダはディスクに残ります。",
+    disableRequiredTitle: "{{name}} を無効にしますか？",
+    disableRequiredMessage:
+      "{{name}} は必須に設定されています。無効にすると必須設定が解除され、新しいエージェントや再度開いたエージェントはこのプラグインなしで実行できるようになります。",
+    disableRequiredHostsMessage:
+      "{{name}} は {{hosts}} で必須に設定されています。無効にすると必須設定が解除され、新しいエージェントや再度開いたエージェントはこのプラグインなしで実行できるようになります。",
+    removeRequiredNote:
+      "{{name}} は必須に設定されています。新しいエージェントや再度開いたエージェントは、このプラグインなしで実行できるようになります。",
     states: {
       offlineDescription: "プラグインを管理するにはホストに再接続してください。",
       updateTitle: "プラグインを管理するにはホストを更新してください",
@@ -450,6 +478,13 @@ export const pluginSettings = {
     removeConfirmTitle: "{{name}}을(를) 제거할까요?",
     removeConfirmMessage: "이 호스트의 다운로드와 설정이 삭제됩니다.",
     removeConfirmLocalMessage: "설정이 삭제됩니다. 폴더는 디스크에 남습니다.",
+    disableRequiredTitle: "{{name}}을(를) 비활성화할까요?",
+    disableRequiredMessage:
+      "{{name}}은(는) 필수로 설정된 플러그인입니다. 비활성화하면 필수 설정이 해제되어 새로 만들거나 다시 여는 에이전트가 이 플러그인 없이 실행될 수 있습니다.",
+    disableRequiredHostsMessage:
+      "{{name}}은(는) {{hosts}}에서 필수로 설정된 플러그인입니다. 비활성화하면 필수 설정이 해제되어 새로 만들거나 다시 여는 에이전트가 이 플러그인 없이 실행될 수 있습니다.",
+    removeRequiredNote:
+      "{{name}}은(는) 필수로 설정된 플러그인입니다. 새로 만들거나 다시 여는 에이전트가 이 플러그인 없이 실행될 수 있습니다.",
     states: {
       offlineDescription: "플러그인을 관리하려면 호스트에 다시 연결하세요.",
       updateTitle: "플러그인을 관리하려면 호스트를 업데이트하세요",
@@ -541,6 +576,13 @@ export const pluginSettings = {
     removeConfirmTitle: "Desinstalar {{name}}?",
     removeConfirmMessage: "O download e as configurações neste host são apagados.",
     removeConfirmLocalMessage: "As configurações são apagadas. A pasta continua no disco.",
+    disableRequiredTitle: "Desativar {{name}}?",
+    disableRequiredMessage:
+      "{{name}} está marcado como obrigatório. Desativar remove essa marca, e agentes novos e reabertos poderão rodar sem ele.",
+    disableRequiredHostsMessage:
+      "{{name}} está marcado como obrigatório em {{hosts}}. Desativar remove essa marca, e agentes novos e reabertos poderão rodar sem ele.",
+    removeRequiredNote:
+      "{{name}} está marcado como obrigatório. Agentes novos e reabertos poderão rodar sem ele.",
     states: {
       offlineDescription: "Reconecte este host para gerenciar seus plugins.",
       updateTitle: "Atualize este host para gerenciar plugins",
@@ -633,6 +675,13 @@ export const pluginSettings = {
     removeConfirmTitle: "Удалить {{name}}?",
     removeConfirmMessage: "Загруженные файлы и настройки на этом хосте будут удалены.",
     removeConfirmLocalMessage: "Настройки будут удалены. Папка останется на диске.",
+    disableRequiredTitle: "Отключить {{name}}?",
+    disableRequiredMessage:
+      "Плагин {{name}} отмечен как обязательный. При отключении эта отметка снимается, и новые и повторно открытые агенты смогут работать без него.",
+    disableRequiredHostsMessage:
+      "Плагин {{name}} отмечен как обязательный на {{hosts}}. При отключении эта отметка снимается, и новые и повторно открытые агенты смогут работать без него.",
+    removeRequiredNote:
+      "Плагин {{name}} отмечен как обязательный. Новые и повторно открытые агенты смогут работать без него.",
     states: {
       offlineDescription: "Подключите хост снова, чтобы управлять плагинами.",
       updateTitle: "Обновите хост для управления плагинами",
@@ -726,6 +775,12 @@ export const pluginSettings = {
     removeConfirmTitle: "卸载 {{name}}？",
     removeConfirmMessage: "将删除此主机上的下载内容和设置。",
     removeConfirmLocalMessage: "将删除其设置。文件夹保留在磁盘上。",
+    disableRequiredTitle: "禁用 {{name}}？",
+    disableRequiredMessage:
+      "{{name}} 已设为必需。禁用会取消必需设置，之后新建和重新打开的智能体可以在没有它的情况下运行。",
+    disableRequiredHostsMessage:
+      "{{name}} 在 {{hosts}} 上已设为必需。禁用会取消必需设置，之后新建和重新打开的智能体可以在没有它的情况下运行。",
+    removeRequiredNote: "{{name}} 已设为必需。之后新建和重新打开的智能体可以在没有它的情况下运行。",
     states: {
       offlineDescription: "重新连接此主机以管理其插件。",
       updateTitle: "更新此主机以管理插件",

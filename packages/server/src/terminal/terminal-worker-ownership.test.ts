@@ -1,5 +1,9 @@
+import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 import { spawn } from "node:child_process";
+import { createServer, type Server, type Socket } from "node:net";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { attachLegacyV8Socket } from "./test-utils/worker-frame-fixture.js";
 import type {
   ManagedProcessCommandRunner,
   ManagedProcessInspection,
@@ -55,6 +59,21 @@ function workerRecord(overrides: Partial<TerminalWorkerRecord> = {}): TerminalWo
     terminals: [],
     ...overrides,
   };
+}
+
+function handleLegacyAuthSocket(socket: Socket): void {
+  attachLegacyV8Socket(socket, (value, firstByte, send) => {
+    expect(firstByte).toBe(0xff);
+    const msg = value as { type: string; secret: string };
+    if (msg.type === "hello" && msg.secret === "legacy-secret") {
+      send({ type: "helloAck", pid: process.pid, protocolVersion: 5 });
+    }
+  });
+}
+
+function listenLegacyAuthServer(socketPath: string): Promise<Server> {
+  const server = createServer(handleLegacyAuthSocket);
+  return new Promise((resolve) => server.listen(socketPath, () => resolve(server)));
 }
 
 async function deadPid(): Promise<number> {
@@ -385,5 +404,32 @@ describe("terminal worker ownership", () => {
       status: "unverified",
       reason: expect.stringContaining("Get-CimInstance"),
     });
+  });
+
+  it("authenticates an accepting legacy socket over legacy v8 framing before forced termination", async () => {
+    const dir = createTempDirSync("tw-legacy-auth-", { cleanup: "manual" });
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\paseo-legacy-auth-${Date.now()}`
+        : path.join(dir, "legacy-worker.sock");
+    const server = await listenLegacyAuthServer(socketPath);
+    try {
+      const record = workerRecord({
+        protocolVersion: 5,
+        socketPath,
+        secret: "legacy-secret",
+      });
+      const ownership = await authorizeTerminalWorkerTermination(record, {
+        inspector: inspectorReturning({
+          status: "error",
+          error: new Error("should not inspect"),
+        }),
+        probeSocket: async () => "accepting",
+      });
+      expect(ownership).toEqual({ status: "owned" });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      removeTempDirSync(dir);
+    }
   });
 });

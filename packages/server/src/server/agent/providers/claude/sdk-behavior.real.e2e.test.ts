@@ -11,7 +11,7 @@ import {
   getRealProviderRuntimeSettings,
 } from "../../../daemon-e2e/real-provider-test-config.js";
 import { findExecutable } from "../../../../executable-resolution/executable-resolution.js";
-import { claudeQuery } from "./query.js";
+import { claudeQuery, loadClaudeQuery } from "./query.js";
 
 class Pushable<T> implements AsyncIterable<T> {
   private queue: T[] = [];
@@ -126,6 +126,7 @@ describe("Claude SDK direct behavior", () => {
         runtimeSettings: getRealProviderRuntimeSettings("claude"),
         launchEnv: undefined,
         wrap: undefined,
+        queryFactory: await loadClaudeQuery(),
       },
     );
 

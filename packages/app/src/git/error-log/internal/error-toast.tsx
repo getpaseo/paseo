@@ -27,6 +27,14 @@ function LogToast({ message, output, onViewLog }: LogToastProps) {
   );
 }
 
+/**
+ * One sentence for the toast. The host words the failures it recognizes; any other arrives as the
+ * command and everything it printed, which is the log's to show.
+ */
+function headlineFor(message: string, fallback: string): string {
+  return message.includes("\n") ? fallback : message;
+}
+
 /** Toasts a failed Git action, with View Log when Git printed something. */
 export function useGitErrorToast(): (error: unknown, fallback: string) => void {
   const toast = useToast();
@@ -49,7 +57,7 @@ export function useGitErrorToast(): (error: unknown, fallback: string) => void {
         return;
       }
       dismissRef.current = toast.show(
-        <LogToast message={message} output={output} onViewLog={viewLog} />,
+        <LogToast message={headlineFor(message, fallback)} output={output} onViewLog={viewLog} />,
         { variant: "error", layout: "action", durationMs: LOG_TOAST_DURATION_MS },
       );
     },

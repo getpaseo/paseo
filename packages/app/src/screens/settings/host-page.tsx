@@ -62,6 +62,7 @@ import { ICON_SIZE } from "@/styles/theme";
 import type { Theme } from "@/styles/theme";
 import { useProviderIcon } from "@/components/provider-icons";
 import { HostAgentToolsRow } from "./agent-tools-row";
+import { HostDefaultSystemPromptRow } from "./default-system-prompt-row";
 import { RestartRecoveryRow } from "./restart-recovery-card";
 import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
@@ -361,6 +362,8 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config } = useDaemonConfig(serverId);
   const hasConfig = Boolean(config);
+  // COMPAT(defaultSystemPrompt): added in v0.23.0, remove gate after 2027-06-28.
+  const supportsDefaultSystemPrompt = useHostFeature(serverId, "defaultSystemPrompt");
 
   if (!host) {
     return <HostNotFound />;
@@ -373,6 +376,9 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
         <>
           <SettingsSection title={t("settings.host.tools.instructionsTitle")}>
             <SettingsCard>
+              {supportsDefaultSystemPrompt ? (
+                <HostDefaultSystemPromptRow serverId={serverId} />
+              ) : null}
               <AppendSystemPromptRow serverId={serverId} />
             </SettingsCard>
           </SettingsSection>
@@ -891,42 +897,6 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
   );
 }
 
-function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
-  const isConnected = useHostRuntimeIsConnected(serverId);
-  const { config, patchConfig } = useDaemonConfig(serverId);
-
-  const handleValueChange = useCallback(
-    (next: boolean) => {
-      void patchConfig({ enableTerminalAgentHooks: next }).catch((error) => {
-        console.error("[HostPage] Failed to update terminal agent hooks", error);
-        Alert.alert(
-          "Unable to update terminal agent hooks",
-          error instanceof Error ? error.message : String(error),
-        );
-      });
-    },
-    [patchConfig],
-  );
-
-  return (
-    <SettingsCard testID="host-page-terminal-agent-hooks-card">
-      <SettingsRow
-        label={t("settings.host.terminalAgents.hooks.label")}
-        hint={t("settings.host.terminalAgents.hooks.description")}
-      >
-        <Switch
-          value={config?.enableTerminalAgentHooks === true}
-          onValueChange={handleValueChange}
-          disabled={!isConnected}
-          accessibilityLabel={t("settings.host.terminalAgents.hooks.label")}
-          testID="host-page-terminal-agent-hooks-switch"
-        />
-      </SettingsRow>
-    </SettingsCard>
-  );
-}
-
 function AppendSystemPromptRow({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -1398,7 +1368,6 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
 }
 
 export function HostTerminalsPage({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config } = useDaemonConfig(serverId);
@@ -1411,11 +1380,6 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
   return (
     <View>
       <HostOfflineConnectionBanner serverId={serverId} showFallback={!isConnected && hasConfig} />
-      {isConnected || hasConfig ? (
-        <SettingsSection title={t("settings.host.terminalAgents.title")}>
-          <EnableTerminalAgentHooksCard serverId={serverId} />
-        </SettingsSection>
-      ) : null}
       <TerminalProfilesSection serverId={serverId} />
     </View>
   );

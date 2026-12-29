@@ -1075,6 +1075,7 @@ export const ar: TranslationResources = {
       actions: {
         moreOptions: "المزيد من الخيارات",
         moreActions: "المزيد من الإجراءات",
+        gitActions: "إجراءات Git",
         commit: {
           label: "يقترف",
           pending: "ارتكاب...",
@@ -1261,9 +1262,19 @@ export const ar: TranslationResources = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "غير منشور",
+        upstreamGone: "الفرع البعيد محذوف",
+        detached: "منفصل",
+        signInFailed: "فشل تسجيل الدخول",
+        fetchFailed: "فشل الجلب",
+        fetchedAgo: "تم الجلب {{time}}",
+        lastFetched: "آخر جلب {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "الفرع الأساسي",
+          comparedTo: "مقابل {{baseRef}}",
         },
         openChangesTab: "فتح علامة تبويب التغييرات",
         openDiffTab: "فتح علامة تبويب الفرق",
@@ -1279,7 +1290,6 @@ export const ar: TranslationResources = {
         split: "فرق جنبًا إلى جنب",
         switchToUnified: "التبديل إلى الفرق الموحد",
         switchToSplit: "التبديل إلى الفرق جنبًا إلى جنب",
-        options: "خيارات الفرق",
         inlineDiff: "فرق مضمّن",
         hideWhitespace: "إخفاء المسافة البيضاء",
         showWhitespace: "إظهار المسافة البيضاء",
@@ -1301,7 +1311,12 @@ export const ar: TranslationResources = {
         all: "كل التغييرات",
         uncommitted: "غير ملتزم",
         committed: "ملتزم",
-        branchUnknown: "مجهول",
+        conflicts_zero: "{{count}} تعارض",
+        conflicts_one: "{{count}} تعارض",
+        conflicts_two: "{{count}} تعارض",
+        conflicts_few: "{{count}} تعارضات",
+        conflicts_many: "{{count}} تعارضًا",
+        conflicts_other: "{{count}} تعارض",
         base: "قاعدة",
         newFile: "جديد",
         deletedFile: "تم الحذف",
@@ -1392,6 +1407,11 @@ export const ar: TranslationResources = {
           noActivity: "لا يوجد نشاط بعد",
         },
         approvals: "{{given}} من {{required}} موافقات",
+        readyToMerge: "جاهز للدمج",
+        mergeConflicts: {
+          title: "تعارضات الدمج",
+          hint: "حدّث من {{baseRef}} ثم حلّها",
+        },
         accessibility: {
           pullRequest: "سحب الطلب #{{number}}",
           pullRequest_mr: "طلب دمج !{{number}}",
@@ -2046,8 +2066,9 @@ export const ar: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "تعذّر تحميل الفروع. أعد فتح قائمة الفروع للمحاولة مرة أخرى.",
-    triggerTooltip: "تبديل فرع مساحة العمل",
     currentBranch: "الفرع الحالي:{{branchName}}. اضغط لتبديل الفرع.",
+    detachedHead: "منفصل عند {{commit}}. اضغط لتبديل الفرع.",
+    unknown: "فرع غير معروف",
     placeholder: "تبديل الفرع...",
     searchPlaceholder: "تصفية الفروع...",
     empty: "لم يتم العثور على فروع.",
@@ -4053,6 +4074,10 @@ export const ar: TranslationResources = {
           accessibilityLabel: "تمكين الأدوات",
           updateFailed: "تعذر تحديث الأدوات.",
         },
+        defaultSystemPrompt: {
+          title: "موجه النظام الافتراضي",
+          hint: "إخبار الوكلاء بأنهم يعملون داخل Paseo وبميزات Paseo المفعّلة",
+        },
         systemPrompt: {
           title: "موجه النظام",
           hint: "إضافة موجه النظام إلى كافة الوكلاء",
@@ -4085,7 +4110,6 @@ export const ar: TranslationResources = {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connect to this host to manage workspaces",
       },
-      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
         sectionTitle: "Terminal profiles",
