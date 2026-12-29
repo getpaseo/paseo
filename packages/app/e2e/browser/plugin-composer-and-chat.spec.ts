@@ -59,6 +59,7 @@ import {
   followTimelineCardOutOfItsWorkspace,
   interactWithStreamingCard,
   readOldestPluginReplacement,
+  expectCachedCatalogTimelineBeforeNetworkRefresh,
   reconnectPluginChat,
   requestPluginTimeline,
   trackPluginChatRecovery,
@@ -1510,6 +1511,7 @@ test("assistant plugin receives streaming messages across viewports, keeps foote
     await recovery.expectRecoveredWithoutRetransmission();
     recovery.reset();
     await reconnectPluginChat(page, gate);
+    await expectCachedCatalogTimelineBeforeNetworkRefresh(page, info, gate);
     await recovery.expectRecoveredWithoutRetransmission();
     await expectWholeCompletedCard(page);
 
