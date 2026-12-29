@@ -32,10 +32,9 @@ pub fn resolve_app_id() -> String {
 }
 
 fn resolve_app_id_from(from_env: Option<&str>, default_app_id: &str) -> String {
-    from_env
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(default_app_id)
-        .to_string()
+    // Match `rn-gpui`'s `DesktopAppConfig::from_env_with_defaults` (`env_string`)
+    // so `main.rs` and `services.rs` agree even when `RN_GPUI_APP_ID` is empty.
+    from_env.unwrap_or(default_app_id).to_string()
 }
 
 /// Keeps the app identifier safe as a single path component on macOS, Linux, and Windows.
@@ -116,7 +115,8 @@ fn chrome_file_path_in(
     base.join(sanitise_app_id(app_id)).join(CHROME_FILE_NAME)
 }
 
-/// Parses `#RGB`, `RGB`, `#RRGGBB`, or `RRGGBB` into opaque `0xFFRRGGBB`.
+/// Parses `#RGB`, `#RRGGBB`, or `#RRGGBBAA` (with or without `#`) into `0xAARRGGBB`,
+/// matching `HexColorSchema` and `processColor`.
 pub fn parse_hex_color(input: &str) -> Option<u32> {
     let trimmed = input.trim();
     let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
@@ -135,6 +135,12 @@ pub fn parse_hex_color(input: &str) -> Option<u32> {
         6 => {
             let rgb = u32::from_str_radix(hex, 16).ok()?;
             Some(0xFF00_0000 | rgb)
+        }
+        8 => {
+            let rgba = u32::from_str_radix(hex, 16).ok()?;
+            let rgb = rgba >> 8;
+            let alpha = rgba & 0xFF;
+            Some((alpha << 24) | rgb)
         }
         _ => None,
     }
@@ -402,14 +408,17 @@ mod tests {
     }
 
     #[test]
-    fn hex_parser_supports_rgb_and_rrggbb_and_rejects_invalid_values() {
+    fn hex_parser_supports_rgb_rrggbb_and_rrggbbaa_and_rejects_invalid_values() {
         assert_eq!(parse_hex_color("#fff"), Some(0xFFFF_FFFF));
         assert_eq!(parse_hex_color("#0A0"), Some(0xFF00_AA00));
         assert_eq!(parse_hex_color("#1f1f1e"), Some(0xFF1F_1F1E));
         assert_eq!(parse_hex_color("282c34"), Some(0xFF28_2C34));
+        assert_eq!(parse_hex_color("#334455FF"), Some(0xFF33_4455));
+        assert_eq!(parse_hex_color("#33445580"), Some(0x8033_4455));
         assert_eq!(parse_hex_color(""), None);
         assert_eq!(parse_hex_color("#12345"), None);
-        assert_eq!(parse_hex_color("#12345678"), None);
+        assert_eq!(parse_hex_color("#1234567"), None);
+        assert_eq!(parse_hex_color("#123456789"), None);
         assert_eq!(parse_hex_color("#+12345"), None);
         assert_eq!(parse_hex_color("rgb(0,0,0)"), None);
 
@@ -427,9 +436,28 @@ mod tests {
     }
 
     #[test]
-    fn save_writes_atomically_and_rejects_invalid_payloads() {
+    fn save_and_reload_preserve_eight_digit_plugin_hex_colors() {
+        let dir = temp_dir("hex8");
+        let path = dir.join(CHROME_FILE_NAME);
+        let payload = r##"{"version":1,"appearance":"dark","backgroundColor":"#334455FF"}"##;
+
+        save_startup_chrome(&path, payload).unwrap();
+        assert_eq!(
+            load_initial_appearance(&path, WindowAppearance::Light),
+            InitialWindowAppearance {
+                background_color: 0xFF33_4455,
+                is_dark: Some(true),
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_persists_valid_payload_and_rejects_invalid_without_overwriting() {
         let dir = temp_dir("save");
-        let path = dir.join("nested").join(CHROME_FILE_NAME);
+        let nested = dir.join("nested");
+        let path = nested.join(CHROME_FILE_NAME);
         let payload = r##"{"version":1,"appearance":"dark","backgroundColor":"#1f1f1e"}"##;
 
         save_startup_chrome(&path, payload).unwrap();
@@ -443,7 +471,7 @@ mod tests {
 
         let err = save_startup_chrome(&path, r#"{"version":1,"appearance":"sepia"}"#);
         assert!(err.is_err());
-        // Original valid file remains untouched after rejected write.
+        // Original valid file remains untouched after rejected write and no temp file lingers.
         assert_eq!(
             load_initial_appearance(&path, WindowAppearance::Light),
             InitialWindowAppearance {
@@ -451,6 +479,11 @@ mod tests {
                 is_dark: Some(true),
             }
         );
+        let entries: Vec<_> = std::fs::read_dir(&nested)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec![CHROME_FILE_NAME]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -471,7 +504,11 @@ mod tests {
         );
         assert_eq!(sanitise_app_id(" / "), "paseo-gpui");
         assert_eq!(resolve_app_id_from(None, "sh.paseo.gpui"), "sh.paseo.gpui");
-        assert_eq!(resolve_app_id_from(Some(" "), "sh.paseo.gpui"), "sh.paseo.gpui");
+        assert_eq!(resolve_app_id_from(Some(""), "sh.paseo.gpui"), "");
+        assert_eq!(
+            sanitise_app_id(&resolve_app_id_from(Some(""), "sh.paseo.gpui")),
+            "paseo-gpui"
+        );
         assert_eq!(
             resolve_app_id_from(Some("sh.paseo.dev"), "sh.paseo.gpui"),
             "sh.paseo.dev"

@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
 import {
   resolveThemeCatalog,
+  resolveWindowChrome,
   resolveWindowChromeAppearance,
-  resolveWindowChromeSystemColors,
 } from "./theme-catalog";
 import type { PluginThemeOption } from "@/plugins/themes";
 
@@ -151,31 +151,36 @@ describe("resolveThemeCatalog", () => {
     ).toBe("system");
   });
 
-  it("resolves system dark/light background colors only for system-following themes", () => {
+  it("resolves system dark/light background colors together with appearance", () => {
     expect(
-      resolveWindowChromeSystemColors({ theme: "system", hasContributedTheme: false }),
+      resolveWindowChrome({ theme: "system", hasContributedTheme: false, colorScheme: "light" }),
     ).toEqual({
+      appearance: "system",
       darkBackgroundColor: "#000000",
       lightBackgroundColor: "#ffffff",
     });
-    expect(resolveWindowChromeSystemColors({ theme: "auto", hasContributedTheme: false })).toEqual({
+    expect(
+      resolveWindowChrome({ theme: "auto", hasContributedTheme: false, colorScheme: "dark" }),
+    ).toEqual({
+      appearance: "system",
       darkBackgroundColor: "#181B1A",
       lightBackgroundColor: "#ffffff",
     });
     expect(
-      resolveWindowChromeSystemColors({ theme: "plugin", hasContributedTheme: false }),
+      resolveWindowChrome({ theme: "plugin", hasContributedTheme: false, colorScheme: "dark" }),
     ).toEqual({
+      appearance: "system",
       darkBackgroundColor: "#000000",
       lightBackgroundColor: "#ffffff",
     });
-    expect(resolveWindowChromeSystemColors({ theme: "light", hasContributedTheme: false })).toBe(
-      null,
-    );
-    expect(resolveWindowChromeSystemColors({ theme: "claude", hasContributedTheme: false })).toBe(
-      null,
-    );
-    expect(resolveWindowChromeSystemColors({ theme: "plugin", hasContributedTheme: true })).toBe(
-      null,
-    );
+    expect(
+      resolveWindowChrome({ theme: "light", hasContributedTheme: false, colorScheme: "light" }),
+    ).toEqual({ appearance: "light" });
+    expect(
+      resolveWindowChrome({ theme: "claude", hasContributedTheme: false, colorScheme: "dark" }),
+    ).toEqual({ appearance: "dark" });
+    expect(
+      resolveWindowChrome({ theme: "plugin", hasContributedTheme: true, colorScheme: "dark" }),
+    ).toEqual({ appearance: "dark" });
   });
 });

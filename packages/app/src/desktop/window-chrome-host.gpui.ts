@@ -39,7 +39,7 @@ export interface GpuiAppMenuModule {
 }
 
 export interface GpuiPaseoDesktopModule {
-  setStartupWindowChrome?(json: string): boolean | void;
+  setStartupWindowChrome?(json: string): boolean;
 }
 
 export interface GpuiEventSubscription {
@@ -166,7 +166,7 @@ export function createGpuiWindowChromeHost(
       return;
     }
     try {
-      if (persist(serialized) === false) {
+      if (persist(serialized) !== true) {
         return;
       }
       lastPersistedChromeJson = serialized;

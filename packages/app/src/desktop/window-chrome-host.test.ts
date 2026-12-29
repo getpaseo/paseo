@@ -390,7 +390,7 @@ describe("window-chrome-host", () => {
   it("persists normalized startup window chrome, deduplicates unchanged writes, and tolerates persistence errors", async () => {
     let platformOS = "macos";
     const persisted: string[] = [];
-    let shouldFail = false;
+    let saveOutcome: "ok" | "false" | "throw" = "ok";
 
     const host = createGpuiWindowChromeHost({
       getPlatformOS: () => platformOS,
@@ -401,10 +401,14 @@ describe("window-chrome-host", () => {
       getDesktopModule: () => ({ capabilities: () => ({ clientDecorations: true }) }),
       getPaseoDesktopModule: () => ({
         setStartupWindowChrome: (json) => {
-          if (shouldFail) {
+          if (saveOutcome === "throw") {
             throw new Error("disk full");
           }
+          if (saveOutcome === "false") {
+            return false;
+          }
           persisted.push(json);
+          return true;
         },
       }),
       addEventListener: () => ({ remove: () => {} }),
@@ -461,12 +465,17 @@ describe("window-chrome-host", () => {
       },
     ]);
 
-    // A failed write does not break updateChrome and is retried on the next identical call.
-    shouldFail = true;
+    // Returning false or throwing does not break updateChrome and is retried on the next call.
+    saveOutcome = "false";
     await expect(
       host.updateChrome({ appearance: "dark", backgroundColor: "#282c34" }),
     ).resolves.toBeUndefined();
-    shouldFail = false;
+    saveOutcome = "throw";
+    await expect(
+      host.updateChrome({ appearance: "dark", backgroundColor: "#282c34" }),
+    ).resolves.toBeUndefined();
+    expect(persisted).toHaveLength(3);
+    saveOutcome = "ok";
     await host.updateChrome({ appearance: "dark", backgroundColor: "#282c34" });
     expect(JSON.parse(persisted[persisted.length - 1] ?? "")).toEqual({
       version: 1,
