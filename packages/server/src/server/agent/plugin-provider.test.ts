@@ -2514,6 +2514,61 @@ describe("PluginAgentClientRegistry", () => {
     },
   );
 
+  test("forwards session.opened subtitle and session.updated metadata patches for plugin children", async () => {
+    const harness = createProviderHarness();
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    try {
+      const session = await registry.clients()[harness.registration.id]!.createSession({
+        provider: harness.registration.id,
+        cwd: tmpdir(),
+      });
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      const open = harness.inputs.find((input) => input.type === "session.open")!;
+      harness.emit({
+        type: "session.opened",
+        sessionId: "worker-1",
+        parentSessionId: open.sessionId,
+        capabilities: [],
+        restoration: "parent",
+        title: "worker-1",
+        subtitle: "Swarm worker (working)",
+        description: "Audit parser",
+        cwd: tmpdir(),
+      });
+      harness.emit({
+        type: "session.updated",
+        sessionId: "worker-1",
+        subtitle: "Swarm worker (waiting) · Model A (High)",
+      });
+
+      const subagentEvents = events.filter((event) => event.type === "provider_subagent");
+      expect(subagentEvents[0]).toMatchObject({
+        type: "provider_subagent",
+        event: {
+          type: "upsert",
+          id: "worker-1",
+          title: "worker-1",
+          subtitle: "Swarm worker (working)",
+          description: "Audit parser",
+          status: "running",
+        },
+      });
+      expect(subagentEvents[1]).toEqual({
+        type: "provider_subagent",
+        provider: harness.registration.id,
+        event: {
+          type: "upsert",
+          id: "worker-1",
+          subtitle: "Swarm worker (waiting) · Model A (High)",
+        },
+      });
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
   test("gates persistence operations on negotiated provider capabilities", async () => {
     const harness = createProviderHarness({ capabilities: ["session.persistence"] });
     const registry = new PluginAgentClientRegistry(createTestLogger());

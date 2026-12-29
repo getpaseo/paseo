@@ -11111,6 +11111,133 @@ lines.on("line", (line) => {
       await connection.close();
     }
   });
+
+  it("admits session.updated for open child sessions and blocks it for the parent session", async () => {
+    const harness = connectorHarness({
+      capabilities: {},
+    });
+    const errors: string[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(" "));
+    };
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        return {
+          onReady() {
+            context.emit({
+              type: "session.opened",
+              sessionId: "child-1",
+              parentSessionId: context.sessionId,
+              capabilities: [],
+              restoration: "parent",
+              title: "worker-1",
+              subtitle: "Swarm worker (working)",
+              cwd: context.cwd,
+            });
+            context.emit({
+              type: "session.updated",
+              sessionId: "child-1",
+              subtitle: "Swarm worker (waiting)",
+            });
+            context.emit({
+              type: "session.updated",
+              sessionId: context.sessionId,
+              subtitle: "should fail",
+            });
+          },
+        };
+      },
+    };
+    const connection = await runAcpProvider({
+      id: "observer-session-updated",
+      label: "Observer Session Updated",
+      connector: harness.connector,
+      transformers: [transformer],
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-updated",
+        sessionId: "root-updated",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(
+        events.find((event) => event.type === "session.opened" && event.sessionId === "child-1"),
+      ).toMatchObject({
+        type: "session.opened",
+        sessionId: "child-1",
+        subtitle: "Swarm worker (working)",
+      });
+      expect(
+        events.find((event) => event.type === "session.updated" && event.sessionId === "child-1"),
+      ).toEqual({
+        type: "session.updated",
+        sessionId: "child-1",
+        subtitle: "Swarm worker (waiting)",
+      });
+      expect(
+        events.some(
+          (event) => event.type === "session.updated" && event.sessionId === "root-updated",
+        ),
+      ).toBe(false);
+      expect(errors.some((line) => line.includes("session.updated"))).toBe(true);
+    } finally {
+      console.error = origError;
+      await connection.close();
+    }
+  });
+
+  it("lets transformers filter and transform ACP session/list results", async () => {
+    const harness = connectorHarness({
+      capabilities: { sessionCapabilities: { list: {} } },
+      handleRequest(instance, request) {
+        if (request.method !== "session/list") return false;
+        instance.respond(request, {
+          sessions: [
+            { sessionId: "coord-1", cwd: "/tmp/repo", title: "Main session" },
+            { sessionId: "worker-1", cwd: "/tmp/repo", title: "Internal worker" },
+          ],
+        });
+        return true;
+      },
+    });
+    const transformer: AcpTransformer = {
+      sessions(sessions) {
+        return sessions.filter((session) => session.title !== "Internal worker");
+      },
+    };
+    const connection = await runAcpProvider({
+      id: "sessions-filter-test",
+      label: "Sessions Filter Test",
+      connector: harness.connector,
+      transformers: [transformer],
+    }).connect({
+      versions: [1],
+      capabilities: ["session.list"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({ type: "sessions", requestId: "list-1" });
+      const listed = await waitForEvent(
+        events,
+        (event): event is Extract<ProviderEvent, { type: "sessions" }> =>
+          event.type === "sessions" && event.requestId === "list-1",
+      );
+      expect(listed.sessions).toHaveLength(1);
+      expect(listed.sessions[0]?.title).toBe("Main session");
+    } finally {
+      await connection.close();
+    }
+  });
 });
 
 describe("toolCallTimeline", () => {
