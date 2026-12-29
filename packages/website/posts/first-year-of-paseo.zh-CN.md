@@ -45,7 +45,7 @@ Paseo 是一个 React Native 应用，原生移动端和桌面端其实是同一
 
 借助现在的模型，在继续推进产品路线的同时替换底层引擎，变得现实多了。
 
-我已经开始实验**原生的 GPUI + V8 客户端**，你现在就可以在 [GitHub Releases 页面](https://github.com/getpaseo/paseo/releases)的 nightly 里下载到 macOS 和 Linux 构建。它更轻、启动快得多、内存占用也更低（这个先当个“信我兄弟”的跑分听听，过阵子公布真实数据）。
+我已经开始实验**原生的 GPUI + V8 客户端**，你现在就可以在[下载页](/download#native)下载到 macOS 和 Linux 的 nightly 构建。它更轻、启动快得多、内存占用也更低（这个先当个“信我兄弟”的跑分听听，过阵子公布真实数据）。
 
 只要你的插件没有用到 DOM API，就可以原封不动直接运行。
 

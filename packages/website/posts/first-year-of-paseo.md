@@ -45,7 +45,7 @@ Paseo is a React Native application, the native mobile app and the desktop app a
 
 With the current models, it becomes a lot more feasible to swap the engine underneath while still delivering a strong product roadmap.
 
-I started experimenting with **a native GPUI + V8 client** which you can already download, macOS and Linux builds are up in the nightlies on the [GitHub releases page](https://github.com/getpaseo/paseo/releases). It's lighter, starts up way faster and uses less memory (this is a trust me bro benchmark, will publish real numbers soon).
+I started experimenting with **a native GPUI + V8 client** which you can already download, macOS and Linux nightly builds are up on the [download page](/download#native). It's lighter, starts up way faster and uses less memory (this is a trust me bro benchmark, will publish real numbers soon).
 
 Your plugins will work unmodified, as long as they don't use DOM APIs.
 
