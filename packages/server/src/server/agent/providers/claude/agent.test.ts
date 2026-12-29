@@ -5908,6 +5908,22 @@ describe("Claude question permission notifications", () => {
     expect(payload.body).toBe("Ready to deploy?");
   });
 
+  test("names the host when a sandboxed command asks for network access", async () => {
+    const request = await requestPermission("SandboxNetworkAccess", { host: "example.com" });
+
+    const payload = buildAgentAttentionNotificationPayload({
+      reason: "permission",
+      serverId: "srv",
+      workspaceId: "workspace",
+      agentId: "agent",
+      permissionRequest: request,
+    });
+
+    expect(request.title).toBe("Allow network access to example.com");
+    expect(request.input).toEqual({ host: "example.com" });
+    expect(payload.body).toBe("Allow network access to example.com");
+  });
+
   test("leaves other tools unsummarised", async () => {
     const request = await requestPermission("Bash", { command: "ls" });
 
