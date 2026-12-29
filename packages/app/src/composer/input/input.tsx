@@ -1085,6 +1085,10 @@ function isDictationCapturing(status: DictationStatus): boolean {
   return status.kind === "recording" || status.kind === "paused";
 }
 
+function isDictationProcessing(status: DictationStatus): boolean {
+  return status.kind === "uploading";
+}
+
 function computeIsDictationStartEnabled(
   isReadyForDictation: boolean | undefined,
   disabled: boolean,
@@ -1499,7 +1503,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             ? { retry: retryDictation, discard: cancelDictation }
             : null,
           isDictationRecording: () => isDictating,
-          isDictationProcessing: () => dictationStatus.kind === "uploading",
+          isDictationProcessing: () => isDictationProcessing(dictationStatus),
           confirmDictationAndSend,
           cancelDictation,
           startDictation: startDictationIfAvailable,
@@ -1623,7 +1627,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     });
     const isDictating = isDictationCapturing(dictationStatus);
     useActionScope("paseo.dictation", {
-      active: isDictating || dictationStatus.kind === "uploading",
+      active: isDictating || isDictationProcessing(dictationStatus),
     });
 
     const isRealtimeVoiceForCurrentAgent = computeIsRealtimeVoiceForAgent(

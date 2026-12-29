@@ -224,9 +224,7 @@ describe("GPUI keyboard shortcuts", () => {
   });
 
   it("excludes editable-guarded shortcuts while an editable surface holds focus", () => {
-    const mac = editableViewClaims(true);
-    expect(mac.names).toEqual(expect.arrayContaining(["Meta+KeyK", "Meta+KeyW", "Meta+Digit1"]));
-    for (const editingKey of [
+    const commonEditingKeys = [
       "Enter",
       "Shift+Enter",
       "Tab",
@@ -243,6 +241,12 @@ describe("GPUI keyboard shortcuts", () => {
       "Shift+ArrowRight",
       "Shift+ArrowUp",
       "Shift+ArrowDown",
+    ];
+
+    const mac = editableViewClaims(true);
+    expect(mac.names).toEqual(expect.arrayContaining(["Meta+KeyK", "Meta+KeyW", "Meta+Digit1"]));
+    for (const editingKey of [
+      ...commonEditingKeys,
       "Meta+ArrowLeft",
       "Meta+ArrowRight",
       "Meta+ArrowUp",
@@ -269,22 +273,7 @@ describe("GPUI keyboard shortcuts", () => {
     const nonMac = editableViewClaims(false);
     expect(nonMac.names).toContain("Ctrl+KeyK");
     for (const editingKey of [
-      "Enter",
-      "Shift+Enter",
-      "Tab",
-      "Shift+Tab",
-      "Backspace",
-      "Delete",
-      "Escape",
-      "Space",
-      "ArrowLeft",
-      "ArrowRight",
-      "ArrowUp",
-      "ArrowDown",
-      "Shift+ArrowLeft",
-      "Shift+ArrowRight",
-      "Shift+ArrowUp",
-      "Shift+ArrowDown",
+      ...commonEditingKeys,
       "Ctrl+ArrowLeft",
       "Ctrl+ArrowRight",
       "Ctrl+Backspace",

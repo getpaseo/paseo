@@ -79,32 +79,28 @@ function createKeys(overrides: ShortcutOverrides = {}, scopes: readonly string[]
   };
 }
 
-function resolveShortcut(input: {
+interface ShortcutResolutionInput {
   event: Partial<KeyboardShortcutInput>;
   context?: Partial<KeyboardShortcutContext>;
-  overrides?: ShortcutOverrides;
   scopes?: readonly string[];
-}) {
+}
+
+function resolveShortcut(input: ShortcutResolutionInput & { overrides?: ShortcutOverrides }) {
   const keys = createKeys(input.overrides, input.scopes);
   const result = keys.press(input.event, input.context);
   keys.dispose();
   return result;
 }
 
-function expectShortcutResolution(input: {
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
-  scopes?: readonly string[];
-  action: string;
-  index?: number;
-  preventDefault?: boolean;
-  stopPropagation?: boolean;
-}) {
-  const result = resolveShortcut({
-    event: input.event,
-    context: input.context,
-    scopes: input.scopes,
-  });
+function expectShortcutResolution(
+  input: ShortcutResolutionInput & {
+    action: string;
+    index?: number;
+    preventDefault?: boolean;
+    stopPropagation?: boolean;
+  },
+) {
+  const result = resolveShortcut(input);
 
   expect(result.match?.action).toBe(input.action);
   if ("index" in input) {
@@ -115,16 +111,8 @@ function expectShortcutResolution(input: {
   expect(result.chordPending).toBe(false);
 }
 
-function expectNoShortcutResolution(input: {
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
-  scopes?: readonly string[];
-}) {
-  const result = resolveShortcut({
-    event: input.event,
-    context: input.context,
-    scopes: input.scopes,
-  });
+function expectNoShortcutResolution(input: ShortcutResolutionInput) {
+  const result = resolveShortcut(input);
 
   expect(result.match).toBeNull();
   expect(result.preventDefault).toBe(false);
@@ -153,22 +141,16 @@ function displayKeys(actionId: string, overrides: ShortcutOverrides, platform: D
   return displayKeysFor(effectiveBindings(overrides), actionId, platform);
 }
 
-interface MatchingShortcutCase {
+interface MatchingShortcutCase extends ShortcutResolutionInput {
   name: string;
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
-  scopes?: readonly string[];
   action: string;
   index?: number;
   preventDefault?: boolean;
   stopPropagation?: boolean;
 }
 
-interface NonMatchingShortcutCase {
+interface NonMatchingShortcutCase extends ShortcutResolutionInput {
   name: string;
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
-  scopes?: readonly string[];
 }
 
 interface HelpSectionCase {
@@ -507,20 +489,9 @@ describe("keyboard-shortcuts", () => {
     },
   ];
 
-  it.each(matchingCases)(
-    "$name",
-    ({ event, context, scopes, action, index, preventDefault, stopPropagation }) => {
-      expectShortcutResolution({
-        event,
-        context,
-        ...(scopes !== undefined ? { scopes } : {}),
-        action,
-        ...(index !== undefined ? { index } : {}),
-        ...(preventDefault !== undefined ? { preventDefault } : {}),
-        ...(stopPropagation !== undefined ? { stopPropagation } : {}),
-      });
-    },
-  );
+  it.each(matchingCases)("$name", (testCase) => {
+    expectShortcutResolution(testCase);
+  });
 
   describe("undo archive workspace", () => {
     it.each([
@@ -724,12 +695,8 @@ describe("keyboard-shortcuts", () => {
     },
   ];
 
-  it.each(nonMatchingCases)("$name", ({ event, context, scopes }) => {
-    expectNoShortcutResolution({
-      event,
-      context,
-      ...(scopes !== undefined ? { scopes } : {}),
-    });
+  it.each(nonMatchingCases)("$name", (testCase) => {
+    expectNoShortcutResolution(testCase);
   });
 
   // A rebound pane-focus shortcut has to fire wherever the user is typing.
