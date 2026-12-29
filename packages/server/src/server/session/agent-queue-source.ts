@@ -66,7 +66,9 @@ export function createAgentQueueBackend(options: {
   return createMemoryCollectionBackend({
     resource: AgentQueueCollection,
     read: async ({ agentId }) => {
-      const { held, items } = await agentMessages.list(agentId);
+      const { held, items } = await agentMessages.list(agentId, {
+        visibleOnly: true,
+      });
       return { items: items.map(toQueuedAgentMessagePayload), meta: { held } };
     },
     onChange: (notify) => agentMessages.onChange((agentId) => notify({ agentId })),

@@ -7781,7 +7781,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
                 config: { title: null },
               } as never)
             : undefined,
-        setTitle: async (id: string, title: string) => {
+        updateAgentMetadata: async (id: string, { title }: { title: string }) => {
           setTitles.push([id, title]);
         },
       },
@@ -8068,7 +8068,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       paseoHome: receiptDir,
       agentManager: {
         waitForAgentClose: async () => undefined,
-        setTitle: async () => {},
+        updateAgentMetadata: async () => {},
         getAgent: (id: string) =>
           id === "agent-1"
             ? ({ id: "agent-1", status: "running", config: { title: "Agent 1" } } as never)

@@ -422,6 +422,11 @@ export interface SendPromptToAgentParams {
    * schedule fires, notify-on-finish).
    */
   unarchive?: boolean;
+  /**
+   * Called if loading an unarchived agent fails; returning false leaves it unarchived so an
+   * already-acknowledged queued message is not cleared by re-archiving.
+   */
+  rearchiveOnLoadFailure?: () => boolean;
   /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
   clearPendingPermissions?: boolean;
   logger: Logger;
@@ -605,7 +610,7 @@ export async function sendPreparedPromptToAgent(
   } catch (error) {
     // A send that could not load the agent leaves it where it was: still archived.
     // Concurrent sends share this load, so none of them holds a live session.
-    if (archivedAtToRestore) {
+    if (archivedAtToRestore && params.rearchiveOnLoadFailure?.() !== false) {
       await params.agentManager.archiveSnapshot(params.agentId, archivedAtToRestore);
     }
     throw error;
