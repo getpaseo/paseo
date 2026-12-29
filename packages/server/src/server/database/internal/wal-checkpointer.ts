@@ -2,7 +2,10 @@ import { Worker } from "node:worker_threads";
 import type { Logger } from "pino";
 
 const BUSY_TIMEOUT_MS = 5000;
-const CHECKPOINT_INTERVAL_MS = 1000;
+// After a full checkpoint the next write restarts the WAL and syncs its header, on the daemon thread.
+// A longer interval means fewer of those syncs, each of which can stall the daemon on a busy disk.
+// An OS crash or power loss can drop commits made since the last checkpoint.
+const CHECKPOINT_INTERVAL_MS = 10_000;
 const MAX_BACKOFF_MS = 30_000;
 const DEGRADED_FAILURE_THRESHOLD = 5;
 const STOP_TIMEOUT_MS = 2000;

@@ -589,7 +589,7 @@ describe("statement cache hardening", () => {
   });
 });
 
-it("checkpoints the WAL off the daemon thread with a 10,000-page writer backstop", async () => {
+it("checkpoints the WAL off the daemon thread with a 10,000-page writer backstop, and does not restart it within 3 s of steady writes", async () => {
   const database = open([notes]);
   expect(
     database.read((sql) => sql.get<{ wal_autocheckpoint: number }>("PRAGMA wal_autocheckpoint")),
@@ -600,9 +600,20 @@ it("checkpoints the WAL off the daemon thread with a 10,000-page writer backstop
     for (let row = 0; row < 50; row++) insert(sql, "x".repeat(1000));
   };
   for (let batch = 0; batch < 20; batch++) database.write(writeBatch);
+
+  // The write that restarts the WAL syncs it on this thread and changes the salt in its header.
+  const walSalt = () => readFileSync(`${databasePath}-wal`).readUInt32BE(16);
+  const salts = new Set([walSalt()]);
+  for (let write = 0; write < 30; write++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    database.write((sql) => insert(sql, "steady"));
+    salts.add(walSalt());
+  }
+  expect(salts.size).toBe(1);
+
   // Writes go to the WAL. Only a checkpoint copies them into the database file.
   await vi.waitFor(() => expect(fileSize()).toBeGreaterThan(before + 500_000), {
-    timeout: 10_000,
+    timeout: 20_000,
     interval: 50,
   });
 });
