@@ -12,14 +12,10 @@ import { Platform, UIManager, View, type ScrollViewProps } from "react-native";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { LegendListRef } from "@legendapp/list/react-native";
-import { RetainedPanelActivity } from "@/components/retained-panel";
-import { KeyboardShiftProvider } from "@/keyboard/shift";
-import { MobilePanelsProvider } from "@/mobile-panels/provider";
-import { ShellLayoutProvider, type ShellIntent } from "@/shell-layout";
-import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
 import type { EndPinMode } from "./native-end-pin";
+import { NativeViewportShell, renderNativeViewport } from "./native-viewport.browser-support";
 import type { StreamViewportHandle } from "./strategy";
 
 // This suite exercises the Fabric (New Architecture) path of LegendList and EndPinnedScrollView.
@@ -37,26 +33,11 @@ const VIEWPORT_HEIGHT = 400;
 const ESTIMATED_LIST_SIZE = { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT };
 const LIST_STYLE = { flex: 1 };
 const CONTENT_CONTAINER_STYLE = { flexGrow: 1 };
-const SYNC_ROW_STYLE = { height: 90 };
+const SYNC_ROW_STYLE = { height: 220 };
 
 let LegendList: typeof import("@legendapp/list/react-native").LegendList;
 let EndPinnedScrollView: typeof import("./native-end-pin").EndPinnedScrollView;
 let createNativeStreamStrategy: typeof import("./strategy-native").createNativeStreamStrategy;
-
-const SHELL_INTENT: ShellIntent = {
-  chromeEnabled: true,
-  focusMode: false,
-  leadingWantedDocked: false,
-  leadingPreferredWidth: 280,
-  trailingWantedOpen: false,
-  trailingPreferredWidth: 320,
-  trailingMinWidth: 240,
-  centerMinWidth: 0,
-  activeOverlay: "none",
-  floatingHeaderEligible: false,
-  hasTopLeftWindowControls: false,
-  leadingUsageItemShown: false,
-};
 
 const originalFabricManager = (globalThis as { nativeFabricUIManager?: unknown })
   .nativeFabricUIManager;
@@ -543,11 +524,25 @@ describe("Fabric list_ready at first commit", () => {
     }
   });
 
+  function createOrderProbeCallbacks(order: string[]) {
+    return {
+      onCommit: () => {
+        order.push("commit");
+        queueMicrotask(() => order.push("task end"));
+      },
+      onEffects: () => {
+        order.push("effects");
+      },
+    };
+  }
+
   function renderNativeViewportForMode(options: {
-    mode: "synchronous" | "native" | "none";
+    mode: "synchronous" | "native";
     afterPaint: ReturnType<typeof createManualAfterPaintScheduler>;
     onVisibility: (visible: boolean) => void;
     agentId: string;
+    onCommit: () => void;
+    onEffects: () => void;
   }) {
     const strategy = createNativeStreamStrategy({
       afterPaint: options.afterPaint,
@@ -562,56 +557,41 @@ describe("Fabric list_ready at first commit", () => {
     }));
 
     return (
-      <ViewportProvider>
-        <ShellLayoutProvider intent={SHELL_INTENT} reconcileOverlayStore={false}>
-          <KeyboardShiftProvider>
-            <MobilePanelsProvider>
-              <RetainedPanelActivity active>
-                <View style={LIST_STYLE}>
-                  {strategy.render({
-                    agentId: options.agentId,
-                    segments: { historyVirtualized: [], historyMounted: streamRows, liveHead: [] },
-                    boundary: {
-                      hasVirtualizedHistory: false,
-                      hasMountedHistory: true,
-                      hasLiveHead: false,
-                    },
-                    renderers: {
-                      renderHistoryVirtualizedRow: () => null,
-                      renderHistoryMountedRow: (item) => (
-                        <View testID={`sync-row-${item.id}`} style={SYNC_ROW_STYLE} />
-                      ),
-                      renderLiveHeadRow: (item) => (
-                        <View testID={`sync-row-${item.id}`} style={SYNC_ROW_STYLE} />
-                      ),
-                      renderLiveAuxiliary: () => null,
-                    },
-                    listEmptyComponent: null,
-                    viewportRef,
-                    routeBottomAnchorRequest: null,
-                    isAuthoritativeHistoryReady: true,
-                    isInitialHistoryLoading: false,
-                    revealInitialHistory: true,
-                    suppressInitialHide: true,
-                    onInitialHistoryVisibilityChange: options.onVisibility,
-                    onNearBottomChange: () => {},
-                    onNearHistoryStart: async () => true,
-                    isLoadingOlderHistory: false,
-                    hasOlderHistory: false,
-                    olderHistoryProgressKey: null,
-                    scrollEnabled: true,
-                    listStyle: LIST_STYLE,
-                    baseListContentContainerStyle: undefined,
-                    forwardListContentContainerStyle: undefined,
-                    contentMaxWidth: undefined,
-                  })}
-                </View>
-              </RetainedPanelActivity>
-            </MobilePanelsProvider>
-          </KeyboardShiftProvider>
-        </ShellLayoutProvider>
-      </ViewportProvider>
+      <NativeViewportShell>
+        <View style={LIST_STYLE}>
+          {renderNativeViewport({
+            strategy,
+            viewportRef,
+            agentId: options.agentId,
+            rows: streamRows,
+            rowStyle: SYNC_ROW_STYLE,
+            rowTestIdPrefix: "sync-row-",
+            suppressInitialHide: true,
+            onInitialHistoryVisibilityChange: options.onVisibility,
+          })}
+        </View>
+        <LifecycleProbe onCommit={options.onCommit} onEffects={options.onEffects} />
+      </NativeViewportShell>
     );
+  }
+
+  function observeFollowingAnchor(order: string[]) {
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "attributes" && record.attributeName === "id") {
+          const target = record.target as Element;
+          if (target.id === "paseo-end-pin") {
+            order.push("following");
+          }
+        }
+      }
+    });
+    observer.observe(host, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["id"],
+    });
+    return () => observer.disconnect();
   }
 
   function gateAnimationFramesAndObserver() {
@@ -638,64 +618,85 @@ describe("Fabric list_ready at first commit", () => {
 
   it("transitions isListPlaced synchronously on Commit 1 without scheduling afterPaint when initialEndPinMode is synchronous", async () => {
     const restore = gateAnimationFramesAndObserver();
+    const order: string[] = [];
+    const disconnectAnchorObserver = observeFollowingAnchor(order);
     try {
       const afterPaint = createManualAfterPaintScheduler();
       const visibilityEvents: boolean[] = [];
 
-      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-      await act(async () => {
-        root.render(
-          renderNativeViewportForMode({
-            mode: "synchronous",
-            afterPaint,
-            onVisibility: (visible) => visibilityEvents.push(visible),
-            agentId: "agent-fabric-sync",
-          }),
-        );
-      });
+      // Run outside `act` so React defers passive effects, matching real scheduling.
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+      root.render(
+        renderNativeViewportForMode({
+          mode: "synchronous",
+          afterPaint,
+          onVisibility: (visible) => {
+            visibilityEvents.push(visible);
+            if (visible) order.push("list ready");
+          },
+          agentId: "agent-fabric-sync",
+          ...createOrderProbeCallbacks(order),
+        }),
+      );
 
-      // Zero rAF callbacks executed, ResizeObserver suppressed: Commit 1's post-commit microtask
-      // delivered onReady and handleListPlaced must transition isListPlaced synchronously.
+      await expect.poll(() => order).toContain("effects");
+      await expect.poll(() => order).toContain("following");
+
       expect(visibilityEvents.at(-1)).toBe(true);
       expect(afterPaint.scheduledCount()).toBe(0);
+      // Commit 1's post-commit microtask fires `list ready` strictly ahead of passive effects and
+      // calls `setIsListPlaced(true)` without scheduling `afterPaint`; React commits the
+      // `following` anchor in the immediate follow-up task with zero animation frames executed.
+      expect(order).toEqual(["commit", "list ready", "task end", "effects", "following"]);
       expect(host.querySelector("#paseo-end-pin")).not.toBeNull();
       expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
     } finally {
+      disconnectAnchorObserver();
       restore();
     }
   });
 
   it("keeps the afterPaint path unchanged on Commit 1 when initialEndPinMode is native", async () => {
     const restore = gateAnimationFramesAndObserver();
+    const order: string[] = [];
+    const disconnectAnchorObserver = observeFollowingAnchor(order);
     try {
       const afterPaint = createManualAfterPaintScheduler();
       const visibilityEvents: boolean[] = [];
 
-      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-      await act(async () => {
-        root.render(
-          renderNativeViewportForMode({
-            mode: "native",
-            afterPaint,
-            onVisibility: (visible) => visibilityEvents.push(visible),
-            agentId: "agent-fabric-native",
-          }),
-        );
-      });
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+      root.render(
+        renderNativeViewportForMode({
+          mode: "native",
+          afterPaint,
+          onVisibility: (visible) => {
+            visibilityEvents.push(visible);
+            if (visible) order.push("list ready");
+          },
+          agentId: "agent-fabric-native",
+          ...createOrderProbeCallbacks(order),
+        }),
+      );
+
+      await expect.poll(() => order).toContain("effects");
 
       expect(visibilityEvents.at(-1)).toBe(true);
       expect(afterPaint.scheduledCount()).toBe(1);
+      expect(order).toEqual(["commit", "list ready", "task end", "effects"]);
       expect(host.querySelector("#paseo-end-pin")).toBeNull();
       expect(host.querySelector("#paseo-initial-end-pin")).not.toBeNull();
 
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
       await act(async () => {
         afterPaint.run();
       });
 
       expect(afterPaint.scheduledCount()).toBe(0);
+      expect(order).toContain("following");
       expect(host.querySelector("#paseo-end-pin")).not.toBeNull();
       expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
     } finally {
+      disconnectAnchorObserver();
       restore();
     }
   });
