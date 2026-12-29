@@ -1,10 +1,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useLocalQuery } from "@/data/query";
-import { z } from "zod";
 import type { ShortcutOverrides } from "@/keyboard/shortcut-override-store";
 import {
   createShortcutOverrideStore,
+  ShortcutOverridesSchema,
   type ShortcutOverrideStore,
 } from "@/keyboard/shortcut-override-store";
 import { readValidatedJson } from "@/storage/validated-storage";
@@ -13,7 +13,6 @@ const STORAGE_KEY = "@paseo:keyboard-shortcut-overrides";
 const QUERY_KEY = ["keyboard-shortcut-overrides"];
 
 const EMPTY_OVERRIDES: ShortcutOverrides = {};
-const ShortcutOverridesSchema = z.record(z.string(), z.string().nullable());
 
 export interface UseKeyboardShortcutOverridesReturn {
   overrides: ShortcutOverrides;

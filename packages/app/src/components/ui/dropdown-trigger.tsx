@@ -161,8 +161,6 @@ const styles = StyleSheet.create((theme) => {
       opacity: theme.opacity[50],
     },
     label: {
-      // Takes the room in a trigger stretched wider than its content, so the chevron stays at the end.
-      flexGrow: 1,
       flexShrink: 1,
       color: theme.colors.foreground,
       ...geometry.buttonTextMd,

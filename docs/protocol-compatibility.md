@@ -22,6 +22,8 @@ Gate new features once on `server_info.features.*`, then run the feature or ask 
 
 Add every new capability to `@getpaseo/client` exhaustive defaults and implement its decoding or subscription behavior there. On capable daemons, connecting creates no stream or event demand; subscriptions own their membership and restore on reconnect.
 
+When a new daemon behavior would shorten the reply to an existing request, gate it on a client capability: the schema still parses, but older clients read the reply as complete. `bounded_timeline_pages` is the example ([timeline-sync.md](timeline-sync.md#core-delivery-and-bounding)).
+
 ## Terminal ANSI replay
 
 Terminal replay intentionally drops JSON-era apps (requires app v0.1.81 or newer). `terminal_chunked_replay` is SDK-owned delivery behavior. `observeTerminal` defaults to an explicit full snapshot because omitting restore on an ANSI-era host selects its discarded JSON path. Terminals require `terminal-restore-modes`.

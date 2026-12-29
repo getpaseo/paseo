@@ -13,7 +13,7 @@ import type { CommandCenterContribution } from "./contributions";
 import { createCommandCenterRegistry, type CommandCenterRegistry } from "./registry";
 
 /** The action scope the open Command Center covers the app with. */
-export const COMMAND_CENTER_SCOPE = "paseo/command-center";
+export const COMMAND_CENTER_SCOPE = "paseo.command-center";
 
 const CommandCenterRegistryContext = createContext<CommandCenterRegistry | null>(null);
 

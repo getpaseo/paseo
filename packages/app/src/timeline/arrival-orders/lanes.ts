@@ -78,6 +78,15 @@ export const lanes: Lane[] = [
     batchings: ONE_BY_ONE,
     includes: (start) => start.kind === "reconnect",
   },
+  {
+    name: "an older daemon does not say which row it changes",
+    conditions: [
+      { ...BASE_CONDITIONS, namesLiveRows: false },
+      { ...BASE_CONDITIONS, namesLiveRows: false, pageLimit: 2, keepsWholeTurns: false },
+    ],
+    batchings: ONE_BY_ONE,
+    includes: (start) => start.kind !== "first open",
+  },
 ];
 
 /**

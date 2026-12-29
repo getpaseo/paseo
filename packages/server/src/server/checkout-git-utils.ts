@@ -1,8 +1,5 @@
-import {
-  MergeConflictError,
-  MergeFromBaseConflictError,
-  NotGitRepoError,
-} from "../utils/checkout-git.js";
+import { CheckoutConflictError, NotGitRepoError } from "../utils/checkout-git.js";
+import { gitOutputFromError } from "../utils/git-command-output.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 
 export const READ_ONLY_GIT_ENV = {
@@ -14,6 +11,7 @@ export type CheckoutErrorCode = "NOT_GIT_REPO" | "NOT_ALLOWED" | "MERGE_CONFLICT
 export interface CheckoutErrorPayload {
   code: CheckoutErrorCode;
   message: string;
+  output?: string;
 }
 
 export async function resolveCheckoutGitDir(cwd: string): Promise<string | null> {
@@ -30,17 +28,20 @@ export async function resolveCheckoutGitDir(cwd: string): Promise<string | null>
 }
 
 export function toCheckoutError(error: unknown): CheckoutErrorPayload {
+  const output = gitOutputFromError(error);
+  return {
+    code: toCheckoutErrorCode(error),
+    message: error instanceof Error ? error.message : String(error),
+    ...(output ? { output } : {}),
+  };
+}
+
+function toCheckoutErrorCode(error: unknown): CheckoutErrorCode {
   if (error instanceof NotGitRepoError) {
-    return { code: "NOT_GIT_REPO", message: error.message };
+    return "NOT_GIT_REPO";
   }
-  if (error instanceof MergeConflictError) {
-    return { code: "MERGE_CONFLICT", message: error.message };
+  if (error instanceof CheckoutConflictError) {
+    return "MERGE_CONFLICT";
   }
-  if (error instanceof MergeFromBaseConflictError) {
-    return { code: "MERGE_CONFLICT", message: error.message };
-  }
-  if (error instanceof Error) {
-    return { code: "UNKNOWN", message: error.message };
-  }
-  return { code: "UNKNOWN", message: String(error) };
+  return "UNKNOWN";
 }

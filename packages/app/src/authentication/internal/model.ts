@@ -1,5 +1,10 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { AuthAttempt, AuthSource } from "@getpaseo/protocol/authentication";
+import {
+  isAuthAttemptInProgress,
+  parseAuthAttemptState,
+  type AuthAttempt,
+  type AuthSource,
+} from "@getpaseo/protocol/authentication";
 
 export type AuthenticationClient = Pick<DaemonClient, "subscribeConnectionStatus"> & {
   authentication: Pick<
@@ -51,7 +56,15 @@ export interface AuthenticationState {
   submittedPrompt: string | null;
 }
 export function isActiveAttempt(attempt: AuthAttempt | null): boolean {
-  return !!attempt && ["starting", "waiting", "finishing"].includes(attempt.state);
+  return !!attempt && isAuthAttemptInProgress(attempt.state);
+}
+
+function awaitsAnswer(attempt: AuthAttempt | null, promptId: string): boolean {
+  return (
+    !!attempt &&
+    parseAuthAttemptState(attempt.state) === "waiting" &&
+    attempt.prompt?.id === promptId
+  );
 }
 
 function isRetirable(attempt: AuthAttempt): boolean {
@@ -368,11 +381,8 @@ export function openAuthentication(
     epoch === generation &&
     state.online &&
     state.pending !== PENDING.cancel &&
-    state.attempt?.state === "waiting" &&
-    state.attempt.prompt?.id === promptId;
+    awaitsAnswer(state.attempt, promptId);
   const canOperate = () => !closed && state.online && !state.pending;
-  const promptIsCurrent = (id: string) =>
-    state.attempt?.state === "waiting" && state.attempt.prompt?.id === id;
   const canStart = () =>
     canOperate() &&
     state.source !== null &&
@@ -381,10 +391,7 @@ export function openAuthentication(
     !state.recovering &&
     !isActiveAttempt(state.attempt);
   const canSubmit = (promptId: string) =>
-    canOperate() &&
-    state.attempt !== null &&
-    promptIsCurrent(promptId) &&
-    state.submittedPrompt !== promptId;
+    canOperate() && awaitsAnswer(state.attempt, promptId) && state.submittedPrompt !== promptId;
   return {
     getState: () => state,
     subscribe(listener: () => void) {

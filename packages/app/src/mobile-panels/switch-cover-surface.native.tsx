@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { StyleSheet as RNStyleSheet, View, type ViewProps } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
-import type { SwitchCoverCommand, SwitchPresentation } from "./workspace-switch";
+import type { SwitchCover } from "./workspace-switch";
 
 /** Switches that finish sooner than this never show a spinner behind the closing drawer. */
 export const SWITCH_SPINNER_DELAY_MS = 180;
@@ -24,15 +24,7 @@ interface SwitchMountMarkerNativeProps extends ViewProps {
   liftOnMount: boolean;
 }
 
-export interface SwitchCoverSurfaceState {
-  readonly native: true;
-}
-
-export interface SwitchCoverSurfaceDriver {
-  state: SwitchCoverSurfaceState;
-  present(next: SwitchPresentation): void;
-  onCoverCommand(command: SwitchCoverCommand): void;
-}
+export type SwitchCoverSurface = SwitchCover;
 
 export interface SwitchMountMarkerProps {
   switchId: number;
@@ -55,28 +47,21 @@ const mapCoverTheme = (theme: Theme) => ({
   spinnerColor: theme.colors.foregroundMuted,
 });
 
-const NATIVE_SURFACE_DRIVER: SwitchCoverSurfaceDriver = {
-  state: { native: true },
-  present() {
-    // Native cover visibility is driven by `onCoverCommand` and synchronized with Fabric mount.
-  },
-  onCoverCommand(command) {
-    if (command.kind === "cover") {
-      nativeSwitchCover.cover(command.switchId);
-      return;
-    }
-    nativeSwitchCover.requestUncover(command.switchId, command.force);
-  },
+/** Native holds a lift request until the destination's `SwitchMountMarker` mounts. */
+const NATIVE_SWITCH_COVER: SwitchCoverSurface = {
+  show: (id) => nativeSwitchCover.cover(id),
+  requestLift: (id) => nativeSwitchCover.requestUncover(id, false),
+  forceLift: (id) => nativeSwitchCover.requestUncover(id, true),
 };
 
-export function useSwitchCoverSurfaceDriver(): SwitchCoverSurfaceDriver {
-  return NATIVE_SURFACE_DRIVER;
+export function useSwitchCoverSurface(): SwitchCoverSurface {
+  return NATIVE_SWITCH_COVER;
 }
 
 export function SwitchCoverDeckView({
   children,
 }: {
-  state: SwitchCoverSurfaceState;
+  cover: SwitchCoverSurface;
   children: ReactNode;
 }) {
   return (

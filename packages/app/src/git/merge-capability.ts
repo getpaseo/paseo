@@ -1,13 +1,9 @@
-import {
-  type ForgeSpecificEnvelope,
-  type LegacyGithubMergeFacts,
-  type MergeCapability,
-} from "@/git/client-forge-module";
+import { type ForgeSpecificEnvelope, type MergeCapability } from "@/git/client-forge-module";
 import { CLIENT_FORGE_LOGIC_MODULES } from "@/git/forges";
 
 export type ForgeSpecificStatusFacts = ForgeSpecificEnvelope;
 
-export type { LegacyGithubMergeFacts, MergeCapability };
+export type { MergeCapability };
 
 /**
  * Resolve the neutral merge capability from a registered forge's runtime facts.
@@ -38,7 +34,7 @@ function deriveForgeMergeCapability(facts: unknown): MergeCapability | null {
  */
 export function deriveMergeCapability(
   forgeSpecific: unknown,
-  legacyGithubFacts?: LegacyGithubMergeFacts | null,
+  legacyGithubFacts?: object | null,
 ): MergeCapability | null {
   if (forgeSpecific === null || forgeSpecific === undefined) {
     if (legacyGithubFacts) {

@@ -8,7 +8,6 @@ import {
 import { ToolbarCapsule, useToolbarStyle } from "@/components/ui/toolbar-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import { WorkspaceActions as WorkspaceGitActions } from "@/git/workspace-actions";
 import { useHostRefusalHeaderAction } from "@/hosts/host-refusal-sheet";
 import { PluginHeaderButtons, useWidePluginHeaderButtonsMaxWidth } from "@/plugins";
 import { WorkspaceScriptsButton } from "@/screens/workspace/scripts";
@@ -116,20 +115,13 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
         <PluginHeaderButtons serverId={serverId} workspaceId={workspaceId} />
         {scripts.scripts.length > 0 ? <WorkspaceScriptsButton {...scripts} hideLabels /> : null}
         {workspaceDirectory ? (
-          <>
-            <WorkspaceOpenInEditorButton
-              serverId={serverId}
-              cwd={workspaceDirectory}
-              projectId={descriptor?.projectId ?? null}
-              activeFile={activeFile}
-              hideLabels
-            />
-            <WorkspaceGitActions
-              serverId={serverId}
-              workspaceId={workspaceId}
-              cwd={workspaceDirectory}
-            />
-          </>
+          <WorkspaceOpenInEditorButton
+            serverId={serverId}
+            cwd={workspaceDirectory}
+            projectId={descriptor?.projectId ?? null}
+            activeFile={activeFile}
+            hideLabels
+          />
         ) : null}
       </>
     );

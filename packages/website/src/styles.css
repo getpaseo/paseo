@@ -903,6 +903,8 @@
   --color-mock-surface4: #454545;
   --color-mock-sidebar-selected: #1d1d1d;
   --color-mock-sidebar: #000000;
+  /* iOS draws the phone's glass controls, so this one is measured from a capture. */
+  --color-mock-glass: #202020;
 
   /* Foregrounds */
   --color-mock-fg: #fafafa;
@@ -1040,6 +1042,7 @@
   --color-mock-surface4: #d4d4d8;
   --color-mock-sidebar-selected: #d4d4d5;
   --color-mock-sidebar: #f4f4f5;
+  --color-mock-glass: #fbfbfb;
 
   --color-mock-fg: #1a1a1e;
   --color-mock-fg-muted: #71717a;
@@ -1146,6 +1149,7 @@
     --color-mock-surface4: #d4d4d8;
     --color-mock-sidebar-selected: #d4d4d5;
     --color-mock-sidebar: #f4f4f5;
+    --color-mock-glass: #fbfbfb;
     --color-mock-fg: #1a1a1e;
     --color-mock-fg-muted: #71717a;
     --color-mock-fg-xmuted: #71717a;

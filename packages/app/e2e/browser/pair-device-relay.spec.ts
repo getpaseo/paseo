@@ -11,6 +11,33 @@ import { closeRelayPairing, openRelayPairingFromSetup } from "../support/helpers
 import { startTailscaleTestDaemon } from "../support/helpers/tailscale-daemon";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
+  cancelRelayServer,
+  cancelTurnOffRelay,
+  confirmTurnOffRelay,
+  connectPhoneOverRelay,
+  enterCustomRelay,
+  expectDefaultRelayPicked,
+  expectDisconnectedByRelayTurnOff,
+  expectPairingLinkUses,
+  expectPhoneConnected,
+  expectRelay,
+  expectRelayLockedOff,
+  expectRelayLockedOffInPairOrInvite,
+  expectRelayServerDisconnects,
+  expectRelayServerDisconnectsNobody,
+  expectTurnOffRelayLists,
+  expectTurnOffRelayWarnsThisDevice,
+  openDevicesPageOverRelay,
+  openRelayServer,
+  openTurnOffRelay,
+  pickDefaultRelay,
+  saveRelayServer,
+  turnRelayOffAtOnce,
+  turnRelayOn,
+  type RelayPhone,
+} from "../support/helpers/relay-controls";
+import { startHostWithSpareRelays, startRelayHost } from "../support/helpers/relay-host";
+import {
   expectPairingOffer,
   cancelTailscaleTurnOff,
   confirmTailscaleTurnOff,
@@ -67,6 +94,8 @@ import {
   enableAccessControl,
   expectAccessControl,
   expectConnection,
+  expectNoConnection,
+  expectRelayInvitesOffer,
   expectAccessControlSheetSays,
   expectDevicesNeverLoadedOffline,
   expectDevicesPageOnline,
@@ -954,6 +983,162 @@ test("turns relay on from Connect another device and creates an invite", async (
     await enableRelayInPairOrInvite(page);
     await expectPairingOffer(page, daemon);
     await closePairOrInviteSheet(page);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("turns Relay off and on from Devices, asking first when a device is connected through it", async ({
+  page,
+}) => {
+  // The journey restarts the host once and waits for its relay connection four times.
+  test.setTimeout(180_000);
+  const host = await startRelayHost("devices-relay-toggle");
+  const { daemon, relayEndpoint } = host;
+  const connected = `Connected · ${relayEndpoint}`;
+  const off = `Off · ${relayEndpoint}`;
+  const phones: RelayPhone[] = [];
+  try {
+    await preparePairingHost(page, daemon);
+    await expectRelay(page, "on", connected);
+    await expectRelayInvitesOffer(page);
+
+    await test.step("With nobody connected through it, Relay turns off at once and stays off", async () => {
+      await turnRelayOffAtOnce(page);
+      await expectRelay(page, "off", off);
+      await expectNoRelayInvitesOffer(page);
+      await daemon.restart();
+      await preparePairingHost(page, daemon);
+      await expectRelay(page, "off", off);
+    });
+
+    await test.step("Turning it back on reconnects, and a phone gets in", async () => {
+      await turnRelayOn(page);
+      await expectRelay(page, "on", connected);
+      await expectRelayInvitesOffer(page);
+      phones.push(await connectPhoneOverRelay(daemon, "Pixel 10"));
+      await expectConnection(page, "Pixel 10");
+    });
+
+    await test.step("Turning it off names the phone, and Cancel keeps it connected", async () => {
+      await openTurnOffRelay(page);
+      await expectTurnOffRelayLists(page, ["Pixel 10"]);
+      await cancelTurnOffRelay(page);
+      await expectPhoneConnected(phones[0], true);
+    });
+
+    await test.step("Confirming disconnects the phone right away", async () => {
+      await openTurnOffRelay(page);
+      await confirmTurnOffRelay(page);
+      await expectNoConnection(page, "Pixel 10");
+      await expectPhoneConnected(phones[0], false);
+      await expectRelay(page, "off", off);
+    });
+
+    await test.step("Turned on again, the phone can come back", async () => {
+      await turnRelayOn(page);
+      await expectRelay(page, "on", connected);
+      phones.push(await connectPhoneOverRelay(daemon, "Pixel 10"));
+      await expectConnection(page, "Pixel 10");
+    });
+  } finally {
+    try {
+      await Promise.all(phones.map((phone) => phone.close()));
+    } finally {
+      await host.close();
+    }
+  }
+});
+
+test("moves a host between relays from Devices, warning before it cuts a phone off", async ({
+  page,
+}) => {
+  // The journey waits for the host's relay connection twice and for two phones.
+  test.setTimeout(180_000);
+  const host = await startHostWithSpareRelays("devices-relay-server");
+  const { daemon, relayA, relayB } = host;
+  const phones: RelayPhone[] = [];
+  try {
+    await preparePairingHost(page, daemon);
+    await expectRelay(page, "off", "Off");
+
+    await test.step("Its own relay is picked while Relay is off, then connects", async () => {
+      await openRelayServer(page);
+      await expectDefaultRelayPicked(page);
+      await enterCustomRelay(page, relayA);
+      await expectRelayServerDisconnectsNobody(page);
+      await saveRelayServer(page);
+      await expectRelay(page, "off", `Off · ${relayA}`);
+      await turnRelayOn(page);
+      await expectRelay(page, "on", `Connected · ${relayA}`);
+      phones.push(await connectPhoneOverRelay(daemon, "Pixel 10"));
+      await expectConnection(page, "Pixel 10");
+    });
+
+    await test.step("Another relay names the phone, and Cancel keeps it connected", async () => {
+      await openRelayServer(page);
+      await enterCustomRelay(page, relayB);
+      await expectRelayServerDisconnects(page, ["Pixel 10"]);
+      await cancelRelayServer(page);
+      await expectPhoneConnected(phones[0], true);
+      await expectRelay(page, "on", `Connected · ${relayA}`);
+    });
+
+    await test.step("Saving it cuts the phone off, and a new link gets a phone in", async () => {
+      await openRelayServer(page);
+      await enterCustomRelay(page, relayB);
+      await saveRelayServer(page);
+      await expectPhoneConnected(phones[0], false);
+      await expectNoConnection(page, "Pixel 10");
+      await expectRelay(page, "on", `Connected · ${relayB}`);
+      await expectPairingLinkUses(daemon, relayB);
+      phones.push(await connectPhoneOverRelay(daemon, "iPhone 18"));
+      await expectConnection(page, "iPhone 18");
+    });
+
+    await test.step("Default goes back to the relay Paseo hosts", async () => {
+      // Off, so the test never dials the hosted relay.
+      await openTurnOffRelay(page);
+      await confirmTurnOffRelay(page);
+      await openRelayServer(page);
+      await pickDefaultRelay(page);
+      await saveRelayServer(page);
+      await expectRelay(page, "off", "Off");
+      await openRelayServer(page);
+      await expectDefaultRelayPicked(page);
+    });
+  } finally {
+    try {
+      await Promise.all(phones.map((phone) => phone.close()));
+    } finally {
+      await host.close();
+    }
+  }
+});
+
+test("warns a device connected through Relay before it disconnects itself", async ({ page }) => {
+  const host = await startRelayHost("devices-relay-this-device");
+  try {
+    await openDevicesPageOverRelay(page, host.daemon);
+    await expectRelay(page, "on", `Connected · ${host.relayEndpoint}`);
+    await openTurnOffRelay(page);
+    await expectTurnOffRelayWarnsThisDevice(page);
+    await expectTurnOffRelayLists(page, ["This device · Relay"]);
+    await confirmTurnOffRelay(page);
+    await expectDisconnectedByRelayTurnOff(page);
+  } finally {
+    await host.close();
+  }
+});
+
+test("offers no way to turn Relay on when the host was started with it off", async ({ page }) => {
+  // Without `mutableRelay`, the test daemon starts with PASEO_RELAY_ENABLED=0.
+  const daemon = await startIsolatedHostDaemon("devices-relay-locked");
+  try {
+    await preparePairingHost(page, daemon);
+    await expectRelayLockedOff(page, "PASEO_RELAY_ENABLED");
+    await openConnectAnotherDevice(page);
+    await expectRelayLockedOffInPairOrInvite(page, "PASEO_RELAY_ENABLED");
   } finally {
     await daemon.close();
   }

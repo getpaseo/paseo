@@ -68,6 +68,7 @@ import { SidebarModelProvider } from "@/components/sidebar/workspaces/model";
 import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
 import { WorkspaceRenameHost } from "@/components/workspace-rename-host";
+import { GitErrorLogHost } from "@/git/error-log";
 import { WorkspaceArchiveUndoShortcutHost } from "@/workspace/archive-undo";
 import { LiveHeartbeatsHost } from "@/schedules/live-heartbeats";
 import { WorkspaceExplorerOpenGesture } from "@/mobile-panels/explorer-open-gesture";
@@ -97,10 +98,15 @@ import { VoiceProvider } from "@/contexts/voice-context";
 import {
   resolveStartupBlocker,
   resolveStartupNavigationReady,
-  startHostRuntimeBootstrap,
   bindHostRuntimeAppState,
   type StartupBlocker,
 } from "@/navigation/host-runtime-bootstrap";
+import {
+  isWaitingForAppHostRuntimeBootstrap,
+  shouldStartBuiltInDaemon,
+  startAppHostRuntimeBootstrap,
+  subscribeAppHostRuntimeBootstrap,
+} from "@/bootstrap-app-runtime";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import {
   RouteLocationProvider,
@@ -123,7 +129,6 @@ import { legacyFavoriteProfileMigration } from "@/agent-profiles/migration";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
 import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import { getDesktopHost } from "@/desktop/host";
-import { loadDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { RosettaCalloutSource } from "@/desktop/updates/rosetta-callout-source";
 import { UpdateCalloutSource } from "@/desktop/updates/update-callout-source";
 import { useGlobalNewWorkspaceAction } from "@/hooks/use-global-new-workspace-action";
@@ -146,7 +151,6 @@ import { CoreActionsProvider, useAppShellActions, useCoreKeyboardShortcuts } fro
 import { polyfillCrypto } from "@/polyfills/crypto";
 import {
   getHostRuntimeStore,
-  hasConfiguredLocalDaemonOverride,
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
   useHosts,
@@ -171,6 +175,7 @@ import {
 } from "@/utils/desktop-window";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { NotificationOpenRouter } from "@/notification-open/react";
+import { StartupSplashContinuityProvider } from "@/screens/startup-redirect-surface";
 import { ensureOsNotificationPermission } from "@/utils/os-notifications";
 
 polyfillCrypto();
@@ -288,17 +293,6 @@ function useDaemonStartIsRunning(): boolean {
 // lands on the home instead, and setup opens over it once it is decided.
 const STARTUP_SETUP_WAIT_TIMEOUT_MS = 3_000;
 
-async function shouldStartBuiltInDaemon(): Promise<boolean> {
-  if (!shouldUseDesktopDaemon()) {
-    return false;
-  }
-  if (hasConfiguredLocalDaemonOverride()) {
-    return false;
-  }
-  const settings = await loadDesktopSettings();
-  return settings.daemon.manageBuiltInDaemon;
-}
-
 function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const store = getHostRuntimeStore();
@@ -310,24 +304,13 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
     return bindNetworkChangeEvents((kind) => store.handleNetworkChange(kind));
   }, []);
 
-  const [isWaitingForHost, setIsWaitingForHost] = useState(true);
+  const isWaitingForHost = useSyncExternalStore(
+    subscribeAppHostRuntimeBootstrap,
+    isWaitingForAppHostRuntimeBootstrap,
+    isWaitingForAppHostRuntimeBootstrap,
+  );
   useEffect(() => {
-    let isMounted = true;
-    const store = getHostRuntimeStore();
-    const daemonStartService = getDaemonStartService({ store });
-    void startHostRuntimeBootstrap({
-      store,
-      daemonStartService,
-      shouldStartDaemon: shouldStartBuiltInDaemon,
-    }).then(() => {
-      if (isMounted) {
-        setIsWaitingForHost(false);
-      }
-      return;
-    });
-    return () => {
-      isMounted = false;
-    };
+    void startAppHostRuntimeBootstrap();
   }, []);
 
   const anyOnlineHostServerId = useEarliestOnlineHostServerId();
@@ -384,7 +367,7 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
 
   return (
     <HostRuntimeBootstrapContext.Provider value={state}>
-      {children}
+      <StartupSplashContinuityProvider>{children}</StartupSplashContinuityProvider>
     </HostRuntimeBootstrapContext.Provider>
   );
 }
@@ -590,6 +573,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WorkspaceSetupDialog />
         <KeyboardShortcutsDialog />
         <AppDiagnosticHost />
+        <GitErrorLogHost />
         <ChangelogHost />
         <QuittingOverlay />
       </AppearanceStyleBoundary>

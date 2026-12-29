@@ -1482,4 +1482,91 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       session.send({ type: "input", data: "echo test\r" });
     });
   });
+
+  describe("OSC 7501 program status", () => {
+    it("clears stuck OSC 7501 working on 633;D and 633;A separately while ignoring 133;A", async () => {
+      const helper = writeHelper(
+        "osc-7501-markers-",
+        `process.stdin.setRawMode(true);
+process.stdin.resume();
+process.stdout.write("\\x1b]633;C\\x07\\x1b]7501;state=working\\x1b\\\\\\x1b]133;A\\x07AFTER_133A\\n");
+process.stdin.on("data", (chunk) => {
+  const text = chunk.toString("binary");
+  if (text.includes("D")) {
+    process.stdout.write("\\x1b]633;D;137\\x07AFTER_633D\\n");
+  } else if (text.includes("W")) {
+    process.stdout.write("\\x1b]7501;state=working\\x1b\\\\WORKING_AGAIN\\n");
+  } else if (text.includes("A")) {
+    process.stdout.write("\\x1b]633;A\\x07AFTER_633A\\n");
+  } else if (text.includes("Q")) {
+    process.exit(0);
+  }
+});
+`,
+      );
+
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          command: process.execPath,
+          args: [helper],
+        }),
+      );
+
+      await waitForOutputLine(session, "AFTER_133A");
+      expect(session.getActivity()).toMatchObject({ state: "working" });
+
+      session.send({ type: "input", data: "D" });
+      await waitForOutputLine(session, "AFTER_633D");
+      expect(session.getActivity()).toBeNull();
+
+      session.send({ type: "input", data: "W" });
+      await waitForOutputLine(session, "WORKING_AGAIN");
+      expect(session.getActivity()).toMatchObject({ state: "working" });
+
+      session.send({ type: "input", data: "A" });
+      await waitForOutputLine(session, "AFTER_633A");
+      expect(session.getActivity()).toBeNull();
+
+      session.send({ type: "input", data: "Q" });
+    });
+
+    it("suppresses a false finished mark when Ctrl-C precedes idle", async () => {
+      const helper = writeHelper(
+        "osc-7501-interrupt-",
+        `process.stdin.setRawMode(true);
+process.stdin.resume();
+process.stdout.write("\\x1b]7501;state=working\\x1b\\\\WORKING_READY\\n");
+process.stdin.on("data", (chunk) => {
+  if (chunk.includes(3)) {
+    process.stdout.write("\\x1b]7501;state=idle\\x1b\\\\INTERRUPTED_IDLE\\n");
+  } else if (chunk.toString("binary").includes("Q")) {
+    process.exit(0);
+  }
+});
+`,
+      );
+
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          command: process.execPath,
+          args: [helper],
+        }),
+      );
+
+      await waitForOutputLine(session, "WORKING_READY");
+      expect(session.getActivity()).toMatchObject({ state: "working" });
+
+      session.send({ type: "input", data: "\x03" });
+      await waitForOutputLine(session, "INTERRUPTED_IDLE");
+      await waitForState(session, () => session.getActivity()?.state === "idle");
+
+      expect(session.getActivity()).toMatchObject({ state: "idle" });
+      expect(session.getActivity()?.attentionReason).toBeUndefined();
+      session.send({ type: "input", data: "Q" });
+    });
+  });
 });

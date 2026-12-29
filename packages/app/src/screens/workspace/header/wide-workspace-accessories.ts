@@ -12,14 +12,13 @@ import type { ToolbarStyle } from "@/components/ui/toolbar-chrome-model";
 export const MIN_WIDE_TOUCH_TITLE_WIDTH = 140;
 
 const INLINE_CONTROL_GAP = 8;
-/** Scripts (~50) + gap (8) + Commit split button (~122). */
-const CORE_ACCESSORIES_BUDGET = 180;
+/** The Scripts split button. */
+const CORE_ACCESSORIES_BUDGET = 50;
 /**
- * Floor budget for the standard single-plugin + Scripts + Commit header (~102 + 8 + 180 = 290pt),
- * so narrow wide-touch rows (514pt iPad portrait, 509pt Duo portrait) collapse consistently even
- * before plugin buttons load.
+ * Floor budget for the standard single-plugin + Scripts header (~102 + 8 + 50 = 160pt), so a row
+ * that cannot hold it collapses even before plugin buttons load.
  */
-const BASE_ACCESSORIES_BUDGET = 290;
+const BASE_ACCESSORIES_BUDGET = 160;
 /** Extra width reserved when web-only `Open in editor` is available on tablet browsers. */
 const OPEN_IN_EDITOR_BUDGET = 64;
 const CAPSULE_END_ALLOWANCE = FLOATING_CONTROL_SIZE - FLOATING_CAPSULE_PITCH;

@@ -23,68 +23,37 @@ import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection
 import type { WorkspaceRef } from "@/workspace/ref";
 import {
   deriveRouteLocationFromPathname,
-  deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
-  getFocusedRouteFromNavigationState,
-  isNavigationStateLike,
-  type NavigationRouteLike,
-  type NavigationStateLike,
   type RouteLocation,
 } from "./internal/derive-route-location";
 import {
-  applyPendingSameHostWorkspace,
-  buildPendingReplaceParamsAction,
-  cancelPendingSameHostWorkspace,
-  consumePendingSameHostWorkspace,
   findFocusedHostStack,
-  findFocusedHostWorkspaceRoute,
-  getPendingSameHostWorkspace,
+  findStackKeyWithRoute,
   HOST_WORKSPACE_ROUTE_NAME,
-  notifyCommittedSameHostWorkspace,
-  readLiveRouteLocation,
+  hostWorkspaceRouteParams,
   ROOT_HOST_ROUTE_NAME,
-  setPendingSameHostWorkspace,
-  type PendingSameHostDestination,
-  type PendingSameHostWorkspace,
-} from "./internal/pending-same-host";
+} from "./internal/host-stack";
+import { sameHostNavigation, type NavigationSource } from "./internal/same-host-navigation";
 import {
   createMemoryRouteLocationStore,
   createNavigationRouteLocationStore,
   EMPTY_ROUTE_LOCATION_STORE,
   type MemoryRouteLocationStore,
-  type NavigationStateSource,
   type RouteLocationStore,
 } from "./internal/store";
 
 export {
-  applyPendingSameHostWorkspace,
-  buildPendingReplaceParamsAction,
-  cancelPendingSameHostWorkspace,
-  consumePendingSameHostWorkspace,
   createMemoryRouteLocationStore,
   deriveRouteLocationFromPathname,
-  deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
   findFocusedHostStack,
-  findFocusedHostWorkspaceRoute,
-  getFocusedRouteFromNavigationState,
-  getPendingSameHostWorkspace,
+  findStackKeyWithRoute,
   HOST_WORKSPACE_ROUTE_NAME,
-  isNavigationStateLike,
-  notifyCommittedSameHostWorkspace,
-  readLiveRouteLocation,
+  hostWorkspaceRouteParams,
   ROOT_HOST_ROUTE_NAME,
-  setPendingSameHostWorkspace,
+  sameHostNavigation,
 };
-export type {
-  MemoryRouteLocationStore,
-  NavigationRouteLike,
-  NavigationStateLike,
-  PendingSameHostDestination,
-  PendingSameHostWorkspace,
-  RouteLocation,
-  RouteLocationStore,
-};
+export type { MemoryRouteLocationStore, RouteLocation, RouteLocationStore };
 
 const RouteLocationContext = createContext<RouteLocationStore>(EMPTY_ROUTE_LOCATION_STORE);
 
@@ -187,7 +156,7 @@ function NavigationRouteLocationProvider({
 }): ReactElement {
   const containerNavigation = useContext(NavigationContainerRefContext);
   const fallbackNavigationRef = useNavigationContainerRef();
-  const source = (containerNavigation ?? fallbackNavigationRef) as NavigationStateSource | null;
+  const source = (containerNavigation ?? fallbackNavigationRef) as NavigationSource;
 
   const store = useMemo(() => createNavigationRouteLocationStore(source), [source]);
 

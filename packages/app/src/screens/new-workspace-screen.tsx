@@ -217,7 +217,7 @@ function noopChangeAttachments() {}
 function noopClearDraft() {}
 const getTerminalDraftRevision = () => 0;
 
-const PROJECT_PICK_ACTIONS = ["paseo/workspace.project.pick", "paseo/workspace.new"] as const;
+const PROJECT_PICK_ACTIONS = ["paseo.workspace.project.pick", "paseo.workspace.new"] as const;
 
 interface WorkspaceIsolationState {
   isolation: "local" | "worktree";
@@ -1262,7 +1262,7 @@ export function NewWorkspaceScreen({
   // On this screen, both project-pick and new-workspace open the chooser. The
   // screen's scope takes them ahead of global new-workspace navigation, which
   // would drop the draft.
-  const actionScope = useActionScope("paseo/new-workspace", { active: isScreenFocused });
+  const actionScope = useActionScope("paseo.new-workspace", { active: isScreenFocused });
   useActionHandler(PROJECT_PICK_ACTIONS, openProjectPicker, {
     scope: actionScope,
     enabled: isStillOnCreateScreen,

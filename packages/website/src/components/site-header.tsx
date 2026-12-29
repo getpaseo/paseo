@@ -2,6 +2,7 @@ import { useHydrated, useLocation } from "@tanstack/react-router";
 import { Menu } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { DISCORD_URL } from "~/community";
 import { DiscordIcon, GitHubIcon } from "~/components/brand-icons";
 import { ghostControlClass, MenuRowContent, menuRowClass } from "~/components/controls";
 import { SlideOverDrawer } from "~/components/drawer";
@@ -23,7 +24,6 @@ const NAV_ITEMS = [
   { path: "/sponsor", key: "nav.sponsor" as const },
 ] as const;
 
-const DISCORD_URL = "https://discord.gg/jz8T2uahpH";
 const GITHUB_URL = "https://github.com/getpaseo/paseo";
 
 function isNavPathActive(currentPath: string, itemPath: string): boolean {

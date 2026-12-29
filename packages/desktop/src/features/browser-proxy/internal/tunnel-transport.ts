@@ -9,7 +9,7 @@ import {
   type WSTunnelHandshakeResponse,
 } from "@getpaseo/protocol/messages";
 import { resolveLocalTransportSocketPath } from "../../../daemon/local-transport.js";
-import { buildSshSpawnEnv } from "../../../daemon/ssh-proxy.js";
+import { resolveSshSpawnEnv } from "../../../daemon/ssh-proxy.js";
 
 export interface TunnelReadyLimits {
   maxFramePayloadBytes: number;
@@ -217,7 +217,7 @@ export async function openTunnelWireConnection(
   const timeoutMs = input.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   const target = await resolveTunnelTarget(input.target);
   const transport = createHostTransportFactory(target, undefined, {
-    sshEnv: buildSshSpawnEnv(),
+    sshEnv: await resolveSshSpawnEnv(),
     connectTimeoutMs: timeoutMs,
   })({ url: TRANSPORT_URL });
   return await openTunnelOnTransport(transport, { ticket: input.ticket, timeoutMs });

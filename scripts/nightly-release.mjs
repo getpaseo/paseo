@@ -673,6 +673,18 @@ function formatPullRequestCount(count) {
   return count === 1 ? "1 pull request" : `${count} pull requests`;
 }
 
+function renderCollapsedChanges(title, pullRequests, repository) {
+  return [
+    "",
+    "<details>",
+    `<summary>${title} (${formatPullRequestCount(pullRequests.length)})</summary>`,
+    "",
+    formatPullRequestList(pullRequests, repository),
+    "",
+    "</details>",
+  ];
+}
+
 function renderGpuiSection(entry) {
   const targets = [];
   if (entry.platforms["gpui-macos"]) {
@@ -720,28 +732,23 @@ export function renderNightlyNotes(state, { repository, version }) {
     ...renderGpuiSection(entry),
   ];
 
+  lines.push("", "## Changes");
   if (entry.notes.sinceNightly !== null && entry.previous) {
     lines.push(
-      "",
-      `## Changes since ${nightlyReleaseTag(entry.previous.version)}`,
-      "",
-      formatPullRequestList(entry.notes.sinceNightly, repository),
-      "",
-      "<details>",
-      `<summary>All changes since Stable ${entry.stable.version} (${formatPullRequestCount(entry.notes.sinceStable.length)})</summary>`,
-      "",
-      formatPullRequestList(entry.notes.sinceStable, repository),
-      "",
-      "</details>",
-    );
-  } else {
-    lines.push(
-      "",
-      `## Changes since Stable ${entry.stable.version}`,
-      "",
-      formatPullRequestList(entry.notes.sinceStable, repository),
+      ...renderCollapsedChanges(
+        `Changes since ${nightlyReleaseTag(entry.previous.version)}`,
+        entry.notes.sinceNightly,
+        repository,
+      ),
     );
   }
+  lines.push(
+    ...renderCollapsedChanges(
+      `All changes since Stable ${entry.stable.version}`,
+      entry.notes.sinceStable,
+      repository,
+    ),
+  );
   return `${lines.join("\n")}\n`;
 }
 

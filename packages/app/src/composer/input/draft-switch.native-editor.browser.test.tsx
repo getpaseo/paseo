@@ -4,8 +4,8 @@ import React, { useCallback, useLayoutEffect } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import type { TextInputProps } from "react-native";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { Platform, StyleSheet, type TextInputProps } from "react-native";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerEditingSession } from "@/composer/editing-session";
 import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import type { TextReplacement } from "@/composer/types";
@@ -26,6 +26,8 @@ import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import { spyForwardRefRenders } from "@/test/spy-forward-ref-render";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
+import { darkTheme } from "@/styles/theme";
+import { paintTestColors } from "../../../test-stubs/react-native-unistyles";
 import { MessageInput } from "./input";
 
 const DICTATION_TARGET = { key: "draft", sendsTo: "draft", open: null };
@@ -34,12 +36,18 @@ vi.stubGlobal("React", React);
 
 type NativeProps = Pick<
   TextInputProps,
-  "defaultValue" | "onChangeText" | "onSelectionChange" | "onFocus"
+  "defaultValue" | "onChange" | "onChangeText" | "onSelectionChange" | "onFocus" | "style"
 >;
 
 /** Every native text view that has rendered, with the listeners it was last given. */
 const nativeViews = vi.hoisted(() => new Map<HTMLTextAreaElement, NativeProps>());
 const nativeMetrics = vi.hoisted(() => ({ blurCalls: 0, mountCount: 0 }));
+/** Edits each view has counted. A command that has not seen the latest one is refused. */
+const nativeEventCounts = vi.hoisted(() => new WeakMap<HTMLTextAreaElement, number>());
+/** Views whose `text` prop has held text. Until then iOS measures the prop, not the text on screen. */
+const measuredFromScreen = vi.hoisted(() => new WeakSet<HTMLTextAreaElement>());
+/** Every text JavaScript handed to a mounted view, in order. */
+const textsSentToNative = vi.hoisted(() => [] as string[]);
 
 vi.mock("@/rich-text/prompt/prompt-editor", () =>
   vi.importActual("@/rich-text/prompt/prompt-editor.tsx"),
@@ -50,6 +58,12 @@ vi.mock("@/components/ui/text-input/text-input", () =>
 );
 
 // The platform's text view. It can report to the listeners it had after it is gone.
+//
+// Text reaches it two ways, as in React Native's Fabric text input:
+// - The `text` prop. The view takes it only when the prop or its text style differs from the last
+//   commit, whatever the user typed since. `setNativeProps` patches this same prop, and the patch
+//   outlives later commits that do not change the prop.
+// - The `setTextAndSelection` command, which compares against the text on screen.
 vi.mock("@mattermost/react-native-paste-input", async () => {
   const {
     forwardRef,
@@ -60,6 +74,36 @@ vi.mock("@mattermost/react-native-paste-input", async () => {
   return {
     default: forwardRef<unknown, NativeProps>(function NativeTextView(props, ref) {
       const elementRef = useRef<HTMLTextAreaElement>(null);
+      const reactText = props.defaultValue ?? "";
+      const { color, fontFamily, fontSize } = StyleSheet.flatten(props.style) ?? {};
+      const textStyle = JSON.stringify([color, fontFamily, fontSize]);
+      const committedRef = useRef({ reactText, text: reactText, textStyle });
+
+      function write(text: string) {
+        textsSentToNative.push(text);
+        if (elementRef.current) elementRef.current.value = text;
+      }
+      function commitTextProp(text: string, nextTextStyle: string) {
+        const committed = committedRef.current;
+        if (text === committed.text && nextTextStyle === committed.textStyle) return;
+        committedRef.current = { ...committed, text, textStyle: nextTextStyle };
+        write(text);
+      }
+      function dispatchCommand(name: string, args: unknown[]) {
+        const element = elementRef.current;
+        if (!element || name !== "setTextAndSelection") return;
+        const [eventCount, text, start, end] = args as [number, string | null, number, number];
+        if (eventCount !== (nativeEventCounts.get(element) ?? 0)) return;
+        if (text !== null && text !== element.value) write(text);
+        if (start >= 0 && end >= 0) element.setSelectionRange(start, end);
+      }
+
+      useMockLayoutEffect(() => {
+        const reactTextChanged = reactText !== committedRef.current.reactText;
+        committedRef.current.reactText = reactText;
+        commitTextProp(reactTextChanged ? reactText : committedRef.current.text, textStyle);
+        if (committedRef.current.text !== "") measuredFromScreen.add(elementRef.current!);
+      });
       useImperativeHandle(
         ref,
         () => ({
@@ -70,8 +114,14 @@ vi.mock("@mattermost/react-native-paste-input", async () => {
           },
           isFocused: () => document.activeElement === elementRef.current,
           replaceText: (text: string) => {
-            if (elementRef.current) elementRef.current.value = text;
+            if (Platform.OS === "ios" && text !== "") {
+              commitTextProp(text, committedRef.current.textStyle);
+              return;
+            }
+            const eventCount = nativeEventCounts.get(elementRef.current!) ?? 0;
+            dispatchCommand("setTextAndSelection", [eventCount, text, -1, -1]);
           },
+          getNativeRef: () => ({ dispatchCommand }),
         }),
         [],
       );
@@ -91,6 +141,7 @@ afterEach(() => {
   nativeViews.clear();
   nativeMetrics.blurCalls = 0;
   nativeMetrics.mountCount = 0;
+  textsSentToNative.length = 0;
 });
 
 const NO_ATTACHMENTS: [] = [];
@@ -270,6 +321,154 @@ describe("composer with the native prompt editor", () => {
     } finally {
       renderSpy.mockRestore();
     }
+  });
+});
+
+describe.each(["ios", "android"] as const)("native composer text on %s", (os) => {
+  const webOS = Platform.OS;
+  let restoreTheme: (() => void) | null = null;
+
+  beforeEach(() => {
+    Platform.OS = os;
+  });
+
+  afterEach(() => {
+    act(() => restoreTheme?.());
+    restoreTheme = null;
+    Platform.OS = webOS;
+  });
+
+  /** What the platform does when the user edits: it shows the text, counts it, then reports it. */
+  function edit(composer: ReturnType<typeof renderComposer>, text: string) {
+    const element = composer.input();
+    const view = nativeViews.get(element)!;
+    const eventCount = (nativeEventCounts.get(element) ?? 0) + 1;
+    nativeEventCounts.set(element, eventCount);
+    element.value = text;
+    act(() => {
+      view.onChange?.({ nativeEvent: { text, eventCount } } as Parameters<
+        NonNullable<TextInputProps["onChange"]>
+      >[0]);
+      view.onChangeText?.(text);
+    });
+  }
+
+  function pick(composer: ReturnType<typeof renderComposer>, key: string, text: string) {
+    composer.show({ kind: "replace", documentKey: "a", key, text });
+  }
+
+  /** The text iOS gives the input its height for. */
+  function measuredText(composer: ReturnType<typeof renderComposer>) {
+    const element = composer.input();
+    return measuredFromScreen.has(element) ? element.value : "";
+  }
+
+  function switchToDarkTheme() {
+    act(() => {
+      restoreTheme = paintTestColors(darkTheme.colors);
+    });
+  }
+
+  it(
+    os === "ios"
+      ? "leaves the text alone while the user types, so an IME keeps composing"
+      : "sends every edit back, so Fabric measures the input again",
+    () => {
+      const composer = renderComposer(draft("a", 0, "あいう"));
+
+      edit(composer, "あかいう");
+      edit(composer, "あかきいう");
+      edit(composer, "あかきくいう");
+
+      expect(composer.owner.changes).toEqual(["あかいう", "あかきいう", "あかきくいう"]);
+      expect(textsSentToNative).toEqual(
+        os === "ios" ? [] : ["あかいう", "あかきいう", "あかきくいう"],
+      );
+      expect(composer.input().value).toBe("あかきくいう");
+    },
+  );
+
+  it("grows with text typed into an empty composer", () => {
+    const composer = renderComposer(draft("a", 0, ""));
+
+    edit(composer, "one");
+    edit(composer, "one\ntwo");
+    expect(measuredText(composer)).toBe("one\ntwo");
+
+    // Only the first text goes back, while the caret can only be at its end.
+    if (os === "ios") expect(textsSentToNative).toEqual(["one"]);
+  });
+
+  it("grows with text the app sets in an empty composer", () => {
+    const composer = renderComposer(draft("a", 0, ""));
+
+    pick(composer, "pick-1", "one\ntwo\nthree");
+
+    expect(measuredText(composer)).toBe("one\ntwo\nthree");
+  });
+
+  it("keeps the typed draft when the theme changes", () => {
+    const composer = renderComposer(draft("a", 0, "stored"));
+    edit(composer, "stored and typed");
+    textsSentToNative.length = 0;
+
+    switchToDarkTheme();
+
+    // The view restyles its text only by taking it again.
+    expect(textsSentToNative).toEqual(["stored and typed"]);
+    expect(composer.input().value).toBe("stored and typed");
+
+    edit(composer, "stored and typed more");
+    expect(composer.input().value).toBe("stored and typed more");
+  });
+
+  it("shows the same text each time it is set over the user's edits", () => {
+    const composer = renderComposer(draft("a", 0, ""));
+
+    pick(composer, "pick-1", "/review ");
+    expect(composer.input().value).toBe("/review ");
+    edit(composer, "/review this");
+    pick(composer, "pick-2", "/review ");
+    expect(composer.input().value).toBe("/review ");
+    edit(composer, "/rev");
+    pick(composer, "pick-3", "/review ");
+    expect(composer.input().value).toBe("/review ");
+  });
+
+  it("does not bring back replaced text the user deleted when the theme changes", () => {
+    const composer = renderComposer(draft("a", 0, ""));
+    pick(composer, "pick-1", "/review ");
+    edit(composer, "");
+
+    switchToDarkTheme();
+
+    expect(composer.input().value).toBe("");
+  });
+
+  it("empties on send and takes the same text again afterwards", () => {
+    const composer = renderComposer(draft("a", 0, ""));
+    pick(composer, "pick-1", "/review ");
+    edit(composer, "/review this");
+
+    pick(composer, "sent-1", "");
+    expect(composer.input().value).toBe("");
+
+    pick(composer, "pick-2", "/review ");
+    expect(composer.input().value).toBe("/review ");
+  });
+
+  it("shows each draft's own text when switching between edited drafts", () => {
+    const composer = renderComposer(draft("a", 0, "from a"));
+    edit(composer, "from a, edited");
+
+    composer.show(draft("b", 0, "from b"));
+    expect(composer.input().value).toBe("from b");
+    edit(composer, "from b, edited");
+
+    composer.show(draft("a", 1, "from a, edited"));
+    expect(composer.input().value).toBe("from a, edited");
+    switchToDarkTheme();
+    expect(composer.input().value).toBe("from a, edited");
   });
 });
 

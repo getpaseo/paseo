@@ -90,6 +90,9 @@ export const HEADER_CONTROL_HEIGHT = bySizing({
   pointer: POINTER_HEADER_CONTROL_HEIGHT,
 });
 
+/** How far a touch-sized header control's target reaches past its frame, above and below. */
+export const HEADER_CONTROL_TOUCH_REACH = (TOUCH_TARGET - CONTROL_SIZES.sm.touch) / 2;
+
 /**
  * Square icon-only buttons. Touch-sized, every icon button is one touch target; pointer-sized,
  * header buttons are larger than toolbar buttons. A floating button is one floating capsule pitch

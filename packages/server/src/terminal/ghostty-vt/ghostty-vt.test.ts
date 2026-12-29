@@ -4,6 +4,7 @@ import {
   type GhosttyVtModule,
   type GhosttyVtCallbacks,
   type GhosttyVtPalette,
+  type GhosttyVtProgramStatus,
   type GhosttyVtTerminal,
   type GhosttyVtTerminalOptions,
 } from "./index.js";
@@ -36,6 +37,7 @@ interface Harness {
   replies: string[];
   titles: string[];
   oscs: string[];
+  programStatuses: GhosttyVtProgramStatus[];
   recoveries: WebAssembly.RuntimeError[];
 }
 
@@ -53,6 +55,7 @@ function open(
   const replies: string[] = [];
   const titles: string[] = [];
   const oscs: string[] = [];
+  const programStatuses: GhosttyVtProgramStatus[] = [];
   const recoveries: WebAssembly.RuntimeError[] = [];
   const terminal = ghostty.createTerminal({
     rows: 4,
@@ -63,11 +66,12 @@ function open(
       onWritePty: (data) => replies.push(data),
       onTitleChange: (title) => titles.push(title),
       onUnknownOsc: (content) => oscs.push(content),
+      onProgramStatus: (status) => programStatuses.push(status),
       onRecovered: (error) => recoveries.push(error),
       ...callbacks,
     },
   });
-  return { terminal, replies, titles, oscs, recoveries };
+  return { terminal, replies, titles, oscs, programStatuses, recoveries };
 }
 
 /** What the program receives after writing `query`. */
@@ -169,6 +173,100 @@ describe("terminal queries", () => {
     harness.terminal.write("\x1b[?2031h");
     harness.terminal.setDefaultColors(LIGHT);
     expect(harness.replies).toEqual([]);
+  });
+
+  it("answers OSC 7501 queries and decodes program status reports", () => {
+    const harness = open();
+    expect(ask(harness, "\x1b]7501;?\x1b\\")).toEqual([
+      "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\",
+    ]);
+
+    harness.terminal.write(
+      "\x1b]7501;state=working:app=claude-code\x1b\\" +
+        "\x1b]7501;state=blocked:app=c:kind=permission:msg=QXBwcm92ZSBCYXNo\x1b\\" +
+        "\x1b]7501;state=working:id=agents/1:progress=42:title=eA==\x1b\\" +
+        "\x1b]7501;state=clear\x1b\\",
+    );
+
+    expect(harness.programStatuses).toEqual([
+      {
+        state: "working",
+        kind: null,
+        progress: null,
+        id: "",
+        app: "claude-code",
+        title: "",
+        message: "",
+      },
+      {
+        state: "blocked",
+        kind: "permission",
+        progress: null,
+        id: "",
+        app: "c",
+        title: "",
+        message: "Approve Bash",
+      },
+      {
+        state: "working",
+        kind: null,
+        progress: 42,
+        id: "agents/1",
+        app: "",
+        title: "x",
+        message: "",
+      },
+      {
+        state: "clear",
+        kind: null,
+        progress: null,
+        id: "",
+        app: "",
+        title: "",
+        message: "",
+      },
+    ]);
+    expect(harness.oscs).toEqual([]);
+  });
+
+  it("handles split OSC 7501 sequences, ignores invalid states, and clears on RIS", () => {
+    const harness = open();
+    harness.terminal.write("\x1b]7501;state=do");
+    expect(harness.programStatuses).toEqual([]);
+    harness.terminal.write("ne:app=x\x1b\\");
+    harness.terminal.write("\x1b]7501;state=nope\x1b\\\x1b]7501;app=x\x1b\\");
+    harness.terminal.write("\x1b]7501;state=working:msg=%%%\x1b\\");
+    harness.terminal.write("\x1bc");
+
+    expect(harness.programStatuses).toEqual([
+      {
+        state: "done",
+        kind: null,
+        progress: null,
+        id: "",
+        app: "x",
+        title: "",
+        message: "",
+      },
+      {
+        state: "working",
+        kind: null,
+        progress: null,
+        id: "",
+        app: "",
+        title: "",
+        message: "",
+      },
+      {
+        state: "clear",
+        kind: null,
+        progress: null,
+        id: "",
+        app: "",
+        title: "",
+        message: "",
+      },
+    ]);
   });
 });
 
