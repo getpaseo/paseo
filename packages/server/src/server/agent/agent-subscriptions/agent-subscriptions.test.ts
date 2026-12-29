@@ -515,10 +515,12 @@ describe("AgentSubscriptions durable lifecycle", () => {
     h.setRootWork("child", true);
     expect(subs.awaitedCount("parent")).toBe(1);
     expect(subs.awaitedCount("grandparent")).toBe(1);
+    expect(subs.listAwaitedAgentIds().sort()).toEqual(["grandparent", "parent"]);
 
     h.setRootWork("child", false);
     expect(subs.awaitedCount("parent")).toBe(0);
     expect(subs.awaitedCount("grandparent")).toBe(0);
+    expect(subs.listAwaitedAgentIds()).toEqual([]);
   });
 
   test("loop suppression: turn triggered solely by agent-notification from S never emits idle back to S, while third-party C still hears it and errors still deliver to S", async () => {
