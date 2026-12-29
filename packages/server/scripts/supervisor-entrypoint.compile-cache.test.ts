@@ -11,6 +11,16 @@ import { signalProcessTree } from "../src/utils/tree-kill.js";
 const SUPERVISOR_MODULE = "scripts/supervisor.ts";
 const WORKER_MODULE = "src/server/bootstrap.ts";
 
+function pendingChecks(listening: boolean, missing: RegExp[], phase: "write" | "reuse") {
+  const pending = listening ? [] : ["daemon listener"];
+  if (missing.length) pending.push(`cache ${phase} for ${missing.join(" and ")}`);
+  return pending.length ? `Waiting for ${pending.join(" and ")}.` : null;
+}
+
+test("restart timeout identifies a pending listener after both cache hits", () => {
+  expect(pendingChecks(false, [], "reuse")).toBe("Waiting for daemon listener.");
+});
+
 // Boots the real supervisor, waits for cache writes or reuse for both processes, then kills
 // the whole daemon so nothing gets the chance to write at exit.
 async function bootUntilCached(home: string, phase: "write" | "reuse") {
@@ -41,19 +51,26 @@ async function bootUntilCached(home: string, phase: "write" | "reuse") {
       }
     }
   });
+  let pending: string | null = null;
   try {
     await expect
-      .poll(async () => (await getPidLockInfo(home))?.listen && wanted.every(ready), {
-        timeout: 60_000,
-      })
-      .toBe(true);
+      .poll(
+        async () => {
+          const listening = Boolean((await getPidLockInfo(home))?.listen);
+          pending = pendingChecks(
+            listening,
+            wanted.filter((pattern) => !ready(pattern)),
+            phase,
+          );
+          return pending;
+        },
+        { timeout: 60_000 },
+      )
+      .toBeNull();
   } catch (error) {
-    throw new Error(
-      `Missing cache ${phase} for ${wanted.filter((pattern) => !ready(pattern)).join(" and ")}. ${supervisor.diagnostics()}`,
-      {
-        cause: error,
-      },
-    );
+    throw new Error(`${pending ?? "Startup check failed."} ${supervisor.diagnostics()}`, {
+      cause: error,
+    });
   } finally {
     await signalProcessTree(child, "SIGKILL");
     await closed;
