@@ -10,7 +10,6 @@ const OTHER_SUFFIX = "_other";
 const OTHER_SENTINEL = "other";
 const YES = "Yes";
 const NO = "No";
-const DEFAULT = "Default";
 const SKIP = "Skip";
 const NONE = "None";
 const NO_SELECTION = "No selection";
@@ -26,6 +25,7 @@ interface RawChoiceOption {
 interface CardOption {
   label: string;
   description?: string;
+  selected?: boolean;
 }
 
 interface CardQuestion {
@@ -183,14 +183,6 @@ function sanitizeMultiLabel(text: string): string {
   return text.replace(/,\s+/g, ",");
 }
 
-function formatOptionDescription(
-  description: string | undefined,
-  isDefault: boolean,
-): string | undefined {
-  if (!isDefault) return description;
-  return description ? `${description} (${DEFAULT})` : DEFAULT;
-}
-
 /**
  * Labels the card answers with must be unique within a question. The card joins
  * multi-select labels with ", ", so those labels must not contain ", " or one
@@ -215,11 +207,10 @@ function buildCardOptions(
       suffix += 1;
     }
     used.add(cardLabel);
-    const description = formatOptionDescription(option.description, defaults.has(option.value));
-    return {
-      value: option.value,
-      card: description ? { label: cardLabel, description } : { label: cardLabel },
-    };
+    const card: CardOption = { label: cardLabel };
+    if (option.description) card.description = option.description;
+    if (defaults.has(option.value)) card.selected = true;
+    return { value: option.value, card };
   });
 }
 
@@ -335,15 +326,16 @@ function buildSingleSelectField(input: {
       options: built.map((item) => item.card),
       multiSelect: false,
       allowOther: other !== undefined,
-      allowEmpty: defaultValue !== undefined,
+      allowEmpty: defaultValue !== undefined && !required,
       ...(placeholder ? { placeholder } : {}),
     },
     resolve(answer) {
-      const trimmed = answer?.trim();
-      if (!trimmed) {
+      if (answer === undefined) {
         if (defaultValue !== undefined) return { ok: true, entries: [[key, defaultValue]] };
         return required ? { ok: false } : { ok: true, entries: [] };
       }
+      const trimmed = answer.trim();
+      if (!trimmed) return required ? { ok: false } : { ok: true, entries: [] };
       const matched = valueByLabel.get(trimmed);
       if (matched !== undefined) return { ok: true, entries: [[key, matched]] };
       if (!other) return { ok: false };
@@ -410,14 +402,17 @@ function buildMultiSelectField(input: {
       options: cardOptions,
       multiSelect: true,
       allowOther: other !== undefined,
-      allowEmpty: defaultValues !== undefined,
+      allowEmpty: defaultValues !== undefined && !effectiveRequired,
       ...(placeholder ? { placeholder } : {}),
     },
     resolve(answer) {
-      const trimmed = answer?.trim();
-      if (!trimmed) {
+      if (answer === undefined) {
         if (defaultValues !== undefined) return { ok: true, entries: [[key, defaultValues]] };
         return effectiveRequired ? { ok: false } : { ok: true, entries: [] };
+      }
+      const trimmed = answer.trim();
+      if (!trimmed) {
+        return effectiveRequired ? { ok: false } : { ok: true, entries: [[key, []]] };
       }
       const { selected, custom } = splitMultiSelectAnswer(trimmed, allLabels);
       const values = selected.flatMap((label) => {
@@ -462,8 +457,8 @@ function buildBooleanField(input: {
   const { key, header, question, schema, required } = input;
   const defaultValue = typeof schema.default === "boolean" ? schema.default : undefined;
   const options: CardOption[] = [
-    defaultValue === true ? { label: YES, description: DEFAULT } : { label: YES },
-    defaultValue === false ? { label: NO, description: DEFAULT } : { label: NO },
+    defaultValue === true ? { label: YES, selected: true } : { label: YES },
+    defaultValue === false ? { label: NO, selected: true } : { label: NO },
   ];
 
   return {
@@ -477,11 +472,12 @@ function buildBooleanField(input: {
       allowEmpty: false,
     },
     resolve(answer) {
-      const trimmed = answer?.trim();
-      if (!trimmed) {
+      if (answer === undefined) {
         if (defaultValue !== undefined) return { ok: true, entries: [[key, defaultValue]] };
         return required ? { ok: false } : { ok: true, entries: [] };
       }
+      const trimmed = answer.trim();
+      if (!trimmed) return required ? { ok: false } : { ok: true, entries: [] };
       if (trimmed === YES) return { ok: true, entries: [[key, true]] };
       if (trimmed === NO) return { ok: true, entries: [[key, false]] };
       return { ok: false };
@@ -505,16 +501,19 @@ function buildTextField(input: {
       id: key,
       header,
       question,
-      options: prefilled ? [{ label: defaultValue, description: DEFAULT }] : [],
+      options: prefilled ? [{ label: defaultValue, selected: true }] : [],
       multiSelect: false,
       allowOther: true,
-      allowEmpty: prefilled || !required,
+      allowEmpty: !required,
     },
     resolve(answer) {
-      if (answer !== undefined && answer.trim().length > 0) {
+      if (answer === undefined) {
+        if (defaultValue !== undefined) return { ok: true, entries: [[key, defaultValue]] };
+        return required ? { ok: false } : { ok: true, entries: [] };
+      }
+      if (answer.trim().length > 0) {
         return { ok: true, entries: [[key, answer]] };
       }
-      if (defaultValue !== undefined) return { ok: true, entries: [[key, defaultValue]] };
       return required ? { ok: false } : { ok: true, entries: [] };
     },
   };
@@ -572,6 +571,7 @@ function toJsonQuestion(question: CardQuestion): Record<string, JsonValue> {
     options: question.options.map((option): Record<string, JsonValue> => {
       const item: Record<string, JsonValue> = { label: option.label };
       if (option.description) item.description = option.description;
+      if (option.selected === true) item.selected = true;
       return item;
     }),
     multiSelect: question.multiSelect,

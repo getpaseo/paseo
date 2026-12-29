@@ -31,6 +31,7 @@ import { MarkdownRenderer } from "@/components/markdown/renderer";
 import {
   areQuestionsAnswered,
   buildQuestionFormAnswers,
+  initialQuestionSelections,
   isQuestionAnswered,
   parseQuestionFormQuestions,
   questionShowsTextInput,
@@ -376,7 +377,9 @@ export function QuestionFormCard({
     [permission.request.input],
   );
 
-  const [selections, setSelections] = useState<Record<number, Set<number>>>({});
+  const [selections, setSelections] = useState<Record<number, Set<number>>>(() =>
+    questions ? initialQuestionSelections(questions) : {},
+  );
   const [otherTexts, setOtherTexts] = useState<Record<number, string>>({});
   const otherInputRef = useRef<EditingTextInputHandle | null>(null);
   const [respondingAction, setRespondingAction] = useState<"submit" | "dismiss" | null>(null);

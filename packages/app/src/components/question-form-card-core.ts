@@ -2,6 +2,7 @@ export interface QuestionOption {
   label: string;
   description?: string;
   preview?: string;
+  selected?: boolean;
 }
 
 export interface QuestionFormQuestion {
@@ -48,6 +49,7 @@ export function parseQuestionFormQuestions(input: unknown): QuestionFormQuestion
         label: o.label,
         description: typeof o.description === "string" ? o.description : undefined,
         preview: readOptionalString(o, "preview"),
+        selected: o.selected === true ? true : undefined,
       });
     }
     questions.push({
@@ -62,6 +64,20 @@ export function parseQuestionFormQuestions(input: unknown): QuestionFormQuestion
     });
   }
   return questions.length > 0 ? questions : null;
+}
+
+export function initialQuestionSelections(
+  questions: QuestionFormQuestion[],
+): Record<number, Set<number>> {
+  const selections: Record<number, Set<number>> = {};
+  questions.forEach((question, qIndex) => {
+    const indices = new Set<number>();
+    question.options.forEach((option, optIndex) => {
+      if (option.selected === true) indices.add(optIndex);
+    });
+    if (indices.size > 0) selections[qIndex] = indices;
+  });
+  return selections;
 }
 
 export function questionShowsTextInput(question: QuestionFormQuestion): boolean {
@@ -80,7 +96,7 @@ export function isQuestionAnswered(
   }
 
   if (!questionShowsTextInput(question)) {
-    return false;
+    return question.allowEmpty && question.options.some((option) => option.selected === true);
   }
 
   const otherText = otherTexts[qIndex]?.trim();
@@ -135,6 +151,10 @@ export function buildQuestionFormAnswers(
 
     if (labels.length > 0) {
       setAnswer(q, labels.join(", "));
+    } else if (selected !== undefined && q.options.length > 0) {
+      // The selection key exists but is empty: every initially selected option was cleared,
+      // or the user toggled and cleared. Carry an explicit empty answer.
+      setAnswer(q, "");
     }
   }
   return answers;

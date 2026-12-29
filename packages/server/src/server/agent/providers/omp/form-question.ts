@@ -12,7 +12,6 @@ import {
 } from "./html-form.js";
 import type { OmpExtensionUiResponse, OmpFormData, OmpFormValue } from "./rpc-types.js";
 
-const DEFAULT = "Default";
 const YES = "Yes";
 const NO = "No";
 const CONTINUE = "Continue";
@@ -24,6 +23,7 @@ const NO_SELECTION = "No selection";
 interface CardOption {
   label: string;
   description?: string;
+  selected?: boolean;
 }
 
 interface CardQuestion {
@@ -45,7 +45,7 @@ interface FieldQuestion {
 }
 
 function cardOption(label: string, isDefault: boolean): CardOption {
-  return isDefault ? { label, description: DEFAULT } : { label };
+  return isDefault ? { label, selected: true } : { label };
 }
 
 /**
@@ -118,11 +118,12 @@ function choiceQuestion(field: OmpFormChoiceField): FieldQuestion {
       multiSelect: array,
       allowOther: field.other,
       // The card honors this only beside a text input, that is when the field offers Other.
-      allowEmpty: array || defaults.length > 0 || !field.required,
+      allowEmpty: !field.required,
     },
     value(answer) {
-      const typed = answer?.trim();
-      if (!typed) return array ? defaults : defaults[0];
+      if (answer === undefined) return array ? defaults : defaults[0];
+      const typed = answer.trim();
+      if (!typed) return array ? [] : undefined;
       if (!array) return valueOf.get(typed) ?? (field.other ? typed : defaults[0]);
       const { selected, custom } = splitMultiSelectAnswer(typed, labels);
       const values = selected.flatMap((label) => valueOf.get(label) ?? []);
@@ -143,11 +144,11 @@ function fieldQuestion(field: OmpFormField): FieldQuestion {
       options: prefilled ? [cardOption(field.value, true)] : [],
       multiSelect: false,
       allowOther: prefilled,
-      allowEmpty: prefilled || !field.required,
+      allowEmpty: !field.required,
       ...(field.placeholder ? { placeholder: field.placeholder } : {}),
     },
     value(answer) {
-      return answer || field.value;
+      return answer === undefined ? field.value : answer;
     },
   };
 }

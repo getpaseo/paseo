@@ -342,7 +342,7 @@ describe("OMP 19.1 HTML form ask", () => {
       {
         question: "ok",
         header: "ok",
-        options: [{ label: "Yes", description: "Default" }, { label: "No" }],
+        options: [{ label: "Yes", selected: true }, { label: "No" }],
         multiSelect: false,
         allowOther: true,
         allowEmpty: true,
@@ -417,7 +417,7 @@ describe("OMP 19.1 HTML form ask", () => {
         question: "Setup\n\nPick a store and the tools to install.",
         header: "store",
         options: [
-          { label: "SQLite", description: "Default" },
+          { label: "SQLite", selected: true },
           { label: "Postgres" },
           { label: "Other (describe)" },
         ],
@@ -428,7 +428,7 @@ describe("OMP 19.1 HTML form ask", () => {
       {
         question: "Which tools?",
         header: "tools",
-        options: [{ label: "X,Y" }, { label: "Z", description: "Default" }],
+        options: [{ label: "X,Y" }, { label: "Z", selected: true }],
         multiSelect: true,
         allowOther: true,
         allowEmpty: true,
@@ -444,7 +444,7 @@ describe("OMP 19.1 HTML form ask", () => {
       {
         question: "Note",
         header: "note",
-        options: [{ label: "keep logs", description: "Default" }],
+        options: [{ label: "keep logs", selected: true }],
         multiSelect: false,
         allowOther: true,
         allowEmpty: true,
@@ -453,7 +453,7 @@ describe("OMP 19.1 HTML form ask", () => {
       {
         question: "Region",
         header: "region",
-        options: [{ label: "Europe" }, { label: "US", description: "Default" }],
+        options: [{ label: "Europe" }, { label: "US", selected: true }],
         multiSelect: false,
         allowOther: false,
         allowEmpty: true,
@@ -489,11 +489,83 @@ describe("OMP 19.1 HTML form ask", () => {
             store: "pg",
             tools: ["x,y", "z", "hammer"],
             days: "7",
-            note: "keep logs",
+            note: "",
             region: "eu",
           },
         },
       },
+    ]);
+  });
+
+  test("marks checked checkboxes selected and submits an explicit empty list when all are cleared", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    form(
+      omp,
+      "form-1",
+      '<form><legend>Which actions?</legend><label><input type="checkbox" name="actions" value="lint" checked>Lint</label><label><input type="checkbox" name="actions" value="test" checked>Test</label><label><input type="checkbox" name="actions" value="build" checked>Build</label></form>',
+    );
+
+    expect(questions(omp)).toEqual([
+      {
+        question: "Which actions?",
+        header: "actions",
+        options: [
+          { label: "Lint", selected: true },
+          { label: "Test", selected: true },
+          { label: "Build", selected: true },
+        ],
+        multiSelect: true,
+        allowOther: true,
+        allowEmpty: true,
+      },
+    ]);
+    await omp.respondToPermission("form-1", {
+      behavior: "allow",
+      updatedInput: { answers: { actions: "" } },
+    });
+    expect(omp.extensionUiResponses()).toEqual([
+      { id: "form-1", response: { data: { actions: [] } } },
+    ]);
+  });
+
+  test("treats an explicit empty radio answer as clearing the default and keeps missing keys on defaults", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    form(omp, "form-1", COLOR);
+    form(omp, "form-2", COLOR);
+
+    await omp.respondToPermission("form-1", {
+      behavior: "allow",
+      updatedInput: { answers: { color: "" } },
+    });
+    await omp.respondToPermission("form-2", {
+      behavior: "allow",
+      updatedInput: { answers: {} },
+    });
+    expect(omp.extensionUiResponses()).toEqual([
+      { id: "form-1", response: { data: {} } },
+      { id: "form-2", response: { data: { color: "Red" } } },
+    ]);
+  });
+
+  test("clears a prefilled text field instead of falling back to its default", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    form(omp, "form-1", '<form><label>Branch <input name="branch" value="main"></label></form>');
+    form(omp, "form-2", '<form><label>Branch <input name="branch" value="main"></label></form>');
+
+    await omp.respondToPermission("form-1", {
+      behavior: "allow",
+      updatedInput: { answers: { branch: "" } },
+    });
+    await omp.respondToPermission("form-2", {
+      behavior: "allow",
+      updatedInput: { answers: {} },
+    });
+    expect(omp.extensionUiResponses()).toEqual([
+      { id: "form-1", response: { data: { branch: "" } } },
+      { id: "form-2", response: { data: { branch: "main" } } },
     ]);
   });
 
@@ -533,7 +605,7 @@ describe("OMP 19.1 HTML form ask", () => {
       {
         question: "Branch",
         header: "branch",
-        options: [{ label: "main", description: "Default" }],
+        options: [{ label: "main", selected: true }],
         multiSelect: false,
         allowOther: true,
         allowEmpty: true,
@@ -651,7 +723,7 @@ describe("OMP 19.1 HTML form ask", () => {
     );
 
     expect(questions(omp)).toMatchObject([
-      { options: [{ label: "Europe", description: "Default" }, { label: "North America" }] },
+      { options: [{ label: "Europe", selected: true }, { label: "North America" }] },
     ]);
     await omp.respondToPermission("form-1", {
       behavior: "allow",

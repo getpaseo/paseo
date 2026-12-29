@@ -194,6 +194,46 @@ describe("QuestionFormCard other answers", () => {
   });
 });
 
+describe("QuestionFormCard preselected options", () => {
+  it("renders preselected options checked and submits an explicit empty answer after clearing them", () => {
+    const card = mountCard({
+      question: "Which fruits do you like?",
+      header: "Fruits",
+      options: [
+        { label: "Apple", selected: true },
+        { label: "Banana", selected: true },
+        { label: "Cherry", selected: true },
+      ],
+      multiSelect: true,
+      allowEmpty: true,
+    });
+
+    for (const label of ["Apple", "Banana", "Cherry"]) {
+      expect(card.view.getByRole("checkbox", { name: label }).getAttribute("aria-checked")).toBe(
+        "true",
+      );
+    }
+
+    card.check("Apple");
+    card.check("Banana");
+    card.check("Cherry");
+    for (const label of ["Apple", "Banana", "Cherry"]) {
+      expect(card.view.getByRole("checkbox", { name: label }).getAttribute("aria-checked")).toBe(
+        "false",
+      );
+    }
+    expect(card.view.getByRole<HTMLButtonElement>("button", { name: "Submit" }).disabled).toBe(
+      false,
+    );
+
+    card.submit();
+    expect(card.submittedAnswers()).toEqual({
+      Fruits: "",
+      "Which fruits do you like?": "",
+    });
+  });
+});
+
 describe("QuestionFormCard explicit navigation", () => {
   it("selects radio and checkbox answers with Enter without submitting", async () => {
     const card = mountCard(singleSelectQuestion, [multiSelectQuestion]);
