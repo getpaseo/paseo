@@ -116,3 +116,7 @@ Paseo Hub 最早是一个独立服务，用来连接各个 daemon，并从 Slack
 也感谢我妻子极大的耐心 :)
 
 期待在 2027 年继续和大家一起做出更多东西。
+
+---
+
+欢迎在 [Hacker News](https://news.ycombinator.com/item?id=51103908) 上参与讨论。
