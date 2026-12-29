@@ -951,7 +951,7 @@ function RootAppTree() {
       onTouchStart={reportNativeUserActivity}
       onTouchEnd={reportNativeUserActivity}
     >
-      <View style={layoutStyles.surfaceFill}>
+      <View style={flexStyle}>
         <IconStrokeProvider>
           <AddHostProvider>
             <RootProviders>
