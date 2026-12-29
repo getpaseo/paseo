@@ -809,6 +809,88 @@ describe("saveAppSettings", () => {
     unsubscribe();
     observer.destroy();
   });
+
+  it("serializes overlapping functional updates against a zero-timestamp seed and delayed recovery", async () => {
+    let releaseStartupRead: ((value: string | null) => void) | null = null;
+    let startupReadStarted = false;
+    let resolveStartupDone!: () => void;
+    const startupDone = new Promise<void>((resolve) => {
+      resolveStartupDone = resolve;
+    });
+    const baseStorage = createInMemoryKeyValueStorage({
+      [LEGACY_SETTINGS_KEY]: JSON.stringify({ theme: "claude", uiBaseFontSize: 17 }),
+    });
+    const delayedStorage: KeyValueStorage = {
+      getItem: (key) => {
+        if (key === APP_SETTINGS_KEY && !startupReadStarted) {
+          startupReadStarted = true;
+          return new Promise<string | null>((resolve) => {
+            releaseStartupRead = resolve;
+          });
+        }
+        return baseStorage.getItem(key);
+      },
+      setItem: (key, value) => baseStorage.setItem(key, value),
+      removeItem: (key) => baseStorage.removeItem(key),
+    };
+    const deps: SettingsDeps = {
+      storage: delayedStorage,
+      desktop: createFakeDesktopBridge(),
+    };
+    const queryClient = new QueryClient();
+    const options = withFreshness(
+      createAppSettingsQueryOptions({
+        initialSettings: DEFAULT_CLIENT_SETTINGS,
+        queryFn: ({ signal }) =>
+          loadAppSettingsFromStorage(deps, { signal }).finally(resolveStartupDone),
+      }),
+    );
+
+    const observer = new QueryObserver(queryClient, options);
+    const unsubscribe = observer.subscribe(() => {});
+    expect(releaseStartupRead).not.toBeNull();
+
+    const saves = Promise.all([
+      saveAppSettings({
+        queryClient,
+        updates: (current) => ({
+          sidebarNavItems: [...current.sidebarNavItems, { key: "history", visible: false }],
+        }),
+        deps,
+      }),
+      saveAppSettings({
+        queryClient,
+        updates: (current) => ({
+          sidebarNavItems: [...current.sidebarNavItems, { key: "search", visible: true }],
+        }),
+        deps,
+      }),
+    ]);
+
+    releaseStartupRead!(null);
+    await Promise.all([saves, startupDone]);
+
+    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({
+      theme: "claude",
+      uiBaseFontSize: 17,
+      contentFontSize: 17,
+      sidebarNavItems: [
+        { key: "history", visible: false },
+        { key: "search", visible: true },
+      ],
+    });
+    expect(JSON.parse(baseStorage.entries.get(APP_SETTINGS_KEY) ?? "null")).toMatchObject({
+      theme: "claude",
+      uiBaseFontSize: 17,
+      contentFontSize: 17,
+      sidebarNavItems: [
+        { key: "history", visible: false },
+        { key: "search", visible: true },
+      ],
+    });
+    unsubscribe();
+    observer.destroy();
+  });
 });
 
 describe("loadSettingsFromStorage", () => {

@@ -404,6 +404,27 @@ export interface SettingsDeps {
   desktop: DesktopSettingsBridge;
 }
 
+const pendingMutationsByClient = new WeakMap<QueryClient, Promise<void>>();
+
+/**
+ * Serializes settings mutations per `QueryClient` so overlapping saves/resets (including during
+ * an untouched zero-timestamp startup seed) always observe the preceding result before merging
+ * and writing to cache and storage.
+ */
+function enqueueSettingsMutation(
+  queryClient: QueryClient,
+  operation: () => Promise<void>,
+): Promise<void> {
+  const previous = pendingMutationsByClient.get(queryClient) ?? Promise.resolve();
+  const next = previous.then(operation, operation);
+  pendingMutationsByClient.set(queryClient, next);
+  return next.finally(() => {
+    if (pendingMutationsByClient.get(queryClient) === next) {
+      pendingMutationsByClient.delete(queryClient);
+    }
+  });
+}
+
 function replaceAppSettingsCache(queryClient: QueryClient, next: AppSettings): void {
   // Cancel any in-flight startup read synchronously before mutating so it cannot clobber `next`
   // (cache or storage), without yielding a microtask between consecutive functional updates.
@@ -446,35 +467,39 @@ export async function saveAppSettings(input: {
   updates: AppSettingsUpdate;
   deps: SettingsDeps;
 }): Promise<void> {
-  // An untouched startup seed (`dataUpdatedAt === 0`) may hold fallback defaults rather than the
-  // persisted settings (e.g. legacy `@paseo:settings` recovery or a failed sync read). Only merge
-  // synchronously against settled cache data; otherwise load from storage first.
-  const queryState = input.queryClient.getQueryState<AppSettings>(APP_SETTINGS_QUERY_KEY);
-  const storedCurrent =
-    queryState?.data !== undefined && queryState.dataUpdatedAt > 0
-      ? queryState.data
-      : await loadAppSettingsFromStorage(input.deps);
-  const current = normalizeAppSettings(storedCurrent);
-  const updates = typeof input.updates === "function" ? input.updates(current) : input.updates;
-  const merged = { ...current, ...updates };
-  const next =
-    merged.theme === PLUGIN_THEME_PREFERENCE ? merged : { ...merged, pluginThemeSnapshot: null };
-  replaceAppSettingsCache(input.queryClient, next);
-  await writeAppSettings(
-    input.deps.storage,
-    (await readSettingsObject(input.deps.storage, APP_SETTINGS_KEY)) ??
-      StoredAppSettingsSchema.parse({}),
-    next,
-  );
+  return enqueueSettingsMutation(input.queryClient, async () => {
+    // An untouched startup seed (`dataUpdatedAt === 0`) may hold fallback defaults rather than the
+    // persisted settings (e.g. legacy `@paseo:settings` recovery or a failed sync read). Only merge
+    // synchronously against settled cache data; otherwise load from storage first.
+    const queryState = input.queryClient.getQueryState<AppSettings>(APP_SETTINGS_QUERY_KEY);
+    const storedCurrent =
+      queryState?.data !== undefined && queryState.dataUpdatedAt > 0
+        ? queryState.data
+        : await loadAppSettingsFromStorage(input.deps);
+    const current = normalizeAppSettings(storedCurrent);
+    const updates = typeof input.updates === "function" ? input.updates(current) : input.updates;
+    const merged = { ...current, ...updates };
+    const next =
+      merged.theme === PLUGIN_THEME_PREFERENCE ? merged : { ...merged, pluginThemeSnapshot: null };
+    replaceAppSettingsCache(input.queryClient, next);
+    await writeAppSettings(
+      input.deps.storage,
+      (await readSettingsObject(input.deps.storage, APP_SETTINGS_KEY)) ??
+        StoredAppSettingsSchema.parse({}),
+      next,
+    );
+  });
 }
 
 export async function resetAppSettings(input: {
   queryClient: QueryClient;
   deps: SettingsDeps;
 }): Promise<void> {
-  const next = { ...DEFAULT_CLIENT_SETTINGS };
-  replaceAppSettingsCache(input.queryClient, next);
-  await input.deps.storage.setItem(APP_SETTINGS_KEY, JSON.stringify(next));
+  return enqueueSettingsMutation(input.queryClient, async () => {
+    const next = { ...DEFAULT_CLIENT_SETTINGS };
+    replaceAppSettingsCache(input.queryClient, next);
+    await input.deps.storage.setItem(APP_SETTINGS_KEY, JSON.stringify(next));
+  });
 }
 
 export async function loadAppSettingsFromStorage(
