@@ -49,6 +49,7 @@ import {
 import type { Logger } from "pino";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { z } from "zod";
+import type { AgentTurnTiming } from "@getpaseo/protocol/messages";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
 import {
@@ -992,6 +993,13 @@ type EmitStatePersist = "changes" | "deferred";
 
 type SnapshotOverrides = NonNullable<Parameters<AgentStorage["applySnapshot"]>[1]>;
 
+interface ApplyActiveTurnTerminalInput {
+  agent: ActiveManagedAgent;
+  turnId?: string;
+  fromHistory?: boolean;
+  status?: AgentTurnTiming["status"];
+}
+
 interface HandleStreamEventOptions {
   delivery?: TimelineDelivery;
   fromHistory?: boolean;
@@ -1628,6 +1636,7 @@ export class AgentManager {
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
   private readonly timeline: AgentTimeline;
+  private readonly turnMessageIds = new Map<string, Set<string>>();
   private readonly providerSubagents: ProviderSubagentStore;
   /**
    * Provider children each parent's current runtime reported running. A stored descriptor's status
@@ -6472,7 +6481,7 @@ export class AgentManager {
       this.runs.rememberFinalizedTurn(mutableAgent, turnId);
     }
     mutableAgent.activeForegroundTurnId = null;
-    this.applyActiveTurnTerminal(mutableAgent, turnId);
+    this.applyActiveTurnTerminal({ agent: mutableAgent, turnId });
     const terminalError = mutableAgent.lastError;
     const hasReplacementClaim = mutableAgent.pendingTurnClaim === "replacement" && !terminalError;
     const hasQueuedFollowUpClaim =
@@ -6535,16 +6544,17 @@ export class AgentManager {
     startedAt: Date,
     caller?: DaemonCaller,
   ): void {
+    if (agent.activeTurnId === turnId) return;
+    this.turnMessageIds.set(agent.id, new Set());
     agent.activeTurnId = turnId;
     agent.activeTurnStartedAt = startedAt;
     agent.turnCallers.set(turnId, caller ?? SYSTEM_PLUGIN_CALLER);
   }
 
   private applyActiveTurnTerminal(
-    agent: ActiveManagedAgent,
-    turnId?: string,
-    fromHistory = false,
+    params: ApplyActiveTurnTerminalInput,
   ): ActiveTurnTerminalDisposition {
+    const { agent, turnId, fromHistory, status } = params;
     if (fromHistory) return "stale";
     if (!agent.activeTurnId) {
       if (turnId) agent.turnCallers.delete(turnId);
@@ -6555,8 +6565,25 @@ export class AgentManager {
       return "stale";
     }
     agent.turnCallers.delete(agent.activeTurnId);
+    if (status && agent.activeTurnStartedAt && this.registry && !agent.internal) {
+      const timing: AgentTurnTiming = {
+        turnId: agent.activeTurnId,
+        startedAt: agent.activeTurnStartedAt.toISOString(),
+        completedAt: new Date().toISOString(),
+        status,
+        messageIds: Array.from(this.turnMessageIds.get(agent.id) ?? []),
+      };
+      const persist = this.registry.recordTurnTiming({ agentId: agent.id, timing }).catch((err) => {
+        this.logger.error(
+          { err, agentId: agent.id, turnId: timing.turnId },
+          "Failed to persist turn timing",
+        );
+      });
+      this.trackBackgroundTask(persist);
+    }
     agent.activeTurnId = null;
     agent.activeTurnStartedAt = null;
+    this.turnMessageIds.delete(agent.id);
     return "closed_current";
   }
 
@@ -8313,6 +8340,7 @@ export class AgentManager {
     agent: LiveManagedAgent,
     cancelReason: string,
   ): Promise<ManagedAgentClosed> {
+    this.turnMessageIds.delete(agent.id);
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
@@ -8838,11 +8866,12 @@ export class AgentManager {
     );
     let terminalDisposition: ActiveTurnTerminalDisposition = "untracked";
     if (isTurnTerminalEvent(event)) {
-      terminalDisposition = this.applyActiveTurnTerminal(
+      terminalDisposition = this.applyActiveTurnTerminal({
         agent,
-        eventTurnId,
-        options?.fromHistory === true,
-      );
+        turnId: eventTurnId,
+        fromHistory: options?.fromHistory === true,
+        status: event.type,
+      });
     }
 
     const flags: StreamEventFlags = { shouldDispatchEvent: true, shouldNotifyWaiters: true };
@@ -9599,6 +9628,9 @@ export class AgentManager {
       delivery?: TimelineDelivery;
     },
   ): Promise<void> {
+    const isActiveReply =
+      item.type === "assistant_message" && turnId === this.agents.get(agentId)?.activeTurnId;
+    if (isActiveReply && item.messageId) this.turnMessageIds.get(agentId)?.add(item.messageId);
     const event: AgentStreamEvent = {
       type: "timeline",
       item,
