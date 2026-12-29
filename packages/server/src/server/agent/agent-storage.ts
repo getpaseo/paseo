@@ -18,6 +18,7 @@ import {
   agentStorageSchema,
   encodeAgentRecord,
   isMidTurn,
+  resolveAgentRowOrderDirections,
   type ImportHoldings,
   providerSessionHandles,
   type AgentHead,
@@ -195,7 +196,13 @@ function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord
 
 const STORED_AGENT_SCHEMA = RAW_STORED_AGENT_SCHEMA.transform(foldLegacyRecordFields);
 
-export { MAX_AGENT_QUERY_LIMIT, agentStorageSchema, isMidTurn, providerSessionHandles };
+export {
+  MAX_AGENT_QUERY_LIMIT,
+  agentStorageSchema,
+  isMidTurn,
+  providerSessionHandles,
+  resolveAgentRowOrderDirections,
+};
 export type {
   AgentHead,
   AgentListRow,

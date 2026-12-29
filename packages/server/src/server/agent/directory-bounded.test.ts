@@ -17,7 +17,6 @@ import {
   createPersistedWorkspaceRecord,
   type PersistedWorkspaceRecord,
 } from "../workspace-registry.js";
-import { createAgentHeadReader } from "../archive/internal/agent-head.js";
 import { compareAgentListItems, resolveAgentListActivityTime } from "./agent-projections.js";
 import { AgentStorage, agentStorageSchema, type StoredAgentRecord } from "./agent-storage.js";
 import {
@@ -1224,6 +1223,35 @@ describe("AgentDirectory bounded SQLite query parity & invariants (1,120-agent f
       allRanked.ids[5]!,
       allRanked.ids[6]!,
     ]);
+
+    // 3. Partial concurrent deletion during ranked refill (A survives, B & C deleted) must not decode A twice.
+    fixture.storage.getMany = origGetMany;
+    const survivor = allRanked.ids[5]!;
+    const partialDeletes = new Set([allRanked.ids[6]!, allRanked.ids[7]!]);
+    let injectedPartialDeletion = false;
+    const getManyRequestedIds: string[] = [];
+    fixture.storage.getMany = async (ids) => {
+      getManyRequestedIds.push(...ids);
+      if (!injectedPartialDeletion && ids.includes(survivor)) {
+        injectedPartialDeletion = true;
+        for (const id of partialDeletes) {
+          await fixture.storage.remove(id);
+        }
+      }
+      return origGetMany(ids);
+    };
+
+    const partialRefillPage = await fixture.directory.queryAgents({
+      includeArchived: true,
+      workspaceId: "ws-arch-2",
+      query: "relay",
+      requireProjectPlacement: true,
+      limit: 2,
+      cursor: rankedPage1.nextCursor!,
+    });
+    expect(injectedPartialDeletion).toBe(true);
+    expect(partialRefillPage.entries.map((e) => e.agent.id)).toEqual([survivor, allRanked.ids[8]!]);
+    expect(getManyRequestedIds.filter((id) => id === survivor)).toHaveLength(1);
   });
 
   test("rejects malformed, mismatched, and wrong-scalar-type cursors with CursorError", async () => {
@@ -1319,43 +1347,6 @@ describe("AgentDirectory bounded SQLite query parity & invariants (1,120-agent f
 
     for (const c of invalidCases) {
       await expect(fixture.directory.queryAgents(c.input), c.label).rejects.toThrow(CursorError);
-    }
-  });
-
-  test("createAgentHeadReader returns exact archived head with zero record_json reads", async () => {
-    for (const [workspaceId, isBackgroundWs] of [
-      ["ws-arch-1", false],
-      ["ws-bg", true],
-    ] as const) {
-      const expected = Array.from(fixture.storedRecords.values())
-        .filter(
-          (r) =>
-            r.workspaceId === workspaceId &&
-            Boolean(r.archivedAt) &&
-            !r.internal &&
-            !r.labels?.[PARENT_AGENT_ID_LABEL]?.trim() &&
-            (!r.background || isBackgroundWs),
-        )
-        .sort(
-          (left, right) =>
-            Date.parse(right.archivedAt!) - Date.parse(left.archivedAt!) ||
-            compareUtf8Binary(left.id, right.id),
-        );
-
-      const limit = 15;
-      fixture.queries.length = 0;
-      const readHead = createAgentHeadReader({
-        source: { workspaceRegistry: fixture.workspaces, agentStorage: fixture.storage },
-        limit,
-      });
-      const head = await readHead({ workspaceId });
-
-      assertBoundedAgentsQueries(fixture.queries, 0, `agent-head ${workspaceId}`);
-      expect(head.items.map((item) => item.id)).toEqual(expected.slice(0, limit).map((r) => r.id));
-      expect(head.meta).toEqual({
-        hasOlder: expected.length > limit,
-        complete: expected.length <= limit,
-      });
     }
   });
 

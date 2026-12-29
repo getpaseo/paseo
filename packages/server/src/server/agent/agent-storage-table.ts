@@ -506,6 +506,11 @@ function validateQueryLimit(limit: number): void {
   }
 }
 
+/** Directions of every ordered term in `order` (before the implicit `id ASC` tie-breaker). */
+export function resolveAgentRowOrderDirections(order: AgentRowOrder): ("asc" | "desc")[] {
+  return resolveOrderTerms(order).map((term) => term.direction);
+}
+
 function resolveOrderTerms(order: AgentRowOrder): OrderTerm[] {
   if (order.kind === "attention") {
     return [

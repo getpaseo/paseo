@@ -143,6 +143,25 @@ export function compareValues(
   return compareStrings(String(left), String(right));
 }
 
+/**
+ * Compares two ordered key tuples according to `directions` and breaks ties by ascending `id`.
+ * Shared by `SortablePager` and the bounded SQLite/live-overlay merge in `AgentDirectory`.
+ */
+export function compareTupleWithId(
+  directions: readonly ("asc" | "desc")[],
+  leftId: string,
+  rightId: string,
+  leftValue: (index: number) => CursorSortValue,
+  rightValue: (index: number) => CursorSortValue,
+  compareStrings: (left: string, right: string) => number = defaultCompareStrings,
+): number {
+  for (let i = 0; i < directions.length; i++) {
+    const order = compareValues(leftValue(i), rightValue(i), compareStrings);
+    if (order !== 0) return directions[i] === "asc" ? order : -order;
+  }
+  return compareStrings(leftId, rightId);
+}
+
 function cachedValue(values: CursorSortValue | CursorSortValue[], index: number) {
   return Array.isArray(values) ? values[index]! : values;
 }
@@ -154,10 +173,12 @@ function compareRows<K extends string>(
   right: (key: K, index: number) => CursorSortValue,
   compareStrings: (left: string, right: string) => number,
 ) {
-  for (let i = 0; i < sort.length; i++) {
-    const { key, direction } = sort[i]!;
-    const order = compareValues(left(key, i), right(key, i), compareStrings);
-    if (order !== 0) return direction === "asc" ? order : -order;
-  }
-  return compareStrings(leftId, rightId);
+  return compareTupleWithId(
+    sort.map((spec) => spec.direction),
+    leftId,
+    rightId,
+    (index) => left(sort[index]!.key, index),
+    (index) => right(sort[index]!.key, index),
+    compareStrings,
+  );
 }
