@@ -1519,6 +1519,7 @@ export const fr: TranslationResources = {
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
+      hideChildWorkspaces: "Masquer les espaces enfants",
       trigger: "Préférences d’affichage",
       heading: "Affichage",
       sort: {

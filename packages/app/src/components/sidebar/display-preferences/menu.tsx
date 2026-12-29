@@ -468,6 +468,13 @@ export function SidebarDisplayPreferencesMenu({
           >
             {t("sidebar.display.showBackground")}
           </MenuItem>
+          <MenuItem
+            selected={preferences.hideChildWorkspaces}
+            closeOnSelect={false}
+            onSelect={preferences.toggleHideChildWorkspaces}
+          >
+            {t("sidebar.display.hideChildWorkspaces")}
+          </MenuItem>
         </MenuSurface>
       </MenuRoot>
       <WorkspaceLabelManagerModal visible={managerOpen} onClose={closeManager} />

@@ -25,6 +25,8 @@ export type SidebarTrailingChoice = Exclude<SidebarWorkspaceTrailing, "none">;
 export interface SidebarDisplayPreferences {
   showBackground: boolean;
   toggleBackground: () => void;
+  hideChildWorkspaces: boolean;
+  toggleHideChildWorkspaces: () => void;
   grouping: SidebarGroupMode;
   workspaceSort: SidebarSort;
   setWorkspaceSort: (sort: SidebarSort) => void;
@@ -65,6 +67,8 @@ export interface SidebarDisplayPreferences {
 export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const toggleBackground = useSidebarViewStore((state) => state.toggleBackground);
+  const hideChildWorkspaces = useSidebarViewStore((state) => state.hideChildWorkspaces);
+  const toggleHideChildWorkspaces = useSidebarViewStore((state) => state.toggleHideChildWorkspaces);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const setWorkspaceSort = useSidebarViewStore((state) => state.setWorkspaceSort);
   const grouping = useSidebarViewStore((state) => state.groupMode);
@@ -146,6 +150,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
     () => ({
       showBackground,
       toggleBackground,
+      hideChildWorkspaces,
+      toggleHideChildWorkspaces,
       grouping,
       workspaceSort,
       setWorkspaceSort,
@@ -174,6 +180,8 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
     [
       showBackground,
       toggleBackground,
+      hideChildWorkspaces,
+      toggleHideChildWorkspaces,
       grouping,
       workspaceSort,
       setWorkspaceSort,

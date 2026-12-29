@@ -51,6 +51,7 @@ interface SidebarViewStoreState {
   groupMode: SidebarGroupMode;
   workspaceSort: SidebarSort;
   showBackground: boolean;
+  hideChildWorkspaces: boolean;
   // Empty means "all hosts". A non-empty list pins the sidebar to those hosts.
   hostFilters: string[];
   /**
@@ -66,6 +67,7 @@ interface SidebarViewStoreState {
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
   toggleBackground: () => void;
+  toggleHideChildWorkspaces: () => void;
   setGroupMode: (mode: SidebarGroupMode) => void;
   setWorkspaceSort: (sort: SidebarSort) => void;
   toggleHostFilter: (serverId: string) => void;
@@ -75,6 +77,7 @@ interface SidebarViewStoreState {
   clearProjectFilters: () => void;
   toggleLabelFilter: (name: string) => void;
   clearLabelFilter: () => void;
+  clearWorkspaceFilters: () => void;
   reconcileHostFilters: (serverIds: readonly string[]) => void;
 }
 
@@ -82,6 +85,7 @@ interface SidebarViewPersistedState {
   groupMode: SidebarGroupMode;
   workspaceSort: SidebarSort;
   showBackground: boolean;
+  hideChildWorkspaces: boolean;
   hostFilters: string[];
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
@@ -96,6 +100,7 @@ const SidebarLabelFilterSchema = z.object({
 const SidebarViewPersistedStateSchema = z.object({
   workspaceSort: z.enum(SIDEBAR_SORTS).optional(),
   showBackground: z.boolean().optional(),
+  hideChildWorkspaces: z.boolean().optional(),
   groupMode: PersistedSidebarGroupModeSchema.optional(),
   hostFilters: z.array(z.string()).optional(),
   hostFilter: z.string().nullable().optional(),
@@ -140,6 +145,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
   if (!result.success) {
     return {
       showBackground: false,
+      hideChildWorkspaces: false,
       groupMode: "project",
       workspaceSort: "created",
       hostFilters: [],
@@ -153,6 +159,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
   if (legacyGroupMode) {
     return {
       showBackground: false,
+      hideChildWorkspaces: false,
       groupMode: legacyGroupMode,
       workspaceSort: "created",
       hostFilters: [],
@@ -163,6 +170,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
 
   return {
     showBackground: state.showBackground ?? false,
+    hideChildWorkspaces: state.hideChildWorkspaces ?? false,
     groupMode: readGroupMode(state.groupMode),
     workspaceSort: state.workspaceSort ?? "created",
     hostFilters: readHostFilters(state),
@@ -202,12 +210,15 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
   persist(
     (set) => ({
       showBackground: false,
+      hideChildWorkspaces: false,
       groupMode: "project",
       workspaceSort: "created",
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       toggleBackground: () => set((state) => ({ showBackground: !state.showBackground })),
+      toggleHideChildWorkspaces: () =>
+        set((state) => ({ hideChildWorkspaces: !state.hideChildWorkspaces })),
       setGroupMode: (mode) => set({ groupMode: mode }),
       setWorkspaceSort: (workspaceSort) => set({ workspaceSort }),
       toggleHostFilter: (serverId) =>
@@ -228,6 +239,8 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
           return { labelFilter: { ...state.labelFilter, labels } };
         }),
       clearLabelFilter: () => set({ labelFilter: emptyLabelFilter() }),
+      clearWorkspaceFilters: () =>
+        set({ labelFilter: emptyLabelFilter(), projectFilters: [], hideChildWorkspaces: false }),
       reconcileHostFilters: (serverIds) =>
         set((state) => {
           if (state.hostFilters.length === 0) {
@@ -250,6 +263,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       ),
       partialize: (state) => ({
         showBackground: state.showBackground ?? false,
+        hideChildWorkspaces: state.hideChildWorkspaces,
         groupMode: state.groupMode,
         workspaceSort: state.workspaceSort,
         hostFilters: state.hostFilters,

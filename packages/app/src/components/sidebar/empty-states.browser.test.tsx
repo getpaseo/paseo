@@ -11,8 +11,7 @@ beforeEach(() => vi.stubGlobal("React", React));
 
 afterEach(() => {
   cleanup();
-  useSidebarViewStore.getState().clearLabelFilter();
-  useSidebarViewStore.getState().clearProjectFilters();
+  useSidebarViewStore.getState().clearWorkspaceFilters();
 });
 
 function renderEmptyState(node: React.ReactElement) {
@@ -36,11 +35,13 @@ describe("SidebarProjectEmptyState", () => {
 });
 
 describe("SidebarFilterEmptyState", () => {
-  it("clears both label and project filters when clicked", () => {
+  it("clears label, project and child workspace filters when clicked", () => {
     useSidebarViewStore.getState().toggleLabelFilter("bug");
     useSidebarViewStore.getState().toggleProjectFilter("project-1");
+    useSidebarViewStore.getState().toggleHideChildWorkspaces();
     expect(useSidebarViewStore.getState().labelFilter.labels).toEqual(["bug"]);
     expect(useSidebarViewStore.getState().projectFilters).toEqual(["project-1"]);
+    expect(useSidebarViewStore.getState().hideChildWorkspaces).toBe(true);
 
     const { getByRole } = renderEmptyState(<SidebarFilterEmptyState />);
 
@@ -48,5 +49,6 @@ describe("SidebarFilterEmptyState", () => {
 
     expect(useSidebarViewStore.getState().labelFilter.labels).toEqual([]);
     expect(useSidebarViewStore.getState().projectFilters).toEqual([]);
+    expect(useSidebarViewStore.getState().hideChildWorkspaces).toBe(false);
   });
 });

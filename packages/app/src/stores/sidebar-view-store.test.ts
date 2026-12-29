@@ -34,10 +34,29 @@ describe("sidebar view store", () => {
     useSidebarViewStore.setState({
       workspaceSort: "created",
       showBackground: false,
+      hideChildWorkspaces: false,
       groupMode: "project",
       hostFilters: [],
       projectFilters: [],
       labelFilter: { labels: [] },
+    });
+  });
+
+  it("shows children by default and persists hiding them independently of background", () => {
+    expect(useSidebarViewStore.getInitialState().hideChildWorkspaces).toBe(false);
+    const store = useSidebarViewStore.getState();
+    store.toggleBackground();
+    store.toggleHideChildWorkspaces();
+    const { partialize } = useSidebarViewStore.persist.getOptions();
+    expect(migrateSidebarViewState(partialize?.(useSidebarViewStore.getState()))).toMatchObject({
+      showBackground: true,
+      hideChildWorkspaces: true,
+    });
+
+    store.toggleHideChildWorkspaces();
+    expect(useSidebarViewStore.getState()).toMatchObject({
+      showBackground: true,
+      hideChildWorkspaces: false,
     });
   });
 
@@ -88,6 +107,7 @@ describe("sidebar view store", () => {
     ).toEqual({
       workspaceSort: "created",
       showBackground: false,
+      hideChildWorkspaces: false,
       groupMode: "status",
       hostFilters: [],
       projectFilters: [],
@@ -104,6 +124,7 @@ describe("sidebar view store", () => {
     ).toEqual({
       workspaceSort: "created",
       showBackground: false,
+      hideChildWorkspaces: false,
       groupMode: "status",
       hostFilters: ["host-a"],
       projectFilters: [],
@@ -120,6 +141,7 @@ describe("sidebar view store", () => {
     ).toEqual({
       workspaceSort: "created",
       showBackground: false,
+      hideChildWorkspaces: false,
       groupMode: "status",
       hostFilters: ["host-a", "host-b"],
       projectFilters: [],
@@ -220,6 +242,7 @@ describe("sidebar view store", () => {
     ).toEqual({
       workspaceSort: "created",
       showBackground: false,
+      hideChildWorkspaces: false,
       groupMode: "project",
       hostFilters: ["host-a"],
       projectFilters: ["project-a", "project-b"],
@@ -231,6 +254,7 @@ describe("sidebar view store", () => {
     expect(migrateSidebarViewState({ projectFilters: "project-a" })).toEqual({
       workspaceSort: "created",
       showBackground: false,
+      hideChildWorkspaces: false,
       groupMode: "project",
       hostFilters: [],
       projectFilters: [],

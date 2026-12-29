@@ -44,6 +44,7 @@ export interface SidebarStatusWorkspacePlacement extends SidebarWorkspacePlaceme
 }
 
 export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
+  parentWorkspaceId?: string;
   // The times the Created and Last prompt sorts order by. Null from a host that predates them.
   createdAt: Date | null;
   lastUserMessageAt: Date | null;
@@ -150,6 +151,7 @@ export function createSidebarWorkspaceEntry(input: {
     workspaceKey: `${input.serverId}:${input.workspace.id}`,
     serverId: input.serverId,
     workspaceId: input.workspace.id,
+    parentWorkspaceId: input.workspace.parentWorkspaceId,
     projectViewKey,
     projectName: projectNameForWorkspace(input.workspace),
     projectRootPath: input.workspace.projectRootPath ?? undefined,

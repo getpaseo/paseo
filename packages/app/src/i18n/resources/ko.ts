@@ -1506,6 +1506,7 @@ export const ko: TranslationResources = {
     },
     display: {
       showBackground: "백그라운드 표시",
+      hideChildWorkspaces: "하위 워크스페이스 숨기기",
       trigger: "표시 설정",
       heading: "표시",
       sort: {

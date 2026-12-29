@@ -1509,6 +1509,7 @@ export const ptBR: TranslationResources = {
     },
     display: {
       showBackground: "Mostrar espaços em segundo plano",
+      hideChildWorkspaces: "Ocultar espaços filhos",
       trigger: "Preferências de exibição",
       heading: "Exibição",
       sort: {

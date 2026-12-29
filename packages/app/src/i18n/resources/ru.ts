@@ -1531,6 +1531,7 @@ export const ru: TranslationResources = {
     },
     display: {
       showBackground: "Показать фоновые пространства",
+      hideChildWorkspaces: "Скрыть дочерние пространства",
       trigger: "Настройки отображения",
       heading: "Отображение",
       sort: {

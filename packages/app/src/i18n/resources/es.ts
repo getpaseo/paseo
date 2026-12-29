@@ -1514,6 +1514,7 @@ export const es: TranslationResources = {
     },
     display: {
       showBackground: "Mostrar espacios en segundo plano",
+      hideChildWorkspaces: "Ocultar espacios secundarios",
       trigger: "Preferencias de visualización",
       heading: "Visualización",
       sort: {

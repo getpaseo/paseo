@@ -1545,6 +1545,7 @@ export const ar: TranslationResources = {
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",
+      hideChildWorkspaces: "إخفاء مساحات العمل الفرعية",
       trigger: "تفضيلات العرض",
       heading: "العرض",
       sort: {

@@ -17,7 +17,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { fireEvent } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { UnistylesRuntime } from "react-native-unistyles";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
@@ -266,7 +266,13 @@ afterEach(() => {
     runtime.setHostsAndSync([]);
     for (const serverId of seededServerIds) useSessionStore.getState().clearSession(serverId);
     useSidebarOrderStore.setState({ projectOrder: [], pinnedWorkspaceOrder: [] });
-    useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
+    useSidebarViewStore.setState({
+      hostFilters: [],
+      projectFilters: [],
+      groupMode: "project",
+      showBackground: false,
+      hideChildWorkspaces: false,
+    });
     useSidebarSelectionStore.getState().exit();
   });
 });
@@ -371,6 +377,87 @@ async function mountSidebarWithCommand(input: {
     .not.toBeNull();
   return container;
 }
+
+describe("child workspace display filter", () => {
+  const projectless = { projectId: null, projectDisplayName: null, projectRootPath: null };
+  const row = (id: string) => `sidebar-workspace-row-${SERVER_A}:${id}`;
+
+  function mountWorkspaces(groupMode: SidebarGroupMode, workspaces: WorkspaceDescriptor[]) {
+    return mountSidebarWithCommand({
+      compact: false,
+      hosts: [{ serverId: SERVER_A, label: "Laptop", workspaces }],
+      groupMode,
+      command: { openWorkspace: vi.fn() },
+      readyTestId: row("child"),
+    });
+  }
+
+  it.each(["project", "status", "none"] as const)(
+    "filters only declared children independently of background in %s mode",
+    async (groupMode) => {
+      await mountWorkspaces(groupMode, [
+        makeWorkspace({ id: "root", name: "Root" }),
+        makeWorkspace({ id: "child", name: "Child", parentWorkspaceId: "root" }),
+        makeWorkspace({
+          ...projectless,
+          id: "scratch",
+          name: "Scratch",
+          parentWorkspaceId: "gone",
+        }),
+        makeWorkspace({ ...projectless, id: "other", name: "Other", background: true }),
+      ]);
+      expect(screen.getByTestId(row("scratch"))).toBeTruthy();
+      expect(screen.queryByTestId(row("other"))).toBeNull();
+
+      await act(() => useSidebarViewStore.getState().toggleHideChildWorkspaces());
+      expect(screen.getByTestId(row("root"))).toBeTruthy();
+      expect(screen.queryByTestId(row("child"))).toBeNull();
+      expect(screen.queryByTestId(row("scratch"))).toBeNull();
+      expect(screen.queryByTestId(row("other"))).toBeNull();
+
+      await act(() => useSidebarViewStore.getState().toggleBackground());
+      expect(screen.getByTestId(row("other"))).toBeTruthy();
+      expect(screen.queryByTestId(row("child"))).toBeNull();
+      expect(screen.queryByTestId(row("scratch"))).toBeNull();
+    },
+  );
+
+  it("keeps the display menu available to undo hiding children when only pins remain", async () => {
+    const pinnedAt = "2026-12-10T00:00:00.000Z";
+    await mountWorkspaces("project", [
+      makeWorkspace({ id: "root", name: "Root", pinnedAt }),
+      makeWorkspace({ id: "child", name: "Child", parentWorkspaceId: "root" }),
+      makeWorkspace({
+        ...projectless,
+        id: "pin",
+        name: "Pin",
+        parentWorkspaceId: "root",
+        pinnedAt,
+      }),
+    ]);
+    await act(() => useSidebarViewStore.getState().clearHostFilters());
+    act(() => screen.getByTestId("sidebar-display-preferences-menu").click());
+    const toggle = await screen.findByRole("menuitem", { name: "Hide child workspaces" });
+    await act(() => toggle.click());
+    expect(screen.queryByTestId(row("child"))).toBeNull();
+    expect(screen.queryByTestId(row("pin"))).toBeNull();
+    expect(screen.getByTestId(row("root"))).toBeTruthy();
+    expect(screen.getByTestId("sidebar-display-preferences-menu")).toBeTruthy();
+    await act(() => toggle.click());
+    expect(screen.getByTestId(row("child"))).toBeTruthy();
+    expect(screen.getByTestId(row("pin"))).toBeTruthy();
+  });
+
+  it("restores the last child from Clear filters", async () => {
+    await mountWorkspaces("project", [
+      makeWorkspace({ id: "child", name: "Child", parentWorkspaceId: "gone" }),
+    ]);
+    await act(() => useSidebarViewStore.getState().toggleHideChildWorkspaces());
+    expect(screen.queryByTestId(row("child"))).toBeNull();
+    await act(() => screen.getByTestId("sidebar-empty-clear-filters").click());
+    expect(screen.getByTestId(row("child"))).toBeTruthy();
+  });
+});
 
 interface SwitchCellFixture {
   label: string;

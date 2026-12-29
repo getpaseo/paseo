@@ -1503,6 +1503,7 @@ export const en = {
     },
     display: {
       showBackground: "Show background",
+      hideChildWorkspaces: "Hide child workspaces",
       trigger: "Display preferences",
       heading: "Display",
       sort: {

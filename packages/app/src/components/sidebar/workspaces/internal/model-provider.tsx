@@ -440,6 +440,7 @@ function useSidebarFilteredData(options: {
 }) {
   const list = useSidebarWorkspacesList({ enabled: true, demandEnabled: options.demandEnabled });
   const showBackground = useSidebarViewStore((state) => state.showBackground);
+  const hideChildWorkspaces = useSidebarViewStore((state) => state.hideChildWorkspaces);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
@@ -474,6 +475,7 @@ function useSidebarFilteredData(options: {
     options.entriesEnabled ||
     groupMode !== "project" ||
     hasActiveSidebarLabelFilter(labelFilter) ||
+    hideChildWorkspaces ||
     !showBackground;
   const workspaceEntriesByKey = useSidebarWorkspaceEntries(
     list.workspacePlacements,
@@ -491,9 +493,10 @@ function useSidebarFilteredData(options: {
     [labelFilter, labelProjection, workspaceEntriesByKey],
   );
   const hasActiveLabelFilter = hasActiveSidebarLabelFilter(resolvedLabelFilter);
+  const filterPlacements = hasActiveLabelFilter || hideChildWorkspaces || !showBackground;
   const filteredWorkspaceEntriesByKey = useMemo(() => {
     if (!needsEntries) return EMPTY_WORKSPACE_ENTRIES;
-    if (showBackground && !hasActiveProjectFilter && !hasActiveLabelFilter) {
+    if (!filterPlacements && !hasActiveProjectFilter) {
       return workspaceEntriesByKey;
     }
     const byProject = filterWorkspacesByProjects({
@@ -501,13 +504,18 @@ function useSidebarFilteredData(options: {
       projectFilters: resolvedProjectFilters,
     });
     const filtered = filterWorkspacesByLabels({
-      workspaces: byProject.filter((workspace) => showBackground || !workspace.background),
+      workspaces: byProject.filter(
+        (workspace) =>
+          (showBackground || !workspace.background) &&
+          (!hideChildWorkspaces || !workspace.parentWorkspaceId),
+      ),
       ...resolvedLabelFilter,
     });
     return new Map(filtered.map((workspace) => [workspace.workspaceKey, workspace]));
   }, [
-    hasActiveLabelFilter,
+    filterPlacements,
     hasActiveProjectFilter,
+    hideChildWorkspaces,
     resolvedLabelFilter,
     needsEntries,
     resolvedProjectFilters,
@@ -532,7 +540,7 @@ function useSidebarFilteredData(options: {
       const included = new Set(resolvedProjectFilters);
       projects = projects.filter((project) => included.has(project.viewKey));
     }
-    if (hasActiveLabelFilter || !showBackground) {
+    if (filterPlacements) {
       projects = projects.flatMap((project) => {
         const workspaces = project.workspaces.filter((workspace) =>
           visibleWorkspaceKeys.has(workspace.workspaceKey),
@@ -544,7 +552,7 @@ function useSidebarFilteredData(options: {
     }
     return projects;
   }, [
-    showBackground,
+    filterPlacements,
     hasActiveLabelFilter,
     hasActiveProjectFilter,
     resolvedProjectFilters,
@@ -556,7 +564,7 @@ function useSidebarFilteredData(options: {
     if (hasActiveProjectFilter) {
       return EMPTY_PLACEMENTS;
     }
-    if (!hasActiveLabelFilter && showBackground) {
+    if (!filterPlacements) {
       return list.unownedWorkspaces;
     }
     const workspaces = list.unownedWorkspaces.filter((workspace) =>
@@ -565,13 +573,7 @@ function useSidebarFilteredData(options: {
     return workspaces.length === list.unownedWorkspaces.length
       ? list.unownedWorkspaces
       : workspaces;
-  }, [
-    hasActiveLabelFilter,
-    hasActiveProjectFilter,
-    list.unownedWorkspaces,
-    showBackground,
-    visibleWorkspaceKeys,
-  ]);
+  }, [filterPlacements, hasActiveProjectFilter, list.unownedWorkspaces, visibleWorkspaceKeys]);
 
   const pinnable = useMemo(
     () => ({ projects: filteredProjects, unownedWorkspaces: filteredUnownedWorkspaces }),
@@ -583,9 +585,8 @@ function useSidebarFilteredData(options: {
     list,
     groupMode,
     workspaceSort,
-    hasActiveHostFilter,
-    hasActiveProjectFilter,
-    hasActiveLabelFilter,
+    hasActiveFilter:
+      hasActiveHostFilter || hasActiveProjectFilter || hasActiveLabelFilter || hideChildWorkspaces,
     resolvedLabelFilter,
     resolvedProjectFilters,
     collapsedProjectKeys,
@@ -780,8 +781,7 @@ function SidebarVisualProducerCore({
     hasProjectsBeforeFilter &&
     data.filteredProjects.length === 0 &&
     data.filteredUnownedWorkspaces.length === 0;
-  const hasActiveFilter =
-    data.hasActiveHostFilter || data.hasActiveProjectFilter || data.hasActiveLabelFilter;
+  const { hasActiveFilter } = data;
 
   const projection = useMemo(
     () =>

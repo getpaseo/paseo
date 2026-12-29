@@ -1509,6 +1509,7 @@ export const ja: TranslationResources = {
     },
     display: {
       showBackground: "バックグラウンドを表示",
+      hideChildWorkspaces: "子ワークスペースを非表示",
       trigger: "表示設定",
       heading: "表示",
       sort: {
