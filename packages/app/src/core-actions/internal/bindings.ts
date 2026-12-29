@@ -340,7 +340,7 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     combo: "Alt+Shift+]",
     when: { mac: true, desktop: false, commandCenter: false },
   },
-  // --- Pane management (mac only, except maximize) ---
+  // --- Pane management (mac only, except focus and maximize) ---
   {
     id: "workspace-pane-split-right-cmd-backslash",
     actionId: "paseo.workspace.pane.split.right",
@@ -360,10 +360,22 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     when: { mac: true, commandCenter: false, editable: false },
   },
   {
+    id: "workspace-pane-focus-left-ctrl-shift-left-non-mac",
+    actionId: "paseo.workspace.pane.focus.left",
+    combo: "Ctrl+Shift+ArrowLeft",
+    when: { mac: false, commandCenter: false, editable: false, terminal: false },
+  },
+  {
     id: "workspace-pane-focus-right-cmd-shift-right",
     actionId: "paseo.workspace.pane.focus.right",
     combo: "Cmd+Shift+ArrowRight",
     when: { mac: true, commandCenter: false, editable: false },
+  },
+  {
+    id: "workspace-pane-focus-right-ctrl-shift-right-non-mac",
+    actionId: "paseo.workspace.pane.focus.right",
+    combo: "Ctrl+Shift+ArrowRight",
+    when: { mac: false, commandCenter: false, editable: false, terminal: false },
   },
   {
     id: "workspace-pane-focus-up-cmd-shift-up",
@@ -372,10 +384,22 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     when: { mac: true, commandCenter: false, editable: false },
   },
   {
+    id: "workspace-pane-focus-up-ctrl-shift-up-non-mac",
+    actionId: "paseo.workspace.pane.focus.up",
+    combo: "Ctrl+Shift+ArrowUp",
+    when: { mac: false, commandCenter: false, editable: false, terminal: false },
+  },
+  {
     id: "workspace-pane-focus-down-cmd-shift-down",
     actionId: "paseo.workspace.pane.focus.down",
     combo: "Cmd+Shift+ArrowDown",
     when: { mac: true, commandCenter: false, editable: false },
+  },
+  {
+    id: "workspace-pane-focus-down-ctrl-shift-down-non-mac",
+    actionId: "paseo.workspace.pane.focus.down",
+    combo: "Ctrl+Shift+ArrowDown",
+    when: { mac: false, commandCenter: false, editable: false, terminal: false },
   },
   {
     id: "workspace-pane-move-tab-left-cmd-shift-alt-left",

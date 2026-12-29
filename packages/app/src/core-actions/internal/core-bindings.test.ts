@@ -339,6 +339,30 @@ describe("keyboard-shortcuts", () => {
       action: "paseo.workspace.pane.focus.right",
     },
     {
+      name: "matches Ctrl+Shift+ArrowLeft to focus pane left on non-mac",
+      event: { key: "ArrowLeft", code: "ArrowLeft", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "other" },
+      action: "paseo.workspace.pane.focus.left",
+    },
+    {
+      name: "matches Ctrl+Shift+ArrowRight to focus pane right on non-mac",
+      event: { key: "ArrowRight", code: "ArrowRight", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "other" },
+      action: "paseo.workspace.pane.focus.right",
+    },
+    {
+      name: "matches Ctrl+Shift+ArrowUp to focus pane up on non-mac",
+      event: { key: "ArrowUp", code: "ArrowUp", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "other" },
+      action: "paseo.workspace.pane.focus.up",
+    },
+    {
+      name: "matches Ctrl+Shift+ArrowDown to focus pane down on non-mac",
+      event: { key: "ArrowDown", code: "ArrowDown", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "other" },
+      action: "paseo.workspace.pane.focus.down",
+    },
+    {
       name: "matches Cmd+Shift+Alt+ArrowDown to move tab down on macOS",
       event: {
         key: "ArrowDown",
@@ -689,6 +713,26 @@ describe("keyboard-shortcuts", () => {
     // modifier checks — pressing Option+T alone (no Cmd) must not trigger
     // the Cmd+Alt+T theme-cycle binding.
     {
+      name: "does not focus pane with Ctrl+Shift+Arrow in message-input on non-mac",
+      event: { key: "ArrowLeft", code: "ArrowLeft", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "message-input" },
+    },
+    {
+      name: "does not focus pane with Ctrl+Shift+Arrow in editable fields on non-mac",
+      event: { key: "ArrowRight", code: "ArrowRight", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "editable" },
+    },
+    {
+      name: "does not focus pane with Ctrl+Shift+Arrow in terminal on non-mac",
+      event: { key: "ArrowUp", code: "ArrowUp", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "terminal" },
+    },
+    {
+      name: "does not focus pane with Ctrl+Shift+Arrow while command center is open on non-mac",
+      event: { key: "ArrowDown", code: "ArrowDown", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, commandCenterOpen: true, focusScope: "other" },
+    },
+    {
       name: "does not cycle theme on macOS when Cmd is missing (Alt+T alone)",
       event: { key: "\u2020", code: "KeyT", altKey: true },
       context: { isMac: true },
@@ -1033,6 +1077,23 @@ describe("shortcut sections", () => {
 
       expect(rowChord({}, maximize)).toEqual([["mod", "shift", "Enter"]]);
       expect(findRow(sectionsFor(nonMac), maximize)?.chord).toEqual([["ctrl", "shift", "Enter"]]);
+    });
+
+    it("lists pane-focus rows on macOS and non-mac", () => {
+      const nonMac = { isMac: false, usesDesktopBindings: false };
+
+      expect(findRow(sectionsFor(nonMac), "paseo.workspace.pane.focus.left")?.chord).toEqual([
+        ["ctrl", "shift", "Left"],
+      ]);
+      expect(findRow(sectionsFor(nonMac), "paseo.workspace.pane.focus.right")?.chord).toEqual([
+        ["ctrl", "shift", "Right"],
+      ]);
+      expect(findRow(sectionsFor(nonMac), "paseo.workspace.pane.focus.up")?.chord).toEqual([
+        ["ctrl", "shift", "Up"],
+      ]);
+      expect(findRow(sectionsFor(nonMac), "paseo.workspace.pane.focus.down")?.chord).toEqual([
+        ["ctrl", "shift", "Down"],
+      ]);
     });
 
     // An arrow override used to render as the raw `ARROWLEFT` code, because the
