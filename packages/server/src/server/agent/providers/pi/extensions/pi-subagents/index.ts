@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { extractTextFromToolResult } from "../../tool-call-mapper.js";
 import type { PiExtension, PiExtensionToolCall, PiExtensionToolMapping } from "../contract.js";
+import type { ProviderSubagentStatus } from "../../../../provider-subagents/store.js";
 
 const Args = z
   .object({
@@ -67,6 +68,7 @@ const AsyncStatus = z
         .object({
           agent: z.string().trim().min(1),
           status: z.string().optional(),
+          label: z.string().optional().catch(undefined),
           sessionFile: z.string().trim().min(1).optional(),
         })
         .passthrough(),
@@ -80,6 +82,56 @@ function asyncChildStatus(runState: string, stepStatus?: string) {
   if (runState === "failed" || stepStatus === "failed" || stepStatus === "error") return "failed";
   return "completed";
 }
+
+/** Launch arguments take many shapes; the result is what says a workflow went to the background. */
+const LaunchName = z.string().trim().min(1).optional().catch(undefined);
+const WorkflowLaunchArgs = z
+  .object({
+    action: z.undefined().optional(),
+    label: LaunchName,
+    options: z.object({ label: LaunchName }).passthrough().optional().catch(undefined),
+    workflow: LaunchName,
+    name: LaunchName,
+  })
+  .passthrough();
+
+/** How a workflow run or one of its steps ended; `undefined` while it can still change. */
+function workflowOutcome(state?: string): ProviderSubagentStatus | undefined {
+  if (state === "complete" || state === "completed") return "completed";
+  if (state === "failed" || state === "partial" || state === "rejected") return "failed";
+  return state === "stopped" ? "canceled" : undefined;
+}
+
+/**
+ * One row per step. Steps are only appended, so the index is a stable identity, and the first
+ * step takes over the launch row, as in a blocking workflow.
+ */
+function workflowRows(
+  owner: string,
+  description: string,
+  status?: z.infer<typeof AsyncStatus>,
+  noticed?: ProviderSubagentStatus,
+) {
+  const runOutcome = workflowOutcome(status?.state) ?? noticed;
+  const base = { type: "upsert" as const, toolCallId: owner };
+  if (!status?.steps.length) {
+    const row = { ...base, id: owner, title: "workflow", description };
+    return [{ row: { ...row, status: runOutcome ?? "running" }, file: undefined }];
+  }
+  return status.steps.map((step, index) => ({
+    row: {
+      ...base,
+      id: index === 0 ? owner : `${owner}:${index}`,
+      title: step.agent,
+      description: step.label,
+      status: workflowOutcome(step.status) ?? runOutcome ?? "running",
+    },
+    file: step.sessionFile,
+  }));
+}
+
+/** A row as last sent to the client. */
+type WorkflowRow = ReturnType<typeof workflowRows>[number]["row"];
 
 /** The `subagent-notify` header; a grouped notice reports every run as completed. */
 function noticeStatus(header: string) {
@@ -104,7 +156,48 @@ export const piSubagents: PiExtension = {
       return true;
     };
     /** Keyed by async directory, which both status.json and the completion notice carry. */
-    const asyncRuns = new Map<string, { owner: string; polling: boolean }>();
+    const asyncRuns = new Map<
+      string,
+      {
+        owner: string;
+        polling: boolean;
+        workflow?: { description: string; reported: Map<string, WorkflowRow> };
+      }
+    >();
+    const readStatus = (dir: string) => {
+      try {
+        return AsyncStatus.safeParse(JSON.parse(readFileSync(join(dir, "status.json"), "utf8")));
+      } catch {
+        return undefined;
+      }
+    };
+    const collectWorkflowRows = (rows: ReturnType<typeof workflowRows>) => {
+      const childSessions: NonNullable<PiExtensionToolMapping["childSessions"]> = [];
+      for (const { row, file } of rows) {
+        if (file && rememberSession(row.id, file)) childSessions.push({ id: row.id, file });
+      }
+      return { subagents: rows.map(({ row }) => row), childSessions };
+    };
+    const mapNoticedRun = (dir: string, status: ProviderSubagentStatus) => {
+      const run = asyncRuns.get(dir);
+      if (!run) return { sessionOwner: undefined, subagents: [], childSessions: [] };
+      const { owner, workflow } = run;
+      if (!workflow) {
+        const subagents = [{ type: "upsert" as const, id: owner, status }];
+        return { sessionOwner: owner, subagents, childSessions: [] };
+      }
+      // The header reports the whole run; status.json has how each step ended.
+      const current = readStatus(dir)?.data;
+      if (!current && workflow.reported.size) {
+        // Without it, close the rows still open and leave what they are called alone.
+        const subagents = [...workflow.reported.values()].flatMap((row) =>
+          row.status === "running" ? [{ type: "upsert" as const, id: row.id, status }] : [],
+        );
+        return { sessionOwner: undefined, subagents, childSessions: [] };
+      }
+      const rows = workflowRows(owner, workflow.description, current, status);
+      return { sessionOwner: undefined, ...collectWorkflowRows(rows) };
+    };
     const rememberAsyncRun = (details: z.infer<typeof Details>, call: PiExtensionToolCall) => {
       if (details.asyncDir && call.status !== "failed") {
         asyncRuns.set(details.asyncDir, { owner: call.callId, polling: true });
@@ -183,7 +276,45 @@ export const piSubagents: PiExtension = {
         ],
       };
     };
+    const mapBackgroundWorkflow = (call: PiExtensionToolCall) => {
+      if (call.status !== "completed") return undefined;
+      const details = Details.safeParse(
+        typeof call.result === "object" ? call.result?.details : null,
+      );
+      if (!details.success || details.data.mode !== "workflow" || !details.data.asyncDir)
+        return undefined;
+      const args = WorkflowLaunchArgs.safeParse(call.args);
+      if (!args.success) return undefined;
+      const { label, options, workflow, name } = args.data;
+      const description = label ?? options?.label ?? workflow ?? name ?? "Workflow";
+      const owner = call.callId;
+      const reported = new Map<string, WorkflowRow>();
+      asyncRuns.set(details.data.asyncDir, {
+        owner,
+        polling: true,
+        workflow: { description, reported },
+      });
+      // A replay never polls, so a row it reported as running would stay that way. Report what has
+      // ended and leave the rest to poll().
+      let rows = workflowRows(owner, description, readStatus(details.data.asyncDir)?.data).filter(
+        ({ row }) => row.status !== "running",
+      );
+      // A nested call is live only, and the host learns which card covers it from a row sent now.
+      if (!rows.length && call.rowCallId && call.rowCallId !== owner)
+        rows = workflowRows(owner, description);
+      for (const { row } of rows) reported.set(row.id, row);
+      const detail = {
+        type: "sub_agent" as const,
+        subAgentType: "workflow",
+        description,
+        // COMPAT(subagent-log): remove after 2027-04-30.
+        log: "",
+      };
+      return { detail, ...collectWorkflowRows(rows) };
+    };
     const mapSpawn = (call: PiExtensionToolCall) => {
+      const background = mapBackgroundWorkflow(call);
+      if (background) return background;
       const args = Args.safeParse(call.args);
       if (!args.success) return undefined;
       if (args.data.action === "resume")
@@ -241,6 +372,8 @@ export const piSubagents: PiExtension = {
       mapToolCall(call) {
         if (call.toolName === "bg_wait") return mapWait(call);
         if (call.toolName === "subagent") return mapSpawn(call);
+        // pi-subagents 0.91 moved workflow scripts to a tool of their own.
+        if (call.toolName === "subagent_workflow") return mapBackgroundWorkflow(call);
         return undefined;
       },
       // The notice is the only completion Pi persists, so replay settles async runs from it.
@@ -260,8 +393,11 @@ export const piSubagents: PiExtension = {
         for (const line of lines) {
           const dir = line.match(/^Retention-managed async directory: (.+)$/)?.[1];
           if (dir) {
-            owner = asyncRuns.get(dir)?.owner;
-            if (owner) subagents.push({ type: "upsert", id: owner, status });
+            const noticed = mapNoticedRun(dir, status);
+            // A workflow takes no session line: status.json names each step's own.
+            owner = noticed.sessionOwner;
+            subagents.push(...noticed.subagents);
+            childSessions.push(...noticed.childSessions);
             continue;
           }
           const file = owner ? line.match(/^Session file: (.+)$/)?.[1] : undefined;
@@ -278,14 +414,21 @@ export const piSubagents: PiExtension = {
         const childSessions: NonNullable<PiExtensionToolMapping["childSessions"]> = [];
         for (const [dir, run] of asyncRuns) {
           if (!run.polling) continue;
-          let raw: unknown;
-          try {
-            raw = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));
-          } catch {
+          const parsed = readStatus(dir);
+          if (!parsed?.success) continue;
+          if (run.workflow) {
+            const { description, reported } = run.workflow;
+            const mapped = collectWorkflowRows(workflowRows(run.owner, description, parsed.data));
+            // Every step is read again on each tick, so send only the rows that changed.
+            for (const row of mapped.subagents) {
+              if (JSON.stringify(reported.get(row.id)) === JSON.stringify(row)) continue;
+              reported.set(row.id, row);
+              subagents.push(row);
+            }
+            childSessions.push(...mapped.childSessions);
+            run.polling = !workflowOutcome(parsed.data.state);
             continue;
           }
-          const parsed = AsyncStatus.safeParse(raw);
-          if (!parsed.success) continue;
           const terminal = ["complete", "failed", "stopped"].includes(parsed.data.state);
           for (const [index, step] of parsed.data.steps.entries()) {
             const id = parsed.data.steps.length === 1 ? run.owner : `${run.owner}:${index}`;
