@@ -12,6 +12,13 @@ import { classifyLink } from "@getpaseo/protocol/link-classification";
 
 import type { WindowState, WindowStateStore } from "../settings/window-state.js";
 import type { DesktopWindowChromeMode } from "./chrome.js";
+import {
+  type ChromeAppearance,
+  isChromeAppearance,
+  normalizeHexColorForElectron,
+  saveStartupWindowChrome,
+  serializeStartupChromePreference,
+} from "./startup-chrome.js";
 
 const WINDOW_STATE_SAVE_DEBOUNCE_MS = 400;
 const MAC_TRAFFIC_LIGHT_POSITION = { x: 16, y: 14 } as const;
@@ -28,6 +35,9 @@ export function readBadgeCount(input: unknown): number {
 export type WindowTheme = "light" | "dark";
 export interface WindowChromeUpdate {
   backgroundColor?: string;
+  appearance?: ChromeAppearance;
+  darkBackgroundColor?: string;
+  lightBackgroundColor?: string;
   trafficLightOffsetY?: number;
 }
 
@@ -119,14 +129,26 @@ export function readWindowChromeUpdate(input: unknown): WindowChromeUpdate | nul
 
   const candidate = input as Record<string, unknown>;
   const backgroundColor = readOverlayColor(candidate.backgroundColor);
+  const appearance = isChromeAppearance(candidate.appearance) ? candidate.appearance : null;
+  const darkBackgroundColor = readOverlayColor(candidate.darkBackgroundColor);
+  const lightBackgroundColor = readOverlayColor(candidate.lightBackgroundColor);
   const trafficLightOffsetY = readTrafficLightOffsetY(candidate.trafficLightOffsetY);
 
-  if (backgroundColor === null && trafficLightOffsetY === null) {
+  if (
+    backgroundColor === null &&
+    appearance === null &&
+    darkBackgroundColor === null &&
+    lightBackgroundColor === null &&
+    trafficLightOffsetY === null
+  ) {
     return null;
   }
 
   return {
     ...(backgroundColor !== null ? { backgroundColor } : {}),
+    ...(appearance !== null ? { appearance } : {}),
+    ...(darkBackgroundColor !== null ? { darkBackgroundColor } : {}),
+    ...(lightBackgroundColor !== null ? { lightBackgroundColor } : {}),
     ...(trafficLightOffsetY !== null ? { trafficLightOffsetY } : {}),
   };
 }
@@ -145,7 +167,12 @@ export function applyMacWindowControlsUpdate(input: {
   });
 }
 
-export function registerWindowManager(input: { mode: DesktopWindowChromeMode }): void {
+export function registerWindowManager(input: {
+  mode: DesktopWindowChromeMode;
+  chromeFilePath?: string;
+}): void {
+  let lastPersistedChromeJson: string | null = null;
+
   ipcMain.handle("paseo:window:minimize", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.minimize();
   });
@@ -205,7 +232,28 @@ export function registerWindowManager(input: { mode: DesktopWindowChromeMode }):
     }
 
     if (nextUpdate.backgroundColor) {
-      win.setBackgroundColor(nextUpdate.backgroundColor);
+      win.setBackgroundColor(
+        normalizeHexColorForElectron(nextUpdate.backgroundColor) ?? nextUpdate.backgroundColor,
+      );
+    }
+
+    if (nextUpdate.appearance !== undefined) {
+      if (nativeTheme.themeSource !== nextUpdate.appearance) {
+        nativeTheme.themeSource = nextUpdate.appearance;
+      }
+      if (input.chromeFilePath) {
+        const serialized = serializeStartupChromePreference({
+          appearance: nextUpdate.appearance,
+          backgroundColor: nextUpdate.backgroundColor,
+          darkBackgroundColor: nextUpdate.darkBackgroundColor,
+          lightBackgroundColor: nextUpdate.lightBackgroundColor,
+        });
+        if (serialized !== null && serialized !== lastPersistedChromeJson) {
+          if (saveStartupWindowChrome(input.chromeFilePath, serialized)) {
+            lastPersistedChromeJson = serialized;
+          }
+        }
+      }
     }
 
     if (input.mode === "native-mac") {

@@ -235,12 +235,22 @@ export function createElectronWindowChromeHost(
         ...(update.backgroundColor !== undefined
           ? { backgroundColor: update.backgroundColor }
           : {}),
+        ...(update.appearance !== undefined ? { appearance: update.appearance } : {}),
+        ...(update.appearance === "system" && update.darkBackgroundColor !== undefined
+          ? { darkBackgroundColor: update.darkBackgroundColor }
+          : {}),
+        ...(update.appearance === "system" && update.lightBackgroundColor !== undefined
+          ? { lightBackgroundColor: update.lightBackgroundColor }
+          : {}),
         ...(update.trafficLightOffsetY !== undefined
           ? { trafficLightOffsetY: update.trafficLightOffsetY }
           : {}),
       };
       if (
         electronUpdate.backgroundColor === undefined &&
+        electronUpdate.appearance === undefined &&
+        electronUpdate.darkBackgroundColor === undefined &&
+        electronUpdate.lightBackgroundColor === undefined &&
         electronUpdate.trafficLightOffsetY === undefined
       ) {
         return;
