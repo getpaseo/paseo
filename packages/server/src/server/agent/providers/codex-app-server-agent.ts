@@ -1184,25 +1184,46 @@ const CodexModelListResponseSchema = z.object({
  * page and hands back a cursor for the rest. Follow that cursor until the
  * caller's window is full or Codex runs out of threads.
  */
+async function isCodexThreadActive(
+  client: Pick<CodexAppServerClientLike, "request">,
+  logger: Logger,
+  threadId: string,
+): Promise<boolean> {
+  // Bound the scan even when Codex ignores includedThreadIds.
+  const pageSize = 100;
+  const maxPages = 5;
+  const threads = await readCodexThreadWindow(client, logger, {
+    limit: pageSize * maxPages,
+    modelProviders: [],
+    lookup: { threadId, pageSize, maxPages },
+  });
+  return threads.has(threadId);
+}
+
 async function readCodexThreadWindow(
   client: Pick<CodexAppServerClientLike, "request">,
   logger: Logger,
-  window: { limit: number; cwd?: string; modelProviders?: string[]; activeThreadId?: string },
-): Promise<Array<Record<string, unknown>>> {
+  window: {
+    limit: number;
+    cwd?: string;
+    modelProviders?: string[];
+    lookup?: { threadId: string; pageSize: number; maxPages: number };
+  },
+): Promise<Map<unknown, Record<string, unknown>>> {
   // A thread updated while the scan is paging moves under `updated_at` order
   // and can come back on a later page, so identify each one and keep it once.
   // A row Codex sends without an id stands for itself.
   const threads = new Map<unknown, Record<string, unknown>>();
-  const { activeThreadId } = window;
+  const { lookup } = window;
   const isThread = (row: unknown): row is Record<string, unknown> =>
-    isRecord(row) && (!activeThreadId || typeof row.id === "string");
+    isRecord(row) && (!lookup || typeof row.id === "string");
   const cursors = new Set<string>();
   let cursor: string | undefined;
   while (threads.size < window.limit) {
     const response = toObjectRecord(
       await client.request("thread/list", {
-        limit: activeThreadId ? 100 : window.limit - threads.size,
-        ...(activeThreadId ? { archived: false, includedThreadIds: [activeThreadId] } : {}),
+        limit: lookup ? lookup.pageSize : window.limit - threads.size,
+        ...(lookup ? { archived: false, includedThreadIds: [lookup.threadId] } : {}),
         // Rank the window by last use. Codex pages by creation time by default,
         // which drops an old conversation that is still being worked in.
         // Older Codex builds ignore the unknown key and keep that order.
@@ -1220,11 +1241,10 @@ async function readCodexThreadWindow(
     }
     const nextCursor = typeof response?.nextCursor === "string" ? response.nextCursor : undefined;
     if (!nextCursor) break;
-    if (activeThreadId) {
-      // If Codex ignores includedThreadIds, scan at most five pages for the exact ID.
-      if (threads.has(activeThreadId) || cursors.has(nextCursor)) break;
+    if (lookup) {
+      if (threads.has(lookup.threadId) || cursors.has(nextCursor)) break;
       cursors.add(nextCursor);
-      if (cursors.size >= 5) break;
+      if (cursors.size >= lookup.maxPages) break;
     }
     if (threads.size === sizeBeforePage) {
       // Every page that continues the scan brings a thread the scan has not
@@ -1239,7 +1259,7 @@ async function readCodexThreadWindow(
     }
     cursor = nextCursor;
   }
-  return [...threads.values()];
+  return threads;
 }
 
 function filterCodexThreadsByCwd(
@@ -9367,7 +9387,7 @@ export class CodexAppServerAgentClient implements AgentClient {
         cwd: options?.cwd,
         ...(modelProviders ? { modelProviders } : {}),
       });
-      const threads = filterCodexThreadsByCwd(allThreads, options?.cwd);
+      const threads = filterCodexThreadsByCwd([...allThreads.values()], options?.cwd);
       return threads.slice(0, limit).map((thread) => {
         const threadId = typeof thread.id === "string" ? thread.id : "";
         const cwd = typeof thread.cwd === "string" ? thread.cwd : process.cwd();
@@ -9547,12 +9567,8 @@ export class CodexAppServerAgentClient implements AgentClient {
       } catch (error) {
         if (!isCodexAlreadyUnarchivedError(error, threadId)) throw error;
         // thread/read can return stale metadata even when the archived rollout is missing.
-        const active = await readCodexThreadWindow(client, this.logger, {
-          activeThreadId: threadId,
-          modelProviders: [],
-          limit: 500,
-        }).catch(() => []);
-        if (!active.some((thread) => thread.id === threadId)) throw error;
+        const active = await isCodexThreadActive(client, this.logger, threadId).catch(() => false);
+        if (!active) throw error;
       }
     } finally {
       await client.dispose();

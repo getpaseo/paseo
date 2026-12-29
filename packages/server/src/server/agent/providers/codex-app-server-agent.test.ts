@@ -4819,24 +4819,31 @@ describe("Codex app-server provider", () => {
   );
 
   test("finds an active native thread even when Codex ignores includedThreadIds", async () => {
-    const filter = { archived: false, includedThreadIds: ["target"], modelProviders: [] };
-    const list = vi.fn((params: unknown) =>
-      (params as { cursor?: string }).cursor === "older"
-        ? { data: [{ id: "target" }], nextCursor: "unused" }
-        : { data: [{ id: "target-other" }], nextCursor: "older" },
-    );
+    const filter = {
+      limit: 100,
+      archived: false,
+      includedThreadIds: ["target"],
+      modelProviders: [],
+    };
     const appServer = createFakeCodexAppServer({
       "thread/unarchive": () => {
         throw new Error(`failed to unarchive thread: ${missingRollout}`);
       },
-      "thread/list": list,
+      "thread/list": (params) =>
+        (params as { cursor?: string }).cursor === "older"
+          ? { data: [{ id: "target" }], nextCursor: "unused" }
+          : { data: [{ id: "target-other" }], nextCursor: "older" },
     });
     await createProviderWithFakeAppServer(appServer).unarchiveNativeSession({
       provider: "codex",
       sessionId: "persisted-id",
       nativeHandle: "target",
     });
-    expect(list.mock.calls).toMatchObject([[filter], [{ ...filter, cursor: "older" }]]);
+    const requests = appServer.requests().filter(({ method }) => method === "thread/list");
+    expect(requests.map(({ params }) => params)).toMatchObject([
+      filter,
+      { ...filter, cursor: "older" },
+    ]);
     appServer.assertNoErrors();
   });
 
