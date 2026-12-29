@@ -344,7 +344,12 @@ function resolveLeadingDockState(input: {
   const requiredCenterAndTrailing = input.trailingDocked
     ? Math.max(
         input.intent.centerMinWidth,
-        MIN_WORKSPACE_BODY_WIDTH + input.effectiveTrailingMinWidth,
+        MIN_WORKSPACE_BODY_WIDTH +
+          resolveExplorerSidebarWidth({
+            containerWidth: input.usableWidth,
+            requestedWidth: input.intent.trailingPreferredWidth,
+            minWidth: input.effectiveTrailingMinWidth,
+          }),
       )
     : input.intent.centerMinWidth;
 

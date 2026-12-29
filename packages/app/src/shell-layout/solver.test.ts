@@ -466,7 +466,7 @@ describe("solveShellLayout", () => {
         trailingMinWidth: 480,
       }),
     );
-    // Usable 1200, leading 320 -> remaining 880 >= 360 + 480 (840) -> leading docks!
+    // Usable 1200, leading 320 -> remaining 880 >= 400 + 480 (880) -> leading docks!
     expect(layout.leading.placement).toBe("dock");
     expect(layout.trailing.placement).toBe("dock");
     expect(layout.trailing.width).toBe(480);
@@ -650,4 +650,21 @@ describe("solveShellLayout", () => {
     expect(unfoldedPortrait.trailing.touchesVerticalBar).toBe(false);
     expect(unfoldedPortrait.center.width).toBe(400);
   });
+});
+
+it("keeps the requested Explorer width when unfolding leaves no room for navigation", () => {
+  const intent = makeIntent({
+    leadingWantedDocked: true,
+    leadingPreferredWidth: 320,
+    trailingWantedOpen: true,
+    trailingPreferredWidth: 320,
+  });
+  const narrow = solveShellLayout(makeViewport({ width: 1000, height: 800 }), intent);
+  expect(narrow.leading.placement).toBe("overlay");
+  expect(narrow.trailing.width).toBe(320);
+  expect(narrow.center.width).toBe(680);
+  const wide = solveShellLayout(makeViewport({ width: 1040, height: 800 }), intent);
+  expect(wide.leading.placement).toBe("dock");
+  expect(wide.trailing.width).toBe(320);
+  expect(wide.center.width).toBe(400);
 });
