@@ -694,7 +694,7 @@ describe("OMP 19.1 HTML form ask", () => {
     expect(questions(omp)).toMatchObject([
       {
         header: "tools",
-        options: [{ label: "Docker" }, { label: "Kubernetes" }, { label: "None" }],
+        options: [{ label: "Docker" }, { label: "Kubernetes" }, { label: "None", exclusive: true }],
         allowOther: false,
       },
       { header: "must", options: [{ label: "A" }, { label: "B" }] },

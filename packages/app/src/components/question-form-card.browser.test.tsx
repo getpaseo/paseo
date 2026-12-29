@@ -232,6 +232,64 @@ describe("QuestionFormCard preselected options", () => {
       "Which fruits do you like?": "",
     });
   });
+
+  it("makes the synthetic None choice exclusive with preselected defaults", () => {
+    const card = mountCard({
+      question: "Which regions?",
+      header: "Regions",
+      options: [
+        { label: "US" },
+        { label: "EU", selected: true },
+        { label: "None", exclusive: true },
+      ],
+      multiSelect: true,
+      allowEmpty: true,
+    });
+
+    expect(card.view.getByRole("checkbox", { name: "EU" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+
+    card.check("None");
+    expect(card.view.getByRole("checkbox", { name: "EU" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(card.view.getByRole("checkbox", { name: "US" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(card.view.getByRole("checkbox", { name: "None" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+
+    card.submit();
+    expect(card.submittedAnswers()).toEqual({ Regions: "None", "Which regions?": "None" });
+  });
+
+  it("clears the synthetic None choice when a real option is picked afterwards", () => {
+    const card = mountCard({
+      question: "Which regions?",
+      header: "Regions",
+      options: [
+        { label: "US" },
+        { label: "EU", selected: true },
+        { label: "None", exclusive: true },
+      ],
+      multiSelect: true,
+      allowEmpty: true,
+    });
+
+    card.check("None");
+    card.check("US");
+    expect(card.view.getByRole("checkbox", { name: "None" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(card.view.getByRole("checkbox", { name: "US" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+
+    card.submit();
+    expect(card.submittedAnswers()).toEqual({ Regions: "US", "Which regions?": "US" });
+  });
 });
 
 describe("QuestionFormCard explicit navigation", () => {

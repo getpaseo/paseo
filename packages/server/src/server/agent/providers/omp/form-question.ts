@@ -24,6 +24,7 @@ interface CardOption {
   label: string;
   description?: string;
   selected?: boolean;
+  exclusive?: boolean;
 }
 
 interface CardQuestion {
@@ -113,7 +114,7 @@ function choiceQuestion(field: OmpFormChoiceField): FieldQuestion {
       header: field.name,
       options: [
         ...options.map((option) => cardOption(option.cardLabel, option.checked)),
-        ...(none ? [{ label: none }] : []),
+        ...(none ? [{ label: none, exclusive: true }] : []),
       ],
       multiSelect: array,
       allowOther: field.other,

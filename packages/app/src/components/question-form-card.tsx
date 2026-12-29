@@ -33,6 +33,7 @@ import {
   buildQuestionFormAnswers,
   initialQuestionSelections,
   isQuestionAnswered,
+  nextQuestionSelection,
   parseQuestionFormQuestions,
   questionShowsTextInput,
   resolveDismissLabel,
@@ -388,19 +389,7 @@ export function QuestionFormCard({
   const toggleOption = useCallback(
     (qIndex: number, optIndex: number, multiSelect: boolean) => {
       const current = selections[qIndex] ?? new Set<number>();
-      const next = new Set(current);
-      if (multiSelect) {
-        if (next.has(optIndex)) {
-          next.delete(optIndex);
-        } else {
-          next.add(optIndex);
-        }
-      } else if (next.has(optIndex)) {
-        next.clear();
-      } else {
-        next.clear();
-        next.add(optIndex);
-      }
+      const next = nextQuestionSelection(questions?.[qIndex], current, optIndex, multiSelect);
 
       setSelections((prev) => ({ ...prev, [qIndex]: next }));
 
@@ -417,7 +406,7 @@ export function QuestionFormCard({
         otherInputRef.current?.replaceText("");
       }
     },
-    [otherTexts, selections],
+    [otherTexts, questions, selections],
   );
 
   const setOtherText = useCallback(

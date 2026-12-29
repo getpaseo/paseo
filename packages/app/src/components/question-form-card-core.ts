@@ -3,6 +3,8 @@ export interface QuestionOption {
   description?: string;
   preview?: string;
   selected?: boolean;
+  /** A no-selection choice: it is mutually exclusive with every real option. */
+  exclusive?: boolean;
 }
 
 export interface QuestionFormQuestion {
@@ -50,6 +52,7 @@ export function parseQuestionFormQuestions(input: unknown): QuestionFormQuestion
         description: typeof o.description === "string" ? o.description : undefined,
         preview: readOptionalString(o, "preview"),
         selected: o.selected === true ? true : undefined,
+        exclusive: o.exclusive === true ? true : undefined,
       });
     }
     questions.push({
@@ -78,6 +81,35 @@ export function initialQuestionSelections(
     if (indices.size > 0) selections[qIndex] = indices;
   });
   return selections;
+}
+
+export function nextQuestionSelection(
+  question: QuestionFormQuestion | undefined,
+  current: ReadonlySet<number> | undefined,
+  optIndex: number,
+  multiSelect: boolean,
+): Set<number> {
+  const next = new Set(current ?? []);
+  if (multiSelect) {
+    if (next.has(optIndex)) {
+      next.delete(optIndex);
+    } else {
+      const picked = question?.options[optIndex];
+      if (picked?.exclusive) {
+        next.clear();
+      } else {
+        const exclusive = [...next].filter((index) => question?.options[index]?.exclusive);
+        for (const index of exclusive) next.delete(index);
+      }
+      next.add(optIndex);
+    }
+  } else if (next.has(optIndex)) {
+    next.clear();
+  } else {
+    next.clear();
+    next.add(optIndex);
+  }
+  return next;
 }
 
 export function questionShowsTextInput(question: QuestionFormQuestion): boolean {

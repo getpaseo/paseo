@@ -13,6 +13,7 @@ const NO = "No";
 const SKIP = "Skip";
 const NONE = "None";
 const NO_SELECTION = "No selection";
+const EMPTY_CHOICE_LABEL = "(empty)";
 const MAX_HEADER_LENGTH = 48;
 const MAX_TITLE_LENGTH = 120;
 
@@ -26,6 +27,7 @@ interface CardOption {
   label: string;
   description?: string;
   selected?: boolean;
+  exclusive?: boolean;
 }
 
 interface CardQuestion {
@@ -195,10 +197,12 @@ function buildCardOptions(
 ): Array<{ value: string; card: CardOption }> {
   const used = new Set<string>();
   return options.map((option, index) => {
-    const rawLabel = option.label || option.value;
+    const labeled = option.label.trim().length > 0 ? option.label : option.value;
+    const rawLabel = labeled.trim().length > 0 ? labeled : EMPTY_CHOICE_LABEL;
     let cardLabel = multiSelect ? sanitizeMultiLabel(rawLabel) : rawLabel;
     if (used.has(cardLabel)) {
-      const valueTag = multiSelect ? sanitizeMultiLabel(option.value) : option.value;
+      const tagged = option.value.trim().length > 0 ? option.value : EMPTY_CHOICE_LABEL;
+      const valueTag = multiSelect ? sanitizeMultiLabel(tagged) : tagged;
       cardLabel = `${cardLabel} (${valueTag})`;
     }
     let suffix = index + 1;
@@ -390,7 +394,7 @@ function buildMultiSelectField(input: {
   const allLabels = [...valueByLabel.keys(), ...(noneLabel ? [noneLabel] : [])];
   const cardOptions = [
     ...built.map((item) => item.card),
-    ...(noneLabel ? [{ label: noneLabel }] : []),
+    ...(noneLabel ? [{ label: noneLabel, exclusive: true }] : []),
   ];
   const placeholder = nonEmpty(otherPairing?.schema.description);
 
@@ -572,6 +576,7 @@ function toJsonQuestion(question: CardQuestion): Record<string, JsonValue> {
       const item: Record<string, JsonValue> = { label: option.label };
       if (option.description) item.description = option.description;
       if (option.selected === true) item.selected = true;
+      if (option.exclusive === true) item.exclusive = true;
       return item;
     }),
     multiSelect: question.multiSelect,

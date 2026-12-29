@@ -264,6 +264,35 @@ describe("question form card core", () => {
       { label: "Single page", description: undefined, preview: undefined },
     ]);
   });
+  test("keeps the exclusive marker of a synthetic no-selection choice", () => {
+    const questions = parseQuestionFormQuestions({
+      questions: [
+        {
+          question: "Which regions?",
+          header: "Regions",
+          options: [
+            { label: "US" },
+            { label: "EU", selected: true },
+            { label: "None", exclusive: true },
+          ],
+          multiSelect: true,
+          allowEmpty: true,
+        },
+      ],
+    });
+
+    if (!questions) throw new Error("questions did not parse");
+    const [question] = questions;
+    if (!question) throw new Error("question missing");
+    expect(question.options[2]?.exclusive).toBe(true);
+    expect(question.options[0]?.exclusive).toBeUndefined();
+    expect(initialQuestionSelections(questions)).toEqual({ 0: new Set([1]) });
+    expect(buildQuestionFormAnswers(questions, { 0: new Set([2]) }, {})).toEqual({
+      Regions: "None",
+      "Which regions?": "None",
+    });
+  });
+
   test("keeps each answer when questions share a header", () => {
     const questions = parseQuestionFormQuestions({
       questions: [
