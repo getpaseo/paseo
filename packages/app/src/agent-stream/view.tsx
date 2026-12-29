@@ -135,7 +135,25 @@ import { PluginMarkdownSurface } from "@/plugins/markdown-surface";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
 import { useInstalledPlugins } from "@/plugins/registry";
+import { usePluginTimelinePaint } from "@/plugins/timeline-paint";
 
+function renderPendingTimeline(
+  pendingPermissions: ReactNode,
+  emptyStateStyle: React.ComponentProps<typeof View>["style"],
+) {
+  return (
+    <View style={stylesheet.container} testID="agent-stream-plugin-timeline-wait">
+      <View style={emptyStateStyle}>
+        <ThemedLoadingSpinner size="small" uniProps={pluginTimelineSpinnerColor} />
+      </View>
+      {pendingPermissions ? (
+        <View style={stylesheet.contentWrapper}>
+          <View style={stylesheet.listHeaderContent}>{pendingPermissions}</View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
   turnFooter: ReactNode;
@@ -533,6 +551,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const expandedToolCallGroups = useExpandedToolCallGroups(toolCallExpansion);
     // Get serverId (fallback to agent's serverId if not provided)
     const resolvedServerId = serverId ?? context.serverId ?? "";
+    const pluginTimelinePaint = usePluginTimelinePaint(resolvedServerId);
     const transformTimelineItem = useInstalledTimelineTransform(resolvedServerId);
 
     const client = useSessionStore((state) => state.sessions[resolvedServerId]?.client ?? null);
@@ -1371,6 +1390,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
       [effectiveStreamItems, effectiveStreamHead],
     );
+    if (pluginTimelinePaint === "wait") {
+      return renderPendingTimeline(auxiliary.pendingPermissions, emptyStateStyle);
+    }
     return (
       <PluginMarkdownSurface
         serverId={resolvedServerId}
@@ -1663,6 +1685,10 @@ function ToolCallSlot({
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedCheckIcon = withUnistyles(Check);
 const ThemedXIcon = withUnistyles(X);
+
+const pluginTimelineSpinnerColor = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+});
 
 const primaryColorMapping = (theme: Theme) => ({
   color: theme.colors.foreground,

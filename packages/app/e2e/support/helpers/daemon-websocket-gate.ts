@@ -444,6 +444,8 @@ export async function installDaemonWebSocketGate(
   let stripAssistantMessageIds = false;
   let shellToolCommandOverride: string | null = null;
   let failingTimelineAgentId: string | null = null;
+  let holdingPluginCatalogResponses = false;
+  const heldPluginCatalogResponses: Array<() => void> = [];
   let holdingTimelineAgentId: string | null = null;
   const heldTimelineResponses: Array<() => void> = [];
   const heldTimelineResponseWaiters = new Set<() => void>();
@@ -746,6 +748,12 @@ export async function installDaemonWebSocketGate(
     text: string | null;
     parsed: ClientRequest | null;
   }): boolean => {
+    if (holdingPluginCatalogResponses && input.parsed?.type === "plugin.catalog.get.response") {
+      heldPluginCatalogResponses.push(() =>
+        deliverServerFrames(input.browser, input.frames, input.parsed),
+      );
+      return true;
+    }
     const agentId = readAgentStreamAgentId(input.parsed);
     const blocked = agentId
       ? heldServerMessages.find((held) => held.blockedAgentId === agentId)
@@ -903,6 +911,7 @@ export async function installDaemonWebSocketGate(
       observeFileMessage(fileMessage);
       const isTimelineResponse = outbound.message?.type === "fetch_agent_timeline_response";
       recordServerMessage(outbound.message);
+
       if (isTimelineResponse && holdingTimelineAgentId) {
         const payload = (outbound.message as { payload?: { agentId?: unknown } } | null)?.payload;
         if (payload?.agentId === holdingTimelineAgentId) {
@@ -1022,6 +1031,16 @@ export async function installDaemonWebSocketGate(
     },
     allowTimelineResponses(): void {
       failingTimelineAgentId = null;
+    },
+    holdPluginCatalogResponses(held = true): void {
+      holdingPluginCatalogResponses = held;
+    },
+    hasHeldPluginCatalogResponse(): boolean {
+      return heldPluginCatalogResponses.length > 0;
+    },
+    releaseHeldPluginCatalogResponses(): void {
+      holdingPluginCatalogResponses = false;
+      for (const forward of heldPluginCatalogResponses.splice(0)) forward();
     },
     holdTimelineResponses(agentId: string): void {
       holdingTimelineAgentId = agentId;
