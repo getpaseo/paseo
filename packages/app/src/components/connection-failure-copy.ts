@@ -98,3 +98,26 @@ export function buildConnectionFailureCopy(input: {
 
   return { title, detail, raw };
 }
+
+/**
+ * What a socket that could not reach the relay, or was cut off from it, reports. iOS gives numbers:
+ * CFNetwork 2 is a failed DNS lookup, and OSStatus -9805, -9806 and -9816 are a TLS connection the
+ * other end closed. Browsers give no cause, only code 1006.
+ */
+const RELAY_UNREACHABLE =
+  /connection refused|econnrefused|connection reset|econnreset|unable to resolve host|\benotfound\b|host is unreachable|ehostunreach|kcferrordomaincfnetwork error 2\b|osstatus error -98(05|06|16)\b|^transport error$|^transport closed( \(code 1006\))?$/i;
+
+/**
+ * What a failed relay connection says. Only a relay that could not be reached is put down to the
+ * network. A timeout can be the host's, and a bad link, a certificate or a security refusal is not
+ * the network's fault, so those keep their own message.
+ */
+export function buildRelayFailureMessage(
+  error: unknown,
+  labels: { relayUnreachable: string; details: (detail: string) => string; fallback: string },
+): string {
+  const raw = error instanceof Error ? normalizeTransportMessage(error.message) : null;
+  if (!raw) return labels.fallback;
+  if (!(error instanceof DaemonConnectionTestError) || !RELAY_UNREACHABLE.test(raw)) return raw;
+  return `${labels.relayUnreachable}\n${labels.details(raw)}`;
+}

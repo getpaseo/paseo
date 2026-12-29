@@ -2821,6 +2821,8 @@ export const ko: TranslationResources = {
         emptyOffer: "Offer 페이로드가 비어 있습니다",
         invalid: "잘못된 초대 링크",
         unableToPair: "호스트에 연결할 수 없습니다",
+        relayUnreachable:
+          "릴레이에 연결할 수 없습니다. 인터넷 연결을 확인하거나 다른 네트워크를 사용해 보세요.",
       },
       alert: {
         failedTitle: "연결 실패",

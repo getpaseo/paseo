@@ -20,7 +20,10 @@ import Link2 from "lucide-react-native/icons/link-2";
 import type { HostProfile } from "@/types/host-connection";
 import { useHosts, useHostMutations } from "@/runtime/host-runtime";
 import type { AddHostSession } from "./model";
-import { buildConnectionFailureCopy } from "@/components/connection-failure-copy";
+import {
+  buildConnectionFailureCopy,
+  buildRelayFailureMessage,
+} from "@/components/connection-failure-copy";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -244,7 +247,11 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved, attempt }: A
   const describeFailure = useCallback(
     (connection: ResolvedDirectConnection, error: unknown) => {
       if (connection.kind === "relay") {
-        return error instanceof Error ? error.message : directConnectionLabels.invalidConnection;
+        return buildRelayFailureMessage(error, {
+          relayUnreachable: t("pairing.link.errors.relayUnreachable"),
+          details: (detail) => t("pairing.direct.errors.details", { detail }),
+          fallback: directConnectionLabels.invalidConnection,
+        });
       }
       const {
         title,

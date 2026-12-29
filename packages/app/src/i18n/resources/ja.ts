@@ -2828,6 +2828,8 @@ export const ja: TranslationResources = {
         emptyOffer: "オファーのペイロードが空です",
         invalid: "無効な招待リンク",
         unableToPair: "ホストに接続できません",
+        relayUnreachable:
+          "リレーに接続できません。インターネット接続を確認するか、別のネットワークをお試しください。",
       },
       alert: {
         failedTitle: "接続に失敗しました",

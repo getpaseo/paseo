@@ -13,6 +13,8 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { getIsElectron, isWeb } from "@/constants/platform";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
+import { buildRelayFailureMessage } from "@/components/connection-failure-copy";
+import { isPairingLink } from "@/components/direct-connection-host";
 import { PairingTargetTracker } from "@/components/pair-link-credentials";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -198,6 +200,13 @@ function problemMessage(problem: PairLinkProblem, t: TFunction): string | null {
     case "missingOffer":
       return t("pairing.link.errors.missingOffer");
     case "failed":
+      if (isPairingLink(problem.link)) {
+        return buildRelayFailureMessage(problem.error, {
+          relayUnreachable: t("pairing.link.errors.relayUnreachable"),
+          details: (detail) => t("pairing.direct.errors.details", { detail }),
+          fallback: t("pairing.link.errors.unableToPair"),
+        });
+      }
       return problem.error instanceof Error
         ? problem.error.message
         : t("pairing.link.errors.unableToPair");
