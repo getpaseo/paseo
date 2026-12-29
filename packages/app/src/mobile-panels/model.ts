@@ -447,3 +447,8 @@ export function shouldMountExplorerContent(input: {
 }): boolean {
   return !input.defer || (input.isWorkspaceActive && (input.requested || input.opening));
 }
+
+export function panelPointerMode(web: boolean, docked: boolean) {
+  if (web) return "web";
+  return docked ? "fixed" : "motion";
+}

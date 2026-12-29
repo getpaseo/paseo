@@ -6,7 +6,7 @@ import { isWeb } from "@/constants/platform";
 import { useLeadingRegionLayout, useTrailingRegionLayout } from "@/shell-layout";
 import { useWindowChromeCorners, WindowChromeRootRegion } from "@/utils/desktop-window";
 import { usePanelStore, type MobilePanelView } from "@/stores/panel-store";
-import { isMobilePanelOverlayInteractive } from "./model";
+import { isMobilePanelOverlayInteractive, panelPointerMode } from "./model";
 import { PanelMotionView, usePanelMotionStyles } from "./position-driver";
 import { useIsMobilePanelActive, useMobilePanelsRuntime } from "./provider";
 
@@ -55,6 +55,7 @@ export function MobilePanelOverlay({
     return { pointerEvents: isInteractive ? ("auto" as const) : ("none" as const) };
   }, [dockedShared, motionState, panel]);
 
+  const pointerMode = panelPointerMode(isWeb, docked);
   const overlayAnimatedStyle = useAnimatedStyle(() => {
     if (isWeb) return {};
     const isInteractive =
@@ -97,7 +98,16 @@ export function MobilePanelOverlay({
             layout (`left: -width` / `right: -width` clipped by `overflow: "hidden"`) hides closed
             overlays without NativeAnimated opacity. Web hides closed overlays via `display: none`
             so offscreen DOM controls cannot take focus or pointer events. */}
-        <Animated.View style={[fillStyle, isWeb ? motionStyles.overlay : overlayAnimatedStyle]}>
+        {/* Keep the host mounted across folds. A native dock has no motion-driven hit testing. */}
+        <Animated.View
+          pointerEvents={pointerMode === "fixed" ? "box-none" : undefined}
+          style={[
+            fillStyle,
+            pointerMode === "web"
+              ? motionStyles.overlay
+              : pointerMode === "motion" && overlayAnimatedStyle,
+          ]}
+        >
           <Pressable
             accessible={false}
             accessibilityElementsHidden

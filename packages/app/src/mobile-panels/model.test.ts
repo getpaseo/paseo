@@ -21,6 +21,7 @@ import {
   shouldMountExplorerContent,
   isMobilePanelActive,
   isMobilePanelGestureCurrent,
+  panelPointerMode,
   isMobilePanelOverlayInteractive,
   resolveMobilePanelGestureTarget,
   transitionMobilePanel,
@@ -1560,4 +1561,10 @@ describe("workspace switch cover commands", () => {
     expect(controller.isActive()).toBe(true);
     expect(coverLog()).toEqual(["show:1", "lift:1", "show:2"]);
   });
+});
+
+it("detaches motion-driven hit testing only on native docked panels", () => {
+  expect(panelPointerMode(false, true)).toBe("fixed");
+  expect(panelPointerMode(false, false)).toBe("motion");
+  expect(panelPointerMode(true, true)).toBe("web");
 });
