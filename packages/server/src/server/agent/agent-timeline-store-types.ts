@@ -34,6 +34,8 @@ export type AgentTimelineFetchDirection = "tail" | "before" | "after";
 
 export interface AgentTimelineFetchOptions {
   wholeTurns?: boolean;
+  /** Serve the latest tail if a single forward page cannot catch up. */
+  tailOnOverflow?: boolean;
   /**
    * When true on a whole-turn `before` request, allow right-extension past `cursor.seq - 1` to
    * complete the turn anchored at the cursor (used by prompt jumps). Without this flag, `before`

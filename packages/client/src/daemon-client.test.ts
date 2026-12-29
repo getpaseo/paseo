@@ -2091,9 +2091,16 @@ test("preserves legacy fetchAgent id overload", async () => {
   await expect(responsePromise).rejects.toThrow("legacy fetch sentinel");
 });
 
-test.each([undefined, false, true])(
-  "loads history with whole-turn support advertised as %s",
-  async (wholeTurnTimeline) => {
+const timelineFeatureCases: Record<string, boolean>[] = [
+  {},
+  { wholeTurnTimeline: false },
+  { wholeTurnTimeline: true },
+  { timelineTailOnOverflow: true },
+];
+
+test.each(timelineFeatureCases)(
+  "sends only the timeline options supported by the host %j",
+  async (features) => {
     const transport = createMockTransport();
     const client = new DaemonClient({
       url: "ws://test",
@@ -2103,9 +2110,7 @@ test.each([undefined, false, true])(
     });
     clients.push(client);
     const connected = client.connect();
-    transport.triggerOpen({
-      features: wholeTurnTimeline === undefined ? {} : { wholeTurnTimeline },
-    });
+    transport.triggerOpen({ features });
     await connected;
 
     const requests = [
@@ -2118,6 +2123,7 @@ test.each([undefined, false, true])(
       const requestId = `history-${index}`;
       const result = client.fetchAgentTimeline("agent-1", {
         ...request,
+        ...(request.direction === "after" ? { tailOnOverflow: true } : {}),
         requestId,
         wholeTurns: true,
         limit: 40,
@@ -2132,7 +2138,10 @@ test.each([undefined, false, true])(
         ...request,
         limit: 40,
         projection: "projected",
-        ...(wholeTurnTimeline === true ? { wholeTurns: true } : {}),
+        ...(features.wholeTurnTimeline === true ? { wholeTurns: true } : {}),
+        ...(request.direction === "after" && features.timelineTailOnOverflow === true
+          ? { tailOnOverflow: true }
+          : {}),
       });
       transport.triggerMessage(
         wrapSessionMessage({

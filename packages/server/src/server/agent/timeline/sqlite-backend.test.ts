@@ -1301,6 +1301,7 @@ describe("timeline write byte bounds", () => {
         mergeWindow: true,
       },
       { direction: "after", cursor: { epoch: "e-lazy", seq: 50 }, limit: 4 },
+      { direction: "after", cursor: { epoch: "e-lazy", seq: 50 }, limit: 4, tailOnOverflow: true },
     ] satisfies AgentTimelineFetchOptions[]) {
       hydratedRows.clear();
       hydratedText.clear();
@@ -1414,6 +1415,18 @@ describe("timeline write byte bounds", () => {
       memory.fetch(heavyScope, { direction: "tail", limit: 40, wholeTurns: true }),
     );
     expect(tail.hasOlder).toBe(true);
+    // Fewer than 40 rows can still overflow the byte budget on resume.
+    for (const backend of [memory, sqlite]) {
+      const resume = backend.fetch(heavyScope, {
+        direction: "after",
+        cursor: { epoch: "e-heavy", seq: 1 },
+        limit: 40,
+        wholeTurns: true,
+        tailOnOverflow: true,
+      });
+      expect(resume.direction).toBe("tail");
+      expect(resume).toEqual(tail);
+    }
     for (let page = tail; ; ) {
       expect(page.rows.length).toBeGreaterThan(0);
       expect(Buffer.byteLength(JSON.stringify(page.rows), "utf8")).toBeLessThanOrEqual(MAX_BYTES);
@@ -1489,6 +1502,35 @@ describe("timeline write byte bounds", () => {
     raw.close();
   });
 
+  it("uses the forward page's contiguous coverage to resume a sparse import", () => {
+    const raw = openTestTimelineDatabase();
+    const epoch = "import";
+    const rows: ProjectedTimelineRow[] = [1, 3, 4].map((seq) => ({
+      seq,
+      seqStart: seq,
+      seqEnd: seq,
+      sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+      collapsed: [],
+      timestamp: TIMESTAMP,
+      item: { type: "user_message", text: String(seq) },
+    }));
+    for (const backend of [new MemoryTimelineBackend(), new SqliteTimelineBackend(raw)]) {
+      backend.create(scope, { epoch, rows });
+      const after = { direction: "after", cursor: { epoch, seq: 0 }, limit: 3 } as const;
+      // All rows fit, but the cursor cannot get past the missing second row.
+      expect(backend.fetch(scope, after)).toMatchObject({ endSeq: 1, hasNewer: true });
+      expect(backend.fetch(scope, { ...after, tailOnOverflow: true })).toEqual(
+        backend.fetch(scope, { direction: "tail", limit: 3 }),
+      );
+      // With no contiguous progress the original page has no end cursor to advance from.
+      const hole = { ...after, cursor: { epoch, seq: 1 }, limit: 1 };
+      expect(backend.fetch(scope, { ...hole, tailOnOverflow: true })).toEqual(
+        backend.fetch(scope, hole),
+      );
+    }
+    raw.close();
+  });
+
   it("drops backward tool-update span chasing (#12909) while keeping forward after catch-up intact", () => {
     const raw = openTestTimelineDatabase();
     const sqlite = new SqliteTimelineBackend(raw);
@@ -1532,6 +1574,16 @@ describe("timeline write byte bounds", () => {
     expect(afterSqlite.rows.map((r) => r.seqStart)).toEqual([2]);
     expect(afterSqlite.endSeq).toBe(33);
     expect(afterSqlite.hasNewer).toBe(false);
+
+    // Exactly one row fits. A tail would omit the change to the old tool.
+    expect(
+      sqlite.fetch(spanScope, {
+        direction: "after",
+        cursor: { epoch: "e-span", seq: 32 },
+        limit: 1,
+        tailOnOverflow: true,
+      }),
+    ).toEqual(afterSqlite);
 
     raw.close();
   });

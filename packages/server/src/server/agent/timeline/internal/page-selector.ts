@@ -4,7 +4,6 @@ import {
   type ProjectedTimelineRow,
   type TimelineLimitDirection,
   type TimelineRetirement,
-  type TimelineSeqRange,
 } from "../../timeline-projection.js";
 import { LEGACY_TIMELINE_PAGE_BUDGET, legacyPageStart } from "./legacy-page-window.js";
 
@@ -51,6 +50,7 @@ export interface TimelinePageSource {
   hasSourceRanges(): boolean;
   shapesAtOrBefore(atOrBefore: number): Iterable<TimelinePageRowShape>;
   shapesAfter(afterSeq: number): Iterable<TimelinePageRowShape>;
+  /** Disjoint ranges in sequence order, including a range that spans `startSeq`. */
   sourceRangesFrom(startSeq: number): Iterable<TimelineSourceRange>;
   rowBytesAt(seqStart: number): number;
   /**
@@ -67,6 +67,7 @@ export interface TimelinePageSource {
 
 export interface ProjectedTimelinePageOptions {
   wholeTurns?: boolean;
+  tailOnOverflow?: boolean;
   /** Allow right-extension past `cursorSeq - 1` on whole-turn `before` requests (prompt jumps). */
   mergeWindow?: boolean;
   bounds: { minSeq: number; maxSeq: number };
@@ -78,6 +79,7 @@ export interface ProjectedTimelinePageOptions {
 }
 
 export interface ProjectedTimelinePageSelection {
+  direction: TimelineLimitDirection;
   entries: ProjectedTimelineRow[];
   startSeq: number | null;
   endSeq: number | null;
@@ -108,26 +110,6 @@ function retirementsInSpan(
     source.retirementsInRange(startSeq, endSeq),
     (rangeStart, rangeEnd) => source.hasActiveAnchorIn(rangeStart, rangeEnd),
   );
-}
-
-/** Advances only through source seqs covered without a gap from `startSeq`. */
-function contiguousCoverageEnd(
-  entries: readonly ProjectedTimelineRow[],
-  covered: readonly TimelineSeqRange[],
-  startSeq: number,
-  maxSeq: number,
-): number | null {
-  if (entries.length === 0 && covered.length === 0) return null;
-  const ranges = [...entries.flatMap((entry) => entry.sourceSeqRanges), ...covered].sort(
-    (left, right) => left.startSeq - right.startSeq || left.endSeq - right.endSeq,
-  );
-  let endSeq = startSeq - 1;
-  for (const range of ranges) {
-    if (range.endSeq <= endSeq) continue;
-    if (range.startSeq > endSeq + 1) break;
-    endSeq = Math.min(range.endSeq, maxSeq);
-  }
-  return endSeq >= startSeq ? endSeq : null;
 }
 
 /**
@@ -221,6 +203,7 @@ function selectTail(
   const last = firstOf(source.shapesAtOrBefore(input.bounds.maxSeq))!;
   const start = extendBackward(source, last, meterFrom(last, input, budget), input, budget);
   return {
+    direction: "tail",
     entries: source.readActiveRows({ fromSeq: start }),
     startSeq: start,
     endSeq: input.bounds.maxSeq,
@@ -238,7 +221,7 @@ function selectAfter(
   const startSeq = Math.max(input.bounds.minSeq, (input.cursorSeq ?? input.bounds.minSeq - 1) + 1);
   const meter = new PageBudgetMeter(budget, resolveEffectiveLimit(input.limit, budget));
   const anchors = new Set<number>();
-  const covered: TimelineSeqRange[] = [];
+  let coveredThrough = startSeq - 1;
   const retirements: TimelineRetirement[] = [];
   for (const range of source.sourceRangesFrom(startSeq)) {
     if (range.startSeq > input.bounds.maxSeq) break;
@@ -250,22 +233,31 @@ function selectAfter(
     } else {
       // Each retirement counts toward the limit, so a page stays bounded however many it crosses.
       if (!meter.hasItemCapacity(retirements.length)) break;
-      covered.push({ startSeq: Math.max(range.startSeq, startSeq), endSeq: range.endSeq });
       const retirement =
         range.startSeq >= startSeq ? source.retirementAt(range.startSeq) : undefined;
       if (retirement) retirements.push(retirement);
     }
+    // Imported histories can have holes. Only advance through consecutive source ranges.
+    if (range.startSeq <= coveredThrough + 1) {
+      coveredThrough = Math.min(range.endSeq, input.bounds.maxSeq);
+    }
+  }
+  const endSeq = coveredThrough >= startSeq ? coveredThrough : null;
+  const hasNewer = endSeq !== null && endSeq < input.bounds.maxSeq;
+  if (input.tailOnOverflow && hasNewer) {
+    // A resuming chat would discard this page. Switch before reading any row payloads.
+    return selectTimelinePage(source, { ...input, direction: "tail" });
   }
   const entries = [...anchors]
     .sort((left, right) => left - right)
     .map((anchor) => source.readRowAt(anchor));
-  const endSeq = contiguousCoverageEnd(entries, covered, startSeq, input.bounds.maxSeq);
   return {
+    direction: "after",
     entries,
     startSeq: endSeq === null ? null : startSeq,
     endSeq,
     hasOlder: startSeq > input.bounds.minSeq,
-    hasNewer: endSeq !== null && endSeq < input.bounds.maxSeq,
+    hasNewer,
     retirements:
       endSeq === null
         ? []
@@ -286,6 +278,7 @@ function selectBefore(
   // No active row starts by `endSeq`, as when a rewind retired everything before the cursor.
   if (!last) {
     return {
+      direction: "before",
       entries: [],
       startSeq: null,
       endSeq: null,
@@ -303,6 +296,7 @@ function selectBefore(
       : endSeq;
   const start = extendBackward(source, last, meter, input, budget);
   return {
+    direction: "before",
     entries: source.readActiveRows({ fromSeq: start, beforeSeq: selectedEnd + 1 }),
     startSeq: start,
     endSeq: selectedEnd,
@@ -327,6 +321,7 @@ export function selectTimelinePage(
     if (normalized.direction === "after") return selectAfter(source, normalized, budget);
     if (normalized.direction === "tail") {
       return {
+        direction: "tail",
         entries: [],
         startSeq: normalized.bounds.minSeq,
         endSeq: normalized.bounds.maxSeq,
@@ -343,6 +338,7 @@ export function selectTimelinePage(
         ? normalized.bounds.maxSeq + 1
         : normalized.bounds.minSeq - 1);
     return {
+      direction: normalized.direction,
       entries: [],
       startSeq: null,
       endSeq: null,

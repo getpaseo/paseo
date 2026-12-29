@@ -1246,6 +1246,8 @@ export interface FetchAgentTimelineOptions {
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   mergeWindow?: boolean;
+  /** On supported hosts an overflowing `after` request returns a `tail` page instead. */
+  tailOnOverflow?: boolean;
   requestId?: string;
   timeout?: number;
   signal?: AbortSignal;
@@ -5085,6 +5087,10 @@ export class DaemonClientCore {
       ...(typeof options.limit === "number" ? { limit: options.limit } : {}),
       ...(options.projection ? { projection: options.projection } : {}),
       ...(options.mergeWindow === true ? { mergeWindow: true } : {}),
+      // COMPAT(timelineTailOnOverflow): older hosts serve the first page and the app asks again.
+      ...(options.tailOnOverflow && this.lastServerInfoMessage?.features?.timelineTailOnOverflow
+        ? { tailOnOverflow: true }
+        : {}),
     });
 
     const payload = await this.sendRequest({

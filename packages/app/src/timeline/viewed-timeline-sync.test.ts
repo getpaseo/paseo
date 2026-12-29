@@ -417,6 +417,7 @@ test("loads the cache before choosing the authoritative network request", async 
   expect(fetch.request).toEqual({
     direction: "after",
     cursor: { epoch: "cached-epoch", seq: 17 },
+    tailOnOverflow: true,
     limit: 40,
     projection: "projected",
     wholeTurns: true,
@@ -436,6 +437,7 @@ test("catches up after the restored cursor when an agent becomes visible", async
   expect(fetch.request).toEqual({
     direction: "after",
     cursor: { epoch: "epoch-agent-a", seq: 42 },
+    tailOnOverflow: true,
     limit: 40,
     projection: "projected",
     wholeTurns: true,
@@ -1159,7 +1161,8 @@ test("only a gap read counts as answered, and it never shares an earlier read's 
 
   world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 9 });
   const gap = await world.nextFetch("agent-a");
-  expect(gap.request).toEqual(resume.request);
+  expect(gap.request).not.toHaveProperty("tailOnOverflow");
+  expect(resume.request).toEqual({ ...gap.request, tailOnOverflow: true });
   expect(gap.options?.fresh).toBe(true);
   gap.respond({ hasNewer: false, seq: 9 });
   await vi.waitFor(() => expect(world.answeredGaps).toEqual(["agent-a"]));

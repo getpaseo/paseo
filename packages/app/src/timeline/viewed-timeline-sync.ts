@@ -1170,7 +1170,12 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         request.page.direction === "after" && fallbackToLatestTailOnOverflow;
       // An answer read before the waiting rows arrived could not say that nothing leads to them.
       const isGapRead = request.kind === "gap";
-      const page = await ports.fetchPage(agentId, request.page, {
+      // Let the host skip the page we would discard. Gap reads still need contiguous coverage.
+      const read =
+        discardOnOverflow && !isGapRead
+          ? { ...request.page, tailOnOverflow: true as const }
+          : request.page;
+      const page = await ports.fetchPage(agentId, read, {
         ...(discardOnOverflow ? { discardOnOverflow } : {}),
         ...(isGapRead ? { fresh: true } : {}),
       });

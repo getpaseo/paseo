@@ -55,12 +55,13 @@ export function fetchTimelinePage(input: {
     cursorSeq: cursor?.seq,
     limit: options.limit ?? TIMELINE_PAGE_BUDGET.maxRows,
     wholeTurns: options.wholeTurns,
+    tailOnOverflow: options.tailOnOverflow,
     mergeWindow: options.mergeWindow,
     legacyPages: options.legacyPages,
   });
   return {
     epoch: history.epoch,
-    direction,
+    direction: reset ? direction : page.direction,
     reset,
     staleCursor,
     gap,

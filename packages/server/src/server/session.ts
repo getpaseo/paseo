@@ -10345,6 +10345,7 @@ export class Session {
         limit: msg.limit,
         wholeTurns: msg.wholeTurns,
         mergeWindow: msg.mergeWindow,
+        tailOnOverflow: msg.tailOnOverflow,
         legacyPages: this.usesLegacyTimelinePages(source),
       });
       const record =
@@ -10383,7 +10384,7 @@ export class Session {
           requestId: msg.requestId,
           agentId: msg.agentId,
           agent: agentPayload,
-          direction,
+          direction: fetchedControlTimeline.direction,
           projection,
           epoch,
           reset: fetchedControlTimeline.reset,

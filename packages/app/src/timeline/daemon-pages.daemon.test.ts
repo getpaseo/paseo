@@ -183,6 +183,8 @@ it(
     await host.appendTimelineItems(open.agentId, [...missed, tool("slow", "completed")]);
     await open.connect();
 
+    // One read to open, one to reconnect. No intermediate page that would be discarded.
+    expect(open.pages.map(({ direction }) => direction)).toEqual(["tail", "tail"]);
     const tail = open.pages.at(-1);
     expect(tail).toMatchObject({
       direction: "tail",

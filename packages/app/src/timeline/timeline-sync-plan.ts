@@ -14,6 +14,7 @@ export interface ProjectedTimelineTailFetchPlan {
 
 export interface ProjectedTimelineAfterFetchPlan {
   direction: "after";
+  tailOnOverflow?: true;
   cursor: TimelineSyncCursor;
   limit: number;
   projection: "projected";
