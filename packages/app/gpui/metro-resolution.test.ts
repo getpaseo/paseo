@@ -588,6 +588,81 @@ describe("GPUI Metro platform rule", () => {
     ).toEqual([]);
   });
 
+  function getRuntimeImportSpecifiers(filePath: string): string[] {
+    const source = readFileSync(filePath, "utf8");
+    const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+    const specifiers: string[] = [];
+
+    for (const statement of sourceFile.statements) {
+      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+        const clause = statement.importClause;
+        if (clause?.isTypeOnly) continue;
+        if (
+          clause &&
+          !clause.name &&
+          clause.namedBindings &&
+          ts.isNamedImports(clause.namedBindings) &&
+          clause.namedBindings.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue;
+        }
+        specifiers.push(statement.moduleSpecifier.text);
+        continue;
+      }
+      if (
+        ts.isExportDeclaration(statement) &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        if (statement.isTypeOnly) continue;
+        if (
+          statement.exportClause &&
+          ts.isNamedExports(statement.exportClause) &&
+          statement.exportClause.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue;
+        }
+        specifiers.push(statement.moduleSpecifier.text);
+      }
+    }
+
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isCallExpression(node) &&
+        node.arguments.length === 1 &&
+        ts.isStringLiteral(node.arguments[0]!)
+      ) {
+        const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+        const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        if (isRequire || isDynamicImport) {
+          specifiers.push(node.arguments[0].text);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+
+    return specifiers;
+  }
+
+  test("the GPUI native end pin resolves without self-cycling", () => {
+    const entry = path.join(APP_DIR, "src/agent-stream/native-end-pin.gpui.tsx");
+    const resolve = createDesktopResolver();
+    const runtimeSpecifiers = getRuntimeImportSpecifiers(entry).filter(
+      (specifier) => specifier.startsWith(".") || specifier.startsWith("@/"),
+    );
+    const runtimeResolved = runtimeSpecifiers.map((specifier) => resolve(entry, specifier));
+
+    expect(runtimeResolved).not.toContain(entry);
+    expect(runtimeResolved.filter((file) => file?.endsWith("native-end-pin.tsx"))).toEqual([]);
+    expect(runtimeResolved).toContain(
+      path.join(APP_DIR, "src/agent-stream/use-committed-content-size.ts"),
+    );
+
+    const { visited } = walkGpuiImportGraph(entry);
+    expect([...visited].filter((file) => file.endsWith("native-end-pin.tsx"))).toEqual([]);
+  });
+
   test("the GPUI switch cover surface resolves to the Reanimated implementation without self-cycling or pulling native", () => {
     const { visited } = walkGpuiImportGraph(
       path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.gpui.tsx"),
