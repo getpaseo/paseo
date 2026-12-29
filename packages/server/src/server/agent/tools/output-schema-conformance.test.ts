@@ -419,6 +419,7 @@ function createConformanceDeps(options?: {
     respondToPermission: async () => {},
     listDraftControls: async () => ({ controls: [], options: {} }),
     listProviderSubagentActivity: async () => [],
+    listBusyAgentIds: () => [],
   } satisfies Pick<
     AgentManager,
     | "getAgent"
@@ -452,10 +453,14 @@ function createConformanceDeps(options?: {
     | "respondToPermission"
     | "listDraftControls"
     | "listProviderSubagentActivity"
+    | "listBusyAgentIds"
   > as unknown as AgentManager;
 
   const agentStorage = {
     get: async () => null,
+    getMany: async () => new Map(),
+    queryRows: async () => ({ rows: [], endPosition: null }),
+    countByWorkspace: async () => new Map(),
     listActive: async () => [],
     listByWorkspaces: async () => [],
     archivedAgentUpdates: async () => [],
@@ -463,6 +468,9 @@ function createConformanceDeps(options?: {
   } satisfies Pick<
     AgentStorage,
     | "get"
+    | "getMany"
+    | "queryRows"
+    | "countByWorkspace"
     | "listActive"
     | "listByWorkspaces"
     | "archivedAgentUpdates"
@@ -510,6 +518,32 @@ function createConformanceDeps(options?: {
   const workspaceRegistry = {
     get: async (id) => workspaces.get(id) ?? null,
     listActive: async () => [...workspaces.values()],
+    listMetadataByIds: async (ids) => {
+      const out = new Map();
+      for (const id of ids) {
+        const ws = workspaces.get(id);
+        if (ws) {
+          out.set(id, {
+            workspaceId: ws.workspaceId,
+            projectId: ws.projectId,
+            background: ws.background,
+            archivedAt: ws.archivedAt,
+          });
+        }
+      }
+      return out;
+    },
+    listWorkspaceIdsByFilter: async (filter) =>
+      [...workspaces.values()]
+        .filter((ws) => {
+          if (filter.projectIds !== undefined) {
+            if (ws.projectId === null || !filter.projectIds.includes(ws.projectId)) return false;
+          }
+          if (filter.projectlessOnly && ws.projectId !== null) return false;
+          if (filter.backgroundOnly && !ws.background) return false;
+          return true;
+        })
+        .map((ws) => ws.workspaceId),
     upsert: async (record) => {
       workspaces.set(record.workspaceId, record);
     },
@@ -522,7 +556,10 @@ function createConformanceDeps(options?: {
       workspaces.set(id, next);
       return next;
     },
-  } satisfies Pick<WorkspaceRegistry, "get" | "listActive" | "upsert" | "update">;
+  } satisfies Pick<
+    WorkspaceRegistry,
+    "get" | "listActive" | "listMetadataByIds" | "listWorkspaceIdsByFilter" | "upsert" | "update"
+  >;
 
   const projectRecord = {
     projectId: PROJECT_ID,

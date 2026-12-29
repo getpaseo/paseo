@@ -499,10 +499,58 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       existsOnDisk: vi.fn(),
       ...options.projectRegistry,
     },
-    workspaceRegistry: options.workspaceRegistry ?? {
+    workspaceRegistry: {
       listActive: async () => [],
       get: vi.fn(),
       list: vi.fn().mockResolvedValue([]),
+      listMetadataByIds: async function (ids: readonly string[]) {
+        const out = new Map();
+        const getWorkspace = this.get as
+          | ((id: string) => Promise<{
+              workspaceId: string;
+              projectId?: string | null;
+              background?: boolean;
+              archivedAt?: string | null;
+            } | null>)
+          | undefined;
+        for (const id of ids) {
+          const ws = await getWorkspace?.(id);
+          if (ws) {
+            out.set(id, {
+              workspaceId: ws.workspaceId,
+              projectId: ws.projectId ?? null,
+              background: ws.background === true,
+              archivedAt: ws.archivedAt ?? null,
+            });
+          }
+        }
+        return out;
+      },
+      listWorkspaceIdsByFilter: async function (filter: {
+        projectIds?: readonly string[];
+        backgroundOnly?: boolean;
+        projectlessOnly?: boolean;
+      }) {
+        interface WorkspaceStubRow {
+          workspaceId: string;
+          projectId?: string | null;
+          background?: boolean;
+        }
+        const listAll = this.listAll as (() => Promise<WorkspaceStubRow[]>) | undefined;
+        const listActive = this.listActive as (() => Promise<WorkspaceStubRow[]>) | undefined;
+        const all = (await listAll?.()) ?? (await listActive?.()) ?? [];
+        return all
+          .filter((ws) => {
+            if (filter.projectIds !== undefined) {
+              if (ws.projectId == null || !filter.projectIds.includes(ws.projectId)) return false;
+            }
+            if (filter.projectlessOnly && ws.projectId != null) return false;
+            if (filter.backgroundOnly && !ws.background) return false;
+            return true;
+          })
+          .map((ws) => ws.workspaceId);
+      },
+      ...options.workspaceRegistry,
     },
     workspaceLabelService: options.workspaceLabelService,
     filesystem: options.filesystem,

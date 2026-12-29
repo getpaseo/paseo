@@ -186,7 +186,7 @@ export interface AgentQueryFilter {
   statuses?: readonly StoredAgentRecord["lastStatus"][];
   labels?: Record<string, string>;
   excludeSubagents?: boolean;
-  cwd?: { normalizedBase: string; platform: NodeJS.Platform };
+  cwd?: { normalizedBase: string; platform: NodeJS.Platform; drivePrefix?: string };
   requiresAttention?: boolean;
   /** `undefined` = unfiltered; `null` = explicitly no effective thinking option. */
   thinkingOptionId?: string | null;
@@ -506,6 +506,11 @@ function validateQueryLimit(limit: number): void {
   }
 }
 
+/** Directions of every ordered term in `order` (before the implicit `id ASC` tie-breaker). */
+export function resolveAgentRowOrderDirections(order: AgentRowOrder): ("asc" | "desc")[] {
+  return resolveOrderTerms(order).map((term) => term.direction);
+}
+
 function resolveOrderTerms(order: AgentRowOrder): OrderTerm[] {
   if (order.kind === "attention") {
     return [
@@ -571,7 +576,7 @@ function normalizeThinkingFilter(value: string | null): string | null {
 }
 
 function appendCwdCondition(
-  cwd: { normalizedBase: string; platform: NodeJS.Platform },
+  cwd: { normalizedBase: string; platform: NodeJS.Platform; drivePrefix?: string },
   conditions: string[],
   params: SqlValue[],
 ): void {
@@ -579,9 +584,19 @@ function appendCwdCondition(
     const base = cwd.normalizedBase.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
     const prefix = `${base}/`;
     const slashed = "replace(cwd, '\\', '/')";
-    const normalizedCwd = `unicode_lower(CASE WHEN substr(${slashed}, -1) = '/' THEN substr(${slashed}, 1, length(${slashed}) - 1) ELSE ${slashed} END)`;
+    const drivePrefix = cwd.drivePrefix?.toLowerCase();
+    // On Windows, `path.resolve(".", "/foo")` prepends the current drive letter to drive-relative
+    // rooted paths (single leading slash, not UNC `//`). Mirror that when `drivePrefix` is given
+    // so SQLite matches JS `expandUserPath(candidateCwd)` on stored POSIX-shaped paths.
+    const normalizedCwd = drivePrefix
+      ? `unicode_lower(rtrim(CASE WHEN substr(${slashed}, 1, 1) = '/' AND substr(${slashed}, 1, 2) <> '//' THEN ? || ${slashed} ELSE ${slashed} END, '/'))`
+      : `unicode_lower(CASE WHEN substr(${slashed}, -1) = '/' THEN substr(${slashed}, 1, length(${slashed}) - 1) ELSE ${slashed} END)`;
     conditions.push(`(${normalizedCwd} = ? OR substr(${normalizedCwd}, 1, length(?)) = ?)`);
-    params.push(base, prefix, prefix);
+    if (drivePrefix) {
+      params.push(drivePrefix, base, drivePrefix, prefix, prefix);
+    } else {
+      params.push(base, prefix, prefix);
+    }
     return;
   }
   const base = cwd.normalizedBase.replace(/\/$/, "");
