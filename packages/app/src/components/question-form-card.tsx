@@ -19,7 +19,7 @@ import type { PendingPermission } from "@/types/shared";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { isWeb } from "@/constants/platform";
 import { FormTextInput } from "@/components/ui/form-field";
-import { CONTROL_FOCUS_RING_EXTENT } from "@/components/ui/control-geometry";
+import { CONTROL_FOCUS_RING_EXTENT, createControlGeometry } from "@/components/ui/control-geometry";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
@@ -54,6 +54,8 @@ const OPTION_PREVIEW_MAX_HEIGHT = IS_WEB ? 240 : undefined;
 // The card never grows past this share of the window, so the question stays reachable and
 // Dismiss/Submit stay on screen above the composer. Its body scrolls when it is taller.
 const CARD_MAX_HEIGHT_FRACTION = 0.45;
+// A longer typed answer scrolls inside its field.
+const OTHER_INPUT_MAX_LINES = 7;
 
 // Links are independent actions. Ignore repeat clicks so double-click text selection
 // toggles an option only once.
@@ -310,7 +312,6 @@ interface QuestionOtherInputProps {
   placeholder: string;
   isResponding: boolean;
   onChange: (qIndex: number, text: string) => void;
-  onSubmit: () => void;
 }
 
 function QuestionOtherInput({
@@ -321,7 +322,6 @@ function QuestionOtherInput({
   placeholder,
   isResponding,
   onChange,
-  onSubmit,
 }: QuestionOtherInputProps) {
   const handleChange = useCallback(
     (text: string) => {
@@ -336,9 +336,10 @@ function QuestionOtherInput({
       placeholder={placeholder}
       initialValue={value}
       onChangeText={handleChange}
-      onSubmitEditing={onSubmit}
       editable={!isResponding}
-      blurOnSubmit={false}
+      // Enter adds a line and never sends: an answer is final, so only Submit sends it.
+      multiline
+      inputStyle={styles.otherInput}
     />
   );
 }
@@ -629,7 +630,6 @@ export function QuestionFormCard({
                   })}
                   isResponding={isResponding}
                   onChange={setOtherText}
-                  onSubmit={handlePrimaryAction}
                 />
               ) : null}
             </View>
@@ -681,6 +681,11 @@ export function QuestionFormCard({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  otherInput: {
+    maxHeight: createControlGeometry(theme).fieldTextMd.lineHeight * OTHER_INPUT_MAX_LINES,
+    // Native inputs grow with their text; a textarea needs this to do the same.
+    ...(IS_WEB ? { fieldSizing: "content" } : {}),
+  },
   container: {
     padding: theme.spacing[3],
     borderRadius: theme.spacing[2],

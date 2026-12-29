@@ -76,7 +76,9 @@ function mountCard(question: Record<string, unknown>, following: Record<string, 
 
   const view = within(container);
   const otherInput = () =>
-    view.getByRole<HTMLInputElement>("textbox", { name: String(question.question) });
+    view.getByRole<HTMLInputElement | HTMLTextAreaElement>("textbox", {
+      name: String(question.question),
+    });
   const check = (label: string) =>
     act(() =>
       (
@@ -85,8 +87,8 @@ function mountCard(question: Record<string, unknown>, following: Record<string, 
     );
   const type = (text: string) => {
     const input = otherInput();
-    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    if (!valueSetter) throw new Error("HTML input value setter is unavailable");
+    const valueSetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set;
+    if (!valueSetter) throw new Error("Value setter is unavailable");
     act(() => {
       valueSetter.call(input, text);
       input.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
@@ -191,6 +193,52 @@ describe("QuestionFormCard other answers", () => {
       Provider: "Codex",
       "Which provider?": "Codex",
     });
+  });
+});
+
+describe("QuestionFormCard long typed answers", () => {
+  it("starts a new line on Enter instead of submitting", async () => {
+    const card = mountCard(singleSelectQuestion);
+    act(() => card.otherInput().focus());
+    await userEvent.keyboard("First line{Enter}Second line");
+
+    expect(card.onRespond).not.toHaveBeenCalled();
+    expect(card.otherInput().value).toBe("First line\nSecond line");
+
+    card.submit();
+    expect(card.submittedAnswers()).toEqual({
+      Provider: "First line\nSecond line",
+      "Which provider?": "First line\nSecond line",
+    });
+  });
+
+  it("stays on the current question on Enter and keeps the lines when coming back", async () => {
+    const card = mountCard(singleSelectQuestion, [multiSelectQuestion]);
+    act(() => card.otherInput().focus());
+    await userEvent.keyboard("One{Enter}Two");
+    expect(card.view.getByRole("tab", { name: "Question 1 of 2" }).ariaSelected).toBe("true");
+
+    act(() => card.view.getByRole("button", { name: "Next" }).click());
+    act(() => card.view.getByRole("tab", { name: "Question 1 of 2" }).click());
+    expect(card.otherInput().value).toBe("One\nTwo");
+  });
+
+  it("grows with the answer up to a limit, then scrolls inside the field", () => {
+    const card = mountCard(singleSelectQuestion);
+    const height = () => card.otherInput().getBoundingClientRect().height;
+    const lines = (count: number) =>
+      Array.from({ length: count }, (_, i) => `line ${i}`).join("\n");
+
+    const empty = height();
+    card.type(lines(6));
+    const grown = height();
+    expect(grown).toBeGreaterThan(empty);
+
+    card.type(lines(20));
+    const capped = height();
+    card.type(lines(40));
+    expect(height()).toBe(capped);
+    expect(card.otherInput().scrollHeight).toBeGreaterThan(card.otherInput().clientHeight);
   });
 });
 
