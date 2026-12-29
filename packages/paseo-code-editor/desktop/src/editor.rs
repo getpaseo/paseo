@@ -284,9 +284,16 @@ impl CodeEditorSurface {
         &self.editor
     }
 
-    #[cfg(test)]
     pub fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
         self.editor.read(cx).focus_handle(cx)
+    }
+
+    pub fn is_presented(&self) -> bool {
+        self.presented
+    }
+
+    pub fn is_app_shortcut(&self, keystroke: &gpui::Keystroke) -> bool {
+        is_app_shortcut(keystroke, &self.app_shortcuts.borrow())
     }
 
     #[cfg(test)]

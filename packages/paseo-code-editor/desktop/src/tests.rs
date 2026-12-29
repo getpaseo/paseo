@@ -954,3 +954,381 @@ fn all_35_kit_tree_sitter_languages_route_through_highlighter_factory() {
     assert!(factory("").is_none());
     assert!(factory("plaintext").is_none());
 }
+
+/// Mirrors `rn-gpui`'s `KeyboardRoot` + `RNNode` (`node_view.rs` click focus,
+/// `boundary_view.rs` `handle_node_key_down` `is_target` bubbling, and
+/// `app_menu.rs` `edit_focused_in_window`) around `CodeEditorSurface`.
+struct RnHostHarness {
+    root_focus: gpui::FocusHandle,
+    surface: Entity<CodeEditorSurface>,
+    controller: Rc<crate::view::CodeEditorController>,
+    top_key_downs: Rc<RefCell<Vec<String>>>,
+}
+
+impl RnHostHarness {
+    fn node_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        use react_native_gpui::extensions::InteractiveComponent as _;
+        self.controller.focus_handle(cx)
+    }
+}
+
+impl Render for RnHostHarness {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root_focus = self.root_focus.clone();
+        let node_focus = self.node_focus(cx);
+        let click_focus = node_focus.clone().unwrap_or_else(|| root_focus.clone());
+        let key_focus = node_focus;
+        let controller = self.controller.clone();
+        let top_key_downs = self.top_key_downs.clone();
+
+        div()
+            .size_full()
+            .track_focus(&root_focus)
+            .child(
+                div()
+                    .size_full()
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        // Exact mirror of `node_view.rs:2605` `press_focus_handle` -> `window.focus`.
+                        window.focus(&click_focus, cx);
+                    })
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        use react_native_gpui::extensions::InteractiveComponent as _;
+                        // Exact mirror of `boundary_view.rs:2098` `handle_node_key_down`.
+                        let is_target = key_focus
+                            .as_ref()
+                            .is_some_and(|handle| handle.is_focused(window));
+                        if !is_target {
+                            return;
+                        }
+                        if controller.claims_keystroke(&event.keystroke, cx) {
+                            controller.on_key_down(event, window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        top_key_downs.borrow_mut().push(event.keystroke.key.clone());
+                    })
+                    .child(self.surface.clone()),
+            )
+    }
+}
+
+fn mount_interactive(
+    cx: &mut TestAppContext,
+    props: InitialProps,
+) -> (
+    Entity<RnHostHarness>,
+    Entity<CodeEditorSurface>,
+    Rc<crate::view::CodeEditorController>,
+    Rc<RefCell<Vec<String>>>,
+    &mut VisualTestContext,
+) {
+    let controller = Rc::new(crate::view::CodeEditorController::new());
+    let top_key_downs = Rc::new(RefCell::new(Vec::new()));
+    let mut surface_out = None;
+    let ctrl = controller.clone();
+    let keys = top_key_downs.clone();
+
+    let (harness, vcx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        let root_focus = cx.focus_handle();
+        let surface = cx.new(|cx| CodeEditorSurface::new(props, Rc::new(|_| {}), window, cx));
+        ctrl.attach(&surface);
+        surface_out = Some(surface.clone());
+        RnHostHarness {
+            root_focus,
+            surface,
+            controller: ctrl,
+            top_key_downs: keys,
+        }
+    });
+    draw(vcx);
+    (harness, surface_out.unwrap(), controller, top_key_downs, vcx)
+}
+
+#[gpui::test]
+fn interactive_click_to_focus_preserves_editor_focus_and_accepts_typing(cx: &mut TestAppContext) {
+    use react_native_gpui::extensions::InteractiveComponent as _;
+
+    let (harness, surface, controller, _top_key_downs, vcx) = mount_interactive(
+        cx,
+        InitialProps {
+            initial_content: "hello".to_string(),
+            initial_content_revision: 1,
+            ..Default::default()
+        },
+    );
+
+    let (root_focus, editor_focus) = vcx.read(|cx| {
+        (
+            harness.read(cx).root_focus.clone(),
+            surface.read(cx).focus_handle(cx),
+        )
+    });
+    assert_eq!(
+        vcx.read(|cx| controller.focus_handle(cx)),
+        Some(editor_focus.clone()),
+        "InteractiveComponent::focus_handle must expose EditorState's FocusHandle"
+    );
+    assert!(
+        vcx.read(|cx| controller.takes_text(cx)),
+        "InteractiveComponent::takes_text must be true for a code editor"
+    );
+
+    // Start focused on root View (tag 2), then click inside the editor text area.
+    vcx.update(|window, cx| {
+        window.focus(&root_focus, cx);
+    });
+    draw(vcx);
+    assert_eq!(vcx.update(|window, cx| window.focused(cx)), Some(root_focus.clone()));
+
+    let click_point = vcx.read(|cx| {
+        let bounds = surface
+            .read(cx)
+            .editor_state()
+            .read(cx)
+            .text_bounds()
+            .expect("editor must have laid out text bounds");
+        gpui::point(bounds.left() + px(16.0), bounds.top() + px(8.0))
+    });
+    vcx.simulate_mouse_down(click_point, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_up(click_point, gpui::MouseButton::Left, gpui::Modifiers::none());
+    draw(vcx);
+
+    assert_eq!(
+        vcx.update(|window, cx| window.focused(cx)),
+        Some(editor_focus.clone()),
+        "clicking inside the editor must keep focus on EditorState instead of dropping to root View"
+    );
+
+    // Typing, Enter, and Backspace work immediately after clicking without needing Cmd+F -> Escape.
+    vcx.update(|window, cx| {
+        let editor = surface.read(cx).editor_state().clone();
+        editor.update(cx, |state, cx| {
+            state.set_selected_range(5..5, cx);
+        });
+        window.dispatch_keystroke(Keystroke::parse("a").unwrap(), cx);
+        window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+        window.dispatch_keystroke(Keystroke::parse("b").unwrap(), cx);
+        window.dispatch_keystroke(Keystroke::parse("backspace").unwrap(), cx);
+    });
+    vcx.read(|cx| {
+        assert_eq!(
+            surface.read(cx).editor_state().read(cx).value().as_ref(),
+            "helloa\n"
+        );
+    });
+
+    // Clicking a second time inside the editor must still preserve focus.
+    vcx.simulate_mouse_down(click_point, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_up(click_point, gpui::MouseButton::Left, gpui::Modifiers::none());
+    draw(vcx);
+    assert_eq!(
+        vcx.update(|window, cx| window.focused(cx)),
+        Some(editor_focus),
+        "repeated click inside the editor must keep focus on EditorState"
+    );
+}
+
+#[gpui::test]
+fn interactive_edit_commands_and_ctrl_shift_z_redo_dispatch_to_editor(cx: &mut TestAppContext) {
+    use react_native_gpui::extensions::InteractiveComponent as _;
+    use react_native_gpui::extensions::input::EditCommand;
+
+    let (_harness, surface, controller, _top_key_downs, vcx) = mount_interactive(
+        cx,
+        InitialProps {
+            initial_content: "hello world".to_string(),
+            initial_content_revision: 1,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        surface.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // Edit-menu accelerators and printable characters must not be claimed, so
+    // `app_menu.rs` routes Edit shortcuts to `on_edit_command` and GPUI routes
+    // typed text to `ElementInputHandler`.
+    let unclaimed_keys: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "cmd-z",
+            "cmd-shift-z",
+            "cmd-x",
+            "cmd-c",
+            "cmd-v",
+            "cmd-shift-v",
+            "cmd-a",
+            "a",
+            "j",
+        ]
+    } else {
+        &[
+            "ctrl-z",
+            "ctrl-shift-z",
+            "ctrl-y",
+            "ctrl-x",
+            "ctrl-c",
+            "ctrl-v",
+            "ctrl-shift-v",
+            "ctrl-a",
+            "a",
+            "j",
+        ]
+    };
+    for &key in unclaimed_keys {
+        let stroke = Keystroke::parse(key).unwrap();
+        assert!(
+            !vcx.read(|cx| controller.claims_keystroke(&stroke, cx)),
+            "{key} must remain unclaimed so app_menu / IME handle it"
+        );
+    }
+
+    // Exercise all 6 EditCommand variants via `InteractiveComponent::on_edit_command`.
+    vcx.update(|window, cx| {
+        assert!(controller.on_edit_command(EditCommand::SelectAll, window, cx));
+        assert_eq!(
+            surface.read(cx).editor_state().read(cx).selected_value().as_ref(),
+            "hello world"
+        );
+
+        assert!(controller.on_edit_command(EditCommand::Copy, window, cx));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()),
+            Some("hello world".to_string())
+        );
+
+        assert!(controller.on_edit_command(EditCommand::Cut, window, cx));
+        assert_eq!(surface.read(cx).editor_state().read(cx).value().as_ref(), "");
+
+        assert!(controller.on_edit_command(EditCommand::Paste, window, cx));
+        assert_eq!(
+            surface.read(cx).editor_state().read(cx).value().as_ref(),
+            "hello world"
+        );
+
+        assert!(controller.on_edit_command(EditCommand::Undo, window, cx));
+        assert_eq!(surface.read(cx).editor_state().read(cx).value().as_ref(), "");
+
+        assert!(controller.on_edit_command(EditCommand::Redo, window, cx));
+        assert_eq!(
+            surface.read(cx).editor_state().read(cx).value().as_ref(),
+            "hello world"
+        );
+    });
+
+    // Non-macOS `ctrl-shift-z` keybinding must also redo via `"Input"` bindings.
+    #[cfg(not(target_os = "macos"))]
+    vcx.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("ctrl-z").unwrap(), cx);
+        assert_eq!(surface.read(cx).editor_state().read(cx).value().as_ref(), "");
+        window.dispatch_keystroke(Keystroke::parse("ctrl-shift-z").unwrap(), cx);
+        assert_eq!(
+            surface.read(cx).editor_state().read(cx).value().as_ref(),
+            "hello world"
+        );
+    });
+
+    // Hidden tabs (`presented = false`) must decline Edit commands.
+    vcx.update(|window, cx| {
+        surface.update(cx, |surface, cx| surface.set_presented(false, window, cx));
+        assert!(!controller.on_edit_command(EditCommand::Copy, window, cx));
+    });
+}
+
+#[gpui::test]
+fn interactive_app_shortcuts_stay_unclaimed_and_bubble_to_top_key_down(cx: &mut TestAppContext) {
+    use react_native_gpui::extensions::InteractiveComponent as _;
+
+    let is_mac = cfg!(target_os = "macos");
+    let app_shortcut_cases: &[(&str, &str)] = if is_mac {
+        &[("cmd-s", "s"), ("cmd-f", "f"), ("cmd-k", "k")]
+    } else {
+        &[("ctrl-s", "s"), ("ctrl-f", "f"), ("ctrl-k", "k")]
+    };
+    let indent_cases: &[&str] = if is_mac {
+        &["cmd-[", "cmd-]"]
+    } else {
+        &["ctrl-[", "ctrl-]"]
+    };
+
+    let (_harness, surface, controller, top_key_downs, vcx) = mount_interactive(
+        cx,
+        InitialProps {
+            presented: true,
+            initial_content: "hello".to_string(),
+            initial_content_revision: 1,
+            app_shortcuts: vec![
+                AppShortcut {
+                    code: "KeyS".to_string(),
+                    ctrl: !is_mac,
+                    meta: is_mac,
+                    ..Default::default()
+                },
+                AppShortcut {
+                    code: "KeyF".to_string(),
+                    ctrl: !is_mac,
+                    meta: is_mac,
+                    ..Default::default()
+                },
+                AppShortcut {
+                    code: "KeyK".to_string(),
+                    ctrl: !is_mac,
+                    meta: is_mac,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        surface.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    for &(spec, expected_key) in app_shortcut_cases {
+        let stroke = Keystroke::parse(spec).unwrap();
+        assert!(
+            !vcx.read(|cx| controller.claims_keystroke(&stroke, cx)),
+            "appShortcut {spec} must not be claimed"
+        );
+        top_key_downs.borrow_mut().clear();
+        vcx.update(|window, cx| {
+            window.dispatch_keystroke(stroke, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            *top_key_downs.borrow(),
+            vec![expected_key.to_string()],
+            "appShortcut {spec} must bubble to RNNode topKeyDown -> KeyboardRoot"
+        );
+    }
+
+    vcx.read(|cx| {
+        assert_eq!(
+            surface.read(cx).editor_state().read(cx).value().as_ref(),
+            "hello",
+            "appShortcuts must not mutate editor buffer"
+        );
+    });
+
+    // Non-appShortcut `cmd/ctrl-[` (`Outdent`) and `cmd/ctrl-]` (`Indent`) are
+    // claimed so `rn-gpui`'s navigation interceptor yields to `EditorState`'s
+    // `"Input"` bindings.
+    for &spec in indent_cases {
+        let stroke = Keystroke::parse(spec).unwrap();
+        assert!(
+            vcx.read(|cx| controller.claims_keystroke(&stroke, cx)),
+            "non-appShortcut {spec} must be claimed over desktop navigation back/forward"
+        );
+    }
+
+    // Hidden editor (`presented = false`) claims nothing.
+    let outdent_stroke = Keystroke::parse(indent_cases[0]).unwrap();
+    vcx.update(|window, cx| {
+        surface.update(cx, |surface, cx| surface.set_presented(false, window, cx));
+    });
+    assert!(!vcx.read(|cx| controller.claims_keystroke(&outdent_stroke, cx)));
+}

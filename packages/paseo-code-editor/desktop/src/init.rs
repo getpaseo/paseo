@@ -222,6 +222,8 @@ fn bind_input_keys(cx: &mut App) {
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-z", Undo, ctx),
         #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-z", Redo, ctx),
+        #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-y", Redo, ctx),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-.", ToggleCodeActions, ctx),
