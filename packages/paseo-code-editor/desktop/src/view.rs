@@ -12,7 +12,7 @@ use react_native_gpui::extensions::InteractiveComponent;
 use react_native_gpui::extensions::input::EditCommand;
 
 use crate::editor::{CodeEditorSurface, Emit, InitialProps, Output, SearchStep};
-use crate::shortcuts::{AppShortcut, is_app_shortcut};
+use crate::shortcuts::AppShortcut;
 use crate::{
     OnEditorChange, OnEditorCursor, OnEditorFocusChange, OnEditorSearchResult, OnEditorVimMode,
     PaseoCodeEditorViewChanged, PaseoCodeEditorViewContext, PaseoCodeEditorViewProps,
@@ -71,7 +71,7 @@ impl InteractiveComponent for CodeEditorController {
         if !surface.is_presented() {
             return false;
         }
-        if is_app_shortcut(keystroke, &surface.app_shortcuts().borrow()) {
+        if surface.is_app_shortcut(keystroke) {
             return false;
         }
         // Only claim `"Input"` bindings that `rn-gpui`'s navigation interceptor

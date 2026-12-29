@@ -1243,11 +1243,15 @@ fn interactive_app_shortcuts_stay_unclaimed_and_bubble_to_top_key_down(cx: &mut 
 
     let is_mac = cfg!(target_os = "macos");
     let app_shortcut_cases: &[(&str, &str)] = if is_mac {
-        &[("cmd-s", "s"), ("cmd-f", "f"), ("cmd-k", "k"), ("cmd-]", "]")]
+        &[("cmd-s", "s"), ("cmd-f", "f"), ("cmd-k", "k")]
     } else {
-        &[("ctrl-s", "s"), ("ctrl-f", "f"), ("ctrl-k", "k"), ("ctrl-]", "]")]
+        &[("ctrl-s", "s"), ("ctrl-f", "f"), ("ctrl-k", "k")]
     };
-    let outdent_spec: &str = if is_mac { "cmd-[" } else { "ctrl-[" };
+    let indent_cases: &[&str] = if is_mac {
+        &["cmd-[", "cmd-]"]
+    } else {
+        &["ctrl-[", "ctrl-]"]
+    };
 
     let (_harness, surface, controller, top_key_downs, vcx) = mount_interactive(
         cx,
@@ -1270,12 +1274,6 @@ fn interactive_app_shortcuts_stay_unclaimed_and_bubble_to_top_key_down(cx: &mut 
                 },
                 AppShortcut {
                     code: "KeyK".to_string(),
-                    ctrl: !is_mac,
-                    meta: is_mac,
-                    ..Default::default()
-                },
-                AppShortcut {
-                    code: "BracketRight".to_string(),
                     ctrl: !is_mac,
                     meta: is_mac,
                     ..Default::default()
@@ -1316,15 +1314,19 @@ fn interactive_app_shortcuts_stay_unclaimed_and_bubble_to_top_key_down(cx: &mut 
         );
     });
 
-    // Non-appShortcut `cmd/ctrl-[` (`Outdent`) is claimed so `rn-gpui`'s
-    // navigation interceptor yields to `EditorState`'s `"Input"` binding.
-    let outdent_stroke = Keystroke::parse(outdent_spec).unwrap();
-    assert!(
-        vcx.read(|cx| controller.claims_keystroke(&outdent_stroke, cx)),
-        "non-appShortcut {outdent_spec} must be claimed over desktop navigation back/forward"
-    );
+    // Non-appShortcut `cmd/ctrl-[` (`Outdent`) and `cmd/ctrl-]` (`Indent`) are
+    // claimed so `rn-gpui`'s navigation interceptor yields to `EditorState`'s
+    // `"Input"` bindings.
+    for &spec in indent_cases {
+        let stroke = Keystroke::parse(spec).unwrap();
+        assert!(
+            vcx.read(|cx| controller.claims_keystroke(&stroke, cx)),
+            "non-appShortcut {spec} must be claimed over desktop navigation back/forward"
+        );
+    }
 
     // Hidden editor (`presented = false`) claims nothing.
+    let outdent_stroke = Keystroke::parse(indent_cases[0]).unwrap();
     vcx.update(|window, cx| {
         surface.update(cx, |surface, cx| surface.set_presented(false, window, cx));
     });

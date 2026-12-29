@@ -292,8 +292,8 @@ impl CodeEditorSurface {
         self.presented
     }
 
-    pub fn app_shortcuts(&self) -> &Rc<RefCell<Vec<AppShortcut>>> {
-        &self.app_shortcuts
+    pub fn is_app_shortcut(&self, keystroke: &gpui::Keystroke) -> bool {
+        is_app_shortcut(keystroke, &self.app_shortcuts.borrow())
     }
 
     #[cfg(test)]
