@@ -1637,6 +1637,81 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     ]);
   });
 
+  const multiTurnReplay = [
+    ...codexContinuation,
+    { ...prompt("d"), provider: "codex" },
+    { provider: "codex", item: { type: "assistant_message", text: "D", messageId: "answer-d" } },
+  ] satisfies TimelineEntry[];
+  const answerD = { messageId: "answer-d", status: "completed" } as const;
+
+  it("accepts a bundled prefix before multiple new Codex turns", async () => {
+    const bundled = (id: string): TimelineEntry => ({
+      provider: "codex",
+      providerMessageId: "batch",
+      item: { type: "user_message", text: "ping", messageId: id, clientMessageId: id },
+    });
+    const prefix = [bundled("u1"), bundled("u2"), reply("ok")];
+    const { timeline } = await owned([...prefix, prompt("b"), codexReply]);
+    expect(
+      await timeline.reconcileProviderHistory(scope, [...prefix, ...multiTurnReplay]),
+    ).toMatchObject({ kind: "appended" });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "ping",
+      "ping",
+      "ok",
+      "b",
+      "B",
+      "c",
+      "C",
+      "d",
+      "D",
+    ]);
+  });
+
+  it("restores a missing answer before multiple verified Codex turns exactly once", async () => {
+    const { timeline } = await owned([prompt("b"), notice]);
+    const replay = multiTurnReplay;
+    const replies = [answerB, answerC, answerD];
+    const reused: TimelineEntry[] = [
+      ...codexContinuation,
+      { ...prompt("b"), provider: "codex" },
+      replay[5],
+    ];
+    expect(await timeline.reconcileProviderHistory(scope, reused, { replies })).toMatchObject({
+      kind: "diverged",
+    });
+    expect(
+      await timeline.reconcileProviderHistory(scope, replay.slice(0, -1), {
+        replies: [answerB],
+      }),
+    ).toMatchObject({ kind: "diverged" });
+    for (const evidence of [
+      [answerC, answerD],
+      [answerB, answerD],
+      [...replies, answerC],
+      [answerB, { ...answerC, status: "non_final" as const }, answerD],
+    ]) {
+      expect(
+        await timeline.reconcileProviderHistory(scope, replay, { replies: evidence }),
+      ).toMatchObject({ kind: "diverged" });
+    }
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b", "notification"]);
+    const reload = () => timeline.reconcileProviderHistory(scope, replay, { replies });
+    expect(await Promise.all([reload(), reload()])).toMatchObject([
+      { kind: "appended" },
+      { kind: "unchanged" },
+    ]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "b",
+      "notification",
+      "B",
+      "c",
+      "C",
+      "d",
+      "D",
+    ]);
+  });
+
   it("keeps a pending next prompt retryable only while the previous reply is missing", async () => {
     const { timeline } = await owned([prompt("b")]);
     const pending = codexContinuation.slice(0, 3);

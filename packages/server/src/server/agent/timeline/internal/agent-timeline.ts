@@ -1073,22 +1073,21 @@ type ReplyPlan = Extract<ProviderHistoryPlan, { kind: "check_reply" }>;
 
 // Only unique provider message IDs can tie a replay outcome to a candidate.
 // Check the in-memory replay, never scan the owned transcript.
-function replyStatus(
-  item: AgentTimelineItem,
-  entries: readonly TimelineEntry[],
-  replies?: readonly HistoryReply[],
-): HistoryReply["status"] | undefined {
-  if (item.type !== "assistant_message" || !item.messageId?.trim()) return undefined;
-  const matches = replies?.filter((reply) => reply.messageId === item.messageId);
-  if (matches?.length !== 1) return undefined;
-  let seen = false;
-  for (const entry of entries) {
-    if (entry.item.type !== "assistant_message" || entry.item.messageId !== item.messageId)
-      continue;
-    if (seen) return undefined;
-    seen = true;
+function replyStatuses(entries: readonly TimelineEntry[], replies: readonly HistoryReply[] = []) {
+  const statuses = new Map<string, HistoryReply["status"] | undefined>();
+  for (const { messageId, status } of replies) {
+    statuses.set(messageId, statuses.has(messageId) ? undefined : status);
   }
-  return matches[0].status;
+  const seen = new Set<string>();
+  for (const { item } of entries) {
+    if (item.type !== "assistant_message" || !item.messageId) continue;
+    if (seen.has(item.messageId)) statuses.delete(item.messageId);
+    seen.add(item.messageId);
+  }
+  return (item: AgentTimelineItem) =>
+    item.type === "assistant_message" && item.messageId?.trim()
+      ? statuses.get(item.messageId)
+      : undefined;
 }
 
 function replyAction(
@@ -1096,15 +1095,22 @@ function replyAction(
   entries: readonly TimelineEntry[],
   replies?: readonly HistoryReply[],
 ): "recover" | "skip" | "retry" {
-  const status = replyStatus(plan.reply.item, entries, replies);
+  const lookup = replyStatuses(entries, replies);
+  const status = lookup(plan.reply.item);
   if (!plan.continuation && status === "completed_commentary") return "skip";
-  const newer = plan.continuation?.[1];
-  if (newer) {
-    const nextStatus = replyStatus(newer.item, entries, replies);
-    if (!nextStatus) return "retry";
-    if (nextStatus !== "completed" || status === "non_final" || status === "completed_commentary")
-      return "skip";
+  const continuation = plan.continuation ?? [];
+  let skipReply = false;
+  for (let index = 1; index < continuation.length; index += 2) {
+    const nextStatus = lookup(continuation[index].item);
+    if (!nextStatus || nextStatus === "non_final") return "retry";
+    if (nextStatus !== "completed") skipReply = true;
   }
+  if (continuation.length > 2 && !status) return "retry";
+  if (
+    skipReply ||
+    (continuation.length > 1 && (status === "non_final" || status === "completed_commentary"))
+  )
+    return "skip";
   // A prompt alone cannot establish that an earlier commentary was the final answer.
   if (status === "unsuccessful") return "skip";
   return status === "completed" ? "recover" : "retry";

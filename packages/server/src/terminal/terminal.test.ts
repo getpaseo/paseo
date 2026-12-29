@@ -913,7 +913,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
           APPIMAGE_LIBRARY_PATH: `${appDir}/usr/lib`,
         },
         paseoCliBinDir: null,
-        paseoHookCliPath: null,
       });
 
       expect("APPIMAGE" in env).toBe(false);
@@ -940,7 +939,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       env: {},
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(defaultEnv.COLORFGBG).toBe("15;0");
 
@@ -950,7 +948,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
       defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(lightEnv.COLORFGBG).toBe("0;15");
 
@@ -960,7 +957,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "0;15" },
       defaultColors: { foreground: "#fafafa", background: "#181b1a" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(darkEnv.COLORFGBG).toBe("15;0");
 
@@ -970,7 +966,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin" },
       defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(explicitEnv.COLORFGBG).toBe("7;0");
   });
@@ -1395,6 +1390,110 @@ describe.runIf(isPlatform("win32"))(".cmd shim argv round-trip on Windows", () =
   it("normalizes newlines to spaces rather than splitting the command", async () => {
     expect(await roundTrip("first\nsecond")).toEqual(["first second"]);
   });
+});
+
+describe("OSC 7501 program status", () => {
+  function findLine(session: TerminalSession, marker: string): string | undefined {
+    return session.captureLines().lines.find((line) => line.includes(marker));
+  }
+
+  it("answers OSC 7501;? over the real PTY and emits activity transitions", async () => {
+    const dir = createManagedTempDir("paseo-osc-7501-pty-");
+    const helper = join(dir, "osc-7501-probe.js");
+    writeFileSync(
+      helper,
+      `process.stdin.setRawMode(true);
+process.stdin.resume();
+let started = false;
+let done = false;
+let buf = "";
+const timer = setTimeout(() => {
+  process.stdout.write("OSC7501_TIMEOUT:" + JSON.stringify(buf) + "\\n");
+  process.exit(2);
+}, 10000);
+process.stdin.on("data", (chunk) => {
+  const text = chunk.toString("binary");
+  if (!started) {
+    if (!text.includes("G")) return;
+    started = true;
+    process.stdout.write("\\x1b]7501;?\\x1b\\\\");
+    return;
+  }
+  if (done) {
+    if (text.includes("Q")) {
+      clearTimeout(timer);
+      process.exit(0);
+    }
+    return;
+  }
+  buf += text;
+  const expected = "\\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\\x1b\\\\";
+  if (!buf.includes(expected)) return;
+  done = true;
+  process.stdout.write(
+    "OSC7501_QUERY_OK\\n" +
+      "\\x1b]7501;state=working:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=blocked:kind=permission:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=done:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=idle:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=clear\\x1b\\\\"
+  );
+});
+process.stdout.write("OSC7501_READY\\n");
+`,
+    );
+
+    const session = trackSession(
+      await createTerminal({
+        workspaceId: "ws-test",
+        cwd: dir,
+        command: process.execPath,
+        args: [helper],
+      }),
+    );
+
+    const transitions: Array<{ state: string | null; attentionReason: string | null }> = [];
+    session.onActivityChange(({ activity }) => {
+      transitions.push({
+        state: activity?.state ?? null,
+        attentionReason: activity?.attentionReason ?? null,
+      });
+    });
+
+    await expect
+      .poll(() => findLine(session, "OSC7501_READY") !== undefined, {
+        timeout: 10_000,
+        interval: 20,
+      })
+      .toBe(true);
+
+    session.send({ type: "input", data: "G" });
+
+    await expect
+      .poll(
+        () => {
+          const timeoutLine = findLine(session, "OSC7501_TIMEOUT");
+          if (timeoutLine) {
+            throw new Error(`Child did not receive OSC 7501;? reply: ${timeoutLine}`);
+          }
+          return findLine(session, "OSC7501_QUERY_OK") !== undefined;
+        },
+        { timeout: 15_000, interval: 20 },
+      )
+      .toBe(true);
+
+    await expect
+      .poll(() => transitions.length, { timeout: 10_000, interval: 20 })
+      .toBeGreaterThanOrEqual(4);
+    session.send({ type: "input", data: "Q" });
+
+    expect(transitions.slice(0, 4)).toEqual([
+      { state: "working", attentionReason: null },
+      { state: "idle", attentionReason: "needs_input" },
+      { state: "idle", attentionReason: "finished" },
+      { state: null, attentionReason: null },
+    ]);
+  }, 30_000);
 });
 
 it.runIf(isPlatform("linux", "darwin"))(

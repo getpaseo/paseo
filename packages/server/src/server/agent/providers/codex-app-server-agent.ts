@@ -39,6 +39,7 @@ import {
   type AgentRuntimeInfo,
   type AgentClientInstallation,
   type AgentSession,
+  type AgentHistoryOptions,
   type AgentSessionConfig,
   type SteerActiveTurnOptions,
   type SteerResult,
@@ -614,7 +615,7 @@ interface PersistedTimelineEntry {
   item: AgentTimelineItem;
   timestamp?: string;
   providerTurnId?: string;
-  historyOutcome?: TurnTerminalEvent | Exclude<HistoryReply["status"], "completed">;
+  historyOutcome?: TurnTerminalEvent | HistoryReply["status"];
 }
 
 interface CodexThreadHistory {
@@ -2448,6 +2449,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   cwd: string | null;
   readLatestTurn?: boolean;
   verifyReply?: boolean;
+  options?: AgentHistoryOptions;
 }): Promise<CodexThreadHistoryProjection> {
   const timeline: PersistedTimelineEntry[] = [];
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
@@ -2459,7 +2461,7 @@ async function loadCodexThreadHistoryTimeline(params: {
     });
     status = history.status;
     await projectCodexThreadHistory(
-      { cwd: params.cwd, rows: history.rows },
+      { cwd: params.cwd, rows: history.rows, options: params.options },
       {
         timeline,
         subAgentsByThreadId,
@@ -2490,7 +2492,7 @@ function replyTurnId(
   if (
     item &&
     normalizeCodexThreadItemType(item.type) === "agentMessage" &&
-    (item.phase == null || item.phase === "final_answer") &&
+    (item.phase == null || item.phase === "final_answer" || item.phase === "commentary") &&
     timelineItem.type === "assistant_message" &&
     previous?.item.type === "user_message" &&
     row.turnId?.trim() &&
@@ -2524,84 +2526,119 @@ function historyReply(entry: PersistedTimelineEntry): HistoryReply | undefined {
   };
 }
 
-function createReplyVerifier(timeline: PersistedTimelineEntry[]) {
-  let previous: { index: number; row: number; id: string } | undefined;
+function createReplyVerifier(timeline: PersistedTimelineEntry[], options?: AgentHistoryOptions) {
+  const candidates: { index: number; row: number; id: string; commentary: boolean }[] = [];
   return (row: CodexHistoryRow, item: AgentTimelineItem, rowIndex: number) => {
-    // A prompt alone may be all that survives an interrupted next turn.
-    // Never move past the previous answer until both outcomes are known.
+    if (item.type !== "assistant_message" && item.type !== "user_message") return undefined;
+    const previous = candidates.at(-1);
+    const prompt = item.type === "user_message";
+    const commentary = !prompt && toObjectRecord(row.item)?.phase === "commentary";
+    const id = prompt ? row.turnId : replyTurnId(row, item, timeline.at(-1));
+    if (!id || (prompt && !row.verifyLatestTurn)) return undefined;
+    // Both the raw rows and the projected transcript must be consecutive.
+    const distance = prompt ? 1 : 2;
     if (
-      item.type === "user_message" &&
-      row.verifyLatestTurn &&
-      row.turnId &&
       previous &&
-      previous.index === timeline.length - 1 &&
-      previous.row === rowIndex - 1 &&
-      previous.id !== row.turnId
-    ) {
-      const prior = previous;
-      return row.verifyLatestTurn(prior.id).then((verified) => {
-        if (verified?.latest && verified.latest !== "running" && verified.previous) {
-          timeline[prior.index].historyOutcome = historyOutcome(prior.id, verified.previous);
-        }
-        return undefined;
-      });
-    }
-    const id = replyTurnId(row, item, timeline.at(-1));
-    if (!id) {
-      const raw = toObjectRecord(row.item);
-      if (item.type === "assistant_message" && raw?.phase === "commentary") {
-        if (row.verifyLatestTurn) {
-          return row.verifyLatestTurn().then((verified) => {
-            if (verified?.latest === "failed" || verified?.latest === "canceled")
-              return { historyOutcome: "unsuccessful" as const };
-            if (verified?.latest === "completed")
-              return { historyOutcome: "completed_commentary" as const };
-            return undefined;
-          });
-        }
-        return { historyOutcome: "non_final" as const };
-      }
-      return undefined;
-    }
+      (previous.index !== timeline.length - distance ||
+        previous.row !== rowIndex - distance ||
+        previous.id === id)
+    )
+      candidates.length = 0;
     if (!row.verifyLatestTurn) {
-      // Only the status probe can certify this candidate, regardless of item timestamps.
-      previous = { index: timeline.length, row: rowIndex, id };
+      candidates.push({ index: timeline.length, row: rowIndex, id, commentary });
       return undefined;
     }
+    if (prompt && !candidates.length) return undefined;
 
-    // Verify the two adjacent answers together, even across an item page boundary.
-    const prior =
-      previous &&
-      previous.index === timeline.length - 2 &&
-      previous.row === rowIndex - 2 &&
-      previous.id !== id
-        ? previous
-        : undefined;
-    return row.verifyLatestTurn(prior?.id).then((verified) => {
-      if (prior && verified?.latest === "completed" && verified.previous)
-        timeline[prior.index].historyOutcome = historyOutcome(prior.id, verified.previous);
-      // Standalone failures carry evidence without adding new replay terminal events.
-      if (!prior && (verified?.latest === "failed" || verified?.latest === "canceled")) {
-        return { historyOutcome: "unsuccessful" as const };
-      }
-      return {
-        historyOutcome: historyOutcome(id, verified?.latest),
-      };
-    });
+    const prior = candidates.toReversed();
+    const requiredPrevious = async () => {
+      // Archived history is staged before the caller can supply a paging hint.
+      if (!options) return prior.length;
+      const promptId = await options.getPendingPromptId();
+      if (!promptId) return 0;
+      return (
+        prior.findIndex(({ index }) => {
+          const promptItem = timeline[index - 1].item;
+          return promptItem.type === "user_message" && promptItem.messageId === promptId;
+        }) + 1
+      );
+    };
+    return row
+      .verifyLatestTurn(
+        prior.map((entry) => entry.id),
+        requiredPrevious,
+      )
+      .then((verified) => {
+        // A prompt alone may be all that survives an interrupted turn. Its
+        // predecessors are evidence only once that last turn has settled.
+        if (!verified?.latest || verified.latest === "running") return undefined;
+        for (const [index, status] of verified.previous.entries()) {
+          const candidate = prior[index];
+          const entry = timeline[candidate.index];
+          if (candidate.commentary) {
+            entry.historyOutcome = status === "completed" ? "completed_commentary" : "unsuccessful";
+          } else if (prompt || (!commentary && verified.latest === "completed")) {
+            entry.historyOutcome = historyOutcome(candidate.id, status);
+          } else {
+            // Preserve the replay terminal events of a failed or commentary-only tail.
+            entry.historyOutcome = status === "completed" ? "completed" : "unsuccessful";
+          }
+        }
+        if (prompt) return undefined;
+        if (commentary) {
+          return {
+            historyOutcome:
+              verified.latest === "completed"
+                ? ("completed_commentary" as const)
+                : ("unsuccessful" as const),
+          };
+        }
+        if (!prior.length && verified.latest !== "completed") {
+          return { historyOutcome: "unsuccessful" as const };
+        }
+        return { historyOutcome: historyOutcome(id, verified.latest) };
+      });
   };
 }
 
+// An empty, settled reasoning placeholder contributes no output between a
+// prompt and its answer. Other unprojected rows must still break adjacency.
+function isEmptyReasoningAfterPrompt(row: CodexHistoryRow, previous?: PersistedTimelineEntry) {
+  if (
+    row.inFlight ||
+    !row.turnId ||
+    previous?.item.type !== "user_message" ||
+    previous.providerTurnId !== row.turnId
+  )
+    return false;
+  const item = toObjectRecord(row.item);
+  return (
+    item !== undefined &&
+    normalizeCodexThreadItemType(item.type) === "reasoning" &&
+    Array.isArray(item.summary) &&
+    item.summary.length === 0 &&
+    Array.isArray(item.content) &&
+    item.content.length === 0 &&
+    Object.keys(item).every((key) => ["type", "id", "summary", "content"].includes(key))
+  );
+}
+
 async function projectCodexThreadHistory(
-  params: { rows: Iterable<CodexHistoryRow> | AsyncIterable<CodexHistoryRow>; cwd: string | null },
+  params: {
+    rows: Iterable<CodexHistoryRow> | AsyncIterable<CodexHistoryRow>;
+    cwd: string | null;
+    options?: AgentHistoryOptions;
+  },
   projection: {
     timeline: PersistedTimelineEntry[];
     subAgentsByThreadId: Map<string, HistoricalCodexSubAgent>;
   },
 ): Promise<void> {
   const { timeline, subAgentsByThreadId } = projection;
-  const verifyReply = createReplyVerifier(timeline);
+  const verifyReply = createReplyVerifier(timeline, params.options);
   let rowIndex = 0;
   for await (const row of params.rows) {
+    if (isEmptyReasoningAfterPrompt(row, timeline.at(-1))) continue;
     rowIndex++;
     const { item } = row;
     if (updateHistoricalCollabAgentCalls(timeline, subAgentsByThreadId, item)) {
@@ -2636,10 +2673,7 @@ async function projectCodexThreadHistory(
         historicalSubAgentActivity && timelineItem.type === "tool_call"
           ? settleHistoricalSubAgentActivity(timelineItem, historicalSubAgentActivity.kind)
           : timelineItem;
-      const verification =
-        timelineItem.type === "assistant_message" || timelineItem.type === "user_message"
-          ? verifyReply(row, timelineItem, rowIndex)
-          : undefined;
+      const verification = verifyReply(row, timelineItem, rowIndex);
       timeline.push({
         // Cap each item as it is projected so a large history is never held uncapped.
         item: limitAgentTimelineItemContent(settledTimelineItem),
@@ -4845,6 +4879,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async readThreadHistory(
     client: CodexAppServerClientLike | null,
     verifyReply = false,
+    options?: AgentHistoryOptions,
   ): Promise<CodexThreadHistory> {
     const threadId = this.savedCurrentThreadId();
     if (!client || !threadId) {
@@ -4871,6 +4906,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       threadId,
       cwd: this.config.cwd ?? null,
       verifyReply,
+      options,
     });
     checkWriter();
     // A fork or resume can finish while a child is loading. Publish all routes and turns together.
@@ -5719,10 +5755,19 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
   }
 
-  async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+  async *streamHistory(options?: AgentHistoryOptions): AsyncGenerator<AgentStreamEvent> {
     const staged = this.stagedHistory;
     this.stagedHistory = null;
-    const history = staged ?? (await this.readThreadHistory(this.client, true));
+    const history =
+      staged ??
+      (await this.readThreadHistory(
+        this.client,
+        true,
+        options ?? {
+          // An initial import has no owned gap to verify.
+          getPendingPromptId: async () => undefined,
+        },
+      ));
     for (const event of history.providerSubagentEvents) {
       yield event;
     }

@@ -79,17 +79,32 @@ export function planProviderHistory(input: {
     return { kind: "diverged", reason: "A prompt the provider did not receive is last" };
   }
   const continuation = input.provider.slice(next.start);
-  // A separate client may already have completed one more turn. Check the local
-  // tail before appending it, while the missing answer is still append-only.
+  // Once we append a later prompt, the preceding answer can no longer be restored.
+  // A pending final prompt keeps the gap retryable until the next reload.
   if (
-    next === provider.at(-1) &&
-    continuation[0].provider === "codex" &&
-    (continuation.length === 1 ||
-      (continuation.length === 2 &&
-        continuation[1].provider === "codex" &&
-        continuation[1].item.type === "assistant_message"))
+    continuation.every(
+      (entry, index) =>
+        entry.provider === "codex" &&
+        entry.item.type === (index % 2 === 0 ? "user_message" : "assistant_message"),
+    )
   ) {
-    const prior = planFinalReply(segmentRows.at(-1), provider, input.provider, next);
+    const prior = planFinalReply(
+      segmentRows.at(-1),
+      provider,
+      input.provider,
+      owned.prompts.length,
+    );
+    if (continuation.length > 2) {
+      const added = provider.slice(owned.prompts.length);
+      const ids = new Set(added.map((prompt) => prompt.id));
+      if (
+        added.some((prompt) => !prompt.id?.trim()) ||
+        ids.size !== Math.ceil(continuation.length / 2) ||
+        owned.prompts.some((prompt) => ids.has(prompt.id))
+      ) {
+        return { kind: "diverged", reason: "The provider history has ambiguous prompt IDs" };
+      }
+    }
     if (prior.kind === "check_reply" && !owned.prompts.some((prompt) => prompt.id === next.id)) {
       return { ...prior, continuation };
     }
@@ -102,10 +117,11 @@ function planFinalReply(
   row: PromptTimelineRow | undefined,
   prompts: readonly ProviderPrompt[],
   entries: readonly TimelineEntry[],
-  next?: ProviderPrompt,
+  index = prompts.length,
 ): ProviderHistoryPlan {
+  const next = prompts[index];
   const end = next?.start ?? entries.length;
-  const last = prompts.at(next ? -2 : -1);
+  const last = prompts[index - 1];
   const reply = entries[end - 1];
   if (
     row &&

@@ -352,14 +352,15 @@ function FileHeaderTarget({
     [activePath, path],
   );
   useEffect(() => () => setActive(false), [setActive]);
-  const pinnedStyle = useAnimatedStyle(
-    () => ({
-      transform: [
-        { translateY: pinnedHeaderTop({ top, bottom, headerHeight }, scrollTop.value) - top },
-      ],
-    }),
-    [bottom, headerHeight, top, scrollTop],
-  );
+  const pinnedStyle = useAnimatedStyle(() => {
+    const offset = scrollTop.value;
+    const isPinned = top <= offset && offset < bottom;
+    return {
+      // Keep the active pinned target above review threads (6) and incoming inline headers (5).
+      zIndex: isPinned ? 7 : 5,
+      transform: [{ translateY: pinnedHeaderTop({ top, bottom, headerHeight }, offset) - top }],
+    };
+  }, [bottom, headerHeight, top, scrollTop]);
   const style = useMemo<ViewStyle>(
     () => ({
       position: "absolute",

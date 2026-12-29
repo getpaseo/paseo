@@ -541,8 +541,8 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
         options,
       ),
     prepareHistoryForSend: inner.prepareHistoryForSend?.bind(inner),
-    async *streamHistory() {
-      for await (const event of inner.streamHistory()) {
+    async *streamHistory(options) {
+      for await (const event of inner.streamHistory(options)) {
         yield mapStreamEvent(provider, event);
       }
     },

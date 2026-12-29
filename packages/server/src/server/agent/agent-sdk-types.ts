@@ -574,6 +574,11 @@ export interface ProviderUsageEnvironment {
   launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
 }
 
+export interface AgentHistoryOptions {
+  /** A paging hint only. The timeline rechecks the prompt and its suffix before appending. */
+  getPendingPromptId(): Promise<string | undefined>;
+}
+
 export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
@@ -606,7 +611,7 @@ export interface AgentSession {
     /** Only the timeline owner can decide and acknowledge delivery. */
     options?: { timelineOwner: true },
   ): () => void;
-  streamHistory(): AsyncGenerator<AgentStreamEvent>;
+  streamHistory(options?: AgentHistoryOptions): AsyncGenerator<AgentStreamEvent>;
   /** A stable validity check per resumed writer. Fresh sessions need no replay. */
   prepareHistoryForSend?(): Promise<(() => boolean) | undefined>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
@@ -684,6 +689,8 @@ export interface AgentSession {
    * (e.g. /goal pause) reach the provider without canceling the running turn.
    */
   tryHandleOutOfBand?(prompt: AgentPromptInput): {
+    /** True when run waits for completion, including any provider-side work. */
+    settlesOnReturn?: boolean;
     run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
   } | null;
 }

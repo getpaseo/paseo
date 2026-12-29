@@ -8410,6 +8410,25 @@ test("buildWorkspaceDescriptorMap keeps a done workspace recent after its agents
     status: "done",
     statusEnteredAt: doneEnteredAt,
   });
+
+  const { session: restarted, store } = databaseAgentSession(["codex"]);
+  restarted.projectRegistry.list = async () => [project];
+  restarted.workspaceRegistry.listActive = async () => [workspace];
+  await store({
+    id: "agent-done",
+    provider: "codex",
+    cwd: workspace.cwd,
+    workspaceId: workspace.workspaceId,
+    createdAt: workspace.createdAt,
+    updatedAt: archivedAt,
+    archivedAt,
+    labels: {},
+  });
+  const restored = await restarted.buildWorkspaceDescriptorMap({ includeGitData: false });
+  expect(restored.get(workspace.workspaceId)).toMatchObject({
+    status: "done",
+    statusEnteredAt: archivedAt,
+  });
 });
 
 test("buildWorkspaceDescriptorMap stamps workspace archiving state", async () => {

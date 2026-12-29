@@ -363,7 +363,6 @@ describe("Settings reconnect view gates and draft retention", () => {
   it("keeps HostTerminalsPage and open TerminalProfileEditModal draft mounted across disconnect", async () => {
     const serverId = "srv-terminals-page";
     const initialConfig = makeDaemonConfig({
-      enableTerminalAgentHooks: true,
       terminalProfiles: [{ id: "prof-1", name: "Claude", command: "claude", args: ["--resume"] }],
     });
     const patchDaemonConfig = vi.fn<DaemonClient["patchDaemonConfig"]>(
@@ -386,9 +385,8 @@ describe("Settings reconnect view gates and draft retention", () => {
       element: <HostTerminalsPage serverId={serverId} />,
     });
 
-    await expect.poll(() => queryTestId("host-page-terminal-agent-hooks-switch")).not.toBeNull();
-    const hooksSwitch = () => byTestId("host-page-terminal-agent-hooks-switch");
-    expect(isDisabled(hooksSwitch())).toBe(false);
+    await expect.poll(() => queryTestId("terminal-profile-edit-prof-1")).not.toBeNull();
+    expect(isDisabled(byTestId("terminal-profile-edit-prof-1"))).toBe(false);
 
     await act(async () => {
       byTestId("terminal-profile-edit-prof-1").click();
@@ -404,11 +402,7 @@ describe("Settings reconnect view gates and draft retention", () => {
 
     await expect.poll(() => queryTestId("host-connection-error")).not.toBeNull();
     expect(queryTestId("host-offline-banner")).toBeNull();
-    expect(isDisabled(hooksSwitch())).toBe(true);
     expect(isDisabled(byTestId("terminal-profile-edit-prof-1"))).toBe(true);
-    expect(byTestId("host-page-terminal-agent-hooks-card").textContent).toContain(
-      i18n.t("settings.host.terminalAgents.hooks.description"),
-    );
     expect(byTestId("terminal-profile-offline-alert").getAttribute("role")).toBe("alert");
     expect(isDisabled(byTestId("terminal-profile-save-button"))).toBe(true);
     expect(inputValue(byTestId("terminal-profile-name-input"))).toBe("Claude Draft");
@@ -416,7 +410,6 @@ describe("Settings reconnect view gates and draft retention", () => {
     await act(async () => {
       connection.reconnect();
     });
-    await expect.poll(() => isDisabled(hooksSwitch())).toBe(false);
     await expect.poll(() => isDisabled(byTestId("terminal-profile-save-button"))).toBe(false);
     await act(async () => {
       byTestId("terminal-profile-save-button").click();

@@ -22,7 +22,6 @@ import {
   agentTakeoverHooks,
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
-  waitForQueuedRunStart,
 } from "./agent/agent-prompt.js";
 import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
@@ -1271,10 +1270,9 @@ export class VoiceAssistantWebSocketServer {
               replaceRunning: batch.replaceRunning,
               sessionMode: batch.sessionMode,
               runOptions: { clientMessageId: batch.messageIds[0] },
+              rearchiveOnLoadFailure: batch.rearchiveOnLoadFailure,
             });
-        if (dispatch.disposition === "turn_started")
-          await waitForQueuedRunStart(agentManager, batch.recipientId, dispatch.started);
-        return dispatch.disposition;
+        return dispatch;
       },
       awaitStart: (agentId, started) =>
         waitForAgentRunStartWithTimeout(agentManager, agentId, started),

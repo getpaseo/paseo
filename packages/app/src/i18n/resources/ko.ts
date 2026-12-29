@@ -1041,6 +1041,7 @@ export const ko: TranslationResources = {
       actions: {
         moreOptions: "옵션 더 보기",
         moreActions: "작업 더 보기",
+        gitActions: "Git 작업",
         commit: {
           label: "커밋",
           pending: "커밋하는 중...",
@@ -1227,9 +1228,19 @@ export const ko: TranslationResources = {
           pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
+      branch: {
+        notPublished: "게시되지 않음",
+        upstreamGone: "업스트림 없음",
+        detached: "분리됨",
+        signInFailed: "로그인 실패",
+        fetchFailed: "가져오기 실패",
+        fetchedAgo: "가져옴: {{time}}",
+        lastFetched: "마지막으로 가져옴: {{time}}",
+      },
       diff: {
         baseBranch: {
           title: "기준 브랜치",
+          comparedTo: "vs {{baseRef}}",
         },
         openChangesTab: "변경사항 탭 열기",
         openDiffTab: "Diff 탭 열기",
@@ -1245,7 +1256,6 @@ export const ko: TranslationResources = {
         split: "나란히 보기 diff",
         switchToUnified: "통합 diff로 전환",
         switchToSplit: "나란히 보기 diff로 전환",
-        options: "Diff 옵션",
         inlineDiff: "인라인 Diff",
         hideWhitespace: "공백 숨기기",
         showWhitespace: "공백 표시",
@@ -1267,7 +1277,8 @@ export const ko: TranslationResources = {
         all: "모든 변경 사항",
         uncommitted: "커밋되지 않음",
         committed: "커밋됨",
-        branchUnknown: "알 수 없음",
+        conflicts_one: "충돌 {{count}}개",
+        conflicts_other: "충돌 {{count}}개",
         base: "기준",
         newFile: "신규",
         deletedFile: "삭제됨",
@@ -1358,6 +1369,11 @@ export const ko: TranslationResources = {
           noActivity: "아직 활동이 없습니다",
         },
         approvals: "{{required}} 중 {{given}} 승인",
+        readyToMerge: "병합 가능",
+        mergeConflicts: {
+          title: "병합 충돌",
+          hint: "{{baseRef}}에서 업데이트하고 해결하세요",
+        },
         accessibility: {
           pullRequest: "풀 리퀘스트 #{{number}}",
           pullRequest_mr: "병합 요청 !{{number}}",
@@ -2007,8 +2023,9 @@ export const ko: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "브랜치를 불러오지 못했습니다. 선택기를 다시 열어 재시도하세요.",
-    triggerTooltip: "워크스페이스 브랜치 전환",
     currentBranch: "현재 브랜치: {{branchName}}. 브랜치를 전환하려면 누르세요.",
+    detachedHead: "{{commit}}에서 분리됨. 눌러서 브랜치를 전환하세요.",
+    unknown: "알 수 없는 브랜치",
     placeholder: "브랜치 전환...",
     searchPlaceholder: "브랜치 필터...",
     empty: "브랜치를 찾을 수 없습니다.",
@@ -4059,7 +4076,6 @@ export const ko: TranslationResources = {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "워크스페이스를 관리하려면 이 호스트에 연결하세요",
       },
-      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "터미널 프로필을 관리하려면 이 호스트에 연결하세요",
         sectionTitle: "터미널 프로필",

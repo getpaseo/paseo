@@ -15,7 +15,7 @@ export type CodexHistoryStatus = "running" | "completed" | "failed" | "canceled"
 
 interface TurnStatuses {
   latest: CodexHistoryStatus | null;
-  previous: CodexHistoryStatus | null;
+  previous: CodexHistoryStatus[];
 }
 
 export interface CodexHistoryRow {
@@ -30,7 +30,10 @@ export interface CodexHistoryRow {
    */
   inFlight: boolean;
   /** Only a terminal turn status proves completion. Paginated item timestamps do not. */
-  verifyLatestTurn?: (previousId?: string) => Promise<TurnStatuses | null>;
+  verifyLatestTurn?: (
+    previousIds?: readonly string[],
+    requiredPrevious?: () => Promise<number>,
+  ) => Promise<TurnStatuses | null>;
 }
 
 interface CodexThreadHistoryRead {
@@ -108,6 +111,7 @@ const CodexItemsPageSchema = z
   .passthrough();
 
 const CodexLatestTurnPageSchema = z.object({
+  nextCursor: z.string().nullable().optional(),
   threadId: z.string().optional(),
   data: z.array(z.object({ id: z.string().optional(), status: z.unknown().optional() })),
 });
@@ -197,35 +201,108 @@ export async function readCodexThreadHistory(
   };
 }
 
+// Stop at the first gap. A turn ID elsewhere in the page cannot prove adjacency.
+function previousStatuses(
+  ids: readonly string[],
+  turns: { id?: string; status?: unknown }[],
+): CodexHistoryStatus[] {
+  const statuses: CodexHistoryStatus[] = [];
+  const seen = new Set([turns[0]?.id]);
+  for (const [index, id] of ids.entries()) {
+    const turn = turns[index + 1];
+    if (turn?.id !== id || seen.has(id)) break;
+    const status = readHistoryStatus(undefined, turn.status);
+    if (!status) break;
+    statuses.push(status);
+    seen.add(id);
+  }
+  return statuses;
+}
+
 async function readLatestTurnStatus(
   client: CodexThreadHistoryClient,
   threadId: string,
   expectedTurnId?: string,
-  previousId?: string,
+  previousIds: readonly string[] = [],
+  requiredPrevious?: () => Promise<number>,
 ): Promise<TurnStatuses | null> {
   try {
     const response = await client.request("thread/turns/list", {
       threadId,
-      limit: previousId ? 2 : 1,
+      limit: Math.min(previousIds.length + 1, PAGE_SIZE),
       sortDirection: "desc",
       itemsView: "notLoaded",
     });
     const page = CodexLatestTurnPageSchema.parse(response);
     checkThreadId(threadId, page.threadId);
     if (expectedTurnId !== undefined && page.data[0]?.id !== expectedTurnId) return null;
-    return {
-      latest: readHistoryStatus(undefined, page.data[0]?.status),
-      previous:
-        previousId && page.data[1]?.id === previousId
-          ? readHistoryStatus(undefined, page.data[1].status)
-          : null,
-    };
+    const latest = readHistoryStatus(undefined, page.data[0]?.status);
+    const previous = previousStatuses(previousIds, page.data);
+    if (
+      !latest ||
+      !page.nextCursor ||
+      previous.length === previousIds.length ||
+      previous.length + 1 !== page.data.length
+    )
+      return { latest, previous };
+
+    // Descending pages must form one contiguous run up to the owned gap.
+    // Never publish a partial chain when a later request fails.
+    const required = Math.min(
+      previousIds.length,
+      (await requiredPrevious?.()) ?? previousIds.length,
+    );
+    return await readPreviousTurnPages(client, threadId, page, {
+      latest,
+      previous,
+      ids: previousIds.slice(0, required),
+    });
   } catch (error) {
     if (error instanceof CodexHistoryThreadMismatchError) throw error;
     // Older Codex builds and stores can reject this optional probe. The
     // recorded parent outcome and the child's timeline still load normally.
     return null;
   }
+}
+
+async function readPreviousTurnPages(
+  client: CodexThreadHistoryClient,
+  threadId: string,
+  page: z.infer<typeof CodexLatestTurnPageSchema>,
+  { latest, previous, ids }: TurnStatuses & { ids: readonly string[] },
+): Promise<TurnStatuses | null> {
+  let cursor = page.nextCursor;
+  const cursors = new Set<string>();
+  const seen = new Set(page.data.map((turn) => turn.id));
+  while (previous.length < ids.length) {
+    if (!cursor || cursors.has(cursor)) return null;
+    cursors.add(cursor);
+    const limit = Math.min(ids.length - previous.length, PAGE_SIZE);
+    const next = CodexLatestTurnPageSchema.parse(
+      await client.request("thread/turns/list", {
+        threadId,
+        cursor,
+        limit,
+        sortDirection: "desc",
+        itemsView: "notLoaded",
+      }),
+    );
+    checkThreadId(threadId, next.threadId);
+    if (
+      !next.data.length ||
+      next.data.length > limit ||
+      (next.nextCursor && cursors.has(next.nextCursor))
+    )
+      return null;
+    for (const turn of next.data) {
+      const status = readHistoryStatus(undefined, turn.status);
+      if (!status || turn.id !== ids[previous.length] || seen.has(turn.id)) return null;
+      previous.push(status);
+      seen.add(turn.id);
+    }
+    cursor = next.nextCursor;
+  }
+  return { latest, previous };
 }
 
 function* readLegacyRows(
@@ -242,12 +319,12 @@ function* readLegacyRows(
         inFlight: turn.completedAt == null && index === turn.items.length - 1,
         verifyLatestTurn:
           turn === turns.at(-1) && index === turn.items.length - 1
-            ? async (previousId) => ({
+            ? async (previousIds = []) => ({
                 latest: status,
-                previous:
-                  previousId && turns.at(-2)?.id === previousId
-                    ? readHistoryStatus(undefined, turns.at(-2)?.status)
-                    : null,
+                previous: previousStatuses(
+                  previousIds,
+                  turns.slice(-previousIds.length - 1).toReversed(),
+                ),
               })
             : undefined,
       };
@@ -297,10 +374,17 @@ async function* readPaginatedHistory(
     pending.verifyLatestTurn =
       !canProbe || pending.inFlight
         ? async () => null
-        : async (previousId) =>
-            previousId && previousId === unfinishedReplyTurn
-              ? null
-              : readLatestTurnStatus(client, threadId, turnId, previousId);
+        : async (previousIds = [], requiredPrevious) => {
+            const unfinished = unfinishedReplyTurn ? previousIds.indexOf(unfinishedReplyTurn) : -1;
+            if (unfinished === 0) return null;
+            return readLatestTurnStatus(
+              client,
+              threadId,
+              turnId,
+              unfinished < 0 ? previousIds : previousIds.slice(0, unfinished),
+              requiredPrevious,
+            );
+          };
     yield pending;
   }
 }

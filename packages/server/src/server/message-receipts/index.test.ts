@@ -81,6 +81,30 @@ test("only a definitively refused steer releases pending before replacement", as
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+test("a queued retry owns delivery after a refused direct send", async () => {
+  const { requests } = await fixture();
+  const input = { agentId: "agent", messageId: "load", request: { text: "hello" } };
+  let lateRelease!: () => void;
+  await expect(
+    requests.send({
+      ...input,
+      send: async (mark, release) => {
+        mark();
+        release();
+        lateRelease = release;
+        throw new Error("writer changed");
+      },
+    }),
+  ).rejects.toThrow("writer changed");
+
+  const enqueue = vi.fn(async () => "queued" as const);
+  await requests.send({ ...input, send: enqueue });
+  lateRelease();
+  await requests.complete({ ...input, fingerprint: fingerprintRequest(input.request) });
+  await requests.send({ ...input, send: enqueue });
+  expect(enqueue).toHaveBeenCalledTimes(1);
+});
+
 test("a disconnected send cannot mark or release a retry's receipt", async () => {
   const { requests } = await fixture();
   const input = { agentId: "agent", messageId: "retry", request: {} };

@@ -15935,8 +15935,9 @@ test("tryRunOutOfBand gives providers the command another agent sent, not its en
   class SlashCommandSession extends TestAgentSession {
     override tryHandleOutOfBand(prompt: AgentPromptInput) {
       seenPrompts.push(prompt);
-      return prompt === "/handled"
+      return prompt === "/handled" || prompt === "/start"
         ? {
+            settlesOnReturn: prompt === "/handled",
             run: async () => {
               acceptanceOrder.push("run");
             },
@@ -15954,6 +15955,17 @@ test("tryRunOutOfBand gives providers the command another agent sent, not its en
     workspaceId: undefined,
   });
 
+  const completions: number[] = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (
+        event.type === "out_of_band_completed" ||
+        (event.type === "agent_stream" && event.event.type === "turn_completed")
+      )
+        completions.push(acceptanceOrder.length);
+    },
+    { agentId: agent.id, replayState: false },
+  );
   try {
     const fromAgent = prepareAgentMessage("/handled", { kind: "agent-message", agentId: "sender" });
     expect(
@@ -15973,7 +15985,16 @@ test("tryRunOutOfBand gives providers the command another agent sent, not its en
     ).toBe(false);
     expect(acceptanceOrder).toEqual(["accepted", "run"]);
     expect(seenPrompts.at(-1)).toBe(pasted.prompt);
+    await vi.waitFor(() => expect(completions).toHaveLength(1));
+    // The final agent command is a barrier for the human command and the start-only handler.
+    const start = prepareAgentMessage("/start", { kind: "agent-message", agentId: "sender" });
+    for (const prompt of ["/handled", start.prompt, fromAgent.prompt]) {
+      expect(await manager.tryRunOutOfBand(agent.id, prompt)).toBe(true);
+    }
+    await vi.waitFor(() => expect(completions).toEqual([2, 5]));
   } finally {
+    unsubscribe();
+
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
   }
@@ -19125,7 +19146,7 @@ test("PR watches count toward waitingOn across idle runtime cleanup while heartb
     isRunning: () => false,
     subscribe: () => () => {},
     async dispatch() {
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError(error) {
       throw error;
@@ -19613,14 +19634,12 @@ test.each([
         tick = callback;
         return () => {};
       },
-      dispatch: async (request) =>
-        (
-          await startAgentRun(manager, agent.id, request.prompt, logger, {
-            idleOnly: request.idleOnly,
-            replaceRunning: true,
-            activeTurnBehavior: request.activeTurnBehavior,
-          })
-        ).disposition,
+      dispatch: (request) =>
+        startAgentRun(manager, agent.id, request.prompt, logger, {
+          idleOnly: request.idleOnly,
+          replaceRunning: true,
+          activeTurnBehavior: request.activeTurnBehavior,
+        }),
       onError: (error) => {
         throw error;
       },
@@ -19697,12 +19716,10 @@ test.each(["turn_completed", "turn_failed", "turn_canceled"] as const)(
         tick = callback;
         return () => {};
       },
-      dispatch: async (request) =>
-        (
-          await startAgentRun(manager, agent.id, request.prompt, logger, {
-            idleOnly: request.idleOnly,
-          })
-        ).disposition,
+      dispatch: (request) =>
+        startAgentRun(manager, agent.id, request.prompt, logger, {
+          idleOnly: request.idleOnly,
+        }),
       onError: (error) => {
         throw error;
       },
@@ -21828,10 +21845,7 @@ test("wired AgentManager + AgentMessageDelivery keeps user_message before queue 
         runOptions: { clientMessageId: batch.messageIds[0] },
         logger: testLogger,
       });
-      if (dispatched.disposition === "turn_started") {
-        await dispatched.started;
-      }
-      return dispatched.disposition;
+      return dispatched;
     },
     onError: (err) => {
       throw err;
