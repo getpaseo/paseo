@@ -2,6 +2,54 @@ import type { ShortcutSection } from "./sections";
 import { formatShortcut, type ShortcutKey, type ShortcutOs } from "@/utils/format-shortcut";
 
 /**
+ * Each platform's modifiers in the one order search spells them, with the names a user may type.
+ * Shift is last, so "cmd k" does not find ⇧⌘K.
+ */
+const MODIFIERS: Record<ShortcutOs, readonly { key: ShortcutKey; names: readonly string[] }[]> = {
+  mac: [
+    { key: "mod", names: ["cmd", "command"] },
+    { key: "meta", names: ["cmd", "command"] },
+    { key: "ctrl", names: ["ctrl"] },
+    { key: "alt", names: ["alt", "option"] },
+    { key: "shift", names: ["shift"] },
+  ],
+  "non-mac": [
+    { key: "mod", names: ["ctrl", "control"] },
+    { key: "ctrl", names: ["ctrl", "control"] },
+    { key: "meta", names: ["win", "windows"] },
+    { key: "alt", names: ["alt"] },
+    { key: "shift", names: ["shift"] },
+  ],
+};
+
+/** Defaults store Cmd before Shift and recorded shortcuts store it after, so neither order counts. */
+function orderModifiers(
+  parts: readonly string[],
+  rankOf: (part: string) => number,
+): readonly string[] {
+  const modifiers = parts.filter((part) => rankOf(part) >= 0);
+  const keys = parts.filter((part) => rankOf(part) < 0);
+  return [...modifiers.sort((a, b) => rankOf(a) - rankOf(b)), ...keys];
+}
+
+function orderComboModifiers(
+  combo: readonly ShortcutKey[],
+  shortcutOs: ShortcutOs,
+): readonly ShortcutKey[] {
+  return orderModifiers(combo, (key) =>
+    MODIFIERS[shortcutOs].findIndex((modifier) => modifier.key === key),
+  );
+}
+
+/** A typed combo such as "shift+cmd+k", spelled the way the search text spells it. */
+function orderQueryModifiers(query: string, shortcutOs: ShortcutOs): string {
+  const words = query.split(/[\s+]+/).filter(Boolean);
+  return orderModifiers(words, (word) =>
+    MODIFIERS[shortcutOs].findIndex((modifier) => modifier.names.includes(word)),
+  ).join(" ");
+}
+
+/**
  * Alternative spellings for one combo, so searching "cmd k" and "command+k" both
  * find ⌘K. The modifier a user types rarely matches the token the binding
  * stores, and never matches the symbol the badge renders.
@@ -10,16 +58,9 @@ export function shortcutSearchAliases(
   keys: readonly ShortcutKey[],
   shortcutOs: ShortcutOs,
 ): string {
-  const aliases = keys.map((key) => {
-    if (shortcutOs === "mac") {
-      if (key === "mod" || key === "meta") return ["cmd", "command"];
-      if (key === "alt") return ["alt", "option"];
-    } else {
-      if (key === "mod" || key === "ctrl") return ["ctrl", "control"];
-      if (key === "meta") return ["win", "windows"];
-    }
-    return [key];
-  });
+  const aliases = orderComboModifiers(keys, shortcutOs).map(
+    (key) => MODIFIERS[shortcutOs].find((modifier) => modifier.key === key)?.names ?? [key],
+  );
   const combinations = aliases.reduce<string[][]>(
     (prefixes, choices) =>
       prefixes.flatMap((prefix) => choices.map((choice) => [...prefix, choice])),
@@ -39,7 +80,7 @@ export function shortcutSearchAliases(
 export function shortcutSearchText(chord: ShortcutKey[][], shortcutOs: ShortcutOs): string {
   return chord
     .flatMap((combo) => [
-      combo.join(" "),
+      orderComboModifiers(combo, shortcutOs).join(" "),
       formatShortcut(combo, shortcutOs),
       shortcutSearchAliases(combo, shortcutOs),
     ])
@@ -62,6 +103,7 @@ export function filterShortcutHelpSections({
 }): ShortcutSection[] {
   const normalizedQuery = query.trim().toLocaleLowerCase();
   if (!normalizedQuery) return [...sections];
+  const comboQuery = orderQueryModifiers(normalizedQuery, shortcutOs);
 
   return sections.flatMap((section) => {
     if (section.title.toLocaleLowerCase().includes(normalizedQuery)) {
@@ -69,15 +111,16 @@ export function filterShortcutHelpSections({
     }
 
     const rows = section.rows.filter((row) => {
-      const searchText = [
-        row.label,
-        row.note ?? null,
-        row.chord ? shortcutSearchText(row.chord, shortcutOs) : null,
-      ]
+      const keysText = row.chord
+        ? shortcutSearchText(row.chord, shortcutOs).toLocaleLowerCase()
+        : "";
+      const searchText = [row.label, row.note, keysText]
         .filter(Boolean)
         .join(" ")
         .toLocaleLowerCase();
-      return searchText.includes(normalizedQuery);
+      return (
+        searchText.includes(normalizedQuery) || (comboQuery !== "" && keysText.includes(comboQuery))
+      );
     });
 
     return rows.length > 0 ? [{ ...section, rows }] : [];

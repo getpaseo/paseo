@@ -53,6 +53,7 @@ export interface SearchFieldProps {
   /** Escape empties the field. Off where Escape already closes the surface around it. */
   clearOnEscape?: boolean;
   autoFocus?: boolean;
+  onFocus?: () => void;
   onSubmitEditing?: () => void;
   /** After the text and the clear button, such as a loading indicator. */
   trailing?: ReactNode;
@@ -81,6 +82,7 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       variant = "default",
       clearOnEscape = false,
       autoFocus,
+      onFocus,
       onSubmitEditing,
       trailing,
       role,
@@ -170,6 +172,7 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
         autoCorrect={false}
         returnKeyType="search"
         autoFocus={autoFocus}
+        onFocus={onFocus}
         onSubmitEditing={onSubmitEditing}
         trailing={trailingContent}
         onKeyPress={clearOnEscape ? handleKeyPress : undefined}
