@@ -44,6 +44,19 @@ Alternative: run `adb reverse tcp:8081 tcp:8081` and `adb reverse tcp:$PASEO_SER
 - A heartbeat overdue by more than 500 ms (250 ms interval) logs a stall gap; it bounds unresponsive time rather than naming a blocked stack. `recorder.dropped` means the queue overflowed, so missing events do not prove inactivity.
 - Set `PASEO_REACT_PROFILING=0` to disable React commit timings. System trace markers (`perfetto`) require `PASEO_PROFILE_BUILD=1` and do not write Downloads files.
 
+## Monospace fonts
+
+Keep the bundled Roboto Mono assets in Android builds, including all four React Native style
+variants and their license. Some vendor firmware resolves `Typeface.MONOSPACE` and named monospace
+aliases to proportional fonts even when the system font configuration lists Droid Sans Mono.
+React Native loads the bundled `assets/fonts/monospace*.ttf` files before resolving system aliases,
+so host code blocks and plugin text share the same font without runtime loading or network access.
+Font provenance and licensing live in `packages/app/assets/fonts/roboto-mono/README.md`.
+
+When validating a font change, compare both `iiiiiiii` and `WWWWWWWW` on the affected physical
+device, including bold and italic text. Verify the visible command and output alongside measured
+widths; a valid family name alone does not prove monospace rendering.
+
 ## Native runtime traps
 
 - **Scroll view (`modules/paseo-scroll`):** See [chat-timeline.md](chat-timeline.md) for the timeline corrections. Register the module before React Native core through its Expo config plugin because prebuilt `react-android` ignores Java patches inside `node_modules`.
