@@ -1,4 +1,4 @@
-import { promises as fs, paths } from "@react-native-gpui/fs";
+import fsNative, { promises as fs, paths } from "@react-native-gpui/fs";
 import Desktop from "../desktop/src/NativePaseoDesktop";
 import {
   getAsyncStorageDirectory,
@@ -14,6 +14,14 @@ async function read(key) {
     return parseAsyncStorageRecord(await fs.readFile(filename(key), "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+export function getItemSync(key) {
+  try {
+    return parseAsyncStorageRecord(fsNative.readFileSync(filename(key), "utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
     throw error;
   }
 }
@@ -43,6 +51,7 @@ async function keys() {
   );
 }
 const storage = {
+  getItemSync,
   async getItem(key) {
     await writes;
     return read(key);

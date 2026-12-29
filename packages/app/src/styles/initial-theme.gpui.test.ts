@@ -1,12 +1,8 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
-import { afterEach, describe, expect, it } from "vitest";
-import { APP_SETTINGS_KEY } from "@/hooks/use-settings/keys";
+import { describe, expect, it } from "vitest";
+import { DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
+import { resolveInitialThemeFromSettings } from "./initial-theme.gpui";
 import { darkClaudeTheme, darkPureBlackTheme, darkTheme, lightTheme } from "./theme";
-import { resolveInitialTheme } from "./initial-theme.gpui";
 
 const MOCHA_CONTRIBUTION: PluginThemeContribution = {
   id: "mocha",
@@ -40,75 +36,32 @@ const LATTE_CONTRIBUTION: PluginThemeContribution = {
   },
 };
 
-const tempDirs: string[] = [];
-
-function createTempAppDataDir(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "paseo-initial-theme-"));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function sha256(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
-}
-
-function writeStorageRecord(appDataDir: string, key: string, value: string): void {
-  const dir = path.join(appDataDir, "paseo-gpui", "storage");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, `${sha256(key)}.json`), JSON.stringify({ key, value }), "utf8");
-}
-
-function writeRawStorageFile(appDataDir: string, key: string, rawContent: string): void {
-  const dir = path.join(appDataDir, "paseo-gpui", "storage");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, `${sha256(key)}.json`), rawContent, "utf8");
-}
-
-function readFromDisk(appDataDir: string) {
-  return resolveInitialTheme({
-    appDataDir,
-    hashKey: sha256,
-    readFileSync: (filePath) => readFileSync(filePath, "utf8"),
-  });
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir) rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 describe("initial-theme.gpui", () => {
-  it("resolves missing storage file to system (dark #000000 / light #ffffff)", () => {
-    const appDataDir = createTempAppDataDir();
-
-    const result = readFromDisk(appDataDir);
+  it("resolves system theme to adaptive dark #000000 / light #ffffff", () => {
+    const result = resolveInitialThemeFromSettings(DEFAULT_CLIENT_SETTINGS);
 
     expect(result.unistylesSettings).toEqual({ adaptiveThemes: true });
     expect(result.themes.dark.colors.surface0).toBe(darkPureBlackTheme.colors.surface0);
     expect(result.themes.dark.colors.surface0).toBe("#000000");
     expect(result.themes.light.colors.surface0).toBe(lightTheme.colors.surface0);
     expect(result.themes.light.colors.surface0).toBe("#ffffff");
-    expect(result.initialSettings?.theme).toBe("system");
   });
 
-  it("resolves persisted light theme without adaptive switching", () => {
-    const appDataDir = createTempAppDataDir();
-    writeStorageRecord(appDataDir, APP_SETTINGS_KEY, JSON.stringify({ theme: "light" }));
-
-    const result = readFromDisk(appDataDir);
+  it("resolves light theme without adaptive switching", () => {
+    const result = resolveInitialThemeFromSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      theme: "light",
+    });
 
     expect(result.unistylesSettings).toEqual({ adaptiveThemes: false, initialTheme: "light" });
     expect(result.themes.light.colors.surface0).toBe("#ffffff");
-    expect(result.initialSettings?.theme).toBe("light");
   });
 
-  it("resolves persisted claude theme to darkClaude", () => {
-    const appDataDir = createTempAppDataDir();
-    writeStorageRecord(appDataDir, APP_SETTINGS_KEY, JSON.stringify({ theme: "claude" }));
-
-    const result = readFromDisk(appDataDir);
+  it("resolves claude theme to darkClaude", () => {
+    const result = resolveInitialThemeFromSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      theme: "claude",
+    });
 
     expect(result.unistylesSettings).toEqual({
       adaptiveThemes: false,
@@ -116,61 +69,46 @@ describe("initial-theme.gpui", () => {
     });
     expect(result.themes.darkClaude.colors.surface0).toBe(darkClaudeTheme.colors.surface0);
     expect(result.themes.darkClaude.colors.surface0).toBe("#1f1f1e");
-    expect(result.initialSettings?.theme).toBe("claude");
   });
 
-  it("resolves persisted legacy auto theme to adaptive with #181B1A dark side", () => {
-    const appDataDir = createTempAppDataDir();
-    writeStorageRecord(appDataDir, APP_SETTINGS_KEY, JSON.stringify({ theme: "auto" }));
-
-    const result = readFromDisk(appDataDir);
+  it("resolves legacy auto theme to adaptive with #181B1A dark side", () => {
+    const result = resolveInitialThemeFromSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      theme: "auto",
+    });
 
     expect(result.unistylesSettings).toEqual({ adaptiveThemes: true });
     expect(result.themes.dark.colors.surface0).toBe(darkTheme.colors.surface0);
     expect(result.themes.dark.colors.surface0).toBe("#181B1A");
-    expect(result.initialSettings?.theme).toBe("auto");
   });
 
-  it("resolves persisted dark and light plugin theme snapshots", () => {
-    const darkDir = createTempAppDataDir();
-    writeStorageRecord(
-      darkDir,
-      APP_SETTINGS_KEY,
-      JSON.stringify({
-        theme: "plugin",
-        pluginThemeId: "catppuccin/theme/mocha",
-        pluginThemeSnapshot: {
-          id: "catppuccin/theme/mocha",
-          serverId: "host-a",
-          contribution: MOCHA_CONTRIBUTION,
-        },
-      }),
-    );
-
-    const darkResult = readFromDisk(darkDir);
+  it("resolves dark and light plugin theme snapshots when snapshot id matches pluginThemeId", () => {
+    const darkResult = resolveInitialThemeFromSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      theme: "plugin",
+      pluginThemeId: "catppuccin/theme/mocha",
+      pluginThemeSnapshot: {
+        id: "catppuccin/theme/mocha",
+        serverId: "host-a",
+        contribution: MOCHA_CONTRIBUTION,
+      },
+    });
     expect(darkResult.unistylesSettings).toEqual({
       adaptiveThemes: false,
       initialTheme: "pluginDark",
     });
     expect(darkResult.themes.pluginDark.colors.surface0).toBe("#1e1e2e");
-    expect(darkResult.initialSettings?.theme).toBe("plugin");
 
-    const lightDir = createTempAppDataDir();
-    writeStorageRecord(
-      lightDir,
-      APP_SETTINGS_KEY,
-      JSON.stringify({
-        theme: "plugin",
-        pluginThemeId: "catppuccin/theme/latte",
-        pluginThemeSnapshot: {
-          id: "catppuccin/theme/latte",
-          serverId: "host-a",
-          contribution: LATTE_CONTRIBUTION,
-        },
-      }),
-    );
-
-    const lightResult = readFromDisk(lightDir);
+    const lightResult = resolveInitialThemeFromSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      theme: "plugin",
+      pluginThemeId: "catppuccin/theme/latte",
+      pluginThemeSnapshot: {
+        id: "catppuccin/theme/latte",
+        serverId: "host-a",
+        contribution: LATTE_CONTRIBUTION,
+      },
+    });
     expect(lightResult.unistylesSettings).toEqual({
       adaptiveThemes: false,
       initialTheme: "pluginLight",
@@ -178,49 +116,37 @@ describe("initial-theme.gpui", () => {
     expect(lightResult.themes.pluginLight.colors.surface0).toBe("#eff1f5");
   });
 
-  it("falls back to system when plugin theme has no snapshot", () => {
-    const appDataDir = createTempAppDataDir();
-    writeStorageRecord(
-      appDataDir,
-      APP_SETTINGS_KEY,
-      JSON.stringify({ theme: "plugin", pluginThemeId: "missing/theme/one" }),
-    );
+  it("falls back to system when plugin theme snapshot is missing or stale", () => {
+    const missing = resolveInitialThemeFromSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      theme: "plugin",
+      pluginThemeId: "missing/theme/one",
+      pluginThemeSnapshot: null,
+    });
+    expect(missing.unistylesSettings).toEqual({ adaptiveThemes: true });
+    expect(missing.themes.dark.colors.surface0).toBe("#000000");
 
-    const result = readFromDisk(appDataDir);
-
-    expect(result.unistylesSettings).toEqual({ adaptiveThemes: true });
-    expect(result.themes.dark.colors.surface0).toBe("#000000");
+    const stale = resolveInitialThemeFromSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      theme: "plugin",
+      pluginThemeId: "other/theme/two",
+      pluginThemeSnapshot: {
+        id: "catppuccin/theme/mocha",
+        serverId: "host-a",
+        contribution: MOCHA_CONTRIBUTION,
+      },
+    });
+    expect(stale.unistylesSettings).toEqual({ adaptiveThemes: true });
+    expect(stale.themes.dark.colors.surface0).toBe("#000000");
   });
 
-  it("falls back gracefully on corrupt outer or inner JSON", () => {
-    const outerCorruptDir = createTempAppDataDir();
-    writeRawStorageFile(outerCorruptDir, APP_SETTINGS_KEY, "{not-json");
-    const outerResult = readFromDisk(outerCorruptDir);
-    expect(outerResult.unistylesSettings).toEqual({ adaptiveThemes: true });
-    expect(outerResult.themes.dark.colors.surface0).toBe("#000000");
-    expect(outerResult.initialSettings?.theme).toBe("system");
-
-    const innerCorruptDir = createTempAppDataDir();
-    writeStorageRecord(innerCorruptDir, APP_SETTINGS_KEY, "{not-json");
-    const innerResult = readFromDisk(innerCorruptDir);
-    expect(innerResult.unistylesSettings).toEqual({ adaptiveThemes: true });
-    expect(innerResult.themes.dark.colors.surface0).toBe("#000000");
-    expect(innerResult.initialSettings?.theme).toBe("system");
-  });
-
-  it("patches persisted appearance tokens into the initial themes", () => {
-    const appDataDir = createTempAppDataDir();
-    writeStorageRecord(
-      appDataDir,
-      APP_SETTINGS_KEY,
-      JSON.stringify({
-        theme: "claude",
-        uiBaseFontSize: 16,
-        codeFontSize: 14,
-      }),
-    );
-
-    const result = readFromDisk(appDataDir);
+  it("patches appearance tokens into the initial themes", () => {
+    const result = resolveInitialThemeFromSettings({
+      ...DEFAULT_CLIENT_SETTINGS,
+      theme: "claude",
+      uiBaseFontSize: 16,
+      codeFontSize: 14,
+    });
 
     expect(result.themes.darkClaude.fontSize.base).toBe(16);
     expect(result.themes.darkClaude.fontSize.code).toBe(14);

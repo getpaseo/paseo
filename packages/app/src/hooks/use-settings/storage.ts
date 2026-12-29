@@ -404,6 +404,43 @@ export interface SettingsDeps {
   desktop: DesktopSettingsBridge;
 }
 
+function replaceAppSettingsCache(queryClient: QueryClient, next: AppSettings): void {
+  // Cancel any in-flight startup read synchronously before mutating so it cannot clobber `next`
+  // (cache or storage), without yielding a microtask between consecutive functional updates.
+  if (queryClient.isFetching({ queryKey: APP_SETTINGS_QUERY_KEY }) > 0) {
+    void queryClient.cancelQueries({ queryKey: APP_SETTINGS_QUERY_KEY });
+  }
+  queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
+}
+
+/**
+ * Builds the `useLocalQuery` options for app settings. When `initialSettings` is seeded from a
+ * synchronous startup read, `refetchOnMount` returns `"always"` for the untouched seed
+ * (`dataUpdatedAt === 0`) because `staleTimeMs: "untilInvalidated"` uses `staleTime: Infinity`.
+ * After the single reconciliation fetch succeeds (`dataUpdatedAt > 0`), remounts skip the read
+ * unless invalidated.
+ */
+export function createAppSettingsQueryOptions(input: {
+  initialSettings: AppSettings | null;
+  queryFn: (context: { signal: AbortSignal }) => Promise<AppSettings>;
+}) {
+  const { initialSettings, queryFn } = input;
+  return {
+    queryKey: APP_SETTINGS_QUERY_KEY,
+    queryFn,
+    dataShape: "value" as const,
+    staleTimeMs: "untilInvalidated" as const,
+    refetchOnMount: initialSettings
+      ? (query: { state: { isInvalidated: boolean; dataUpdatedAt: number } }) => {
+          if (query.state.dataUpdatedAt === 0) return "always" as const;
+          return query.state.isInvalidated;
+        }
+      : false,
+    ...(initialSettings ? { initialData: initialSettings, initialDataUpdatedAt: 0 } : {}),
+    gcTime: Infinity,
+  };
+}
+
 export async function saveAppSettings(input: {
   queryClient: QueryClient;
   updates: AppSettingsUpdate;
@@ -417,12 +454,7 @@ export async function saveAppSettings(input: {
   const merged = { ...current, ...updates };
   const next =
     merged.theme === PLUGIN_THEME_PREFERENCE ? merged : { ...merged, pluginThemeSnapshot: null };
-  // Cancel any in-flight startup read synchronously before mutating so it cannot clobber `next`,
-  // without yielding a microtask between consecutive functional updates.
-  if (input.queryClient.isFetching({ queryKey: APP_SETTINGS_QUERY_KEY }) > 0) {
-    void input.queryClient.cancelQueries({ queryKey: APP_SETTINGS_QUERY_KEY });
-  }
-  input.queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
+  replaceAppSettingsCache(input.queryClient, next);
   await writeAppSettings(
     input.deps.storage,
     (await readSettingsObject(input.deps.storage, APP_SETTINGS_KEY)) ??
@@ -431,15 +463,34 @@ export async function saveAppSettings(input: {
   );
 }
 
-export async function loadAppSettingsFromStorage(deps: SettingsDeps): Promise<AppSettings> {
+export async function resetAppSettings(input: {
+  queryClient: QueryClient;
+  deps: SettingsDeps;
+}): Promise<void> {
+  const next = { ...DEFAULT_CLIENT_SETTINGS };
+  replaceAppSettingsCache(input.queryClient, next);
+  await input.deps.storage.setItem(APP_SETTINGS_KEY, JSON.stringify(next));
+}
+
+export async function loadAppSettingsFromStorage(
+  deps: SettingsDeps,
+  options: { signal?: AbortSignal } = {},
+): Promise<AppSettings> {
   try {
-    const read = await readAppSettings(deps);
+    const read = await readAppSettings(deps, options.signal);
+    if (options.signal?.aborted) {
+      return read.settings;
+    }
     if (read.needsWrite) {
       await writeAppSettings(deps.storage, read.stored, read.settings);
+    }
+    if (options.signal?.aborted) {
+      return read.settings;
     }
     const { needsWrite: _needsWrite, ...stored } = read.stored;
     return await migrateAppSettings(read.settings, deps.storage, stored, {
       native: usesMobileContentFontMigration,
+      signal: options.signal,
     });
   } catch (error) {
     console.error("[AppSettings] Failed to load settings:", error);
@@ -453,8 +504,9 @@ export async function loadAppSettingsFromStorage(deps: SettingsDeps): Promise<Ap
  */
 async function readAppSettings(
   deps: SettingsDeps,
+  signal?: AbortSignal,
 ): Promise<{ settings: AppSettings; needsWrite: boolean; stored: StoredAppSettings }> {
-  const stored = await readSettingsObject(deps.storage, APP_SETTINGS_KEY);
+  const stored = await readSettingsObject(deps.storage, APP_SETTINGS_KEY, signal);
   if (stored) {
     return {
       settings: normalizeAppSettings(stored),
@@ -464,7 +516,7 @@ async function readAppSettings(
     };
   }
 
-  const legacyStored = await readSettingsObject(deps.storage, LEGACY_SETTINGS_KEY);
+  const legacyStored = await readSettingsObject(deps.storage, LEGACY_SETTINGS_KEY, signal);
   if (legacyStored) {
     return {
       settings: {
@@ -651,6 +703,7 @@ async function loadRendererSettingsPayload(
 async function readSettingsObject(
   storage: KeyValueStorage,
   key: string,
+  signal?: AbortSignal,
 ): Promise<StoredAppSettings | null> {
   const raw = await storage.getItem(key);
   if (raw === null) {
@@ -661,6 +714,9 @@ async function readSettingsObject(
   try {
     decoded = JSON.parse(raw);
   } catch {
+    if (signal?.aborted) {
+      return null;
+    }
     console.warn(`[AppSettings] Removing corrupt ${key}: invalid JSON.`);
     await storage.removeItem(key);
     return null;
