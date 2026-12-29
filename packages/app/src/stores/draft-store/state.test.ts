@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   applyClearDraftRecord,
+  mergeDraftStoreStates,
   pruneFinalizedDraftRecords,
   toDraftInputIfReady,
   editDraftRecordText,
   type DraftRecord,
+  type DraftStoreState,
 } from "./state";
 
 describe("draft-store lifecycle", () => {
@@ -28,6 +30,12 @@ describe("draft-store lifecycle", () => {
     expect(editDraftRecordText(edited, "", 3).lifecycle).toBe("active");
     expect(editDraftRecordText(undefined, "", 3).lifecycle).toBe("abandoned");
   });
+  it("keeps the version when a cleared draft publishes empty text again", () => {
+    const cleared = editDraftRecordText(undefined, "", 1);
+    expect(editDraftRecordText(cleared, "", 2)).toBe(cleared);
+    expect(editDraftRecordText(cleared, "follow-up", 2).version).toBe(cleared.version + 1);
+  });
+
   it("prunes finalized tombstones after TTL", () => {
     const nowMs = 1_000_000;
     const drafts = {
@@ -94,6 +102,71 @@ describe("draft-store lifecycle", () => {
       version: 2,
     });
   });
+
+  it("merges drafts from another window without clobbering local drafts and honors newer tombstones", () => {
+    const imgA = {
+      kind: "image" as const,
+      metadata: {
+        id: "att_window_a",
+        mimeType: "image/png",
+        storageType: "desktop-file" as const,
+        storageKey: "/tmp/att_window_a.png",
+        createdAt: 1,
+      },
+    };
+    const imgB = {
+      kind: "image" as const,
+      metadata: {
+        id: "att_window_b",
+        mimeType: "image/png",
+        storageType: "desktop-file" as const,
+        storageKey: "/tmp/att_window_b.png",
+        createdAt: 2,
+      },
+    };
+    const local: DraftStoreState = {
+      drafts: {
+        agentA: {
+          input: { text: "from A", attachments: [imgA] },
+          lifecycle: "active",
+          updatedAt: 100,
+          version: 1,
+        },
+        agentShared: {
+          input: { text: "old draft", attachments: [imgA] },
+          lifecycle: "active",
+          updatedAt: 50,
+          version: 1,
+        },
+      },
+      createModalDraft: null,
+    };
+    const incoming: DraftStoreState = {
+      drafts: {
+        agentB: {
+          input: { text: "from B", attachments: [imgB] },
+          lifecycle: "active",
+          updatedAt: 120,
+          version: 1,
+        },
+        agentShared: {
+          input: { text: "", attachments: [] },
+          lifecycle: "sent",
+          updatedAt: 200,
+          version: 2,
+        },
+      },
+      createModalDraft: null,
+    };
+
+    const merged = mergeDraftStoreStates(local, incoming);
+    expect(merged.drafts.agentA).toBe(local.drafts.agentA);
+    expect(merged.drafts.agentB).toBe(incoming.drafts.agentB);
+    expect(merged.drafts.agentShared).toBe(incoming.drafts.agentShared);
+    // Re-merging identical or older state is a referential no-op.
+    expect(mergeDraftStoreStates(merged, incoming)).toBe(merged);
+    expect(mergeDraftStoreStates(merged, local)).toBe(merged);
+  });
 });
 
 describe("draft-store normalization", () => {
@@ -146,6 +219,30 @@ describe("draft-store normalization", () => {
         version: 1,
       }),
     ).toEqual({ text: "Review this", attachments: [attachment] });
+  });
+
+  it("preserves attachments restored from a queued message when hydrating a draft", () => {
+    const attachment = {
+      kind: "agent_attachment" as const,
+      attachment: {
+        type: "uploaded_file" as const,
+        id: "upload-1",
+        fileName: "photo.png",
+        mimeType: "image/png",
+        size: 42,
+        path: "/tmp/photo.png",
+        role: "image" as const,
+      },
+    };
+
+    expect(
+      toDraftInputIfReady({
+        input: { text: "Look at this", attachments: [attachment] },
+        lifecycle: "active",
+        updatedAt: 1,
+        version: 1,
+      }),
+    ).toEqual({ text: "Look at this", attachments: [attachment] });
   });
 
   it("preserves workspace file selections when hydrating a draft", () => {

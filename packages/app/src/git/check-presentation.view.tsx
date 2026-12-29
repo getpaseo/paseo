@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import { withUnistyles } from "react-native-unistyles";
-import { CircleCheck, CircleDot, CircleSlash, CircleX } from "lucide-react-native";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import CircleSlash from "lucide-react-native/icons/circle-slash";
+import CircleX from "lucide-react-native/icons/circle-x";
 import { ManualStatusIcon } from "@/components/icons/manual-status-icon";
 import type { Theme } from "@/styles/theme";
 import type { CheckPresentation } from "./check-presentation";

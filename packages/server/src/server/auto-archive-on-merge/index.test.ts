@@ -93,6 +93,7 @@ test("fans one fresh observation out to every workspace attached to its exact cw
   expect(getSnapshot).toHaveBeenCalledWith("/repo/worktree/.", {
     force: true,
     afterInFlight: true,
+    includeForge: true,
     reason: "auto-archive-on-merge",
   });
   expect(calls).toEqual([

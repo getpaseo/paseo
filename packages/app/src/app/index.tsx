@@ -1,6 +1,6 @@
 import React from "react";
-import { Redirect, usePathname } from "expo-router";
-import { StartupSplashScreen } from "@/screens/startup-splash-screen";
+import { useRouteLocationSelector } from "@/navigation/route-location";
+import { StartupRouteSurface } from "@/screens/startup-redirect-surface";
 import { useEarliestOnlineHostServerId, useHostRuntimeBootstrapState } from "@/app/_layout";
 import {
   resolveStartupRoute,
@@ -17,7 +17,7 @@ import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 const isDesktop = shouldUseDesktopDaemon();
 
 export default function Index() {
-  const pathname = usePathname();
+  const pathname = useRouteLocationSelector((location) => location.pathname);
   const bootstrapState = useHostRuntimeBootstrapState();
   const anyOnlineHostServerId = useEarliestOnlineHostServerId();
   const hosts = useHosts();
@@ -44,20 +44,14 @@ export default function Index() {
       workspaceExists: workspaceSelectionExists,
     }),
     isWorkspaceSelectionLoaded,
-    hasGivenUpWaitingForHost: bootstrapState.hasGivenUpWaitingForHost,
+    isWaitingForHost: bootstrapState.isWaitingForHost,
     isWaitingForSetup: bootstrapState.isWaitingForSetup,
   });
 
-  const splash = <StartupSplashScreen bootstrapState={isDesktop ? bootstrapState : undefined} />;
-  if (startupRoute.kind === "redirect") {
-    // The loading screen stays up until the target route paints; a redirect alone renders nothing.
-    return (
-      <>
-        {splash}
-        <Redirect href={startupRoute.href} />
-      </>
-    );
-  }
-
-  return splash;
+  return (
+    <StartupRouteSurface
+      redirectHref={startupRoute.kind === "redirect" ? startupRoute.href : null}
+      bootstrapState={isDesktop ? bootstrapState : undefined}
+    />
+  );
 }

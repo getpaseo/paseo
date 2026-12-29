@@ -1,12 +1,8 @@
 import { resolveRasterImageMimeType } from "@/attachments/file-types";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
+import type { PromptLocalFile } from "@/rich-text";
 
-export interface NativePastedFile {
-  fileName: string;
-  fileSize: number;
-  type: string;
-  uri: string;
-}
+export type NativePastedFile = PromptLocalFile;
 
 export class UnsupportedPastedImageError extends Error {
   constructor(fileName: string) {

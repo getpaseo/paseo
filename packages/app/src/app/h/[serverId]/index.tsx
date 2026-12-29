@@ -1,10 +1,9 @@
-import { Redirect } from "expo-router";
 import { useHostRouteServerId } from "@/navigation/host-route-context";
 import {
   resolveHostIndexRoute,
   resolveWorkspaceSelectionStatus,
 } from "@/navigation/host-runtime-bootstrap";
-import { StartupSplashScreen } from "@/screens/startup-splash-screen";
+import { StartupRouteSurface } from "@/screens/startup-redirect-surface";
 import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-store-hooks";
 import {
   useIsLastWorkspaceSelectionHydrated,
@@ -20,20 +19,17 @@ export default function HostIndexRoute() {
   const hasHydratedWorkspaces = useHasHydratedWorkspaces(serverId);
   const workspaceSelectionExists = useWorkspaceExists(serverId, workspaceSelectionWorkspaceId);
 
-  if (!serverId || !isWorkspaceSelectionLoaded) {
-    return <StartupSplashScreen />;
-  }
+  const redirectHref =
+    serverId && isWorkspaceSelectionLoaded
+      ? resolveHostIndexRoute({
+          serverId,
+          workspaceSelection,
+          workspaceSelectionStatus: resolveWorkspaceSelectionStatus({
+            hasHydratedWorkspaces,
+            workspaceExists: workspaceSelectionExists,
+          }),
+        })
+      : null;
 
-  return (
-    <Redirect
-      href={resolveHostIndexRoute({
-        serverId,
-        workspaceSelection,
-        workspaceSelectionStatus: resolveWorkspaceSelectionStatus({
-          hasHydratedWorkspaces,
-          workspaceExists: workspaceSelectionExists,
-        }),
-      })}
-    />
-  );
+  return <StartupRouteSurface redirectHref={redirectHref} />;
 }

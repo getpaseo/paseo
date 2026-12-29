@@ -1,12 +1,15 @@
-import { execCommand } from "@getpaseo/plugin/server";
-import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
+import { parseTurnError } from "./turn-error.js";
+import { isVersionAtLeast, parseSemverTriplet, readAgyVersion } from "./agy-cli.js";
+import { createAntigravityInstallation } from "./installation.js";
 import {
-  PROVIDER_PROTOCOL_VERSION,
-  type ProviderInstallationLaunch,
-  type ProviderRegistration,
-} from "@getpaseo/plugin/server/provider";
+  runAcpProvider,
+  type AcpModeMetadata,
+  type AcpTransformer,
+} from "@getpaseo/plugin/server/acp";
+import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-import { mapToolCall } from "./tool-calls.js";
+import { mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
+import { createAntigravitySubagentObserver } from "./subagents.js";
 
 const legacySession = z.object({
   version: z.literal(1),
@@ -16,7 +19,7 @@ const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
 });
 
-// agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
+// agy 1.5.13+ advertises these built-in commands and its invocable skills in one ACP list.
 const builtInCommands = new Set([
   "goal",
   "compact",
@@ -27,13 +30,43 @@ const builtInCommands = new Set([
   "teamwork",
   "learn",
   "boost",
+  "usage",
 ]);
 
+// ACP modes carry no permission tier, and constrained agents cannot launch an unclassified mode.
+// As of agy 1.5.25, plan only adds planning instructions: it asks before edits and commands like
+// default does and runs them once approved, so it is "safe" rather than the read-only "planning".
+// auto is "dangerous" because it writes files outside the workspace without asking, while staying
+// attended (isUnattended: false) with neutral display color so warning color remains reserved for
+// unattended full-access.
+const modeMetadata: Readonly<Record<string, AcpModeMetadata>> = {
+  default: { permissionTier: "safe", icon: "Shield" },
+  plan: { permissionTier: "safe", icon: "ShieldEllipsis" },
+  "accept-edits": { permissionTier: "moderate", icon: "ShieldPlus" },
+  auto: { permissionTier: "dangerous", isUnattended: false, icon: "ShieldAlert" },
+};
+
+const fullAccessMode = {
+  id: "full-access",
+  label: "Full access",
+  description: "Approve tool requests without asking.",
+  icon: "ShieldOff",
+  colorTier: "dangerous",
+  permissionTier: "dangerous",
+} as const;
+
 const antigravity: AcpTransformer = {
+  createSessionObserver: createAntigravitySubagentObserver,
   command(command) {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
   toolCall: mapToolCall,
+  toolCallTimeline: mapToolCallTimeline,
+  turnEnd({ stopReason, lastAssistantMessage }) {
+    if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
+    const message = parseTurnError(lastAssistantMessage);
+    return message ? { state: "failed", error: { message } } : null;
+  },
   sessionOpen({ persistence, systemPrompt, agentMetadata }) {
     // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
     const saved = legacySession.safeParse(persistence);
@@ -68,22 +101,39 @@ const antigravity: AcpTransformer = {
   },
 };
 
-/** The release `agy --version` reports, or its first line when it names no release. */
-async function readAgyVersion(
-  launch: ProviderInstallationLaunch,
-  signal: AbortSignal,
-): Promise<string | undefined> {
-  // The launch ends with the `acp` subcommand and its flags; the version comes from the CLI itself.
-  const acp = launch.args.indexOf("acp");
-  const prefix = acp === -1 ? launch.args : launch.args.slice(0, acp);
-  const { stdout } = await execCommand(launch.command, [...prefix, "--version"], {
-    env: launch.env,
-    timeout: 5000,
-    maxBuffer: 8192,
-    signal,
-  });
-  const firstLine = stdout.trim().split("\n")[0]?.trim();
-  return /\b\d+\.\d+\.\d+\S*/.exec(stdout)?.[0] ?? (firstLine || undefined);
+const MIN_AGY_VERSION = [1, 5, 1] as const;
+const MIN_AGY_VERSION_LABEL = "1.5.1";
+
+// agy 1.5.14 reads its sign-in from a token file when any of these is set, and from the OS keyring
+// otherwise. https://github.com/google-antigravity/antigravity-cli/issues/1336
+const sshSessionVariables = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
+
+/**
+ * Report rows that say whether agy runs in an SSH session, because that decides which sign-in it
+ * uses. The report does not wrap, so each row stays short enough to read without scrolling.
+ */
+function describeSignIn(env: Readonly<Record<string, string>>): string {
+  const variable = sshSessionVariables.find((name) => env[name]);
+  return variable
+    ? `SSH session: yes (${variable})\nSign-in: can differ from agy outside SSH`
+    : "SSH session: no\nSign-in: can differ from agy over SSH";
+}
+
+// agy 1.5.21 relays a subagent's or workflow worker's approval-gated tool calls onto the parent
+// session as `<child-session-uuid>:<call-id>`, and leaves them out of session/load. The parent's
+// own calls are `call_<id>`. https://github.com/getpaseo/paseo/issues/11541
+const relayedSubagentToolCallId =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
+
+export function antigravityLoadReplayEndsAtResponse(
+  agentInfo: { name: string; version: string } | null | undefined,
+): boolean {
+  if (agentInfo?.name !== "Antigravity ACP Server") return false;
+  // Accept optional semver prerelease/build suffix (e.g. 1.5.30-beta.1) as well as bare x.y.z.
+  const version = /^(\d+)\.(\d+)\.(\d+)(?:[-+].+)?$/.exec(agentInfo.version);
+  if (!version) return false;
+  const [, major, minor, patch] = version.map(Number);
+  return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 15)));
 }
 
 export function createAntigravityProvider(): ProviderRegistration {
@@ -92,62 +142,78 @@ export function createAntigravityProvider(): ProviderRegistration {
     label: "Antigravity",
     description: "Antigravity CLI on your host",
     icon: "icon.svg",
-    command: ["agy", "acp", "--disable-telemetry"],
+    command: ["agy", "acp"],
     acpOptions: {
+      // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
+      perModelThinkingOptions: true,
       waitForInitialCommands: true,
+      // COMPAT(antigravityLateLoadReplay): added in v0.18.0, remove once agy >=1.5.15 is required.
       loadReplayQuietPeriodMs: 200,
+      loadReplayEndsAtResponse: antigravityLoadReplayEndsAtResponse,
+      includeToolCall: (toolCall) => !relayedSubagentToolCallId.test(toolCall.id),
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {
         keepsTurnOpen(toolCall) {
           const input = toolCall.input;
-          if (typeof input === "object" && input !== null && !Array.isArray(input)) {
-            return input.IsDaemon !== true;
-          }
-          return true;
+          if (typeof input !== "object" || input === null || Array.isArray(input)) return true;
+          if (input.IsDaemon === true) return false;
+
+          // agy leaves recurring schedules in progress after registering them.
+          const recurringSchedule =
+            toolCall.name === "schedule" &&
+            typeof input.CronExpression === "string" &&
+            input.CronExpression.trim().length > 0;
+          return !recurringSchedule;
         },
+        // agy takes a session/prompt sent during a turn into that turn: it answers the pending
+        // prompt with end_turn and carries on under the new one.
+        steerPendingPrompt: true,
       },
       autoAcceptMode: {
-        mode: {
-          id: "full-access",
-          label: "Full access",
-          description: "Approve tool requests without asking.",
-          icon: "ShieldOff",
-          colorTier: "dangerous",
-        },
+        mode: fullAccessMode,
         nativeMode: "default",
         default: true,
       },
+      modeMetadata,
     },
     transformers: [antigravity],
   });
   return {
     ...provider,
-    // agy documents no update command and no release source, so there is nothing to check or run.
-    installation: {
-      installUrl: "https://antigravity.google/docs/getting-started?tab=cli",
-      async inspect({ launch, signal }) {
-        if (!launch?.resolved) return { status: "not_installed" };
-        const version = await readAgyVersion(launch, signal);
-        return version ? { status: "installed", version } : { status: "installed" };
-      },
-    },
+    docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
+    installation: createAntigravityInstallation(),
     async status({ launch }) {
-      if (!launch) return { available: false, diagnostic: "Install Antigravity 1.5.0 or later." };
+      if (!launch) {
+        return {
+          available: false,
+          diagnostic: `Install Antigravity ${MIN_AGY_VERSION_LABEL} or later.`,
+        };
+      }
+      // A sign-in problem can stop ACP from starting, so the report says which sign-in either way.
+      const signIn = describeSignIn(launch.env);
+      let version: string | undefined;
       try {
-        const connection = await provider.connect({
-          launch,
-          versions: [PROVIDER_PROTOCOL_VERSION],
-          capabilities: [],
-        });
-        await connection.close();
-        return { available: true };
+        version = await readAgyVersion(launch);
       } catch {
         return {
           available: false,
-          diagnostic:
-            "Antigravity ACP did not start. Install Antigravity 1.5.0 or later. If you override the command, include the acp subcommand.",
+          diagnostic: `Antigravity CLI did not report its version. Install Antigravity ${MIN_AGY_VERSION_LABEL} or later.\n${signIn}`,
         };
       }
+      if (!version) {
+        return {
+          available: false,
+          diagnostic: `Antigravity CLI did not report its version. Install Antigravity ${MIN_AGY_VERSION_LABEL} or later.\n${signIn}`,
+        };
+      }
+      const parsed = parseSemverTriplet(version);
+      if (parsed && !isVersionAtLeast(parsed, MIN_AGY_VERSION)) {
+        return {
+          available: false,
+          diagnostic: `Antigravity CLI ${version} is older than ${MIN_AGY_VERSION_LABEL}. Update Antigravity CLI to ${MIN_AGY_VERSION_LABEL} or later (earlier versions restrict model access for ACP clients).\n${signIn}`,
+        };
+      }
+      return { available: true, diagnostic: signIn };
     },
   };
 }

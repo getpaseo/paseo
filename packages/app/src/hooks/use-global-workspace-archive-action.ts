@@ -1,77 +1,69 @@
 import { useCallback } from "react";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import type { KeyboardActionId } from "@/keyboard/keyboard-action-dispatcher";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useWorkspaceFields } from "@/stores/session-store-hooks";
+import { useActionHandler } from "@/actions";
+import { useToast } from "@/contexts/toast-context";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
+import { useSessionStore } from "@/stores/session-store";
+import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
-import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
+import { launchWorkspaceArchive } from "@/workspace/use-workspace-archive";
+import { readActiveDescriptorSelection } from "@/workspace/use-workspace-archive-action";
 import { isWorkspaceListed, type WorkspaceArchiveTarget } from "@/workspace/workspace-archive";
 
-const WORKSPACE_ARCHIVE_ACTIONS: readonly KeyboardActionId[] = ["workspace.archive"];
+function resolveArchiveTarget(selection: { serverId: string; workspaceId: string } | null) {
+  if (!selection) return null;
+  const descriptor = selectWorkspace(
+    useSessionStore.getState(),
+    selection.serverId,
+    selection.workspaceId,
+  );
+  if (!descriptor || descriptor.archivingAt !== null) return null;
+  if (!isWorkspaceListed({ serverId: selection.serverId, workspaceId: descriptor.id })) {
+    return null;
+  }
+  return {
+    serverId: selection.serverId,
+    workspaceId: descriptor.id,
+    workspaceKind: descriptor.workspaceKind,
+    workspaceDirectory: descriptor.workspaceDirectory,
+    name: descriptor.name,
+    diffStat: descriptor.diffStat,
+  };
+}
 
 // The archive shortcut used to live on the sidebar row, so it did nothing whenever the row was not
 // rendered — a collapsed project or status group, a collapsed Pinned section, or focus mode. Like
-// the pin shortcut (see use-global-workspace-pin-action.ts), it is one registration keyed on the
-// active route selection.
+// the pin shortcut (see use-global-workspace-pin-action.ts), it is one registration that resolves
+// the live route and session store imperatively at evaluation/dispatch so it always targets the
+// currently selected workspace without re-rendering during workspace switches.
 export function useGlobalWorkspaceArchiveAction() {
-  const selection = useActiveWorkspaceSelection();
-  const serverId = selection?.serverId ?? null;
-  const routeWorkspaceId = selection?.workspaceId ?? null;
-  // `id` is the descriptor id, not the route id; see use-global-workspace-pin-action.ts.
-  const fields = useWorkspaceFields(serverId, routeWorkspaceId, (workspace) => ({
-    id: workspace.id,
-    workspaceKind: workspace.workspaceKind,
-    workspaceDirectory: workspace.workspaceDirectory,
-    name: workspace.name,
-    archivingAt: workspace.archivingAt,
-    diffStat: workspace.diffStat,
-  }));
+  const getRouteLocation = useGetCurrentRouteLocation();
+  const toast = useToast();
 
-  // useWorkspaceArchive calls the latest render's callback, so `activeWorkspaceId` is whatever is
-  // routed when the archive starts, after any confirmation. It is the descriptor id, which is what
-  // the redirect compares against.
-  const activeWorkspaceId = fields?.id ?? null;
-  const redirectAfterArchive = useCallback(
-    (workspace: WorkspaceArchiveTarget) => {
-      redirectIfArchivingActiveWorkspace({
-        ...workspace,
-        activeWorkspaceSelection:
-          serverId && activeWorkspaceId ? { serverId, workspaceId: activeWorkspaceId } : null,
-      });
-    },
-    [activeWorkspaceId, serverId],
-  );
-
-  const archiveController = useWorkspaceArchive({
-    serverId: serverId ?? "",
-    workspaceId: fields?.id ?? "",
-    workspaceKind: fields?.workspaceKind ?? "directory",
-    workspaceDirectory: fields?.workspaceDirectory ?? "",
-    name: fields?.name ?? "",
-    diffStat: fields?.diffStat,
-    onArchiveStarted: redirectAfterArchive,
-  });
-
-  const canArchive = fields !== null && fields.archivingAt === null;
+  const redirectAfterArchive = useCallback((archived: WorkspaceArchiveTarget) => {
+    redirectIfArchivingActiveWorkspace({
+      ...archived,
+      activeWorkspaceSelection: readActiveDescriptorSelection(),
+    });
+  }, []);
 
   const handle = useCallback(() => {
-    if (!canArchive || !serverId) {
-      return false;
+    const target = resolveArchiveTarget(getRouteLocation().activeWorkspace);
+    if (!target) {
+      return { handled: false } as const;
     }
-    // Archiving hides its target immediately. Read the store in case the shortcut
-    // runs again before React renders that update.
-    if (!isWorkspaceListed({ serverId, workspaceId: fields.id })) {
-      return false;
-    }
-    archiveController.archive();
-    return true;
-  }, [archiveController, canArchive, fields, serverId]);
+    launchWorkspaceArchive({
+      ...target,
+      toast,
+      onArchiveStarted: redirectAfterArchive,
+    });
+  }, [getRouteLocation, redirectAfterArchive, toast]);
 
-  useKeyboardActionHandler({
-    handlerId: "workspace-archive-global",
-    actions: WORKSPACE_ARCHIVE_ACTIONS,
-    enabled: canArchive,
-    priority: 0,
-    handle,
+  const isEnabled = useCallback(
+    () => resolveArchiveTarget(getRouteLocation().activeWorkspace) !== null,
+    [getRouteLocation],
+  );
+
+  useActionHandler("paseo.workspace.archive", handle, {
+    enabled: isEnabled,
   });
 }

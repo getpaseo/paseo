@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 
 import { AgentManager } from "../agent-manager.js";
-import { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 
 import { CodexAppServerAgentClient } from "./codex-app-server-agent.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -366,9 +366,8 @@ describe("Codex app-server provider (local e2e)", () => {
         const threadId = manager.getAgent(agentId)?.persistence?.sessionId;
         expect(threadId).toBeTruthy();
         for (let i = 0; i < 3; i++) {
-          const reloaded = await manager.reloadAgentSession(agentId, undefined, {
-            rehydrateFromDisk: true,
-          });
+          const reloaded = await manager.reloadAgentSession(agentId);
+          await manager.reconcileProviderHistory(agentId);
           expect(reloaded.persistence?.sessionId).toBe(threadId);
           expect(reloaded.lifecycle).toBe("idle");
         }

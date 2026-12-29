@@ -20,6 +20,8 @@ export interface CreationResult {
 interface Dependencies {
   supports: (feature: "creationLifecycle" | "agentRequestReceipts") => boolean;
   requestId: () => string;
+  /** Throws the transport error when there is no connected host. */
+  requireHost: () => void;
   request: (kind: Kind, input: Record<string, unknown>) => Promise<CreationResult>;
   observe: (
     kind: Kind,
@@ -60,11 +62,14 @@ export class CreationClient {
   createWorkspace(input: CreateWorkspaceRequestOptions): Promise<CreationResult> {
     const { onEvent, ...request } = input;
     return this.start("workspace", request, onEvent, async (operation) => {
-      if (request.workspaceId || request.agent?.agentId)
-        throw new Error("Update the host to use caller-selected creation IDs.");
+      if (request.workspaceId || request.agent?.agentId) this.rejectCallerSelectedIds();
       const { agent, ...workspaceInput } = request;
-      const sourceCwd =
-        request.source.kind === "directory" ? request.source.path : request.source.cwd;
+      let sourceCwd: string | undefined;
+      if (request.source.kind === "directory") {
+        sourceCwd = request.source.path;
+      } else if (request.source.kind === "worktree") {
+        sourceCwd = request.source.cwd;
+      }
       const relativeCwd =
         agent && sourceCwd ? relativeDirectory(agent.config!.cwd, sourceCwd) : undefined;
       const workspace = await this.deps.legacyWorkspace(workspaceInput);
@@ -81,9 +86,13 @@ export class CreationClient {
         error: null,
       });
       if (!agent) return workspace;
-      const cwd = `${workspace.workspace.workspaceDirectory!.replace(/[\\/]+$/, "")}${
-        relativeCwd ?? relativeDirectory(agent.config!.cwd, workspace.workspace.projectRootPath)
-      }`;
+      const cwd =
+        request.source.kind === "managed_directory"
+          ? workspace.workspace.workspaceDirectory!
+          : `${workspace.workspace.workspaceDirectory!.replace(/[\\/]+$/, "")}${
+              relativeCwd ??
+              relativeDirectory(agent.config!.cwd, workspace.workspace.projectRootPath ?? "")
+            }`;
       const created = await this.legacyAgent({
         ...agent,
         config: { ...agent.config!, cwd },
@@ -94,8 +103,13 @@ export class CreationClient {
     });
   }
 
+  private rejectCallerSelectedIds(): never {
+    this.deps.requireHost();
+    throw new Error("Update the host to use caller-selected creation IDs.");
+  }
+
   private async legacyAgent(input: CreateAgentRequestOptions): Promise<CreationResult> {
-    if (input.agentId) throw new Error("Update the host to use caller-selected creation IDs.");
+    if (input.agentId) this.rejectCallerSelectedIds();
     const { idempotencyKey: _key, ...unkeyed } = input;
     const hasPrompt = Boolean(
       input.initialPrompt || input.images?.length || input.attachments?.length,

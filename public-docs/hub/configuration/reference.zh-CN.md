@@ -26,7 +26,7 @@ nav: 触发器 YAML 参考
 - Provider 事件（`github.*`、`linear.*`、`slack.mention`、`discord.mention`）接受可选的 `connection`（集成 slug）和 `filters`。完整事件和过滤条件表见[触发器](/docs/hub/triggers#events)。
 - `schedule.tick` 要求设置 `recurrence`（`start`、`rule`、`timezone`），并拒绝 `connection` 和 `filters`。参见[定时触发器](/docs/hub/triggers/schedules)。
 - `webhook.received` 接受空对象 `{}`，并拒绝 `connection` 和 `filters`。参见[入站 webhook](/docs/hub/triggers/webhooks)。
-- `manual.run` 接受 `{}` 或用于 API 派发的 `filters.from_users`。参见 [Hub 公开 API](/docs/hub/api#manual-run-dispatch)。
+- `manual.run` 接受 `{}` 或 `filters.from_users`，适用于通过 `paseo hub run` 或 API 发起的运行。参见 [Hub 公开 API](/docs/hub/api#manual-run-dispatch)。
 
 一个触发器文档可以在 `on` 下声明多个事件。控制台的可视化表单编辑单事件触发器，多事件触发器可在 YAML 视图中编辑。
 

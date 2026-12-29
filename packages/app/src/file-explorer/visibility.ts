@@ -6,12 +6,16 @@ export function isHiddenExplorerPath(path: string): boolean {
     .some((segment) => segment !== "." && segment !== ".." && segment.startsWith("."));
 }
 
+export function isHiddenExplorerEntry(entry: ExplorerEntry): boolean {
+  return entry.name.startsWith(".");
+}
+
 export function filterVisibleExplorerEntries(
-  entries: ExplorerEntry[],
+  entries: readonly ExplorerEntry[],
   showHiddenFiles: boolean,
-): ExplorerEntry[] {
+): readonly ExplorerEntry[] {
   if (showHiddenFiles) {
     return entries;
   }
-  return entries.filter((entry) => !entry.name.startsWith("."));
+  return entries.filter((entry) => !isHiddenExplorerEntry(entry));
 }

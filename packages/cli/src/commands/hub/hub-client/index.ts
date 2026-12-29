@@ -6,6 +6,7 @@ import {
   configurationResourcesSchema,
   enrollmentTokenSchema,
   installResponseSchema,
+  manualRunResponseSchema,
   projectsResponseSchema,
   triggersResponseSchema,
   triggerInstallationResponseSchema,
@@ -15,6 +16,7 @@ import {
   type CliAuthorizationPoll,
   type HubInstallResult,
   type HubConfigurationResources,
+  type HubManualRun,
   type HubProject,
   type HubTrigger,
   type HubTriggerInstallationResult,
@@ -28,6 +30,7 @@ export type {
   CliAuthorizationPoll,
   HubInstallResult,
   HubConfigurationResources,
+  HubManualRun,
   HubProject,
   HubTrigger,
   HubTriggerInstallationResult,
@@ -40,6 +43,15 @@ interface HubConfigurationInput {
   apiKey: string;
   projectSlug: string;
   files: readonly HubBundleFile[];
+}
+
+export interface HubManualRunRequest {
+  projectSlug: string;
+  trigger: string;
+  actor: string;
+  deliveryKey: string;
+  /** Hub reads inputs only from a string: leading `name=value` tokens, then the prompt. */
+  input: string;
 }
 
 export class HubHttpClient {
@@ -100,9 +112,26 @@ export class HubHttpClient {
       apiKey,
       successStatus: 200,
       schema: triggersResponseSchema,
-      failureMessage: "Hub trigger export failed",
+      failureMessage: "Hub trigger listing failed",
     });
     return response.triggers;
+  }
+
+  dispatchManualRun(
+    origin: string,
+    apiKey: string,
+    request: HubManualRunRequest,
+  ): Promise<HubManualRun> {
+    return requestHub({
+      origin,
+      path: "/api/v1/manual-runs",
+      method: "POST",
+      apiKey,
+      body: request,
+      successStatus: 200,
+      schema: manualRunResponseSchema,
+      failureMessage: "Hub manual run failed",
+    });
   }
 
   validateTrigger(

@@ -5,11 +5,14 @@ import {
   captureScrollAnchor,
   FILE_HEADER_HEIGHT,
   graphemeBoundaries,
+  fragmentTextForRange,
+  fragmentWidthForRange,
   measureFragments,
   resolveScrollAnchor,
   resolveRelayoutScrollTop,
   shouldApplyRelayoutScroll,
 } from "./model";
+import { createTestReviewActions } from "./testing";
 import type { BuildDiffDocumentModelInput, DiffCell, TextMeasurer } from "./types";
 
 const measurer: TextMeasurer = { measure: (text) => Array.from(text).length * 10 };
@@ -71,6 +74,20 @@ function input(overrides: Partial<BuildDiffDocumentModelInput> = {}): BuildDiffD
 }
 
 describe("diff document model", () => {
+  it("uses only whole graphemes and preserves displayed tabs in source ranges", () => {
+    const [fragment] = measureFragments({
+      text: "ab\téz",
+      availableWidth: 300,
+      wrapLines: false,
+      lineHeight: 18,
+      measureText: measurer,
+    });
+    expect(fragmentTextForRange(fragment!, 1, 4)).toBe("b  ");
+    expect(fragmentTextForRange(fragment!, 4, 6)).toBe("z");
+    expect(fragmentWidthForRange(fragment!, 4, 6)).toBe(10);
+    expect(fragmentWidthForRange(fragment!, 4, 3)).toBe(0);
+  });
+
   it("preserves shaped wrap breaks when joining makes a longer prefix narrower", () => {
     const measure = (text: string) => {
       if (text === "لا") return 30;
@@ -429,7 +446,7 @@ describe("diff document model", () => {
       input({
         files,
         measureText: countingMeasurer,
-        reviewActions: reviewActionsWithEditor(reviewCell.reviewTarget),
+        reviewActions: createTestReviewActions(reviewCell.reviewTarget),
         reuseFrom: [base],
       }),
     );
@@ -444,7 +461,7 @@ describe("diff document model", () => {
       input({
         files,
         measureText: countingMeasurer,
-        reviewActions: reviewActionsWithEditor(null),
+        reviewActions: createTestReviewActions(null),
         reuseFrom: [base, withEditor],
       }),
     );
@@ -884,21 +901,6 @@ function rowForReviewTarget(model: ReturnType<typeof buildDiffDocumentModel>, ke
   );
   if (!row || row.kind !== "line") throw new Error("Expected the review row");
   return row;
-}
-
-function reviewActionsWithEditor(
-  target: NonNullable<ReturnType<typeof addedCell>["reviewTarget"]> | null,
-): NonNullable<BuildDiffDocumentModelInput["reviewActions"]> {
-  return {
-    commentsByTarget: new Map(),
-    editor: target ? { target, body: "", commentId: null } : null,
-    onStartComment() {},
-    onChangeEditorBody() {},
-    onCancelEditor() {},
-    onSaveEditor() {},
-    onEditComment() {},
-    onDeleteComment() {},
-  };
 }
 
 function hasFragments(cell: DiffCell | null): boolean {

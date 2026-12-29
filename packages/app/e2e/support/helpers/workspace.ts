@@ -204,6 +204,11 @@ export async function trackForkUpstream(repoPath: string): Promise<string> {
     .trim();
 }
 
+/** Leaves the checkout on `branch`, the way a user working on a feature has it. */
+export function checkoutBranch(repoPath: string, branch: string): void {
+  execSync(`git checkout ${JSON.stringify(branch)}`, { cwd: repoPath, stdio: "ignore" });
+}
+
 export function readRepoRef(repoPath: string, ref: string): string {
   return execSync(`git rev-parse ${JSON.stringify(ref)}`, { cwd: repoPath, stdio: "pipe" })
     .toString()

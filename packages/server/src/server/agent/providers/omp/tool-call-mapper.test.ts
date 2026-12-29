@@ -256,6 +256,57 @@ describe("OMP tool call mapper", () => {
     ).toMatchObject({ type: "fetch", url: "https://example.com/" });
   });
 
+  test("maps web search sources to web results", () => {
+    expect(
+      mapOmpToolDetail(
+        parseToolArgs("web_search", { query: "react native layout event" }),
+        parseToolResult({
+          role: "toolResult",
+          toolName: "web_search",
+          content: [
+            {
+              type: "text",
+              text: "[1] LayoutEvent Object Type · React Native\n    https://reactnative.dev/docs/layoutevent",
+            },
+          ],
+          details: {
+            response: {
+              provider: "exa",
+              sources: [
+                {
+                  title: "LayoutEvent Object Type · React Native",
+                  url: "https://reactnative.dev/docs/layoutevent",
+                  author: "N/A",
+                },
+                { title: "View · React Native", url: "https://reactnative.dev/docs/view" },
+                { title: "Duplicate", url: "https://reactnative.dev/docs/view" },
+                { url: "https://example.com/untitled" },
+                { title: "No link" },
+                { url: "not a URL" },
+                { url: "file:///tmp/example" },
+                "not a source",
+              ],
+            },
+          },
+        }),
+      ),
+    ).toEqual({
+      type: "search",
+      query: "react native layout event",
+      toolName: "web_search",
+      content:
+        "[1] LayoutEvent Object Type · React Native\n    https://reactnative.dev/docs/layoutevent",
+      webResults: [
+        {
+          title: "LayoutEvent Object Type · React Native",
+          url: "https://reactnative.dev/docs/layoutevent",
+        },
+        { title: "View · React Native", url: "https://reactnative.dev/docs/view" },
+        { title: "https://example.com/untitled", url: "https://example.com/untitled" },
+      ],
+    });
+  });
+
   test("names virtual device calls from their path on failure and while running", () => {
     expect(mapOmpToolDetail(parseToolArgs("read", { path: "xd://ast_grep" }), null)).toMatchObject({
       type: "plain_text",
@@ -330,5 +381,293 @@ describe("OMP tool call mapper", () => {
       type: "search",
       query: "console.log($A)",
     });
+  });
+
+  describe("HTML-form ask", () => {
+    const html = [
+      "<form>",
+      "  <p>The change only touches the staging gateway.</p>",
+      "  <fieldset>",
+      "    <legend>Rollout scope</legend>",
+      '    <label><input type="radio" name="scope" value="all">(Recommended) All three environments</label>',
+      '    <label><input type="radio" name="scope" value="one">Staging only</label>',
+      "  </fieldset>",
+      "</form>",
+    ].join("\n");
+    const userAnswers = 'User answers:\n{\n  "scope": "all"\n}';
+
+    test("shows the question and the chosen option from OMP 19 answers", () => {
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html }),
+          parseToolResult({
+            content: [{ type: "text", text: userAnswers }],
+            details: {
+              answers: [
+                {
+                  name: "scope",
+                  question: "Rollout scope",
+                  answer: "(Recommended) All three environments",
+                },
+              ],
+            },
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Rollout scope",
+        text: "Rollout scope\n(Recommended) All three environments",
+      });
+    });
+
+    test("reads the chosen value against the form when the result has no answers", () => {
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html }),
+          parseToolResult({ content: [{ type: "text", text: userAnswers }] }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Rollout scope",
+        text: "Rollout scope\n(Recommended) All three environments",
+      });
+    });
+
+    test("names the question while the ask is waiting or after it is interrupted", () => {
+      expect(mapOmpToolDetail(parseToolArgs("ask", { html }), null)).toMatchObject({
+        type: "plain_text",
+        label: "Rollout scope",
+      });
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html }),
+          parseToolResult({
+            content: [{ type: "text", text: "Ask interrupted by message" }],
+            details: {},
+          }),
+        ),
+      ).toEqual({ type: "plain_text", label: "Rollout scope", text: "Ask interrupted by message" });
+    });
+
+    test("uses a lone checkbox option label as the question and Yes as its checked answer", () => {
+      const checkboxHtml =
+        '<form><label><input type="checkbox" name="agree" value="yes">I accept the terms</label></form>';
+      expect(mapOmpToolDetail(parseToolArgs("ask", { html: checkboxHtml }), null)).toMatchObject({
+        type: "plain_text",
+        label: "I accept the terms",
+      });
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html: checkboxHtml }),
+          parseToolResult({
+            content: [{ type: "text", text: 'User answers:\n{\n  "agree": "yes"\n}' }],
+            details: {
+              answers: [
+                {
+                  name: "agree",
+                  question: "I accept the terms",
+                  answer: "I accept the terms",
+                },
+              ],
+            },
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "I accept the terms",
+        text: "I accept the terms\nYes",
+      });
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html: checkboxHtml }),
+          parseToolResult({
+            content: [{ type: "text", text: 'User answers:\n{\n  "agree": "yes"\n}' }],
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "I accept the terms",
+        text: "I accept the terms\nYes",
+      });
+    });
+
+    test("maps multi-field details.answers and handles missing question, missing name, and empty answers", () => {
+      const multiHtml = [
+        "<form>",
+        "  <fieldset>",
+        "    <legend>Rollout scope</legend>",
+        '    <label><input type="radio" name="scope" value="one">Staging only</label>',
+        "  </fieldset>",
+        '  <label>Notes <textarea name="notes"></textarea></label>',
+        "</form>",
+      ].join("\n");
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html: multiHtml }),
+          parseToolResult({
+            content: [{ type: "text", text: 'User answers:\n{"scope":"one","notes":""}' }],
+            details: {
+              answers: [
+                { name: "scope", answer: "Staging only" },
+                { question: "Extra question", answer: "Custom reply" },
+                { name: "notes", question: "Notes", answer: "" },
+              ],
+            },
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Rollout scope",
+        text: "Rollout scope\nStaging only\n\nExtra question\nCustom reply",
+      });
+    });
+
+    test("maps checkbox arrays, free-text fields, unmatched options, and skips empty values in User answers", () => {
+      const multiHtml = [
+        "<form>",
+        "  <p>Which tools?</p>",
+        '  <label><input type="checkbox" name="tools" value="d">Docker</label>',
+        '  <label><input type="checkbox" name="tools" value="k">Kubernetes</label>',
+        '  <label>Days <input type="number" name="days"></label>',
+        '  <label>Note <textarea name="note"></textarea></label>',
+        '  <label>Optional <input type="text" name="optional"></label>',
+        "</form>",
+      ].join("\n");
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html: multiHtml }),
+          parseToolResult({
+            content: [
+              {
+                type: "text",
+                text: 'User answers:\n{"tools":["d","custom-cli"],"days":7,"note":"keep logs","optional":""}',
+              },
+            ],
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Which tools?",
+        text: "Which tools?\nDocker, custom-cli\n\nDays\n7\n\nNote\nkeep logs",
+      });
+    });
+
+    test("falls back to raw text with the form question when User answers JSON is malformed", () => {
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", { html }),
+          parseToolResult({
+            content: [{ type: "text", text: "User answers:\n{not valid json" }],
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Rollout scope",
+        text: "User answers:\n{not valid json",
+      });
+    });
+
+    test("preserves legacy multi-question details.results mapping", () => {
+      expect(
+        mapOmpToolDetail(
+          parseToolArgs("ask", {
+            questions: [{ question: "Which colors?" }, { question: "Which shape?" }],
+          }),
+          parseToolResult({
+            content: [{ type: "text", text: "raw" }],
+            details: {
+              results: [
+                { question: "Which colors?", selectedOptions: ["Red", "Blue"] },
+                { question: "Which shape?", customInput: "Hexagon" },
+              ],
+            },
+          }),
+        ),
+      ).toEqual({
+        type: "plain_text",
+        label: "Which colors?",
+        text: "Which colors?\nRed, Blue\n\nWhich shape?\nHexagon",
+      });
+    });
+  });
+
+  test("extracts core grep and ls result text from object results without metadata", () => {
+    expect(
+      mapOmpToolDetail(
+        parseToolArgs("grep", { pattern: "extractTextFromToolResult", path: "src" }),
+        parseToolResult({ content: [{ type: "text", text: "src/example.ts:12:match" }] }),
+      ),
+    ).toEqual({
+      type: "search",
+      query: "extractTextFromToolResult",
+      toolName: "grep",
+      content: "src/example.ts:12:match",
+    });
+    expect(
+      mapOmpToolDetail(
+        parseToolArgs("ls", { path: "src/server/agent" }),
+        parseToolResult({ content: [{ type: "text", text: "agent.ts\ncommands.ts" }] }),
+      ),
+    ).toEqual({
+      type: "search",
+      query: "src/server/agent",
+      content: "agent.ts\ncommands.ts",
+    });
+  });
+
+  test("joins multiple grep text blocks and keeps raw-string results", () => {
+    expect(
+      mapOmpToolDetail(
+        parseToolArgs("grep", { pattern: "TODO" }),
+        parseToolResult({
+          content: [
+            { type: "text", text: "src/a.ts:1:TODO fix" },
+            { type: "text", text: "src/b.ts:8:TODO later" },
+          ],
+        }),
+      ),
+    ).toEqual({
+      type: "search",
+      query: "TODO",
+      toolName: "grep",
+      content: "src/a.ts:1:TODO fix\nsrc/b.ts:8:TODO later",
+    });
+    expect(
+      mapOmpToolDetail(
+        parseToolArgs("grep", { pattern: "TODO" }),
+        parseToolResult("src/a.ts:1:TODO fix"),
+      ),
+    ).toEqual({
+      type: "search",
+      query: "TODO",
+      toolName: "grep",
+      content: "src/a.ts:1:TODO fix",
+    });
+  });
+
+  test("recognizes OMP's semantic find arguments as a search detail", () => {
+    const toolCall = parseToolArgs("find", {
+      query: "handleToolResult",
+      grep_keywords: ["parseToolResult"],
+      path: "packages/server/src",
+    });
+    expect(toolCall.kind).toBe("find");
+    expect(
+      mapOmpToolDetail(
+        toolCall,
+        parseToolResult({
+          content: [{ type: "text", text: "packages/server/src/a.ts:9:handleToolResult" }],
+        }),
+      ),
+    ).toEqual({
+      type: "search",
+      query: "handleToolResult",
+      toolName: "search",
+      content: "packages/server/src/a.ts:9:handleToolResult",
+    });
+  });
+
+  test("keeps the removed OMP find pattern contract unrecognized", () => {
+    expect(parseToolArgs("find", { pattern: "handleToolResult", limit: 5 }).kind).toBe("unknown");
   });
 });

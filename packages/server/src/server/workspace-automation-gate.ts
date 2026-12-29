@@ -1,4 +1,5 @@
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
+import { setPaseoWorktreeUntrustedSource } from "../utils/worktree-metadata.js";
 import type { WorkspaceRegistry } from "./workspace-registry.js";
 
 export interface UntrustedWorkspaceSource {
@@ -36,38 +37,35 @@ export async function assertWorkspaceAutomationAllowedForWorkspace(
 }
 
 export async function isCheckoutUntrusted(
-  registry: Pick<WorkspaceRegistry, "listAll">,
+  registry: Pick<WorkspaceRegistry, "listUntrusted">,
   checkoutPath: string,
 ): Promise<boolean> {
   const matchesCheckout = createRealpathAwarePathMatcher(checkoutPath);
-  const workspaces = await registry.listAll();
-  return workspaces.some(
-    (workspace) =>
-      Boolean(workspace.untrustedSource) &&
-      matchesCheckout(workspace.worktreeRoot ?? workspace.cwd),
-  );
+  const untrusted = await registry.listUntrusted();
+  return untrusted.some((workspace) => matchesCheckout(workspace.worktreeRoot ?? workspace.cwd));
 }
 
 export async function clearWorkspaceAutomationBlock(
-  registry: Pick<WorkspaceRegistry, "update" | "listAll">,
+  registry: Pick<WorkspaceRegistry, "get" | "update" | "listUntrusted">,
   workspaceId: string,
+  options?: { checkoutPath?: string | null },
 ): Promise<boolean> {
-  let cleared = false;
+  const target = await registry.get(workspaceId);
+  if (!target) throw new Error(`Workspace not found: ${workspaceId}`);
+  const checkoutPath = options?.checkoutPath ?? target.worktreeRoot ?? target.cwd;
+  // Clear checkout metadata before mutating workspace records so a failed metadata
+  // write surfaces an error and leaves workspace records intact to retry approval.
+  let cleared = await setPaseoWorktreeUntrustedSource(checkoutPath, null);
   const timestamp = new Date().toISOString();
-  const workspace = await registry.update(workspaceId, (record) => {
-    if (!record.untrustedSource) return record;
-    cleared = true;
-    const { untrustedSource: _removed, ...trusted } = record;
-    return { ...trusted, updatedAt: timestamp };
-  });
-  if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`);
-  const checkoutPath = workspace.worktreeRoot ?? workspace.cwd;
   const matchesCheckout = createRealpathAwarePathMatcher(checkoutPath);
-  const siblings = await registry.listAll();
-  for (const sibling of siblings) {
-    if (sibling.workspaceId === workspaceId || !sibling.untrustedSource) continue;
-    if (!matchesCheckout(sibling.worktreeRoot ?? sibling.cwd)) continue;
-    await registry.update(sibling.workspaceId, (record) => {
+  for (const candidate of await registry.listUntrusted()) {
+    if (
+      candidate.workspaceId !== workspaceId &&
+      !matchesCheckout(candidate.worktreeRoot ?? candidate.cwd)
+    ) {
+      continue;
+    }
+    await registry.update(candidate.workspaceId, (record) => {
       if (!record.untrustedSource) return record;
       cleared = true;
       const { untrustedSource: _removed, ...trusted } = record;

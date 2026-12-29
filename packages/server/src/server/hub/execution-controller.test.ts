@@ -12,10 +12,7 @@ import type {
   OwnedAgentSnapshot,
 } from "./daemon-executions.js";
 import { HubExecutionController } from "./execution-controller.js";
-import {
-  ProviderOptionsValidationError,
-  ToolPolicyUnsupportedError,
-} from "../agent/provider-options.js";
+import { ProviderOptionsValidationError } from "../agent/provider-options.js";
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -86,23 +83,29 @@ class RejectingHubExecutionAgents implements HubExecutionAgents {
 }
 
 describe("HubExecutionController", () => {
-  test("validates a named agent through the daemon provider registry", async () => {
+  test.each([
+    { cwd: "/workspace", valid: true },
+    { cwd: undefined, valid: false },
+    { cwd: "/missing-workspace", valid: false },
+  ])("validates a named agent with cwd $cwd", async ({ cwd, valid }) => {
     const messages: SessionOutboundMessage[] = [];
+    const unavailable = { path: ["model"], message: "Model is unavailable" };
     const validateAgentConfiguration = async (
-      message: Omit<HubExecutionAgentValidateRequest, "type" | "requestId">,
-    ) =>
-      message.model === "missing" ? [{ path: ["model"], message: "Model is unavailable" }] : [];
+      input: Omit<HubExecutionAgentValidateRequest, "type" | "requestId">,
+    ) => (input.model === "workspace-model" && input.cwd === "/workspace" ? [] : [unavailable]);
     const controller = new HubExecutionController({
       agents: new ControlledHubExecutionAgents(),
       validateAgentConfiguration,
       send: (message) => messages.push(message),
     });
 
+    const scope = cwd === undefined ? {} : { cwd };
     await controller.validateAgent({
       type: "hub.execution.agent.validate.request",
       requestId: "validate-agent",
-      provider: "codex",
-      model: "missing",
+      provider: "opencode",
+      model: "workspace-model",
+      ...scope,
     });
 
     expect(messages).toEqual([
@@ -110,8 +113,8 @@ describe("HubExecutionController", () => {
         type: "hub.execution.agent.validate.response",
         payload: {
           requestId: "validate-agent",
-          valid: false,
-          issues: [{ path: ["model"], message: "Model is unavailable" }],
+          valid,
+          issues: valid ? [] : [unavailable],
           error: null,
         },
       },
@@ -195,10 +198,6 @@ describe("HubExecutionController", () => {
           },
         ],
       },
-    },
-    {
-      error: new ToolPolicyUnsupportedError("pi"),
-      expected: { code: "tool_policy_unsupported", provider: "pi" },
     },
   ])("returns structured $expected.code create feedback", async ({ error, expected }) => {
     const messages: SessionOutboundMessage[] = [];

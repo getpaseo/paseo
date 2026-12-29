@@ -2,8 +2,10 @@ import { mkdir, open, realpath, rename, stat, writeFile } from "node:fs/promises
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import pLimit from "p-limit";
-import { dirname, isAbsolute, join, resolve } from "path";
+import { dirname, join, resolve } from "path";
 import { z } from "zod";
+import { resolveGitDirsFromWorktreeRoot } from "../git-metadata/index.js";
+import { areEquivalentPaths } from "./path.js";
 
 const MAX_WORKTREE_METADATA_BYTES = 64 * 1024;
 
@@ -12,6 +14,13 @@ const ChangeRequestLookupTargetSchema = z.object({
   headRepositoryOwner: z.string().min(1).optional(),
   changeRequestNumber: z.number().int().positive().optional(),
   localBranchName: z.string().min(1).optional(),
+});
+
+export const UntrustedWorktreeSourceSchema = z.object({
+  kind: z.literal("change_request"),
+  forge: z.string().min(1),
+  number: z.number().int().positive(),
+  headRepository: z.string().min(1),
 });
 
 // baseRefName is the display name; baseRef is the checkout's current exact base
@@ -23,6 +32,7 @@ const PaseoWorktreeMetadataV1Schema = z.object({
   baseRef: z.string().min(1).optional(),
   changeRequestLookupTarget: ChangeRequestLookupTargetSchema.optional(),
   worktreeManagerPluginId: z.string().min(1).optional(),
+  untrustedSource: UntrustedWorktreeSourceSchema.optional(),
 });
 
 const PaseoWorktreeMetadataV2Schema = z.object({
@@ -31,6 +41,7 @@ const PaseoWorktreeMetadataV2Schema = z.object({
   baseRef: z.string().min(1).optional(),
   changeRequestLookupTarget: ChangeRequestLookupTargetSchema.optional(),
   worktreeManagerPluginId: z.string().min(1).optional(),
+  untrustedSource: UntrustedWorktreeSourceSchema.optional(),
   firstAgentBranchAutoName: z
     .discriminatedUnion("status", [
       z.object({
@@ -58,6 +69,7 @@ const PaseoWorktreeMetadataSchema = z.union([
 
 export type PaseoWorktreeMetadata = z.infer<typeof PaseoWorktreeMetadataSchema>;
 export type PaseoWorktreeChangeRequestHint = z.infer<typeof ChangeRequestLookupTargetSchema>;
+export type PaseoWorktreeUntrustedSource = z.infer<typeof UntrustedWorktreeSourceSchema>;
 
 export function createPaseoWorktreeChangeRequestHint(
   input: PaseoWorktreeChangeRequestHint,
@@ -147,28 +159,43 @@ export async function pinPaseoWorktreeBranchIdentityIfMissing(
 }
 
 async function getGitDirForWorktreeRoot(worktreeRoot: string): Promise<string> {
+  const dirs = await resolveGitDirsFromWorktreeRoot(worktreeRoot);
+  if (dirs) {
+    return dirs.gitDir;
+  }
   const gitPath = join(worktreeRoot, ".git");
-  let info;
   try {
-    info = await stat(gitPath);
+    await stat(gitPath);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       throw new Error(`Not a git repository: ${worktreeRoot}`, { cause: error });
+    }
     throw error;
   }
-  if (info.isDirectory()) return gitPath;
-  const gitFileContent = await readBoundedFile(gitPath);
-  const match = gitFileContent.match(/gitdir:\s*(.+)/);
-  if (match?.[1]) {
-    const raw = match[1].trim();
-    return isAbsolute(raw) ? raw : resolve(worktreeRoot, raw);
-  }
+  throw new Error(`Not a git repository: ${worktreeRoot}`);
+}
 
-  return gitPath;
+/** Locate the admin directory used for shared refs and configuration. */
+export async function getGitCommonDirForWorktreeRoot(worktreeRoot: string): Promise<string | null> {
+  const dirs = await resolveGitDirsFromWorktreeRoot(worktreeRoot);
+  return dirs ? dirs.commonDir : null;
+}
+
+/**
+ * A main checkout's `.git` (a directory, or a file for a separate Git directory) leads straight to
+ * the common directory. A linked worktree's leads to `<common dir>/worktrees/<name>`.
+ */
+export async function isMainCheckoutRoot(worktreeRoot: string): Promise<boolean> {
+  const dirs = await resolveGitDirsFromWorktreeRoot(worktreeRoot);
+  return dirs !== null && areEquivalentPaths(dirs.gitDir, dirs.commonDir);
 }
 
 export async function getPaseoWorktreeMetadataPath(worktreeRoot: string): Promise<string> {
   const gitDir = await getGitDirForWorktreeRoot(worktreeRoot);
+  return worktreeMetadataPathForGitDir(gitDir);
+}
+
+export function worktreeMetadataPathForGitDir(gitDir: string): string {
   return join(gitDir, "paseo", "worktree.json");
 }
 
@@ -230,6 +257,7 @@ export async function writePaseoWorktreeMetadata(
     baseRef?: string;
     changeRequestLookupTarget?: PaseoWorktreeChangeRequestHint;
     worktreeManagerPluginId?: string;
+    untrustedSource?: PaseoWorktreeUntrustedSource;
   },
 ): Promise<void> {
   return mutateMetadata(worktreeRoot, async (root) => {
@@ -250,8 +278,38 @@ export async function writePaseoWorktreeMetadata(
       ...(options.worktreeManagerPluginId
         ? { worktreeManagerPluginId: options.worktreeManagerPluginId }
         : {}),
+      ...(options.untrustedSource ? { untrustedSource: options.untrustedSource } : {}),
     };
     await writePaseoWorktreeMetadataFile(root, metadata);
+  });
+}
+
+export async function setPaseoWorktreeUntrustedSource(
+  worktreeRoot: string,
+  untrustedSource: PaseoWorktreeUntrustedSource | null,
+): Promise<boolean> {
+  return mutateMetadata(worktreeRoot, async (root) => {
+    let current: PaseoWorktreeMetadata | null;
+    try {
+      current = await readMetadataFile(root);
+    } catch (error) {
+      const cause = (error as { cause?: NodeJS.ErrnoException }).cause;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" || cause?.code === "ENOENT") {
+        return false;
+      }
+      throw error;
+    }
+    if (!current) {
+      return false;
+    }
+    const hadUntrustedSource = Boolean(current.untrustedSource);
+    if (!untrustedSource && !hadUntrustedSource) {
+      return false;
+    }
+    const { untrustedSource: _previous, ...rest } = current;
+    const next: PaseoWorktreeMetadata = untrustedSource ? { ...rest, untrustedSource } : rest;
+    await writePaseoWorktreeMetadataFile(root, next);
+    return untrustedSource ? true : hadUntrustedSource;
   });
 }
 

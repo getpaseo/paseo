@@ -143,3 +143,42 @@ test("single-pane tablet includes its visible Explorer agent without including o
     }),
   ).toEqual(["a", "b"]);
 });
+
+// A phone's Explorer is an overlay; its pane stays hidden in the layout while it is open.
+test("the shown Explorer contributes its chat even while its pane is hidden", () => {
+  const layout: WorkspaceLayout = {
+    focusedPaneId: "main",
+    root: {
+      kind: "group",
+      group: {
+        id: "root",
+        direction: "horizontal",
+        sizes: [0.78, 0.22],
+        children: [
+          { kind: "pane", pane: { id: "main", tabIds: ["a"], focusedTabId: "a" } },
+          {
+            kind: "pane",
+            pane: { id: "explorer", tabIds: ["b"], focusedTabId: "b", hidden: true },
+          },
+        ],
+      },
+    },
+  };
+  const tabs: WorkspaceTab[] = [
+    { tabId: "a", target: { kind: "agent", agentId: "agent-a" }, createdAt: 1 },
+    { tabId: "b", target: { kind: "agent", agentId: "agent-b" }, createdAt: 2 },
+  ];
+  const compact = {
+    layout,
+    tabs,
+    routeFocused: true,
+    focusedPaneOnly: true,
+    explorerPaneId: "explorer",
+  };
+
+  expect(selectVisibleAgentIds({ ...compact, explorerVisible: true })).toEqual([
+    "agent-a",
+    "agent-b",
+  ]);
+  expect(selectVisibleAgentIds({ ...compact, explorerVisible: false })).toEqual(["agent-a"]);
+});

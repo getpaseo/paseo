@@ -8,6 +8,7 @@ import {
   parseRetryAfterMs,
   type PerHostReadContext,
 } from "./change-request-poller.js";
+import { parseCliJsonOutput, type ForgeCommandFailureParams } from "./forge-cli-command.js";
 import type { ChangeRequestSnapshot, ChangeRequestSource } from "./change-request-source.js";
 
 const GITLAB_CLOUD_HOST = "gitlab.com";
@@ -425,13 +426,7 @@ export interface CreateGitLabChangeRequestSourceOptions {
   isAuthError(error: unknown): boolean;
   isCommandError(error: unknown): error is Error & { stderr: string; stdout?: string };
   createAuthError(stderr: string): Error;
-  createCommandError(params: {
-    args: string[];
-    cwd: string;
-    exitCode: number | null;
-    stderr: string;
-    stdout?: string;
-  }): Error;
+  createCommandError(params: ForgeCommandFailureParams): Error;
   now?: () => number;
   pollIntervalMs?: number;
   initialDelayMs?: number;
@@ -476,35 +471,6 @@ export function createGitLabChangeRequestSource(
       }
     }
     return decodeURI(prefix);
-  }
-
-  function parseJsonResponseBody<T>(params: {
-    args: string[];
-    cwd: string;
-    body: string;
-    schema: z.ZodType<T>;
-  }): T {
-    let json: unknown;
-    try {
-      json = JSON.parse(params.body);
-    } catch {
-      throw options.createCommandError({
-        args: params.args,
-        cwd: params.cwd,
-        exitCode: null,
-        stderr: `glab did not return valid JSON (${params.body.length} bytes)`,
-      });
-    }
-    const validated = params.schema.safeParse(json);
-    if (!validated.success) {
-      throw options.createCommandError({
-        args: params.args,
-        cwd: params.cwd,
-        exitCode: null,
-        stderr: `glab JSON did not match the expected schema: ${validated.error.message}`,
-      });
-    }
-    return validated.data;
   }
 
   function checkHttpStatus(params: {
@@ -596,7 +562,14 @@ export function createGitLabChangeRequestSource(
       params.poll.deferPollsUntil(proactivePause);
     }
 
-    const data = parseJsonResponseBody({ args, cwd, body: parsed.body, schema: params.schema });
+    const data = parseCliJsonOutput({
+      commandName: "glab",
+      args,
+      cwd,
+      stdout: parsed.body,
+      schema: params.schema,
+      createCommandError: options.createCommandError,
+    });
     return { data, headers: parsed.headers };
   }
 

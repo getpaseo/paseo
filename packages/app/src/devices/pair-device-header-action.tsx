@@ -1,0 +1,115 @@
+import { useCallback, useMemo, useState } from "react";
+import Plus from "lucide-react-native/icons/plus";
+import { useTranslation } from "react-i18next";
+import { withUnistyles } from "react-native-unistyles";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { Button } from "@/components/ui/button";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import type { Theme } from "@/styles/theme";
+import { PairDeviceSection } from "./pair-device-section";
+import { useSetPasswordStep } from "./daemon-password-sheet";
+import { WaysToConnect } from "./ways-to-connect";
+
+const SNAP_POINTS: string[] = ["80%", "92%"];
+const ThemedPlus = withUnistyles(Plus);
+const iconProps = (theme: Theme) => ({
+  size: theme.iconSize.sm,
+  color: theme.colors.foreground,
+});
+const plusIcon = <ThemedPlus uniProps={iconProps} />;
+
+type PairStep = "ways" | "relay";
+
+/**
+ * The Devices header action. An older host without accounts keeps `Pair a device` in the header;
+ * a host with accounts puts `Connect another device` and `Invite someone` directly on its cards.
+ */
+export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
+  const isOnline = useHostRuntimeIsConnected(serverId);
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
+  if (serverInfo === null || serverInfo.features?.daemonAccounts === true) {
+    return null;
+  }
+  return <LegacyPairDeviceAction key={serverId} serverId={serverId} disabled={!isOnline} />;
+}
+
+function LegacyPairDeviceAction({ serverId, disabled }: { serverId: string; disabled: boolean }) {
+  const { t } = useTranslation();
+  const [visible, setVisible] = useState(false);
+  const [step, setStep] = useState<PairStep>("ways");
+  const password = useSetPasswordStep(serverId, visible);
+  const { close: closePassword } = password;
+
+  const handleOpen = useCallback(() => {
+    setStep("ways");
+    setVisible(true);
+  }, []);
+  const handleClose = useCallback(() => {
+    setVisible(false);
+  }, []);
+  const handleDismiss = useCallback(() => {
+    setStep("ways");
+    closePassword();
+  }, [closePassword]);
+  const handleOpenRelay = useCallback(() => setStep("relay"), []);
+  const handleBackToWays = useCallback(() => setStep("ways"), []);
+
+  const header = useMemo<SheetHeader>(() => {
+    if (step === "relay") {
+      return {
+        title: t("devices.relay.title"),
+        back: {
+          onPress: handleBackToWays,
+          label: t("common.actions.back"),
+        },
+      };
+    }
+    return {
+      title: t("settings.host.pairDevices.rowTitle"),
+    };
+  }, [handleBackToWays, step, t]);
+
+  let sheetTestID = "devices-pair-sheet";
+  if (password.shown) sheetTestID = "devices-pair-password-step";
+  else if (step === "relay") sheetTestID = "devices-relay-pairing";
+
+  let sheetContent: React.ReactNode;
+  if (password.shown) {
+    sheetContent = password.shown.content;
+  } else if (step === "relay") {
+    sheetContent = (
+      <PairDeviceSection serverId={serverId} onClose={handleClose} onOpenPassword={password.open} />
+    );
+  } else {
+    sheetContent = <WaysToConnect serverId={serverId} onOpenRelay={handleOpenRelay} />;
+  }
+
+  return (
+    <>
+      <Button
+        variant="secondary"
+        leftIcon={plusIcon}
+        onPress={handleOpen}
+        disabled={disabled}
+        testID="devices-pair-button"
+      >
+        {t("settings.host.pairDevices.rowTitle")}
+      </Button>
+      <AdaptiveModalSheet
+        header={password.shown?.header ?? header}
+        footer={password.shown?.footer}
+        visible={visible}
+        onClose={handleClose}
+        onDismiss={handleDismiss}
+        dismissible={password.dismissible}
+        snapPoints={SNAP_POINTS}
+        desktopMaxWidth={480}
+        desktopHeight={560}
+        testID={sheetTestID}
+      >
+        {sheetContent}
+      </AdaptiveModalSheet>
+    </>
+  );
+}

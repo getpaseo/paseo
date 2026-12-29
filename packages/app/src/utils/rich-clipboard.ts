@@ -3,6 +3,13 @@ import { createAssistantMarkdownParser } from "./assistant-markdown-parser";
 const markdownRenderer = createAssistantMarkdownParser();
 // Disable linkify for selection HTML so text from unwrapped links stays unlinked.
 const unlinkedMarkdownRenderer = createAssistantMarkdownParser().set({ linkify: false });
+// Selection Markdown escapes every literal `<`, so a bare `<br>` is a table cell's line break.
+unlinkedMarkdownRenderer.inline.ruler.after("escape", "cell_line_break", (state, silent) => {
+  if (!state.src.startsWith("<br>", state.pos)) return false;
+  if (!silent) state.push("hardbreak", "br", 0);
+  state.pos += "<br>".length;
+  return true;
+});
 
 type ClipboardMimeType = "text/plain" | "text/html";
 
@@ -86,19 +93,30 @@ export async function writeMarkdownToRichClipboard(
   markdown: string,
   environment: MarkdownClipboardEnvironment,
 ): Promise<void> {
+  await writeClipboardContent(createMarkdownClipboardContent(markdown), environment);
+}
+
+/**
+ * Writes both flavors, or `plainText` alone where the host has no rich clipboard.
+ * Resolves false when the host refused the write.
+ */
+export async function writeClipboardContent(
+  content: MarkdownClipboardContent,
+  environment: MarkdownClipboardEnvironment,
+): Promise<boolean> {
   if (environment.richWriter?.supportsHtml()) {
-    const content = createMarkdownClipboardContent(markdown);
     try {
       await environment.richWriter.write({
         "text/plain": new Blob([content.plainText], { type: "text/plain" }),
         "text/html": new Blob([content.html], { type: "text/html" }),
       });
-      return;
+      return true;
     } catch {
       // Fall through to the plain-text path. Some webviews expose rich clipboard
       // APIs but deny writes depending on focus, permissions, or browser policy.
     }
   }
 
-  await environment.writePlainText(markdown);
+  // Expo resolves false for a write the host refused, instead of rejecting.
+  return (await environment.writePlainText(content.plainText)) !== false;
 }

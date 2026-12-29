@@ -1,4 +1,4 @@
-import { runGitCommand, type GitCommandOptions } from "../../utils/run-git-command.js";
+import { runGitWithLiteralPaths, type GitCommandOptions } from "../../utils/run-git-command.js";
 import { parseDiff } from "../utils/diff-highlighter.js";
 import type { ListedFile } from "./git.js";
 
@@ -44,14 +44,9 @@ export class Patches {
         ),
       ),
     ];
-    const result = await runGitCommand(
-      [
-        ...this.args,
-        ...(files[0].entry.oldPath !== null ? ["--diff-filter=RC"] : []),
-        "--patch",
-        "--",
-        ...paths.map((path) => `:(literal)${path}`),
-      ],
+    const result = await runGitWithLiteralPaths(
+      [...this.args, ...(files[0].entry.oldPath !== null ? ["--diff-filter=RC"] : []), "--patch"],
+      paths,
       {
         ...this.options,
         acceptExitCodes: [0, 1],

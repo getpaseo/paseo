@@ -5,19 +5,20 @@ import {
   buildHostWorkspaceOpenRoute,
   buildHostWorkspaceRoute,
   buildNewWorkspaceRoute,
-  buildOpenProjectRoute,
   resolveKnownHostRoute,
-  buildSessionsRoute,
   buildProjectSettingsRoute,
   buildProjectsSettingsRoute,
   decodeFilePathFromPathSegment,
   decodeWorkspaceIdFromPathSegment,
   encodeFilePathForPathSegment,
   encodeWorkspaceIdForPathSegment,
+  buildClientHostSettingsRoute,
   isSettingsSectionSlug,
   normalizeHostSectionSlug,
+  normalizeSettingsSectionSlug,
   normalizeProjectSettingsRouteId,
   buildProviderSettingsRoute,
+  buildAgentProfileSettingsRoute,
   parseHostAgentRouteFromPathname,
   parseHostWorkspaceOpenIntentFromPathname,
   parseHostWorkspaceRouteFromPathname,
@@ -208,11 +209,24 @@ describe("provider settings routes", () => {
   });
 });
 
-describe("global routes", () => {
-  it("buildSessionsRoute returns the all-host Sessions route", () => {
-    expect(buildSessionsRoute()).toBe("/sessions");
+describe("agent profile settings routes", () => {
+  it("encodes a migrated profile id so that one decode returns it", () => {
+    expect(
+      buildAgentProfileSettingsRoute("host a", "legacy_favorite:pi:anthropic%2Fopus-5.5"),
+    ).toBe("/settings/hosts/host%20a/agent-profiles/legacy_favorite%3Api%3Aanthropic%252Fopus-5.5");
   });
 
+  it("addresses the profile that has not been saved yet", () => {
+    expect(buildAgentProfileSettingsRoute("host a", null)).toBe(
+      "/settings/hosts/host%20a/new-agent-profile",
+    );
+    expect(buildAgentProfileSettingsRoute("host a", "new")).toBe(
+      "/settings/hosts/host%20a/agent-profiles/new",
+    );
+  });
+});
+
+describe("global routes", () => {
   it("buildNewWorkspaceRoute returns the all-host New Workspace route", () => {
     expect(buildNewWorkspaceRoute()).toBe("/new");
   });
@@ -241,30 +255,65 @@ describe("global routes", () => {
       }),
     ).toBe("/new?serverId=local&dir=%2Frepo%2Fproject&draftId=draft-1");
   });
+
+  it("buildNewWorkspaceRoute carries what to launch", () => {
+    expect(buildNewWorkspaceRoute({ serverId: "local", launch: "terminal:claude code" })).toBe(
+      "/new?serverId=local&launch=terminal%3Aclaude+code",
+    );
+  });
+
+  it("buildNewWorkspaceRoute starts with no project", () => {
+    expect(buildNewWorkspaceRoute({ serverId: "local", noProject: true })).toBe(
+      "/new?serverId=local&noProject=1",
+    );
+    expect(buildNewWorkspaceRoute({ serverId: "local", noProject: false })).toBe(
+      "/new?serverId=local",
+    );
+  });
 });
 
 describe("host settings section slugs", () => {
   it("keeps current host settings sections", () => {
-    expect(normalizeHostSectionSlug("connections")).toBe("connections");
-    expect(normalizeHostSectionSlug("pair-device")).toBe("pair-device");
-    expect(normalizeHostSectionSlug("agents")).toBe("agents");
-    expect(normalizeHostSectionSlug("metadata")).toBe("metadata");
-    expect(normalizeHostSectionSlug("workspaces")).toBe("workspaces");
-    expect(normalizeHostSectionSlug("projects")).toBe("projects");
     expect(normalizeHostSectionSlug("providers")).toBe("providers");
+    expect(normalizeHostSectionSlug("agent-profiles")).toBe("agent-profiles");
+    expect(normalizeHostSectionSlug("tools")).toBe("tools");
+    expect(normalizeHostSectionSlug("projects")).toBe("projects");
+    expect(normalizeHostSectionSlug("workspaces")).toBe("workspaces");
+    expect(normalizeHostSectionSlug("voice")).toBe("voice");
     expect(normalizeHostSectionSlug("usage")).toBe("usage");
-    expect(normalizeHostSectionSlug("host")).toBe("host");
+    expect(normalizeHostSectionSlug("terminals")).toBe("terminals");
+    expect(normalizeHostSectionSlug("plugins")).toBe("plugins");
+    expect(normalizeHostSectionSlug("devices")).toBe("devices");
+    expect(normalizeHostSectionSlug("daemon")).toBe("daemon");
   });
 
   it("maps old host settings sections to their new names", () => {
-    expect(normalizeHostSectionSlug("orchestration")).toBe("agents");
-    expect(normalizeHostSectionSlug("daemon")).toBe("host");
+    expect(normalizeHostSectionSlug("pair-device")).toBe("devices");
+    expect(normalizeHostSectionSlug("agents")).toBe("tools");
+    expect(normalizeHostSectionSlug("orchestration")).toBe("tools");
+    expect(normalizeHostSectionSlug("metadata")).toBe("workspaces");
+    expect(normalizeHostSectionSlug("host")).toBe("daemon");
   });
 });
 
 describe("settings section slugs", () => {
-  it("includes desktop notification settings", () => {
+  it("includes consolidated app settings sections", () => {
+    expect(isSettingsSectionSlug("general")).toBe(true);
+    expect(isSettingsSectionSlug("hosts")).toBe(true);
+    expect(isSettingsSectionSlug("chat")).toBe(true);
     expect(isSettingsSectionSlug("notifications")).toBe(true);
+    expect(isSettingsSectionSlug("about")).toBe(true);
+    expect(buildClientHostSettingsRoute("host a")).toBe("/settings/device-hosts/host%20a");
+  });
+
+  it("maps legacy app settings sections to their consolidated sections", () => {
+    expect(normalizeSettingsSectionSlug("terminal")).toBe("chat");
+    expect(normalizeSettingsSectionSlug("browser")).toBe("chat");
+    expect(normalizeSettingsSectionSlug("editor")).toBe("chat");
+    expect(normalizeSettingsSectionSlug("files")).toBe("chat");
+    expect(normalizeSettingsSectionSlug("integrations")).toBe("general");
+    expect(normalizeSettingsSectionSlug("permissions")).toBe("notifications");
+    expect(normalizeSettingsSectionSlug("diagnostics")).toBe("about");
   });
 
   it("no longer treats daemon as a valid app-level settings section", () => {
@@ -282,13 +331,13 @@ describe("resolveKnownHostRoute", () => {
     ).toEqual({ kind: "render" });
   });
 
-  it("sends removed host routes to the host-agnostic open project screen", () => {
+  it("sends removed host routes to the new workspace screen for a saved host", () => {
     expect(
       resolveKnownHostRoute({
         routeServerId: "srv-removed",
         hosts: [{ serverId: "srv-next" }],
       }),
-    ).toEqual({ kind: "redirect", href: buildOpenProjectRoute() });
+    ).toEqual({ kind: "redirect", href: buildNewWorkspaceRoute({ serverId: "srv-next" }) });
   });
 
   it("sends host routes to welcome when no hosts are saved", () => {

@@ -1,26 +1,54 @@
 import { AppearanceText as Text } from "@/appearance/text";
-import { useMemo, type ReactNode } from "react";
-import { Platform, ScrollView, View } from "react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import { useCallback, useMemo, useRef, type ReactNode, type Ref } from "react";
+import {
+  Platform,
+  ScrollView,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type PressableStateCallbackType,
+  type ScrollViewProps,
+} from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { BackHeader } from "@/components/headers/back-header";
 import { MenuHeader } from "@/components/headers/menu-header";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { withContentDrag } from "@/components/ui/content-drag";
+import { CONTROL_HEIGHTS, TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { SPACING } from "@/styles/theme";
+import { useDragScrollContainer } from "@/dnd";
+import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 
-const PageScrollView = Platform.OS === "android" ? KeyboardAwareScrollView : ScrollView;
+export const PAGE_LAYOUT_WIDE_MAX_WIDTH = 1080;
+
+// Rows on a page drag to reorder, so the page stops scrolling while a drag holds the touch.
+// Typed as the `ScrollView` both are, so a caller can hold a ref to either.
+const PageScrollView = (
+  Platform.OS === "android" ? withContentDrag(KeyboardAwareScrollView) : withContentDrag(ScrollView)
+) as ReturnType<typeof withContentDrag<ScrollViewProps & { bottomOffset?: number }, ScrollView>>;
 
 interface PageLayoutProps {
   title?: string;
+  /** Short page description shown below the title on desktop and above the body on compact. */
+  description?: string;
   /** Compact back button. Defaults to navigating back. */
   onBack?: () => void;
   testID?: string;
   titleTestID?: string;
+  descriptionTestID?: string;
+  /** Cuts the description to one line, for a column too narrow to hold it. */
+  descriptionLines?: 1;
   /** Controls for the whole page: right of the title on desktop, in the back header on compact. */
   actions?: ReactNode;
   /** `wide` for pages that lay content out in a grid, such as a gallery. Defaults to a reading column. */
   width?: "default" | "wide";
+  /** For a caller that restores where the page was scrolled to. */
+  scroll?: Pick<ScrollViewProps, "onScroll" | "onContentSizeChange" | "scrollEventThrottle"> & {
+    ref: Ref<ScrollView>;
+  };
   children: ReactNode;
 }
 
@@ -31,17 +59,81 @@ interface PageLayoutProps {
  */
 export function PageLayout({
   title,
+  description,
   onBack,
   testID,
   titleTestID,
+  descriptionTestID,
+  descriptionLines,
   actions,
   width = "default",
+  scroll,
   children,
 }: PageLayoutProps) {
   const isCompact = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
   const scrollContentStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
+  const internalScrollRef = useRef<ScrollView>(null);
+  const externalScrollRef = scroll?.ref;
+  const setScrollRef = useCallback(
+    (node: ScrollView | null) => {
+      internalScrollRef.current = node;
+      if (typeof externalScrollRef === "function") {
+        externalScrollRef(node);
+      } else if (externalScrollRef && "current" in externalScrollRef) {
+        externalScrollRef.current = node;
+      }
+    },
+    [externalScrollRef],
+  );
+  const { scrollProps: dragScrollProps, ScrollScope } = useDragScrollContainer({
+    scrollRef: internalScrollRef,
+    axis: "vertical",
+  });
+  const externalOnScroll = scroll?.onScroll;
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      dragScrollProps.onScroll(event);
+      externalOnScroll?.(event);
+    },
+    [dragScrollProps, externalOnScroll],
+  );
+  const externalOnContentSizeChange = scroll?.onContentSizeChange;
+  const handleContentSizeChange = useCallback(
+    (contentWidth: number, contentHeight: number) => {
+      dragScrollProps.onContentSizeChange(contentWidth, contentHeight);
+      externalOnContentSizeChange?.(contentWidth, contentHeight);
+    },
+    [dragScrollProps, externalOnContentSizeChange],
+  );
+  const titleActions = useMemo(
+    () => (actions ? <View style={styles.titleActions}>{actions}</View> : undefined),
+    [actions],
+  );
   const showTitle = !isCompact && title !== undefined;
+  let pageHeader: ReactNode = null;
+  if (showTitle) {
+    pageHeader = (
+      <PageTitle
+        title={title}
+        description={description}
+        actions={titleActions}
+        testID={titleTestID}
+        descriptionTestID={descriptionTestID}
+        descriptionLines={descriptionLines}
+      />
+    );
+  } else if (description) {
+    pageHeader = (
+      <Text
+        style={styles.compactDescription}
+        numberOfLines={descriptionLines}
+        testID={descriptionTestID}
+      >
+        {description}
+      </Text>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -51,27 +143,128 @@ export function PageLayout({
         <MenuHeader borderless />
       )}
       <PageScrollView
+        ref={setScrollRef}
+        onScroll={handleScroll}
+        onContentSizeChange={handleContentSizeChange}
+        onLayout={dragScrollProps.onLayout}
+        scrollEventThrottle={scroll?.scrollEventThrottle ?? dragScrollProps.scrollEventThrottle}
         // Leave room for field borders and padding around the focused native input.
         {...(Platform.OS === "android" ? { bottomOffset: SPACING[4] } : {})}
         style={styles.scroll}
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={scrollContentStyle}
         testID={testID}
       >
-        <View style={width === "wide" ? styles.contentWide : styles.content}>
-          {showTitle ? (
-            <View style={styles.titleRow} testID={titleTestID}>
-              <Text style={styles.title} testID="page-title">
-                {title}
-              </Text>
-              {actions}
-            </View>
-          ) : null}
-          {children}
-        </View>
+        <ScrollScope>
+          <View style={width === "wide" ? styles.contentWide : styles.content}>
+            {pageHeader}
+            {children}
+          </View>
+        </ScrollScope>
       </PageScrollView>
     </View>
   );
 }
+
+/** The page that holds this one. Its name is the first part of the title and goes back to it. */
+export interface PageTitleParent {
+  label: string;
+  /** What the press does, such as "Back to providers". */
+  accessibilityLabel: string;
+  onPress: () => void;
+  testID?: string;
+}
+
+interface PageTitleProps {
+  parent?: PageTitleParent;
+  /** Drawn before the title and as large as it, such as the icon of the thing the page is about. */
+  icon?: ReactNode;
+  title?: string;
+  /** Short page description rendered directly below the title on the same leading rail. */
+  description?: string;
+  /** A control that belongs to the title, drawn right after it. */
+  adornment?: ReactNode;
+  /** Controls for the whole page, drawn at the trailing edge. */
+  actions?: ReactNode;
+  /** A line under the title saying how the thing the page is about is doing. */
+  status?: ReactNode;
+  testID?: string;
+  titleTestID?: string;
+  descriptionTestID?: string;
+  descriptionLines?: 1;
+}
+
+/**
+ * The heading of a desktop page. A page that opens from another page, such as one provider from
+ * Providers, names that page first: "Providers > Antigravity".
+ */
+export function PageTitle({
+  parent,
+  icon,
+  title,
+  description,
+  adornment,
+  actions,
+  status,
+  testID,
+  titleTestID = "page-title",
+  descriptionTestID,
+  descriptionLines,
+}: PageTitleProps) {
+  return (
+    <View style={styles.titleBlock}>
+      <View style={styles.titleRow}>
+        <View style={styles.titleParts} testID={testID}>
+          {parent ? (
+            <PressHighlight
+              accessibilityRole="button"
+              accessibilityLabel={parent.accessibilityLabel}
+              onPress={parent.onPress}
+              testID={parent.testID}
+            >
+              {({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => (
+                <Text style={[styles.title, styles.parent, hovered && styles.parentHovered]}>
+                  {parent.label}
+                </Text>
+              )}
+            </PressHighlight>
+          ) : null}
+          {/* A View does not shrink, so a long title truncates instead of squeezing the glyphs. */}
+          {parent && title !== undefined ? (
+            <View testID="title-chevron">
+              <ThemedChevronRight size={ICON_SIZE.lg} uniProps={separatorColor} />
+            </View>
+          ) : null}
+          {icon ? <View testID="title-icon">{icon}</View> : null}
+          {title !== undefined ? (
+            <Text style={[styles.title, styles.titleLeaf]} numberOfLines={1} testID={titleTestID}>
+              {title}
+            </Text>
+          ) : null}
+          {adornment}
+        </View>
+        {actions}
+      </View>
+      {status ? (
+        <View style={[styles.status, icon && !parent ? styles.statusAfterIcon : null]}>
+          {status}
+        </View>
+      ) : null}
+      {description ? (
+        <Text
+          style={styles.description}
+          numberOfLines={descriptionLines}
+          testID={descriptionTestID}
+        >
+          {description}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const separatorColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 const styles = StyleSheet.create((theme) => ({
   container: {
@@ -80,6 +273,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   scroll: {
     flex: 1,
+    // A page that grows past the window must not shift sideways when its scrollbar appears.
+    _web: { scrollbarGutter: "stable" },
   },
   content: {
     padding: theme.spacing[4],
@@ -92,21 +287,65 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[4],
     paddingTop: theme.spacing[6],
     width: "100%",
-    maxWidth: 1080,
+    maxWidth: PAGE_LAYOUT_WIDE_MAX_WIDTH,
     alignSelf: "center",
+  },
+  titleBlock: {
+    marginBottom: theme.spacing[6],
   },
   titleRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[4],
-    marginBottom: theme.spacing[6],
   },
-  title: {
+  // As tall as the button it holds, so the page stays put when an action comes and goes.
+  titleActions: {
+    minHeight: CONTROL_HEIGHTS.md,
+    justifyContent: "center",
+  },
+  status: {
+    marginLeft: theme.spacing[1],
+    marginTop: theme.spacing[1.5],
+  },
+  // The first name in the title is the rail, past the icon when that leads.
+  statusAfterIcon: {
+    marginLeft: theme.spacing[1] + theme.fontSize["4xl"] + TITLE_GAP,
+  },
+  description: {
+    marginLeft: theme.spacing[1],
+    marginTop: theme.spacing[1.5],
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.round(theme.fontSize.sm * 1.45),
+  },
+  compactDescription: {
+    marginBottom: theme.spacing[4],
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.round(theme.fontSize.sm * 1.45),
+  },
+  titleParts: {
     // Line up with the section titles, which sit inset from their cards.
     marginLeft: theme.spacing[1],
+    flexDirection: "row",
+    alignItems: "center",
+    gap: TITLE_GAP,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  title: {
     fontSize: theme.fontSize["4xl"],
     fontWeight: theme.fontWeight.medium,
+    color: theme.colors.foreground,
+  },
+  titleLeaf: {
+    flexShrink: 1,
+  },
+  parent: {
+    color: theme.colors.foregroundMuted,
+  },
+  parentHovered: {
     color: theme.colors.foreground,
   },
 }));

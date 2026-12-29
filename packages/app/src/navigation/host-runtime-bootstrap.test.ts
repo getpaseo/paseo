@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  createHostRuntimeBootstrapController,
   resolveStartupBlocker,
   resolveStartupNavigationReady,
   resolveHostIndexRoute,
   resolveStartupRoute,
-  shouldRunStartupGiveUpTimer,
   startHostRuntimeBootstrap,
   bindHostRuntimeAppState,
 } from "./host-runtime-bootstrap";
@@ -90,6 +90,41 @@ describe("startHostRuntimeBootstrap", () => {
       "decision:true",
     ]);
   });
+
+  it("settles once the registry boot and the managed-daemon start have both finished", async () => {
+    let resolveBoot!: () => void;
+    let resolveDaemonStart!: (result: DaemonStartResult) => void;
+    let settled = false;
+
+    const bootstrap = startHostRuntimeBootstrap({
+      store: {
+        boot: () =>
+          new Promise<void>((resolve) => {
+            resolveBoot = resolve;
+          }),
+      },
+      daemonStartService: {
+        startIfEnabled: () =>
+          new Promise<DaemonStartResult>((resolve) => {
+            resolveDaemonStart = resolve;
+          }),
+      },
+      shouldStartDaemon: false,
+    });
+    void bootstrap.then(() => {
+      settled = true;
+      return;
+    });
+
+    resolveBoot();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    resolveDaemonStart({ ok: false, error: "daemon failed to start" });
+    await bootstrap;
+    expect(settled).toBe(true);
+  });
 });
 
 describe("startup blocking policy", () => {
@@ -100,18 +135,11 @@ describe("startup blocking policy", () => {
     daemonStartError: null,
   };
 
-  it("runs the give-up timer when no startup blocker is active", () => {
+  it("does not block navigation when no startup blocker is active", () => {
     const blocker = resolveStartupBlocker(noBlockerInput);
 
     expect(blocker).toEqual({ kind: "none" });
     expect(resolveStartupNavigationReady({ startupBlocker: blocker })).toBe(true);
-    expect(
-      shouldRunStartupGiveUpTimer({
-        startupBlocker: blocker,
-        anyOnlineHostServerId: null,
-        hasGivenUpWaitingForHost: false,
-      }),
-    ).toBe(true);
   });
 
   it("blocks navigation while desktop is starting the managed daemon", () => {
@@ -123,13 +151,6 @@ describe("startup blocking policy", () => {
 
     expect(blocker).toEqual({ kind: "managed-daemon-starting" });
     expect(resolveStartupNavigationReady({ startupBlocker: blocker })).toBe(false);
-    expect(
-      shouldRunStartupGiveUpTimer({
-        startupBlocker: blocker,
-        anyOnlineHostServerId: null,
-        hasGivenUpWaitingForHost: false,
-      }),
-    ).toBe(false);
   });
 
   it("unblocks navigation when any host is online", () => {
@@ -156,13 +177,6 @@ describe("startup blocking policy", () => {
       message: "daemon failed to start",
     });
     expect(resolveStartupNavigationReady({ startupBlocker: blocker })).toBe(true);
-    expect(
-      shouldRunStartupGiveUpTimer({
-        startupBlocker: blocker,
-        anyOnlineHostServerId: null,
-        hasGivenUpWaitingForHost: false,
-      }),
-    ).toBe(false);
   });
 });
 
@@ -176,7 +190,7 @@ describe("resolveStartupRoute", () => {
     workspaceSelection: null,
     workspaceSelectionStatus: "unknown" as const,
     isWorkspaceSelectionLoaded: true,
-    hasGivenUpWaitingForHost: false,
+    isWaitingForHost: true,
     isWaitingForSetup: false,
   };
   const baseHostInput = {
@@ -220,7 +234,7 @@ describe("resolveStartupRoute", () => {
         ...baseIndexInput,
         hostRegistryStatus: "loading",
         workspaceSelection: { serverId: "server-1", workspaceId: "workspace-a" },
-        hasGivenUpWaitingForHost: true,
+        isWaitingForHost: false,
       }),
     ).toEqual({ kind: "splash" });
   });
@@ -248,7 +262,7 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "redirect", href: "/h/server-offline" });
   });
 
-  it("does not restore a saved workspace after workspace hydration proves it is missing", () => {
+  it("opens new workspace directly after workspace hydration proves the saved workspace is missing", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
@@ -256,27 +270,27 @@ describe("resolveStartupRoute", () => {
         workspaceSelection: { serverId: "server-1", workspaceId: "workspace-a" },
         workspaceSelectionStatus: "missing",
       }),
-    ).toEqual({ kind: "redirect", href: "/h/server-1" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-1" });
   });
 
-  it("falls back to a saved host when the restored workspace host is no longer saved", () => {
+  it("opens new workspace directly for a saved host when the restored workspace host is no longer saved", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
         workspaceSelection: { serverId: "server-saved", workspaceId: "workspace-a" },
         hosts: [{ serverId: "server-next" }],
-        hasGivenUpWaitingForHost: true,
+        isWaitingForHost: false,
       }),
-    ).toEqual({ kind: "redirect", href: "/h/server-next" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-next" });
   });
 
-  it("redirects to the online host when no saved workspace is selected", () => {
+  it("redirects directly to new workspace for the online host when no saved workspace is selected", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
         anyOnlineHostServerId: "srv-desktop",
       }),
-    ).toEqual({ kind: "redirect", href: "/h/srv-desktop" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=srv-desktop" });
   });
 
   it("holds the splash over the empty home while setup may still open", () => {
@@ -301,21 +315,30 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "redirect", href: "/h/server-1" });
   });
 
-  it("keeps a known connecting host in app-owned routing instead of showing welcome", () => {
+  it("keeps a known connecting host in app-owned routing directly on new workspace instead of showing welcome", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
         hosts: [{ serverId: "server-saved" }],
-        hasGivenUpWaitingForHost: true,
+        isWaitingForHost: false,
       }),
-    ).toEqual({ kind: "redirect", href: "/h/server-saved" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-saved" });
   });
 
-  it("shows welcome after root startup gives up and no host exists", () => {
+  it("holds the splash while a startup host source can still add a host", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
-        hasGivenUpWaitingForHost: true,
+        isWaitingForHost: true,
+      }),
+    ).toEqual({ kind: "splash" });
+  });
+
+  it("shows welcome as soon as no host exists and none can still arrive", () => {
+    expect(
+      resolveStartupRoute({
+        ...baseIndexInput,
+        isWaitingForHost: false,
       }),
     ).toEqual({ kind: "redirect", href: "/welcome" });
   });
@@ -347,14 +370,14 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "render" });
   });
 
-  it("sends removed host routes to global project selection instead of welcome", () => {
+  it("sends removed host routes to the new workspace screen for a saved host instead of welcome", () => {
     expect(
       resolveStartupRoute({
         ...baseHostInput,
         route: { kind: "host", serverId: "server-removed" },
         hosts: [{ serverId: "server-next" }],
       }),
-    ).toEqual({ kind: "redirect", href: "/open-project" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-next" });
   });
 
   it("shows welcome from a host route only after the registry proves no hosts exist", () => {
@@ -388,34 +411,67 @@ describe("resolveHostIndexRoute", () => {
     ).toEqual("/h/server-saved/workspace/workspace-a");
   });
 
-  it("opens global project selection when the remembered workspace is proven missing", () => {
+  it("opens new workspace for the host when the remembered workspace is proven missing", () => {
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
         workspaceSelection: { serverId: "server-saved", workspaceId: "workspace-a" },
         workspaceSelectionStatus: "missing",
       }),
-    ).toEqual("/open-project");
+    ).toEqual("/new?serverId=server-saved");
   });
 
-  it("opens global project selection when the remembered workspace belongs to another host", () => {
+  it("opens new workspace for the host when the remembered workspace belongs to another host", () => {
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
         workspaceSelection: { serverId: "server-other", workspaceId: "workspace-a" },
         workspaceSelectionStatus: "exists",
       }),
-    ).toEqual("/open-project");
+    ).toEqual("/new?serverId=server-saved");
   });
 
-  it("opens global project selection when no workspace is remembered", () => {
+  it("opens new workspace for the host when no workspace is remembered", () => {
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
         workspaceSelection: null,
         workspaceSelectionStatus: "unknown",
       }),
-    ).toEqual("/open-project");
+    ).toEqual("/new?serverId=server-saved");
+  });
+});
+
+describe("createHostRuntimeBootstrapController", () => {
+  it("starts once idempotently and exposes settled waiting state immediately to late subscribers", async () => {
+    let starts = 0;
+    const deferred = Promise.withResolvers<void>();
+    const controller = createHostRuntimeBootstrapController(() => {
+      starts += 1;
+      return deferred.promise;
+    });
+
+    expect(controller.isWaitingForHost()).toBe(true);
+    const notifications: boolean[] = [];
+    const unsubscribe = controller.subscribe(() => {
+      notifications.push(controller.isWaitingForHost());
+    });
+
+    const first = controller.start();
+    const second = controller.start();
+    expect(starts).toBe(1);
+    expect(second).toBe(first);
+    expect(controller.isWaitingForHost()).toBe(true);
+
+    deferred.resolve();
+    await first;
+
+    expect(controller.isWaitingForHost()).toBe(false);
+    expect(notifications).toEqual([false]);
+    unsubscribe();
+
+    // A provider mounting after preload settled sees isWaitingForHost() === false synchronously.
+    expect(controller.isWaitingForHost()).toBe(false);
   });
 });
 
