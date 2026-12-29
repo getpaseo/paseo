@@ -18800,6 +18800,10 @@ test("an agent is waiting on its counted background work plus the agents it awai
   const listeners = new Set<(agentId: string) => void>();
   manager.setAwaitedAgents({
     awaitedCount: (agentId) => awaited.get(agentId) ?? 0,
+    listAwaitedAgentIds: () =>
+      Array.from(awaited.entries())
+        .filter(([, count]) => count > 0)
+        .map(([agentId]) => agentId),
     onAwaitedChange: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -18808,6 +18812,7 @@ test("an agent is waiting on its counted background work plus the agents it awai
   const events: AgentManagerEvent[] = [];
   manager.subscribe((event) => events.push(event), { agentId: snapshot.id, replayState: false });
   expect(manager.getAgentWaitingOn(snapshot.id)).toBe(0);
+  expect(manager.listBusyAgentIds()).toEqual([]);
 
   // A heartbeat is listed but not counted.
   manager.setDaemonBackgroundWork({
@@ -18821,6 +18826,7 @@ test("an agent is waiting on its counted background work plus the agents it awai
     stop: async () => undefined,
   });
   expect(manager.getAgentWaitingOn(snapshot.id)).toBe(0);
+  expect(manager.listBusyAgentIds()).toEqual([]);
 
   activeSession?.pushEvent({
     type: "background_work",
@@ -18828,11 +18834,17 @@ test("an agent is waiting on its counted background work plus the agents it awai
     items: [{ id: "bash-1", kind: "shell", description: "sleep 20" }],
   });
   await vi.waitFor(() => expect(manager.getAgentWaitingOn(snapshot.id)).toBe(1));
+  expect(manager.listBusyAgentIds()).toEqual([snapshot.id]);
 
   awaited.set(snapshot.id, 2);
+  awaited.set("stored-waiting-agent", 1);
   for (const listener of listeners) listener(snapshot.id);
   expect(manager.getAgentWaitingOn(snapshot.id)).toBe(3);
+  expect(manager.listBusyAgentIds().sort()).toEqual([snapshot.id, "stored-waiting-agent"].sort());
   expect(events).toContainEqual({ type: "waiting_on", agentId: snapshot.id });
+
+  awaited.delete("stored-waiting-agent");
+  expect(manager.listBusyAgentIds()).toEqual([snapshot.id]);
 });
 
 test("PR watches count toward waitingOn across idle runtime cleanup while heartbeats stay excluded", async () => {

@@ -1838,4 +1838,133 @@ describe("workspace registry import from JSON", () => {
     expect(ids(await seeded.listAll())).toEqual(["wks_active", "wks_archived", "wks_new"]);
     source.close();
   });
+
+  test("listMetadataByIds and listWorkspaceIdsByFilter read only SQLite columns without touching record_json", async () => {
+    const queries: RecordedQuery[] = [];
+    const observedDb = interceptDatabase(database, { onQuery: (query) => queries.push(query) });
+    const registry = createTestWorkspaceRegistry({ paseoHome: home, database: observedDb });
+    await registry.initialize();
+
+    const base = {
+      cwd: path.join(home, "repo"),
+      kind: "local_checkout" as const,
+      displayName: "main",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    };
+
+    await registry.upsert(
+      createPersistedWorkspaceRecord({
+        ...base,
+        workspaceId: "wks_p1_active",
+        projectId: "proj-1",
+        background: false,
+      }),
+    );
+    await registry.upsert(
+      createPersistedWorkspaceRecord({
+        ...base,
+        workspaceId: "wks_p1_bg_archived",
+        projectId: "proj-1",
+        background: true,
+        archivedAt: "2026-03-02T00:00:00.000Z",
+      }),
+    );
+    await registry.upsert(
+      createPersistedWorkspaceRecord({
+        ...base,
+        workspaceId: "wks_p2_archived",
+        projectId: "proj-2",
+        background: false,
+        archivedAt: "2026-03-03T00:00:00.000Z",
+      }),
+    );
+    await registry.upsert(
+      createPersistedWorkspaceRecord({
+        ...base,
+        workspaceId: "wks_projectless_bg",
+        projectId: null,
+        background: true,
+      }),
+    );
+
+    // listMetadataByIds: empty input issues zero SQL
+    queries.length = 0;
+    expect(await registry.listMetadataByIds([])).toEqual(new Map());
+    expect(queries).toHaveLength(0);
+
+    // listMetadataByIds: active + archived + missing + duplicate IDs, zero record_json reads
+    queries.length = 0;
+    const metadata = await registry.listMetadataByIds([
+      "wks_p1_active",
+      "wks_p1_bg_archived",
+      "wks_p2_archived",
+      "wks_p1_bg_archived",
+      "wks_missing",
+    ]);
+    expect(metadata).toEqual(
+      new Map([
+        [
+          "wks_p1_active",
+          {
+            workspaceId: "wks_p1_active",
+            projectId: "proj-1",
+            background: false,
+            archivedAt: null,
+          },
+        ],
+        [
+          "wks_p1_bg_archived",
+          {
+            workspaceId: "wks_p1_bg_archived",
+            projectId: "proj-1",
+            background: true,
+            archivedAt: "2026-03-02T00:00:00.000Z",
+          },
+        ],
+        [
+          "wks_p2_archived",
+          {
+            workspaceId: "wks_p2_archived",
+            projectId: "proj-2",
+            background: false,
+            archivedAt: "2026-03-03T00:00:00.000Z",
+          },
+        ],
+      ]),
+    );
+    expect(queries).toHaveLength(1);
+    expect(queries.map((q) => q.sql).join("\n")).not.toContain("record_json");
+
+    // listWorkspaceIdsByFilter: projectIds, backgroundOnly, projectlessOnly, combinations, zero record_json reads
+    queries.length = 0;
+    expect((await registry.listWorkspaceIdsByFilter({ projectIds: ["proj-1"] })).sort()).toEqual([
+      "wks_p1_active",
+      "wks_p1_bg_archived",
+    ]);
+    expect(
+      (
+        await registry.listWorkspaceIdsByFilter({ projectIds: ["proj-1"], backgroundOnly: true })
+      ).sort(),
+    ).toEqual(["wks_p1_bg_archived"]);
+    expect((await registry.listWorkspaceIdsByFilter({ backgroundOnly: true })).sort()).toEqual([
+      "wks_p1_bg_archived",
+      "wks_projectless_bg",
+    ]);
+    expect((await registry.listWorkspaceIdsByFilter({ projectlessOnly: true })).sort()).toEqual([
+      "wks_projectless_bg",
+    ]);
+    expect(await registry.listWorkspaceIdsByFilter({ projectIds: [] })).toEqual([]);
+    expect(
+      await registry.listWorkspaceIdsByFilter({ projectIds: ["proj-1"], projectlessOnly: true }),
+    ).toEqual([]);
+    expect((await registry.listWorkspaceIdsByFilter({})).sort()).toEqual([
+      "wks_p1_active",
+      "wks_p1_bg_archived",
+      "wks_p2_archived",
+      "wks_projectless_bg",
+    ]);
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.map((q) => q.sql).join("\n")).not.toContain("record_json");
+  });
 });

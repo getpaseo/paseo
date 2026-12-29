@@ -157,6 +157,20 @@ export interface WorkspaceArchiveContext {
   caller?: DaemonCaller;
 }
 
+/** Column-only workspace metadata needed for agent listing without reading `record_json`. */
+export interface WorkspaceListMetadata {
+  workspaceId: string;
+  projectId: string | null;
+  background: boolean;
+  archivedAt: string | null;
+}
+
+export interface WorkspaceIdFilter {
+  projectIds?: readonly string[];
+  backgroundOnly?: boolean;
+  projectlessOnly?: boolean;
+}
+
 /** What an archive listing shows and searches, read without the rest of the record. */
 export type ArchivedWorkspaceRecord = Pick<
   PersistedWorkspaceRecord,
@@ -265,6 +279,10 @@ export interface WorkspaceRegistry {
   countAll(): Promise<number>;
   /** Archived records, latest archive first, then by workspace ID. */
   listArchived(query: ArchivedWorkspaceQuery): Promise<ArchivedWorkspaceRecord[]>;
+  /** Column-only metadata for `workspaceIds`, without reading `record_json`. */
+  listMetadataByIds(workspaceIds: readonly string[]): Promise<Map<string, WorkspaceListMetadata>>;
+  /** Workspace IDs matching column-only filters, without reading `record_json`. */
+  listWorkspaceIdsByFilter(filter: WorkspaceIdFilter): Promise<string[]>;
   /**
    * Records whose `cwd` or `worktreeRoot` spells the same path as one of `directories`. Symlinks
    * are not resolved, so pass the resolved spelling too.

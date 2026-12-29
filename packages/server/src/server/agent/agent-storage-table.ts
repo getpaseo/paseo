@@ -46,19 +46,86 @@ export function providerSessionHandles(persistence: {
 /** Keys the database can order stored agents by. */
 export type AgentOrderKey = "created_at" | "updated_at" | "archived_at";
 
+/** All sort keys supported natively by `queryRows`. */
+export type AgentSortKey =
+  | "status_priority"
+  | "created_at"
+  | "updated_at"
+  | "title"
+  | "archived_at";
+
+export interface AgentSortSpec {
+  key: AgentSortKey;
+  direction: "asc" | "desc";
+}
+
+export type AgentRowOrder =
+  | { kind: "sort"; specs: readonly AgentSortSpec[] }
+  | { kind: "attention" }
+  | { kind: "activity" };
+
+/** Hard upper bound enforced on every bounded `queryRows` call. */
+export const MAX_AGENT_QUERY_LIMIT = 500;
+
 // The sort value in milliseconds, so it equals what `Date.parse` reads from the record.
 const millisecondsSql = (seconds: string) => `CAST(round(ifnull(${seconds}, 0) * 1000) AS INTEGER)`;
 const secondsSql = (column: string) => `unixepoch(${column}, 'subsec')`;
 const UPDATED_AT = secondsSql("updated_at");
 const LAST_ACTIVITY_AT = secondsSql("last_activity_at");
+const CREATED_AT_MS_SQL = millisecondsSql(secondsSql("created_at"));
+// The later of the two, as `resolveStoredAgentUpdatedAt` picks. The history and updated indexes
+// repeat this expression, and SQLite only uses them for an identical one.
+const UPDATED_AT_MS_SQL = millisecondsSql(
+  `max(ifnull(${UPDATED_AT}, ${LAST_ACTIVITY_AT}), ifnull(${LAST_ACTIVITY_AT}, ${UPDATED_AT}))`,
+);
+const ARCHIVED_AT_MS_SQL = millisecondsSql(secondsSql("archived_at"));
+const TITLE_LOWER_SQL = "LOWER(COALESCE(title, ''))";
+const REQUIRES_ATTENTION_INT_SQL =
+  "CASE WHEN json_extract(record_json, '$.requiresAttention') = 1 THEN 1 ELSE 0 END";
+const STATUS_PRIORITY_SQL =
+  "CASE " +
+  "WHEN json_extract(record_json, '$.requiresAttention') = 1 " +
+  "AND json_extract(record_json, '$.attentionReason') = 'permission' THEN 0 " +
+  "WHEN json_extract(record_json, '$.requiresAttention') = 1 " +
+  "AND json_extract(record_json, '$.attentionReason') = 'error' THEN 1 " +
+  "WHEN last_status = 'running' THEN 2 " +
+  "WHEN last_status = 'initializing' THEN 3 " +
+  "ELSE 4 END";
+const ATTENTION_STATUS_RANK_SQL =
+  "CASE last_status " +
+  "WHEN 'running' THEN 0 " +
+  "WHEN 'initializing' THEN 1 " +
+  "WHEN 'idle' THEN 2 " +
+  "WHEN 'error' THEN 3 " +
+  "ELSE 4 END";
+const ACTIVITY_AT_MS_SQL =
+  `max(${UPDATED_AT_MS_SQL}, ` +
+  `${millisecondsSql(secondsSql("last_user_message_at"))}, ` +
+  `${millisecondsSql("unixepoch(json_extract(record_json, '$.attentionTimestamp'), 'subsec')")}, ` +
+  `${ARCHIVED_AT_MS_SQL}, ` +
+  `${CREATED_AT_MS_SQL})`;
+const EFFECTIVE_THINKING_OPTION_SQL =
+  "NULLIF(trim(CASE " +
+  "WHEN json_type(record_json, '$.runtimeInfo.thinkingOptionId') IS NOT NULL THEN " +
+  "CASE WHEN json_type(record_json, '$.runtimeInfo.thinkingOptionId') = 'text' " +
+  "THEN json_extract(record_json, '$.runtimeInfo.thinkingOptionId') ELSE NULL END " +
+  "ELSE " +
+  "CASE WHEN json_type(record_json, '$.config.thinkingOptionId') = 'text' " +
+  "THEN json_extract(record_json, '$.config.thinkingOptionId') ELSE NULL END " +
+  "END, ?), '')";
+
 const ORDER_EXPRESSIONS: Record<AgentOrderKey, string> = {
-  created_at: millisecondsSql(secondsSql("created_at")),
-  // The later of the two, as `resolveStoredAgentUpdatedAt` picks. The history index repeats this
-  // expression, and SQLite only uses it for an identical one.
-  updated_at: millisecondsSql(
-    `max(ifnull(${UPDATED_AT}, ${LAST_ACTIVITY_AT}), ifnull(${LAST_ACTIVITY_AT}, ${UPDATED_AT}))`,
-  ),
-  archived_at: millisecondsSql(secondsSql("archived_at")),
+  created_at: CREATED_AT_MS_SQL,
+  updated_at: UPDATED_AT_MS_SQL,
+  archived_at: ARCHIVED_AT_MS_SQL,
+};
+
+const SORT_KEY_EXPRESSIONS: Record<AgentSortKey, string> = {
+  created_at: CREATED_AT_MS_SQL,
+  updated_at: UPDATED_AT_MS_SQL,
+  archived_at: ARCHIVED_AT_MS_SQL,
+  title: TITLE_LOWER_SQL,
+  status_priority: STATUS_PRIORITY_SQL,
 };
 
 // The characters `String.prototype.trim` removes; SQLite's own `trim` takes only spaces.
@@ -84,6 +151,65 @@ export type AgentListRow = WorkspaceAgent<
   | "updatedAt"
   | "lastActivityAt"
 >;
+
+/** Slim column projection read by SQLite before deciding whether to hydrate a page. */
+export interface AgentQueryRow {
+  id: string;
+  provider: string;
+  cwd: string;
+  workspaceId: string;
+  title: string | null;
+  lastStatus: StoredAgentRecord["lastStatus"];
+  internal: boolean;
+  background: boolean;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastActivityAt: string | undefined;
+  lastUserMessageAt: string | null;
+  requiresAttention: boolean;
+  attentionReason: "finished" | "error" | "permission" | null;
+  attentionTimestamp: string | null;
+  model: string | null;
+  sortValues: Array<number | string>;
+}
+
+export interface AgentQueryFilter {
+  workspaceIds?: readonly string[];
+  excludeWorkspaceIds?: readonly string[];
+  archived: "exclude" | "include" | "only";
+  excludeBackgroundAgents?: boolean;
+  statuses?: readonly StoredAgentRecord["lastStatus"][];
+  labels?: Record<string, string>;
+  excludeSubagents?: boolean;
+  cwd?: { normalizedBase: string; platform: NodeJS.Platform };
+  requiresAttention?: boolean;
+  /** `undefined` = unfiltered; `null` = explicitly no effective thinking option. */
+  thinkingOptionId?: string | null;
+  allowedProviders?: readonly string[];
+  excludedProviders?: readonly string[];
+  excludeIds?: readonly string[];
+}
+
+/** Keyset position encoding every sort expression value plus `id`. */
+export interface AgentQueryPosition {
+  values: readonly (number | string)[];
+  id: string;
+}
+
+export interface AgentRowQuery {
+  filter: AgentQueryFilter;
+  order: AgentRowOrder;
+  after?: AgentQueryPosition;
+  /** Strictly bounded positive integer (1 <= limit <= 500). Enforced inside `AgentStorageTable`. */
+  limit: number;
+}
+
+export interface AgentRowBatch {
+  rows: AgentQueryRow[];
+  /** Keyset position of the last row when more rows may exist, or null at end of table. */
+  endPosition: AgentQueryPosition | null;
+}
 
 /** What a list of a workspace's agents shows and orders them by. */
 export type AgentHead = WorkspaceAgent<
@@ -203,9 +329,41 @@ CREATE INDEX IF NOT EXISTS idx_agents_history
   WHERE internal = 0;
 `;
 
+// Non-breaking partial expression indexes: zero columns added, and older daemons running the
+// original 16-column INSERT/UPDATE automatically keep every expression index in sync.
+const SCHEMA_V3 = `
+CREATE INDEX IF NOT EXISTS idx_agents_updated
+  ON agents (${UPDATED_AT_MS_SQL} DESC, id ASC)
+  WHERE internal = 0;
+
+CREATE INDEX IF NOT EXISTS idx_agents_created
+  ON agents (${CREATED_AT_MS_SQL} DESC, id ASC)
+  WHERE internal = 0;
+
+CREATE INDEX IF NOT EXISTS idx_agents_archived
+  ON agents (${ARCHIVED_AT_MS_SQL} DESC, id ASC)
+  WHERE internal = 0 AND archived_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agents_title_lower
+  ON agents (${TITLE_LOWER_SQL}, id ASC)
+  WHERE internal = 0;
+
+CREATE INDEX IF NOT EXISTS idx_agents_status_priority
+  ON agents (${STATUS_PRIORITY_SQL} ASC, id ASC)
+  WHERE internal = 0;
+
+CREATE INDEX IF NOT EXISTS idx_agents_attention
+  ON agents (${REQUIRES_ATTENTION_INT_SQL} DESC, ${ATTENTION_STATUS_RANK_SQL} ASC, ${ACTIVITY_AT_MS_SQL} DESC, id ASC)
+  WHERE internal = 0;
+`;
+
 export const agentStorageSchema: SchemaModule = {
   name: "agents",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }, { up: (sql) => sql.exec(SCHEMA_V2) }],
+  migrations: [
+    { up: (sql) => sql.exec(SCHEMA_V1) },
+    { up: (sql) => sql.exec(SCHEMA_V2) },
+    { up: (sql) => sql.exec(SCHEMA_V3) },
+  ],
 };
 
 const LEGACY_IMPORT_KEY = "legacy_json_import_v1";
@@ -266,6 +424,276 @@ function toListRow(row: OrderedRow): AgentListRow {
   };
 }
 
+interface QueryRawRow {
+  id: string;
+  provider: string;
+  cwd: string;
+  workspace_id: string;
+  title: string | null;
+  last_status: StoredAgentRecord["lastStatus"];
+  internal: number;
+  background: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  last_activity_at: string | null;
+  last_user_message_at: string | null;
+  requires_attention: number;
+  attention_reason: unknown;
+  attention_timestamp: unknown;
+  model: unknown;
+  [sortCol: `sort_${number}`]: number | string;
+}
+
+interface OrderTerm {
+  expr: string;
+  direction: "asc" | "desc";
+}
+
+function normalizeAttentionReason(value: unknown): AgentQueryRow["attentionReason"] {
+  return value === "finished" || value === "error" || value === "permission" ? value : null;
+}
+
+function toQueryRow(row: QueryRawRow, sortTermCount: number): AgentQueryRow {
+  const sortValues: Array<number | string> = [];
+  for (let i = 0; i < sortTermCount; i++) {
+    sortValues.push(row[`sort_${i}`]);
+  }
+  const requiresAttention = row.requires_attention === 1;
+  return {
+    id: row.id,
+    provider: row.provider,
+    cwd: row.cwd,
+    workspaceId: row.workspace_id,
+    title: row.title,
+    lastStatus: row.last_status,
+    internal: row.internal === 1,
+    background: row.background === 1,
+    archivedAt: row.archived_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastActivityAt: row.last_activity_at ?? undefined,
+    lastUserMessageAt: row.last_user_message_at,
+    requiresAttention,
+    attentionReason: requiresAttention ? normalizeAttentionReason(row.attention_reason) : null,
+    attentionTimestamp:
+      requiresAttention && typeof row.attention_timestamp === "string"
+        ? row.attention_timestamp
+        : null,
+    model: typeof row.model === "string" ? row.model : null,
+    sortValues,
+  };
+}
+
+function validateQueryLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_AGENT_QUERY_LIMIT) {
+    throw new RangeError(
+      `AgentRowQuery limit must be an integer between 1 and ${MAX_AGENT_QUERY_LIMIT}; got ${String(limit)}`,
+    );
+  }
+}
+
+function resolveOrderTerms(order: AgentRowOrder): OrderTerm[] {
+  if (order.kind === "attention") {
+    return [
+      { expr: REQUIRES_ATTENTION_INT_SQL, direction: "desc" },
+      { expr: ATTENTION_STATUS_RANK_SQL, direction: "asc" },
+      { expr: ACTIVITY_AT_MS_SQL, direction: "desc" },
+    ];
+  }
+  if (order.kind === "activity") {
+    return [{ expr: ACTIVITY_AT_MS_SQL, direction: "desc" }];
+  }
+  if (order.specs.length === 0) {
+    throw new RangeError("AgentRowQuery sort specs must not be empty");
+  }
+  const seen = new Set<string>();
+  return order.specs.map((spec) => {
+    const expr = SORT_KEY_EXPRESSIONS[spec.key];
+    if (!expr) {
+      throw new RangeError(`Unknown AgentRowQuery sort key: ${String(spec.key)}`);
+    }
+    if (seen.has(spec.key)) {
+      throw new RangeError(`Duplicate AgentRowQuery sort key: ${spec.key}`);
+    }
+    seen.add(spec.key);
+    return { expr, direction: spec.direction };
+  });
+}
+
+function normalizeThinkingFilter(value: string | null): string | null {
+  if (value === null) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function appendCwdCondition(
+  cwd: { normalizedBase: string; platform: NodeJS.Platform },
+  conditions: string[],
+  params: SqlValue[],
+): void {
+  if (cwd.platform === "win32") {
+    const base = cwd.normalizedBase.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
+    const prefix = `${base}/`;
+    const slashed = "replace(cwd, '\\', '/')";
+    const normalizedCwd = `lower(CASE WHEN substr(${slashed}, -1) = '/' THEN substr(${slashed}, 1, length(${slashed}) - 1) ELSE ${slashed} END)`;
+    conditions.push(`(${normalizedCwd} = ? OR substr(${normalizedCwd}, 1, length(?)) = ?)`);
+    params.push(base, prefix, prefix);
+    return;
+  }
+  const base = cwd.normalizedBase.replace(/\/$/, "");
+  const prefix = `${base}/`;
+  const normalizedCwd =
+    "CASE WHEN substr(cwd, -1) = '/' THEN substr(cwd, 1, length(cwd) - 1) ELSE cwd END";
+  conditions.push(`(${normalizedCwd} = ? OR substr(${normalizedCwd}, 1, length(?)) = ?)`);
+  params.push(base, prefix, prefix);
+}
+
+function appendWorkspaceConditions(
+  filter: AgentQueryFilter,
+  conditions: string[],
+  params: SqlValue[],
+): void {
+  if (filter.workspaceIds !== undefined) {
+    const uniqueIds = Array.from(new Set(filter.workspaceIds));
+    if (uniqueIds.length === 1) {
+      conditions.push("workspace_id = ?");
+      params.push(uniqueIds[0]!);
+    } else {
+      conditions.push("workspace_id IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(uniqueIds));
+    }
+  } else {
+    conditions.push("workspace_id IS NOT NULL");
+  }
+
+  if (filter.excludeWorkspaceIds?.length) {
+    const uniqueExcluded = Array.from(new Set(filter.excludeWorkspaceIds));
+    if (uniqueExcluded.length === 1) {
+      conditions.push("workspace_id <> ?");
+      params.push(uniqueExcluded[0]!);
+    } else {
+      conditions.push("workspace_id NOT IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(uniqueExcluded));
+    }
+  }
+}
+
+function appendJsonFilterConditions(
+  filter: AgentQueryFilter,
+  conditions: string[],
+  params: SqlValue[],
+): void {
+  for (const [key, value] of Object.entries(filter.labels ?? {})) {
+    conditions.push(
+      "EXISTS (SELECT 1 FROM json_each(record_json, '$.labels') WHERE key = ? AND value = ?)",
+    );
+    params.push(key, value);
+  }
+  if (filter.excludeSubagents) {
+    conditions.push(
+      "NOT EXISTS (SELECT 1 FROM json_each(record_json, '$.labels') " +
+        "WHERE key = ? AND trim(value, ?) <> '')",
+    );
+    params.push(PARENT_AGENT_ID_LABEL, TRIMMED_BY_JS);
+  }
+  if (typeof filter.requiresAttention === "boolean") {
+    conditions.push(`${REQUIRES_ATTENTION_INT_SQL} = ?`);
+    params.push(filter.requiresAttention ? 1 : 0);
+  }
+  if (filter.thinkingOptionId !== undefined) {
+    const expected = normalizeThinkingFilter(filter.thinkingOptionId);
+    if (expected === null) {
+      conditions.push(`${EFFECTIVE_THINKING_OPTION_SQL} IS NULL`);
+      params.push(TRIMMED_BY_JS);
+    } else {
+      conditions.push(`${EFFECTIVE_THINKING_OPTION_SQL} = ?`);
+      params.push(TRIMMED_BY_JS, expected);
+    }
+  }
+}
+
+function appendSetFilterConditions(
+  filter: AgentQueryFilter,
+  conditions: string[],
+  params: SqlValue[],
+): void {
+  if (filter.statuses?.length) {
+    conditions.push("last_status IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(filter.statuses));
+  }
+  if (filter.allowedProviders !== undefined) {
+    conditions.push("provider IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(filter.allowedProviders));
+  }
+  if (filter.excludedProviders?.length) {
+    conditions.push("provider NOT IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(filter.excludedProviders));
+  }
+  if (filter.excludeIds?.length) {
+    conditions.push("id NOT IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(filter.excludeIds));
+  }
+}
+
+/** Shared WHERE builder for `queryRows` and `countByWorkspace` so filter semantics never drift. */
+function buildAgentQueryWhere(
+  filter: AgentQueryFilter,
+): { empty: true } | { empty: false; conditions: string[]; params: SqlValue[] } {
+  if (filter.workspaceIds?.length === 0 || filter.allowedProviders?.length === 0) {
+    return { empty: true };
+  }
+
+  const conditions = ["internal = 0"];
+  const params: SqlValue[] = [];
+
+  appendWorkspaceConditions(filter, conditions, params);
+  if (filter.archived === "exclude") {
+    conditions.push("archived_at IS NULL");
+  } else if (filter.archived === "only") {
+    conditions.push("archived_at IS NOT NULL");
+  }
+  if (filter.excludeBackgroundAgents) {
+    conditions.push("background = 0");
+  }
+  if (filter.cwd) {
+    appendCwdCondition(filter.cwd, conditions, params);
+  }
+  appendSetFilterConditions(filter, conditions, params);
+  appendJsonFilterConditions(filter, conditions, params);
+
+  return { empty: false, conditions, params };
+}
+
+/**
+ * Builds a leading B-tree seek bound plus a strict lexicographic tuple predicate
+ * `(e_0, ..., e_{m-1}, id) > (v_0, ..., v_{m-1}, lastId)` respecting each term's direction.
+ */
+function appendKeysetAfterCondition(
+  terms: readonly OrderTerm[],
+  after: AgentQueryPosition,
+  conditions: string[],
+  params: SqlValue[],
+): void {
+  const first = terms[0]!;
+  const leadingOp = first.direction === "asc" ? ">=" : "<=";
+  conditions.push(`${first.expr} ${leadingOp} ?`);
+  params.push(after.values[0]!);
+
+  let tupleSql = "id > ?";
+  for (let i = terms.length - 1; i >= 0; i--) {
+    const term = terms[i]!;
+    const strictOp = term.direction === "asc" ? ">" : "<";
+    tupleSql = `(${term.expr} ${strictOp} ? OR (${term.expr} = ? AND ${tupleSql}))`;
+  }
+  conditions.push(tupleSql);
+  for (let i = 0; i < terms.length; i++) {
+    const value = after.values[i]!;
+    params.push(value, value);
+  }
+  params.push(after.id);
+}
+
 /**
  * Agent records as rows of `paseo.db`. `record_json` holds the whole record; the other columns and
  * `agent_provider_sessions` repeat what SQL filters by.
@@ -280,6 +708,94 @@ export class AgentStorageTable {
   get(agentId: string): StoredAgentRecord | null {
     const [record] = this.readRecords("SELECT id, record_json FROM agents WHERE id = ?", agentId);
     return record ?? null;
+  }
+
+  /** Batch-hydrates full records for the given IDs in one indexed query. */
+  getMany(agentIds: readonly string[]): Map<string, StoredAgentRecord> {
+    if (agentIds.length === 0) return new Map();
+    const uniqueIds = Array.from(new Set(agentIds));
+    const records =
+      uniqueIds.length === 1
+        ? this.readRecords("SELECT id, record_json FROM agents WHERE id = ?", uniqueIds[0]!)
+        : this.readRecords(
+            "SELECT id, record_json FROM agents WHERE id IN (SELECT value FROM json_each(?))",
+            JSON.stringify(uniqueIds),
+          );
+    return new Map(records.map((record) => [record.id, record]));
+  }
+
+  /**
+   * Strictly bounded slim-row read ordered by `query.order` plus `id ASC`. Never selects
+   * `record_json` as an output column and never performs tie-expansion queries.
+   */
+  queryRows(query: AgentRowQuery): AgentRowBatch {
+    validateQueryLimit(query.limit);
+    const terms = resolveOrderTerms(query.order);
+    if (query.after && query.after.values.length !== terms.length) {
+      throw new RangeError(
+        `AgentRowQuery after cursor expects ${terms.length} sort value(s); got ${query.after.values.length}`,
+      );
+    }
+
+    const where = buildAgentQueryWhere(query.filter);
+    if (where.empty) {
+      return { rows: [], endPosition: null };
+    }
+
+    const conditions = [...where.conditions];
+    const params = [...where.params];
+    if (query.after) {
+      appendKeysetAfterCondition(terms, query.after, conditions, params);
+    }
+
+    const sortSelects = terms.map((term, index) => `${term.expr} AS sort_${index}`);
+    // When `requiresAttention` is fixed by equality in `attention` order, omitting the constant
+    // leading expression from `ORDER BY` lets SQLite stay on `idx_agents_attention` without a
+    // `TEMP B-TREE` sort.
+    const orderByTerms =
+      query.order.kind === "attention" && typeof query.filter.requiresAttention === "boolean"
+        ? terms.slice(1)
+        : terms;
+    const orderBy = [
+      ...orderByTerms.map((term) => `${term.expr} ${term.direction === "asc" ? "ASC" : "DESC"}`),
+      "id ASC",
+    ].join(", ");
+
+    const sqlQuery =
+      "SELECT id, provider, cwd, workspace_id, title, last_status, internal, background, " +
+      "archived_at, created_at, updated_at, last_activity_at, last_user_message_at, " +
+      `${REQUIRES_ATTENTION_INT_SQL} AS requires_attention, ` +
+      "CASE WHEN json_extract(record_json, '$.requiresAttention') = 1 " +
+      "THEN json_extract(record_json, '$.attentionReason') ELSE NULL END AS attention_reason, " +
+      "CASE WHEN json_extract(record_json, '$.requiresAttention') = 1 " +
+      "THEN json_extract(record_json, '$.attentionTimestamp') ELSE NULL END AS attention_timestamp, " +
+      "COALESCE(json_extract(record_json, '$.runtimeInfo.model'), json_extract(record_json, '$.config.model')) AS model, " +
+      `${sortSelects.join(", ")} ` +
+      `FROM agents WHERE ${conditions.join(" AND ")} ` +
+      `ORDER BY ${orderBy} LIMIT ?`;
+
+    const rawRows = this.database.read((sql) =>
+      sql.all<QueryRawRow>(sqlQuery, ...params, query.limit),
+    );
+    const rows = rawRows.map((row) => toQueryRow(row, terms.length));
+    const last = rows.at(-1);
+    const endPosition =
+      last && rows.length === query.limit ? { values: last.sortValues, id: last.id } : null;
+    return { rows, endPosition };
+  }
+
+  /** Counts matching non-internal agents grouped by `workspace_id` without returning `record_json`. */
+  countByWorkspace(filter: AgentQueryFilter): Map<string, number> {
+    const where = buildAgentQueryWhere(filter);
+    if (where.empty) return new Map();
+    const rows = this.database.read((sql) =>
+      sql.all<{ workspaceId: string; count: number }>(
+        "SELECT workspace_id AS workspaceId, COUNT(*) AS count " +
+          `FROM agents WHERE ${where.conditions.join(" AND ")} GROUP BY workspace_id`,
+        ...where.params,
+      ),
+    );
+    return new Map(rows.map((row) => [row.workspaceId, row.count]));
   }
 
   readAll(): StoredAgentRecord[] {

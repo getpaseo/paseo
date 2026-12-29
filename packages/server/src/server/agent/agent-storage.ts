@@ -14,6 +14,7 @@ import { toStoredAgentRecord } from "./agent-projections.js";
 import { importLegacyAgentRecords } from "./agent-storage-legacy.js";
 import {
   AgentStorageTable,
+  MAX_AGENT_QUERY_LIMIT,
   agentStorageSchema,
   encodeAgentRecord,
   isMidTurn,
@@ -22,6 +23,9 @@ import {
   type AgentHead,
   type AgentOrderBatch,
   type AgentOrderQuery,
+  type AgentQueryFilter,
+  type AgentRowBatch,
+  type AgentRowQuery,
 } from "./agent-storage-table.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import {
@@ -191,13 +195,21 @@ function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord
 
 const STORED_AGENT_SCHEMA = RAW_STORED_AGENT_SCHEMA.transform(foldLegacyRecordFields);
 
-export { agentStorageSchema, isMidTurn, providerSessionHandles };
+export { MAX_AGENT_QUERY_LIMIT, agentStorageSchema, isMidTurn, providerSessionHandles };
 export type {
   AgentHead,
   AgentListRow,
   AgentOrderKey,
   AgentOrderPosition,
   AgentOrderQuery,
+  AgentQueryFilter,
+  AgentQueryPosition,
+  AgentQueryRow,
+  AgentRowBatch,
+  AgentRowOrder,
+  AgentRowQuery,
+  AgentSortKey,
+  AgentSortSpec,
 } from "./agent-storage-table.js";
 
 export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
@@ -399,6 +411,43 @@ export class AgentStorage {
   async listOrdered(query: AgentOrderQuery): Promise<AgentOrderBatch> {
     const table = await this.load();
     return table.readOrdered(query);
+  }
+
+  /** Strictly bounded slim-row query with keyset pagination and zero `record_json` output columns. */
+  async queryRows(query: AgentRowQuery): Promise<AgentRowBatch> {
+    const table = await this.load();
+    return table.queryRows(query);
+  }
+
+  /** Counts matching non-internal agents grouped by workspace ID without hydrating `record_json`. */
+  async countByWorkspace(filter: AgentQueryFilter): Promise<Map<string, number>> {
+    const table = await this.load();
+    return table.countByWorkspace(filter);
+  }
+
+  /** Batch-hydrates full records for `agentIds`, serving unarchived records from memory first. */
+  async getMany(agentIds: readonly string[]): Promise<Map<string, StoredAgentRecord>> {
+    const table = await this.load();
+    const result = new Map<string, StoredAgentRecord>();
+    if (agentIds.length === 0) return result;
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    for (const agentId of agentIds) {
+      if (seen.has(agentId)) continue;
+      seen.add(agentId);
+      const cached = this.active.get(agentId);
+      if (cached) {
+        result.set(agentId, cached);
+      } else {
+        missing.push(agentId);
+      }
+    }
+    if (missing.length > 0) {
+      for (const [id, record] of table.getMany(missing)) {
+        result.set(id, record);
+      }
+    }
+    return result;
   }
 
   /** Archived records that still say a turn was under way, for startup to close. */

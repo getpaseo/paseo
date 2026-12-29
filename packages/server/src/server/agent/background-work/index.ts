@@ -173,6 +173,23 @@ export class AgentBackgroundWorkStore {
     };
   }
 
+  /** Agent IDs holding at least one background work item that counts as running. */
+  listRunningAgentIds(): string[] {
+    const ids = new Set<string>();
+    for (const [agentId, items] of this.providerItems) {
+      if (items.length > 0) ids.add(agentId);
+    }
+    for (const [agentId, items] of this.daemonItems) {
+      for (const work of items.values()) {
+        if (work.countsAsRunning) {
+          ids.add(agentId);
+          break;
+        }
+      }
+    }
+    return Array.from(ids);
+  }
+
   clear(agentId: string): AgentBackgroundWorkItem[] | null {
     if (!this.providerItems.delete(agentId)) return null;
     return this.list(agentId);
