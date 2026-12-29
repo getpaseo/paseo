@@ -885,9 +885,12 @@ export default function contribute(server) {
     await service.stopAllPlugins();
   });
 
-  it("attaches resolved global launch for built-in and self-registered usage sources declaring provider", async () => {
+  it("resolves launches only for enabled built-in and self-registered usage sources", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);
+    const warnings: unknown[] = [];
+    const logger = pino({ level: "warn" }, { write: (line) => warnings.push(JSON.parse(line)) });
+    const launches: string[] = [];
     const seenScopes: Array<{ sourceId: string; scope: unknown }> = [];
     const gated = createGatedRuntime();
     const cursorLaunch = {
@@ -910,6 +913,8 @@ export default function contribute(server) {
       getUsageSourceRegistrations: (pluginId) => {
         if (pluginId === "cursor-usage-source") {
           return [
+            { id: "claude", label: "Claude", provider: "claude", providers: ["claude", "pi"] },
+            { id: "extra", label: "Extra", provider: "cursor" },
             {
               id: "cursor",
               label: "Cursor",
@@ -937,16 +942,20 @@ export default function contribute(server) {
         return [];
       },
     };
-    const service = createService(
-      home,
-      { "acme-plugin": { source: "directory", path: "/plugins/acme-plugin" } },
+    const service = new PluginService(
+      logger,
+      createStore(home, { "acme-plugin": { source: "directory", path: "/plugins/acme-plugin" } }),
+      "0.4.0",
       {
+        dataDirectory: home,
+        disabledUsageSources: ["claude", "extra", "acme-plugin", "acme-plugin"],
         runtime,
         builtinPlugins: new BuiltinPluginLoader("/builtin", ["cursor-usage-source"]),
         usageAgents: {
           hasAgent: () => false,
           usageSession: () => null,
           resolveLaunch: async (provider) => {
+            launches.push(provider);
             if (provider === "cursor") return cursorLaunch;
             if (provider === "acme") return pluginLaunch;
             return undefined;
@@ -960,8 +969,16 @@ export default function contribute(server) {
     gated.finish("acme-plugin");
     await starting;
 
-    await service.listUsageReports();
-
+    expect(warnings).toMatchObject([
+      {
+        unknownSourceIds: ["acme-plugin"],
+        registeredSourceIds: ["acme-usage", "claude", "cursor", "extra"],
+      },
+    ]);
+    expect(service.excludedUsageProviders()).toEqual(new Set(["claude"]));
+    await service.listUsageReports({ forceRefresh: true });
+    expect(launches.sort()).toEqual(["acme", "cursor"]);
+    expect(seenScopes).toHaveLength(2);
     expect(seenScopes).toContainEqual({
       sourceId: "cursor",
       scope: { kind: "global", launch: cursorLaunch },

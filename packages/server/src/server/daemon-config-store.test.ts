@@ -2385,15 +2385,18 @@ test("usage policy persists across restart and live reload", async () => {
         }),
       },
     });
+    const configPath = path.join(paseoHome, "config.json");
+    const usage = { disabledSources: ["claude"] };
+    writeFileSync(configPath, JSON.stringify({ daemon: { usage } }));
+    expect((await store.reload()).restartRequiredPaths).toContain("daemon.usage.disabledSources");
     await store.patch({ usage: { enabled: false } });
-    expect(loadConfig(paseoHome, { env: {} }).usageEnabled).toBe(false);
+    const config = loadConfig(paseoHome, { env: {} });
+    expect(config.usageEnabled).toBe(false);
+    expect(config.disabledUsageSources).toEqual(["claude"]);
     const persisted = loadPersistedConfig(paseoHome);
     const restarted = new DaemonConfigStore(paseoHome, reloadableConfig(persisted));
     expect(restarted.get().usage).toEqual({ enabled: false });
-    writeFileSync(
-      path.join(paseoHome, "config.json"),
-      JSON.stringify({ daemon: { usage: { enabled: true } } }),
-    );
+    writeFileSync(configPath, JSON.stringify({ daemon: { usage: { enabled: true } } }));
     await store.reload();
     expect(store.get().usage).toEqual({ enabled: true });
   } finally {

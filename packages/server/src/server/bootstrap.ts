@@ -365,6 +365,7 @@ export interface PaseoDaemonConfig {
   mcpEnabled?: boolean;
   mcpInjectIntoAgents?: boolean;
   usageEnabled?: boolean;
+  disabledUsageSources?: readonly string[];
   browserToolsEnabled?: boolean;
   git?: {
     maxProcessesPerSecond: number;
@@ -746,11 +747,13 @@ async function assemblePaseoDaemon({
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
     tunnelManager,
     authenticationOptions: dependencies.authenticationOptions,
+    disabledUsageSources: config.disabledUsageSources,
     usageAgents: {
       hasAgent: (id) => agentManager.getAgent(id) !== null,
       hasStoredAgent: async (id) => (await agentStorage.get(id)) !== null,
       usageSession: (id) => agentManager.usageSession(id),
-      usageProviders: () => providerSnapshotManager.listUsageProviders(),
+      usageProviders: () =>
+        providerSnapshotManager.listUsageProviders(pluginRuntime.excludedUsageProviders()),
       resolveLaunch: (provider) => providerSnapshotManager.resolveUsageLaunch(provider),
       isProviderActive: (provider, options) =>
         providerSnapshotManager.isProviderActiveForUsage(provider, options),
@@ -1983,8 +1986,9 @@ async function assemblePaseoDaemon({
     daemonConfigStore,
     resolveTargetUsageReports: async (targets) => {
       if (daemonConfigStore.get().usage?.enabled === false) return targets.map(() => []);
+      const excluded = pluginRuntime.excludedUsageProviders();
       const scopes = targets.map((target) =>
-        providerSnapshotManager.resolveTargetUsageScope(target).catch((err) => {
+        providerSnapshotManager.resolveTargetUsageScope(target, excluded).catch((err) => {
           logger.warn({ err, provider: target.provider }, "Failed to resolve target usage scope");
           return null;
         }),

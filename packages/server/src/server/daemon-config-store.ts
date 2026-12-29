@@ -1324,7 +1324,7 @@ function mergeMutableDaemonPatch(
     next.relay = { ...next.relay, requireProtectedSecurity: patch.relay.requireProtectedSecurity };
   }
   mergeToolsDaemonPatch(next, patch);
-  if (patch.usage) next.usage = patch.usage;
+  if (patch.usage) next.usage = { ...next.usage, ...patch.usage };
   if (patch.autoArchiveAfterMerge !== undefined) {
     next.autoArchiveAfterMerge = patch.autoArchiveAfterMerge;
   }

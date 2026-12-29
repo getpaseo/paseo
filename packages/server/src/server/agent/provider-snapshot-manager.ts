@@ -672,11 +672,18 @@ export class ProviderSnapshotManager {
     return this.createAgentManagerState(this.generation, this.providerClients);
   }
 
+  // Other sources can still need a provider's environment when its own meter is off.
+  private usageDefinition(provider: string, excluded?: ReadonlySet<string>) {
+    const definition = this.generation.definitions[provider];
+    if (!definition?.instancePort?.hasSecretFields) return definition;
+    return excluded?.has(definition.derivedFromProviderId ?? provider) ? undefined : definition;
+  }
+
   /** The enabled providers of one configuration, for host usage discovery. */
-  async listUsageProviders(): Promise<UsageProviders> {
-    const { order, definitions } = this.generation;
+  async listUsageProviders(excluded?: ReadonlySet<string>): Promise<UsageProviders> {
+    const { order } = this.generation;
     const described = await Promise.all(
-      order.map((provider) => this.describeUsageProvider(provider, definitions[provider])),
+      order.map((id) => this.describeUsageProvider(id, this.usageDefinition(id, excluded))),
     );
     return {
       environments: described.flatMap((entry) => entry.environment ?? []),
@@ -928,11 +935,14 @@ export class ProviderSnapshotManager {
     };
   }
 
-  async resolveTargetUsageScope(target: { provider: string; model?: string }) {
-    const definition = this.generation.definitions[target.provider];
+  async resolveTargetUsageScope(
+    target: { provider: string; model?: string },
+    excluded?: ReadonlySet<string>,
+  ) {
+    const definition = this.usageDefinition(target.provider, excluded);
+    if (!definition?.enabled) return null;
     let cached = this.targetUsageScopes.get(target.provider);
     if (!cached || Date.now() - cached.at >= 60_000) {
-      if (!definition?.enabled) return null;
       const scope = this.buildTargetUsageScope(target.provider, definition);
       cached = { at: Date.now(), scope };
       this.targetUsageScopes.set(target.provider, cached);
