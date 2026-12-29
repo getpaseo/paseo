@@ -3,7 +3,12 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import {
+  SettingsCard,
+  SettingsCollapsibleRow,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
@@ -13,6 +18,7 @@ import {
   filePanelSelectorLabel,
   useFilePanelSettings,
   type FilePanel,
+  type FilePanelSettings,
   type FilePanelSettingsRow,
 } from "@/file-panels";
 import { PluginIconView } from "@/plugins/icons";
@@ -26,46 +32,79 @@ const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMute
 /** Which panel opens each file type, for the types more than one panel claims. */
 export function FilesSection() {
   const { t } = useTranslation();
-  const { rows, choose, askAgain } = useFilePanelSettings();
-  if (rows.length === 0) {
+  const { groups, choose } = useFilePanelSettings();
+  if (groups.length === 0) {
     return null;
   }
   return (
     <SettingsSection title={t("settings.files.title")} testID="file-panel-settings">
       <SettingsCard testID="file-panel-settings-card">
-        {rows.map((row) => (
-          <FilePanelSettingsRowView
-            key={row.selectorKey}
-            row={row}
-            onChoose={choose}
-            onAskAgain={askAgain}
-          />
+        {groups.map((rows) => (
+          <FilePanelGroup key={rows[0].selectorKey} rows={rows} onChoose={choose} />
         ))}
       </SettingsCard>
     </SettingsSection>
   );
 }
 
+type Row = FilePanelSettingsRow<FilePanel>;
+type Choose = FilePanelSettings["choose"];
+
+function FilePanelGroup({ rows, onChoose }: { rows: readonly Row[]; onChoose: Choose }) {
+  const { t } = useTranslation();
+  const first = rows[0];
+  if (rows.length === 1) return <FilePanelSettingsRowView row={first} onChoose={onChoose} />;
+
+  const labels = rows
+    .slice(0, 3)
+    .map((row) => filePanelSelectorLabel(row.selectorKey))
+    .join(", ");
+  const label = rows.length > 3 ? `${labels} +${rows.length - 3}` : labels;
+  const mixed = rows.some((row) => row.associatedPanelId !== first.associatedPanelId);
+  const value = mixed ? t("settings.files.mixed") : associatedValueLabel(t, first);
+  return (
+    <SettingsCollapsibleRow
+      label={label}
+      summary={value}
+      testID={`file-panel-group-${first.selectorKey}`}
+    >
+      <FilePanelSettingsRowView row={first} group={rows} mixed={mixed} onChoose={onChoose} />
+      {rows.map((row) => (
+        <FilePanelSettingsRowView key={row.selectorKey} row={row} onChoose={onChoose} />
+      ))}
+    </SettingsCollapsibleRow>
+  );
+}
+
 function FilePanelSettingsRowView({
   row,
+  group,
+  mixed = false,
   onChoose,
-  onAskAgain,
 }: {
-  row: FilePanelSettingsRow<FilePanel>;
-  onChoose(selectorKey: string, panelId: string): void;
-  onAskAgain(selectorKey: string): void;
+  row: Row;
+  group?: readonly Row[];
+  mixed?: boolean;
+  onChoose: Choose;
 }) {
   const { t } = useTranslation();
-  const { selectorKey, associatedPanelId } = row;
-  const label = filePanelSelectorLabel(selectorKey);
-  const value = associatedValueLabel(t, row);
-  const choose = useCallback(
-    (panelId: string) => onChoose(selectorKey, panelId),
-    [onChoose, selectorKey],
+  const { selectorKey } = row;
+  const label = group ? t("settings.files.applyToAll") : filePanelSelectorLabel(selectorKey);
+  const associatedPanelId = mixed ? undefined : row.associatedPanelId;
+  const value = mixed ? t("settings.files.mixed") : associatedValueLabel(t, row);
+  const keys = useMemo(
+    () => group?.map((item) => item.selectorKey) ?? [selectorKey],
+    [group, selectorKey],
   );
-  const askAgain = useCallback(() => onAskAgain(selectorKey), [onAskAgain, selectorKey]);
+  const choose = useCallback((panelId: string) => onChoose(keys, panelId), [onChoose, keys]);
+  const askAgain = useCallback(() => onChoose(keys, null), [onChoose, keys]);
   return (
-    <SettingsRow label={label} testID={`file-panel-settings-row-${selectorKey}`}>
+    <SettingsRow
+      label={label}
+      testID={
+        group ? `file-panel-group-all-${selectorKey}` : `file-panel-settings-row-${selectorKey}`
+      }
+    >
       <View style={styles.controls}>
         <DropdownMenu>
           <DropdownTrigger
@@ -96,9 +135,11 @@ function FilePanelSettingsRowView({
           variant="outline"
           onPress={askAgain}
           disabled={associatedPanelId === null}
-          accessibilityLabel={t("settings.files.askAgainFor", { label })}
+          accessibilityLabel={
+            group ? t("settings.files.askAgainAll") : t("settings.files.askAgainFor", { label })
+          }
         >
-          {t("settings.files.askAgain")}
+          {group ? t("settings.files.askAgainAll") : t("settings.files.askAgain")}
         </Button>
       </View>
     </SettingsRow>

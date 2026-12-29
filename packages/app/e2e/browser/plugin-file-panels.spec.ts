@@ -504,6 +504,75 @@ test("Settings > Files chooses which panel opens .md and asks again on request",
   );
 });
 
+test("Settings > Files groups matching choices and preserves individual overrides", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const workspace = await seedWorkspace({
+    repoPrefix: "file-panel-settings-",
+    repo: { files: [{ path: "notes.md", content: "# notes heading\n" }] },
+  });
+  await withInstalledDirectoryPlugins(
+    [
+      {
+        id: MARKDOWN_PANEL_PLUGIN_ID,
+        source: MARKDOWN_PICKER_SOURCE.replace(
+          'extensions: ["md"]',
+          'extensions: ["md", "markdown"]',
+        ),
+      },
+    ],
+    async () => {
+      try {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await gotoWorkspace(page, workspace.workspaceId);
+        await approveClientPluginsInUi(page, [MARKDOWN_PANEL_PLUGIN_ID]);
+        await openSettings(page);
+        await openSettingsSection(page, "chat");
+        const toggle = page.getByTestId("file-panel-group-ext:markdown-toggle");
+        await expect(toggle).toBeVisible();
+        await expect(markdownRow(page)).toBeHidden();
+        await toggle.scrollIntoViewIfNeeded();
+        await toggle.click();
+        const apply = page.getByRole("button", { name: /^Apply to all:/ });
+        await apply.click();
+        await page.getByRole("menuitem", { name: PLUGIN_MARKDOWN_OPTION }).click();
+        await expect
+          .poll(() => storedFilePanelAssociations(page))
+          .toEqual({
+            "ext:md": MARKDOWN_PANEL_ID,
+            "ext:markdown": MARKDOWN_PANEL_ID,
+          });
+        await askAgain(page).click();
+        await expect
+          .poll(() => storedFilePanelAssociations(page))
+          .toEqual({
+            "ext:markdown": MARKDOWN_PANEL_ID,
+          });
+        await expect(toggle).toContainText("Mixed");
+        await page.getByTestId("file-panel-settings").scrollIntoViewIfNeeded();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto("/settings/chat");
+        await expect(toggle).toContainText("Mixed", { timeout: 30_000 });
+        await toggle.click();
+        await expect(markdownDropdown(page, ASK_EVERY_TIME)).toBeVisible();
+        const reset = page.getByRole("button", { name: "Ask again for all", exact: true });
+        await page.getByTestId("file-panel-settings").scrollIntoViewIfNeeded();
+        await expect(reset).toBeInViewport({ ratio: 1 });
+        await apply.click();
+        await page.getByRole("menuitem", { name: BUILTIN_MARKDOWN_OPTION }).click();
+        await expect(markdownDropdown(page, BUILTIN_MARKDOWN_OPTION)).toBeVisible();
+        await expect(toggle).toContainText(BUILTIN_MARKDOWN_OPTION);
+        await reset.click();
+        await expect.poll(() => storedFilePanelAssociations(page)).toEqual({});
+        await expect(reset).toBeDisabled();
+      } finally {
+        await workspace.cleanup();
+      }
+    },
+  );
+});
+
 test("Settings > Chat & panes hides file panels when no plugin adds one", async ({ page }) => {
   await page.setViewportSize(WIDE);
   await page.goto("/settings/files");
