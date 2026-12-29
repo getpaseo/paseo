@@ -144,10 +144,15 @@ import {
 } from "../support/helpers/settings";
 import {
   cancelRebinding,
+  clearShortcut,
+  expectShortcutRows,
   openShortcutSettings,
   pressCapturedKeys,
   saveRebinding,
+  resetAllShortcuts,
+  searchShortcuts,
   shortcutRow,
+  shortcutSearch,
   startRebinding,
 } from "../support/helpers/shortcut-settings";
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
@@ -1413,6 +1418,105 @@ test("Settings → Shortcuts capture validates, warns on collisions, and runs th
   await test.step("runs the user's shortcut, not the default it shares keys with", async () => {
     await page.keyboard.press("Control+E");
     await expect(page.getByTestId("command-center-panel")).toBeVisible();
+  });
+});
+
+test("Settings → Shortcuts search filters live and stays out of recording", async ({ page }) => {
+  const commandCenter = "Toggle command center";
+  const search = shortcutSearch(page);
+
+  await openShortcutSettings(page);
+
+  await test.step("finds shortcuts by name, note, section and keys", async () => {
+    await expect(search).not.toBeFocused();
+    await expect(shortcutRow(page, "Show keyboard shortcuts")).toContainText(
+      "Available when focus is not in a text field or terminal.",
+    );
+
+    await searchShortcuts(page, "commit");
+    await expectShortcutRows(page, ["Commit", "Commit & Push", "Commit, Push & Create PR"]);
+
+    await searchShortcuts(page, "terminal");
+    await expectShortcutRows(page, ["Show keyboard shortcuts", "New terminal"]);
+
+    await searchShortcuts(page, "layout");
+    await expectShortcutRows(page, [
+      "Toggle left sidebar",
+      "Toggle Explorer sidebar",
+      "Toggle both sidebars",
+      "Toggle focus mode",
+    ]);
+
+    await searchShortcuts(page, "ctrl k");
+    await expectShortcutRows(page, [commandCenter]);
+  });
+
+  await test.step("Escape clears the search, then does nothing", async () => {
+    await search.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(search).toBeFocused();
+    await expect(shortcutRow(page, "Search files")).toBeVisible();
+
+    await search.press("Escape");
+    await expect(search).toBeFocused();
+    await expect(page.getByTestId("settings-sidebar")).toBeVisible();
+  });
+
+  await test.step("recording takes every key, and focusing the search cancels it", async () => {
+    await searchShortcuts(page, "ctrl k");
+    await startRebinding(page, commandCenter);
+    await pressCapturedKeys(page, "Escape", "j");
+    await expect(shortcutRow(page, commandCenter)).toContainText("EscJ");
+    await expect(search).toHaveValue("ctrl k");
+
+    await search.click();
+    await expect(shortcutRow(page, commandCenter)).toContainText("Ctrl+K");
+    await expect(
+      shortcutRow(page, commandCenter).getByRole("button", { name: "Cancel" }),
+    ).toBeHidden();
+    await search.press("End");
+    await search.pressSequentially("x");
+    await expect(search).toHaveValue("ctrl kx");
+  });
+
+  await test.step("a rebound or cleared row stays until the query changes", async () => {
+    await searchShortcuts(page, "ctrl k");
+    await expect(resetAllShortcuts(page)).toBeHidden();
+    await startRebinding(page, commandCenter);
+    await pressCapturedKeys(page, "Control+Alt+Shift+K");
+    await saveRebinding(page, commandCenter);
+    await expectShortcutRows(page, [commandCenter]);
+    await expect(shortcutRow(page, commandCenter)).toContainText("Ctrl+Alt+Shift+K");
+
+    await searchShortcuts(page, "shift alt ctrl k");
+    await expectShortcutRows(page, [commandCenter]);
+    await clearShortcut(page, commandCenter);
+    await expect(shortcutRow(page, commandCenter)).toContainText("Not set");
+
+    await searchShortcuts(page, "ctrl alt shift k");
+    await expect(page.getByText('No shortcuts match "ctrl alt shift k"')).toBeVisible();
+    await expectShortcutRows(page, []);
+  });
+
+  await test.step("Reset all stays in reach with no results", async () => {
+    await searchShortcuts(page, "ctrl k");
+    await expectShortcutRows(page, []);
+    await resetAllShortcuts(page).click();
+    await expect(resetAllShortcuts(page)).toBeHidden();
+    await expectShortcutRows(page, [commandCenter]);
+  });
+
+  await test.step("a row that Reset all brought back stays when it is edited", async () => {
+    await clearShortcut(page, commandCenter);
+    await expect(resetAllShortcuts(page)).toBeVisible();
+    await expect(shortcutRow(page, commandCenter)).toContainText("Not set");
+  });
+
+  await test.step("Escape leaves Settings once nothing is focused", async () => {
+    await page.getByTestId("settings-detail-header-title").click();
+    await expect(search).not.toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("settings-sidebar")).toBeHidden();
   });
 });
 
