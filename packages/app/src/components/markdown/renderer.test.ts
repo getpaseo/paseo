@@ -11,6 +11,7 @@ import { matchCommandLink } from "@/agent-commands";
 import { createForgeShorthand } from "@/git/forge-shorthand";
 
 import { classifyAssistantFileLink } from "@/assistant-file-links";
+import { classifyForResolution } from "@/assistant-file-links/resolver";
 import { markInlineImages } from "react-native-enriched-markdown/src/web/utils";
 import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
 import { QueryClient } from "@tanstack/react-query";
@@ -24,7 +25,12 @@ import {
 import { darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
 import { resolveHostImageContext } from "./renderer";
-import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
+import {
+  isRecognizedLink,
+  markdownLinkSource,
+  prepareMarkdownSource,
+  PENDING_MARKDOWN_IMAGE,
+} from "./source";
 import { normalizeMarkdownHtml } from "./html";
 
 it("recognizes complete known commands in inline code", () => {
@@ -1444,8 +1450,10 @@ it.each([
   "FILE.TS",
   "https://example.com/path",
   "file:///C:/other/location/report.md",
+  "FILE:///C:/other/location/report.md",
   "file:///tmp/file.ts#L10-L20",
   "file://localhost/C:/x.md",
+  "file:///.env",
 ])("recognizes complete paths and URLs in prose: %s", (token) => {
   const { linkRecognition } = prepareMarkdownSource(`Open ${token} then \`${token}\`.`, "/repo");
   expect(
@@ -1456,6 +1464,13 @@ it.each([
 it("links a bare file URI in prose without taking the trailing period", async () => {
   const url = "file:///C:/other/location/report.md";
   const prepared = prepareMarkdownSource(`See ${url}.`, "/repo");
+  expect(toNativeLinkRecognition(prepared.linkRecognition).text).toEqual({
+    pattern: prepared.linkRecognition.text.source,
+    caseInsensitive: false,
+    dotAll: false,
+    isDisabled: false,
+    isDefault: false,
+  });
   const tree = recognizeTextLinks(
     await parseMarkdown(prepared.render(), { latexMath: false }),
     prepared.linkRecognition.text,
@@ -1465,15 +1480,34 @@ it("links a bare file URI in prose without taking the trailing period", async ()
     { type: "Text", content: "See " },
     {
       type: "Link",
-      attributes: expect.objectContaining({ url }),
+      attributes: { url, recognizedLink: "true" },
       children: [{ type: "Text", content: url }],
     },
     { type: "Text", content: "." },
   ]);
-  expect(classifyAssistantFileLink(url, { workspaceRoot: "/repo" })).toMatchObject({
-    kind: "directFile",
-    target: { path: "C:/other/location/report.md" },
+  expect(
+    classifyForResolution(markdownLinkSource(url, "text"), { workspaceRoot: "/repo" }),
+  ).toEqual({
+    kind: "resolved",
+    value: {
+      kind: "file",
+      target: { raw: url, path: "C:/other/location/report.md" },
+    },
   });
+});
+
+it.each([
+  "vscode-file://vscode-app/c:/app/index.html",
+  "profile://user/settings",
+  "my_file:///C:/x.md",
+  "file://remote-host/share/file.md",
+  "file:///",
+  "file:///.",
+  "file://foo",
+  "file://foo.md",
+])("leaves non-local, empty, and substring file URIs unlinked in prose: %s", (token) => {
+  const { linkRecognition } = prepareMarkdownSource(`See ${token} here.`, "/repo");
+  expect(`See ${token} here.`.match(linkRecognition.text)).toBeNull();
 });
 
 it.each([

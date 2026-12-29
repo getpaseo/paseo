@@ -94,7 +94,7 @@ function createTextPattern(path: string, forgeReferencePattern?: string): RegExp
   const forgeReference = forgeReferencePattern ? `|${forgeReferencePattern}` : "";
   // The native adapter mistakes a literal + in lookbehind for a quantifier; use its hex escape.
   return new RegExp(
-    String.raw`(?:${BARE_URL}${forgeReference}|${FILE_URI}|(?<![a-zA-Z0-9${PATH_NON_ASCII}_@.%\x2b~:/\\-])(?:${FILE_BEFORE_PARTICLE}|(?:${path}|${FILE_NAME})${LINE_SUFFIX}${PATH_END}))`,
+    String.raw`(?:${BARE_URL}|${FILE_URI}${forgeReference}|(?<![a-zA-Z0-9${PATH_NON_ASCII}_@.%\x2b~:/\\-])(?:${FILE_BEFORE_PARTICLE}|(?:${path}|${FILE_NAME})${LINE_SUFFIX}${PATH_END}))`,
     "g",
   );
 }
@@ -105,9 +105,9 @@ const URL_CHARACTER = String.raw`[^\s<>()"'\x60${URL_BOUNDARY}]`;
 const URL_GROUP = String.raw`\(${URL_CHARACTER}*\)`;
 const URL_TAIL = String.raw`(?:${URL_CHARACTER}|${URL_GROUP})*(?:[^\s<>()"'\x60.,;:!?${URL_BOUNDARY}]|${URL_GROUP})`;
 const BARE_URL = String.raw`https?://${URL_TAIL}`;
-// Bare `file://` URIs share the URL rules; the optional third slash separates the empty host
-// from a Windows drive or POSIX path.
-const FILE_URI = String.raw`file:///?${URL_TAIL}`;
+// Separate from BARE_URL so HTTPS_BARE_URL stays https-only. Restricts bare matches to local
+// authorities with a non-empty path so `file:///`, remote hosts, and other schemes stay plain text.
+const FILE_URI = String.raw`(?<![A-Za-z0-9_.\x2b-])[Ff][Ii][Ll][Ee]://(?:[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt])?/(?!/)${URL_TAIL}`;
 
 const TEXT_PATTERN = createTextPattern(PROSE_PATH);
 // One entry per distinct workspace forge remote; reuse keeps the engine's regex identity stable.
