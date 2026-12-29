@@ -17,24 +17,9 @@ import { darkPureBlackTheme, darkTheme, THEME_TO_UNISTYLES } from "@/styles/them
 import { AppearanceProvider, useContributedThemes } from "./provider";
 import { useThemeOptions } from "./theme-options";
 import { catalogFixture } from "@/plugins/catalog-fixture";
+import { MOCHA_CONTRIBUTION } from "@/plugins/themes/fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
-const MOCHA_CONTRIBUTION: PluginThemeContribution = {
-  id: "mocha",
-  name: "Catppuccin Mocha",
-  appearance: "dark",
-  colors: {
-    background: "#1e1e2e",
-    foreground: "#cdd6f4",
-    raised: "#313244",
-    control: "#45475a",
-    border: "#45475a",
-    accent: "#cba6f7",
-    mutedForeground: "#a6adc8",
-    ring: "#6c7086",
-  },
-};
 
 const MOCHA_FORK_CONTRIBUTION: PluginThemeContribution = {
   ...MOCHA_CONTRIBUTION,

@@ -1,24 +1,9 @@
 import type { PluginThemeContribution } from "@getpaseo/plugin";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
+import { MOCHA_CONTRIBUTION } from "@/plugins/themes/fixture";
 import { resolveInitialThemeFromSettings } from "./initial-theme.gpui";
 import { darkClaudeTheme, darkPureBlackTheme, darkTheme, lightTheme } from "./theme";
-
-const MOCHA_CONTRIBUTION: PluginThemeContribution = {
-  id: "mocha",
-  name: "Catppuccin Mocha",
-  appearance: "dark",
-  colors: {
-    background: "#1e1e2e",
-    foreground: "#cdd6f4",
-    raised: "#313244",
-    control: "#45475a",
-    border: "#45475a",
-    accent: "#cba6f7",
-    mutedForeground: "#a6adc8",
-    ring: "#6c7086",
-  },
-};
 
 const LATTE_CONTRIBUTION: PluginThemeContribution = {
   id: "latte",
