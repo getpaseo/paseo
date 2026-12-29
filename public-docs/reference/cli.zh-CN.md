@@ -76,9 +76,12 @@ paseo ls --background --label team=core
 | -------------------------------------- | ------------------------------------ |
 | `--prompt <text>`                      | 通过参数内联提供消息文本。           |
 | `--prompt-file <path>`                 | 从 UTF-8 文本文件读取消息。          |
+| `--message-id <id>`                    | 用于投递重试去重的稳定 ID。          |
 | `--image <path>`                       | 为消息附加图片文件（可重复使用）。   |
 | `--behavior <queue\|steer\|interrupt>` | 运行中轮次的投递模式，默认值见下文。 |
 | `--no-wait`                            | 不等待完成，立即返回。               |
+
+需要重试的自动化任务应为每条逻辑消息分配一个稳定的 `--message-id`，并在每次重试时重复使用。daemon 按 Agent 和消息 ID 去重；使用相同 ID 发送不同内容会被拒绝。
 
 **`--behavior` 默认值**：
 
@@ -88,6 +91,7 @@ paseo ls --background --label team=core
 ```bash
 paseo send abc123 "now run the tests"
 paseo send abc123 --behavior queue --no-wait "follow up after this turn"
+paseo send abc123 --message-id bgrun-build-173 --behavior queue --no-wait "build finished"
 paseo send abc123 --prompt-file review.md --image screenshot.png
 ```
 

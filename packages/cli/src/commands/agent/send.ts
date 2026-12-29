@@ -36,6 +36,7 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 export interface AgentSendOptions extends CommandOptions {
   behavior?: AgentActiveTurnBehavior;
   wait?: boolean;
+  messageId?: string;
   image?: string[];
   prompt?: string;
   promptFile?: string;
@@ -48,6 +49,7 @@ export function addSendOptions(cmd: Command): Command {
     .argument("[prompt]", "The message to send")
     .option("--prompt <text>", "Provide the message inline as a flag")
     .option("--prompt-file <path>", "Read the message from a UTF-8 text file")
+    .option("--message-id <id>", "Stable message ID used to deduplicate retries")
     .option("--image <path>", "Attach image(s) to the message", collectMultiple, [])
     .addOption(
       new Option(
@@ -210,6 +212,15 @@ export async function runSendCommand(
     throw error;
   }
 
+  const messageId = options.messageId?.trim();
+  if (options.messageId !== undefined && !messageId) {
+    const error: CommandError = {
+      code: "INVALID_MESSAGE_ID",
+      message: "Message ID must not be blank",
+    };
+    throw error;
+  }
+
   const promptInput = await resolvePromptInput({
     promptArgument: prompt,
     promptOption: options.prompt,
@@ -229,6 +240,7 @@ export async function runSendCommand(
       images,
       sourceAgentId,
       activeTurnBehavior: options.behavior,
+      messageId,
     });
 
     // If --no-wait, return immediately
