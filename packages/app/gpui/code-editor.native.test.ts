@@ -54,14 +54,19 @@ test.skipIf(!endpoint || !codeEditorScene)(
     await expect.poll(async () => (await readFocus()).focusedTag).toBe(editor.tag);
 
     // 2. Edit menu bar item (Edit -> Select All, Edit -> Copy) + Edit accelerators (Cut, Paste, Undo, Redo).
+    await driver.request("setClipboardText", { text: "stale-clipboard" });
+    expect(await driver.clipboardText()).toBe("stale-clipboard");
     await driver.request("openMenuBarMenu", { title: "Edit" });
     await driver.chooseMenuItem("role:selectAll");
     await driver.request("openMenuBarMenu", { title: "Edit" });
     await driver.chooseMenuItem("role:copy");
     await expect.poll(() => driver.clipboardText()).toBe("hello world!\n");
 
+    await driver.request("setClipboardText", { text: "before-cut" });
+    expect(await driver.clipboardText()).toBe("before-cut");
     await driver.pressKey("secondary-x");
     await expect.poll(readText).toBe("");
+    await expect.poll(() => driver.clipboardText()).toBe("hello world!\n");
 
     await driver.pressKey("secondary-v");
     await expect.poll(readText).toBe("hello world!\n");
