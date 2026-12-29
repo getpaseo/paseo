@@ -38,6 +38,7 @@ const SYNC_ROW_STYLE = { height: 220 };
 let LegendList: typeof import("@legendapp/list/react-native").LegendList;
 let EndPinnedScrollView: typeof import("./native-end-pin").EndPinnedScrollView;
 let createNativeStreamStrategy: typeof import("./strategy-native").createNativeStreamStrategy;
+let scheduleListPlacedCommit: typeof import("./strategy-native").scheduleListPlacedCommit;
 
 const originalFabricManager = (globalThis as { nativeFabricUIManager?: unknown })
   .nativeFabricUIManager;
@@ -123,6 +124,7 @@ beforeAll(async () => {
   EndPinnedScrollView = pinMod.EndPinnedScrollView;
   const strategyMod = await import("./strategy-native");
   createNativeStreamStrategy = strategyMod.createNativeStreamStrategy;
+  scheduleListPlacedCommit = strategyMod.scheduleListPlacedCommit;
 });
 
 afterAll(() => {
@@ -698,6 +700,36 @@ describe("Fabric list_ready at first commit", () => {
     } finally {
       disconnectAnchorObserver();
       restore();
+    }
+  });
+
+  it("invokes onPlaced synchronously before returning in synchronous mode and defers via afterPaint otherwise", () => {
+    const syncAfterPaint = createManualAfterPaintScheduler();
+    const syncPlaced = vi.fn();
+    const syncCancel = scheduleListPlacedCommit("synchronous", syncAfterPaint, syncPlaced);
+
+    expect(syncPlaced).toHaveBeenCalledTimes(1);
+    expect(syncCancel).toBeNull();
+    expect(syncAfterPaint.scheduledCount()).toBe(0);
+
+    for (const mode of ["native", "none"] as const) {
+      const deferredAfterPaint = createManualAfterPaintScheduler();
+      const deferredPlaced = vi.fn();
+      const cancel = scheduleListPlacedCommit(mode, deferredAfterPaint, deferredPlaced);
+
+      expect(deferredPlaced, mode).toHaveBeenCalledTimes(0);
+      expect(deferredAfterPaint.scheduledCount(), mode).toBe(1);
+      expect(cancel, mode).not.toBeNull();
+
+      deferredAfterPaint.run();
+      expect(deferredPlaced, mode).toHaveBeenCalledTimes(1);
+      expect(deferredAfterPaint.scheduledCount(), mode).toBe(0);
+
+      const cancelledPlaced = vi.fn();
+      const cancelPending = scheduleListPlacedCommit(mode, deferredAfterPaint, cancelledPlaced);
+      cancelPending?.();
+      deferredAfterPaint.run();
+      expect(cancelledPlaced, mode).toHaveBeenCalledTimes(0);
     }
   });
 });
