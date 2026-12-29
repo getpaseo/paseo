@@ -1,6 +1,6 @@
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useState, useCallback, useMemo, useRef, type RefObject } from "react";
+import { useState, useCallback, useMemo } from "react";
 import {
   View,
   Text,
@@ -20,7 +20,6 @@ import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { isWeb } from "@/constants/platform";
 import { FormTextInput } from "@/components/ui/form-field";
 import { CONTROL_FOCUS_RING_EXTENT } from "@/components/ui/control-geometry";
-import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import {
@@ -304,9 +303,10 @@ function QuestionNav({
 
 interface QuestionOtherInputProps {
   qIndex: number;
-  inputRef: RefObject<EditingTextInputHandle | null>;
   accessibilityLabel: string;
   value: string;
+  /** An option is the answer instead; the text is kept so it can be used again. */
+  isReplaced: boolean;
   placeholder: string;
   isResponding: boolean;
   onChange: (qIndex: number, text: string) => void;
@@ -315,9 +315,9 @@ interface QuestionOtherInputProps {
 
 function QuestionOtherInput({
   qIndex,
-  inputRef,
   accessibilityLabel,
   value,
+  isReplaced,
   placeholder,
   isResponding,
   onChange,
@@ -331,10 +331,10 @@ function QuestionOtherInput({
   );
   return (
     <FormTextInput
-      ref={inputRef}
       accessibilityLabel={accessibilityLabel}
       placeholder={placeholder}
       initialValue={value}
+      inputStyle={isReplaced ? styles.replacedOtherInput : undefined}
       onChangeText={handleChange}
       onSubmitEditing={onSubmit}
       editable={!isResponding}
@@ -378,7 +378,6 @@ export function QuestionFormCard({
 
   const [selections, setSelections] = useState<Record<number, Set<number>>>({});
   const [otherTexts, setOtherTexts] = useState<Record<number, string>>({});
-  const otherInputRef = useRef<EditingTextInputHandle | null>(null);
   const [respondingAction, setRespondingAction] = useState<"submit" | "dismiss" | null>(null);
   const [activeQuestionIndex, setActiveQuestionIndex] = useState(0);
 
@@ -400,21 +399,8 @@ export function QuestionFormCard({
       }
 
       setSelections((prev) => ({ ...prev, [qIndex]: next }));
-
-      // Single-select: an option and a custom answer replace each other, as in Claude Code.
-      // Multi-select keeps both. The editing surface owns its text and never replays state,
-      // so clearing state alone would leave stale text on screen that submit ignores;
-      // clear the surface explicitly.
-      if (!multiSelect && otherTexts[qIndex]) {
-        setOtherTexts((prev) => {
-          const nextTexts = { ...prev };
-          delete nextTexts[qIndex];
-          return nextTexts;
-        });
-        otherInputRef.current?.replaceText("");
-      }
     },
-    [otherTexts, selections],
+    [selections],
   );
 
   const setOtherText = useCallback(
@@ -619,9 +605,9 @@ export function QuestionFormCard({
               {showTextInput ? (
                 <QuestionOtherInput
                   qIndex={resolvedActiveQuestionIndex}
-                  inputRef={otherInputRef}
                   accessibilityLabel={activeQuestion.question}
                   value={otherText}
+                  isReplaced={!activeQuestion.multiSelect && selected.size > 0}
                   placeholder={getQuestionInputPlaceholder({
                     question: activeQuestion,
                     answerPlaceholder: t("message.question.answerPlaceholder"),
@@ -681,6 +667,9 @@ export function QuestionFormCard({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  replacedOtherInput: {
+    color: theme.colors.foregroundMuted,
+  },
   container: {
     padding: theme.spacing[3],
     borderRadius: theme.spacing[2],

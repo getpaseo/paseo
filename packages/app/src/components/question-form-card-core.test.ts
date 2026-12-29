@@ -90,7 +90,7 @@ describe("question form card core", () => {
     });
   });
 
-  test("replaces the selected option with the other answer for single-select", () => {
+  test("submits only the selected option when a replaced other answer is kept for single-select", () => {
     const questions = parseQuestionFormQuestions({
       questions: [
         {
@@ -105,12 +105,12 @@ describe("question form card core", () => {
 
     if (!questions) throw new Error("questions did not parse");
     expect(buildQuestionFormAnswers(questions, { 0: new Set([1]) }, { 0: "OpenCode" })).toEqual({
-      Provider: "OpenCode",
-      "Which provider?": "OpenCode",
-    });
-    expect(buildQuestionFormAnswers(questions, { 0: new Set([1]) }, {})).toEqual({
       Provider: "Codex",
       "Which provider?": "Codex",
+    });
+    expect(buildQuestionFormAnswers(questions, { 0: new Set() }, { 0: "OpenCode" })).toEqual({
+      Provider: "OpenCode",
+      "Which provider?": "OpenCode",
     });
   });
 

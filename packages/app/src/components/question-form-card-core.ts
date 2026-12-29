@@ -121,10 +121,11 @@ export function buildQuestionFormAnswers(
     const labels = selected ? Array.from(selected).map((idx) => q.options[idx].label) : [];
 
     if (questionShowsTextInput(q)) {
-      if (otherText && otherText.length > 0) {
-        // Multi-select keeps the checked options and appends the custom answer, the way
-        // Claude Code's own AskUserQuestion UI does. Single-select replaces the option.
-        setAnswer(q, q.multiSelect ? [...labels, otherText].join(", ") : otherText);
+      // Multi-select keeps the checked options and appends the custom answer, the way
+      // Claude Code's own AskUserQuestion UI does. Single-select sends one answer: typing
+      // unpicks the option, so a picked option means the text was replaced.
+      if (otherText && otherText.length > 0 && (q.multiSelect || labels.length === 0)) {
+        setAnswer(q, [...labels, otherText].join(", "));
         continue;
       }
       if (q.allowEmpty && q.options.length === 0) {

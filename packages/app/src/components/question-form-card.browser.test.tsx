@@ -179,17 +179,48 @@ describe("QuestionFormCard other answers", () => {
     });
   });
 
-  it("clears the typed other answer on screen when an option is picked afterwards (single-select)", () => {
+  it("keeps the typed other answer but submits the option picked afterwards (single-select)", () => {
     const card = mountCard(singleSelectQuestion);
 
     card.type("OpenCode");
     card.check("Codex");
 
-    expect(card.otherInput().value).toBe("");
+    expect(card.otherInput().value).toBe("OpenCode");
     card.submit();
     expect(card.submittedAnswers()).toEqual({
       Provider: "Codex",
       "Which provider?": "Codex",
+    });
+  });
+
+  it("answers with the typed text again when the option is unpicked (single-select)", () => {
+    const card = mountCard(singleSelectQuestion);
+
+    card.type("OpenCode");
+    const answerColor = getComputedStyle(card.otherInput()).color;
+    card.check("Codex");
+    expect(getComputedStyle(card.otherInput()).color).not.toBe(answerColor);
+
+    card.check("Codex");
+    expect(getComputedStyle(card.otherInput()).color).toBe(answerColor);
+    card.submit();
+    expect(card.submittedAnswers()).toEqual({
+      Provider: "OpenCode",
+      "Which provider?": "OpenCode",
+    });
+  });
+
+  it("answers with the typed text again when it is edited (single-select)", () => {
+    const card = mountCard(singleSelectQuestion);
+
+    card.type("OpenCode");
+    card.check("Codex");
+    card.type("OpenCode v2");
+    card.submit();
+
+    expect(card.submittedAnswers()).toEqual({
+      Provider: "OpenCode v2",
+      "Which provider?": "OpenCode v2",
     });
   });
 });
