@@ -11,6 +11,7 @@ publish = false
 gpui = "0.2"
 gpui-base = "=0.10.0"
 gpui-component = { version = "=0.10.0", features = ["tree-sitter-languages"] }
+paseo-vim = { path = "../crates/paseo-vim" }
 react-native-gpui = "0.1"
 rn-gpui-module = "0.1"
 serde = { version = "1", features = ["derive"] }
