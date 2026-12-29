@@ -2114,3 +2114,39 @@ describe("git actions", () => {
     keys.dispose();
   });
 });
+
+describe("rename actions", () => {
+  const RENAME_ACTIONS = [
+    { actionId: "paseo.workspace.rename", bindingId: "workspace-rename", section: "workspaces" },
+    {
+      actionId: "paseo.workspace.tab.rename-current",
+      bindingId: "workspace-tab-rename-current",
+      section: "tabs-panes",
+    },
+  ];
+
+  it.each(RENAME_ACTIONS)("lists $actionId with no default keys", ({ actionId, section }) => {
+    for (const isMac of [true, false]) {
+      const rows = sectionsFor({ isMac, usesDesktopBindings: true })
+        .find(({ id }) => id === section)
+        ?.rows.filter((row) => row.id === actionId);
+      expect(rows?.map((row) => row.chord)).toEqual([null]);
+    }
+  });
+
+  it.each(RENAME_ACTIONS)(
+    "runs $actionId from the keys the user gives it, once per press, wherever focus is",
+    ({ actionId, bindingId }) => {
+      const keys = createKeys({ [bindingId]: "Cmd+Alt+R" });
+      const press = { key: "®", code: "KeyR", metaKey: true, altKey: true };
+
+      for (const focusScope of ["other", "message-input", "terminal"] as const) {
+        expect(keys.press(press, { isMac: true, focusScope }).match?.action).toBe(actionId);
+        expect(
+          keys.press({ ...press, repeat: true }, { isMac: true, focusScope }).match,
+        ).toBeNull();
+      }
+      keys.dispose();
+    },
+  );
+});

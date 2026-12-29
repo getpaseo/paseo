@@ -3850,6 +3850,7 @@ export const ar: TranslationResources = {
         nextWorkspace: "مساحة العمل التالية",
         previousTab: "علامة التبويب السابقة",
         nextTab: "علامة التبويب التالية",
+        renameTab: "إعادة تسمية علامة التبويب",
         splitPaneRight: "تقسيم الجزء الأيمن",
         splitPaneDown: "تقسيم الجزء لأسفل",
         focusPaneLeft: "جزء التركيز على اليسار",
