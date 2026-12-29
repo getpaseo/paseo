@@ -3543,6 +3543,7 @@ export const zhCN: TranslationResources = {
           ptBR: "Português brasileiro",
           ru: "Русский",
           zhCN: "简体中文",
+          zhTW: "繁體中文",
         },
       },
     },

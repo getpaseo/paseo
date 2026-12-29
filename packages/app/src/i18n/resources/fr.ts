@@ -3662,6 +3662,7 @@ export const fr: TranslationResources = {
           ptBR: "Português brasileiro",
           ru: "Русский",
           zhCN: "中文",
+          zhTW: "Chinois traditionnel",
         },
       },
     },

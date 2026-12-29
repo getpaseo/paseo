@@ -3565,6 +3565,7 @@ export const ja: TranslationResources = {
           ptBR: "ブラジルポルトガル語",
           ru: "ロシア語",
           zhCN: "簡体字中国語",
+          zhTW: "繁体字中国語",
         },
       },
     },

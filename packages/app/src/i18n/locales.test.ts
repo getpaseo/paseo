@@ -9,8 +9,10 @@ import {
 describe("parseAppLanguage", () => {
   it("accepts system and all supported language locales", () => {
     expect(
-      ["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"].map(parseAppLanguage),
-    ).toEqual(["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"]);
+      ["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN", "zh-TW"].map(
+        parseAppLanguage,
+      ),
+    ).toEqual(["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN", "zh-TW"]);
   });
 
   it("returns null for unknown values", () => {
@@ -30,6 +32,7 @@ describe("parseAppLanguage", () => {
       "pt-BR",
       "ru",
       "zh-CN",
+      "zh-TW",
     ]);
   });
 });
@@ -102,6 +105,7 @@ describe("resolveSupportedLocale", () => {
     expect(resolveSupportedLocale("pt-BR", ["en-US"])).toBe("pt-BR");
     expect(resolveSupportedLocale("ru", ["en-US"])).toBe("ru");
     expect(resolveSupportedLocale("zh-CN", ["en-US"])).toBe("zh-CN");
+    expect(resolveSupportedLocale("zh-TW", ["en-US"])).toBe("zh-TW");
   });
 
   it("maps supported system locales", () => {
@@ -137,10 +141,10 @@ describe("resolveSupportedLocale", () => {
     expect(resolveSupportedLocale("system", ["zh-Hans-US"])).toBe("zh-CN");
   });
 
-  it("does not map Traditional Chinese system locales to Simplified Chinese", () => {
-    expect(resolveSupportedLocale("system", ["zh-TW"])).toBe("en");
-    expect(resolveSupportedLocale("system", ["zh-Hant"])).toBe("en");
-    expect(resolveSupportedLocale("system", ["zh-HK"])).toBe("en");
+  it("maps Traditional Chinese system locales to Traditional Chinese", () => {
+    for (const locale of ["zh-TW", "zh-Hant", "zh-Hant-TW", "zh-HK", "zh-Hant-HK", "zh-MO"]) {
+      expect(resolveSupportedLocale("system", [locale]), locale).toBe("zh-TW");
+    }
   });
 
   it("maps unsupported or missing system locales to English", () => {

@@ -3568,6 +3568,7 @@ export const ptBR: TranslationResources = {
           ptBR: "Português brasileiro",
           ru: "Russo",
           zhCN: "Chinês simplificado",
+          zhTW: "Chinês tradicional",
         },
       },
     },

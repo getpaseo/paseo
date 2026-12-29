@@ -12,11 +12,19 @@ import { ko } from "./resources/ko";
 import { ptBR } from "./resources/pt-BR";
 import { ru } from "./resources/ru";
 import { zhCN } from "./resources/zh-CN";
+import { zhTW } from "./resources/zh-TW";
 
-const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN } satisfies Record<
-  Exclude<SupportedLocale, "en">,
-  unknown
->;
+const locales = {
+  ar,
+  es,
+  fr,
+  ja,
+  ko,
+  "pt-BR": ptBR,
+  ru,
+  "zh-CN": zhCN,
+  "zh-TW": zhTW,
+} satisfies Record<Exclude<SupportedLocale, "en">, unknown>;
 
 function flattenKeys(value: unknown, prefix = ""): string[] {
   if (typeof value !== "object" || value === null) {
@@ -212,6 +220,7 @@ describe("translation resources", () => {
     expect(canonicalKeys(ptBR)).toEqual(englishKeys);
     expect(canonicalKeys(ru)).toEqual(englishKeys);
     expect(canonicalKeys(zhCN)).toEqual(englishKeys);
+    expect(canonicalKeys(zhTW)).toEqual(englishKeys);
   });
 
   it("describes uncommitted changes in the Russian archive setting", () => {
@@ -319,6 +328,21 @@ describe("translation resources", () => {
     expect(countMatchingEnglishStrings(ptBR)).toBeLessThan(maxFallbackStrings);
     expect(countMatchingEnglishStrings(ru)).toBeLessThan(maxFallbackStrings);
     expect(countMatchingEnglishStrings(zhCN)).toBeLessThan(maxFallbackStrings);
+    expect(countMatchingEnglishStrings(zhTW)).toBeLessThan(maxFallbackStrings);
+  });
+
+  it("uses Traditional characters and Taiwan terms in the zh-TW locale", () => {
+    const strings = Object.entries(flattenStrings(zhTW)).filter(
+      ([key]) => key !== "settings.general.language.options.zhCN",
+    );
+    const simplified = strings.filter(([, text]) =>
+      /[为个们会关开应户无时标设请这还连选项]/.test(text),
+    );
+    const mainland = strings.filter(([, text]) =>
+      /默認|設備|用戶名|服務器|屏幕|智能體|智慧體|守護/.test(text),
+    );
+    expect(simplified).toEqual([]);
+    expect(mainland).toEqual([]);
   });
 
   it("identifies the host in Chinese skill availability and deletion messages", () => {
@@ -416,7 +440,7 @@ describe("translation resources", () => {
   });
 
   it("localizes the pull request empty state in every supported language", () => {
-    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN, zhTW]) {
       expect(resource.panels.pullRequest.emptyTitle).not.toBe(en.panels.pullRequest.emptyTitle);
       expect(resource.panels.pullRequest.emptyDescription).not.toBe(
         en.panels.pullRequest.emptyDescription,
@@ -454,6 +478,7 @@ describe("translation resources", () => {
     expect(findInterpolationMismatches(ptBR)).toEqual([]);
     expect(findInterpolationMismatches(ru)).toEqual([]);
     expect(findInterpolationMismatches(zhCN)).toEqual([]);
+    expect(findInterpolationMismatches(zhTW)).toEqual([]);
   });
 
   it("keeps reported Spanish settings and scripts labels clean", () => {
@@ -556,7 +581,7 @@ describe("translation resources", () => {
 
   it("keeps pull request panel and sidebar status group labels translated", () => {
     expect(findUntranslatedPullRequestPanelLabels()).toEqual([]);
-    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN, zhTW]) {
       const pr = resource.workspace.git.pr;
       const englishPr = en.workspace.git.pr;
       expect(pr.sections.activity).not.toBe(englishPr.sections.activity);
@@ -1098,27 +1123,27 @@ describe("translation resources", () => {
     expect(en.startup.logs.loadFailed).toBe("Unable to load daemon logs: {{message}}");
   });
 
-  it("registers the proper-noun Nikus theme label across all 9 locales", () => {
-    for (const resource of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+  it("registers the proper-noun Nikus theme label across all 10 locales", () => {
+    for (const resource of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN, zhTW]) {
       expect(resource.settings.appearance.theme.options.nikus).toBe("Nikus");
     }
   });
 
-  it("localizes project removal danger zone keys across all 9 locales", () => {
+  it("localizes project removal danger zone keys across all 10 locales", () => {
     expect(en.settings.project.dangerZone).toBe("Danger zone");
     expect(en.settings.project.removeHint).toBe(
       "Removes this project from Paseo without deleting files on disk",
     );
-    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN, zhTW]) {
       expect(resource.settings.project.dangerZone).not.toBe(en.settings.project.dangerZone);
       expect(resource.settings.project.removeHint).not.toBe(en.settings.project.removeHint);
     }
   });
 
-  it("localizes Load earlier and partial turn summary keys across all 9 locales without + suffixes", () => {
+  it("localizes Load earlier and partial turn summary keys across all 10 locales without + suffixes", () => {
     expect(en.loadOlderHistory.action).toBe("Load earlier");
     expect(en.turnSummary.partial).toBe("Partial");
-    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN, zhTW]) {
       expect(resource.loadOlderHistory.action).not.toBe(en.loadOlderHistory.action);
       expect(resource.turnSummary.partial).not.toBe(en.turnSummary.partial);
       expect(resource.turnSummary.partial).not.toContain("+");

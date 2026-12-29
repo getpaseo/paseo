@@ -3685,6 +3685,7 @@ export const en = {
           ptBR: "Brazilian Portuguese",
           ru: "Russian",
           zhCN: "Simplified Chinese",
+          zhTW: "Traditional Chinese",
         },
       },
     },
