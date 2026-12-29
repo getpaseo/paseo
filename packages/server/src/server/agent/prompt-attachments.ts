@@ -59,6 +59,15 @@ export function buildAgentPrompt(
   return blocks;
 }
 
+/** Non-image blocks are prompt attachments, not provider-only text decorations. */
+export function submittedPromptAttachments(prompt: AgentPromptInput): AgentAttachment[] {
+  if (!Array.isArray(prompt)) return [];
+  return prompt.filter(
+    (block): block is AgentAttachment =>
+      block.type !== "image" && (block.type !== "text" || "mimeType" in block),
+  );
+}
+
 function isUploadedImageAttachment(
   attachment: AgentAttachment,
 ): attachment is UploadedFileAttachment & { role: "image" } {

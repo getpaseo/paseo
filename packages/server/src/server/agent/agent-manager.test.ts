@@ -21352,6 +21352,68 @@ test("streamAgent broadcasts canonical user_message before turn_started and isol
   }
 });
 
+test("streamAgent records non-image attachments on canonical user_message items", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-attachments-"));
+  const testLogger = createTestLogger();
+  const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), testLogger);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger: testLogger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  try {
+    const uploadedFile = {
+      type: "uploaded_file" as const,
+      id: "file_test",
+      fileName: "document.pdf",
+      mimeType: "application/pdf",
+      size: 4096,
+      path: "/uploads/document.pdf",
+    };
+    const stream = manager.streamAgent(
+      agent.id,
+      [{ type: "text", text: "Review this" }, uploadedFile],
+      { clientMessageId: "msg-file" },
+    );
+    const firstYielded = await stream.next();
+    expect(firstYielded.value?.type).toBe("turn_started");
+
+    session.pushEvent({
+      type: "turn_completed",
+      provider: "codex",
+      turnId: firstYielded.value?.type === "turn_started" ? firstYielded.value.turnId : undefined,
+    });
+    for await (const _ of stream) {
+      // drain
+    }
+
+    const userRows = (await readAllAgentTimelineItems(manager, agent.id)).filter(
+      (item): item is Extract<typeof item, { type: "user_message" }> =>
+        item.type === "user_message",
+    );
+    expect(userRows).toHaveLength(1);
+    expect(userRows[0]).toMatchObject({
+      type: "user_message",
+      text: "Review this",
+      clientMessageId: "msg-file",
+      attachments: [uploadedFile],
+    });
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("finalizeForegroundTurn claims the next turn via pendingTurnClaim with truthful raw lifecycle, nextTurnPending stream continuity, and releasePendingTurnClaim cleanup", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "paseo-agent-queued-claim-"));
   const testLogger = createTestLogger();

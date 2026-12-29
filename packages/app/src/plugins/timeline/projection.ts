@@ -60,6 +60,7 @@ function sourceUserMessageTimelineItem(item: UserMessageItem): AgentTimelineItem
     ...(item.messageId ? { messageId: item.messageId } : {}),
     ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
     ...(item.images?.length ? { images: item.images.map(sourceImage) } : {}),
+    ...(item.attachments?.length ? { attachments: item.attachments } : {}),
     ...(item.author ? { author: item.author } : {}),
   };
 }

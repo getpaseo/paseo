@@ -2785,6 +2785,59 @@ it("preserves daemon-uploaded images on canonical user_message events including 
   });
 });
 
+it("preserves non-image attachments on canonical user_message events and reconciliation", () => {
+  const uploadedFile = {
+    type: "uploaded_file" as const,
+    id: "file_test",
+    fileName: "document.pdf",
+    mimeType: "application/pdf",
+    size: 4096,
+    path: "/uploads/document.pdf",
+  };
+  const event = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "user_message" as const,
+      text: "Review this",
+      messageId: "msg-file",
+      clientMessageId: "client-file",
+      attachments: [uploadedFile],
+    },
+  };
+
+  const canonical = applyStreamEvent({
+    tail: [],
+    head: [],
+    event,
+    timestamp: new Date("2026-11-28T00:00:00.000Z"),
+  });
+  expect(canonical.tail).toHaveLength(1);
+  expect(canonical.tail[0]).toMatchObject({
+    kind: "user_message",
+    text: "Review this",
+    attachments: [uploadedFile],
+  });
+
+  const optimistic = createUserMessage({
+    clientMessageId: "client-file",
+    text: "Review this",
+    timestamp: new Date("2026-11-28T00:00:01.000Z"),
+  });
+  const reconciled = applyStreamEvent({
+    tail: [optimistic],
+    head: [],
+    event,
+    timestamp: new Date("2026-11-28T00:00:02.000Z"),
+  });
+  expect(reconciled.tail).toHaveLength(1);
+  expect(reconciled.tail[0]).toMatchObject({
+    kind: "user_message",
+    messageId: "msg-file",
+    attachments: [uploadedFile],
+  });
+});
+
 it("keeps a tool call's MCP identity across its updates", () => {
   const mcp = { server: "test_mcp", tool: "echo_ping" };
   const call = { provider: "pi" as const, callId: "mcp-1", name: "test_mcp.echo_ping" };

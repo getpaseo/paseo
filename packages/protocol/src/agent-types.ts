@@ -475,6 +475,8 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       images?: UploadedImage[];
+      /** Non-image prompt attachments, preserved separately from uploaded image metadata. */
+      attachments?: AgentAttachment[];
       /** The account that sent it, stamped by the daemon and never taken from a client. */
       author?: UserMessageAuthor;
     }

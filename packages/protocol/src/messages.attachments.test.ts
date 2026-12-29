@@ -561,4 +561,31 @@ describe("shared messages attachments", () => {
       text: "Plain text",
     });
   });
+
+  it("preserves non-image attachments on user_message timeline items", () => {
+    const uploadedFile = {
+      type: "uploaded_file",
+      id: "file_test",
+      fileName: "document.pdf",
+      mimeType: "application/pdf",
+      size: 4096,
+      path: "/uploads/document.pdf",
+    } as const;
+
+    const parsed = AgentTimelineItemPayloadSchema.parse({
+      type: "user_message",
+      text: "Review this",
+      messageId: "msg-file",
+      clientMessageId: "client-file",
+      attachments: [uploadedFile],
+    });
+
+    expect(parsed).toEqual({
+      type: "user_message",
+      text: "Review this",
+      messageId: "msg-file",
+      clientMessageId: "client-file",
+      attachments: [uploadedFile],
+    });
+  });
 });

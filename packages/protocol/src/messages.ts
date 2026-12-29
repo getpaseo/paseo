@@ -974,6 +974,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
     images: z.array(UploadedImageSchema).optional(),
+    attachments: z.array(z.lazy(() => AgentAttachmentSchema)).optional(),
     author: UserMessageAuthorSchema.optional(),
   }),
   z.object({

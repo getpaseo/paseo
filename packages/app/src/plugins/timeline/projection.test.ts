@@ -113,6 +113,27 @@ describe("plugin timeline projection", () => {
     ]);
   });
 
+  it("passes non-image attachments to timeline transformers", () => {
+    const uploadedFile = {
+      type: "uploaded_file" as const,
+      id: "file_test",
+      fileName: "document.pdf",
+      mimeType: "application/pdf",
+      size: 4096,
+      path: "/uploads/document.pdf",
+    };
+    const source = prompt({ attachments: [uploadedFile] });
+
+    expect(seenByTransformer(source)).toStrictEqual([
+      {
+        type: "user_message",
+        text: "Look at this",
+        clientMessageId: "client-1",
+        attachments: [uploadedFile],
+      },
+    ]);
+  });
+
   it("omits images and author from a prompt that has neither", () => {
     expect(seenByTransformer({ ...prompt(), images: [] })).toStrictEqual([
       { type: "user_message", text: "Look at this", clientMessageId: "client-1" },

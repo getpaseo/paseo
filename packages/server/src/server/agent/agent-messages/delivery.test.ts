@@ -4238,6 +4238,68 @@ test("multi-message batches carry per-message uploadedImagesByMessageId without 
   await delivery.close();
 });
 
+test("multi-message batches carry per-message attachmentsByMessageId without leaking files across rows", async () => {
+  const clock = createClock();
+  const paseoHome = await mkdtemp(join(tmpdir(), "paseo-delivery-per-row-files-"));
+  onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
+  let running = true;
+  let wake!: (recipientId: string) => void;
+  const requests: Array<{
+    messageIds: readonly string[];
+    attachmentsByMessageId?: ReadonlyMap<string, readonly { id: string }[]>;
+  }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    paseoHome,
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      wake = listener;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      requests.push(request);
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const uploadedFile = {
+    type: "uploaded_file" as const,
+    id: "file_test",
+    fileName: "document.pdf",
+    mimeType: "application/pdf",
+    size: 4096,
+    path: "/uploads/document.pdf",
+  };
+  const first = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "with-file",
+    text: "Review this document",
+    attachments: [uploadedFile],
+    activeTurnBehavior: "queue",
+  });
+  const second = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "text-only",
+    text: "And also check the logs",
+    activeTurnBehavior: "queue",
+  });
+
+  running = false;
+  wake("parent");
+  await Promise.all([first.dispatched, second.dispatched]);
+
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.messageIds).toEqual(["with-file", "text-only"]);
+  expect(requests[0]?.attachmentsByMessageId?.get("with-file")).toEqual([uploadedFile]);
+  expect(requests[0]?.attachmentsByMessageId?.get("text-only")).toEqual([]);
+
+  await delivery.close();
+});
+
 test("hasReadyFollowUp ignores collecting notifications, notifyTurnEnded preserves the 2s quiet window, and onFollowUpCleared fires on withdrawPending and clearRecipient", async () => {
   const clock = createClock();
   let running = true;

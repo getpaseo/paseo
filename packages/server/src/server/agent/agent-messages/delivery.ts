@@ -22,7 +22,11 @@ import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-
 import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { AgentPromptContentBlock, AgentPromptInput } from "../agent-sdk-types.js";
 import type { DeliveryEvidence, DeliveryKeys } from "../timeline/index.js";
-import { resolveAgentPrompt, type ResolvedAgentPrompt } from "../prompt-attachments.js";
+import {
+  resolveAgentPrompt,
+  submittedPromptAttachments,
+  type ResolvedAgentPrompt,
+} from "../prompt-attachments.js";
 import {
   deliveryKeys,
   envelopeMessage,
@@ -209,6 +213,8 @@ interface DispatchRequest {
   uploadedImages: readonly UploadedImage[];
   /** Per-message uploaded images so multi-row batches keep each image on the row that owns it. */
   uploadedImagesByMessageId: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** Per-message non-image attachments so multi-row batches keep files on their owning row. */
+  attachmentsByMessageId: ReadonlyMap<string, readonly AgentAttachment[]>;
   /** The account behind each person's message in the batch, so every row keeps its own author. */
   authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
   /** Resolved live caller for the batch (single sender or system with intersected permissions). */
@@ -477,6 +483,12 @@ const uploadedImagesByMessageIdOf = (
   batch: Ready[],
 ): ReadonlyMap<string, readonly UploadedImage[]> =>
   new Map(batch.map(({ message, resolved }) => [message.id, resolved.uploadedImages]));
+const attachmentsByMessageIdOf = (
+  batch: Ready[],
+): ReadonlyMap<string, readonly AgentAttachment[]> =>
+  new Map(
+    batch.map(({ message, resolved }) => [message.id, submittedPromptAttachments(resolved.prompt)]),
+  );
 const authorsByMessageIdOf = (batch: Ready[]): ReadonlyMap<string, UserMessageAuthor> =>
   new Map(
     batch.flatMap(({ message }) => {
@@ -719,6 +731,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       prompt: formatBatch(batch),
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
+      attachmentsByMessageId: attachmentsByMessageIdOf(batch),
       authorsByMessageId: authorsByMessageIdOf(batch),
       caller: resolveBatchCaller(messages.map((message) => message.author)),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.

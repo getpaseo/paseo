@@ -10,7 +10,11 @@ import type { DirectSendResult } from "./agent-messages/delivery.js";
 import type { Logger } from "pino";
 
 import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
-import type { ActiveTurnBehavior, AgentMessageDisposition } from "@getpaseo/protocol/messages";
+import type {
+  ActiveTurnBehavior,
+  AgentAttachment,
+  AgentMessageDisposition,
+} from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
 import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
@@ -60,6 +64,8 @@ export interface StartAgentRunOptions {
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** Per-message non-image attachments for multi-row queued batches. */
+  attachmentsByMessageId?: ReadonlyMap<string, readonly AgentAttachment[]>;
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   /** Initiating caller context for lifecycle hooks; never forwarded to providers. */
@@ -71,7 +77,11 @@ export interface StartAgentRunOptions {
 /** What the daemon records about a prompt's rows in the timeline; never forwarded to providers. */
 type TimelineMetadataOptions = Pick<
   StartAgentRunOptions,
-  "uploadedImages" | "uploadedImagesByMessageId" | "authorsByMessageId" | "caller"
+  | "uploadedImages"
+  | "uploadedImagesByMessageId"
+  | "attachmentsByMessageId"
+  | "authorsByMessageId"
+  | "caller"
 >;
 
 function toSubmissionOptions(
@@ -79,6 +89,7 @@ function toSubmissionOptions(
   {
     uploadedImages,
     uploadedImagesByMessageId,
+    attachmentsByMessageId,
     authorsByMessageId,
     caller,
   }: TimelineMetadataOptions,
@@ -88,13 +99,17 @@ function toSubmissionOptions(
     uploadedImagesByMessageId && uploadedImagesByMessageId.size > 0,
   );
   const hasAuthors = Boolean(authorsByMessageId && authorsByMessageId.size > 0);
-  if (!hasImages && !hasPerMessageImages && !hasAuthors && !caller) {
+  const hasPerMessageAttachments = Boolean(
+    attachmentsByMessageId && attachmentsByMessageId.size > 0,
+  );
+  if (!hasImages && !hasPerMessageImages && !hasPerMessageAttachments && !hasAuthors && !caller) {
     return runOptions;
   }
   return {
     ...runOptions,
     ...(hasImages ? { uploadedImages } : {}),
     ...(hasPerMessageImages ? { uploadedImagesByMessageId } : {}),
+    ...(hasPerMessageAttachments ? { attachmentsByMessageId } : {}),
     ...(hasAuthors ? { authorsByMessageId } : {}),
     ...(caller ? { caller } : {}),
   };
@@ -404,6 +419,8 @@ export interface SendPromptToAgentParams {
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** Per-message non-image attachments for multi-row queued batches. */
+  attachmentsByMessageId?: ReadonlyMap<string, readonly AgentAttachment[]>;
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   /** Initiating caller context for lifecycle hooks; never forwarded to providers. */
@@ -643,6 +660,7 @@ export async function sendPreparedPromptToAgent(
     runOptions: params.runOptions,
     uploadedImages: params.uploadedImages,
     uploadedImagesByMessageId: params.uploadedImagesByMessageId,
+    attachmentsByMessageId: params.attachmentsByMessageId,
     authorsByMessageId: params.authorsByMessageId,
     caller: params.caller,
   });

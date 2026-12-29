@@ -97,6 +97,8 @@ import {
   checkClientAvailability,
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
+import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import { submittedPromptAttachments } from "./prompt-attachments.js";
 import type {
   JsonValue,
   ProviderOptions,
@@ -852,6 +854,8 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** Per-message non-image attachments for multi-row queued batches. */
+  attachmentsByMessageId?: ReadonlyMap<string, readonly AgentAttachment[]>;
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   /** Initiating caller context for turn/permission hooks; stripped before provider `run`. */
@@ -863,6 +867,8 @@ export interface AgentPromptSteerOptions extends AgentSteerOptions {
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** Per-message non-image attachments for multi-row queued batches. */
+  attachmentsByMessageId?: ReadonlyMap<string, readonly AgentAttachment[]>;
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   /** Whether unavailable/rejected mid-turn steering may cancel and replace the running turn. */
@@ -884,17 +890,29 @@ function formatSubmittedTimelineItem(input: {
   clientMessageId: string;
   messageId: string | undefined;
   perMessageImages: ReadonlyMap<string, readonly UploadedImage[]> | undefined;
+  perMessageAttachments: ReadonlyMap<string, readonly AgentAttachment[]> | undefined;
   authorsByMessageId: ReadonlyMap<string, UserMessageAuthor> | undefined;
 }): AgentTimelineItem {
-  const { item, clientMessageId, messageId, perMessageImages, authorsByMessageId } = input;
+  const {
+    item,
+    clientMessageId,
+    messageId,
+    perMessageImages,
+    perMessageAttachments,
+    authorsByMessageId,
+  } = input;
   if (item.type !== "user_message") return item;
   const rowClientMessageId = item.clientMessageId ?? messageId ?? clientMessageId;
   const rowImages = perMessageImages ? [...(perMessageImages.get(rowClientMessageId) ?? [])] : null;
+  const rowAttachments = perMessageAttachments
+    ? [...(perMessageAttachments.get(rowClientMessageId) ?? [])]
+    : null;
   const author = authorsByMessageId?.get(rowClientMessageId);
   return {
     ...item,
     ...(messageId ? { messageId: item.clientMessageId ?? messageId } : {}),
     ...(rowImages && rowImages.length > 0 ? { images: rowImages } : {}),
+    ...(rowAttachments && rowAttachments.length > 0 ? { attachments: rowAttachments } : {}),
     ...(author ? { author } : {}),
   };
 }
@@ -904,6 +922,7 @@ function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunO
   const {
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
+    attachmentsByMessageId: _attachmentsByMsg,
     authorsByMessageId: _authors,
     caller: _caller,
     ...providerOptions
@@ -916,6 +935,7 @@ function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOp
   const {
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
+    attachmentsByMessageId: _attachmentsByMsg,
     authorsByMessageId: _authors,
     allowReplace: _allowReplace,
     caller: _caller,
@@ -5826,6 +5846,7 @@ export class AgentManager {
       await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
         uploadedImages: options.uploadedImages,
         uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+        attachmentsByMessageId: options.attachmentsByMessageId,
         authorsByMessageId: options.authorsByMessageId,
       });
       this.emitState(agent);
@@ -6065,6 +6086,7 @@ export class AgentManager {
                 messageId: options.clientMessageId,
                 uploadedImages: options.uploadedImages,
                 uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+                attachmentsByMessageId: options.attachmentsByMessageId,
                 authorsByMessageId: options.authorsByMessageId,
               },
             );
@@ -6109,6 +6131,7 @@ export class AgentManager {
               messageId: options.clientMessageId,
               uploadedImages: options.uploadedImages,
               uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+              attachmentsByMessageId: options.attachmentsByMessageId,
               authorsByMessageId: options.authorsByMessageId,
             },
           );
@@ -6433,6 +6456,7 @@ export class AgentManager {
         turnId,
         uploadedImages: options.uploadedImages,
         uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+        attachmentsByMessageId: options.attachmentsByMessageId,
         authorsByMessageId: options.authorsByMessageId,
         providerMessageId: echoItem?.messageId,
         providerPromptText: echoItem ? echoItem.text : renderProviderPromptText(effectivePrompt),
@@ -6626,6 +6650,7 @@ export class AgentManager {
           admission.providerMessageId,
           options?.uploadedImages,
           options?.uploadedImagesByMessageId,
+          options?.attachmentsByMessageId,
           options?.authorsByMessageId,
         );
       }
@@ -6675,6 +6700,7 @@ export class AgentManager {
               admission.providerMessageId,
               options?.uploadedImages,
               options?.uploadedImagesByMessageId,
+              options?.attachmentsByMessageId,
               options?.authorsByMessageId,
             );
           }
@@ -6866,6 +6892,7 @@ export class AgentManager {
     providerMessageId: string | undefined,
     uploadedImages?: readonly UploadedImage[],
     uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>,
+    attachmentsByMessageId?: ReadonlyMap<string, readonly AgentAttachment[]>,
     authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>,
   ): Promise<void> {
     if (!clientMessageId) {
@@ -6876,6 +6903,7 @@ export class AgentManager {
       turnId: expectedTurnId,
       uploadedImages,
       uploadedImagesByMessageId,
+      attachmentsByMessageId,
       authorsByMessageId,
       ...(providerMessageId ? { providerMessageId } : {}),
     });
@@ -9750,16 +9778,20 @@ export class AgentManager {
       turnId?: string;
       uploadedImages?: readonly UploadedImage[];
       uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+      attachmentsByMessageId?: ReadonlyMap<string, readonly AgentAttachment[]>;
       authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
     },
   ): Promise<void> {
     const images = options?.uploadedImages ? [...options.uploadedImages] : [];
+    const attachments = submittedPromptAttachments(prompt);
     const perMessageImages = options?.uploadedImagesByMessageId;
+    const perMessageAttachments = options?.attachmentsByMessageId;
     const items = projectAgentMessages({
       type: "user_message",
       text: submittedPromptText(prompt),
       clientMessageId,
       ...(images.length > 0 && !perMessageImages ? { images } : {}),
+      ...(attachments.length > 0 && !perMessageAttachments ? { attachments } : {}),
     });
     const providerPromptText = options?.providerPromptText ?? renderProviderPromptText(prompt);
     const writes: Promise<void>[] = [];
@@ -9771,6 +9803,7 @@ export class AgentManager {
         clientMessageId,
         messageId: options?.messageId,
         perMessageImages,
+        perMessageAttachments,
         authorsByMessageId: options?.authorsByMessageId,
       });
       writes.push(
