@@ -36,11 +36,19 @@ function useModalContext(): ModalContextValue {
   return context;
 }
 
+export function resolveModalDesktopHeight(
+  scrollable: boolean,
+  sizing: ModalContentProps["desktopSizing"],
+) {
+  return scrollable || sizing === "content" ? undefined : "85%";
+}
+
 function ModalContent({
   children,
   style,
   contentContainerStyle,
   scrollable = true,
+  desktopSizing = "fill",
 }: ModalContentProps) {
   const modal = useModalContext();
   const queryClient = useQueryClient();
@@ -95,7 +103,7 @@ function ModalContent({
       bodyStyle={style}
       contentStyle={contentContainerStyle}
       scrollable={scrollable}
-      desktopHeight={scrollable ? undefined : "85%"}
+      desktopHeight={resolveModalDesktopHeight(scrollable, desktopSizing)}
     >
       <PluginOverlayLeaveProvider value={leave}>{children}</PluginOverlayLeaveProvider>
     </AdaptiveModalSheet>
