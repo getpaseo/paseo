@@ -649,6 +649,13 @@ export const zhCN: TranslationResources = {
       linkCopiedLabel: "链接",
       openFailed: "无法打开链接",
     },
+    imageActions: {
+      copyImage: "复制图片",
+      saveImageAs: "图片另存为…",
+      imageCopiedLabel: "图片",
+      copyFailed: "无法复制图片",
+      saveFailed: "无法保存图片",
+    },
     fileActions: {
       revealInFiles: "在文件中显示",
       openInDefaultApp: "用默认应用打开",

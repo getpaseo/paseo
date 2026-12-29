@@ -331,8 +331,10 @@ pub fn render_document(
     for link in &doc.links {
         root = root.child(pointer_hotspot(link.x, link.y, link.width, link.height));
     }
-    for image in &doc.images {
-        root = root.child(pointer_hotspot(image.x, image.y, image.width, image.height));
+    if doc.image_press_enabled {
+        for image in &doc.images {
+            root = root.child(pointer_hotspot(image.x, image.y, image.width, image.height));
+        }
     }
 
     root.into_any_element()

@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next";
 import { decodeString } from "micromark-util-decode-string";
 import {
   EnrichedMarkdownText,
+  type ImageContextMenuEvent,
   type LinkPressEvent,
   type MarkdownStyle,
 } from "react-native-enriched-markdown";
@@ -34,6 +35,8 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
+import { ImageContextMenu, supportsImageContextMenu } from "@/components/image-context-menu";
+import type { Rect } from "@/components/ui/menu";
 import type { Theme } from "@/styles/theme";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
@@ -506,6 +509,12 @@ function MarkdownPartBody({
     return { kind: "path", source: link.source, inspection, workspace: linkWorkspace };
   });
   const isCompactLayout = useIsCompactFormFactor();
+  const [imageMenu, setImageMenu] = useState<{ uri: string; anchorRect: Rect } | null>(null);
+  const handleImageContextMenu = useStableEvent(({ url, pageX, pageY }: ImageContextMenuEvent) => {
+    if (url === PENDING_MARKDOWN_IMAGE) return;
+    setImageMenu({ uri: url, anchorRect: { x: pageX, y: pageY, width: 0, height: 0 } });
+  });
+  const closeImageMenu = useStableEvent(() => setImageMenu(null));
   const textStyle = useMatcherStyle(
     pickMarkdownStyle({ compact, muted, isCompactLayout }),
     activeMatchers,
@@ -536,11 +545,22 @@ function MarkdownPartBody({
                   streamingAnimation={false}
                   onLinkPress={pressLink}
                   onImagePress={onImagePress}
+                  onImageContextMenu={supportsImageContextMenu ? handleImageContextMenu : undefined}
                   renderers={isWeb ? WEB_RENDERERS : undefined}
                 />
               ),
             )}
           </MarkdownBlockStack>
+          {supportsImageContextMenu && imageMenu ? (
+            <ImageContextMenu
+              open
+              anchorRect={imageMenu.anchorRect}
+              uri={imageMenu.uri}
+              suggestedFileName={imageSources[imageMenu.uri]}
+              onClose={closeImageMenu}
+              testID="markdown-image-menu"
+            />
+          ) : null}
         </LinkMenu>
       </CodeFenceDocument>
     </LinkModeContext.Provider>
@@ -570,7 +590,13 @@ function MarkdownPartWithImages({
   );
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
   const pressImage = useStableEvent(({ url }: { url: string }) => {
-    if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });
+    if (url !== PENDING_MARKDOWN_IMAGE) {
+      setImage({
+        type: "uri",
+        uri: url,
+        suggestedFileName: source.imageSources[url],
+      });
+    }
   });
   const closeImage = useStableEvent(() => setImage(null));
   return (

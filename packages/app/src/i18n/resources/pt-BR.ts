@@ -651,6 +651,13 @@ export const ptBR: TranslationResources = {
       linkCopiedLabel: "Link",
       openFailed: "Não foi possível abrir o link",
     },
+    imageActions: {
+      copyImage: "Copiar imagem",
+      saveImageAs: "Salvar imagem como…",
+      imageCopiedLabel: "Imagem",
+      copyFailed: "Não foi possível copiar a imagem",
+      saveFailed: "Não foi possível salvar a imagem",
+    },
     fileActions: {
       revealInFiles: "Mostrar em Arquivos",
       openInDefaultApp: "Abrir no app padrão",

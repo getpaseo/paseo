@@ -650,6 +650,13 @@ export const ko: TranslationResources = {
       linkCopiedLabel: "링크",
       openFailed: "링크를 열 수 없습니다",
     },
+    imageActions: {
+      copyImage: "이미지 복사",
+      saveImageAs: "이미지를 다른 이름으로 저장…",
+      imageCopiedLabel: "이미지",
+      copyFailed: "이미지를 복사할 수 없습니다",
+      saveFailed: "이미지를 저장할 수 없습니다",
+    },
     fileActions: {
       revealInFiles: "파일에서 보기",
       openInDefaultApp: "기본 앱으로 열기",
