@@ -76,6 +76,13 @@ pub enum ContextMenuAction {
         page_x: f32,
         page_y: f32,
     },
+    /// JavaScript opens the image's menu at these window coordinates.
+    Image {
+        url: String,
+        alt_text: String,
+        page_x: f32,
+        page_y: f32,
+    },
     /// The native Copy and Select All menu.
     Selection,
     Bubble,
@@ -187,11 +194,13 @@ where
             text: task.text.clone(),
         });
     }
-    if let Some(img) = hit_test_image(doc, x, y) {
-        return Some(PressTarget::Image {
-            url: img.url.clone(),
-            alt_text: img.alt_text.clone(),
-        });
+    if doc.image_press_enabled {
+        if let Some(img) = hit_test_image(doc, x, y) {
+            return Some(PressTarget::Image {
+                url: img.url.clone(),
+                alt_text: img.alt_text.clone(),
+            });
+        }
     }
     if let Some(cb) = hit_test_copy(doc, x, y) {
         return Some(PressTarget::Copy {
@@ -210,13 +219,19 @@ fn has_links(doc: &LaidOutDocument) -> bool {
             .any(|item| matches!(item, LaidOutItem::Table(table) if !table.links.is_empty()))
 }
 
+fn has_context_menu_images(doc: &LaidOutDocument) -> bool {
+    doc.image_context_menu_enabled && !doc.images.is_empty()
+}
+
 impl InteractionState {
     pub fn input_spec(doc: Option<&LaidOutDocument>) -> InputSpec {
         let selectable = doc.is_some_and(|doc| doc.selectable);
         InputSpec {
             mouse_buttons: ButtonSet::all(),
             drag: selectable,
-            context_menu: selectable || doc.is_some_and(has_links),
+            context_menu: selectable
+                || doc.is_some_and(has_links)
+                || doc.is_some_and(has_context_menu_images),
             cursor: selectable.then_some(CursorStyle::Text),
             ..Default::default()
         }
@@ -231,18 +246,32 @@ impl InteractionState {
         local: Point<Pixels>,
         position: Point<Pixels>,
     ) -> ContextMenuAction {
-        let link = hit_test_link_with_scroll(doc, f32::from(local.x), f32::from(local.y), |item| {
+        let local_x = f32::from(local.x);
+        let local_y = f32::from(local.y);
+        if let Some(link) = hit_test_link_with_scroll(doc, local_x, local_y, |item| {
             self.scroll_x(tag, item)
-        });
-        match link {
-            Some(link) => ContextMenuAction::Link {
+        }) {
+            return ContextMenuAction::Link {
                 url: link.url.clone(),
                 source_type: link.source_type.clone(),
                 page_x: f32::from(position.x),
                 page_y: f32::from(position.y),
-            },
-            None if doc.selectable => ContextMenuAction::Selection,
-            None => ContextMenuAction::Bubble,
+            };
+        }
+        if doc.image_context_menu_enabled {
+            if let Some(image) = hit_test_image(doc, local_x, local_y) {
+                return ContextMenuAction::Image {
+                    url: image.url.clone(),
+                    alt_text: image.alt_text.clone(),
+                    page_x: f32::from(position.x),
+                    page_y: f32::from(position.y),
+                };
+            }
+        }
+        if doc.selectable {
+            ContextMenuAction::Selection
+        } else {
+            ContextMenuAction::Bubble
         }
     }
 
@@ -570,5 +599,144 @@ mod tests {
 
         release_scroll(77, 0, gen1);
         assert!(!SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
+    }
+
+    fn image_rect(x: f32, y: f32, width: f32, height: f32, url: &str, alt: &str) -> InteractiveImageRect {
+        InteractiveImageRect {
+            x,
+            y,
+            width,
+            height,
+            url: url.to_string(),
+            alt_text: alt.to_string(),
+        }
+    }
+
+    fn image_document(selectable: bool, press_enabled: bool, menu_enabled: bool) -> LaidOutDocument {
+        LaidOutDocument {
+            width: 320.0,
+            height: 240.0,
+            selectable,
+            image_press_enabled: press_enabled,
+            image_context_menu_enabled: menu_enabled,
+            images: vec![
+                // Block image
+                image_rect(0.0, 0.0, 320.0, 180.0, "file:///tmp/chart.png", "Quarterly chart"),
+                // Inline image inside a paragraph
+                image_rect(40.0, 190.0, 21.0, 21.0, "https://example.com/badge.png", "Badge"),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn right_click_on_block_image_asks_javascript_for_image_menu() {
+        let state = InteractionState::default();
+        let doc = image_document(true, false, true);
+
+        assert_eq!(
+            state.context_menu_action(
+                10,
+                &doc,
+                point(px(120.0), px(80.0)),
+                point(px(500.0), px(280.0)),
+            ),
+            ContextMenuAction::Image {
+                url: "file:///tmp/chart.png".to_string(),
+                alt_text: "Quarterly chart".to_string(),
+                page_x: 500.0,
+                page_y: 280.0,
+            }
+        );
+    }
+
+    #[test]
+    fn right_click_on_inline_image_asks_javascript_for_image_menu() {
+        let state = InteractionState::default();
+        let doc = image_document(false, false, true);
+
+        assert_eq!(
+            state.context_menu_action(
+                11,
+                &doc,
+                point(px(50.0), px(200.0)),
+                point(px(410.0), px(620.0)),
+            ),
+            ContextMenuAction::Image {
+                url: "https://example.com/badge.png".to_string(),
+                alt_text: "Badge".to_string(),
+                page_x: 410.0,
+                page_y: 620.0,
+            }
+        );
+    }
+
+    #[test]
+    fn right_click_on_linked_image_prefers_link_menu() {
+        let state = InteractionState::default();
+        let mut doc = image_document(true, true, true);
+        doc.links.push(InteractiveLinkRect {
+            x: 0.0,
+            y: 0.0,
+            width: 320.0,
+            height: 180.0,
+            url: "https://example.com/full".to_string(),
+            source_type: "markdown".to_string(),
+        });
+
+        assert_eq!(
+            state.context_menu_action(
+                12,
+                &doc,
+                point(px(120.0), px(80.0)),
+                point(px(500.0), px(280.0)),
+            ),
+            ContextMenuAction::Link {
+                url: "https://example.com/full".to_string(),
+                source_type: "markdown".to_string(),
+                page_x: 500.0,
+                page_y: 280.0,
+            }
+        );
+    }
+
+    #[test]
+    fn right_click_outside_images_preserves_selection_or_bubble() {
+        let state = InteractionState::default();
+        let local = point(px(10.0), px(225.0));
+        let position = point(px(200.0), px(500.0));
+
+        assert_eq!(
+            state.context_menu_action(13, &image_document(true, true, true), local, position),
+            ContextMenuAction::Selection
+        );
+        assert_eq!(
+            state.context_menu_action(13, &image_document(false, true, true), local, position),
+            ContextMenuAction::Bubble
+        );
+    }
+
+    #[test]
+    fn views_with_context_menu_images_request_context_menus_even_when_not_selectable() {
+        let doc = image_document(false, false, true);
+        assert!(InteractionState::input_spec(Some(&doc)).context_menu);
+
+        let press_only_doc = image_document(false, true, false);
+        assert!(!InteractionState::input_spec(Some(&press_only_doc)).context_menu);
+    }
+
+    #[test]
+    fn left_click_ignores_image_when_only_context_menu_is_enabled() {
+        let doc = image_document(true, false, true);
+        assert_eq!(hit_test_target(&doc, 120.0, 80.0), None);
+
+        let press_doc = image_document(true, true, true);
+        assert_eq!(
+            hit_test_target(&press_doc, 120.0, 80.0),
+            Some(PressTarget::Image {
+                url: "file:///tmp/chart.png".to_string(),
+                alt_text: "Quarterly chart".to_string(),
+            })
+        );
     }
 }

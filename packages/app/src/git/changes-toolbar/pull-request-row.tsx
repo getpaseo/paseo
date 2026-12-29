@@ -1,4 +1,4 @@
-import { useCallback, type ReactElement } from "react";
+import { useCallback, useMemo, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -6,16 +6,10 @@ import type { TFunction } from "i18next";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import GitMerge from "lucide-react-native/icons/git-merge";
 import TriangleAlert from "lucide-react-native/icons/triangle-alert";
-import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
-import { FOCUS_RING_INSET } from "@/components/ui/icon-button-chrome";
+import { HEADER_CONTROL_TOUCH_REACH } from "@/components/ui/control-geometry";
 import { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
-import {
-  PaneContentToolbar,
-  paneContentToolbarIconSize,
-  paneContentToolbarTrailingStyle,
-  ToolbarButton,
-} from "@/components/ui/pane-content-toolbar";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { ToolbarLabelTrigger } from "@/components/ui/toolbar-label-trigger";
 import { CheckPresentationIcon } from "@/git/check-presentation.view";
 import { getForgePresentation } from "@/git/forge";
 import { openForgeUrl } from "@/git/open-forge-url";
@@ -23,10 +17,10 @@ import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
-import type { Theme } from "@/styles/theme";
-import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { readBranchPullRequest, type BranchPullRequest } from "./branch-pull-request";
 import type { PullRequestStatus } from "./pull-request-status";
+import { ChangesToolbarRow } from "./toolbar-row";
 
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedGitMerge = withUnistyles(GitMerge);
@@ -52,7 +46,6 @@ export function PullRequestRow({
   compact: boolean;
   onOpen: () => void;
 }) {
-  const surface = useSidebarSurfaceStyles();
   const { status, resolvedForge, payloadError } = useCheckoutPrStatusQuery({ serverId, cwd });
   const saved = useWorkspaceFields(serverId, workspaceId, selectSavedPullRequest);
   const pullRequest = readBranchPullRequest({
@@ -62,28 +55,42 @@ export function PullRequestRow({
   if (!pullRequest) {
     return null;
   }
+  return <PullRequestTargets pullRequest={pullRequest} compact={compact} onOpen={onOpen} />;
+}
+
+/** The two places a pull request opens: its tab in Paseo, and its page on the web. */
+function PullRequestTargets({
+  pullRequest,
+  compact,
+  onOpen,
+}: {
+  pullRequest: BranchPullRequest;
+  compact: boolean;
+  onOpen: () => void;
+}) {
+  const { url, forge } = pullRequest;
+  const externalLink = useMemo(
+    () => <ExternalPullRequestLink url={url} forge={forge} compact={compact} />,
+    [url, forge, compact],
+  );
   return (
-    <PaneContentToolbar
-      style={[
-        styles.row,
-        inlineUnistylesStyle(paneContentToolbarTrailingStyle(compact, "glyph")),
-        surface.base,
-      ]}
+    <ChangesToolbarRow
+      compact={compact}
       testID="changes-pull-request-row"
+      trailing="glyph"
+      yields="leading"
+      controls={externalLink}
     >
-      <PullRequestLink pullRequest={pullRequest} hoverStyle={surface.hover} onOpen={onOpen} />
-      <ExternalPullRequestLink pullRequest={pullRequest} compact={compact} />
-    </PaneContentToolbar>
+      <PullRequestLink pullRequest={pullRequest} onOpen={onOpen} />
+    </ChangesToolbarRow>
   );
 }
 
 function PullRequestLink({
   pullRequest,
-  hoverStyle,
   onOpen,
 }: {
   pullRequest: BranchPullRequest;
-  hoverStyle: ReturnType<typeof useSidebarSurfaceStyles>["hover"];
   onOpen: () => void;
 }) {
   const { t } = useTranslation();
@@ -96,56 +103,42 @@ function PullRequestLink({
   // The green icon shows an open pull request, so only its accessible name spells that out.
   const stateLabel = t(`workspace.git.pr.states.${state}`);
   const statusLabel = status && describeStatus(status, t);
-  const linkStyle = useCallback(
-    ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => [
-      styles.link,
-      hovered || pressed ? hoverStyle : null,
-    ],
-    [hoverStyle],
-  );
   return (
-    <Tooltip delayDuration={300} enabledOnDesktop enabledOnMobile={false}>
-      <TooltipTrigger
-        testID="changes-open-pull-request"
-        accessibilityRole="button"
-        accessibilityLabel={[name, stateLabel, statusLabel].filter(Boolean).join(", ")}
-        onPress={onOpen}
-        style={linkStyle}
-      >
-        <PullRequestStateIcon state={state} size={16} />
-        <Text style={styles.number}>
-          {presentation.numberPrefix}
-          {pullRequest.number}
-        </Text>
-        {state === "open" ? null : <Text style={styles.state}>{stateLabel}</Text>}
-        {status && statusLabel ? (
-          <View style={styles.status}>
-            {STATUS_ICONS[status]}
-            <Text
-              style={[styles.statusLabel, isProblem(status) ? styles.problem : null]}
-              numberOfLines={1}
-            >
-              {statusLabel}
-            </Text>
-          </View>
-        ) : null}
-      </TooltipTrigger>
-      <TooltipContent side="bottom" align="start">
-        <Text style={styles.tooltipText}>{name}</Text>
-      </TooltipContent>
-    </Tooltip>
+    <ToolbarLabelTrigger
+      testID="changes-open-pull-request"
+      accessibilityRole="button"
+      accessibilityLabel={[name, stateLabel, statusLabel].filter(Boolean).join(", ")}
+      hitSlop={LINK_HIT_SLOP}
+      onPress={onOpen}
+      style={styles.link}
+    >
+      <PullRequestStateIcon state={state} size={ICON_SIZE.md} />
+      <Text style={styles.number}>
+        {presentation.numberPrefix}
+        {pullRequest.number}
+      </Text>
+      {state === "open" ? null : <Text style={styles.state}>{stateLabel}</Text>}
+      {status && statusLabel ? (
+        <View style={styles.status}>
+          {STATUS_ICONS[status]}
+          <Text
+            style={[styles.statusLabel, isProblem(status) ? styles.problem : null]}
+            numberOfLines={1}
+          >
+            {statusLabel}
+          </Text>
+        </View>
+      ) : null}
+    </ToolbarLabelTrigger>
   );
 }
 
 function ExternalPullRequestLink({
-  pullRequest,
+  url,
+  forge,
   compact,
-}: {
-  pullRequest: BranchPullRequest;
-  compact: boolean;
-}) {
+}: Pick<BranchPullRequest, "url" | "forge"> & { compact: boolean }) {
   const { t } = useTranslation();
-  const { url, forge } = pullRequest;
   const handlePress = useCallback(() => {
     void openForgeUrl(url);
   }, [url]);
@@ -166,14 +159,17 @@ function ExternalPullRequestLink({
   );
 }
 
+/** Beside `fontSize.sm` text, like every glyph in a line of metadata. */
+const STATUS_ICON_SIZE = ICON_SIZE.xs;
+
 const STATUS_ICONS: Record<PullRequestStatus, ReactElement> = {
-  "merge-conflicts": <ThemedTriangleAlert size={12} uniProps={dangerMapping} />,
-  "checks-failed": <CheckPresentationIcon presentation="failure" size={12} />,
-  "changes-requested": <CheckPresentationIcon presentation="failure" size={12} />,
-  "auto-merge": <ThemedGitMerge size={12} uniProps={mutedIconColorMapping} />,
-  "checks-running": <CheckPresentationIcon presentation="pending" size={12} />,
-  ready: <CheckPresentationIcon presentation="success" size={12} />,
-  "checks-passed": <CheckPresentationIcon presentation="success" size={12} />,
+  "merge-conflicts": <ThemedTriangleAlert size={STATUS_ICON_SIZE} uniProps={dangerMapping} />,
+  "checks-failed": <CheckPresentationIcon presentation="failure" size={STATUS_ICON_SIZE} />,
+  "changes-requested": <CheckPresentationIcon presentation="failure" size={STATUS_ICON_SIZE} />,
+  "auto-merge": <ThemedGitMerge size={STATUS_ICON_SIZE} uniProps={mutedIconColorMapping} />,
+  "checks-running": <CheckPresentationIcon presentation="pending" size={STATUS_ICON_SIZE} />,
+  ready: <CheckPresentationIcon presentation="success" size={STATUS_ICON_SIZE} />,
+  "checks-passed": <CheckPresentationIcon presentation="success" size={STATUS_ICON_SIZE} />,
 };
 
 function describeStatus(status: PullRequestStatus, t: TFunction): string {
@@ -202,21 +198,12 @@ function isProblem(status: PullRequestStatus): boolean {
   );
 }
 
+// On a phone the link is shorter than its row. A finger gets the whole row's height.
+const LINK_HIT_SLOP = { top: HEADER_CONTROL_TOUCH_REACH, bottom: HEADER_CONTROL_TOUCH_REACH };
+
 const styles = StyleSheet.create((theme) => ({
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
   link: {
-    alignSelf: "stretch",
-    flex: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
     gap: theme.spacing[2],
-    paddingLeft: theme.spacing[3],
-    paddingRight: theme.spacing[2],
-    outlineOffset: FOCUS_RING_INSET,
   },
   number: {
     flexShrink: 0,
@@ -244,9 +231,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   problem: {
     color: theme.colors.statusDanger,
-  },
-  tooltipText: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.popoverForeground,
   },
 }));

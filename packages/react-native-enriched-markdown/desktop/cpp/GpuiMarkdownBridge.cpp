@@ -558,6 +558,7 @@ SharedSnapshot encodeSnapshot(
   key.push_back(props.allowTrailingMargin ? '1' : '0');
   key.push_back(props.selectable ? '1' : '0');
   key.push_back(props.enableImagePress ? '1' : '0');
+  key.push_back(props.enableImageContextMenu ? '1' : '0');
   key.push_back(props.enableCodeBlockPress ? '1' : '0');
   key.push_back(props.enableTaskListItemToggle ? '1' : '0');
   key.push_back(props.md4cFlags.underline ? '1' : '0');
@@ -672,6 +673,7 @@ SharedSnapshot encodeSnapshot(
   snapshot["selectionColor"] =
       static_cast<int64_t>(colorInt(props.selectionColor));
   snapshot["enableImagePress"] = props.enableImagePress;
+  snapshot["enableImageContextMenu"] = props.enableImageContextMenu;
   snapshot["enableCodeBlockPress"] = props.enableCodeBlockPress;
   snapshot["enableTaskListItemToggle"] = props.enableTaskListItemToggle;
   snapshot["numberOfLines"] = isGFM ? 0 : props.numberOfLines;
@@ -771,6 +773,7 @@ extern "C" int rn_gpui_markdown_bench_stages(
   snapshot["allowTrailingMargin"] = false;
   snapshot["selectable"] = true;
   snapshot["enableImagePress"] = false;
+  snapshot["enableImageContextMenu"] = false;
   snapshot["enableCodeBlockPress"] = false;
   snapshot["enableTaskListItemToggle"] = false;
   snapshot["numberOfLines"] = 0;

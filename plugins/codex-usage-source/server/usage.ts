@@ -24,6 +24,7 @@ import {
   type UsageWindow,
 } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
+import { codexAccountKey, firstNonEmptyId } from "./account-key.js";
 import type { CodexUsageInput } from "../shared/input.js";
 import type { CodexKeyringLogins, CodexLaunch, KeyringUsage } from "./keyring-login.js";
 
@@ -123,13 +124,15 @@ export async function discover(
   const present: UsageAccount[] = keyring ? [keyring] : [];
   for (const input of routes) {
     const auth = await readAuth(input, lookup);
-    if (auth)
+    if (auth) {
+      const identity = accountIdentity(auth, input);
       present.push({
-        ...accountIdentity(auth, input),
+        ...identity,
         harness: harnessLabel(input),
         provider: providerId(input.route.store),
-        input,
+        input: { ...input, accountKey: identity.key },
       });
+    }
   }
   return present;
 }
@@ -392,6 +395,8 @@ export async function fetchUsage(
   }
   const auth = await readAuth(input, lookup);
   if (!auth) throw new Error("Codex login store no longer exists");
+  if (input.accountKey && accountIdentity(auth, input).key !== input.accountKey)
+    throw new Error("This Codex login now belongs to a different account. Refresh the usage list.");
   const refreshedBy = providerId(input.route.store);
   if (auth.expires !== undefined && auth.expires <= (lookup.now ?? Date.now)())
     return unavailable({
@@ -502,27 +507,38 @@ function claimObject(
   return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
 }
 
-function claimString(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 function accountIdentity(auth: Auth, input: CodexUsageInput): { key: string; label?: string } {
   const access = jwtClaims(auth.token);
   const id = jwtClaims(auth.idToken);
   const accessAuth = claimObject(access, "https://api.openai.com/auth");
   const idAuth = claimObject(id, "https://api.openai.com/auth");
-  const key =
-    auth.accountId ??
-    claimString(accessAuth?.["chatgpt_account_id"]) ??
-    claimString(access?.["chatgpt_account_id"]) ??
-    claimString(idAuth?.["chatgpt_account_id"]);
 
-  const label =
-    claimString(claimObject(access, "https://api.openai.com/profile")?.["email"]) ??
-    claimString(access?.["email"]) ??
-    claimString(claimObject(id, "https://api.openai.com/profile")?.["email"]) ??
-    claimString(id?.["email"]);
-  return { key: key ?? hashAccountKey(JSON.stringify(input.route)), ...(label ? { label } : {}) };
+  const accountId = firstNonEmptyId([
+    auth.accountId,
+    accessAuth?.["chatgpt_account_id"],
+    access?.["chatgpt_account_id"],
+    idAuth?.["chatgpt_account_id"],
+    id?.["chatgpt_account_id"],
+  ]);
+  const userId = firstNonEmptyId([
+    accessAuth?.["chatgpt_user_id"],
+    accessAuth?.["user_id"],
+    idAuth?.["chatgpt_user_id"],
+    idAuth?.["user_id"],
+    access?.["chatgpt_user_id"],
+    id?.["chatgpt_user_id"],
+    access?.["sub"],
+    id?.["sub"],
+  ]);
+  const label = firstNonEmptyId([
+    claimObject(access, "https://api.openai.com/profile")?.["email"],
+    access?.["email"],
+    claimObject(id, "https://api.openai.com/profile")?.["email"],
+    id?.["email"],
+  ]);
+
+  const key = codexAccountKey({ userId, accountId }) ?? hashAccountKey(JSON.stringify(input.route));
+  return { key, ...(label ? { label } : {}) };
 }
 
 function harnessLabel(input: CodexUsageInput): string {

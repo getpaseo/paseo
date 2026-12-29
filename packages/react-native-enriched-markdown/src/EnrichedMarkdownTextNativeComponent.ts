@@ -304,6 +304,13 @@ export interface ImagePressEvent {
   altText: string;
 }
 
+export interface ImageContextMenuEvent {
+  url: string;
+  altText: string;
+  pageX: CodegenTypes.Double;
+  pageY: CodegenTypes.Double;
+}
+
 export interface TaskListItemPressEvent {
   index: CodegenTypes.Int32;
   checked: boolean;
@@ -517,6 +524,18 @@ export interface NativeProps extends ViewProps {
    * @default false
    */
   enableImagePress?: CodegenTypes.WithDefault<boolean, false>;
+  /**
+   * Fired when an image is right-clicked, with the pointer in window coordinates.
+   * Only the GPUI desktop renderer emits it.
+   */
+  onImageContextMenu?: CodegenTypes.BubblingEventHandler<ImageContextMenuEvent>;
+  /**
+   * Gates native image context-menu hit testing. Set automatically to `true`
+   * by the JS wrapper when `onImageContextMenu` is provided.
+   *
+   * @default false
+   */
+  enableImageContextMenu?: CodegenTypes.WithDefault<boolean, false>;
   /**
    * Callback fired when a task list checkbox is tapped.
    * Receives the 0-based task index, current checked state, and the item's plain text.

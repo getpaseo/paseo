@@ -5142,68 +5142,94 @@ describe("Codex app-server provider", () => {
     appServer.assertNoErrors();
   });
 
-  test("treats a readable Codex thread as already unarchived", async () => {
-    const threadRequests: Array<{ method: string; params: unknown }> = [];
-    const appServer = createFakeCodexAppServer({
-      "thread/unarchive": (params) => {
-        threadRequests.push({ method: "thread/unarchive", params });
-        return Promise.reject(
-          new Error(
-            "failed to unarchive thread: no archived rollout found for thread id active-thread-id",
-          ),
-        );
-      },
-      "thread/read": (params) => {
-        threadRequests.push({ method: "thread/read", params });
-        return { thread: { id: "active-thread-id", turns: [] } };
-      },
+  const missingRollout = "no archived rollout found for thread id target";
+
+  test("rejects stale archived metadata and lets a later unarchive retry succeed", async () => {
+    const handle = { provider: "codex", sessionId: "target" } as const;
+    const error = { code: -32600, message: missingRollout };
+    const missing = createFakeCodexAppServer({
+      "thread/unarchive": () => ({ __jsonRpcError: error }),
+      "thread/read": () => ({ thread: { id: "target", path: "/archived_sessions/lost.jsonl" } }),
+      "thread/list": () => ({ data: [] }),
     });
+    const restored = createFakeCodexAppServer({
+      "thread/unarchive": () => ({ thread: { id: "target" } }),
+    });
+    const spawn = vi.fn().mockReturnValueOnce(missing.child).mockReturnValueOnce(restored.child);
     const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
-      appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
+      appServerProcess: createFakeCodexAppServerProcess(spawn),
     });
 
-    await provider.unarchiveNativeSession({
-      provider: "codex",
-      sessionId: "active-thread-id",
-    });
-
-    expect(threadRequests).toEqual([
-      { method: "thread/unarchive", params: { threadId: "active-thread-id" } },
-      { method: "thread/read", params: { threadId: "active-thread-id" } },
-    ]);
-    appServer.assertNoErrors();
+    await expect(provider.unarchiveNativeSession(handle)).rejects.toMatchObject(error);
+    await provider.unarchiveNativeSession(handle);
+    const methods = (server: FakeCodexAppServer) =>
+      server
+        .requests()
+        .map(({ method }) => method)
+        .filter((name) => String(name).startsWith("thread/"));
+    expect(methods(missing)).toEqual(["thread/unarchive", "thread/list"]);
+    expect(methods(restored)).toEqual(["thread/unarchive"]);
+    missing.assertNoErrors();
+    restored.assertNoErrors();
   });
 
-  test("propagates Codex unarchive failure when the thread cannot be read", async () => {
-    const threadRequests: Array<{ method: string; params: unknown }> = [];
+  const page = (id: string, nextCursor?: string) => ({ data: [{ id }], nextCursor });
+  test.each([
+    { reason: "another thread", message: missingRollout + "-other", pages: [] },
+    { reason: "another error", message: "permission denied", pages: [] },
+    { reason: "unexpected prefix", message: `unrelated: ${missingRollout}`, pages: [] },
+    { reason: "list error", pages: [{ __jsonRpcError: { code: -32000, message: "cannot list" } }] },
+    { reason: "malformed result", pages: [{ data: { id: "target" } }] },
+    { reason: "wrong id", pages: [page("target-other")] },
+    { reason: "invalid id", pages: [{ data: [{ id: ["target"] }], nextCursor: "more" }] },
+    { reason: "empty page", pages: [{ data: [], nextCursor: "more" }] },
+    { reason: "repeated cursor", pages: [page("a", "1"), page("b", "1")] },
+    { reason: "repeated rows", pages: [page("a", "1"), page("a", "2")] },
+    { reason: "scan limit", pages: ["1", "2", "3", "4", "5"].map((id) => page(id, id)) },
+  ])(
+    "preserves the original unarchive error on $reason",
+    async ({ message = missingRollout, pages }) => {
+      let requests = 0;
+      const appServer = createFakeCodexAppServer({
+        "thread/unarchive": () => ({ __jsonRpcError: { code: -32600, message } }),
+        "thread/list": () => pages[requests++] ?? page("target"),
+      });
+      await expect(
+        createProviderWithFakeAppServer(appServer).unarchiveNativeSession({
+          provider: "codex",
+          sessionId: "target",
+        }),
+      ).rejects.toMatchObject({ code: -32600, message });
+      expect(requests).toBe(pages.length);
+      appServer.assertNoErrors();
+    },
+  );
+
+  test("finds an active native thread even when Codex ignores includedThreadIds", async () => {
+    const filter = {
+      limit: 100,
+      archived: false,
+      includedThreadIds: ["target"],
+      modelProviders: [],
+    };
     const appServer = createFakeCodexAppServer({
-      "thread/unarchive": (params) => {
-        threadRequests.push({ method: "thread/unarchive", params });
-        return Promise.reject(
-          new Error(
-            "failed to unarchive thread: no archived rollout found for thread id missing-thread-id",
-          ),
-        );
+      "thread/unarchive": () => {
+        throw new Error(`failed to unarchive thread: ${missingRollout}`);
       },
-      "thread/read": (params) => {
-        threadRequests.push({ method: "thread/read", params });
-        return Promise.reject(new Error("thread not found"));
-      },
+      "thread/list": (params) =>
+        (params as { cursor?: string }).cursor === "older"
+          ? { data: [{ id: "target" }], nextCursor: "unused" }
+          : { data: [{ id: "target-other" }], nextCursor: "older" },
     });
-    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
-      appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
+    await createProviderWithFakeAppServer(appServer).unarchiveNativeSession({
+      provider: "codex",
+      sessionId: "persisted-id",
+      nativeHandle: "target",
     });
-
-    await expect(
-      provider.unarchiveNativeSession({
-        provider: "codex",
-        sessionId: "missing-thread-id",
-      }),
-    ).rejects.toThrow("no archived rollout found for thread id missing-thread-id");
-
-    expect(threadRequests).toEqual([
-      { method: "thread/unarchive", params: { threadId: "missing-thread-id" } },
-      { method: "thread/read", params: { threadId: "missing-thread-id" } },
+    const requests = appServer.requests().filter(({ method }) => method === "thread/list");
+    expect(requests.map(({ params }) => params)).toMatchObject([
+      filter,
+      { ...filter, cursor: "older" },
     ]);
     appServer.assertNoErrors();
   });

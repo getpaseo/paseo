@@ -276,6 +276,8 @@ interface TestRouterAppOptions {
   knownHosts?: readonly string[];
   initialServerId?: string;
   initialWorkspaceId?: string;
+  initialOpen?: string;
+  onContainerStateChange?: (state: unknown) => void;
   preventSettingsRemove?: boolean;
   preventNewRemove?: boolean;
   onPreventRemoveTriggered?: () => void;
@@ -345,6 +347,9 @@ function mountRealPaseoRouter(options: TestRouterAppOptions = {}) {
   });
 
   const initialState = createInitialHostWorkspaceState(initialServerId, initialWorkspaceId);
+  if (options.initialOpen !== undefined) {
+    Object.assign(initialState.routes[0]!.params.params, { open: options.initialOpen });
+  }
   const rootStackElement = (
     <RootStack.Navigator initialRouteName="h/[serverId]">
       <RootStack.Screen name="index" component={EmptyScreen} />
@@ -365,7 +370,11 @@ function mountRealPaseoRouter(options: TestRouterAppOptions = {}) {
   const rendered = render(
     <TestRouterHarnessContext.Provider value={runtime}>
       <NavigationIndependentTree>
-        <BaseNavigationContainer ref={navigationRef as never} initialState={initialState as never}>
+        <BaseNavigationContainer
+          ref={navigationRef as never}
+          initialState={initialState as never}
+          onStateChange={options.onContainerStateChange}
+        >
           <RouteLocationProvider onCommitActiveWorkspace={options.onCommitActiveWorkspace}>
             <PresentedWorkspaceProvider>
               <RefBridge />
@@ -651,6 +660,47 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
       pin: true,
     });
     expect(getCurrentRouteLocation().focusedParams.open).toBeUndefined();
+
+    app.unmount();
+  });
+
+  it("cold launch directly onto /h/srv-1/workspace/ws-1?open=agent:a1 opens a1 in Commit 1 layout and clears open in a post-mount state change", async () => {
+    useWorkspaceLayoutStore.setState({ pendingOpenByWorkspace: {} });
+    let firstWs1LayoutPending: Record<string, unknown> | null = null;
+    const observedPostMountStates: unknown[] = [];
+
+    const app = mountRealPaseoRouter({
+      initialServerId: "srv-1",
+      initialWorkspaceId: "ws-1",
+      initialOpen: "agent:a1",
+      onWorkspaceLeafLayout: (obs) => {
+        if (obs.activeSelection?.key === "srv-1:ws-1" && firstWs1LayoutPending === null) {
+          firstWs1LayoutPending = {
+            ...useWorkspaceLayoutStore.getState().pendingOpenByWorkspace,
+          };
+        }
+      },
+      onContainerStateChange: (state) => {
+        observedPostMountStates.push(state);
+      },
+    });
+
+    expect(firstWs1LayoutPending).not.toBeNull();
+    expect(firstWs1LayoutPending?.["srv-1:ws-1"]).toMatchObject({
+      workspaceKey: "srv-1:ws-1",
+      target: { kind: "agent", agentId: "a1" },
+      pin: true,
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Clearing `?open=` after the nested Stack's initial mount emits a post-mount state change
+    // with `open: undefined`, letting Expo Router's `useLinking` update `history.get(0).path`.
+    expect(observedPostMountStates.length).toBeGreaterThan(0);
+    expect(getCurrentRouteLocation().focusedParams.open).toBeUndefined();
+    expect(getCommittedRouteParams(app.navigationRef)?.open).toBeUndefined();
 
     app.unmount();
   });

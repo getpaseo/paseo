@@ -650,6 +650,13 @@ export const ko: TranslationResources = {
       linkCopiedLabel: "링크",
       openFailed: "링크를 열 수 없습니다",
     },
+    imageActions: {
+      copyImage: "이미지 복사",
+      saveImageAs: "이미지를 다른 이름으로 저장…",
+      imageCopiedLabel: "이미지",
+      copyFailed: "이미지를 복사할 수 없습니다",
+      saveFailed: "이미지를 저장할 수 없습니다",
+    },
     fileActions: {
       revealInFiles: "파일에서 보기",
       openInDefaultApp: "기본 앱으로 열기",
@@ -787,6 +794,7 @@ export const ko: TranslationResources = {
         reservedName: "예약된 이름입니다. 다른 이름을 선택하세요.",
         invalidName: "80자 이하의 이름을 입력하세요.",
         notFound: "이 프로필은 더 이상 존재하지 않습니다.",
+        loadFailed: "브라우저 프로필을 불러오지 못했습니다.",
         saveFailed: "프로필을 저장하지 못했습니다. 다시 시도하세요.",
         attachFailed: "이 탭을 해당 브라우저 프로필로 열지 못했습니다.",
       },
@@ -2023,7 +2031,6 @@ export const ko: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "브랜치를 불러오지 못했습니다. 선택기를 다시 열어 재시도하세요.",
-    triggerTooltip: "워크스페이스 브랜치 전환",
     currentBranch: "현재 브랜치: {{branchName}}. 브랜치를 전환하려면 누르세요.",
     detachedHead: "{{commit}}에서 분리됨. 눌러서 브랜치를 전환하세요.",
     unknown: "알 수 없는 브랜치",
@@ -3777,6 +3784,8 @@ export const ko: TranslationResources = {
     shortcuts: {
       dialogTitle: "단축키",
       searchPlaceholder: "검색 단축키",
+      clearSearch: "검색 지우기",
+      noSearchMatches: '"{{query}}"와 일치하는 단축키가 없습니다',
       unavailableOnMobile: "키보드 단축키는 데스크톱에서만 사용할 수 있습니다",
       capturePrompt: "단축키를 누르세요...",
       captureIndexPrompt: "마지막에 1부터 9까지의 숫자를 입력하세요.",

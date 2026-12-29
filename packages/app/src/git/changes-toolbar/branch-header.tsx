@@ -6,7 +6,14 @@ import { BranchSwitcher } from "@/components/branch-switcher";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { useRegisterAppShellToastChrome } from "@/components/toast-host";
-import { bySizing } from "@/components/ui/control-geometry";
+import { WORKSPACE_PANE_TRAILING_GLYPH_RAIL } from "@/components/tree-primitives";
+import {
+  bySizing,
+  HEADER_CONTROL_HEIGHT,
+  mapLayout,
+  TOOLBAR_LABEL_PADDING,
+} from "@/components/ui/control-geometry";
+import { PANE_TOOLBAR_LEADING_PADDING } from "@/components/ui/pane-content-toolbar";
 import { toolbarLabelTriggerStyle } from "@/components/ui/toolbar-label-trigger";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { GitActionsSplitButton } from "@/git/actions-split-button";
@@ -208,6 +215,8 @@ function FailedFetchDetail({ failure }: { failure: FailedFetch }) {
 }
 
 const STATUS_LINE_HEIGHT = 16;
+/** How far the retry's highlight grows past the status line it sits in, above and below. */
+const RETRY_OUTSET = 2;
 const RETRY_HIT_SLOP = { top: 4, bottom: 12, left: 8, right: 8 };
 
 function retryStyle(state: Parameters<typeof toolbarLabelTriggerStyle>[0]) {
@@ -219,8 +228,10 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[3],
-    paddingVertical: bySizing({ touch: theme.spacing[3], pointer: theme.spacing[2] }),
-    paddingHorizontal: theme.spacing[2],
+    paddingVertical: bySizing({ touch: theme.spacing[2], pointer: theme.spacing[1.5] }),
+    // The branch name starts on the rail the rows below start on. The button's frame ends on theirs.
+    paddingLeft: PANE_TOOLBAR_LEADING_PADDING,
+    paddingRight: WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
     borderBottomWidth: theme.borderWidth[1],
     borderBottomColor: theme.colors.border,
   },
@@ -229,9 +240,13 @@ const styles = StyleSheet.create((theme) => ({
   identity: {
     flex: 1,
     minWidth: 0,
-    minHeight: theme.fontSize.base * 1.5 + theme.spacing[0.5] + STATUS_LINE_HEIGHT,
+    minHeight: mapLayout(
+      HEADER_CONTROL_HEIGHT,
+      (height) => height + theme.spacing[0.5] + STATUS_LINE_HEIGHT,
+    ),
     alignItems: "flex-start",
     justifyContent: "center",
+    // Room for the branch name's focus ring to clear the line under it.
     gap: theme.spacing[0.5],
   },
   status: {
@@ -240,14 +255,17 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   statusText: {
-    paddingHorizontal: theme.spacing[1],
+    // Under the branch name, which its trigger pads by the same amount.
+    paddingHorizontal: TOOLBAR_LABEL_PADDING,
     fontSize: theme.fontSize.sm,
     lineHeight: STATUS_LINE_HEIGHT,
     color: theme.colors.foregroundMuted,
     fontVariant: ["tabular-nums"],
   },
+  // The line keeps its height: the highlight grows out of it instead.
   retry: {
-    paddingVertical: 0,
+    minHeight: STATUS_LINE_HEIGHT + RETRY_OUTSET * 2,
+    marginVertical: -RETRY_OUTSET,
   },
   warningText: {
     fontSize: theme.fontSize.sm,

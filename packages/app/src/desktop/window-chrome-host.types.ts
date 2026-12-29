@@ -1,15 +1,11 @@
-import type { DesktopWindowChromeMode } from "@/desktop/host";
+import type { DesktopWindowChromeMode, DesktopWindowChromeUpdate } from "@/desktop/host";
+
+export type { DesktopWindowChromeUpdate } from "@/desktop/host";
 
 export interface DesktopWindowChromeSnapshot {
   mode: DesktopWindowChromeMode | null;
   isFullscreen: boolean;
   isMaximized: boolean;
-}
-
-export interface DesktopWindowChromeUpdate {
-  backgroundColor?: string;
-  appearance?: "light" | "dark" | "system";
-  trafficLightOffsetY?: number;
 }
 
 export interface DesktopWindowChromeHost {

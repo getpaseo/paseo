@@ -651,6 +651,13 @@ export const ptBR: TranslationResources = {
       linkCopiedLabel: "Link",
       openFailed: "Não foi possível abrir o link",
     },
+    imageActions: {
+      copyImage: "Copiar imagem",
+      saveImageAs: "Salvar imagem como…",
+      imageCopiedLabel: "Imagem",
+      copyFailed: "Não foi possível copiar a imagem",
+      saveFailed: "Não foi possível salvar a imagem",
+    },
     fileActions: {
       revealInFiles: "Mostrar em Arquivos",
       openInDefaultApp: "Abrir no app padrão",
@@ -788,6 +795,7 @@ export const ptBR: TranslationResources = {
         reservedName: "Este nome é reservado. Escolha outro nome.",
         invalidName: "Informe um nome com até 80 caracteres.",
         notFound: "Este perfil não existe mais.",
+        loadFailed: "Não foi possível carregar os perfis do navegador.",
         saveFailed: "Não foi possível salvar o perfil. Tente novamente.",
         attachFailed: "Não foi possível abrir esta aba no seu perfil do navegador.",
       },
@@ -2016,7 +2024,6 @@ export const ptBR: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "Não foi possível carregar as branches. Reabra o seletor para tentar novamente.",
-    triggerTooltip: "Trocar branch do workspace",
     currentBranch: "Branch atual: {{branchName}}. Pressione para trocar de branch.",
     detachedHead: "HEAD desanexado em {{commit}}. Pressione para trocar de branch.",
     unknown: "Branch desconhecida",
@@ -3742,6 +3749,8 @@ export const ptBR: TranslationResources = {
     shortcuts: {
       dialogTitle: "Atalhos",
       searchPlaceholder: "Pesquisar atalhos",
+      clearSearch: "Limpar pesquisa",
+      noSearchMatches: 'Nenhum atalho corresponde a "{{query}}"',
       unavailableOnMobile: "Atalhos de teclado estão disponíveis apenas no desktop",
       capturePrompt: "Pressione o atalho...",
       captureIndexPrompt: "Termine com um número de 1 a 9.",

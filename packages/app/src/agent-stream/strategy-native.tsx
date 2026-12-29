@@ -43,7 +43,12 @@ import {
   createEndHoldDistance,
   type EndHoldDistance,
 } from "./native-disclosure-hold";
-import { EndPinnedScrollView, getInitialEndPinMode, type EndPinMode } from "./native-end-pin";
+import {
+  EndPinnedScrollView,
+  getInitialEndPinMode,
+  type EndPinMode,
+  type InitialEndPinMode,
+} from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
 import { createInitialRowEstimates } from "./initial-row-estimate";
 import {
@@ -163,6 +168,21 @@ function InitialDrawDistanceExpansion({
   return null;
 }
 
+export function scheduleListPlacedCommit(
+  initialEndPinMode: InitialEndPinMode,
+  afterPaint: AfterPaintScheduler,
+  onPlaced: () => void,
+): (() => void) | null {
+  if (initialEndPinMode === "synchronous") {
+    // Synchronous initial end-pinning (GPUI) has no native anchor swap between `"initial"` and
+    // `"following"`, so release `isListPlaced` (and `useNativeSplashHold`) without waiting on
+    // `afterPaint`.
+    onPlaced();
+    return null;
+  }
+  return afterPaint.schedule(onPlaced);
+}
+
 export function resolveNativeReplacementIndex(
   previousAnchorKey: string | null | undefined,
   rowIndexById: ReadonlyMap<string, number>,
@@ -194,7 +214,11 @@ export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometr
 const initialRowEstimates = createInitialRowEstimates(512);
 
 function NativeStreamViewport(
-  props: StreamRenderInput & { strategy: StreamStrategy; afterPaint: AfterPaintScheduler },
+  props: StreamRenderInput & {
+    strategy: StreamStrategy;
+    afterPaint: AfterPaintScheduler;
+    resolveEndPinMode: () => InitialEndPinMode;
+  },
 ) {
   const {
     contentMaxWidth,
@@ -226,6 +250,7 @@ function NativeStreamViewport(
     bottomOverlayInset = 0,
     strategy,
     afterPaint,
+    resolveEndPinMode,
   } = props;
   const isActive = useRetainedPanelActive();
   const centerLayout = useCenterRegionLayout();
@@ -552,7 +577,8 @@ function NativeStreamViewport(
     endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
   const isEndPinned = isFollowingEnd || isEndHeld;
   isEndPinnedRef.current = isEndPinned;
-  const usesInitialEndPin = getInitialEndPinMode() !== "none";
+  const initialEndPinMode = resolveEndPinMode();
+  const usesInitialEndPin = initialEndPinMode !== "none";
   let endPinMode: EndPinMode = "off";
   if (isEndPinned) {
     if (isListPlaced) {
@@ -851,7 +877,9 @@ function NativeStreamViewport(
   const handleListPlaced = useStableEvent(() => {
     isListPlacedRef.current = true;
     cancelPlacedCommitRef.current?.();
-    cancelPlacedCommitRef.current = afterPaint.schedule(() => setIsListPlaced(true));
+    cancelPlacedCommitRef.current = scheduleListPlacedCommit(initialEndPinMode, afterPaint, () =>
+      setIsListPlaced(true),
+    );
     const metrics = streamViewportMetricsRef.current;
     // LegendList records the authoritative settled offset before firing `onReady`; read it
     // directly when native initial end-pinning settles without an `onScroll` event.
@@ -1011,10 +1039,19 @@ function NativeStreamViewport(
 
 export function createNativeStreamStrategy({
   afterPaint = afterPaintScheduler,
-}: { afterPaint?: AfterPaintScheduler } = {}): StreamStrategy {
+  resolveEndPinMode = getInitialEndPinMode,
+}: {
+  afterPaint?: AfterPaintScheduler;
+  resolveEndPinMode?: () => InitialEndPinMode;
+} = {}): StreamStrategy {
   const strategy = createStreamStrategy({
     render: (renderInput) => (
-      <NativeStreamViewport {...renderInput} strategy={strategy} afterPaint={afterPaint} />
+      <NativeStreamViewport
+        {...renderInput}
+        strategy={strategy}
+        afterPaint={afterPaint}
+        resolveEndPinMode={resolveEndPinMode}
+      />
     ),
     orderTailReverse: false,
     orderHeadReverse: false,

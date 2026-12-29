@@ -2,6 +2,7 @@ import { createHostPluginClientBundleStore } from "@/plugins/client-bundles";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { watchdog } from "@/watchdog";
 import { createHostLogger } from "./host-logger";
+import { startupAsyncStorage } from "./startup-storage";
 import {
   createAgentArchiveReconciler,
   type AgentArchiveDesiredState,
@@ -21,7 +22,6 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import equal from "fast-deep-equal/es6";
 import {
   DaemonClient,
@@ -2300,11 +2300,13 @@ export class HostRuntimeController {
   }
 }
 
-const REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
+export const HOST_REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
+const REGISTRY_STORAGE_KEY = HOST_REGISTRY_STORAGE_KEY;
 const LOCALHOST_FALLBACK_ENDPOINT = "localhost:6767";
 const DEFAULT_LOCALHOST_BOOTSTRAP_TIMEOUT_MS = 2500;
 const DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS = 10_000;
-const E2E_STORAGE_KEY = "@paseo:e2e";
+export const HOST_E2E_STORAGE_KEY = "@paseo:e2e";
+const E2E_STORAGE_KEY = HOST_E2E_STORAGE_KEY;
 const INITIAL_DAEMON_CONNECTION_HINT_GLOBAL_KEY = "__PASEO_INITIAL_DAEMON_CONNECTION__";
 
 export interface InitialDaemonConnectionHint {
@@ -2473,7 +2475,7 @@ export class HostRuntimeStore {
     deviceKeys?: AppDeviceKeyStore;
   }) {
     this.deviceKeys = input?.deviceKeys ?? getAppDeviceKeyStore();
-    this.storage = input?.storage ?? AsyncStorage;
+    this.storage = input?.storage ?? startupAsyncStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore(), {
       appVersion: input?.appVersion ?? resolveAppVersion() ?? "",
     });
@@ -2585,30 +2587,41 @@ export class HostRuntimeStore {
 
   private async loadFromStorage(): Promise<void> {
     let shouldPersistHosts = false;
-    let profiles: HostProfile[] = [];
     try {
-      const stored = await this.readStoredRegistry();
-      if (stored) {
-        // An entry this build can't read skips only that host or connection, and stays stored.
-        const registry = readHostRegistry(stored);
-        this.unreadableHosts = registry.unreadable;
-        // COMPAT(connectionPassword): added in v0.9.1, remove after 2027-03-24 with stored-password migration.
-        if (registry.movedConnectionPassword) {
-          shouldPersistHosts = true;
+      const registryRead = this.readStoredRegistry().then((stored) => {
+        let persist = false;
+        let profiles: HostProfile[] = [];
+        if (stored) {
+          // An entry this build can't read skips only that host or connection, and stays stored.
+          const registry = readHostRegistry(stored);
+          this.unreadableHosts = registry.unreadable;
+          // COMPAT(connectionPassword): added in v0.9.1, remove after 2027-03-24 with stored-password migration.
+          if (registry.movedConnectionPassword) {
+            persist = true;
+          }
+          profiles = registry.hosts.filter((entry) => !isPlaceholderServerId(entry.serverId));
+          if (profiles.length !== registry.hosts.length) {
+            persist = true;
+          }
         }
-        profiles = registry.hosts.filter((entry) => !isPlaceholderServerId(entry.serverId));
-        if (profiles.length !== registry.hosts.length) {
-          shouldPersistHosts = true;
-        }
-      }
-      projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
-      await projectIconCache.restore();
+        return { profiles, persist };
+      });
+      const getServerIds = () =>
+        registryRead.then(({ profiles }) => profiles.map((profile) => profile.serverId));
+      const iconRestore = projectIconCache.restore(getServerIds);
       // Before any host connects: a host without its copy of the key would mint a new one.
-      await this.deviceKeys
-        .migrateSharedKeypair(profiles.map((profile) => profile.serverId))
+      const keypairMigration = this.deviceKeys
+        .migrateSharedKeypair(getServerIds)
         .catch((error) =>
           console.error("[HostRuntime] Failed to migrate the device keypair", error),
         );
+
+      const [{ profiles, persist }] = await Promise.all([
+        registryRead,
+        iconRestore,
+        keypairMigration,
+      ]);
+      shouldPersistHosts = persist;
       this.setHostsAndSync(profiles);
     } catch (error) {
       console.error("[HostRuntime] Failed to load host registry from storage", error);

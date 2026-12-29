@@ -981,9 +981,9 @@ export const REGISTERED_THEMES = {
   ...Object.fromEntries(
     CONCRETE_THEME_OPTIONS.map((option) => [option.unistylesName, option.theme]),
   ),
-  // Unistyles shows `light` and `dark` while it follows the OS. The appearance provider repaints
-  // `dark` with the saved System look; until settings load it is the older one.
-  dark: SYSTEM_DARK_THEMES.auto,
+  // Unistyles shows `light` and `dark` while it follows the OS. Default `dark` to the
+  // pure-black System look so first paint matches new installs before settings load.
+  dark: SYSTEM_DARK_THEMES.system,
   [PLUGIN_THEME_NAMES.light]: lightTheme,
   [PLUGIN_THEME_NAMES.dark]: darkTheme,
 } as RegisteredThemes;

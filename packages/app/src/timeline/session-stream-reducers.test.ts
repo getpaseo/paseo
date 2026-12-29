@@ -4378,6 +4378,60 @@ describe("processTimelineResponse", () => {
     expect(result.clearInitializing).toBe(false);
   });
 
+  it("resolves an after init when an authoritative tail response arrives (overflow fallback)", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: true,
+      initRequestDirection: "after",
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        reset: false,
+        hasNewer: false,
+        entries: [],
+      },
+    });
+
+    expect(result.initResolution).toBe("resolve");
+    expect(result.clearInitializing).toBe(true);
+  });
+
+  it("does not resolve init when a tail response still reports hasNewer", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: true,
+      initRequestDirection: "after",
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        reset: false,
+        hasNewer: true,
+        entries: [],
+      },
+    });
+
+    expect(result.initResolution).toBe(null);
+    expect(result.clearInitializing).toBe(false);
+  });
+
+  it("does not clear initializing on a before page without an active deferred", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: false,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        entries: [],
+      },
+    });
+
+    expect(result.clearInitializing).toBe(false);
+    expect(result.initResolution).toBe(null);
+  });
+
   it("clears initializing even without deferred", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,

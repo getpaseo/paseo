@@ -2,6 +2,7 @@
 
 import { Agent as IpcAgent } from "undici";
 import { execFileSync, spawn } from "node:child_process";
+import { randomInt } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -60,28 +61,25 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-// Holds every listener until all are bound, so the ports differ from each other. The kernel can
-// hand a released port to the next bind on port 0, so nothing in this process may bind port 0
-// between this call and the children binding these ports.
+// Holds every listener until all are bound, so the ports differ from each other. They are picked
+// below the range the kernel serves port 0 from, so a daemon that opens a server on a free port is
+// never handed one of these before the child it belongs to binds it.
 async function reservePorts(count) {
   const servers = [];
   try {
-    for (let index = 0; index < count; index += 1) {
+    while (servers.length < count) {
       const server = net.createServer();
       server.unref();
-      await new Promise((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", resolve);
+      const bound = await new Promise((resolve, reject) => {
+        server.once("error", (error) => {
+          if (error.code === "EADDRINUSE") resolve(false);
+          else reject(error);
+        });
+        server.listen(randomInt(20_000, 30_000), "127.0.0.1", () => resolve(true));
       });
-      servers.push(server);
+      if (bound) servers.push(server);
     }
-    return servers.map((server) => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        throw new Error("Failed to reserve a local port");
-      }
-      return address.port;
-    });
+    return servers.map((server) => server.address().port);
   } finally {
     await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
   }

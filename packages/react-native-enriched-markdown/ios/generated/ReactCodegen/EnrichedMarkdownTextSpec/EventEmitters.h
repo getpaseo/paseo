@@ -38,6 +38,13 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
     std::string altText;
     };
 
+  struct OnImageContextMenu {
+      std::string url;
+    std::string altText;
+    double pageX;
+    double pageY;
+    };
+
   struct OnTaskListItemPress {
       int index;
     bool checked;
@@ -79,6 +86,8 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
   void onLinkContextMenu(OnLinkContextMenu value) const;
 
   void onImagePress(OnImagePress value) const;
+
+  void onImageContextMenu(OnImageContextMenu value) const;
 
   void onTaskListItemPress(OnTaskListItemPress value) const;
 
@@ -327,6 +336,13 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
     std::string altText;
     };
 
+  struct OnImageContextMenu {
+      std::string url;
+    std::string altText;
+    double pageX;
+    double pageY;
+    };
+
   struct OnTaskListItemPress {
       int index;
     bool checked;
@@ -368,6 +384,8 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
   void onLinkContextMenu(OnLinkContextMenu value) const;
 
   void onImagePress(OnImagePress value) const;
+
+  void onImageContextMenu(OnImageContextMenu value) const;
 
   void onTaskListItemPress(OnTaskListItemPress value) const;
 
