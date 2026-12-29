@@ -164,9 +164,7 @@ class FakeWebContents {
     return this.destroyed;
   }
 
-  public async executeJavaScript(): Promise<unknown> {
-    return null;
-  }
+  public executeJavaScript = async (_code: string): Promise<unknown> => null;
 
   public async loadURL(url: string): Promise<void> {
     this.loadedUrls.push(url);
@@ -401,6 +399,36 @@ describe("browser automation IPC adapter", () => {
     expect(contents.debugger.commands).toEqual([
       { command: "Page.captureScreenshot", params: { format: "png" } },
     ]);
+  });
+
+  test("reads a document that refuses injected scripts through DevTools", async () => {
+    const contents = new FakeWebContents(33);
+    contents.executeJavaScript = async () => {
+      throw new Error("Script failed to execute");
+    };
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScript("document.body.innerText")).resolves.toBe(true);
+    expect(contents.debugger.commands).toEqual([
+      {
+        command: "Runtime.evaluate",
+        params: { expression: "document.body.innerText", awaitPromise: true, returnByValue: true },
+      },
+    ]);
+  });
+
+  test("does not run a script again that failed in a document with scripts", async () => {
+    const contents = new FakeWebContents(34);
+    contents.executeJavaScript = async (code) => {
+      if (code === "submit()") {
+        throw new Error("Script failed to execute");
+      }
+      return 0;
+    };
+    const tab = adaptWebContents(contents);
+
+    await expect(tab.executeJavaScript("submit()")).rejects.toThrow("Script failed to execute");
+    expect(contents.debugger.commands).toEqual([]);
   });
 
   test("serializes CDP commands per guest contents", async () => {
