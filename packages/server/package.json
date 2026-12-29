@@ -49,6 +49,11 @@
       "source": "./src/server/daemon-files.ts",
       "default": "./dist/server/server/daemon-files.js"
     },
+    "./image-attachments": {
+      "types": "./dist/server/server/agent/providers/provider-image-output.d.ts",
+      "source": "./src/server/agent/providers/provider-image-output.ts",
+      "default": "./dist/server/server/agent/providers/provider-image-output.js"
+    },
     "./configuration": {
       "types": "./dist/server/server/config.d.ts",
       "source": "./src/server/config.ts",
