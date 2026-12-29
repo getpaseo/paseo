@@ -178,6 +178,7 @@ export class OpenCodeV2Session implements AgentSession {
       (event) => this.emit(event),
       this.mcp,
       (server) => this.hasRunningToolForServer(server),
+      () => [...this.runningToolNames()],
     );
     this.children = new SessionChildren({
       client: () => this.client,
@@ -730,15 +731,24 @@ export class OpenCodeV2Session implements AgentSession {
       );
     }, 25);
   }
-  private hasRunningToolForServer(server: string): boolean {
-    const prefix = openCodeMcpServerPrefix(server);
+  private *runningToolNames(): Generator<string> {
     for (const message of this.history) {
       if (message.type !== "assistant") continue;
       for (const part of message.content) {
-        if (part.type !== "tool" || part.state.status !== "running") continue;
-        if (this.mcp?.identify(part.name)?.server === server) return true;
-        if (part.name.startsWith(prefix)) return true;
+        if (part.type === "tool" && part.state.status === "running") yield part.name;
       }
+    }
+  }
+  private hasRunningToolForServer(server: string): boolean {
+    const prefix = openCodeMcpServerPrefix(server);
+    for (const name of this.runningToolNames()) {
+      const identity = this.mcp?.identify(name);
+      // A resolved MCP identity is authoritative; only unidentified names fall back to the prefix.
+      if (identity) {
+        if (identity.server === server) return true;
+        continue;
+      }
+      if (name.startsWith(prefix)) return true;
     }
     return false;
   }
@@ -920,6 +930,7 @@ export class OpenCodeV2Session implements AgentSession {
     if (this.closed) return;
     this.closed = true;
     this.abort.abort();
+    this.permissions.dispose();
     this.turns.close();
     this.children.close();
     this.streamAbort.abort();

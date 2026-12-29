@@ -823,4 +823,85 @@ describe("OpenCode v2 global MCP elicitation forms", () => {
       await session.close();
     }
   });
+
+  test("leaves a global form unclaimed while another session in the directory runs a tool from its server", async () => {
+    const first = new V2Harness();
+    const second = new V2Harness();
+    first.info.id = "session-a";
+    second.info.id = "session-b";
+    for (const harness of [first, second]) {
+      harness.history.push(toolMessage("running"));
+      harness.api.form.list = globalFormList([form()]);
+    }
+    const clientA = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: first.runtime,
+    });
+    const clientB = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: second.runtime,
+    });
+    const sessionA = await clientA.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    const sessionB = await clientB.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    try {
+      for (const [index, harness] of [first, second].entries()) {
+        harness.push({
+          id: `form-created-${index}`,
+          created: 2 + index,
+          type: "form.created",
+          data: { form: form() },
+        });
+      }
+      await expect.poll(() => sessionA.getPendingPermissions()).toEqual([]);
+      await expect.poll(() => sessionB.getPendingPermissions()).toEqual([]);
+      await sessionB.close();
+      first.push({
+        id: "form-created-again",
+        created: 4,
+        type: "form.created",
+        data: { form: form() },
+      });
+      await expect.poll(() => sessionA.getPendingPermissions()).toHaveLength(1);
+    } finally {
+      await sessionA.close();
+      await sessionB.close();
+    }
+  });
+
+  test("does not surface a global form whose server only matches a running tool name prefix", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-opencode-global-prefix-"));
+    const mcpServer = await HttpMcpFixture.start({ token: "secret", marker: "pong" });
+    const bridge = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
+    await bridge.start();
+    const harness = new V2Harness();
+    harness.history.push(toolMessage("running", "osmates_extra_marker"));
+    harness.api.form.list = globalFormList([form()]);
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+      bridge,
+    });
+    try {
+      const session = await client.createSession({
+        provider: "opencode",
+        cwd: "/tmp/project",
+        mcpServers: {
+          osmates_extra: {
+            type: "http",
+            url: mcpServer.url,
+            headers: { Authorization: "Bearer secret" },
+          },
+        },
+      });
+      try {
+        expect(session.getPendingPermissions()).toEqual([]);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await bridge.close();
+      await mcpServer.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 });
