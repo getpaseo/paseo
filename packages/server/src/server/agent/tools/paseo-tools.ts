@@ -190,7 +190,10 @@ export interface PaseoToolHostDependencies {
   listActiveWorkspaces?: ArchiveDependencies["listActiveWorkspaces"];
   archiveWorkspaceRecord?: ArchiveDependencies["archiveWorkspaceRecord"];
   emitWorkspaceUpdatesForWorkspaceIds?: ArchiveDependencies["emitWorkspaceUpdatesForWorkspaceIds"];
-  workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "listActive" | "upsert" | "update">;
+  workspaceRegistry?: Pick<
+    WorkspaceRegistry,
+    "get" | "listActive" | "listMetadataByIds" | "listWorkspaceIdsByFilter" | "upsert" | "update"
+  >;
   projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   getArchivingAt?: (workspaceId: string) => string | null;

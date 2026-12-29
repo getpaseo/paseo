@@ -16,7 +16,11 @@ import {
   type FetchAgentsSortKey,
   type ScanAgentsInput,
 } from "./directory.js";
-import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+import type {
+  PersistedWorkspaceRecord,
+  WorkspaceIdFilter,
+  WorkspaceListMetadata,
+} from "../workspace-registry.js";
 import type { SortSpec } from "../pagination/sortable-pager.js";
 import { openDaemonDatabase } from "../database/index.js";
 import {
@@ -49,6 +53,38 @@ function workspace(workspaceId: string, background: boolean): PersistedWorkspace
   };
 }
 
+function workspacesStub(entries: readonly PersistedWorkspaceRecord[]) {
+  return {
+    get: async (id: string) => entries.find((entry) => entry.workspaceId === id) ?? null,
+    listMetadataByIds: async (ids: readonly string[]) => {
+      const out = new Map<string, WorkspaceListMetadata>();
+      for (const id of ids) {
+        const ws = entries.find((entry) => entry.workspaceId === id);
+        if (ws) {
+          out.set(id, {
+            workspaceId: ws.workspaceId,
+            projectId: ws.projectId,
+            background: ws.background,
+            archivedAt: ws.archivedAt,
+          });
+        }
+      }
+      return out;
+    },
+    listWorkspaceIdsByFilter: async (filter: WorkspaceIdFilter) =>
+      entries
+        .filter((ws) => {
+          if (filter.projectIds !== undefined) {
+            if (ws.projectId === null || !filter.projectIds.includes(ws.projectId)) return false;
+          }
+          if (filter.projectlessOnly && ws.projectId !== null) return false;
+          if (filter.backgroundOnly && !ws.background) return false;
+          return true;
+        })
+        .map((ws) => ws.workspaceId),
+  };
+}
+
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "agent-directory-"));
   storage = new AgentStorage(home, createTestLogger());
@@ -69,10 +105,8 @@ beforeEach(async () => {
   projected = [];
   directory = new AgentDirectory({
     storage,
-    manager: { listAgents: () => [] },
-    workspaces: {
-      get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
-    },
+    manager: { listAgents: () => [], listBusyAgentIds: () => [] },
+    workspaces: workspacesStub(workspaces),
     projectLive: () => {
       throw new Error("No live agents in this suite");
     },
@@ -310,10 +344,8 @@ async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promi
 
     const queryDir = new AgentDirectory({
       storage: queryStorage,
-      manager: { listAgents: () => [] },
-      workspaces: {
-        get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
-      },
+      manager: { listAgents: () => [], listBusyAgentIds: () => [] },
+      workspaces: workspacesStub(workspaces),
       resolveProjectPlacement: async (workspaceId) => {
         const ws = workspaces.find((entry) => entry.workspaceId === workspaceId);
         if (!ws) return null;
@@ -464,10 +496,8 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
     const resolvedPlacementIds: string[] = [];
     const queryDir = new AgentDirectory({
       storage: queryStorage,
-      manager: { listAgents: () => [] },
-      workspaces: {
-        get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
-      },
+      manager: { listAgents: () => [], listBusyAgentIds: () => [] },
+      workspaces: workspacesStub(workspaces),
       listWorkspaceProjectKeys: async (workspaceIds) =>
         new Map(
           workspaces
@@ -612,10 +642,9 @@ async function historyDirectory(input: {
             background: record.background,
           }),
         ),
+      listBusyAgentIds: () => [],
     },
-    workspaces: {
-      get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
-    },
+    workspaces: workspacesStub(workspaces),
     projectLive: async (agent) =>
       projectTestStoredAgent(byId.get(agent.id)!, { validProviders: registeredProviders }),
     projectStored: (record, providers) =>
@@ -762,7 +791,9 @@ test("a scan decodes a record only when it is loaded, and never a subagent it le
     live: [],
     storage: {
       get: async (id) => table.get(id),
-      listOrdered: async (query) => table.readOrdered(query),
+      getMany: async (ids) => table.getMany(ids),
+      queryRows: async (query) => table.queryRows(query),
+      countByWorkspace: async (filter) => table.countByWorkspace(filter),
       listActive: () => storage.listActive(),
       listByWorkspaces: (ids) => storage.listByWorkspaces(ids),
       lastUserMessageAtByWorkspace: (ids) => storage.lastUserMessageAtByWorkspace(ids),
