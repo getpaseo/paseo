@@ -522,9 +522,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     reason: string,
     retryAfterMs: number | undefined,
   ): Promise<void> => {
-    if (reason === STEP_RETRY_BACKOFF_REASON) {
-      throw new Error(`pending reason "${STEP_RETRY_BACKOFF_REASON}" is reserved by the engine`);
-    }
     const now = clock.now();
     const wakeAt = retryAfterMs === undefined ? undefined : new Date(now.getTime() + retryAfterMs);
     await store.suspendStepAttempt(attemptId, { kind: "pending", reason, wakeAt }, now);
@@ -707,6 +704,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return { done: false };
     }
     if (result.status === "pending") {
+      if (result.reason === STEP_RETRY_BACKOFF_REASON) {
+        const message = `pending reason "${STEP_RETRY_BACKOFF_REASON}" is reserved by the engine`;
+        return handleStepFailure(workflow, runId, step, attempt, message, false, []);
+      }
       await parkAgentStep(attempt.id, result.reason, result.retryAfterMs);
       return { done: false };
     }

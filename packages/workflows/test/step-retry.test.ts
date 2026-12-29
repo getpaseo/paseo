@@ -1513,7 +1513,7 @@ describe("non-retryable errors and on_error routing", () => {
     expect(host.leases.calls.filter((call) => call.op === "revoke")).toHaveLength(1);
   });
 
-  it("refuses runner pending reason reserved for engine retry backoff", async () => {
+  it("fails the step and frees its slot on a runner pending reason reserved for engine retry backoff", async () => {
     const workflow = defineWorkflow({
       id: "reserved-reason",
       on: { "manual.run": {} },
@@ -1521,6 +1521,8 @@ describe("non-retryable errors and on_error routing", () => {
       steps: {
         work: step.agent({
           prompt: "work",
+          concurrency: 1,
+          retry: { max: 2, backoff: "0s" },
           on: { ok: terminal.done() },
         }),
       },
@@ -1532,7 +1534,15 @@ describe("non-retryable errors and on_error routing", () => {
       retryAfterMs: 30_000,
     }));
 
-    await expect(host.start(workflow)).rejects.toThrow(/reserved by the engine/);
+    const failed = await host.start(workflow);
+    expect(failed.status).toBe("failed");
+    expect(failed.terminalReason).toContain("reserved by the engine");
+    expect(failed.attempts.map((a) => a.status)).toEqual(["failed"]);
+
+    // The concurrency slot was released, so a subsequent run executes immediately.
+    host.runner.setHandler(() => ({ status: "completed", outcome: "ok" }));
+    const next = await host.start(workflow);
+    expect(next.status).toBe("done");
   });
 
   it("routes exhausted retries to on_error without matching wildcard *", async () => {
