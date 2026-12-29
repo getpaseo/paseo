@@ -32,13 +32,22 @@ describe("hasVisibleOrderChanged", () => {
 });
 
 describe("mergeWithRemainder", () => {
-  it("appends non-visible stored keys after reordered visible keys", () => {
+  it("keeps hidden keys in their slots while reordering visible keys", () => {
     expect(
       mergeWithRemainder({
         currentOrder: ["a", "x", "b", "y"],
         reorderedVisibleKeys: ["b", "a"],
       }),
-    ).toEqual(["b", "a", "x", "y"]);
+    ).toEqual(["b", "x", "a", "y"]);
+  });
+
+  it("appends new slots when the visible order includes keys that have never been saved", () => {
+    expect(
+      mergeWithRemainder({
+        currentOrder: ["a", "hidden", "b"],
+        reorderedVisibleKeys: ["b", "new", "a"],
+      }),
+    ).toEqual(["b", "hidden", "new", "a"]);
   });
 
   it("keeps unknown current keys when no visible keys are reordered", () => {

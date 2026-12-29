@@ -18,7 +18,7 @@ describe("sidebar workspaces actions", () => {
     });
   });
 
-  it("persists pin reorders while preserving hidden remainders and skipping no-op drops", () => {
+  it("persists pin reorders while preserving hidden slots and skipping no-op drops", () => {
     useSidebarOrderStore.setState({
       pinnedWorkspaceOrder: ["s1:a", "s1:hidden", "s1:b", "s1:c"],
     });
@@ -28,17 +28,16 @@ describe("sidebar workspaces actions", () => {
     expect(persistRowReorder({ kind: "pins" }, ["s1:a", "s1:b"])).toBe(false);
     expect(useSidebarOrderStore.getState().pinnedWorkspaceOrder).toBe(untouched);
 
-    // Reordering visible pins preserves the hidden remainder after the visible prefix.
     expect(persistRowReorder({ kind: "pins" }, ["s1:b", "s1:a"])).toBe(true);
     expect(useSidebarOrderStore.getState().pinnedWorkspaceOrder).toEqual([
       "s1:b",
-      "s1:a",
       "s1:hidden",
+      "s1:a",
       "s1:c",
     ]);
   });
 
-  it("persists manual workspace reorders per project viewKey while preserving hidden remainders", () => {
+  it("persists manual workspace reorders per project viewKey while preserving hidden slots", () => {
     useSidebarOrderStore.setState({
       workspaceOrderByProject: {
         "proj:alpha": ["s1:w1", "s1:hidden", "s1:w2", "s1:w3"],
@@ -57,8 +56,8 @@ describe("sidebar workspaces actions", () => {
     ).toBe(true);
     expect(useSidebarOrderStore.getState().workspaceOrderByProject["proj:alpha"]).toEqual([
       "s1:w2",
-      "s1:w1",
       "s1:hidden",
+      "s1:w1",
       "s1:w3",
     ]);
     // Sibling project order is untouched.
@@ -80,8 +79,8 @@ describe("sidebar workspaces actions", () => {
     expect(persistSectionReorder({ kind: "projects" }, ["proj:b", "proj:a"])).toBe(true);
     expect(useSidebarOrderStore.getState().projectOrder).toEqual([
       "proj:b",
-      "proj:a",
       "proj:filtered",
+      "proj:a",
       "proj:c",
     ]);
   });

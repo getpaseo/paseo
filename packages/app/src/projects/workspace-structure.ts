@@ -25,6 +25,7 @@ export interface WorkspaceStructure {
   projects: WorkspaceStructureProject[];
   /** Workspaces that belong to no project, across every host, in the active sort. */
   unownedWorkspaceKeys: string[];
+  hiddenProjectServerIds: string[];
 }
 
 interface WorkspaceStructureSession {
@@ -59,6 +60,7 @@ interface ProjectDraft {
 export function buildWorkspaceStructure(input: {
   sessions: WorkspaceStructureSession[];
   workspaceSort?: WorkspaceSort;
+  hiddenProjectKeys?: ReadonlySet<string>;
 }): WorkspaceStructure {
   const byProject = new Map<string, ProjectDraft>();
   const projectEntries: Array<{ serverId: string; project: ProjectDescriptor }> = [];
@@ -80,14 +82,24 @@ export function buildWorkspaceStructure(input: {
     projectEntries.flatMap(({ project }) => (project.projectKey ? [project.projectKey] : [])),
   );
 
+  const hiddenProjectServerIds = new Set<string>();
   for (const { serverId, project } of projectEntries) {
-    const viewKey = addProjectToView({
-      byProject,
-      keyCountsByServer,
+    // Allocate view keys before filtering so hiding a clone can't rekey another project's
+    // saved order, collapse state, or filters.
+    const viewKey = allocateProjectViewKey({
       allocatedViewKeys,
+      keyCountsByServer,
       serverId,
       project,
     });
+    if (
+      input.hiddenProjectKeys?.size &&
+      input.hiddenProjectKeys.has(createProjectPlacementKey(serverId, project.projectId))
+    ) {
+      hiddenProjectServerIds.add(serverId);
+      continue;
+    }
+    addProjectToView({ byProject, viewKey, serverId, project });
     getOrCreate(viewKeyByServerProjectId, serverId, () => new Map()).set(
       project.projectId,
       viewKey,
@@ -134,6 +146,7 @@ export function buildWorkspaceStructure(input: {
     );
   return {
     projects,
+    hiddenProjectServerIds: [...hiddenProjectServerIds],
     unownedWorkspaceKeys: unownedWorkspaces
       .sort(compareWorkspaces)
       .map((workspace) => workspace.workspaceKey),
@@ -147,18 +160,29 @@ export function createProjectViewKey(
 ): string {
   return identity.kind === "equivalence"
     ? identity.projectKey
-    : JSON.stringify([identity.serverId, identity.projectId]);
+    : createProjectPlacementKey(identity.serverId, identity.projectId);
 }
 
-function allocatePlacementViewKey(
-  allocatedViewKeys: Set<string>,
-  serverId: string,
-  projectId: string,
-): string {
-  const legacyKey = createProjectViewKey({ kind: "placement", serverId, projectId });
-  if (!allocatedViewKeys.has(legacyKey)) {
-    allocatedViewKeys.add(legacyKey);
-    return legacyKey;
+export function createProjectPlacementKey(serverId: string, projectId: string): string {
+  return JSON.stringify([serverId, projectId]);
+}
+
+function allocateProjectViewKey(input: {
+  allocatedViewKeys: Set<string>;
+  keyCountsByServer: Map<string, Map<string, number>>;
+  serverId: string;
+  project: ProjectDescriptor;
+}): string {
+  const { allocatedViewKeys, keyCountsByServer, serverId, project } = input;
+  const { projectKey, projectId } = project;
+  if (projectKey && keyCountsByServer.get(serverId)?.get(projectKey) === 1) {
+    return projectKey;
+  }
+
+  const placementKey = createProjectPlacementKey(serverId, projectId);
+  if (!allocatedViewKeys.has(placementKey)) {
+    allocatedViewKeys.add(placementKey);
+    return placementKey;
   }
 
   for (let suffix = 0; ; suffix += 1) {
@@ -171,18 +195,11 @@ function allocatePlacementViewKey(
 
 function addProjectToView(input: {
   byProject: Map<string, ProjectDraft>;
-  keyCountsByServer: Map<string, Map<string, number>>;
-  allocatedViewKeys: Set<string>;
+  viewKey: string;
   serverId: string;
   project: ProjectDescriptor;
-}): string {
-  const { byProject, keyCountsByServer, serverId, project } = input;
-  const sharedKey = project.projectKey ?? null;
-  const canUseSharedKey =
-    sharedKey !== null && keyCountsByServer.get(serverId)?.get(sharedKey) === 1;
-  const viewKey = canUseSharedKey
-    ? createProjectViewKey({ kind: "equivalence", projectKey: sharedKey })
-    : allocatePlacementViewKey(input.allocatedViewKeys, serverId, project.projectId);
+}): void {
+  const { byProject, viewKey, serverId, project } = input;
   const placement: WorkspaceStructureHostPlacement = {
     serverId,
     projectId: project.projectId,
@@ -195,7 +212,7 @@ function addProjectToView(input: {
   if (!draft) {
     byProject.set(viewKey, {
       viewKey,
-      projectKey: sharedKey,
+      projectKey: project.projectKey ?? null,
       projectName:
         project.projectCustomName ??
         project.projectDisplayName ??
@@ -213,7 +230,6 @@ function addProjectToView(input: {
     }
     draft.hosts.set(serverId, placement);
   }
-  return viewKey;
 }
 
 function getOrCreate<K, V>(map: Map<K, V>, key: K, create: () => V): V {

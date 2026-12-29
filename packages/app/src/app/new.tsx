@@ -17,6 +17,7 @@ export default function NewWorkspaceRoute() {
     dir?: string;
     name?: string;
     projectId?: string;
+    projectAsDefault?: string;
     draftId?: string;
     noProject?: string;
     launch?: string;
@@ -25,6 +26,7 @@ export default function NewWorkspaceRoute() {
   const sourceDirectory = typeof params.dir === "string" ? params.dir : undefined;
   const displayName = typeof params.name === "string" ? params.name : undefined;
   const projectId = typeof params.projectId === "string" ? params.projectId : undefined;
+  const projectAsDefault = params.projectAsDefault === "1";
   const draftId = typeof params.draftId === "string" ? params.draftId : undefined;
   const noProject = params.noProject === "1";
   const launch = typeof params.launch === "string" ? params.launch : undefined;
@@ -33,6 +35,7 @@ export default function NewWorkspaceRoute() {
     sourceDirectory ?? null,
     displayName ?? null,
     projectId ?? null,
+    projectAsDefault,
     draftId ?? null,
     noProject,
     launch ?? null,
@@ -56,6 +59,7 @@ export default function NewWorkspaceRoute() {
             sourceDirectory={sourceDirectory}
             displayName={displayName}
             projectId={projectId}
+            projectAsDefault={projectAsDefault}
             draftId={draftId}
             noProject={noProject}
             launch={launch}

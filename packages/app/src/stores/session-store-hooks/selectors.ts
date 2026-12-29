@@ -28,7 +28,11 @@ export interface SidebarOrderSnapshot {
 }
 
 const EMPTY_WORKSPACE_KEYS: string[] = [];
-const EMPTY_WORKSPACE_STRUCTURE: WorkspaceStructure = { projects: [], unownedWorkspaceKeys: [] };
+const EMPTY_WORKSPACE_STRUCTURE: WorkspaceStructure = {
+  projects: [],
+  unownedWorkspaceKeys: [],
+  hiddenProjectServerIds: [],
+};
 
 export const workspaceEqualityFns = {
   identity: Object.is as (a: unknown, b: unknown) => boolean,
@@ -168,6 +172,7 @@ export function selectWorkspaceStructure(
   state: SessionsSnapshot,
   serverIds: readonly string[],
   workspaceSort?: WorkspaceSort,
+  hiddenProjectKeys?: ReadonlySet<string>,
 ): WorkspaceStructure {
   const sessions: Array<{
     serverId: string;
@@ -194,13 +199,15 @@ export function selectWorkspaceStructure(
     return EMPTY_WORKSPACE_STRUCTURE;
   }
 
-  return buildWorkspaceStructure({ sessions, workspaceSort });
+  return buildWorkspaceStructure({ sessions, workspaceSort, hiddenProjectKeys });
 }
 
 export function createWorkspaceStructureSelector(
   serverIds: readonly string[],
   workspaceSort?: WorkspaceSort,
+  hiddenProjectKeys?: ReadonlySet<string> | null,
 ): (state: SessionsSnapshot) => WorkspaceStructure {
+  if (hiddenProjectKeys === null) return () => EMPTY_WORKSPACE_STRUCTURE;
   let previousInputs: Array<{
     workspaces: Map<string, WorkspaceDescriptor> | undefined;
     projects: Map<string, ProjectDescriptor> | undefined;
@@ -225,7 +232,7 @@ export function createWorkspaceStructureSelector(
     }
 
     previousInputs = inputs;
-    const next = selectWorkspaceStructure(state, serverIds, workspaceSort);
+    const next = selectWorkspaceStructure(state, serverIds, workspaceSort, hiddenProjectKeys);
     const previousByKey = new Map(
       previousStructure?.projects.map((project) => [project.viewKey, project]),
     );
@@ -237,7 +244,7 @@ export function createWorkspaceStructureSelector(
       previousStructure && equal(previousStructure.unownedWorkspaceKeys, next.unownedWorkspaceKeys)
         ? previousStructure.unownedWorkspaceKeys
         : next.unownedWorkspaceKeys;
-    previousStructure = { projects, unownedWorkspaceKeys };
+    previousStructure = { ...next, projects, unownedWorkspaceKeys };
     return previousStructure;
   };
 }
@@ -290,10 +297,11 @@ export function composeWorkspaceStructure(input: {
   if (!input.workspaceOrderByProject) {
     return orderedProjects === input.structure.projects
       ? input.structure
-      : { projects: orderedProjects, unownedWorkspaceKeys: input.structure.unownedWorkspaceKeys };
+      : { ...input.structure, projects: orderedProjects };
   }
 
   return {
+    ...input.structure,
     // Keep the shared automatic projection immutable when applying a sidebar preference.
     // eslint-disable-next-line oxc/no-map-spread
     projects: orderedProjects.map((project) => {
@@ -307,7 +315,6 @@ export function composeWorkspaceStructure(input: {
       });
       return orderedProject;
     }),
-    unownedWorkspaceKeys: input.structure.unownedWorkspaceKeys,
   };
 }
 

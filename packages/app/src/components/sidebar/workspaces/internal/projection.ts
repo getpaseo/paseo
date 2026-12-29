@@ -258,6 +258,9 @@ function reuseBlock(prev: Block | undefined, next: Block): Block {
   if (prev.kind === "empty" && next.kind === "empty") {
     return prev.view === next.view ? prev : next;
   }
+  if (prev.kind === "hidden-projects" && next.kind === "hidden-projects") {
+    return prev.serverId === next.serverId ? prev : next;
+  }
   if (prev.kind === "create" && next.kind === "create") {
     return areCreateTargetsEqual(prev.target, next.target) ? prev : next;
   }
@@ -982,6 +985,19 @@ function buildWorkspacesSection(args: {
   hasPinnedSection: boolean;
   rows: RowBuilders;
 }): SidebarSection {
+  const { hiddenProjectServerId, workspacesCollapsed, t } = args.input;
+  if (hiddenProjectServerId !== null && !workspacesCollapsed) {
+    return reuseSection(args.reuse, {
+      key: "section:workspaces",
+      orderKey: null,
+      expandKey: null,
+      layout: "section",
+      header: makeWorkspacesHeader({ collapsed: false, ruled: args.hasPinnedSection, t }),
+      rows: null,
+      body: [{ kind: "hidden-projects", serverId: hiddenProjectServerId }],
+      bodySpacing: { first: "row" },
+    });
+  }
   switch (args.input.groupMode) {
     case "project":
       return buildProjectWorkspacesSection(args);

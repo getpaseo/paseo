@@ -34,5 +34,6 @@ export function buildWorkspaceArchiveRedirectRoute(input: {
     sourceDirectory,
     displayName: archivedWorkspace.projectDisplayName ?? undefined,
     projectId: archivedWorkspace.projectId,
+    projectAsDefault: true,
   });
 }

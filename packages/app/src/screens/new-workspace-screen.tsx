@@ -5,6 +5,7 @@ import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { router } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -64,7 +65,8 @@ import {
   useSessionStore,
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
-import { useWorkspace } from "@/stores/session-store-hooks";
+import { useWorkspace, useWorkspaceStructure } from "@/stores/session-store-hooks";
+import { useProjectVisibilityStore } from "@/stores/project-visibility-store";
 import {
   buildNewWorkspaceDraftKey,
   buildNewWorkspaceTerminalDraftKey,
@@ -90,6 +92,8 @@ import {
   type HostProjectListItem,
 } from "@/projects/host-projects";
 import { useProjectIcons } from "@/projects/icons";
+import { createProjectPlacementKey } from "@/projects/workspace-structure";
+import { buildProjectsSettingsRoute } from "@/utils/host-routes";
 import type { ComposerAttachment } from "@/attachments/types";
 import { useDraftWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import type { MessagePayload } from "@/composer/types";
@@ -202,6 +206,7 @@ interface NewWorkspaceScreenProps {
   serverId: string;
   sourceDirectory?: string;
   projectId?: string;
+  projectAsDefault?: boolean;
   displayName?: string;
   draftId?: string;
   /** Start with no project, when the host supports it. */
@@ -782,6 +787,8 @@ interface NewWorkspaceInitialContextState {
   handleHostPickerOpenChange: (open: boolean) => void;
   openHostPicker: () => void;
   projects: HostProjectListItem[];
+  hiddenProjectKeys: ReadonlySet<string> | null;
+  hasOnlyHiddenProjects: boolean;
   routeProject: HostProjectListItem | null;
   routeProjectContextViewKey: string | null;
   lastActiveProject: HostProjectListItem | null;
@@ -791,11 +798,28 @@ function useNewWorkspaceInitialContext({
   serverId,
   sourceDirectory: sourceDirectoryProp,
   projectId,
+  projectAsDefault,
   displayName: displayNameProp,
 }: NewWorkspaceScreenProps): NewWorkspaceInitialContextState {
   const allHosts = useHosts();
   const allServerIds = useMemo(() => allHosts.map((h) => h.serverId), [allHosts]);
-  const projects = useHostProjects(allServerIds);
+  const hiddenProjectKeys = useProjectVisibilityStore((state) => state.hiddenProjectKeys);
+  const { projects, hiddenProjectServerIds } = useWorkspaceStructure(
+    allServerIds,
+    undefined,
+    hiddenProjectKeys,
+  );
+  const routeProjectHidden =
+    projectId !== undefined &&
+    hiddenProjectKeys?.has(createProjectPlacementKey(serverId, projectId)) === true;
+  // Only an explicit launch (e.g. a fork or opening by path) can use a hidden route project.
+  const explicitHiddenRoute = routeProjectHidden && !projectAsDefault;
+  const skipRouteProject = projectAsDefault && (hiddenProjectKeys === null || routeProjectHidden);
+  const explicitRouteServerIds = useMemo(
+    () => (explicitHiddenRoute ? [serverId] : []),
+    [explicitHiddenRoute, serverId],
+  );
+  const explicitHiddenProjects = useHostProjects(explicitRouteServerIds);
   const routeDisplayName = displayNameProp?.trim() ?? "";
   const routePlacement = useMemo(
     () =>
@@ -808,15 +832,22 @@ function useNewWorkspaceInitialContext({
     [projectId, routeDisplayName, serverId, sourceDirectoryProp],
   );
   const routeProject = useMemo(() => {
-    if (!routePlacement) return null;
+    if (!routePlacement || skipRouteProject) return null;
     return (
       resolveHostProjectCandidate({
         candidate: routePlacement,
-        projects,
+        projects: explicitHiddenRoute ? explicitHiddenProjects : projects,
         serverId,
       }) ?? routePlacement
     );
-  }, [projects, routePlacement, serverId]);
+  }, [
+    explicitHiddenProjects,
+    explicitHiddenRoute,
+    projects,
+    routePlacement,
+    serverId,
+    skipRouteProject,
+  ]);
   const lastWorkspaceSelection = useLastWorkspaceSelection();
   const lastWorkspaceServerId = useMemo(
     () =>
@@ -829,10 +860,15 @@ function useNewWorkspaceInitialContext({
   const lastWorkspace = useWorkspace(lastWorkspaceServerId, lastWorkspaceId);
   const lastActiveProject = useMemo(
     () =>
-      lastWorkspaceServerId
+      lastWorkspaceServerId &&
+      lastWorkspace?.projectId &&
+      hiddenProjectKeys !== null &&
+      !hiddenProjectKeys.has(
+        createProjectPlacementKey(lastWorkspaceServerId, lastWorkspace.projectId),
+      )
         ? hostProjectFromWorkspace({ serverId: lastWorkspaceServerId, workspace: lastWorkspace })
         : null,
-    [lastWorkspace, lastWorkspaceServerId],
+    [hiddenProjectKeys, lastWorkspace, lastWorkspaceServerId],
   );
   const hostConnectionStatusByServerId = useHostRuntimeConnectionStatuses(allServerIds);
   const workspaceMultiplicityByServerId = useHostFeatureMap(allServerIds, "workspaceMultiplicity");
@@ -859,6 +895,10 @@ function useNewWorkspaceInitialContext({
     handleHostPickerOpenChange,
     openHostPicker,
     projects,
+    hiddenProjectKeys,
+    hasOnlyHiddenProjects:
+      hiddenProjectServerIds.includes(selectedServerId) &&
+      !projects.some((project) => getHostProjectId(project, selectedServerId) !== null),
     routeProject,
     routeProjectContextViewKey: routePlacement?.viewKey ?? null,
     lastActiveProject,
@@ -869,6 +909,7 @@ export function NewWorkspaceScreen({
   serverId,
   sourceDirectory: sourceDirectoryProp,
   projectId,
+  projectAsDefault,
   displayName: displayNameProp,
   draftId,
   noProject: routeNoProject = false,
@@ -894,6 +935,8 @@ export function NewWorkspaceScreen({
     handleHostPickerOpenChange,
     openHostPicker,
     projects,
+    hiddenProjectKeys,
+    hasOnlyHiddenProjects,
     routeProject,
     routeProjectContextViewKey,
     lastActiveProject,
@@ -901,6 +944,7 @@ export function NewWorkspaceScreen({
     serverId,
     sourceDirectory: sourceDirectoryProp,
     projectId,
+    projectAsDefault,
     displayName: displayNameProp,
   });
   // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
@@ -1012,11 +1056,12 @@ export function NewWorkspaceScreen({
     routeProject,
     routeProjectContextViewKey,
     lastActiveProject,
+    hiddenProjectKeys,
     allowAllProjects: supportsWorkspaceMultiplicity,
     noProject: {
       supported: supportsNoProject,
       requested: routeNoProject,
-      projectsLoaded: hostProjectsLoaded,
+      projectsLoaded: hostProjectsLoaded && hiddenProjectKeys !== null,
       label: t("newWorkspace.fields.noProject"),
     },
   });
@@ -1155,6 +1200,7 @@ export function NewWorkspaceScreen({
       serverId,
       sourceDirectory: sourceDirectoryProp,
       projectId,
+      projectAsDefault,
       displayName: displayNameProp,
       draftId,
       noProject: routeNoProject,
@@ -1248,6 +1294,11 @@ export function NewWorkspaceScreen({
     setProjectPickerOpen(false);
     openAddProjectPicker(selectedServerId);
   }, [openAddProjectPicker, selectedServerId]);
+
+  const handleManageProjects = useCallback(() => {
+    setProjectPickerOpen(false);
+    router.push(buildProjectsSettingsRoute(selectedServerId, true));
+  }, [selectedServerId]);
 
   const handleAddHost = useAddHost();
 
@@ -1605,6 +1656,7 @@ export function NewWorkspaceScreen({
       supportsWorkspaceMultiplicity,
       onSelect: handleSelectProjectOption,
       onAddProject: handleAddProject,
+      onManageProjects: hasOnlyHiddenProjects ? handleManageProjects : undefined,
     },
     host: {
       anchorRef: hostPickerAnchorRef,

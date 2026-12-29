@@ -1,5 +1,6 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createProjectPlacementKey } from "@/projects/workspace-structure";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
@@ -59,6 +60,7 @@ describe("resolveOpenNewWorkspaceRoute", () => {
         serverId: SERVER_ID,
         sourceDirectory: "/repo/prj-updated",
         projectId: "prj-updated",
+        projectAsDefault: true,
       }),
     );
 
@@ -98,6 +100,13 @@ describe("resolveOpenNewWorkspaceRoute", () => {
     expect(resolveOpenNewWorkspaceRoute(useSessionStore.getState(), SERVER_ID, "ws-1")).toBe(
       `/new?serverId=${SERVER_ID}&noProject=1`,
     );
+  });
+
+  it("does not pass a hidden active project to the generic New workspace route", () => {
+    const hiddenProjects = new Set([createProjectPlacementKey(SERVER_ID, "prj-1")]);
+    expect(
+      resolveOpenNewWorkspaceRoute(useSessionStore.getState(), SERVER_ID, "ws-1", hiddenProjects),
+    ).toBe(buildNewWorkspaceRoute({ serverId: SERVER_ID }));
   });
 
   it("opens New workspace on the host's default project when the host cannot start one with no project", () => {

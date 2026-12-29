@@ -64,8 +64,8 @@ const SEGMENTED_INSET = 2;
  * because `TitleEditButton`'s touch target reaches back across it and stops at the name.
  */
 export const TITLE_GAP = SPACING[2];
-const CONTROL_FOCUS_RING_WIDTH = 2;
-const CONTROL_FOCUS_RING_OFFSET = 1;
+export const CONTROL_FOCUS_RING_WIDTH = 2;
+export const CONTROL_FOCUS_RING_OFFSET = 1;
 /**
  * How far the focus ring draws outside a control. A scroll view clips it on Android, so a
  * full-width control inside one needs this much padding around it.

@@ -42,7 +42,9 @@ describe("buildWorkspaceArchiveRedirectRoute", () => {
         archivedWorkspaceId: "/repo/.paseo/worktrees/feature",
         workspaces,
       }),
-    ).toBe("/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1");
+    ).toBe(
+      "/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1&projectAsDefault=1",
+    );
   });
 
   it("redirects to the new workspace route when no sibling workspace target exists", () => {
@@ -60,7 +62,9 @@ describe("buildWorkspaceArchiveRedirectRoute", () => {
         archivedWorkspaceId: "/repo/.paseo/worktrees/feature",
         workspaces,
       }),
-    ).toBe("/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1");
+    ).toBe(
+      "/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1&projectAsDefault=1",
+    );
   });
 
   it("redirects to the new workspace route instead of another workspace", () => {
@@ -80,7 +84,7 @@ describe("buildWorkspaceArchiveRedirectRoute", () => {
         archivedWorkspaceId: "/notes",
         workspaces,
       }),
-    ).toBe("/new?serverId=server-1&dir=%2Fnotes&name=Project&projectId=notes");
+    ).toBe("/new?serverId=server-1&dir=%2Fnotes&name=Project&projectId=notes&projectAsDefault=1");
   });
 
   it("redirects a workspace with no project to New workspace on its host, with no project", () => {
@@ -160,6 +164,8 @@ describe("redirectIfArchivingActiveWorkspace", () => {
       ),
     ).toBe(true);
 
-    expect(routes).toEqual(["/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1"]);
+    expect(routes).toEqual([
+      "/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1&projectAsDefault=1",
+    ]);
   });
 });

@@ -9,6 +9,7 @@ import type { SortableListRenderItemInfo } from "@/dnd";
 import { useIsSidebarSelectionMode } from "@/sidebar-selection";
 import {
   SidebarFilterEmptyState,
+  SidebarHiddenProjectsEmptyState,
   SidebarProjectEmptyState,
 } from "@/components/sidebar/empty-states";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
@@ -350,6 +351,8 @@ function blockKey(block: Block, index: number): string {
       return `sections:${block.testID ?? index}`;
     case "empty":
       return `empty:${block.view}`;
+    case "hidden-projects":
+      return "empty:hidden-projects";
     case "create":
       return `create:${block.target.ghostTestID}`;
   }
@@ -397,6 +400,9 @@ function SectionBlockView({
           onBeforeCreateNavigate={callbacks.onBeforeCreateNavigate}
         />
       );
+
+    case "hidden-projects":
+      return <SidebarHiddenProjectsEmptyState serverId={block.serverId} />;
   }
 }
 

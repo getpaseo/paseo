@@ -3,6 +3,7 @@ import {
   Pressable,
   View,
   type GestureResponderEvent,
+  type PressableStateCallbackType,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
@@ -14,10 +15,16 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { switchGeometryForLayout, type SwitchGeometry } from "@/components/ui/control-geometry";
+import {
+  CONTROL_FOCUS_RING_OFFSET,
+  CONTROL_FOCUS_RING_WIDTH,
+  switchGeometryForLayout,
+  type SwitchGeometry,
+} from "@/components/ui/control-geometry";
 import { useContainedControlSize } from "@/components/ui/control-size";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
+import { useCheckboxSpaceKey } from "./checkbox";
 
 interface SwitchProps {
   /**
@@ -123,14 +130,18 @@ export function Switch({
   testID,
   style,
 }: SwitchProps) {
+  const toggle = useCallback(() => {
+    if (disabled || value === null) return;
+    onValueChange?.(!value);
+  }, [disabled, onValueChange, value]);
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
       event.stopPropagation();
-      if (disabled || value === null) return;
-      onValueChange?.(!value);
+      toggle();
     },
-    [disabled, onValueChange, value],
+    [toggle],
   );
+  const spaceKeyProps = useCheckboxSpaceKey(toggle, disabled || value === null);
 
   const geometry = useSwitchGeometry();
 
@@ -138,8 +149,8 @@ export function Switch({
     () => ({ checked: value === true, disabled }),
     [value, disabled],
   );
-  const pressableStyle = useMemo(
-    () => [
+  const pressableStyle = useCallback(
+    ({ focused }: PressableStateCallbackType & { focused?: boolean }) => [
       styles.switchControl,
       // The press area is a full control tall and grows out of the track; the layout only sees
       // the track.
@@ -149,6 +160,7 @@ export function Switch({
       },
       disabled ? styles.disabled : null,
       style,
+      focused && !disabled ? styles.focused : null,
     ],
     [disabled, geometry.hitHeight, geometry.trackHeight, style],
   );
@@ -170,6 +182,7 @@ export function Switch({
       aria-checked={value}
       testID={testID}
       style={pressableStyle}
+      {...spaceKeyProps}
     >
       <ThemedSwitchTrack value={value} geometry={geometry} />
     </Pressable>
@@ -180,8 +193,13 @@ const styles = StyleSheet.create((theme) => {
   return {
     switchControl: {
       justifyContent: "center",
-      outlineWidth: 0,
-      outlineColor: "transparent",
+      borderRadius: theme.borderRadius.full,
+    },
+    focused: {
+      outlineColor: theme.colors.accent,
+      outlineOffset: CONTROL_FOCUS_RING_OFFSET,
+      outlineStyle: "solid",
+      outlineWidth: CONTROL_FOCUS_RING_WIDTH,
     },
     switchTrack: {
       justifyContent: "center",

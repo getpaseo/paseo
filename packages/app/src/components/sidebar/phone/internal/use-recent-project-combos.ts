@@ -10,6 +10,7 @@ import { useProjectIcons } from "@/projects/icons";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useHosts } from "@/runtime/host-runtime";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import { useProjectVisibilityStore } from "@/stores/project-visibility-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceStructure } from "@/stores/session-store-hooks";
 import { workspaceEqualityFns } from "@/stores/session-store-hooks/selectors";
@@ -36,7 +37,8 @@ function getMruOrder(): readonly ActiveWorkspaceSelection[] {
 export function useRecentProjectCombos(): readonly RecentProjectComboViewModel[] {
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
-  const { projects } = useWorkspaceStructure(serverIds);
+  const hiddenProjectKeys = useProjectVisibilityStore((state) => state.hiddenProjectKeys);
+  const { projects } = useWorkspaceStructure(serverIds, undefined, hiddenProjectKeys);
   const rowItems = useSidebarRowItems();
   const supportsWorkspaceMultiplicityByServerId = useHostFeatureMap(
     serverIds,

@@ -40,6 +40,7 @@ import {
   SettingsIconButton,
   SettingsIconButtons,
   SettingsRow,
+  SettingsSwitch,
 } from "@/components/settings";
 import {
   useLeaveAfterOwnAction,
@@ -50,6 +51,7 @@ import { useRetainedValue } from "@/hooks/use-retained-value";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
+import { useProjectVisibility } from "@/projects/use-project-visibility";
 import { useRemoveProject } from "@/projects/use-remove-project";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
@@ -425,6 +427,11 @@ function ProjectSettingsBody({
         testID="project-settings-offline-alert"
       />
 
+      <ProjectVisibilitySection
+        serverId={selectedHost.serverId}
+        projectId={selectedHost.projectId}
+      />
+
       {renderContent({
         readQuery,
         loadedConfig,
@@ -445,6 +452,35 @@ function ProjectSettingsBody({
         <ProjectDangerZone removing={isRemoving} disabled={isOffline} onRemove={onRemoveProject} />
       ) : null}
     </View>
+  );
+}
+
+function ProjectVisibilitySection({
+  serverId,
+  projectId,
+}: {
+  serverId: string;
+  projectId: string;
+}) {
+  const { t } = useTranslation();
+  const { hidden, isSaving, saveFailed, setHidden } = useProjectVisibility(serverId, projectId);
+  const setVisible = useCallback((visible: boolean) => setHidden(!visible), [setHidden]);
+
+  return (
+    <SettingsSection title={t("settings.project.visibility.title")}>
+      <SettingsCard>
+        <SettingsSwitch
+          label={t("settings.project.visibility.label")}
+          hint={t("settings.project.visibility.hint")}
+          hintStatus={isSaving ? "busy" : undefined}
+          error={saveFailed ? t("settings.project.visibility.saveFailed") : undefined}
+          value={hidden === null ? null : !hidden}
+          onValueChange={setVisible}
+          disabled={isSaving}
+          testID="project-visibility-setting"
+        />
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 

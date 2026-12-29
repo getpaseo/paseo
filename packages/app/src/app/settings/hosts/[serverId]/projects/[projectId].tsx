@@ -8,12 +8,14 @@ export default function SettingsHostProjectDetailRoute() {
   const params = useLocalSearchParams<{
     serverId?: string | string[];
     projectId?: string | string[];
+    returnToDraft?: string;
   }>();
   const serverId = normalizeProjectSettingsRouteId(params.serverId);
   const projectId = normalizeProjectSettingsRouteId(params.projectId);
+  const returnToDraft = params.returnToDraft === "1";
   const view = useMemo(
-    () => ({ kind: "project" as const, serverId, projectId }),
-    [projectId, serverId],
+    () => ({ kind: "project" as const, serverId, projectId, returnToDraft }),
+    [projectId, serverId, returnToDraft],
   );
 
   return (
