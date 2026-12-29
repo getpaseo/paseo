@@ -46,6 +46,10 @@
     "./internal/hosts": {
       "types": "./dist/hosts/index.d.ts",
       "default": "./dist/hosts/index.js"
+    },
+    "./internal/sync-partition-codec": {
+      "types": "./dist/sync/partition-codec.d.ts",
+      "default": "./dist/sync/partition-codec.js"
     }
   },
   "publishConfig": {
