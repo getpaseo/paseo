@@ -118,6 +118,7 @@ export function createSortableController(initial: SortableControllerConfig) {
 
   const rowLayouts = new Map<string, RowLayoutBox>();
   const rowOffsets = new Map<string, DisplacementCell>();
+  let currentDisplacements: ReadonlyMap<string, number> = new Map();
 
   const previewListeners = new Set<() => void>();
   const indicatorListeners = new Set<() => void>();
@@ -181,6 +182,7 @@ export function createSortableController(initial: SortableControllerConfig) {
   };
 
   const resetDisplacements = () => {
+    currentDisplacements = new Map();
     for (const cell of rowOffsets.values()) {
       initial.writeDisplacement(cell, 0, false);
     }
@@ -197,6 +199,7 @@ export function createSortableController(initial: SortableControllerConfig) {
       return;
     }
     const shifts = computeSiblingDisplacements(slots, fromIndex, toIndex, options);
+    currentDisplacements = shifts;
     for (const [key, cell] of rowOffsets) {
       const shift = shifts.get(key) ?? 0;
       initial.writeDisplacement(cell, shift, true);
@@ -527,6 +530,10 @@ export function createSortableController(initial: SortableControllerConfig) {
 
     registerRowOffset: (key: string, cell: DisplacementCell) => {
       rowOffsets.set(key, cell);
+      const shift = currentDisplacements.get(key);
+      if (shift !== undefined && shift !== 0) {
+        initial.writeDisplacement(cell, shift, false);
+      }
     },
 
     unregisterRowOffset: (key: string, cell: DisplacementCell) => {
