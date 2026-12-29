@@ -527,6 +527,36 @@ export function createSortableController(initial: SortableControllerConfig) {
 
     registerRowOffset: (key: string, cell: DisplacementCell) => {
       rowOffsets.set(key, cell);
+      if (feedback !== "displace") return;
+      if (activeDrag && activeDrag.targetIndex !== activeDrag.fromIndex) {
+        if (activeDrag.slotsDirty || activeDrag.slots.length === 0) {
+          activeDrag.slots = buildSlotsFromLayouts(activeDrag.dragStartKeys);
+          activeDrag.slotsDirty = false;
+        }
+        const shifts = computeSiblingDisplacements(
+          activeDrag.slots,
+          activeDrag.fromIndex,
+          activeDrag.targetIndex,
+        );
+        const shift = shifts.get(key) ?? 0;
+        if (shift !== 0) {
+          initial.writeDisplacement(cell, shift, false);
+        }
+        return;
+      }
+      const kb = keyboard.getState();
+      if (kb.activeKey !== null && kb.currentIndex !== kb.originIndex) {
+        const shifts = computeSiblingDisplacements(
+          buildSlotsFromLayouts(keys),
+          kb.originIndex,
+          kb.currentIndex,
+          { includeActive: true },
+        );
+        const shift = shifts.get(key) ?? 0;
+        if (shift !== 0) {
+          initial.writeDisplacement(cell, shift, false);
+        }
+      }
     },
 
     unregisterRowOffset: (key: string, cell: DisplacementCell) => {

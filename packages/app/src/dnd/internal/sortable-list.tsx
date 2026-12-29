@@ -40,6 +40,7 @@ import type {
   ScrollAxis,
   SortableFeedback,
   SortableItemLayout,
+  SortableListCellInfo,
   SortableListProps,
   SortableListRenderItemInfo,
 } from "../types";
@@ -212,6 +213,7 @@ interface SortableRowProps<T> {
   feedback: SortableFeedback;
   disabled: boolean;
   virtualized: boolean;
+  externalCell: boolean;
   transformEpoch: number;
   itemStyle?: StyleProp<ViewStyle>;
   session: DragSession;
@@ -241,7 +243,7 @@ function SortableTransformHost({
   controller: SortableController;
   reportLayout: boolean;
   onItemLayout?: (key: string, layout: SortableItemLayout) => void;
-  onRegisterRowNode: (itemKey: string, node: unknown) => void;
+  onRegisterRowNode?: (itemKey: string, node: unknown) => void;
   children: ReactNode;
 }): ReactElement {
   // Owned per transformEpoch so bumping the epoch on Fabric swaps out the displaced host for a
@@ -265,7 +267,7 @@ function SortableTransformHost({
 
   const attachRowRef = useCallback(
     (node: unknown) => {
-      onRegisterRowNode(itemKey, node);
+      onRegisterRowNode?.(itemKey, node);
     },
     [itemKey, onRegisterRowNode],
   );
@@ -282,7 +284,7 @@ function SortableTransformHost({
 
   return (
     <Animated.View
-      ref={attachRowRef}
+      ref={onRegisterRowNode ? attachRowRef : undefined}
       collapsable={false}
       onLayout={reportLayout ? handleLayout : undefined}
       style={[itemStyle, animatedStyle]}
@@ -291,6 +293,60 @@ function SortableTransformHost({
     </Animated.View>
   );
 }
+
+interface SortableExternalCellProps<T> {
+  item: T;
+  itemKey: string;
+  index: number;
+  controller: SortableController;
+  onItemLayout?: (key: string, layout: SortableItemLayout) => void;
+  onRegisterRowNode: (itemKey: string, node: unknown) => void;
+  renderCell: (info: SortableListCellInfo<T>) => ReactElement;
+  children: ReactElement;
+}
+
+function SortableExternalCellInner<T>({
+  item,
+  itemKey,
+  index,
+  controller,
+  onItemLayout,
+  onRegisterRowNode,
+  renderCell,
+  children,
+}: SortableExternalCellProps<T>): ReactElement {
+  const attachSlotRef = useCallback(
+    (node: unknown) => {
+      onRegisterRowNode(itemKey, node);
+    },
+    [itemKey, onRegisterRowNode],
+  );
+
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { x, y, width, height } = event.nativeEvent.layout;
+      const box = { x, y, width, height };
+      controller.reportRowLayout(itemKey, box);
+      onItemLayout?.(itemKey, box);
+    },
+    [controller, itemKey, onItemLayout],
+  );
+
+  useLayoutEffect(
+    () => () => {
+      controller.removeRowLayout(itemKey);
+    },
+    [controller, itemKey],
+  );
+
+  return (
+    <View ref={attachSlotRef} collapsable={false} onLayout={handleLayout}>
+      {renderCell({ item, index, children })}
+    </View>
+  );
+}
+
+const SortableExternalCell = memo(SortableExternalCellInner) as typeof SortableExternalCellInner;
 
 function SortableRowInner<T>({
   listId,
@@ -303,6 +359,7 @@ function SortableRowInner<T>({
   feedback,
   disabled,
   virtualized,
+  externalCell,
   transformEpoch,
   itemStyle,
   session,
@@ -316,14 +373,15 @@ function SortableRowInner<T>({
   onRegisterRowNode,
 }: SortableRowProps<T>): ReactElement {
   const sourceId = sortableSourceId(listId, itemKey);
+  const hasExternalLayout = virtualized || externalCell;
 
   useLayoutEffect(
     () => () => {
-      if (!virtualized) {
+      if (!hasExternalLayout) {
         controller.removeRowLayout(itemKey);
       }
     },
-    [controller, itemKey, virtualized],
+    [controller, hasExternalLayout, itemKey],
   );
 
   const getPointerDragging = useCallback(
@@ -396,9 +454,9 @@ function SortableRowInner<T>({
       axis={axis}
       itemStyle={itemStyle}
       controller={controller}
-      reportLayout={!virtualized}
+      reportLayout={!hasExternalLayout}
       onItemLayout={onItemLayout}
-      onRegisterRowNode={onRegisterRowNode}
+      onRegisterRowNode={externalCell ? undefined : onRegisterRowNode}
     >
       <DragHandleKeyboardContext.Provider value={keyboardBinding}>
         <DraggableHost
@@ -407,7 +465,7 @@ function SortableRowInner<T>({
           axis={dragAxis}
           handleOnly={handleOnly}
           disabled={disabled}
-          preserveActiveOnUnmount={virtualized}
+          preserveActiveOnUnmount={hasExternalLayout}
           renderPreview={renderRowPreview}
           onDragStart={handleDragStart}
           onDragEnd={onEndDrag}
@@ -436,6 +494,7 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
   retainedGestureHost = false,
   gestureHostPresented,
   virtualized = false,
+  renderCell,
   getItemPayload,
   externalDrop,
   onItemLayout,
@@ -634,6 +693,7 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
   });
 
   const useVirtualizedList = virtualized && axis === "vertical";
+  const hasExternalCell = !useVirtualizedList && Boolean(renderCell);
   const resolvedKeyExtractor = useCallback(
     (item: T, index: number) => keys[index] ?? keyExtractor(item, index),
     [keyExtractor, keys],
@@ -649,9 +709,9 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
   const renderSortableRow = useCallback(
     (item: T, index: number): ReactElement => {
       const itemKey = resolvedKeyExtractor(item, index);
-      return (
+      const row = (
         <SortableRow
-          key={useVirtualizedList ? undefined : itemKey}
+          key={useVirtualizedList || hasExternalCell ? undefined : itemKey}
           listId={listId}
           itemKey={itemKey}
           item={item}
@@ -662,6 +722,7 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
           feedback={feedback}
           disabled={disabled}
           virtualized={useVirtualizedList}
+          externalCell={hasExternalCell}
           transformEpoch={transformEpochs[itemKey] ?? 0}
           itemStyle={itemStyle}
           session={session}
@@ -675,6 +736,23 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
           onRegisterRowNode={registerRowNode}
         />
       );
+      if (renderCell && !useVirtualizedList) {
+        return (
+          <SortableExternalCell
+            key={itemKey}
+            item={item}
+            itemKey={itemKey}
+            index={index}
+            controller={controller}
+            onItemLayout={onItemLayout}
+            onRegisterRowNode={registerRowNode}
+            renderCell={renderCell}
+          >
+            {row}
+          </SortableExternalCell>
+        );
+      }
+      return row;
     },
     [
       axis,
@@ -686,10 +764,12 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
       handleEndDrag,
       handleOnly,
       handleStartDrag,
+      hasExternalCell,
       itemStyle,
       listId,
       onItemLayout,
       registerRowNode,
+      renderCell,
       renderItem,
       renderPreview,
       resolvedKeyExtractor,

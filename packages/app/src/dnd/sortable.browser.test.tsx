@@ -11,6 +11,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { FlatList, ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  useViewportWindowHold,
+  ViewportWindow,
+  ViewportWindowCell,
+} from "@/components/viewport-window";
 import { dispatchTopOverlayKeyDown, useOverlayKeyHandler } from "@/keyboard";
 import { OVERLAY_Z } from "@/lib/overlay-root";
 import {
@@ -23,6 +28,7 @@ import {
   type DropContext,
   type SortableExternalDrop,
   type SortableItemLayout,
+  type SortableListCellInfo,
   type SortableListRenderItemInfo,
 } from "./index";
 
@@ -85,6 +91,7 @@ const styles = RNStyleSheet.create({
   },
   scroller: { width: 280, height: 120 },
   nestedScroller: { width: 280, height: 160 },
+  windowedScroller: { width: 280, height: 200 },
   spacer: { height: 60 },
   customIndicator: { width: 3, height: 36, backgroundColor: "#2563eb" },
   crossPaneRow: { flexDirection: "row", gap: 40 },
@@ -1366,4 +1373,170 @@ describe("SortableList browser behavior", () => {
     });
     expect(reorderLog).toHaveLength(1);
   });
+
+  it("defers offscreen SortableRow and SortableTransformHost mounting with renderCell while preserving drag and reorder", async () => {
+    const reorderLog: string[][] = [];
+    const mountedIds = new Set<string>();
+
+    mount(<WindowedSortableScene reorderLog={reorderLog} mountedIds={mountedIds} />);
+
+    const scroller = byId("windowed-sortable-scroll");
+    const sortableEl = byId("windowed-sortable");
+
+    // Commit 1 mounts only visible + overscan items, leaving far offscreen slots as empty placeholders
+    // (no SortableRow / SortableTransformHost / DraggableHost mounted inside them).
+    expect(sortableEl.querySelector('[data-testid="wrow-w0"]')).not.toBeNull();
+    expect(sortableEl.querySelector('[data-testid="wrow-w62"]')).toBeNull();
+    expect(mountedIds.size).toBeLessThan(20);
+    // The 63rd slot view (index 62) has only the empty ViewportWindowCell placeholder div.
+    const lastSlot = sortableEl.children[62] as HTMLElement;
+    expect(lastSlot.firstElementChild?.childElementCount).toBe(0);
+
+    // Start dragging visible w2.
+    const w2Handle = sortableEl.querySelector<HTMLElement>('[data-testid="whandle-w2"]');
+    if (!w2Handle) throw new Error("Missing whandle-w2");
+    const startPt = centerOf(w2Handle);
+    act(() => {
+      firePointer(w2Handle, "pointerdown", startPt.x, startPt.y, 301);
+      firePointer(window, "pointermove", startPt.x, startPt.y + 8, 301);
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+
+    // Scroll far down so w40 enters the lower half of the viewport (undisplaced) while w2 stays held
+    // mounted and w0 unmounts.
+    await scrollElementUntil(
+      scroller,
+      37 * 40,
+      () =>
+        sortableEl.querySelector('[data-testid="wrow-w40"]') !== null &&
+        sortableEl.querySelector('[data-testid="wrow-w0"]') === null,
+    );
+    expect(sortableEl.querySelector('[data-testid="wrow-w2"]')).not.toBeNull();
+
+    // Hover over newly mounted w40, verify sibling displacement, and drop to reorder.
+    const w40El = sortableEl.querySelector<HTMLElement>('[data-testid="wrow-w40"]');
+    const w40Host = w40El?.parentElement?.parentElement;
+    if (!w40El || !w40Host) throw new Error("Missing wrow-w40");
+    const w40Pt = centerOf(w40El);
+    await hoverUntilTranslateY(w40Host, -40, { x: w40Pt.x, y: w40Pt.y + 4 }, 301);
+    act(() => {
+      firePointer(window, "pointerup", w40Pt.x, w40Pt.y + 4, 301);
+    });
+
+    expect(reorderLog).toHaveLength(1);
+    expect(reorderLog[0]?.indexOf("w2")).toBe(40);
+    expect(reorderLog[0]).toHaveLength(63);
+  });
 });
+
+function createWindowedItems(): RowItem[] {
+  return Array.from({ length: 63 }, (_, i) => ({ id: `w${i}`, label: `Project ${i}`, size: 40 }));
+}
+
+function WindowedLiftedHold() {
+  useViewportWindowHold(true);
+  return null;
+}
+
+function WindowedRowContent({
+  item,
+  isDragging,
+  mountedIds,
+}: {
+  item: RowItem;
+  isDragging: boolean;
+  mountedIds: Set<string>;
+}) {
+  mountedIds.add(item.id);
+  return (
+    <>
+      {isDragging ? <WindowedLiftedHold /> : null}
+      <View testID={`wrow-${item.id}`} style={styles.virtualizedRow}>
+        <DragHandle
+          accessibilityLabel={`Reorder ${item.label}`}
+          testID={`whandle-${item.id}`}
+          style={styles.handle}
+        >
+          <Text>≡</Text>
+        </DragHandle>
+        <Text>{item.label}</Text>
+      </View>
+    </>
+  );
+}
+
+function WindowedSortableBody({
+  reorderLog,
+  mountedIds,
+}: {
+  reorderLog: string[][];
+  mountedIds: Set<string>;
+}) {
+  const scrollRef = useRef<ScrollView>(null);
+  const { scrollProps, ScrollScope } = useDragScrollContainer({
+    scrollRef: scrollRef as unknown as React.RefObject<import("./index").ScrollableRef | null>,
+    axis: "vertical",
+    edgePx: 24,
+    maxSpeedPx: 20,
+  });
+  const [items, setItems] = useState<RowItem[]>(createWindowedItems);
+  const renderItem = useCallback(
+    ({ item, isDragging }: SortableListRenderItemInfo<RowItem>) => (
+      <WindowedRowContent item={item} isDragging={isDragging} mountedIds={mountedIds} />
+    ),
+    [mountedIds],
+  );
+  const renderCell = useCallback(
+    ({ item, children }: SortableListCellInfo<RowItem>) => (
+      <ViewportWindowCell estimatedHeight={item.size}>{children}</ViewportWindowCell>
+    ),
+    [],
+  );
+  const handleReorder = useCallback(
+    (next: RowItem[]) => {
+      setItems(next);
+      reorderLog.push(next.map(keyOf));
+    },
+    [reorderLog],
+  );
+  return (
+    <ViewportWindow scrollRef={scrollRef} scrollProps={scrollProps}>
+      {({ scrollProps: windowScrollProps, onContentLayout }) => (
+        <ScrollView
+          ref={scrollRef}
+          style={styles.windowedScroller}
+          testID="windowed-sortable-scroll"
+          {...windowScrollProps}
+        >
+          <ScrollScope>
+            <View onLayout={onContentLayout}>
+              <SortableList
+                data={items}
+                keyExtractor={keyOf}
+                renderItem={renderItem}
+                renderCell={renderCell}
+                onReorder={handleReorder}
+                handleOnly
+                testID="windowed-sortable"
+              />
+            </View>
+          </ScrollScope>
+        </ScrollView>
+      )}
+    </ViewportWindow>
+  );
+}
+
+function WindowedSortableScene({
+  reorderLog,
+  mountedIds,
+}: {
+  reorderLog: string[][];
+  mountedIds: Set<string>;
+}) {
+  return (
+    <DragProvider>
+      <WindowedSortableBody reorderLog={reorderLog} mountedIds={mountedIds} />
+    </DragProvider>
+  );
+}

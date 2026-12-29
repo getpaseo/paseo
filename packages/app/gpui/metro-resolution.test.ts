@@ -382,6 +382,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/photo-capture/index.native.ts"),
     web: path.join(APP_DIR, "src/photo-capture/index.web.ts"),
   },
+  {
+    label: "viewport window",
+    origin: path.join(APP_DIR, "src/components/sidebar/sidebar-list-scroll.tsx"),
+    specifier: "../viewport-window",
+    gpui: path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/viewport-window/index.tsx"),
+    web: path.join(APP_DIR, "src/components/viewport-window/index.web.tsx"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
@@ -435,6 +443,10 @@ describe("GPUI Metro platform rule", () => {
       [
         "@/screens/workspace/workspace-tabs-scroll",
         path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
+      ],
+      [
+        "@/components/viewport-window",
+        path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
       ],
     ] as const) {
       const ctx = createResolutionContext(
@@ -661,6 +673,25 @@ describe("GPUI Metro platform rule", () => {
 
     const { visited } = walkGpuiImportGraph(entry);
     expect([...visited].filter((file) => file.endsWith("native-end-pin.tsx"))).toEqual([]);
+  });
+
+  test("the GPUI viewport window shares the core without pulling in react-dom or the web host", () => {
+    const { visited, bareImports } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
+    );
+
+    expect(visited).toContain(
+      path.join(APP_DIR, "src/components/viewport-window/internal/viewport-window-core.ts"),
+    );
+    expect(visited).toContain(
+      path.join(APP_DIR, "src/components/viewport-window/internal/viewport-window-react.tsx"),
+    );
+    expect(
+      [...visited].filter((file) => /index\.web\.tsx$|viewport-window-model\.ts$/.test(file)),
+    ).toEqual([]);
+    expect(
+      bareImports.map((entry) => entry.specifier).filter((name) => name === "react-dom"),
+    ).toEqual([]);
   });
 
   test("the GPUI switch cover surface resolves to the Reanimated implementation without self-cycling or pulling native", () => {
