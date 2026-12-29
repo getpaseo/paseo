@@ -35,6 +35,7 @@ interface WorkspaceAutoNameOptions {
   emitWorkspaceUpdateForWorkspaceId: (workspaceId: string) => Promise<void>;
   logger: pino.Logger;
   generateWorkspaceName?: WorkspaceNameGenerator;
+  attemptBranchAutoName?: typeof attemptFirstAgentBranchAutoName;
 }
 
 interface ScheduleContext {
@@ -53,6 +54,7 @@ export class WorkspaceAutoName {
   private readonly emitWorkspaceUpdateForWorkspaceId: (workspaceId: string) => Promise<void>;
   private readonly logger: pino.Logger;
   private readonly generateWorkspaceName: WorkspaceNameGenerator;
+  private readonly attemptBranchAutoName: typeof attemptFirstAgentBranchAutoName;
 
   constructor(options: WorkspaceAutoNameOptions) {
     this.agentManager = options.agentManager;
@@ -67,6 +69,7 @@ export class WorkspaceAutoName {
     this.logger = options.logger;
     this.generateWorkspaceName =
       options.generateWorkspaceName ?? generateBranchNameFromFirstAgentContext;
+    this.attemptBranchAutoName = options.attemptBranchAutoName ?? attemptFirstAgentBranchAutoName;
   }
 
   scheduleForWorktree(
@@ -113,8 +116,9 @@ export class WorkspaceAutoName {
     currentSelection: CurrentSelection;
   }): Promise<void> {
     const worktreeRoot = input.workspace.worktreeRoot ?? input.workspace.cwd;
-    let generated: GeneratedWorkspaceName | null = null;
-    const result: AttemptFirstAgentBranchAutoNameResult = await attemptFirstAgentBranchAutoName({
+    // A skipped callback still needs a title. A null result already used the generation attempt.
+    let generated: GeneratedWorkspaceName | null | undefined;
+    const result: AttemptFirstAgentBranchAutoNameResult = await this.attemptBranchAutoName({
       cwd: worktreeRoot,
       firstAgentContext: input.firstAgentContext,
       generateBranchNameFromContext: ({ firstAgentContext }) => {
@@ -129,7 +133,7 @@ export class WorkspaceAutoName {
       },
     });
 
-    if (!generated) {
+    if (generated === undefined) {
       generated = await this.generateFromContext({
         cwd: input.workspace.cwd,
         firstAgentContext: input.firstAgentContext,
