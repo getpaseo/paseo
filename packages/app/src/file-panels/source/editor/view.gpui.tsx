@@ -29,6 +29,8 @@ function CodeEditorSurface({
   onEditorCursor,
   onEditorFocusChange,
   onEditorSearchResult,
+  onEditorVimMode,
+  onEditorSave,
   ...props
 }: GpuiCodeEditorSurfaceProps) {
   const view = useRef<ElementRef<typeof CodeEditorView>>(null);
@@ -81,6 +83,14 @@ function CodeEditorSurface({
     ({ nativeEvent }) => onEditorSearchResult(nativeEvent),
     [onEditorSearchResult],
   );
+  const handleVimMode = useCallback<NonNullable<NativeProps["onEditorVimMode"]>>(
+    ({ nativeEvent }) => onEditorVimMode(nativeEvent),
+    [onEditorVimMode],
+  );
+  const handleSave = useCallback<NonNullable<NativeProps["onEditorSave"]>>(
+    () => onEditorSave(),
+    [onEditorSave],
+  );
 
   return (
     <CodeEditorView
@@ -91,6 +101,8 @@ function CodeEditorSurface({
       onEditorCursor={handleCursor}
       onEditorFocusChange={handleFocusChange}
       onEditorSearchResult={handleSearchResult}
+      onEditorVimMode={handleVimMode}
+      onEditorSave={handleSave}
     />
   );
 }

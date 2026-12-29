@@ -50,6 +50,8 @@ export interface GpuiCodeEditorSurfaceProps {
   onEditorCursor(event: { line: number; column: number }): void;
   onEditorFocusChange(event: { focused: boolean }): void;
   onEditorSearchResult(event: GpuiSearchResult): void;
+  onEditorVimMode(event: { mode: string }): void;
+  onEditorSave(): void;
 }
 
 export interface GpuiFileEditorBindings {
@@ -135,8 +137,10 @@ export function createGpuiFileEditorView(bindings: GpuiFileEditorBindings) {
     filename,
     location,
     navigationRevision,
+    vimEnabled,
     theme,
     onCursorChange,
+    onVimModeChange,
     onReady,
   }: FileEditorViewProps) {
     const [find] = useState(() => new GpuiFileFindModel());
@@ -159,6 +163,15 @@ export function createGpuiFileEditorView(bindings: GpuiFileEditorBindings) {
     onReadyRef.current = onReady;
     const onCursorChangeRef = useRef(onCursorChange);
     onCursorChangeRef.current = onCursorChange;
+    const onVimModeChangeRef = useRef(onVimModeChange);
+    onVimModeChangeRef.current = onVimModeChange;
+
+    // Clear the toolbar pill immediately when Vim is disabled, matching web.
+    useEffect(() => {
+      if (!vimEnabled) {
+        onVimModeChangeRef.current(null);
+      }
+    }, [vimEnabled]);
 
     // Clear focus synchronously on hide so we stop claiming "editable" before the
     // native surface's async blur event arrives across the bridge.
@@ -245,6 +258,14 @@ export function createGpuiFileEditorView(bindings: GpuiFileEditorBindings) {
       [find],
     );
 
+    const handleVimMode = useCallback((event: { mode: string }) => {
+      onVimModeChangeRef.current(event.mode || null);
+    }, []);
+
+    const handleSave = useCallback(() => {
+      void model.save();
+    }, [model]);
+
     const appearance = useMemo(() => JSON.stringify(theme), [theme]);
     const language = detectLanguageForFile(filename) ?? "";
     const softWrap = shouldSoftWrapFile(filename);
@@ -261,7 +282,7 @@ export function createGpuiFileEditorView(bindings: GpuiFileEditorBindings) {
           lineSeparator={snapshot.lineSeparator}
           language={language}
           softWrap={softWrap}
-          vimEnabled={false}
+          vimEnabled={vimEnabled}
           appearance={appearance}
           appShortcuts={appShortcuts}
           onEditorReady={handleReady}
@@ -269,6 +290,8 @@ export function createGpuiFileEditorView(bindings: GpuiFileEditorBindings) {
           onEditorCursor={handleCursor}
           onEditorFocusChange={handleFocusChange}
           onEditorSearchResult={handleSearchResult}
+          onEditorVimMode={handleVimMode}
+          onEditorSave={handleSave}
         />
         <FileFind model={find} />
       </View>
