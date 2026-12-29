@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { fakeTwoWayAudio } from "@/test-utils/fake-native-audio";
 import type { AudioEngineCallbacks } from "./audio-engine-types";
+import { createMicrophoneOwners } from "./microphone-owners";
 import { createNativeAudioEngine, type NativeAudioEngineDeps } from "./native-audio-engine";
 
 const recordingCallbacks: AudioEngineCallbacks = {
@@ -297,14 +298,16 @@ test("startCapture serializes behind an in-flight stopCapture without clobbering
   await engine.destroy();
 });
 
-test("playEncodedAudio treats stopping state as capture-active until drain finishes", async () => {
+test("the microphone stays held while a sound plays until the stopping capture has drained", async () => {
   const fake = fakeTwoWayAudio({ holdStop: true });
-  const observedCaptureActive: boolean[] = [];
+  const owners = createMicrophoneOwners();
+  const observedHeld: boolean[] = [];
   const engine = createNativeAudioEngine(
     {
       native: fake.native,
-      playEncodedAudio: async (_bytes, _mime, _signal, context) => {
-        observedCaptureActive.push(context.isCaptureActive());
+      microphoneOwners: owners,
+      playEncodedAudio: async () => {
+        observedHeld.push(owners.isHeld());
         return 0;
       },
     },
@@ -323,13 +326,13 @@ test("playEncodedAudio treats stopping state as capture-active until drain finis
     type: "audio/wav",
   };
   await engine.play(wavSource);
-  expect(observedCaptureActive).toEqual([true]);
+  expect(observedHeld).toEqual([true]);
 
   fake.finishStop();
   await stopping;
 
   await engine.play(wavSource);
-  expect(observedCaptureActive).toEqual([true, false]);
+  expect(observedHeld).toEqual([true, false]);
   await engine.destroy();
 });
 

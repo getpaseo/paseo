@@ -18,6 +18,8 @@ export interface MicrophoneOwners {
    * `stop` runs when app capture takes the microphone; the claim is released after it settles.
    */
   claimForPlugin(stop: () => Promise<void>): MicrophoneClaim | null;
+  /** Whether the app or a plugin records, or is about to. */
+  isHeld(): boolean;
 }
 
 export function createMicrophoneOwners(): MicrophoneOwners {
@@ -58,6 +60,8 @@ export function createMicrophoneOwners(): MicrophoneOwners {
         },
       };
     },
+
+    isHeld: () => appClaims > 0 || plugin !== null,
   };
 }
 
