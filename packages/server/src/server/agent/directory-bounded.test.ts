@@ -404,21 +404,9 @@ async function createOracleFixture(options?: { totalAgents?: number }): Promise<
   const storage = new AgentStorage(path.join(home, "agents"), logger, { database: observedDb });
   await Promise.all([workspaces.initialize(), storage.initialize()]);
 
-  // Trap any accidental call to legacy unbounded read methods.
-  const forbidUnbounded = (name: string) => () => {
-    throw new Error(`Forbidden unbounded method called in production path: ${name}`);
-  };
-  storage.listAll = forbidUnbounded("AgentStorage.listAll");
-  storage.listOrdered = forbidUnbounded("AgentStorage.listOrdered");
-  const origListActive = storage.listActive.bind(storage);
-  storage.listActive = (opts?: { includeArchived?: boolean }) => {
-    if (opts?.includeArchived) {
-      throw new Error(
-        "Forbidden unbounded call: AgentStorage.listActive({ includeArchived: true })",
-      );
-    }
-    return origListActive();
-  };
+  // Legacy unbounded listing methods must not exist on AgentStorage.
+  expect("listAll" in storage).toBe(false);
+  expect("listOrdered" in storage).toBe(false);
 
   const validProjects = new Map<string, { projectId: string; name: string }>([
     ["proj-alpha", { projectId: "proj-alpha", name: "Alpha Core" }],

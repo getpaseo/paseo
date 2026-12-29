@@ -19,6 +19,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
+import { workspaceReadsFromListAll } from "../../test-utils/workspace-reads.js";
 import { BrowserToolsBroker, type BrowserHostClient } from "../../browser-tools/broker.js";
 import {
   createPersistedWorkspaceRecord,
@@ -515,35 +516,15 @@ function createConformanceDeps(options?: {
     | "resolveCreateConfig"
   > as unknown as ProviderSnapshotManager;
 
+  const workspaceReads = {
+    ...workspaceReadsFromListAll,
+    listAll: async () => [...workspaces.values()],
+  };
   const workspaceRegistry = {
     get: async (id) => workspaces.get(id) ?? null,
     listActive: async () => [...workspaces.values()],
-    listMetadataByIds: async (ids) => {
-      const out = new Map();
-      for (const id of ids) {
-        const ws = workspaces.get(id);
-        if (ws) {
-          out.set(id, {
-            workspaceId: ws.workspaceId,
-            projectId: ws.projectId,
-            background: ws.background,
-            archivedAt: ws.archivedAt,
-          });
-        }
-      }
-      return out;
-    },
-    listWorkspaceIdsByFilter: async (filter) =>
-      [...workspaces.values()]
-        .filter((ws) => {
-          if (filter.projectIds !== undefined) {
-            if (ws.projectId === null || !filter.projectIds.includes(ws.projectId)) return false;
-          }
-          if (filter.projectlessOnly && ws.projectId !== null) return false;
-          if (filter.backgroundOnly && !ws.background) return false;
-          return true;
-        })
-        .map((ws) => ws.workspaceId),
+    listMetadataByIds: (ids) => workspaceReads.listMetadataByIds(ids),
+    listWorkspaceIdsByFilter: (filter) => workspaceReads.listWorkspaceIdsByFilter(filter),
     upsert: async (record) => {
       workspaces.set(record.workspaceId, record);
     },
