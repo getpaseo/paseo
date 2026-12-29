@@ -906,19 +906,58 @@ pub(crate) fn lf_offset_to_raw(raw: &str, lf_offset: usize) -> usize {
     if !raw.contains('\r') {
         return lf_offset.min(raw.len());
     }
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    let mut lf = 0;
-    while i < bytes.len() && lf < lf_offset {
-        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
-            i += 2;
-            lf += 1;
-        } else {
-            i += 1;
-            lf += 1;
+    lf_offset_to_raw_chunks([raw.as_bytes()], lf_offset)
+}
+
+/// Maps an LF-normalized byte offset to a raw byte offset across arbitrary byte
+/// chunks (shared by both `&str` and borrowed `Rope::chunks()`), handling
+/// `\r\n` pairs that straddle a chunk boundary.
+fn lf_offset_to_raw_chunks<'a>(
+    chunks: impl IntoIterator<Item = &'a [u8]>,
+    lf_offset: usize,
+) -> usize {
+    let mut raw_idx = 0usize;
+    let mut lf_idx = 0usize;
+    let mut prev_was_cr = false;
+    for bytes in chunks {
+        let mut i = 0;
+        if prev_was_cr {
+            prev_was_cr = false;
+            if bytes.first() == Some(&b'\n') {
+                raw_idx += 1;
+                i = 1;
+                if lf_idx >= lf_offset {
+                    return raw_idx;
+                }
+            }
+        }
+        while i < bytes.len() && lf_idx < lf_offset {
+            if bytes[i] == b'\r' {
+                lf_idx += 1;
+                if i + 1 < bytes.len() {
+                    if bytes[i + 1] == b'\n' {
+                        raw_idx += 2;
+                        i += 2;
+                    } else {
+                        raw_idx += 1;
+                        i += 1;
+                    }
+                } else {
+                    raw_idx += 1;
+                    i += 1;
+                    prev_was_cr = true;
+                }
+            } else {
+                raw_idx += 1;
+                lf_idx += 1;
+                i += 1;
+            }
+        }
+        if lf_idx >= lf_offset && !prev_was_cr {
+            return raw_idx;
         }
     }
-    i
+    raw_idx
 }
 
 pub(crate) fn lf_range_to_raw(raw: &str, range: Range<usize>) -> Range<usize> {
@@ -1098,7 +1137,7 @@ impl Element for VimBlockCursor {
 
         let rope = state.text();
         let raw_offset = match self.spec.visual_head_lf {
-            Some(lf_head) => rope_lf_offset_to_raw(rope, lf_head),
+            Some(lf_head) => lf_offset_to_raw_chunks(rope.chunks().map(str::as_bytes), lf_head),
             None => state.cursor(),
         };
         let offset = rope.floor_char_boundary(raw_offset.min(rope.len()));
@@ -1240,54 +1279,6 @@ impl Element for VimBlockCursor {
     }
 }
 
-/// Maps an LF-normalized byte offset to a raw byte offset directly over a
-/// borrowed `Rope` without allocating a full-document `String`.
-fn rope_lf_offset_to_raw(rope: &gpui_base::input::Rope, lf_offset: usize) -> usize {
-    let mut raw_idx = 0usize;
-    let mut lf_idx = 0usize;
-    let mut prev_was_cr = false;
-    for chunk in rope.chunks() {
-        let bytes = chunk.as_bytes();
-        let mut i = 0;
-        if prev_was_cr {
-            prev_was_cr = false;
-            if bytes.first() == Some(&b'\n') {
-                raw_idx += 1;
-                i = 1;
-                if lf_idx >= lf_offset {
-                    return raw_idx;
-                }
-            }
-        }
-        while i < bytes.len() && lf_idx < lf_offset {
-            if bytes[i] == b'\r' {
-                lf_idx += 1;
-                if i + 1 < bytes.len() {
-                    if bytes[i + 1] == b'\n' {
-                        raw_idx += 2;
-                        i += 2;
-                    } else {
-                        raw_idx += 1;
-                        i += 1;
-                    }
-                } else {
-                    raw_idx += 1;
-                    i += 1;
-                    prev_was_cr = true;
-                }
-            } else {
-                raw_idx += 1;
-                lf_idx += 1;
-                i += 1;
-            }
-        }
-        if lf_idx >= lf_offset && !prev_was_cr {
-            return raw_idx;
-        }
-    }
-    raw_idx
-}
-
 #[cfg(test)]
 mod unit_tests {
     use super::*;
@@ -1307,9 +1298,18 @@ mod unit_tests {
         let rope = gpui_base::input::Rope::from(raw);
         for lf_off in 0..=lf.len() {
             assert_eq!(
-                rope_lf_offset_to_raw(&rope, lf_off),
+                lf_offset_to_raw_chunks(rope.chunks().map(str::as_bytes), lf_off),
                 lf_offset_to_raw(raw, lf_off),
-                "rope_lf_offset_to_raw mismatch at lf_off={lf_off}"
+                "rope chunk conversion mismatch at lf_off={lf_off}"
+            );
+        }
+        // Explicitly split CRLF across chunk boundaries (`"first\r"` + `"\nsecond\r"` + `"\nthird"`).
+        let split_chunks = [b"first\r".as_slice(), b"\nsecond\r".as_slice(), b"\nthird".as_slice()];
+        for lf_off in 0..=lf.len() {
+            assert_eq!(
+                lf_offset_to_raw_chunks(split_chunks, lf_off),
+                lf_offset_to_raw(raw, lf_off),
+                "split-CRLF chunk conversion mismatch at lf_off={lf_off}"
             );
         }
     }
