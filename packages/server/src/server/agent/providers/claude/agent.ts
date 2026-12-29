@@ -3126,11 +3126,12 @@ class ClaudeAgentSession implements AgentSession {
       await Promise.race([this.prepareQueryForPrompt(turnId), cancellation]);
     } catch (error) {
       if (this.activeForegroundTurnId === turnId) {
-        this.finishForegroundTurn(
-          this.buildTurnFailedEvent(
-            error instanceof Error ? error.message : "Claude stream failed",
-          ),
+        const failure = this.buildTurnFailedEvent(
+          error instanceof Error ? error.message : "Claude stream failed",
         );
+        this.finishForegroundTurn(failure);
+        // Subscribers saw the attempted turn, but no prompt reached Claude.
+        throw new Error(failure.error, { cause: error });
       }
       return { turnId };
     }
