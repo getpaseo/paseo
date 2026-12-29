@@ -3,6 +3,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
+  dropNextForkRequest,
   expectChatHistoryAttachment,
   forkMostRecentAssistantTurnToNewTab,
   observeForkAttachment,
@@ -66,6 +67,10 @@ import {
   withCommandTimelinePlugin,
   withPopoverTimelinePlugin,
   withRepeatedOutputTimeline,
+  forkCompletedPluginReply,
+  expectPluginReplyForkHidden,
+  expectPluginReplyForkAvailable,
+  attemptDroppedPluginReplyForkAndWaitForRecovery,
   withTimelinePlugin,
 } from "../support/helpers/plugin-timeline";
 import { verifyPluginToolTranslations } from "../support/helpers/plugin-translations";
@@ -1540,6 +1545,41 @@ test("Overview preserves both consecutive tool plugin cards", async ({ page }, i
     await expectBothConsecutiveTools(page);
     await page.reload({ waitUntil: "domcontentloaded" });
     await expectBothConsecutiveTools(page);
+  });
+});
+
+for (const target of ["tab", "workspace"] as const) {
+  test(`forks a transformed reply into a new ${target}`, async ({ page }, info) => {
+    const width = target === "tab" ? 1100 : 390;
+    await page.setViewportSize({ width, height: 900 });
+    const attachment = observeForkAttachment(page);
+    await withTimelinePlugin(page, info, "assistant", async (agent) => {
+      await requestPluginTimeline(agent);
+      await interactWithStreamingCard(page);
+      await expectPluginReplyForkHidden(page);
+      await agent.client.waitForFinish(agent.agentId, 30_000);
+      await expectWholeCompletedCard(page);
+      await forkCompletedPluginReply(page, info, target);
+      expect(await attachment.waitForText()).toContain(ASSISTANT_TEXT);
+      await openAgentRoute(page, agent);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expectWholeCompletedCard(page);
+      await expectPluginReplyForkAvailable(page);
+    });
+  });
+}
+
+test("a transformed reply can fork again after a request times out", async ({ page }, info) => {
+  const dropped = await dropNextForkRequest(page);
+  const attachment = observeForkAttachment(page);
+  await withTimelinePlugin(page, info, "assistant", async (agent) => {
+    await requestPluginTimeline(agent);
+    await agent.client.waitForFinish(agent.agentId, 30_000);
+    await expectWholeCompletedCard(page);
+    await attemptDroppedPluginReplyForkAndWaitForRecovery(page, dropped);
+    await expectWholeCompletedCard(page);
+    await forkCompletedPluginReply(page, info, "tab");
+    expect(await attachment.waitForText()).toContain(ASSISTANT_TEXT);
   });
 });
 
