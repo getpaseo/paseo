@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { MermaidColorsContext } from "./colors-context";
+import { runtimeStyleOf } from "./options";
 import type { DiagramColorScheme, MermaidRenderRequest } from "./render-model";
 import { parseMermaidRuntimeMessage, type MermaidRuntimeRenderMessage } from "./runtime/messages";
 import { MermaidRuntimeRequestDriver } from "./runtime/request-driver";
@@ -42,6 +44,8 @@ export function MermaidIframeRuntime({
   onRendered,
   onRenderFailed,
 }: MermaidIframeRuntimeProps) {
+  const options = useContext(MermaidColorsContext);
+  const style = useMemo(() => runtimeStyleOf(options), [options]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const driverRef = useRef<MermaidRuntimeRequestDriver | null>(null);
   driverRef.current ??= new MermaidRuntimeRequestDriver();
@@ -71,19 +75,23 @@ export function MermaidIframeRuntime({
     if (runtimeLoadFailed && revision !== undefined) onRenderFailed(revision);
   }, [onRenderFailed, revision, runtimeLoadFailed]);
 
-  const sendRequest = useCallback((current: MermaidRenderRequest | null) => {
-    const target = iframeRef.current?.contentWindow;
-    if (!current || !target) return;
-    const message: MermaidRuntimeRenderMessage = {
-      type: "render",
-      revision: current.revision,
-      source: current.source,
-      colorScheme: current.colorScheme,
-      interactive: false,
-      thinGanttLabels: true,
-    };
-    target.postMessage(message, "*");
-  }, []);
+  const sendRequest = useCallback(
+    (current: MermaidRenderRequest | null) => {
+      const target = iframeRef.current?.contentWindow;
+      if (!current || !target) return;
+      const message: MermaidRuntimeRenderMessage = {
+        type: "render",
+        revision: current.revision,
+        source: current.source,
+        colorScheme: current.colorScheme,
+        interactive: false,
+        thinGanttLabels: true,
+        style,
+      };
+      target.postMessage(message, "*");
+    },
+    [style],
+  );
 
   useEffect(() => {
     sendRequest(driverRef.current?.update(request) ?? null);
