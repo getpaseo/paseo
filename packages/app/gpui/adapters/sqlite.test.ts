@@ -1,4 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { afterEach, describe, expect, test } from "vitest";
+import { createDeferred } from "../../src/test-utils/deferred";
 import { createSqlite } from "./sqlite-ops";
 
 interface Row {
@@ -6,43 +8,43 @@ interface Row {
   value: string;
 }
 
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (reason?: unknown) => void;
-}
-
-function createDeferred<T = void>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 interface FakeEvent {
   sql: string;
   params: string;
 }
 
+const DB_NAME = "paseo-replica-row-store.db";
+const INSERT_SQL = "INSERT INTO rows (key, value) VALUES (?, ?)";
+const SELECT_ALL_SQL = "SELECT key, value FROM rows ORDER BY key";
+const SELECT_KEY_SQL = "SELECT key, value FROM rows WHERE key = ? ORDER BY key";
+
+const openDatabases: DatabaseSync[] = [];
+
+afterEach(() => {
+  while (openDatabases.length > 0) {
+    const database = openDatabases.pop();
+    if (database?.isOpen) {
+      database.close();
+    }
+  }
+});
+
 function createFakeDesktop(options?: {
   initialRows?: Row[];
   onCall?: (sql: string, params: string) => string | undefined;
 }) {
-  const committed = new Map<string, string>(
-    (options?.initialRows ?? []).map((row) => [row.key, row.value]),
-  );
-  let staged: Map<string, string> | null = null;
-  const events: FakeEvent[] = [];
+  const database = new DatabaseSync(":memory:");
+  openDatabases.push(database);
+  database.exec("CREATE TABLE rows (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  for (const row of options?.initialRows ?? []) {
+    database.prepare(INSERT_SQL).run(row.key, row.value);
+  }
 
-  const snapshot = (source: Map<string, string>): Row[] =>
-    Array.from(source, ([key, value]) => ({ key, value }));
+  const events: FakeEvent[] = [];
 
   return {
     events,
-    getCommittedRows: () => snapshot(committed),
+    isTransactionActive: () => database.isTransaction,
     sqlite(sql: string, params: string): string {
       events.push({ sql, params });
       const override = options?.onCall?.(sql, params);
@@ -51,56 +53,20 @@ function createFakeDesktop(options?: {
       }
 
       if (params === "batch") {
-        if (sql === "BEGIN IMMEDIATE") {
-          if (staged) {
-            throw new Error("cannot start a transaction within a transaction");
-          }
-          staged = new Map(committed);
-          return "[]";
-        }
-        if (sql === "COMMIT") {
-          if (!staged) {
-            throw new Error("cannot commit - no transaction is active");
-          }
-          committed.clear();
-          for (const [key, value] of staged) {
-            committed.set(key, value);
-          }
-          staged = null;
-          return "[]";
-        }
-        if (sql === "ROLLBACK") {
-          if (!staged) {
-            throw new Error("cannot rollback - no transaction is active");
-          }
-          staged = null;
-          return "[]";
-        }
-        throw new Error(`Unexpected batch SQL: ${sql}`);
-      }
-
-      const values = JSON.parse(params) as string[];
-      if (sql.startsWith("INSERT")) {
-        const [key, value] = values;
-        const target = staged ?? committed;
-        target.set(key, value);
+        database.exec(sql);
         return "[]";
       }
-      if (sql.startsWith("SELECT")) {
-        const source = staged ?? committed;
-        const rows =
-          values.length > 0
-            ? snapshot(source).filter((row) => row.key === values[0])
-            : snapshot(source);
-        return JSON.stringify(rows);
-      }
 
-      throw new Error(`Unexpected SQL: ${sql}`);
+      const values = JSON.parse(params) as SQLInputValue[];
+      const statement = database.prepare(sql);
+      if (statement.columns().length > 0) {
+        return JSON.stringify(statement.all(...values));
+      }
+      statement.run(...values);
+      return "[]";
     },
   };
 }
-
-const DB_NAME = "paseo-replica-row-store.db";
 
 describe("GPUI sqlite adapter", () => {
   test("rejects unknown database names", async () => {
@@ -117,11 +83,11 @@ describe("GPUI sqlite adapter", () => {
     });
     const db = await createSqlite(desktop).openDatabaseAsync(DB_NAME);
 
-    expect(db.getAllSync("SELECT")).toEqual([
+    expect(db.getAllSync(SELECT_ALL_SQL)).toEqual([
       { key: "a", value: "1" },
       { key: "b", value: "2" },
     ]);
-    expect(db.getAllSync("SELECT", ["b"])).toEqual([{ key: "b", value: "2" }]);
+    expect(db.getAllSync(SELECT_KEY_SQL, ["b"])).toEqual([{ key: "b", value: "2" }]);
 
     const failingDb = await createSqlite(
       createFakeDesktop({
@@ -130,14 +96,14 @@ describe("GPUI sqlite adapter", () => {
         },
       }),
     ).openDatabaseAsync(DB_NAME);
-    expect(() => failingDb.getAllSync("SELECT")).toThrow("native sqlite failure");
+    expect(() => failingDb.getAllSync(SELECT_ALL_SQL)).toThrow("native sqlite failure");
 
     const corruptJsonDb = await createSqlite(
       createFakeDesktop({
         onCall: () => "not-valid-json",
       }),
     ).openDatabaseAsync(DB_NAME);
-    expect(() => corruptJsonDb.getAllSync("SELECT")).toThrow(SyntaxError);
+    expect(() => corruptJsonDb.getAllSync(SELECT_ALL_SQL)).toThrow(SyntaxError);
   });
 
   test("executes concurrent getAllAsync reads immediately when no write or transaction is active", async () => {
@@ -146,12 +112,12 @@ describe("GPUI sqlite adapter", () => {
     });
     const db = await createSqlite(desktop).openDatabaseAsync(DB_NAME);
 
-    const first = db.getAllAsync("SELECT", ["k"]);
-    const second = db.getAllAsync("SELECT");
+    const first = db.getAllAsync(SELECT_KEY_SQL, ["k"]);
+    const second = db.getAllAsync(SELECT_ALL_SQL);
 
     expect(desktop.events).toEqual([
-      { sql: "SELECT", params: JSON.stringify(["k"]) },
-      { sql: "SELECT", params: "[]" },
+      { sql: SELECT_KEY_SQL, params: JSON.stringify(["k"]) },
+      { sql: SELECT_ALL_SQL, params: "[]" },
     ]);
 
     await expect(first).resolves.toEqual([{ key: "k", value: "v" }]);
@@ -165,26 +131,27 @@ describe("GPUI sqlite adapter", () => {
     const releaseTx = createDeferred();
 
     const txPromise = db.withExclusiveTransactionAsync(async (tx) => {
-      await tx.runAsync("INSERT", ["k1", "v1"]);
+      await tx.runAsync(INSERT_SQL, ["k1", "v1"]);
       enteredTx.resolve();
       await releaseTx.promise;
     });
 
     await enteredTx.promise;
-    expect(desktop.getCommittedRows()).toEqual([]);
+    expect(desktop.isTransactionActive()).toBe(true);
 
-    const readPromise = db.getAllAsync("SELECT");
-    expect(desktop.events.some((event) => event.sql === "SELECT")).toBe(false);
+    const readPromise = db.getAllAsync(SELECT_ALL_SQL);
+    expect(desktop.events.some((event) => event.sql === SELECT_ALL_SQL)).toBe(false);
 
     releaseTx.resolve();
     const [, rows] = await Promise.all([txPromise, readPromise]);
 
+    expect(desktop.isTransactionActive()).toBe(false);
     expect(rows).toEqual([{ key: "k1", value: "v1" }]);
     expect(desktop.events.map((event) => event.sql)).toEqual([
       "BEGIN IMMEDIATE",
-      "INSERT",
+      INSERT_SQL,
       "COMMIT",
-      "SELECT",
+      SELECT_ALL_SQL,
     ]);
   });
 
@@ -195,24 +162,27 @@ describe("GPUI sqlite adapter", () => {
     const releaseTx = createDeferred();
 
     const txPromise = db.withExclusiveTransactionAsync(async (tx) => {
-      await tx.runAsync("INSERT", ["k1", "v1"]);
+      await tx.runAsync(INSERT_SQL, ["k1", "v1"]);
       enteredTx.resolve();
       await releaseTx.promise;
       throw new Error("abort tx");
     });
 
     await enteredTx.promise;
-    const readPromise = db.getAllAsync("SELECT");
-    expect(desktop.events.some((event) => event.sql === "SELECT")).toBe(false);
+    expect(desktop.isTransactionActive()).toBe(true);
+
+    const readPromise = db.getAllAsync(SELECT_ALL_SQL);
+    expect(desktop.events.some((event) => event.sql === SELECT_ALL_SQL)).toBe(false);
 
     releaseTx.resolve();
     await expect(txPromise).rejects.toThrow("abort tx");
     await expect(readPromise).resolves.toEqual([]);
+    expect(desktop.isTransactionActive()).toBe(false);
     expect(desktop.events.map((event) => event.sql)).toEqual([
       "BEGIN IMMEDIATE",
-      "INSERT",
+      INSERT_SQL,
       "ROLLBACK",
-      "SELECT",
+      SELECT_ALL_SQL,
     ]);
   });
 
@@ -225,16 +195,16 @@ describe("GPUI sqlite adapter", () => {
     const releaseSecondTx = createDeferred();
 
     const firstTx = db.withExclusiveTransactionAsync(async (tx) => {
-      await tx.runAsync("INSERT", ["k1", "v1"]);
+      await tx.runAsync(INSERT_SQL, ["k1", "v1"]);
       enteredFirstTx.resolve();
       await releaseFirstTx.promise;
     });
 
     await enteredFirstTx.promise;
 
-    const readBetween = db.getAllAsync("SELECT");
+    const readBetween = db.getAllAsync(SELECT_ALL_SQL);
     const secondTx = db.withExclusiveTransactionAsync(async (tx) => {
-      await tx.runAsync("INSERT", ["k2", "v2"]);
+      await tx.runAsync(INSERT_SQL, ["k2", "v2"]);
       enteredSecondTx.resolve();
       await releaseSecondTx.promise;
     });
@@ -249,11 +219,11 @@ describe("GPUI sqlite adapter", () => {
 
     expect(desktop.events.map((event) => event.sql)).toEqual([
       "BEGIN IMMEDIATE",
-      "INSERT",
+      INSERT_SQL,
       "COMMIT",
-      "SELECT",
+      SELECT_ALL_SQL,
       "BEGIN IMMEDIATE",
-      "INSERT",
+      INSERT_SQL,
       "COMMIT",
     ]);
   });
@@ -262,7 +232,7 @@ describe("GPUI sqlite adapter", () => {
     let shouldFail = true;
     const desktop = createFakeDesktop({
       onCall: (sql) => {
-        if (sql === "INSERT" && shouldFail) {
+        if (sql === INSERT_SQL && shouldFail) {
           shouldFail = false;
           throw new Error("write failed");
         }
@@ -271,21 +241,21 @@ describe("GPUI sqlite adapter", () => {
     });
     const db = await createSqlite(desktop).openDatabaseAsync(DB_NAME);
 
-    const failedWrite = db.runAsync("INSERT", ["bad", "row"]);
-    const readAfterFail = db.getAllAsync("SELECT");
+    const failedWrite = db.runAsync(INSERT_SQL, ["bad", "row"]);
+    const readAfterFail = db.getAllAsync(SELECT_ALL_SQL);
     await expect(failedWrite).rejects.toThrow("write failed");
     await expect(readAfterFail).resolves.toEqual([]);
 
-    const goodWrite = db.runAsync("INSERT", ["k1", "v1"]);
-    const readAfterWrite = db.getAllAsync("SELECT");
+    const goodWrite = db.runAsync(INSERT_SQL, ["k1", "v1"]);
+    const readAfterWrite = db.getAllAsync(SELECT_ALL_SQL);
     await goodWrite;
     await expect(readAfterWrite).resolves.toEqual([{ key: "k1", value: "v1" }]);
 
     expect(desktop.events.map((event) => event.sql)).toEqual([
-      "INSERT",
-      "SELECT",
-      "INSERT",
-      "SELECT",
+      INSERT_SQL,
+      SELECT_ALL_SQL,
+      INSERT_SQL,
+      SELECT_ALL_SQL,
     ]);
   });
 
@@ -306,10 +276,10 @@ describe("GPUI sqlite adapter", () => {
     const txPromise = db.withExclusiveTransactionAsync(async () => {
       throw new Error("should not run");
     });
-    const readPromise = db.getAllAsync("SELECT");
+    const readPromise = db.getAllAsync(SELECT_ALL_SQL);
 
     await expect(txPromise).rejects.toThrow("database is locked");
     await expect(readPromise).resolves.toEqual([{ key: "k", value: "v" }]);
-    expect(desktop.events.map((event) => event.sql)).toEqual(["BEGIN IMMEDIATE", "SELECT"]);
+    expect(desktop.events.map((event) => event.sql)).toEqual(["BEGIN IMMEDIATE", SELECT_ALL_SQL]);
   });
 });
