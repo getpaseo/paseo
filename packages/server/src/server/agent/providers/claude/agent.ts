@@ -1355,6 +1355,16 @@ function buildClaudeQuestionPermissionSummary(
   return labels.length > 0 ? { title, description: labels.join(" / ") } : { title };
 }
 
+// Claude Code asks this when a command in its sandbox reaches for a host that is not allowed. The
+// host is the whole input, so without a title it reads as the internal name or as JSON.
+function buildClaudeNetworkPermissionSummary(
+  toolName: string,
+  input: AgentMetadata,
+): { title?: string } {
+  const host = toolName === "SandboxNetworkAccess" ? readNonEmptyString(input.host)?.trim() : null;
+  return host ? { title: `Allow network access to ${host}` } : {};
+}
+
 function getClaudeModeLabel(modeId: PermissionMode): string {
   return DEFAULT_MODES.find((mode) => mode.id === modeId)?.label ?? modeId;
 }
@@ -6541,6 +6551,7 @@ class ClaudeAgentSession implements AgentSession {
       kind,
       description: readNonEmptyString(stripAnsi(options.decisionReason ?? ""))?.trim(),
       ...buildClaudeQuestionPermissionSummary(toolName, input),
+      ...buildClaudeNetworkPermissionSummary(toolName, input),
       input: requestInput,
       detail: toolDetail,
       suggestions: options.suggestions?.map((suggestion) => ({
