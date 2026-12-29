@@ -3084,6 +3084,9 @@ export const ja: TranslationResources = {
     tokens: "{{used}} / {{max}}トークン",
     sessionCost: "セッションコスト: {{cost}}",
     accessibility: "コンテキストウィンドウ{{percentage}}%使用",
+    cacheExpiresIn: "プロンプトキャッシュは{{time}}後に期限切れ",
+    cacheExpired: "プロンプトキャッシュは期限切れ",
+    cacheExpiredShort: "期限切れ",
   },
   review: {
     feedback: {

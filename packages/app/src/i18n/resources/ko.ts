@@ -3075,6 +3075,9 @@ export const ko: TranslationResources = {
     tokens: "{{used}} / {{max}} 토큰",
     sessionCost: "세션 비용 {{cost}}",
     accessibility: "컨텍스트 윈도우 {{percentage}}% 사용됨",
+    cacheExpiresIn: "프롬프트 캐시가 {{time}} 후 만료됨",
+    cacheExpired: "프롬프트 캐시 만료됨",
+    cacheExpiredShort: "만료됨",
   },
   review: {
     feedback: {

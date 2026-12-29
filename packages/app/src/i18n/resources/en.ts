@@ -3066,6 +3066,9 @@ export const en = {
     tokens: "{{used}} / {{max}} tokens",
     sessionCost: "Session cost {{cost}}",
     accessibility: "Context window {{percentage}}% used",
+    cacheExpiresIn: "Prompt cache expires in {{time}}",
+    cacheExpired: "Prompt cache expired",
+    cacheExpiredShort: "Expired",
   },
   review: {
     feedback: {

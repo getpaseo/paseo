@@ -10,11 +10,13 @@ function contextQuery({
   runtimeModel,
   reportedLimit,
   modelWindowsByTurn,
+  requestCacheUsage,
   onFlagSettings,
 }: {
   runtimeModel: string;
   reportedLimit: number;
   modelWindowsByTurn?: Array<Record<string, number>>;
+  requestCacheUsage?: Record<string, unknown>;
   onFlagSettings?: (settings: Record<string, unknown>) => void;
 }): ClaudeQueryFactory {
   return ({ prompt }) => {
@@ -40,7 +42,10 @@ function contextQuery({
         yield {
           type: "stream_event",
           session_id: "context-session",
-          event: { type: "message_start", message: { usage: { input_tokens: 249_950 } } },
+          event: {
+            type: "message_start",
+            message: { usage: { input_tokens: 249_950, ...requestCacheUsage } },
+          },
         };
         yield {
           type: "stream_event",
@@ -299,6 +304,43 @@ test("enforces discovered capabilities and preserves day-0 runtime identity with
       model,
       extra: { runtimeModel: model },
     });
+  } finally {
+    await session.close();
+  }
+});
+
+test("reports when the conversation's prompt cache lapses", async () => {
+  const model = "claude-opus-5-5";
+  const requestStartedAt = Date.parse("2026-01-01T00:00:00.000Z");
+  const lapsesAt = Date.parse("2026-01-01T01:00:00.000Z");
+  const client = new ClaudeAgentClient({
+    logger: createTestLogger(),
+    queryFactory: contextQuery({
+      runtimeModel: model,
+      reportedLimit: 1_000_000,
+      requestCacheUsage: {
+        cache_creation_input_tokens: 1_200,
+        cache_read_input_tokens: 90_000,
+        cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1_200 },
+      },
+    }),
+    resolveBinary: async () => process.execPath,
+    now: () => requestStartedAt,
+  });
+  const session = await client.createSession({ provider: "claude", cwd: process.cwd(), model });
+  try {
+    const events = await collectSessionTurnEvents(session, "OK");
+    expect(
+      events
+        .filter((event) => event.type === "usage_updated")
+        .map((event) => event.usage.promptCacheExpiresAt),
+    ).toEqual([lapsesAt, lapsesAt]);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "turn_completed",
+        usage: expect.objectContaining({ promptCacheExpiresAt: lapsesAt }),
+      }),
+    );
   } finally {
     await session.close();
   }

@@ -3130,6 +3130,9 @@ export const fr: TranslationResources = {
     tokens: "{{used}} / {{max}} tokens",
     sessionCost: "Coût de la session : {{cost}}",
     accessibility: "Fenêtre de contexte : {{percentage}} % utilisés",
+    cacheExpiresIn: "Le cache de prompt expire dans {{time}}",
+    cacheExpired: "Cache de prompt expiré",
+    cacheExpiredShort: "Expiré",
   },
   review: {
     feedback: {

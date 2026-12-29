@@ -245,6 +245,11 @@ export interface AgentUsage {
   totalCostUsd?: number;
   contextWindowMaxTokens?: number;
   contextWindowUsedTokens?: number;
+  /**
+   * When the provider's prompt cache for the conversation lapses, in epoch milliseconds on the
+   * daemon's clock. Absent when the provider does not say how long its cache lives.
+   */
+  promptCacheExpiresAt?: number;
 }
 
 export type AgentMetricTone = "default" | "ok" | "warning" | "danger";

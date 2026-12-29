@@ -7,6 +7,7 @@ import {
   type MainSessionStep,
 } from "./main-session-runs.js";
 import { ClaudeResultMeter } from "./metrics.js";
+import { ClaudePromptCacheClock } from "./prompt-cache.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
@@ -645,6 +646,8 @@ interface ClaudeAgentClientOptions {
   /** Where update checks learn the newest release; defaults to Claude Code's release channel. */
   lookupLatestRelease?: LatestReleaseLookup;
   rewindSdk?: ClaudeRewindSdk;
+  /** The clock prompt cache expiry is measured on; defaults to the system clock. */
+  now?: () => number;
 }
 
 type ClaudeImportDescriptorResult =
@@ -672,6 +675,7 @@ interface ClaudeAgentSessionOptions {
   resolveMcpServersLaunchVersion: (launch: ClaudeLaunchVersionProbe) => Promise<string | undefined>;
   catalog: ClaudeCatalogAccess;
   rewindSdk?: ClaudeRewindSdk;
+  now?: () => number;
 }
 
 type ClaudeThinkingOption =
@@ -1938,6 +1942,7 @@ export class ClaudeAgentClient implements AgentClient {
   private configuredModels: readonly AgentModelDefinition[] = [];
   private readonly lookupLatestRelease: LatestReleaseLookup;
   private readonly rewindSdk: ClaudeRewindSdk;
+  private readonly now?: () => number;
   private readonly scheduleImportDescriptors = createImportDescriptorScheduler(
     (candidate: ClaudeSessionCandidate, signal) => this.readImportDescriptor(candidate, signal),
   );
@@ -1954,6 +1959,7 @@ export class ClaudeAgentClient implements AgentClient {
     this.logger = options.logger.child({ module: "agent", provider: "claude" });
     this.runtimeSettings = options.runtimeSettings;
     this.queryFactory = options.queryFactory;
+    this.now = options.now;
     this.resolveBinary =
       options.resolveBinary ??
       (() => resolveClaudeBinary(this.runtimeSettings, this.buildProviderEnv()));
@@ -2012,6 +2018,7 @@ export class ClaudeAgentClient implements AgentClient {
       resolveMcpServersLaunchVersion: (launch) => this.resolveMcpServersLaunchVersion(launch),
       catalog: this.catalogAccess,
       rewindSdk: this.rewindSdk,
+      now: this.now,
     });
   }
 
@@ -2044,6 +2051,7 @@ export class ClaudeAgentClient implements AgentClient {
       resolveMcpServersLaunchVersion: (launch) => this.resolveMcpServersLaunchVersion(launch),
       catalog: this.catalogAccess,
       rewindSdk: this.rewindSdk,
+      now: this.now,
     });
     try {
       await session.ensureHistoryReady();
@@ -2672,9 +2680,12 @@ class ClaudeContextUsageState {
   private streamRequestOutputTokens: number | undefined;
   private compactedContextWindowUsedTokens: number | undefined;
   private completedResultTurns = 0;
+  private readonly promptCache = new ClaudePromptCacheClock();
+  private readonly now: () => number;
 
-  constructor(initialContextWindowMaxTokens?: number) {
+  constructor(initialContextWindowMaxTokens: number | undefined, now: () => number) {
     this.contextWindowMaxTokens = initialContextWindowMaxTokens;
+    this.now = now;
   }
 
   beginTurn(): void {
@@ -2708,6 +2719,10 @@ class ClaudeContextUsageState {
       }
       this.streamRequestInputUsage = inputUsage;
       this.streamRequestOutputTokens = 0;
+      const requestUsage = toObjectRecord(toObjectRecord(streamEvent.message)?.usage);
+      if (requestUsage) {
+        this.promptCache.observeRequest(requestUsage, this.now());
+      }
     } else if (eventType === "message_delta") {
       const outputTokens = readStreamRequestOutputTokens(streamEvent);
       if (typeof outputTokens !== "number") {
@@ -2761,6 +2776,10 @@ class ClaudeContextUsageState {
       if (usedTokens !== undefined) {
         usage.contextWindowUsedTokens = usedTokens;
       }
+      const promptCacheExpiresAt = this.promptCache.expiresAt();
+      if (promptCacheExpiresAt !== undefined) {
+        usage.promptCacheExpiresAt = promptCacheExpiresAt;
+      }
       return usage;
     } finally {
       this.compactedContextWindowUsedTokens = undefined;
@@ -2788,6 +2807,10 @@ class ClaudeContextUsageState {
     if (this.contextWindowMaxTokens !== undefined) {
       usage.contextWindowMaxTokens = this.contextWindowMaxTokens;
     }
+    const promptCacheExpiresAt = this.promptCache.expiresAt();
+    if (promptCacheExpiresAt !== undefined) {
+      usage.promptCacheExpiresAt = promptCacheExpiresAt;
+    }
     return {
       type: "usage_updated",
       provider: "claude",
@@ -2799,6 +2822,7 @@ class ClaudeContextUsageState {
     this.streamRequestInputUsage = undefined;
     this.streamRequestOutputTokens = undefined;
     this.compactedContextWindowUsedTokens = postTokens;
+    this.promptCache.forget();
     const usage: AgentUsage = {};
     if (this.contextWindowMaxTokens !== undefined) {
       usage.contextWindowMaxTokens = this.contextWindowMaxTokens;
@@ -2967,6 +2991,7 @@ class ClaudeAgentSession implements AgentSession {
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
     this.contextUsage = new ClaudeContextUsageState(
       this.catalog.resolveCapabilities(this.config.model).contextWindowMaxTokens,
+      options.now ?? Date.now,
     );
     const handle = options.handle;
 

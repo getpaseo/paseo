@@ -3102,6 +3102,9 @@ export const es: TranslationResources = {
     tokens: "Fichas{{used}}/{{max}}",
     sessionCost: "Costo de la sesión{{cost}}",
     accessibility: "Ventana de contexto{{percentage}}% utilizada",
+    cacheExpiresIn: "La caché de prompts caduca en {{time}}",
+    cacheExpired: "Caché de prompts caducada",
+    cacheExpiredShort: "Caducada",
   },
   review: {
     feedback: {

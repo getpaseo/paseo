@@ -321,6 +321,7 @@ const EMPTY_AGENT_STATE = {
   contextWindowMaxTokens: null,
   contextWindowUsedTokens: null,
   totalCostUsd: null,
+  promptCacheExpiresAt: null,
   sessionMetrics: EMPTY_METRICS,
   model: null,
 };
@@ -349,6 +350,10 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
       contextWindowMaxTokens: usage?.contextWindowMaxTokens ?? null,
       contextWindowUsedTokens: usage?.contextWindowUsedTokens ?? null,
       totalCostUsd: usage?.totalCostUsd ?? null,
+      // Every request of a running turn restarts the cache's lifetime, so a countdown means
+      // nothing until the agent stops.
+      promptCacheExpiresAt:
+        agent.status === "running" ? null : (usage?.promptCacheExpiresAt ?? null),
       sessionMetrics: agent.sessionMetrics ?? EMPTY_METRICS,
       model: agent.model ?? null,
     };
@@ -2153,6 +2158,7 @@ function ComposerContentImpl({
             maxTokens={agentState.contextWindowMaxTokens}
             usedTokens={agentState.contextWindowUsedTokens}
             totalCostUsd={agentState.totalCostUsd}
+            promptCacheExpiresAt={agentState.promptCacheExpiresAt}
             sessionMetrics={agentState.sessionMetrics}
             toolbarRing={TOOLBAR_RINGS[controlSizing]}
           />
@@ -2166,6 +2172,7 @@ function ComposerContentImpl({
       agentState.contextWindowMaxTokens,
       agentState.contextWindowUsedTokens,
       agentState.totalCostUsd,
+      agentState.promptCacheExpiresAt,
       agentState.sessionMetrics,
       controlSizing,
     ],
@@ -2720,8 +2727,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
     alignItems: "center",
     gap: TOOLBAR_CONTROL_GAP,
   },
+  // Disc-sized at least: the meter widens when it counts down the prompt cache beside its ring.
   contextWindowMeterSlot: {
-    ...toolbarSlot(),
+    minWidth: TOOLBAR_DISC_SIZE,
+    height: TOOLBAR_DISC_SIZE,
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",

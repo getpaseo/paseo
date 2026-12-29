@@ -18,10 +18,15 @@ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { useHostReportsUsage } from "@/usage";
 import type { Theme } from "@/styles/theme";
-import { TOOLBAR_DISC_SIZE, type ToolbarRing } from "@/components/ui/control-geometry";
+import {
+  TOOLBAR_DISC_SIZE,
+  TOOLBAR_LABEL_PADDING,
+  type ToolbarRing,
+} from "@/components/ui/control-geometry";
 import { ContextWindowDetails } from "./context-window-details";
 import { DetailsSheet } from "./details-sheet";
 import { formatContextPercentage } from "./context-window-meter.utils";
+import { formatPromptCacheTimeLeft, usePromptCacheCountdown } from "./prompt-cache-countdown";
 
 interface ContextWindowMeterProps {
   serverId: string;
@@ -29,6 +34,11 @@ interface ContextWindowMeterProps {
   maxTokens: number | null;
   usedTokens: number | null;
   totalCostUsd?: number | null;
+  /**
+   * When the conversation's prompt cache lapses, in epoch milliseconds. Counted down beside the
+   * ring and in the details; null shows neither.
+   */
+  promptCacheExpiresAt?: number | null;
   /** What the provider reports about the session, shown in the details. */
   sessionMetrics?: AgentMetric[];
   showPercentage?: boolean;
@@ -156,12 +166,24 @@ const ContextWindowRing = withUnistyles(function ContextWindowRing({
   );
 });
 
+function PromptCacheLabel({ expiresAt }: { expiresAt: number }) {
+  const { t } = useTranslation();
+  const countdown = usePromptCacheCountdown(expiresAt);
+  const urgent = countdown.state === "seconds" && countdown.urgent;
+  return (
+    <Text style={urgent ? styles.cacheLabelUrgent : styles.cacheLabel} testID="prompt-cache-label">
+      {formatPromptCacheTimeLeft(countdown, t) ?? t("contextWindow.cacheExpiredShort")}
+    </Text>
+  );
+}
+
 export function ContextWindowMeter({
   serverId,
   agentId,
   maxTokens,
   usedTokens,
   totalCostUsd,
+  promptCacheExpiresAt = null,
   sessionMetrics = EMPTY_METRICS,
   showPercentage = false,
   toolbarRing,
@@ -204,12 +226,13 @@ export function ContextWindowMeter({
   );
   const formattedSessionCost =
     typeof totalCostUsd === "number" ? formatSessionCost(totalCostUsd) : null;
-  const containerStyle = geometry.containerStyle;
+  const showsCacheLabel = promptCacheExpiresAt !== null;
+  const containerStyle = showsCacheLabel ? styles.containerWithCacheLabel : geometry.containerStyle;
   const pressableStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [containerStyle, pressed && styles.pressed],
     [containerStyle],
   );
-  const ring = (
+  const bareRing = (
     <ContextWindowRing
       size={geometry.svgSize}
       radius={geometry.radius}
@@ -217,6 +240,15 @@ export function ContextWindowMeter({
       percentage={percentage}
       uniProps={meterColors}
     />
+  );
+  // Beside the label the ring keeps its own box, so it sits where it does when it stands alone.
+  const ring = showsCacheLabel ? (
+    <>
+      <PromptCacheLabel key={promptCacheExpiresAt} expiresAt={promptCacheExpiresAt} />
+      <View style={geometry.containerStyle}>{bareRing}</View>
+    </>
+  ) : (
+    bareRing
   );
   const percentageLabel =
     showPercentage && context ? (
@@ -247,6 +279,7 @@ export function ContextWindowMeter({
             agentId={agentId}
             context={context}
             sessionCost={formattedSessionCost}
+            promptCacheExpiresAt={promptCacheExpiresAt}
             sessionMetrics={sessionMetrics}
             showTitle={false}
             refreshable
@@ -289,6 +322,7 @@ export function ContextWindowMeter({
             agentId={agentId}
             context={context}
             sessionCost={formattedSessionCost}
+            promptCacheExpiresAt={promptCacheExpiresAt}
             sessionMetrics={sessionMetrics}
             showTitle
             refreshable={false}
@@ -324,6 +358,7 @@ export function ContextWindowMeter({
           agentId={agentId}
           context={context}
           sessionCost={formattedSessionCost}
+          promptCacheExpiresAt={promptCacheExpiresAt}
           sessionMetrics={sessionMetrics}
           showTitle
           refreshable
@@ -349,8 +384,25 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     borderRadius: theme.borderRadius.full,
   },
+  containerWithCacheLabel: {
+    height: TOOLBAR_DISC_SIZE,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingLeft: TOOLBAR_LABEL_PADDING,
+    borderRadius: theme.borderRadius.full,
+  },
   pressed: {
     backgroundColor: theme.colors.surface2,
+  },
+  cacheLabel: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontVariant: ["tabular-nums"],
+  },
+  cacheLabelUrgent: {
+    color: theme.colors.statusWarning,
+    fontSize: theme.fontSize.sm,
+    fontVariant: ["tabular-nums"],
   },
   percentageLabel: {
     color: theme.colors.foregroundMuted,

@@ -3035,6 +3035,9 @@ export const zhCN: TranslationResources = {
     tokens: "{{used}} / {{max}} 个 token",
     sessionCost: "会话费用 {{cost}}",
     accessibility: "上下文窗口已使用 {{percentage}}%",
+    cacheExpiresIn: "提示词缓存将在 {{time}} 后过期",
+    cacheExpired: "提示词缓存已过期",
+    cacheExpiredShort: "已过期",
   },
   review: {
     feedback: {

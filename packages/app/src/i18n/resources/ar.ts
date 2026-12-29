@@ -3117,6 +3117,9 @@ export const ar: TranslationResources = {
     tokens: "رموز{{used}}/{{max}}",
     sessionCost: "تكلفة الجلسة{{cost}}",
     accessibility: "تم استخدام نافذة السياق{{percentage}}%",
+    cacheExpiresIn: "تنتهي صلاحية ذاكرة التخزين المؤقت للتوجيه خلال {{time}}",
+    cacheExpired: "انتهت صلاحية ذاكرة التخزين المؤقت للتوجيه",
+    cacheExpiredShort: "منتهية",
   },
   review: {
     feedback: {

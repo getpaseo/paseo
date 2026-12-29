@@ -27,7 +27,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderDetails(sessionMetrics: AgentMetric[]): void {
+function renderDetails(
+  sessionMetrics: AgentMetric[],
+  promptCacheExpiresAt: number | null = null,
+): void {
   act(() =>
     root.render(
       <QueryClientProvider client={new QueryClient()}>
@@ -36,6 +39,7 @@ function renderDetails(sessionMetrics: AgentMetric[]): void {
           agentId="agent"
           context={CONTEXT}
           sessionCost="$1.20"
+          promptCacheExpiresAt={promptCacheExpiresAt}
           sessionMetrics={sessionMetrics}
           showTitle
           refreshable={false}
@@ -62,4 +66,24 @@ it("leaves the cost to the provider when it reports one", async () => {
 
   await expect.element(page.getByText("$1.25")).toBeVisible();
   expect(page.getByText("Session cost $1.20").elements()).toHaveLength(0);
+});
+
+it("says how long the prompt cache has left", async () => {
+  renderDetails([], Date.now() + 52 * 60_000 + 30_000);
+
+  await expect.element(page.getByText("Prompt cache expires in 52m")).toBeVisible();
+});
+
+it("counts the prompt cache down until it has expired", async () => {
+  renderDetails([], Date.now() + 2_500);
+
+  await expect.element(page.getByText(/^Prompt cache expires in 0:0[123]$/)).toBeVisible();
+  await expect.element(page.getByText("Prompt cache expired"), { timeout: 6_000 }).toBeVisible();
+});
+
+it("says nothing about a prompt cache the provider does not report", async () => {
+  renderDetails([]);
+
+  await expect.element(page.getByText("40% used")).toBeVisible();
+  expect(page.getByText(/Prompt cache/).elements()).toHaveLength(0);
 });

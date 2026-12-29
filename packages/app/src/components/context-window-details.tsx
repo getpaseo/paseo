@@ -5,6 +5,7 @@ import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { AgentUsage } from "@/usage";
 import { formatTokenCount } from "./context-window-meter.utils";
 import { MetricsList } from "./metrics-list";
+import { formatPromptCacheTimeLeft, usePromptCacheCountdown } from "./prompt-cache-countdown";
 
 interface ContextWindowDetailsProps {
   serverId: string;
@@ -15,6 +16,8 @@ interface ContextWindowDetailsProps {
     maxTokens: number;
   } | null;
   sessionCost: string | null;
+  /** When the conversation's prompt cache lapses, in epoch milliseconds; null hides the line. */
+  promptCacheExpiresAt: number | null;
   /** What the provider reports about the session. A reported cost replaces `sessionCost`. */
   sessionMetrics: AgentMetric[];
   /** The hover card and tooltip title themselves; the sheet's header carries the title instead. */
@@ -32,6 +35,7 @@ export function ContextWindowDetails({
   agentId,
   context,
   sessionCost,
+  promptCacheExpiresAt,
   sessionMetrics,
   showTitle,
   refreshable,
@@ -62,10 +66,25 @@ export function ContextWindowDetails({
         {sessionCost && !providerReportsCost ? (
           <Text style={styles.detail}>{t("contextWindow.sessionCost", { cost: sessionCost })}</Text>
         ) : null}
+        {promptCacheExpiresAt !== null ? (
+          <PromptCacheDetail key={promptCacheExpiresAt} expiresAt={promptCacheExpiresAt} />
+        ) : null}
       </View>
       {sessionMetrics.length > 0 ? <MetricsList metrics={sessionMetrics} /> : null}
       <AgentUsage serverId={serverId} agentId={agentId} refreshable={refreshable} />
     </>
+  );
+}
+
+function PromptCacheDetail({ expiresAt }: { expiresAt: number }) {
+  const { t } = useTranslation();
+  const timeLeft = formatPromptCacheTimeLeft(usePromptCacheCountdown(expiresAt), t);
+  return (
+    <Text style={styles.detail}>
+      {timeLeft === null
+        ? t("contextWindow.cacheExpired")
+        : t("contextWindow.cacheExpiresIn", { time: timeLeft })}
+    </Text>
   );
 }
 

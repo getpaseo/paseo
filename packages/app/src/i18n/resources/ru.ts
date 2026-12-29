@@ -3125,6 +3125,9 @@ export const ru: TranslationResources = {
     tokens: "Токены: {{used}} / {{max}}",
     sessionCost: "Стоимость сессии: {{cost}}",
     accessibility: "Использовано {{percentage}}% контекстного окна",
+    cacheExpiresIn: "Кэш промпта истечёт через {{time}}",
+    cacheExpired: "Кэш промпта истёк",
+    cacheExpiredShort: "Истёк",
   },
   review: {
     feedback: {
