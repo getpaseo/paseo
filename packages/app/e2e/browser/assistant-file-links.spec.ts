@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { commandCenterSection, openCommandCenter } from "../support/helpers/command-center";
+import { submitMessageWithButton, visibleComposerLocator } from "../support/helpers/composer";
 import {
   downloadFileFromPreview,
   expectFileTabOpen,
@@ -10,6 +11,7 @@ import {
   visibleFileEditor,
   visibleFilePane,
 } from "../support/helpers/file-explorer";
+import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { selectWorkspaceInSidebar } from "../support/helpers/sidebar";
@@ -101,6 +103,39 @@ async function dismissMenu(page: Page) {
 }
 
 test.describe("Assistant file links", () => {
+  test("keeps a linked file beside the chat while replying on desktop", async ({ page }) => {
+    const session = await seedAgentWithFileLink({
+      target: "review.ts:2",
+      fileName: "review.ts",
+      content: "// Release checklist\nexport const ready = true;\n",
+    });
+    try {
+      await installLocalDesktopHost(page, session.cwd, { platform: "darwin" });
+      await openAgentRoute(page, session);
+      await openAssistantInlinePath(page, "review.ts:2");
+
+      const editor = visibleFileEditor(page);
+      const composer = visibleComposerLocator(page);
+      await expect(editor).toContainText("export const ready");
+      await expect(composer).toBeInViewport();
+      const chatBox = (await composer.boundingBox())!;
+      const fileBox = (await editor.boundingBox())!;
+      expect(fileBox.x).toBeGreaterThanOrEqual(chatBox.x + chatBox.width);
+
+      await page.getByTestId("user-message").filter({ hasText: "Show the file link" }).click();
+      await composer.click();
+      await expect(editor).toBeInViewport();
+
+      const reply = "Is this ready to ship?";
+      await submitMessageWithButton(page, reply);
+      await expect(page.getByTestId("user-message").filter({ hasText: reply })).toBeVisible();
+      await expect(editor).toBeInViewport();
+      await expect(editor).toContainText("export const ready");
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("downloads an assistant-linked binary outside the workspace", async ({ page }, testInfo) => {
     const filePath = testInfo.outputPath("outside.bin");
     const source = Buffer.from([0, 1, 128, 255]);

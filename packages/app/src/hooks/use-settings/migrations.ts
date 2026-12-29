@@ -16,6 +16,9 @@ const STEER_DEFAULT_MIGRATION = "steer-default";
 /** Existing mobile installs materialized the old 15px content default in storage. */
 const MOBILE_CONTENT_16_MIGRATION = "mobile-content-16";
 
+// Older desktop installs saved false even when the user never chose where chat files open.
+const DESKTOP_CHAT_FILES_MIGRATION = "desktop-chat-files-beside";
+
 /**
  * Brings stored settings up to date, returning what the caller should use. Owns both writes so
  * the marker can only ever be written after the settings it describes: a failed marker write
@@ -26,7 +29,7 @@ export async function migrateAppSettings(
   settings: AppSettings,
   storage: KeyValueStorage,
   stored?: PersistedAppSettings,
-  options: { native?: boolean } = {},
+  options: { native?: boolean; desktop?: boolean } = {},
 ): Promise<AppSettings> {
   const migrationMarker = await readValidatedJson(
     storage,
@@ -47,6 +50,17 @@ export async function migrateAppSettings(
   if (options.native && !applied.has(MOBILE_CONTENT_16_MIGRATION)) {
     migrated = migrated.contentFontSize === 15 ? { ...migrated, contentFontSize: 16 } : migrated;
     applied.add(MOBILE_CONTENT_16_MIGRATION);
+    addedMigration = true;
+  }
+
+  if (options.desktop && !applied.has(DESKTOP_CHAT_FILES_MIGRATION)) {
+    if (!migrated.openInSidePane.chatFiles) {
+      migrated = {
+        ...migrated,
+        openInSidePane: { ...migrated.openInSidePane, chatFiles: true },
+      };
+    }
+    applied.add(DESKTOP_CHAT_FILES_MIGRATION);
     addedMigration = true;
   }
 

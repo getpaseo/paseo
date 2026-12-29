@@ -424,6 +424,38 @@ describe("loadAppSettingsFromStorage", () => {
     });
   });
 
+  it("opens chat files beside the conversation by default only on desktop", async () => {
+    const desktop = makeDeps({ desktop: createFakeDesktopBridge({ isElectron: true }) });
+    expect((await loadAppSettingsFromStorage(desktop)).openInSidePane).toEqual({
+      ...DEFAULT_CLIENT_SETTINGS.openInSidePane,
+      chatFiles: true,
+    });
+    expect((await loadAppSettingsFromStorage(makeDeps())).openInSidePane.chatFiles).toBe(false);
+  });
+
+  it("migrates the old desktop chat file default once and respects a later main pane choice", async () => {
+    const openInSidePane = {
+      ...DEFAULT_CLIENT_SETTINGS.openInSidePane,
+      chatFiles: false,
+      diffs: true,
+    };
+    const deps = makeDeps({
+      desktop: createFakeDesktopBridge({ isElectron: true }),
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ openInSidePane }),
+      }),
+    });
+
+    await loadAppSettingsFromStorage(deps);
+    expect((await loadAppSettingsFromStorage(deps)).openInSidePane).toEqual({
+      ...openInSidePane,
+      chatFiles: true,
+    });
+
+    await saveAppSettings({ queryClient: new QueryClient(), deps, updates: { openInSidePane } });
+    expect((await loadAppSettingsFromStorage(deps)).openInSidePane).toEqual(openInSidePane);
+  });
+
   it("collapses legacy diff destinations into the former Explorer choice", async () => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({
@@ -704,6 +736,7 @@ describe("loadSettingsFromStorage", () => {
     expect(result).toEqual({
       ...DEFAULT_APP_SETTINGS,
       theme: "light",
+      openInSidePane: { ...DEFAULT_APP_SETTINGS.openInSidePane, chatFiles: true },
       contentFontSize: DEFAULT_UI_BASE_FONT_SIZE,
       chatDisplay: "full",
       manageBuiltInDaemon: false,

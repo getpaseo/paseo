@@ -23,6 +23,7 @@ import {
   isChecksHiddenByLegacyRowItem,
   type SidebarRowItems,
 } from "@/components/sidebar/display-preferences/row-items";
+import { getIsElectron } from "@/constants/platform";
 import {
   initialContentFontSize,
   initialUiBaseFontSize,
@@ -150,7 +151,7 @@ export interface OpenInSidePanePreferences {
 export const DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES: OpenInSidePanePreferences = {
   explorerFiles: false,
   diffs: false,
-  chatFiles: false,
+  chatFiles: getIsElectron(),
   diffFiles: false,
   subagents: false,
 };
@@ -308,7 +309,7 @@ const StoredAppSettingsSchema = z
         // COMPAT(diffDestinationPreference): legacy split preferences, remove after 2027-02-26.
         explorerChanges: z.boolean().optional(),
         changesLinks: z.boolean().optional(),
-        chatFiles: z.boolean().catch(false),
+        chatFiles: z.boolean().catch(DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES.chatFiles),
         diffFiles: z.boolean().catch(false),
         subagents: z.boolean().catch(false),
         // COMPAT(pullRequestOpenLocation): legacy side-pane toggle, remove after 2027-02-26.
@@ -429,6 +430,7 @@ export async function loadAppSettingsFromStorage(deps: SettingsDeps): Promise<Ap
     const { needsWrite: _needsWrite, ...stored } = read.stored;
     return await migrateAppSettings(read.settings, deps.storage, stored, {
       native: usesMobileContentFontMigration,
+      desktop: deps.desktop.isElectron(),
     });
   } catch (error) {
     console.error("[AppSettings] Failed to load settings:", error);
