@@ -3,6 +3,7 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import {
+  PANE_TOOLBAR_LEADING_PADDING,
   PaneContentToolbar,
   paneContentToolbarTrailingStyle,
   ToolbarControls,
@@ -17,6 +18,7 @@ export function ChangesToolbarRow({
   compact,
   testID,
   trailing,
+  yields = "controls",
 }: {
   children?: ReactNode;
   controls?: ReactNode;
@@ -24,6 +26,8 @@ export function ChangesToolbarRow({
   testID: string;
   /** What the row's last control paints, so it can pad to the shared trailing rail. */
   trailing: ToolbarTrailingControl;
+  /** The side that truncates when the row is too narrow for both. */
+  yields?: "leading" | "controls";
 }) {
   const surface = useSidebarSurfaceStyles();
   return (
@@ -35,8 +39,14 @@ export function ChangesToolbarRow({
       ]}
       testID={testID}
     >
-      <View style={styles.leading}>{children}</View>
-      <ToolbarControls style={styles.controls}>{controls}</ToolbarControls>
+      <View style={[styles.leading, yields === "leading" ? styles.yielding : styles.rigid]}>
+        {children}
+      </View>
+      <ToolbarControls
+        style={[styles.controls, yields === "controls" ? styles.yielding : styles.rigid]}
+      >
+        {controls}
+      </ToolbarControls>
     </PaneContentToolbar>
   );
 }
@@ -46,18 +56,22 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingLeft: theme.spacing[2],
+    paddingLeft: PANE_TOOLBAR_LEADING_PADDING,
   },
   leading: {
     flexGrow: 1,
-    flexShrink: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
   },
   controls: {
+    justifyContent: "flex-end",
+  },
+  yielding: {
     minWidth: 0,
     flexShrink: 1,
-    justifyContent: "flex-end",
+  },
+  rigid: {
+    flexShrink: 0,
   },
 }));

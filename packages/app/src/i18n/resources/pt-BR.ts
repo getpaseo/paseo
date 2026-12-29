@@ -2016,7 +2016,6 @@ export const ptBR: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "Não foi possível carregar as branches. Reabra o seletor para tentar novamente.",
-    triggerTooltip: "Trocar branch do workspace",
     currentBranch: "Branch atual: {{branchName}}. Pressione para trocar de branch.",
     detachedHead: "HEAD desanexado em {{commit}}. Pressione para trocar de branch.",
     unknown: "Branch desconhecida",
