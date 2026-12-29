@@ -296,29 +296,20 @@ describe("fetchWithAgentInitialization and server disconnect cleanup", () => {
     );
   });
 
-  it("clears initializing state and init deferred when fetchLatestTail fails after overflow", async () => {
+  it("clears initializing state and init deferred when a fetch rejects", async () => {
     useSessionStore.getState().initializeSession(serverId, null);
     const setAgentInitializing = bindSetAgentInitializing();
     const key = getInitKey(serverId, agentId);
 
-    await fetchWithAgentInitialization<{ outcome: "overflow" | "discarded" }>({
-      serverId,
-      agentId,
-      direction: "after",
-      setAgentInitializing,
-      isDiscarded: (value) => value.outcome === "discarded",
-      fetch: async () => ({ outcome: "overflow" }),
-    });
-    expect(getInitDeferred(key)?.requestDirection).toBe("after");
-
     await expect(
-      fetchWithAgentInitialization<{ outcome: "applied" | "discarded" }>({
+      fetchWithAgentInitialization({
         serverId,
         agentId,
         direction: "tail",
         setAgentInitializing,
-        isDiscarded: (value) => value.outcome === "discarded",
+        terminal: true,
         fetch: async () => {
+          expect(getInitDeferred(key)?.requestDirection).toBe("tail");
           throw new Error("tail failed");
         },
       }),
