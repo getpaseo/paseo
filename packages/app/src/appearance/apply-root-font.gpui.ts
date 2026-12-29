@@ -4,10 +4,12 @@ interface GpuiDesktopFontModule {
   };
 }
 
+type DefaultFontSetter = (family: string) => void;
+
 // Bare platform default tokens mean "use the renderer's system UI font" (".SystemUIFont").
 const BARE_DEFAULT_STACKS: ReadonlySet<string> = new Set(["normal", ".SystemUIFont"]);
 
-function loadSetDefaultFontFamily(): ((family: string) => void) | null {
+function loadSetDefaultFontFamily(): DefaultFontSetter | null {
   try {
     // Only the GPUI Metro build installs `@react-native-gpui/core`, and loading
     // lazily avoids caching a null TurboModule handle before registration completes.
@@ -19,20 +21,15 @@ function loadSetDefaultFontFamily(): ((family: string) => void) | null {
   }
 }
 
-export function normalizeRootUiFontStack(uiFontStack: string): string {
-  const trimmed = uiFontStack.trim();
-  return BARE_DEFAULT_STACKS.has(trimmed) ? "" : trimmed;
+export function createRootUiFontApplier(
+  loadSetter: () => DefaultFontSetter | null,
+): (uiFontStack: string) => void {
+  return (uiFontStack: string): void => {
+    const setDefaultFontFamily = loadSetter();
+    if (!setDefaultFontFamily) return;
+    const trimmed = uiFontStack.trim();
+    setDefaultFontFamily(BARE_DEFAULT_STACKS.has(trimmed) ? "" : trimmed);
+  };
 }
 
-export function applyRootUiFontWith(
-  uiFontStack: string,
-  setDefaultFontFamily: (family: string) => void,
-): void {
-  setDefaultFontFamily(normalizeRootUiFontStack(uiFontStack));
-}
-
-export function applyRootUiFont(uiFontStack: string): void {
-  const setDefaultFontFamily = loadSetDefaultFontFamily();
-  if (!setDefaultFontFamily) return;
-  applyRootUiFontWith(uiFontStack, setDefaultFontFamily);
-}
+export const applyRootUiFont = createRootUiFontApplier(loadSetDefaultFontFamily);
