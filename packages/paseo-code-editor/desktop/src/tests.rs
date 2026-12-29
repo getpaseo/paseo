@@ -921,7 +921,7 @@ fn light_and_dark_themes_set_explicit_foreground_and_22_roles() {
     // Canonical language aliases.
     assert_eq!(canonical_language_name("jsx"), "javascript");
     assert_eq!(canonical_language_name("mdx"), "markdown");
-    assert_eq!(canonical_language_name("scss"), "css");
+    assert_eq!(canonical_language_name("scss"), "scss");
     assert_eq!(canonical_language_name("c-sharp"), "csharp");
     assert_eq!(canonical_language_name(""), "");
 }
@@ -945,7 +945,7 @@ fn all_35_kit_tree_sitter_languages_route_through_highlighter_factory() {
     for (alias, canonical) in [
         ("jsx", "javascript"),
         ("mdx", "markdown"),
-        ("scss", "css"),
+        ("scss", "scss"),
         ("c-sharp", "csharp"),
     ] {
         let highlighter = factory(alias).unwrap_or_else(|| panic!("missing factory for {alias}"));
@@ -953,6 +953,263 @@ fn all_35_kit_tree_sitter_languages_route_through_highlighter_factory() {
     }
     assert!(factory("").is_none());
     assert!(factory("plaintext").is_none());
+}
+
+#[test]
+fn extra_tree_sitter_grammars_compile_and_produce_distinct_token_roles() {
+    let dark = ResolvedTheme::from_json(DARK_THEME_JSON);
+    let fg = dark.foreground;
+    let factory = highlighter_factory();
+    let registry = gpui_component::highlighter::LanguageRegistry::singleton();
+
+    let samples: &[(&str, &str)] = &[
+        (
+            "vue",
+            r#"<template>
+  <!-- greeting -->
+  <div class="card" :title="label" @click="increment">
+    <span>{{ count }}</span>
+  </div>
+</template>
+<script lang="ts">
+import { ref } from "vue";
+export const count = ref<number>(0);
+</script>
+<style lang="scss">
+.card { color: #ff5500; }
+</style>
+"#,
+        ),
+        (
+            "nix",
+            r#"{ pkgs ? import <nixpkgs> {} }:
+# Build helper
+let
+  name = "paseo";
+  enabled = true;
+in
+pkgs.mkShell {
+  packages = [ pkgs.rustc pkgs.cargo ];
+  shellHook = ''echo ${name}'';
+  count = 42;
+}
+"#,
+        ),
+        (
+            "hcl",
+            r#"# Primary cluster config
+variable "region" {
+  type    = string
+  default = "us-east-1"
+}
+
+resource "aws_instance" "web" {
+  ami           = "ami-123456"
+  instance_type = "t3.micro"
+  count         = 2
+  enabled       = true
+}
+"#,
+        ),
+        (
+            "dockerfile",
+            r#"# Multi-stage build
+FROM rust:1.85 AS builder
+WORKDIR /app
+COPY Cargo.toml Cargo.lock ./
+ENV RUST_LOG=info
+ARG VERSION=1.0
+RUN cargo build --release
+EXPOSE 8080
+CMD ["/app/server"]
+"#,
+        ),
+        (
+            "dart",
+            r#"// Entry point
+import 'dart:async';
+
+class Counter {
+  int value = 0;
+
+  void increment(int step) {
+    if (step > 0) {
+      value += step;
+    }
+  }
+}
+
+void main() {
+  final counter = Counter();
+  print('count=${counter.value}');
+}
+"#,
+        ),
+        (
+            "powershell",
+            r#"# Deploy script
+param(
+  [string]$Environment = "staging",
+  [int]$Retries = 3
+)
+
+function Invoke-Deploy {
+  if ($Retries -gt 0) {
+    Write-Host "Deploying to $Environment"
+    return $true
+  }
+  return $false
+}
+"#,
+        ),
+        (
+            "groovy",
+            r#"// Build helper
+package com.example
+
+import java.util.List
+
+class Greeter {
+    String prefix = "Hello";
+
+    def greet(List<String> names) {
+        if (names.isEmpty()) {
+            return "${prefix}, world!"
+        }
+        return "${prefix}, ${names[0]}"
+    }
+}
+"#,
+        ),
+        (
+            "ini",
+            r#"# Application settings
+[server]
+host = 127.0.0.1
+port = 8080
+debug = true
+
+[database]
+url = postgres://localhost/paseo
+"#,
+        ),
+        (
+            "r",
+            r#"# Compute summary
+library(stats)
+
+summarize_values <- function(xs, scale = 1.5) {
+  if (length(xs) == 0) {
+    return(NULL)
+  }
+  result <- mean(xs) * scale
+  message("done")
+  return(result)
+}
+"#,
+        ),
+        (
+            "xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- Configuration -->
+<config env="prod" version="2">
+  <endpoint name="api" secure="true">https://example.com</endpoint>
+  <item id="1" />
+</config>
+"#,
+        ),
+        (
+            "scss",
+            r#"// Card theme
+@import "variables";
+$primary: #c792ea;
+$spacing: 12px;
+
+@mixin flex-center {
+  display: flex;
+  align-items: center;
+}
+
+.card {
+  @include flex-center;
+  padding: $spacing;
+  color: $primary;
+
+  &:hover {
+    opacity: 0.9;
+  }
+}
+"#,
+        ),
+    ];
+
+    for &(lang, sample) in samples {
+        let canonical = canonical_language_name(lang);
+        assert_eq!(
+            canonical, lang,
+            "expected canonical_language_name({lang:?}) to resolve to {lang:?}, got {canonical:?}"
+        );
+
+        let config = registry
+            .language(lang)
+            .unwrap_or_else(|| panic!("{lang} not registered in LanguageRegistry"));
+        let grammar = config
+            .language
+            .as_ref()
+            .unwrap_or_else(|| panic!("{lang} has no tree-sitter grammar"));
+
+        // Verify highlights + injections queries compile with zero errors so
+        // SyntaxHighlighter can never silently fall back to inert mode.
+        tree_sitter::Query::new(grammar, &config.highlights)
+            .unwrap_or_else(|err| panic!("{lang} highlights.scm failed to compile: {err}"));
+        if !config.injections.is_empty() {
+            tree_sitter::Query::new(grammar, &config.injections)
+                .unwrap_or_else(|err| panic!("{lang} injections.scm failed to compile: {err}"));
+        }
+
+        let highlighter = factory(lang)
+            .unwrap_or_else(|| panic!("expected highlighter_factory() to resolve {lang}"));
+        assert_eq!(highlighter.language().as_ref(), lang);
+
+        let rope = gpui_base::input::Rope::from(sample);
+        let mut sh = gpui_component::highlighter::SyntaxHighlighter::new(lang);
+        sh.update(None, &rope, None);
+        let tree = sh
+            .tree()
+            .unwrap_or_else(|| panic!("{lang} produced no parse tree"));
+        assert!(
+            !tree.root_node().has_error(),
+            "{lang} sample failed to parse cleanly: {}",
+            tree.root_node().to_sexp()
+        );
+
+        let styles = sh.styles(&(0..sample.len()), dark.resolver.as_ref());
+        assert!(!styles.is_empty(), "{lang} produced no highlight styles");
+
+        let distinct_colors: std::collections::BTreeSet<_> = styles
+            .iter()
+            .filter_map(|(_, style)| style.color)
+            .filter(|color| *color != fg)
+            .map(|color| {
+                (
+                    (color.h * 1000.0).round() as i32,
+                    (color.s * 1000.0).round() as i32,
+                    (color.l * 1000.0).round() as i32,
+                )
+            })
+            .collect();
+        assert!(
+            distinct_colors.len() >= 3,
+            "{lang} produced fewer than 3 distinct non-default highlight colors ({}): {distinct_colors:?}",
+            distinct_colors.len()
+        );
+    }
+
+    // Explicitly dropped languages stay plain text.
+    for dropped in ["perl", "latex"] {
+        assert_eq!(canonical_language_name(dropped), "");
+        assert!(factory(dropped).is_none());
+    }
 }
 
 /// Mirrors `rn-gpui`'s `KeyboardRoot` + `RNNode` (`node_view.rs` click focus,

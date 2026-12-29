@@ -120,6 +120,7 @@ const CAPTURE_MAPPINGS: &[(&str, Role)] = &[
     ("string.special", Role::String),
     ("character", Role::String),
     ("text.literal", Role::String),
+    ("markup.raw", Role::String),
     // Number
     ("number", Role::Number),
     ("float", Role::Number),
@@ -158,6 +159,7 @@ const CAPTURE_MAPPINGS: &[(&str, Role)] = &[
     // Attribute
     ("attribute", Role::Attribute),
     ("attribute.jsx", Role::Attribute),
+    ("tag.attribute", Role::Attribute),
     ("selector.id", Role::Attribute),
     // Property
     ("property", Role::Property),
