@@ -1,6 +1,8 @@
+import { questionToolMetadata } from "../question-metadata.js";
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import type {
+  AgentMetadata,
   AgentStreamEvent,
   ToolCallDetail,
   ToolCallTimelineItem,
@@ -198,6 +200,9 @@ export class OmpHistoryMapper {
         if (!detail) {
           continue;
         }
+        const questionMetadata = this.bridgedTools.has(tracked.toolName)
+          ? undefined
+          : questionToolMetadata({ toolName: tracked.toolName, args: tracked.args, result: null });
         events.push({
           type: "timeline",
           provider: this.provider,
@@ -208,6 +213,7 @@ export class OmpHistoryMapper {
               ...this.toolIdentity(tracked, null),
               status: "running",
               detail,
+              ...(questionMetadata ? { metadata: questionMetadata } : {}),
               error: null,
             },
             tracked,
@@ -238,6 +244,9 @@ export class OmpHistoryMapper {
           ...this.toolIdentity(tracked, result),
           isError: isOmpToolFailure(tracked, result, Boolean(message.isError)),
           detail,
+          metadata: this.bridgedTools.has(tracked.toolName)
+            ? undefined
+            : questionToolMetadata({ toolName: tracked.toolName, args: tracked.args, result }),
           errorText: toolFailureMessage(result),
         }),
         tracked,
@@ -323,6 +332,7 @@ function toToolResultTimelineItem(input: {
   isError: boolean;
   detail: ToolCallDetail;
   errorText: string;
+  metadata?: AgentMetadata;
 }): ToolCallTimelineItem {
   if (input.isError) {
     return {
@@ -332,6 +342,7 @@ function toToolResultTimelineItem(input: {
       ...(input.mcp ? { mcp: input.mcp } : {}),
       status: "failed",
       detail: failedToolDetail(input.detail, input.errorText),
+      ...(input.metadata ? { metadata: input.metadata } : {}),
       error: input.errorText,
     };
   }
@@ -342,6 +353,7 @@ function toToolResultTimelineItem(input: {
     ...(input.mcp ? { mcp: input.mcp } : {}),
     status: "completed",
     detail: input.detail,
+    ...(input.metadata ? { metadata: input.metadata } : {}),
     error: null,
   };
 }
