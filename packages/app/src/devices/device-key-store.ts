@@ -46,7 +46,7 @@ export interface AppDeviceKeyStore extends DeviceKeyStore {
    * added again, never sees the shared key.
    */
   migrateSharedKeypair(
-    savedServerIds: readonly string[] | Promise<readonly string[]>,
+    savedServerIds: readonly string[] | (() => Promise<readonly string[]>),
   ): Promise<void>;
 }
 
@@ -108,7 +108,7 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
   }
 
   async function copySharedKeypair(
-    savedServerIds: readonly string[] | Promise<readonly string[]>,
+    savedServerIds: readonly string[] | (() => Promise<readonly string[]>),
   ): Promise<void> {
     const listed = await readPendingHosts();
     if (listed?.length === 0) return;
@@ -116,8 +116,10 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
     const shared = raw === null ? null : parseDeviceKeypairJson(raw);
     if (!shared) return writePendingHosts([]);
 
+    const resolvedServerIds =
+      typeof savedServerIds === "function" ? await savedServerIds() : savedServerIds;
     const hosts =
-      listed ?? (await savedServerIds).filter((serverId) => !isPlaceholderServerId(serverId));
+      listed ?? resolvedServerIds.filter((serverId) => !isPlaceholderServerId(serverId));
     // Listed before copying, so a retry cannot reach a host added after this attempt. A failure
     // must not stop the copies, and the write after them reports it.
     await writePendingHosts(hosts).catch(() => {});
@@ -178,7 +180,7 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
       return inOrder(async () => !unsaved.get(serverId)?.admitted);
     },
     migrateSharedKeypair(
-      savedServerIds: readonly string[] | Promise<readonly string[]>,
+      savedServerIds: readonly string[] | (() => Promise<readonly string[]>),
     ): Promise<void> {
       return inOrder(() => copySharedKeypair(savedServerIds));
     },

@@ -82,17 +82,27 @@ describe("ProjectIconCache", () => {
     expect(cache.query(other, true)).toHaveProperty("initialData", null);
   });
 
-  it("reads persisted entries before active hosts are known and filters when applied", async () => {
+  it("starts reading persisted icons immediately and filters once eventual active hosts resolve", async () => {
     const storage = new MemoryStorage();
     const writer = new ProjectIconCache(storage);
     writer.setHosts([target.serverId]);
     await writer.query(target, true).read(clientWith(icon));
     await writer.flush();
 
-    const reader = new ProjectIconCache(storage);
-    const entries = await reader.readStoredEntries();
-    reader.setHosts([target.serverId]);
-    reader.applyRestoredEntries(entries);
+    const readStarted = Promise.withResolvers<void>();
+    const reader = new ProjectIconCache({
+      getItem: async (key) => {
+        readStarted.resolve();
+        return storage.getItem(key);
+      },
+      setItem: (key, value) => storage.setItem(key, value),
+    });
+    const deferredHosts = Promise.withResolvers<readonly string[]>();
+    const restoring = reader.restore(() => deferredHosts.promise);
+    await readStarted.promise;
+
+    deferredHosts.resolve([target.serverId]);
+    await restoring;
 
     expect(reader.query(target, true).initialData).toEqual(icon);
   });

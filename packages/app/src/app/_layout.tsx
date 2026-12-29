@@ -174,6 +174,7 @@ import {
 } from "@/utils/desktop-window";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { NotificationOpenRouter } from "@/notification-open/react";
+import { StartupSplashContinuityProvider } from "@/screens/startup-redirect-surface";
 import { ensureOsNotificationPermission } from "@/utils/os-notifications";
 
 polyfillCrypto();
@@ -360,7 +361,7 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
 
   return (
     <HostRuntimeBootstrapContext.Provider value={state}>
-      {children}
+      <StartupSplashContinuityProvider>{children}</StartupSplashContinuityProvider>
     </HostRuntimeBootstrapContext.Provider>
   );
 }

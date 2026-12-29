@@ -43,5 +43,5 @@ async function setItem(key: string, value: string): Promise<void> {
   });
 }
 
-export const PROJECT_ICON_CACHE_STARTUP_PREFETCH_KEY: string | null = null;
+export const projectIconCacheUsesAsyncStorage = false;
 export const projectIconCacheStorage: ProjectIconCacheStorage = { getItem, setItem };

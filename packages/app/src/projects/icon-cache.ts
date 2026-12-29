@@ -80,42 +80,29 @@ export class ProjectIconCache {
     if (changed) this.schedulePersist();
   }
 
-  async readStoredEntries(): Promise<StoredIcon[]> {
+  async restore(getServerIds?: () => Promise<Iterable<string>>): Promise<void> {
     let raw: string | null;
     try {
       raw = await this.storage.getItem(STORAGE_KEY);
     } catch {
-      return [];
+      return;
     }
-    if (!raw) return [];
+    if (getServerIds) {
+      this.setHosts(await getServerIds());
+    }
+    if (!raw) return;
     try {
       const parsed = JSON.parse(raw) as { version?: unknown; entries?: unknown };
-      if (parsed.version !== CACHE_VERSION || !Array.isArray(parsed.entries)) return [];
-      const entries: StoredIcon[] = [];
+      if (parsed.version !== CACHE_VERSION || !Array.isArray(parsed.entries)) return;
       for (const value of parsed.entries) {
         const entry = parseStoredIcon(value);
-        if (entry) {
-          entries.push(entry);
+        if (entry && this.activeServerIds.has(entry.serverId)) {
+          this.entries.set(keyOf(entry), entry);
         }
       }
-      return entries;
     } catch {
       // A corrupt cache is disposable.
-      return [];
     }
-  }
-
-  applyRestoredEntries(entries: readonly StoredIcon[]): void {
-    for (const entry of entries) {
-      if (this.activeServerIds.has(entry.serverId)) {
-        this.entries.set(keyOf(entry), entry);
-      }
-    }
-  }
-
-  async restore(): Promise<void> {
-    const entries = await this.readStoredEntries();
-    this.applyRestoredEntries(entries);
   }
 
   private read(identity: ProjectIconIdentity): ProjectIconCacheRead {

@@ -2606,28 +2606,22 @@ export class HostRuntimeStore {
         }
         return { profiles, persist };
       });
-      const iconEntriesRead = projectIconCache.readStoredEntries();
-      const serverIdsPromise = registryRead.then(({ profiles }) =>
-        profiles.map((profile) => profile.serverId),
-      );
-      // Observe rejection on the derived promise so a registry read error never triggers an
-      // unhandled rejection if migration already completed before awaiting serverIdsPromise.
-      void serverIdsPromise.catch(() => undefined);
+      const getServerIds = () =>
+        registryRead.then(({ profiles }) => profiles.map((profile) => profile.serverId));
+      const iconRestore = projectIconCache.restore(getServerIds);
       // Before any host connects: a host without its copy of the key would mint a new one.
       const keypairMigration = this.deviceKeys
-        .migrateSharedKeypair(serverIdsPromise)
+        .migrateSharedKeypair(getServerIds)
         .catch((error) =>
           console.error("[HostRuntime] Failed to migrate the device keypair", error),
         );
 
-      const [{ profiles, persist }, iconEntries] = await Promise.all([
+      const [{ profiles, persist }] = await Promise.all([
         registryRead,
-        iconEntriesRead,
+        iconRestore,
         keypairMigration,
       ]);
       shouldPersistHosts = persist;
-      projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
-      projectIconCache.applyRestoredEntries(iconEntries);
       this.setHostsAndSync(profiles);
     } catch (error) {
       console.error("[HostRuntime] Failed to load host registry from storage", error);

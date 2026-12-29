@@ -28,7 +28,7 @@ vi.mock("./startup-splash-screen", () => ({
   StartupSplashScreen: () => React.createElement("div", { "data-testid": "startup-splash" }),
 }));
 
-import { StartupRouteSurface } from "./startup-redirect-surface";
+import { StartupRouteSurface, StartupSplashContinuityProvider } from "./startup-redirect-surface";
 
 let root: Root | null = null;
 
@@ -56,9 +56,13 @@ afterEach(() => {
 });
 
 describe("StartupRouteSurface", () => {
-  it("skips mounting StartupSplashScreen when startup redirects immediately on render 1", () => {
+  it("skips mounting StartupSplashScreen across both root and host redirects on a fast render-1 redirect", () => {
     act(() => {
-      root?.render(<StartupRouteSurface redirectHref="/h/srv_1" />);
+      root?.render(
+        <StartupSplashContinuityProvider>
+          <StartupRouteSurface key="root-index" redirectHref="/h/srv_1" />
+        </StartupSplashContinuityProvider>,
+      );
     });
 
     expect(document.querySelector('[data-testid="startup-splash"]')).toBeNull();
@@ -66,21 +70,58 @@ describe("StartupRouteSurface", () => {
       document.querySelector('[data-testid="redirect-marker"]')?.getAttribute("data-href"),
     ).toBe("/h/srv_1");
     expect(holdCalls).toContain(true);
+
+    // Host index mounts next with an immediate workspace redirect and also skips the splash.
+    act(() => {
+      root?.render(
+        <StartupSplashContinuityProvider>
+          <StartupRouteSurface key="host-index" redirectHref="/h/srv_1/workspace/ws_1" />
+        </StartupSplashContinuityProvider>,
+      );
+    });
+
+    expect(document.querySelector('[data-testid="startup-splash"]')).toBeNull();
+    expect(
+      document.querySelector('[data-testid="redirect-marker"]')?.getAttribute("data-href"),
+    ).toBe("/h/srv_1/workspace/ws_1");
   });
 
-  it("keeps StartupSplashScreen mounted across the redirect when startup waited in splash first", () => {
+  it("keeps the same StartupSplashScreen instance mounted across redirect and preserves splash across the host-index hop", () => {
     act(() => {
-      root?.render(<StartupRouteSurface redirectHref={null} />);
+      root?.render(
+        <StartupSplashContinuityProvider>
+          <StartupRouteSurface key="root-index" redirectHref={null} />
+        </StartupSplashContinuityProvider>,
+      );
     });
-    expect(document.querySelector('[data-testid="startup-splash"]')).not.toBeNull();
+    const firstSplash = document.querySelector('[data-testid="startup-splash"]');
+    expect(firstSplash).not.toBeNull();
     expect(document.querySelector('[data-testid="redirect-marker"]')).toBeNull();
 
     act(() => {
-      root?.render(<StartupRouteSurface redirectHref="/h/srv_1" />);
+      root?.render(
+        <StartupSplashContinuityProvider>
+          <StartupRouteSurface key="root-index" redirectHref="/h/srv_1" />
+        </StartupSplashContinuityProvider>,
+      );
+    });
+    const splashDuringRootRedirect = document.querySelector('[data-testid="startup-splash"]');
+    expect(splashDuringRootRedirect).toBe(firstSplash);
+    expect(
+      document.querySelector('[data-testid="redirect-marker"]')?.getAttribute("data-href"),
+    ).toBe("/h/srv_1");
+
+    // Unmount root index and mount host index with a non-null href: splash continuity persists.
+    act(() => {
+      root?.render(
+        <StartupSplashContinuityProvider>
+          <StartupRouteSurface key="host-index" redirectHref="/h/srv_1/workspace/ws_1" />
+        </StartupSplashContinuityProvider>,
+      );
     });
     expect(document.querySelector('[data-testid="startup-splash"]')).not.toBeNull();
     expect(
       document.querySelector('[data-testid="redirect-marker"]')?.getAttribute("data-href"),
-    ).toBe("/h/srv_1");
+    ).toBe("/h/srv_1/workspace/ws_1");
   });
 });

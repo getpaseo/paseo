@@ -11,7 +11,8 @@ import { startPluginCatalogSync } from "./plugins/catalog-sync";
 import { pluginExecutionApprovals } from "./plugins/execution-approval";
 import { invalidateHostPlugins } from "./plugins/plugin-list";
 import { pluginRegistry } from "./plugins/registry";
-import { PROJECT_ICON_CACHE_STARTUP_PREFETCH_KEY } from "./projects/icon-cache-storage";
+import { PROJECT_ICON_CACHE_STORAGE_KEY } from "./projects/icon-cache";
+import { projectIconCacheUsesAsyncStorage } from "./projects/icon-cache-storage";
 import { getDaemonStartService } from "./runtime/daemon-start-service";
 import {
   getHostRuntimeStore,
@@ -75,7 +76,7 @@ const STARTUP_STORAGE_PREFETCH_KEYS = [
   DEVICE_KEYPAIR_MIGRATION_STORAGE_KEY,
   LAST_WORKSPACE_SELECTION_STORAGE_KEY,
   ORPHANED_WORKSPACE_DRAFTS_SWEPT_STORAGE_KEY,
-  ...(PROJECT_ICON_CACHE_STARTUP_PREFETCH_KEY ? [PROJECT_ICON_CACHE_STARTUP_PREFETCH_KEY] : []),
+  ...(projectIconCacheUsesAsyncStorage ? [PROJECT_ICON_CACHE_STORAGE_KEY] : []),
 ] as const;
 
 /**
