@@ -2,19 +2,20 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    ClipboardItem, Entity, EntityInputHandler as _, KeyBinding, Keystroke, TestAppContext,
-    VisualTestContext, Window, actions, px, rgba,
+    AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler as _,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, Keystroke, ParentElement as _,
+    Render, Styled as _, TestAppContext, VisualTestContext, Window, actions, div, px, rgba,
 };
 use gpui_base::input::{
     Copy, Cut, Enter, IndentInline, Paste, Redo, Undo,
 };
 
 use crate::editor::{CodeEditorSurface, InitialProps, Output, SearchStep};
-use crate::highlight::canonical_language_name;
+use crate::highlight::{canonical_language_name, highlighter_factory};
 use crate::shortcuts::AppShortcut;
 use crate::theme::{ResolvedTheme, resolve_font_family};
 
-actions!(test_code_editor, [AppCommandPalette, AppNextTab]);
+actions!(test_code_editor, [AppCommandPalette]);
 
 const DARK_THEME_JSON: &str = r##"{
   "colorScheme": "dark",
@@ -250,6 +251,7 @@ fn reveal_selects_range_and_flushes_when_queued_before_set_content(cx: &mut Test
         });
     });
     draw(vcx);
+    draw(vcx);
     vcx.read(|cx| {
         let editor = view.read(cx).editor_state().read(cx);
         let pos = editor.cursor_position();
@@ -261,6 +263,127 @@ fn reveal_selects_range_and_flushes_when_queued_before_set_content(cx: &mut Test
             editor.scroll_offset()
         );
     });
+}
+
+#[gpui::test]
+fn reveal_with_soft_wrap_scrolls_to_wrapped_display_row(cx: &mut TestAppContext) {
+    // Line 1 is long enough to wrap across many visual rows inside the default
+    // test window, putting line 2 far below row 1 visually.
+    let long_first_line = "word ".repeat(2_000);
+    let initial = format!("{long_first_line}\nTARGET_LINE_TWO\nthird line");
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: initial,
+            initial_content_revision: 1,
+            soft_wrap: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.reveal(2, 2, window, cx);
+        });
+    });
+    // First draw schedules the deferred scroll using laid-out `display_map`;
+    // second draw paints at that scrolled offset.
+    draw(vcx);
+    draw(vcx);
+
+    vcx.update(|window, cx| {
+        let editor_entity = view.read(cx).editor_state().clone();
+        editor_entity.update(cx, |state, cx| {
+            let display_row = state.display_map().buffer_line_to_display_row(1);
+            assert!(
+                display_row > 10,
+                "expected wrapped line 1 to push line 2 past row 10, got display_row={display_row}"
+            );
+            assert!(
+                state.scroll_offset().y < px(0.0),
+                "expected reveal(2, 2) to scroll down past wrapped line 1, got {:?}",
+                state.scroll_offset()
+            );
+            let text_bounds = state.text_bounds().expect("editor must lay out");
+            let offset_utf16 = state.value()[..long_first_line.len() + 1]
+                .encode_utf16()
+                .count();
+            let target_bounds = state
+                .bounds_for_range(offset_utf16..offset_utf16 + 1, text_bounds, window, cx)
+                .expect("revealed line 2 must be laid out in viewport");
+            assert!(
+                target_bounds.top() >= text_bounds.top()
+                    && target_bounds.bottom() <= text_bounds.bottom(),
+                "expected line 2 bounds {target_bounds:?} inside viewport {text_bounds:?}"
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn find_rechecks_obstruction_after_scrolling_to_offscreen_match(cx: &mut TestAppContext) {
+    // Match 0 sits at the top-right corner of line 0; match 1 sits far below
+    // the viewport.
+    let mut lines = vec!["needle".to_string()];
+    for i in 1..120 {
+        lines.push(format!("filler line {i:03}"));
+    }
+    lines.push("needle".to_string());
+    let doc = lines.join("\n");
+
+    let (view, events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: doc,
+            initial_content_revision: 1,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.set_find_widget_size(10_000.0, 48.0, window, cx);
+            surface.search("needle".to_string(), SearchStep::Current, window, cx);
+        });
+    });
+    draw(vcx);
+    draw(vcx);
+
+    // Jump to match 1 near the bottom (scrolls far past line 0).
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.search("needle".to_string(), SearchStep::Next, window, cx);
+        });
+    });
+    draw(vcx);
+    draw(vcx);
+
+    // Step back to match 0 on line 0; use a tall widget so line 0 is covered
+    // once scrolled back into view. First clear events so we check the fresh
+    // post-scroll emission specifically.
+    events.borrow_mut().clear();
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.search("needle".to_string(), SearchStep::Previous, window, cx);
+        });
+    });
+    draw(vcx);
+    draw(vcx);
+
+    let last_search = events
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Output::SearchResult {
+                query,
+                index,
+                count,
+                match_covers_top_right,
+            } => Some((query.clone(), *index, *count, *match_covers_top_right)),
+            _ => None,
+        });
+    assert_eq!(last_search, Some(("needle".to_string(), 0, 2, true)));
 }
 
 #[gpui::test]
@@ -537,68 +660,122 @@ fn presented_false_blurs_focus_and_emits_focus_change(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn app_shortcuts_forward_instead_of_being_consumed_by_input(cx: &mut TestAppContext) {
+fn app_shortcuts_forward_to_actions_and_bubbling_key_down_listeners(cx: &mut TestAppContext) {
+    struct RootWrapper {
+        surface: Entity<CodeEditorSurface>,
+        root_key_downs: Rc<RefCell<Vec<String>>>,
+    }
+    impl Render for RootWrapper {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let hits = self.root_key_downs.clone();
+            div()
+                .size_full()
+                .on_key_down(move |event: &KeyDownEvent, _, _| {
+                    hits.borrow_mut().push(event.keystroke.key.clone());
+                })
+                .child(self.surface.clone())
+        }
+    }
+
     let palette_hits = Rc::new(RefCell::new(0usize));
-    let tab_hits = Rc::new(RefCell::new(0usize));
+    let root_key_downs = Rc::new(RefCell::new(Vec::new()));
     let p_hits = palette_hits.clone();
-    let t_hits = tab_hits.clone();
 
     cx.update(|cx| {
-        cx.bind_keys([
-            KeyBinding::new("ctrl-k", AppCommandPalette, None),
-            KeyBinding::new("ctrl-]", AppNextTab, None),
-        ]);
+        cx.bind_keys([KeyBinding::new("ctrl-k", AppCommandPalette, None)]);
         cx.on_action(move |_: &AppCommandPalette, _| {
             *p_hits.borrow_mut() += 1;
         });
-        cx.on_action(move |_: &AppNextTab, _| {
-            *t_hits.borrow_mut() += 1;
-        });
     });
 
-    let (view, _events, vcx) = mount(
-        cx,
-        InitialProps {
-            presented: true,
-            initial_content: "hello".to_string(),
-            initial_content_revision: 1,
-            app_shortcuts: vec![
-                AppShortcut {
-                    code: "KeyK".to_string(),
-                    ctrl: true,
-                    ..Default::default()
-                },
-                AppShortcut {
-                    code: "BracketRight".to_string(),
-                    ctrl: true,
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        },
-    );
+    let emit = Rc::new(|_| {});
+    let props = InitialProps {
+        presented: true,
+        initial_content: "hello".to_string(),
+        initial_content_revision: 1,
+        app_shortcuts: vec![
+            AppShortcut {
+                code: "KeyK".to_string(),
+                ctrl: true,
+                ..Default::default()
+            },
+            AppShortcut {
+                code: "BracketRight".to_string(),
+                ctrl: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let mut surface_out = None;
+    let r_hits = root_key_downs.clone();
+    let (_, vcx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        let surface = cx.new(|cx| CodeEditorSurface::new(props, emit, window, cx));
+        surface_out = Some(surface.clone());
+        RootWrapper {
+            surface,
+            root_key_downs: r_hits,
+        }
+    });
+    let view = surface_out.unwrap();
+    draw(vcx);
 
     vcx.update(|window, cx| {
         view.update(cx, |surface, cx| surface.focus(window, cx));
     });
     draw(vcx);
 
-    // Non-shadowed shortcut (`ctrl-k`).
+    // Non-shadowed shortcut (`ctrl-k`) reaches outer GPUI action binding.
     vcx.update(|window, cx| {
         window.dispatch_keystroke(Keystroke::parse("ctrl-k").unwrap(), cx);
     });
     assert_eq!(*palette_hits.borrow(), 1);
 
-    // Shadowed `"Input"` shortcut (`ctrl-]`, which `"Input"` binds to `Indent`).
+    // Shadowed `"Input"` shortcut (`ctrl-]`, which `"Input"` binds to `Indent`)
+    // with NO outer action binding must bubble to the ancestor `on_key_down`
+    // listener exactly once without indenting.
+    root_key_downs.borrow_mut().clear();
     vcx.update(|window, cx| {
         window.dispatch_keystroke(Keystroke::parse("ctrl-]").unwrap(), cx);
     });
-    assert_eq!(*tab_hits.borrow(), 1);
+    vcx.run_until_parked();
+    assert_eq!(*root_key_downs.borrow(), vec!["]".to_string()]);
     vcx.read(|cx| {
         assert_eq!(
             view.read(cx).editor_state().read(cx).value().as_ref(),
             "hello",
             "ctrl-] must not indent when listed in appShortcuts"
+        );
+    });
+
+    // After removing `ctrl-]` from `appShortcuts`, the restored `"Input"`
+    // binding indents again.
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.update_props(
+                InitialProps {
+                    presented: true,
+                    initial_content: "hello".to_string(),
+                    initial_content_revision: 1,
+                    app_shortcuts: Vec::new(),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    vcx.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("ctrl-]").unwrap(), cx);
+    });
+    vcx.run_until_parked();
+    vcx.read(|cx| {
+        let after = view.read(cx).editor_state().read(cx).value().to_string();
+        assert!(
+            after.starts_with(' ') || after.starts_with('\t'),
+            "expected restored ctrl-] binding to indent, got {after:?}"
         );
     });
 }
@@ -714,8 +891,8 @@ fn light_and_dark_themes_set_explicit_foreground_and_22_roles() {
 }
 
 #[test]
-fn all_35_kit_tree_sitter_languages_register_grammars() {
-    let registry = gpui_component::highlighter::LanguageRegistry::singleton();
+fn all_35_kit_tree_sitter_languages_route_through_highlighter_factory() {
+    let factory = highlighter_factory();
     let expected = [
         "astro", "bash", "c", "cmake", "cpp", "csharp", "css", "diff", "ejs", "elixir", "erb",
         "go", "graphql", "html", "java", "javascript", "jsdoc", "json", "kotlin", "lua", "make",
@@ -723,10 +900,21 @@ fn all_35_kit_tree_sitter_languages_register_grammars() {
         "toml", "tsx", "typescript", "yaml", "zig",
     ];
     for lang in expected {
-        let config = registry.language(lang);
+        let highlighter = factory(lang);
         assert!(
-            config.as_ref().is_some_and(|c| c.has_grammar()),
-            "expected Tree-sitter grammar for {lang}"
+            highlighter.is_some(),
+            "expected highlighter_factory() to provide a grammar for {lang}"
         );
     }
+    for (alias, canonical) in [
+        ("jsx", "javascript"),
+        ("mdx", "markdown"),
+        ("scss", "css"),
+        ("c-sharp", "csharp"),
+    ] {
+        let highlighter = factory(alias).unwrap_or_else(|| panic!("missing factory for {alias}"));
+        assert_eq!(highlighter.language().as_ref(), canonical);
+    }
+    assert!(factory("").is_none());
+    assert!(factory("plaintext").is_none());
 }

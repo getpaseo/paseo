@@ -71,7 +71,10 @@ interface NativeCommands {
     lineStart: CodegenTypes.Int32,
     lineEnd: CodegenTypes.Int32,
   ) => void;
-  /** Updates the case-insensitive literal search query and steps (`"current" | "next" | "previous"`). */
+  /**
+   * Updates the literal search query and steps (`"current" | "next" | "previous"`).
+   * Case-insensitive matching folds ASCII characters only (GPUI Kit 0.10.0 limit).
+   */
   search: (viewRef: React.ElementRef<CodeEditorViewType>, query: string, step: string) => void;
   /** Replaces the current match or all matches when `all` is true. */
   replace: (

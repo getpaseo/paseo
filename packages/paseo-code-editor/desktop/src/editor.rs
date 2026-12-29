@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use gpui::{
     AppContext as _, Bounds, Context, Entity, EntityInputHandler as _, Focusable as _, IntoElement,
-    KeystrokeEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div, point, px,
-    relative, size,
+    KeyBinding, KeystrokeEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    point, px, relative, size,
 };
 use gpui_base::input::{Editor, EditorState, InputEvent};
 
@@ -110,6 +110,8 @@ pub struct CodeEditorSurface {
     presented: bool,
     pending_reveal: Option<(i32, i32)>,
     pending_scroll_line: Option<usize>,
+    pending_search_emit: bool,
+    last_emitted_search: Option<(String, i32, i32, bool)>,
     find_widget_size: (f32, f32),
     search_active: bool,
     app_shortcuts: Rc<RefCell<Vec<AppShortcut>>>,
@@ -166,13 +168,15 @@ impl CodeEditorSurface {
             this.maybe_emit_cursor(cx);
         });
 
-        // Intercept app-owned shortcuts before `"Input"` keybindings can claim
-        // them (for example `Cmd/Ctrl+]` or `Cmd/Ctrl+[`). Keys with no
-        // conflicting `"Input"` binding fall through untouched so both GPUI
-        // actions and `on_key_down` listeners continue to receive them.
+        // Temporarily suppress `"Input"` bindings that shadow app-owned
+        // shortcuts (for example `Cmd/Ctrl+]`) during this key dispatch so
+        // both outer GPUI actions and bubbling `on_key_down` listeners (such as
+        // Paseo's `KeyboardRoot`) receive the keystroke without `"Input"`
+        // consuming it. Bindings are restored at the end of the effect cycle.
         let intercept_shortcuts = app_shortcuts.clone();
         let intercept_editor = editor.clone();
         let surface_weak = cx.entity().downgrade();
+        let saved_bindings: Rc<RefCell<Option<Vec<KeyBinding>>>> = Rc::default();
         let intercept_sub = cx.intercept_keystrokes(move |event: &KeystrokeEvent, window, cx| {
             let Some(is_presented) = surface_weak
                 .read_with(cx, |this, _| this.presented)
@@ -200,33 +204,50 @@ impl CodeEditorSurface {
                 .cloned()
                 .collect();
             let keymap = cx.key_bindings();
-            let (outer_bindings, _) = keymap
-                .borrow()
-                .bindings_for_input(&[event.keystroke.clone()], &outer_stack);
-            let (full_bindings, _) = keymap
-                .borrow()
-                .bindings_for_input(&[event.keystroke.clone()], input_stack);
-
-            // Check whether `"Input"` shadows the shortcut with a binding of
-            // its own. If not, let normal GPUI dispatch deliver it.
-            let shadowed_by_input = full_bindings.len() > outer_bindings.len()
-                || full_bindings.iter().any(|b| {
-                    !outer_bindings
-                        .iter()
-                        .any(|o| o.action().partial_eq(b.action()))
-                });
-            if !shadowed_by_input {
+            let current_bindings: Vec<KeyBinding> = keymap.borrow().bindings().cloned().collect();
+            let mut removed_any = false;
+            let filtered: Vec<KeyBinding> = current_bindings
+                .iter()
+                .filter(|binding| {
+                    let shadows_this_press = binding.keystrokes().len() == 1
+                        && event.keystroke.should_match(&binding.keystrokes()[0])
+                        && binding
+                            .predicate()
+                            .is_some_and(|pred| pred.eval(input_stack) && !pred.eval(&outer_stack));
+                    if shadows_this_press {
+                        removed_any = true;
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .cloned()
+                .collect();
+            if !removed_any {
                 return;
             }
 
-            cx.stop_propagation();
-            let actions: Vec<_> = outer_bindings
-                .into_iter()
-                .map(|b| b.action().boxed_clone())
-                .collect();
+            let needs_restore_schedule = saved_bindings.borrow().is_none();
+            if needs_restore_schedule {
+                *saved_bindings.borrow_mut() = Some(current_bindings);
+            }
+            {
+                let mut km = keymap.borrow_mut();
+                km.clear();
+                km.add_bindings(filtered);
+            }
             drop(keymap);
-            for action in actions {
-                window.dispatch_action(action, cx);
+
+            if needs_restore_schedule {
+                let saved = saved_bindings.clone();
+                cx.defer(move |cx| {
+                    if let Some(original) = saved.borrow_mut().take() {
+                        let keymap = cx.key_bindings();
+                        let mut km = keymap.borrow_mut();
+                        km.clear();
+                        km.add_bindings(original);
+                    }
+                });
             }
         });
 
@@ -239,6 +260,8 @@ impl CodeEditorSurface {
             presented: props.presented,
             pending_reveal: None,
             pending_scroll_line: None,
+            pending_search_emit: false,
+            last_emitted_search: None,
             find_widget_size: (0.0, 0.0),
             search_active: false,
             app_shortcuts,
@@ -355,7 +378,8 @@ impl CodeEditorSurface {
         }
 
         if self.search_active {
-            self.emit_search_result(window, cx);
+            self.pending_search_emit = true;
+            self.emit_search_result(false, window, cx);
         }
 
         self.maybe_emit_cursor(cx);
@@ -395,9 +419,11 @@ impl CodeEditorSurface {
             state.set_selected_range(range, cx);
             cx.notify();
         });
+        // Wait for the next render/layout pass so `display_map` reflects the
+        // active `wrap_width` before computing the scrolled display row.
         self.pending_scroll_line = Some(target_line_zero);
-        self.flush_pending_scroll(cx);
         self.maybe_emit_cursor(cx);
+        cx.notify();
     }
 
     fn flush_pending_scroll(&mut self, cx: &mut Context<Self>) {
@@ -409,8 +435,9 @@ impl CodeEditorSurface {
             else {
                 return false;
             };
+            let display_row = state.display_map().buffer_line_to_display_row(target_line);
             let current = state.scroll_offset();
-            let line_top = line_height * (target_line as f32);
+            let line_top = line_height * (display_row as f32);
             let viewport_h = text_bounds.size.height;
             let centered = (line_top - (viewport_h - line_height) * 0.5).max(px(0.0));
             state.set_scroll_offset(point(current.x, -centered), cx);
@@ -421,6 +448,8 @@ impl CodeEditorSurface {
         }
     }
 
+    /// Literal search. Note: GPUI Kit 0.10.0's `SearchMatcher` uses
+    /// `ascii_case_insensitive`, so case folding applies to ASCII only.
     pub fn search(
         &mut self,
         query: String,
@@ -433,6 +462,7 @@ impl CodeEditorSurface {
             return;
         }
         self.search_active = true;
+        self.pending_search_emit = true;
         self.editor.update(cx, |state, cx| {
             state.set_search_query(query, true, cx);
             match step {
@@ -446,7 +476,8 @@ impl CodeEditorSurface {
             }
             cx.notify();
         });
-        self.emit_search_result(window, cx);
+        self.emit_search_result(false, window, cx);
+        cx.notify();
     }
 
     pub fn replace(
@@ -468,7 +499,7 @@ impl CodeEditorSurface {
         };
         let (matched_ranges, current_ix) = ranges;
         if matched_ranges.is_empty() {
-            self.emit_search_result(window, cx);
+            self.emit_search_result(false, window, cx);
             return;
         }
 
@@ -506,11 +537,14 @@ impl CodeEditorSurface {
             });
         }
 
-        self.emit_search_result(window, cx);
+        self.pending_search_emit = true;
+        self.emit_search_result(false, window, cx);
     }
 
     pub fn clear_search(&mut self, cx: &mut Context<Self>) {
         self.search_active = false;
+        self.pending_search_emit = false;
+        self.last_emitted_search = None;
         self.editor.update(cx, |state, cx| {
             state.close_search(cx);
         });
@@ -542,11 +576,17 @@ impl CodeEditorSurface {
         }
         self.find_widget_size = next;
         if self.search_active {
-            self.emit_search_result(window, cx);
+            self.pending_search_emit = true;
+            self.emit_search_result(false, window, cx);
         }
     }
 
-    fn emit_search_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn emit_search_result(
+        &mut self,
+        only_if_changed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (query, count, index, active_range, text) = {
             let state = self.editor.read(cx);
             let session = state.search_session();
@@ -569,6 +609,12 @@ impl CodeEditorSurface {
             Some(range) => self.check_top_right_obstruction(&text, &range, window, cx),
             None => false,
         };
+
+        let next = (query.clone(), index, count, match_covers_top_right);
+        if only_if_changed && self.last_emitted_search.as_ref() == Some(&next) {
+            return;
+        }
+        self.last_emitted_search = Some(next);
 
         (self.emit)(Output::SearchResult {
             query,
@@ -629,7 +675,8 @@ impl CodeEditorSurface {
                     content_revision: self.content_revision,
                 });
                 if self.search_active {
-                    self.emit_search_result(window, cx);
+                    self.pending_search_emit = true;
+                    self.emit_search_result(false, window, cx);
                 }
                 self.maybe_emit_cursor(cx);
             }
@@ -667,12 +714,26 @@ impl CodeEditorSurface {
 }
 
 impl Render for CodeEditorSurface {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.pending_scroll_line.is_some() {
             let entity = cx.entity().clone();
             cx.defer(move |cx| {
                 entity.update(cx, |this, cx| {
                     this.flush_pending_scroll(cx);
+                });
+            });
+        }
+        if self.pending_search_emit && self.search_active {
+            let entity = cx.entity().clone();
+            let window_handle = window.window_handle();
+            cx.defer(move |cx| {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    entity.update(cx, |this, cx| {
+                        if this.pending_search_emit && this.search_active {
+                            this.pending_search_emit = false;
+                            this.emit_search_result(true, window, cx);
+                        }
+                    });
                 });
             });
         }

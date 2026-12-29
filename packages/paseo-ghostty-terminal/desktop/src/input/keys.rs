@@ -20,16 +20,10 @@ impl Platform {
     };
 }
 
-/// One of the app's shortcuts: a W3C `KeyboardEvent.code` and the modifiers
-/// held with it. `meta` is Command on macOS.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AppShortcut {
-    pub code: String,
-    pub shift: bool,
-    pub alt: bool,
-    pub ctrl: bool,
-    pub meta: bool,
-}
+#[path = "../../../../app/gpui/app_shortcut.rs"]
+mod app_shortcut;
+
+pub use app_shortcut::{AppShortcut, is_app_shortcut};
 
 /// The key behind a GPUI key name on a US layout.
 #[derive(Clone, Copy, Debug)]
@@ -149,102 +143,87 @@ pub fn is_held_back(keystroke: &Keystroke) -> bool {
         && (keystroke.key.chars().count() == 1 || keystroke.key == "space")
 }
 
-pub fn is_app_shortcut(keystroke: &Keystroke, shortcuts: &[AppShortcut]) -> bool {
-    let Some(key) = physical_key(&keystroke.key) else {
-        return false;
-    };
-    let mods = keystroke.modifiers;
-    shortcuts.iter().any(|shortcut| {
-        shortcut.code == key.code
-            && shortcut.shift == (mods.shift || key.implied_shift)
-            && shortcut.alt == mods.alt
-            && shortcut.ctrl == mods.control
-            && shortcut.meta == mods.platform
-    })
-}
-
 macro_rules! typing_keys {
-    ($(($plain:literal $(| $shifted:literal)?, $code:literal, $key:ident),)*) => {
-        fn typing_key(name: char) -> Option<PhysicalKey> {
-            let (key, code, plain) = match name {
-                $($plain $(| $shifted)? => (Key::$key, $code, $plain),)*
+    ($(($plain:literal $(| $shifted:literal)?, $key:ident),)*) => {
+        fn typing_key(name: char) -> Option<(Key, Option<char>)> {
+            let (key, plain) = match name {
+                $($plain $(| $shifted)? => (Key::$key, $plain),)*
                 _ => return None,
             };
-            Some(PhysicalKey {
-                key,
-                code,
-                implied_shift: name != plain,
-                unshifted: Some(plain),
-            })
+            Some((key, Some(plain)))
         }
     };
 }
 
 typing_keys! {
-    ('a', "KeyA", A), ('b', "KeyB", B), ('c', "KeyC", C),
-    ('d', "KeyD", D), ('e', "KeyE", E), ('f', "KeyF", F),
-    ('g', "KeyG", G), ('h', "KeyH", H), ('i', "KeyI", I),
-    ('j', "KeyJ", J), ('k', "KeyK", K), ('l', "KeyL", L),
-    ('m', "KeyM", M), ('n', "KeyN", N), ('o', "KeyO", O),
-    ('p', "KeyP", P), ('q', "KeyQ", Q), ('r', "KeyR", R),
-    ('s', "KeyS", S), ('t', "KeyT", T), ('u', "KeyU", U),
-    ('v', "KeyV", V), ('w', "KeyW", W), ('x', "KeyX", X),
-    ('y', "KeyY", Y), ('z', "KeyZ", Z),
-    ('0' | ')', "Digit0", DIGIT_0), ('1' | '!', "Digit1", DIGIT_1),
-    ('2' | '@', "Digit2", DIGIT_2), ('3' | '#', "Digit3", DIGIT_3),
-    ('4' | '$', "Digit4", DIGIT_4), ('5' | '%', "Digit5", DIGIT_5),
-    ('6' | '^', "Digit6", DIGIT_6), ('7' | '&', "Digit7", DIGIT_7),
-    ('8' | '*', "Digit8", DIGIT_8), ('9' | '(', "Digit9", DIGIT_9),
-    ('`' | '~', "Backquote", BACKQUOTE), ('-' | '_', "Minus", MINUS),
-    ('=' | '+', "Equal", EQUAL), ('[' | '{', "BracketLeft", BRACKET_LEFT),
-    (']' | '}', "BracketRight", BRACKET_RIGHT), ('\\' | '|', "Backslash", BACKSLASH),
-    (';' | ':', "Semicolon", SEMICOLON), ('\'' | '"', "Quote", QUOTE),
-    (',' | '<', "Comma", COMMA), ('.' | '>', "Period", PERIOD), ('/' | '?', "Slash", SLASH),
+    ('a', A), ('b', B), ('c', C),
+    ('d', D), ('e', E), ('f', F),
+    ('g', G), ('h', H), ('i', I),
+    ('j', J), ('k', K), ('l', L),
+    ('m', M), ('n', N), ('o', O),
+    ('p', P), ('q', Q), ('r', R),
+    ('s', S), ('t', T), ('u', U),
+    ('v', V), ('w', W), ('x', X),
+    ('y', Y), ('z', Z),
+    ('0' | ')', DIGIT_0), ('1' | '!', DIGIT_1),
+    ('2' | '@', DIGIT_2), ('3' | '#', DIGIT_3),
+    ('4' | '$', DIGIT_4), ('5' | '%', DIGIT_5),
+    ('6' | '^', DIGIT_6), ('7' | '&', DIGIT_7),
+    ('8' | '*', DIGIT_8), ('9' | '(', DIGIT_9),
+    ('`' | '~', BACKQUOTE), ('-' | '_', MINUS),
+    ('=' | '+', EQUAL), ('[' | '{', BRACKET_LEFT),
+    (']' | '}', BRACKET_RIGHT), ('\\' | '|', BACKSLASH),
+    (';' | ':', SEMICOLON), ('\'' | '"', QUOTE),
+    (',' | '<', COMMA), ('.' | '>', PERIOD), ('/' | '?', SLASH),
 }
 
 pub fn physical_key(name: &str) -> Option<PhysicalKey> {
+    let (code, implied_shift) = app_shortcut::physical_key_code(name)?;
     let mut chars = name.chars();
     let first = chars.next()?;
     if chars.next().is_none() {
-        // Letters are named in lower case, with Shift reported.
-        return (!first.is_ascii_uppercase())
-            .then(|| typing_key(first))
-            .flatten();
+        let (key, unshifted) = typing_key(first)?;
+        return Some(PhysicalKey {
+            key,
+            code,
+            implied_shift,
+            unshifted,
+        });
     }
-    let (key, code) = match name {
-        "space" => (Key::SPACE, "Space"),
-        "enter" => (Key::ENTER, "Enter"),
-        "tab" => (Key::TAB, "Tab"),
-        "backspace" => (Key::BACKSPACE, "Backspace"),
-        "delete" => (Key::DELETE, "Delete"),
-        "escape" => (Key::ESCAPE, "Escape"),
-        "insert" => (Key::INSERT, "Insert"),
-        "home" => (Key::HOME, "Home"),
-        "end" => (Key::END, "End"),
-        "pageup" => (Key::PAGE_UP, "PageUp"),
-        "pagedown" => (Key::PAGE_DOWN, "PageDown"),
-        "up" => (Key::ARROW_UP, "ArrowUp"),
-        "down" => (Key::ARROW_DOWN, "ArrowDown"),
-        "left" => (Key::ARROW_LEFT, "ArrowLeft"),
-        "right" => (Key::ARROW_RIGHT, "ArrowRight"),
-        "f1" => (Key::F1, "F1"),
-        "f2" => (Key::F2, "F2"),
-        "f3" => (Key::F3, "F3"),
-        "f4" => (Key::F4, "F4"),
-        "f5" => (Key::F5, "F5"),
-        "f6" => (Key::F6, "F6"),
-        "f7" => (Key::F7, "F7"),
-        "f8" => (Key::F8, "F8"),
-        "f9" => (Key::F9, "F9"),
-        "f10" => (Key::F10, "F10"),
-        "f11" => (Key::F11, "F11"),
-        "f12" => (Key::F12, "F12"),
+    let key = match name {
+        "space" => Key::SPACE,
+        "enter" => Key::ENTER,
+        "tab" => Key::TAB,
+        "backspace" => Key::BACKSPACE,
+        "delete" => Key::DELETE,
+        "escape" => Key::ESCAPE,
+        "insert" => Key::INSERT,
+        "home" => Key::HOME,
+        "end" => Key::END,
+        "pageup" => Key::PAGE_UP,
+        "pagedown" => Key::PAGE_DOWN,
+        "up" => Key::ARROW_UP,
+        "down" => Key::ARROW_DOWN,
+        "left" => Key::ARROW_LEFT,
+        "right" => Key::ARROW_RIGHT,
+        "f1" => Key::F1,
+        "f2" => Key::F2,
+        "f3" => Key::F3,
+        "f4" => Key::F4,
+        "f5" => Key::F5,
+        "f6" => Key::F6,
+        "f7" => Key::F7,
+        "f8" => Key::F8,
+        "f9" => Key::F9,
+        "f10" => Key::F10,
+        "f11" => Key::F11,
+        "f12" => Key::F12,
         _ => return None,
     };
     Some(PhysicalKey {
         key,
         code,
-        implied_shift: false,
+        implied_shift,
         unshifted: (name == "space").then_some(' '),
     })
 }

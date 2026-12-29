@@ -5,6 +5,7 @@ mod editor;
 mod highlight;
 mod init;
 mod line_ending;
+#[path = "../../../app/gpui/app_shortcut.rs"]
 mod shortcuts;
 mod theme;
 mod view;
