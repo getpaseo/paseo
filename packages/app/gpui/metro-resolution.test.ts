@@ -423,6 +423,14 @@ const CASES = [
     web: path.join(APP_DIR, "src/hooks/use-settings/initial-settings.ts"),
   },
   {
+    label: "apply root font",
+    origin: path.join(APP_DIR, "src/appearance/apply.ts"),
+    specifier: "./apply-root-font",
+    gpui: path.join(APP_DIR, "src/appearance/apply-root-font.gpui.ts"),
+    native: path.join(APP_DIR, "src/appearance/apply-root-font.ts"),
+    web: path.join(APP_DIR, "src/appearance/apply-root-font.web.ts"),
+  },
+  {
     label: "image context menu actions",
     origin: path.join(APP_DIR, "src/components/image-context-menu/index.tsx"),
     specifier: "./actions",

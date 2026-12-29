@@ -913,10 +913,23 @@ fn light_and_dark_themes_set_explicit_foreground_and_22_roles() {
         }
     }
 
-    // CoreText generic monospace fallback.
+    // Shared rn-gpui CSS font-stack resolver: generic monospace tokens and
+    // uninstalled stacks fall back to the platform monospace font rather than
+    // passing raw CSS strings or falling back to proportional sans.
     assert_ne!(resolve_font_family("monospace"), "monospace");
     assert_ne!(resolve_font_family("ui-monospace"), "ui-monospace");
-    assert_eq!(resolve_font_family("JetBrains Mono, monospace"), "JetBrains Mono");
+    assert_eq!(
+        resolve_font_family("'MissingFont', monospace"),
+        resolve_font_family("monospace")
+    );
+    assert_eq!(
+        resolve_font_family("MissingFont"),
+        resolve_font_family("monospace")
+    );
+    assert_eq!(
+        resolve_font_family(""),
+        resolve_font_family("monospace")
+    );
 
     // Canonical language aliases.
     assert_eq!(canonical_language_name("jsx"), "javascript");
@@ -3265,5 +3278,75 @@ fn vim_empty_line_motions_and_edits_and_scrolled_cursor_tracking(cx: &mut TestAp
     assert!(
         behind_gutter_blocks.is_empty(),
         "cursor scrolled into the line-number gutter strip must be clipped out, got {behind_gutter_blocks:?}"
+    );
+}
+
+#[gpui::test]
+fn live_mono_font_prop_change_updates_resolved_font_and_reshapes_lines(cx: &mut TestAppContext) {
+    let sample = "iiiiiiiiiiWWWWWWWWWW";
+    let base_appearance = serde_json::json!({
+        "colorScheme": "dark",
+        "background": "#181b1a",
+        "foreground": "#e6ebe8",
+        "cursor": "#f4f7f5",
+        "foregroundMuted": "#8b9690",
+        "border": "#2a302d",
+        "selection": "rgba(255, 255, 255, 0.2)",
+        "monoFont": "monospace",
+        "codeFontSize": 13,
+        "syntax": {}
+    });
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: sample.to_string(),
+            initial_content_revision: 1,
+            appearance: base_appearance.to_string(),
+            ..Default::default()
+        },
+    );
+    draw(vcx);
+    let initial_family = vcx.read(|cx| view.read(cx).resolved_font_family());
+    let initial_width = vcx.read(|cx| {
+        let editor = view.read(cx).editor_state().read(cx);
+        let start = editor.range_to_bounds(&(0..0)).expect("start bounds");
+        let end = editor
+            .range_to_bounds(&(sample.len()..sample.len()))
+            .expect("end bounds");
+        f32::from(end.origin.x - start.origin.x)
+    });
+
+    // Update appearance with a larger codeFontSize and CSS monoFont stack to
+    // verify update_props updates ResolvedTheme and re-shapes cached lines.
+    let mut updated_appearance = base_appearance.clone();
+    updated_appearance["monoFont"] = serde_json::json!("'MissingFont', ui-monospace, monospace");
+    updated_appearance["codeFontSize"] = serde_json::json!(20);
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.update_props(
+                InitialProps {
+                    appearance: updated_appearance.to_string(),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    draw(vcx);
+    let updated_family = vcx.read(|cx| view.read(cx).resolved_font_family());
+    let updated_width = vcx.read(|cx| {
+        let editor = view.read(cx).editor_state().read(cx);
+        let start = editor.range_to_bounds(&(0..0)).expect("start bounds");
+        let end = editor
+            .range_to_bounds(&(sample.len()..sample.len()))
+            .expect("end bounds");
+        f32::from(end.origin.x - start.origin.x)
+    });
+
+    assert_eq!(updated_family, initial_family);
+    assert!(
+        updated_width > initial_width,
+        "expected live appearance update to reshape cached lines (initial={initial_width}, updated={updated_width})"
     );
 }
