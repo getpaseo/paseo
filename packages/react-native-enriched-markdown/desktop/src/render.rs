@@ -145,6 +145,7 @@ pub fn render_document(
                         let header_para = RichParagraph {
                             runs: vec![RichTextRun {
                                 text: cb.display_language.clone(),
+                                family: cb.header_font_family.clone(),
                                 size: cb.header_font_size,
                                 weight: 500,
                                 color: cb.header_text_color,

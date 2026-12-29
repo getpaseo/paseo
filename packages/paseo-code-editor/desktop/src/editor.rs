@@ -360,6 +360,11 @@ impl CodeEditorSurface {
             .editor_style_with_overrides(self.editor_style_overrides)
     }
 
+    #[cfg(test)]
+    pub fn resolved_font_family(&self) -> gpui::SharedString {
+        self.theme.font_family.clone()
+    }
+
     pub fn update_props(&mut self, props: InitialProps, window: &mut Window, cx: &mut Context<Self>) {
         self.line_separator = LineSeparator::parse(&props.line_separator);
         let prev_vim = self.vim_enabled;
@@ -955,13 +960,14 @@ impl Render for CodeEditorSurface {
             });
         }
 
-        let base = div()
+        let mut base = div()
             .size_full()
             .bg(self.theme.background)
             .text_color(self.theme.foreground)
             .font_family(self.theme.font_family.clone())
             .text_size(px(self.theme.font_size))
             .line_height(relative(EDITOR_LINE_HEIGHT));
+        base.text_style().font_fallbacks = self.theme.font_fallbacks.clone();
 
         let editor_layer = div()
             .relative()

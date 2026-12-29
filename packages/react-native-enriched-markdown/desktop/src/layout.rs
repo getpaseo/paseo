@@ -115,6 +115,7 @@ pub struct LaidOutCodeBlock {
     pub inset: f32,
     pub header_height: f32,
     pub header_font_size: f32,
+    pub header_font_family: String,
     pub language: String,
     pub display_language: String,
     pub code: String,
@@ -1378,10 +1379,12 @@ impl<'a> LayoutEngine<'a> {
                 let pad = if cb.padding > 0.0 { cb.padding } else { 12.0 };
                 let inset = pad + border_width;
                 let header_font_size = font_size * 0.85;
+                let header_font_family = normalize_font_family(&self.style().paragraph.font_family);
                 let header_h = if self.snapshot.is_gfm {
                     let label_h = measure_text(
                         "Ag",
                         &TextStyle {
+                            family: header_font_family.clone(),
                             size: header_font_size,
                             weight: 500,
                             ..Default::default()
@@ -1496,6 +1499,7 @@ impl<'a> LayoutEngine<'a> {
                         inset,
                         header_height: header_h,
                         header_font_size,
+                        header_font_family,
                         language,
                         display_language,
                         code,
@@ -2080,19 +2084,78 @@ mod tests {
     }
 
     #[test]
-    fn normalize_font_family_matches_text_renderer() {
+    fn normalize_font_family_preserves_css_stacks_and_explicit_families() {
         assert_eq!(normalize_font_family(""), "");
-        assert_eq!(normalize_font_family("normal"), "");
-        assert_eq!(normalize_font_family("System"), "");
-        assert_eq!(normalize_font_family("sans-serif"), "");
+        assert_eq!(normalize_font_family("   "), "");
+        assert_eq!(normalize_font_family("normal"), "normal");
+        assert_eq!(normalize_font_family("System"), "System");
+        assert_eq!(normalize_font_family("sans-serif"), "sans-serif");
         assert_eq!(
             normalize_font_family("system-ui, -apple-system, sans-serif"),
-            ""
+            "system-ui, -apple-system, sans-serif"
         );
         assert_eq!(normalize_font_family("monospace"), "monospace");
-        assert_eq!(normalize_font_family("ui-monospace"), "monospace");
-        assert_eq!(normalize_font_family("Menlo, Monaco"), "monospace");
+        assert_eq!(normalize_font_family("ui-monospace"), "ui-monospace");
+        assert_eq!(normalize_font_family("Monaco"), "Monaco");
+        assert_eq!(normalize_font_family("Courier New"), "Courier New");
+        assert_eq!(normalize_font_family("Roboto"), "Roboto");
+        assert_eq!(
+            normalize_font_family("  'Fira Code', Menlo, monospace  "),
+            "'Fira Code', Menlo, monospace"
+        );
         assert_eq!(normalize_font_family("CustomFont"), "CustomFont");
+    }
+
+    #[test]
+    fn code_and_prose_runs_preserve_font_stacks_and_code_block_header_inherits_ui_font() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "ast": {
+                "type": "Document",
+                "children": [
+                    {
+                        "type": "Paragraph",
+                        "children": [
+                            { "type": "Text", "content": "hello " },
+                            { "type": "Code", "content": "x" }
+                        ]
+                    },
+                    {
+                        "type": "CodeBlock",
+                        "content": "let a = 1;",
+                        "attributes": { "language": "rust" }
+                    }
+                ]
+            },
+            "isGFM": true,
+            "style": {
+                "paragraph": { "fontFamily": "Roboto", "fontSize": 15 },
+                "code": { "fontFamily": "'Fira Code', Menlo, monospace" },
+                "codeBlock": { "fontFamily": "Monaco", "fontSize": 13 }
+            }
+        }))
+        .unwrap();
+        let doc = layout_document(&snap, Some(500.0));
+        let para = doc
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LaidOutItem::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .expect("paragraph");
+        assert_eq!(para.paragraph.runs[0].family, "Roboto");
+        assert_eq!(para.paragraph.runs[1].family, "'Fira Code', Menlo, monospace");
+
+        let cb = doc
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LaidOutItem::CodeBlock(cb) => Some(cb),
+                _ => None,
+            })
+            .expect("code block");
+        assert_eq!(cb.paragraph.runs[0].family, "Monaco");
+        assert_eq!(cb.header_font_family, "Roboto");
     }
 
     #[test]

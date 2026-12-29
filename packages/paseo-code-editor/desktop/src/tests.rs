@@ -913,10 +913,23 @@ fn light_and_dark_themes_set_explicit_foreground_and_22_roles() {
         }
     }
 
-    // CoreText generic monospace fallback.
+    // Shared rn-gpui CSS font-stack resolver: generic monospace tokens and
+    // uninstalled stacks fall back to the platform monospace font rather than
+    // passing raw CSS strings or falling back to proportional sans.
     assert_ne!(resolve_font_family("monospace"), "monospace");
     assert_ne!(resolve_font_family("ui-monospace"), "ui-monospace");
-    assert_eq!(resolve_font_family("JetBrains Mono, monospace"), "JetBrains Mono");
+    assert_eq!(
+        resolve_font_family("'MissingFont', monospace"),
+        resolve_font_family("monospace")
+    );
+    assert_eq!(
+        resolve_font_family("MissingFont"),
+        resolve_font_family("monospace")
+    );
+    assert_eq!(
+        resolve_font_family(""),
+        resolve_font_family("monospace")
+    );
 
     // Canonical language aliases.
     assert_eq!(canonical_language_name("jsx"), "javascript");
@@ -3265,5 +3278,171 @@ fn vim_empty_line_motions_and_edits_and_scrolled_cursor_tracking(cx: &mut TestAp
     assert!(
         behind_gutter_blocks.is_empty(),
         "cursor scrolled into the line-number gutter strip must be clipped out, got {behind_gutter_blocks:?}"
+    );
+}
+
+/// Test text system whose advance width depends on font family so a live
+/// `monoFont` change at a fixed `codeFontSize` produces a measurable reshape.
+struct FamilyWidthTextSystem;
+
+impl gpui::PlatformTextSystem for FamilyWidthTextSystem {
+    fn add_fonts(&self, _fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui::Result<()> {
+        Ok(())
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        vec![".SystemUIFont".to_string(), "DejaVu Sans Mono".to_string(), "Menlo".to_string(), "Consolas".to_string()]
+    }
+
+    fn font_id(&self, descriptor: &gpui::Font) -> gpui::Result<gpui::FontId> {
+        if descriptor.family.as_ref() == ".SystemUIFont" {
+            Ok(gpui::FontId(1))
+        } else {
+            Ok(gpui::FontId(0))
+        }
+    }
+
+    fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
+        gpui::NoopTextSystem.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(&self, font_id: gpui::FontId, glyph_id: gpui::GlyphId) -> gpui::Result<gpui::Bounds<f32>> {
+        gpui::NoopTextSystem.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: gpui::FontId, glyph_id: gpui::GlyphId) -> gpui::Result<gpui::Size<f32>> {
+        gpui::NoopTextSystem.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        gpui::NoopTextSystem.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(&self, params: &gpui::RenderGlyphParams) -> gpui::Result<gpui::Bounds<gpui::DevicePixels>> {
+        gpui::NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &gpui::RenderGlyphParams,
+        raster_bounds: gpui::Bounds<gpui::DevicePixels>,
+    ) -> gpui::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        gpui::NoopTextSystem.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(&self, text: &str, font_size: gpui::Pixels, runs: &[gpui::FontRun]) -> gpui::LineLayout {
+        let font_id = runs.first().map(|r| r.font_id).unwrap_or(gpui::FontId(0));
+        let factor = if font_id == gpui::FontId(1) { 1.0 } else { 0.6 };
+        let em_width = font_size * factor;
+        let mut position = px(0.);
+        let mut glyphs = Vec::with_capacity(text.len());
+        for (ix, ch) in text.char_indices() {
+            glyphs.push(gpui::ShapedGlyph {
+                id: gpui::GlyphId(ch as u32),
+                position: gpui::point(position, px(0.)),
+                index: ix,
+                is_emoji: false,
+            });
+            position += em_width;
+        }
+        let metrics = self.font_metrics(font_id);
+        gpui::LineLayout {
+            font_size,
+            width: position,
+            ascent: font_size * (metrics.ascent / metrics.units_per_em as f32),
+            descent: font_size * (metrics.descent / metrics.units_per_em as f32),
+            runs: if glyphs.is_empty() {
+                Vec::new()
+            } else {
+                vec![gpui::ShapedRun { font_id, glyphs }]
+            },
+            len: text.len(),
+        }
+    }
+
+    fn recommended_rendering_mode(
+        &self,
+        font_id: gpui::FontId,
+        font_size: gpui::Pixels,
+    ) -> gpui::TextRenderingMode {
+        gpui::NoopTextSystem.recommended_rendering_mode(font_id, font_size)
+    }
+}
+
+#[test]
+fn live_mono_font_prop_change_updates_resolved_font_and_reshapes_lines() {
+    let mut cx = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        std::sync::Arc::new(FamilyWidthTextSystem),
+    );
+    let sample = "iiiiiiiiiiWWWWWWWWWW";
+    let base_appearance = serde_json::json!({
+        "colorScheme": "dark",
+        "background": "#181b1a",
+        "foreground": "#e6ebe8",
+        "cursor": "#f4f7f5",
+        "foregroundMuted": "#8b9690",
+        "border": "#2a302d",
+        "selection": "rgba(255, 255, 255, 0.2)",
+        "monoFont": "monospace",
+        "codeFontSize": 13,
+        "syntax": {}
+    });
+    let (view, _events, vcx) = mount(
+        &mut cx,
+        InitialProps {
+            initial_content: sample.to_string(),
+            initial_content_revision: 1,
+            appearance: base_appearance.to_string(),
+            ..Default::default()
+        },
+    );
+    draw(vcx);
+    let initial_family = vcx.read(|cx| view.read(cx).resolved_font_family());
+    let initial_width = vcx.read(|cx| {
+        let editor = view.read(cx).editor_state().read(cx);
+        let start = editor.range_to_bounds(&(0..0)).expect("start bounds");
+        let end = editor
+            .range_to_bounds(&(sample.len()..sample.len()))
+            .expect("end bounds");
+        f32::from(end.origin.x - start.origin.x)
+    });
+
+    // Switch to a distinct deterministic font family at the same size (13px) so
+    // the test fails if the editor ignores monoFont changes or skips re-shaping.
+    let mut updated_appearance = base_appearance.clone();
+    updated_appearance["monoFont"] = serde_json::json!("system-ui");
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.update_props(
+                InitialProps {
+                    appearance: updated_appearance.to_string(),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    draw(vcx);
+    let updated_family = vcx.read(|cx| view.read(cx).resolved_font_family());
+    let updated_width = vcx.read(|cx| {
+        let editor = view.read(cx).editor_state().read(cx);
+        let start = editor.range_to_bounds(&(0..0)).expect("start bounds");
+        let end = editor
+            .range_to_bounds(&(sample.len()..sample.len()))
+            .expect("end bounds");
+        f32::from(end.origin.x - start.origin.x)
+    });
+
+    assert_ne!(
+        updated_family, initial_family,
+        "expected live monoFont update to switch resolved family away from monospace"
+    );
+    assert_eq!(updated_family, ".SystemUIFont");
+    assert_ne!(
+        updated_width, initial_width,
+        "expected live monoFont update at fixed 13px to reshape cached lines (initial={initial_width}, updated={updated_width})"
     );
 }

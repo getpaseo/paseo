@@ -528,20 +528,11 @@ pub struct MarkdownStyle {
     pub inline_image: InlineImageStyle,
 }
 
+/// Trims outer whitespace while preserving CSS font stacks, quotes, casing, and
+/// explicit family names so `rn-gpui`'s shared CSS resolver handles them
+/// identically to `<Text>`.
 pub fn normalize_font_family(family: &str) -> String {
-    let first = family
-        .split(',')
-        .next()
-        .map(str::trim)
-        .unwrap_or("")
-        .trim_matches(|c| c == '"' || c == '\'');
-    match first {
-        "" | "normal" | "System" | "sans-serif" | "system-ui" | "-apple-system"
-        | "BlinkMacSystemFont" | "Segoe UI" | "Roboto" => String::new(),
-        "monospace" | "ui-monospace" | "Menlo" | "Consolas" | "Monaco" | "Courier New"
-        | "Courier" => "monospace".to_string(),
-        other => other.to_string(),
-    }
+    family.trim().to_string()
 }
 
 pub fn parse_font_weight(weight: &str) -> u16 {

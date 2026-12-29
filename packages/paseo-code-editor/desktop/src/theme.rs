@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use gpui::{HighlightStyle, Hsla, SharedString, rgba};
+use gpui::{FontFallbacks, HighlightStyle, Hsla, SharedString, rgba};
 use gpui_base::input::{
     DiagnosticColors, HighlightStyleResolver, InputEditorStyle, SharedHighlightStyleResolver,
 };
@@ -245,6 +245,7 @@ pub struct ResolvedTheme {
     pub cursor: Hsla,
     pub selection: Hsla,
     pub font_family: SharedString,
+    pub font_fallbacks: Option<FontFallbacks>,
     pub font_size: f32,
     pub resolver: SharedHighlightStyleResolver,
 }
@@ -414,6 +415,8 @@ impl EditorAppearance {
             DEFAULT_FONT_SIZE
         };
 
+        let resolved_font = resolve_font(&self.mono_font);
+
         ResolvedTheme {
             is_dark,
             background,
@@ -422,7 +425,8 @@ impl EditorAppearance {
             border,
             cursor,
             selection,
-            font_family: resolve_font_family(&self.mono_font).into(),
+            font_family: resolved_font.family,
+            font_fallbacks: resolved_font.fallbacks,
             font_size,
             resolver,
         }
@@ -497,25 +501,25 @@ impl ResolvedTheme {
     }
 }
 
-/// Maps CSS generic monospace family names (`"monospace"`, `"ui-monospace"`)
-/// to a real installed platform font so CoreText on macOS never emits
-/// `failed to load font "monospace"`.
+/// Resolves a CSS font list using `rn-gpui`'s shared font resolver so quotes,
+/// fallbacks, case-insensitive lookup, and `FontFallbacks` match `<Text>`.
+pub fn resolve_font(css_list: &str) -> gpui::Font {
+    // Empty input maps to the generic `"monospace"` token so `rn-gpui`'s
+    // resolver guarantees a monospace fallback even before `TEXT_SERVICE` is
+    // populated in headless tests (passing `""` with `default_fallback ==
+    // PLATFORM_MONOSPACE` hits the `effective_input == default_fallback` skip
+    // in `paseo-41` and returns `.SystemUIFont`).
+    let input = if css_list.trim().is_empty() {
+        "monospace"
+    } else {
+        css_list
+    };
+    react_native_gpui::host_component::resolve_font(input, PLATFORM_MONOSPACE)
+}
+
+/// Resolves the primary font family name for a CSS font list via [`resolve_font`].
 pub fn resolve_font_family(css_list: &str) -> String {
-    for raw in css_list.split(',') {
-        let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
-        if trimmed.is_empty() {
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "monospace" | "ui-monospace" | "system-ui" | "sans-serif" | "serif"
-        ) {
-            return PLATFORM_MONOSPACE.to_string();
-        }
-        return trimmed.to_string();
-    }
-    PLATFORM_MONOSPACE.to_string()
+    resolve_font(css_list).family.to_string()
 }
 
 /// Parses `#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(r, g, b)`, or `rgba(r, g, b, a)`.
