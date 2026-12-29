@@ -1,13 +1,31 @@
 import { execFile } from "node:child_process";
+import path from "node:path";
+
+const WINDOWS_TASKKILL_TIMEOUT_MS = 5_000;
 
 export interface KillProcessTreeDeps {
   platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
   execFile?: (
     file: string,
     args: readonly string[],
-    options: { windowsHide: boolean },
+    options: { windowsHide: boolean; timeout: number },
     callback: (error: Error | null) => void,
   ) => void;
+}
+
+function windowsTaskkillPath(env: NodeJS.ProcessEnv = process.env): string {
+  // Resolve by install path so CreateProcessW does not search CWD or depend on caller PATH.
+  return path.win32.join(
+    env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows",
+    "System32",
+    "taskkill.exe",
+  );
+}
+
+function isTaskkillAlreadyExited(error: Error): boolean {
+  if ("killed" in error && error.killed === true) return false;
+  return "code" in error && error.code === 128;
 }
 
 /**
@@ -19,13 +37,21 @@ export async function killProcessTree(
   signal: NodeJS.Signals = "SIGKILL",
   deps: KillProcessTreeDeps = {},
 ): Promise<void> {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    throw new Error(`Invalid pid: ${pid}`);
+  }
   if ((deps.platform ?? process.platform) === "win32") {
     const run = deps.execFile ?? execFile;
     await new Promise<void>((resolve, reject) => {
-      run("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, (error) => {
-        if (error) reject(error);
-        else resolve();
-      });
+      run(
+        windowsTaskkillPath(deps.env),
+        ["/pid", String(pid), "/T", "/F"],
+        { windowsHide: true, timeout: WINDOWS_TASKKILL_TIMEOUT_MS },
+        (error) => {
+          if (!error || isTaskkillAlreadyExited(error)) resolve();
+          else reject(error);
+        },
+      );
     });
     return;
   }

@@ -3,7 +3,12 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { signalProcessTree, terminateWithTreeKill } from "./tree-kill.js";
+import {
+  killProcessTree,
+  signalProcessTree,
+  terminateWithTreeKill,
+  type KillProcessTreeDeps,
+} from "./tree-kill.js";
 
 const pollIntervalMs = 50;
 
@@ -263,5 +268,67 @@ describe("signalProcessTree", () => {
       "SIGKILL",
     );
     expect(signals).toEqual([]);
+  });
+});
+
+type ExecFile = NonNullable<KillProcessTreeDeps["execFile"]>;
+
+describe("killProcessTree on Windows", () => {
+  test("runs System32 taskkill.exe with windowsHide and timeout", async () => {
+    const calls: Parameters<ExecFile>[] = [];
+    const execFile: ExecFile = (...args) => {
+      calls.push(args);
+      args[3](null);
+    };
+
+    await killProcessTree(4242, "SIGKILL", {
+      platform: "win32",
+      env: { SystemRoot: "D:\\Windows" },
+      execFile,
+    });
+
+    expect(calls).toEqual([
+      [
+        "D:\\Windows\\System32\\taskkill.exe",
+        ["/pid", "4242", "/T", "/F"],
+        { windowsHide: true, timeout: 5_000 },
+        expect.any(Function),
+      ],
+    ]);
+  });
+
+  test("treats taskkill exit code 128 as already exited", async () => {
+    const notFound = Object.assign(new Error("process not found"), { code: 128 });
+    const execFile: ExecFile = (_file, _args, _options, callback) => {
+      callback(notFound);
+    };
+
+    await expect(
+      killProcessTree(4242, "SIGKILL", { platform: "win32", execFile }),
+    ).resolves.toBeUndefined();
+  });
+
+  test("rejects when taskkill fails so callers can fall back to the direct child", async () => {
+    const failure = new Error("taskkill failed");
+    const execFile: ExecFile = (_file, _args, _options, callback) => {
+      callback(failure);
+    };
+
+    await expect(killProcessTree(4242, "SIGKILL", { platform: "win32", execFile })).rejects.toBe(
+      failure,
+    );
+  });
+
+  test("rejects invalid pid without spawning taskkill", async () => {
+    const calls: Parameters<ExecFile>[] = [];
+    const execFile: ExecFile = (...args) => {
+      calls.push(args);
+      args[3](null);
+    };
+
+    await expect(
+      killProcessTree(Number.NaN, "SIGKILL", { platform: "win32", execFile }),
+    ).rejects.toThrow("Invalid pid: NaN");
+    expect(calls).toEqual([]);
   });
 });
