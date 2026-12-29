@@ -146,8 +146,46 @@ function createHarness(options: { isMac?: boolean; overlayActive?: boolean } = {
     overlayActive = next;
   }
 
+  function renderEditor(props: {
+    i18n: Awaited<ReturnType<typeof createTestI18n>>;
+    model: FileEditorModel;
+    filename: string;
+    location: { path: string; lineStart?: number; lineEnd?: number };
+    navigationRevision?: number;
+    vimEnabled?: boolean;
+    active?: boolean;
+    paneFocused?: boolean;
+    onCursorChange?: (position: { line: number; column: number }) => void;
+    onReady?: () => void;
+  }) {
+    const focusValue = createPaneFocusContextValue({
+      isWorkspaceFocused: true,
+      isPaneFocused: props.paneFocused ?? true,
+    });
+    return (
+      <I18nextProvider i18n={props.i18n}>
+        <PaneFocusProvider value={focusValue}>
+          <RetainedPanel active={props.active ?? true}>
+            <EditorView
+              model={props.model}
+              filename={props.filename}
+              location={props.location}
+              navigationRevision={props.navigationRevision ?? 0}
+              vimEnabled={props.vimEnabled ?? false}
+              theme={THEME}
+              onCursorChange={props.onCursorChange ?? noop}
+              onVimModeChange={noop}
+              onReady={props.onReady ?? noop}
+            />
+          </RetainedPanel>
+        </PaneFocusProvider>
+      </I18nextProvider>
+    );
+  }
+
   return {
     EditorView,
+    renderEditor,
     commands,
     getSurfaceProps: () => surfaceProps,
     getFocusSurfaceCount: () => focusSurfaceCount,
@@ -181,25 +219,14 @@ describe("GPUI FileEditorView", () => {
     const onReady = vi.fn();
 
     const view = render(
-      <I18nextProvider i18n={i18n}>
-        <PaneFocusProvider
-          value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
-        >
-          <RetainedPanel active>
-            <harness.EditorView
-              model={model}
-              filename="notes.md"
-              location={NOTES_LOCATION}
-              navigationRevision={0}
-              vimEnabled={true}
-              theme={THEME}
-              onCursorChange={noop}
-              onVimModeChange={noop}
-              onReady={onReady}
-            />
-          </RetainedPanel>
-        </PaneFocusProvider>
-      </I18nextProvider>,
+      harness.renderEditor({
+        i18n,
+        model,
+        filename: "notes.md",
+        location: NOTES_LOCATION,
+        vimEnabled: true,
+        onReady,
+      }),
     );
 
     try {
@@ -221,25 +248,13 @@ describe("GPUI FileEditorView", () => {
 
       // Unknown extension passes "" and softWrap: false.
       view.rerender(
-        <I18nextProvider i18n={i18n}>
-          <PaneFocusProvider
-            value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
-          >
-            <RetainedPanel active>
-              <harness.EditorView
-                model={model}
-                filename="data.unknownext"
-                location={UNKNOWN_LOCATION}
-                navigationRevision={0}
-                vimEnabled={false}
-                theme={THEME}
-                onCursorChange={noop}
-                onVimModeChange={noop}
-                onReady={onReady}
-              />
-            </RetainedPanel>
-          </PaneFocusProvider>
-        </I18nextProvider>,
+        harness.renderEditor({
+          i18n,
+          model,
+          filename: "data.unknownext",
+          location: UNKNOWN_LOCATION,
+          onReady,
+        }),
       );
 
       expect(harness.getSurfaceProps()?.language).toBe("");
@@ -258,25 +273,13 @@ describe("GPUI FileEditorView", () => {
     const onReady = vi.fn();
 
     const view = render(
-      <I18nextProvider i18n={i18n}>
-        <PaneFocusProvider
-          value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
-        >
-          <RetainedPanel active>
-            <harness.EditorView
-              model={model}
-              filename="file.ts"
-              location={FILE_LOCATION}
-              navigationRevision={0}
-              vimEnabled={false}
-              theme={THEME}
-              onCursorChange={noop}
-              onVimModeChange={noop}
-              onReady={onReady}
-            />
-          </RetainedPanel>
-        </PaneFocusProvider>
-      </I18nextProvider>,
+      harness.renderEditor({
+        i18n,
+        model,
+        filename: "file.ts",
+        location: FILE_LOCATION,
+        onReady,
+      }),
     );
 
     try {
@@ -325,27 +328,15 @@ describe("GPUI FileEditorView", () => {
     const renderView = (
       location: typeof JUMP_LOCATION_FIRST | typeof JUMP_LOCATION_SECOND,
       navRev: number,
-    ) => (
-      <I18nextProvider i18n={i18n}>
-        <PaneFocusProvider
-          value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
-        >
-          <RetainedPanel active>
-            <harness.EditorView
-              model={model}
-              filename="jump.ts"
-              location={location}
-              navigationRevision={navRev}
-              vimEnabled={false}
-              theme={THEME}
-              onCursorChange={noop}
-              onVimModeChange={noop}
-              onReady={onReady}
-            />
-          </RetainedPanel>
-        </PaneFocusProvider>
-      </I18nextProvider>
-    );
+    ) =>
+      harness.renderEditor({
+        i18n,
+        model,
+        filename: "jump.ts",
+        location,
+        navigationRevision: navRev,
+        onReady,
+      });
 
     const view = render(renderView(JUMP_LOCATION_FIRST, 0));
 
@@ -384,27 +375,15 @@ describe("GPUI FileEditorView", () => {
     const harness = createHarness();
     const onCursorChange = vi.fn();
 
-    const renderView = (active: boolean) => (
-      <I18nextProvider i18n={i18n}>
-        <PaneFocusProvider
-          value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
-        >
-          <RetainedPanel active={active}>
-            <harness.EditorView
-              model={model}
-              filename="focus.ts"
-              location={FOCUS_LOCATION}
-              navigationRevision={0}
-              vimEnabled={false}
-              theme={THEME}
-              onCursorChange={onCursorChange}
-              onVimModeChange={noop}
-              onReady={noop}
-            />
-          </RetainedPanel>
-        </PaneFocusProvider>
-      </I18nextProvider>
-    );
+    const renderView = (active: boolean) =>
+      harness.renderEditor({
+        i18n,
+        model,
+        filename: "focus.ts",
+        location: FOCUS_LOCATION,
+        active,
+        onCursorChange,
+      });
 
     const view = render(renderView(true));
 
@@ -471,30 +450,15 @@ describe("GPUI FileEditorView", () => {
     const saveSpy = vi.spyOn(model, "save");
     const harness = createHarness({ isMac: false });
 
-    const renderView = (active: boolean, paneFocused = true) => (
-      <I18nextProvider i18n={i18n}>
-        <PaneFocusProvider
-          value={createPaneFocusContextValue({
-            isWorkspaceFocused: true,
-            isPaneFocused: paneFocused,
-          })}
-        >
-          <RetainedPanel active={active}>
-            <harness.EditorView
-              model={model}
-              filename="find.ts"
-              location={FIND_LOCATION}
-              navigationRevision={0}
-              vimEnabled={false}
-              theme={THEME}
-              onCursorChange={noop}
-              onVimModeChange={noop}
-              onReady={noop}
-            />
-          </RetainedPanel>
-        </PaneFocusProvider>
-      </I18nextProvider>
-    );
+    const renderView = (active: boolean, paneFocused = true) =>
+      harness.renderEditor({
+        i18n,
+        model,
+        filename: "find.ts",
+        location: FIND_LOCATION,
+        active,
+        paneFocused,
+      });
 
     const view = render(renderView(true));
 

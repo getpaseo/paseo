@@ -12,24 +12,23 @@ import {
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { ClaimedShortcut, HardwareKeyboardEvent } from "@/keyboard";
-import type { KeyboardFocusSurface } from "@/keyboard/internal/focus-surfaces";
 import { findShortcut, type FindShortcutPlatform } from "@/pane-find/find-shortcut";
 import { usePaneFocus } from "@/panels/pane-context";
 import type { ShortcutOs } from "@/utils/format-shortcut";
 import type { AppShortcut } from "../../../../../paseo-code-editor/src";
-import { FileFind, GpuiFileFindModel, type GpuiSearchResult } from "../find/index.gpui";
+import {
+  FileFind,
+  GpuiFileFindModel,
+  type GpuiSearchResult,
+  type NativeFindTarget,
+} from "../find/index.gpui";
 import type { FileEditorViewProps } from "./contract";
 import { detectLanguageForFile, shouldSoftWrapFile } from "./language/detect";
 
 /** Native commands exposed by `PaseoCodeEditorView`. */
-export interface GpuiCodeEditorSurfaceHandle {
+export interface GpuiCodeEditorSurfaceHandle extends NativeFindTarget {
   setContent(text: string, contentRevision: number): void;
   reveal(lineStart: number, lineEnd: number): void;
-  search(query: string, step: "current" | "next" | "previous"): void;
-  replace(replacement: string, all: boolean): void;
-  clearSearch(): void;
-  focus(): void;
-  setFindWidgetSize(width: number, height: number): void;
 }
 
 /** Normalized props accepted by the native surface adapter. */
@@ -60,7 +59,7 @@ export interface GpuiFileEditorBindings {
     listener: (shortcuts: readonly ClaimedShortcut[]) => void,
   ): () => void;
   hasActiveOverlay(): boolean;
-  useKeyboardFocusSurface(surface: KeyboardFocusSurface, focused: boolean): void;
+  useKeyboardFocusSurface(surface: "editable", focused: boolean): void;
   registerFocusedTextInput(): () => void;
   getShortcutOs(): ShortcutOs;
 }
@@ -152,6 +151,7 @@ export function createGpuiFileEditorView(bindings: GpuiFileEditorBindings) {
       contentRevision: snapshot.contentRevision,
     });
     const lastSentRevisionRef = useRef(initialRef.current.contentRevision);
+    const lastRevealKeyRef = useRef<string | null>(null);
     const [ready, setReady] = useState(false);
     const [focused, setFocused] = useState(false);
 
@@ -178,23 +178,30 @@ export function createGpuiFileEditorView(bindings: GpuiFileEditorBindings) {
       return () => find.attach(null);
     }, [find]);
 
-    // Sync external disk reloads to native; echoed local edits keep the same
-    // contentRevision and never re-enter setContent. Wait for `ready` so reloads
-    // arriving before native creates its surface are not dropped.
+    // Apply pending disk reloads before revealing lines in a single operation so
+    // navigation never runs against a stale buffer. Echoed local edits keep the
+    // same contentRevision and never re-enter setContent.
     useEffect(() => {
       const view = surfaceRef.current;
-      if (!ready || !view || snapshot.contentRevision <= lastSentRevisionRef.current) return;
-      lastSentRevisionRef.current = snapshot.contentRevision;
-      view.setContent(snapshot.content, snapshot.contentRevision);
-    }, [ready, snapshot.content, snapshot.contentRevision]);
-
-    // Run after the setContent effect above so a reload and a jump arriving
-    // before ready reveal inside the latest content.
-    useEffect(() => {
-      const view = surfaceRef.current;
-      if (!ready || !view || !location.lineStart) return;
-      view.reveal(location.lineStart, location.lineEnd ?? location.lineStart);
-    }, [ready, location.lineEnd, location.lineStart, navigationRevision]);
+      if (!ready || !view) return;
+      if (snapshot.contentRevision > lastSentRevisionRef.current) {
+        lastSentRevisionRef.current = snapshot.contentRevision;
+        view.setContent(snapshot.content, snapshot.contentRevision);
+      }
+      if (!location.lineStart) return;
+      const lineEnd = location.lineEnd ?? location.lineStart;
+      const revealKey = `${navigationRevision}:${location.lineStart}:${lineEnd}`;
+      if (revealKey === lastRevealKeyRef.current) return;
+      lastRevealKeyRef.current = revealKey;
+      view.reveal(location.lineStart, lineEnd);
+    }, [
+      ready,
+      snapshot.content,
+      snapshot.contentRevision,
+      location.lineEnd,
+      location.lineStart,
+      navigationRevision,
+    ]);
 
     const saveActive = isInteractive && presented;
     useEffect(() => {

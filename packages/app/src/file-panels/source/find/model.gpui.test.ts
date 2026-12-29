@@ -80,9 +80,19 @@ describe("GpuiFileFindModel", () => {
     const model = new GpuiFileFindModel();
     model.attach(target);
 
-    // Closed results are ignored.
+    // Late result matching the retained query after close is ignored.
+    model.open();
+    model.setSearch("alpha");
+    model.close();
+    expect(model.getSnapshot()).toMatchObject({ open: false, query: "alpha" });
     model.receiveResult({ query: "alpha", index: 0, count: 2, matchCoversTopRight: true });
-    expect(model.getSnapshot()).toMatchObject({ current: 0, total: 0, placement: "top" });
+    expect(model.getSnapshot()).toMatchObject({
+      open: false,
+      query: "alpha",
+      current: 0,
+      total: 0,
+      placement: "top",
+    });
 
     model.open();
     model.setSearch("alpha");
