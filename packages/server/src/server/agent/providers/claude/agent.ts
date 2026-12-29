@@ -2114,7 +2114,7 @@ export class ClaudeAgentClient implements AgentClient {
       );
     }
 
-    if (discovery?.apiProvider === "vertex" && env[CHECK_VERTEX_MODELS_ENV] !== "0") {
+    if (discovery?.apiProvider === "vertex") {
       discovery = await this.dropRefusedModels(discovery, env, options.force === true, context);
     }
 
@@ -2178,6 +2178,7 @@ export class ClaudeAgentClient implements AgentClient {
     force: boolean,
     context?: ProviderRefreshContext,
   ): Promise<ClaudeDiscoveryResult> {
+    if (env[CHECK_VERTEX_MODELS_ENV] === "0") return discovery;
     try {
       const refusals = await runProviderRefreshActivity(context, "model-access", async () =>
         this.modelAccess.refusedModels(
