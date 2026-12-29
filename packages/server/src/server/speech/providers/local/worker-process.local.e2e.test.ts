@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
 
 import { parsePcm16MonoWav, wordSimilarity } from "../../../test-utils/dictation-e2e.js";
-import { ensureSherpaOnnxModels } from "./sherpa/model-downloader.js";
+import { ensureLocalSpeechModels } from "./models.js";
+import { hasTinyAsr, tinyAsrModel } from "./tinyasr-model.js";
+import pino from "pino";
 import { applySherpaLoaderEnv } from "./sherpa/sherpa-runtime-env.js";
 import type {
   LocalSpeechWorkerConfig,
@@ -20,7 +22,6 @@ import { bufferToWorkerBytes } from "./worker-bytes.js";
 const modelsDir =
   process.env.PASEO_LOCAL_MODELS_DIR ?? path.join(homedir(), ".paseo", "models", "local-speech");
 const shouldDownload = process.env.PASEO_SPEECH_E2E_DOWNLOAD === "1";
-const workerSpeechTest = hasParakeetModel(modelsDir) || shouldDownload ? test : test.skip;
 
 function hasParakeetModel(dir: string): boolean {
   return (
@@ -75,87 +76,113 @@ function forkWorker(): ChildProcess {
   return worker;
 }
 
-workerSpeechTest(
-  "transcribes PCM through the real local speech worker process",
-  async () => {
-    if (!hasParakeetModel(modelsDir)) {
-      await ensureSherpaOnnxModels({
-        modelsDir,
-        modelIds: ["parakeet-tdt-0.6b-v2-int8"],
+for (const { modelId, installed } of [
+  { modelId: "parakeet-tdt-0.6b-v2-int8", installed: hasParakeetModel(modelsDir) },
+  { modelId: tinyAsrModel.id, installed: await hasTinyAsr(modelsDir) },
+] as const) {
+  test.skipIf(!installed && !shouldDownload)(
+    `transcribes PCM through the real local speech worker process with ${modelId}`,
+    async () => {
+      if (!installed)
+        await ensureLocalSpeechModels({
+          modelsDir,
+          modelIds: [modelId],
+          logger: pino({ level: "silent" }),
+        });
+      const worker = forkWorker();
+      let stderr = "";
+      worker.stderr?.on("data", (chunk) => {
+        stderr += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
       });
-    }
 
-    const worker = forkWorker();
-    let stderr = "";
-    worker.stderr?.on("data", (chunk) => {
-      stderr += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-    });
+      const messages: LocalSpeechWorkerToParentMessage[] = [];
+      worker.on("message", (message: LocalSpeechWorkerToParentMessage) => {
+        messages.push(message);
+      });
 
-    const messages: LocalSpeechWorkerToParentMessage[] = [];
-    worker.on("message", (message: LocalSpeechWorkerToParentMessage) => {
-      messages.push(message);
-    });
+      const config: LocalSpeechWorkerConfig = {
+        modelsDir,
+        voiceSttModel: modelId,
+        dictationSttModel: modelId,
+        voiceTtsModel: "kokoro-en-v0_19",
+      };
+      const sessionId = randomUUID();
 
-    const config: LocalSpeechWorkerConfig = {
-      modelsDir,
-      voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
-      dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
-      voiceTtsModel: "kokoro-en-v0_19",
-    };
-    const sessionId = randomUUID();
+      await sendRequest(
+        worker,
+        messages,
+        {
+          type: "session.create",
+          config,
+          sessionId,
+          kind: "dictationStt",
+        },
+        () => stderr,
+      );
 
-    await sendRequest(
-      worker,
-      messages,
-      {
-        type: "session.create",
-        config,
-        sessionId,
-        kind: "dictationStt",
-      },
-      () => stderr,
-    );
+      const wav = await readFile(fixturePath("recording.wav"));
+      const { sampleRate, pcm16 } = parsePcm16MonoWav(wav);
+      expect(sampleRate).toBe(16000);
 
-    const wav = await readFile(fixturePath("recording.wav"));
-    const { sampleRate, pcm16 } = parsePcm16MonoWav(wav);
-    expect(sampleRate).toBe(16000);
+      const chunkBytes = 3200;
+      const appendPromises: Promise<unknown>[] = [];
+      for (let offset = 0; offset < pcm16.length; offset += chunkBytes) {
+        const audio = pcm16.subarray(offset, Math.min(pcm16.length, offset + chunkBytes));
+        appendPromises.push(
+          sendRequest(
+            worker,
+            messages,
+            {
+              type: "session.append",
+              sessionId,
+              audio: bufferToWorkerBytes(audio),
+            },
+            () => stderr,
+          ),
+        );
+      }
+      await Promise.all(appendPromises);
 
-    const chunkBytes = 3200;
-    const appendPromises: Promise<unknown>[] = [];
-    for (let offset = 0; offset < pcm16.length; offset += chunkBytes) {
-      const audio = pcm16.subarray(offset, Math.min(pcm16.length, offset + chunkBytes));
-      appendPromises.push(
-        sendRequest(
+      await sendRequest(
+        worker,
+        messages,
+        {
+          type: "session.commit",
+          sessionId,
+        },
+        () => stderr,
+      );
+
+      const finalTranscript = await waitForFinalTranscript(worker, messages, sessionId, stderr);
+      const baseline = await readFile(fixturePath("recording.baseline.txt"), "utf8");
+      expect(wordSimilarity(finalTranscript, baseline)).toBeGreaterThan(0.45);
+      if (modelId === tinyAsrModel.id) {
+        const result = await sendRequest(
           worker,
           messages,
           {
-            type: "session.append",
-            sessionId,
-            audio: bufferToWorkerBytes(audio),
+            type: "stt.transcribe",
+            config,
+            model: "voice",
+            format: "audio/wav",
+            audio: bufferToWorkerBytes(wav),
           },
           () => stderr,
-        ),
-      );
-    }
-    await Promise.all(appendPromises);
-
-    await sendRequest(
-      worker,
-      messages,
-      {
-        type: "session.commit",
-        sessionId,
-      },
-      () => stderr,
-    );
-
-    const finalTranscript = await waitForFinalTranscript(worker, messages, sessionId, stderr);
-    const baseline = await readFile(fixturePath("recording.baseline.txt"), "utf8");
-    expect(wordSimilarity(finalTranscript, baseline)).toBeGreaterThan(0.45);
-  },
-  120_000,
-);
-
+        );
+        expect(result).toMatchObject({ language: "en", text: finalTranscript });
+        expect(
+          messages.some(
+            (m) =>
+              m.type === "session.transcript" &&
+              !m.payload.isFinal &&
+              m.payload.transcript.length > 0,
+          ),
+        ).toBe(true);
+      }
+    },
+    120_000,
+  );
+}
 test("delivers audio and serves control requests while later TTS is synthesizing", async () => {
   const worker = forkWorker();
   const messages: LocalSpeechWorkerToParentMessage[] = [];
