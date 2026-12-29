@@ -181,15 +181,17 @@ const TITLE_POOL = [
   "",
 ] as const;
 
+const repoPath = (suffix: string) => path.resolve("/repo", suffix);
+
 const CWDS_BY_WS: Record<string, readonly string[]> = {
-  "ws-active-a": ["/repo/alpha/a", "/repo/alpha/a/sub", "/repo/alpha/a-other"],
-  "ws-active-b": ["/repo/beta/b", "/repo/beta/b/pkg"],
-  "ws-arch-1": ["/repo/alpha/arch1", "/repo/alpha/arch1/nested"],
-  "ws-arch-2": ["/repo/beta/arch2"],
-  "ws-bg": ["/repo/alpha/bg"],
-  "ws-projectless": ["/repo/loose"],
-  "ws-orphan-proj": ["/repo/orphan"],
-  "ws-deleted": ["/repo/deleted"],
+  "ws-active-a": [repoPath("alpha/a"), repoPath("alpha/a/sub"), repoPath("alpha/a-other")],
+  "ws-active-b": [repoPath("beta/b"), repoPath("beta/b/pkg")],
+  "ws-arch-1": [repoPath("alpha/arch1"), repoPath("alpha/arch1/nested")],
+  "ws-arch-2": [repoPath("beta/arch2")],
+  "ws-bg": [repoPath("alpha/bg")],
+  "ws-projectless": [repoPath("loose")],
+  "ws-orphan-proj": [repoPath("orphan")],
+  "ws-deleted": [repoPath("deleted")],
 };
 
 function buildSeedRecord(i: number, totalAgents: number): StoredAgentRecord {
@@ -427,7 +429,7 @@ async function createOracleFixture(options?: { totalAgents?: number }): Promise<
     createPersistedWorkspaceRecord({
       workspaceId: "ws-active-a",
       projectId: "proj-alpha",
-      cwd: "/repo/alpha/a",
+      cwd: repoPath("alpha/a"),
       kind: "worktree",
       displayName: "alpha-main",
       branch: "feat/relay-sync",
@@ -438,7 +440,7 @@ async function createOracleFixture(options?: { totalAgents?: number }): Promise<
     createPersistedWorkspaceRecord({
       workspaceId: "ws-active-b",
       projectId: "proj-beta",
-      cwd: "/repo/beta/b",
+      cwd: repoPath("beta/b"),
       kind: "worktree",
       displayName: "beta-work",
       branch: "fix/billing",
@@ -449,7 +451,7 @@ async function createOracleFixture(options?: { totalAgents?: number }): Promise<
     createPersistedWorkspaceRecord({
       workspaceId: "ws-arch-1",
       projectId: "proj-alpha",
-      cwd: "/repo/alpha/arch1",
+      cwd: repoPath("alpha/arch1"),
       kind: "worktree",
       displayName: "alpha-archived",
       branch: "chore/old-relay",
@@ -460,7 +462,7 @@ async function createOracleFixture(options?: { totalAgents?: number }): Promise<
     createPersistedWorkspaceRecord({
       workspaceId: "ws-arch-2",
       projectId: "proj-beta",
-      cwd: "/repo/beta/arch2",
+      cwd: repoPath("beta/arch2"),
       kind: "directory",
       displayName: "beta-archived",
       branch: "main",
@@ -471,7 +473,7 @@ async function createOracleFixture(options?: { totalAgents?: number }): Promise<
     createPersistedWorkspaceRecord({
       workspaceId: "ws-bg",
       projectId: "proj-alpha",
-      cwd: "/repo/alpha/bg",
+      cwd: repoPath("alpha/bg"),
       kind: "directory",
       displayName: "bg-workspace",
       background: true,
@@ -482,7 +484,7 @@ async function createOracleFixture(options?: { totalAgents?: number }): Promise<
     createPersistedWorkspaceRecord({
       workspaceId: "ws-projectless",
       projectId: null,
-      cwd: "/repo/loose",
+      cwd: repoPath("loose"),
       kind: "directory",
       displayName: "Loose Scratchpad",
       title: "Projectless Haven",
@@ -493,7 +495,7 @@ async function createOracleFixture(options?: { totalAgents?: number }): Promise<
     createPersistedWorkspaceRecord({
       workspaceId: "ws-orphan-proj",
       projectId: "proj-deleted",
-      cwd: "/repo/orphan",
+      cwd: repoPath("orphan"),
       kind: "directory",
       displayName: "orphan-workspace",
       createdAt: atSec(7),
@@ -942,7 +944,7 @@ describe("AgentDirectory bounded SQLite query parity & invariants (1,120-agent f
         label: "cwd='/repo/alpha/a' excludes sibling '/repo/alpha/a-other'",
         input: {
           includeArchived: true,
-          cwd: "/repo/alpha/a",
+          cwd: repoPath("alpha/a"),
           requireProjectPlacement: true,
         },
         pageSize: 15,
