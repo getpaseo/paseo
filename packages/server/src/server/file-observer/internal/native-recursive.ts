@@ -325,18 +325,21 @@ class NativeRecursiveBackend implements ObservationBackend {
         if (!this.canCommit(generation)) return false;
         if (this.host.isIgnored(directory)) return true;
       }
+      // The full path is built once per child, inside the budgeted loop, and
+      // that single string feeds every index that needs it (the entry keeps
+      // only the child name).
       const path = join(directory, child.name);
       if (this.host.isIgnoredRoot(path)) continue;
       if (child.isDirectory()) {
         entry.directories.add(child.name);
+        pending.push(path);
       } else {
         entry.files.add(child.name);
+        inventory.files.add(path);
         this.assertWithinLimit(baseCount + entry.files.size);
       }
     }
     inventory.directories.add(directory);
-    for (const file of entry.files) inventory.files.add(join(directory, file));
-    for (const childDir of entry.directories) pending.push(join(directory, childDir));
     inventory.entries.set(directory, entry);
     return true;
   }
