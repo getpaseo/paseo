@@ -42,13 +42,15 @@ export async function resizeTo(element: HTMLElement, width: number): Promise<voi
 
 /**
  * A real mouse event at a point in the test page, which vitest runs inside a scaled iframe.
- * `buttons` is what is held during the event: pass 0 to move without dragging.
+ * `buttons` is what is held during the event: pass 0 to move without dragging. `clickCount` is 2
+ * for the second press of a double-click.
  */
 export async function mouse(
   type: "mousePressed" | "mouseMoved" | "mouseReleased",
   x: number,
   y: number,
   buttons = type === "mouseReleased" ? 0 : 1,
+  clickCount = 1,
 ): Promise<void> {
   const frame = window.frameElement?.getBoundingClientRect();
   const scaleX = frame ? frame.width / window.innerWidth : 1;
@@ -59,6 +61,6 @@ export async function mouse(
     y: Math.round((frame?.top ?? 0) + y * scaleY),
     button: "left",
     buttons,
-    clickCount: 1,
+    clickCount,
   });
 }

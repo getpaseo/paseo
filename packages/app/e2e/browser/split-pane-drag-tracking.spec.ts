@@ -52,6 +52,20 @@ async function dragDividerWithTouch(divider: Locator, deltaX: number): Promise<v
   }
 }
 
+async function doublePressDivider(divider: Locator, hasTouch: boolean): Promise<void> {
+  const page = divider.page();
+  const box = await divider.boundingBox();
+  if (!box) throw new Error("Divider has no bounding box");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  if (!hasTouch) {
+    await page.mouse.dblclick(x, y);
+    return;
+  }
+  await page.touchscreen.tap(x, y);
+  await page.touchscreen.tap(x, y);
+}
+
 async function splitIntoFourPanes(page: Page): Promise<void> {
   for (const expectedDividers of [1, 2, 3]) {
     await runWorkspaceActionFromCommandCenter(page, "Split pane right");
@@ -93,6 +107,32 @@ for (const hasTouch of [false, true]) {
           DRAG_DISTANCE,
           hasTouch ? dragDividerWithTouch : dragDivider,
         );
+      } finally {
+        await workspace.cleanup();
+      }
+    });
+
+    test("a double press puts a divider halfway between its neighbors", async ({ page }) => {
+      await page.setViewportSize({ width: 1600, height: 900 });
+      const workspace = await seedWorkspace({ repoPrefix: "split-double-press-" });
+      try {
+        await gotoWorkspace(page, workspace.workspaceId);
+        await waitForWorkspaceTabsVisible(page);
+        await clickNewChat(page);
+        await splitIntoFourPanes(page);
+        const [first, middle, last] = [0, 1, 2].map((index) => splitDividers(page).nth(index));
+        await (hasTouch ? dragDividerWithTouch : dragDivider)(middle, DRAG_DISTANCE);
+        const [left, dragged, right] = await Promise.all([first, middle, last].map(dividerX));
+        const halfway = (left + right) / 2;
+        expect(Math.abs(dragged - halfway)).toBeGreaterThan(TOLERANCE_PX);
+
+        await doublePressDivider(middle, hasTouch);
+
+        await expect
+          .poll(async () => Math.abs((await dividerX(middle)) - halfway))
+          .toBeLessThanOrEqual(TOLERANCE_PX);
+        expect(await dividerX(first)).toBeCloseTo(left, 0);
+        expect(await dividerX(last)).toBeCloseTo(right, 0);
       } finally {
         await workspace.cleanup();
       }

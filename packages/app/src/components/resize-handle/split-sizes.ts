@@ -34,3 +34,9 @@ export function computeResizeHandleSizes({
   nextSizes[index + 1] = pairSize - nextLeftSize;
   return nextSizes;
 }
+
+/** Puts the divider halfway between the two panes beside it. The other panes keep their size. */
+export function computeEvenPairSizes(sizes: number[], index: number): number[] {
+  const deltaRatio = (sizes[index + 1] - sizes[index]) / 2;
+  return computeResizeHandleSizes({ sizes, index, deltaRatio });
+}

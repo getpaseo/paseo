@@ -279,6 +279,7 @@ function SplitGroupView({
                 readContainerSize={isWeb ? measureGroupForDrag : readGroupContainerSize}
                 onPreviewResizeSplit={previewResizeSplit}
                 onResizeSplit={onResize}
+                evenOnDoublePress
               />
             ) : null}
           </Fragment>
