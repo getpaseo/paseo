@@ -11,7 +11,7 @@ import type {
   TabImage,
 } from "./service.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
-import { CdpSessionQueue } from "./cdp-session-queue.js";
+import { CdpSessionQueue, type CdpCommandSender } from "./cdp-session-queue.js";
 import {
   dialogAcceptValue,
   handledDialogEvent,
@@ -128,6 +128,13 @@ export function adaptWebContents(
   observeConsoleMessages(contents, contentsId);
   const cdpQueue = getCdpQueue(contentsId);
   const dialogMonitor = getDialogMonitor(contents, contentsId, cdpQueue);
+  const sendDebugCommand = (command: string, params?: Record<string, unknown>) =>
+    cdpQueue.run(async () => {
+      if (!contents.debugger.isAttached()) {
+        contents.debugger.attach("1.3");
+      }
+      return contents.debugger.sendCommand(command, params ?? {});
+    });
   return {
     id: contentsId,
     getURL: () => contents.getURL(),
@@ -136,7 +143,7 @@ export function adaptWebContents(
     canGoForward: () => contents.canGoForward(),
     isLoading: () => contents.isLoading(),
     isDestroyed: () => contents.isDestroyed(),
-    executeJavaScript: (code: string) => contents.executeJavaScript(code),
+    executeJavaScript: (code: string) => executePageScript(contents, sendDebugCommand, code),
     loadURL: (url: string) => contents.loadURL(url),
     goBack: () => contents.goBack(),
     goForward: () => contents.goForward(),
@@ -158,14 +165,50 @@ export function adaptWebContents(
     ...(options?.guardPointerFocus ? { guardPointerFocus: options.guardPointerFocus } : {}),
     getConsoleMessages: () => consoleMessagesByContentsId.get(contentsId) ?? [],
     captureDialogs: (task) => dialogMonitor.capture(task),
-    sendDebugCommand: (command: string, params?: Record<string, unknown>) =>
-      cdpQueue.run(async () => {
-        if (!contents.debugger.isAttached()) {
-          contents.debugger.attach("1.3");
-        }
-        return contents.debugger.sendCommand(command, params ?? {});
-      }),
+    sendDebugCommand,
   };
+}
+
+/**
+ * A document sandboxed without `allow-scripts` refuses every injected script. DevTools can still
+ * evaluate there, and the scripts of the document itself stay blocked.
+ */
+async function executePageScript(
+  contents: BrowserAutomationWebContents,
+  sendDebugCommand: CdpCommandSender,
+  code: string,
+): Promise<unknown> {
+  try {
+    return await contents.executeJavaScript(code);
+  } catch (error) {
+    if (contents.isDestroyed() || (await runsScripts(contents))) {
+      throw error;
+    }
+    const evaluated = (await sendDebugCommand("Runtime.evaluate", {
+      expression: code,
+      awaitPromise: true,
+      returnByValue: true,
+    })) as {
+      result?: { value?: unknown };
+      exceptionDetails?: { text?: string; exception?: { description?: string } };
+    };
+    const thrown = evaluated.exceptionDetails;
+    if (thrown) {
+      throw new Error(thrown.exception?.description ?? thrown.text ?? "Script failed to execute", {
+        cause: error,
+      });
+    }
+    return evaluated.result?.value;
+  }
+}
+
+async function runsScripts(contents: BrowserAutomationWebContents): Promise<boolean> {
+  try {
+    await contents.executeJavaScript("0");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function captureViewportFrame(
