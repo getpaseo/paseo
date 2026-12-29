@@ -14,6 +14,9 @@ module.exports = {
   ),
   project: { desktop: {} },
   dependencies: {
+    "@paseo/gpui-code-editor": {
+      root: path.resolve(__dirname, "../../paseo-code-editor"),
+    },
     "@paseo/gpui-ghostty-terminal": {
       root: path.resolve(__dirname, "../../paseo-ghostty-terminal"),
     },
