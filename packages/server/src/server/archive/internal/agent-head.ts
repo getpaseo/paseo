@@ -50,13 +50,18 @@ export function createAgentHeadReader(options: { source: AgentHeadSource; limit:
     }
 
     const hasOlder = rows.length > limit;
-    return {
-      items: rows.slice(0, limit).map((row) => ({
+    const items: ArchivedAgentHeadItem[] = [];
+    for (const row of rows.slice(0, limit)) {
+      if (!row.archivedAt) continue;
+      items.push({
         id: row.id,
         title: row.title ?? null,
         provider: row.provider,
-        archivedAt: row.archivedAt!,
-      })),
+        archivedAt: row.archivedAt,
+      });
+    }
+    return {
+      items,
       meta: { hasOlder, complete: !hasOlder },
     };
   };

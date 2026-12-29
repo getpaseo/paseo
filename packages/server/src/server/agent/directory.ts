@@ -553,6 +553,18 @@ function comparePositions(
   right: AgentQueryPosition,
   directions: readonly ("asc" | "desc")[],
 ): number {
+  if (left.values.length !== directions.length || right.values.length !== directions.length) {
+    throw new Error(
+      `Sort position arity mismatch (${left.values.length}, ${right.values.length} vs ${directions.length})`,
+    );
+  }
+  for (let i = 0; i < directions.length; i++) {
+    if (typeof left.values[i] !== typeof right.values[i]) {
+      throw new Error(
+        `Cross-domain sort position comparison at index ${i} (${typeof left.values[i]} vs ${typeof right.values[i]})`,
+      );
+    }
+  }
   return compareTupleWithId(
     directions,
     left.id,
@@ -1455,24 +1467,42 @@ export class AgentDirectory {
       : null;
 
     for await (const batch of this.streamOrderedItems(ctx, params)) {
-      if (!ctx.workspaceScope.validated) {
-        await ctx.workspaceValidator.ensureValidated(
-          batch
-            .map((item) => item.workspaceId)
-            .filter((id): id is string => typeof id === "string" && id.length > 0),
-        );
-      }
-
-      const eligible: EligibleDirectoryItem[] = [];
-      for (const item of batch) {
-        if (params.skipIds?.has(item.id)) continue;
-        const matched = await this.evaluateEligibleItem(ctx, item, queryText, matchesHistory);
-        if (matched) eligible.push(matched);
-      }
+      const eligible = await this.filterEligibleBatch(
+        ctx,
+        batch,
+        queryText,
+        matchesHistory,
+        params.skipIds,
+      );
       if (eligible.length > 0) {
         yield eligible;
       }
     }
+  }
+
+  private async filterEligibleBatch(
+    ctx: BoundedQueryContext,
+    batch: readonly OrderedDirectoryItem[],
+    queryText: string,
+    matchesHistory: ReturnType<typeof prepareAgentHistoryQuery> | null,
+    skipIds?: ReadonlySet<string>,
+  ): Promise<EligibleDirectoryItem[]> {
+    if (batch.length === 0) return [];
+    if (!ctx.workspaceScope.validated) {
+      await ctx.workspaceValidator.ensureValidated(
+        batch
+          .map((item) => item.workspaceId)
+          .filter((id): id is string => typeof id === "string" && id.length > 0),
+      );
+    }
+
+    const eligible: EligibleDirectoryItem[] = [];
+    for (const item of batch) {
+      if (skipIds?.has(item.id)) continue;
+      const matched = await this.evaluateEligibleItem(ctx, item, queryText, matchesHistory);
+      if (matched) eligible.push(matched);
+    }
+    return eligible;
   }
 
   private async evaluateEligibleItem(
@@ -1881,13 +1911,18 @@ export class AgentDirectory {
       queryText?: string;
     },
   ): Promise<number> {
-    let total = 0;
+    const queryText = params.queryText ?? "";
+    // Counting is order-independent: evaluate overlay items directly instead of merging
+    // `plan.order`-keyed overlay tuples into a differently ordered SQLite stream, while keeping
+    // `overlayExcludeIds` so SQLite never double-counts shadowed rows.
+    const eligibleOverlay = await this.filterEligibleBatch(ctx, params.overlay, queryText, null);
+    let total = eligibleOverlay.length;
     for await (const batch of this.streamEligibleItems(ctx, {
       order: params.order,
-      overlay: params.overlay,
+      overlay: [],
       overlayExcludeIds: params.overlayExcludeIds,
       firstBatchSize: SCAN_BATCH_SIZE,
-      queryText: params.queryText,
+      queryText,
     })) {
       total += batch.length;
     }

@@ -1371,4 +1371,66 @@ describe("AgentDirectory bounded SQLite query parity & invariants (1,120-agent f
       }
     }
   });
+
+  test("totalCount never compares mismatched overlay and SQLite sort domains", async () => {
+    const cases: Array<{ label: string; input: QueryAgentsInput }> = [
+      {
+        label: "title asc + query + hasMore=true",
+        input: {
+          includeArchived: true,
+          sort: [{ key: "title", direction: "asc" }],
+          query: "relay",
+          requireProjectPlacement: true,
+          limit: 5,
+        },
+      },
+      {
+        label: "multi-key status_priority + title + query + hasMore=true",
+        input: {
+          includeArchived: true,
+          sort: [
+            { key: "status_priority", direction: "asc" },
+            { key: "title", direction: "asc" },
+          ],
+          query: "relay",
+          requireProjectPlacement: true,
+          limit: 5,
+        },
+      },
+      {
+        label: "title asc + includeUnavailablePersisted=true + hasMore=true",
+        input: {
+          includeArchived: true,
+          includeUnavailablePersisted: true,
+          sort: [{ key: "title", direction: "asc" }],
+          requireProjectPlacement: true,
+          limit: 5,
+        },
+      },
+      {
+        label: "status_priority + title + includeUnavailablePersisted=true + hasMore=true",
+        input: {
+          includeArchived: true,
+          includeUnavailablePersisted: true,
+          sort: [
+            { key: "status_priority", direction: "asc" },
+            { key: "title", direction: "asc" },
+          ],
+          requireProjectPlacement: true,
+          limit: 5,
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      fixture.queries.length = 0;
+      const expected = fixture.oracleQuery(c.input);
+      const page = await fixture.directory.queryAgents(c.input);
+      expect(page.hasMore, c.label).toBe(true);
+      expect(page.totalCount, c.label).toBe(expected.totalCount);
+      const actualIds = page.entries.map((entry) => entry.agent.id);
+      expect(actualIds, c.label).toEqual(expected.ids.slice(0, c.input.limit));
+      assertBoundedAgentsQueries(fixture.queries, c.input.limit!, c.label);
+    }
+  });
 });
