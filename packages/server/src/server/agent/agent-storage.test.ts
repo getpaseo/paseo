@@ -1243,7 +1243,7 @@ describe("AgentStorage", () => {
     for (const { plans, sql } of [first, second]) {
       expect(plans).not.toEqual([]);
       for (const plan of plans) {
-        expect(plan).toContain("USING INDEX idx_agents_history");
+        expect(plan).toContain("USING INDEX idx_agents_updated");
         expect(plan).not.toContain("TEMP B-TREE");
       }
       expect(sql).not.toContain("record_json");

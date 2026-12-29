@@ -168,6 +168,61 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
         limit: 10,
       }),
     ).rejects.toThrow(/cursor|after/i);
+
+    // Non-finite numbers and scalar type mismatches in `after.values` must reject instead of
+    // binding NULL / silently truncating pagination.
+    for (const badNum of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      await expect(
+        storage.queryRows({
+          ...base,
+          after: { values: [badNum], id: "a" },
+          limit: 10,
+        }),
+      ).rejects.toThrow(RangeError);
+      await expect(
+        storage.queryRows({
+          filter: { archived: "include" },
+          order: { kind: "attention" },
+          after: { values: [1, 0, badNum], id: "a" },
+          limit: 10,
+        }),
+      ).rejects.toThrow(RangeError);
+    }
+
+    await expect(
+      storage.queryRows({
+        ...base,
+        after: { values: ["not-a-number"], id: "a" },
+        limit: 10,
+      }),
+    ).rejects.toThrow(RangeError);
+
+    await expect(
+      storage.queryRows({
+        filter: { archived: "include" },
+        order: { kind: "sort", specs: [{ key: "title", direction: "asc" }] },
+        after: { values: [123], id: "a" },
+        limit: 10,
+      }),
+    ).rejects.toThrow(RangeError);
+
+    await expect(
+      storage.queryRows({
+        filter: { archived: "include" },
+        order: { kind: "attention" },
+        after: { values: ["1", 0, 1000], id: "a" },
+        limit: 10,
+      }),
+    ).rejects.toThrow(RangeError);
+
+    await expect(
+      storage.queryRows({
+        filter: { archived: "include" },
+        order: { kind: "activity" },
+        after: { values: [Number.NaN], id: "a" },
+        limit: 10,
+      }),
+    ).rejects.toThrow(RangeError);
   });
 
   test("orders by all 5 single sort keys, multi-key sorts, attention order, and activity order", async () => {
@@ -311,11 +366,13 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
       "d-init",
     ]);
 
-    // activity order: max(updatedAt/lastActivityAt, lastUserMessageAt, attentionTimestamp, archivedAt, createdAt) DESC
-    // c-run has attentionTimestamp 03-20 (raw in record_json) and lastUserMessageAt 03-12 -> 03-20
+    // activity order: max(updatedAt/lastActivityAt, lastUserMessageAt, active attentionTimestamp, archivedAt, createdAt) DESC
+    // c-run has requiresAttention=false, so its stale attentionTimestamp (03-20) is ignored;
+    // its activity time comes from lastUserMessageAt (03-12).
     // a-perm: 03-11, b-err: 03-09, e-done: 03-07, d-init: 03-04
     const activityRows = await ids({ kind: "activity" });
     expect(activityRows.map((r) => r.id)).toEqual(["c-run", "a-perm", "b-err", "e-done", "d-init"]);
+    expect(activityRows[0]?.sortValues).toEqual([Date.parse("2026-03-12T00:00:00.000Z")]);
 
     // Verify slim row projection fields: model precedence & normalized attention fields
     const byId = new Map<string, AgentQueryRow>(activityRows.map((row) => [row.id, row]));
@@ -328,6 +385,46 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
     expect(byId.get("a-perm")?.requiresAttention).toBe(true);
     expect(byId.get("a-perm")?.attentionReason).toBe("permission");
     expect(byId.get("a-perm")?.attentionTimestamp).toBe("2026-03-11T00:00:00.000Z");
+  });
+
+  test("ignores stale attentionTimestamp when requiresAttention is false in both activity and attention orders", async () => {
+    const { storage } = openObserved();
+
+    await storage.upsert(
+      makeRecord("stale-attn", {
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-05T00:00:00.000Z",
+        lastUserMessageAt: "2026-03-06T00:00:00.000Z",
+        lastStatus: "idle",
+        requiresAttention: false,
+        attentionReason: "finished",
+        attentionTimestamp: "2026-12-31T23:59:59.000Z",
+      }),
+    );
+    await storage.upsert(
+      makeRecord("newer-real", {
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-10T00:00:00.000Z",
+        lastStatus: "idle",
+        requiresAttention: false,
+      }),
+    );
+
+    const activity = await storage.queryRows({
+      filter: { archived: "include" },
+      order: { kind: "activity" },
+      limit: 10,
+    });
+    expect(activity.rows.map((r) => r.id)).toEqual(["newer-real", "stale-attn"]);
+    expect(activity.rows[1]?.sortValues).toEqual([Date.parse("2026-03-06T00:00:00.000Z")]);
+
+    const attention = await storage.queryRows({
+      filter: { archived: "include" },
+      order: { kind: "attention" },
+      limit: 10,
+    });
+    expect(attention.rows.map((r) => r.id)).toEqual(["newer-real", "stale-attn"]);
+    expect(attention.rows[1]?.sortValues).toEqual([0, 2, Date.parse("2026-03-06T00:00:00.000Z")]);
   });
 
   test("strict tuple keyset pagination across equal-value ties never skips, duplicates, or tie-expands", async () => {
@@ -992,6 +1089,14 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
         expectedPage1: ["z-06", "a-05"],
         expectedPage2: ["m-04", "b-03"],
       },
+      {
+        name: "activity order",
+        filter: { archived: "include" },
+        order: { kind: "activity" },
+        expectedIndex: "idx_agents_activity",
+        expectedPage1: ["z-06", "a-05"],
+        expectedPage2: ["m-04", "b-03"],
+      },
     ];
 
     for (const testCase of cases) {
@@ -1204,6 +1309,16 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
         ),
       );
       expect(versionRow).toEqual({ version: 3, min_reader_version: 1 });
+      const indexNames = dbV3
+        .read((sql) =>
+          sql.all<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'agents'",
+          ),
+        )
+        .map((row) => row.name);
+      expect(indexNames).not.toContain("idx_agents_history");
+      expect(indexNames).toContain("idx_agents_updated");
+      expect(indexNames).toContain("idx_agents_activity");
       dbV3.close();
     }
 
@@ -1299,6 +1414,7 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
         await idsBy({ kind: "sort", specs: [{ key: "status_priority", direction: "asc" }] }),
       ).toEqual(["v1-row", "older-inserted"]);
       expect(await idsBy({ kind: "attention" })).toEqual(["v1-row", "older-inserted"]);
+      expect(await idsBy({ kind: "activity" })).toEqual(["v1-row", "older-inserted"]);
     }
   });
 });

@@ -98,10 +98,14 @@ const ATTENTION_STATUS_RANK_SQL =
   "WHEN 'idle' THEN 2 " +
   "WHEN 'error' THEN 3 " +
   "ELSE 4 END";
+const ACTIVE_ATTENTION_TIMESTAMP_SEC_SQL =
+  "CASE WHEN json_extract(record_json, '$.requiresAttention') = 1 " +
+  "THEN unixepoch(json_extract(record_json, '$.attentionTimestamp'), 'subsec') " +
+  "ELSE NULL END";
 const ACTIVITY_AT_MS_SQL =
   `max(${UPDATED_AT_MS_SQL}, ` +
   `${millisecondsSql(secondsSql("last_user_message_at"))}, ` +
-  `${millisecondsSql("unixepoch(json_extract(record_json, '$.attentionTimestamp'), 'subsec')")}, ` +
+  `${millisecondsSql(ACTIVE_ATTENTION_TIMESTAMP_SEC_SQL)}, ` +
   `${ARCHIVED_AT_MS_SQL}, ` +
   `${CREATED_AT_MS_SQL})`;
 const EFFECTIVE_THINKING_OPTION_SQL =
@@ -331,7 +335,11 @@ CREATE INDEX IF NOT EXISTS idx_agents_history
 
 // Non-breaking partial expression indexes: zero columns added, and older daemons running the
 // original 16-column INSERT/UPDATE automatically keep every expression index in sync.
+// `idx_agents_updated` is a strict superset of V2's `idx_agents_history`, so dropping
+// `idx_agents_history` avoids duplicate index writes while older daemons still plan onto it.
 const SCHEMA_V3 = `
+DROP INDEX IF EXISTS idx_agents_history;
+
 CREATE INDEX IF NOT EXISTS idx_agents_updated
   ON agents (${UPDATED_AT_MS_SQL} DESC, id ASC)
   WHERE internal = 0;
@@ -354,6 +362,10 @@ CREATE INDEX IF NOT EXISTS idx_agents_status_priority
 
 CREATE INDEX IF NOT EXISTS idx_agents_attention
   ON agents (${REQUIRES_ATTENTION_INT_SQL} DESC, ${ATTENTION_STATUS_RANK_SQL} ASC, ${ACTIVITY_AT_MS_SQL} DESC, id ASC)
+  WHERE internal = 0;
+
+CREATE INDEX IF NOT EXISTS idx_agents_activity
+  ON agents (${ACTIVITY_AT_MS_SQL} DESC, id ASC)
   WHERE internal = 0;
 `;
 
@@ -448,6 +460,7 @@ interface QueryRawRow {
 interface OrderTerm {
   expr: string;
   direction: "asc" | "desc";
+  valueType: "number" | "string";
 }
 
 function normalizeAttentionReason(value: unknown): AgentQueryRow["attentionReason"] {
@@ -496,13 +509,13 @@ function validateQueryLimit(limit: number): void {
 function resolveOrderTerms(order: AgentRowOrder): OrderTerm[] {
   if (order.kind === "attention") {
     return [
-      { expr: REQUIRES_ATTENTION_INT_SQL, direction: "desc" },
-      { expr: ATTENTION_STATUS_RANK_SQL, direction: "asc" },
-      { expr: ACTIVITY_AT_MS_SQL, direction: "desc" },
+      { expr: REQUIRES_ATTENTION_INT_SQL, direction: "desc", valueType: "number" },
+      { expr: ATTENTION_STATUS_RANK_SQL, direction: "asc", valueType: "number" },
+      { expr: ACTIVITY_AT_MS_SQL, direction: "desc", valueType: "number" },
     ];
   }
   if (order.kind === "activity") {
-    return [{ expr: ACTIVITY_AT_MS_SQL, direction: "desc" }];
+    return [{ expr: ACTIVITY_AT_MS_SQL, direction: "desc", valueType: "number" }];
   }
   if (order.specs.length === 0) {
     throw new RangeError("AgentRowQuery sort specs must not be empty");
@@ -517,8 +530,38 @@ function resolveOrderTerms(order: AgentRowOrder): OrderTerm[] {
       throw new RangeError(`Duplicate AgentRowQuery sort key: ${spec.key}`);
     }
     seen.add(spec.key);
-    return { expr, direction: spec.direction };
+    return {
+      expr,
+      direction: spec.direction,
+      valueType: spec.key === "title" ? "string" : "number",
+    };
   });
+}
+
+function validateQueryAfter(after: AgentQueryPosition, terms: readonly OrderTerm[]): void {
+  if (after.values.length !== terms.length) {
+    throw new RangeError(
+      `AgentRowQuery after cursor expects ${terms.length} sort value(s); got ${after.values.length}`,
+    );
+  }
+  for (let i = 0; i < terms.length; i++) {
+    const expected = terms[i]!.valueType;
+    const value = after.values[i];
+    if (expected === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new RangeError(
+          `AgentRowQuery after cursor value[${i}] must be a finite number; got ${String(value)}`,
+        );
+      }
+    } else if (typeof value !== "string") {
+      throw new RangeError(
+        `AgentRowQuery after cursor value[${i}] must be a string; got ${typeof value}`,
+      );
+    }
+  }
+  if (typeof after.id !== "string") {
+    throw new RangeError(`AgentRowQuery after cursor id must be a string; got ${typeof after.id}`);
+  }
 }
 
 function normalizeThinkingFilter(value: string | null): string | null {
@@ -749,10 +792,8 @@ export class AgentStorageTable {
   queryRows(query: AgentRowQuery): AgentRowBatch {
     validateQueryLimit(query.limit);
     const terms = resolveOrderTerms(query.order);
-    if (query.after && query.after.values.length !== terms.length) {
-      throw new RangeError(
-        `AgentRowQuery after cursor expects ${terms.length} sort value(s); got ${query.after.values.length}`,
-      );
+    if (query.after) {
+      validateQueryAfter(query.after, terms);
     }
 
     const where = buildAgentQueryWhere(query.filter);
