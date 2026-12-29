@@ -954,6 +954,18 @@ function ids(records: readonly { workspaceId: string }[]): string[] {
   return records.map((record) => record.workspaceId);
 }
 
+const NULL_OPTIONAL_WORKSPACE_FIELDS = {
+  parentWorkspaceId: null,
+  head: null,
+  worktreeManagerPluginId: null,
+  labels: null,
+  untrustedSource: null,
+  isPaseoOwnedWorktree: null,
+  isPaseoOwnedDirectory: null,
+  metadata: null,
+  background: null,
+} as const;
+
 describe("workspace registry in paseo.db", () => {
   let home: string;
   let database: DaemonDatabase;
@@ -1377,6 +1389,24 @@ describe("workspace registry in paseo.db", () => {
     expect(registry.peekSync("wks_a")).toBeUndefined();
     expect(registry.peekNearDirectories(["/repo/wks_a"])).toBeUndefined();
   });
+
+  test("reads a stored SQLite row whose record_json has null optional fields", async () => {
+    const base = workspace("wks_null_row");
+    const seeded = open();
+    await seeded.upsert(base);
+    database.write((sql) => {
+      sql.run(
+        "UPDATE workspaces SET record_json = ? WHERE workspace_id = ?",
+        JSON.stringify({ ...base, ...NULL_OPTIONAL_WORKSPACE_FIELDS }),
+        base.workspaceId,
+      );
+    });
+
+    const restarted = open();
+    await restarted.initialize();
+
+    expect(await restarted.listAll()).toEqual([base]);
+  });
 });
 
 describe("workspace registry import from JSON", () => {
@@ -1454,6 +1484,64 @@ describe("workspace registry import from JSON", () => {
     expect(await open().hasPersistedState()).toBe(true);
   });
 
+  test("imports null optional and defaulted fields as absent or default and keeps valid values", async () => {
+    const minimal = workspace("wks_null_optionals");
+    // Set the populated optional fields on a plain object after construction so the test input
+    // and expectation do not pass those fields through the schema under test.
+    const populated = {
+      ...workspace("wks_populated"),
+      parentWorkspaceId: minimal.workspaceId,
+      head: "abc123",
+      worktreeManagerPluginId: "plugin.worktree",
+      labels: ["Billing"],
+      untrustedSource: {
+        kind: "change_request" as const,
+        forge: "github",
+        number: 42,
+        headRepository: "fork/repo",
+      },
+      isPaseoOwnedWorktree: true,
+      isPaseoOwnedDirectory: false,
+      metadata: { note: "keep" },
+      background: true,
+    };
+    writeLegacy(v2Path, [{ ...minimal, ...NULL_OPTIONAL_WORKSPACE_FIELDS }, populated]);
+
+    await open().initialize();
+
+    expect(await open().listAll()).toEqual([minimal, populated]);
+    const stored = JSON.parse(
+      database.read(
+        (sql) =>
+          sql.get<{ record_json: string }>(
+            "SELECT record_json FROM workspaces WHERE workspace_id = ?",
+            minimal.workspaceId,
+          )?.record_json ?? "null",
+      ),
+    ) as Record<string, unknown>;
+    expect(stored).toMatchObject({
+      workspaceId: minimal.workspaceId,
+      isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: false,
+      metadata: {},
+      background: false,
+    });
+    expect(stored).not.toHaveProperty("parentWorkspaceId");
+    expect(stored).not.toHaveProperty("head");
+    expect(stored).not.toHaveProperty("worktreeManagerPluginId");
+    expect(stored).not.toHaveProperty("labels");
+    expect(stored).not.toHaveProperty("untrustedSource");
+  });
+
+  test("imports the v1 file when optional fields are null", async () => {
+    const minimal = workspace("wks_v1_null_parent");
+    writeLegacy(v1Path, [{ ...minimal, parentWorkspaceId: null }]);
+
+    await open().initialize();
+
+    expect(await open().listAll()).toEqual([minimal]);
+  });
+
   test("imports the v2 file once, backs up both files and leaves a tombstone", async () => {
     const v2 = writeLegacy(v2Path, [active, archived]);
     const v1 = writeLegacy(v1Path, [workspace("wks_stale")]);
@@ -1508,6 +1596,16 @@ describe("workspace registry import from JSON", () => {
     ["is not JSON", "{not json"],
     ["is not a list", JSON.stringify({ workspaceId: "wks_1" })],
     ["has a record that fails validation", JSON.stringify([{ workspaceId: "wks_1" }])],
+    ["has a non-string parentWorkspaceId", JSON.stringify([{ ...active, parentWorkspaceId: 123 }])],
+    [
+      "has an empty worktreeManagerPluginId",
+      JSON.stringify([{ ...active, worktreeManagerPluginId: "" }]),
+    ],
+    [
+      "has a malformed untrustedSource",
+      JSON.stringify([{ ...active, untrustedSource: { kind: "other" } }]),
+    ],
+    ["has a non-object metadata", JSON.stringify([{ ...active, metadata: "bad" }])],
   ])("an invalid v2 file that %s fails loudly and is left alone", async (_name, content) => {
     writeLegacy(v2Path, content);
     const v1 = writeLegacy(v1Path, [active]);
