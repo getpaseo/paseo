@@ -375,6 +375,22 @@ const CASES = [
     web: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.web.tsx"),
   },
   {
+    label: "editor capabilities",
+    origin: path.join(APP_DIR, "src/file-panels/source/panel.tsx"),
+    specifier: "./editor/capabilities",
+    gpui: path.join(APP_DIR, "src/file-panels/source/editor/capabilities.gpui.ts"),
+    native: path.join(APP_DIR, "src/file-panels/source/editor/capabilities.ts"),
+    web: path.join(APP_DIR, "src/file-panels/source/editor/capabilities.web.ts"),
+  },
+  {
+    label: "editor view",
+    origin: path.join(APP_DIR, "src/file-panels/source/panel.tsx"),
+    specifier: "./editor/view",
+    gpui: path.join(APP_DIR, "src/file-panels/source/editor/view.gpui.tsx"),
+    native: path.join(APP_DIR, "src/file-panels/source/editor/view.tsx"),
+    web: path.join(APP_DIR, "src/file-panels/source/editor/view.web.tsx"),
+  },
+  {
     label: "photo capture",
     origin: path.join(APP_DIR, "src/composer/index.tsx"),
     specifier: "../photo-capture",
@@ -521,6 +537,7 @@ describe("GPUI Metro platform rule", () => {
     const resolve = createDesktopResolver();
     const sourceRoots = [
       path.join(APP_DIR, "src") + path.sep,
+      path.join(APP_DIR, "../paseo-code-editor/src") + path.sep,
       path.join(APP_DIR, "../paseo-ghostty-terminal/src") + path.sep,
     ];
     const visited = new Set<string>();
@@ -700,22 +717,47 @@ describe("GPUI Metro platform rule", () => {
     );
   });
 
-  // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
-  test("React Native codegen accepts the terminal package's bindings", () => {
-    const { transformSync } = require("@babel/core") as typeof import("@babel/core");
-    const sources = path.join(APP_DIR, "../paseo-ghostty-terminal/src");
+  test("the GPUI code editor's import graph reaches paseo-code-editor and never reaches CodeMirror or Lezer", () => {
+    const { visited, specifiers } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/file-panels/source/editor/view.gpui.tsx"),
+    );
 
-    for (const name of ["index.ts", "GhosttyTerminalViewNativeComponent.ts"]) {
-      const file = path.join(sources, name);
-      expect(() =>
-        transformSync(readFileSync(file, "utf8"), {
-          filename: file,
-          babelrc: false,
-          configFile: false,
-          parserOpts: { plugins: ["typescript"] },
-          plugins: [require.resolve("@react-native/babel-plugin-codegen")],
-        }),
-      ).not.toThrow();
+    expect(visited).toContain(path.join(APP_DIR, "../paseo-code-editor/src/index.ts"));
+    expect(visited).toContain(path.join(APP_DIR, "src/file-panels/source/find/index.gpui.tsx"));
+    expect(
+      [...specifiers].filter(
+        (name) => name.startsWith("@codemirror/") || name.startsWith("@lezer/"),
+      ),
+    ).toEqual([]);
+  });
+
+  // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
+  test("React Native codegen accepts the native GPUI packages' bindings", () => {
+    const { transformSync } = require("@babel/core") as typeof import("@babel/core");
+    const packages = [
+      {
+        sources: path.join(APP_DIR, "../paseo-ghostty-terminal/src"),
+        files: ["index.ts", "GhosttyTerminalViewNativeComponent.ts"],
+      },
+      {
+        sources: path.join(APP_DIR, "../paseo-code-editor/src"),
+        files: ["index.ts", "CodeEditorViewNativeComponent.ts"],
+      },
+    ];
+
+    for (const pkg of packages) {
+      for (const name of pkg.files) {
+        const file = path.join(pkg.sources, name);
+        expect(() =>
+          transformSync(readFileSync(file, "utf8"), {
+            filename: file,
+            babelrc: false,
+            configFile: false,
+            parserOpts: { plugins: ["typescript"] },
+            plugins: [require.resolve("@react-native/babel-plugin-codegen")],
+          }),
+        ).not.toThrow();
+      }
     }
   });
 
@@ -767,14 +809,15 @@ describe("GPUI Metro platform rule", () => {
     ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
   });
 
-  test("editor capabilities resolve to false on GPUI/native and true on web/Electron", async () => {
+  test("editor capabilities enable editing on GPUI (without Vim) and web/Electron, and disable it on mobile", async () => {
     const origin = path.join(APP_DIR, "src/file-panels/source/panel.tsx");
     const specifier = "./editor/capabilities";
     const baseFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.ts");
+    const gpuiFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.gpui.ts");
     const webFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.web.ts");
 
     const desktopResolve = createDesktopResolver();
-    expect(desktopResolve(origin, specifier)).toBe(baseFile);
+    expect(desktopResolve(origin, specifier)).toBe(gpuiFile);
 
     const standard = loadAppMetroConfig();
     const electron = loadAppMetroConfig("electron");
@@ -797,9 +840,14 @@ describe("GPUI Metro platform rule", () => {
     }
 
     const baseCaps = await import("../src/file-panels/source/editor/capabilities.ts");
+    const gpuiCaps = await import("../src/file-panels/source/editor/capabilities.gpui.ts");
     const webCaps = await import("../src/file-panels/source/editor/capabilities.web.ts");
     expect(baseCaps).toMatchObject({
       supportsSourceEditing: false,
+      supportsVimKeybindings: false,
+    });
+    expect(gpuiCaps).toMatchObject({
+      supportsSourceEditing: true,
       supportsVimKeybindings: false,
     });
     expect(webCaps).toMatchObject({
