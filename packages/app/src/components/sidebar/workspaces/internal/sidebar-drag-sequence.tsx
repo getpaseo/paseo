@@ -61,7 +61,11 @@ export interface SidebarDragSequenceProps<T> {
   keyExtractor: (item: T) => string;
   estimateItemHeight: (item: T) => number;
   renderItem: (info: SortableListRenderItemInfo<T>) => ReactElement;
-  onReorderKeys: (reorderedVisibleKeys: string[]) => void;
+  onReorderKeys: (
+    reorderedVisibleKeys: string[],
+    movedKey: string,
+    beforeVisibleKeys: string[],
+  ) => void;
   disabled?: boolean;
   testID?: string;
   containerStyle?: ViewStyle;
@@ -92,8 +96,12 @@ export function SidebarDragSequence<T>({
   const switchCommand = useSidebarWorkspaceSwitch();
 
   const handleReorder = useCallback(
-    (reorderedItems: T[]) => {
-      onReorderKeys(reorderedItems.map(keyExtractor));
+    (reorderedItems: T[], movedKey: string, fromIndex: number, toIndex: number) => {
+      const next = reorderedItems.map(keyExtractor);
+      const before = next.slice();
+      before.splice(toIndex, 1);
+      before.splice(fromIndex, 0, movedKey);
+      onReorderKeys(next, movedKey, before);
     },
     [keyExtractor, onReorderKeys],
   );

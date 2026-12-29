@@ -38,7 +38,8 @@ function createScope(overrides: Partial<WorkspaceTabDragScopeInput> = {}) {
     workspace: workspaceRef("server", "ws-1"),
     uiTabs: ["a", "b", "c", "d"].map(fileTab),
     onMoveTabToPane: (tabId, paneId) => calls.push({ move: tabId, to: paneId }),
-    onReorderTabsInPane: (paneId, tabIds) => calls.push({ reorder: paneId, tabIds }),
+    onReorderTabsInPane: ({ paneId, tabIds, movedTabId }) =>
+      calls.push({ reorder: paneId, tabIds, movedTabId }),
     onSplitPane: (input) => calls.push({ split: input }),
     ...overrides,
   };
@@ -72,7 +73,7 @@ describe("workspace tab drag scope policy and actions", () => {
 
     expect(calls).toEqual([
       { move: "a", to: "right" },
-      { reorder: "right", tabIds: ["a", "d"] },
+      { reorder: "right", movedTabId: "a", tabIds: ["a", "d"] },
     ]);
   });
 

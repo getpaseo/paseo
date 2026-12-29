@@ -2,6 +2,12 @@
 
 Semantic permissions are the only authority. RPC names and protocol namespaces grant nothing. The user guide is [access and permissions](../public-docs/server/access-and-permissions.md).
 
+## Device preference identifiers
+
+Shared ordering uses the admitted principal plus hello `clientId` only as a preference
+namespace. It does not authenticate a device. See the [ordering persistence contract](data-model.md#shared-ordering)
+for offline inventory retention and explicit forget semantics.
+
 ## Rules
 
 - Permissions only allow. Missing authority denies. Do not add deny rules.

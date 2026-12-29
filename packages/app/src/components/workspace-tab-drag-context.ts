@@ -12,7 +12,7 @@ export interface WorkspaceTabDragCapabilities {
     targetPaneId: string,
     kind: WorkspaceTabDropKind,
   ) => boolean;
-  reorderTabsInPane: (paneId: string, tabIds: string[]) => void;
+  reorderTabsInPane: (paneId: string, tabIds: string[], movedTabId: string) => void;
   dropTabInPaneStrip: (
     payload: WorkspaceTabPayload,
     targetPaneId: string,

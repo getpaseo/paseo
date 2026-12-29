@@ -21,12 +21,26 @@ export function toggleSidebarFold(fold: Fold): void {
   }
 }
 
-export function persistRowReorder(order: RowOrder, reorderedVisibleKeys: string[]): boolean {
+/**
+ * A drag reports the visible rows in the dropped order, the moved key, and the visible order the
+ * drag started from. The pre-gesture visible order is what a shared record has to reproduce: a row
+ * the store never persisted still has a slot on screen, and publishing from the stored order alone
+ * drops the move that crossed it.
+ */
+export function persistRowReorder(
+  order: RowOrder,
+  reorderedVisibleKeys: string[],
+  movedKey: string,
+  beforeVisibleKeys: string[],
+): boolean {
   const orderStore = useSidebarOrderStore.getState();
   if (order.kind === "pins") {
     const currentOrder = orderStore.getPinnedWorkspaceOrder();
     if (!hasVisibleOrderChanged({ currentOrder, reorderedVisibleKeys })) return false;
-    orderStore.setPinnedWorkspaceOrder(mergeWithRemainder({ currentOrder, reorderedVisibleKeys }));
+    orderStore.setPinnedWorkspaceOrder({
+      keys: mergeWithRemainder({ currentOrder, reorderedVisibleKeys }),
+      gesture: { userInitiated: true, movedKey, beforeVisibleKeys },
+    });
     return true;
   }
   const currentOrder = orderStore.getWorkspaceOrder(order.viewKey);
@@ -34,6 +48,7 @@ export function persistRowReorder(order: RowOrder, reorderedVisibleKeys: string[
   orderStore.setWorkspaceOrder(
     order.viewKey,
     mergeWithRemainder({ currentOrder, reorderedVisibleKeys }),
+    { userInitiated: true, movedKey, beforeVisibleKeys },
   );
   return true;
 }

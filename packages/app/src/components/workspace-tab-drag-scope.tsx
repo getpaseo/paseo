@@ -29,7 +29,7 @@ export interface WorkspaceTabDragScopeInput {
   workspace: WorkspaceRef;
   uiTabs: WorkspaceTab[];
   onMoveTabToPane: (tabId: string, paneId: string) => void;
-  onReorderTabsInPane: (paneId: string, tabIds: string[]) => void;
+  onReorderTabsInPane: (input: import("@/workspace-tabs/model").PaneTabOrderInput) => void;
   onSplitPane: (input: {
     tabId: string;
     targetPaneId: string;
@@ -96,7 +96,11 @@ export function applyWorkspaceTabStripDrop(
   if (payload.paneId !== targetPaneId) {
     context.onMoveTabToPane(payload.tabId, targetPaneId);
   }
-  context.onReorderTabsInPane(targetPaneId, nextTargetTabIds);
+  context.onReorderTabsInPane({
+    paneId: targetPaneId,
+    tabIds: nextTargetTabIds,
+    movedTabId: payload.tabId,
+  });
 }
 
 export function applyWorkspaceSplitPaneDrop(
@@ -131,8 +135,8 @@ export function WorkspaceTabDragScope({ children, ...input }: WorkspaceTabDragSc
   );
 
   const reorderTabsInPane = useCallback(
-    (paneId: string, tabIds: string[]) => {
-      readInput().onReorderTabsInPane(paneId, tabIds);
+    (paneId: string, tabIds: string[], movedTabId: string) => {
+      readInput().onReorderTabsInPane({ paneId, tabIds, movedTabId });
     },
     [readInput],
   );

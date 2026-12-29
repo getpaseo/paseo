@@ -1,3 +1,4 @@
+import type { PaneTabOrderInput } from "@/workspace-tabs/model";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
@@ -45,7 +46,7 @@ afterEach(async () => {
 const NOOP = () => {};
 
 interface DragCallbacks {
-  onReorderTabsInPane?: (paneId: string, tabIds: string[]) => void;
+  onReorderTabsInPane?: (input: PaneTabOrderInput) => void;
   onMoveTabToPane?: (tabId: string, paneId: string) => void;
   onSplitPane?: (input: {
     tabId: string;
@@ -266,7 +267,7 @@ describe("TabStrip", () => {
       renderStrip(
         ids,
         { paneId: "pane", resolvePresentation, availableWidth },
-        { onReorderTabsInPane: (paneId, tabIds) => reorders.push({ paneId, tabIds }) },
+        { onReorderTabsInPane: ({ paneId, tabIds }) => reorders.push({ paneId, tabIds }) },
       );
 
     await render(800);
@@ -319,7 +320,7 @@ describe("TabStrip", () => {
     await renderStrip(
       ["a", "b", "c"],
       { paneId: "pane", availableWidth: 800, onSelect, onClose },
-      { onReorderTabsInPane: (paneId, tabIds) => reorders.push({ paneId, tabIds }) },
+      { onReorderTabsInPane: ({ paneId, tabIds }) => reorders.push({ paneId, tabIds }) },
     );
 
     // Focusing an unselected tab chip and pressing Enter activates it without lifting.

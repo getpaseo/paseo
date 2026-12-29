@@ -65,9 +65,17 @@ export function SidebarWorkspaceList({
     [stores],
   );
 
-  const onReorderRows = useCallback((order: RowOrder, reorderedVisibleKeys: string[]) => {
-    persistRowReorder(order, reorderedVisibleKeys);
-  }, []);
+  const onReorderRows = useCallback(
+    (
+      order: RowOrder,
+      reorderedVisibleKeys: string[],
+      movedKey: string,
+      beforeVisibleKeys: string[],
+    ) => {
+      persistRowReorder(order, reorderedVisibleKeys, movedKey, beforeVisibleKeys);
+    },
+    [],
+  );
 
   const onReorderSections = useCallback((order: SectionOrder, reorderedVisibleKeys: string[]) => {
     persistSectionReorder(order, reorderedVisibleKeys);
