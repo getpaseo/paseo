@@ -405,9 +405,16 @@ describe("keyboard-shortcuts", () => {
       action: "paseo.message-input.model-toggle",
     },
     {
-      name: "cycles effort with the shifted slash character",
-      event: { key: "?", code: "Slash", metaKey: true, shiftKey: true },
+      // Option rewrites the character, so this matches the physical slash key.
+      name: "cycles effort with Cmd+Option+/ on macOS",
+      event: { key: "÷", code: "Slash", metaKey: true, altKey: true },
       context: { isMac: true, focusScope: "message-input" },
+      action: "paseo.message-input.effort-cycle",
+    },
+    {
+      name: "cycles effort with the shifted slash character on non-mac",
+      event: { key: "?", code: "Slash", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "message-input" },
       action: "paseo.message-input.effort-cycle",
     },
     {
@@ -699,6 +706,37 @@ describe("keyboard-shortcuts", () => {
     expectNoShortcutResolution(testCase);
   });
 
+  // macOS has its own Cycle effort default. Choices saved under the first id still apply.
+  it.each([true, false])("keeps a saved Cycle effort chord when isMac is %s", (isMac) => {
+    const actionId = "paseo.message-input.effort-cycle";
+    const overrides = { "message-input-effort-cycle-mod-shift-slash": "Alt+Shift+E" };
+    const event = { key: "E", code: "KeyE", altKey: true, shiftKey: true };
+
+    const result = resolveShortcut({
+      event,
+      context: { isMac, focusScope: "message-input" },
+      overrides,
+    });
+
+    expect(result.match?.action).toBe(actionId);
+    expect(displayKeys(actionId, overrides, { isMac, usesDesktopBindings: true })).toEqual([
+      ["alt", "shift", "E"],
+    ]);
+  });
+
+  it.each(["Alt+Shift+E", UNASSIGNED_COMBO])(
+    "drops the Ctrl+Shift+/ Cycle effort default once the user saved %j",
+    (saved) => {
+      const result = resolveShortcut({
+        event: { key: "?", code: "Slash", ctrlKey: true, shiftKey: true },
+        context: { isMac: false, focusScope: "message-input" },
+        overrides: { "message-input-effort-cycle-mod-shift-slash": saved },
+      });
+
+      expect(result.match).toBeNull();
+    },
+  );
+
   // A rebound pane-focus shortcut has to fire wherever the user is typing.
   // Its default combo carries `editable: false` so that Cmd+Shift+Arrow keeps
   // selecting text (the two cases above), and that guard describes the default
@@ -938,7 +976,7 @@ describe("shortcut sections", () => {
         "paseo.workspace.pane.close": ["mod", "shift", "W"],
         "paseo.message-input.mode-cycle": ["shift", "Tab"],
         "paseo.message-input.model-toggle": ["mod", "/"],
-        "paseo.message-input.effort-cycle": ["mod", "shift", "/"],
+        "paseo.message-input.effort-cycle": ["mod", "alt", "/"],
       },
     },
     {

@@ -604,7 +604,17 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     actionId: "paseo.message-input.effort-cycle",
     combo: "Mod+Shift+/",
     repeat: false,
+    // No `mac` here, so a chord saved on macOS under this id keeps working.
     when: { commandCenter: false, focusScope: "message-input" },
+    defaultWhen: { mac: false, commandCenter: false, focusScope: "message-input" },
+  },
+  // "Show Help menu", on by default in macOS, takes Cmd+Shift+/ before the app receives it.
+  {
+    id: "message-input-effort-cycle-cmd-alt-slash-mac",
+    actionId: "paseo.message-input.effort-cycle",
+    combo: "Cmd+Alt+/",
+    repeat: false,
+    when: { mac: true, commandCenter: false, focusScope: "message-input" },
   },
   {
     id: "message-input-mode-cycle-shift-tab",
