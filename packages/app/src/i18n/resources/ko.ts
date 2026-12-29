@@ -3394,6 +3394,13 @@ export const ko: TranslationResources = {
       saveError: "메타데이터 생성을 업데이트할 수 없습니다",
     },
     voice: {
+      device: {
+        label: "연산 장치",
+        hint: "transcribe.cpp가 모델을 실행하는 위치입니다.",
+        auto: "자동",
+        gpu: "GPU",
+        cpu: "CPU",
+      },
       offline: "음성을 설정하려면 이 호스트에 연결하세요.",
       updateHost: "음성을 설정하려면 호스트를 업데이트하세요.",
       saveError: "음성 설정을 업데이트할 수 없습니다",

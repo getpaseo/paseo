@@ -9,6 +9,7 @@ import {
   resolveOpenAiVoice,
   speechSiteFieldPath,
   validateOpenAiTtsBaseUrl,
+  type LocalSpeechDevice,
   type SpeechModelKind,
   type SpeechProvider,
   type SpeechSite,
@@ -29,6 +30,7 @@ export interface SpeechProviderFormSnapshot {
 export type SpeechProviderField =
   | "provider"
   | "model"
+  | "device"
   | "apiKey"
   | "baseUrl"
   | "language"
@@ -51,6 +53,8 @@ export interface SpeechProviderFormState {
   /** The local model the user picked in this sheet; null keeps the saved or default model. */
   localModel: string | null;
   savedLocalModel: string | undefined;
+  localDevice: LocalSpeechDevice;
+  savedLocalDevice: LocalSpeechDevice;
   apiKey: string;
   hasSavedApiKey: boolean;
   clearApiKey: boolean;
@@ -80,6 +84,7 @@ export interface SpeechProviderFormModel {
   close: () => void;
   setProvider: (provider: SpeechProvider) => void;
   setLocalModel: (modelId: string) => void;
+  setLocalDevice: (device: LocalSpeechDevice) => void;
   setApiKey: (value: string) => void;
   setClearApiKey: (clear: boolean) => void;
   setBaseUrl: (value: string) => void;
@@ -97,6 +102,14 @@ interface OpenAiValues {
   voice: string;
 }
 
+function savedLocalDevice(site: SpeechProviderFormSnapshot["site"]): LocalSpeechDevice {
+  return site.provider === "local" ? (site.device ?? "auto") : "auto";
+}
+
+function savedLanguage(site: SpeechProviderFormSnapshot["site"]): string {
+  return site.provider === "unknown" ? "" : (site.language ?? "");
+}
+
 export function openSpeechProviderForm(
   snapshot: SpeechProviderFormSnapshot,
 ): SpeechProviderFormModel {
@@ -107,7 +120,8 @@ export function openSpeechProviderForm(
     baseUrl: savedOpenAi?.baseUrl ?? "",
     voice: resolveOpenAiVoice(savedOpenAi?.voice),
   };
-  const initialLanguage = site.provider === "unknown" ? "" : (site.language ?? "");
+  const initialLocalDevice = savedLocalDevice(site);
+  const initialLanguage = savedLanguage(site);
   // The daemon reports env vars for the provider that is in effect, so they only describe the
   // provider-specific fields while that provider is selected. Language applies to either STT provider.
   const savedFields = buildFieldSources(siteId, envOverrides);
@@ -136,6 +150,8 @@ export function openSpeechProviderForm(
     unknownProviderId: site.provider === "unknown" ? site.id : null,
     localModel: null,
     savedLocalModel: site.provider === "local" ? site.model : undefined,
+    localDevice: initialLocalDevice,
+    savedLocalDevice: initialLocalDevice,
     apiKey: "",
     hasSavedApiKey: savedOpenAi?.hasApiKey ?? false,
     clearApiKey: false,
@@ -231,7 +247,10 @@ export function openSpeechProviderForm(
     if (next.provider === "unknown") return false;
     if (kind === "stt" && next.language.trim() !== initialLanguage) return true;
     if (next.provider === "local") {
-      return next.localModel !== null && next.localModel !== next.savedLocalModel;
+      return (
+        (next.localModel !== null && next.localModel !== next.savedLocalModel) ||
+        (kind === "stt" && next.localDevice !== next.savedLocalDevice)
+      );
     }
     if (next.provider === "openai") {
       return (
@@ -249,6 +268,22 @@ export function openSpeechProviderForm(
     return keys.filter((key) => next[key].trim() !== initialOpenAi[key]);
   }
 
+  function buildLocalPatch(
+    next: SpeechProviderFormState,
+    languagePatch: Record<string, string | null>,
+  ): SpeechSitePatch {
+    const deviceChanged =
+      kind === "stt" && !next.fields.device.readOnly && next.localDevice !== next.savedLocalDevice;
+    return {
+      provider: "local",
+      ...languagePatch,
+      ...(next.localModel !== null && !next.fields.model.readOnly
+        ? { model: next.localModel }
+        : {}),
+      ...(deviceChanged ? { device: next.localDevice } : {}),
+    };
+  }
+
   function buildSitePatch(next: SpeechProviderFormState): SpeechSitePatch {
     const language = next.language.trim();
     const languagePatch: Record<string, string | null> =
@@ -257,15 +292,7 @@ export function openSpeechProviderForm(
       (language !== initialLanguage || (next.provider !== site.provider && language.length > 0))
         ? { language: language || null }
         : {};
-    if (next.provider === "local") {
-      return {
-        provider: "local",
-        ...languagePatch,
-        ...(next.localModel !== null && !next.fields.model.readOnly
-          ? { model: next.localModel }
-          : {}),
-      };
-    }
+    if (next.provider === "local") return buildLocalPatch(next, languagePatch);
     if (next.provider !== "openai") {
       throw new Error(`Cannot build save patch for unsupported speech provider: ${next.provider}`);
     }
@@ -315,6 +342,9 @@ export function openSpeechProviderForm(
     setLocalModel: (localModel) => {
       if (!state.fields.model.readOnly) edit({ localModel });
     },
+    setLocalDevice: (localDevice) => {
+      if (!state.fields.device.readOnly) edit({ localDevice });
+    },
     setApiKey: (apiKey) => {
       const clearApiKey = apiKey.trim().length > 0 ? false : state.clearApiKey;
       edit({ apiKey, clearApiKey });
@@ -363,6 +393,7 @@ function buildFieldSources(
   return {
     provider: source("provider"),
     model: source("model"),
+    device: source("device"),
     apiKey: source("apiKey"),
     baseUrl: source("baseUrl"),
     language: source("language"),

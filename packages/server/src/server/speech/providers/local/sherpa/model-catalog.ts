@@ -1,16 +1,18 @@
 import { z } from "zod";
 
 export type SherpaOnnxModelKind = "stt-offline" | "tts";
+export type LocalSpeechRuntime = "sherpa-onnx" | "transcribe-cpp";
 
 type DefaultModelRole = "stt" | "tts";
 
-// How sherpa-onnx loads a model, with file names relative to the extracted directory.
+// How the local runtime loads a model, with file names relative to the extracted directory.
 export type SttEngine =
   | { family: "transducer"; encoder: string; decoder: string; joiner: string; tokens: string }
   | { family: "whisper"; encoder: string; decoder: string; tokens: string }
   | { family: "sense_voice"; model: string; tokens: string }
   | { family: "dolphin"; model: string; tokens: string }
-  | { family: "nemo_ctc"; model: string; tokens: string };
+  | { family: "nemo_ctc"; model: string; tokens: string }
+  | { family: "transcribe_cpp"; model: string };
 
 export type TtsEngine =
   | {
@@ -38,6 +40,7 @@ interface SherpaOnnxCatalogEntryBase {
   sha256: string;
   archiveUrl: string;
   extractedDir: string;
+  format?: "tar.bz2" | "gguf";
   defaultFor?: DefaultModelRole;
 }
 
@@ -52,6 +55,73 @@ function releaseArchive(tag: "asr-models" | "tts-models", name: string) {
     extractedDir: name,
   };
 }
+
+function transcribeCppGguf(extractedDir: string, repo: string, file: string) {
+  return {
+    archiveUrl: `https://huggingface.co/handy-computer/${repo}/resolve/main/${file}`,
+    extractedDir,
+    format: "gguf" as const,
+    engine: { family: "transcribe_cpp", model: file } as const satisfies SttEngine,
+  };
+}
+
+// Cohere Transcribe 2.0 Nano supports 14 languages with automatic language detection.
+const COHERE_LANGUAGES = [
+  "en",
+  "fr",
+  "de",
+  "it",
+  "es",
+  "pt",
+  "el",
+  "nl",
+  "pl",
+  "zh",
+  "ja",
+  "ko",
+  "vi",
+  "ar",
+] as const;
+
+// NVIDIA Nemotron 3.5 ASR Streaming 0.6B supports 40 language-locales with auto-detection.
+const NEMOTRON_35_LANGUAGES = [
+  "ar",
+  "bg",
+  "cs",
+  "da",
+  "de",
+  "el",
+  "en",
+  "es",
+  "et",
+  "fi",
+  "fr",
+  "he",
+  "hi",
+  "hr",
+  "hu",
+  "id",
+  "it",
+  "ja",
+  "ko",
+  "lt",
+  "lv",
+  "ms",
+  "nl",
+  "no",
+  "pl",
+  "pt",
+  "ro",
+  "ru",
+  "sk",
+  "sl",
+  "sv",
+  "th",
+  "tr",
+  "uk",
+  "vi",
+  "zh",
+] as const;
 
 const PARAKEET_INT8_ENGINE = {
   family: "transducer",
@@ -366,6 +436,71 @@ export const SHERPA_ONNX_MODEL_CATALOG = {
     ...releaseArchive("asr-models", "sherpa-onnx-nemo-parakeet-tdt_ctc-0.6b-ja-35000-int8"),
     engine: { family: "nemo_ctc", model: "model.int8.onnx", tokens: "tokens.txt" },
   },
+  "gguf-parakeet-tdt-0.6b-v2-q8": {
+    kind: "stt-offline",
+    label: "Parakeet v2 (GGUF)",
+    description: "Parakeet TDT 0.6B v2 via transcribe.cpp (GPU or CPU).",
+    languages: ["en"],
+    downloadSizeBytes: 729_574_912,
+    sha256: "f0d0e99cebb6d3b83f1f7069b82b5d3c2e39a54545b0da039cb4bafd9c4e5caa",
+    ...transcribeCppGguf(
+      "gguf-parakeet-tdt-0.6b-v2-q8",
+      "parakeet-tdt-0.6b-v2-gguf",
+      "parakeet-tdt-0.6b-v2-Q8_0.gguf",
+    ),
+  },
+  "gguf-parakeet-tdt-0.6b-v3-q8": {
+    kind: "stt-offline",
+    label: "Parakeet v3 (GGUF)",
+    description: "Parakeet TDT 0.6B v3 for 25 European languages via transcribe.cpp.",
+    languages: PARAKEET_V3_LANGUAGES,
+    downloadSizeBytes: 739_508_576,
+    sha256: "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7",
+    ...transcribeCppGguf(
+      "gguf-parakeet-tdt-0.6b-v3-q8",
+      "parakeet-tdt-0.6b-v3-gguf",
+      "parakeet-tdt-0.6b-v3-Q8_0.gguf",
+    ),
+  },
+  "gguf-cohere-transcribe-2.0-nano-q8": {
+    kind: "stt-offline",
+    label: "Cohere Transcribe 2.0 Nano (GGUF)",
+    description: "450M multilingual model (14 languages) via transcribe.cpp with GPU/CPU support.",
+    languages: COHERE_LANGUAGES,
+    downloadSizeBytes: 527_797_280,
+    sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+    ...transcribeCppGguf(
+      "gguf-cohere-transcribe-2.0-nano-q8",
+      "cohere-transcribe-2.0-nano-gguf",
+      "cohere-transcribe-2.0-nano-Q8_0.gguf",
+    ),
+  },
+  "gguf-moonshine-streaming-medium-q8": {
+    kind: "stt-offline",
+    label: "Moonshine Streaming Medium (GGUF)",
+    description: "245M low-latency English streaming model via transcribe.cpp (GPU/CPU).",
+    languages: ["en"],
+    downloadSizeBytes: 295_793_568,
+    sha256: "f7c9564249b508f6012927ec4f9e536087da53a7047f858ca9975bea5f75299e",
+    ...transcribeCppGguf(
+      "gguf-moonshine-streaming-medium-q8",
+      "moonshine-streaming-medium-gguf",
+      "moonshine-streaming-medium-Q8_0.gguf",
+    ),
+  },
+  "gguf-nemotron-3.5-asr-streaming-0.6b-q8": {
+    kind: "stt-offline",
+    label: "Nemotron 3.5 Streaming (GGUF)",
+    description: "NVIDIA 600M multilingual streaming ASR (40 locales) via transcribe.cpp.",
+    languages: NEMOTRON_35_LANGUAGES,
+    downloadSizeBytes: 751_094_240,
+    sha256: "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c",
+    ...transcribeCppGguf(
+      "gguf-nemotron-3.5-asr-streaming-0.6b-q8",
+      "nemotron-3.5-asr-streaming-0.6b-gguf",
+      "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+    ),
+  },
   "kokoro-en-v0_19": {
     kind: "tts",
     label: "Kokoro (English)",
@@ -547,6 +682,7 @@ export const LocalTtsModelIdSchema = createModelIdSchema(LOCAL_TTS_MODEL_IDS);
 
 export type SherpaOnnxModelSpec = SherpaOnnxCatalogEntry & {
   id: SherpaOnnxModelId;
+  runtime: LocalSpeechRuntime;
   // Every file and directory that must exist for the model to count as installed.
   requiredFiles: string[];
 };
@@ -563,6 +699,7 @@ export function getSherpaOnnxModelSpec(id: SherpaOnnxModelId): SherpaOnnxModelSp
   return {
     id,
     ...spec,
+    runtime: spec.engine.family === "transcribe_cpp" ? "transcribe-cpp" : "sherpa-onnx",
     requiredFiles: engineFiles(spec.engine),
   };
 }
@@ -571,7 +708,9 @@ export function getSherpaOnnxModelSpec(id: SherpaOnnxModelId): SherpaOnnxModelSp
 export function engineFiles(engine: SttEngine | TtsEngine): string[] {
   return Object.entries(engine).flatMap(([key, value]) => {
     if (key === "family") return [];
-    return typeof value === "string" ? [value] : (value as readonly string[]);
+    if (typeof value === "string") return [value];
+    if (Array.isArray(value)) return value as readonly string[];
+    return [];
   });
 }
 

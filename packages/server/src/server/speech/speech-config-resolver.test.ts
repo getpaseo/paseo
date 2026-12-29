@@ -57,6 +57,26 @@ describe("resolveSpeechConfig", () => {
     });
   });
 
+  test("resolves the local STT compute device, with the environment over config.json", () => {
+    const persisted = PersistedConfigSchema.parse({
+      features: {
+        dictation: { stt: { provider: "local", device: "gpu" } },
+        voiceMode: { enabled: true, stt: { provider: "local", device: "gpu" } },
+      },
+    });
+
+    const result = resolveSpeechConfig({
+      paseoHome: "/tmp/paseo-home",
+      env: { PASEO_VOICE_LOCAL_STT_DEVICE: "CPU" } as NodeJS.ProcessEnv,
+      persisted,
+    });
+
+    expect(result.speech.local?.models).toMatchObject({
+      dictationSttDevice: "gpu",
+      voiceSttDevice: "cpu",
+    });
+  });
+
   test("resolves feature-scoped local speech settings", () => {
     const persisted = PersistedConfigSchema.parse({
       features: {

@@ -3356,6 +3356,13 @@ export const ptBR: TranslationResources = {
       saveError: "Não foi possível atualizar a geração de metadados",
     },
     voice: {
+      device: {
+        label: "Dispositivo de computação",
+        hint: "Onde o transcribe.cpp executa o modelo.",
+        auto: "Automático",
+        gpu: "GPU",
+        cpu: "CPU",
+      },
       offline: "Conecte-se a este host para configurar a voz.",
       updateHost: "Atualize o host para configurar a voz.",
       saveError: "Não foi possível atualizar as configurações de voz",

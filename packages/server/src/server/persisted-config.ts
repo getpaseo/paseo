@@ -1,3 +1,4 @@
+import { LocalSpeechDeviceSchema } from "@getpaseo/protocol/speech/rpc-schemas";
 import { readFile } from "node:fs/promises";
 import { PluginRegistriesSchema } from "@getpaseo/protocol/plugin-registry";
 import { existsSync, readFileSync } from "node:fs";
@@ -125,6 +126,7 @@ export const SpeechSttConfigSchema = z.discriminatedUnion("provider", [
       provider: z.literal("local"),
       model: SpeechModelSchema,
       language: z.string().trim().min(1).optional(),
+      device: LocalSpeechDeviceSchema.optional(),
     })
     .strict(),
   z

@@ -60,6 +60,20 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
     "PASEO_VOICE_TURN_DETECTION_PROVIDER",
   ]);
 
+  function recordSttOverrides(path: string, provider: string) {
+    const forDictation = path === "features.dictation.stt";
+    recordOverride(
+      `${path}.language`,
+      forDictation
+        ? ["PASEO_DICTATION_LANGUAGE"]
+        : ["PASEO_VOICE_LANGUAGE", "PASEO_DICTATION_LANGUAGE"],
+    );
+    if (provider !== "local") return;
+    recordOverride(`${path}.device`, [
+      forDictation ? "PASEO_DICTATION_LOCAL_STT_DEVICE" : "PASEO_VOICE_LOCAL_STT_DEVICE",
+    ]);
+  }
+
   function readSite(
     site: Record<string, unknown> | undefined,
     provider: string,
@@ -73,13 +87,7 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
     const { apiKey, ...fields } = configured ?? {};
     const openaiModelEnv = kind === "stt" ? "STT_MODEL" : "TTS_MODEL";
     recordOverride(`${path}.model`, [provider === "openai" ? openaiModelEnv : localModelEnv]);
-    if (kind === "stt") {
-      const languageVars =
-        path === "features.dictation.stt"
-          ? ["PASEO_DICTATION_LANGUAGE"]
-          : ["PASEO_VOICE_LANGUAGE", "PASEO_DICTATION_LANGUAGE"];
-      recordOverride(`${path}.language`, languageVars);
-    }
+    if (kind === "stt") recordSttOverrides(path, provider);
     let hasCustomBaseUrl: boolean | undefined;
     if (provider === "openai") {
       const endpoint = resolveOpenAiEndpoint(

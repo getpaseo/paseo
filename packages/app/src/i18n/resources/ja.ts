@@ -3358,6 +3358,13 @@ export const ja: TranslationResources = {
       saveError: "メタデータ生成を更新できません",
     },
     voice: {
+      device: {
+        label: "演算デバイス",
+        hint: "transcribe.cpp がモデルを実行する場所。",
+        auto: "自動",
+        gpu: "GPU",
+        cpu: "CPU",
+      },
       offline: "音声を設定するには、このホストに接続してください。",
       updateHost: "音声を設定するには、ホストを更新してください。",
       saveError: "音声設定を更新できませんでした",

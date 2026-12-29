@@ -3449,6 +3449,13 @@ export const fr: TranslationResources = {
       saveError: "Impossible de mettre à jour la génération de métadonnées",
     },
     voice: {
+      device: {
+        label: "Unité de calcul",
+        hint: "Où transcribe.cpp exécute le modèle.",
+        auto: "Auto",
+        gpu: "GPU",
+        cpu: "CPU",
+      },
       offline: "Connectez-vous à cet hôte pour configurer la voix.",
       updateHost: "Mettez à jour l'hôte pour configurer la voix.",
       saveError: "Impossible de mettre à jour les réglages vocaux",

@@ -3342,6 +3342,13 @@ export const zhCN: TranslationResources = {
       saveError: "无法更新元数据生成设置",
     },
     voice: {
+      device: {
+        label: "计算设备",
+        hint: "transcribe.cpp 运行模型的设备。",
+        auto: "自动",
+        gpu: "GPU",
+        cpu: "CPU",
+      },
       offline: "连接到此主机以配置语音。",
       updateHost: "请更新主机以配置语音。",
       saveError: "无法更新语音设置",

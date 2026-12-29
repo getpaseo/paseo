@@ -4,8 +4,10 @@ import { assertSherpaModelFileExists, joinSherpaModelPath } from "../worker-path
 import { engineFiles, type SttEngine } from "./model-catalog.js";
 import { loadSherpaOnnxNode } from "./sherpa-onnx-node-loader.js";
 
+export type OfflineSttEngine = Exclude<SttEngine, { family: "transcribe_cpp" }>;
+
 // Each engine family takes its own block under sherpa's modelConfig.
-function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, unknown> {
+function buildModelConfig(modelDir: string, engine: OfflineSttEngine): Record<string, unknown> {
   const file = (name: string) => joinSherpaModelPath(modelDir, name);
   switch (engine.family) {
     case "transducer":
@@ -40,7 +42,7 @@ function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, u
 
 export interface SherpaOfflineRecognizerConfig {
   modelDir: string;
-  engine: SttEngine;
+  engine: OfflineSttEngine;
   numThreads?: number;
   provider?: "cpu";
   debug?: 0 | 1;
