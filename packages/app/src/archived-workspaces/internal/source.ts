@@ -26,6 +26,7 @@ import { latestArchiveFirst, type ArchivedWorkspace, type ArchivedWorkspaceAgent
 export interface ArchiveScope {
   /** List background workspaces too. A typed query always finds them. */
   includeBackground: boolean;
+  serverId?: string;
 }
 
 /** An archived workspace a search found, and the agent whose title matched, if one did. */
@@ -151,6 +152,15 @@ export function createArchivedWorkspaceSource(
     return host.head ? readWorkspaceHead(host.serverId, host.head) : null;
   }
 
+  function scopedHosts(serverId?: string): ArchiveSearchHosts {
+    const hosts = readHosts();
+    if (!serverId) return hosts;
+    return {
+      listing: hosts.listing.filter((host) => host.serverId === serverId),
+      history: hosts.history.filter((host) => host.serverId === serverId),
+    };
+  }
+
   /** The listing hosts whose head is in memory. */
   function hostsWithHeads(): Set<string> {
     return new Set(
@@ -165,7 +175,7 @@ export function createArchivedWorkspaceSource(
 
     search(query, scope, signal) {
       const typed = query.trim();
-      const hosts = readHosts();
+      const hosts = scopedHosts(scope.serverId);
       const inMemory: ArchivedWorkspace[] = [];
       const replies: (() => Promise<ArchivedWorkspace[]>)[] = [];
       const older: { host: ArchiveListingHost; before: ArchiveCursor }[] = [];

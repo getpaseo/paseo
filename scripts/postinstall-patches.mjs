@@ -94,6 +94,11 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/@legendapp/list",
     patchPrefix: "@legendapp+list+",
   },
+  // Mount a requested nested cell outside its normal window so the sidebar can reveal it.
+  {
+    nodeModulesPath: "node_modules/@react-native/virtualized-lists",
+    patchPrefix: "@react-native+virtualized-lists+",
+  },
   // Web pointer capture: capture only pointers the handler still tracks after pointer-down, so a
   // touch-only pan that fails the mouse leaves browser text selection alone. Keep until upstream
   // stops capturing pointers a handler has rejected.

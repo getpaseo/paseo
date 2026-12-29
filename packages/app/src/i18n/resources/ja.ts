@@ -173,6 +173,9 @@ export const ja: TranslationResources = {
       modelPlaceholder: "モデルを検索...",
       profilePlaceholder: "プロファイルを検索...",
       themePlaceholder: "テーマを検索...",
+      projectPlaceholder: "プロジェクトを検索...",
+      hostScope: "ホスト",
+      allHosts: "すべてのホスト",
       workspacePlaceholder: "ワークスペースを検索...",
       actionPlaceholder: "アクションを検索...",
       searchingFiles: "ファイルを検索中...",
@@ -195,6 +198,7 @@ export const ja: TranslationResources = {
       tabs: {
         all: "すべて",
         workspaces: "ワークスペース",
+        projects: "プロジェクト",
         archived: "アーカイブ済み",
         actions: "アクション",
       },

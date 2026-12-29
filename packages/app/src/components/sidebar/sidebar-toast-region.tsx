@@ -1,6 +1,5 @@
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -9,12 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { View } from "react-native";
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-  type SharedValue,
-} from "react-native-reanimated";
+import Animated, { useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import {
   TOAST_FADE_MS,
@@ -28,7 +22,7 @@ import { ToastApiProvider, useToast } from "@/contexts/toast-context";
 interface SidebarToastCoverage {
   toastVisible: boolean;
   /** Distance from the region's bottom edge to the toast's top edge, as last laid out. */
-  height: SharedValue<number>;
+  height: number;
 }
 
 /** What a stage needs to paint the region's toasts. */
@@ -60,7 +54,7 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
   const { api: sidebarToast, toast, dismiss } = useToastHost();
   const [persistentToast, setPersistentToast] = useState<ToastState | null>(null);
   const activeRef = useRef(active);
-  const coverageHeight = useSharedValue(0);
+  const [coverageHeight, setCoverageHeight] = useState(0);
   const toastVisible = toast !== null || persistentToast !== null;
 
   useEffect(() => {
@@ -94,15 +88,9 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
     () => ({ toastVisible, height: coverageHeight }),
     [toastVisible, coverageHeight],
   );
-  const handleCoverageChange = useCallback(
-    (height: number) => {
-      coverageHeight.value = height;
-    },
-    [coverageHeight],
-  );
   const stage = useMemo<SidebarToastStageState>(
-    () => ({ active, toast, persistentToast, dismiss, onCoverageChange: handleCoverageChange }),
-    [active, dismiss, handleCoverageChange, persistentToast, toast],
+    () => ({ active, toast, persistentToast, dismiss, onCoverageChange: setCoverageHeight }),
+    [active, dismiss, persistentToast, toast],
   );
 
   return (
@@ -167,6 +155,13 @@ export function useSidebarPersistentToast(toast: ToastState | null): void {
   }, [setPersistentToast]);
 }
 
+/** A null coverage means the first visible toast is still waiting for layout. */
+export function useSidebarToastOverlap(): number | null {
+  const coverage = useContext(SidebarToastCoverageContext);
+  if (coverage?.height) return coverage.height;
+  return coverage?.toastVisible ? null : 0;
+}
+
 /**
  * Space at the end of a sidebar list that matches the toast covering it, so the last row can
  * scroll clear of the toast. It sits below every row, so growing it moves nothing. It shrinks
@@ -180,9 +175,10 @@ export function SidebarToastClearance() {
 
 function AnimatedClearance({ coverage }: { coverage: SidebarToastCoverage }) {
   const { toastVisible, height } = coverage;
-  const style = useAnimatedStyle(() => ({
-    height: withTiming(toastVisible ? height.value : 0, { duration: TOAST_FADE_MS }),
-  }));
+  const style = useAnimatedStyle(
+    () => ({ height: withTiming(toastVisible ? height : 0, { duration: TOAST_FADE_MS }) }),
+    [toastVisible, height],
+  );
   return (
     <Animated.View
       style={style}

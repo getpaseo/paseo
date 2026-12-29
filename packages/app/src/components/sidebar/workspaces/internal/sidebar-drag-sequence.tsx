@@ -1,5 +1,7 @@
 import {
   useCallback,
+  useContext,
+  useSyncExternalStore,
   useLayoutEffect,
   useRef,
   type MutableRefObject,
@@ -9,7 +11,11 @@ import {
 import type { ViewStyle } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { SidebarSurfaceProvider, useSidebarSurface } from "@/components/sidebar-surface";
-import { useViewportWindowHold, ViewportWindowCell } from "@/components/viewport-window";
+import {
+  SidebarRowRevealContext,
+  SidebarWindowCell,
+} from "@/components/sidebar/sidebar-list-scroll";
+import { useViewportWindowHold } from "@/components/viewport-window";
 import { isNative as platformIsNative } from "@/constants/platform";
 import { usesTouchLongPressHold } from "@/constants/touch-timing";
 import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
@@ -50,6 +56,7 @@ export function useSidebarDragPressGuard(isDragging: boolean): SidebarDragPressG
   return { didDragRef, onPressIn, consumeDidDrag };
 }
 
+const noopSubscribe = () => () => {};
 /** A lifted item outlives scrolling away from its slot, along with the group it came from. */
 function LiftedItemHold() {
   useViewportWindowHold(true);
@@ -57,6 +64,7 @@ function LiftedItemHold() {
 }
 
 export interface SidebarDragSequenceProps<T> {
+  kind: "project" | "workspace";
   items: readonly T[];
   keyExtractor: (item: T) => string;
   estimateItemHeight: (item: T) => number;
@@ -77,6 +85,7 @@ export interface SidebarDragSequenceProps<T> {
  * scrolls, so every slot can be measured and dropped on; what it holds is windowed.
  */
 export function SidebarDragSequence<T>({
+  kind,
   items,
   keyExtractor,
   estimateItemHeight,
@@ -87,6 +96,20 @@ export function SidebarDragSequence<T>({
   containerStyle,
   parentGestureRef,
 }: SidebarDragSequenceProps<T>) {
+  const revealStore = useContext(SidebarRowRevealContext);
+  const readRevealKey = useCallback(() => {
+    const request = revealStore?.getState().request;
+    if (!request || !platformIsNative) return null;
+    if (kind === "project") return request.projectKey ?? null;
+    return request.key.startsWith("workspace:") ? request.key.slice("workspace:".length) : null;
+  }, [kind, revealStore]);
+  const revealKey = useSyncExternalStore(
+    platformIsNative && revealStore ? revealStore.subscribe : noopSubscribe,
+    readRevealKey,
+    readRevealKey,
+  );
+  const revealIndex =
+    revealKey === null ? -1 : items.findIndex((item) => keyExtractor(item) === revealKey);
   const bridgeModel = useSidebarModelPortalBridge();
   const sidebarSurface = useSidebarSurface();
   const switchCommand = useSidebarWorkspaceSwitch();
@@ -102,7 +125,10 @@ export function SidebarDragSequence<T>({
     (info: SortableListRenderItemInfo<T>): ReactElement => {
       const element = renderItem(info);
       return (
-        <ViewportWindowCell estimatedHeight={estimateItemHeight(info.item)}>
+        <SidebarWindowCell
+          itemKey={`${kind}:${keyExtractor(info.item)}`}
+          estimatedHeight={estimateItemHeight(info.item)}
+        >
           {info.isDragging ? (
             <>
               <LiftedItemHold />
@@ -117,10 +143,18 @@ export function SidebarDragSequence<T>({
           ) : (
             element
           )}
-        </ViewportWindowCell>
+        </SidebarWindowCell>
       );
     },
-    [bridgeModel, estimateItemHeight, renderItem, sidebarSurface, switchCommand],
+    [
+      bridgeModel,
+      estimateItemHeight,
+      keyExtractor,
+      kind,
+      renderItem,
+      sidebarSurface,
+      switchCommand,
+    ],
   );
 
   return (
@@ -128,6 +162,7 @@ export function SidebarDragSequence<T>({
       testID={testID}
       data={items}
       keyExtractor={keyExtractor}
+      retainedIndex={revealIndex >= 0 ? revealIndex : undefined}
       renderItem={renderWindowedItem}
       onReorder={handleReorder}
       handleOnly

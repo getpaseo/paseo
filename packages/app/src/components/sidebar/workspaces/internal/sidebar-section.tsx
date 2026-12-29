@@ -17,7 +17,7 @@ import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { SidebarGroupLink, SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
 import { useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarSectionBody } from "@/components/sidebar/sidebar-section-header";
-import { ViewportWindowCell } from "@/components/viewport-window";
+import { SidebarWindowCell } from "@/components/sidebar/sidebar-list-scroll";
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { resolveProjectCreateHost } from "@/utils/sidebar-project-row-model";
@@ -410,9 +410,9 @@ function WindowedRows({
 }) {
   const heights = useSidebarItemHeights();
   return items.map((row) => (
-    <ViewportWindowCell key={row.key} estimatedHeight={heights.row}>
+    <SidebarWindowCell key={row.key} itemKey={`workspace:${row.key}`} estimatedHeight={heights.row}>
       <SidebarWorkspaceRow row={row} onToggleWorkspacePin={onToggleWorkspacePin} />
-    </ViewportWindowCell>
+    </SidebarWindowCell>
   ));
 }
 
@@ -426,9 +426,13 @@ function WindowedSections({
 }) {
   const heights = useSidebarItemHeights();
   return items.map((section) => (
-    <ViewportWindowCell key={section.key} estimatedHeight={estimateGroupHeight(section, heights)}>
+    <SidebarWindowCell
+      key={section.key}
+      itemKey={`project:${sectionKeyExtractor(section)}`}
+      estimatedHeight={estimateGroupHeight(section, heights)}
+    >
       <SidebarSectionView section={section} callbacks={callbacks} />
-    </ViewportWindowCell>
+    </SidebarWindowCell>
   ));
 }
 
@@ -469,6 +473,7 @@ function DraggableRowsBlock({
 
   return (
     <SidebarDragSequence
+      kind="workspace"
       items={items}
       keyExtractor={rowKeyExtractor}
       estimateItemHeight={estimateRowHeight}
@@ -515,6 +520,7 @@ function DraggableSectionsBlock({
 
   return (
     <SidebarDragSequence
+      kind="project"
       items={items}
       keyExtractor={sectionKeyExtractor}
       estimateItemHeight={estimateSectionHeight}

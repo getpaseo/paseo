@@ -11,6 +11,7 @@ import {
   useSidebarSurfaceStyles,
 } from "@/components/sidebar-surface";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
+import { useSidebarRevealRow } from "@/components/sidebar/sidebar-list-scroll";
 import {
   SidebarWorkspaceContextMenu,
   SidebarWorkspaceMenu,
@@ -325,6 +326,7 @@ function SidebarWorkspaceRowInner({
     [isSelectionMode, isBulkSelected, selected],
   );
   const dropdownOpenInFileManagerPath = workspace.workspaceDirectory ?? workspace.projectRootPath;
+  const revealRow = useSidebarRevealRow(`workspace:${workspace.workspaceKey}`);
 
   return (
     <SidebarWorkspaceRowFrame
@@ -375,7 +377,7 @@ function SidebarWorkspaceRowInner({
           isHovered,
         });
         const rowNode = (
-          <View style={styles.workspaceRowContainer} {...hoverHandlers}>
+          <View {...revealRow} style={styles.workspaceRowContainer} {...hoverHandlers}>
             <SidebarWorkspaceContextMenu
               contextMenuOpen={contextMenuOpen}
               onContextMenuOpenChange={onContextMenuOpenChange}

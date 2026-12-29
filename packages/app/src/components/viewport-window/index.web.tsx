@@ -42,12 +42,13 @@ export function ViewportWindow({ scrollRef, children }: ViewportWindowProps): Re
  */
 export function ViewportWindowCell({
   estimatedHeight,
+  retained,
   children,
 }: ViewportWindowCellProps): ReactNode {
   const model = use(WindowContext);
   if (!model) return children;
   return (
-    <WindowedCell model={model} estimatedHeight={estimatedHeight}>
+    <WindowedCell model={model} estimatedHeight={estimatedHeight} retained={retained}>
       {children}
     </WindowedCell>
   );
@@ -56,6 +57,7 @@ export function ViewportWindowCell({
 function WindowedCell({
   model,
   estimatedHeight,
+  retained,
   children,
 }: ViewportWindowCellProps & { model: ViewportWindowModel }) {
   const parent = use(CellContext);
@@ -65,6 +67,8 @@ function WindowedCell({
 
   useLayoutEffect(() => cell.setEstimate(estimatedHeight), [cell, estimatedHeight]);
   useLayoutEffect(() => cell.attach(ref.current as unknown as HTMLElement), [cell]);
+
+  useLayoutEffect(() => (retained ? cell.hold() : undefined), [cell, retained]);
 
   const height = measured ? measured.height + estimatedHeight - measured.estimate : estimatedHeight;
   const spaceStyle = useMemo(() => ({ height: Math.max(0, height) }), [height]);

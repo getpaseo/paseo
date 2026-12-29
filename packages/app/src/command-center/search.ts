@@ -22,6 +22,7 @@ export type ArchiveHit = ArchivedWorkspaceHit | ArchivedAgent;
 type CommandCenterSearchScope = ArchiveScope & ArchivedAgentScope;
 
 export interface CommandCenterArchiveSearch {
+  serverId?: string;
   /** The view lists archived results. Otherwise the rest is stale and not shown. */
   asked: boolean;
   snapshot: SearchSnapshot<ArchiveHit>;
@@ -42,6 +43,7 @@ interface View {
 interface OpenContext {
   workspace: WorkspaceRef | null;
   showBackground: boolean;
+  serverId?: string;
 }
 
 /** What the list end pages. Without archived agents, it pages only archived workspaces. */
@@ -74,10 +76,15 @@ function scopeFor(view: View, context: OpenContext): CommandCenterSearchScope | 
   const typed = view.query.trim() !== "";
   if (view.tab === "archived") {
     // Someone searching for a workspace wants it whether or not it ran in the background.
-    return { includeBackground: typed || context.showBackground, agentsOf: context.workspace };
+    const { serverId, workspace } = context;
+    return {
+      includeBackground: typed || context.showBackground,
+      agentsOf: !serverId || workspace?.serverId === serverId ? workspace : null,
+      serverId,
+    };
   }
   if ((view.tab === "all" || view.tab === "workspaces") && typed) {
-    return { includeBackground: true, agentsOf: null };
+    return { includeBackground: true, agentsOf: null, serverId: context.serverId };
   }
   return null;
 }
@@ -109,8 +116,14 @@ function createCommandCenterSearch() {
     if (!session) return;
     const snapshot = session.getSnapshot();
     const preview = held?.get() ?? NO_PREVIEW;
-    if (asked === state.asked && snapshot === state.snapshot && preview === state.preview) return;
-    state = { asked, snapshot, preview };
+    if (
+      asked === state.asked &&
+      snapshot === state.snapshot &&
+      preview === state.preview &&
+      context.serverId === state.serverId
+    )
+      return;
+    state = { asked, snapshot, preview, serverId: context.serverId };
     for (const listener of listeners) listener();
   }
 
@@ -123,6 +136,7 @@ function createCommandCenterSearch() {
     held = next
       ? holdLatestArchivedWorkspaces({
           includeBackground: context.showBackground,
+          serverId: context.serverId,
           onChange: refresh,
         })
       : null;
@@ -200,15 +214,16 @@ function readView(interaction: CommandCenterInteraction): View {
 export function useCommandCenterArchiveSearch(input: {
   open: boolean;
   interaction: CommandCenterInteraction;
+  serverId?: string;
   workspace: WorkspaceRef | null;
   showBackground: boolean;
 }): { search: CommandCenterArchiveSearch; loadMore(input: LoadMore): void } {
   const [model] = useState(createCommandCenterSearch);
   const context = useRef<OpenContext>({ workspace: null, showBackground: false });
-  const { open, interaction, workspace, showBackground } = input;
+  const { open, interaction, workspace, showBackground, serverId } = input;
   useLayoutEffect(() => {
-    context.current = { workspace, showBackground };
-  }, [showBackground, workspace]);
+    context.current = { workspace, showBackground, serverId };
+  }, [showBackground, workspace, serverId]);
   useLayoutEffect(() => {
     if (!open) return;
     model.open(context.current, readView(interaction));
@@ -220,7 +235,7 @@ export function useCommandCenterArchiveSearch(input: {
       stopTab();
       model.close();
     };
-  }, [interaction, model, open]);
+  }, [interaction, model, open, serverId]);
   const search = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
   return { search, loadMore: model.loadMore };
 }

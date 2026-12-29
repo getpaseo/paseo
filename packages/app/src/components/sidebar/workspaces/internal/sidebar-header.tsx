@@ -23,6 +23,7 @@ import {
   sidebarGroupStyles,
 } from "@/components/sidebar/sidebar-group-header";
 import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
+import { useSidebarRevealRow } from "@/components/sidebar/sidebar-list-scroll";
 import {
   getSidebarBackdropStyle,
   useSidebarSurface,
@@ -275,6 +276,7 @@ function GroupHeaderWithMenu({
   draggable: boolean;
   isDragging: boolean;
 }) {
+  const revealRow = useSidebarRevealRow(`project:${menu.viewKey}`);
   const [isHovered, setIsHovered] = useState(false);
   const [isHighlighted, setIsHighlighted] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
@@ -338,7 +340,7 @@ function GroupHeaderWithMenu({
   );
 
   const headerTrigger = (
-    <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+    <View {...revealRow} onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
       <ContextMenuTrigger
         enabledOnMobile={false}
         accessibilityRole="button"

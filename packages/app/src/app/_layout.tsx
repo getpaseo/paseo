@@ -33,6 +33,8 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
+  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -63,6 +65,7 @@ import { AppearanceStyleBoundary } from "@/components/appearance-style-boundary"
 import { LeftSidebar } from "@/components/left-sidebar";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
+import { useSidebarJump } from "@/components/sidebar/sidebar-jump";
 import { SidebarModelProvider } from "@/components/sidebar/workspaces/model";
 import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut-handler";
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
@@ -109,6 +112,7 @@ import {
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import {
   RouteLocationProvider,
+  useActiveWorkspaceRef,
   useAppChromeRouteSlice,
   useIsSettingsRootRoute,
   useIsSettingsRoute,
@@ -444,6 +448,22 @@ function AppShellLayoutProvider({
   return <ShellLayoutProvider intent={intent}>{children}</ShellLayoutProvider>;
 }
 
+function SidebarWorkspaceJump() {
+  const activeWorkspace = useActiveWorkspaceRef();
+  const activeKey = activeWorkspace
+    ? `${activeWorkspace.serverId}:${activeWorkspace.workspaceId}`
+    : null;
+  // Reloading a workspace or returning from Settings restores the user's folded sections and scroll.
+  const lastWorkspace = useRef(activeKey);
+  useLayoutEffect(() => {
+    if (activeKey && activeKey !== lastWorkspace.current) {
+      useSidebarJump.setState({ pending: { kind: "workspace", key: activeKey } });
+      lastWorkspace.current = activeKey;
+    }
+  }, [activeKey]);
+  return null;
+}
+
 function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppContainerProps) {
   const daemons = useHosts();
   const { settings, updateSettings } = useAppSettings();
@@ -552,10 +572,11 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <CommandCenterWorkspaceActions />
         <PluginCommandCenterActions />
         <PluginShortcuts plugins={pluginRegistry} />
+        <SidebarWorkspaceJump />
         <WorkspacePinShortcutHandler />
         <WorkspaceRenameHost />
         <WorkspaceArchiveUndoShortcutHost />
-        <CommandCenter />
+        <CommandCenter canRevealProjects={chromeEnabled} />
         <WorkspaceSwitcherHud />
         <AddProjectFlowHost />
         <HostChooserModal />
