@@ -206,7 +206,7 @@ describe("canonical CLI surface", () => {
   });
 
   it.each(["wait", "agent wait"])(
-    "%s --help warns that blocking waits defer interactive agent turns",
+    "%s --help warns that waiting can delay replies",
     async (line) => {
       const argv = [...line.split(" "), "--help"];
       const cli = await createCliForArgv(argv);
@@ -223,10 +223,9 @@ describe("canonical CLI surface", () => {
       }
 
       const help = output.join("");
-      expect(help).toContain("blocks the calling process");
-      expect(help).toContain("active agent turn");
+      expect(help).toContain("holds the calling shell");
+      expect(help).toContain("can delay replies");
       expect(help).toContain("subscribe_agent");
-      expect(help).toContain("synchronous scripts");
     },
   );
 
