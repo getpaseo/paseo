@@ -80,10 +80,12 @@ function BlogPost() {
   }
 
   return (
-    <article className="pt-12 pb-16" lang={post.locale}>
+    <article className="mx-auto max-w-2xl pt-4 pb-16" lang={post.locale}>
       <UntranslatedNotice contentLocale={post.locale} />
       <div className="mb-8">
-        <h1 className="text-4xl font-bold mb-4">{post.frontmatter.title}</h1>
+        <h1 className="mb-4 text-3xl font-bold tracking-tight sm:text-4xl">
+          {post.frontmatter.title}
+        </h1>
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <a
             href="https://x.com/moboudra"
