@@ -540,9 +540,11 @@ async function sendFromExampleEmbed(page: Page, text: string): Promise<void> {
   await box.press("Enter");
 }
 
-interface EmbedComposer {
-  controls?: "all" | "none";
-}
+type EmbedComposer =
+  | false
+  | {
+      controls?: "all" | "none";
+    };
 
 function focusPluginSource(input: { agentIds: string[]; composer: EmbedComposer }): string {
   return `import { useCallback, useState } from "react";
@@ -568,7 +570,7 @@ function Embeds() {
       <View style={{ flex: 1, flexDirection: "row" }}>
         {AGENT_IDS.map((agentId) => (
           <View key={agentId} style={{ flex: 1, minWidth: 0 }}>
-            <AgentChat agentId={agentId} composer={COMPOSER} testID={"embed-" + agentId} />
+            <AgentChat agentId={agentId} composer={COMPOSER} renderPreviewHeader={({ model }) => <Text testID="custom-header">{model}</Text>} testID={"embed-" + agentId} />
           </View>
         ))}
       </View>
@@ -1309,6 +1311,25 @@ test("a plugin screen embeds an agent chat with none, full, and disabled compose
     await example.cleanup();
     await agent.cleanup();
   }
+});
+
+test("a preview header replaces only the embedded facts line", async ({ page }) => {
+  await withFocusEmbeds(
+    page,
+    {
+      agents: [{ title: "Preview", model: "e2e-fast-stream", prompt: "Say hello." }],
+      composer: false,
+    },
+    async ({ agents: [agent], embed }) => {
+      const chat = embed(agent.agentId);
+      await expect(chat.getByTestId("custom-header")).not.toBeEmpty();
+      await expect(chat.getByTestId("agent-pane-subtitle")).toHaveCount(0);
+      await page.getByRole("button", { name: "Open in modal" }).click();
+      await expect(
+        page.getByTestId("modal-embed").getByTestId("agent-pane-subtitle"),
+      ).toContainText(await chat.getByTestId("custom-header").innerText());
+    },
+  );
 });
 
 test("controls: none sends slash commands as typed and renders inside a phone-width modal", async ({
