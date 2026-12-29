@@ -1,7 +1,10 @@
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
+import type { Duplex } from "node:stream";
 import pino from "pino";
-import { afterEach, describe, expect, it } from "vitest";
+import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import {
   decodeNetworkTunnelFrame,
   encodeNetworkTunnelFrame,
@@ -9,6 +12,7 @@ import {
   type DecodedNetworkTunnelFrame,
   type NetworkTunnelFrame,
 } from "@getpaseo/protocol/network-tunnel";
+import { initializeEnvironmentProxy } from "../../network/index.js";
 import { TunnelSession, type TunnelSocketLike } from "./tunnel-session.js";
 
 class InMemoryTunnelSocket implements TunnelSocketLike {
@@ -104,7 +108,7 @@ async function startTcpServer(onConnection: (socket: Socket) => void): Promise<{
   return { server, port: (server.address() as AddressInfo).port };
 }
 
-function attachEchoOnEndHandler(socket: Socket): void {
+function attachEchoOnEndHandler(socket: Duplex): void {
   const chunks: Buffer[] = [];
   socket.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
   socket.on("end", () => {
@@ -137,7 +141,7 @@ function waitForSentDataBytes(ws: InMemoryTunnelSocket, targetBytes: number): Pr
   });
 }
 
-function waitForSocketClose(socket: Socket): Promise<void> {
+function waitForSocketClose(socket: Duplex): Promise<void> {
   if (socket.destroyed) return Promise.resolve();
   return new Promise((resolve) => {
     socket.once("close", () => resolve());
@@ -146,6 +150,10 @@ function waitForSocketClose(socket: Socket): Promise<void> {
 
 function attachKeepOpenHandler(serverSockets: Socket[], socket: Socket): void {
   serverSockets.push(socket);
+  holdOpen(socket);
+}
+
+function holdOpen(socket: Duplex): void {
   socket.resume();
   socket.once("end", () => socket.end());
 }
@@ -156,6 +164,35 @@ function attachDrainAndCollect(socket: Socket, receivedChunks: Buffer[], onDone:
     socket.end();
     onDone();
   });
+}
+
+async function startProxiedSession(connectTimeoutMs = 1000, addresses = ["192.0.2.10"]) {
+  const proxy = createHttpServer();
+  servers.push(proxy);
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  const original = getGlobalDispatcher();
+  initializeEnvironmentProxy({
+    HTTPS_PROXY: `http://user:p%40ss@127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+  });
+  onTestFinished(async () => {
+    const installed = getGlobalDispatcher();
+    initializeEnvironmentProxy();
+    await getGlobalDispatcher().close();
+    setGlobalDispatcher(original);
+    await installed.close();
+  });
+
+  const ws = new InMemoryTunnelSocket();
+  const session = new TunnelSession({
+    ws,
+    principalId: "owner",
+    logger,
+    resolveHost: async () => addresses.map((address) => ({ address, family: 4 as const })),
+    connectTimeoutMs,
+  });
+  sessions.push(session);
+  return { proxy, ws, session };
 }
 
 afterEach(async () => {
@@ -173,6 +210,94 @@ afterEach(async () => {
 });
 
 describe("TunnelSession binary TCP multiplexer", () => {
+  it("tunnels port 443 through the environment proxy using the validated IP", async () => {
+    const { proxy, ws } = await startProxiedSession();
+    const targets: string[] = [];
+    const credentials: string[] = [];
+    proxy.on("connect", (request, socket) => {
+      targets.push(request.url!);
+      credentials.push(request.headers["proxy-authorization"]!);
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\nready:");
+      attachEchoOnEndHandler(socket);
+    });
+    ws.receiveFrame({ type: "open", streamId: 1, host: "example.test", port: 443 });
+    const reply = await ws.waitForFrame(
+      (frame) => frame.type === "opened" || frame.type === "close",
+    );
+    expect(targets).toEqual(["192.0.2.10:443"]);
+    expect(credentials).toEqual([`Basic ${Buffer.from("user:p@ss").toString("base64")}`]);
+    expect(reply.type).toBe("opened");
+    ws.receiveFrame({ type: "data", streamId: 1, data: Buffer.from("hello") });
+    ws.receiveFrame({ type: "half_close", streamId: 1 });
+    await ws.waitForFrame((frame) => frame.type === "half_close");
+    expect(collectSentData(ws).toString()).toBe("ready:echo:hello");
+  });
+
+  it("keeps IPv6 brackets and reports a proxy refusal without forwarding its details", async () => {
+    const { proxy, ws } = await startProxiedSession();
+    const targets: string[] = [];
+    proxy.on("connect", (request, socket) => {
+      targets.push(request.url!);
+      socket.end("HTTP/1.1 407 private proxy message\r\n\r\n");
+    });
+    ws.receiveFrame({ type: "open", streamId: 1, host: "2001:db8::1", port: 443 });
+    const reply = await ws.waitForFrame((frame) => frame.type === "close");
+    expect(targets).toEqual(["[2001:db8::1]:443"]);
+    expect(reply).toMatchObject({ message: "Proxy CONNECT returned HTTP 407" });
+  });
+
+  it("rejects the entire DNS answer before CONNECT if any address is blocked", async () => {
+    const { proxy, ws } = await startProxiedSession(1000, ["192.0.2.10", "169.254.169.254"]);
+    const targets: string[] = [];
+    proxy.on("connect", (request, socket) => {
+      targets.push(request.url!);
+      socket.end();
+    });
+    ws.receiveFrame({ type: "open", streamId: 1, host: "example.test", port: 443 });
+    const reply = await ws.waitForFrame((frame) => frame.type === "close");
+    expect(reply).toMatchObject({ reason: NetworkTunnelCloseReason.PolicyDenied });
+    expect(targets).toEqual([]);
+  });
+
+  it("tries other validated IPs without falling back to a direct connection after a proxy failure", async () => {
+    const { proxy, ws } = await startProxiedSession(1000, [
+      "192.0.2.10",
+      "192.0.2.11",
+      "127.0.0.2",
+    ]);
+    const targets: string[] = [];
+    proxy.on("connect", (request, socket) => {
+      targets.push(request.url!);
+      socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    });
+    ws.receiveFrame({ type: "open", streamId: 1, host: "example.test", port: 443 });
+    const reply = await ws.waitForFrame(
+      (frame) => frame.type === "close" || frame.type === "opened",
+    );
+    expect(targets).toEqual(["192.0.2.10:443", "192.0.2.11:443"]);
+    expect(reply).toMatchObject({ message: "Proxy CONNECT returned HTTP 502" });
+  });
+
+  it("closes a pending CONNECT when the client cancels the stream", async () => {
+    const { proxy, ws, session } = await startProxiedSession();
+    const connecting = once(proxy, "connect");
+    ws.receiveFrame({ type: "open", streamId: 1, host: "example.test", port: 443 });
+    const [, socket] = await connecting;
+    holdOpen(socket);
+    ws.receiveFrame({ type: "close", streamId: 1, reason: NetworkTunnelCloseReason.Normal });
+    await waitForSocketClose(socket);
+    expect(session.activeStreamCount).toBe(0);
+    expect(ws.sentFrames).toEqual([]);
+  });
+
+  it("applies the stream deadline while waiting for the CONNECT response", async () => {
+    const { proxy, ws } = await startProxiedSession(150);
+    proxy.on("connect", (_, socket) => holdOpen(socket));
+    ws.receiveFrame({ type: "open", streamId: 1, host: "example.test", port: 443 });
+    const reply = await ws.waitForFrame((frame) => frame.type === "close");
+    expect(reply).toMatchObject({ reason: NetworkTunnelCloseReason.Timeout });
+  });
+
   it("sends tunnel_ready, relays bidirectional TCP data and half-close, and echoes pings", async () => {
     const { port } = await startTcpServer(attachEchoOnEndHandler);
 

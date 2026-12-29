@@ -9,7 +9,11 @@ import { connect } from "node:net";
 import { afterEach, expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
-import { initializeEnvironmentProxy, webSocketProxyAgent } from "./index.js";
+import {
+  createTunnelProxyRequest,
+  initializeEnvironmentProxy,
+  webSocketProxyAgent,
+} from "./index.js";
 import { ConnectedHosts } from "../connected-hosts/index.js";
 const original = getGlobalDispatcher();
 const servers: Server[] = [];
@@ -77,6 +81,31 @@ test("fetch and WebSockets send non-loopback traffic through CONNECT", async () 
     recorder.tunnels.filter((host) => host === "vendor.invalid:443").length,
   ).toBeGreaterThanOrEqual(2);
 });
+test("tunnel streams keep local routes, NO_PROXY and non-443 ports direct", async () => {
+  const recorder = await proxy();
+  initializeEnvironmentProxy({
+    HTTPS_PROXY: recorder.url,
+    NO_PROXY: ".example.test:443,[2001:db8::1]:443,2001:db8::2",
+  });
+  expect(createTunnelProxyRequest("Sub.Example.test.", "192.0.2.1", 443)).toBeUndefined();
+  expect(createTunnelProxyRequest("2001:db8::1", "2001:db8::1", 443)).toBeUndefined();
+  expect(createTunnelProxyRequest("[2001:db8::2]", "2001:db8::2", 443)).toBeUndefined();
+  expect(createTunnelProxyRequest("external.test", "192.0.2.1", 8443)).toBeUndefined();
+  for (const address of [
+    "127.0.0.2",
+    "::1",
+    "::ffff:127.0.0.1",
+    "10.0.0.5",
+    "100.64.0.1",
+    "172.16.0.1",
+    "192.168.1.1",
+    "fd00::1",
+  ]) {
+    expect(createTunnelProxyRequest("dev.test", address, 443)).toBeUndefined();
+  }
+  expect(recorder.tunnels).toEqual([]);
+});
+
 test("NO_PROXY and absent variables keep matching WebSockets direct", async () => {
   const recorder = await proxy();
   initializeEnvironmentProxy({
@@ -91,8 +120,10 @@ test("NO_PROXY and absent variables keep matching WebSockets direct", async () =
   expect(webSocketProxyAgent("wss://example.invalid:444")).toBeDefined();
   initializeEnvironmentProxy({ HTTP_PROXY: recorder.url, no_proxy: "*" });
   expect(webSocketProxyAgent("ws://vendor.invalid")).toBeUndefined();
+  expect(createTunnelProxyRequest("vendor.invalid", "192.0.2.1", 443)).toBeUndefined();
   initializeEnvironmentProxy({});
   expect(webSocketProxyAgent("wss://vendor.invalid")).toBeUndefined();
+  expect(createTunnelProxyRequest("vendor.invalid", "192.0.2.1", 443)).toBeUndefined();
   const address = await listen(createServer((_, response) => response.end("direct")));
   expect(await (await fetch(`http://${address}`)).text()).toBe("direct");
   expect(recorder.tunnels).toEqual([]);

@@ -1,3 +1,4 @@
+import type { ClientRequest } from "node:http";
 import { Socket } from "node:net";
 import type pino from "pino";
 import {
@@ -14,6 +15,7 @@ import {
 } from "@getpaseo/protocol/network-tunnel";
 import type { WSTunnelReadyMessage } from "@getpaseo/protocol/messages";
 import type { TunnelAdmission, TunnelAdmissionTransition } from "./ticket-store.js";
+import { createTunnelProxyRequest } from "../../network/index.js";
 import { sendBoundedPhysicalFrame } from "../../websocket/physical-socket.js";
 import {
   resolveAndValidateTunnelDestination,
@@ -60,6 +62,7 @@ interface TunnelStreamState {
   readonly streamId: number;
   state: "connecting" | "open" | "closed";
   socket: Socket | null;
+  proxyRequest?: ClientRequest;
   sendWindowBytes: number;
   recvWindowBytes: number;
   uncreditedRecvBytes: number;
@@ -422,6 +425,7 @@ export class TunnelSession {
     try {
       const socket = await this.dialValidatedAddresses(
         stream,
+        host,
         resolution.addresses,
         resolution.port,
       );
@@ -462,25 +466,69 @@ export class TunnelSession {
 
   private async dialValidatedAddresses(
     stream: TunnelStreamState,
+    host: string,
     addresses: ResolvedAddress[],
     port: number,
   ): Promise<Socket> {
     let lastError: unknown = new Error("No addresses to dial");
     const deadlineMs = Date.now() + this.connectTimeoutMs;
+    let attemptedProxy = false;
 
     for (const entry of addresses) {
       if (this.closed || stream.state === "closed") {
         throw new Error("Stream closed during connect");
       }
-      const remainingMs = Math.max(100, deadlineMs - Date.now());
+      const remainingMs = deadlineMs - Date.now();
+      if (attemptedProxy && remainingMs <= 0) break;
       try {
-        return await this.dialSingleAddress(stream, entry, port, remainingMs);
+        const request = createTunnelProxyRequest(host, entry.address, port);
+        if (request) {
+          attemptedProxy = true;
+          return await this.dialProxy(stream, request, remainingMs);
+        }
+        // A mixed DNS answer must not turn proxy failure into a direct retry.
+        if (attemptedProxy) continue;
+        return await this.dialSingleAddress(stream, entry, port, Math.max(100, remainingMs));
       } catch (error) {
         lastError = error;
       }
     }
 
     throw lastError;
+  }
+
+  private async dialProxy(
+    stream: TunnelStreamState,
+    request: ClientRequest,
+    timeoutMs: number,
+  ): Promise<Socket> {
+    stream.proxyRequest = request;
+    const timer = setTimeout(() => {
+      request.destroy(Object.assign(new Error("Proxy CONNECT timed out"), { code: "ETIMEDOUT" }));
+    }, timeoutMs);
+    try {
+      return await new Promise<Socket>((resolve, reject) => {
+        request.once("error", (error: NodeJS.ErrnoException) => {
+          // The close frame goes to the client. Keep proxy details on the daemon.
+          reject(Object.assign(new Error("Proxy CONNECT failed"), { code: error.code }));
+        });
+        request.once("connect", (response, socket, head) => {
+          if (response.statusCode !== 200) {
+            socket.destroy();
+            reject(new Error(`Proxy CONNECT returned HTTP ${response.statusCode}`));
+            return;
+          }
+          // The browser owns TLS. Preserve any bytes read alongside the CONNECT response.
+          socket.allowHalfOpen = true;
+          if (head.length) socket.unshift(head);
+          resolve(socket);
+        });
+        request.end();
+      });
+    } finally {
+      clearTimeout(timer);
+      stream.proxyRequest = undefined;
+    }
   }
 
   private dialSingleAddress(
@@ -807,6 +855,7 @@ export class TunnelSession {
   private cleanupStream(stream: TunnelStreamState): void {
     if (stream.state === "closed") return;
     stream.state = "closed";
+    stream.proxyRequest?.destroy();
     this.streams.delete(stream.streamId);
     stream.pendingOutboundChunks.length = 0;
     stream.pendingOutboundBytes = 0;
