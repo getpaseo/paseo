@@ -1,7 +1,7 @@
 import { openFirstVisitTabs } from "@/workspace-tabs/first-visit";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { usePanelStore } from "@/stores/panel-store";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { startupAsyncStorage } from "@/runtime/startup-storage";
 import { useSyncExternalStore } from "react";
 import {
   createLastWorkspaceSelectionStore,
@@ -32,9 +32,9 @@ export type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection
 export type { NavigateToWorkspaceInput } from "./navigation";
 
 const lastWorkspaceSelectionStorage: LastWorkspaceSelectionStorage = {
-  read: () => AsyncStorage.getItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY),
-  write: (value) => AsyncStorage.setItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY, value),
-  clear: () => AsyncStorage.removeItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY),
+  read: () => startupAsyncStorage.getItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY),
+  write: (value) => startupAsyncStorage.setItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY, value),
+  clear: () => startupAsyncStorage.removeItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY),
 };
 
 const lastWorkspaceSelectionStore = createLastWorkspaceSelectionStore(
