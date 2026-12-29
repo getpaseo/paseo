@@ -1,3 +1,4 @@
+import path from "node:path";
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels, isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
@@ -385,6 +386,14 @@ export function matchesAgentSnapshotFilters(
     return false;
   }
   return true;
+}
+
+function resolveWin32DrivePrefix(): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  return path
+    .resolve("/")
+    .match(/^[a-z]:/i)?.[0]
+    ?.toLowerCase();
 }
 
 export function matchesAgentCwd(filterCwd: string | undefined, candidateCwd: string): boolean {
@@ -1223,6 +1232,7 @@ export class AgentDirectory {
       allowedProviders = registered.filter((provider) => this.deps.isProviderVisible(provider));
     }
 
+    const win32DrivePrefix = filter.cwd ? resolveWin32DrivePrefix() : undefined;
     const sqlFilter: AgentQueryFilter = {
       ...workspaceScopeSqlFilter(workspaceScope),
       archived: filter.archived,
@@ -1231,7 +1241,13 @@ export class AgentDirectory {
       ...(filter.labels ? { labels: filter.labels } : {}),
       ...(filter.excludeSubagents ? { excludeSubagents: true } : {}),
       ...(filter.cwd
-        ? { cwd: { normalizedBase: expandUserPath(filter.cwd), platform: process.platform } }
+        ? {
+            cwd: {
+              normalizedBase: expandUserPath(filter.cwd),
+              platform: process.platform,
+              ...(win32DrivePrefix ? { drivePrefix: win32DrivePrefix } : {}),
+            },
+          }
         : {}),
       ...(typeof filter.requiresAttention === "boolean"
         ? { requiresAttention: filter.requiresAttention }

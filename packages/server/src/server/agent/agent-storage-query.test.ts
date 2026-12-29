@@ -826,6 +826,19 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
         cwd: { normalizedBase: "C:\\École", platform: "win32" },
       }),
     ).toEqual(new Map([["ws-4", 2]]));
+    // Windows drive-relative rooted stored cwds mirror `expandUserPath` via `drivePrefix`.
+    expect(
+      await queryIds({
+        archived: "include",
+        cwd: { normalizedBase: "D:\\repo\\app", platform: "win32", drivePrefix: "d:" },
+      }),
+    ).toEqual(["r-posix-child", "r-posix-root"]);
+    expect(
+      await queryIds({
+        archived: "include",
+        cwd: { normalizedBase: "C:\\repo\\app", platform: "win32", drivePrefix: "d:" },
+      }),
+    ).toEqual([]);
 
     // requiresAttention
     expect(await queryIds({ archived: "include", requiresAttention: true })).toEqual([
