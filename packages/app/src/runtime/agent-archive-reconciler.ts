@@ -43,7 +43,6 @@ export interface AgentArchiveReconcilerPorts {
   isConnected(serverId: string): boolean;
   getServerInfo(serverId: string): { features?: { unarchiveAgent?: boolean } } | null | undefined;
   refreshDirectory: (serverId: string) => Promise<void>;
-  onConverged?: (serverId: string, agentId: string, state: AgentArchiveDesiredState) => void;
 }
 
 export interface SetAgentArchiveDesiredOptions {
@@ -378,10 +377,8 @@ export function createAgentArchiveReconciler(
       onError: (_key, _desired, error, meta) => {
         meta?.onError?.(error);
       },
-      onConverged: (key, state, meta) => {
-        const { serverId, agentId } = parseServerAndAgent(key, meta);
+      onConverged: (_key, state, meta) => {
         meta?.onConverged?.(state);
-        ports.onConverged?.(serverId, agentId, state);
       },
     });
 

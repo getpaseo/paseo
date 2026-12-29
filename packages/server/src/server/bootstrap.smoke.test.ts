@@ -22,11 +22,8 @@ import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
 } from "./workspace-registry.js";
-import {
-  AgentStorage,
-  parseStoredAgentRecord,
-  type StoredAgentRecord,
-} from "./agent/agent-storage.js";
+import { parseStoredAgentRecord, type StoredAgentRecord } from "./agent/agent-storage.js";
+import { withHomeAgentStorage } from "./test-utils/agent-storage.js";
 import { ensureAgentLoaded, loadAgentHistory } from "./agent/agent-loading.js";
 import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
@@ -146,6 +143,16 @@ async function leavePendingHubEnrollment(
     async revoke(_input: HubRevocation): Promise<void> {},
     openSocket(_input: HubSocketCredentials, _events: HubSocketEvents): HubSocketConnection {
       return { close: () => undefined };
+    },
+  };
+}
+
+/** Speech starts last, so this fails a startup that has already done everything else. */
+function speechFailingToStart(): SpeechService {
+  return {
+    ...createSpeechService({ logger: pino({ level: "silent" }) }),
+    start: () => {
+      throw new Error("speech failed to start");
     },
   };
 }
@@ -1174,23 +1181,25 @@ describe("paseo daemon bootstrap", () => {
 
   test("a failed startup keeps the resumes it had not started for the next start", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-resume-rollback-"));
-    onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true }));
+    // The resumed agents start git here, and Windows cannot remove the folder until it exits.
+    onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true, maxRetries: 10 }));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
     const agentStoragePath = path.join(paseoHome, "agents");
-    const seeded = new AgentStorage(agentStoragePath, pino({ level: "silent" }));
     const createdAt = "2026-07-31T00:00:00.000Z";
-    for (let index = 0; index < 6; index++) {
-      await seeded.upsert(
-        parseStoredAgentRecord({
-          id: randomUUID(),
-          provider: "codex",
-          cwd: paseoHomeRoot,
-          lastStatus: "running",
-          createdAt,
-          updatedAt: createdAt,
-        }),
-      );
-    }
+    await withHomeAgentStorage(paseoHome, async (storage) => {
+      for (let index = 0; index < 6; index++) {
+        await storage.upsert(
+          parseStoredAgentRecord({
+            id: randomUUID(),
+            provider: "codex",
+            cwd: paseoHomeRoot,
+            lastStatus: "running",
+            createdAt,
+            updatedAt: createdAt,
+          }),
+        );
+      }
+    });
     let loading = 0;
     const loads = gate();
     const codex = createTestAgentClient("codex", {
@@ -1202,13 +1211,6 @@ describe("paseo daemon bootstrap", () => {
     });
     // Rollback shuts providers down, which lets the resumes it interrupted finish.
     codex.shutdown = async () => loads.release();
-    const speechService: SpeechService = {
-      ...createSpeechService({ logger: pino({ level: "silent" }) }),
-      // Speech starts last, so this fails a startup that has already begun its resumes.
-      start: () => {
-        throw new Error("speech failed to start");
-      },
-    };
     const daemon = await createPaseoDaemon(
       {
         listen: "127.0.0.1:0",
@@ -1225,7 +1227,7 @@ describe("paseo daemon bootstrap", () => {
       {
         builtinPlugins: new BuiltinPluginLoader(undefined, []),
         lazyTerminalWorker: true,
-        speechService,
+        speechService: speechFailingToStart(),
         // Startup waits for this enrollment, so every resume slot is taken when it goes on.
         hubRelationshipRemote: await leavePendingHubEnrollment(paseoHome, () => loads.entered),
       },
@@ -1238,9 +1240,91 @@ describe("paseo daemon bootstrap", () => {
 
     await expect(daemon.start()).rejects.toThrow("speech failed to start");
 
-    const stored = await new AgentStorage(agentStoragePath, pino({ level: "silent" })).listAll();
+    const stored = await withHomeAgentStorage(paseoHome, (storage) => storage.listAll());
     expect(stored.filter((record) => record.resumeOnStartup)).toHaveLength(2);
   });
+
+  test.each(["a failed start", "stop"] as const)(
+    "%s waits for the checkout read under way",
+    async (ending) => {
+      const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-git-teardown-"));
+      onTestFinished(() => rm(paseoHomeRoot, { recursive: true, force: true }));
+      const paseoHome = path.join(paseoHomeRoot, ".paseo");
+      const createdAt = "2026-07-31T00:00:00.000Z";
+      // A stored agent gives startup a project, whose checkout it then reads in the background.
+      await withHomeAgentStorage(paseoHome, (storage) =>
+        storage.upsert(
+          parseStoredAgentRecord({
+            id: randomUUID(),
+            provider: "codex",
+            cwd: paseoHomeRoot,
+            createdAt,
+            updatedAt: createdAt,
+          }),
+        ),
+      );
+      const read = gate();
+      const disposal = gate();
+      const daemon = await createPaseoDaemon(
+        {
+          listen: "127.0.0.1:0",
+          paseoHome,
+          corsAllowedOrigins: [],
+          mcpEnabled: false,
+          agentClients: createTestAgentClients(),
+          agentStoragePath: path.join(paseoHome, "agents"),
+          relayEnabled: false,
+          appBaseUrl: "https://app.paseo.sh",
+        },
+        pino({ level: "silent" }),
+        {
+          builtinPlugins: new BuiltinPluginLoader(undefined, []),
+          lazyTerminalWorker: true,
+          reconciliationCheckouts: {
+            getCheckout: async (cwd, options) => {
+              options?.signal?.addEventListener("abort", () => disposal.enter());
+              await read.pass();
+              return {
+                cwd,
+                isGit: false,
+                currentBranch: null,
+                remoteUrl: null,
+                worktreeRoot: null,
+                isPaseoOwnedWorktree: false,
+                mainRepoRoot: null,
+              };
+            },
+          },
+          speechService:
+            ending === "stop"
+              ? createSpeechService({ logger: pino({ level: "silent" }) })
+              : speechFailingToStart(),
+        },
+      );
+      onTestFinished(async () => {
+        read.release();
+        await Promise.allSettled([daemon.stop()]);
+      });
+      await read.entered;
+
+      let ended = false;
+      const teardown = (async () => {
+        if (ending === "stop") {
+          await daemon.start();
+          await daemon.stop();
+        } else {
+          await expect(daemon.start()).rejects.toThrow("speech failed to start");
+        }
+        ended = true;
+      })();
+      // Teardown has asked for the read to stop. Give it time to finish if it is not waiting.
+      await disposal.entered;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(ended).toBe(false);
+      read.release();
+      await teardown;
+    },
+  );
 
   test("stops new connections and agent registrations before closing agents", async () => {
     const shutdown = await beginDaemonShutdownWithAgentClosing();
@@ -1697,8 +1781,7 @@ function probeWebSocketConnection(
 test("disabled recovery closes stale active records without resuming sessions", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-stale-status-"));
   const logger = pino({ level: "silent" });
-  const storagePath = path.join(root, ".paseo", "agents");
-  const storage = new AgentStorage(storagePath, logger);
+  const paseoHome = path.join(root, ".paseo");
   const timestamp = "2025-01-01T00:00:00.000Z";
   const registryDir = path.join(root, ".paseo", "projects");
   await new FileBackedProjectRegistry(path.join(registryDir, "projects.json"), logger).upsert(
@@ -1746,7 +1829,9 @@ test("disabled recovery closes stale active records without resuming sessions", 
       archivedAt: index === 1 ? "2025-01-03T00:00:00.000Z" : null,
     }),
   );
-  for (const record of records) await storage.upsert(record);
+  await withHomeAgentStorage(paseoHome, async (storage) => {
+    for (const record of records) await storage.upsert(record);
+  });
   let sessionsCreated = 0;
   let sessionsResumed = 0;
   const handle = await createTestPaseoDaemon({
@@ -1773,7 +1858,7 @@ test("disabled recovery closes stale active records without resuming sessions", 
     ).toEqual(expected.sort((a, b) => a.id.localeCompare(b.id)));
     // A fresh reader proves the repaired states were written, rather than projected only in memory.
     expect(
-      (await new AgentStorage(storagePath, logger).listAll()).sort((a, b) =>
+      (await withHomeAgentStorage(paseoHome, (storage) => storage.listAll())).sort((a, b) =>
         a.id.localeCompare(b.id),
       ),
     ).toEqual(expected);
@@ -1893,7 +1978,6 @@ test.each(["reject", "stall"] as const)(
       },
     });
     const handle = await createTestPaseoDaemon({ agentClients: { claude, codex: peers.codex } });
-    let stopped = false;
     let run: Promise<unknown> | undefined;
     let peerRun: Promise<unknown> | undefined;
     try {
@@ -1914,7 +1998,6 @@ test.each(["reject", "stall"] as const)(
       await peerReady;
       armed = true;
       await handle.daemon.stop();
-      stopped = true;
       // Windows taskkill is forceful on the first signal; POSIX escalates after SIGTERM.
       expect(child!.exitCode !== null || child!.signalCode !== null).toBe(true);
       expect((await handle.daemon.agentStorage.get(agent.id))?.lastStatus).toBe("closed");
@@ -1927,10 +2010,8 @@ test.each(["reject", "stall"] as const)(
         child.kill("SIGKILL");
         await exited;
       }
-      if (!stopped) await handle.daemon.stop();
+      await handle.close();
       await Promise.all([run, peerRun]);
-      await rm(path.dirname(handle.paseoHome), { recursive: true, force: true });
-      await rm(handle.workDir, { recursive: true, force: true });
     }
   },
   30_000,
@@ -2021,33 +2102,33 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
 
   const paseoHomeRoot = path.join(root, "home");
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
-  const logger = pino({ level: "silent" });
-  const storage = new AgentStorage(path.join(paseoHome, "agents"), logger);
   const agentId = randomUUID();
   const persistence = { version: 1, data: { sessionId: "persisted-acp-session" } };
-  await storage.upsert({
-    id: agentId,
-    workspaceId: "workspace-1",
-    provider: providerId,
-    cwd: workspace,
-    createdAt: "2025-01-01T00:00:00.000Z",
-    updatedAt: "2025-01-02T00:00:00.000Z",
-    lastActivityAt: "2025-01-02T00:00:00.000Z",
-    lastStatus: "closed",
-    title: "Streaming replay agent",
-    labels: {},
-    metadata: {},
-    persistence: {
+  await withHomeAgentStorage(paseoHome, (storage) =>
+    storage.upsert({
+      id: agentId,
+      workspaceId: "workspace-1",
       provider: providerId,
-      sessionId: `plugin:${JSON.stringify(persistence)}`,
-      metadata: { pluginProviderPersistence: persistence },
-    },
-    config: {},
-    requiresAttention: false,
-    attentionReason: null,
-    attentionTimestamp: null,
-    archivedAt: null,
-  });
+      cwd: workspace,
+      createdAt: "2025-01-01T00:00:00.000Z",
+      updatedAt: "2025-01-02T00:00:00.000Z",
+      lastActivityAt: "2025-01-02T00:00:00.000Z",
+      lastStatus: "closed",
+      title: "Streaming replay agent",
+      labels: {},
+      metadata: {},
+      persistence: {
+        provider: providerId,
+        sessionId: `plugin:${JSON.stringify(persistence)}`,
+        metadata: { pluginProviderPersistence: persistence },
+      },
+      config: {},
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+      archivedAt: null,
+    }),
+  );
 
   const handle = await createTestPaseoDaemon({
     paseoHomeRoot,

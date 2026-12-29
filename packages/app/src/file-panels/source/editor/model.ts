@@ -19,6 +19,8 @@ export interface FileEditorSnapshot {
   status: FileEditorStatus;
   content: string;
   lineSeparator: FileLineSeparator;
+  /** Incremented each time disk content replaces the buffer, never on user edits. */
+  contentRevision: number;
   /** The buffer differs from what this editor last read or saved. */
   modified: boolean;
   /** Why the editor is in conflict: the file changed or was deleted on disk. */
@@ -58,6 +60,7 @@ export class FileEditorModel {
     status: "loading",
     content: "",
     lineSeparator: "\n",
+    contentRevision: 0,
     modified: false,
     conflict: null,
     error: null,
@@ -227,6 +230,7 @@ export class FileEditorModel {
       status: "clean",
       content,
       lineSeparator: detectLineSeparator(content),
+      contentRevision: this.snapshot.contentRevision + 1,
       modified: false,
       conflict: null,
       error: null,

@@ -30,6 +30,9 @@ interface DeferredUpdateQuit {
 
 export interface StopOnQuitDeps {
   settingsStore: Pick<DesktopSettingsStore, "get">;
+  isDaemonStarting: () => boolean;
+  /** Cancels a start in flight and allows no other, so none can outlive the app. */
+  endDaemonStarts: () => Promise<void>;
   isDesktopManagedDaemonRunning: () => boolean;
   stopDaemon: () => Promise<unknown>;
   showShutdownFeedback: () => void;
@@ -64,11 +67,19 @@ export async function stopDesktopManagedDaemonOnQuitIfNeeded(
     return false;
   }
 
+  const wasStarting = deps.isDaemonStarting();
+  if (wasStarting) {
+    deps.showShutdownFeedback();
+  }
+  await deps.endDaemonStarts();
+
   if (!deps.isDesktopManagedDaemonRunning()) {
     return false;
   }
 
-  deps.showShutdownFeedback();
+  if (!wasStarting) {
+    deps.showShutdownFeedback();
+  }
   await deps.stopDaemon();
   return true;
 }
@@ -93,7 +104,9 @@ function createDeferredUpdateQuit(): DeferredUpdateQuit {
 
 export function createQuitLifecycle({
   app,
+  cancelLoginShellEnvRead,
   closeTransportSessions,
+  restoreOutputMute,
   stopDesktopManagedDaemonIfNeeded,
   installAppUpdateOnQuit,
   createUpdateDeadlineSignal,
@@ -101,24 +114,34 @@ export function createQuitLifecycle({
   onUpdateError,
 }: {
   app: BeforeQuitApp;
+  cancelLoginShellEnvRead: () => void;
   closeTransportSessions: () => void;
+  restoreOutputMute: () => Promise<void>;
   stopDesktopManagedDaemonIfNeeded: () => Promise<boolean>;
   installAppUpdateOnQuit: (signal: AbortSignal) => Promise<boolean>;
   createUpdateDeadlineSignal: () => AbortSignal;
   onStopError: (error: unknown) => void;
   onUpdateError: (error: unknown) => void;
 }): QuitLifecycle {
-  // The first quit waits for daemon shutdown and update revalidation. A validated
-  // update re-fires app.quit(); otherwise app.exit(0) bypasses Electron's macOS
+  // The first quit waits for output restoration, daemon shutdown, and update revalidation.
+  // A validated update re-fires app.quit(); otherwise app.exit(0) bypasses Electron's macOS
   // window-all-closed handler, which would veto that second quit.
   let quitting = false;
+  let awaitingUpdateHandoff = false;
   let quittingForUpdate = false;
   const updateQuit = createDeferredUpdateQuit();
 
   function handleBeforeQuit(event: BeforeQuitEvent): void {
+    // The steps below may be waiting for that environment, so cancelling it also unblocks them.
+    cancelLoginShellEnvRead();
     closeTransportSessions();
     if (quittingForUpdate) return;
     if (quitting) {
+      if (!awaitingUpdateHandoff) {
+        // Keep repeated quits blocked until output restoration and daemon shutdown finish.
+        event.preventDefault();
+        return;
+      }
       // MacUpdater's no-relaunch path calls app.quit() without emitting
       // before-quit-for-update. A second quit is equivalent handoff evidence.
       updateQuit.resolve();
@@ -128,12 +151,15 @@ export function createQuitLifecycle({
     event.preventDefault();
 
     void (async () => {
+      await restoreOutputMute();
+
       try {
         await stopDesktopManagedDaemonIfNeeded();
       } catch (error) {
         onStopError(error);
       }
 
+      awaitingUpdateHandoff = true;
       const signal = createUpdateDeadlineSignal();
       const updateInstallation = installAppUpdateOnQuit(signal).catch((error) => {
         onUpdateError(error);
@@ -161,6 +187,7 @@ export function createQuitLifecycle({
     handleBeforeQuit,
     handleBeforeQuitForUpdate() {
       quittingForUpdate = true;
+      void restoreOutputMute();
       updateQuit.resolve();
     },
   };

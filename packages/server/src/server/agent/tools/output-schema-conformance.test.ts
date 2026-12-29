@@ -375,7 +375,16 @@ function createConformanceDeps(options?: {
   const agentManager = {
     getAgent: (id) => agents.get(id) ?? null,
     listAgents: () => [...agents.values()],
-    getTimeline: async () => [],
+    describeTimeline: async () => ({
+      epoch: "epoch-conformance",
+      seq: 0,
+      size: 0,
+      retirementCount: 0,
+      activeSegmentStartSeq: 0,
+      rewind: null,
+      providerSwitch: null,
+    }),
+    walkTimelineBack: async function* () {},
     getPluginTools: () => [],
     canSteer: () => true,
     hasInFlightRun: () => false,
@@ -414,7 +423,8 @@ function createConformanceDeps(options?: {
     AgentManager,
     | "getAgent"
     | "listAgents"
-    | "getTimeline"
+    | "describeTimeline"
+    | "walkTimelineBack"
     | "getPluginTools"
     | "canSteer"
     | "hasInFlightRun"
@@ -448,10 +458,15 @@ function createConformanceDeps(options?: {
     get: async () => null,
     listActive: async () => [],
     listByWorkspaces: async () => [],
+    archivedAgentUpdates: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map(),
   } satisfies Pick<
     AgentStorage,
-    "get" | "listActive" | "listByWorkspaces" | "lastUserMessageAtByWorkspace"
+    | "get"
+    | "listActive"
+    | "listByWorkspaces"
+    | "archivedAgentUpdates"
+    | "lastUserMessageAtByWorkspace"
   > as unknown as AgentStorage;
 
   const providerEntries = [

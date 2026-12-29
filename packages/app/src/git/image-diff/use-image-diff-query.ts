@@ -1,5 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { gitImageDiffQueryKey } from "@/git/query-keys";
 import { measureImage } from "@/components/zoomable-viewport/image-size";
 
@@ -191,7 +191,8 @@ export function useImageDiffQuery({
   isDeleted,
 }: UseImageDiffQueryOptions) {
   const readRoot = fileRoot ?? cwd;
-  return useFetchQuery<ImageDiffData>({
+  return useHostQuery<ImageDiffData>({
+    serverId,
     queryKey: gitImageDiffQueryKey(
       serverId,
       cwd,
@@ -204,10 +205,9 @@ export function useImageDiffQuery({
       isDeleted,
       readRoot,
     ),
-    queryFn: async () => {
-      if (!client) throw new Error("Daemon client unavailable");
-      return fetchImageDiffData({
-        client,
+    read: (hostClient) =>
+      fetchImageDiffData({
+        client: hostClient,
         cwd: readRoot,
         baseRef,
         targetRef,
@@ -215,8 +215,7 @@ export function useImageDiffQuery({
         oldPath,
         isNew,
         isDeleted,
-      });
-    },
+      }),
     enabled: Boolean(client) && Boolean(cwd) && Boolean(readRoot),
     // Keep partial or total read failures retryable on the next mount so a
     // transient timeout on one side does not freeze "Unavailable" in cache.

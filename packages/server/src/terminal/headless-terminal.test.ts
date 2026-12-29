@@ -1,26 +1,34 @@
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
-import {
-  createHeadlessTerminalEmulator,
-  createTerminalVtEngineResolver,
-  type HeadlessTerminalEmulator,
-  type TerminalVtEngine,
-} from "./headless-terminal.js";
+import { describe, expect, it } from "vitest";
+import { TerminalActivityTracker } from "./activity/terminal-activity-tracker.js";
+import { createHeadlessTerminalEmulator, type TerminalProgramStatus } from "./headless-terminal.js";
 import { resolveTerminalPalette } from "./terminal-palette.js";
 import { cursorColAfter } from "./test-utils/emulator-cursor.js";
-
-/** Resolves once the emulator has committed the write: ghostty commits at once, xterm later. */
-function writeAndWait(
-  terminal: Pick<HeadlessTerminalEmulator, "write">,
-  data: string,
-): Promise<void> {
-  return new Promise((resolve) => terminal.write(data, resolve));
-}
 
 const EMOJI_ROW = "A😀👍❤️👋🏽🇰🇷👨‍👩‍👧B";
 // A, six two-column emoji clusters, B.
 const EMOJI_ROW_END_COL = 1 + 6 * 2 + 1;
+
+async function createEmulator(
+  replies: string[] = [],
+  extras: {
+    programStatuses?: TerminalProgramStatus[];
+    onPromptStart?: () => void;
+    onCommandFinished?: (info: { exitCode: number | null }) => void;
+  } = {},
+) {
+  return createHeadlessTerminalEmulator({
+    rows: 4,
+    cols: 20,
+    palette: resolveTerminalPalette(undefined),
+    callbacks: {
+      onWritePty: (data) => replies.push(data),
+      onTitleChange: () => {},
+      onCommandFinished: extras.onCommandFinished ?? (() => {}),
+      onPromptStart: extras.onPromptStart ?? (() => {}),
+      onProgramStatus: (status) => extras.programStatuses?.push(status),
+    },
+  });
+}
 
 describe("createHeadlessTerminalEmulator", () => {
   it("gives each emoji cluster one two-column cell", async () => {
@@ -32,184 +40,23 @@ describe("createHeadlessTerminalEmulator", () => {
     expect(await cursorColAfter("中文")).toBe(4);
   });
 
-  // The width table is decoded into a Node Buffer when the module loads. A
-  // Buffer carved out of Node's shared pool starts at a non-zero byteOffset,
-  // and an addon that reads the table header from offset 0 gets wrong widths
-  // or fails to load. Whether the pool offset is zero depends on earlier
-  // allocations, so the test forces a non-zero offset in a fresh process
-  // before the module loads. Zero bytes in front of the table make the
-  // misread header deterministic. The addon belongs to the xterm engine, so the process pins it.
-  it("decodes widths correctly when Node's buffer pool offset is non-zero", () => {
-    const helperUrl = new URL("./test-utils/emulator-cursor.ts", import.meta.url).href;
-    const script = `
-      Buffer.poolSize = 8 * 1024 * 1024;
-      const occupied = Buffer.from(new Uint8Array(3 * 1024 * 1024));
-      if (occupied.byteOffset !== 0 || occupied.buffer.byteLength !== Buffer.poolSize) {
-        throw new Error("expected a fresh shared pool");
-      }
-      const { cursorColAfter } = await import(${JSON.stringify(helperUrl)});
-      process.stdout.write(String(await cursorColAfter(${JSON.stringify(EMOJI_ROW)}, "xterm")));
-    `;
-    const result = spawnSync(
-      process.execPath,
-      ["--import", "tsx", "--input-type=module", "--eval", script],
-      { cwd: fileURLToPath(new URL(".", import.meta.url)), encoding: "utf8" },
-    );
-
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toBe(String(EMOJI_ROW_END_COL));
-  });
-});
-
-async function createEmulator(replies: string[], engine?: TerminalVtEngine) {
-  return createHeadlessTerminalEmulator({
-    rows: 4,
-    cols: 20,
-    ...(engine ? { engine } : {}),
-    palette: resolveTerminalPalette(undefined),
-    callbacks: {
-      onWritePty: (data) => replies.push(data),
-      onTitleChange: () => {},
-      onCommandFinished: () => {},
-    },
-  });
-}
-
-describe("createTerminalVtEngineResolver", () => {
-  function resolverWithRecorder() {
-    const warnings: string[] = [];
-    return {
-      warnings,
-      resolve: createTerminalVtEngineResolver((message) => warnings.push(message)),
-    };
-  }
-
-  it("uses ghostty unless PASEO_TERMINAL_VT_ENGINE asks for xterm", () => {
-    const { resolve, warnings } = resolverWithRecorder();
-
-    expect(resolve({})).toBe("ghostty");
-    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "" })).toBe("ghostty");
-    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "ghostty" })).toBe("ghostty");
-    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "xterm" })).toBe("xterm");
-    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: " XTERM " })).toBe("xterm");
-    expect(warnings).toEqual([]);
-  });
-
-  it("warns once per unrecognized value and uses ghostty", () => {
-    const { resolve, warnings } = resolverWithRecorder();
-
-    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "vte" })).toBe("ghostty");
-    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "vte" })).toBe("ghostty");
-    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "other" })).toBe("ghostty");
-
-    expect(warnings).toHaveLength(2);
-    expect(warnings[0]).toContain('"vte"');
-    expect(warnings[1]).toContain('"other"');
-  });
-
-  it("keeps each resolver's warnings to itself", () => {
-    const first = resolverWithRecorder();
-    const second = resolverWithRecorder();
-
-    first.resolve({ PASEO_TERMINAL_VT_ENGINE: "vte" });
-    second.resolve({ PASEO_TERMINAL_VT_ENGINE: "vte" });
-
-    expect(first.warnings).toHaveLength(1);
-    expect(second.warnings).toHaveLength(1);
-  });
-});
-
-describe("retained history", () => {
-  async function retainedAfterPrinting(engine: TerminalVtEngine, lines: number): Promise<number> {
-    const terminal = await createEmulator([], engine);
+  it("answers a private DECXCPR cursor query with the page number", async () => {
+    const replies: string[] = [];
+    const terminal = await createEmulator(replies);
     try {
-      await writeAndWait(terminal, "line\r\n".repeat(lines));
-      return terminal.getRetainedHistoryLines();
-    } finally {
-      terminal.dispose();
-    }
-  }
+      terminal.write("\x1b[?6n");
 
-  it("keeps exactly the scrollback limit on xterm", async () => {
-    expect(await retainedAfterPrinting("xterm", 12_050)).toBe(10_000);
-  });
-
-  // libghostty-vt drops history a page at a time, so a full history keeps a little under the limit.
-  it("keeps a page-pruned history just under the scrollback limit on ghostty", async () => {
-    const retained = await retainedAfterPrinting("ghostty", 12_050);
-
-    expect(retained).toBeGreaterThanOrEqual(9_500);
-    expect(retained).toBeLessThanOrEqual(10_000);
-  });
-
-  it("prunes nothing before the limit on either engine", async () => {
-    expect(await retainedAfterPrinting("xterm", 3_000)).toBe(2_997);
-    expect(await retainedAfterPrinting("ghostty", 3_000)).toBe(2_997);
-  });
-});
-
-describe("engine option", () => {
-  // DECXCPR carries a page number only in libghostty-vt's reply.
-  async function privateCursorReply(engine: TerminalVtEngine, processEngine: string) {
-    vi.stubEnv("PASEO_TERMINAL_VT_ENGINE", processEngine);
-    try {
-      const replies: string[] = [];
-      const terminal = await createEmulator(replies, engine);
-      try {
-        await writeAndWait(terminal, "\x1b[?6n");
-        return replies.join("");
-      } finally {
-        terminal.dispose();
-      }
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  }
-
-  it("builds xterm when asked, whatever the process environment says", async () => {
-    expect(await privateCursorReply("xterm", "ghostty")).toBe("\x1b[?1;1R");
-  });
-
-  it("builds ghostty when asked, whatever the process environment says", async () => {
-    expect(await privateCursorReply("ghostty", "xterm")).toBe("\x1b[?1;1;1R");
-  });
-});
-
-describe("the ghostty engine after a WASM trap", () => {
-  it("replays no input modes from the screen it lost", async () => {
-    const terminal = await createHeadlessTerminalEmulator({
-      rows: 4,
-      cols: 20,
-      engine: "ghostty",
-      palette: resolveTerminalPalette(undefined),
-      callbacks: {
-        onWritePty: () => {
-          throw new WebAssembly.RuntimeError("unreachable");
-        },
-        onTitleChange: () => {},
-        onCommandFinished: () => {},
-      },
-    });
-    try {
-      await writeAndWait(terminal, "\x1b[>1u");
-      expect(terminal.getInputModePreamble()).toBe("\x1b[=1;1u");
-
-      // The reply to this query traps; the Kitty flags set above go with the old screen.
-      await writeAndWait(terminal, "\x1b[5n\x1b[>2u");
-
-      expect(terminal.getInputModePreamble()).toBe("");
+      expect(replies).toEqual(["\x1b[?1;1;1R"]);
     } finally {
       terminal.dispose();
     }
   });
-});
 
-describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
   it("answers a Kitty keyboard query exactly once", async () => {
     const replies: string[] = [];
-    const terminal = await createEmulator(replies, engine);
+    const terminal = await createEmulator(replies);
     try {
-      await writeAndWait(terminal, "\x1b[>1u\x1b[?u");
+      terminal.write("\x1b[>1u\x1b[?u");
 
       expect(replies).toEqual(["\x1b[?1u"]);
     } finally {
@@ -224,10 +71,10 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
     ["XTVERSION", "\x1b[>q"],
   ])("sends no reply to an %s query", async (_name, query) => {
     const replies: string[] = [];
-    const terminal = await createEmulator(replies, engine);
+    const terminal = await createEmulator(replies);
     try {
       // The status report answers last, so anything the query replied with is already in.
-      await writeAndWait(terminal, `${query}\x1b[5n`);
+      terminal.write(`${query}\x1b[5n`);
 
       expect(replies).toEqual(["\x1b[0n"]);
     } finally {
@@ -239,9 +86,9 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
     "ends the OSC %i color reply with ST for a BEL-terminated query",
     async (code) => {
       const replies: string[] = [];
-      const terminal = await createEmulator(replies, engine);
+      const terminal = await createEmulator(replies);
       try {
-        await writeAndWait(terminal, `\x1b]${code};?\x07`);
+        terminal.write(`\x1b]${code};?\x07`);
 
         expect(replies).toHaveLength(1);
         expect(replies[0]).toMatch(new RegExp(`^\\x1b\\]${code};rgb:[0-9a-f/]+\\x1b\\\\$`));
@@ -252,11 +99,11 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
   );
 
   it("reports the input modes the program enabled for replay", async () => {
-    const terminal = await createEmulator([], engine);
+    const terminal = await createEmulator();
     try {
       expect(terminal.getInputModePreamble()).toBe("");
 
-      await writeAndWait(terminal, "\x1b[>1u");
+      terminal.write("\x1b[>1u");
 
       expect(terminal.getInputModePreamble()).toBe("\x1b[=1;1u");
     } finally {
@@ -265,9 +112,9 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
   });
 
   it("captures the requested rows, padding blank trailing rows", async () => {
-    const terminal = await createEmulator([], engine);
+    const terminal = await createEmulator();
     try {
-      await writeAndWait(terminal, "one\r\ntwo   \r\n");
+      terminal.write("one\r\ntwo   \r\n");
 
       expect(terminal.captureLines()).toEqual({ lines: ["one", "two", "", ""], totalLines: 4 });
       expect(terminal.captureLines({ start: -3, end: 99 }).lines).toEqual(["two", "", ""]);
@@ -278,10 +125,10 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
   });
 
   it("returns the last logical output lines without blank lines around them", async () => {
-    const terminal = await createEmulator([], engine);
+    const terminal = await createEmulator();
     try {
       const wrapped = "x".repeat(25);
-      await writeAndWait(terminal, `\r\n\r\nfirst\r\n${wrapped}\r\nlast\r\n\r\n`);
+      terminal.write(`\r\n\r\nfirst\r\n${wrapped}\r\nlast\r\n\r\n`);
 
       expect(terminal.extractLastOutputLines(2)).toEqual([wrapped, "last"]);
       expect(terminal.extractLastOutputLines(10)).toEqual(["first", wrapped, "last"]);
@@ -291,20 +138,277 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
   });
 
   it("reports a color scheme change only while the program asked for reports", async () => {
-    const terminal = await createEmulator([], engine);
+    const terminal = await createEmulator();
     try {
       const light = resolveTerminalPalette({ background: "#ffffff", foreground: "#000000" });
       const dark = resolveTerminalPalette(undefined);
 
       expect(terminal.setPalette(light)).toEqual({});
-      await writeAndWait(terminal, "\x1b[?2031h");
+      terminal.write("\x1b[?2031h");
 
       expect(terminal.setPalette(dark)).toEqual({ report: "\x1b[?997;1n" });
       expect(terminal.setPalette(dark)).toEqual({});
-      await writeAndWait(terminal, "\x1b[?2031l");
+      terminal.write("\x1b[?2031l");
       expect(terminal.setPalette(light)).toEqual({});
     } finally {
       terminal.dispose();
     }
   });
+
+  it("passes OSC 7501 query replies through toPaseoReply and forwards status events", async () => {
+    const replies: string[] = [];
+    const programStatuses: TerminalProgramStatus[] = [];
+    const terminal = await createEmulator(replies, { programStatuses });
+    try {
+      terminal.write(
+        "\x1b]7501;?\x1b\\" +
+          "\x1b]7501;state=working:app=claude-code\x1b\\" +
+          "\x1b]7501;state=blocked:kind=permission:id=sub/1\x1b\\",
+      );
+
+      expect(replies).toEqual([
+        "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\",
+      ]);
+      expect(programStatuses).toEqual([
+        { id: "", state: "working" },
+        { id: "sub/1", state: "blocked" },
+      ]);
+    } finally {
+      terminal.dispose();
+    }
+  });
+
+  it("fires onPromptStart for OSC 633;A and ignores OSC 133;A", async () => {
+    let prompts = 0;
+    const finished: Array<number | null> = [];
+    const terminal = await createEmulator([], {
+      onPromptStart: () => {
+        prompts += 1;
+      },
+      onCommandFinished: (info) => finished.push(info.exitCode),
+    });
+    try {
+      terminal.write("\x1b]633;C\x07\x1b]133;A\x07");
+      expect(prompts).toBe(0);
+      expect(finished).toEqual([]);
+
+      terminal.write("\x1b]633;D;0\x07\x1b]633;A\x07");
+      expect(finished).toEqual([0]);
+      expect(prompts).toBe(1);
+    } finally {
+      terminal.dispose();
+    }
+  });
+});
+
+describe("retained history", () => {
+  async function retainedAfterPrinting(lines: number): Promise<number> {
+    const terminal = await createEmulator();
+    try {
+      terminal.write("line\r\n".repeat(lines));
+      return terminal.getRetainedHistoryLines();
+    } finally {
+      terminal.dispose();
+    }
+  }
+
+  // libghostty-vt drops history a page at a time, so a full history keeps a little under the limit.
+  it("keeps a page-pruned history just under the scrollback limit", async () => {
+    const retained = await retainedAfterPrinting(12_050);
+
+    expect(retained).toBeGreaterThanOrEqual(9_500);
+    expect(retained).toBeLessThanOrEqual(10_000);
+  });
+
+  it("prunes nothing before the limit", async () => {
+    expect(await retainedAfterPrinting(3_000)).toBe(2_997);
+  });
+});
+
+describe("recovery after a WASM trap", () => {
+  it("replays no input modes from the screen it lost and clears program status", async () => {
+    const programStatuses: TerminalProgramStatus[] = [];
+    const terminal = await createHeadlessTerminalEmulator({
+      rows: 4,
+      cols: 20,
+      palette: resolveTerminalPalette(undefined),
+      callbacks: {
+        onWritePty: () => {
+          throw new WebAssembly.RuntimeError("unreachable");
+        },
+        onTitleChange: () => {},
+        onCommandFinished: () => {},
+        onPromptStart: () => {},
+        onProgramStatus: (status) => programStatuses.push(status),
+      },
+    });
+    try {
+      terminal.write("\x1b[>1u\x1b]7501;state=working:app=x\x1b\\");
+      expect(terminal.getInputModePreamble()).toBe("\x1b[=1;1u");
+
+      // The reply to this query traps; the Kitty flags and program status go with the old screen.
+      terminal.write("\x1b[5n\x1b[>2u");
+
+      expect(terminal.getInputModePreamble()).toBe("");
+      expect(programStatuses.at(-1)).toEqual({ id: "", state: "clear" });
+    } finally {
+      terminal.dispose();
+    }
+  });
+});
+
+describe("OSC 7501 recorded agent replays", () => {
+  const osc7501 = (body: string) => `\x1b]7501;${body}\x1b\\`;
+  const EXPECTED_QUERY_REPLY =
+    "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+
+  // Sanitized minimal streams matching the 8 captured live agent sessions.
+  const fixtures = [
+    {
+      name: "claude-turn",
+      stream: [
+        osc7501("?"),
+        osc7501("state=idle:app=claude-code"),
+        osc7501("state=working:app=claude-code"),
+        osc7501("state=done:app=claude-code"),
+        osc7501("state=working:app=claude-code"),
+        osc7501("state=idle:app=claude-code"),
+        osc7501("state=clear"),
+      ],
+      expectedQueryReplies: 1,
+      expectedTransitions: [
+        { state: "idle", attentionReason: null },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "finished" },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "finished" },
+        { state: null, attentionReason: null },
+      ],
+    },
+    {
+      name: "claude-perm",
+      stream: [
+        osc7501("?"),
+        osc7501("state=idle:app=claude-code"),
+        osc7501("state=working:app=claude-code"),
+        osc7501(
+          "state=blocked:app=claude-code:kind=permission:msg=YXBwcm92ZSBCYXNoOiB0b3VjaCBwcm9iZS50eHQ=",
+        ),
+        osc7501("state=idle:app=claude-code"),
+        osc7501("state=clear"),
+      ],
+      expectedQueryReplies: 1,
+      expectedTransitions: [
+        { state: "idle", attentionReason: null },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "needs_input" },
+        { state: "idle", attentionReason: null },
+        { state: null, attentionReason: null },
+      ],
+    },
+    {
+      name: "codex-turn2",
+      stream: [
+        osc7501("state=idle:app=codex"),
+        osc7501("state=working:app=codex"),
+        osc7501("state=done:app=codex"),
+        osc7501("state=idle:app=codex"),
+        osc7501("state=clear"),
+      ],
+      expectedQueryReplies: 0,
+      expectedTransitions: [
+        { state: "idle", attentionReason: null },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "finished" },
+        { state: null, attentionReason: null },
+      ],
+    },
+    {
+      name: "codex-perm",
+      stream: [
+        osc7501("state=idle:app=codex"),
+        osc7501("state=working:app=codex"),
+        osc7501("state=blocked:app=codex:kind=permission"),
+        osc7501("state=working:app=codex"),
+        osc7501("state=idle:app=codex"),
+        osc7501("state=clear"),
+      ],
+      expectedQueryReplies: 0,
+      expectedTransitions: [
+        { state: "idle", attentionReason: null },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "needs_input" },
+        { state: "working", attentionReason: null },
+        { state: "idle", attentionReason: "finished" },
+        { state: null, attentionReason: null },
+      ],
+    },
+    {
+      name: "pi-idle",
+      stream: [osc7501("?"), osc7501("state=idle:app=pi"), osc7501("state=clear")],
+      expectedQueryReplies: 1,
+      expectedTransitions: [
+        { state: "idle", attentionReason: null },
+        { state: null, attentionReason: null },
+      ],
+    },
+    {
+      name: "copilot-idle",
+      stream: [osc7501("state=idle:app=copilot")],
+      expectedQueryReplies: 0,
+      expectedTransitions: [{ state: "idle", attentionReason: null }],
+    },
+    {
+      name: "agy-idle",
+      stream: [
+        osc7501("?"),
+        osc7501("state=blocked:kind=permission:app=antigravity:msg=VHJ1c3QgdGhpcyBmb2xkZXI/"),
+      ],
+      expectedQueryReplies: 1,
+      expectedTransitions: [{ state: "idle", attentionReason: "needs_input" }],
+    },
+    {
+      name: "grok-idle",
+      stream: [osc7501("?"), osc7501("state=blocked:kind=auth:app=grok:msg=U2lnbiBpbiB0byBHcm9r")],
+      expectedQueryReplies: 1,
+      expectedTransitions: [{ state: "idle", attentionReason: "needs_input" }],
+    },
+  ];
+
+  it.each(fixtures)(
+    "replays $name through headless emulator and activity tracker",
+    async ({ stream, expectedQueryReplies, expectedTransitions }) => {
+      const replies: string[] = [];
+      const tracker = new TerminalActivityTracker();
+      const transitions: Array<{ state: string | null; attentionReason: string | null }> = [];
+      tracker.onChange((snapshot) => {
+        transitions.push({ state: snapshot.state, attentionReason: snapshot.attentionReason });
+      });
+
+      const terminal = await createHeadlessTerminalEmulator({
+        rows: 24,
+        cols: 80,
+        palette: resolveTerminalPalette(undefined),
+        callbacks: {
+          onWritePty: (data) => replies.push(data),
+          onTitleChange: () => {},
+          onCommandFinished: () => tracker.clear(),
+          onPromptStart: () => tracker.clear(),
+          onProgramStatus: (status) => tracker.applyProgramStatus(status),
+        },
+      });
+      try {
+        for (const chunk of stream) {
+          terminal.write(chunk);
+        }
+
+        const queryReplies = replies.filter((reply) => reply === EXPECTED_QUERY_REPLY);
+        expect(queryReplies).toHaveLength(expectedQueryReplies);
+        expect(transitions).toEqual(expectedTransitions);
+      } finally {
+        tracker.dispose();
+        terminal.dispose();
+      }
+    },
+  );
 });

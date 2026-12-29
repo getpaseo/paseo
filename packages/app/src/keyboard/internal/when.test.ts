@@ -39,31 +39,31 @@ describe("evaluateWhen", () => {
 
   it("ANDs fields in a clause, ORs clauses in an array, and requires an active named scope", () => {
     const when = [
-      { scope: "inbox/list", editable: false },
-      { scope: ["inbox/a", "inbox/b"] },
+      { scope: "inbox.list", editable: false },
+      { scope: ["inbox.a", "inbox.b"] },
     ] as const;
     expect(evaluateWhen(when, state(), [])).toBe(false);
-    expect(evaluateWhen(when, state(), ["inbox/list"])).toBe(true);
-    expect(evaluateWhen(when, state({ focusScope: "editable" }), ["inbox/list"])).toBe(false);
-    expect(evaluateWhen(when, state({ focusScope: "editable" }), ["inbox/b"])).toBe(true);
+    expect(evaluateWhen(when, state(), ["inbox.list"])).toBe(true);
+    expect(evaluateWhen(when, state({ focusScope: "editable" }), ["inbox.list"])).toBe(false);
+    expect(evaluateWhen(when, state({ focusScope: "editable" }), ["inbox.b"])).toBe(true);
     expect(evaluateWhen(undefined, state(), [])).toBe(true);
   });
 });
 
 describe("rankWhen", () => {
   it("ranks a clause by the innermost active scope it names, above unscoped clauses", () => {
-    const active = ["inbox/list", "inbox/popover"];
+    const active = ["inbox.list", "inbox.popover"];
     expect(rankWhen(undefined, state(), active)).toBe(0);
     expect(rankWhen({ editable: false }, state(), active)).toBe(0);
-    expect(rankWhen({ scope: "inbox/list" }, state(), active)).toBe(1);
-    expect(rankWhen({ scope: "inbox/popover" }, state(), active)).toBe(2);
-    expect(rankWhen({ scope: ["inbox/popover", "inbox/list"] }, state(), active)).toBe(2);
-    expect(rankWhen({ scope: "inbox/other" }, state(), active)).toBeNull();
+    expect(rankWhen({ scope: "inbox.list" }, state(), active)).toBe(1);
+    expect(rankWhen({ scope: "inbox.popover" }, state(), active)).toBe(2);
+    expect(rankWhen({ scope: ["inbox.popover", "inbox.list"] }, state(), active)).toBe(2);
+    expect(rankWhen({ scope: "inbox.other" }, state(), active)).toBeNull();
   });
 
   it("uses the best matching clause of an OR array", () => {
-    const when = [{ scope: "inbox/list" }, { scope: "inbox/popover", terminal: true }];
-    const active = ["inbox/list", "inbox/popover"];
+    const when = [{ scope: "inbox.list" }, { scope: "inbox.popover", terminal: true }];
+    const active = ["inbox.list", "inbox.popover"];
     expect(rankWhen(when, state(), active)).toBe(1);
     expect(rankWhen(when, state({ focusScope: "terminal" }), active)).toBe(2);
   });
@@ -71,14 +71,14 @@ describe("rankWhen", () => {
 
 describe("whenClausesOverlap", () => {
   it("treats distinct named scopes as disjoint and identical scopes as overlapping", () => {
-    expect(whenClausesOverlap({ scope: "inbox/list1" }, { scope: "inbox/list2" })).toBe(false);
-    expect(whenClausesOverlap({ scope: "inbox/list1" }, { scope: "inbox/list1" })).toBe(true);
-    expect(whenClausesOverlap({ scope: ["a/x", "a/y"] }, { scope: "a/y" })).toBe(true);
+    expect(whenClausesOverlap({ scope: "inbox.list1" }, { scope: "inbox.list2" })).toBe(false);
+    expect(whenClausesOverlap({ scope: "inbox.list1" }, { scope: "inbox.list1" })).toBe(true);
+    expect(whenClausesOverlap({ scope: ["a.x", "a.y"] }, { scope: "a.y" })).toBe(true);
   });
 
   it("overlaps unscoped with scoped predicates unless another field is disjoint", () => {
-    expect(whenClausesOverlap(undefined, { scope: "inbox/list" })).toBe(true);
-    expect(whenClausesOverlap({ mac: true }, { mac: false, scope: "inbox/list" })).toBe(false);
+    expect(whenClausesOverlap(undefined, { scope: "inbox.list" })).toBe(true);
+    expect(whenClausesOverlap({ mac: true }, { mac: false, scope: "inbox.list" })).toBe(false);
     expect(whenClausesOverlap({ commandCenter: false }, { commandCenter: true })).toBe(false);
   });
 
@@ -91,10 +91,10 @@ describe("whenClausesOverlap", () => {
 
   it("checks OR arrays pairwise", () => {
     expect(
-      whenClausesOverlap([{ mac: true }, { scope: "a/one" }], [{ mac: false, scope: "a/two" }]),
+      whenClausesOverlap([{ mac: true }, { scope: "a.one" }], [{ mac: false, scope: "a.two" }]),
     ).toBe(false);
     expect(
-      whenClausesOverlap([{ mac: true }, { scope: "a/one" }], [{ mac: false, scope: "a/one" }]),
+      whenClausesOverlap([{ mac: true }, { scope: "a.one" }], [{ mac: false, scope: "a.one" }]),
     ).toBe(true);
   });
 });

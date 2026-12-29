@@ -45,7 +45,6 @@ export interface WorkspaceSyncProps {
   layoutTabs: WorkspaceLayoutTabs;
   focusedPane: WorkspacePaneState;
   terminals: WorkspaceTerminals;
-  isTerminalCreateActive: boolean;
   agentVisibility: WorkspaceAgentVisibility;
   /** Tabs may be reconciled against the host's agents. */
   agentsHydrated: boolean;
@@ -66,7 +65,6 @@ export function WorkspaceSync({
   layoutTabs,
   focusedPane,
   terminals,
-  isTerminalCreateActive,
   agentVisibility,
   agentsHydrated,
   branchName,
@@ -98,7 +96,6 @@ export function WorkspaceSync({
     isFocused,
     uiTabs,
     terminals,
-    isTerminalCreateActive,
     agentVisibility,
     agentsHydrated,
   });
@@ -113,6 +110,7 @@ export function WorkspaceSync({
   useCancelPathOpenOnNavigation(markdownPathOpener, {
     isFocused,
     activeTabId: focusedPane.activeTabId,
+    workspaceKey: workspace.key,
   });
 
   if (!isFocused || !isWeb || !isContentMounted || !activeTab) {

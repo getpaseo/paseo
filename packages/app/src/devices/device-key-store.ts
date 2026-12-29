@@ -1,4 +1,4 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { startupAsyncStorage } from "@/runtime/startup-storage";
 import {
   generateDeviceKeypair,
   parseDeviceKeypairJson,
@@ -17,7 +17,8 @@ import { isPlaceholderServerId } from "@/types/host-connection";
 const SHARED_KEYPAIR_STORAGE_KEY = "@paseo:device-keypair-v1";
 const HOST_KEYPAIR_STORAGE_PREFIX = "@paseo:host-device-keypair-v1:";
 /** Absent until the first attempt, then the hosts still to copy, then `MIGRATION_DONE`. */
-const MIGRATION_STORAGE_KEY = "@paseo:host-device-keypair-migration-v1";
+export const DEVICE_KEYPAIR_MIGRATION_STORAGE_KEY = "@paseo:host-device-keypair-migration-v1";
+const MIGRATION_STORAGE_KEY = DEVICE_KEYPAIR_MIGRATION_STORAGE_KEY;
 const MIGRATION_DONE = "done";
 const PendingHostsSchema = z.array(z.string());
 
@@ -44,7 +45,7 @@ export interface AppDeviceKeyStore extends DeviceKeyStore {
    * Gives every saved host its own copy of the shared key, once. A host saved later, or removed and
    * added again, never sees the shared key.
    */
-  migrateSharedKeypair(savedServerIds: readonly string[]): Promise<void>;
+  migrateSharedKeypair(getSavedServerIds: () => Promise<readonly string[]>): Promise<void>;
 }
 
 /** A key storage does not hold: waiting for its host to admit it, or not yet written. */
@@ -104,14 +105,17 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
     return storage.setItem(MIGRATION_STORAGE_KEY, record);
   }
 
-  async function copySharedKeypair(savedServerIds: readonly string[]): Promise<void> {
+  async function copySharedKeypair(
+    getSavedServerIds: () => Promise<readonly string[]>,
+  ): Promise<void> {
     const listed = await readPendingHosts();
     if (listed?.length === 0) return;
     const raw = await storage.getItem(SHARED_KEYPAIR_STORAGE_KEY);
     const shared = raw === null ? null : parseDeviceKeypairJson(raw);
     if (!shared) return writePendingHosts([]);
 
-    const hosts = listed ?? savedServerIds.filter((serverId) => !isPlaceholderServerId(serverId));
+    const hosts =
+      listed ?? (await getSavedServerIds()).filter((serverId) => !isPlaceholderServerId(serverId));
     // Listed before copying, so a retry cannot reach a host added after this attempt. A failure
     // must not stop the copies, and the write after them reports it.
     await writePendingHosts(hosts).catch(() => {});
@@ -171,8 +175,8 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
     isAdmittedKeyStored(serverId: string): Promise<boolean> {
       return inOrder(async () => !unsaved.get(serverId)?.admitted);
     },
-    migrateSharedKeypair(savedServerIds: readonly string[]): Promise<void> {
-      return inOrder(() => copySharedKeypair(savedServerIds));
+    migrateSharedKeypair(getSavedServerIds: () => Promise<readonly string[]>): Promise<void> {
+      return inOrder(() => copySharedKeypair(getSavedServerIds));
     },
   };
 }
@@ -186,7 +190,7 @@ function parsePendingHosts(record: string): string[] {
   }
 }
 
-const defaultDeviceKeyStore = createAppDeviceKeyStore({ storage: AsyncStorage });
+const defaultDeviceKeyStore = createAppDeviceKeyStore({ storage: startupAsyncStorage });
 
 export function getAppDeviceKeyStore(): AppDeviceKeyStore {
   return defaultDeviceKeyStore;

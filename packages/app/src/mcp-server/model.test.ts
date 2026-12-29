@@ -46,21 +46,40 @@ class FakeClient implements McpServerClient {
   configs: unknown[] = [];
   decisions: unknown[] = [];
   accessRequested = false;
+  serverInfoCleared = false;
+  throwOnObserveStatus: Error | null = null;
+  throwOnObserveAccess: Error | null = null;
   constructor(
     private readonly features: { mcpServer?: boolean; mcpServerOAuth?: boolean } = {
       mcpServer: true,
       mcpServerOAuth: true,
     },
     private readonly permissions?: DaemonPermission[],
+    private readonly identity?: {
+      serverId?: string;
+      accountId?: string | null;
+      credentialId?: string | null;
+    },
   ) {}
   getLastServerInfoMessage() {
-    return { features: this.features, permissions: this.permissions };
+    if (this.serverInfoCleared) return null;
+    return {
+      ...(this.identity?.serverId ? { serverId: this.identity.serverId } : {}),
+      features: this.features,
+      permissions: this.permissions,
+      ...(this.identity?.accountId ? { currentAccount: { id: this.identity.accountId } } : {}),
+      ...(this.identity?.credentialId !== undefined
+        ? { currentCredentialId: this.identity.credentialId }
+        : {}),
+    };
   }
   observeMcpServerStatus() {
+    if (this.throwOnObserveStatus) throw this.throwOnObserveStatus;
     return this.status;
   }
   observeMcpServerAccess() {
     this.accessRequested = true;
+    if (this.throwOnObserveAccess) throw this.throwOnObserveAccess;
     return this.access;
   }
   async configureMcpServer(patch: McpServerConfigPatch) {
@@ -102,17 +121,32 @@ function accessChanged(approvals: McpServerApproval[]): SessionOutboundMessage {
 
 function fakeHost(initial: FakeClient | null) {
   let client = initial;
+  let present = true;
+  let epoch = initial ? 1 : 0;
   const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
   return {
+    hasHost: () => present,
     getClient: () => client,
+    getConnectionEpoch: () => epoch,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     connect(next: FakeClient | null) {
+      present = true;
       client = next;
-      for (const listener of listeners) listener();
+      if (next) epoch += 1;
+      notify();
     },
+    remove() {
+      present = false;
+      client = null;
+      notify();
+    },
+    notify,
   };
 }
 
@@ -285,6 +319,185 @@ describe("MCP Server model", () => {
     const model = createMcpServerModel(fakeHost(null));
     const stop = model.subscribe(() => {});
     await expect(model.configure({ enabled: true })).rejects.toThrow("The host is not connected.");
+    stop();
+  });
+
+  it("retains cached status and access across transient disconnect without popping stale approval prompts on reconnect", async () => {
+    const first = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"], {
+      serverId: "srv-1",
+      accountId: "acc-alice",
+      credentialId: "cred-a",
+    });
+    const host = fakeHost(first);
+    const model = createMcpServerModel(host);
+    const stop = model.subscribe(() => {});
+
+    const status = fakeStatus({ enabled: true });
+    const credential = fakeCredential();
+    const staleApproval = fakeApproval("approval-stale");
+    first.status.snapshot({ status });
+    first.access.snapshot({ credentials: [credential], approvals: [staleApproval] });
+    expect(model.getSnapshot()).toMatchObject({
+      host: "online",
+      prompt: staleApproval,
+    });
+
+    // Transient disconnect clears serverInfo on the same client.
+    first.serverInfoCleared = true;
+    host.notify();
+
+    expect(model.getSnapshot()).toEqual({
+      host: "offline",
+      retained: {
+        signIn: true,
+        status: { kind: "ready", value: status },
+        access: { kind: "ready", value: { credentials: [credential], approvals: [staleApproval] } },
+      },
+    });
+    await expect(model.configure({ enabled: false })).rejects.toThrow("The host is not connected.");
+
+    // Reconnect as the same account keeps retained status/access visible, but holds prompt at null
+    // even after a fresh status snapshot arrives, until fresh access arrives on the new connection.
+    const second = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"], {
+      serverId: "srv-1",
+      accountId: "acc-alice",
+      credentialId: "cred-a",
+    });
+    host.connect(second);
+    expect(model.getSnapshot()).toMatchObject({
+      host: "online",
+      status: { kind: "ready", value: status },
+      access: { kind: "ready", value: { credentials: [credential], approvals: [staleApproval] } },
+      prompt: null,
+    });
+
+    const refreshedStatus = fakeStatus({ enabled: false });
+    second.status.snapshot({ status: refreshedStatus });
+    expect(model.getSnapshot()).toMatchObject({
+      host: "online",
+      status: { kind: "ready", value: refreshedStatus },
+      prompt: null,
+    });
+
+    // Fresh access confirms the old approval expired and a new one arrived.
+    const freshApproval = fakeApproval("approval-fresh");
+    second.access.snapshot({ credentials: [credential], approvals: [freshApproval] });
+    expect(model.getSnapshot()).toMatchObject({
+      host: "online",
+      prompt: freshApproval,
+    });
+    stop();
+  });
+
+  it("clears retained state on host removal (even while already offline)", () => {
+    const client = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"], {
+      serverId: "srv-1",
+      accountId: "acc-alice",
+    });
+    const host = fakeHost(client);
+    const model = createMcpServerModel(host);
+    const stop = model.subscribe(() => {});
+
+    client.status.snapshot({ status: fakeStatus() });
+    client.access.snapshot({ credentials: [fakeCredential()], approvals: [fakeApproval("a1")] });
+
+    host.connect(null);
+    expect(model.getSnapshot()).toMatchObject({
+      host: "offline",
+      retained: { status: { kind: "ready" } },
+    });
+
+    host.remove();
+    expect(model.getSnapshot()).toEqual({ host: "offline" });
+    stop();
+  });
+
+  it("clears previous account state and never flashes a stale prompt when the signed-in account changes on reconnect", () => {
+    const alice = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"], {
+      serverId: "srv-1",
+      accountId: "acc-alice",
+      credentialId: "cred-alice",
+    });
+    const host = fakeHost(alice);
+    const model = createMcpServerModel(host);
+    const stop = model.subscribe(() => {});
+
+    alice.status.snapshot({ status: fakeStatus({ enabled: true }) });
+    alice.access.snapshot({
+      credentials: [fakeCredential({ label: "Alice token" })],
+      approvals: [fakeApproval("alice-approval")],
+    });
+
+    host.connect(null);
+    expect(model.getSnapshot()).toMatchObject({
+      host: "offline",
+      retained: { status: { kind: "ready" } },
+    });
+
+    const bob = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"], {
+      serverId: "srv-1",
+      accountId: "acc-bob",
+      credentialId: "cred-bob",
+    });
+    host.connect(bob);
+
+    expect(model.getSnapshot()).toEqual({
+      host: "online",
+      signIn: true,
+      status: { kind: "loading" },
+      access: { kind: "loading" },
+      prompt: null,
+    });
+    stop();
+  });
+
+  it("does not lock in a stale retained snapshot as live when observe() throws on reconnect", async () => {
+    const first = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"], {
+      serverId: "srv-1",
+      accountId: "acc-alice",
+    });
+    const host = fakeHost(first);
+    const model = createMcpServerModel(host);
+    const stop = model.subscribe(() => {});
+
+    first.status.snapshot({ status: fakeStatus({ enabled: true }) });
+    first.access.snapshot({
+      credentials: [fakeCredential()],
+      approvals: [fakeApproval("stale-approval")],
+    });
+    host.connect(null);
+
+    const broken = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"], {
+      serverId: "srv-1",
+      accountId: "acc-alice",
+    });
+    broken.throwOnObserveAccess = new Error("Connection closed during handshake");
+    host.connect(broken);
+
+    // Partial status subscription created before access threw must be released.
+    expect(broken.status.released).toBe(true);
+    expect(model.getSnapshot()).toMatchObject({
+      host: "online",
+      status: { kind: "error", message: "Connection closed during handshake" },
+      access: { kind: "error", message: "Connection closed during handshake" },
+      prompt: null,
+    });
+    await expect(model.configure({ enabled: false })).rejects.toThrow("The host is not connected.");
+
+    // A subsequent healthy reconnect recovers cleanly.
+    const healthy = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"], {
+      serverId: "srv-1",
+      accountId: "acc-alice",
+    });
+    host.connect(healthy);
+    healthy.status.snapshot({ status: fakeStatus({ enabled: false }) });
+    healthy.access.snapshot({ credentials: [], approvals: [] });
+    expect(model.getSnapshot()).toMatchObject({
+      host: "online",
+      status: { kind: "ready", value: fakeStatus({ enabled: false }) },
+      access: { kind: "ready", value: { credentials: [], approvals: [] } },
+      prompt: null,
+    });
     stop();
   });
 });

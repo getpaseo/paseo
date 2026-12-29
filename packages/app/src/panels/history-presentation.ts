@@ -4,6 +4,8 @@ export interface HistoryPresentationInput {
   isInitialHistoryLoading: boolean;
   hasDraft: boolean;
   showHistorySyncError: boolean;
+  /** Offline or failed before any history arrived: nothing is coming to place. */
+  isHistoryUnavailable: boolean;
   showHistorySyncOverlay: boolean;
   isSwitchCovering: boolean;
   awaitsHostHistory: boolean;
@@ -12,6 +14,8 @@ export interface HistoryPresentationInput {
 
 export interface HistoryPresentationState {
   isInitialHistoryHidden: boolean;
+  /** The chat's history, or that it has none, can be read. */
+  isHistoryShown: boolean;
   suppressInitialHide: boolean;
   showInitialHistoryOverlay: boolean;
   showsSyncStatus: boolean;
@@ -29,7 +33,7 @@ export function resolveHistoryPresentation(
   // history renders immediately and only genuine initial fetches wait on visibility.
   const waitForVisibility =
     input.isNative && !input.hasSynchronousInitialPlacement
-      ? !input.hasDraft && !input.showHistorySyncError
+      ? !input.hasDraft && !input.showHistorySyncError && !input.isHistoryUnavailable
       : input.isInitialHistoryLoading;
   const isInitialHistoryHidden = waitForVisibility && !input.isRevealed;
   const suppressInitialHide =
@@ -41,11 +45,14 @@ export function resolveHistoryPresentation(
   // or two after the cover lifts.
   const showInitialHistoryOverlay =
     isInitialHistoryHidden && (!input.isSwitchCovering || input.awaitsHostHistory);
-  const showsSyncStatus =
-    !input.isSwitchCovering && !isInitialHistoryHidden && !input.showHistorySyncOverlay;
+  const isHistoryShown =
+    !input.isHistoryUnavailable && !isInitialHistoryHidden && !input.showHistorySyncOverlay;
+  // A chat with no history says so where the history would be.
+  const showsSyncStatus = isHistoryShown && !input.isSwitchCovering;
 
   return {
     isInitialHistoryHidden,
+    isHistoryShown,
     suppressInitialHide,
     showInitialHistoryOverlay,
     showsSyncStatus,

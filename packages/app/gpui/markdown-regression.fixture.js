@@ -1,7 +1,10 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Minimal markdown native regression scene. */
+import { QueryClientProvider } from "@tanstack/react-query";
 import React, { useCallback, useState } from "react";
 import { AppRegistry, Pressable, Text, TextInput, View } from "react-native";
 import { EnrichedMarkdownText } from "react-native-enriched-markdown";
+import { useMarkdownSource } from "../src/components/markdown/images";
+import { queryClient } from "../src/data/query-client";
 import { MAGENTA_RING_PNG_DATA_URI, RED_PNG_DATA_URI } from "./markdown-image-fixtures";
 
 const SELECTION_MARKDOWN = `## Selection heading
@@ -190,6 +193,11 @@ function ImageCase({ id, markdown, onImagePress, width = 320 }) {
   );
 }
 
+function ChatImage({ url, onImagePress }) {
+  const { markdown } = useMarkdownSource(`![Http alt](${url})`, {});
+  return <ImageCase id="image-http" markdown={markdown} onImagePress={onImagePress} />;
+}
+
 // The test types "<http image url> <file image url>" here once its server and temp file exist.
 function MarkdownImages() {
   const [sources, setSources] = useState("");
@@ -212,7 +220,11 @@ function MarkdownImages() {
       </Text>
       <ImageCase id="image-data" markdown={`![Data alt](${RED_PNG_DATA_URI})`} />
       {fileUrl ? <ImageCase id="image-file" markdown={`![File alt](${fileUrl})`} /> : null}
-      {httpUrl ? <ImageCase id="image-http" markdown={`![Http alt](${httpUrl})`} /> : null}
+      {httpUrl ? (
+        <QueryClientProvider client={queryClient}>
+          <ChatImage url={httpUrl} onImagePress={handleImagePress} />
+        </QueryClientProvider>
+      ) : null}
       <ImageCase
         id="image-unreachable"
         markdown="![Unreachable alt](http://127.0.0.1:1/none.png)"

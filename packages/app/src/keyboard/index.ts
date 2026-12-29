@@ -1,4 +1,10 @@
-export { useOverlayRegistration, type OverlayHandle } from "./internal/overlay";
+export {
+  useOverlayKeyHandler,
+  useOverlayRegistration,
+  type OverlayHandle,
+  type OverlayKeyRegistration,
+} from "./internal/overlay";
+export { isRestoringOverlayFocus } from "./internal/overlay-registration";
 export type { KeyboardInputEvent } from "./internal/overlays";
 export {
   dispatchTopOverlayKeyDown,
@@ -34,6 +40,7 @@ export {
   createKeybindingRegistry,
   displayKeysFor,
   DuplicateKeybindingError,
+  visibleBindingsFor,
 } from "./internal/keybinding-registry";
 export type {
   CaptureCheck,

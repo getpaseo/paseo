@@ -24,8 +24,14 @@ import {
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protocol/agent-profile";
 import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
+import { parseRelayEndpointInput } from "@getpaseo/protocol/relay-endpoints";
 import { DaemonPermissionSchema } from "@getpaseo/protocol/daemon-permissions";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
+
+const RelayEndpointSchema = z.string().superRefine((value, context) => {
+  const parsed = parseRelayEndpointInput(value);
+  if (!parsed.ok) context.addIssue({ code: "custom", message: parsed.error });
+});
 
 // config.json rejects unknown keys so a typo fails at load. The shapes it shares with the
 // protocol are wire schemas there, which ignore unknown keys, so tighten them here.
@@ -144,11 +150,19 @@ export const SpeechTtsConfigSchema = z.discriminatedUnion("provider", [
   z
     .object({
       provider: z.literal("openai"),
-      ...OpenAiConnectionFields,
+      apiKey: OpenAiConnectionFields.apiKey.describe(
+        "Optional API key for custom OpenAI-compatible servers.",
+      ),
+      baseUrl: OpenAiConnectionFields.baseUrl.describe(
+        "Base URL of your OpenAI-compatible text-to-speech server (for example, https://your-server/v1). Must not be api.openai.com.",
+      ),
       model: SpeechModelSchema,
       voice: z.string().trim().min(1).optional(),
     })
-    .strict(),
+    .strict()
+    .describe(
+      "OpenAI-compatible text-to-speech server. OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027), so a custom non-OpenAI baseUrl is required here or via OPENAI_TTS_BASE_URL / OPENAI_BASE_URL. Existing configs without baseUrl remain readable but TTS is marked unavailable until updated.",
+    ),
 ]);
 
 const FeatureDictationSchema = z
@@ -374,8 +388,16 @@ export const PersistedConfigSchema = z
           .strict()
           .optional(),
         autoArchiveAfterMerge: z.boolean().optional(),
-        enableTerminalAgentHooks: z.boolean().optional(),
+        // COMPAT(terminalAgentHooksRemoved): removed in favor of native OSC 7501, remove after 2027-06-01.
+        // Parsed and ignored so existing config.json files do not fail strict validation on boot.
+        enableTerminalAgentHooks: z
+          .boolean()
+          .optional()
+          .describe(
+            "Deprecated and ignored. Terminal agent status is now reported natively via OSC 7501.",
+          ),
         appendSystemPrompt: z.string().optional(),
+        defaultSystemPrompt: z.boolean().optional(),
         terminalProfiles: z.array(TerminalProfileSchema).optional(),
         agentProfiles: z.array(AgentProfileSchema).optional(),
         cors: z
@@ -393,8 +415,8 @@ export const PersistedConfigSchema = z
               .describe(
                 "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to true; set to false to allow legacy relay clients.",
               ),
-            endpoint: z.string().optional(),
-            publicEndpoint: z.string().optional(),
+            endpoint: RelayEndpointSchema.optional(),
+            publicEndpoint: RelayEndpointSchema.optional(),
             useTls: z.boolean().optional(),
             publicUseTls: z.boolean().optional(),
           })

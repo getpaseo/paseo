@@ -1,7 +1,9 @@
 mod support;
 
-use paseo_ghostty_vt::{CellStyle, CursorStyle, Dirty, Palette, Rgb, RowId, Terminal, Underline};
-use support::{terminal, write_lines};
+use paseo_ghostty_vt::{
+    CellStyle, CursorStyle, Dirty, Palette, Rgb, RowId, Terminal, TerminalOptions, Underline,
+};
+use support::{options, screen, terminal, write_lines};
 
 fn dirty_rows(terminal: &mut Terminal) -> (Dirty, Vec<u16>) {
     let mut frame = terminal.frame().unwrap();
@@ -194,6 +196,36 @@ fn cells_carry_their_style() {
 }
 
 #[test]
+fn the_cursor_starts_as_the_default_and_returns_to_it() {
+    let mut terminal = Terminal::new(TerminalOptions {
+        cursor_style: CursorStyle::Bar,
+        cursor_blink: true,
+        ..options(20, 3)
+    })
+    .unwrap();
+    let cursor = |terminal: &mut Terminal| {
+        let cursor = terminal.frame().unwrap().cursor();
+        (cursor.style, cursor.blinking)
+    };
+    assert_eq!(cursor(&mut terminal), (CursorStyle::Bar, true));
+
+    terminal.write(b"\x1b[2 q");
+    assert_eq!(cursor(&mut terminal), (CursorStyle::Block, false));
+    terminal.write(b"\x1b[0 q");
+    assert_eq!(cursor(&mut terminal), (CursorStyle::Bar, true));
+
+    terminal.write(b"\x1b[2 q\x1bc");
+    assert_eq!(cursor(&mut terminal), (CursorStyle::Bar, true), "after RIS");
+    terminal.write(b"\x1b[2 q");
+    terminal.reset();
+    assert_eq!(
+        cursor(&mut terminal),
+        (CursorStyle::Bar, true),
+        "after reset"
+    );
+}
+
+#[test]
 fn the_cursor_takes_the_style_the_program_chose() {
     let mut terminal = terminal(20, 3);
     for (sequence, style, blinking) in [
@@ -217,4 +249,57 @@ fn the_cursor_takes_the_style_the_program_chose() {
     write_lines(&mut terminal, 10);
     terminal.scroll_delta(-5);
     assert_eq!(terminal.frame().unwrap().cursor().position, None);
+}
+
+#[test]
+fn a_render_hold_keeps_the_screen_it_began_with() {
+    let mut terminal = terminal(20, 3);
+    assert_eq!(terminal.render_hold(), None);
+
+    // A frame, the start of a hold and half of the next one arrive together.
+    terminal.write(b"AB\x1b[?2026h\x1b[HXY");
+    assert_eq!(screen(&mut terminal)[0], "AB");
+    let first = terminal.render_hold().unwrap();
+
+    // That frame ends and the next hold begins before anyone looks.
+    terminal.write(b"Z\x1b[?2026l\x1b[?2026h\x1b[H123");
+    assert_eq!(screen(&mut terminal)[0], "XYZ");
+    assert_ne!(terminal.render_hold().unwrap(), first);
+
+    terminal.write(b"\x1b[?2026l");
+    assert_eq!(terminal.render_hold(), None);
+    assert_eq!(screen(&mut terminal)[0], "123");
+}
+
+#[test]
+fn a_released_render_hold_shows_the_screen_as_it_is() {
+    let mut terminal = terminal(20, 3);
+    terminal.write(b"old\x1b[?2026h\x1b[Hnew");
+    let stuck = terminal.render_hold().unwrap();
+
+    terminal.release_render_hold(stuck);
+
+    assert_eq!(terminal.render_hold(), None);
+    assert_eq!(screen(&mut terminal)[0], "new");
+
+    // The program's next frame is a new hold, which a late release leaves alone.
+    terminal.write(b"\x1b[?2026l\x1b[?2026h!");
+    let next = terminal.render_hold().unwrap();
+    terminal.release_render_hold(stuck);
+    assert_eq!(terminal.render_hold(), Some(next));
+}
+
+#[test]
+fn a_reset_or_a_resize_ends_a_render_hold() {
+    let mut terminal = terminal(20, 3);
+    for end in [
+        (|terminal: &mut Terminal| terminal.reset()) as fn(&mut Terminal),
+        |terminal| terminal.write(b"\x1bc"),
+        |terminal| terminal.resize(30, 3).unwrap(),
+    ] {
+        terminal.write(b"\x1b[?2026h");
+        assert!(terminal.render_hold().is_some());
+        end(&mut terminal);
+        assert_eq!(terminal.render_hold(), None);
+    }
 }

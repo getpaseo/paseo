@@ -1,6 +1,7 @@
 rn_gpui_module::include_specs!();
 
 mod services;
+mod startup_chrome;
 
 fn main() {
     react_native_gpui::register_module(native_paseo_desktop_module::<services::PaseoDesktop>());
@@ -17,13 +18,17 @@ fn main() {
         env!("RN_GPUI_APP_ID"),
     )
     .js_engine("v8")
-    .dev_menu(true)
     // On macOS, disable GPUI canvas glyph dilation (matching Electron's
     // `-webkit-font-smoothing: antialiased`) without modifying `AppleFontSmoothing`
     // or thinning native AppKit menus; no-op on other platforms.
     .font_smoothing(false);
     let app_id = config.app_id.clone();
-    let config = config.configure_window(move |options| {
+    let chrome_path = startup_chrome::chrome_file_path_for(&app_id);
+    let config = config
+        .initial_window_appearance(move |appearance| {
+            startup_chrome::load_initial_appearance(&chrome_path, appearance)
+        })
+        .configure_window(move |options| {
         // GPUI window options are public: titlebar, resizability, display,
         // decorations, min size, and other native window behavior.
         options.is_resizable = true;

@@ -5,7 +5,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import * as Clipboard from "expo-clipboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { userEvent, page } from "vitest/browser";
 import { ToastApiProvider } from "@/contexts/toast-context";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
@@ -63,6 +63,11 @@ let queryClient: QueryClient;
 
 beforeEach(async () => {
   vi.stubGlobal("React", React);
+  if (window.innerWidth !== 1280 || window.innerHeight !== 800) {
+    await page.viewport(1280, 800);
+  }
+  // Park the pointer outside the diff so a hover left by an earlier file never opens the sticky header's tooltip mid-scroll.
+  await userEvent.hover(document.documentElement, { position: { x: 1000, y: 700 } });
   await Clipboard.setStringAsync("");
   await i18n.changeLanguage("en");
   queryClient = new QueryClient();
@@ -490,22 +495,46 @@ describe("GPUI DiffSurface sticky file headers", () => {
     await expect.poll(() => stickyHeader()).toBeNull();
   });
 
-  it("pushes the sticky header up as the next file header approaches", async () => {
+  it("keeps the sticky header stationary on top while the next file header slides underneath and swaps at y = 0", async () => {
+    const toggled: string[] = [];
     const shortFile = (index: number) =>
       addedFile(
         index,
         Array.from({ length: 30 }, (_, line) => lineText(index, line)),
       );
-    render({ files: [shortFile(0), shortFile(1)] });
+    render({
+      files: [shortFile(0), shortFile(1), shortFile(2)],
+      mode: { kind: "working" },
+      onToggleFile: (path) => toggled.push(path),
+    });
     await expect.poll(() => lineElement(lineText(0, 0))).toBeDefined();
 
     const file1HeaderTop =
       byTestId("diff-file-1").getBoundingClientRect().top -
       byTestId("git-diff-scroll").getBoundingClientRect().top;
-    // Scroll until file-1's inline header is 15px from the top (halfway through the 30px push).
+    // Scroll until file-1's inline header is 15px from the top (halfway underneath file-0's sticky header).
     await scrollTo(file1HeaderTop - 15);
     await expect.poll(() => stickyHeader()?.textContent).toContain("file-0.ts");
-    expect(offsetInViewport(stickyHeader() ?? undefined)).toBeCloseTo(-15, 0);
+    expect(Math.abs(offsetInViewport(stickyHeader() ?? undefined))).toBeLessThan(1);
+    expect(offsetInViewport(byTestId("diff-file-1"))).toBeCloseTo(15, 0);
+
+    // Lower half of the pinned header (covered area) hits the active pinned file-0, not file-1 underneath.
+    const scrollRect = byTestId("git-diff-scroll").getBoundingClientRect();
+    const hitDuringOverlap = document.elementFromPoint(scrollRect.left + 40, scrollRect.top + 22);
+    expect(stickyHeader()?.contains(hitDuringOverlap)).toBe(true);
+    await userEvent.click(byTestId("git-diff-sticky-header-toggle"), {
+      position: { x: 40, y: 22 },
+    });
+    expect(toggled).toEqual(["src/file-0.ts"]);
+
+    // At the exact boundary, file-1 swaps in at y = 0 (never leaving file-0 stuck on top).
+    await scrollTo(file1HeaderTop);
+    await expect.poll(() => stickyHeader()).toBeNull();
+    expect(Math.abs(offsetInViewport(byTestId("diff-file-1")))).toBeLessThan(1);
+
+    await scrollTo(file1HeaderTop + 1);
+    await expect.poll(() => stickyHeader()?.textContent).toContain("file-1.ts");
+    expect(Math.abs(offsetInViewport(stickyHeader() ?? undefined))).toBeLessThan(1);
   });
 
   it("toggles collapse when clicking the sticky header in working mode", async () => {
