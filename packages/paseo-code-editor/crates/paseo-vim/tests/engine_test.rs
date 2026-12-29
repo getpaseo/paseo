@@ -322,7 +322,7 @@ fn utf8_offsets() {
 
 #[test]
 fn unbound_ctrl_keys_reach_the_app() {
-    let mut buf = FakeBuffer::new("x");
+    let mut buf = FakeBuffer::new("abcd");
     let mut vim = VimState::new();
     assert_eq!(
         vim.feed(&Key::ctrl("s"), false, &mut buf),
@@ -331,9 +331,13 @@ fn unbound_ctrl_keys_reach_the_app() {
     assert_eq!(vim.feed(&Key::ctrl("d"), false, &mut buf), Outcome::Handled);
     // An unbound Ctrl chord after a pending count clears the pending count.
     feed_str(&mut vim, &mut buf, "2");
+    assert!(vim.has_pending());
     assert_eq!(
         vim.feed(&Key::ctrl("s"), false, &mut buf),
         Outcome::Handled
     );
-    assert_eq!(caret("abc", 0, "l"), 1);
+    assert!(!vim.has_pending());
+    // Feeding `l` on the same instance moves by 1 (not 2), proving the stale count was dropped.
+    feed_str(&mut vim, &mut buf, "l");
+    assert_eq!(buf.sel.end, 1);
 }
