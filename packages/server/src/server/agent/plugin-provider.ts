@@ -1553,6 +1553,7 @@ class PluginAgentClient implements AgentClient {
       });
     } catch (error) {
       // No session will close to signal idleness, so a replaced client must be released here.
+      await process?.close().catch(() => undefined);
       this.openingSessions -= 1;
       this.releaseWhenIdle();
       throw error;

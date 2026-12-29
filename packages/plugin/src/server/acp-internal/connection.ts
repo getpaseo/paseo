@@ -2543,11 +2543,18 @@ class AcpRuntime {
 
   /**
    * Drains twice: the first covers the messages before the mark, and the second the turn that a
-   * prompt response among them ends after a drain of its own.
+   * prompt response among them ends after a drain of its own. While an ordered `session/load`
+   * holds post-load updates behind `liveReady`, drains only the pre-response history lane so a
+   * process mark cannot deadlock with follow-up open RPCs (such as `applyInitialConfig`).
    */
   private async returnProcessMark({ id, replayEnded }: ProcessMark): Promise<void> {
-    await this.drainNotifications();
-    await this.drainNotifications();
+    const load = this.orderedLoad;
+    if (load) {
+      await load.historyLane;
+    } else {
+      await this.drainNotifications();
+      await this.drainNotifications();
+    }
     if (replayEnded) {
       await this.startObserversAfterReplay?.();
       this.startObserversAfterReplay = null;

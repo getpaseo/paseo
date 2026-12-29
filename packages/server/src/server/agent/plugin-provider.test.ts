@@ -17,15 +17,19 @@ import { relative } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { runAcpProvider, type AcpStreamMessage } from "@getpaseo/plugin/server/acp";
-import type {
-  ProviderCapability,
-  ProviderConnection,
-  ProviderLaunch,
-  ProviderEvent,
-  ProviderInput,
-  ProviderRegistration,
-  ProviderStatus,
+import {
+  PROCESS_MARK_METHOD,
+  type ProviderCapability,
+  type ProviderConnection,
+  type ProviderLaunch,
+  type ProviderEvent,
+  type ProviderInput,
+  type ProviderProcessMessage,
+  type ProviderRegistration,
+  type ProviderStatus,
 } from "@getpaseo/plugin/server/provider";
+import { AgentProcessStore } from "./agent-process/agent-process-store.js";
+import { PluginAgentProcess } from "./plugin-agent-process.js";
 import { sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -6068,4 +6072,211 @@ test("cold listing surfaces status() failures and does not block shutdown", asyn
   resolveHangingStatus?.({ available: true });
   await expect(hangingListing).rejects.toThrow("Provider runtime is closed");
   expect(hangingConnects).toBe(0);
+});
+
+test("PluginAgentProcess does not block subsequent stdout RPC responses when a plugin delays process marks", async () => {
+  const logger = createTestLogger();
+  const home = await mkdtemp(join(tmpdir(), "paseo-plugin-process-mark-"));
+  const store = new AgentProcessStore({ paseoHome: home, logger });
+  const script = join(home, "acp-echo.cjs");
+  await writeFsFile(
+    script,
+    `
+    const { createInterface } = require("node:readline");
+    const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const msg = JSON.parse(line);
+      if (msg.method === "session/load") {
+        send({ id: msg.id, result: { sessionId: "s-1", configOptions: [] } });
+        send({ method: "session/update", params: { sessionId: "s-1", update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
+      } else if (msg.method === "session/set_config_option") {
+        send({ id: msg.id, result: { configOptions: [] } });
+      }
+    });
+    `,
+  );
+
+  const host = store.host({
+    agentId: "agent-mark-test",
+    provider: "test-acp",
+    mcpToken: () => "tok",
+  });
+  const hosted = new PluginAgentProcess(host, logger);
+  const delivered: AgentStreamEvent[] = [];
+  hosted.attach({
+    currentTurnId: null,
+    deliver: (event) => delivered.push(event),
+    repeatPrompt: async () => false,
+    replayEnded: () => undefined,
+  });
+
+  const proc = hosted.open({
+    sessionId: "s-1",
+    command: process.execPath,
+    args: [script],
+    cwd: home,
+    env: {},
+  });
+  const reader = proc.readable.getReader();
+  const writer = proc.writable.getWriter();
+
+  try {
+    // 1. Send session/load; withhold echoing any PROCESS_MARK_METHOD the host sends!
+    await writer.write({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "session/load",
+      params: { sessionId: "s-1" },
+    });
+    const heldMarks: ProviderProcessMessage[] = [];
+    let gotLoadResult = false;
+    while (!gotLoadResult) {
+      const { value, done } = await reader.read();
+      expect(done).toBe(false);
+      if (value?.method === PROCESS_MARK_METHOD) heldMarks.push(value);
+      if (value?.id === 1 && value.result !== undefined) gotLoadResult = true;
+    }
+
+    // 2. While the mark for chunk 1 is still unreturned, send session/set_config_option (id=2).
+    await writer.write({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "session/set_config_option",
+      params: { sessionId: "s-1", configId: "model", value: "m2" },
+    });
+
+    // Must receive id=2 response without deadlocking on the unreturned mark!
+    let gotConfigResult = false;
+    while (!gotConfigResult) {
+      const { value, done } = await reader.read();
+      expect(done).toBe(false);
+      if (value?.method === PROCESS_MARK_METHOD) heldMarks.push(value);
+      if (value?.id === 2 && value.result !== undefined) gotConfigResult = true;
+    }
+    expect(gotConfigResult).toBe(true);
+
+    // 3. Once the plugin echoes the marks, the handled offset is delivered and saved.
+    for (const mark of heldMarks) {
+      await writer.write({ jsonrpc: "2.0", method: PROCESS_MARK_METHOD, params: mark.params });
+    }
+    await expect
+      .poll(() => delivered.some((event) => event.type === "process_output_handled"), {
+        timeout: 2_000,
+      })
+      .toBe(true);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    await writer.close().catch(() => undefined);
+    await hosted.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("resuming a hosted ACP provider with ordered session/load and initial config does not deadlock", async () => {
+  const logger = createTestLogger();
+  const home = await mkdtemp(join(tmpdir(), "paseo-hosted-ordered-load-"));
+  const store = new AgentProcessStore({ paseoHome: home, logger });
+  const script = join(home, "ordered-load-agent.cjs");
+  await writeFsFile(
+    script,
+    `
+    const { createInterface } = require("node:readline");
+    const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+    let model = "m1";
+    const configOptions = () => [{
+      id: "model", name: "Model", category: "model", type: "select", currentValue: model,
+      options: [{ value: "m1", name: "M1" }, { value: "m2", name: "M2" }],
+    }];
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const msg = JSON.parse(line);
+      if (msg.method === "initialize") {
+        send({
+          id: msg.id,
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: { loadSession: true },
+            agentInfo: { name: "Ordered ACP", version: "2.0.0" },
+          },
+        });
+      } else if (msg.method === "session/load") {
+        send({
+          method: "session/update",
+          params: {
+            sessionId: "ordered-s1",
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "history" } },
+          },
+        });
+        send({ id: msg.id, result: { sessionId: "ordered-s1", configOptions: configOptions() } });
+        send({
+          method: "session/update",
+          params: {
+            sessionId: "ordered-s1",
+            update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "goal", description: "Goal" }] },
+          },
+        });
+        send({
+          method: "session/update",
+          params: {
+            sessionId: "ordered-s1",
+            update: { sessionUpdate: "usage_update", used: 10, size: 100 },
+          },
+        });
+      } else if (msg.method === "session/set_config_option") {
+        if (msg.params && typeof msg.params.value === "string") model = msg.params.value;
+        send({ id: msg.id, result: { configOptions: configOptions() } });
+        send({
+          method: "session/update",
+          params: { sessionId: "ordered-s1", update: { sessionUpdate: "config_option_update", configOptions: configOptions() } },
+        });
+      } else if (msg.method === "session/prompt") {
+        send({
+          method: "session/update",
+          params: {
+            sessionId: "ordered-s1",
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "resumed ok" } },
+          },
+        });
+        send({ id: msg.id, result: { stopReason: "end_turn" } });
+      }
+    });
+    `,
+  );
+
+  const registration = runAcpProvider({
+    id: "hosted-ordered-acp",
+    label: "Hosted Ordered ACP",
+    command: [process.execPath, script],
+    acpOptions: {
+      waitForInitialCommands: true,
+      loadReplayEndsAtResponse: () => true,
+    },
+  });
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([registration]);
+  const client = plugins.clients()[registration.id]!;
+  try {
+    const processHost = store.host({
+      agentId: "agent-ordered-resume",
+      provider: registration.id,
+      mcpToken: () => "tok",
+    });
+    const session = await client.resumeSession(
+      {
+        provider: registration.id,
+        sessionId: 'plugin:{"version":1,"data":{"sessionId":"ordered-s1"}}',
+      },
+      { provider: registration.id, cwd: home, model: "m2" },
+      { processHost },
+    );
+    try {
+      expect((await session.getRuntimeInfo()).model).toBe("m2");
+      const result = await session.run("hello after resume");
+      expect(result.finalText).toContain("resumed ok");
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await plugins.shutdown();
+    await rm(home, { recursive: true, force: true });
+  }
 });

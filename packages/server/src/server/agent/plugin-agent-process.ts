@@ -29,6 +29,7 @@ import type { AgentStreamEvent } from "./agent-sdk-types.js";
 const TERMINATE_GRACE_MS = 1_000;
 const REPLAY_TIMEOUT_MS = 30_000;
 const METHOD_NOT_FOUND = -32601;
+const MAX_PENDING_LIVE_MARKS = 256;
 
 const messageSchema = z.record(z.string(), z.unknown());
 
@@ -136,6 +137,11 @@ export class PluginAgentProcess {
   turnEnded(): void {
     this.agent?.saveSettledTurn();
   }
+
+  /** Terminates the hosted agent process if one was started. */
+  async close(): Promise<void> {
+    await this.agent?.end();
+  }
 }
 
 interface HostedAcpAgentOptions {
@@ -200,6 +206,7 @@ class HostedAcpAgent {
         },
         cancel: () => {
           this.toPlugin = null;
+          this.released.resolve();
         },
       }),
       writable: new WritableStream<ProviderProcessMessage>({
@@ -312,17 +319,24 @@ class HostedAcpAgent {
 
   private async pass(lines: readonly string[]): Promise<void> {
     this.passing = true;
-    const before = this.passedTo;
+    let before = this.passedTo;
     for (const line of lines) {
       const message = this.parse(line);
       if (!message) continue;
-      if (message.type === REPLAY_END_TYPE) await this.endReplay();
-      else await this.passMessage(message);
+      if (message.type === REPLAY_END_TYPE) {
+        await this.endReplay();
+        before = this.passedTo;
+      } else {
+        await this.passMessage(message);
+      }
     }
     if (this.passedTo > before) {
-      await this.settle(false);
-      this.handledTo = this.passedTo;
-      if (!this.replaying) this.save(this.passedTo);
+      if (this.replaying) {
+        await this.settle(false);
+        this.handledTo = this.passedTo;
+      } else {
+        this.markLiveOffset(this.passedTo);
+      }
     }
     this.passing = false;
   }
@@ -383,17 +397,44 @@ class HostedAcpAgent {
     await this.settle(true);
     this.replaying = null;
     this.options.session()?.replayEnded();
+    if (this.passedTo > 0) {
+      this.handledTo = this.passedTo;
+      this.save(this.passedTo);
+    }
     this.replayed.resolve();
+  }
+
+  /**
+   * Tracks live output offsets without blocking reads from the agent process: if the plugin pauses
+   * mark handling while awaiting another RPC response (for example `applyInitialConfig` during an
+   * ordered `session/load`), subsequent responses still flow instead of deadlocking.
+   */
+  private markLiveOffset(offset: number): void {
+    if (!this.toPlugin) return;
+    if (this.marks.size >= MAX_PENDING_LIVE_MARKS) {
+      const oldest = this.marks.keys().next().value;
+      if (oldest !== undefined) this.marks.delete(oldest);
+    }
+    const id = this.nextMarkId++;
+    this.marks.set(id, () => {
+      if (this.handledTo === null || offset > this.handledTo) {
+        this.handledTo = offset;
+      }
+      if (!this.replaying) this.save(this.handledTo);
+    });
+    const params: ProcessMark = { id, replayEnded: false };
+    this.toPlugin.enqueue({ jsonrpc: "2.0", method: PROCESS_MARK_METHOD, params });
   }
 
   /** Waits until the plugin has emitted the events of every message it was passed. */
   private async settle(replayEnded: boolean): Promise<void> {
+    if (!this.toPlugin) return;
     const id = this.nextMarkId++;
     const returned = new Promise<void>((resolve) => {
       this.marks.set(id, resolve);
     });
     const params: ProcessMark = { id, replayEnded };
-    this.toPlugin?.enqueue({ jsonrpc: "2.0", method: PROCESS_MARK_METHOD, params });
+    this.toPlugin.enqueue({ jsonrpc: "2.0", method: PROCESS_MARK_METHOD, params });
     await Promise.race([returned, this.released.promise]);
     this.marks.delete(id);
   }
@@ -409,7 +450,12 @@ class HostedAcpAgent {
   private async receive(message: ProviderProcessMessage): Promise<void> {
     const { id, method } = message;
     if (method === PROCESS_MARK_METHOD) {
-      this.marks.get((message.params as ProcessMark).id)?.();
+      const markId = (message.params as ProcessMark).id;
+      const resolve = this.marks.get(markId);
+      if (resolve) {
+        this.marks.delete(markId);
+        resolve();
+      }
       return;
     }
     if (typeof method !== "string" || id === undefined) {
@@ -514,8 +560,9 @@ class HostedAcpAgent {
     void this.end().catch(() => undefined);
   }
 
-  private async end(): Promise<void> {
+  async end(): Promise<void> {
     this.released.resolve();
+    this.marks.clear();
     const child = await this.child.catch(() => null);
     if (!child) return;
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
