@@ -42,7 +42,10 @@ import { GestureDetector, GestureHandlerRootView } from "react-native-gesture-ha
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { AppearanceProvider, useContributedThemes } from "@/appearance/provider";
-import { resolveWindowChromeAppearance } from "@/appearance/theme-catalog";
+import {
+  resolveWindowChromeAppearance,
+  resolveWindowChromeSystemColors,
+} from "@/appearance/theme-catalog";
 import { CommandCenter } from "@/command-center/command-center";
 import { WorkspaceSwitcherHud } from "@/workspace-switcher";
 import { CommandCenterRootActions } from "@/command-center/root-registration";
@@ -683,6 +686,12 @@ function DesktopWindowControlsSync() {
     hasContributedTheme: selectedPluginTheme !== null,
     colorScheme: theme.colorScheme,
   });
+  const systemColors = resolveWindowChromeSystemColors({
+    theme: settings.theme,
+    hasContributedTheme: selectedPluginTheme !== null,
+  });
+  const darkBackgroundColor = systemColors?.darkBackgroundColor;
+  const lightBackgroundColor = systemColors?.lightBackgroundColor;
 
   useEffect(() => {
     if (isLoading) return;
@@ -690,12 +699,14 @@ function DesktopWindowControlsSync() {
       .updateChrome({
         backgroundColor: surface0,
         appearance,
+        ...(darkBackgroundColor !== undefined ? { darkBackgroundColor } : {}),
+        ...(lightBackgroundColor !== undefined ? { lightBackgroundColor } : {}),
         trafficLightOffsetY: -4,
       })
       .catch((error) => {
         console.warn("[DesktopWindow] Failed to update window controls overlay", error);
       });
-  }, [appearance, isLoading, surface0]);
+  }, [appearance, darkBackgroundColor, isLoading, lightBackgroundColor, surface0]);
 
   return null;
 }

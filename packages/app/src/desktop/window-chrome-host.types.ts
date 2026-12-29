@@ -9,6 +9,8 @@ export interface DesktopWindowChromeSnapshot {
 export interface DesktopWindowChromeUpdate {
   backgroundColor?: string;
   appearance?: "light" | "dark" | "system";
+  darkBackgroundColor?: string;
+  lightBackgroundColor?: string;
   trafficLightOffsetY?: number;
 }
 

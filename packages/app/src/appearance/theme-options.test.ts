@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
-import { resolveThemeCatalog, resolveWindowChromeAppearance } from "./theme-catalog";
+import {
+  resolveThemeCatalog,
+  resolveWindowChromeAppearance,
+  resolveWindowChromeSystemColors,
+} from "./theme-catalog";
 import type { PluginThemeOption } from "@/plugins/themes";
 
 const PLUGIN_THEME: PluginThemeOption = {
@@ -145,5 +149,33 @@ describe("resolveThemeCatalog", () => {
         colorScheme: "dark",
       }),
     ).toBe("system");
+  });
+
+  it("resolves system dark/light background colors only for system-following themes", () => {
+    expect(
+      resolveWindowChromeSystemColors({ theme: "system", hasContributedTheme: false }),
+    ).toEqual({
+      darkBackgroundColor: "#000000",
+      lightBackgroundColor: "#ffffff",
+    });
+    expect(resolveWindowChromeSystemColors({ theme: "auto", hasContributedTheme: false })).toEqual({
+      darkBackgroundColor: "#181B1A",
+      lightBackgroundColor: "#ffffff",
+    });
+    expect(
+      resolveWindowChromeSystemColors({ theme: "plugin", hasContributedTheme: false }),
+    ).toEqual({
+      darkBackgroundColor: "#000000",
+      lightBackgroundColor: "#ffffff",
+    });
+    expect(resolveWindowChromeSystemColors({ theme: "light", hasContributedTheme: false })).toBe(
+      null,
+    );
+    expect(resolveWindowChromeSystemColors({ theme: "claude", hasContributedTheme: false })).toBe(
+      null,
+    );
+    expect(resolveWindowChromeSystemColors({ theme: "plugin", hasContributedTheme: true })).toBe(
+      null,
+    );
   });
 });

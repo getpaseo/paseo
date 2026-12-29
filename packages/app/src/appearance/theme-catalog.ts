@@ -104,3 +104,24 @@ export function resolveWindowChromeAppearance(input: {
       : input.theme;
   return isSystemThemePreference(effectiveTheme) ? "system" : input.colorScheme;
 }
+
+/**
+ * Returns both OS-appearance background colors when the user's theme follows the
+ * system (including missing-plugin fallback), or `null` for explicit themes.
+ */
+export function resolveWindowChromeSystemColors(input: {
+  theme: ThemePreference;
+  hasContributedTheme: boolean;
+}): { darkBackgroundColor: string; lightBackgroundColor: string } | null {
+  const effectiveTheme =
+    input.theme === PLUGIN_THEME_PREFERENCE && !input.hasContributedTheme
+      ? DEFAULT_THEME_PREFERENCE
+      : input.theme;
+  if (!isSystemThemePreference(effectiveTheme)) {
+    return null;
+  }
+  return {
+    darkBackgroundColor: SYSTEM_DARK_THEMES[effectiveTheme].colors.surface0,
+    lightBackgroundColor: lightTheme.colors.surface0,
+  };
+}

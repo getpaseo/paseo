@@ -386,4 +386,92 @@ describe("window-chrome-host", () => {
       host.updateChrome({ backgroundColor: "#181B1A", appearance: "dark" }),
     ).resolves.toBeUndefined();
   });
+
+  it("persists normalized startup window chrome, deduplicates unchanged writes, and tolerates persistence errors", async () => {
+    let platformOS = "macos";
+    const persisted: string[] = [];
+    let shouldFail = false;
+
+    const host = createGpuiWindowChromeHost({
+      getPlatformOS: () => platformOS,
+      getWindowsModule: () => ({
+        windowSetBackgroundColor: async () => {},
+        windowSetChromeAppearance: async () => {},
+      }),
+      getDesktopModule: () => ({ capabilities: () => ({ clientDecorations: true }) }),
+      getPaseoDesktopModule: () => ({
+        setStartupWindowChrome: (json) => {
+          if (shouldFail) {
+            throw new Error("disk full");
+          }
+          persisted.push(json);
+        },
+      }),
+      addEventListener: () => ({ remove: () => {} }),
+      resolveColor: () => 0xff000000,
+    });
+
+    // Omitting appearance must not overwrite persisted startup chrome.
+    await host.updateChrome({ backgroundColor: "#1f1f1e" });
+    expect(persisted).toEqual([]);
+
+    // System mode persists both dark and light background colors.
+    await host.updateChrome({
+      appearance: "system",
+      backgroundColor: "#000000",
+      darkBackgroundColor: "#000000",
+      lightBackgroundColor: "#ffffff",
+    });
+    // Identical update is deduplicated.
+    await host.updateChrome({
+      appearance: "system",
+      backgroundColor: "#000000",
+      darkBackgroundColor: "#000000",
+      lightBackgroundColor: "#ffffff",
+    });
+    // Explicit light mode persists without system fallback colors.
+    await host.updateChrome({
+      appearance: "light",
+      backgroundColor: "#ffffff",
+    });
+    // Non-macOS still persists startup chrome for frame 0.
+    platformOS = "linux";
+    await host.updateChrome({
+      appearance: "dark",
+      backgroundColor: "#1f1f1e",
+    });
+
+    expect(persisted.map((entry) => JSON.parse(entry))).toEqual([
+      {
+        version: 1,
+        appearance: "system",
+        backgroundColor: "#000000",
+        darkBackgroundColor: "#000000",
+        lightBackgroundColor: "#ffffff",
+      },
+      {
+        version: 1,
+        appearance: "light",
+        backgroundColor: "#ffffff",
+      },
+      {
+        version: 1,
+        appearance: "dark",
+        backgroundColor: "#1f1f1e",
+      },
+    ]);
+
+    // A failed write does not break updateChrome and is retried on the next identical call.
+    shouldFail = true;
+    await expect(
+      host.updateChrome({ appearance: "dark", backgroundColor: "#282c34" }),
+    ).resolves.toBeUndefined();
+    shouldFail = false;
+    await host.updateChrome({ appearance: "dark", backgroundColor: "#282c34" });
+    expect(JSON.parse(persisted[persisted.length - 1] ?? "")).toEqual({
+      version: 1,
+      appearance: "dark",
+      backgroundColor: "#282c34",
+    });
+  });
 });
