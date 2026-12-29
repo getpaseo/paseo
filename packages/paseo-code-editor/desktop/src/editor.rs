@@ -168,15 +168,18 @@ impl CodeEditorSurface {
             this.maybe_emit_cursor(cx);
         });
 
-        // Temporarily suppress `"Input"` bindings that shadow app-owned
+        // Temporarily remove only the `"Input"` bindings that shadow app-owned
         // shortcuts (for example `Cmd/Ctrl+]`) during this key dispatch so
         // both outer GPUI actions and bubbling `on_key_down` listeners (such as
         // Paseo's `KeyboardRoot`) receive the keystroke without `"Input"`
-        // consuming it. Bindings are restored at the end of the effect cycle.
+        // consuming it. Because `gpui-fast`'s `Keymap` exposes no single-entry
+        // removal, we re-append only the removed bindings in `cx.defer` rather
+        // than restoring a snapshot, so bindings registered by outer actions
+        // during dispatch are never discarded.
         let intercept_shortcuts = app_shortcuts.clone();
         let intercept_editor = editor.clone();
         let surface_weak = cx.entity().downgrade();
-        let saved_bindings: Rc<RefCell<Option<Vec<KeyBinding>>>> = Rc::default();
+        let removed_bindings: Rc<RefCell<Vec<KeyBinding>>> = Rc::default();
         let intercept_sub = cx.intercept_keystrokes(move |event: &KeystrokeEvent, window, cx| {
             let Some(is_presented) = surface_weak
                 .read_with(cx, |this, _| this.presented)
@@ -204,33 +207,29 @@ impl CodeEditorSurface {
                 .cloned()
                 .collect();
             let keymap = cx.key_bindings();
-            let current_bindings: Vec<KeyBinding> = keymap.borrow().bindings().cloned().collect();
-            let mut removed_any = false;
-            let filtered: Vec<KeyBinding> = current_bindings
-                .iter()
-                .filter(|binding| {
+            let mut removed_now = Vec::new();
+            let mut filtered = Vec::new();
+            {
+                let km = keymap.borrow();
+                for binding in km.bindings() {
                     let shadows_this_press = binding.keystrokes().len() == 1
                         && event.keystroke.should_match(&binding.keystrokes()[0])
                         && binding
                             .predicate()
                             .is_some_and(|pred| pred.eval(input_stack) && !pred.eval(&outer_stack));
                     if shadows_this_press {
-                        removed_any = true;
-                        false
+                        removed_now.push(binding.clone());
                     } else {
-                        true
+                        filtered.push(binding.clone());
                     }
-                })
-                .cloned()
-                .collect();
-            if !removed_any {
+                }
+            }
+            if removed_now.is_empty() {
                 return;
             }
 
-            let needs_restore_schedule = saved_bindings.borrow().is_none();
-            if needs_restore_schedule {
-                *saved_bindings.borrow_mut() = Some(current_bindings);
-            }
+            let needs_restore_schedule = removed_bindings.borrow().is_empty();
+            removed_bindings.borrow_mut().extend(removed_now);
             {
                 let mut km = keymap.borrow_mut();
                 km.clear();
@@ -239,13 +238,12 @@ impl CodeEditorSurface {
             drop(keymap);
 
             if needs_restore_schedule {
-                let saved = saved_bindings.clone();
+                let pending = removed_bindings.clone();
                 cx.defer(move |cx| {
-                    if let Some(original) = saved.borrow_mut().take() {
+                    let to_restore = std::mem::take(&mut *pending.borrow_mut());
+                    if !to_restore.is_empty() {
                         let keymap = cx.key_bindings();
-                        let mut km = keymap.borrow_mut();
-                        km.clear();
-                        km.add_bindings(original);
+                        keymap.borrow_mut().add_bindings(to_restore);
                     }
                 });
             }
@@ -378,8 +376,7 @@ impl CodeEditorSurface {
         }
 
         if self.search_active {
-            self.pending_search_emit = true;
-            self.emit_search_result(false, window, cx);
+            self.notify_search_result(window, cx);
         }
 
         self.maybe_emit_cursor(cx);
@@ -476,7 +473,7 @@ impl CodeEditorSurface {
             }
             cx.notify();
         });
-        self.emit_search_result(false, window, cx);
+        self.notify_search_result(window, cx);
         cx.notify();
     }
 
@@ -499,7 +496,7 @@ impl CodeEditorSurface {
         };
         let (matched_ranges, current_ix) = ranges;
         if matched_ranges.is_empty() {
-            self.emit_search_result(false, window, cx);
+            self.notify_search_result(window, cx);
             return;
         }
 
@@ -537,8 +534,7 @@ impl CodeEditorSurface {
             });
         }
 
-        self.pending_search_emit = true;
-        self.emit_search_result(false, window, cx);
+        self.notify_search_result(window, cx);
     }
 
     pub fn clear_search(&mut self, cx: &mut Context<Self>) {
@@ -576,9 +572,13 @@ impl CodeEditorSurface {
         }
         self.find_widget_size = next;
         if self.search_active {
-            self.pending_search_emit = true;
-            self.emit_search_result(false, window, cx);
+            self.notify_search_result(window, cx);
         }
+    }
+
+    fn notify_search_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_search_emit = true;
+        self.emit_search_result(false, window, cx);
     }
 
     fn emit_search_result(
@@ -675,8 +675,7 @@ impl CodeEditorSurface {
                     content_revision: self.content_revision,
                 });
                 if self.search_active {
-                    self.pending_search_emit = true;
-                    self.emit_search_result(false, window, cx);
+                    self.notify_search_result(window, cx);
                 }
                 self.maybe_emit_cursor(cx);
             }

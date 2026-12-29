@@ -17,10 +17,20 @@ pub struct AppShortcut {
     pub meta: bool,
 }
 
-/// Returns `(w3c_code, implied_shift)` for a GPUI key name on a US layout.
-/// `implied_shift` is true when GPUI reported a shifted symbol (such as `?`)
-/// without setting `modifiers.shift`.
-pub fn physical_key_code(name: &str) -> Option<(&'static str, bool)> {
+/// Canonical US-layout identity for a GPUI key name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CanonicalKey {
+    pub code: &'static str,
+    /// True when GPUI reported a shifted symbol (such as `?`) without setting
+    /// `modifiers.shift`.
+    pub implied_shift: bool,
+    /// The unmodified character typed by this key, if it types one.
+    pub unshifted: Option<char>,
+}
+
+/// Resolves a GPUI key name on a US layout to its W3C code, implied-Shift
+/// state, and unmodified character in one place.
+pub fn canonical_key(name: &str) -> Option<CanonicalKey> {
     let mut chars = name.chars();
     let first = chars.next()?;
     if chars.next().is_none() {
@@ -28,7 +38,7 @@ pub fn physical_key_code(name: &str) -> Option<(&'static str, bool)> {
         if first.is_ascii_uppercase() {
             return None;
         }
-        return typing_key_code(first);
+        return typing_key(first);
     }
     let code = match name {
         "space" => "Space",
@@ -60,36 +70,44 @@ pub fn physical_key_code(name: &str) -> Option<(&'static str, bool)> {
         "f12" => "F12",
         _ => return None,
     };
-    Some((code, false))
+    Some(CanonicalKey {
+        code,
+        implied_shift: false,
+        unshifted: (name == "space").then_some(' '),
+    })
 }
 
 pub fn is_app_shortcut(keystroke: &Keystroke, shortcuts: &[AppShortcut]) -> bool {
-    let Some((code, implied_shift)) = physical_key_code(&keystroke.key) else {
+    let Some(key) = canonical_key(&keystroke.key) else {
         return false;
     };
     let mods = keystroke.modifiers;
     shortcuts.iter().any(|shortcut| {
-        shortcut.code == code
-            && shortcut.shift == (mods.shift || implied_shift)
+        shortcut.code == key.code
+            && shortcut.shift == (mods.shift || key.implied_shift)
             && shortcut.alt == mods.alt
             && shortcut.ctrl == mods.control
             && shortcut.meta == mods.platform
     })
 }
 
-macro_rules! typing_key_codes {
+macro_rules! typing_keys {
     ($(($plain:literal $(| $shifted:literal)?, $code:literal),)*) => {
-        fn typing_key_code(name: char) -> Option<(&'static str, bool)> {
+        fn typing_key(name: char) -> Option<CanonicalKey> {
             let (code, plain) = match name {
                 $($plain $(| $shifted)? => ($code, $plain),)*
                 _ => return None,
             };
-            Some((code, name != plain))
+            Some(CanonicalKey {
+                code,
+                implied_shift: name != plain,
+                unshifted: Some(plain),
+            })
         }
     };
 }
 
-typing_key_codes! {
+typing_keys! {
     ('a', "KeyA"), ('b', "KeyB"), ('c', "KeyC"),
     ('d', "KeyD"), ('e', "KeyE"), ('f', "KeyF"),
     ('g', "KeyG"), ('h', "KeyH"), ('i', "KeyI"),

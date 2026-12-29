@@ -15,7 +15,19 @@ use crate::highlight::{canonical_language_name, highlighter_factory};
 use crate::shortcuts::AppShortcut;
 use crate::theme::{ResolvedTheme, resolve_font_family};
 
-actions!(test_code_editor, [AppCommandPalette]);
+actions!(test_code_editor, [AppCommandPalette, AppDynamicAction, AppOutdentShortcut]);
+
+fn last_search_result(events: &Rc<RefCell<Vec<Output>>>) -> Option<(String, i32, i32, bool)> {
+    events.borrow().iter().rev().find_map(|e| match e {
+        Output::SearchResult {
+            query,
+            index,
+            count,
+            match_covers_top_right,
+        } => Some((query.clone(), *index, *count, *match_covers_top_right)),
+        _ => None,
+    })
+}
 
 const DARK_THEME_JSON: &str = r##"{
   "colorScheme": "dark",
@@ -370,20 +382,7 @@ fn find_rechecks_obstruction_after_scrolling_to_offscreen_match(cx: &mut TestApp
     draw(vcx);
     draw(vcx);
 
-    let last_search = events
-        .borrow()
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            Output::SearchResult {
-                query,
-                index,
-                count,
-                match_covers_top_right,
-            } => Some((query.clone(), *index, *count, *match_covers_top_right)),
-            _ => None,
-        });
-    assert_eq!(last_search, Some(("needle".to_string(), 0, 2, true)));
+    assert_eq!(last_search_result(&events), Some(("needle".to_string(), 0, 2, true)));
 }
 
 #[gpui::test]
@@ -462,19 +461,7 @@ fn multibyte_search_replace_replace_all_and_obstruction(cx: &mut TestAppContext)
         });
     });
 
-    let last_search = || {
-        events.borrow().iter().rev().find_map(|e| match e {
-            Output::SearchResult {
-                query,
-                index,
-                count,
-                match_covers_top_right,
-            } => Some((query.clone(), *index, *count, *match_covers_top_right)),
-            _ => None,
-        })
-    };
-
-    assert_eq!(last_search(), Some(("FOO".to_string(), 0, 3, true)));
+    assert_eq!(last_search_result(&events), Some(("FOO".to_string(), 0, 3, true)));
 
     // Tiny widget at top-right that does not overlap the first match.
     vcx.update(|window, cx| {
@@ -482,7 +469,7 @@ fn multibyte_search_replace_replace_all_and_obstruction(cx: &mut TestAppContext)
             surface.set_find_widget_size(1.0, 1.0, window, cx);
         });
     });
-    assert_eq!(last_search(), Some(("FOO".to_string(), 0, 3, false)));
+    assert_eq!(last_search_result(&events), Some(("FOO".to_string(), 0, 3, false)));
 
     // Step to second match.
     vcx.update(|window, cx| {
@@ -490,7 +477,7 @@ fn multibyte_search_replace_replace_all_and_obstruction(cx: &mut TestAppContext)
             surface.search("FOO".to_string(), SearchStep::Next, window, cx);
         });
     });
-    assert_eq!(last_search().map(|(_, i, c, _)| (i, c)), Some((1, 3)));
+    assert_eq!(last_search_result(&events).map(|(_, i, c, _)| (i, c)), Some((1, 3)));
 
     // Replace current (second) match only.
     vcx.update(|window, cx| {
@@ -504,7 +491,7 @@ fn multibyte_search_replace_replace_all_and_obstruction(cx: &mut TestAppContext)
             "foo 😀 日本語 BAR 🎉 テスト foo"
         );
     });
-    assert_eq!(last_search().map(|(_, _, c, _)| c), Some(2));
+    assert_eq!(last_search_result(&events).map(|(_, _, c, _)| c), Some(2));
 
     // Replace all remaining matches cleanly (UTF-8 vs UTF-16 length check).
     vcx.update(|window, cx| {
@@ -518,13 +505,13 @@ fn multibyte_search_replace_replace_all_and_obstruction(cx: &mut TestAppContext)
             "QUX 😀 日本語 BAR 🎉 テスト QUX"
         );
     });
-    assert_eq!(last_search().map(|(_, i, c, _)| (i, c)), Some((-1, 0)));
+    assert_eq!(last_search_result(&events).map(|(_, i, c, _)| (i, c)), Some((-1, 0)));
 
     // Clear search.
     vcx.update(|_, cx| {
         view.update(cx, |surface, cx| surface.clear_search(cx));
     });
-    assert_eq!(last_search(), Some((String::new(), -1, 0, false)));
+    assert_eq!(last_search_result(&events), Some((String::new(), -1, 0, false)));
 }
 
 #[gpui::test]
@@ -661,6 +648,18 @@ fn presented_false_blurs_focus_and_emits_focus_change(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn app_shortcuts_forward_to_actions_and_bubbling_key_down_listeners(cx: &mut TestAppContext) {
+    let indent_key = if cfg!(target_os = "macos") {
+        "cmd-]"
+    } else {
+        "ctrl-]"
+    };
+    let outdent_key = if cfg!(target_os = "macos") {
+        "cmd-["
+    } else {
+        "ctrl-["
+    };
+    let is_mac = cfg!(target_os = "macos");
+
     struct RootWrapper {
         surface: Entity<CodeEditorSurface>,
         root_key_downs: Rc<RefCell<Vec<String>>>,
@@ -670,21 +669,37 @@ fn app_shortcuts_forward_to_actions_and_bubbling_key_down_listeners(cx: &mut Tes
             let hits = self.root_key_downs.clone();
             div()
                 .size_full()
-                .on_key_down(move |event: &KeyDownEvent, _, _| {
+                .on_key_down(move |event: &KeyDownEvent, _, cx| {
                     hits.borrow_mut().push(event.keystroke.key.clone());
+                    // Register a new unrelated binding during dispatch to verify
+                    // deferred shortcut restoration never discards it.
+                    cx.bind_keys([KeyBinding::new("ctrl-shift-m", AppDynamicAction, None)]);
                 })
                 .child(self.surface.clone())
         }
     }
 
     let palette_hits = Rc::new(RefCell::new(0usize));
+    let outdent_hits = Rc::new(RefCell::new(0usize));
+    let dynamic_hits = Rc::new(RefCell::new(0usize));
     let root_key_downs = Rc::new(RefCell::new(Vec::new()));
     let p_hits = palette_hits.clone();
+    let o_hits = outdent_hits.clone();
+    let d_hits = dynamic_hits.clone();
 
     cx.update(|cx| {
-        cx.bind_keys([KeyBinding::new("ctrl-k", AppCommandPalette, None)]);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-k", AppCommandPalette, None),
+            KeyBinding::new(outdent_key, AppOutdentShortcut, None),
+        ]);
         cx.on_action(move |_: &AppCommandPalette, _| {
             *p_hits.borrow_mut() += 1;
+        });
+        cx.on_action(move |_: &AppOutdentShortcut, _| {
+            *o_hits.borrow_mut() += 1;
+        });
+        cx.on_action(move |_: &AppDynamicAction, _| {
+            *d_hits.borrow_mut() += 1;
         });
     });
 
@@ -701,7 +716,14 @@ fn app_shortcuts_forward_to_actions_and_bubbling_key_down_listeners(cx: &mut Tes
             },
             AppShortcut {
                 code: "BracketRight".to_string(),
-                ctrl: true,
+                ctrl: !is_mac,
+                meta: is_mac,
+                ..Default::default()
+            },
+            AppShortcut {
+                code: "BracketLeft".to_string(),
+                ctrl: !is_mac,
+                meta: is_mac,
                 ..Default::default()
             },
         ],
@@ -733,12 +755,19 @@ fn app_shortcuts_forward_to_actions_and_bubbling_key_down_listeners(cx: &mut Tes
     });
     assert_eq!(*palette_hits.borrow(), 1);
 
-    // Shadowed `"Input"` shortcut (`ctrl-]`, which `"Input"` binds to `Indent`)
-    // with NO outer action binding must bubble to the ancestor `on_key_down`
-    // listener exactly once without indenting.
+    // Shadowed `"Input"` shortcut (`cmd-[` on macOS, `ctrl-[` elsewhere) with
+    // an outer action binding reaches that outer action without outdenting.
+    vcx.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse(outdent_key).unwrap(), cx);
+    });
+    assert_eq!(*outdent_hits.borrow(), 1);
+
+    // Shadowed `"Input"` shortcut (`cmd-]` on macOS, `ctrl-]` elsewhere) with
+    // NO outer action binding bubbles to the ancestor `on_key_down` listener
+    // exactly once without indenting.
     root_key_downs.borrow_mut().clear();
     vcx.update(|window, cx| {
-        window.dispatch_keystroke(Keystroke::parse("ctrl-]").unwrap(), cx);
+        window.dispatch_keystroke(Keystroke::parse(indent_key).unwrap(), cx);
     });
     vcx.run_until_parked();
     assert_eq!(*root_key_downs.borrow(), vec!["]".to_string()]);
@@ -746,12 +775,19 @@ fn app_shortcuts_forward_to_actions_and_bubbling_key_down_listeners(cx: &mut Tes
         assert_eq!(
             view.read(cx).editor_state().read(cx).value().as_ref(),
             "hello",
-            "ctrl-] must not indent when listed in appShortcuts"
+            "{indent_key} must not indent when listed in appShortcuts"
         );
     });
 
-    // After removing `ctrl-]` from `appShortcuts`, the restored `"Input"`
-    // binding indents again.
+    // The binding registered by the ancestor listener during dispatch survived
+    // deferred restoration of the `"Input"` binding.
+    vcx.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("ctrl-shift-m").unwrap(), cx);
+    });
+    assert_eq!(*dynamic_hits.borrow(), 1);
+
+    // After removing the indent shortcut from `appShortcuts`, the restored
+    // `"Input"` binding indents again.
     vcx.update(|window, cx| {
         view.update(cx, |surface, cx| {
             surface.update_props(
@@ -768,14 +804,14 @@ fn app_shortcuts_forward_to_actions_and_bubbling_key_down_listeners(cx: &mut Tes
         });
     });
     vcx.update(|window, cx| {
-        window.dispatch_keystroke(Keystroke::parse("ctrl-]").unwrap(), cx);
+        window.dispatch_keystroke(Keystroke::parse(indent_key).unwrap(), cx);
     });
     vcx.run_until_parked();
     vcx.read(|cx| {
         let after = view.read(cx).editor_state().read(cx).value().to_string();
         assert!(
             after.starts_with(' ') || after.starts_with('\t'),
-            "expected restored ctrl-] binding to indent, got {after:?}"
+            "expected restored {indent_key} binding to indent, got {after:?}"
         );
     });
 }

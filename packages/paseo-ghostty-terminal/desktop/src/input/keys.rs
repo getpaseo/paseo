@@ -143,87 +143,94 @@ pub fn is_held_back(keystroke: &Keystroke) -> bool {
         && (keystroke.key.chars().count() == 1 || keystroke.key == "space")
 }
 
-macro_rules! typing_keys {
-    ($(($plain:literal $(| $shifted:literal)?, $key:ident),)*) => {
-        fn typing_key(name: char) -> Option<(Key, Option<char>)> {
-            let (key, plain) = match name {
-                $($plain $(| $shifted)? => (Key::$key, $plain),)*
-                _ => return None,
-            };
-            Some((key, Some(plain)))
-        }
-    };
-}
-
-typing_keys! {
-    ('a', A), ('b', B), ('c', C),
-    ('d', D), ('e', E), ('f', F),
-    ('g', G), ('h', H), ('i', I),
-    ('j', J), ('k', K), ('l', L),
-    ('m', M), ('n', N), ('o', O),
-    ('p', P), ('q', Q), ('r', R),
-    ('s', S), ('t', T), ('u', U),
-    ('v', V), ('w', W), ('x', X),
-    ('y', Y), ('z', Z),
-    ('0' | ')', DIGIT_0), ('1' | '!', DIGIT_1),
-    ('2' | '@', DIGIT_2), ('3' | '#', DIGIT_3),
-    ('4' | '$', DIGIT_4), ('5' | '%', DIGIT_5),
-    ('6' | '^', DIGIT_6), ('7' | '&', DIGIT_7),
-    ('8' | '*', DIGIT_8), ('9' | '(', DIGIT_9),
-    ('`' | '~', BACKQUOTE), ('-' | '_', MINUS),
-    ('=' | '+', EQUAL), ('[' | '{', BRACKET_LEFT),
-    (']' | '}', BRACKET_RIGHT), ('\\' | '|', BACKSLASH),
-    (';' | ':', SEMICOLON), ('\'' | '"', QUOTE),
-    (',' | '<', COMMA), ('.' | '>', PERIOD), ('/' | '?', SLASH),
-}
-
 pub fn physical_key(name: &str) -> Option<PhysicalKey> {
-    let (code, implied_shift) = app_shortcut::physical_key_code(name)?;
-    let mut chars = name.chars();
-    let first = chars.next()?;
-    if chars.next().is_none() {
-        let (key, unshifted) = typing_key(first)?;
-        return Some(PhysicalKey {
-            key,
-            code,
-            implied_shift,
-            unshifted,
-        });
-    }
-    let key = match name {
-        "space" => Key::SPACE,
-        "enter" => Key::ENTER,
-        "tab" => Key::TAB,
-        "backspace" => Key::BACKSPACE,
-        "delete" => Key::DELETE,
-        "escape" => Key::ESCAPE,
-        "insert" => Key::INSERT,
-        "home" => Key::HOME,
-        "end" => Key::END,
-        "pageup" => Key::PAGE_UP,
-        "pagedown" => Key::PAGE_DOWN,
-        "up" => Key::ARROW_UP,
-        "down" => Key::ARROW_DOWN,
-        "left" => Key::ARROW_LEFT,
-        "right" => Key::ARROW_RIGHT,
-        "f1" => Key::F1,
-        "f2" => Key::F2,
-        "f3" => Key::F3,
-        "f4" => Key::F4,
-        "f5" => Key::F5,
-        "f6" => Key::F6,
-        "f7" => Key::F7,
-        "f8" => Key::F8,
-        "f9" => Key::F9,
-        "f10" => Key::F10,
-        "f11" => Key::F11,
-        "f12" => Key::F12,
-        _ => return None,
-    };
+    let canonical = app_shortcut::canonical_key(name)?;
+    let key = ghostty_key(canonical.code)?;
     Some(PhysicalKey {
         key,
-        code,
-        implied_shift,
-        unshifted: (name == "space").then_some(' '),
+        code: canonical.code,
+        implied_shift: canonical.implied_shift,
+        unshifted: canonical.unshifted,
     })
+}
+
+fn ghostty_key(code: &str) -> Option<Key> {
+    let key = match code {
+        "KeyA" => Key::A,
+        "KeyB" => Key::B,
+        "KeyC" => Key::C,
+        "KeyD" => Key::D,
+        "KeyE" => Key::E,
+        "KeyF" => Key::F,
+        "KeyG" => Key::G,
+        "KeyH" => Key::H,
+        "KeyI" => Key::I,
+        "KeyJ" => Key::J,
+        "KeyK" => Key::K,
+        "KeyL" => Key::L,
+        "KeyM" => Key::M,
+        "KeyN" => Key::N,
+        "KeyO" => Key::O,
+        "KeyP" => Key::P,
+        "KeyQ" => Key::Q,
+        "KeyR" => Key::R,
+        "KeyS" => Key::S,
+        "KeyT" => Key::T,
+        "KeyU" => Key::U,
+        "KeyV" => Key::V,
+        "KeyW" => Key::W,
+        "KeyX" => Key::X,
+        "KeyY" => Key::Y,
+        "KeyZ" => Key::Z,
+        "Digit0" => Key::DIGIT_0,
+        "Digit1" => Key::DIGIT_1,
+        "Digit2" => Key::DIGIT_2,
+        "Digit3" => Key::DIGIT_3,
+        "Digit4" => Key::DIGIT_4,
+        "Digit5" => Key::DIGIT_5,
+        "Digit6" => Key::DIGIT_6,
+        "Digit7" => Key::DIGIT_7,
+        "Digit8" => Key::DIGIT_8,
+        "Digit9" => Key::DIGIT_9,
+        "Backquote" => Key::BACKQUOTE,
+        "Minus" => Key::MINUS,
+        "Equal" => Key::EQUAL,
+        "BracketLeft" => Key::BRACKET_LEFT,
+        "BracketRight" => Key::BRACKET_RIGHT,
+        "Backslash" => Key::BACKSLASH,
+        "Semicolon" => Key::SEMICOLON,
+        "Quote" => Key::QUOTE,
+        "Comma" => Key::COMMA,
+        "Period" => Key::PERIOD,
+        "Slash" => Key::SLASH,
+        "Space" => Key::SPACE,
+        "Enter" => Key::ENTER,
+        "Tab" => Key::TAB,
+        "Backspace" => Key::BACKSPACE,
+        "Delete" => Key::DELETE,
+        "Escape" => Key::ESCAPE,
+        "Insert" => Key::INSERT,
+        "Home" => Key::HOME,
+        "End" => Key::END,
+        "PageUp" => Key::PAGE_UP,
+        "PageDown" => Key::PAGE_DOWN,
+        "ArrowUp" => Key::ARROW_UP,
+        "ArrowDown" => Key::ARROW_DOWN,
+        "ArrowLeft" => Key::ARROW_LEFT,
+        "ArrowRight" => Key::ARROW_RIGHT,
+        "F1" => Key::F1,
+        "F2" => Key::F2,
+        "F3" => Key::F3,
+        "F4" => Key::F4,
+        "F5" => Key::F5,
+        "F6" => Key::F6,
+        "F7" => Key::F7,
+        "F8" => Key::F8,
+        "F9" => Key::F9,
+        "F10" => Key::F10,
+        "F11" => Key::F11,
+        "F12" => Key::F12,
+        _ => return None,
+    };
+    Some(key)
 }
