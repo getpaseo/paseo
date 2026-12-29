@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Bounds, Context, Entity, EntityInputHandler as _, Focusable as _, IntoElement,
     KeyBinding, KeystrokeEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
@@ -22,7 +23,7 @@ use crate::init::ensure_initialized;
 use crate::line_ending::LineSeparator;
 use crate::shortcuts::{AppShortcut, is_app_shortcut};
 use crate::theme::ResolvedTheme;
-use crate::vim::VimBridge;
+use crate::vim::{VimBlockCursor, VimBridge};
 
 const EDITOR_LINE_HEIGHT: f32 = 1.5;
 
@@ -121,6 +122,7 @@ pub struct CodeEditorSurface {
     soft_wrap: bool,
     appearance_json: String,
     theme: ResolvedTheme,
+    editor_style_overrides: (bool, bool),
     last_cursor: Option<(i32, i32)>,
     last_focused: bool,
     suppressing_change: bool,
@@ -162,11 +164,19 @@ impl CodeEditorSurface {
 
         let app_shortcuts = Rc::new(RefCell::new(props.app_shortcuts));
         let mut vim = VimBridge::new(&editor, cx);
+        let mut editor_style_overrides = (false, false);
         let initial_vim_mode = if props.vim_enabled {
             let label = vim.activate(&editor, cx);
             let readonly = vim.is_readonly(true, props.presented);
+            let overrides = (
+                vim.suppresses_native_caret(true),
+                vim.suppresses_native_selection(true),
+            );
+            editor_style_overrides = overrides;
+            let vim_style = theme.editor_style_with_overrides(overrides.0, overrides.1);
             editor.update(cx, |state, cx| {
                 state.set_readonly(readonly, cx);
+                state.set_editor_style(vim_style);
             });
             vim.sync_decorations(true, 0, &editor, &theme, cx);
             Some(label)
@@ -181,6 +191,7 @@ impl CodeEditorSurface {
             this.maybe_emit_cursor(cx);
             if this.vim_enabled {
                 this.sync_vim_decorations(cx);
+                cx.notify();
             }
         });
 
@@ -302,6 +313,7 @@ impl CodeEditorSurface {
             soft_wrap: props.soft_wrap,
             appearance_json: props.appearance,
             theme,
+            editor_style_overrides,
             last_cursor: Some((1, 1)),
             last_focused: false,
             suppressing_change: false,
@@ -354,11 +366,7 @@ impl CodeEditorSurface {
         if props.appearance != self.appearance_json {
             self.appearance_json = props.appearance;
             self.theme = ResolvedTheme::from_json(&self.appearance_json);
-            let style = self.theme.editor_style();
-            self.editor.update(cx, |state, cx| {
-                state.set_editor_style(style);
-                cx.notify();
-            });
+            self.apply_editor_style(true, cx);
             if self.vim_enabled {
                 self.sync_vim_decorations(cx);
             }
@@ -392,14 +400,13 @@ impl CodeEditorSurface {
                     }
                 });
                 let mode = self.vim.activate(&self.editor, cx);
-                self.sync_vim_readonly(cx);
-                self.sync_vim_decorations(cx);
+                self.sync_vim_state(cx);
                 (self.emit)(Output::VimMode {
                     mode: mode.to_string(),
                 });
             } else {
                 let cleared = self.vim.deactivate(cx);
-                self.sync_vim_readonly(cx);
+                self.sync_vim_state(cx);
                 if cleared {
                     (self.emit)(Output::VimMode {
                         mode: String::new(),
@@ -429,11 +436,12 @@ impl CodeEditorSurface {
                         mode: mode.to_string(),
                     });
                 }
-                self.sync_vim_readonly(cx);
+                self.sync_vim_state(cx);
             }
+            cx.notify();
         } else if !was_presented && presented && self.vim_enabled {
-            self.sync_vim_readonly(cx);
-            self.sync_vim_decorations(cx);
+            self.sync_vim_state(cx);
+            cx.notify();
         }
     }
 
@@ -450,8 +458,7 @@ impl CodeEditorSurface {
             window,
             cx,
         );
-        self.sync_vim_readonly(cx);
-        self.sync_vim_decorations(cx);
+        self.sync_vim_state(cx);
         if let Some(mode) = result.mode_changed {
             (self.emit)(Output::VimMode {
                 mode: mode.to_string(),
@@ -463,6 +470,32 @@ impl CodeEditorSurface {
         self.maybe_emit_cursor(cx);
         cx.notify();
         result.stop_propagation
+    }
+
+    fn sync_vim_state(&mut self, cx: &mut Context<Self>) {
+        self.sync_vim_readonly(cx);
+        self.apply_editor_style(false, cx);
+        if self.vim_enabled {
+            self.sync_vim_decorations(cx);
+        }
+    }
+
+    fn apply_editor_style(&mut self, force: bool, cx: &mut Context<Self>) {
+        let overrides = (
+            self.vim.suppresses_native_caret(self.vim_enabled),
+            self.vim.suppresses_native_selection(self.vim_enabled),
+        );
+        if !force && overrides == self.editor_style_overrides {
+            return;
+        }
+        self.editor_style_overrides = overrides;
+        let style = self
+            .theme
+            .editor_style_with_overrides(overrides.0, overrides.1);
+        self.editor.update(cx, |state, cx| {
+            state.set_editor_style(style);
+            cx.notify();
+        });
     }
 
     fn sync_vim_readonly(&mut self, cx: &mut Context<Self>) {
@@ -520,8 +553,7 @@ impl CodeEditorSurface {
                     mode: mode.to_string(),
                 });
             }
-            self.sync_vim_readonly(cx);
-            self.sync_vim_decorations(cx);
+            self.sync_vim_state(cx);
         }
 
         if let Some((line_start, line_end)) = self.pending_reveal.take() {
@@ -709,8 +741,7 @@ impl CodeEditorSurface {
                     mode: mode.to_string(),
                 });
             }
-            self.sync_vim_readonly(cx);
-            self.sync_vim_decorations(cx);
+            self.sync_vim_state(cx);
         }
 
         self.notify_search_result(window, cx);
@@ -868,11 +899,17 @@ impl CodeEditorSurface {
                     self.last_focused = true;
                     (self.emit)(Output::FocusChange { focused: true });
                 }
+                if self.vim_enabled {
+                    cx.notify();
+                }
             }
             InputEvent::Blur => {
                 if self.last_focused {
                     self.last_focused = false;
                     (self.emit)(Output::FocusChange { focused: false });
+                }
+                if self.vim_enabled {
+                    cx.notify();
                 }
             }
             InputEvent::PressEnter { .. } => {}
@@ -925,10 +962,26 @@ impl Render for CodeEditorSurface {
             .text_size(px(self.theme.font_size))
             .line_height(relative(EDITOR_LINE_HEIGHT));
 
+        let editor_layer = div()
+            .relative()
+            .size_full()
+            .child(Editor::new(&self.editor))
+            .when_some(
+                self.vim.block_cursor_spec(self.vim_enabled, self.presented),
+                |this, spec| {
+                    this.child(VimBlockCursor::new(
+                        self.editor.clone(),
+                        spec,
+                        self.theme.cursor,
+                        self.theme.background,
+                    ))
+                },
+            );
+
         if let Some(bar_text) = self.vim_bar_text() {
             base.flex()
                 .flex_col()
-                .child(div().flex_1().min_h_0().size_full().child(Editor::new(&self.editor)))
+                .child(div().flex_1().min_h_0().size_full().child(editor_layer))
                 .child(
                     div()
                         .w_full()
@@ -942,7 +995,7 @@ impl Render for CodeEditorSurface {
                         .child(bar_text),
                 )
         } else {
-            base.child(Editor::new(&self.editor))
+            base.child(editor_layer)
         }
     }
 }

@@ -211,6 +211,15 @@ impl VimState {
             .filter(|_| self.search.highlight)
     }
 
+    /// Active visual cursor head byte offset (LF-normalized) while in any Visual mode.
+    pub fn visual_head(&self) -> Option<usize> {
+        matches!(
+            self.mode,
+            Mode::Visual | Mode::VisualLine | Mode::VisualBlock
+        )
+        .then_some(self.head)
+    }
+
     /// Exits an active Visual selection (`Visual`, `VisualLine`, `VisualBlock`) back to Normal
     /// mode (used when an external edit such as PaneFind replace mutates the buffer).
     pub fn exit_visual_mode(&mut self) {
