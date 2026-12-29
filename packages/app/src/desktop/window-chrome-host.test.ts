@@ -106,7 +106,7 @@ describe("window-chrome-host", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
-  it("syncs Electron window state, forwards commands, and strips GPUI-only chrome fields", async () => {
+  it("syncs Electron window state and forwards window chrome commands including appearance fields", async () => {
     const fake = createFakeElectronDeps({
       mode: "custom-linux",
       isFullscreen: false,
@@ -148,7 +148,15 @@ describe("window-chrome-host", () => {
     await host.updateChrome({
       backgroundColor: "#181B1A",
       appearance: "dark",
+      darkBackgroundColor: "#000000",
+      lightBackgroundColor: "#ffffff",
       trafficLightOffsetY: -4,
+    });
+    await host.updateChrome({
+      backgroundColor: "#ffffff",
+      appearance: "system",
+      darkBackgroundColor: "#181B1A",
+      lightBackgroundColor: "#ffffff",
     });
     expect(fake.calls).toEqual([
       { method: "minimize" },
@@ -157,7 +165,22 @@ describe("window-chrome-host", () => {
       { method: "setFullscreen", arg: false },
       {
         method: "updateChrome",
-        arg: { backgroundColor: "#181B1A", trafficLightOffsetY: -4 },
+        arg: {
+          backgroundColor: "#181B1A",
+          appearance: "dark",
+          darkBackgroundColor: "#000000",
+          lightBackgroundColor: "#ffffff",
+          trafficLightOffsetY: -4,
+        },
+      },
+      {
+        method: "updateChrome",
+        arg: {
+          backgroundColor: "#ffffff",
+          appearance: "system",
+          darkBackgroundColor: "#181B1A",
+          lightBackgroundColor: "#ffffff",
+        },
       },
     ]);
 

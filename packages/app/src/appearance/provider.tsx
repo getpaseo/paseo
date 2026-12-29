@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
 } from "react";
@@ -136,7 +137,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       syntaxTheme,
     ],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (isLoading) return;
     applyTheme({ preference: settings.theme, contributedTheme: selected });
     applyAppearance(appearanceInput);
