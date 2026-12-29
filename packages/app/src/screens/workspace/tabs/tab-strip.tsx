@@ -659,6 +659,7 @@ function buildWorkspaceTabLayoutMetrics(input: {
     tabGap: TAB_CHIP_GAP,
     minTabWidth: TAB_MIN_WIDTH,
     maxTabWidth: TAB_MAX_WIDTH,
+    redistributeSpace: isWeb,
   };
 }
 
@@ -1153,7 +1154,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
     // Neither the chip nor its wrappers may set `flexGrow`. React Native's Yoga lets a growing child
-    // fill a content-sized parent up to its `maxWidth`, which makes every short tab TAB_MAX_WIDTH
+    // fill a content-sized parent up to its `maxWidth`, which makes every short tab equally
     // wide. The minimum sits here so the painted pill reaches it, not only the slot around it.
     flexShrink: 1,
     minWidth: TAB_MIN_WIDTH,

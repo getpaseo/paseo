@@ -167,3 +167,16 @@ it("gives the tab switcher a readable popover width independent of its 16pt coun
   }) as Array<{ minWidth?: number }>;
   expect(frame[0].minWidth).toBeGreaterThanOrEqual(320);
 });
+
+it("uses the whole fitting rail for a long label and reserves clickable neighbours", () => {
+  const layout = (count: number, redistributeSpace: boolean) =>
+    computeWorkspaceTabLayout({
+      viewportWidth: 1000,
+      tabCount: count,
+      compact: false,
+      metrics: { ...metrics, redistributeSpace },
+    });
+  expect(layout(1, true).maxTabWidth).toBe(860);
+  expect(layout(3, true).maxTabWidth).toBe(724);
+  expect(layout(3, false).maxTabWidth).toBe(284);
+});
