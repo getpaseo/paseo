@@ -178,6 +178,73 @@ function agent(id = "agent-1"): Agent {
   };
 }
 
+function richAgent(id = "agent-1"): Agent {
+  return {
+    ...agent(id),
+    model: "gpt-5",
+    thinkingOptionId: "high",
+    currentModeId: "auto",
+    capabilities: {
+      ...agent(id).capabilities,
+      supportsRewindConversation: true,
+      supportsRewindFiles: true,
+      supportsRewindBoth: true,
+    },
+    availableModes: [
+      {
+        id: "auto",
+        label: "Auto",
+        description: "Balanced approvals",
+        icon: "sparkles",
+        colorTier: "default",
+        isUnattended: false,
+      },
+      {
+        id: "full-access",
+        label: "Full access",
+        isUnattended: true,
+      },
+    ],
+    controls: [
+      {
+        type: "toggle",
+        key: "fast",
+        label: "Fast mode",
+        description: "Prefer lower latency",
+        tooltip: "Uses fast tier",
+        icon: "bolt",
+        defaultValue: false,
+      },
+      {
+        type: "select",
+        key: "effort",
+        label: "Effort",
+        desktopTrigger: "label",
+        defaultValue: "medium",
+        choices: [
+          { value: "low", label: "Low" },
+          { value: "medium", label: "Medium", description: "Default effort" },
+          { value: "high", label: "High" },
+        ],
+      },
+    ],
+    options: {
+      fast: true,
+      effort: "high",
+      cleared: null,
+      nested: { enabled: true },
+    },
+    runtimeInfo: {
+      provider: "codex",
+      sessionId: "sess-1",
+      model: "gpt-5",
+      thinkingOptionId: "high",
+      modeId: "auto",
+      extra: { runtimeModel: "gpt-5-codex" },
+    },
+  };
+}
+
 function workspacePayload(): WorkspaceDescriptorPayload {
   return {
     id: "workspace-1",
@@ -582,11 +649,21 @@ describe("ReplicaCache", () => {
   });
 
   it("self-heals a cached workspace whose script tunnel is malformed", async () => {
-    const cached = await cacheWithoutBackgroundVisibility();
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const checkpoint = {
+      agents: { generation: "g", afterSeq: 12 },
+      projects: { generation: "g", afterSeq: 4 },
+      workspaces: { generation: "g", afterSeq: 8 },
+    };
+    const baseline = directory(checkpoint);
+    commitDirectory(writer, SERVER_ID, baseline);
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline());
+    await writer.flush();
+
     const key = `${SERVER_ID}:workspace:workspace-1`;
-    const row = cached.storage.rows.get(key)!;
+    const row = storage.rows.get(key)!;
     const payload = JSON.parse(row.payload);
-    payload.background = false;
     payload.scripts = [
       {
         scriptName: "dev",
@@ -601,8 +678,19 @@ describe("ReplicaCache", () => {
         terminalId: null,
       },
     ];
-    cached.storage.rows.set(key, { ...row, payload: JSON.stringify(payload) });
-    await expectLegacyWorkspaceRefresh(cached);
+    storage.rows.set(key, { ...row, payload: JSON.stringify(payload) });
+
+    const reader = createCache(storage);
+    const restored = await reader.readDirectory(SERVER_ID);
+    expect(storage.rows.has(key)).toBe(false);
+    expect(restored.workspaces.size).toBe(0);
+    expect(restored.checkpoint).toEqual({
+      agents: baseline.checkpoint.agents,
+      projects: baseline.checkpoint.projects,
+    });
+    expect(restored.agents).toEqual(baseline.agents);
+    expect(restored.projects).toEqual(baseline.projects);
+    expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
   });
 
   it("round-trips populated workspace, agent, and project fields without dropping rows", async () => {
@@ -683,18 +771,7 @@ describe("ReplicaCache", () => {
       projectKind: "git",
     });
     const cachedAgent: Agent = {
-      ...agent(),
-      options: { reasoning: "high" },
-      controls: [],
-      thinkingOptionId: "high",
-      runtimeInfo: {
-        provider: "codex",
-        sessionId: "sess-1",
-        model: "gpt-5",
-        modeId: "default",
-        thinkingOptionId: "high",
-        extra: {},
-      },
+      ...richAgent(),
       backgroundWork: { count: 1, runningCount: 1, heartbeatCount: 0 },
       waitingOn: 1,
       lastError: null,
@@ -730,9 +807,14 @@ describe("ReplicaCache", () => {
     expect(restored.checkpoint).toEqual(checkpoint);
     expect(restored.workspaces.get(workspace.id)).toEqual(workspace);
     expect(restored.projects.get(project.projectId)).toEqual(project);
-    expect(restored.agents.get(cachedAgent.id)?.projectPlacement).toEqual(
-      cachedAgent.projectPlacement,
-    );
+    const restoredAgent = restored.agents.get(cachedAgent.id);
+    expect(restoredAgent?.backgroundWork).toEqual(cachedAgent.backgroundWork);
+    expect(restoredAgent?.waitingOn).toBe(cachedAgent.waitingOn);
+    expect(restoredAgent?.requiresAttention).toBe(true);
+    expect(restoredAgent?.attentionReason).toBe("finished");
+    expect(restoredAgent?.attentionTimestamp).toEqual(cachedAgent.attentionTimestamp);
+    expect(restoredAgent?.archivedAt).toBeNull();
+    expect(restoredAgent?.projectPlacement).toEqual(cachedAgent.projectPlacement);
   });
 
   it("preserves a waiting workspace status across cache reopen", async () => {
@@ -2308,73 +2390,6 @@ describe("ReplicaCache asleep agent metadata", () => {
     workspaces: { generation: "g", afterSeq: 8 },
     projects: { generation: "g", afterSeq: 4 },
   };
-
-  function richAgent(id = "agent-1"): Agent {
-    return {
-      ...agent(id),
-      model: "gpt-5",
-      thinkingOptionId: "high",
-      currentModeId: "auto",
-      capabilities: {
-        ...agent(id).capabilities,
-        supportsRewindConversation: true,
-        supportsRewindFiles: true,
-        supportsRewindBoth: true,
-      },
-      availableModes: [
-        {
-          id: "auto",
-          label: "Auto",
-          description: "Balanced approvals",
-          icon: "sparkles",
-          colorTier: "default",
-          isUnattended: false,
-        },
-        {
-          id: "full-access",
-          label: "Full access",
-          isUnattended: true,
-        },
-      ],
-      controls: [
-        {
-          type: "toggle",
-          key: "fast",
-          label: "Fast mode",
-          description: "Prefer lower latency",
-          tooltip: "Uses fast tier",
-          icon: "bolt",
-          defaultValue: false,
-        },
-        {
-          type: "select",
-          key: "effort",
-          label: "Effort",
-          desktopTrigger: "label",
-          defaultValue: "medium",
-          choices: [
-            { value: "low", label: "Low" },
-            { value: "medium", label: "Medium", description: "Default effort" },
-            { value: "high", label: "High" },
-          ],
-        },
-      ],
-      options: {
-        fast: true,
-        effort: "high",
-        cleared: null,
-        nested: { enabled: true },
-      },
-      runtimeInfo: {
-        provider: "codex",
-        sessionId: "sess-1",
-        model: "gpt-5",
-        thinkingOptionId: "high",
-        modeId: "auto",
-        extra: { runtimeModel: "gpt-5-codex" },
-      },
-    };
-  }
 
   it("round-trips availableModes, controls, options, runtimeInfo, and rewind capabilities", async () => {
     const storage = new MemoryStorage();
