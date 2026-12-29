@@ -13,6 +13,7 @@ import { intellijIdeaTarget } from "./targets/intellij-idea.js";
 import { pycharmTarget } from "./targets/pycharm.js";
 import { vscodeTarget } from "./targets/vscode.js";
 import { webstormTarget } from "./targets/webstorm.js";
+import { wincTarget } from "./targets/winc.js";
 import { xcodeTarget } from "./targets/xcode.js";
 import { zedTarget } from "./targets/zed.js";
 
@@ -533,6 +534,58 @@ describe("editor target registry", () => {
       },
     ]);
   });
+
+  it("opens the workspace and a file position in Winc through its winc command", async () => {
+    const runtime = new FakeEditorTargets();
+    runtime.installCommand("winc");
+
+    await wincTarget.launch({ workspacePath: "/repo" }, runtime);
+    await wincTarget.launch({ workspacePath: "/repo", filePath: "/repo/src/app.ts" }, runtime);
+    await wincTarget.launch(
+      { workspacePath: "/repo", filePath: "/repo/src/app.ts", line: 7, column: 2 },
+      runtime,
+    );
+
+    expect(runtime.launches).toEqual([
+      { command: "/bin/winc", args: ["/repo"] },
+      { command: "/bin/winc", args: ["/repo", "/repo/src/app.ts"] },
+      { command: "/bin/winc", args: ["/repo", "/repo/src/app.ts:7:2"] },
+    ]);
+  });
+
+  it.each([
+    {
+      platform: "darwin" as const,
+      env: { HOME: "/Users/me" },
+      executable: "/Users/me/Applications/Winc.app/Contents/MacOS/winc",
+    },
+    {
+      platform: "win32" as const,
+      env: { LOCALAPPDATA: "C:/Users/me/AppData/Local" },
+      executable: "C:/Users/me/AppData/Local/Programs/winc/winc.exe",
+    },
+    {
+      platform: "win32" as const,
+      env: { ProgramFiles: "C:/Program Files" },
+      executable: "C:/Program Files/winc/winc.exe",
+    },
+  ])(
+    "finds Winc installed at $executable when winc is absent from PATH",
+    async ({ platform, env, executable }) => {
+      const runtime = new FakeEditorTargets(platform, env);
+      runtime.installCommand(executable, executable);
+
+      expect(await wincTarget.isInstalled(runtime)).toBe(true);
+      await wincTarget.launch(
+        { workspacePath: "/repo", filePath: "/repo/src/app.ts", line: 3 },
+        runtime,
+      );
+
+      expect(runtime.launches).toEqual([
+        { command: executable, args: ["/repo", "/repo/src/app.ts:3"] },
+      ]);
+    },
+  );
 
   it("delegates folder opening and file reveal to the system file manager", async () => {
     const runtime = new FakeEditorTargets("win32");
