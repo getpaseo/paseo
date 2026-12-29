@@ -46,6 +46,26 @@ describe("workspace message schemas", () => {
     });
   });
 
+  test("parses agent mark-unread request and response", () => {
+    const request = {
+      type: "agent.mark_unread.request",
+      agentId: "agent-1",
+      requestId: "req-mark-agent-unread",
+    };
+    expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+
+    const response = {
+      type: "agent.mark_unread.response",
+      payload: {
+        requestId: "req-mark-agent-unread",
+        agentId: "agent-1",
+        success: true,
+        error: null,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+  });
+
   test("parses blocked setup status and the explicit setup run RPC", () => {
     expect(
       SessionInboundMessageSchema.parse({

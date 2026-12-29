@@ -513,6 +513,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "agent.timeline.set_subscription.request": (msg, ctx) =>
     checkAllIds(msg.agentIds, (id) => ctx.allowsAgentId(id), "Agent"),
   agent_permission_response: loc,
+  "agent.mark_unread.request": loc,
   "agent.unarchive.request": loc,
   archive_agent_request: loc,
   archive_workspace_request: loc,
@@ -944,6 +945,7 @@ const OUTBOUND_FILTERS: {
   "agent.timeline.rewind": filterByAgentId,
   "agent.timeline.search.response": "unrestricted",
   "agent.timeline.set_subscription.response": "unrestricted",
+  "agent.mark_unread.response": "unrestricted",
   "agent.unarchive.response": "unrestricted",
   agent_archived: filterByAgentId,
   agent_attention_required: filterByAgentId,

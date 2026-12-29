@@ -982,6 +982,14 @@ export interface PaseoAgentHandle {
   setOptions(patch: Record<string, unknown>): Promise<void>;
   /** Top-level keys replace; `null` removes the key. Needs a host with `entityMetadata`. */
   setMetadata(patch: Record<string, JsonValue>): Promise<void>;
+  /** Clears the agent's attention, as opening it in the app does. */
+  markRead(): Promise<void>;
+  /**
+   * Gives a settled agent that was read its attention back, as Mark as unread does for a
+   * workspace. Rejects while the agent runs, waits on a permission, or already needs attention.
+   * Needs a host with `agentMarkUnread`.
+   */
+  markUnread(): Promise<void>;
   /** Sends a prompt and resolves when that turn finishes or needs attention. */
   run(text: string, options?: PaseoAgentRunOptions): Promise<PaseoAgentRunResult>;
   /** Waits for the current turn, including one started with `prompt`. */
@@ -2035,6 +2043,8 @@ function createAgentHandleFactory(
         const metadata = await daemonClient.setAgentMetadata(id, patch);
         if (current) current = { ...current, metadata };
       },
+      markRead: () => daemonClient.clearAgentAttention(id),
+      markUnread: () => daemonClient.markAgentUnread(id),
       respondToPermission: async ({ requestId, response, wait, timeoutMs }) => {
         if (!wait) {
           await daemonClient.respondToPermission(id, requestId, response);
