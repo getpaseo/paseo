@@ -505,11 +505,14 @@ function resolveResumedCustomModel(
   resumeConfig: AgentSessionConfig,
   persistenceMetadata: PiPersistenceMetadata,
 ): boolean {
-  return (
-    metadata?.customModel === true &&
-    resumeConfig.model !== undefined &&
-    resumeConfig.model === persistenceMetadata.model
-  );
+  if (metadata?.customModel !== true || resumeConfig.model === undefined) {
+    return false;
+  }
+  // Authoritative resumes strip `model` from persistence metadata, so the marked
+  // custom id travels under its own key; old handles without it fall back to `model`.
+  const markedModelId =
+    typeof metadata.customModelId === "string" ? metadata.customModelId : persistenceMetadata.model;
+  return resumeConfig.model === markedModelId;
 }
 
 function resolvePiProjectTrustArgs(
@@ -1691,6 +1694,7 @@ export class PiRpcAgentSession implements AgentSession {
         cwd: this.config.cwd,
         ...(this.config.model ? { model: this.config.model } : {}),
         ...(this.customModel ? { customModel: true } : {}),
+        ...(this.customModel && this.config.model ? { customModelId: this.config.model } : {}),
         ...(this.config.thinkingOptionId ? { thinkingOptionId: this.config.thinkingOptionId } : {}),
         ...(this.currentModeId ? { modeId: this.currentModeId } : {}),
       },

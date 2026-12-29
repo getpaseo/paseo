@@ -2433,6 +2433,7 @@ describe("PiRpcAgentSession", () => {
     expect(persistence?.metadata).toMatchObject({
       model: "openrouter/anthropic/claude-sonnet-5-5",
       customModel: true,
+      customModelId: "openrouter/anthropic/claude-sonnet-5-5",
     });
 
     const resumedPi = new FakePi();
@@ -2458,6 +2459,7 @@ describe("PiRpcAgentSession", () => {
     expect(resumed.describePersistence()?.metadata).toMatchObject({
       model: "openrouter/anthropic/claude-sonnet-5-5",
       customModel: true,
+      customModelId: "openrouter/anthropic/claude-sonnet-5-5",
     });
   });
 
