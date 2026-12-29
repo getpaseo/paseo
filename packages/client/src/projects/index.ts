@@ -1,4 +1,5 @@
 import type {
+  ProjectIconGetResponse,
   ProjectListRequestMessage,
   ProjectListResponseMessage,
   ProjectRemoveBlockedWorkspace,
@@ -11,6 +12,7 @@ import { ProjectRemoveBlockedError, type DaemonClientCore } from "../daemon-clie
 import { requireHostFeature } from "../host-features/index.js";
 import { toRequestOptions, type PaseoRequestOptions } from "../request-options/index.js";
 
+export type PaseoProjectIconResult = ProjectIconGetResponse["payload"];
 export type PaseoProject = WorkspaceProjectDescriptorPayload;
 export type PaseoProjectListOptions = Omit<ProjectListRequestMessage, "type" | "requestId"> & {
   requestId?: string;
@@ -42,6 +44,8 @@ export type PaseoProjectRemoveResult =
 
 export interface PaseoProjectActions {
   list(options?: PaseoProjectListOptions): Promise<PaseoProjectListResult>;
+  /** Cache by projectIconRevision. The icon is null when none is available. */
+  icon(projectId: string, requestId?: string): Promise<PaseoProjectIconResult>;
   subscribe(handler: PaseoProjectUpdateHandler): () => void;
   /** Registers a directory on the host as a project. */
   add(cwd: string, options?: PaseoRequestOptions): Promise<PaseoProject>;
@@ -69,6 +73,7 @@ export function createProjectActions(input: {
   const { client, subscribeEvent } = input;
   return {
     list: (options) => client.listProjects(options),
+    icon: (projectId, requestId) => client.getProjectIcon(projectId, requestId),
     subscribe: (handler) =>
       subscribeEvent("project.update", (message) => {
         if (message.type === "project.update") handler(message.payload);
