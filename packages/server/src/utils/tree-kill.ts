@@ -1,4 +1,42 @@
-import treeKill from "tree-kill";
+import { execFile } from "node:child_process";
+
+export interface KillProcessTreeDeps {
+  platform?: NodeJS.Platform;
+  execFile?: (
+    file: string,
+    args: readonly string[],
+    options: { windowsHide: boolean },
+    callback: (error: Error | null) => void,
+  ) => void;
+}
+
+/**
+ * Ends `pid` and its descendants. On Windows, `taskkill.exe` runs with `windowsHide` so a
+ * console-less daemon or supervisor does not flash a console window (tree-kill's `exec` omits it).
+ */
+export async function killProcessTree(
+  pid: number,
+  signal: NodeJS.Signals = "SIGKILL",
+  deps: KillProcessTreeDeps = {},
+): Promise<void> {
+  if ((deps.platform ?? process.platform) === "win32") {
+    const run = deps.execFile ?? execFile;
+    await new Promise<void>((resolve, reject) => {
+      run("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, (error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+    return;
+  }
+  const { default: treeKill } = await import("tree-kill");
+  await new Promise<void>((resolve, reject) => {
+    treeKill(pid, signal, (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
+}
 
 export interface TreeKillTarget {
   pid?: number;
@@ -126,13 +164,8 @@ export function signalProcessTree(child: TreeKillTarget, signal: NodeJS.Signals)
     return Promise.resolve();
   }
 
-  return new Promise((resolve) => {
-    treeKill(pid, signal, (error) => {
-      if (error) {
-        signalDirectChild(child, signal);
-      }
-      resolve();
-    });
+  return killProcessTree(pid, signal).catch(() => {
+    signalDirectChild(child, signal);
   });
 }
 
