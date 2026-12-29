@@ -9,6 +9,7 @@ mod line_ending;
 mod shortcuts;
 mod theme;
 mod view;
+mod vim;
 
 #[cfg(test)]
 mod tests;

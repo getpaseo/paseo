@@ -1684,3 +1684,675 @@ fn interactive_app_shortcuts_stay_unclaimed_and_bubble_to_top_key_down(cx: &mut 
     });
     assert!(!vcx.read(|cx| controller.claims_keystroke(&outdent_stroke, cx)));
 }
+
+fn dispatch_keys(vcx: &mut VisualTestContext, specs: &[&'static str]) {
+    let strokes: Vec<Keystroke> = specs
+        .iter()
+        .map(|spec| {
+            Keystroke::parse(spec).unwrap_or_else(|err| panic!("invalid keystroke {spec:?}: {err}"))
+        })
+        .collect();
+    vcx.update(move |window, cx| {
+        for stroke in strokes {
+            window.dispatch_keystroke(stroke, cx);
+        }
+    });
+    vcx.run_until_parked();
+}
+
+fn vim_modes(events: &Rc<RefCell<Vec<Output>>>) -> Vec<String> {
+    events
+        .borrow()
+        .iter()
+        .filter_map(|e| match e {
+            Output::VimMode { mode } => Some(mode.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn save_count(events: &Rc<RefCell<Vec<Output>>>) -> usize {
+    events
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e, Output::Save))
+        .count()
+}
+
+#[gpui::test]
+fn vim_mode_transitions_and_payloads(cx: &mut TestAppContext) {
+    let (view, events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "hello world\nsecond line\nthird line".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(vim_modes(&events), vec!["NORMAL".to_string()]);
+    assert!(!vcx.read(|cx| view.read(cx).editor_state().read(cx).is_editable()));
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+    events.borrow_mut().clear();
+
+    // NORMAL -> INSERT -> NORMAL (Escape)
+    dispatch_keys(vcx, &["i"]);
+    assert_eq!(vim_modes(&events), vec!["INSERT"]);
+    assert!(vcx.read(|cx| view.read(cx).editor_state().read(cx).is_editable()));
+    dispatch_keys(vcx, &["escape"]);
+    assert_eq!(vim_modes(&events), vec!["INSERT", "NORMAL"]);
+    assert!(!vcx.read(|cx| view.read(cx).editor_state().read(cx).is_editable()));
+
+    // NORMAL -> INSERT -> NORMAL (Ctrl-[)
+    events.borrow_mut().clear();
+    dispatch_keys(vcx, &["a", "ctrl-["]);
+    assert_eq!(vim_modes(&events), vec!["INSERT", "NORMAL"]);
+
+    // VISUAL, VISUAL LINE, VISUAL BLOCK, REPLACE
+    events.borrow_mut().clear();
+    dispatch_keys(vcx, &["v", "l", "escape"]);
+    assert_eq!(vim_modes(&events), vec!["VISUAL", "NORMAL"]);
+
+    events.borrow_mut().clear();
+    dispatch_keys(vcx, &["shift-v", "j", "escape"]);
+    assert_eq!(vim_modes(&events), vec!["VISUAL LINE", "NORMAL"]);
+
+    events.borrow_mut().clear();
+    dispatch_keys(vcx, &["ctrl-v", "j", "l", "escape"]);
+    assert_eq!(vim_modes(&events), vec!["VISUAL BLOCK", "NORMAL"]);
+
+    events.borrow_mut().clear();
+    dispatch_keys(vcx, &["g", "g", "shift-r", "shift-x", "escape"]);
+    assert_eq!(vim_modes(&events), vec!["REPLACE", "NORMAL"]);
+    vcx.read(|cx| {
+        assert!(
+            view.read(cx)
+                .editor_state()
+                .read(cx)
+                .value()
+                .starts_with("X"),
+            "Replace mode must overwrite character in place"
+        );
+    });
+
+    // Toggling vimEnabled off clears mode and restores editable EditorState.
+    events.borrow_mut().clear();
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.update_props(
+                InitialProps {
+                    vim_enabled: false,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    assert_eq!(vim_modes(&events), vec![""]);
+    assert!(vcx.read(|cx| view.read(cx).editor_state().read(cx).is_editable()));
+
+    // Toggling vimEnabled back on emits NORMAL and re-engages read-only.
+    events.borrow_mut().clear();
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.update_props(
+                InitialProps {
+                    vim_enabled: true,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    assert_eq!(vim_modes(&events), vec!["NORMAL"]);
+    assert!(!vcx.read(|cx| view.read(cx).editor_state().read(cx).is_editable()));
+}
+
+#[gpui::test]
+fn vim_ex_write_emits_save_and_shows_command_line_feedback(cx: &mut TestAppContext) {
+    let (view, events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "hello\nworld".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    dispatch_keys(vcx, &[":", "w"]);
+    assert_eq!(
+        vcx.read(|cx| view.read(cx).vim_command_line_display()),
+        Some(":w".to_string())
+    );
+    // Rendering the command-line bar inside CodeEditorSurface must succeed cleanly.
+    draw(vcx);
+    dispatch_keys(vcx, &["enter"]);
+    assert_eq!(save_count(&events), 1);
+    assert_eq!(
+        vcx.read(|cx| view.read(cx).vim_command_line_display()),
+        None
+    );
+
+    // :write and :wq also emit Save.
+    dispatch_keys(vcx, &[":", "w", "r", "i", "t", "e", "enter"]);
+    assert_eq!(save_count(&events), 2);
+
+    dispatch_keys(vcx, &[":", "w", "q", "enter"]);
+    assert_eq!(save_count(&events), 3);
+
+    // Buffer must remain untouched by :w/:write/:wq.
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "hello\nworld"
+        );
+    });
+}
+
+#[gpui::test]
+fn vim_search_forward_backward_next_previous_and_nohlsearch(cx: &mut TestAppContext) {
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "foo bar\nbaz foo\nfoo".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    dispatch_keys(vcx, &["/", "f", "o", "o"]);
+    assert_eq!(
+        vcx.read(|cx| view.read(cx).vim_command_line_display()),
+        Some("/foo".to_string())
+    );
+    dispatch_keys(vcx, &["enter"]);
+    assert_eq!(
+        vcx.read(|cx| view.read(cx).editor_state().read(cx).cursor()),
+        12
+    );
+
+    // `n` jumps to next match, then wraps to 0; `N` jumps back.
+    dispatch_keys(vcx, &["n"]);
+    assert_eq!(
+        vcx.read(|cx| view.read(cx).editor_state().read(cx).cursor()),
+        16
+    );
+    dispatch_keys(vcx, &["n"]);
+    assert_eq!(
+        vcx.read(|cx| view.read(cx).editor_state().read(cx).cursor()),
+        0
+    );
+    dispatch_keys(vcx, &["shift-n"]);
+    assert_eq!(
+        vcx.read(|cx| view.read(cx).editor_state().read(cx).cursor()),
+        16
+    );
+
+    // `?bar<CR>` searches backward.
+    dispatch_keys(vcx, &["?", "b", "a", "r", "enter"]);
+    assert_eq!(
+        vcx.read(|cx| view.read(cx).editor_state().read(cx).cursor()),
+        4
+    );
+}
+
+#[gpui::test]
+fn vim_single_undo_step_for_multi_edit_commands(cx: &mut TestAppContext) {
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "alpha foo\nbeta foo\ngamma foo".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // Multi-line global substitute `:%s/foo/bar/g` commits as ONE undo step.
+    dispatch_keys(
+        vcx,
+        &[
+            ":", "%", "s", "/", "f", "o", "o", "/", "b", "a", "r", "/", "g", "enter",
+        ],
+    );
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "alpha bar\nbeta bar\ngamma bar"
+        );
+    });
+    dispatch_keys(vcx, &["u"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "alpha foo\nbeta foo\ngamma foo",
+            "multi-line :%s must undo in a single `u` step"
+        );
+    });
+
+    // `dd` deletes line 1; single `u` restores it; `ctrl-r` redoes it.
+    dispatch_keys(vcx, &["d", "d"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "beta foo\ngamma foo"
+        );
+    });
+    dispatch_keys(vcx, &["u"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "alpha foo\nbeta foo\ngamma foo"
+        );
+    });
+    dispatch_keys(vcx, &["ctrl-r"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "beta foo\ngamma foo"
+        );
+    });
+
+    // `ciw` deletes word, typing replaces it, `<Esc>` returns to Normal; ONE `u` undoes the entire change!
+    dispatch_keys(vcx, &["c", "i", "w", "x", "y", "escape"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "xy foo\ngamma foo"
+        );
+    });
+    dispatch_keys(vcx, &["u"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "beta foo\ngamma foo",
+            "ciw + typing + <Esc> must undo in one single `u` step"
+        );
+    });
+    dispatch_keys(vcx, &["ctrl-r"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "xy foo\ngamma foo"
+        );
+    });
+}
+
+#[gpui::test]
+fn vim_readonly_blocks_ime_in_normal_mode_and_allows_ime_in_insert_mode(cx: &mut TestAppContext) {
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "hello".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // Normal mode is read-only: IME preedit and composed dead-key commits must NOT mutate buffer.
+    vcx.update(|window, cx| {
+        let editor = view.read(cx).editor_state().clone();
+        editor.update(cx, |state, cx| {
+            assert!(!state.is_editable());
+            state.replace_and_mark_text_in_range(None, "にほん", Some(0..3), window, cx);
+            state.replace_text_in_range(None, "é", window, cx);
+            assert_eq!(state.marked_text_range(window, cx), None);
+            assert_eq!(state.value().as_ref(), "hello");
+        });
+    });
+
+    // Enter Insert mode (`a` at index 0 -> caret at 1): IME commits cleanly.
+    dispatch_keys(vcx, &["$", "a"]);
+    vcx.update(|window, cx| {
+        let editor = view.read(cx).editor_state().clone();
+        editor.update(cx, |state, cx| {
+            assert!(state.is_editable());
+            state.replace_and_mark_text_in_range(None, "にほん", Some(0..3), window, cx);
+            assert!(state.marked_text_range(window, cx).is_some());
+        });
+    });
+
+    // Pressing Escape while IME preedit is active must NOT exit Insert mode.
+    dispatch_keys(vcx, &["escape"]);
+    assert!(vcx.read(|cx| view.read(cx).editor_state().read(cx).is_editable()));
+
+    // Commit IME text, then Escape exits to Normal mode and re-enables read-only.
+    vcx.update(|window, cx| {
+        let editor = view.read(cx).editor_state().clone();
+        editor.update(cx, |state, cx| {
+            state.replace_text_in_range(None, "日本語", window, cx);
+            assert_eq!(state.marked_text_range(window, cx), None);
+            assert_eq!(state.value().as_ref(), "hello日本語");
+        });
+    });
+    dispatch_keys(vcx, &["escape"]);
+    assert!(!vcx.read(|cx| view.read(cx).editor_state().read(cx).is_editable()));
+    // Undo history from Insert mode survives returning to read-only Normal mode.
+    dispatch_keys(vcx, &["u"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "hello"
+        );
+    });
+}
+
+#[gpui::test]
+fn vim_preserves_crlf_under_open_delete_and_put(cx: &mut TestAppContext) {
+    let (view, events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "first\r\nsecond\r\nthird".to_string(),
+            initial_content_revision: 1,
+            line_separator: "\r\n".to_string(),
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+    events.borrow_mut().clear();
+
+    let assert_pure_crlf = |text: &str, expected: &str| {
+        assert_eq!(text, expected);
+        assert!(
+            !text.replace("\r\n", "").contains('\n'),
+            "bare LF found in {text:?}"
+        );
+        assert!(
+            !text.replace("\r\n", "").contains('\r'),
+            "bare CR found in {text:?}"
+        );
+    };
+
+    // `o` opens below with CRLF.
+    dispatch_keys(vcx, &["o", "a", "escape"]);
+    vcx.read(|cx| {
+        assert_pure_crlf(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "first\r\na\r\nsecond\r\nthird",
+        );
+    });
+
+    // `O` opens above with CRLF.
+    dispatch_keys(vcx, &["g", "g", "shift-o", "z", "escape"]);
+    vcx.read(|cx| {
+        assert_pure_crlf(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "z\r\nfirst\r\na\r\nsecond\r\nthird",
+        );
+    });
+
+    // `dd` on line 0 and `p` below line 1 keeps pure CRLF.
+    dispatch_keys(vcx, &["d", "d", "p"]);
+    vcx.read(|cx| {
+        assert_pure_crlf(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "first\r\nz\r\na\r\nsecond\r\nthird",
+        );
+    });
+
+    // `Gdd` on the last line leaves no trailing CR.
+    dispatch_keys(vcx, &["shift-g", "d", "d"]);
+    vcx.read(|cx| {
+        assert_pure_crlf(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "first\r\nz\r\na\r\nsecond",
+        );
+    });
+
+    // Every emitted Change event must carry pure CRLF.
+    for ev in events.borrow().iter() {
+        if let Output::Change { text, .. } = ev {
+            assert!(
+                !text.replace("\r\n", "").contains('\n')
+                    && !text.replace("\r\n", "").contains('\r'),
+                "emitted Change had mixed newlines: {text:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn vim_presented_false_disables_interceptor_and_clears_pending_state(cx: &mut TestAppContext) {
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            presented: true,
+            initial_content: "alpha\nbeta".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // Start an incomplete command line `:w` then hide the panel.
+    dispatch_keys(vcx, &[":", "w"]);
+    assert_eq!(
+        vcx.read(|cx| view.read(cx).vim_command_line_display()),
+        Some(":w".to_string())
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.set_presented(false, window, cx));
+    });
+    draw(vcx);
+
+    vcx.read(|cx| {
+        assert!(view.read(cx).editor_state().read(cx).is_editable());
+        assert_eq!(view.read(cx).vim_command_line_display(), None);
+    });
+
+    // Keystrokes while hidden must not edit the buffer or trigger Vim.
+    dispatch_keys(vcx, &["d", "d"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "alpha\nbeta"
+        );
+    });
+
+    // Re-presenting restores read-only Normal mode with clean pending state.
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.set_presented(true, window, cx);
+            surface.focus(window, cx);
+        });
+    });
+    draw(vcx);
+    assert!(!vcx.read(|cx| view.read(cx).editor_state().read(cx).is_editable()));
+    // Single `d` does NOT delete immediately because earlier pending state was cleared.
+    dispatch_keys(vcx, &["d"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "alpha\nbeta"
+        );
+    });
+}
+
+#[gpui::test]
+fn vim_app_shortcuts_always_forward_in_normal_and_insert_modes(cx: &mut TestAppContext) {
+    let is_mac = cfg!(target_os = "macos");
+    let cases: &[(&str, &str)] = if is_mac {
+        &[("cmd-s", "s"), ("cmd-f", "f"), ("cmd-k", "k")]
+    } else {
+        &[("ctrl-s", "s"), ("ctrl-f", "f"), ("ctrl-k", "k")]
+    };
+
+    let (_harness, surface, _controller, top_key_downs, vcx) = mount_interactive(
+        cx,
+        InitialProps {
+            presented: true,
+            initial_content: "hello world".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            app_shortcuts: vec![
+                AppShortcut {
+                    code: "KeyS".to_string(),
+                    ctrl: !is_mac,
+                    meta: is_mac,
+                    ..Default::default()
+                },
+                AppShortcut {
+                    code: "KeyF".to_string(),
+                    ctrl: !is_mac,
+                    meta: is_mac,
+                    ..Default::default()
+                },
+                AppShortcut {
+                    code: "KeyK".to_string(),
+                    ctrl: !is_mac,
+                    meta: is_mac,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        surface.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // Normal mode: every appShortcut forwards to Paseo.
+    for &(spec, expected) in cases {
+        top_key_downs.borrow_mut().clear();
+        dispatch_keys(vcx, &[spec]);
+        assert_eq!(
+            *top_key_downs.borrow(),
+            vec![expected.to_string()],
+            "Normal mode must forward appShortcut {spec}"
+        );
+    }
+
+    // Insert mode: every appShortcut still forwards to Paseo.
+    dispatch_keys(vcx, &["i"]);
+    for &(spec, expected) in cases {
+        top_key_downs.borrow_mut().clear();
+        dispatch_keys(vcx, &[spec]);
+        assert_eq!(
+            *top_key_downs.borrow(),
+            vec![expected.to_string()],
+            "Insert mode must forward appShortcut {spec}"
+        );
+    }
+    vcx.read(|cx| {
+        assert_eq!(
+            surface.read(cx).editor_state().read(cx).value().as_ref(),
+            "hello world",
+            "appShortcuts must not insert characters"
+        );
+    });
+}
+
+#[gpui::test]
+fn vim_set_content_reload_resets_visual_and_pending_state_and_clamps_cursor(cx: &mut TestAppContext) {
+    let (view, events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "abcdefghijklmnopqrstuvwxyz\nsecond line".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // Move to col 20 and enter Visual mode.
+    dispatch_keys(vcx, &["2", "0", "l", "v", "l"]);
+    events.borrow_mut().clear();
+
+    // External reload shrinks the document to 5 bytes.
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.set_content("short".to_string(), 2, window, cx);
+        });
+    });
+
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .all(|e| !matches!(e, Output::Change { .. })),
+        "setContent must never emit Change"
+    );
+    assert_eq!(vim_modes(&events), vec!["NORMAL"]);
+    vcx.read(|cx| {
+        let editor = view.read(cx).editor_state().read(cx);
+        assert_eq!(editor.value().as_ref(), "short");
+        assert!(!editor.is_editable());
+        // Clamped to a valid Normal-mode character offset (<= 4 for "short").
+        assert_eq!(editor.cursor(), 4);
+    });
+}
+
+#[gpui::test]
+fn vim_disabled_bypasses_vim_completely(cx: &mut TestAppContext) {
+    let (view, events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: String::new(),
+            initial_content_revision: 1,
+            vim_enabled: false,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    dispatch_keys(vcx, &["i", "j", "k", "d", "d", ":"]);
+    vcx.read(|cx| {
+        let editor = view.read(cx).editor_state().read(cx);
+        assert!(editor.is_editable());
+        assert_eq!(editor.value().as_ref(), "ijkdd:");
+    });
+    assert!(vim_modes(&events).is_empty());
+    assert_eq!(save_count(&events), 0);
+}

@@ -65,8 +65,18 @@ if (existsSync(appLock)) {
   copyFileSync(appLock, path.join(crate, "Cargo.lock"));
 }
 
+const extraArgs = process.argv.slice(2);
+if (extraArgs.length === 0) {
+  const vimManifest = path.join(bridge, "crates/paseo-vim/Cargo.toml");
+  const vimResult = spawnSync("cargo", ["test", "--manifest-path", vimManifest], {
+    cwd: app,
+    stdio: "inherit",
+  });
+  if (vimResult.status !== 0) process.exit(vimResult.status ?? 1);
+}
+
 const manifest = path.join(crate, "Cargo.toml");
-const args = ["test", "--manifest-path", manifest, "--config", config, ...process.argv.slice(2)];
+const args = ["test", "--manifest-path", manifest, "--config", config, ...extraArgs];
 const result = spawnSync("cargo", args, {
   cwd: app,
   stdio: "inherit",

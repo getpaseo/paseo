@@ -5863,6 +5863,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "paseo-vim"
+version = "0.1.3"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6995,6 +7002,7 @@ dependencies = [
  "gpui",
  "gpui-base",
  "gpui-component",
+ "paseo-vim",
  "react-native-gpui",
  "rn-gpui-module",
  "rn-gpui-module-build",
