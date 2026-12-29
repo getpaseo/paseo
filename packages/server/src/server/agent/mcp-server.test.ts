@@ -1093,6 +1093,55 @@ describe("bundled Paseo skill", () => {
     }
   });
 
+  it("documents only advertised browser and terminal tools and inputs", async () => {
+    const server = await createAgentMcpServer({
+      agentManager: new BoundaryAgentManagerFake() as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      browserToolsEnabled: true,
+      browserToolsBroker: new FakeBrowserToolsBroker({
+        requestId: "req-skill",
+        ok: true,
+        result: { command: "list_tabs", tabs: [] },
+      }) as BrowserToolsBroker,
+      callerAgentId: "agent-1",
+      logger: createTestLogger(),
+    });
+    const client = await connectInMemoryMcpClient(server);
+
+    try {
+      const skill = await readFile(
+        new URL("../../../../../skills/paseo/SKILL.md", import.meta.url),
+        "utf8",
+      );
+      const start = skill.indexOf("## Browser tabs");
+      const guidance = skill.slice(start, skill.indexOf("## Agents", start));
+      const { tools } = await client.listTools();
+      const advertised = new Map(tools.map((tool) => [tool.name, tool.inputSchema.properties]));
+
+      const documentedTools = [
+        ...guidance.matchAll(/`(browser_(?!stale_ref)\w+|\w+_terminals?(?:_keys)?)`/g),
+      ].map((match) => match[1]!);
+      expect(documentedTools).toContain("browser_snapshot");
+      expect(documentedTools).toContain("send_terminal_keys");
+      expect(documentedTools.filter((name) => !advertised.has(name))).toEqual([]);
+
+      const documentedInputs = guidance.matchAll(/`(\w+)`(?:\*\*:?)? \(?`\{ ([^}]+) \}`/g);
+      let checkedInputs = 0;
+      for (const [, tool, inputs] of documentedInputs) {
+        for (const input of inputs!.replaceAll("?", "").split(", ")) {
+          expect(advertised.get(tool!), tool).toHaveProperty(input);
+          checkedInputs += 1;
+        }
+      }
+      expect(checkedInputs).toBeGreaterThan(5);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("materializes the same profile fields that list_profiles advertises", async () => {
     const server = await createAgentMcpServer({
       agentManager: new BoundaryAgentManagerFake() as AgentManager,
