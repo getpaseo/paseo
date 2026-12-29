@@ -1,9 +1,5 @@
 import { z } from "zod";
-import {
-  parseDurationMs,
-  parseNonNegativeDurationMs,
-  type DurationInput,
-} from "./internal/duration.js";
+import { parseDurationMs, type DurationInput } from "./internal/duration.js";
 import {
   buildTemplateExpr,
   isJsonObject,
@@ -19,12 +15,7 @@ import {
 import { isZodSchema, normalizeJsonSchema, zodToJsonSchema } from "./internal/json-schema.js";
 import { untimedStepRefusal } from "./internal/routes.js";
 import { PACE_FORMAT_REFUSAL, parsePace, UNLIMITED_STEP_REFUSAL } from "./internal/step-limits.js";
-import {
-  DEFAULT_RETRY_BACKOFF_MS,
-  DEFAULT_RETRY_STRATEGY,
-  isRetryBackoffStrategy,
-  UNRETRYABLE_STEP_REFUSAL,
-} from "./internal/step-retry.js";
+import { normalizeStepRetry, UNRETRYABLE_STEP_REFUSAL } from "./internal/step-retry.js";
 import {
   validateWorkflowIR,
   type AgentSpecIR,
@@ -1273,44 +1264,20 @@ function compileStepRetry(
   if (config.retry === undefined) {
     return { onError };
   }
-  const { max, backoff, strategy = DEFAULT_RETRY_STRATEGY, maxBackoff } = config.retry;
-  if (!Number.isInteger(max) || max < 1) {
+  const parsed = normalizeStepRetry({
+    stepId: id,
+    max: config.retry.max,
+    backoff: config.retry.backoff,
+    strategy: config.retry.strategy,
+    maxBackoff: config.retry.maxBackoff,
+    maxBackoffField: "maxBackoff",
+  });
+  if (!parsed.ok) {
     throw new WorkflowValidationError([
-      {
-        path: `states.${id}.retry.max`,
-        message: `step "${id}": retry.max must be a positive integer`,
-      },
+      { path: `states.${id}.retry.${parsed.field}`, message: parsed.message },
     ]);
   }
-  if (!isRetryBackoffStrategy(strategy)) {
-    throw new WorkflowValidationError([
-      {
-        path: `states.${id}.retry.strategy`,
-        message: `step "${id}": retry.strategy must be "fixed" or "exponential"`,
-      },
-    ]);
-  }
-  const backoffMs =
-    backoff === undefined
-      ? DEFAULT_RETRY_BACKOFF_MS
-      : parseNonNegativeDurationMs(backoff, `${id}.retry.backoff`);
-  const maxBackoffMs =
-    maxBackoff === undefined
-      ? undefined
-      : parseNonNegativeDurationMs(maxBackoff, `${id}.retry.maxBackoff`);
-  if (maxBackoffMs !== undefined && maxBackoffMs < backoffMs) {
-    throw new WorkflowValidationError([
-      {
-        path: `states.${id}.retry.maxBackoff`,
-        message: `step "${id}": retry.max_backoff must be >= retry.backoff`,
-      },
-    ]);
-  }
-  const retry: StepRetryIR =
-    maxBackoffMs === undefined
-      ? { max, backoffMs, strategy }
-      : { max, backoffMs, strategy, maxBackoffMs };
-  return { retry, onError };
+  return { retry: parsed.retry, onError };
 }
 
 /** Absent routes stay `undefined`; `canonicalizeStep` drops them. */

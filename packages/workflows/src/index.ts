@@ -257,8 +257,13 @@ export type StepWaitSpec =
     }
   | {
       /**
-       * A step that has not started: its agent could not, or a `concurrency` or `pace` limit holds
-       * it. Leases still on its attempt failed to revoke.
+       * A step that has not started: its agent could not, a `concurrency` or `pace` limit holds
+       * it (`StepLimitWaitReason`), or a retry is sleeping through backoff (`StepRetryWaitReason`).
+       * Leases still on its attempt failed to revoke.
+       *
+       * When `reason` is `"step_retry_backoff"`, `advance()` and `resume()` keep the run waiting
+       * until `wakeAt`. For other reasons, `wakeAt` is a backstop for `tick()` and `advance()` /
+       * `resume()` retry immediately.
        */
       readonly kind: "pending";
       readonly reason: string;
@@ -384,6 +389,9 @@ export interface BeginStepAttemptInput {
 
 /** The `pending` reasons of an attempt that a step limit holds back. */
 export type StepLimitWaitReason = "step_concurrency_limit" | "step_pace_limit";
+
+/** The engine-reserved `pending` reason of a retry sleeping through backoff until `wakeAt`. */
+export type StepRetryWaitReason = "step_retry_backoff";
 
 export interface ResumeStepAttemptOptions {
   /** Checked again before the attempt is admitted. */

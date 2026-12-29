@@ -400,6 +400,45 @@ states:
         },
       }),
     ).toThrow();
+
+    // Direct IR validation must reject maxBackoffMs < backoffMs even when bypassing YAML/DSL.
+    expect(
+      issuesOf(() =>
+        validateWorkflowIR({
+          version: 1,
+          id: "bad-ir-max-backoff",
+          enabled: true,
+          on: { "manual.run": {} },
+          initial: "s",
+          states: {
+            s: {
+              id: "s",
+              kind: "agent",
+              prompt: { kind: "literal", value: "hi" },
+              retry: { max: 2, backoffMs: 30_000, strategy: "exponential", maxBackoffMs: 10_000 },
+              on: { ok: { terminal: "done" } },
+            },
+          },
+        }),
+      ),
+    ).toEqual([
+      'states.s.retry.maxBackoffMs: step "s": retry.max_backoff must be >= retry.backoff',
+    ]);
+
+    // Explicit null strategy is rejected by both YAML and DSL via shared normalization.
+    expect(() =>
+      compileWorkflowYaml(`
+id: null-strategy
+on: { manual.run: {} }
+initial: s
+states:
+  s:
+    kind: agent
+    prompt: hi
+    retry: { max: 1, strategy: null }
+    on: { ok: done }
+`),
+    ).toThrow(WorkflowYamlError);
   });
 
   it("validates on_error targets and cycles through on_error", () => {
@@ -926,6 +965,43 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
       "completed",
     ]);
   });
+
+  it("gives a guarded on_error self-loop a fresh retry budget on each visit", async () => {
+    let calls = 0;
+    const workflow = defineWorkflow({
+      id: "self-loop-on-error",
+      on: { "manual.run": {} },
+      initial: "work",
+      steps: {
+        work: step.agent({
+          prompt: "work",
+          maxLoops: 2,
+          retry: { max: 1, backoff: "0s" },
+          on: { ok: terminal.done() },
+          onError: "work",
+          onMaxLoopsExceeded: terminal.failed("exhausted_loops"),
+        }),
+      },
+    });
+    const host = createHost([workflow]);
+    host.runner.setHandler(() => {
+      calls += 1;
+      return { status: "failed", error: `boom ${calls}` };
+    });
+
+    const run = await host.start(workflow);
+    expect(run.status).toBe("failed");
+    expect(run.terminalReason).toBe("exhausted_loops");
+    expect(run.loopCounts["work"]).toBe(2);
+    // 2 visits * (1 initial + 1 retry) = 4 attempts total.
+    expect(calls).toBe(4);
+    expect(run.attempts.map((a) => [a.attempt, a.status])).toEqual([
+      [1, "failed"],
+      [1, "failed"],
+      [2, "failed"],
+      [2, "failed"],
+    ]);
+  });
 });
 
 describe("pause, resume, and cancel during backoff", () => {
@@ -1040,6 +1116,44 @@ describe("pause, resume, and cancel during backoff", () => {
 
     const result = await host.engine.advance(accepted.run.id);
     expect(result?.status).toBe("cancelled");
+    expect(host.wakeups).toEqual([]);
+  });
+
+  it("refuses parking a retry atomically if cancelled at the park write", async () => {
+    const workflow = defineWorkflow({
+      id: "race-cancel-at-park",
+      on: { "manual.run": {} },
+      initial: "work",
+      steps: {
+        work: step.agent({
+          prompt: "work",
+          retry: { max: 2, backoff: "30s" },
+          on: { ok: terminal.done() },
+        }),
+      },
+    });
+    const baseStore = createMemoryWorkflowStore();
+    let engineRef: ReturnType<typeof createWorkflowEngine> | undefined;
+    let cancelledOnce = false;
+    const host = createHost([workflow], {
+      storeOverride: {
+        ...baseStore,
+        async beginStepAttempt(input) {
+          if (input.park !== undefined && !cancelledOnce && engineRef !== undefined) {
+            cancelledOnce = true;
+            await engineRef.cancel(input.runId, "cancel_at_park");
+          }
+          return baseStore.beginStepAttempt(input);
+        },
+      },
+    });
+    engineRef = host.engine;
+    host.runner.setHandler(() => ({ status: "failed", error: "transient" }));
+
+    const run = await host.start(workflow);
+    expect(run.status).toBe("cancelled");
+    expect(run.attempts.some((a) => a.status === "waiting")).toBe(false);
+    expect(run.attempts.map((a) => a.status)).toEqual(["failed", "cancelled"]);
     expect(host.wakeups).toEqual([]);
   });
 });
@@ -1254,26 +1368,171 @@ describe("non-retryable errors and on_error routing", () => {
       { integrations: [integration] },
     );
 
-    expect((await host.start(unregistered)).attempts).toHaveLength(1);
-    expect((await host.start(badInput)).attempts).toHaveLength(1);
-    expect((await host.start(badOutcome)).attempts).toHaveLength(1);
-    expect((await host.start(badOutput)).attempts).toHaveLength(1);
+    const expectNonRetryableFailure = (run: WorkflowRunSnapshot, expectedReason: string): void => {
+      expect(run.status).toBe("failed");
+      expect(run.terminalReason).toContain(expectedReason);
+      expect(run.attempts).toHaveLength(1);
+    };
+
+    expectNonRetryableFailure(await host.start(unregistered), "not registered");
+    expectNonRetryableFailure(await host.start(badInput), "input validation failed");
+    expectNonRetryableFailure(await host.start(badOutcome), "outcome validation failed");
+    expectNonRetryableFailure(await host.start(badOutput), "output validation failed");
     expect(calls).toBe(2);
 
-    expect((await host.start(badAgentAuth)).attempts).toHaveLength(1);
+    expectNonRetryableFailure(await host.start(badAgentAuth), "auth grant validation failed");
 
     host.runner.setHandler(() => ({
       status: "completed",
       outcome: "ok",
       output: { score: "not-a-number" },
     }));
-    expect((await host.start(badAgentOutput)).attempts).toHaveLength(1);
+    expectNonRetryableFailure(await host.start(badAgentOutput), "output validation failed");
 
     host.runner.setHandler(() => ({
       status: "completed",
       outcome: "unknown_outcome",
     }));
-    expect((await host.start(badAgentOutcome)).attempts).toHaveLength(1);
+    expectNonRetryableFailure(await host.start(badAgentOutcome), "outcome validation failed");
+  });
+
+  it("keeps wakeup failure outside retry handling so only one retry is parked", async () => {
+    const workflow = defineWorkflow({
+      id: "wakeup-failure",
+      on: { "manual.run": {} },
+      initial: "work",
+      steps: {
+        work: step.agent({
+          prompt: "work",
+          retry: { max: 2, backoff: "30s" },
+          on: { ok: terminal.done() },
+        }),
+      },
+    });
+    const host = createHost([workflow], {
+      async scheduleRunWakeup() {
+        throw new Error("queue unavailable");
+      },
+    });
+    host.runner.setHandler(() => ({ status: "failed", error: "agent_boom" }));
+
+    const accepted = await host.store.acceptRun({
+      workflowId: workflow.id,
+      initialState: "work",
+      subjectData: {},
+      inputs: {},
+      now: host.clock.now(),
+    });
+    if (accepted.action !== "started") {
+      throw new Error("expected started");
+    }
+
+    await expect(host.engine.advance(accepted.run.id)).rejects.toThrow("queue unavailable");
+
+    const loaded = await host.load(accepted.run);
+    expect(loaded.status).toBe("waiting");
+    expect(loaded.attempts).toHaveLength(2);
+    expect(loaded.attempts[0]!.status).toBe("failed");
+    expect(loaded.attempts[0]!.error).toBe("agent_boom");
+    expect(loaded.attempts[1]!.status).toBe("waiting");
+  });
+
+  it("propagates a store error after successful integration execute instead of retrying", async () => {
+    let execCalls = 0;
+    let failCompleteOnce = true;
+    const integration: WorkflowIntegration = {
+      id: "acme",
+      steps: {
+        sideEffect: {
+          inputSchema: z.object({}),
+          outcomes: ["ok"],
+          async execute() {
+            execCalls += 1;
+            return { status: "completed", outcome: "ok" };
+          },
+        },
+      },
+    };
+    const workflow = defineWorkflow({
+      id: "no-repeat-after-success",
+      on: { "manual.run": {} },
+      initial: "call",
+      steps: {
+        call: step.integration("acme.sideEffect", {
+          retry: { max: 2, backoff: "0s" },
+          input: {},
+          on: { ok: terminal.done() },
+        }),
+      },
+    });
+    const baseStore = createMemoryWorkflowStore();
+    const host = createHost([workflow], {
+      integrations: [integration],
+      storeOverride: {
+        ...baseStore,
+        async completeStepAttempt(input) {
+          if (failCompleteOnce) {
+            failCompleteOnce = false;
+            throw new Error("db timeout");
+          }
+          return baseStore.completeStepAttempt(input);
+        },
+      },
+    });
+
+    await expect(host.start(workflow)).rejects.toThrow("db timeout");
+    expect(execCalls).toBe(1);
+  });
+
+  it("revokes each lease once on invalid asynchronous agent output", async () => {
+    const workflow = defineWorkflow({
+      id: "async-bad-output",
+      on: { "manual.run": {} },
+      initial: "work",
+      steps: {
+        work: step.agent({
+          prompt: "work",
+          auth: { vault: {} },
+          output: z.object({ count: z.number() }),
+          on: { ok: terminal.done() },
+        }),
+      },
+    });
+    const host = createHost([workflow]);
+    const run = await host.start(workflow);
+    const failed = await host.engine.completeAgentStep({
+      runId: run.id,
+      executionId: host.lastAttempt(run).executionId,
+      outcome: "ok",
+      output: { count: "wrong" },
+    });
+
+    expect(failed.status).toBe("failed");
+    expect(failed.terminalReason).toContain("output validation failed");
+    expect(host.leases.issued).toHaveLength(1);
+    expect(host.leases.calls.filter((call) => call.op === "revoke")).toHaveLength(1);
+  });
+
+  it("refuses runner pending reason reserved for engine retry backoff", async () => {
+    const workflow = defineWorkflow({
+      id: "reserved-reason",
+      on: { "manual.run": {} },
+      initial: "work",
+      steps: {
+        work: step.agent({
+          prompt: "work",
+          on: { ok: terminal.done() },
+        }),
+      },
+    });
+    const host = createHost([workflow]);
+    host.runner.setHandler(() => ({
+      status: "pending",
+      reason: "step_retry_backoff",
+      retryAfterMs: 30_000,
+    }));
+
+    await expect(host.start(workflow)).rejects.toThrow(/reserved by the engine/);
   });
 
   it("routes exhausted retries to on_error without matching wildcard *", async () => {
