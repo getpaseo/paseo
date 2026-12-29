@@ -12,7 +12,8 @@ Cross-cutting invariants for agent state, recovery, residency, parentage, settle
 
 ## Relationships
 
-- **Tab vs archive split:** Closing a root-agent tab archives globally. Closing a subagent tab is layout-only (clears that client's `paseo.open-agent-tab.<client-id>` label). Parent archive detaches instead of cascading any child in another workspace or with any `true` open-tab label.
+- **Tab vs archive split:** Closing a root-agent tab archives globally. Closing a subagent tab is layout-only (clears that client's `paseo.open-agent-tab.<client-id>` label). By default, parent archive detaches instead of cascading any child in another workspace or with any `true` open-tab label.
+- **Explicit archive scope:** `archiveWithScope("self")` preserves children and their parent links. `archiveWithScope("tree")` archives descendants across workspace and open-tab boundaries.
 - **Detach semantics:** Detach clears `paseo.parent-agent-id`, `paseo.parent-server-id`, and every open-tab label, and deletes parent-bound subscriptions (`boundToParent: true`) while preserving explicit peer subscriptions. Closing a still-open detached tab therefore archives it immediately.
 - **Workspace ancestry:** `parentWorkspaceId` is informational only; archiving a parent workspace preserves its children's records and parentage.
 - **Setup ownership:** Setup belongs to the workspace, never the chat timeline. Output is read from per-command snapshots, never concatenated into timeline rows.

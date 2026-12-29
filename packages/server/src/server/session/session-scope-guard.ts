@@ -514,6 +514,7 @@ export const INBOUND_SCOPE_CHECKERS: {
     checkAllIds(msg.agentIds, (id) => ctx.allowsAgentId(id), "Agent"),
   agent_permission_response: loc,
   "agent.unarchive.request": loc,
+  "agent.archive.scoped.request": loc,
   archive_agent_request: loc,
   archive_workspace_request: loc,
   audio_played: "unrestricted",

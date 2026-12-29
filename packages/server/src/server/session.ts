@@ -4269,6 +4269,8 @@ export class Session {
     switch (msg.type) {
       case "delete_agent_request":
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
+      case "agent.archive.scoped.request":
+        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId, msg.scope);
       case "archive_agent_request":
         return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
       case "agent.unarchive.request":
@@ -4873,10 +4875,14 @@ export class Session {
     });
   }
 
-  private async handleArchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
+  private async handleArchiveAgentRequest(
+    agentId: string,
+    requestId: string,
+    scope?: "self" | "tree",
+  ): Promise<void> {
     this.sessionLogger.info({ agentId }, `Archiving agent ${agentId}`);
 
-    const { archivedAt } = await this.archiveAgentForClose(agentId);
+    const { archivedAt } = await this.archiveAgentForClose(agentId, { scope });
 
     this.emit({
       type: "agent_archived",
@@ -4890,7 +4896,7 @@ export class Session {
 
   private async archiveAgentForClose(
     agentId: string,
-    options?: { emitWorkspaceUpdate?: boolean },
+    options?: { scope?: "self" | "tree"; emitWorkspaceUpdate?: boolean },
   ): Promise<{ agentId: string; archivedAt: string; workspaceId: string | null }> {
     const { archivedAt, record: archivedRecord } = await archiveAgentCommand(
       {
@@ -4899,7 +4905,7 @@ export class Session {
         logger: this.sessionLogger,
       },
       agentId,
-      { caller: this.currentCaller() },
+      { caller: this.currentCaller(), scope: options?.scope },
     );
 
     let workspaceId = archivedRecord?.workspaceId ?? null;

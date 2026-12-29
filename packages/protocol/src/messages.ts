@@ -1319,6 +1319,13 @@ export const AgentUnarchiveRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+export const ArchiveAgentScopedRequestMessageSchema = z.object({
+  type: z.literal("agent.archive.scoped.request"),
+  agentId: z.string(),
+  scope: z.enum(["self", "tree"]),
+  requestId: z.string(),
+});
+
 export const CloseItemsRequestMessageSchema = z.object({
   type: z.literal("close_items_request"),
   agentIds: z.array(z.string()).default([]),
@@ -4383,6 +4390,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DeleteAgentRequestMessageSchema,
   ArchiveAgentRequestMessageSchema,
   AgentUnarchiveRequestMessageSchema,
+  ArchiveAgentScopedRequestMessageSchema,
   CloseItemsRequestMessageSchema,
   UpdateAgentRequestMessageSchema,
   ProjectRenameRequestSchema,
@@ -5100,6 +5108,7 @@ export const ServerInfoStatusPayloadSchema = z
         projectCustomIcon: z.boolean().optional(),
         // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
         unarchiveAgent: z.boolean().optional(),
+        archiveAgentScoped: z.boolean().optional(),
         // COMPAT(syncErrorCodes): added in v0.23.0, remove gate after 2027-06-26.
         syncErrorCodes: z.boolean().optional(),
         // COMPAT(liveHeartbeats): added in v0.23.0, remove gate after 2027-06-26.
