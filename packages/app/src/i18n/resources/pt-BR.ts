@@ -3329,6 +3329,7 @@ export const ptBR: TranslationResources = {
       sendFailedTitle: "Não foi possível enviar a notificação de teste",
     },
     hostSections: {
+      storage: "Armazenamento",
       projects: "Projetos",
       connections: "Conexões",
       agents: "Agentes",

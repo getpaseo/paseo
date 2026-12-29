@@ -1,3 +1,6 @@
+import HardDrive from "lucide-react-native/icons/hard-drive";
+import { PluginSettingsContent } from "@/plugins/settings";
+import { useInstalledPlugin } from "@/plugins/registry";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
@@ -253,6 +256,7 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "tools", labelKey: "settings.hostSections.tools", icon: Sparkles },
   { id: "projects", labelKey: "settings.projects", icon: FolderOpen },
   { id: "workspaces", labelKey: "settings.hostSections.workspaces", icon: FolderGit2 },
+  { id: "storage", labelKey: "settings.hostSections.storage", icon: HardDrive },
   { id: "voice", labelKey: "settings.hostSections.voice", icon: Mic },
   {
     id: "usage",
@@ -275,6 +279,18 @@ function hostSectionOf(view: SettingsView): HostSectionSlug | null {
   return null;
 }
 
+function WorkspaceStorageSettings({ serverId }: { serverId: string }) {
+  const [screenId, setScreenId] = useState("storage");
+  return (
+    <PluginSettingsContent
+      serverId={serverId}
+      pluginId="workspace-storage"
+      screenId={screenId}
+      onSelectScreen={setScreenId}
+    />
+  );
+}
+
 function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>): ReactNode {
   switch (view.section) {
     case "providers":
@@ -284,6 +300,8 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
       return null;
     case "tools":
       return <HostToolsPage serverId={view.serverId} />;
+    case "storage":
+      return <WorkspaceStorageSettings key={view.serverId} serverId={view.serverId} />;
     case "workspaces":
       return <HostWorkspacesPage serverId={view.serverId} />;
     case "voice":
@@ -1219,8 +1237,9 @@ function SettingsSidebar({
   const isDesktopApp = isElectronRuntime();
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
   const supportsMcpServer = useHostFeature(activeHostServerId, "mcpServer");
+  const storage = useInstalledPlugin(activeHostServerId ?? "", "workspace-storage");
   const hostItems = HOST_SECTION_ITEMS.filter(
-    (item) => item.id !== "mcp-server" || supportsMcpServer,
+    (item) => (item.id !== "mcp-server" || supportsMcpServer) && (item.id !== "storage" || storage),
   );
   const items = SIDEBAR_SECTION_ITEMS.filter((item) =>
     isSectionAvailable(item, isDesktopApp, hardwareKeyboardPresent),
