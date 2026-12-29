@@ -1089,6 +1089,13 @@ function isDictationProcessing(status: DictationStatus): boolean {
   return status.kind === "uploading";
 }
 
+// Kept as a leaf component so MessageInput does not subscribe to ActionScope's
+// enclosing-scope context and re-render on composer scope mount/activation.
+function ActiveDictationScope(): null {
+  useActionScope("paseo.dictation", { active: true });
+  return null;
+}
+
 function computeIsDictationStartEnabled(
   isReadyForDictation: boolean | undefined,
   disabled: boolean,
@@ -1626,9 +1633,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       muteAudioWhileDictating,
     });
     const isDictating = isDictationCapturing(dictationStatus);
-    useActionScope("paseo.dictation", {
-      active: isDictating || isDictationProcessing(dictationStatus),
-    });
+    const isDictationConfirmActive = isDictating || isDictationProcessing(dictationStatus);
 
     const isRealtimeVoiceForCurrentAgent = computeIsRealtimeVoiceForAgent(
       voice,
@@ -2349,6 +2354,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         onLayout={handleComposerLayout}
       >
         <DictationRecipient target={dictationTarget} onTranscript={handleDictationTranscript} />
+        {isDictationConfirmActive ? <ActiveDictationScope /> : null}
         <MessageInputAutoFocus
           enabled={autoFocus}
           autoFocusKey={autoFocusKey}
