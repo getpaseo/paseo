@@ -1212,6 +1212,101 @@ $spacing: 12px;
     }
 }
 
+#[test]
+fn shared_language_parity_manifest_matches_highlighter_factory() {
+    #[derive(serde::Deserialize)]
+    struct ParityManifest {
+        supported: std::collections::BTreeMap<String, String>,
+        dropped: Vec<String>,
+    }
+
+    let manifest: ParityManifest =
+        serde_json::from_str(include_str!("../../language-parity.json"))
+            .expect("language-parity.json must parse");
+    let factory = highlighter_factory();
+
+    for (canonical, expected) in &manifest.supported {
+        assert_eq!(
+            canonical_language_name(canonical),
+            expected.as_str(),
+            "canonical_language_name({canonical:?}) drifted from language-parity.json"
+        );
+        let highlighter = factory(canonical)
+            .unwrap_or_else(|| panic!("highlighter_factory() returned None for {canonical}"));
+        assert_eq!(highlighter.language().as_ref(), expected.as_str());
+    }
+
+    for dropped in &manifest.dropped {
+        assert_eq!(
+            canonical_language_name(dropped),
+            "",
+            "dropped language {dropped:?} must map to plain text"
+        );
+        assert!(
+            factory(dropped).is_none(),
+            "dropped language {dropped:?} must not resolve a highlighter"
+        );
+    }
+}
+
+#[test]
+fn vue_keeps_plain_attribute_values_as_strings_while_injecting_expressions_and_typed_blocks() {
+    let dark = ResolvedTheme::from_json(DARK_THEME_JSON);
+    let _ = highlighter_factory();
+    let sample = r#"<template>
+  <div title="123" @click="count + 1">{{ total }}</div>
+</template>
+<script lang="ts">
+const n: number = 42;
+</script>
+<style lang="scss">
+$accent: #82aaff;
+</style>
+"#;
+    let rope = gpui_base::input::Rope::from(sample);
+    let mut sh = gpui_component::highlighter::SyntaxHighlighter::new("vue");
+    sh.update(None, &rope, None);
+    let styles = sh.styles(&(0..sample.len()), dark.resolver.as_ref());
+
+    let color_at = |needle: &str| {
+        let start = sample
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing needle {needle:?}"));
+        let end = start + needle.len();
+        styles
+            .iter()
+            .rev()
+            .find(|(range, _)| range.start <= start && range.end >= end)
+            .and_then(|(_, style)| style.color)
+            .unwrap_or_else(|| panic!("no highlight style covering {needle:?} ({start}..{end})"))
+    };
+
+    let string_color: gpui::Hsla = rgba(0xc3e8_8dff).into();
+    let number_color: gpui::Hsla = rgba(0xf78c_6cff).into();
+    let type_color: gpui::Hsla = rgba(0xffcb_6bff).into();
+    let property_color: gpui::Hsla = rgba(0x89dd_ffff).into();
+
+    // Plain HTML attribute value must keep string color, never injected JS number color.
+    assert_eq!(color_at("123"), string_color);
+
+    // Directive expression must receive injected TypeScript highlighting.
+    let click_num_start = sample.find("count + 1").unwrap() + "count + ".len();
+    let click_num_color = styles
+        .iter()
+        .rev()
+        .find(|(range, _)| range.start <= click_num_start && range.end > click_num_start)
+        .and_then(|(_, style)| style.color)
+        .expect("missing style for directive numeric literal");
+    assert_eq!(click_num_color, number_color);
+
+    // Typed <script lang="ts"> must receive TypeScript highlighting.
+    assert_eq!(color_at("number"), type_color);
+    assert_eq!(color_at("42"), number_color);
+
+    // Typed <style lang="scss"> must use SCSS highlighting (not overwritten by CSS).
+    assert_eq!(color_at("$accent"), property_color);
+}
+
 /// Mirrors `rn-gpui`'s `KeyboardRoot` + `RNNode` (`node_view.rs` click focus,
 /// `boundary_view.rs` `handle_node_key_down` `is_target` bubbling, and
 /// `app_menu.rs` `edit_focused_in_window`) around `CodeEditorSurface`.

@@ -2,19 +2,19 @@
 
 ; Source: tree-sitter-vue-next 0.1.0 (https://github.com/jamie8johnson/tree-sitter-vue)
 ; Combined html_tags/injections.scm + vue/injections.scm (Kit does not expand `; inherits:`).
+; Uses only built-in Tree-sitter predicates (#eq?, #any-of?, #match?, #not-match?) evaluated by
+; GPUI Kit 0.10.0; Neovim-only predicates (#lua-match?, #not-lua-match?, #gsub!, #offset!) are
+; omitted because Kit ignores them and would otherwise over-match plain HTML attribute values.
 
 ((comment) @injection.content
   (#set! injection.language "comment"))
 
-; <style>...</style>
-; <style blocking> ...</style>
-; Add "lang" to predicate check so that vue/svelte can inherit this
-; without having this element being captured twice
+; <style>...</style> without lang/type attributes
 ((style_element
   (start_tag) @_no_type_lang
   (raw_text) @injection.content)
-  (#not-lua-match? @_no_type_lang "%slang%s*=")
-  (#not-lua-match? @_no_type_lang "%stype%s*=")
+  (#not-match? @_no_type_lang "\\slang\\s*=")
+  (#not-match? @_no_type_lang "\\stype\\s*=")
   (#set! injection.language "css"))
 
 ((style_element
@@ -28,25 +28,13 @@
   (#eq? @_css "text/css")
   (#set! injection.language "css"))
 
-; <script>...</script>
-; <script defer>...</script>
+; <script>...</script> without lang/type attributes
 ((script_element
   (start_tag) @_no_type_lang
   (raw_text) @injection.content)
-  (#not-lua-match? @_no_type_lang "%slang%s*=")
-  (#not-lua-match? @_no_type_lang "%stype%s*=")
+  (#not-match? @_no_type_lang "\\slang\\s*=")
+  (#not-match? @_no_type_lang "\\stype\\s*=")
   (#set! injection.language "javascript"))
-
-; <script type="foo/bar">
-(script_element
-  (start_tag
-    (attribute
-      (attribute_name) @_attr
-      (#eq? @_attr "type")
-      (quoted_attribute_value
-        (attribute_value) @injection.language)))
-  (raw_text) @injection.content
-  (#gsub! @injection.language "(.+)/(.+)" "%2"))
 
 ; <script type="importmap">
 ((script_element
@@ -80,22 +68,6 @@
   (#eq? @_attr "style")
   (#set! injection.language "css"))
 
-; lit-html style template interpolation
-; <a @click=${e => console.log(e)}>
-; <a @click="${e => console.log(e)}">
-((attribute
-  (quoted_attribute_value
-    (attribute_value) @injection.content))
-  (#lua-match? @injection.content "%${")
-  (#offset! @injection.content 0 2 0 -1)
-  (#set! injection.language "javascript"))
-
-((attribute
-  (attribute_value) @injection.content)
-  (#lua-match? @injection.content "%${")
-  (#offset! @injection.content 0 2 0 -2)
-  (#set! injection.language "javascript"))
-
 ; <input pattern="[0-9]"> or <input pattern=[0-9]>
 (element
   (_
@@ -114,14 +86,12 @@
 ; <input type="checkbox" onchange="this.closest('form').elements.output.value = this.checked">
 (attribute
   (attribute_name) @_name
-  (#lua-match? @_name "^on[a-z]+$")
+  (#match? @_name "^on[a-z]+$")
   (quoted_attribute_value
     (attribute_value) @injection.content)
   (#set! injection.language "javascript"))
 
-
-
-; <script lang="css">
+; <style lang="css|scss">
 ((style_element
   (start_tag
     (attribute
@@ -132,8 +102,7 @@
   (#eq? @_lang "lang")
   (#any-of? @injection.language "css" "scss"))
 
-; TODO: When nvim-treesitter has postcss and less parsers, use @injection.language and @injection.content instead
-; <script lang="scss">
+; <style lang="less|postcss|sass">
 (style_element
   (start_tag
     (attribute
@@ -169,8 +138,7 @@
   (#eq? @_ts "ts")
   (#set! injection.language "typescript"))
 
-; <script lang="tsx">
-; <script lang="jsx">
+; <script lang="tsx|jsx">
 (script_element
   (start_tag
     (attribute
@@ -189,11 +157,3 @@
   (quoted_attribute_value
     (attribute_value) @injection.content
     (#set! injection.language "typescript")))
-
-(template_element
-  (start_tag
-    (attribute
-      (quoted_attribute_value
-        (attribute_value) @injection.language)))
-  (text) @injection.content
-  (#eq? @injection.language "pug"))

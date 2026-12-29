@@ -21,7 +21,7 @@ use gpui_base::input::{
     ToggleCodeActions, Undo, set_language_provider,
 };
 
-use crate::highlight::{canonical_language_name, ensure_extra_grammars_registered};
+use crate::highlight::canonical_language_name;
 
 const INPUT_CONTEXT: &str = "Input";
 
@@ -61,7 +61,6 @@ pub fn ensure_initialized(cx: &mut App) {
     cx.set_global(EditorInitialized);
 
     gpui_base::GlobalState::init(cx);
-    ensure_extra_grammars_registered();
     bind_input_keys(cx);
     set_language_provider(
         Rc::new(CodeEditorLanguages {

@@ -30,7 +30,7 @@ static EXTRA_GRAMMARS_REGISTERED: Once = Once::new();
 
 /// Registers Paseo's extra permissive-licensed Tree-sitter grammars into Kit's
 /// global `LanguageRegistry` once per process.
-pub fn ensure_extra_grammars_registered() {
+fn ensure_extra_grammars_registered() {
     EXTRA_GRAMMARS_REGISTERED.call_once(|| {
         let registry = LanguageRegistry::singleton();
         let extras: &[(&str, tree_sitter::Language, &[&str], &str, &str)] = &[

@@ -3,20 +3,17 @@
 ; Source: tree-sitter-vue-next 0.1.0 (https://github.com/jamie8johnson/tree-sitter-vue)
 ; Combined html_tags/highlights.scm + vue/highlights.scm (Kit does not expand `; inherits:`).
 
-(tag_name) @tag @nospell
+(tag_name) @tag
 
 ; (erroneous_end_tag_name) @error ; we do not lint syntax errors
-(comment) @comment @spell
+(comment) @comment
 
-(attribute_name) @tag.attribute @nospell
+(attribute_name) @tag.attribute
 
-(attribute_value) @nospell
-
-((attribute
+(attribute
   (quoted_attribute_value) @string)
-  (#set! priority 99))
 
-(text) @none @spell
+(text) @none
 
 ((element
   (start_tag

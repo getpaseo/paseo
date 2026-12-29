@@ -9,35 +9,17 @@ import {
   type EditorLanguageName,
 } from "./detect";
 
-const KIT_BUILTIN_ALIASES: Partial<Record<EditorLanguageName, string>> = {
-  jsx: "javascript",
-  makefile: "make",
-  mdx: "markdown",
-  protobuf: "proto",
-};
+interface LanguageParityManifest {
+  supported: Record<string, string>;
+  dropped: string[];
+}
 
-const EXPLICITLY_DROPPED_NATIVE_LANGUAGES = new Set<EditorLanguageName>(["latex", "perl"]);
-
-function parseNativeLanguageMap(): Map<string, string> {
-  const highlightRsPath = path.resolve(
+function loadLanguageParityManifest(): LanguageParityManifest {
+  const manifestPath = path.resolve(
     import.meta.dirname,
-    "../../../../../../paseo-code-editor/desktop/src/highlight.rs",
+    "../../../../../../paseo-code-editor/language-parity.json",
   );
-  const source = readFileSync(highlightRsPath, "utf8");
-  const matchBlock = source.match(
-    /match name\.trim\(\)\.to_ascii_lowercase\(\)\.as_str\(\) \{([\s\S]*?)\n    \}/,
-  );
-  if (!matchBlock) {
-    throw new Error(`Could not locate canonical_language_name match block in ${highlightRsPath}`);
-  }
-  const map = new Map<string, string>();
-  for (const arm of matchBlock[1].matchAll(/((?:"[^"]+"\s*\|\s*)*"[^"]+")\s*=>\s*"([^"]*)"/g)) {
-    const target = arm[2];
-    for (const key of arm[1].matchAll(/"([^"]+)"/g)) {
-      map.set(key[1], target);
-    }
-  }
-  return map;
+  return JSON.parse(readFileSync(manifestPath, "utf8")) as LanguageParityManifest;
 }
 
 describe("detectLanguageForFile", () => {
@@ -80,8 +62,9 @@ describe("soft-wrap policy", () => {
 });
 
 describe("native GPUI grammar parity", () => {
-  test("every canonical editor language maps to a native grammar, documented alias, or explicit drop list", () => {
-    const nativeMap = parseNativeLanguageMap();
+  test("every canonical editor language is covered by the shared native parity manifest", () => {
+    const manifest = loadLanguageParityManifest();
+    const dropped = new Set(manifest.dropped);
     const canonicalLanguages = new Set<EditorLanguageName>(["makefile"]);
     for (const ext of getEditorExtensions()) {
       const detected = detectLanguageForFile(`sample.${ext}`);
@@ -94,18 +77,12 @@ describe("native GPUI grammar parity", () => {
 
     const drift: string[] = [];
     for (const lang of [...canonicalLanguages].sort()) {
-      if (EXPLICITLY_DROPPED_NATIVE_LANGUAGES.has(lang)) {
-        if (nativeMap.has(lang)) {
-          drift.push(
-            `${lang}: listed as dropped but mapped to "${nativeMap.get(lang)}" in highlight.rs`,
-          );
-        }
-        continue;
-      }
-      const expectedTarget = KIT_BUILTIN_ALIASES[lang] ?? lang;
-      const actualTarget = nativeMap.get(lang);
-      if (actualTarget !== expectedTarget) {
-        drift.push(`${lang}: expected "${expectedTarget}", got ${JSON.stringify(actualTarget)}`);
+      const inSupported = Object.prototype.hasOwnProperty.call(manifest.supported, lang);
+      const inDropped = dropped.has(lang);
+      if (inSupported && inDropped) {
+        drift.push(`${lang}: listed in both supported and dropped`);
+      } else if (!inSupported && !inDropped) {
+        drift.push(`${lang}: missing from language-parity.json`);
       }
     }
 

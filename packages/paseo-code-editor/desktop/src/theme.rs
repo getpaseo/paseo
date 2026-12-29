@@ -309,6 +309,9 @@ impl PaletteResolver {
 
 impl HighlightStyleResolver for PaletteResolver {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
+        if matches!(name, "spell" | "nospell") {
+            return None;
+        }
         let role = role_of_capture(name);
         let color = match role {
             Some(role) => self.color_for_role(role),
