@@ -954,6 +954,18 @@ function ids(records: readonly { workspaceId: string }[]): string[] {
   return records.map((record) => record.workspaceId);
 }
 
+const NULL_OPTIONAL_WORKSPACE_FIELDS = {
+  parentWorkspaceId: null,
+  head: null,
+  worktreeManagerPluginId: null,
+  labels: null,
+  untrustedSource: null,
+  isPaseoOwnedWorktree: null,
+  isPaseoOwnedDirectory: null,
+  metadata: null,
+  background: null,
+} as const;
+
 describe("workspace registry in paseo.db", () => {
   let home: string;
   let database: DaemonDatabase;
@@ -1385,18 +1397,7 @@ describe("workspace registry in paseo.db", () => {
     database.write((sql) => {
       sql.run(
         "UPDATE workspaces SET record_json = ? WHERE workspace_id = ?",
-        JSON.stringify({
-          ...base,
-          parentWorkspaceId: null,
-          head: null,
-          worktreeManagerPluginId: null,
-          labels: null,
-          untrustedSource: null,
-          isPaseoOwnedWorktree: null,
-          isPaseoOwnedDirectory: null,
-          metadata: null,
-          background: null,
-        }),
+        JSON.stringify({ ...base, ...NULL_OPTIONAL_WORKSPACE_FIELDS }),
         base.workspaceId,
       );
     });
@@ -1485,13 +1486,16 @@ describe("workspace registry import from JSON", () => {
 
   test("imports null optional and defaulted fields as absent or default and keeps valid values", async () => {
     const minimal = workspace("wks_null_optionals");
-    const populated = workspace("wks_populated", {
+    // Set the populated optional fields on a plain object after construction so the test input
+    // and expectation do not pass those fields through the schema under test.
+    const populated = {
+      ...workspace("wks_populated"),
       parentWorkspaceId: minimal.workspaceId,
       head: "abc123",
       worktreeManagerPluginId: "plugin.worktree",
       labels: ["Billing"],
       untrustedSource: {
-        kind: "change_request",
+        kind: "change_request" as const,
         forge: "github",
         number: 42,
         headRepository: "fork/repo",
@@ -1500,22 +1504,8 @@ describe("workspace registry import from JSON", () => {
       isPaseoOwnedDirectory: false,
       metadata: { note: "keep" },
       background: true,
-    });
-    writeLegacy(v2Path, [
-      {
-        ...minimal,
-        parentWorkspaceId: null,
-        head: null,
-        worktreeManagerPluginId: null,
-        labels: null,
-        untrustedSource: null,
-        isPaseoOwnedWorktree: null,
-        isPaseoOwnedDirectory: null,
-        metadata: null,
-        background: null,
-      },
-      populated,
-    ]);
+    };
+    writeLegacy(v2Path, [{ ...minimal, ...NULL_OPTIONAL_WORKSPACE_FIELDS }, populated]);
 
     await open().initialize();
 
