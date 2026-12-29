@@ -13,9 +13,9 @@ import { terminateWithTreeKill } from "../../utils/tree-kill.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
-// Runs one real `codex app-server` over WebSocket. Every Paseo session reaches it through a
-// command that forwards stdio, so the server and its loaded threads outlive a session.
-// A local Responses endpoint stands in for the model, so no login is needed.
+// Runs one real `codex app-server` over WebSocket, so the server and its loaded threads outlive
+// a session. Paseo reaches it either through a command that forwards stdio or directly through
+// PASEO_CODEX_APP_SERVER_URL. A local Responses endpoint stands in for the model.
 
 const FORWARD_STDIO = `
 import { createInterface } from "node:readline";
@@ -106,14 +106,12 @@ describe("Codex shared app-server", () => {
     throw new Error("codex app-server did not report its address");
   }
 
-  async function startAgent() {
+  async function startAgent(connection: "stdio-bridge" | "native-endpoint") {
     const root = await createTempDir("codex-shared-app-server-");
     const codexHome = path.join(root, "codex-home");
     mkdirSync(codexHome);
     const cwd = path.join(root, "project");
     mkdirSync(cwd);
-    const bridge = path.join(root, "forward-stdio.mjs");
-    writeFileSync(bridge, FORWARD_STDIO);
     const baseUrl = await startResponsesEndpoint();
     writeFileSync(
       path.join(codexHome, "config.toml"),
@@ -127,6 +125,12 @@ describe("Codex shared app-server", () => {
       ].join("\n"),
     );
     const url = await startSharedAppServer(codexHome);
+    const bridge = path.join(root, "forward-stdio.mjs");
+    if (connection === "stdio-bridge") writeFileSync(bridge, FORWARD_STDIO);
+    const sharedProvider =
+      connection === "stdio-bridge"
+        ? { command: [process.execPath, bridge, url], env: { CODEX_HOME: codexHome } }
+        : { env: { CODEX_HOME: codexHome, PASEO_CODEX_APP_SERVER_URL: url } };
 
     const daemon = await createTestPaseoDaemon({
       logger: createTestLogger(),
@@ -135,8 +139,7 @@ describe("Codex shared app-server", () => {
         "shared-codex": {
           extends: "codex",
           label: "Shared Codex",
-          command: [process.execPath, bridge, url],
-          env: { CODEX_HOME: codexHome },
+          ...sharedProvider,
         },
       },
     });
@@ -151,14 +154,18 @@ describe("Codex shared app-server", () => {
     return { client, manager: daemon.daemon.agentManager, agentId: agent.id };
   }
 
-  test("a reloaded agent receives its next answer", async () => {
-    const { client, manager, agentId } = await startAgent();
-    expect((await manager.runAgent(agentId, "first")).finalText).toBe("answer 1");
+  test.each(["stdio-bridge", "native-endpoint"] as const)(
+    "a reloaded agent receives its next answer through %s",
+    async (connection) => {
+      const { client, manager, agentId } = await startAgent(connection);
+      expect((await manager.runAgent(agentId, "first")).finalText).toBe("answer 1");
 
-    await client.refreshAgent(agentId);
+      await client.refreshAgent(agentId);
 
-    expect((await manager.runAgent(agentId, "second")).finalText).toBe("answer 2");
-    expect((await client.fetchAgent({ agentId }))?.agent.status).toBe("idle");
-    expect((await manager.runAgent(agentId, "third")).finalText).toBe("answer 3");
-  }, 60_000);
+      expect((await manager.runAgent(agentId, "second")).finalText).toBe("answer 2");
+      expect((await client.fetchAgent({ agentId }))?.agent.status).toBe("idle");
+      expect((await manager.runAgent(agentId, "third")).finalText).toBe("answer 3");
+    },
+    60_000,
+  );
 });

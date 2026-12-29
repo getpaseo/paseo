@@ -67,6 +67,7 @@ import { isDefaultAgentCreateConfigUnattended } from "../create-agent-mode.js";
 import { runProviderRefreshActivity } from "../provider-refresh-deadline.js";
 import type { Logger } from "pino";
 
+import { AppServerSocket, type AppServerConnection } from "./codex/app-server-socket.js";
 import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Dirent } from "node:fs";
@@ -378,7 +379,7 @@ interface CodexAppServerAgentDeps {
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
   _createCodexClient?: (
-    child: ChildProcessWithoutNullStreams,
+    child: AppServerConnection,
     logger: Logger,
     getTraceContext: () => CodexAppServerTraceContext,
   ) => CodexAppServerClientLike;
@@ -4243,7 +4244,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     config: AgentSessionConfig,
     private readonly resumeHandle: { sessionId: string; metadata?: Record<string, unknown> } | null,
     logger: Logger,
-    private readonly spawnAppServer: () => Promise<ChildProcessWithoutNullStreams>,
+    private readonly spawnAppServer: () => Promise<AppServerConnection>,
     private readonly deps: CodexAppServerAgentDeps = {},
     private readonly ephemeral: boolean = false,
     private readonly goalsEnabled: boolean = false,
@@ -4346,7 +4347,8 @@ export class CodexAppServerAgentSession implements AgentSession {
         spawn: this.spawnAppServer,
         createClient: (child) =>
           new CodexAppServerClient(child, this.logger, () => this.traceContext(), {
-            ownsProcessGroup: ownedProcessGroupChildren.has(child),
+            ownsProcessGroup:
+              !(child instanceof AppServerSocket) && ownedProcessGroupChildren.has(child),
           }),
         initializeParams: buildCodexAppServerInitializeParams(),
         logger: this.logger,
@@ -9255,7 +9257,17 @@ export class CodexAppServerAgentClient implements AgentClient {
     goalsEnabled?: boolean;
     agentId?: string;
     wrap?: AgentLaunchContext["wrap"];
-  }): Promise<() => ChildProcessWithoutNullStreams> {
+  }): Promise<() => AppServerConnection> {
+    const endpoint = this.runtimeSettings?.env?.PASEO_CODEX_APP_SERVER_URL;
+    if (endpoint !== undefined) {
+      // Paseo does not launch an external server, so a plugin's launch wrap could never apply.
+      if (options.wrap) {
+        throw new Error(
+          "PASEO_CODEX_APP_SERVER_URL cannot be combined with a launch wrap because Paseo does not launch the external app-server",
+        );
+      }
+      return () => new AppServerSocket(endpoint);
+    }
     const processPort = this.deps.appServerProcess ?? defaultCodexAppServerProcess;
     const launchPrefix = await processPort.resolvePrefix({ runtimeSettings: this.runtimeSettings });
     const args = [...launchPrefix.args, "app-server"];

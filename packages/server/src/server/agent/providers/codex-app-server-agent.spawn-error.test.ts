@@ -112,4 +112,30 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
       },
     ]);
   });
+
+  test("an existing app-server endpoint refuses a launch wrap instead of bypassing it", async () => {
+    const spawn = vi.fn();
+    const client = new CodexAppServerAgentClient(
+      logger,
+      { env: { PASEO_CODEX_APP_SERVER_URL: "unix:///tmp/codex-existing-app-server.sock" } },
+      {
+        appServerProcess: {
+          resolvePrefix: async () => ({ command: "codex", args: [] }),
+          spawn,
+        },
+      },
+    );
+    Object.assign(client, {
+      goalsEnabledPromise: Promise.resolve(false),
+      autoReviewEnabledPromise: Promise.resolve(false),
+    });
+
+    await expect(
+      client.createSession(
+        { provider: "codex", cwd: "/tmp/codex-wrap" },
+        { wrap: ["/opt/sandbox/bin/run", "--profile", "strict"] },
+      ),
+    ).rejects.toThrow("cannot be combined with a launch wrap");
+    expect(spawn).not.toHaveBeenCalled();
+  });
 });

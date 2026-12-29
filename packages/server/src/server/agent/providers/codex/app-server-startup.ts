@@ -1,4 +1,4 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { AppServerSocket, type AppServerConnection } from "./app-server-socket.js";
 import type { Logger } from "pino";
 
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
@@ -16,8 +16,8 @@ interface InitializableAppServerClient {
 
 interface StartupOptions<TClient extends InitializableAppServerClient> {
   stateDirKey: string;
-  spawn: () => ChildProcessWithoutNullStreams | Promise<ChildProcessWithoutNullStreams>;
-  createClient: (child: ChildProcessWithoutNullStreams) => TClient;
+  spawn: () => AppServerConnection | Promise<AppServerConnection>;
+  createClient: (child: AppServerConnection) => TClient;
   initializeParams: unknown;
   logger: Pick<Logger, "warn" | "debug">;
   signal?: AbortSignal;
@@ -48,7 +48,8 @@ async function waitForSignal<T>(operation: Promise<T>, signal: AbortSignal): Pro
   }
 }
 
-async function disposeUnownedChild(child: ChildProcessWithoutNullStreams): Promise<void> {
+async function disposeUnownedChild(child: AppServerConnection): Promise<void> {
+  if (child instanceof AppServerSocket) return child.disconnect();
   const result = await terminateWithTreeKill(child, {
     gracefulTimeoutMs: 2_000,
     forceTimeoutMs: 1_000,
@@ -135,7 +136,7 @@ export class CodexAppServerStartupCoordinator {
       () => attemptAbort.abort(new Error("Timed out initializing Codex app-server")),
       this.attemptTimeoutMs,
     );
-    let child: ChildProcessWithoutNullStreams | undefined;
+    let child: AppServerConnection | undefined;
     let client: TClient | undefined;
     try {
       attemptAbort.signal.throwIfAborted();

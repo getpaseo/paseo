@@ -1,4 +1,4 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { AppServerSocket, type AppServerConnection } from "./app-server-socket.js";
 import type { Logger } from "pino";
 import { z } from "zod";
 
@@ -237,7 +237,7 @@ export class CodexAppServerClient {
   private readonly ownsProcessGroup: boolean;
 
   constructor(
-    private readonly child: ChildProcessWithoutNullStreams,
+    private readonly child: AppServerConnection,
     private readonly logger: Logger,
     private readonly getTraceContext: () => CodexAppServerTraceContext = () => ({}),
     options: { ownsProcessGroup?: boolean } = {},
@@ -370,6 +370,7 @@ export class CodexAppServerClient {
     } catch {
       // ignore
     }
+    if (this.child instanceof AppServerSocket) return this.child.disconnect();
     if (this.exited && !this.ownsProcessGroup) return;
     const result = await terminateWithTreeKill(this.child, {
       gracefulTimeoutMs: APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
