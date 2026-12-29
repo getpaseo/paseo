@@ -12,6 +12,7 @@ import {
   createSetAgentInitializing,
   fetchWithAgentInitialization,
 } from "@/hooks/use-agent-initialization";
+import { rejectInitDeferredsForServer } from "@/utils/agent-initialization";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { requestTimelineReplacement } from "@/timeline/timeline-replacement";
 import { type ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
@@ -245,13 +246,14 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     voiceRuntime?.updateSessionConnection(serverId, isConnected);
   }, [isConnected, serverId, voiceRuntime]);
 
-  // If the client drops mid-initialization, clear pending flags
+  // If the client drops mid-initialization, clear pending flags and deferred timers
   useEffect(() => {
     if (!isConnected) {
       flushAgentLastActivity();
       setInitializingAgents(serverId, new Map());
+      rejectInitDeferredsForServer(serverId, new Error(t("workspace.terminal.hostDisconnected")));
     }
-  }, [flushAgentLastActivity, serverId, isConnected, setInitializingAgents]);
+  }, [flushAgentLastActivity, serverId, isConnected, setInitializingAgents, t]);
 
   useEffect(() => {
     const setAgentInitializing = createSetAgentInitializing(serverId, setInitializingAgents);
@@ -322,6 +324,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           agentId,
           direction: request.direction,
           setAgentInitializing,
+          isDiscarded: (result) => result.outcome === "discarded",
           fetch: async () => {
             const { page, outcome } = await getHostRuntimeStore().fetchAgentTimelinePage(
               serverId,
@@ -333,7 +336,19 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           },
         }),
       fetchLatestTail: async (agentId) => {
-        await getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, planTimelineTailFetch());
+        await fetchWithAgentInitialization({
+          serverId,
+          agentId,
+          direction: "tail",
+          setAgentInitializing,
+          isDiscarded: (result) => result.outcome === "discarded",
+          fetch: () =>
+            getHostRuntimeStore().fetchAgentTimelinePage(
+              serverId,
+              agentId,
+              planTimelineTailFetch(),
+            ),
+        });
       },
       reportError: (error) => {
         console.warn("[Session] viewed timeline synchronization failed", { serverId, error });

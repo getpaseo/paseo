@@ -499,10 +499,10 @@ function shouldResolveTimelineInit({
   if (reset) {
     return true;
   }
-  if (responseDirection === "after" && hasNewer) {
+  if (hasNewer) {
     return false;
   }
-  return responseDirection === initRequestDirection;
+  return responseDirection === "tail" || responseDirection === initRequestDirection;
 }
 
 function applyTimelineReplacePath(args: {

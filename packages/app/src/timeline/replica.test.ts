@@ -7,6 +7,7 @@ import {
   createSetAgentInitializing,
   fetchWithAgentInitialization,
 } from "@/hooks/use-agent-initialization";
+import { getInitDeferred, getInitKey, resolveInitDeferred } from "@/utils/agent-initialization";
 import { createDeferred } from "@/test-utils/deferred";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import {
@@ -2778,6 +2779,158 @@ describe("overflow catch-up replacement", () => {
     } finally {
       chat.owner.dispose();
     }
+  });
+
+  it("clears initializing state and init deferred for both <=40 catch-up and >40 overflow tail fallback", async () => {
+    const runScenario = async (mode: "within-page" | "overflow") => {
+      const initKey = getInitKey(SERVER_ID, AGENT_ID);
+      resolveInitDeferred(initKey);
+      useSessionStore.getState().clearSession(SERVER_ID);
+      useSessionStore.getState().initializeSession(SERVER_ID, null);
+
+      const setAgentInitializing = createSetAgentInitializing(
+        SERVER_ID,
+        useSessionStore.getState().setInitializingAgents,
+      );
+      const fetches: PendingChatFetch[] = [];
+      const queueFetch = (
+        request: ProjectedTimelineForwardFetchPlan,
+        applyOptions?: TimelineResponseApplyOptions,
+      ) =>
+        new Promise<{
+          hasNewer: boolean;
+          endCursor: { epoch: string; seq: number } | null;
+          outcome: TimelineSettledOutcome;
+        }>((resolve) => {
+          fetches.push({
+            request,
+            deliver: (page) => {
+              owner.flushStreamAgent(AGENT_ID);
+              const outcome = owner.applyTimelineResponse(page, applyOptions);
+              if (outcome === "stale") throw new Error("Unexpected stale outcome");
+              resolve({ hasNewer: page.hasNewer, endCursor: page.endCursor, outcome });
+              return outcome;
+            },
+          });
+        });
+
+      const replica = createTimelineReplica({
+        serverId: SERVER_ID,
+        storage: { readTimeline: async () => cachedTimelineA(), commitTimeline: () => undefined },
+        prepareAgent: async () => undefined,
+      });
+      const owner = createViewedTimelineOwner({
+        serverId: SERVER_ID,
+        replica,
+        replaceDemandedAgentIds: () => undefined,
+        applyTurnLiveness: () => undefined,
+        ports: {
+          afterPaint: afterPaintScheduler,
+          canCheckFreshness: () => true,
+          observe: () => ({
+            ready: Promise.resolve({ timelines: { [AGENT_ID]: "behind" } }),
+            release: async () => undefined,
+          }),
+          fetchPage: (agentId, request, applyOptions) =>
+            fetchWithAgentInitialization({
+              serverId: SERVER_ID,
+              agentId,
+              direction: request.direction,
+              setAgentInitializing,
+              isDiscarded: (result) => result.outcome === "discarded",
+              fetch: () => queueFetch(request, applyOptions),
+            }),
+          fetchLatestTail: async (agentId) => {
+            await fetchWithAgentInitialization({
+              serverId: SERVER_ID,
+              agentId,
+              direction: "tail",
+              setAgentInitializing,
+              isDiscarded: (result) => result.outcome === "discarded",
+              fetch: () => queueFetch(planTimelineTailFetch()),
+            });
+          },
+          reportError: () => undefined,
+        },
+      });
+      owner.setConnected(true);
+      owner.replaceVisibleAgentIds("test", [AGENT_ID]);
+
+      try {
+        await expect.poll(() => fetches.length).toBeGreaterThan(0);
+        const afterFetch = fetches.shift()!;
+        expect(afterFetch.request.direction).toBe("after");
+        expect(
+          useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID),
+        ).toBe(true);
+        expect(getInitDeferred(initKey)?.requestDirection).toBe("after");
+
+        if (mode === "within-page") {
+          expect(
+            afterFetch.deliver(
+              assistantPage({
+                direction: "after",
+                startSeq: 17,
+                endSeq: 26,
+                maxSeq: 26,
+                hasNewer: false,
+                text: "Within one page (+10)",
+              }),
+            ),
+          ).toBe("applied");
+          await expect.poll(() => owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
+          expect(
+            useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID),
+          ).toBe(false);
+          expect(getInitDeferred(initKey)).toBeUndefined();
+          return;
+        }
+
+        expect(
+          afterFetch.deliver(
+            assistantPage({
+              direction: "after",
+              startSeq: 17,
+              endSeq: 56,
+              maxSeq: 76,
+              hasNewer: true,
+              text: "Overflow intermediate page",
+            }),
+          ),
+        ).toBe("overflow");
+
+        await expect.poll(() => fetches.length).toBeGreaterThan(0);
+        const tailFetch = fetches.shift()!;
+        expect(tailFetch.request.direction).toBe("tail");
+        expect(getInitDeferred(initKey)).toBeDefined();
+
+        expect(
+          tailFetch.deliver(
+            assistantPage({
+              direction: "tail",
+              startSeq: 37,
+              endSeq: 76,
+              maxSeq: 76,
+              hasNewer: false,
+              text: "Overflow final tail (+60)",
+            }),
+          ),
+        ).toBe("applied");
+
+        await expect.poll(() => owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
+        expect(tailTexts()).toEqual(["Overflow final tail (+60)"]);
+        expect(
+          useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID),
+        ).toBe(false);
+        expect(getInitDeferred(initKey)).toBeUndefined();
+      } finally {
+        resolveInitDeferred(initKey);
+        owner.dispose();
+      }
+    };
+
+    await runScenario("within-page");
+    await runScenario("overflow");
   });
 });
 

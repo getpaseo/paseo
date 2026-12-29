@@ -2,10 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore } from "@/stores/session-store";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import type { HostRuntimeStore } from "@/runtime/host-runtime";
-import { getInitDeferred, getInitKey, resolveInitDeferred } from "@/utils/agent-initialization";
+import {
+  getInitDeferred,
+  getInitKey,
+  rejectInitDeferredsForServer,
+  resolveInitDeferred,
+} from "@/utils/agent-initialization";
 import {
   createSetAgentInitializing,
   ensureAgentIsInitialized,
+  fetchWithAgentInitialization,
   refreshAgentInitializationTimeout,
   refreshAgent,
 } from "./use-agent-initialization";
@@ -261,6 +267,132 @@ describe("ensureAgentIsInitialized", () => {
     await rejection;
     expect(getInitDeferred(key)).toBeUndefined();
     vi.useRealTimers();
+  });
+});
+
+describe("fetchWithAgentInitialization and server disconnect cleanup", () => {
+  it("clears initializing state and init deferred when a fetch resolves as discarded", async () => {
+    useSessionStore.getState().initializeSession(serverId, null);
+    const setAgentInitializing = bindSetAgentInitializing();
+    const key = getInitKey(serverId, agentId);
+
+    const result = await fetchWithAgentInitialization({
+      serverId,
+      agentId,
+      direction: "after",
+      setAgentInitializing,
+      isDiscarded: (value) => value.outcome === "discarded",
+      fetch: async () => {
+        expect(getInitDeferred(key)?.requestDirection).toBe("after");
+        expect(useSessionStore.getState().sessions[serverId]?.initializingAgents.get(agentId)).toBe(
+          true,
+        );
+        return { outcome: "discarded" as const };
+      },
+    });
+
+    expect(result).toEqual({ outcome: "discarded" });
+    expect(getInitDeferred(key)).toBeUndefined();
+    expect(useSessionStore.getState().sessions[serverId]?.initializingAgents.get(agentId)).toBe(
+      false,
+    );
+  });
+
+  it("clears initializing state and init deferred when fetchLatestTail fails after overflow", async () => {
+    useSessionStore.getState().initializeSession(serverId, null);
+    const setAgentInitializing = bindSetAgentInitializing();
+    const key = getInitKey(serverId, agentId);
+
+    await fetchWithAgentInitialization<{ outcome: "overflow" | "discarded" }>({
+      serverId,
+      agentId,
+      direction: "after",
+      setAgentInitializing,
+      isDiscarded: (value) => value.outcome === "discarded",
+      fetch: async () => ({ outcome: "overflow" }),
+    });
+    expect(getInitDeferred(key)?.requestDirection).toBe("after");
+
+    await expect(
+      fetchWithAgentInitialization<{ outcome: "applied" | "discarded" }>({
+        serverId,
+        agentId,
+        direction: "tail",
+        setAgentInitializing,
+        isDiscarded: (value) => value.outcome === "discarded",
+        fetch: async () => {
+          throw new Error("tail failed");
+        },
+      }),
+    ).rejects.toThrow("tail failed");
+
+    expect(getInitDeferred(key)).toBeUndefined();
+    expect(useSessionStore.getState().sessions[serverId]?.initializingAgents.get(agentId)).toBe(
+      false,
+    );
+  });
+
+  it("rejects init deferreds for a disconnected server without affecting other servers or reconnects", async () => {
+    const otherServerId = "server-2";
+    const key1 = getInitKey(serverId, agentId);
+    const key2 = getInitKey(otherServerId, agentId);
+    useSessionStore.getState().initializeSession(serverId, null);
+    useSessionStore.getState().initializeSession(otherServerId, null);
+    const setAgentInitializing1 = bindSetAgentInitializing();
+    const setAgentInitializing2 = createSetAgentInitializing(
+      otherServerId,
+      useSessionStore.getState().setInitializingAgents,
+    );
+
+    let finishStaleFetch!: () => void;
+    const staleFetchPromise = fetchWithAgentInitialization({
+      serverId,
+      agentId,
+      direction: "after",
+      setAgentInitializing: setAgentInitializing1,
+      isDiscarded: (value) => value.outcome === "discarded",
+      fetch: () =>
+        new Promise<{ outcome: "discarded" }>((resolve) => {
+          finishStaleFetch = () => resolve({ outcome: "discarded" });
+        }),
+    });
+    await fetchWithAgentInitialization({
+      serverId: otherServerId,
+      agentId,
+      direction: "after",
+      setAgentInitializing: setAgentInitializing2,
+      fetch: async () => ({ outcome: "overflow" as const }),
+    });
+
+    try {
+      expect(getInitDeferred(key1)?.requestDirection).toBe("after");
+      expect(getInitDeferred(key2)?.requestDirection).toBe("after");
+
+      rejectInitDeferredsForServer(serverId, new Error("Host disconnected"));
+
+      expect(getInitDeferred(key1)).toBeUndefined();
+      expect(getInitDeferred(key2)?.requestDirection).toBe("after");
+
+      // Reconnecting within 65s creates a fresh deferred with the new direction.
+      await fetchWithAgentInitialization({
+        serverId,
+        agentId,
+        direction: "tail",
+        setAgentInitializing: setAgentInitializing1,
+        fetch: async () => ({ outcome: "overflow" as const }),
+      });
+      const reconnectDeferred = getInitDeferred(key1);
+      expect(reconnectDeferred?.requestDirection).toBe("tail");
+
+      // The stale pre-disconnect fetch settling as discarded must not clear the new deferred.
+      finishStaleFetch();
+      await staleFetchPromise;
+      expect(getInitDeferred(key1)).toBe(reconnectDeferred);
+    } finally {
+      resolveInitDeferred(key1);
+      resolveInitDeferred(key2);
+      useSessionStore.getState().clearSession(otherServerId);
+    }
   });
 });
 

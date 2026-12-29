@@ -43,27 +43,41 @@ export async function fetchWithAgentInitialization<T>(input: {
   agentId: string;
   direction: "tail" | "after";
   setAgentInitializing: SetAgentInitializing;
+  isDiscarded?: (result: T) => boolean;
   fetch: () => Promise<T>;
 }): Promise<T> {
   const { serverId, agentId, setAgentInitializing } = input;
-  const session = useSessionStore.getState().sessions[serverId];
-  if (selectAgentTimelineState(session, agentId).status === "synced") return input.fetch();
-
   const key = getInitKey(serverId, agentId);
-  if (!getInitDeferred(key)) {
-    void createInitDeferred(key, input.direction).promise.catch(() => undefined);
+  const session = useSessionStore.getState().sessions[serverId];
+  if (selectAgentTimelineState(session, agentId).status === "synced" && !getInitDeferred(key)) {
+    return input.fetch();
+  }
+
+  let deferred = getInitDeferred(key);
+  if (!deferred) {
+    deferred = createInitDeferred(key, input.direction, serverId);
+    void deferred.promise.catch(() => undefined);
   }
   refreshAgentInitializationTimeout({ key, agentId, setAgentInitializing });
   setAgentInitializing(agentId, true);
   try {
     const result = await input.fetch();
-    if (getInitDeferred(key)) {
+    if (input.isDiscarded?.(result)) {
+      if (getInitDeferred(key) === deferred) {
+        setAgentInitializing(agentId, false);
+        rejectInitDeferred(key, new Error("Timeline initialization discarded"));
+      }
+      return result;
+    }
+    if (getInitDeferred(key) === deferred) {
       refreshAgentInitializationTimeout({ key, agentId, setAgentInitializing });
     }
     return result;
   } catch (error) {
-    setAgentInitializing(agentId, false);
-    rejectInitDeferred(key, error instanceof Error ? error : new Error(String(error)));
+    if (getInitDeferred(key) === deferred) {
+      setAgentInitializing(agentId, false);
+      rejectInitDeferred(key, error instanceof Error ? error : new Error(String(error)));
+    }
     throw error;
   }
 }
@@ -90,7 +104,7 @@ export function ensureAgentIsInitialized(input: EnsureAgentIsInitializedInput): 
     timeline.status === "synced" ? timeline.range : null,
   );
 
-  const deferred = createInitDeferred(key, timelineRequest.direction);
+  const deferred = createInitDeferred(key, timelineRequest.direction, serverId);
   refreshAgentInitializationTimeout({ key, agentId, setAgentInitializing });
 
   setAgentInitializing(agentId, true);

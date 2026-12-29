@@ -4,6 +4,7 @@ export interface DeferredInit {
   reject: (error: Error) => void;
   timeoutId: ReturnType<typeof setTimeout> | null;
   requestDirection: "tail" | "after";
+  serverId?: string;
 }
 
 const initPromises = new Map<string, DeferredInit>();
@@ -17,7 +18,11 @@ export function getInitDeferred(key: string): DeferredInit | undefined {
   return initPromises.get(key);
 }
 
-export function createInitDeferred(key: string, requestDirection: "tail" | "after"): DeferredInit {
+export function createInitDeferred(
+  key: string,
+  requestDirection: "tail" | "after",
+  serverId?: string,
+): DeferredInit {
   let resolve!: () => void;
   let reject!: (error: Error) => void;
 
@@ -32,6 +37,7 @@ export function createInitDeferred(key: string, requestDirection: "tail" | "afte
     reject,
     timeoutId: null,
     requestDirection,
+    ...(serverId !== undefined ? { serverId } : {}),
   };
   initPromises.set(key, deferred);
   return deferred;
@@ -76,4 +82,21 @@ export function rejectInitDeferred(key: string, error: Error): void {
   }
   initPromises.delete(key);
   deferred.reject(error);
+}
+
+export function rejectInitDeferredsForServer(serverId: string, error: Error): void {
+  const prefix = `${serverId}:`;
+  const matching: Array<[string, DeferredInit]> = [];
+  for (const [key, deferred] of initPromises.entries()) {
+    const matches =
+      deferred.serverId !== undefined ? deferred.serverId === serverId : key.startsWith(prefix);
+    if (matches) matching.push([key, deferred]);
+  }
+  for (const [key, deferred] of matching) {
+    if (deferred.timeoutId) {
+      clearTimeout(deferred.timeoutId);
+    }
+    initPromises.delete(key);
+    deferred.reject(error);
+  }
 }
