@@ -6237,7 +6237,7 @@ test("createAgent rejects a disabled provider without creating a session", async
     ),
   ).rejects.toThrow("Provider 'codex' is disabled");
   expect(disabledClient.createSessionCalls).toBe(0);
-  expect(await storage.listAll()).toHaveLength(0);
+  expect(await storage.countAll()).toBe(0);
 });
 
 test("updateProviderRegistry re-enables a previously disabled provider", async () => {
@@ -11345,7 +11345,7 @@ test("archiveAgent closes an internal agent without writing a record", async () 
   expect(Number.isNaN(Date.parse(archivedAt))).toBe(false);
   expect(manager.getAgent(internalAgentId)).toBeNull();
   expect(await storage.get(internalAgentId)).toBeNull();
-  expect(await storage.listAll()).toEqual([]);
+  expect(await storage.countAll()).toBe(0);
   expect(manager.getRetiredInternalAgent(internalAgentId)).toEqual({
     record: expect.objectContaining({
       id: internalAgentId,
@@ -13357,15 +13357,14 @@ test("archiveAgent re-reads a child before deciding whether to cascade", async (
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cascade-fresh-child-"));
 
   class ChildOpensAfterCascadeListStorage extends AgentStorage {
+    parentId: string | null = null;
     childId: string | null = null;
 
     override async listActive(): Promise<StoredAgentRecord[]> {
-      const records = await super.listAll();
-      const parentIsArchived = records.some(
-        (record) => record.id !== this.childId && Boolean(record.archivedAt),
-      );
+      const records = await super.listActive();
+      const parent = this.parentId ? await super.get(this.parentId) : null;
       const staleChild = records.find((record) => record.id === this.childId);
-      if (parentIsArchived && staleChild) {
+      if (parent?.archivedAt && staleChild) {
         await super.upsert({
           ...staleChild,
           labels: { ...staleChild.labels, [MOBILE_OPEN_AGENT_TAB_LABEL]: "true" },
@@ -13397,6 +13396,7 @@ test("archiveAgent re-reads a child before deciding whether to cascade", async (
       },
     },
   );
+  storage.parentId = parent.id;
   storage.childId = child.id;
 
   await manager.archiveAgent(parent.id);
@@ -18809,6 +18809,10 @@ test("an agent is waiting on its counted background work plus the agents it awai
   const listeners = new Set<(agentId: string) => void>();
   manager.setAwaitedAgents({
     awaitedCount: (agentId) => awaited.get(agentId) ?? 0,
+    listAwaitedAgentIds: () =>
+      Array.from(awaited.entries())
+        .filter(([, count]) => count > 0)
+        .map(([agentId]) => agentId),
     onAwaitedChange: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -18817,6 +18821,7 @@ test("an agent is waiting on its counted background work plus the agents it awai
   const events: AgentManagerEvent[] = [];
   manager.subscribe((event) => events.push(event), { agentId: snapshot.id, replayState: false });
   expect(manager.getAgentWaitingOn(snapshot.id)).toBe(0);
+  expect(manager.listBusyAgentIds()).toEqual([]);
 
   // A heartbeat is listed but not counted.
   manager.setDaemonBackgroundWork({
@@ -18830,6 +18835,7 @@ test("an agent is waiting on its counted background work plus the agents it awai
     stop: async () => undefined,
   });
   expect(manager.getAgentWaitingOn(snapshot.id)).toBe(0);
+  expect(manager.listBusyAgentIds()).toEqual([]);
 
   activeSession?.pushEvent({
     type: "background_work",
@@ -18837,11 +18843,17 @@ test("an agent is waiting on its counted background work plus the agents it awai
     items: [{ id: "bash-1", kind: "shell", description: "sleep 20" }],
   });
   await vi.waitFor(() => expect(manager.getAgentWaitingOn(snapshot.id)).toBe(1));
+  expect(manager.listBusyAgentIds()).toEqual([snapshot.id]);
 
   awaited.set(snapshot.id, 2);
+  awaited.set("stored-waiting-agent", 1);
   for (const listener of listeners) listener(snapshot.id);
   expect(manager.getAgentWaitingOn(snapshot.id)).toBe(3);
+  expect(manager.listBusyAgentIds().sort()).toEqual([snapshot.id, "stored-waiting-agent"].sort());
   expect(events).toContainEqual({ type: "waiting_on", agentId: snapshot.id });
+
+  awaited.delete("stored-waiting-agent");
+  expect(manager.listBusyAgentIds()).toEqual([snapshot.id]);
 });
 
 test("PR watches count toward waitingOn across idle runtime cleanup while heartbeats stay excluded", async () => {

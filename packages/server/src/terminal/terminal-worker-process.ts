@@ -9,7 +9,11 @@ import { PRIVATE_FILE_MODE } from "../server/private-files.js";
 import { createTerminalManager } from "./terminal-manager.js";
 import { TerminalOutputCoalescer } from "./terminal-output-coalescer.js";
 import type { TerminalExitInfo, LocalTerminalSession } from "./terminal.js";
-import { attachFramedSocket, type FramedSocket } from "./terminal-worker-frames.js";
+import {
+  attachFramedSocket,
+  frameCodecForProtocolVersion,
+  type FramedSocket,
+} from "./terminal-worker-frames.js";
 import { createTerminalWorkerProcessInspector } from "./terminal-worker-processes.js";
 import {
   TERMINAL_WORKER_MARKER_ARG,
@@ -171,6 +175,10 @@ type TerminalCreateRequest = Extract<TerminalWorkerRequest, { type: "createTermi
 function runWorker(argv: string[]): void {
   const args = parseWorkerArgs(argv, TERMINAL_WORKER_MARKER_ARG);
   const protocolVersion = reportedProtocolVersion();
+  // Production v10+ workers speak only the neutral codec. Tests using
+  // PASEO_TERMINAL_WORKER_PROTOCOL_OVERRIDE <= 9 select the legacy v8 codec so
+  // live-upgrade and reap tests exercise real cross-codec handshakes.
+  const frameCodec = frameCodecForProtocolVersion(protocolVersion);
   const manager = createTerminalManager();
   const inspector = createTerminalWorkerProcessInspector();
   const sessionsById = new Map<string, LocalTerminalSession>();
@@ -659,39 +667,43 @@ function runWorker(argv: string[]): void {
       // `close` follows; a broken controller socket only means no controller.
     });
     const helloTimer = setTimeout(() => socket.destroy(), HELLO_TIMEOUT_MS);
-    const framed = attachFramedSocket(socket, (message) => {
-      if (!authenticated) {
-        clearTimeout(helloTimer);
-        if (!isHello(message) || !secretMatches(message.secret)) {
-          socket.destroy();
+    const framed = attachFramedSocket(
+      socket,
+      (message) => {
+        if (!authenticated) {
+          clearTimeout(helloTimer);
+          if (!isHello(message) || !secretMatches(message.secret)) {
+            socket.destroy();
+            return;
+          }
+          authenticated = true;
+          // One controller at a time: a new authenticated connection replaces the old one.
+          controller = framed;
+          replayController.setConnection(framed);
+          everControlled = true;
+          const ack: TerminalWorkerHelloAck = {
+            type: "helloAck",
+            pid: process.pid,
+            protocolVersion,
+          };
+          framed.send(ack);
           return;
         }
-        authenticated = true;
-        // One controller at a time: a new authenticated connection replaces the old one.
-        controller = framed;
-        replayController.setConnection(framed);
-        everControlled = true;
-        const ack: TerminalWorkerHelloAck = {
-          type: "helloAck",
-          pid: process.pid,
-          protocolVersion,
-        };
-        framed.send(ack);
-        return;
-      }
-      if (framed !== controller) {
-        return;
-      }
-      const request = message as TerminalWorkerRequest;
-      void handleRequest(request).catch((error: unknown) => {
-        sendToController({
-          type: "response",
-          requestId: request.requestId,
-          ok: false,
-          error: terminalWorkerErrorMessage(error),
+        if (framed !== controller) {
+          return;
+        }
+        const request = message as TerminalWorkerRequest;
+        void handleRequest(request).catch((error: unknown) => {
+          sendToController({
+            type: "response",
+            requestId: request.requestId,
+            ok: false,
+            error: terminalWorkerErrorMessage(error),
+          });
         });
-      });
-    });
+      },
+      frameCodec,
+    );
     socket.once("close", () => {
       clearTimeout(helloTimer);
       if (controller === framed) {

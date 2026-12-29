@@ -23,6 +23,7 @@ import { useSidebarSurface } from "@/components/sidebar-surface";
 import { withContentDrag } from "@/components/ui/content-drag";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
+import { usesViewportWindow, ViewportWindow } from "@/components/viewport-window";
 import { isNative } from "@/constants/platform";
 import { useDragScrollContainer, type ScrollableRef } from "@/dnd";
 
@@ -151,12 +152,12 @@ export function SidebarListScroll({
     [scrollTo],
   );
 
-  const content = useMemo(
-    () => (
+  const renderContent = useCallback(
+    (onContentLayout?: () => void) => (
       <ScrollScope>
         <View ref={contentRef} style={FILL} collapsable={false}>
-          {leading}
-          <View style={styles.rows}>
+          {onContentLayout ? <View onLayout={onContentLayout}>{leading}</View> : leading}
+          <View style={styles.rows} onLayout={onContentLayout}>
             <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
           </View>
           <SidebarToastClearance />
@@ -166,11 +167,28 @@ export function SidebarListScroll({
     ),
     [ScrollScope, bottomInsets.list, children, endClearanceStyle, leading, reveal],
   );
-  const renderNativeContent = useCallback(() => content, [content]);
+  const nativeContent = useMemo(() => renderContent(), [renderContent]);
+  const renderNativeContent = useCallback(() => nativeContent, [nativeContent]);
 
   return (
     <View ref={viewportRef} style={styles.viewport} collapsable={false}>
-      {isNative ? (
+      {usesViewportWindow ? (
+        <ViewportWindow scrollRef={scrollRef} scrollProps={scrollProps}>
+          {({ scrollProps: windowScrollProps, onContentLayout }) => (
+            <ScrollView
+              ref={scrollRef as unknown as Ref<ScrollView>}
+              style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
+              contentContainerStyle={styles.listContent}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              {...windowScrollProps}
+              testID={testID}
+            >
+              {renderContent(onContentLayout)}
+            </ScrollView>
+          )}
+        </ViewportWindow>
+      ) : (
         <ContentDragFlatList
           // Keep vertical scroll and the sidebar close pan mutually exclusive: whichever activates
           // first cancels the other so slow vertical drift during a close drag never scrolls the list.
@@ -180,7 +198,7 @@ export function SidebarListScroll({
           data={CONTENT_CELL}
           keyExtractor={contentCellKey}
           renderItem={renderNativeContent}
-          extraData={content}
+          extraData={nativeContent}
           CellRendererComponent={FillingCell}
           style={styles.viewport}
           contentContainerStyle={styles.listContent}
@@ -189,17 +207,6 @@ export function SidebarListScroll({
           {...scrollProps}
           testID={testID}
         />
-      ) : (
-        <ScrollView
-          ref={scrollRef as unknown as Ref<ScrollView>}
-          style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          {...scrollProps}
-          testID={testID}
-        >
-          {content}
-        </ScrollView>
       )}
       {topScrimStyle ? (
         <EdgeFade

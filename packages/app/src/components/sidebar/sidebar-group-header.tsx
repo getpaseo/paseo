@@ -20,6 +20,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { isWeb } from "@/constants/platform";
+import { useMountedOnceNeeded } from "@/hooks/use-mounted-once-needed";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 
@@ -135,21 +136,32 @@ function chevronIcon(collapsed: boolean, opens: "down" | "up") {
   return opens === "up" ? ChevronUp : ChevronDown;
 }
 
-/**
- * The '+' on a group header that starts a new workspace in that group. Hidden until the header is
- * hovered, unless the pointer cannot hover; its slot is kept so the chevron does not move.
- */
-export function SidebarGroupNewWorkspaceButton({
-  accessibilityLabel,
-  onPress,
-  visible,
-  testID,
-}: {
+interface NewWorkspaceButtonProps {
   accessibilityLabel: string;
   onPress: () => void;
   visible: boolean;
   testID: string;
-}) {
+}
+
+/**
+ * The '+' on a group header that starts a new workspace in that group. Hidden until the header is
+ * hovered, unless the pointer cannot hover; its slot is kept so the chevron does not move.
+ */
+export function SidebarGroupNewWorkspaceButton(props: NewWorkspaceButtonProps) {
+  const mounted = useMountedOnceNeeded(props.visible);
+  return (
+    <View style={newWorkspaceStyles.slot} pointerEvents={props.visible ? "auto" : "none"}>
+      {mounted ? <NewWorkspaceButton {...props} /> : null}
+    </View>
+  );
+}
+
+function NewWorkspaceButton({
+  accessibilityLabel,
+  onPress,
+  visible,
+  testID,
+}: NewWorkspaceButtonProps) {
   const { t } = useTranslation();
   const surfaceStyles = useSidebarSurfaceStyles();
   const pressableStyle = useCallback(
@@ -166,42 +178,38 @@ export function SidebarGroupNewWorkspaceButton({
   );
 
   return (
-    <View style={newWorkspaceStyles.slot} pointerEvents={visible ? "auto" : "none"}>
-      <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild disabled={!visible}>
-          <PressHighlight
-            style={pressableStyle}
-            onPress={handlePress}
-            accessibilityRole={isWeb ? undefined : "button"}
-            accessibilityLabel={accessibilityLabel}
-            testID={testID}
-          >
-            {({ hovered, pressed }) => (
-              <View
-                style={[
-                  newWorkspaceStyles.visual,
-                  (Boolean(hovered) || pressed) && surfaceStyles.hover,
-                ]}
-              >
-                <ThemedPlus
-                  size={15}
-                  uniProps={
-                    hovered || pressed ? foregroundColorMapping : foregroundMutedColorMapping
-                  }
-                />
-              </View>
-            )}
-          </PressHighlight>
-        </TooltipTrigger>
-        <TooltipContent side="bottom" align="center" offset={8}>
-          <View style={newWorkspaceStyles.tooltipRow}>
-            <Text style={newWorkspaceStyles.tooltipText}>
-              {t("sidebar.workspace.actions.newWorkspace")}
-            </Text>
-          </View>
-        </TooltipContent>
-      </Tooltip>
-    </View>
+    <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild disabled={!visible}>
+        <PressHighlight
+          style={pressableStyle}
+          onPress={handlePress}
+          accessibilityRole={isWeb ? undefined : "button"}
+          accessibilityLabel={accessibilityLabel}
+          testID={testID}
+        >
+          {({ hovered, pressed }) => (
+            <View
+              style={[
+                newWorkspaceStyles.visual,
+                (Boolean(hovered) || pressed) && surfaceStyles.hover,
+              ]}
+            >
+              <ThemedPlus
+                size={15}
+                uniProps={hovered || pressed ? foregroundColorMapping : foregroundMutedColorMapping}
+              />
+            </View>
+          )}
+        </PressHighlight>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="center" offset={8}>
+        <View style={newWorkspaceStyles.tooltipRow}>
+          <Text style={newWorkspaceStyles.tooltipText}>
+            {t("sidebar.workspace.actions.newWorkspace")}
+          </Text>
+        </View>
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

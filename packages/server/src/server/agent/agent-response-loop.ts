@@ -1,7 +1,10 @@
+import { createRequire } from "node:module";
 import { z } from "zod";
-import Ajv, { type ErrorObject, type Options as AjvOptions } from "ajv";
+import type { ErrorObject } from "ajv";
 import type { AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
 import type { AgentManager } from "./agent-manager.js";
+
+const require = createRequire(import.meta.url);
 
 export interface StructuredGenerationLogger {
   info: (obj: object, msg?: string) => void;
@@ -160,14 +163,9 @@ function buildZodValidator<T>(schema: z.ZodType, schemaName: string): SchemaVali
 }
 
 function buildJsonSchemaValidator<T>(schema: JsonSchema): SchemaValidator<T> {
-  const AjvConstructor = Ajv as unknown as {
-    new (options?: AjvOptions): {
-      compile: (input: JsonSchema) => ((value: unknown) => boolean) & {
-        errors?: ErrorObject[] | null;
-      };
-    };
-  };
-  const ajv = new AjvConstructor({ allErrors: true, strict: false });
+  // Required here so Ajv loads with the first schema, while prompt building stays synchronous.
+  const { Ajv } = require("ajv") as typeof import("ajv");
+  const ajv = new Ajv({ allErrors: true, strict: false });
   const validate = ajv.compile(schema);
   return {
     jsonSchema: schema,

@@ -651,7 +651,11 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     id: "message-input-dictation-confirm-enter",
     actionId: "paseo.message-input.dictation-confirm",
     combo: "Enter",
-    when: { commandCenter: false, terminal: false },
+    when: {
+      commandCenter: false,
+      focusScope: ["message-input", "other"],
+      scope: "paseo.dictation",
+    },
   },
   {
     id: "message-input-voice-mute-toggle",

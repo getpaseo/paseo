@@ -335,12 +335,20 @@ const CASES = [
     web: path.join(APP_DIR, "src/components/terminal-emulator.tsx"),
   },
   {
-    label: "terminal find shortcut",
-    origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
-    specifier: "./terminal-find-shortcut",
-    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.gpui.ts"),
-    native: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
-    web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
+    label: "pane-find shortcut",
+    origin: path.join(APP_DIR, "src/pane-find/index.tsx"),
+    specifier: "./shortcut",
+    gpui: path.join(APP_DIR, "src/pane-find/shortcut.gpui.ts"),
+    native: path.join(APP_DIR, "src/pane-find/shortcut.ts"),
+    web: path.join(APP_DIR, "src/pane-find/shortcut.web.ts"),
+  },
+  {
+    label: "pane-find escape key",
+    origin: path.join(APP_DIR, "src/pane-find/index.tsx"),
+    specifier: "./escape-key",
+    gpui: path.join(APP_DIR, "src/pane-find/escape-key.gpui.ts"),
+    native: path.join(APP_DIR, "src/pane-find/escape-key.ts"),
+    web: path.join(APP_DIR, "src/pane-find/escape-key.web.ts"),
   },
   {
     label: "startup splash logo",
@@ -367,12 +375,68 @@ const CASES = [
     web: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.web.tsx"),
   },
   {
+    label: "editor capabilities",
+    origin: path.join(APP_DIR, "src/file-panels/source/panel.tsx"),
+    specifier: "./editor/capabilities",
+    gpui: path.join(APP_DIR, "src/file-panels/source/editor/capabilities.gpui.ts"),
+    native: path.join(APP_DIR, "src/file-panels/source/editor/capabilities.ts"),
+    web: path.join(APP_DIR, "src/file-panels/source/editor/capabilities.web.ts"),
+  },
+  {
+    label: "editor view",
+    origin: path.join(APP_DIR, "src/file-panels/source/panel.tsx"),
+    specifier: "./editor/view",
+    gpui: path.join(APP_DIR, "src/file-panels/source/editor/view.gpui.tsx"),
+    native: path.join(APP_DIR, "src/file-panels/source/editor/view.tsx"),
+    web: path.join(APP_DIR, "src/file-panels/source/editor/view.web.tsx"),
+  },
+  {
     label: "photo capture",
     origin: path.join(APP_DIR, "src/composer/index.tsx"),
     specifier: "../photo-capture",
     gpui: path.join(APP_DIR, "src/photo-capture/index.gpui.ts"),
     native: path.join(APP_DIR, "src/photo-capture/index.native.ts"),
     web: path.join(APP_DIR, "src/photo-capture/index.web.ts"),
+  },
+  {
+    label: "viewport window",
+    origin: path.join(APP_DIR, "src/components/sidebar/sidebar-list-scroll.tsx"),
+    specifier: "../viewport-window",
+    gpui: path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/viewport-window/index.tsx"),
+    web: path.join(APP_DIR, "src/components/viewport-window/index.web.tsx"),
+  },
+  {
+    label: "initial theme",
+    origin: path.join(APP_DIR, "src/styles/unistyles.ts"),
+    specifier: "./initial-theme",
+    gpui: path.join(APP_DIR, "src/styles/initial-theme.gpui.ts"),
+    native: path.join(APP_DIR, "src/styles/initial-theme.ts"),
+    web: path.join(APP_DIR, "src/styles/initial-theme.ts"),
+  },
+  {
+    label: "initial settings",
+    origin: path.join(APP_DIR, "src/hooks/use-settings/index.ts"),
+    specifier: "./initial-settings",
+    gpui: path.join(APP_DIR, "src/hooks/use-settings/initial-settings.gpui.ts"),
+    native: path.join(APP_DIR, "src/hooks/use-settings/initial-settings.ts"),
+    web: path.join(APP_DIR, "src/hooks/use-settings/initial-settings.ts"),
+  },
+  {
+    label: "apply root font",
+    origin: path.join(APP_DIR, "src/appearance/apply.ts"),
+    specifier: "./apply-root-font",
+    gpui: path.join(APP_DIR, "src/appearance/apply-root-font.gpui.ts"),
+    native: path.join(APP_DIR, "src/appearance/apply-root-font.ts"),
+    web: path.join(APP_DIR, "src/appearance/apply-root-font.web.ts"),
+  },
+  {
+    label: "image context menu actions",
+    origin: path.join(APP_DIR, "src/components/image-context-menu/index.tsx"),
+    specifier: "./actions",
+    gpui: path.join(APP_DIR, "src/components/image-context-menu/actions.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/image-context-menu/actions.ts"),
+    web: path.join(APP_DIR, "src/components/image-context-menu/actions.ts"),
   },
 ];
 
@@ -427,6 +491,10 @@ describe("GPUI Metro platform rule", () => {
       [
         "@/screens/workspace/workspace-tabs-scroll",
         path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
+      ],
+      [
+        "@/components/viewport-window",
+        path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
       ],
     ] as const) {
       const ctx = createResolutionContext(
@@ -501,6 +569,7 @@ describe("GPUI Metro platform rule", () => {
     const resolve = createDesktopResolver();
     const sourceRoots = [
       path.join(APP_DIR, "src") + path.sep,
+      path.join(APP_DIR, "../paseo-code-editor/src") + path.sep,
       path.join(APP_DIR, "../paseo-ghostty-terminal/src") + path.sep,
     ];
     const visited = new Set<string>();
@@ -580,6 +649,95 @@ describe("GPUI Metro platform rule", () => {
     ).toEqual([]);
   });
 
+  function getRuntimeImportSpecifiers(filePath: string): string[] {
+    const source = readFileSync(filePath, "utf8");
+    const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+    const specifiers: string[] = [];
+
+    for (const statement of sourceFile.statements) {
+      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+        const clause = statement.importClause;
+        if (clause?.isTypeOnly) continue;
+        if (
+          clause &&
+          !clause.name &&
+          clause.namedBindings &&
+          ts.isNamedImports(clause.namedBindings) &&
+          clause.namedBindings.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue;
+        }
+        specifiers.push(statement.moduleSpecifier.text);
+        continue;
+      }
+      if (
+        ts.isExportDeclaration(statement) &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        if (statement.isTypeOnly) continue;
+        if (
+          statement.exportClause &&
+          ts.isNamedExports(statement.exportClause) &&
+          statement.exportClause.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue;
+        }
+        specifiers.push(statement.moduleSpecifier.text);
+      }
+    }
+
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isCallExpression(node) &&
+        node.arguments.length === 1 &&
+        ts.isStringLiteral(node.arguments[0]!)
+      ) {
+        const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+        const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        if (isRequire || isDynamicImport) {
+          specifiers.push(node.arguments[0].text);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+
+    return specifiers;
+  }
+
+  test("the GPUI native end pin resolves without self-cycling", () => {
+    const entry = path.join(APP_DIR, "src/agent-stream/native-end-pin.gpui.tsx");
+    const resolve = createDesktopResolver();
+    const runtimeSpecifiers = getRuntimeImportSpecifiers(entry).filter(
+      (specifier) => specifier.startsWith(".") || specifier.startsWith("@/"),
+    );
+    const runtimeResolved = runtimeSpecifiers.map((specifier) => resolve(entry, specifier));
+
+    expect(runtimeResolved).not.toContain(entry);
+    expect(runtimeResolved.filter((file) => file?.endsWith("native-end-pin.tsx"))).toEqual([]);
+    expect(runtimeResolved).toContain(
+      path.join(APP_DIR, "src/agent-stream/use-committed-content-size.ts"),
+    );
+
+    const { visited } = walkGpuiImportGraph(entry);
+    expect([...visited].filter((file) => file.endsWith("native-end-pin.tsx"))).toEqual([]);
+  });
+
+  test("the GPUI viewport window never pulls in react-dom or the web host", () => {
+    const { visited, bareImports } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
+    );
+
+    expect(visited.size).toBeGreaterThan(1);
+    expect(
+      [...visited].filter((file) => /index\.web\.tsx$|viewport-window-model\.ts$/.test(file)),
+    ).toEqual([]);
+    expect(
+      bareImports.map((entry) => entry.specifier).filter((name) => name === "react-dom"),
+    ).toEqual([]);
+  });
+
   test("the GPUI switch cover surface resolves to the Reanimated implementation without self-cycling or pulling native", () => {
     const { visited } = walkGpuiImportGraph(
       path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.gpui.tsx"),
@@ -591,22 +749,47 @@ describe("GPUI Metro platform rule", () => {
     );
   });
 
-  // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
-  test("React Native codegen accepts the terminal package's bindings", () => {
-    const { transformSync } = require("@babel/core") as typeof import("@babel/core");
-    const sources = path.join(APP_DIR, "../paseo-ghostty-terminal/src");
+  test("the GPUI code editor's import graph reaches paseo-code-editor and never reaches CodeMirror or Lezer", () => {
+    const { visited, specifiers } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/file-panels/source/editor/view.gpui.tsx"),
+    );
 
-    for (const name of ["index.ts", "GhosttyTerminalViewNativeComponent.ts"]) {
-      const file = path.join(sources, name);
-      expect(() =>
-        transformSync(readFileSync(file, "utf8"), {
-          filename: file,
-          babelrc: false,
-          configFile: false,
-          parserOpts: { plugins: ["typescript"] },
-          plugins: [require.resolve("@react-native/babel-plugin-codegen")],
-        }),
-      ).not.toThrow();
+    expect(visited).toContain(path.join(APP_DIR, "../paseo-code-editor/src/index.ts"));
+    expect(visited).toContain(path.join(APP_DIR, "src/file-panels/source/find/index.gpui.tsx"));
+    expect(
+      [...specifiers].filter(
+        (name) => name.startsWith("@codemirror/") || name.startsWith("@lezer/"),
+      ),
+    ).toEqual([]);
+  });
+
+  // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
+  test("React Native codegen accepts the native GPUI packages' bindings", () => {
+    const { transformSync } = require("@babel/core") as typeof import("@babel/core");
+    const packages = [
+      {
+        sources: path.join(APP_DIR, "../paseo-ghostty-terminal/src"),
+        files: ["index.ts", "GhosttyTerminalViewNativeComponent.ts"],
+      },
+      {
+        sources: path.join(APP_DIR, "../paseo-code-editor/src"),
+        files: ["index.ts", "CodeEditorViewNativeComponent.ts"],
+      },
+    ];
+
+    for (const pkg of packages) {
+      for (const name of pkg.files) {
+        const file = path.join(pkg.sources, name);
+        expect(() =>
+          transformSync(readFileSync(file, "utf8"), {
+            filename: file,
+            babelrc: false,
+            configFile: false,
+            parserOpts: { plugins: ["typescript"] },
+            plugins: [require.resolve("@react-native/babel-plugin-codegen")],
+          }),
+        ).not.toThrow();
+      }
     }
   });
 
@@ -657,6 +840,71 @@ describe("GPUI Metro platform rule", () => {
       ),
     ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
   });
+
+  test("editor capabilities enable editing and Vim on GPUI and web/Electron, and disable them on mobile", async () => {
+    const origin = path.join(APP_DIR, "src/file-panels/source/panel.tsx");
+    const specifier = "./editor/capabilities";
+    const baseFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.ts");
+    const gpuiFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.gpui.ts");
+    const webFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.web.ts");
+
+    const desktopResolve = createDesktopResolver();
+    expect(desktopResolve(origin, specifier)).toBe(gpuiFile);
+
+    const standard = loadAppMetroConfig();
+    const electron = loadAppMetroConfig("electron");
+    for (const target of [
+      { ...standard, platform: "ios", preferNative: true, expected: baseFile },
+      { ...standard, platform: "android", preferNative: true, expected: baseFile },
+      { ...standard, platform: "web", preferNative: false, expected: webFile },
+      { ...electron, platform: "web", preferNative: false, expected: webFile },
+    ]) {
+      const ctx = createResolutionContext(
+        origin,
+        target.config.resolver.sourceExts,
+        target.preferNative,
+        target.resolver,
+      );
+      expect(
+        target.config.resolver.resolveRequest(ctx, specifier, target.platform).filePath,
+        target.platform,
+      ).toBe(target.expected);
+    }
+
+    const baseCaps = await import("../src/file-panels/source/editor/capabilities.ts");
+    const gpuiCaps = await import("../src/file-panels/source/editor/capabilities.gpui.ts");
+    const webCaps = await import("../src/file-panels/source/editor/capabilities.web.ts");
+    expect(baseCaps).toMatchObject({
+      supportsSourceEditing: false,
+      supportsVimKeybindings: false,
+    });
+    expect(gpuiCaps).toMatchObject({
+      supportsSourceEditing: true,
+      supportsVimKeybindings: true,
+    });
+    expect(webCaps).toMatchObject({
+      supportsSourceEditing: true,
+      supportsVimKeybindings: true,
+    });
+  });
+
+  test.each([
+    path.join(APP_DIR, "src/file-pane/pane.tsx"),
+    path.join(APP_DIR, "src/screens/settings-screen.tsx"),
+  ])(
+    "the GPUI import graph for %s never pulls in CodeMirror or Lezer",
+    (entry) => {
+      const { visited, specifiers } = walkGpuiImportGraph(entry);
+      expect(visited.size, entry).toBeGreaterThan(1);
+      expect(
+        [...specifiers].filter(
+          (name) => name.startsWith("@codemirror/") || name.startsWith("@lezer/"),
+        ),
+        entry,
+      ).toEqual([]);
+    },
+    30_000,
+  );
 });
 
 describe("GPUI Metro inline requires", () => {

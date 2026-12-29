@@ -1,20 +1,19 @@
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { z } from "zod";
-import {
-  AgentBackgroundWorkSummarySchema,
-  AgentMetricSchema,
-  AgentModeSchema,
-  AgentOptionControlSchema,
-  AgentRuntimeInfoSchema,
-  AgentStatusSchema,
-  ForgeWebSchema,
-  ProviderOptionsSchema,
-  ToolCallTimelineItemPayloadSchema,
-  UserMessageAuthorSchema,
-  WorkspaceGitHubRuntimePayloadSchema,
+import type { AccessAccountSummary } from "@getpaseo/protocol/access";
+import type {
+  AgentCapabilityFlags,
+  AgentMetric,
+  AgentProvider,
+  JsonValue,
+  ToolCallTimelineItem,
+  UserMessageAuthor,
+} from "@getpaseo/protocol/agent-types";
+import type {
+  AgentSnapshotPayload,
+  ProjectPlacementPayload,
+  WorkspaceDescriptorPayload,
+  WorkspaceProjectDescriptorPayload,
+  WorkspaceScriptPayload,
 } from "@getpaseo/protocol/messages";
-import { AccessAccountSummarySchema, type AccessAccountSummary } from "@getpaseo/protocol/access";
-import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
 import type { PluginTimelineData } from "@getpaseo/plugin";
 import {
   normalizeProjectDescriptor,
@@ -29,6 +28,7 @@ import {
   type AgentToolCallData,
   type StreamItem,
   type TimelinePosition,
+  type TodoEntry,
 } from "@/types/stream";
 import type { UnsettledTurn } from "@/timeline/turn-liveness";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -111,325 +111,106 @@ const MAX_TIMELINE_ITEMS = 200;
 // other row of its host.
 const MAX_TIMELINE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
-const IsoDateSchema = z.iso.datetime();
-const TimelinePositionSchema = z.strictObject({
-  epoch: z.string(),
-  seq: z.number().int().nonnegative(),
+interface StoredTimelinePosition {
+  epoch: string;
+  seq: number;
   // COMPAT(timelineRewindOperations): absent on caches written before rows were anchored, added in
   // v0.18.0, remove after 2027-05-25. Such a cache is not restored; the chat loads its tail instead.
-  anchorSeq: z.number().int().nonnegative().optional(),
-});
-type StoredTimelinePosition = z.infer<typeof TimelinePositionSchema>;
+  anchorSeq?: number;
+}
 
 function isAnchored(position: StoredTimelinePosition | undefined): boolean {
   return position === undefined || position.anchorSeq !== undefined;
 }
-const PluginTimelineDataSchema: z.ZodType<PluginTimelineData> = z.lazy(() =>
-  z.union([
-    z.null(),
-    z.boolean(),
-    z.number(),
-    z.string(),
-    z.array(PluginTimelineDataSchema),
-    z.record(z.string(), PluginTimelineDataSchema),
-  ]),
-);
 
-const TimelineItemBaseShape = {
-  id: z.string(),
-  timelineCursor: TimelinePositionSchema.optional(),
-  turnMetrics: z.array(AgentMetricSchema).optional(),
+interface StoredTimelineItemBase {
+  id: string;
+  timelineCursor?: StoredTimelinePosition;
+  turnMetrics?: AgentMetric[];
   // COMPAT(active-turn-membership): absent on caches written before turn membership.
-  turnId: z.string().optional(),
-  timestamp: IsoDateSchema,
+  turnId?: string;
+  timestamp: string;
+}
+
+type StoredToolCall = ToolCallTimelineItem;
+
+type StoredTimelineItem = StoredTimelineItemBase &
+  (
+    | {
+        kind: "user_message";
+        clientMessageId?: string;
+        messageId?: string;
+        text: string;
+        author?: UserMessageAuthor;
+      }
+    | { kind: "assistant_message"; messageId?: string; text: string }
+    | { kind: "thought"; text: string; status: "loading" | "ready" }
+    | {
+        kind: "todo_list";
+        provider: AgentProvider;
+        items: TodoEntry[];
+        activity: Extract<StreamItem, { kind: "todo_list" }>["activity"];
+      }
+    | {
+        kind: "notification";
+        sourceType: "error" | "notification";
+        level: "info" | "warning" | "error";
+        message: string;
+      }
+    | {
+        kind: "compaction";
+        status: "loading" | "completed";
+        trigger?: "auto" | "manual";
+        preTokens?: number;
+      }
+    | {
+        kind: "provider_switch";
+        fromProvider: AgentProvider;
+        toProvider: AgentProvider;
+        fromModel?: string | null;
+        toModel?: string | null;
+        fromSessionId?: string | null;
+        toSessionId?: string | null;
+        context: NonNullable<Extract<StreamItem, { kind: "provider_switch" }>["context"]>;
+      }
+    | { kind: "tool_call"; provider: AgentProvider; item: StoredToolCall }
+    | {
+        kind: "plugin";
+        pluginId: string;
+        pluginItemId: string;
+        itemKind: string;
+        version: number;
+        data: PluginTimelineData;
+      }
+  );
+
+type StoredAgentTurn =
+  | { phase: "idle" }
+  | { phase: "open"; turnId: string | null; startedAt: string | null };
+
+interface StoredAgent {
+  snapshot: AgentSnapshotPayload;
+  turn?: StoredAgentTurn;
+  // Null: the agent's workspace belongs to no project. Absent: no placement has arrived yet.
+  projectPlacement?: ProjectPlacementPayload | null;
+  lastActivityAt: string;
+}
+
+type StoredWorkspace = Omit<
+  WorkspaceDescriptorPayload,
+  "createdAt" | "lastUserMessageAt" | "waitingOn" | "heartbeatCount" | "metadata" | "scripts"
+> & {
+  createdAt: string | null;
+  lastUserMessageAt: string | null;
+  background: boolean;
+  metadata: Record<string, JsonValue>;
+  waitingOn: number | null;
+  heartbeatCount: number | null;
+  activityAt: null;
+  scripts: WorkspaceScriptPayload[];
 };
 
-const TodoEntrySchema = z.strictObject({
-  text: z.string(),
-  completed: z.boolean(),
-  id: z.string().optional(),
-  status: z.enum(["pending", "in_progress", "completed"]).optional(),
-  activeForm: z.string().optional(),
-});
-
-const TaskActivitySchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("created"), count: z.number().int().nonnegative() }),
-  z.strictObject({
-    type: z.enum(["added", "started", "completed"]),
-    task: z.string(),
-  }),
-]);
-
-const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("user_message"),
-    clientMessageId: z.string().optional(),
-    messageId: z.string().optional(),
-    text: z.string(),
-    author: UserMessageAuthorSchema.optional(),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("assistant_message"),
-    messageId: z.string().optional(),
-    text: z.string(),
-    // Reject old caches containing display fragments; refetch the complete source text.
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("thought"),
-    text: z.string(),
-    status: z.enum(["loading", "ready"]),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("todo_list"),
-    provider: AgentProviderSchema,
-    items: z.array(TodoEntrySchema),
-    activity: TaskActivitySchema,
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("notification"),
-    sourceType: z.enum(["error", "notification"]),
-    level: z.enum(["info", "warning", "error"]),
-    message: z.string(),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("compaction"),
-    status: z.enum(["loading", "completed"]),
-    trigger: z.enum(["auto", "manual"]).optional(),
-    preTokens: z.number().nonnegative().optional(),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("provider_switch"),
-    fromProvider: AgentProviderSchema,
-    toProvider: AgentProviderSchema,
-    fromModel: z.string().nullable().optional(),
-    toModel: z.string().nullable().optional(),
-    fromSessionId: z.string().nullable().optional(),
-    toSessionId: z.string().nullable().optional(),
-    context: z.strictObject({
-      includedItems: z.number().int().nonnegative(),
-      truncated: z.boolean(),
-      charCount: z.number().int().nonnegative(),
-      budgetChars: z.number().int().positive(),
-      omittedReasons: z.array(z.string()).optional(),
-    }),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("tool_call"),
-    provider: AgentProviderSchema,
-    item: ToolCallTimelineItemPayloadSchema,
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("plugin"),
-    pluginId: z.string(),
-    pluginItemId: z.string(),
-    itemKind: z.string(),
-    version: z.number().int().positive(),
-    data: PluginTimelineDataSchema,
-  }),
-]);
-
-const AgentCapabilitiesSchema = z.strictObject({
-  supportsStreaming: z.boolean(),
-  supportsSessionPersistence: z.boolean(),
-  supportsSessionListing: z.boolean().optional(),
-  supportsDynamicModes: z.boolean(),
-  supportsMcpServers: z.boolean(),
-  supportsReasoningStream: z.boolean(),
-  supportsToolInvocations: z.boolean(),
-  supportsRewindConversation: z.boolean().optional(),
-  supportsRewindFiles: z.boolean().optional(),
-  supportsRewindBoth: z.boolean().optional(),
-  // COMPAT(supportsActiveTurnSteering): written by v0.21.1 caches, remove after 2027-06-16.
-  supportsActiveTurnSteering: z.boolean().optional(),
-});
-
-const StoredProjectCheckoutSchema = z.union([
-  z.strictObject({
-    cwd: z.string(),
-    isGit: z.literal(false),
-    currentBranch: z.null(),
-    remoteUrl: z.null(),
-    worktreeRoot: z.null(),
-    isPaseoOwnedWorktree: z.literal(false),
-    mainRepoRoot: z.null(),
-  }),
-  z.strictObject({
-    cwd: z.string(),
-    isGit: z.literal(true),
-    currentBranch: z.string().nullable(),
-    remoteUrl: z.string().nullable(),
-    worktreeRoot: z.string(),
-    isPaseoOwnedWorktree: z.literal(false),
-    mainRepoRoot: z.string().nullable(),
-  }),
-  z.strictObject({
-    cwd: z.string(),
-    isGit: z.literal(true),
-    currentBranch: z.string().nullable(),
-    remoteUrl: z.string().nullable(),
-    worktreeRoot: z.string(),
-    isPaseoOwnedWorktree: z.literal(true),
-    mainRepoRoot: z.string(),
-  }),
-]);
-
-const StoredProjectPlacementSchema = z.strictObject({
-  projectKey: z.string(),
-  projectName: z.string(),
-  workspaceName: z.string().nullable().optional(),
-  checkout: StoredProjectCheckoutSchema,
-});
-
-const StoredAgentSnapshotSchema = z.strictObject({
-  id: z.string(),
-  provider: AgentProviderSchema,
-  cwd: z.string(),
-  workspaceId: z.string().optional(),
-  model: z.string().nullable(),
-  options: ProviderOptionsSchema.optional(),
-  controls: z.array(AgentOptionControlSchema).optional(),
-  thinkingOptionId: z.string().nullable().optional(),
-  createdAt: IsoDateSchema,
-  updatedAt: IsoDateSchema,
-  lastUserMessageAt: IsoDateSchema.nullable(),
-  status: AgentStatusSchema,
-  backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
-  waitingOn: z.number().int().nonnegative().optional(),
-  activeTurn: z
-    .strictObject({
-      turnId: z.string(),
-      startedAt: IsoDateSchema.nullable(),
-    })
-    .nullable()
-    .optional(),
-  capabilities: AgentCapabilitiesSchema,
-  currentModeId: z.string().nullable(),
-  availableModes: z.array(AgentModeSchema),
-  pendingPermissions: z.array(z.never()).max(0),
-  persistence: z.null(),
-  runtimeInfo: AgentRuntimeInfoSchema.optional(),
-  lastError: z.string().optional(),
-  title: z.string().nullable(),
-  labels: z.record(z.string(), z.string()),
-  // Require metadata so older rows invalidate the agent cursor and refetch from the daemon.
-  metadata: z.record(z.string(), z.unknown() as z.ZodType<JsonValue>),
-  // Optional: clients without background_agents never received a background agent to cache.
-  background: z.boolean().optional(),
-  requiresAttention: z.boolean().optional(),
-  attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
-  attentionTimestamp: IsoDateSchema.nullable().optional(),
-  archivedAt: IsoDateSchema.nullable().optional(),
-});
-
-const StoredAgentSchema = z.strictObject({
-  snapshot: StoredAgentSnapshotSchema,
-  turn: z
-    .discriminatedUnion("phase", [
-      z.strictObject({ phase: z.literal("idle") }),
-      z.strictObject({
-        phase: z.literal("open"),
-        turnId: z.string().nullable(),
-        startedAt: IsoDateSchema.nullable(),
-      }),
-    ])
-    .optional(),
-  // Null: the agent's workspace belongs to no project. Absent: no placement has arrived yet.
-  projectPlacement: StoredProjectPlacementSchema.nullable().optional(),
-  lastActivityAt: IsoDateSchema,
-});
-
-const WorkspaceScriptSchema = z.strictObject({
-  scriptName: z.string(),
-  type: z.enum(["script", "service"]),
-  hostname: z.string(),
-  port: z.number().int().positive().nullable(),
-  localProxyUrl: z.string().nullable().optional(),
-  publicProxyUrl: z.string().nullable().optional(),
-  proxyUrl: z.string().nullable(),
-  lifecycle: z.enum(["running", "stopped"]),
-  health: z.enum(["healthy", "unhealthy"]).nullable(),
-  exitCode: z.number().nullable(),
-  terminalId: z.string().nullable(),
-});
-
-const WorkspaceGitRuntimeSchema = z
-  .strictObject({
-    currentBranch: z.string().nullable().optional(),
-    remoteUrl: z.string().nullable().optional(),
-    isPaseoOwnedWorktree: z.boolean().optional(),
-    isDirty: z.boolean().nullable().optional(),
-    aheadBehind: z.strictObject({ ahead: z.number(), behind: z.number() }).nullable().optional(),
-    aheadOfOrigin: z.number().nullable().optional(),
-    behindOfOrigin: z.number().nullable().optional(),
-  })
-  .nullable()
-  .optional();
-
-const StoredWorkspaceSchema = z.strictObject({
-  parentWorkspaceId: z.string().optional(),
-  // Require both keys: a cursor without these values would preserve the wrong sort on reconnect.
-  createdAt: IsoDateSchema.nullable(),
-  lastUserMessageAt: IsoDateSchema.nullable(),
-  id: z.string(),
-  // Null on a workspace that belongs to no project.
-  projectId: z.string().nullable(),
-  projectDisplayName: z.string().nullable(),
-  projectCustomName: z.string().nullable(),
-  projectCustomIconRevision: z.string().nullable(),
-  projectRootPath: z.string().nullable(),
-  workspaceDirectory: z.string(),
-  worktreeSlug: z.string().optional(),
-  projectKind: z.enum(["git", "non_git", "directory"]).nullable(),
-  workspaceKind: z.enum(["directory", "local_checkout", "checkout", "worktree"]),
-  // Require the flag so older rows that lost background visibility invalidate the workspace cursor.
-  background: z.boolean(),
-  name: z.string(),
-  title: z.string().nullable(),
-  branch: z.string().nullable().optional(),
-  pinnedAt: z.string().nullable(),
-  // Optional because entries written before labels existed have none. A cached workspace that
-  // dropped them painted its row without its chips and stayed that way: the directory cursor is
-  // current on reconnect, so the daemon has nothing newer to send back.
-  labels: z.array(z.string()).optional(),
-  // Require metadata so older rows written before metadata was cached invalidate the workspace cursor.
-  metadata: z.record(z.string(), z.unknown() as z.ZodType<JsonValue>),
-  status: z.enum(["needs_input", "failed", "running", "waiting", "attention", "done"]),
-  statusEnteredAt: IsoDateSchema.nullable(),
-  // Required, with null for a daemon that does not send it: a row cached without the key would
-  // restore as "waiting on nothing" and the current cursor would never bring the count back.
-  waitingOn: z.number().int().nonnegative().nullable(),
-  // Required for the same reason as waitingOn: a row cached without it would restore with no
-  // heartbeats under a current cursor.
-  heartbeatCount: z.number().int().nonnegative().nullable(),
-  activityAt: z.null(),
-  archivingAt: z.string().nullable(),
-  diffStat: z.strictObject({ additions: z.number(), deletions: z.number() }).nullable(),
-  scripts: z.array(WorkspaceScriptSchema),
-  gitRuntime: WorkspaceGitRuntimeSchema,
-  githubRuntime: WorkspaceGitHubRuntimePayloadSchema,
-  forge: z.string().optional(),
-  forgeWeb: ForgeWebSchema.optional(),
-});
-
-const StoredProjectSchema = z.strictObject({
-  projectId: z.string(),
-  projectKey: z.string().optional(),
-  projectDisplayName: z.string(),
-  projectCustomName: z.string().nullable(),
-  projectCustomIconRevision: z.string().nullable(),
-  projectIconRevision: z.string().optional(),
-  projectRootPath: z.string(),
-  projectKind: z.enum(["git", "non_git", "directory"]),
-});
+type StoredProject = WorkspaceProjectDescriptorPayload;
 
 // A saved chat is trusted only when this version wrote it. Builds before #15002 could save a chat
 // with rows missing, repeated or stuck in an old state, under a range the daemon answers as
@@ -437,32 +218,19 @@ const StoredProjectSchema = z.strictObject({
 // from the daemon when it is next opened; no other row kind is touched.
 const TIMELINE_VERSION = 1 as const;
 
-const StoredTimelineSchema = z.strictObject({
-  version: z.literal(TIMELINE_VERSION),
-  agentId: z.string(),
-  items: z.array(StoredTimelineItemSchema),
-  range: z
-    .strictObject({
-      epoch: z.string(),
-      startSeq: z.number().int().nonnegative(),
-      endSeq: z.number().int().nonnegative(),
-      activeSegmentStartSeq: z.number().int().nonnegative().optional(),
-    })
-    .nullable(),
-  hasOlder: z.boolean(),
-  unsettledTurn: z
-    .strictObject({ turnId: z.string().nullable(), startedAt: IsoDateSchema.nullable() })
-    .optional(),
-});
-
-const StoredAccountsSchema = z.object({ accounts: z.array(AccessAccountSummarySchema) });
-
-type StoredAgent = z.infer<typeof StoredAgentSchema>;
-type StoredTimeline = z.infer<typeof StoredTimelineSchema>;
-type StoredTimelineItem = z.infer<typeof StoredTimelineItemSchema>;
-type StoredToolCall = Extract<StoredTimelineItem, { kind: "tool_call" }>["item"];
-type StoredWorkspace = z.infer<typeof StoredWorkspaceSchema>;
-type StoredProject = z.infer<typeof StoredProjectSchema>;
+interface StoredTimeline {
+  version: typeof TIMELINE_VERSION;
+  agentId: string;
+  items: StoredTimelineItem[];
+  range: {
+    epoch: string;
+    startSeq: number;
+    endSeq: number;
+    activeSegmentStartSeq?: number;
+  } | null;
+  hasOlder: boolean;
+  unsettledTurn?: { turnId: string | null; startedAt: string | null };
+}
 
 interface ReplicaCacheOptions {
   maxBytes?: number;
@@ -486,17 +254,6 @@ type StructuredReplicaUpsert =
   | { serverId: string; kind: "sync"; id: string; value: CachedSyncEntry }
   | { serverId: string; kind: "checkpoint"; id: string; value: DirectoryCheckpoint };
 
-const DirectoryCursorSchema = z.strictObject({
-  generation: z.string(),
-  afterSeq: z.number().int().nonnegative(),
-});
-
-const DirectoryCheckpointSchema = z.strictObject({
-  projects: DirectoryCursorSchema.optional(),
-  workspaces: DirectoryCursorSchema.optional(),
-  agents: DirectoryCursorSchema.optional(),
-});
-
 // A checkpoint is trusted only when this version wrote it. Earlier writers could store one for a
 // directory the cache no longer held: unversioned ones after an overlapping refresh, version 1
 // after an eviction, version 2 after another tab evicted the host. Version 3 was written before
@@ -507,17 +264,325 @@ const DirectoryCheckpointSchema = z.strictObject({
 // once without evicting cached rows or timelines.
 const DIRECTORY_CHECKPOINT_VERSION = 5;
 
-const StoredDirectoryCheckpointSchema = z.strictObject({
-  version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
-  cursors: DirectoryCheckpointSchema,
-});
+const PROJECT_KINDS = new Set<string>(["git", "non_git", "directory"]);
+const WORKSPACE_KINDS = new Set<string>(["directory", "local_checkout", "checkout", "worktree"]);
+const WORKSPACE_STATUSES = new Set<string>([
+  "needs_input",
+  "failed",
+  "running",
+  "waiting",
+  "attention",
+  "done",
+]);
+const TOOL_CALL_STATUSES = new Set<string>(["running", "completed", "failed", "canceled"]);
+const CHECKPOINT_CURSOR_KEYS = new Set<string>(["projects", "workspaces", "agents"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+function isIsoDate(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 10 && !Number.isNaN(Date.parse(value));
+}
+
+function isNullableIsoDate(value: unknown): value is string | null {
+  return value === null || isIsoDate(value);
+}
+
+function isOptionalNullableIsoDate(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || isIsoDate(value);
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function isDirectoryCursor(value: unknown): value is DirectoryCursor {
+  return (
+    isRecord(value) && typeof value.generation === "string" && isNonNegativeInt(value.afterSeq)
+  );
+}
+
+function isStoredTimelinePosition(value: unknown): value is StoredTimelinePosition {
+  return (
+    isRecord(value) &&
+    typeof value.epoch === "string" &&
+    isNonNegativeInt(value.seq) &&
+    (value.anchorSeq === undefined || isNonNegativeInt(value.anchorSeq))
+  );
+}
+
+const TIMELINE_ITEM_CHECKS: Record<
+  StoredTimelineItem["kind"],
+  (item: Record<string, unknown>) => boolean
+> = {
+  user_message: (item) => typeof item.text === "string",
+  // Reject old caches containing display fragments; refetch the complete source text.
+  assistant_message: (item) => typeof item.text === "string" && !("blockGroupId" in item),
+  thought: (item) =>
+    typeof item.text === "string" && (item.status === "loading" || item.status === "ready"),
+  todo_list: (item) =>
+    typeof item.provider === "string" && Array.isArray(item.items) && isRecord(item.activity),
+  notification: (item) =>
+    typeof item.message === "string" &&
+    (item.sourceType === "error" || item.sourceType === "notification") &&
+    (item.level === "info" || item.level === "warning" || item.level === "error"),
+  compaction: (item) => item.status === "loading" || item.status === "completed",
+  provider_switch: (item) =>
+    typeof item.fromProvider === "string" &&
+    typeof item.toProvider === "string" &&
+    isRecord(item.context),
+  tool_call: (item) =>
+    typeof item.provider === "string" &&
+    isRecord(item.item) &&
+    item.item.type === "tool_call" &&
+    typeof item.item.callId === "string" &&
+    typeof item.item.name === "string" &&
+    typeof item.item.status === "string" &&
+    TOOL_CALL_STATUSES.has(item.item.status) &&
+    isRecord(item.item.detail) &&
+    typeof item.item.detail.type === "string",
+  plugin: (item) =>
+    typeof item.pluginId === "string" &&
+    typeof item.pluginItemId === "string" &&
+    typeof item.itemKind === "string" &&
+    isPositiveInt(item.version) &&
+    "data" in item,
+};
+
+function isStoredTimelineKind(kind: string): kind is StoredTimelineItem["kind"] {
+  return Object.hasOwn(TIMELINE_ITEM_CHECKS, kind);
+}
+
+function isStoredTimelineItem(item: unknown): item is StoredTimelineItem {
+  if (
+    !isRecord(item) ||
+    typeof item.id !== "string" ||
+    !isIsoDate(item.timestamp) ||
+    (item.turnId !== undefined && typeof item.turnId !== "string") ||
+    (item.turnMetrics !== undefined && !Array.isArray(item.turnMetrics)) ||
+    (item.timelineCursor !== undefined && !isStoredTimelinePosition(item.timelineCursor)) ||
+    typeof item.kind !== "string"
+  ) {
+    return false;
+  }
+  return isStoredTimelineKind(item.kind) ? TIMELINE_ITEM_CHECKS[item.kind](item) : false;
+}
+
+function isStoredAgentTurn(value: unknown): value is StoredAgentTurn {
+  if (!isRecord(value)) return false;
+  if (value.phase === "idle") return true;
+  if (value.phase === "open") {
+    return isNullableString(value.turnId) && isNullableIsoDate(value.startedAt);
+  }
+  return false;
+}
+
+function isStoredProjectPlacement(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (isRecord(value) &&
+      typeof value.projectKey === "string" &&
+      typeof value.projectName === "string" &&
+      isRecord(value.checkout))
+  );
+}
+
+function isStoredActiveTurn(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (isRecord(value) && typeof value.turnId === "string" && isNullableIsoDate(value.startedAt))
+  );
+}
+
+function isStoredAgentSnapshotEnvelope(s: Record<string, unknown>): boolean {
+  return (
+    typeof s.provider === "string" &&
+    typeof s.cwd === "string" &&
+    isNullableString(s.model) &&
+    typeof s.status === "string" &&
+    isIsoDate(s.createdAt) &&
+    isIsoDate(s.updatedAt) &&
+    isNullableIsoDate(s.lastUserMessageAt) &&
+    isOptionalNullableIsoDate(s.attentionTimestamp) &&
+    isOptionalNullableIsoDate(s.archivedAt) &&
+    isNullableString(s.currentModeId) &&
+    isNullableString(s.title) &&
+    s.persistence === null
+  );
+}
+
+function isStoredAgentSnapshotCollections(s: Record<string, unknown>): boolean {
+  return (
+    isRecord(s.capabilities) &&
+    Array.isArray(s.availableModes) &&
+    Array.isArray(s.pendingPermissions) &&
+    s.pendingPermissions.length === 0 &&
+    isRecord(s.labels) &&
+    // Require metadata so older rows invalidate the agent cursor and refetch from the daemon.
+    isRecord(s.metadata) &&
+    (s.options === undefined || isRecord(s.options)) &&
+    (s.controls === undefined || Array.isArray(s.controls)) &&
+    (s.runtimeInfo === undefined || isRecord(s.runtimeInfo)) &&
+    isStoredActiveTurn(s.activeTurn)
+  );
+}
+
+function isStoredWorkspaceIdentity(raw: Record<string, unknown>): boolean {
+  return (
+    isNullableString(raw.projectId) &&
+    isNullableString(raw.projectDisplayName) &&
+    isNullableString(raw.projectCustomName) &&
+    isNullableString(raw.projectCustomIconRevision) &&
+    isNullableString(raw.projectRootPath) &&
+    (raw.parentWorkspaceId === undefined || typeof raw.parentWorkspaceId === "string") &&
+    typeof raw.workspaceDirectory === "string" &&
+    (raw.projectKind === null ||
+      (typeof raw.projectKind === "string" && PROJECT_KINDS.has(raw.projectKind))) &&
+    typeof raw.workspaceKind === "string" &&
+    WORKSPACE_KINDS.has(raw.workspaceKind) &&
+    typeof raw.name === "string" &&
+    isNullableString(raw.title) &&
+    isNullableString(raw.pinnedAt)
+  );
+}
+
+function isNullableDiffStat(value: unknown): boolean {
+  return (
+    value === null ||
+    (isRecord(value) && typeof value.additions === "number" && typeof value.deletions === "number")
+  );
+}
+
+function isStoredWorkspaceState(raw: Record<string, unknown>): boolean {
+  return (
+    // Require sort timestamps, background, metadata, waitingOn, and heartbeatCount so older rows
+    // invalidate the workspace cursor and refetch from the daemon.
+    isNullableIsoDate(raw.createdAt) &&
+    isNullableIsoDate(raw.lastUserMessageAt) &&
+    isNullableIsoDate(raw.statusEnteredAt) &&
+    typeof raw.background === "boolean" &&
+    (raw.labels === undefined || Array.isArray(raw.labels)) &&
+    isRecord(raw.metadata) &&
+    typeof raw.status === "string" &&
+    WORKSPACE_STATUSES.has(raw.status) &&
+    (raw.waitingOn === null || isNonNegativeInt(raw.waitingOn)) &&
+    (raw.heartbeatCount === null || isNonNegativeInt(raw.heartbeatCount)) &&
+    raw.activityAt === null &&
+    isNullableString(raw.archivingAt) &&
+    isNullableDiffStat(raw.diffStat) &&
+    Array.isArray(raw.scripts) &&
+    raw.scripts.every(isRecord)
+  );
+}
 
 function serializeDirectoryCheckpoint(cursors: DirectoryCheckpoint) {
   return { version: DIRECTORY_CHECKPOINT_VERSION, cursors };
 }
 
 function deserializeDirectoryCheckpoint(payload: string): DirectoryCheckpoint {
-  return parseStoredPayload(StoredDirectoryCheckpointSchema, payload).cursors;
+  const raw: unknown = JSON.parse(payload);
+  if (!isRecord(raw) || raw.version !== DIRECTORY_CHECKPOINT_VERSION || !isRecord(raw.cursors)) {
+    throw new Error("Invalid replica checkpoint payload");
+  }
+  for (const [key, value] of Object.entries(raw.cursors)) {
+    if (!CHECKPOINT_CURSOR_KEYS.has(key) || (value !== undefined && !isDirectoryCursor(value))) {
+      throw new Error("Invalid replica checkpoint cursor");
+    }
+  }
+  return raw.cursors as DirectoryCheckpoint;
+}
+
+function parseStoredAgent(payload: string, expectedId: string): StoredAgent {
+  const raw: unknown = JSON.parse(payload);
+  if (
+    !isRecord(raw) ||
+    !isRecord(raw.snapshot) ||
+    !isIsoDate(raw.lastActivityAt) ||
+    (raw.turn !== undefined && !isStoredAgentTurn(raw.turn)) ||
+    !isStoredProjectPlacement(raw.projectPlacement)
+  ) {
+    throw new Error("Invalid replica agent payload");
+  }
+  if (raw.snapshot.id !== expectedId) throw new Error("Replica agent row id mismatch");
+  if (
+    !isStoredAgentSnapshotEnvelope(raw.snapshot) ||
+    !isStoredAgentSnapshotCollections(raw.snapshot)
+  ) {
+    throw new Error("Invalid replica agent snapshot");
+  }
+  return raw as unknown as StoredAgent;
+}
+
+function parseStoredWorkspace(payload: string, expectedId: string): StoredWorkspace {
+  const raw: unknown = JSON.parse(payload);
+  if (!isRecord(raw)) throw new Error("Invalid replica workspace payload");
+  if (raw.id !== expectedId) throw new Error("Replica workspace row id mismatch");
+  if (!isStoredWorkspaceIdentity(raw) || !isStoredWorkspaceState(raw)) {
+    throw new Error("Invalid replica workspace payload");
+  }
+  return raw as unknown as StoredWorkspace;
+}
+
+function parseStoredProject(payload: string, expectedId: string): StoredProject {
+  const raw: unknown = JSON.parse(payload);
+  if (!isRecord(raw)) throw new Error("Invalid replica project payload");
+  if (raw.projectId !== expectedId) throw new Error("Replica project row id mismatch");
+  if (
+    typeof raw.projectDisplayName !== "string" ||
+    !isNullableString(raw.projectCustomName) ||
+    !isNullableString(raw.projectCustomIconRevision) ||
+    typeof raw.projectRootPath !== "string" ||
+    typeof raw.projectKind !== "string" ||
+    !PROJECT_KINDS.has(raw.projectKind)
+  ) {
+    throw new Error("Invalid replica project payload");
+  }
+  return raw as unknown as StoredProject;
+}
+
+function parseStoredTimeline(payload: string): StoredTimeline {
+  const raw: unknown = JSON.parse(payload);
+  if (
+    !isRecord(raw) ||
+    raw.version !== TIMELINE_VERSION ||
+    typeof raw.agentId !== "string" ||
+    typeof raw.hasOlder !== "boolean" ||
+    !Array.isArray(raw.items) ||
+    !raw.items.every(isStoredTimelineItem)
+  ) {
+    throw new Error("Invalid replica timeline payload");
+  }
+  if (
+    raw.range !== null &&
+    (!isRecord(raw.range) ||
+      typeof raw.range.epoch !== "string" ||
+      !isNonNegativeInt(raw.range.startSeq) ||
+      !isNonNegativeInt(raw.range.endSeq) ||
+      (raw.range.activeSegmentStartSeq !== undefined &&
+        !isNonNegativeInt(raw.range.activeSegmentStartSeq)))
+  ) {
+    throw new Error("Invalid replica timeline range");
+  }
+  if (
+    raw.unsettledTurn !== undefined &&
+    (!isRecord(raw.unsettledTurn) ||
+      !isNullableString(raw.unsettledTurn.turnId) ||
+      !isNullableIsoDate(raw.unsettledTurn.startedAt))
+  ) {
+    throw new Error("Invalid replica timeline unsettled turn");
+  }
+  return raw as unknown as StoredTimeline;
 }
 
 function deserializeTimeline(stored: StoredTimeline | null): CachedTimeline | null {
@@ -811,9 +876,7 @@ function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
   };
 }
 
-function serializeAgentCapabilities(
-  capabilities: Agent["capabilities"],
-): StoredAgent["snapshot"]["capabilities"] {
+function serializeAgentCapabilities(capabilities: Agent["capabilities"]): AgentCapabilityFlags {
   return {
     supportsStreaming: capabilities.supportsStreaming,
     supportsSessionPersistence: capabilities.supportsSessionPersistence,
@@ -1119,24 +1182,29 @@ function sumBytes(rows: Iterable<ReplicaRowSize>): number {
   return bytes;
 }
 
-function parseJsonPayload(payload: string): unknown {
-  return JSON.parse(payload);
-}
-
-function parseStoredPayload<Value>(schema: z.ZodType<Value>, payload: string): Value {
-  const parsed = schema.safeParse(parseJsonPayload(payload));
-  if (!parsed.success) throw new Error("Invalid replica row payload");
-  return parsed.data;
-}
-
 function parseTimelineRow(row: ReplicaRow, agentId: string): CachedTimeline | null {
-  const stored = parseStoredPayload(StoredTimelineSchema, row.payload);
+  const stored = parseStoredTimeline(row.payload);
   if (stored.agentId !== agentId) return null;
   return deserializeTimeline(stored);
 }
 
 function parseAccountsRow(row: ReplicaRow): readonly AccessAccountSummary[] {
-  return parseStoredPayload(StoredAccountsSchema, row.payload).accounts;
+  const raw: unknown = JSON.parse(row.payload);
+  if (
+    !isRecord(raw) ||
+    !Array.isArray(raw.accounts) ||
+    !raw.accounts.every(
+      (account) =>
+        isRecord(account) &&
+        typeof account.id === "string" &&
+        typeof account.service === "boolean" &&
+        typeof account.label === "string" &&
+        isNullableString(account.avatarRevision),
+    )
+  ) {
+    throw new Error("Invalid replica accounts payload");
+  }
+  return raw.accounts as AccessAccountSummary[];
 }
 
 interface DirectoryReadAccumulator {
@@ -1201,21 +1269,18 @@ function applyDirectoryRow(
 ): void {
   switch (row.kind) {
     case "agent": {
-      const stored = parseStoredPayload(StoredAgentSchema, row.payload);
-      if (stored.snapshot.id !== row.id) throw new Error("Replica agent row id mismatch");
-      result.agents.set(row.id, deserializeAgent(serverId, stored));
+      result.agents.set(row.id, deserializeAgent(serverId, parseStoredAgent(row.payload, row.id)));
       return;
     }
     case "workspace": {
-      const stored = parseStoredPayload(StoredWorkspaceSchema, row.payload);
-      if (stored.id !== row.id) throw new Error("Replica workspace row id mismatch");
-      result.workspaces.set(row.id, restoreWorkspace(stored));
+      result.workspaces.set(row.id, restoreWorkspace(parseStoredWorkspace(row.payload, row.id)));
       return;
     }
     case "project": {
-      const stored = parseStoredPayload(StoredProjectSchema, row.payload);
-      if (stored.projectId !== row.id) throw new Error("Replica project row id mismatch");
-      result.projects.set(row.id, normalizeProjectDescriptor(stored));
+      result.projects.set(
+        row.id,
+        normalizeProjectDescriptor(parseStoredProject(row.payload, row.id)),
+      );
       return;
     }
     case "checkpoint":
@@ -1297,9 +1362,7 @@ export class ReplicaCache {
     const row = rows[0];
     if (!row) return undefined;
     try {
-      const stored = parseStoredPayload(StoredAgentSchema, row.payload);
-      if (stored.snapshot.id !== row.id) throw new Error("Replica agent row id mismatch");
-      return deserializeAgent(serverId, stored);
+      return deserializeAgent(serverId, parseStoredAgent(row.payload, row.id));
     } catch {
       await this.deleteInvalidRow(row);
       return undefined;
@@ -1311,9 +1374,7 @@ export class ReplicaCache {
     if (!workspaceRow) return undefined;
     let workspace: WorkspaceDescriptor;
     try {
-      const stored = parseStoredPayload(StoredWorkspaceSchema, workspaceRow.payload);
-      if (stored.id !== workspaceRow.id) throw new Error("Replica workspace row id mismatch");
-      workspace = restoreWorkspace(stored);
+      workspace = restoreWorkspace(parseStoredWorkspace(workspaceRow.payload, workspaceRow.id));
     } catch {
       await this.deleteInvalidRow(workspaceRow);
       return undefined;
@@ -1326,9 +1387,7 @@ export class ReplicaCache {
     const projectRow = (await this.readRows(serverId, ["project"], [workspace.projectId]))[0];
     if (projectRow) {
       try {
-        const stored = parseStoredPayload(StoredProjectSchema, projectRow.payload);
-        if (stored.projectId !== projectRow.id) throw new Error("Replica project row id mismatch");
-        project = normalizeProjectDescriptor(stored);
+        project = normalizeProjectDescriptor(parseStoredProject(projectRow.payload, projectRow.id));
       } catch {
         await this.deleteInvalidRow(projectRow);
       }

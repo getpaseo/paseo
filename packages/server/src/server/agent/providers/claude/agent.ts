@@ -109,6 +109,7 @@ import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { discoverClaudeModels, killExitingClaudeModelDiscoveries } from "./model-discovery.js";
 import {
   claudeQuery,
+  loadClaudeQuery,
   probeClaudeLaunchVersion,
   type ClaudeLaunchVersionProbe,
   type ClaudeSessionLaunch,
@@ -3126,11 +3127,12 @@ class ClaudeAgentSession implements AgentSession {
       await Promise.race([this.prepareQueryForPrompt(turnId), cancellation]);
     } catch (error) {
       if (this.activeForegroundTurnId === turnId) {
-        this.finishForegroundTurn(
-          this.buildTurnFailedEvent(
-            error instanceof Error ? error.message : "Claude stream failed",
-          ),
+        const failure = this.buildTurnFailedEvent(
+          error instanceof Error ? error.message : "Claude stream failed",
         );
+        this.finishForegroundTurn(failure);
+        // Subscribers saw the attempted turn, but no prompt reached Claude.
+        throw new Error(failure.error, { cause: error });
       }
       if (options?.clientMessageId)
         throw new MessageDeliveryError({ outcome: "not_submitted", cause: error });
@@ -4496,6 +4498,7 @@ class ClaudeAgentSession implements AgentSession {
     try {
       built = await this.buildOptions(launchMode, skipExternalMcp);
       pendingPaseoMcpServer = built.mcpPlan.paseoMcpServer;
+      const queryFactory = this.queryFactory ?? (await loadClaudeQuery());
       // Closure can finish while launch options are being prepared.
       if (this.closed) throw new Error("Claude session is closed");
       this.logger.debug({ options: summarizeClaudeOptionsForLog(built.options) }, "claude query");
@@ -4508,7 +4511,7 @@ class ClaudeAgentSession implements AgentSession {
         { prompt: input.iterable, options: built.options },
         {
           ...this.sessionLaunch(),
-          queryFactory: this.queryFactory,
+          queryFactory,
           onChildProcess: (child) => {
             this.childProcess = child;
             child.once("exit", (code, signal) => this.handleRuntimeExit(child, code, signal));
@@ -4901,7 +4904,7 @@ class ClaudeAgentSession implements AgentSession {
 
     let paseoMcpServer: McpServer | null = null;
     if (this.paseoTools && !(PASEO_MCP_SERVER_NAME in configuredExternal)) {
-      paseoMcpServer = createPaseoMcpServer(this.paseoTools, {
+      paseoMcpServer = await createPaseoMcpServer(this.paseoTools, {
         name: PASEO_MCP_SERVER_NAME,
         version: "2.0.0",
       });

@@ -160,9 +160,9 @@ Schedules have the full list/inspect/update/pause/resume/run-once/log/delete sur
 
 ## Waiting
 
-Attached subagents created with `create_agent` start with a durable subscription (`subscribe: true`) that notifies you when they settle (idle with no active work or PR watches), error, need input, or close while active — including across hosts.
-`send_agent_prompt` never changes subscriptions and returns `subscribed: true | false`; call `subscribe_agent` if you want updates from an unsubscribed agent, and `unsubscribe_agent` to stop receiving them.
-Finish your turn and wait for notifications instead of polling.
+`create_agent` subscribes you to attached agents by default (`subscribe: true`). Durable notifications arrive across hosts when agents settle (idle with no active work or PR watches), error, need input or close while active.
+`send_agent_prompt` reports `subscribed: true | false` without changing it. Use `subscribe_agent` or `unsubscribe_agent`.
+End your turn instead of polling. `paseo wait` and `paseo agent wait` hold the calling shell and can delay replies.
 
 ## CLI semantics
 

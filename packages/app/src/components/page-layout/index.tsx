@@ -17,7 +17,7 @@ import { BackHeader } from "@/components/headers/back-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { withContentDrag } from "@/components/ui/content-drag";
-import { TITLE_GAP } from "@/components/ui/control-geometry";
+import { CONTROL_HEIGHTS, TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useDragScrollContainer } from "@/dnd";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
@@ -106,6 +106,10 @@ export function PageLayout({
     },
     [dragScrollProps, externalOnContentSizeChange],
   );
+  const titleActions = useMemo(
+    () => (actions ? <View style={styles.titleActions}>{actions}</View> : undefined),
+    [actions],
+  );
   const showTitle = !isCompact && title !== undefined;
   let pageHeader: ReactNode = null;
   if (showTitle) {
@@ -113,7 +117,7 @@ export function PageLayout({
       <PageTitle
         title={title}
         description={description}
-        actions={actions}
+        actions={titleActions}
         testID={titleTestID}
         descriptionTestID={descriptionTestID}
         descriptionLines={descriptionLines}
@@ -269,6 +273,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   scroll: {
     flex: 1,
+    // A page that grows past the window must not shift sideways when its scrollbar appears.
+    _web: { scrollbarGutter: "stable" },
   },
   content: {
     padding: theme.spacing[4],
@@ -292,6 +298,11 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[4],
+  },
+  // As tall as the button it holds, so the page stays put when an action comes and goes.
+  titleActions: {
+    minHeight: CONTROL_HEIGHTS.md,
+    justifyContent: "center",
   },
   status: {
     marginLeft: theme.spacing[1],

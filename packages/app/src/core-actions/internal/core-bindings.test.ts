@@ -55,8 +55,9 @@ function effectiveBindings(overrides: ShortcutOverrides = {}): readonly Effectiv
 }
 
 /** A keyboard on the core registries; each press reports the action it ran. */
-function createKeys(overrides: ShortcutOverrides = {}) {
+function createKeys(overrides: ShortcutOverrides = {}, scopes: readonly string[] = []) {
   const core = createRecordingCoreRegistries(overrides);
+  const activations = scopes.map((name) => core.scopes.activate(name));
   return {
     press(event: Partial<KeyboardShortcutInput>, context: Partial<KeyboardShortcutContext> = {}) {
       const ranBefore = core.ran.length;
@@ -71,33 +72,35 @@ function createKeys(overrides: ShortcutOverrides = {}) {
         match: first ? { action: first.actionId, index: first.index } : null,
       };
     },
-    dispose: () => core.keybindings.dispose(),
+    dispose: () => {
+      for (const activation of activations) activation.release();
+      core.keybindings.dispose();
+    },
   };
 }
 
-function resolveShortcut(input: {
+interface ShortcutResolutionInput {
   event: Partial<KeyboardShortcutInput>;
   context?: Partial<KeyboardShortcutContext>;
-  overrides?: ShortcutOverrides;
-}) {
-  const keys = createKeys(input.overrides);
+  scopes?: readonly string[];
+}
+
+function resolveShortcut(input: ShortcutResolutionInput & { overrides?: ShortcutOverrides }) {
+  const keys = createKeys(input.overrides, input.scopes);
   const result = keys.press(input.event, input.context);
   keys.dispose();
   return result;
 }
 
-function expectShortcutResolution(input: {
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
-  action: string;
-  index?: number;
-  preventDefault?: boolean;
-  stopPropagation?: boolean;
-}) {
-  const result = resolveShortcut({
-    event: input.event,
-    context: input.context,
-  });
+function expectShortcutResolution(
+  input: ShortcutResolutionInput & {
+    action: string;
+    index?: number;
+    preventDefault?: boolean;
+    stopPropagation?: boolean;
+  },
+) {
+  const result = resolveShortcut(input);
 
   expect(result.match?.action).toBe(input.action);
   if ("index" in input) {
@@ -108,14 +111,8 @@ function expectShortcutResolution(input: {
   expect(result.chordPending).toBe(false);
 }
 
-function expectNoShortcutResolution(input: {
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
-}) {
-  const result = resolveShortcut({
-    event: input.event,
-    context: input.context,
-  });
+function expectNoShortcutResolution(input: ShortcutResolutionInput) {
+  const result = resolveShortcut(input);
 
   expect(result.match).toBeNull();
   expect(result.preventDefault).toBe(false);
@@ -144,20 +141,16 @@ function displayKeys(actionId: string, overrides: ShortcutOverrides, platform: D
   return displayKeysFor(effectiveBindings(overrides), actionId, platform);
 }
 
-interface MatchingShortcutCase {
+interface MatchingShortcutCase extends ShortcutResolutionInput {
   name: string;
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
   action: string;
   index?: number;
   preventDefault?: boolean;
   stopPropagation?: boolean;
 }
 
-interface NonMatchingShortcutCase {
+interface NonMatchingShortcutCase extends ShortcutResolutionInput {
   name: string;
-  event: Partial<KeyboardShortcutInput>;
-  context?: Partial<KeyboardShortcutContext>;
 }
 
 interface HelpSectionCase {
@@ -437,6 +430,20 @@ describe("keyboard-shortcuts", () => {
       preventDefault: false,
       stopPropagation: false,
     },
+    {
+      name: "routes Enter to confirm dictation in the composer while dictation is active",
+      event: { key: "Enter", code: "Enter" },
+      context: { focusScope: "message-input" },
+      scopes: ["paseo.dictation"],
+      action: "paseo.message-input.dictation-confirm",
+    },
+    {
+      name: "routes Enter to confirm dictation from other focus while dictation is active",
+      event: { key: "Enter", code: "Enter" },
+      context: { focusScope: "other" },
+      scopes: ["paseo.dictation"],
+      action: "paseo.message-input.dictation-confirm",
+    },
     // macOS rewrites event.key when Option is held (Option+T -> "†",
     // Option+[ -> "“", Option+Shift+W -> "„", etc.). Every Alt-bound
     // letter / bracket shortcut must still resolve.
@@ -482,19 +489,9 @@ describe("keyboard-shortcuts", () => {
     },
   ];
 
-  it.each(matchingCases)(
-    "$name",
-    ({ event, context, action, index, preventDefault, stopPropagation }) => {
-      expectShortcutResolution({
-        event,
-        context,
-        action,
-        ...(index !== undefined ? { index } : {}),
-        ...(preventDefault !== undefined ? { preventDefault } : {}),
-        ...(stopPropagation !== undefined ? { stopPropagation } : {}),
-      });
-    },
-  );
+  it.each(matchingCases)("$name", (testCase) => {
+    expectShortcutResolution(testCase);
+  });
 
   describe("undo archive workspace", () => {
     it.each([
@@ -648,6 +645,17 @@ describe("keyboard-shortcuts", () => {
       context: { commandCenterOpen: true },
     },
     {
+      name: "does not claim Enter for dictation confirmation when dictation is inactive",
+      event: { key: "Enter", code: "Enter" },
+      context: { isMac: true, focusScope: "message-input" },
+    },
+    {
+      name: "does not claim Enter in editable surfaces even while dictation is active",
+      event: { key: "Enter", code: "Enter" },
+      context: { isMac: true, focusScope: "editable" },
+      scopes: ["paseo.dictation"],
+    },
+    {
       name: "leaves Ctrl+Shift+Enter to a focused terminal",
       event: { key: "Enter", code: "Enter", ctrlKey: true, shiftKey: true },
       context: { isMac: false, focusScope: "terminal" },
@@ -687,8 +695,8 @@ describe("keyboard-shortcuts", () => {
     },
   ];
 
-  it.each(nonMatchingCases)("$name", ({ event, context }) => {
-    expectNoShortcutResolution({ event, context });
+  it.each(nonMatchingCases)("$name", (testCase) => {
+    expectNoShortcutResolution(testCase);
   });
 
   // A rebound pane-focus shortcut has to fire wherever the user is typing.

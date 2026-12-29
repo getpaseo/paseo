@@ -54,6 +54,18 @@ payload.setProperty(runtime, "altText", event.altText);
 }
 
 
+void EnrichedMarkdownEventEmitter::onImageContextMenu(OnImageContextMenu event) const {
+  dispatchEvent("imageContextMenu", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "url", event.url);
+payload.setProperty(runtime, "altText", event.altText);
+payload.setProperty(runtime, "pageX", event.pageX);
+payload.setProperty(runtime, "pageY", event.pageY);
+    return payload;
+  });
+}
+
+
 void EnrichedMarkdownEventEmitter::onTaskListItemPress(OnTaskListItemPress event) const {
   dispatchEvent("taskListItemPress", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
@@ -407,6 +419,18 @@ void EnrichedMarkdownTextEventEmitter::onImagePress(OnImagePress event) const {
     auto payload = jsi::Object(runtime);
     payload.setProperty(runtime, "url", event.url);
 payload.setProperty(runtime, "altText", event.altText);
+    return payload;
+  });
+}
+
+
+void EnrichedMarkdownTextEventEmitter::onImageContextMenu(OnImageContextMenu event) const {
+  dispatchEvent("imageContextMenu", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "url", event.url);
+payload.setProperty(runtime, "altText", event.altText);
+payload.setProperty(runtime, "pageX", event.pageX);
+payload.setProperty(runtime, "pageY", event.pageY);
     return payload;
   });
 }

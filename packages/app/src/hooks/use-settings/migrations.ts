@@ -26,7 +26,7 @@ export async function migrateAppSettings(
   settings: AppSettings,
   storage: KeyValueStorage,
   stored?: PersistedAppSettings,
-  options: { native?: boolean } = {},
+  options: { native?: boolean; signal?: AbortSignal } = {},
 ): Promise<AppSettings> {
   const migrationMarker = await readValidatedJson(
     storage,
@@ -50,8 +50,8 @@ export async function migrateAppSettings(
     addedMigration = true;
   }
 
-  if (!addedMigration) {
-    return settings;
+  if (!addedMigration || options.signal?.aborted) {
+    return migrated;
   }
 
   if (migrated !== settings) {
@@ -64,6 +64,10 @@ export async function migrateAppSettings(
         sidebarRowItems: { ...storedSidebarRowItems, ...migrated.sidebarRowItems },
       }),
     );
+  }
+
+  if (options.signal?.aborted) {
+    return migrated;
   }
 
   await storage.setItem(SETTINGS_MIGRATIONS_KEY, JSON.stringify({ applied: [...applied] }));

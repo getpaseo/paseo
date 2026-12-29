@@ -478,7 +478,7 @@ function applyTimelinePage(input: {
   };
 }
 
-function shouldResolveTimelineInit({
+function resolveTimelineInitOutcome({
   hasActiveInitDeferred,
   hasNewer,
   isInitializing,
@@ -492,17 +492,20 @@ function shouldResolveTimelineInit({
   initRequestDirection: InitRequestDirection;
   responseDirection: TimelineDirection;
   reset: boolean;
-}): boolean {
-  if (!hasActiveInitDeferred || !isInitializing) {
-    return false;
+}): { initResolution: "resolve" | null; clearInitializing: boolean } {
+  const isComplete = reset || (!hasNewer && responseDirection !== "before");
+  if (!isInitializing || !isComplete) {
+    return { initResolution: null, clearInitializing: false };
   }
-  if (reset) {
-    return true;
+  if (!hasActiveInitDeferred) {
+    return { initResolution: null, clearInitializing: true };
   }
-  if (responseDirection === "after" && hasNewer) {
-    return false;
-  }
-  return responseDirection === initRequestDirection;
+  const matchesInit =
+    reset || responseDirection === "tail" || responseDirection === initRequestDirection;
+  return {
+    initResolution: matchesInit ? "resolve" : null,
+    clearInitializing: matchesInit,
+  };
 }
 
 function applyTimelineReplacePath(args: {
@@ -800,7 +803,7 @@ export function processTimelineResponse(
   // ------------------------------------------------------------------
   // Init resolution
   // ------------------------------------------------------------------
-  const shouldResolveDeferredInit = shouldResolveTimelineInit({
+  const { initResolution, clearInitializing } = resolveTimelineInitOutcome({
     hasActiveInitDeferred,
     hasNewer: payload.hasNewer,
     isInitializing,
@@ -808,12 +811,6 @@ export function processTimelineResponse(
     responseDirection: payload.direction,
     reset: payload.reset,
   });
-  const timelineResponseComplete = payload.direction !== "after" || !payload.hasNewer;
-  const clearInitializing =
-    (shouldResolveDeferredInit || (isInitializing && !hasActiveInitDeferred)) &&
-    timelineResponseComplete;
-
-  const initResolution: "resolve" | "reject" | null = shouldResolveDeferredInit ? "resolve" : null;
   const commit = discard ? "discard" : "apply";
 
   return {
