@@ -343,6 +343,22 @@ const CASES = [
     web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
   },
   {
+    label: "file find shortcut",
+    origin: path.join(APP_DIR, "src/file-panels/source/find/index.web.tsx"),
+    specifier: "./shortcut",
+    gpui: path.join(APP_DIR, "src/file-panels/source/find/shortcut.gpui.ts"),
+    native: path.join(APP_DIR, "src/file-panels/source/find/shortcut.ts"),
+    web: path.join(APP_DIR, "src/file-panels/source/find/shortcut.web.ts"),
+  },
+  {
+    label: "pane-find escape key",
+    origin: path.join(APP_DIR, "src/pane-find/index.tsx"),
+    specifier: "./escape-key",
+    gpui: path.join(APP_DIR, "src/pane-find/escape-key.gpui.ts"),
+    native: path.join(APP_DIR, "src/pane-find/escape-key.ts"),
+    web: path.join(APP_DIR, "src/pane-find/escape-key.web.ts"),
+  },
+  {
     label: "startup splash logo",
     origin: path.join(APP_DIR, "src/screens/startup-splash-screen.tsx"),
     specifier: "./startup-splash-logo",
@@ -657,6 +673,54 @@ describe("GPUI Metro platform rule", () => {
       ),
     ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
   });
+
+  test("editor capabilities resolve to false on GPUI/native and true on web/Electron", () => {
+    const origin = path.join(APP_DIR, "src/file-panels/source/panel.tsx");
+    const specifier = "./editor/capabilities";
+    const baseFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.ts");
+    const webFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.web.ts");
+
+    const desktopResolve = createDesktopResolver();
+    expect(desktopResolve(origin, specifier)).toBe(baseFile);
+
+    const standard = loadAppMetroConfig();
+    const electron = loadAppMetroConfig("electron");
+    for (const target of [
+      { ...standard, platform: "ios", preferNative: true, expected: baseFile },
+      { ...standard, platform: "android", preferNative: true, expected: baseFile },
+      { ...standard, platform: "web", preferNative: false, expected: webFile },
+      { ...electron, platform: "web", preferNative: false, expected: webFile },
+    ]) {
+      const ctx = createResolutionContext(
+        origin,
+        target.config.resolver.sourceExts,
+        target.preferNative,
+        target.resolver,
+      );
+      expect(
+        target.config.resolver.resolveRequest(ctx, specifier, target.platform).filePath,
+        target.platform,
+      ).toBe(target.expected);
+    }
+  });
+
+  test.each([
+    path.join(APP_DIR, "src/file-pane/pane.tsx"),
+    path.join(APP_DIR, "src/screens/settings-screen.tsx"),
+  ])(
+    "the GPUI import graph for %s never pulls in CodeMirror or Lezer",
+    (entry) => {
+      const { visited, specifiers } = walkGpuiImportGraph(entry);
+      expect(visited.size, entry).toBeGreaterThan(1);
+      expect(
+        [...specifiers].filter(
+          (name) => name.startsWith("@codemirror/") || name.startsWith("@lezer/"),
+        ),
+        entry,
+      ).toEqual([]);
+    },
+    30_000,
+  );
 });
 
 describe("GPUI Metro inline requires", () => {
