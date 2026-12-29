@@ -2112,7 +2112,17 @@ describe("cached tool_call timeline validation", () => {
       id: "tc-1",
       payload: {
         source: "agent",
-        data: { callId: "tc-1", name: "search", status: "completed" },
+        data: {
+          callId: "tc-1",
+          name: "search",
+          status: "completed",
+          detail: {
+            type: "search",
+            query: "foo",
+            filePaths: ["a.ts"],
+            extraDetailField: "forward-compat",
+          },
+        },
       },
     });
   });

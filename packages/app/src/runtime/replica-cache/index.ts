@@ -320,7 +320,10 @@ function isStoredTimelinePosition(value: unknown): value is StoredTimelinePositi
   );
 }
 
-const TIMELINE_ITEM_CHECKS: Record<string, (item: Record<string, unknown>) => boolean> = {
+const TIMELINE_ITEM_CHECKS: Record<
+  StoredTimelineItem["kind"],
+  (item: Record<string, unknown>) => boolean
+> = {
   user_message: (item) => typeof item.text === "string",
   // Reject old caches containing display fragments; refetch the complete source text.
   assistant_message: (item) => typeof item.text === "string" && !("blockGroupId" in item),
@@ -355,6 +358,10 @@ const TIMELINE_ITEM_CHECKS: Record<string, (item: Record<string, unknown>) => bo
     "data" in item,
 };
 
+function isStoredTimelineKind(kind: string): kind is StoredTimelineItem["kind"] {
+  return Object.hasOwn(TIMELINE_ITEM_CHECKS, kind);
+}
+
 function isStoredTimelineItem(item: unknown): item is StoredTimelineItem {
   if (
     !isRecord(item) ||
@@ -367,10 +374,7 @@ function isStoredTimelineItem(item: unknown): item is StoredTimelineItem {
   ) {
     return false;
   }
-  const check = Object.hasOwn(TIMELINE_ITEM_CHECKS, item.kind)
-    ? TIMELINE_ITEM_CHECKS[item.kind]
-    : undefined;
-  return check ? check(item) : false;
+  return isStoredTimelineKind(item.kind) ? TIMELINE_ITEM_CHECKS[item.kind](item) : false;
 }
 
 function isStoredAgentTurn(value: unknown): value is StoredAgentTurn {
@@ -1493,7 +1497,7 @@ export class ReplicaCache {
       (row) => {
         // Leave unlisted, invalid, or wrong-account row deletion to the async read path.
         if (!spec) return undefined;
-        const parsed = parseStoredSyncRow(row.payload, this.appVersion);
+        const parsed = parseStoredSyncRow(row.payload, spec, this.appVersion);
         if (!parsed || !this.matchesSyncAccount(serverId, parsed.accountId)) return undefined;
         return parsed;
       },
@@ -1514,7 +1518,7 @@ export class ReplicaCache {
     await this.readRows(serverId, ["sync"], [partitionKey], async (rows, read) => {
       const row = rows[0];
       if (!row) return;
-      const parsed = spec ? parseStoredSyncRow(row.payload, this.appVersion) : null;
+      const parsed = spec ? parseStoredSyncRow(row.payload, spec, this.appVersion) : null;
       if (!parsed || !this.matchesSyncAccount(serverId, parsed.accountId)) {
         await this.applyRepair(serverId, { upserts: [], deletes: [row] }, () => !read.invalidated);
         return;

@@ -227,6 +227,8 @@ describe("ReplicaCache sync persistence", () => {
     const corruptKey = queueKey("corrupt-json");
     const badCursorKey = queueKey("bad-cursor");
     const badItemsKey = queueKey("bad-items");
+    const nullQueueMetaKey = queueKey("null-meta");
+    const badArchiveMetaKey = archivedWorkspaceKey();
     await store.apply({
       upserts: [
         { serverId: "srv-1", kind: "sync", id: corruptKey, payload: "{not json" },
@@ -256,6 +258,32 @@ describe("ReplicaCache sync persistence", () => {
             meta: { held: false },
           }),
         },
+        {
+          serverId: "srv-1",
+          kind: "sync",
+          id: nullQueueMetaKey,
+          payload: JSON.stringify({
+            build: "0.23.0",
+            accountId: "acc_owner",
+            cursor: { epoch: "e1", afterSeq: 1 },
+            hasOlder: false,
+            items: [{ seq: 1, value: queuedItem("m1", 1) }],
+            meta: null,
+          }),
+        },
+        {
+          serverId: "srv-1",
+          kind: "sync",
+          id: badArchiveMetaKey,
+          payload: JSON.stringify({
+            build: "0.23.0",
+            accountId: "acc_owner",
+            cursor: { epoch: "e1", afterSeq: 1 },
+            hasOlder: false,
+            items: [],
+            meta: null,
+          }),
+        },
       ],
       deletes: [],
     });
@@ -264,6 +292,8 @@ describe("ReplicaCache sync persistence", () => {
     expect(await cache.readSyncRow("srv-1", corruptKey)).toBeNull();
     expect(await cache.readSyncRow("srv-1", badCursorKey)).toBeNull();
     expect(await cache.readSyncRow("srv-1", badItemsKey)).toBeNull();
+    expect(await cache.readSyncRow("srv-1", nullQueueMetaKey)).toBeNull();
+    expect(await cache.readSyncRow("srv-1", badArchiveMetaKey)).toBeNull();
     expect(await store.read("srv-1", ["sync"])).toEqual([]);
   });
 

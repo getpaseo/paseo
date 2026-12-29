@@ -115,14 +115,8 @@ describe("ReplicaCache startup module isolation", () => {
     });
 
     const inputs = Object.keys(result.metafile.inputs);
-    expect(
-      inputs.some((file) =>
-        /client[/\\](src|dist)[/\\]sync[/\\]partition-codec\.(ts|js)$/.test(file),
-      ),
-    ).toBe(true);
-    expect(
-      inputs.some((file) => /protocol[/\\](src|dist)[/\\]sync[/\\]resources\.(ts|js)$/.test(file)),
-    ).toBe(true);
+    expect(inputs.some((file) => /replica-cache[/\\]index\.ts$/.test(file))).toBe(true);
+    expect(inputs.some((file) => /replica-cache[/\\]sync-persistence\.ts$/.test(file))).toBe(true);
     expect(inputs.some((file) => /protocol[/\\](src|dist)[/\\]messages\.(ts|js)$/.test(file))).toBe(
       false,
     );

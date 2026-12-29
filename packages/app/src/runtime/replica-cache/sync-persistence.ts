@@ -21,6 +21,15 @@ export const MAX_SYNC_ROW_BYTES = 2 * 1024 * 1024;
 export interface SyncPersistenceResourceSpec {
   readonly max: number;
   readonly deleteWhenEmpty?: boolean;
+  readonly isValidMeta: (meta: unknown) => boolean;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isArchiveHeadMeta(meta: unknown): boolean {
+  return isRecord(meta) && typeof meta.hasOlder === "boolean" && typeof meta.complete === "boolean";
 }
 
 /**
@@ -31,10 +40,17 @@ export const SYNC_PERSIST_RESOURCES: ReadonlyMap<string, SyncPersistenceResource
   string,
   SyncPersistenceResourceSpec
 >([
-  [AgentQueueCollection.prefix, { max: 50, deleteWhenEmpty: true }],
-  [ArchivedAgentHead.prefix, { max: 50 }],
-  [ArchivedWorkspaceHead.prefix, { max: 1 }],
-  [LiveHeartbeatCollection.prefix, { max: 1 }],
+  [
+    AgentQueueCollection.prefix,
+    {
+      max: 50,
+      deleteWhenEmpty: true,
+      isValidMeta: (meta) => isRecord(meta) && typeof meta.held === "boolean",
+    },
+  ],
+  [ArchivedAgentHead.prefix, { max: 50, isValidMeta: isArchiveHeadMeta }],
+  [ArchivedWorkspaceHead.prefix, { max: 1, isValidMeta: isArchiveHeadMeta }],
+  [LiveHeartbeatCollection.prefix, { max: 1, isValidMeta: (meta) => meta === null }],
 ]);
 
 /** Stored JSON payload for a `(serverId, "sync", partitionKey)` row. */
@@ -54,10 +70,6 @@ export interface CachedSyncEntry {
   cursor: SyncCursor | null;
   hasOlder: boolean;
   state: SyncCollectionSnapshot<unknown, unknown>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isNonNegativeInt(value: unknown): value is number {
@@ -95,14 +107,18 @@ export function parseSyncPartitionPrefix(partitionKey: string): string | null {
  * (never throws). When `build !== appVersion`, keeps items so the UI can paint `stale`
  * immediately, but strips the cursor so the host sends one fresh snapshot.
  */
-export function parseStoredSyncRow(payload: string, appVersion: string): CachedSyncEntry | null {
+export function parseStoredSyncRow(
+  payload: string,
+  spec: SyncPersistenceResourceSpec,
+  appVersion: string,
+): CachedSyncEntry | null {
   let raw: unknown;
   try {
     raw = JSON.parse(payload);
   } catch {
     return null;
   }
-  if (!isStoredSyncRow(raw)) return null;
+  if (!isStoredSyncRow(raw) || !spec.isValidMeta(raw.meta)) return null;
   const canResume = appVersion.length > 0 && raw.build === appVersion;
   return {
     accountId: raw.accountId,
