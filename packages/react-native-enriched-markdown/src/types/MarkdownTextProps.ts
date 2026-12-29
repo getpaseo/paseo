@@ -7,6 +7,7 @@ import type {
   LinkLongPressEvent,
   LinkContextMenuEvent,
   ImagePressEvent,
+  ImageContextMenuEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
   LatexErrorEvent,
@@ -213,6 +214,14 @@ export interface EnrichedMarkdownTextProps extends Omit<ViewProps, 'style'> {
    * @platform ios, android, macos, web
    */
   onImagePress?: (event: ImagePressEvent) => void;
+  /**
+   * Callback fired when a rendered image is right-clicked, with the pointer's
+   * window coordinates for anchoring a menu. Only the GPUI desktop renderer
+   * fires it, in place of its Copy and Select All menu. Images that are also
+   * links keep link behavior and fire `onLinkContextMenu` instead.
+   * @platform gpui
+   */
+  onImageContextMenu?: (event: ImageContextMenuEvent) => void;
   /**
    * Callback fired when a task list checkbox is tapped.
    *

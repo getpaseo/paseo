@@ -258,6 +258,8 @@ pub struct LaidOutDocument {
     pub task_toggles: Vec<InteractiveTaskRect>,
     pub code_copies: Vec<InteractiveCopyRect>,
     pub images: Vec<InteractiveImageRect>,
+    pub image_press_enabled: bool,
+    pub image_context_menu_enabled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -739,8 +741,8 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
-    /// Makes a painted image pressable when the snapshot asks for image presses.
-    fn register_image_press(
+    /// Makes a painted image interactive when the snapshot asks for image presses or context menus.
+    fn register_image_rect(
         &mut self,
         x: f32,
         y: f32,
@@ -749,7 +751,9 @@ impl<'a> LayoutEngine<'a> {
         url: &str,
         alt_text: &str,
     ) {
-        if !self.snapshot.enable_image_press || url.is_empty() {
+        if (!self.snapshot.enable_image_press && !self.snapshot.enable_image_context_menu)
+            || url.is_empty()
+        {
             return;
         }
         self.doc.images.push(InteractiveImageRect {
@@ -850,7 +854,7 @@ impl<'a> LayoutEngine<'a> {
             let height = image.height.min(rh);
             let rect_x = x + rx;
             let rect_y = y + ry + (rh - height) * 0.5;
-            self.register_image_press(rect_x, rect_y, width, height, &image.url, &image.alt_text);
+            self.register_image_rect(rect_x, rect_y, width, height, &image.url, &image.alt_text);
             self.doc.items.push(LaidOutItem::InlineImage {
                 x: rect_x,
                 y: rect_y,
@@ -1810,7 +1814,7 @@ impl<'a> LayoutEngine<'a> {
                     &im.resize_mode,
                     im.aspect_ratio > 0.0 || im.max_height > 0.0,
                 );
-                self.register_image_press(x, y, w, h, &url, &alt_text);
+                self.register_image_rect(x, y, w, h, &url, &alt_text);
                 self.doc.items.push(LaidOutItem::Image {
                     x,
                     y,
@@ -1863,6 +1867,8 @@ impl<'a> LayoutEngine<'a> {
         self.doc.content_hash = self.snapshot.content_hash;
         self.doc.selectable = self.snapshot.selectable;
         self.doc.selection_color = self.snapshot.selection_color;
+        self.doc.image_press_enabled = self.snapshot.enable_image_press;
+        self.doc.image_context_menu_enabled = self.snapshot.enable_image_context_menu;
         let children = self.snapshot.ast.children_slice();
         let (content_w, total_h) = self.layout_children(
             children,
@@ -2619,5 +2625,34 @@ mod tests {
             *image_y + *height,
             "zero marginBottom must not inject extra spacing below the image"
         );
+    }
+
+    #[test]
+    fn image_context_menu_records_image_rects_without_enabling_press() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 30,
+            "enableImagePress": false,
+            "enableImageContextMenu": true,
+            "style": {
+                "image": { "height": 180 }
+            },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    {
+                        "type": "Image",
+                        "attributes": { "url": "file:///tmp/diagram.png", "alt": "Diagram" }
+                    }
+                ]
+            }
+        }))
+        .expect("snapshot");
+
+        let doc = layout_document(&snap, Some(320.0));
+        assert!(!doc.image_press_enabled);
+        assert!(doc.image_context_menu_enabled);
+        assert_eq!(doc.images.len(), 1);
+        assert_eq!(doc.images[0].url, "file:///tmp/diagram.png");
+        assert_eq!(doc.images[0].alt_text, "Diagram");
     }
 }

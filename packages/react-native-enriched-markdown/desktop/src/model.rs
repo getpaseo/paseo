@@ -25,6 +25,8 @@ pub struct MarkdownSnapshot {
     #[serde(default)]
     pub enable_image_press: bool,
     #[serde(default)]
+    pub enable_image_context_menu: bool,
+    #[serde(default)]
     pub enable_code_block_press: bool,
     #[serde(default)]
     pub enable_task_list_item_toggle: bool,

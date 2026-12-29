@@ -422,6 +422,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/hooks/use-settings/initial-settings.ts"),
     web: path.join(APP_DIR, "src/hooks/use-settings/initial-settings.ts"),
   },
+  {
+    label: "image context menu actions",
+    origin: path.join(APP_DIR, "src/components/image-context-menu/index.tsx"),
+    specifier: "./actions",
+    gpui: path.join(APP_DIR, "src/components/image-context-menu/actions.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/image-context-menu/actions.ts"),
+    web: path.join(APP_DIR, "src/components/image-context-menu/actions.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
