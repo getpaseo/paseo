@@ -152,6 +152,7 @@ describe("native-end-pin (gpui)", () => {
 
       expect(committedProps).not.toBeNull();
       expect(committedProps!.pinToEnd).toBe(expectedPinToEnd);
+      expect(committedProps!.innerViewRef).toBeDefined();
       expect(committedProps!.maintainVisibleContentPosition).toEqual(
         mode === "off" ? MVCP : undefined,
       );
@@ -161,4 +162,96 @@ describe("native-end-pin (gpui)", () => {
       expect(container.querySelector('[data-testid="chat-row"]')).not.toBeNull();
     },
   );
+
+  it("forwards callback refs and object refs cleanly on both default and GPUI scroll views", () => {
+    const defaultCallbackRef = vi.fn();
+    const gpuiCallbackRef = vi.fn();
+    const TestGpuiEndPinnedScrollView = createGpuiEndPinnedScrollView(
+      createSpyScrollView(() => {}),
+    );
+
+    const defaultRender = render(
+      <EndPinnedScrollView ref={defaultCallbackRef} endPinMode="initial">
+        <View testID="default-row" />
+      </EndPinnedScrollView>,
+    );
+    expect(defaultCallbackRef).toHaveBeenCalledWith(expect.any(Object));
+    defaultRender.unmount();
+    expect(defaultCallbackRef).toHaveBeenLastCalledWith(null);
+
+    const gpuiRender = render(
+      <TestGpuiEndPinnedScrollView ref={gpuiCallbackRef} endPinMode="initial">
+        <View testID="gpui-row" />
+      </TestGpuiEndPinnedScrollView>,
+    );
+    expect(gpuiCallbackRef).toHaveBeenCalledWith(expect.any(Object));
+    gpuiRender.unmount();
+    expect(gpuiCallbackRef).toHaveBeenLastCalledWith(null);
+  });
+
+  it("reports committed inner content size in initial mode only on GPUI and cancels on unmount", async () => {
+    const onContentSizeChange = vi.fn();
+    const ref = createRef<ScrollView>();
+    const TestGpuiEndPinnedScrollView = createGpuiEndPinnedScrollView(
+      createSpyScrollView(() => {}),
+    );
+    const { rerender, unmount } = render(
+      <TestGpuiEndPinnedScrollView
+        ref={ref}
+        endPinMode="initial"
+        onContentSizeChange={onContentSizeChange}
+      >
+        <View testID="gpui-row" />
+      </TestGpuiEndPinnedScrollView>,
+    );
+
+    const inner = (
+      ref.current as unknown as { getInnerViewRef?: () => HTMLElement | null } | null
+    )?.getInnerViewRef?.();
+    expect(inner).not.toBeNull();
+    vi.spyOn(inner!, "getBoundingClientRect").mockReturnValue({
+      width: 420,
+      height: 780,
+      top: 0,
+      left: 0,
+      bottom: 780,
+      right: 420,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Not called synchronously inside commit; fires in the post-commit microtask.
+    expect(onContentSizeChange).toHaveBeenCalledTimes(0);
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(onContentSizeChange).toHaveBeenCalledTimes(1);
+    expect(onContentSizeChange).toHaveBeenCalledWith(420, 780);
+
+    // Switching to following does not schedule another post-commit read.
+    rerender(
+      <TestGpuiEndPinnedScrollView
+        ref={ref}
+        endPinMode="following"
+        onContentSizeChange={onContentSizeChange}
+      >
+        <View testID="gpui-row" />
+      </TestGpuiEndPinnedScrollView>,
+    );
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(onContentSizeChange).toHaveBeenCalledTimes(1);
+
+    // Re-entering initial schedules a microtask that cancels cleanly on unmount before draining.
+    rerender(
+      <TestGpuiEndPinnedScrollView
+        ref={ref}
+        endPinMode="initial"
+        onContentSizeChange={onContentSizeChange}
+      >
+        <View testID="gpui-row" />
+      </TestGpuiEndPinnedScrollView>,
+    );
+    unmount();
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(onContentSizeChange).toHaveBeenCalledTimes(1);
+  });
 });

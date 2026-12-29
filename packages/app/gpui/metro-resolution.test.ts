@@ -580,6 +580,15 @@ describe("GPUI Metro platform rule", () => {
     ).toEqual([]);
   });
 
+  test("the GPUI native end pin resolves without self-cycling", () => {
+    const { visited } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/agent-stream/native-end-pin.gpui.tsx"),
+    );
+
+    expect(visited).toContain(path.join(APP_DIR, "src/agent-stream/use-committed-content-size.ts"));
+    expect([...visited].filter((file) => file.endsWith("native-end-pin.tsx"))).toEqual([]);
+  });
+
   test("the GPUI switch cover surface resolves to the Reanimated implementation without self-cycling or pulling native", () => {
     const { visited } = walkGpuiImportGraph(
       path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.gpui.tsx"),

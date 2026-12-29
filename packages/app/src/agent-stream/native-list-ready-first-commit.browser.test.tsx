@@ -12,7 +12,15 @@ import { Platform, UIManager, View, type ScrollViewProps } from "react-native";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { LegendListRef } from "@legendapp/list/react-native";
+import { RetainedPanelActivity } from "@/components/retained-panel";
+import { KeyboardShiftProvider } from "@/keyboard/shift";
+import { MobilePanelsProvider } from "@/mobile-panels/provider";
+import { ShellLayoutProvider, type ShellIntent } from "@/shell-layout";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import type { StreamItem } from "@/types/stream";
 import type { EndPinMode } from "./native-end-pin";
+import type { StreamViewportHandle } from "./strategy";
 
 // This suite exercises the Fabric (New Architecture) path of LegendList and EndPinnedScrollView.
 // `IsNewArchitecture` is evaluated at module import time from `globalThis.nativeFabricUIManager`,
@@ -29,9 +37,26 @@ const VIEWPORT_HEIGHT = 400;
 const ESTIMATED_LIST_SIZE = { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT };
 const LIST_STYLE = { flex: 1 };
 const CONTENT_CONTAINER_STYLE = { flexGrow: 1 };
+const SYNC_ROW_STYLE = { height: 90 };
 
 let LegendList: typeof import("@legendapp/list/react-native").LegendList;
 let EndPinnedScrollView: typeof import("./native-end-pin").EndPinnedScrollView;
+let createNativeStreamStrategy: typeof import("./strategy-native").createNativeStreamStrategy;
+
+const SHELL_INTENT: ShellIntent = {
+  chromeEnabled: true,
+  focusMode: false,
+  leadingWantedDocked: false,
+  leadingPreferredWidth: 280,
+  trailingWantedOpen: false,
+  trailingPreferredWidth: 320,
+  trailingMinWidth: 240,
+  centerMinWidth: 0,
+  activeOverlay: "none",
+  floatingHeaderEligible: false,
+  hasTopLeftWindowControls: false,
+  leadingUsageItemShown: false,
+};
 
 const originalFabricManager = (globalThis as { nativeFabricUIManager?: unknown })
   .nativeFabricUIManager;
@@ -115,6 +140,8 @@ beforeAll(async () => {
   LegendList = listMod.LegendList;
   const pinMod = await import("./native-end-pin");
   EndPinnedScrollView = pinMod.EndPinnedScrollView;
+  const strategyMod = await import("./strategy-native");
+  createNativeStreamStrategy = strategyMod.createNativeStreamStrategy;
 });
 
 afterAll(() => {
@@ -513,6 +540,163 @@ describe("Fabric list_ready at first commit", () => {
     expect(rects.at(-1)?.id).toBe("chat-row-6");
     for (let i = 1; i < rects.length; i += 1) {
       expect(rects[i]!.top).toBe(rects[i - 1]!.bottom);
+    }
+  });
+
+  function renderNativeViewportForMode(options: {
+    mode: "synchronous" | "native" | "none";
+    afterPaint: ReturnType<typeof createManualAfterPaintScheduler>;
+    onVisibility: (visible: boolean) => void;
+    agentId: string;
+  }) {
+    const strategy = createNativeStreamStrategy({
+      afterPaint: options.afterPaint,
+      resolveEndPinMode: () => options.mode,
+    });
+    const viewportRef = React.createRef<StreamViewportHandle | null>();
+    const streamRows: StreamItem[] = Array.from({ length: 8 }, (_, index) => ({
+      kind: "user_message" as const,
+      id: `msg-${index}`,
+      text: `Message ${index}`,
+      timestamp: new Date(`2026-04-20T00:00:${String(index).padStart(2, "0")}.000Z`),
+    }));
+
+    return (
+      <ViewportProvider>
+        <ShellLayoutProvider intent={SHELL_INTENT} reconcileOverlayStore={false}>
+          <KeyboardShiftProvider>
+            <MobilePanelsProvider>
+              <RetainedPanelActivity active>
+                <View style={LIST_STYLE}>
+                  {strategy.render({
+                    agentId: options.agentId,
+                    segments: { historyVirtualized: [], historyMounted: streamRows, liveHead: [] },
+                    boundary: {
+                      hasVirtualizedHistory: false,
+                      hasMountedHistory: true,
+                      hasLiveHead: false,
+                    },
+                    renderers: {
+                      renderHistoryVirtualizedRow: () => null,
+                      renderHistoryMountedRow: (item) => (
+                        <View testID={`sync-row-${item.id}`} style={SYNC_ROW_STYLE} />
+                      ),
+                      renderLiveHeadRow: (item) => (
+                        <View testID={`sync-row-${item.id}`} style={SYNC_ROW_STYLE} />
+                      ),
+                      renderLiveAuxiliary: () => null,
+                    },
+                    listEmptyComponent: null,
+                    viewportRef,
+                    routeBottomAnchorRequest: null,
+                    isAuthoritativeHistoryReady: true,
+                    isInitialHistoryLoading: false,
+                    revealInitialHistory: true,
+                    suppressInitialHide: true,
+                    onInitialHistoryVisibilityChange: options.onVisibility,
+                    onNearBottomChange: () => {},
+                    onNearHistoryStart: async () => true,
+                    isLoadingOlderHistory: false,
+                    hasOlderHistory: false,
+                    olderHistoryProgressKey: null,
+                    scrollEnabled: true,
+                    listStyle: LIST_STYLE,
+                    baseListContentContainerStyle: undefined,
+                    forwardListContentContainerStyle: undefined,
+                    contentMaxWidth: undefined,
+                  })}
+                </View>
+              </RetainedPanelActivity>
+            </MobilePanelsProvider>
+          </KeyboardShiftProvider>
+        </ShellLayoutProvider>
+      </ViewportProvider>
+    );
+  }
+
+  function gateAnimationFramesAndObserver() {
+    const originalRaf = window.requestAnimationFrame;
+    const originalCancelRaf = window.cancelAnimationFrame;
+    const pendingFrames = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    window.requestAnimationFrame = (callback: FrameRequestCallback) => {
+      const id = nextFrameId++;
+      pendingFrames.set(id, callback);
+      return id;
+    };
+    window.cancelAnimationFrame = ((id: number | null | undefined) => {
+      if (id !== null && id !== undefined) pendingFrames.delete(id);
+    }) as typeof window.cancelAnimationFrame;
+    observerGate.suppress();
+
+    return () => {
+      observerGate.release();
+      window.requestAnimationFrame = originalRaf;
+      window.cancelAnimationFrame = originalCancelRaf;
+    };
+  }
+
+  it("transitions isListPlaced synchronously on Commit 1 without scheduling afterPaint when initialEndPinMode is synchronous", async () => {
+    const restore = gateAnimationFramesAndObserver();
+    try {
+      const afterPaint = createManualAfterPaintScheduler();
+      const visibilityEvents: boolean[] = [];
+
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+      await act(async () => {
+        root.render(
+          renderNativeViewportForMode({
+            mode: "synchronous",
+            afterPaint,
+            onVisibility: (visible) => visibilityEvents.push(visible),
+            agentId: "agent-fabric-sync",
+          }),
+        );
+      });
+
+      // Zero rAF callbacks executed, ResizeObserver suppressed: Commit 1's post-commit microtask
+      // delivered onReady and handleListPlaced must transition isListPlaced synchronously.
+      expect(visibilityEvents.at(-1)).toBe(true);
+      expect(afterPaint.scheduledCount()).toBe(0);
+      expect(host.querySelector("#paseo-end-pin")).not.toBeNull();
+      expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the afterPaint path unchanged on Commit 1 when initialEndPinMode is native", async () => {
+    const restore = gateAnimationFramesAndObserver();
+    try {
+      const afterPaint = createManualAfterPaintScheduler();
+      const visibilityEvents: boolean[] = [];
+
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+      await act(async () => {
+        root.render(
+          renderNativeViewportForMode({
+            mode: "native",
+            afterPaint,
+            onVisibility: (visible) => visibilityEvents.push(visible),
+            agentId: "agent-fabric-native",
+          }),
+        );
+      });
+
+      expect(visibilityEvents.at(-1)).toBe(true);
+      expect(afterPaint.scheduledCount()).toBe(1);
+      expect(host.querySelector("#paseo-end-pin")).toBeNull();
+      expect(host.querySelector("#paseo-initial-end-pin")).not.toBeNull();
+
+      await act(async () => {
+        afterPaint.run();
+      });
+
+      expect(afterPaint.scheduledCount()).toBe(0);
+      expect(host.querySelector("#paseo-end-pin")).not.toBeNull();
+      expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    } finally {
+      restore();
     }
   });
 });
