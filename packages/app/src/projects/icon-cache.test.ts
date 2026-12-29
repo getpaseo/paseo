@@ -81,4 +81,19 @@ describe("ProjectIconCache", () => {
     );
     expect(cache.query(other, true)).toHaveProperty("initialData", null);
   });
+
+  it("reads persisted entries before active hosts are known and filters when applied", async () => {
+    const storage = new MemoryStorage();
+    const writer = new ProjectIconCache(storage);
+    writer.setHosts([target.serverId]);
+    await writer.query(target, true).read(clientWith(icon));
+    await writer.flush();
+
+    const reader = new ProjectIconCache(storage);
+    const entries = await reader.readStoredEntries();
+    reader.setHosts([target.serverId]);
+    reader.applyRestoredEntries(entries);
+
+    expect(reader.query(target, true).initialData).toEqual(icon);
+  });
 });

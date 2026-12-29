@@ -3,7 +3,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { projectIconCacheStorage } from "./icon-cache-storage";
 import type { ProjectIconTarget } from "./icon-target";
 
-const STORAGE_KEY = "@paseo:project-icon-cache";
+export const PROJECT_ICON_CACHE_STORAGE_KEY = "@paseo:project-icon-cache";
+const STORAGE_KEY = PROJECT_ICON_CACHE_STORAGE_KEY;
 const CACHE_VERSION = 1;
 const PERSIST_DELAY_MS = 250;
 const MAX_ENTRIES = 512;
@@ -79,26 +80,42 @@ export class ProjectIconCache {
     if (changed) this.schedulePersist();
   }
 
-  async restore(): Promise<void> {
+  async readStoredEntries(): Promise<StoredIcon[]> {
     let raw: string | null;
     try {
       raw = await this.storage.getItem(STORAGE_KEY);
     } catch {
-      return;
+      return [];
     }
-    if (!raw) return;
+    if (!raw) return [];
     try {
       const parsed = JSON.parse(raw) as { version?: unknown; entries?: unknown };
-      if (parsed.version !== CACHE_VERSION || !Array.isArray(parsed.entries)) return;
+      if (parsed.version !== CACHE_VERSION || !Array.isArray(parsed.entries)) return [];
+      const entries: StoredIcon[] = [];
       for (const value of parsed.entries) {
         const entry = parseStoredIcon(value);
-        if (entry && this.activeServerIds.has(entry.serverId)) {
-          this.entries.set(keyOf(entry), entry);
+        if (entry) {
+          entries.push(entry);
         }
       }
+      return entries;
     } catch {
       // A corrupt cache is disposable.
+      return [];
     }
+  }
+
+  applyRestoredEntries(entries: readonly StoredIcon[]): void {
+    for (const entry of entries) {
+      if (this.activeServerIds.has(entry.serverId)) {
+        this.entries.set(keyOf(entry), entry);
+      }
+    }
+  }
+
+  async restore(): Promise<void> {
+    const entries = await this.readStoredEntries();
+    this.applyRestoredEntries(entries);
   }
 
   private read(identity: ProjectIconIdentity): ProjectIconCacheRead {

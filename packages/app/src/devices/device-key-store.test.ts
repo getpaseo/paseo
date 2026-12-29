@@ -255,4 +255,26 @@ describe("createAppDeviceKeyStore", () => {
     expect(await store.peekPublicKeyB64("srv_a")).toBe(shared.publicKeyB64);
     expect(await store.peekPublicKeyB64("srv_b")).toBe(shared.publicKeyB64);
   });
+
+  it("finishes immediately when migration is already done without waiting for host ids", async () => {
+    const { items, storage } = inMemoryDeviceKeyStorage();
+    items.set("@paseo:host-device-keypair-migration-v1", "done");
+    const store = createAppDeviceKeyStore({ storage });
+    const neverResolvedHosts = new Promise<readonly string[]>(() => {});
+
+    await expect(store.migrateSharedKeypair(neverResolvedHosts)).resolves.toBeUndefined();
+  });
+
+  it("awaits deferred host ids when a shared keypair migration is still needed", async () => {
+    const { items, storage } = inMemoryDeviceKeyStorage();
+    const shared = storeSharedKey(items);
+    const store = createAppDeviceKeyStore({ storage });
+    const deferredHosts = Promise.withResolvers<readonly string[]>();
+
+    const migration = store.migrateSharedKeypair(deferredHosts.promise);
+    deferredHosts.resolve(["srv_deferred"]);
+    await migration;
+
+    expect(await store.peekPublicKeyB64("srv_deferred")).toBe(shared.publicKeyB64);
+  });
 });
