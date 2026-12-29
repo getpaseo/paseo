@@ -1,8 +1,80 @@
 import { Command } from "commander";
-import { describe, expect, it } from "vitest";
-import { buildNoWaitResult, runSendCommand } from "./send.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { addSendOptions, buildNoWaitResult, runSendCommand } from "./send.js";
 
 const agentId = "11111111-1111-4111-8111-111111111111";
+const mocks = vi.hoisted(() => ({
+  sendAgentMessage: vi.fn(),
+  close: vi.fn(),
+  connectToDaemon: vi.fn(),
+}));
+
+vi.mock("../../utils/client.js", () => ({
+  connectToDaemon: mocks.connectToDaemon,
+  getDaemonHost: vi.fn(() => "ws://127.0.0.1:6767"),
+}));
+
+beforeEach(() => {
+  mocks.sendAgentMessage.mockReset();
+  mocks.sendAgentMessage.mockResolvedValue({ deliveryStatus: "queued" });
+  mocks.close.mockReset();
+  mocks.connectToDaemon.mockReset();
+  mocks.connectToDaemon.mockResolvedValue({
+    sendAgentMessage: mocks.sendAgentMessage,
+    close: mocks.close,
+  });
+  delete process.env.PASEO_AGENT_ID;
+});
+
+describe("message identity", () => {
+  it("accepts a stable message ID in the command surface", async () => {
+    const command = addSendOptions(new Command());
+    command.action(() => {});
+
+    await command.parseAsync(["target", "message", "--message-id", "bgrun-123"], {
+      from: "user",
+    });
+
+    expect(command.opts().messageId).toBe("bgrun-123");
+  });
+
+  it("forwards the stable message ID to the daemon client", async () => {
+    await runSendCommand(
+      agentId,
+      "completion callback",
+      {
+        daemonTarget: { kind: "endpoint", host: "example.test:12345" },
+        wait: false,
+        messageId: "bgrun-123",
+      },
+      {} as never,
+    );
+
+    expect(mocks.sendAgentMessage).toHaveBeenCalledWith(agentId, "completion callback", {
+      images: undefined,
+      sourceAgentId: undefined,
+      activeTurnBehavior: undefined,
+      messageId: "bgrun-123",
+    });
+  });
+
+  it("rejects a blank message ID before connecting", async () => {
+    await expect(
+      runSendCommand(
+        agentId,
+        "completion callback",
+        {
+          daemonTarget: { kind: "endpoint", host: "example.test:12345" },
+          wait: false,
+          messageId: "   ",
+        },
+        {} as never,
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_MESSAGE_ID" });
+    expect(mocks.connectToDaemon).not.toHaveBeenCalled();
+    expect(mocks.sendAgentMessage).not.toHaveBeenCalled();
+  });
+});
 
 describe("runSendCommand prompt sources", () => {
   const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
