@@ -97,7 +97,7 @@ describe("bootstrap provider availability", () => {
       lazyTerminalWorker: true,
     });
     try {
-      await expect(daemon.agentStorage.listAll()).resolves.toHaveLength(1);
+      await expect(daemon.agentStorage.countAll()).resolves.toBe(1);
       await expect(daemon.agentManager.listProviderAvailability()).resolves.toContainEqual({
         provider: "codex",
         available: false,

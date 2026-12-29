@@ -757,9 +757,6 @@ class BoundaryAgentStorageFake {
   async lastUserMessageAtByWorkspace() {
     return new Map<string, string>();
   }
-  async listAll() {
-    return [];
-  }
 }
 
 class BoundaryProviderSnapshotManagerFake {

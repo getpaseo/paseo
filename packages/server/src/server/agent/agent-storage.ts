@@ -22,8 +22,6 @@ import {
   type ImportHoldings,
   providerSessionHandles,
   type AgentHead,
-  type AgentOrderBatch,
-  type AgentOrderQuery,
   type AgentQueryFilter,
   type AgentRowBatch,
   type AgentRowQuery,
@@ -205,10 +203,6 @@ export {
 };
 export type {
   AgentHead,
-  AgentListRow,
-  AgentOrderKey,
-  AgentOrderPosition,
-  AgentOrderQuery,
   AgentQueryFilter,
   AgentQueryPosition,
   AgentQueryRow,
@@ -402,22 +396,10 @@ export class AgentStorage {
     }
   }
 
-  /** Reads every archived record. Prefer a narrower query. */
-  async listAll(): Promise<StoredAgentRecord[]> {
-    const table = await this.load();
-    return this.preferCached(table.readAll());
-  }
-
-  async listActive(options?: { includeArchived?: boolean }): Promise<StoredAgentRecord[]> {
-    if (options?.includeArchived) return this.listAll();
+  /** Returns unarchived agents from memory only. */
+  async listActive(): Promise<StoredAgentRecord[]> {
     await this.load();
     return Array.from(this.active.values());
-  }
-
-  /** A batch of agents in order, without reading their records. `get` reads one. */
-  async listOrdered(query: AgentOrderQuery): Promise<AgentOrderBatch> {
-    const table = await this.load();
-    return table.readOrdered(query);
   }
 
   /** Strictly bounded slim-row query with keyset pagination and zero `record_json` output columns. */

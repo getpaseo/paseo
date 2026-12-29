@@ -81,10 +81,10 @@ export function asAgentManager(stub: {
 }
 
 export async function queryStubAgents<T>(
-  listAll: () => Promise<StoredAgentRecord[]>,
+  readRecords: () => Promise<StoredAgentRecord[]> | StoredAgentRecord[],
   run: (table: AgentStorageTable) => T,
 ): Promise<T> {
-  const records = await listAll();
+  const records = await readRecords();
   const database = openDaemonDatabase({
     path: ":memory:",
     modules: [agentStorageSchema],
@@ -103,39 +103,33 @@ export async function queryStubAgents<T>(
   }
 }
 
-export function asAgentStorage(stub: {
+export type AgentStorageStub = {
   [K in keyof SessionOptions["agentStorage"]]?: unknown;
-}): SessionOptions["agentStorage"] {
+} & {
+  /** Test-only backing record source for stubbed storage reads. */
+  records?: () => Promise<StoredAgentRecord[]> | StoredAgentRecord[];
+};
+
+export function asAgentStorage(stub: AgentStorageStub): SessionOptions["agentStorage"] {
+  const { records, ...overrides } = stub;
+  const readRecords = async (): Promise<StoredAgentRecord[]> => (records ? await records() : []);
   return createStub<SessionOptions["agentStorage"]>({
-    listAll: async () => [],
-    listActive: async function (options) {
-      return (await this.listAll()).filter(
-        (record) => options?.includeArchived || !record.archivedAt,
-      );
+    listActive: async function () {
+      return (await readRecords()).filter((record) => !record.archivedAt);
     },
     listByWorkspaces: async function (ids, options) {
       const selected = new Set(ids);
-      return (await this.listActive(options)).filter((record) =>
-        selected.has(record.workspaceId ?? ""),
-      );
+      const source = options?.includeArchived ? await readRecords() : await this.listActive();
+      return source.filter((record) => selected.has(record.workspaceId ?? ""));
     },
     queryRows: async function (query: AgentRowQuery) {
-      return queryStubAgents(
-        () => this.listAll(),
-        (table) => table.queryRows(query),
-      );
+      return queryStubAgents(readRecords, (table) => table.queryRows(query));
     },
     countByWorkspace: async function (filter: AgentQueryFilter) {
-      return queryStubAgents(
-        () => this.listAll(),
-        (table) => table.countByWorkspace(filter),
-      );
+      return queryStubAgents(readRecords, (table) => table.countByWorkspace(filter));
     },
     getMany: async function (agentIds: readonly string[]) {
-      return queryStubAgents(
-        () => this.listAll(),
-        (table) => table.getMany(agentIds),
-      );
+      return queryStubAgents(readRecords, (table) => table.getMany(agentIds));
     },
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
     listIdsByPrefix: async () => [],
@@ -144,7 +138,7 @@ export function asAgentStorage(stub: {
     readImportHoldings: async () => ({ sessions: [], restorableAgentIds: new Set<string>() }),
     listByWorkspace: async () => [],
     onRecordChange: () => () => {},
-    ...stub,
+    ...overrides,
   });
 }
 

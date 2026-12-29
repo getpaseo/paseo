@@ -47,13 +47,13 @@ test("agent fetch RPCs tolerate an agent whose workspace project record is gone"
     const history = await client.fetchAgentHistory({
       requestId: "req-agent-rpc-history",
     });
-    // Count full history reads while leaving the daemon's real storage in use.
+    // Count list/history scans while leaving the daemon's real storage in use.
     const storage = daemon.daemon.agentStorage;
-    const listAll = storage.listAll.bind(storage);
+    const queryRows = storage.queryRows.bind(storage);
     let historyReads = 0;
-    storage.listAll = () => {
+    storage.queryRows = (query) => {
       historyReads += 1;
-      return listAll();
+      return queryRows(query);
     };
     const orphanAgent = await client.fetchAgent({
       requestId: "req-agent-rpc-detail",
