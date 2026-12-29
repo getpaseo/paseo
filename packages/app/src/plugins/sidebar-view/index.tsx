@@ -3,7 +3,7 @@ import { SidebarViewFrame } from "./frame";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { router } from "expo-router";
-import { useMemo, useCallback, useSyncExternalStore, type ReactNode } from "react";
+import { useMemo, useCallback, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
@@ -11,7 +11,6 @@ import { useSidebarListBottomInsets } from "@/components/sidebar/sidebar-list-sc
 import { Button } from "@/components/ui/button";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
@@ -24,43 +23,14 @@ import { createPluginClientStateSource } from "../client-state/source";
 import { entityRefs } from "../client-state/refs";
 import { PluginEnvironmentProvider } from "../popover";
 import { resolvePluginPlatform } from "../platform";
-import { pluginRegistry, useInstalledPlugins } from "../registry";
+import { useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
-import { hasLoadingPluginCatalog, sidebarViews, type SidebarViewEntry } from "./catalog";
+import { sidebarViews, type SidebarViewEntry } from "./catalog";
 import { useSidebarViewSelection } from "./selection";
 
 const source = createPluginClientStateSource();
 const themeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
-
-function useHasLoadingPluginCatalog(active: boolean): boolean {
-  const hostRegistryLoaded = useHostRegistryLoaded();
-  const hosts = useHosts();
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      if (!active) return () => {};
-      const stopRegistry = pluginRegistry.subscribe(listener);
-      const stopRuntime = getHostRuntimeStore().subscribeAll(listener);
-      return () => {
-        stopRegistry();
-        stopRuntime();
-      };
-    },
-    [active],
-  );
-  const getSnapshot = useCallback(() => {
-    if (!active) return false;
-    const store = getHostRuntimeStore();
-    return hasLoadingPluginCatalog({
-      hosts,
-      hostRegistryLoaded,
-      getConnectionStatus: (serverId) =>
-        store.getSnapshot(serverId)?.connectionStatus ?? "connecting",
-      getCatalogStatus: (serverId) => pluginRegistry.getCatalogStatus(serverId),
-    });
-  }, [active, hostRegistryLoaded, hosts]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
 
 function useResolvedSidebarView() {
   const { t } = useTranslation();
@@ -71,10 +41,8 @@ function useResolvedSidebarView() {
     state.status === "ready"
       ? sidebarViews(installed).find((view) => view.id === state.selection)
       : undefined;
-  const waitingForCatalog = useHasLoadingPluginCatalog(
-    state.status === "ready" && state.selection !== "default" && !entry,
-  );
-  const showingDefault = state.status === "ready" && !entry && !waitingForCatalog;
+  // Catalogs load independently. A missing selected view must not hide healthy hosts.
+  const showingDefault = state.status === "ready" && !entry;
   return {
     t,
     state,
@@ -83,7 +51,6 @@ function useResolvedSidebarView() {
     pending,
     error,
     entry,
-    waitingForCatalog,
     showingDefault,
   };
 }
@@ -103,8 +70,7 @@ export function SidebarViewSlot({
   /** Drawn above whatever stands in for the default list: a plugin's view or its load states. */
   aboveReplacement?: ReactNode;
 }) {
-  const { t, state, reload, restoreDefault, pending, error, entry, waitingForCatalog } =
-    useResolvedSidebarView();
+  const { t, state, reload, restoreDefault, pending, error, entry } = useResolvedSidebarView();
   const bottomInsets = useSidebarListBottomInsets();
   const contentStyle = useMemo(
     () =>
@@ -141,7 +107,6 @@ export function SidebarViewSlot({
   return (
     <SidebarViewFrame
       state={state}
-      loading={waitingForCatalog}
       fallback={children}
       reload={reload}
       aboveReplacement={aboveReplacement}
