@@ -69,19 +69,13 @@ I want self-hosters and teams to have full control over how they run Paseo: prov
 
 A lot of folks use Paseo inside a team, often sharing a daemon on a cloud machine. The connectivity is there, what's missing is a sane way to share agents with other people.
 
-[Paseo 0.23](https://github.com/getpaseo/paseo/releases/tag/v0.23.0) just shipped with the first experimental piece: local, invite-only access control with per-device keys (no cloud accounts required), basic permissions, and message attribution so you can see who sent what when talking to an agent together.
+[Paseo 0.23](https://github.com/getpaseo/paseo/releases/tag/v0.23.0) just shipped with the first experimental piece: local, invite-only access control keys (no cloud accounts required), basic permissions, and message attribution so you can see who sent what when talking to an agent together.
 
-There's a lot more coming here soon, including presence, finer-grained permissions, and smoothing out the team workflow across desktop and mobile.
+Plugins can already implement custom authentication mechanisms, including SSO.
+
+There's a lot more coming here soon, including presence and finer-grained permissions.
 
 And if you just want to use Paseo by yourself, none of this will get in your way.
-
-## Security and isolation
-
-Access control and permissions only go so far if an agent or terminal still runs as your host's OS user. Whether you're sharing a machine with teammates or letting agents run freely on your own laptop, real boundaries have to happen at the process and filesystem level.
-
-Next year I'm putting a lot more focus into security and isolation across the daemon. That means tightening the core boundaries, supporting OS-level sandboxes like bubblewrap so each user or workspace can run with its own credentials and environment without seeing host files or daemon secrets, and adding container and VM runtimes when you need stronger isolation.
-
-Plugins already have hooks for custom auth (like SSO) and command wrapping, so teams can plug in their own security and sandboxing rules without fighting Paseo.
 
 ## Paseo ~~Hub~~ Cloud
 
