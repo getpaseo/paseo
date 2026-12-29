@@ -510,6 +510,231 @@ describe("ReplicaCache", () => {
     expect(restored.workspaces.get(workspace.id)?.forgeWeb).toEqual(forgeWeb);
   });
 
+  it("preserves workspace scripts with null, active, and omitted tunnel state across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const checkpoint = {
+      agents: { generation: "g", afterSeq: 12 },
+      projects: { generation: "g", afterSeq: 4 },
+      workspaces: { generation: "g", afterSeq: 8 },
+    };
+    const baseline = directory(checkpoint);
+    const scripts: WorkspaceDescriptorPayload["scripts"] = [
+      {
+        scriptName: "dev",
+        type: "service",
+        hostname: "localhost",
+        port: 3000,
+        localProxyUrl: null,
+        publicProxyUrl: null,
+        proxyUrl: null,
+        tunnel: null,
+        lifecycle: "running",
+        health: "healthy",
+        exitCode: null,
+        terminalId: "term-1",
+      },
+      {
+        scriptName: "api",
+        type: "service",
+        hostname: "localhost",
+        port: 4000,
+        proxyUrl: null,
+        tunnel: {
+          exposureId: "exp-1",
+          providerId: "cloudflared",
+          state: "ready",
+          url: "https://api.example.com",
+          stability: "ephemeral",
+          detail: "connected",
+          error: null,
+        },
+        lifecycle: "running",
+        health: "healthy",
+        exitCode: null,
+        terminalId: "term-2",
+      },
+      {
+        scriptName: "lint",
+        type: "script",
+        hostname: "localhost",
+        port: null,
+        proxyUrl: null,
+        lifecycle: "stopped",
+        health: null,
+        exitCode: 0,
+        terminalId: null,
+      },
+    ];
+    const workspace = normalizeWorkspaceDescriptor({ ...workspacePayload(), scripts });
+    baseline.workspaces.set(workspace.id, workspace);
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+
+    const reader = createCache(storage);
+    const restored = await reader.readDirectory(SERVER_ID);
+    expect(storage.rows.has(`${SERVER_ID}:workspace:${workspace.id}`)).toBe(true);
+    expect(restored.checkpoint).toEqual(checkpoint);
+    expect(restored.workspaces.get(workspace.id)?.scripts).toEqual(workspace.scripts);
+    expect((await reader.readWorkspace(SERVER_ID, workspace.id))?.workspace.scripts).toEqual(
+      workspace.scripts,
+    );
+  });
+
+  it("self-heals a cached workspace whose script tunnel is malformed", async () => {
+    const cached = await cacheWithoutBackgroundVisibility();
+    const key = `${SERVER_ID}:workspace:workspace-1`;
+    const row = cached.storage.rows.get(key)!;
+    const payload = JSON.parse(row.payload);
+    payload.background = false;
+    payload.scripts = [
+      {
+        scriptName: "dev",
+        type: "service",
+        hostname: "localhost",
+        port: 3000,
+        proxyUrl: null,
+        tunnel: { exposureId: 123 },
+        lifecycle: "running",
+        health: "healthy",
+        exitCode: null,
+        terminalId: null,
+      },
+    ];
+    cached.storage.rows.set(key, { ...row, payload: JSON.stringify(payload) });
+    await expectLegacyWorkspaceRefresh(cached);
+  });
+
+  it("round-trips populated workspace, agent, and project fields without dropping rows", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const checkpoint = {
+      agents: { generation: "g", afterSeq: 12 },
+      projects: { generation: "g", afterSeq: 4 },
+      workspaces: { generation: "g", afterSeq: 8 },
+    };
+    const workspace = normalizeWorkspaceDescriptor({
+      ...workspacePayload(),
+      parentWorkspaceId: "parent-ws",
+      createdAt: "2026-07-18T08:00:00.000Z",
+      lastUserMessageAt: "2026-07-18T09:00:00.000Z",
+      projectCustomName: "Custom Paseo",
+      projectCustomIconRevision: "rev-1",
+      worktreeSlug: "feature-branch",
+      background: false,
+      title: "My Workspace",
+      branch: "feat/tunnel",
+      pinnedAt: "2026-07-18T08:30:00.000Z",
+      labels: ["perf"],
+      metadata: { source: "test" },
+      waitingOn: 2,
+      heartbeatCount: 1,
+      diffStat: { additions: 10, deletions: 3 },
+      scripts: [
+        {
+          scriptName: "web",
+          type: "service",
+          hostname: "localhost",
+          port: 5173,
+          localProxyUrl: null,
+          publicProxyUrl: null,
+          proxyUrl: null,
+          tunnel: {
+            exposureId: "exp-2",
+            providerId: "cloudflared",
+            state: "connecting",
+            url: null,
+            stability: null,
+            detail: null,
+            error: null,
+          },
+          lifecycle: "running",
+          health: "healthy",
+          exitCode: null,
+          terminalId: "term-web",
+        },
+      ],
+      gitRuntime: {
+        currentBranch: "feat/tunnel",
+        remoteUrl: "git@github.com:getpaseo/paseo.git",
+        isPaseoOwnedWorktree: true,
+        isDirty: false,
+        aheadBehind: { ahead: 1, behind: 0 },
+        aheadOfOrigin: 1,
+        behindOfOrigin: 0,
+      },
+      githubRuntime: {
+        featuresEnabled: true,
+        pullRequest: null,
+        error: null,
+        refreshedAt: "2026-07-18T09:00:00.000Z",
+      },
+      forge: "github",
+      forgeWeb: { host: "github.com", referenceRepository: "getpaseo/paseo" },
+    });
+    const project = normalizeProjectDescriptor({
+      projectId: "project-1",
+      projectKey: "key-1",
+      projectDisplayName: "Paseo",
+      projectCustomName: "Custom Paseo",
+      projectCustomIconRevision: "rev-1",
+      projectIconRevision: "icon-1",
+      projectRootPath: "/repo/paseo",
+      projectKind: "git",
+    });
+    const cachedAgent: Agent = {
+      ...agent(),
+      options: { reasoning: "high" },
+      controls: [],
+      thinkingOptionId: "high",
+      runtimeInfo: {
+        provider: "codex",
+        sessionId: "sess-1",
+        model: "gpt-5",
+        modeId: "default",
+        thinkingOptionId: "high",
+        extra: {},
+      },
+      backgroundWork: { count: 1, runningCount: 1, heartbeatCount: 0 },
+      waitingOn: 1,
+      lastError: null,
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: new Date("2026-07-18T08:05:00.000Z"),
+      archivedAt: null,
+      projectPlacement: {
+        projectKey: "key-1",
+        projectName: "Paseo",
+        workspaceName: "main",
+        checkout: {
+          cwd: "/repo/paseo",
+          isGit: true,
+          currentBranch: "feat/tunnel",
+          remoteUrl: "git@github.com:getpaseo/paseo.git",
+          worktreeRoot: "/repo/paseo",
+          isPaseoOwnedWorktree: true,
+          mainRepoRoot: "/repo/main",
+        },
+      },
+    };
+    const baseline = {
+      agents: new Map([[cachedAgent.id, cachedAgent]]),
+      workspaces: new Map([[workspace.id, workspace]]),
+      projects: new Map([[project.projectId, project]]),
+      checkpoint,
+    };
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.checkpoint).toEqual(checkpoint);
+    expect(restored.workspaces.get(workspace.id)).toEqual(workspace);
+    expect(restored.projects.get(project.projectId)).toEqual(project);
+    expect(restored.agents.get(cachedAgent.id)?.projectPlacement).toEqual(
+      cachedAgent.projectPlacement,
+    );
+  });
+
   it("preserves a waiting workspace status across cache reopen", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
