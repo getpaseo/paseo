@@ -41,6 +41,8 @@ export interface VoiceRuntimeSnapshot {
   isMuted: boolean;
   activeServerId: string | null;
   activeAgentId: string | null;
+  /** Agents voice-armed by any device (including other clients), as "serverId:agentId". */
+  activeVoiceAgentKeys: string[];
 }
 
 export interface VoiceRuntimeTelemetrySnapshot {
@@ -127,6 +129,7 @@ const INITIAL_SNAPSHOT: VoiceRuntimeSnapshot = {
   isMuted: false,
   activeServerId: null,
   activeAgentId: null,
+  activeVoiceAgentKeys: [],
 };
 
 const INITIAL_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
@@ -144,7 +147,9 @@ function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot)
     left.isVoiceSwitching === right.isVoiceSwitching &&
     left.isMuted === right.isMuted &&
     left.activeServerId === right.activeServerId &&
-    left.activeAgentId === right.activeAgentId
+    left.activeAgentId === right.activeAgentId &&
+    left.activeVoiceAgentKeys.length === right.activeVoiceAgentKeys.length &&
+    left.activeVoiceAgentKeys.every((key, index) => key === right.activeVoiceAgentKeys[index])
   );
 }
 
@@ -174,6 +179,7 @@ export interface VoiceRuntime {
   destroy(): Promise<void>;
   toggleMute(): void;
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
+  onVoiceModeState(serverId: string, agentId: string, enabled: boolean): void;
   shouldPlayVoiceAudio(serverId: string): boolean;
   onAssistantAudioStarted(serverId: string): void;
   onAssistantAudioFinished(serverId: string): void;
@@ -856,11 +862,30 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     isVoiceModeForAgent(serverId, agentId) {
-      return (
+      if (
         state.snapshot.isVoiceMode &&
         state.snapshot.activeServerId === serverId &&
         state.snapshot.activeAgentId === agentId
-      );
+      ) {
+        return true;
+      }
+      return state.snapshot.activeVoiceAgentKeys.includes(`${serverId}:${agentId}`);
+    },
+
+    onVoiceModeState(serverId, agentId, enabled) {
+      const key = `${serverId}:${agentId}`;
+      patchSnapshot((prev) => {
+        const has = prev.activeVoiceAgentKeys.includes(key);
+        if (enabled === has) {
+          return prev;
+        }
+        return {
+          ...prev,
+          activeVoiceAgentKeys: enabled
+            ? [...prev.activeVoiceAgentKeys, key]
+            : prev.activeVoiceAgentKeys.filter((value) => value !== key),
+        };
+      });
     },
 
     shouldPlayVoiceAudio: acceptsVoiceEvents,

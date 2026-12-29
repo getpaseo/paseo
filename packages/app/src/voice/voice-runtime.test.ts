@@ -654,4 +654,26 @@ describe("voice runtime", () => {
     expect(listener).not.toHaveBeenCalled();
     unsubscribe();
   });
+
+  it("shows voice mode on for an agent armed on another device until it is disarmed", () => {
+    const adapter = createSessionAdapter();
+    const { runtime } = createRuntime();
+    runtime.registerSession(adapter);
+    const listener = vi.fn();
+    runtime.subscribe(listener);
+
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(false);
+    runtime.onVoiceModeState("server-1", "agent-1", true);
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(true);
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-2")).toBe(false);
+    expect(runtime.getSnapshot().activeVoiceAgentKeys).toEqual(["server-1:agent-1"]);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    runtime.onVoiceModeState("server-1", "agent-1", true);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    runtime.onVoiceModeState("server-1", "agent-1", false);
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(false);
+    expect(runtime.getSnapshot().activeVoiceAgentKeys).toEqual([]);
+  });
 });

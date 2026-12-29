@@ -540,6 +540,11 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       voiceRuntime?.onServerSpeechStateChanged(serverId, message.payload.isSpeaking);
     });
 
+    const unsubVoiceModeState = client.on("voice_mode_state", (message) => {
+      if (message.type !== "voice_mode_state") return;
+      voiceRuntime?.onVoiceModeState(serverId, message.payload.agentId, message.payload.enabled);
+    });
+
     const unsubTerminalAttention = onFeed("terminal_attention_required", (message) => {
       if (message.type !== "terminal_attention_required") {
         return;
@@ -566,6 +571,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       unsubActivity();
       unsubTranscription();
       unsubVoiceInputState();
+      unsubVoiceModeState();
       unsubTerminalAttention();
     };
   }, [

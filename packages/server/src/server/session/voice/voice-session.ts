@@ -21,7 +21,11 @@ import {
   stripVoiceModeSystemPrompt,
   stripVoiceModeToolPolicy,
 } from "../../voice-config.js";
-import type { VoiceCallerContext, VoiceSpeakHandler } from "../../voice-types.js";
+import {
+  VoiceModeActiveOnAnotherDeviceError,
+  type VoiceCallerContext,
+  type VoiceSpeakHandler,
+} from "../../voice-types.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../../agent/agent-sdk-types.js";
 import type { LocalSpeechModelId } from "../../speech/providers/local/models.js";
@@ -155,8 +159,12 @@ export interface VoiceSessionOptions {
     turnDetection?: Resolvable<TurnDetectionProvider | null>;
   };
   voiceBridge?: {
-    registerVoiceSpeakHandler?: (agentId: string, handler: VoiceSpeakHandler) => void;
-    unregisterVoiceSpeakHandler?: (agentId: string) => void;
+    registerVoiceSpeakHandler?: (
+      agentId: string,
+      handler: VoiceSpeakHandler,
+      sessionId: string,
+    ) => void;
+    unregisterVoiceSpeakHandler?: (agentId: string, sessionId: string) => void;
     registerVoiceCallerContext?: (agentId: string, context: VoiceCallerContext) => void;
     unregisterVoiceCallerContext?: (agentId: string) => void;
   };
@@ -212,8 +220,9 @@ export class VoiceSession {
   private readonly registerVoiceSpeakHandler?: (
     agentId: string,
     handler: VoiceSpeakHandler,
+    sessionId: string,
   ) => void;
-  private readonly unregisterVoiceSpeakHandler?: (agentId: string) => void;
+  private readonly unregisterVoiceSpeakHandler?: (agentId: string, sessionId: string) => void;
   private readonly registerVoiceCallerContext?: (
     agentId: string,
     context: VoiceCallerContext,
@@ -467,6 +476,8 @@ export class VoiceSession {
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "Failed to set voice mode";
       const unavailable = this.getVoiceFeatureUnavailableResponseMetadata(error);
+      const activeOnAnotherDevice = error instanceof VoiceModeActiveOnAnotherDeviceError;
+      const voiceModeReasonCode = activeOnAnotherDevice ? error.reasonCode : undefined;
       this.sessionLogger.error(
         {
           err: error,
@@ -485,6 +496,7 @@ export class VoiceSession {
             agentId: this.voiceModeAgentId,
             accepted: false,
             error: errorMessage,
+            ...(voiceModeReasonCode ? { reasonCode: voiceModeReasonCode } : {}),
             ...unavailable,
           },
         });
@@ -512,8 +524,7 @@ export class VoiceSession {
       "enableVoiceModeForAgent.ensureAgentLoaded.done",
     );
 
-    this.registerVoiceBridgeForAgent(agentId);
-
+    let registeredSpeakHandler = false;
     const baseConfig: VoiceModeBaseConfig = {
       systemPrompt: stripVoiceModeSystemPrompt(existing.config.systemPrompt),
       toolPolicy: stripVoiceModeToolPolicy(existing.config.toolPolicy),
@@ -525,6 +536,8 @@ export class VoiceSession {
     };
 
     try {
+      this.registerVoiceBridgeForAgent(agentId);
+      registeredSpeakHandler = true;
       this.sessionLogger.info(
         { agentId, elapsedMs: Date.now() - startedAt },
         "enableVoiceModeForAgent.reloadAgentSession.start",
@@ -538,8 +551,10 @@ export class VoiceSession {
       );
       return refreshed.id;
     } catch (error) {
-      this.unregisterVoiceSpeakHandler?.(agentId);
-      this.unregisterVoiceCallerContext?.(agentId);
+      if (registeredSpeakHandler) {
+        this.unregisterVoiceSpeakHandler?.(agentId, this.sessionId);
+        this.unregisterVoiceCallerContext?.(agentId);
+      }
       this.voiceModeBaseConfig = null;
       throw error;
     }
@@ -554,7 +569,7 @@ export class VoiceSession {
       return;
     }
 
-    this.unregisterVoiceSpeakHandler?.(agentId);
+    this.unregisterVoiceSpeakHandler?.(agentId, this.sessionId);
     this.unregisterVoiceCallerContext?.(agentId);
 
     if (restoreAgentConfig && this.voiceModeBaseConfig) {
@@ -1081,42 +1096,46 @@ export class VoiceSession {
   }
 
   private registerVoiceBridgeForAgent(agentId: string): void {
-    this.registerVoiceSpeakHandler?.(agentId, async ({ text, signal }) => {
-      this.sessionLogger.info(
-        {
-          agentId,
-          textLength: text.length,
-          preview: text.slice(0, 160),
-        },
-        "Voice speak tool call received by session handler",
-      );
-      // The user is talking: play once their turn ends, not over them and not never.
-      while (this.userTurn) {
-        if (!(await this.waitForUserTurnEnd(signal))) return;
-      }
-      const abortSignal = signal
-        ? AbortSignal.any([signal, this.abortController.signal])
-        : this.abortController.signal;
-      await this.ttsManager.generateAndWaitForPlayback(
-        text,
-        (msg) => this.emit(msg),
-        abortSignal,
-        true,
-      );
-      this.sessionLogger.info(
-        { agentId, textLength: text.length },
-        "Voice speak tool call finished playback",
-      );
-      this.emit({
-        type: "activity_log",
-        payload: {
-          id: uuidv4(),
-          timestamp: new Date(),
-          type: "assistant",
-          content: text,
-        },
-      });
-    });
+    this.registerVoiceSpeakHandler?.(
+      agentId,
+      async ({ text, signal }) => {
+        this.sessionLogger.info(
+          {
+            agentId,
+            textLength: text.length,
+            preview: text.slice(0, 160),
+          },
+          "Voice speak tool call received by session handler",
+        );
+        // The user is talking: play once their turn ends, not over them and not never.
+        while (this.userTurn) {
+          if (!(await this.waitForUserTurnEnd(signal))) return;
+        }
+        const abortSignal = signal
+          ? AbortSignal.any([signal, this.abortController.signal])
+          : this.abortController.signal;
+        await this.ttsManager.generateAndWaitForPlayback(
+          text,
+          (msg) => this.emit(msg),
+          abortSignal,
+          true,
+        );
+        this.sessionLogger.info(
+          { agentId, textLength: text.length },
+          "Voice speak tool call finished playback",
+        );
+        this.emit({
+          type: "activity_log",
+          payload: {
+            id: uuidv4(),
+            timestamp: new Date(),
+            type: "assistant",
+            content: text,
+          },
+        });
+      },
+      this.sessionId,
+    );
 
     this.registerVoiceCallerContext?.(agentId, {
       childAgentDefaultLabels: {},

@@ -806,8 +806,12 @@ export interface SessionOptions {
     turnDetection?: Resolvable<TurnDetectionProvider | null>;
   };
   voiceBridge?: {
-    registerVoiceSpeakHandler?: (agentId: string, handler: VoiceSpeakHandler) => void;
-    unregisterVoiceSpeakHandler?: (agentId: string) => void;
+    registerVoiceSpeakHandler?: (
+      agentId: string,
+      handler: VoiceSpeakHandler,
+      sessionId: string,
+    ) => void;
+    unregisterVoiceSpeakHandler?: (agentId: string, sessionId: string) => void;
     registerVoiceCallerContext?: (agentId: string, context: VoiceCallerContext) => void;
     unregisterVoiceCallerContext?: (agentId: string) => void;
   };

@@ -3039,6 +3039,16 @@ export const SetVoiceModeResponseMessageSchema = z.object({
   }),
 });
 
+// Broadcast to every connected session whenever an agent's voice-mode ownership changes.
+// Voice audio is held by one device; other sessions use this to show the real toggle state.
+export const VoiceModeStateMessageSchema = z.object({
+  type: z.literal("voice_mode_state"),
+  payload: z.object({
+    agentId: z.string(),
+    enabled: z.boolean(),
+  }),
+});
+
 export const AgentPermissionResponseMessageSchema = z.object({
   type: z.literal("agent_permission_response"),
   agentId: z.string(),
@@ -9195,6 +9205,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SendAgentMessageResponseMessageSchema,
   AgentProviderSwitchResponseMessageSchema,
   SetVoiceModeResponseMessageSchema,
+  VoiceModeStateMessageSchema,
   DaemonGetStatusResponseSchema,
   DaemonTailscaleSetResponseSchema,
   DaemonRelaySetResponseSchema,
@@ -9444,6 +9455,7 @@ export type AgentProviderSwitchResponseMessage = z.infer<
   typeof AgentProviderSwitchResponseMessageSchema
 >;
 export type SetVoiceModeResponseMessage = z.infer<typeof SetVoiceModeResponseMessageSchema>;
+export type VoiceModeStateMessage = z.infer<typeof VoiceModeStateMessageSchema>;
 export type SetAgentModeResponseMessage = z.infer<typeof SetAgentModeResponseMessageSchema>;
 export type SetAgentModelResponseMessage = z.infer<typeof SetAgentModelResponseMessageSchema>;
 export type SetAgentThinkingResponseMessage = z.infer<typeof SetAgentThinkingResponseMessageSchema>;

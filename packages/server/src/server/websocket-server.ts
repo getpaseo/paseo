@@ -202,7 +202,11 @@ import {
 import type { ScriptHealthState } from "./script-health-monitor.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import type { SpeechReadinessSnapshot, SpeechService } from "./speech/speech-runtime.js";
-import type { VoiceCallerContext, VoiceSpeakHandler } from "./voice-types.js";
+import {
+  VoiceModeActiveOnAnotherDeviceError,
+  type VoiceCallerContext,
+  type VoiceSpeakHandler,
+} from "./voice-types.js";
 import type { ClientPresenceState } from "./agent-attention-policy.js";
 import { createDaemonScopeResolver } from "./session/daemon-scope-resolver.js";
 import {
@@ -1030,7 +1034,10 @@ export class VoiceAssistantWebSocketServer {
   private dictation!: {
     finalTimeoutMs?: number;
   } | null;
-  private readonly voiceSpeakHandlers = new Map<string, VoiceSpeakHandler>();
+  private readonly voiceSpeakHandlers = new Map<
+    string,
+    { handler: VoiceSpeakHandler; sessionId: string }
+  >();
   private readonly voiceCallerContexts = new Map<string, VoiceCallerContext>();
   private readonly workspaceSetupObservation = new WorkspaceSetupObservation();
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
@@ -2590,13 +2597,21 @@ export class VoiceAssistantWebSocketServer {
         turnDetection: () => this.speech?.resolveTurnDetection() ?? null,
       },
       voiceBridge: {
-        registerVoiceSpeakHandler: (agentId, handler) => {
-          if (this.voiceSpeakHandlers.has(agentId))
-            throw new Error("Voice mode is already active for this agent");
-          this.voiceSpeakHandlers.set(agentId, handler);
+        registerVoiceSpeakHandler: (agentId, handler, sessionId) => {
+          const existing = this.voiceSpeakHandlers.get(agentId);
+          if (existing && existing.sessionId !== sessionId) {
+            throw new VoiceModeActiveOnAnotherDeviceError();
+          }
+          this.voiceSpeakHandlers.set(agentId, { handler, sessionId });
+          this.broadcastVoiceModeState(agentId, true);
         },
-        unregisterVoiceSpeakHandler: (agentId) => {
+        unregisterVoiceSpeakHandler: (agentId, sessionId) => {
+          const existing = this.voiceSpeakHandlers.get(agentId);
+          if (!existing || existing.sessionId !== sessionId) {
+            return;
+          }
           this.voiceSpeakHandlers.delete(agentId);
+          this.broadcastVoiceModeState(agentId, false);
         },
         registerVoiceCallerContext: (agentId, context) => {
           this.voiceCallerContexts.set(agentId, context);
@@ -4742,7 +4757,14 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public resolveVoiceSpeakHandler(callerAgentId: string): VoiceSpeakHandler | null {
-    return this.voiceSpeakHandlers.get(callerAgentId) ?? null;
+    return this.voiceSpeakHandlers.get(callerAgentId)?.handler ?? null;
+  }
+
+  private broadcastVoiceModeState(agentId: string, enabled: boolean): void {
+    this.broadcast({
+      type: "session",
+      message: { type: "voice_mode_state", payload: { agentId, enabled } },
+    });
   }
 
   public resolveVoiceCallerContext(callerAgentId: string): VoiceCallerContext | null {

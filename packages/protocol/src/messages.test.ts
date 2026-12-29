@@ -750,6 +750,17 @@ describe("push notification preferences protocol compatibility", () => {
     });
   });
 
+  test("parses voice_mode_state outbound broadcast", () => {
+    const parsed = SessionOutboundMessageSchema.parse({
+      type: "voice_mode_state",
+      payload: { agentId: "agent-1", enabled: true },
+    });
+    expect(parsed).toEqual({
+      type: "voice_mode_state",
+      payload: { agentId: "agent-1", enabled: true },
+    });
+  });
+
   test("parses pushNotificationPreferences and pushNotificationHidePreviews feature flags on server_info", () => {
     const parsed = parseServerInfoStatusPayload({
       status: "server_info",

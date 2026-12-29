@@ -1296,6 +1296,7 @@ const OUTBOUND_FILTERS: {
   "usage.list_reports.update": "unrestricted",
   validate_branch_response: "unrestricted",
   voice_input_state: "unrestricted",
+  voice_mode_state: "unrestricted",
   wait_for_finish_response: "unrestricted",
   "workspace.archive.inspect.response": "unrestricted",
   "workspace.archive.list.response": (msg, ctx) => ({
