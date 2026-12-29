@@ -1,14 +1,11 @@
-import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import ReactMarkdown from "react-markdown";
 import { describe, expect, it } from "vitest";
+import type { Locale } from "~/i18n";
 import { getPost, getPosts } from "~/posts";
-import { blogRemarkPlugins } from "~/routes/{-$locale}/blog/$";
+import { BlogMarkdown } from "~/routes/{-$locale}/blog/$";
 
-function renderBlogMarkdown(markdown: string): string {
-  return renderToStaticMarkup(
-    React.createElement(ReactMarkdown, { remarkPlugins: blogRemarkPlugins }, markdown),
-  );
+function renderBlogMarkdown(markdown: string, locale: Locale = "en"): string {
+  return renderToStaticMarkup(<BlogMarkdown locale={locale}>{markdown}</BlogMarkdown>);
 }
 
 function extractLinks(html: string): string[] {
@@ -41,8 +38,8 @@ describe("blog markdown rendering", () => {
     expect(getPosts("en").some((post) => post.slug === "first-year-of-paseo")).toBe(true);
     expect(getPosts("zh-CN").some((post) => post.slug === "first-year-of-paseo")).toBe(true);
 
-    const englishHtml = renderBlogMarkdown(english!.content);
-    const chineseHtml = renderBlogMarkdown(chinese!.content);
+    const englishHtml = renderBlogMarkdown(english!.content, "en");
+    const chineseHtml = renderBlogMarkdown(chinese!.content, "zh-CN");
 
     expect(englishHtml).toContain("<h2>Paseo <del>Hub</del> Cloud</h2>");
     expect(chineseHtml).toContain("<h2>Paseo <del>Hub</del> Cloud</h2>");

@@ -8,7 +8,7 @@ import { getTranslator, type Locale, localizePath, routeLocale, useLocale } from
 import { getPost, formatDate } from "~/posts";
 import { pageMeta } from "~/meta";
 
-export const blogRemarkPlugins: React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"] = [
+const blogRemarkPlugins: React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"] = [
   [remarkGfm, { singleTilde: false }],
 ];
 
@@ -56,13 +56,24 @@ function markdownComponents(locale: Locale) {
   };
 }
 
+export function BlogMarkdown({ locale, children }: { locale: Locale; children: string }) {
+  const components = React.useMemo(() => markdownComponents(locale), [locale]);
+
+  return (
+    <div className="blog-prose">
+      <ReactMarkdown remarkPlugins={blogRemarkPlugins} components={components}>
+        {children}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
 function BlogPost() {
   const { t } = useTranslation();
   const locale = useLocale();
   const { _splat } = Route.useParams();
   const slug = _splat ?? "";
   const post = getPost(slug, locale);
-  const components = React.useMemo(() => markdownComponents(locale), [locale]);
 
   if (!post) {
     return <p className="text-muted-foreground">{t("blog.notFound")}</p>;
@@ -87,11 +98,7 @@ function BlogPost() {
           <span className="tabular-nums">{formatDate(new Date(post.frontmatter.date))}</span>
         </div>
       </div>
-      <div className="blog-prose">
-        <ReactMarkdown remarkPlugins={blogRemarkPlugins} components={components}>
-          {post.content}
-        </ReactMarkdown>
-      </div>
+      <BlogMarkdown locale={locale}>{post.content}</BlogMarkdown>
     </article>
   );
 }
