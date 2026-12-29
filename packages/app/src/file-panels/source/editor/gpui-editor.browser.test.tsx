@@ -156,6 +156,7 @@ function createHarness(options: { isMac?: boolean; overlayActive?: boolean } = {
     active?: boolean;
     paneFocused?: boolean;
     onCursorChange?: (position: { line: number; column: number }) => void;
+    onVimModeChange?: (mode: string | null) => void;
     onReady?: () => void;
   }) {
     const focusValue = createPaneFocusContextValue({
@@ -174,7 +175,7 @@ function createHarness(options: { isMac?: boolean; overlayActive?: boolean } = {
               vimEnabled={props.vimEnabled ?? false}
               theme={THEME}
               onCursorChange={props.onCursorChange ?? noop}
-              onVimModeChange={noop}
+              onVimModeChange={props.onVimModeChange ?? noop}
               onReady={props.onReady ?? noop}
             />
           </RetainedPanel>
@@ -238,7 +239,7 @@ describe("GPUI FileEditorView", () => {
       expect(props?.lineSeparator).toBe("\r\n");
       expect(props?.language).toBe("markdown");
       expect(props?.softWrap).toBe(true);
-      expect(props?.vimEnabled).toBe(false);
+      expect(props?.vimEnabled).toBe(true);
       expect(JSON.parse(props!.appearance)).toEqual(THEME);
       expect(props?.appShortcuts).toEqual([
         { code: "KeyF", shift: false, alt: false, ctrl: false, meta: true },
@@ -557,6 +558,68 @@ describe("GPUI FileEditorView", () => {
       });
       await vi.waitFor(() => expect(view.queryByLabelText("Find in pane")).toBeNull());
       expect(harness.commands.slice(-2)).toEqual([["clearSearch"], ["focus"]]);
+    } finally {
+      view.unmount();
+      model.dispose({ flush: false });
+      handle.dispose();
+    }
+  });
+
+  it("forwards vimEnabled, normalizes Vim mode events, saves on onEditorSave, and clears mode when disabled", async () => {
+    const i18n = await createTestI18n();
+    const { handle, model } = await openModel("vim.ts", "const x = 1;\n");
+    const saveSpy = vi.spyOn(model, "save");
+    const onVimModeChange = vi.fn<(mode: string | null) => void>();
+    const harness = createHarness();
+
+    const renderView = (vimEnabled: boolean) =>
+      harness.renderEditor({
+        i18n,
+        model,
+        filename: "vim.ts",
+        location: FILE_LOCATION,
+        vimEnabled,
+        onVimModeChange,
+      });
+
+    const view = render(renderView(false));
+
+    try {
+      expect(harness.getSurfaceProps()?.vimEnabled).toBe(false);
+
+      view.rerender(renderView(true));
+      expect(harness.getSurfaceProps()?.vimEnabled).toBe(true);
+
+      onVimModeChange.mockClear();
+      for (const [nativeMode, expected] of [
+        ["NORMAL", "NORMAL"],
+        ["INSERT", "INSERT"],
+        ["VISUAL", "VISUAL"],
+        ["VISUAL LINE", "VISUAL LINE"],
+        ["VISUAL BLOCK", "VISUAL BLOCK"],
+        ["REPLACE", "REPLACE"],
+        ["", null],
+      ] as const) {
+        act(() => {
+          harness.getSurfaceProps()?.onEditorVimMode({ mode: nativeMode });
+        });
+        expect(onVimModeChange).toHaveBeenLastCalledWith(expected);
+      }
+
+      act(() => {
+        harness.getSurfaceProps()?.onEditorSave();
+      });
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        harness.getSurfaceProps()?.onEditorVimMode({ mode: "INSERT" });
+      });
+      expect(onVimModeChange).toHaveBeenLastCalledWith("INSERT");
+
+      onVimModeChange.mockClear();
+      view.rerender(renderView(false));
+      expect(harness.getSurfaceProps()?.vimEnabled).toBe(false);
+      expect(onVimModeChange).toHaveBeenCalledWith(null);
     } finally {
       view.unmount();
       model.dispose({ flush: false });

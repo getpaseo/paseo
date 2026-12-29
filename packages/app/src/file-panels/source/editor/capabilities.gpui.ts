@@ -1,2 +1,2 @@
 export const supportsSourceEditing = true;
-export const supportsVimKeybindings = false;
+export const supportsVimKeybindings = true;

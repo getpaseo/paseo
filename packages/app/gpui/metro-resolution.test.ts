@@ -833,7 +833,7 @@ describe("GPUI Metro platform rule", () => {
     ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
   });
 
-  test("editor capabilities enable editing on GPUI (without Vim) and web/Electron, and disable it on mobile", async () => {
+  test("editor capabilities enable editing and Vim on GPUI and web/Electron, and disable them on mobile", async () => {
     const origin = path.join(APP_DIR, "src/file-panels/source/panel.tsx");
     const specifier = "./editor/capabilities";
     const baseFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.ts");
@@ -872,7 +872,7 @@ describe("GPUI Metro platform rule", () => {
     });
     expect(gpuiCaps).toMatchObject({
       supportsSourceEditing: true,
-      supportsVimKeybindings: false,
+      supportsVimKeybindings: true,
     });
     expect(webCaps).toMatchObject({
       supportsSourceEditing: true,
