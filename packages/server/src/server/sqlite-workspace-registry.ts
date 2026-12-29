@@ -466,7 +466,11 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
     await assertWorkspaceRegistryNotMigrated(filePath);
     const legacy = await loadWorkspaceRecords({
       ...this.legacyFiles,
-      schema: PersistedWorkspaceRecordSchema,
+      schema: PersistedWorkspaceRecordSchema.extend({
+        parentWorkspaceId: PersistedWorkspaceRecordSchema.shape.parentWorkspaceId
+          .nullable()
+          .transform((value) => value ?? undefined),
+      }),
     });
     const records = legacy.found ? legacy.records : [];
     const marker: LegacyImport = { importedCount: records.length, legacyFiles: "pending" };

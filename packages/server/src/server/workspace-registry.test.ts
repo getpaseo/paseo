@@ -1454,6 +1454,15 @@ describe("workspace registry import from JSON", () => {
     expect(await open().hasPersistedState()).toBe(true);
   });
 
+  test("imports a null parent as absent and keeps existing parent links", async () => {
+    const child = { ...archived, parentWorkspaceId: active.workspaceId };
+    writeLegacy(v2Path, [{ ...active, parentWorkspaceId: null }, child]);
+
+    await open().initialize();
+
+    expect(await open().listAll()).toEqual([active, child]);
+  });
+
   test("imports the v2 file once, backs up both files and leaves a tombstone", async () => {
     const v2 = writeLegacy(v2Path, [active, archived]);
     const v1 = writeLegacy(v1Path, [workspace("wks_stale")]);
