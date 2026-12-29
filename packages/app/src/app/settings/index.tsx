@@ -18,7 +18,7 @@ function SettingsIndexRouteContent() {
 
 export default function SettingsIndexRoute() {
   return (
-    <HostRouteBootstrapBoundary>
+    <HostRouteBootstrapBoundary allowDaemonError>
       <SettingsIndexRouteContent />
     </HostRouteBootstrapBoundary>
   );

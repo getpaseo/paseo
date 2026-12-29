@@ -1,7 +1,11 @@
 import React, { type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { StartupBlocker, StartupRegistryStatus } from "@/navigation/host-runtime-bootstrap";
+import {
+  resolveStartupNavigationReady,
+  type StartupBlocker,
+  type StartupRegistryStatus,
+} from "@/navigation/host-runtime-bootstrap";
 
 const { state } = vi.hoisted(() => ({
   state: {
@@ -29,7 +33,7 @@ vi.mock("@/app/_layout", () => ({
     retry: () => undefined,
     isWaitingForHost: false,
     isWaitingForSetup: false,
-    storeReady: state.startupBlocker.kind !== "managed-daemon-starting",
+    storeReady: resolveStartupNavigationReady({ startupBlocker: state.startupBlocker }),
     startupBlocker: state.startupBlocker,
   }),
 }));
@@ -90,6 +94,29 @@ describe("Settings route bootstrap boundary", () => {
     const readyHtml = renderRoute(React.createElement(SettingsSectionRoute));
     expect(readyHtml).toContain('data-testid="lazy-settings-screen"');
     expect(readyHtml).toContain("shortcuts");
+  });
+
+  it("keeps client Settings routes accessible when managed daemon startup fails and the registry is ready", () => {
+    state.startupBlocker = { kind: "managed-daemon-error", message: "daemon failed" };
+    state.hostRegistryStatus = "ready";
+
+    const sectionHtml = renderRoute(React.createElement(SettingsSectionRoute));
+    expect(sectionHtml).toContain('data-testid="lazy-settings-screen"');
+    expect(sectionHtml).toContain("shortcuts");
+
+    const hostsHtml = renderRoute(React.createElement(SettingsHostsSectionRoute));
+    expect(hostsHtml).toContain('data-testid="lazy-settings-screen"');
+    expect(hostsHtml).toContain("hosts");
+
+    const indexHtml = renderRoute(React.createElement(SettingsIndexRoute));
+    expect(indexHtml).toContain('data-testid="redirect"');
+    expect(indexHtml).toContain("/settings/general");
+
+    // Legacy /settings/daemon compat redirect stays gated on daemon startup errors.
+    state.sectionParam = "daemon";
+    expect(renderRoute(React.createElement(SettingsSectionRoute))).toContain(
+      'data-testid="startup-splash"',
+    );
   });
 
   it("holds the startup splash on /settings before redirecting or rendering compact root", () => {

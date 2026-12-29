@@ -43,15 +43,21 @@ export default function SettingsSectionRoute() {
   const section: SettingsSectionSlug = normalized ?? "general";
   const view = useMemo(() => ({ kind: "section" as const, section }), [section]);
 
-  let content: ReactNode;
   // COMPAT(settingsDaemonRedirect): added 2026-07-08, remove after 2027-01-08.
   if (rawSection === "daemon") {
-    content = <SettingsDaemonRedirect />;
-  } else if (normalized && !isSettingsSectionSlug(rawSection)) {
-    content = <Redirect href={buildSettingsSectionRoute(normalized)} />;
-  } else {
-    content = <LazySettingsScreen view={view} />;
+    return (
+      <HostRouteBootstrapBoundary>
+        <SettingsDaemonRedirect />
+      </HostRouteBootstrapBoundary>
+    );
   }
 
-  return <HostRouteBootstrapBoundary>{content}</HostRouteBootstrapBoundary>;
+  const content: ReactNode =
+    normalized && !isSettingsSectionSlug(rawSection) ? (
+      <Redirect href={buildSettingsSectionRoute(normalized)} />
+    ) : (
+      <LazySettingsScreen view={view} />
+    );
+
+  return <HostRouteBootstrapBoundary allowDaemonError>{content}</HostRouteBootstrapBoundary>;
 }
