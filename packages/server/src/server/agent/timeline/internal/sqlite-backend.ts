@@ -114,7 +114,7 @@ CREATE TABLE timeline_text (
   seq INTEGER NOT NULL,
   text_json TEXT NOT NULL,
   PRIMARY KEY (scope_id, seq_start, seq)
-);
+) WITHOUT ROWID;
 
 CREATE TABLE timeline_source_ranges (
   scope_id INTEGER NOT NULL REFERENCES timeline_scopes (id) ON DELETE CASCADE,
@@ -122,7 +122,7 @@ CREATE TABLE timeline_source_ranges (
   end_seq INTEGER NOT NULL,
   row_seq_start INTEGER,
   PRIMARY KEY (scope_id, start_seq)
-);
+) WITHOUT ROWID;
 
 CREATE TABLE timeline_retirements (
   scope_id INTEGER NOT NULL REFERENCES timeline_scopes (id) ON DELETE CASCADE,

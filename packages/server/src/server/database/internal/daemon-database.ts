@@ -317,6 +317,7 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
   private state: TransactionState = "none";
   private savepoints = 0;
   private closed = false;
+  private dirty = false;
   private readonly statements = new Map<string, StatementSync>();
   private readonly iterating = new Set<StatementSync>();
   private checkpointer: CheckpointerState = { kind: "on_thread" };
@@ -356,6 +357,13 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
     if (this.checkpointer.kind === "worker" && !this.checkpointer.worker.stop()) {
       this.logger.warn("Database WAL checkpointer did not stop before close");
     }
+    if (this.dirty) {
+      try {
+        this.connection.exec("PRAGMA incremental_vacuum(256)");
+      } catch (error) {
+        this.logger.debug({ err: error }, "Database incremental vacuum skipped before close");
+      }
+    }
     try {
       const result = this.connection.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as
         | { busy: number }
@@ -374,7 +382,10 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
     try {
       const result = this.scoped(fn);
       this.connection.exec("COMMIT");
-      if (state === "write") this.startPendingCheckpointer();
+      if (state === "write") {
+        this.dirty = true;
+        this.startPendingCheckpointer();
+      }
       return result;
     } catch (error) {
       if (this.connection.isTransaction) this.connection.exec("ROLLBACK");

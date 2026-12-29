@@ -6,7 +6,9 @@ const CHECKPOINT_INTERVAL_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
 const DEGRADED_FAILURE_THRESHOLD = 5;
 const STOP_TIMEOUT_MS = 2000;
-const CHECKPOINTER_PRAGMAS = "PRAGMA synchronous = NORMAL; PRAGMA checkpoint_fullfsync = ON";
+const CHECKPOINTER_PRAGMAS =
+  "PRAGMA synchronous = NORMAL; PRAGMA checkpoint_fullfsync = ON; PRAGMA cache_size = -16384; PRAGMA temp_store = MEMORY";
+const CHECKPOINTER_MMAP_PRAGMA = "PRAGMA mmap_size = 17179869184";
 
 const RUNNING = 0;
 const STOPPING = 1;
@@ -52,6 +54,9 @@ try {
     try {
       if (!pragmasApplied) {
         connection.exec(workerData.pragmas);
+        try {
+          connection.exec(workerData.mmapPragma);
+        } catch {}
         pragmasApplied = true;
       }
       connection.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
@@ -140,6 +145,7 @@ export class WalCheckpointer {
         degradedThreshold,
         busyTimeoutMs: input.busyTimeoutMs ?? BUSY_TIMEOUT_MS,
         pragmas: CHECKPOINTER_PRAGMAS,
+        mmapPragma: CHECKPOINTER_MMAP_PRAGMA,
       },
       // Node 22 prints an experimental warning when the worker loads node:sqlite; the daemon
       // already printed it once.
