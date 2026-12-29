@@ -41,7 +41,7 @@ No, I'm not rewriting in Rust (not yet, at least).
 
 But a big focus for next year is making Paseo feel noticeably faster and lighter, both the clients and the daemon, especially when you start getting close to a hundred agents running at once.
 
-Paseo is a React Native application, the native mobile app and the desktop app are the same thing, compiled to different targets, this has been a blessing in some cases, and a nightmare in others! But one advantage is that Paseo isn't locked into web technologies, Electron was a convenient shortcut, if React Native had a good cross platform story to ship across macOS, Linux and Windows, I would've done that instead.
+Paseo is a React Native application, the native mobile app and the desktop app are the same thing, compiled to different targets, this has been a blessing in some cases, and a nightmare in others! But one advantage is that Paseo isn't locked into web technologies, [Electron was a convenient shortcut](/blog/i-was-wrong-about-electron), if React Native had a good cross platform story to ship across macOS, Linux and Windows, I would've done that instead.
 
 With the current models, it becomes a lot more feasible to swap the engine underneath while still delivering a strong product roadmap.
 
@@ -118,5 +118,7 @@ And a big shout-out to the corporate sponsors supporting Paseo right now:
 - [Coreload](https://coreload.com/?utm_source=paseo&utm_medium=blog&utm_campaign=sponsor): agent-scale CI runners, 2x faster and 14x cheaper than GitHub Actions.
 
 Thanks to everyone who used Paseo this year, filed bug reports, opened pull requests, built plugins, and helped answer questions in Discord.
+
+And thanks to my wife for her immense patience :)
 
 Looking forward to building a lot more in 2027.

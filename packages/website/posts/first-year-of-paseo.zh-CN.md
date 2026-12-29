@@ -41,7 +41,7 @@ draft: "false"
 
 但明年的一大重点是让 Paseo 明显更快、更轻——无论是客户端还是 daemon，尤其是在你同时跑接近一百个 Agent 的时候。
 
-Paseo 是一个 React Native 应用，原生移动端和桌面端其实是同一套代码编译到不同目标平台。这有时候是天赐的便利，有时候也挺让人头疼！但它的一个好处在于 Paseo 没有被 Web 技术绑死。Electron 当初是个方便的捷径；如果 React Native 当时在 macOS、Linux 和 Windows 上有成熟好用的跨平台方案，我本来会直接选那条路。
+Paseo 是一个 React Native 应用，原生移动端和桌面端其实是同一套代码编译到不同目标平台。这有时候是天赐的便利，有时候也挺让人头疼！但它的一个好处在于 Paseo 没有被 Web 技术绑死。[Electron 当初是个方便的捷径](/blog/i-was-wrong-about-electron)；如果 React Native 当时在 macOS、Linux 和 Windows 上有成熟好用的跨平台方案，我本来会直接选那条路。
 
 借助现在的模型，在继续推进产品路线的同时替换底层引擎，变得现实多了。
 
@@ -118,5 +118,7 @@ Paseo Hub 最早是一个独立服务，用来连接各个 daemon，并从 Slack
 - [Coreload](https://coreload.com/?utm_source=paseo&utm_medium=blog&utm_campaign=sponsor)：面向 Agent 规模的 CI runner，比 GitHub Actions 快 2 倍、便宜 14 倍。
 
 感谢今年每一位使用 Paseo、提交 Bug 报告、开 Pull Request、写插件以及在 Discord 里帮忙解答问题的朋友。
+
+也感谢我妻子极大的耐心 :)
 
 期待在 2027 年继续和大家一起做出更多东西。
