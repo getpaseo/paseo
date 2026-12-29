@@ -124,13 +124,15 @@ export async function discover(
   const present: UsageAccount[] = keyring ? [keyring] : [];
   for (const input of routes) {
     const auth = await readAuth(input, lookup);
-    if (auth)
+    if (auth) {
+      const identity = accountIdentity(auth, input);
       present.push({
-        ...accountIdentity(auth, input),
+        ...identity,
         harness: harnessLabel(input),
         provider: providerId(input.route.store),
-        input,
+        input: { ...input, accountKey: identity.key },
       });
+    }
   }
   return present;
 }
@@ -393,6 +395,8 @@ export async function fetchUsage(
   }
   const auth = await readAuth(input, lookup);
   if (!auth) throw new Error("Codex login store no longer exists");
+  if (input.accountKey && accountIdentity(auth, input).key !== input.accountKey)
+    throw new Error("This Codex login now belongs to a different account. Refresh the usage list.");
   const refreshedBy = providerId(input.route.store);
   if (auth.expires !== undefined && auth.expires <= (lookup.now ?? Date.now)())
     return unavailable({

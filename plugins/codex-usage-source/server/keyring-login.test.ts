@@ -142,7 +142,10 @@ test("a login in auth.json is read without starting Codex", async () => {
   const accounts = await discover(session(), lookup());
 
   expect(accounts.map((account) => [account.key, account.input])).toEqual([
-    ["acct-file", { route: { store: "codex", path: join(codexHome, "auth.json") } }],
+    [
+      "acct-file",
+      { route: { store: "codex", path: join(codexHome, "auth.json") }, accountKey: "acct-file" },
+    ],
   ]);
   expect(await starts()).toEqual([]);
 });

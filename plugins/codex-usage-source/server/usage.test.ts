@@ -476,6 +476,7 @@ test("discovers a Pi OAuth login independently of the CLI login", async () => {
     );
     expect(inputs.map((account) => account.input)).toContainEqual({
       route: { store: "pi", path: join(directory, ".pi", "agent", "auth.json") },
+      accountKey: "pi-account",
     });
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -497,7 +498,8 @@ async function accountFor(input: CodexUsageInput) {
     },
   );
   const account = accounts.find(
-    (candidate) => JSON.stringify(candidate.input) === JSON.stringify(input),
+    (candidate) =>
+      JSON.stringify(inputSchema.parse(candidate.input).route) === JSON.stringify(input.route),
   );
   if (!account) throw new Error("Expected discovered login");
   return { key: account.key, ...(account.label ? { label: account.label } : {}) };
@@ -654,7 +656,7 @@ test("session discovery isolates CODEX_HOME and excludes foreign routes", async 
     };
     const accounts = await discover(scope, { home: "/unused-default-home", env: {} });
     expect(accounts).toHaveLength(1);
-    expect(accounts[0]?.input).toEqual(authInput(home));
+    expect(accounts[0]?.input).toEqual({ ...authInput(home), accountKey: "session-account" });
     expect(
       await discover({ ...scope, env: { ...scope.env, OPENAI_BASE_URL: "https://other.test" } }),
     ).toEqual([]);
@@ -1046,7 +1048,10 @@ test("configured pi session scopes without a selected model discover tilde PI_CO
       expect.objectContaining({
         key: "pi-codex-acct",
         provider: "pi",
-        input: { route: { store: "pi", path: join(home, "pi-work", "auth.json") } },
+        input: {
+          route: { store: "pi", path: join(home, "pi-work", "auth.json") },
+          accountKey: "pi-codex-acct",
+        },
       }),
     ]);
     expect(
@@ -1064,82 +1069,128 @@ function jwt(payload: Record<string, unknown>): string {
   return `header.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.signature`;
 }
 
+function seatToken(input: {
+  accountId: string;
+  userId: string;
+  email?: string;
+  extra?: Record<string, unknown>;
+}): string {
+  return jwt({
+    "https://api.openai.com/auth": {
+      chatgpt_account_id: input.accountId,
+      chatgpt_user_id: input.userId,
+    },
+    ...(input.email ? { "https://api.openai.com/profile": { email: input.email } } : {}),
+    ...input.extra,
+  });
+}
+
+async function writeCodexAuth(
+  dir: string,
+  tokens: { access_token: string; account_id?: string; id_token?: string },
+) {
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "auth.json"), JSON.stringify({ tokens }));
+}
+
+function createCodexRegistryFixture(options: {
+  home: string;
+  env?: NodeJS.ProcessEnv;
+  now?: () => number;
+  hostProviders?: Array<{ id: string; provider: string; label: string }>;
+  environments?: Array<{
+    id: string;
+    provider: string;
+    label: string;
+    env: Record<string, string>;
+    managedDirPath?: string;
+  }>;
+  hasAgent?: (id: string) => boolean;
+  usageSession?: (id: string) => {
+    sessionKey: string;
+    provider: string;
+    env: Record<string, string>;
+  } | null;
+  fetchApi?: typeof fetch;
+}) {
+  const lookup = {
+    home: options.home,
+    env: options.env ?? { HOME: options.home },
+    platform: "linux" as const,
+    ...(options.now ? { now: options.now } : {}),
+  };
+  const fetchApi =
+    options.fetchApi ?? (async () => Response.json({ plan_type: "business", rate_limit: {} }));
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: options.hasAgent ?? (() => false),
+    usageSession: options.usageSession ?? (() => null),
+    usageProviders: async () => ({
+      hostProviders: options.hostProviders ?? [],
+      environments: options.environments ?? [],
+    }),
+  });
+  registry.register({
+    id: "codex",
+    label: "Codex",
+    provider: "codex",
+    providers: ["codex", "opencode", "pi"],
+    locatorEnvKeys: ["CODEX_HOME", "OPENCODE_DB", "PI_CODING_AGENT_DIR"],
+    discover: (scope) => discover(scope, lookup),
+    fetch: (input) => fetchUsage(inputSchema.parse(input), fetchApi, lookup),
+  });
+  return registry;
+}
+
 test("#6977 / #15435: two Codex seats sharing a Business workspace stay separate usage cards with their own providers", async () => {
   const home = await mkdtemp(join(tmpdir(), "codex-business-seats-"));
   const defaultCodexHome = join(home, ".codex");
   const managedCodexHome = join(home, "managed-codex");
   try {
-    await mkdir(defaultCodexHome, { recursive: true });
-    await mkdir(managedCodexHome, { recursive: true });
-
-    const seatAToken = jwt({
-      "https://api.openai.com/auth": {
-        chatgpt_account_id: "ws-business-shared",
-        chatgpt_user_id: "user-alice",
-      },
-      "https://api.openai.com/profile": { email: "alice@company.test" },
+    const seatAToken = seatToken({
+      accountId: "ws-business-shared",
+      userId: "user-alice",
+      email: "alice@company.test",
     });
-    const seatBToken = jwt({
-      "https://api.openai.com/auth": {
-        chatgpt_account_id: "ws-business-shared",
-        chatgpt_user_id: "user-bob",
-      },
-      "https://api.openai.com/profile": { email: "bob@company.test" },
+    const seatBToken = seatToken({
+      accountId: "ws-business-shared",
+      userId: "user-bob",
+      email: "bob@company.test",
+    });
+    await writeCodexAuth(defaultCodexHome, {
+      access_token: seatAToken,
+      account_id: "ws-business-shared",
+    });
+    await writeCodexAuth(managedCodexHome, {
+      access_token: seatBToken,
+      account_id: "ws-business-shared",
     });
 
-    await writeFile(
-      join(defaultCodexHome, "auth.json"),
-      JSON.stringify({
-        tokens: { access_token: seatAToken, account_id: "ws-business-shared" },
-      }),
-    );
-    await writeFile(
-      join(managedCodexHome, "auth.json"),
-      JSON.stringify({
-        tokens: { access_token: seatBToken, account_id: "ws-business-shared" },
-      }),
-    );
-
-    const lookup = { home, env: { HOME: home }, platform: "linux" as const };
-    const fetchApi: typeof fetch = async (_url, init) => {
-      const headers = new Headers(init?.headers);
-      expect(headers.get("ChatGPT-Account-Id")).toBe("ws-business-shared");
-      const isAlice = headers.get("Authorization") === `Bearer ${seatAToken}`;
-      return Response.json({
-        plan_type: isAlice ? "business_premium" : "business",
-        rate_limit: {
-          primary_window: {
-            used_percent: isAlice ? 12 : 74,
-            limit_window_seconds: 18000,
-          },
+    const registry = createCodexRegistryFixture({
+      home,
+      hostProviders: [{ id: "codex", provider: "codex", label: "Codex" }],
+      environments: [
+        {
+          id: "codex-copy",
+          provider: "codex",
+          label: "Codex (Seat B)",
+          env: { HOME: home, CODEX_HOME: managedCodexHome },
+          managedDirPath: managedCodexHome,
         },
-      });
-    };
-
-    const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
-      hasAgent: () => false,
-      usageSession: () => null,
-      usageProviders: async () => ({
-        hostProviders: [{ id: "codex", provider: "codex", label: "Codex" }],
-        environments: [
-          {
-            id: "codex-copy",
-            provider: "codex",
-            label: "Codex (Seat B)",
-            env: { HOME: home, CODEX_HOME: managedCodexHome },
-            managedDirPath: managedCodexHome,
+      ],
+      fetchApi: async (_url, init) => {
+        const headers = new Headers(init?.headers);
+        expect(headers.get("ChatGPT-Account-Id")).toBe("ws-business-shared");
+        const isAlice = headers.get("Authorization") === `Bearer ${seatAToken}`;
+        return Response.json({
+          plan_type: isAlice ? "business_premium" : "business",
+          rate_limit: {
+            primary_window: {
+              used_percent: isAlice ? 12 : 74,
+              limit_window_seconds: 18000,
+            },
           },
-        ],
-      }),
-    });
-    registry.register({
-      id: "codex",
-      label: "Codex",
-      provider: "codex",
-      providers: ["codex", "opencode", "pi"],
-      locatorEnvKeys: ["CODEX_HOME"],
-      discover: (scope) => discover(scope, lookup),
-      fetch: (input) => fetchUsage(inputSchema.parse(input), fetchApi, lookup),
+        });
+      },
     });
 
     const reports = await registry.listReports();
@@ -1171,47 +1222,126 @@ test("#6977 / #15435: two Codex seats sharing a Business workspace stay separate
   }
 });
 
+test("targeted refresh after switching to another seat in the same Business workspace never reports the new seat under the old card", async () => {
+  const home = await mkdtemp(join(tmpdir(), "codex-business-switch-refresh-"));
+  const defaultCodexHome = join(home, ".codex");
+  try {
+    const seatAToken = seatToken({
+      accountId: "ws-business-shared",
+      userId: "user-alice",
+      email: "alice@company.test",
+    });
+    const seatBToken = seatToken({
+      accountId: "ws-business-shared",
+      userId: "user-bob",
+      email: "bob@company.test",
+    });
+    await writeCodexAuth(defaultCodexHome, {
+      access_token: seatAToken,
+      account_id: "ws-business-shared",
+    });
+
+    const fetchedTokens: string[] = [];
+    const registry = createCodexRegistryFixture({
+      home,
+      hostProviders: [{ id: "codex", provider: "codex", label: "Codex" }],
+      fetchApi: async (_url, init) => {
+        const authHeader = new Headers(init?.headers).get("Authorization") ?? "";
+        fetchedTokens.push(authHeader);
+        const isAlice = authHeader === `Bearer ${seatAToken}`;
+        return Response.json({
+          plan_type: isAlice ? "business_premium" : "business",
+          rate_limit: {
+            primary_window: {
+              used_percent: isAlice ? 15 : 88,
+              limit_window_seconds: 18000,
+            },
+          },
+        });
+      },
+    });
+
+    const initial = await registry.listReports();
+    expect(initial).toHaveLength(1);
+    expect(initial[0]).toMatchObject({
+      id: "codex:user-alice.ws-business-shared",
+      account: { label: "alice@company.test" },
+      report: {
+        status: "available",
+        windows: [expect.objectContaining({ id: "five_hour", usedPct: 15 })],
+      },
+    });
+
+    // Sign into seat B in the same CODEX_HOME and Business workspace, then refresh seat A's card by ID.
+    await writeCodexAuth(defaultCodexHome, {
+      access_token: seatBToken,
+      account_id: "ws-business-shared",
+    });
+    const [refreshed] = await registry.listReports({
+      reportIds: ["codex:user-alice.ws-business-shared"],
+      forceRefresh: true,
+    });
+
+    expect(fetchedTokens).toEqual([`Bearer ${seatAToken}`]);
+    expect(refreshed).toMatchObject({
+      id: "codex:user-alice.ws-business-shared",
+      account: { label: "alice@company.test" },
+      report: {
+        status: "error",
+        error: expect.stringContaining("different account"),
+      },
+      lastSuccessful: {
+        report: {
+          status: "available",
+          windows: [expect.objectContaining({ id: "five_hour", usedPct: 15 })],
+        },
+      },
+    });
+
+    // Full rediscovery picks up seat B under its own card and quota.
+    const rediscovered = await registry.listReports();
+    expect(rediscovered).toHaveLength(1);
+    expect(rediscovered[0]).toMatchObject({
+      id: "codex:user-bob.ws-business-shared",
+      account: { label: "bob@company.test" },
+      report: {
+        status: "available",
+        planLabel: "business",
+        windows: [expect.objectContaining({ id: "five_hour", usedPct: 88 })],
+      },
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("live usage observations route to the matching Business seat without overwriting another seat in the same workspace", async () => {
   const home = await mkdtemp(join(tmpdir(), "codex-business-live-obs-"));
   const defaultCodexHome = join(home, ".codex");
   const managedCodexHome = join(home, "managed-codex");
   try {
-    await mkdir(defaultCodexHome, { recursive: true });
-    await mkdir(managedCodexHome, { recursive: true });
-
-    const seatAToken = jwt({
-      "https://api.openai.com/auth": {
-        chatgpt_account_id: "ws-business-shared",
-        chatgpt_user_id: "user-alice",
-      },
+    const seatAToken = seatToken({ accountId: "ws-business-shared", userId: "user-alice" });
+    const seatBToken = seatToken({ accountId: "ws-business-shared", userId: "user-bob" });
+    await writeCodexAuth(defaultCodexHome, {
+      access_token: seatAToken,
+      account_id: "ws-business-shared",
     });
-    const seatBToken = jwt({
-      "https://api.openai.com/auth": {
-        chatgpt_account_id: "ws-business-shared",
-        chatgpt_user_id: "user-bob",
-      },
+    await writeCodexAuth(managedCodexHome, {
+      access_token: seatBToken,
+      account_id: "ws-business-shared",
     });
-    await writeFile(
-      join(defaultCodexHome, "auth.json"),
-      JSON.stringify({ tokens: { access_token: seatAToken, account_id: "ws-business-shared" } }),
-    );
-    await writeFile(
-      join(managedCodexHome, "auth.json"),
-      JSON.stringify({ tokens: { access_token: seatBToken, account_id: "ws-business-shared" } }),
-    );
 
-    const lookup = { home, env: { HOME: home }, platform: "linux" as const };
-    const fetchApi: typeof fetch = async (_url, init) => {
-      const isAlice = new Headers(init?.headers).get("Authorization") === `Bearer ${seatAToken}`;
-      return Response.json({
-        plan_type: "business",
-        rate_limit: {
-          primary_window: { used_percent: isAlice ? 10 : 20, limit_window_seconds: 18000 },
+    const registry = createCodexRegistryFixture({
+      home,
+      hostProviders: [{ id: "codex", provider: "codex", label: "Codex" }],
+      environments: [
+        {
+          id: "codex-copy",
+          provider: "codex",
+          label: "Codex (Seat B)",
+          env: { HOME: home, CODEX_HOME: managedCodexHome },
         },
-      });
-    };
-
-    const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+      ],
       hasAgent: (id) => id === "agent-bob",
       usageSession: (id) =>
         id === "agent-bob"
@@ -1221,26 +1351,15 @@ test("live usage observations route to the matching Business seat without overwr
               env: { HOME: home, CODEX_HOME: managedCodexHome },
             }
           : null,
-      usageProviders: async () => ({
-        hostProviders: [{ id: "codex", provider: "codex", label: "Codex" }],
-        environments: [
-          {
-            id: "codex-copy",
-            provider: "codex",
-            label: "Codex (Seat B)",
-            env: { HOME: home, CODEX_HOME: managedCodexHome },
+      fetchApi: async (_url, init) => {
+        const isAlice = new Headers(init?.headers).get("Authorization") === `Bearer ${seatAToken}`;
+        return Response.json({
+          plan_type: "business",
+          rate_limit: {
+            primary_window: { used_percent: isAlice ? 10 : 20, limit_window_seconds: 18000 },
           },
-        ],
-      }),
-    });
-    registry.register({
-      id: "codex",
-      label: "Codex",
-      provider: "codex",
-      providers: ["codex"],
-      locatorEnvKeys: ["CODEX_HOME"],
-      discover: (scope) => discover(scope, lookup),
-      fetch: (input) => fetchUsage(inputSchema.parse(input), fetchApi, lookup),
+        });
+      },
     });
 
     const pushed: Array<{ id: string; usedPct: number | null | undefined }> = [];
@@ -1275,83 +1394,55 @@ test("same user across two workspaces gets separate cards, while same seat acros
   const personalCodexHome = join(home, "personal-codex");
   const data = join(home, "data");
   try {
-    await mkdir(defaultCodexHome, { recursive: true });
-    await mkdir(personalCodexHome, { recursive: true });
     await mkdir(join(data, "opencode"), { recursive: true });
-
-    const businessToken = (harness: string) =>
-      jwt({
-        "https://api.openai.com/auth": {
-          chatgpt_account_id: "ws-business",
-          chatgpt_user_id: "user-alice",
-        },
-        "https://api.openai.com/profile": { email: "alice@company.test" },
-        harness,
-      });
-    const personalToken = jwt({
-      "https://api.openai.com/auth": {
-        chatgpt_account_id: "ws-personal",
-        chatgpt_user_id: "user-alice",
-      },
-      "https://api.openai.com/profile": { email: "alice@company.test" },
-    });
-
-    await writeFile(
-      join(defaultCodexHome, "auth.json"),
-      JSON.stringify({
-        tokens: { access_token: businessToken("codex"), account_id: "ws-business" },
+    await writeCodexAuth(defaultCodexHome, {
+      access_token: seatToken({
+        accountId: "ws-business",
+        userId: "user-alice",
+        email: "alice@company.test",
+        extra: { harness: "codex" },
       }),
-    );
-    await writeFile(
-      join(personalCodexHome, "auth.json"),
-      JSON.stringify({ tokens: { access_token: personalToken, account_id: "ws-personal" } }),
-    );
+      account_id: "ws-business",
+    });
+    await writeCodexAuth(personalCodexHome, {
+      access_token: seatToken({
+        accountId: "ws-personal",
+        userId: "user-alice",
+        email: "alice@company.test",
+      }),
+      account_id: "ws-personal",
+    });
     await writeFile(
       join(data, "opencode", "auth.json"),
       JSON.stringify({
         openai: {
           type: "oauth",
-          access: businessToken("opencode"),
+          access: seatToken({
+            accountId: "ws-business",
+            userId: "user-alice",
+            email: "alice@company.test",
+            extra: { harness: "opencode" },
+          }),
           accountId: "ws-business",
           expires: 0,
         },
       }),
     );
 
-    const lookup = {
+    const registry = createCodexRegistryFixture({
       home,
       env: { HOME: home, XDG_DATA_HOME: data },
-      platform: "linux" as const,
       now: () => 1_000,
-    };
-    const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
-      hasAgent: () => false,
-      usageSession: () => null,
-      usageProviders: async () => ({
-        hostProviders: [{ id: "codex", provider: "codex", label: "Codex" }],
-        environments: [
-          {
-            id: "codex-personal",
-            provider: "codex",
-            label: "Codex (Personal)",
-            env: { HOME: home, CODEX_HOME: personalCodexHome },
-          },
-        ],
-      }),
-    });
-    registry.register({
-      id: "codex",
-      label: "Codex",
-      provider: "codex",
-      providers: ["codex", "opencode", "pi"],
-      locatorEnvKeys: ["CODEX_HOME"],
-      discover: (scope) => discover(scope, lookup),
-      fetch: (input) =>
-        fetchUsage(
-          inputSchema.parse(input),
-          async () => new Response(null, { status: 401 }),
-          lookup,
-        ),
+      hostProviders: [{ id: "codex", provider: "codex", label: "Codex" }],
+      environments: [
+        {
+          id: "codex-personal",
+          provider: "codex",
+          label: "Codex (Personal)",
+          env: { HOME: home, CODEX_HOME: personalCodexHome },
+        },
+      ],
+      fetchApi: async () => new Response(null, { status: 401 }),
     });
 
     const reports = await registry.listReports();
@@ -1367,115 +1458,111 @@ test("same user across two workspaces gets separate cards, while same seat acros
   }
 });
 
-test("falls back to id_token user_id and safely hashes non-key-safe sub claims without failing schema validation", async () => {
+test("falls back to id_token user_id and deterministically hashes unsafe or overlong claims across stores", async () => {
   const home = await mkdtemp(join(tmpdir(), "codex-user-claim-fallbacks-"));
   const seatADir = join(home, "seat-a");
   const seatBDir = join(home, "seat-b");
   const seatCDir = join(home, "seat-c");
+  const seatDDir = join(home, "seat-d");
+  const seatDMirrorDir = join(home, "seat-d-mirror");
+  const data = join(home, "data");
   try {
-    await mkdir(seatADir, { recursive: true });
-    await mkdir(seatBDir, { recursive: true });
-    await mkdir(seatCDir, { recursive: true });
-
-    await writeFile(
-      join(seatADir, "auth.json"),
-      JSON.stringify({
-        tokens: {
-          access_token: "opaque-token",
-          account_id: "ws-shared",
-          id_token: jwt({ "https://api.openai.com/auth": { user_id: "user-from-id-token" } }),
-        },
-      }),
-    );
-    await writeFile(
-      join(seatBDir, "auth.json"),
-      JSON.stringify({
-        tokens: {
-          access_token: jwt({ sub: "auth0|seat-b-subject" }),
-          account_id: "ws-shared",
-        },
-      }),
-    );
-    await writeFile(
-      join(seatCDir, "auth.json"),
-      JSON.stringify({
-        tokens: {
-          access_token: jwt({ sub: "auth0|seat-c-subject" }),
-          account_id: "ws-shared",
-        },
-      }),
-    );
-    const seatDDir = join(home, "seat-d");
-    await mkdir(seatDDir, { recursive: true });
-    await writeFile(
-      join(seatDDir, "auth.json"),
-      JSON.stringify({
-        tokens: {
-          access_token: jwt({
-            "https://api.openai.com/auth": {
-              chatgpt_user_id: "u".repeat(80),
-              chatgpt_account_id: "a".repeat(80),
-            },
-          }),
-        },
-      }),
-    );
-
-    const lookup = { home, env: { HOME: home }, platform: "linux" as const };
-    const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
-      hasAgent: () => false,
-      usageSession: () => null,
-      usageProviders: async () => ({
-        hostProviders: [],
-        environments: [
-          {
-            id: "codex-a",
-            provider: "codex",
-            label: "Seat A",
-            env: { HOME: home, CODEX_HOME: seatADir },
-          },
-          {
-            id: "codex-b",
-            provider: "codex",
-            label: "Seat B",
-            env: { HOME: home, CODEX_HOME: seatBDir },
-          },
-          {
-            id: "codex-c",
-            provider: "codex",
-            label: "Seat C",
-            env: { HOME: home, CODEX_HOME: seatCDir },
-          },
-          {
-            id: "codex-d",
-            provider: "codex",
-            label: "Seat D",
-            env: { HOME: home, CODEX_HOME: seatDDir },
-          },
-        ],
-      }),
+    await mkdir(join(data, "opencode"), { recursive: true });
+    await writeCodexAuth(seatADir, {
+      access_token: "opaque-token",
+      account_id: "ws-shared",
+      id_token: jwt({ "https://api.openai.com/auth": { user_id: "user-from-id-token" } }),
     });
-    registry.register({
-      id: "codex",
-      label: "Codex",
-      provider: "codex",
-      providers: ["codex"],
-      locatorEnvKeys: ["CODEX_HOME"],
-      discover: (scope) => discover(scope, lookup),
-      fetch: async () => ({ status: "available", windows: [] }),
+    await writeCodexAuth(seatBDir, {
+      access_token: jwt({ sub: "auth0|seat-b-subject" }),
+      account_id: "ws-shared",
+    });
+    // Same unsafe `sub` + workspace in OpenCode proves hashing keys on (userId, accountId), not route.
+    await writeFile(
+      join(data, "opencode", "auth.json"),
+      JSON.stringify({
+        openai: {
+          type: "oauth",
+          access: jwt({ sub: "auth0|seat-b-subject", harness: "opencode" }),
+          accountId: "ws-shared",
+        },
+      }),
+    );
+    await writeCodexAuth(seatCDir, {
+      access_token: jwt({ sub: "auth0|seat-c-subject" }),
+      account_id: "ws-shared",
+    });
+    const longToken = jwt({
+      "https://api.openai.com/auth": {
+        chatgpt_user_id: "u".repeat(80),
+        chatgpt_account_id: "a".repeat(80),
+      },
+    });
+    await writeCodexAuth(seatDDir, { access_token: longToken });
+    await writeCodexAuth(seatDMirrorDir, { access_token: longToken });
+
+    const registry = createCodexRegistryFixture({
+      home,
+      env: { HOME: home, XDG_DATA_HOME: data },
+      environments: [
+        {
+          id: "codex-a",
+          provider: "codex",
+          label: "Seat A",
+          env: { HOME: home, CODEX_HOME: seatADir },
+        },
+        {
+          id: "codex-b",
+          provider: "codex",
+          label: "Seat B",
+          env: { HOME: home, CODEX_HOME: seatBDir },
+        },
+        {
+          id: "codex-c",
+          provider: "codex",
+          label: "Seat C",
+          env: { HOME: home, CODEX_HOME: seatCDir },
+        },
+        {
+          id: "codex-d",
+          provider: "codex",
+          label: "Seat D",
+          env: { HOME: home, CODEX_HOME: seatDDir },
+        },
+        {
+          id: "codex-d-mirror",
+          provider: "codex",
+          label: "Seat D Mirror",
+          env: { HOME: home, CODEX_HOME: seatDMirrorDir },
+        },
+      ],
+      fetchApi: async () => new Response(null, { status: 401 }),
     });
 
     const reports = await registry.listReports();
     expect(reports).toHaveLength(4);
     expect(reports.map((entry) => entry.id)).toContain("codex:user-from-id-token.ws-shared");
-    const hashedIds = reports
-      .map((entry) => entry.id)
-      .filter((id) => id !== "codex:user-from-id-token.ws-shared");
-    expect(hashedIds).toHaveLength(3);
-    expect(new Set(hashedIds).size).toBe(3);
-    for (const id of hashedIds) {
-      expect(id).toMatch(/^codex:[a-f0-9]{64}$/);
+
+    const hashedReports = reports.filter(
+      (entry) => entry.id !== "codex:user-from-id-token.ws-shared",
+    );
+    expect(hashedReports).toHaveLength(3);
+    expect(new Set(hashedReports.map((entry) => entry.id)).size).toBe(3);
+    for (const entry of hashedReports) {
+      expect(entry.id).toMatch(/^codex:[a-f0-9]{64}$/);
     }
+    const seatB = hashedReports.find((entry) =>
+      entry.providerInstances?.some((instance) => instance.id === "codex-b"),
+    );
+    expect(seatB?.loginErrors?.map((item) => item.harness)).toEqual(["OpenCode", "Seat B"]);
+    const seatD = hashedReports.find((entry) =>
+      entry.providerInstances?.some((instance) => instance.id === "codex-d"),
+    );
+    expect(seatD?.providerInstances?.map((instance) => instance.id)).toEqual([
+      "codex-d",
+      "codex-d-mirror",
+    ]);
+    expect(seatD?.loginErrors).toHaveLength(2);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
