@@ -10,6 +10,7 @@ import {
 import type {
   DaemonTransport,
   DaemonTransportFactory,
+  RelaySocketState,
   TransportLogger,
 } from "./daemon-client-transport-types.js";
 import {
@@ -31,6 +32,7 @@ export interface RelayE2eeTransportOptions {
   minimumMode?: SecurityMode;
   /** Reports the negotiated mode once the daemon has authenticated the handshake. */
   onSecurityMode?: (mode: SecurityMode) => void;
+  onRelaySocket?: (state: RelaySocketState) => void;
 }
 
 export function createRelayE2eeTransportFactory(
@@ -75,7 +77,7 @@ export function createEncryptedTransport(
   base: DaemonTransport,
   options: RelayE2eeTransportOptions,
 ): DaemonTransport {
-  const { daemonPublicKeyB64, logger, minimumMode, onSecurityMode } = options;
+  const { daemonPublicKeyB64, logger, minimumMode, onSecurityMode, onRelaySocket } = options;
   const assertOutboundCapacity = options.assertOutboundCapacity ?? (() => {});
   let channel: SecureChannel | null = null;
   let opened = false;
@@ -185,7 +187,9 @@ export function createEncryptedTransport(
     }
   };
 
+  onRelaySocket?.("dialing");
   base.onOpen(() => {
+    onRelaySocket?.("open");
     void startHandshake();
   });
   base.onMessage((data, isBinary) => {

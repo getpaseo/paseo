@@ -2830,7 +2830,7 @@ export const ar: TranslationResources = {
         tlsError: "خطأ TLS. أوقف SSL ما لم يكن لديك HTTPS مضبوطًا أمام هذا المضيف.",
         unableToConnect:
           "تعذّر الاتصال. تحقق من العنوان والمنفذ وتأكد من إمكانية الوصول إلى هذا المضيف.",
-        details: "التفاصيل:{{detail}}",
+        details: "التفاصيل: {{detail}}",
       },
     },
     remoteSsh: {
@@ -2866,6 +2866,7 @@ export const ar: TranslationResources = {
         emptyOffer: "حمولة العرض فارغة",
         invalid: "رابط الدعوة غير صالح",
         unableToPair: "تعذّر الاتصال بالمضيف",
+        relayConnectFailed: "تعذّر الاتصال بخادم التتابع. تحقق من اتصالك أو جرّب شبكة أخرى.",
       },
       alert: {
         failedTitle: "فشل الاتصال",

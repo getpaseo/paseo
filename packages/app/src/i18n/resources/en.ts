@@ -2815,6 +2815,8 @@ export const en = {
         emptyOffer: "Offer payload is empty",
         invalid: "Invalid invite link",
         unableToPair: "Unable to connect to host",
+        relayConnectFailed:
+          "Couldn't connect to the relay. Check your connection or try another network.",
       },
       alert: {
         failedTitle: "Connection failed",

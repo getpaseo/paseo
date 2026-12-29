@@ -2871,6 +2871,8 @@ export const ru: TranslationResources = {
         emptyOffer: "Параметр #offer не содержит данных.",
         invalid: "Неверная ссылка-приглашение",
         unableToPair: "Не удалось подключиться к хосту",
+        relayConnectFailed:
+          "Не удалось подключиться к ретранслятору. Проверьте соединение или попробуйте другую сеть.",
       },
       alert: {
         failedTitle: "Ошибка подключения",

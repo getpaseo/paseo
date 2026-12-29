@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { DaemonConnectionTestError } from "@/utils/test-daemon-connection";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 
@@ -198,12 +199,19 @@ function problemMessage(problem: PairLinkProblem, t: TFunction): string | null {
     case "missingOffer":
       return t("pairing.link.errors.missingOffer");
     case "failed":
-      return problem.error instanceof Error
-        ? problem.error.message
-        : t("pairing.link.errors.unableToPair");
+      return failureMessage(problem.error, t);
     case "rejected":
       return null;
   }
+}
+
+function failureMessage(error: unknown, t: TFunction): string {
+  if (!(error instanceof Error)) return t("pairing.link.errors.unableToPair");
+  if (!(error instanceof DaemonConnectionTestError) || !error.relayConnectFailed) {
+    return error.message;
+  }
+  const details = t("pairing.direct.errors.details", { detail: error.message });
+  return `${t("pairing.link.errors.relayConnectFailed")}\n${details}`;
 }
 
 const ThemedLink = withUnistyles(Link, (theme) => ({ color: theme.colors.accentForeground }));
