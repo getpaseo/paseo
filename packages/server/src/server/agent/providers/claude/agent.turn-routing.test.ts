@@ -56,7 +56,7 @@ function permissionRequest(events: AgentStreamEvent[]) {
 
 const open: AgentSession[] = [];
 
-async function connect(claude: FakeClaude) {
+async function connect(claude: Pick<FakeClaude, "queryFactory">) {
   const session = await new ClaudeAgentClient({
     logger: createTestLogger(),
     queryFactory: claude.queryFactory,
@@ -310,6 +310,22 @@ describe("Stop", () => {
 });
 
 describe("a send while Claude is starting", () => {
+  test("rejects a failed query launch and accepts a retry on the same session", async () => {
+    const claude = new FakeClaude();
+    let attempts = 0;
+    const { session } = await connect({
+      queryFactory: (input) => {
+        if (++attempts === 1) throw new Error("query launch failed");
+        return claude.queryFactory(input);
+      },
+    });
+
+    await expect(session.startTurn("ALPHA")).rejects.toThrow("query launch failed");
+    await session.startTurn("BETA");
+    await claude.received("BETA");
+    expect(claude.prompts.map((prompt) => prompt.text)).toEqual(["BETA"]);
+  });
+
   test("is accepted once Claude can take it", async () => {
     const claude = new FakeClaude({ slowBoot: true });
     const { session } = await connect(claude);
