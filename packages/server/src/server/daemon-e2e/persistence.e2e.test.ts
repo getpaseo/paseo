@@ -124,6 +124,42 @@ describe("daemon E2E - persistence", () => {
       cleaned = true;
     }
   }, 30_000);
+
+  test("last usage survives daemon restart and reopening the agent", async () => {
+    const cwd = tmpCwd();
+    const paseoHomeRoot = createTempDirSync("paseo-home-root-");
+    const workDir = createTempDirSync("paseo-home-work-");
+    try {
+      await ctx.cleanup();
+      ctx = await createDaemonTestContext({ paseoHomeRoot, workDir, cleanup: false });
+
+      const agent = await ctx.client.createAgent({
+        provider: "codex",
+        cwd,
+        title: "Restart Usage Test Agent",
+        modeId: "full-access",
+      });
+      await ctx.client.sendMessage(agent.id, "Say 'usage test' and nothing else");
+      const finished = await ctx.client.waitForFinish(agent.id, 5_000);
+      const usage = finished.final?.lastUsage;
+      expect(usage).toEqual({ inputTokens: 1, outputTokens: 1 });
+
+      await ctx.cleanup();
+      ctx = await createDaemonTestContext({ paseoHomeRoot, workDir, cleanup: false });
+
+      const stored = await ctx.client.fetchAgent({ agentId: agent.id });
+      expect(stored?.agent.status).toBe("closed");
+      expect(stored?.agent.lastUsage).toEqual(usage);
+
+      await ctx.client.refreshAgent(agent.id);
+      const reopened = await ctx.client.fetchAgent({ agentId: agent.id });
+      expect(reopened?.agent.status).toBe("idle");
+      expect(reopened?.agent.lastUsage).toEqual(usage);
+    } finally {
+      await ctx.cleanup();
+      cleaned = true;
+    }
+  }, 30_000);
 });
 
 function extractAssistantText(queue: SessionOutboundMessage[], agentId: string): string {

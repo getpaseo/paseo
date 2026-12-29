@@ -16530,6 +16530,40 @@ test("session metrics reach the agent snapshot, stay off the stream, and survive
   await restarted.closeAgent(agent.id);
 });
 
+test("the last usage stays on an agent released for idleness and on the reopened agent", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-last-usage-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new SessionRecordingAgentClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const sweep = runtimeCleanup(manager);
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const usage = {
+    inputTokens: 1200,
+    outputTokens: 300,
+    contextWindowMaxTokens: 200_000,
+    contextWindowUsedTokens: 42_000,
+  };
+  client.sessions[0].pushEvent({ type: "usage_updated", provider: "codex", usage });
+  await manager.flush();
+
+  const { collected } = await sweep({ now: new Date(Date.now() + 61 * 60_000) });
+  expect(collected.map((entry) => entry.agentId)).toEqual([agent.id]);
+  expect(manager.getAgent(agent.id)).toBeNull();
+
+  const record = await storage.get(agent.id);
+  expect(projectTestStoredAgent(record!, { validProviders: ["codex"] }).lastUsage).toEqual(usage);
+
+  const reopened = await manager.resumeAgentFromPersistence(
+    record!.persistence!,
+    { cwd: workdir },
+    agent.id,
+  );
+  expect(toAgentPayload(reopened).lastUsage).toEqual(usage);
+  await manager.closeAgent(agent.id);
+});
+
 test("commandMayHaveChangedExternalState matches remote-state commands", () => {
   // GitHub PR operations (remote, no local file changes)
   expect(commandMayHaveChangedExternalState("gh pr merge 123")).toBe(true);

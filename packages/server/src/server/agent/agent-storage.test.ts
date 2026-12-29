@@ -891,6 +891,7 @@ describe("AgentStorage", () => {
         labels: {},
         metadata: {},
         lastCapabilities: { supportsStreaming: "yes" },
+        lastUsage: { contextWindowUsedTokens: "42000" },
         lastAvailableModes: [{ id: "auto", label: "Auto", permissionTier: "future-tier" }],
         lastCommands: [
           { name: "future", description: "Future cmd", argumentHint: "", kind: "workflow" },
@@ -904,6 +905,7 @@ describe("AgentStorage", () => {
     expect(record).not.toBeNull();
     expect(record?.id).toBe("future-agent");
     expect(record?.lastCapabilities).toBeUndefined();
+    expect(record?.lastUsage).toBeUndefined();
     expect(record?.lastAvailableModes).toBeUndefined();
     expect(record?.lastCommands).toEqual([
       { name: "future", description: "Future cmd", argumentHint: "", kind: "command" },

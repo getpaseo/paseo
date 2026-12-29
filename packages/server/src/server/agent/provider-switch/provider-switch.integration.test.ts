@@ -381,6 +381,12 @@ describe("AgentManager provider switching", () => {
       { workspaceId: "ws-1", labels: { team: "core" }, metadata: { ticket: "P-1" } },
     );
     await runAndWaitIdle(manager, created.id, "Analyze auth.ts", "msg-c1");
+    claude.createdSessions[0]!.emit({
+      type: "usage_updated",
+      provider: "claude",
+      usage: { contextWindowMaxTokens: 200_000, contextWindowUsedTokens: 42_000 },
+    });
+    await manager.flush();
 
     const switched = await manager.switchAgentProvider(created.id, {
       toProvider: "codex",
@@ -393,6 +399,8 @@ describe("AgentManager provider switching", () => {
     expect(switched.labels).toEqual({ team: "core" });
     expect(switched.metadata).toEqual({ ticket: "P-1" });
     expect(claude.createdSessions[0]!.closed).toBe(true);
+    expect(switched.lastUsage).toBeUndefined();
+    expect(await storage.get(agentId)).not.toHaveProperty("lastUsage");
 
     // Marker persisted with toSessionId: null (since codex had null persistence before turn 1)
     const rowsBeforeTurn1 = await readAllTimelineRows(timeline, { agentId });
@@ -633,6 +641,62 @@ describe("AgentManager provider switching", () => {
       codex.createdSessions[0]!.receivedPrompts[1]!.prompt,
     );
     expect(delivered2).not.toContain("<chat-history-summary>");
+  });
+
+  it("drops the old provider's usage when a crash-recovered switch reopens the target's session", async () => {
+    const { cwd, manager, storage, timeline, logger, claude } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    claude.createdSessions[0]!.emit({
+      type: "usage_updated",
+      provider: "claude",
+      usage: { contextWindowMaxTokens: 200_000, contextWindowUsedTokens: 42_000 },
+    });
+    await manager.flush();
+    await manager.closeAgent(created.id);
+    expect((await storage.get(created.id))?.lastUsage).toEqual({
+      contextWindowMaxTokens: 200_000,
+      contextWindowUsedTokens: 42_000,
+    });
+
+    // The switch was committed, but the daemon died before the stored record moved to Codex.
+    const scope = { agentId: created.id };
+    const targetPersistence = { provider: "codex", sessionId: "codex-sess-1" };
+    const context = { includedItems: 0, truncated: false, charCount: 0, budgetChars: 100_000 };
+    const intent = await timeline.beginProviderSwitch(scope, {
+      fromProvider: "claude",
+      fromPersistence: { provider: "claude", sessionId: "claude-sess-1" },
+      fromModel: "claude-model",
+      toProvider: "codex",
+      toConfig: { model: "gpt-5.4", modeId: "auto" },
+      targetPersistence,
+      context,
+    });
+    await timeline.commitProviderSwitch(scope, intent.id, {
+      markerEntry: {
+        provider: "codex",
+        item: {
+          type: "provider_switch",
+          fromProvider: "claude",
+          toProvider: "codex",
+          fromModel: "claude-model",
+          toModel: "gpt-5.4",
+          fromSessionId: "claude-sess-1",
+          toSessionId: "codex-sess-1",
+          context,
+        },
+      },
+      targetPersistence,
+    });
+
+    const loaded = await ensureAgentLoaded(created.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+
+    expect(loaded.provider).toBe("codex");
+    expect(loaded.lastUsage).toBeUndefined();
+    expect(await storage.get(created.id)).not.toHaveProperty("lastUsage");
   });
 
   it("re-injects fresh pre-switch context after rewinding turn 1 and after a rejected turn 1, and prevents <chat-history-summary> leak on early echo race", async () => {
