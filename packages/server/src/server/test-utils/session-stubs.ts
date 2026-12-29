@@ -80,7 +80,7 @@ export function asAgentManager(stub: {
   });
 }
 
-async function queryStubAgents<T>(
+export async function queryStubAgents<T>(
   listAll: () => Promise<StoredAgentRecord[]>,
   run: (table: AgentStorageTable) => T,
 ): Promise<T> {
