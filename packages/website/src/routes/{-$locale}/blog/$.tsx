@@ -2,10 +2,15 @@ import { createFileRoute } from "@tanstack/react-router";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { UntranslatedNotice } from "~/components/untranslated-notice";
 import { getTranslator, type Locale, localizePath, routeLocale, useLocale } from "~/i18n";
 import { getPost, formatDate } from "~/posts";
 import { pageMeta } from "~/meta";
+
+export const blogRemarkPlugins: React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"] = [
+  [remarkGfm, { singleTilde: false }],
+];
 
 export const Route = createFileRoute("/{-$locale}/blog/$")({
   head: ({ params }) => {
@@ -83,7 +88,9 @@ function BlogPost() {
         </div>
       </div>
       <div className="blog-prose">
-        <ReactMarkdown components={components}>{post.content}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={blogRemarkPlugins} components={components}>
+          {post.content}
+        </ReactMarkdown>
       </div>
     </article>
   );
