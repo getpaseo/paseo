@@ -2674,3 +2674,596 @@ fn platform_key_down_plain_enter_and_basic_editing_keys_without_simulated_ime(
         );
     });
 }
+
+fn draw_cursor_quads(
+    vcx: &mut VisualTestContext,
+    theme: &ResolvedTheme,
+) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<gpui::Bounds<gpui::Pixels>>) {
+    let cursor_bg = gpui::Background::from(theme.cursor);
+    let fg_bg = gpui::Background::from(theme.foreground);
+    let mut line_carets = Vec::new();
+    let mut block_cursors = Vec::new();
+    vcx.update(|window: &mut Window, cx| {
+        window.refresh();
+        let scale = window.scale_factor();
+        let global_fg_bg =
+            gpui::Background::from(gpui_base::Theme::global(cx).tokens.colors.foreground);
+        window.draw(cx).clear(cx);
+        for quad in window.painted_quads() {
+            let logical = gpui::Bounds::new(
+                gpui::point(
+                    px(quad.bounds.origin.x.as_f32() / scale),
+                    px(quad.bounds.origin.y.as_f32() / scale),
+                ),
+                gpui::size(
+                    px(quad.bounds.size.width.as_f32() / scale),
+                    px(quad.bounds.size.height.as_f32() / scale),
+                ),
+            );
+            let logical_w = f32::from(logical.size.width);
+            let logical_h = f32::from(logical.size.height);
+            if logical_w <= 2.5
+                && (8.0..=32.0).contains(&logical_h)
+                && (quad.background == cursor_bg
+                    || quad.background == fg_bg
+                    || quad.background == global_fg_bg)
+            {
+                line_carets.push(logical);
+            } else if quad.background == cursor_bg && logical_w > 2.5 {
+                block_cursors.push(logical);
+            }
+        }
+    });
+    vcx.run_until_parked();
+    (line_carets, block_cursors)
+}
+
+#[gpui::test]
+fn vim_suppresses_native_line_caret_in_non_insert_modes_and_restores_in_insert_and_disabled(
+    cx: &mut TestAppContext,
+) {
+    let theme = ResolvedTheme::from_json(DARK_THEME_JSON);
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "alpha beta\ngamma delta\nepsilon".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            appearance: DARK_THEME_JSON.to_string(),
+            ..Default::default()
+        },
+    );
+
+    // Verify `InputEditorStyle::resolved()` preserves sub-LSB suppression instead
+    // of falling back to opaque foreground / accent on the live surface style.
+    vcx.read(|cx| {
+        let tokens = &gpui_base::Theme::global(cx).tokens;
+        let normal_style = view.read(cx).active_editor_style().resolved(tokens);
+        assert!(
+            normal_style.caret.a > 0.0 && normal_style.caret.a < 1e-6,
+            "NORMAL mode caret must bypass resolved() fallback and stay invisible: {:?}",
+            normal_style.caret
+        );
+        assert_eq!(
+            normal_style.selection, theme.selection,
+            "NORMAL mode must keep theme selection intact"
+        );
+    });
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // NORMAL mode: zero thin vertical line caret, one crisp block cursor.
+    let (carets, blocks) = draw_cursor_quads(vcx, &theme);
+    assert!(
+        carets.is_empty(),
+        "NORMAL mode must suppress native thin line caret, got {carets:?}"
+    );
+    assert_eq!(
+        blocks.len(),
+        1,
+        "NORMAL mode must paint exactly one block cursor quad, got {blocks:?}"
+    );
+    let normal_height = f32::from(blocks[0].size.height);
+
+    // VISUAL mode: zero thin line caret, native selection preserved, block cursor tracks backward head.
+    dispatch_keys(vcx, &["$", "v", "b"]);
+    vcx.read(|cx| {
+        let tokens = &gpui_base::Theme::global(cx).tokens;
+        let style = view.read(cx).active_editor_style().resolved(tokens);
+        assert_eq!(
+            style.selection, theme.selection,
+            "characterwise VISUAL must preserve native selection highlight"
+        );
+    });
+    let (carets, blocks) = draw_cursor_quads(vcx, &theme);
+    assert!(
+        carets.is_empty(),
+        "VISUAL mode must suppress native thin line caret, got {carets:?}"
+    );
+    assert_eq!(
+        blocks.len(),
+        1,
+        "VISUAL mode must paint a block cursor on head, got {blocks:?}"
+    );
+    let visual_head_x = f32::from(blocks[0].origin.x);
+    dispatch_keys(vcx, &["escape", "$"]);
+    let (_, eol_blocks) = draw_cursor_quads(vcx, &theme);
+    assert!(
+        visual_head_x < f32::from(eol_blocks[0].origin.x),
+        "backward Visual selection head block must sit left of anchor: head_x={visual_head_x}, anchor_x={}",
+        f32::from(eol_blocks[0].origin.x)
+    );
+    dispatch_keys(vcx, &["0"]);
+
+    // VISUAL LINE mode: zero thin line caret, native selection preserved, one block cursor.
+    dispatch_keys(vcx, &["shift-v", "j"]);
+    vcx.read(|cx| {
+        let tokens = &gpui_base::Theme::global(cx).tokens;
+        let style = view.read(cx).active_editor_style().resolved(tokens);
+        assert_eq!(
+            style.selection, theme.selection,
+            "VISUAL LINE must preserve native selection highlight"
+        );
+    });
+    let (carets, blocks) = draw_cursor_quads(vcx, &theme);
+    assert!(
+        carets.is_empty(),
+        "VISUAL LINE mode must suppress native thin line caret, got {carets:?}"
+    );
+    assert_eq!(
+        blocks.len(),
+        1,
+        "VISUAL LINE mode must paint a block cursor on head, got {blocks:?}"
+    );
+    dispatch_keys(vcx, &["escape"]);
+
+    // VISUAL BLOCK mode: zero thin line caret, continuous native selection wash suppressed,
+    // one block cursor on head, and selection restored on Escape.
+    dispatch_keys(vcx, &["ctrl-v", "j", "l"]);
+    vcx.read(|cx| {
+        let tokens = &gpui_base::Theme::global(cx).tokens;
+        let vb_style = view.read(cx).active_editor_style().resolved(tokens);
+        assert!(
+            vb_style.selection.a > 0.0 && vb_style.selection.a < 1e-6,
+            "VISUAL BLOCK must suppress Kit's continuous selection wash without falling back to accent: {:?}",
+            vb_style.selection
+        );
+    });
+    let (carets, blocks) = draw_cursor_quads(vcx, &theme);
+    assert!(
+        carets.is_empty(),
+        "VISUAL BLOCK mode must suppress native thin line caret, got {carets:?}"
+    );
+    assert_eq!(
+        blocks.len(),
+        1,
+        "VISUAL BLOCK mode must paint a block cursor on head, got {blocks:?}"
+    );
+    dispatch_keys(vcx, &["escape"]);
+    vcx.read(|cx| {
+        let tokens = &gpui_base::Theme::global(cx).tokens;
+        let after_vb_style = view.read(cx).active_editor_style().resolved(tokens);
+        assert_eq!(
+            after_vb_style.selection, theme.selection,
+            "exiting VISUAL BLOCK must restore theme selection color"
+        );
+    });
+
+    // REPLACE mode: zero thin line caret, bottom underline cursor quad.
+    dispatch_keys(vcx, &["shift-r"]);
+    let (carets, blocks) = draw_cursor_quads(vcx, &theme);
+    assert!(
+        carets.is_empty(),
+        "REPLACE mode must suppress native thin line caret, got {carets:?}"
+    );
+    assert_eq!(
+        blocks.len(),
+        1,
+        "REPLACE mode must paint a cell-width cursor quad, got {blocks:?}"
+    );
+    let replace_height = f32::from(blocks[0].size.height);
+    assert!(
+        replace_height >= 2.0 && replace_height < normal_height * 0.5,
+        "REPLACE mode must render a bottom underline shorter than Normal block: replace={replace_height}, normal={normal_height}"
+    );
+    dispatch_keys(vcx, &["escape"]);
+
+    // INSERT mode: crisp native thin line caret restored, zero block cursor.
+    dispatch_keys(vcx, &["i"]);
+    let (carets, blocks) = draw_cursor_quads(vcx, &theme);
+    assert_eq!(
+        carets.len(),
+        1,
+        "INSERT mode must restore native thin line caret, got {carets:?}"
+    );
+    assert!(
+        blocks.is_empty(),
+        "INSERT mode must not paint a block cursor, got {blocks:?}"
+    );
+    dispatch_keys(vcx, &["escape"]);
+
+    // Toggling vimEnabled = false: crisp native thin line caret restored, zero block cursor.
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.update_props(
+                InitialProps {
+                    vim_enabled: false,
+                    appearance: DARK_THEME_JSON.to_string(),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    let (carets, blocks) = draw_cursor_quads(vcx, &theme);
+    assert_eq!(
+        carets.len(),
+        1,
+        "vimEnabled=false must restore native thin line caret, got {carets:?}"
+    );
+    assert!(
+        blocks.is_empty(),
+        "vimEnabled=false must not paint a block cursor, got {blocks:?}"
+    );
+}
+
+#[gpui::test]
+fn vim_block_cursor_renders_on_empty_lines_regular_chars_wide_chars_and_hides_unfocused(
+    cx: &mut TestAppContext,
+) {
+    let theme = ResolvedTheme::from_json(DARK_THEME_JSON);
+
+    // 1. Completely empty file `""`.
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: String::new(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            appearance: DARK_THEME_JSON.to_string(),
+            ..Default::default()
+        },
+    );
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    let (carets, blocks) = draw_cursor_quads(vcx, &theme);
+    assert!(carets.is_empty(), "empty file NORMAL must hide line caret");
+    assert_eq!(blocks.len(), 1, "empty file NORMAL must draw a block cursor");
+    assert!(
+        f32::from(blocks[0].size.width) > 4.0 && f32::from(blocks[0].size.height) > 8.0,
+        "empty file block cursor must have non-zero cell bounds, got {:?}",
+        blocks[0]
+    );
+
+    // 2. Only empty lines `"\n\n"` — blank first, middle, and trailing lines.
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.set_content("\n\n".to_string(), 2, window, cx);
+        });
+    });
+    draw(vcx);
+    let mut line_tops = Vec::new();
+    for line_idx in 0..3 {
+        let (carets, blocks) = draw_cursor_quads(vcx, &theme);
+        assert!(carets.is_empty(), "blank line {line_idx} must hide line caret");
+        assert_eq!(
+            blocks.len(),
+            1,
+            "blank line {line_idx} must draw a block cursor"
+        );
+        assert!(
+            f32::from(blocks[0].size.width) > 4.0 && f32::from(blocks[0].size.height) > 8.0,
+            "blank line {line_idx} block cursor must be non-zero, got {:?}",
+            blocks[0]
+        );
+        line_tops.push(f32::from(blocks[0].origin.y));
+        if line_idx < 2 {
+            dispatch_keys(vcx, &["j"]);
+        }
+    }
+    assert!(
+        line_tops[1] > line_tops[0] && line_tops[2] > line_tops[1],
+        "moving j down blank lines must advance block cursor y: {line_tops:?}"
+    );
+
+    // 3. `"foo\n\nbar"` — middle empty line at line 2 col 0 + sticky column across it.
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.set_content("foo\n\nbar".to_string(), 3, window, cx);
+        });
+    });
+    draw(vcx);
+    dispatch_keys(vcx, &["l", "l"]); // col 2 on "foo" ('o')
+    let (_, regular_blocks) = draw_cursor_quads(vcx, &theme);
+    assert_eq!(regular_blocks.len(), 1);
+    let regular_x = f32::from(regular_blocks[0].origin.x);
+    let ascii_w = f32::from(regular_blocks[0].size.width);
+
+    dispatch_keys(vcx, &["j"]); // onto middle empty line
+    let (carets, empty_mid_blocks) = draw_cursor_quads(vcx, &theme);
+    assert!(carets.is_empty());
+    assert_eq!(
+        empty_mid_blocks.len(),
+        1,
+        "middle empty line must draw a block cursor"
+    );
+    assert!(
+        f32::from(empty_mid_blocks[0].size.width) > 4.0
+            && f32::from(empty_mid_blocks[0].size.height) > 8.0,
+        "middle empty line block cursor must have cell bounds, got {:?}",
+        empty_mid_blocks[0]
+    );
+    assert!(
+        f32::from(empty_mid_blocks[0].origin.x) < regular_x,
+        "middle empty line block cursor must sit at col 0 (left of col 2)"
+    );
+
+    // Moving down again restores sticky column on "bar".
+    dispatch_keys(vcx, &["j"]);
+    let (_, bar_blocks) = draw_cursor_quads(vcx, &theme);
+    assert_eq!(bar_blocks.len(), 1);
+    assert!(
+        (f32::from(bar_blocks[0].origin.x) - regular_x).abs() < 1.5,
+        "sticky col should restore x after crossing empty line: expected ~{regular_x}, got {}",
+        f32::from(bar_blocks[0].origin.x)
+    );
+
+    // 4. Wide Unicode character (2x advance in NoopTextSystem) & Light theme empty line.
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.set_content("a🚀\n".to_string(), 4, window, cx);
+        });
+    });
+    draw(vcx);
+    dispatch_keys(vcx, &["g", "g", "l"]); // onto double-width emoji '🚀' (bytes 1..5)
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).cursor(),
+            1,
+            "cursor must sit on the wide emoji byte offset"
+        );
+    });
+    let (_, wide_blocks) = draw_cursor_quads(vcx, &theme);
+    assert_eq!(wide_blocks.len(), 1);
+    let measured_wide_w = vcx.read(|cx| {
+        let editor = view.read(cx).editor_state().read(cx);
+        let bounds = editor
+            .range_to_bounds(&(1.."a🚀".len()))
+            .expect("wide glyph must have layout bounds");
+        f32::from(bounds.size.width)
+    });
+    let painted_wide_w = f32::from(wide_blocks[0].size.width);
+    assert!(
+        measured_wide_w > ascii_w * 1.5,
+        "fixture must exercise a wider glyph than ASCII: measured={measured_wide_w}, ascii={ascii_w}"
+    );
+    assert!(
+        painted_wide_w > ascii_w * 1.5 && (painted_wide_w - measured_wide_w).abs() <= 1.0,
+        "wide character block must match editor's measured advance: painted={painted_wide_w}, measured={measured_wide_w}, ascii={ascii_w}"
+    );
+
+    // Switch to Light theme on the trailing empty line.
+    let light_theme = ResolvedTheme::from_json(LIGHT_THEME_JSON);
+    dispatch_keys(vcx, &["j"]);
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.update_props(
+                InitialProps {
+                    vim_enabled: true,
+                    appearance: LIGHT_THEME_JSON.to_string(),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    let (light_carets, light_blocks) = draw_cursor_quads(vcx, &light_theme);
+    assert!(
+        light_carets.is_empty(),
+        "light theme empty line must suppress thin line caret"
+    );
+    assert_eq!(
+        light_blocks.len(),
+        1,
+        "light theme empty line must paint block cursor"
+    );
+
+    // 5. Unfocused & `presented = false`: zero ghost block cursor.
+    vcx.update(|window, cx| {
+        window.blur(cx);
+    });
+    let (carets, blocks) = draw_cursor_quads(vcx, &light_theme);
+    assert!(carets.is_empty());
+    assert!(
+        blocks.is_empty(),
+        "unfocused editor must not leave a ghost block cursor, got {blocks:?}"
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    let (_, blocks) = draw_cursor_quads(vcx, &light_theme);
+    assert_eq!(blocks.len(), 1, "refocusing must restore block cursor");
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.set_presented(false, window, cx));
+    });
+    let (carets, blocks) = draw_cursor_quads(vcx, &light_theme);
+    assert!(carets.is_empty());
+    assert!(
+        blocks.is_empty(),
+        "presented=false must hide block cursor, got {blocks:?}"
+    );
+}
+
+#[gpui::test]
+fn vim_empty_line_motions_and_edits_and_scrolled_cursor_tracking(cx: &mut TestAppContext) {
+    let theme = ResolvedTheme::from_json(DARK_THEME_JSON);
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "first\n\nthird".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            appearance: DARK_THEME_JSON.to_string(),
+            ..Default::default()
+        },
+    );
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // Move onto empty middle line: `x` must be a no-op (must not delete `\n`).
+    dispatch_keys(vcx, &["j", "x"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "first\n\nthird"
+        );
+    });
+
+    // `i` enters insert on empty line, typing works, Escape returns to Normal.
+    dispatch_keys(vcx, &["i"]);
+    vcx.update(|window, cx| {
+        let editor = view.read(cx).editor_state().clone();
+        editor.update(cx, |state, cx| {
+            state.replace_text_in_range(None, "mid", window, cx);
+        });
+    });
+    dispatch_keys(vcx, &["escape"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "first\nmid\nthird"
+        );
+    });
+
+    // `o` opens an empty line below; Escape back to Normal keeps cursor on that empty line.
+    dispatch_keys(vcx, &["o", "escape"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "first\nmid\n\nthird"
+        );
+    });
+    let (_, blocks) = draw_cursor_quads(vcx, &theme);
+    assert_eq!(blocks.len(), 1, "opened empty line must show block cursor");
+
+    // `dd` deletes the empty line cleanly.
+    dispatch_keys(vcx, &["d", "d"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "first\nmid\nthird"
+        );
+    });
+
+    // Scrolled long document with empty lines at bottom: block cursor tracks scroll and stays within viewport.
+    let mut long_doc = String::new();
+    for i in 0..80 {
+        if i == 75 {
+            long_doc.push('\n');
+        } else {
+            long_doc.push_str(&format!("line {i}\n"));
+        }
+    }
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.set_content(long_doc, 2, window, cx);
+        });
+    });
+    draw(vcx);
+    dispatch_keys(vcx, &["shift-g"]); // jump to last empty line (trailing empty line after final \n)
+    let (carets, blocks) = draw_cursor_quads(vcx, &theme);
+    assert!(carets.is_empty());
+    assert_eq!(
+        blocks.len(),
+        1,
+        "scrolled trailing empty line must draw block cursor"
+    );
+    vcx.read(|cx| {
+        let editor_bounds = view.read(cx).editor_state().read(cx).input_bounds();
+        let block = blocks[0];
+        let y = f32::from(block.origin.y);
+        assert!(
+            y >= f32::from(editor_bounds.top()) - 1.0
+                && y + f32::from(block.size.height) <= f32::from(editor_bounds.bottom()) + 2.0,
+            "scrolled block cursor must stay inside viewport bounds: block={block:?}, viewport={editor_bounds:?}"
+        );
+    });
+
+    // Scrolling the cursor's line out of view via scroll offset hides the block cursor.
+    vcx.update(|_, cx| {
+        let editor = view.read(cx).editor_state().clone();
+        editor.update(cx, |state, cx| {
+            state.set_scroll_offset(gpui::point(px(0.0), px(0.0)), cx);
+        });
+    });
+    let (_, offscreen_blocks) = draw_cursor_quads(vcx, &theme);
+    assert!(
+        offscreen_blocks.is_empty(),
+        "cursor scrolled off-screen must not paint outside viewport, got {offscreen_blocks:?}"
+    );
+
+    // Horizontal scroll placing col 0 strictly inside the line-number gutter strip
+    // (still inside `input_bounds`, left of `text_viewport.left()`) must hide the block cursor.
+    let long_line = "x".repeat(400);
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.set_content(long_line, 3, window, cx);
+        });
+    });
+    draw(vcx);
+    dispatch_keys(vcx, &["0"]);
+    let (_, col0_blocks) = draw_cursor_quads(vcx, &theme);
+    assert_eq!(col0_blocks.len(), 1);
+    let cell_w = f32::from(col0_blocks[0].size.width);
+    let (input_left, gutter_w) = vcx.read(|cx| {
+        let editor = view.read(cx).editor_state().read(cx);
+        let input = editor.input_bounds();
+        let last = editor.text_bounds().expect("text_bounds present");
+        let col0 = editor.range_to_bounds(&(0..0)).expect("col0 bounds present");
+        (
+            f32::from(input.left()),
+            f32::from(col0.origin.x - last.origin.x),
+        )
+    });
+    assert!(
+        gutter_w > cell_w + 4.0,
+        "line-number gutter ({gutter_w}px) must be wider than one cursor cell ({cell_w}px)"
+    );
+    // Scroll left by just enough (`cell_w + 4px`) to move col 0 wholly inside the
+    // line-number strip while staying strictly inside `input_bounds`.
+    let scroll_into_gutter = -(cell_w + 4.0);
+    vcx.update(|_, cx| {
+        let editor = view.read(cx).editor_state().clone();
+        editor.update(cx, |state, cx| {
+            state.set_scroll_offset(gpui::point(px(scroll_into_gutter), px(0.0)), cx);
+        });
+    });
+    let (_, behind_gutter_blocks) = draw_cursor_quads(vcx, &theme);
+    vcx.read(|cx| {
+        let editor = view.read(cx).editor_state().read(cx);
+        let scrolled_col0 = editor.range_to_bounds(&(0..0)).expect("col0 still laid out");
+        let x = f32::from(scrolled_col0.origin.x);
+        assert!(
+            x >= input_left && x + cell_w <= input_left + gutter_w,
+            "scrolled col 0 cell [{x}, {}] must sit inside gutter strip [{input_left}, {}]",
+            x + cell_w,
+            input_left + gutter_w
+        );
+    });
+    assert!(
+        behind_gutter_blocks.is_empty(),
+        "cursor scrolled into the line-number gutter strip must be clipped out, got {behind_gutter_blocks:?}"
+    );
+}

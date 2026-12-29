@@ -429,12 +429,39 @@ impl EditorAppearance {
     }
 }
 
+/// Sub-LSB positive alpha used to suppress GPUI Kit's native caret or
+/// continuous selection wash without triggering `InputEditorStyle::resolved()`'s
+/// `a == 0.0` fallback to opaque `foreground` / `accent`.
+///
+/// `f32::MIN_POSITIVE` (~1.18e-38) stays non-zero in `f32` yet quantizes to
+/// exact `0` in 8-bit, 10-bit, and 16-bit GPU framebuffers.
+pub(crate) const SUPPRESSED_EDITOR_COLOR: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.0,
+    a: f32::MIN_POSITIVE,
+};
+
+/// Modal presentation overrides projected onto `InputEditorStyle`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EditorStyleOverrides {
+    pub suppress_caret: bool,
+    pub suppress_selection: bool,
+}
+
 impl ResolvedTheme {
     pub fn from_json(raw: &str) -> Self {
         EditorAppearance::from_json(raw).resolve()
     }
 
     pub fn editor_style(&self) -> InputEditorStyle {
+        self.editor_style_with_overrides(EditorStyleOverrides::default())
+    }
+
+    pub fn editor_style_with_overrides(
+        &self,
+        overrides: EditorStyleOverrides,
+    ) -> InputEditorStyle {
         let mut active_line = self.foreground;
         active_line.a = if self.is_dark { 0.04 } else { 0.03 };
         let mut invisible = self.foreground_muted;
@@ -445,8 +472,16 @@ impl ResolvedTheme {
             muted_foreground: self.foreground_muted,
             background: self.background,
             border: self.border,
-            selection: self.selection,
-            caret: self.cursor,
+            selection: if overrides.suppress_selection {
+                SUPPRESSED_EDITOR_COLOR
+            } else {
+                self.selection
+            },
+            caret: if overrides.suppress_caret {
+                SUPPRESSED_EDITOR_COLOR
+            } else {
+                self.cursor
+            },
             diagnostics: DiagnosticColors {
                 error: rgba(0xef44_44ff).into(),
                 warning: rgba(0xf59e_0bff).into(),

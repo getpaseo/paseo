@@ -15,7 +15,11 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::ops::Range;
 
-use gpui::{App, Entity, EntityInputHandler as _, Keystroke, Window, point, px};
+use gpui::{
+    App, Bounds, ContentMask, Element, ElementId, Entity, EntityInputHandler as _, Focusable as _,
+    GlobalElementId, Hsla, IntoElement, Keystroke, LayoutId, Pixels, Position, ShapedLine,
+    SharedString, Style, TextAlign, TextRun, Window, fill, point, px, relative, size,
+};
 use gpui_base::input::{
     EditorState, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _,
 };
@@ -24,7 +28,7 @@ use paseo_vim::keymap::Key;
 use paseo_vim::{AppCommand, Mode, Outcome, VimState, clamp_normal_offset};
 
 use crate::line_ending::LineSeparator;
-use crate::theme::ResolvedTheme;
+use crate::theme::{EditorStyleOverrides, ResolvedTheme};
 
 /// Keys that only report a modifier key going down.
 const MODIFIER_KEYS: [&str; 6] = ["shift", "control", "alt", "platform", "function", "fn"];
@@ -170,19 +174,44 @@ pub struct VimBridge {
     state: VimState,
     history: VimHistory,
     last_emitted_label: Option<&'static str>,
-    block_cursor: RangeDecorationCollection,
-    block_range: Option<Range<usize>>,
     visual_block_marks: RangeDecorationCollection,
     visual_block_ranges: Vec<Range<usize>>,
     search_marks: RangeDecorationCollection,
     last_search_state: Option<(String, u64)>,
 }
 
+/// Visual shape for the Vim modal cursor overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VimCursorShape {
+    /// Full monospace cell block (Normal, Visual, Visual Line, Visual Block, Command Line).
+    Block,
+    /// Bottom underline bar (Replace mode).
+    Underline,
+}
+
+/// Resolved Vim modal cursor specification consumed by [`VimBlockCursor`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VimCursorSpec {
+    pub shape: VimCursorShape,
+    /// LF-normalized head byte offset while in a Visual mode (because
+    /// `EditorState::selected_range` is non-directional).
+    pub visual_head_lf: Option<usize>,
+}
+
+/// Single authoritative modal presentation decision derived from Vim state.
+///
+/// Computing native caret/selection suppression and the modal overlay cursor
+/// together prevents future modes from showing both cursors or neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VimPresentation {
+    pub style_overrides: EditorStyleOverrides,
+    pub cursor: Option<VimCursorSpec>,
+}
+
 impl VimBridge {
     pub fn new(editor: &Entity<EditorState>, cx: &mut App) -> Self {
-        let (block_cursor, visual_block_marks, search_marks) = editor.update(cx, |s, cx| {
+        let (visual_block_marks, search_marks) = editor.update(cx, |s, cx| {
             (
-                s.create_range_decorations_collection(Vec::new(), cx),
                 s.create_range_decorations_collection(Vec::new(), cx),
                 s.create_range_decorations_collection(Vec::new(), cx),
             )
@@ -191,8 +220,6 @@ impl VimBridge {
             state: VimState::new(),
             history: VimHistory::default(),
             last_emitted_label: None,
-            block_cursor,
-            block_range: None,
             visual_block_marks,
             visual_block_ranges: Vec::new(),
             search_marks,
@@ -202,6 +229,34 @@ impl VimBridge {
 
     pub fn is_readonly(&self, vim_enabled: bool, presented: bool) -> bool {
         vim_enabled && presented && self.state.mode() != Mode::Insert
+    }
+
+    /// Computes both GPUI Kit style overrides (suppressing the native vertical
+    /// caret outside Insert mode and the continuous multi-line selection wash
+    /// in Visual-Block mode) and the modal overlay cursor from one mode match.
+    pub fn presentation(&self, vim_enabled: bool, presented: bool) -> VimPresentation {
+        if !vim_enabled {
+            return VimPresentation::default();
+        }
+        let mode = self.state.mode();
+        let (shape, suppress_selection) = match mode {
+            Mode::Insert => return VimPresentation::default(),
+            Mode::Replace => (VimCursorShape::Underline, false),
+            Mode::VisualBlock => (VimCursorShape::Block, true),
+            Mode::Normal | Mode::Visual | Mode::VisualLine | Mode::CommandLine => {
+                (VimCursorShape::Block, false)
+            }
+        };
+        VimPresentation {
+            style_overrides: EditorStyleOverrides {
+                suppress_caret: true,
+                suppress_selection,
+            },
+            cursor: presented.then_some(VimCursorSpec {
+                shape,
+                visual_head_lf: self.state.visual_head(),
+            }),
+        }
     }
 
     /// Formats the active `:` / `/` / `?` command line for display (e.g. `":w"`, `"/foo"`).
@@ -400,8 +455,8 @@ impl VimBridge {
         }
     }
 
-    /// Synchronizes Normal-mode block cursor, Visual-Block column decorations,
-    /// and Vim search match highlights onto `EditorState`.
+    /// Synchronizes Visual-Block column decorations and Vim search match
+    /// highlights onto `EditorState`.
     pub fn sync_decorations(
         &mut self,
         vim_enabled: bool,
@@ -415,44 +470,9 @@ impl VimBridge {
             return;
         }
 
-        let (raw_text, sel) = {
-            let s = editor.read(cx);
-            (s.value().to_string(), s.selected_range())
-        };
+        let raw_text = editor.read(cx).value().to_string();
 
-        // 1. Block cursor in Normal / Replace / CommandLine modes.
-        let next_block = if matches!(
-            self.state.mode(),
-            Mode::Normal | Mode::Replace | Mode::CommandLine
-        ) && sel.is_empty()
-        {
-            raw_text.get(sel.end..).and_then(|rest| {
-                let ch = rest.chars().next()?;
-                if ch == '\n' || ch == '\r' {
-                    None
-                } else {
-                    Some(sel.end..sel.end + ch.len_utf8())
-                }
-            })
-        } else {
-            None
-        };
-        if next_block != self.block_range {
-            self.block_range = next_block.clone();
-            let color = theme.cursor.opacity(0.45);
-            let decs = next_block
-                .map(|r| {
-                    vec![
-                        RangeDecoration::new(r)
-                            .with_style(RangeDecorationStyle::Fill)
-                            .with_color(color),
-                    ]
-                })
-                .unwrap_or_default();
-            self.block_cursor.set(decs, cx);
-        }
-
-        // 2. Visual-Block per-line column decorations (mapped in one linear pass).
+        // 1. Visual-Block per-line column decorations (mapped in one linear pass).
         let lf = raw_to_lf(&raw_text);
         let vb_lf = self
             .state
@@ -476,7 +496,7 @@ impl VimBridge {
             self.visual_block_marks.set(decs, cx);
         }
 
-        // 3. Vim `/` / `?` search match highlights (independent of PaneFind, mapped in O(N)).
+        // 2. Vim `/` / `?` search match highlights (independent of PaneFind, mapped in O(N)).
         let next_search_key = self
             .state
             .search_highlight()
@@ -498,9 +518,6 @@ impl VimBridge {
     }
 
     fn clear_decorations(&mut self, cx: &mut App) {
-        if self.block_range.take().is_some() {
-            self.block_cursor.set(Vec::new(), cx);
-        }
         if !self.visual_block_ranges.is_empty() {
             self.visual_block_ranges.clear();
             self.visual_block_marks.set(Vec::new(), cx);
@@ -889,19 +906,58 @@ pub(crate) fn lf_offset_to_raw(raw: &str, lf_offset: usize) -> usize {
     if !raw.contains('\r') {
         return lf_offset.min(raw.len());
     }
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    let mut lf = 0;
-    while i < bytes.len() && lf < lf_offset {
-        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
-            i += 2;
-            lf += 1;
-        } else {
-            i += 1;
-            lf += 1;
+    lf_offset_to_raw_chunks([raw.as_bytes()], lf_offset)
+}
+
+/// Maps an LF-normalized byte offset to a raw byte offset across arbitrary byte
+/// chunks (shared by both `&str` and borrowed `Rope::chunks()`), handling
+/// `\r\n` pairs that straddle a chunk boundary.
+fn lf_offset_to_raw_chunks<'a>(
+    chunks: impl IntoIterator<Item = &'a [u8]>,
+    lf_offset: usize,
+) -> usize {
+    let mut raw_idx = 0usize;
+    let mut lf_idx = 0usize;
+    let mut prev_was_cr = false;
+    for bytes in chunks {
+        let mut i = 0;
+        if prev_was_cr {
+            prev_was_cr = false;
+            if bytes.first() == Some(&b'\n') {
+                raw_idx += 1;
+                i = 1;
+                if lf_idx >= lf_offset {
+                    return raw_idx;
+                }
+            }
+        }
+        while i < bytes.len() && lf_idx < lf_offset {
+            if bytes[i] == b'\r' {
+                lf_idx += 1;
+                if i + 1 < bytes.len() {
+                    if bytes[i + 1] == b'\n' {
+                        raw_idx += 2;
+                        i += 2;
+                    } else {
+                        raw_idx += 1;
+                        i += 1;
+                    }
+                } else {
+                    raw_idx += 1;
+                    i += 1;
+                    prev_was_cr = true;
+                }
+            } else {
+                raw_idx += 1;
+                lf_idx += 1;
+                i += 1;
+            }
+        }
+        if lf_idx >= lf_offset && !prev_was_cr {
+            return raw_idx;
         }
     }
-    i
+    raw_idx
 }
 
 pub(crate) fn lf_range_to_raw(raw: &str, range: Range<usize>) -> Range<usize> {
@@ -984,6 +1040,245 @@ pub(crate) fn minimal_replacement<'a>(old: &str, new: &'a str) -> (Range<usize>,
     (range, &new[prefix..new.len() - suffix])
 }
 
+/// Absolute overlay element rendered right after `Editor` in the same frame so
+/// it reads the freshly laid-out `EditorState` geometry (zero 1-frame lag).
+///
+/// Draws a 1-character monospace cell block (or Replace underline) on regular
+/// characters, wide Unicode characters, tabs, and empty lines (`""`, `"\n\n"`,
+/// blank middle/trailing lines), clips cleanly to the text viewport excluding
+/// the line-number gutter, and disappears when unfocused or scrolled out of view.
+pub struct VimBlockCursor {
+    editor: Entity<EditorState>,
+    spec: VimCursorSpec,
+    cursor_color: Hsla,
+    glyph_color: Hsla,
+}
+
+impl VimBlockCursor {
+    pub fn new(
+        editor: Entity<EditorState>,
+        spec: VimCursorSpec,
+        cursor_color: Hsla,
+        glyph_color: Hsla,
+    ) -> Self {
+        Self {
+            editor,
+            spec,
+            cursor_color,
+            glyph_color,
+        }
+    }
+}
+
+pub struct PaintedBlockCursor {
+    bounds: Bounds<Pixels>,
+    clip_bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    shaped_glyph: Option<ShapedLine>,
+}
+
+impl IntoElement for VimBlockCursor {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for VimBlockCursor {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<PaintedBlockCursor>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.position = Position::Absolute;
+        style.size.width = relative(1.0).into();
+        style.size.height = relative(1.0).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let state = self.editor.read(cx);
+        if !state.focus_handle(cx).is_focused(window) || !window.is_window_active() {
+            return None;
+        }
+
+        let line_height = state.line_height()?;
+        let last_bounds = state.text_bounds()?;
+        let input_bounds = state.input_bounds();
+        if line_height <= px(0.0)
+            || input_bounds.size.width <= px(0.0)
+            || input_bounds.size.height <= px(0.0)
+        {
+            return None;
+        }
+
+        let rope = state.text();
+        let raw_offset = match self.spec.visual_head_lf {
+            Some(lf_head) => lf_offset_to_raw_chunks(rope.chunks().map(str::as_bytes), lf_head),
+            None => state.cursor(),
+        };
+        let offset = rope.floor_char_boundary(raw_offset.min(rope.len()));
+        let start_bounds = state.range_to_bounds(&(offset..offset))?;
+
+        // Exclude the line-number gutter from the cursor clip mask so horizontal
+        // scrolling never lets the block cursor paint over line numbers.
+        let line_row = rope.offset_to_point(offset).row;
+        let line_start = rope.line_start_offset(line_row);
+        let line_number_width = state
+            .range_to_bounds(&(line_start..line_start))
+            .map(|b| (b.origin.x - last_bounds.origin.x).max(px(0.0)))
+            .unwrap_or(px(0.0));
+        let text_viewport = Bounds::new(
+            point(
+                input_bounds.origin.x + line_number_width,
+                input_bounds.origin.y,
+            ),
+            size(
+                (input_bounds.size.width - line_number_width).max(px(0.0)),
+                input_bounds.size.height,
+            ),
+        );
+        let clip_bounds = text_viewport.intersect(&window.content_mask().bounds);
+        if clip_bounds.is_empty() {
+            return None;
+        }
+
+        let text_style = window.text_style();
+        let font = text_style.font();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let font_id = window.text_system().resolve_font(&font);
+        let cell_width = window
+            .text_system()
+            .layout_width(font_id, font_size, ' ')
+            .max(px(1.0));
+
+        let ch = rope.char_at(offset);
+        let (cell_w, shaped_glyph) = match ch {
+            None | Some('\n') | Some('\r') | Some('\t') => (cell_width, None),
+            Some(c) => {
+                let char_end = offset + c.len_utf8();
+                let shaped = if self.spec.shape == VimCursorShape::Block
+                    && self.cursor_color.a >= 0.85
+                    && c != ' '
+                {
+                    let mut utf8 = [0u8; 4];
+                    let char_str: SharedString = c.encode_utf8(&mut utf8).to_owned().into();
+                    let run = TextRun {
+                        len: char_str.len(),
+                        font: font.clone(),
+                        color: self.glyph_color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    Some(
+                        window
+                            .text_system()
+                            .shape_line(char_str, font_size, &[run], None),
+                    )
+                } else {
+                    None
+                };
+                // Guard against soft-wrap boundaries where `char_end` sits on
+                // the next visual row (producing a 2-row bounding box).
+                let measured_w = state
+                    .range_to_bounds(&(offset..char_end))
+                    .filter(|b| b.size.height <= line_height * 1.25 && b.size.width > px(0.0))
+                    .map(|b| b.size.width)
+                    .or_else(|| shaped.as_ref().map(|s| s.width).filter(|w| *w > px(0.0)))
+                    .unwrap_or_else(|| {
+                        window
+                            .text_system()
+                            .layout_width(font_id, font_size, c)
+                            .max(cell_width)
+                    })
+                    .max(cell_width);
+                (measured_w, shaped)
+            }
+        };
+
+        let cursor_bounds = match self.spec.shape {
+            VimCursorShape::Block => Bounds::new(start_bounds.origin, size(cell_w, line_height)),
+            VimCursorShape::Underline => {
+                let h = (line_height * 0.2).max(px(2.0)).min(line_height);
+                Bounds::new(
+                    point(
+                        start_bounds.origin.x,
+                        start_bounds.origin.y + line_height - h,
+                    ),
+                    size(cell_w, h),
+                )
+            }
+        };
+        if !cursor_bounds.intersects(&clip_bounds) {
+            return None;
+        }
+
+        Some(PaintedBlockCursor {
+            bounds: cursor_bounds,
+            clip_bounds,
+            line_height,
+            shaped_glyph,
+        })
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(painted) = prepaint.as_ref() else {
+            return;
+        };
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: painted.clip_bounds,
+            }),
+            |window| {
+                window.paint_quad(fill(painted.bounds, self.cursor_color));
+                if let Some(shaped) = &painted.shaped_glyph {
+                    let _ = shaped.paint(
+                        painted.bounds.origin,
+                        painted.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        );
+    }
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;
@@ -1000,6 +1295,23 @@ mod unit_tests {
         assert_eq!(lf_offset_to_raw(raw, 5), 5);
         assert_eq!(lf_offset_to_raw(raw, 6), 7);
         assert_eq!(lf_offset_to_raw(raw, 13), 15);
+        let rope = gpui_base::input::Rope::from(raw);
+        for lf_off in 0..=lf.len() {
+            assert_eq!(
+                lf_offset_to_raw_chunks(rope.chunks().map(str::as_bytes), lf_off),
+                lf_offset_to_raw(raw, lf_off),
+                "rope chunk conversion mismatch at lf_off={lf_off}"
+            );
+        }
+        // Explicitly split CRLF across chunk boundaries (`"first\r"` + `"\nsecond\r"` + `"\nthird"`).
+        let split_chunks = [b"first\r".as_slice(), b"\nsecond\r".as_slice(), b"\nthird".as_slice()];
+        for lf_off in 0..=lf.len() {
+            assert_eq!(
+                lf_offset_to_raw_chunks(split_chunks, lf_off),
+                lf_offset_to_raw(raw, lf_off),
+                "split-CRLF chunk conversion mismatch at lf_off={lf_off}"
+            );
+        }
     }
 
     #[test]
