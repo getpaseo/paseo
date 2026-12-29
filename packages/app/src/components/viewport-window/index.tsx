@@ -14,12 +14,9 @@ const NOOP = () => {};
  * Native lists window their own rows (`SortableList`'s `virtualized`), so here every cell keeps
  * its contents mounted. `index.web.tsx` and `index.gpui.tsx` hold the active windowing hosts.
  */
-export function ViewportWindow<T extends ViewportWindowScrollProps = ViewportWindowScrollProps>({
-  scrollProps,
-  children,
-}: ViewportWindowProps<T>): ReactNode {
+export function ViewportWindow({ scrollProps, children }: ViewportWindowProps): ReactNode {
   return children({
-    scrollProps: (scrollProps ?? EMPTY_SCROLL_PROPS) as T,
+    scrollProps: scrollProps ?? EMPTY_SCROLL_PROPS,
     onContentLayout: NOOP,
   });
 }

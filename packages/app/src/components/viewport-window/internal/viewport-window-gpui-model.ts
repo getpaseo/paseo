@@ -1,6 +1,7 @@
 import {
   computeReach,
   createViewportWindowCore,
+  type ViewportWindowCellEvents,
   type ViewportWindowCellRegistry,
   type WindowCell,
 } from "./viewport-window-core";
@@ -31,6 +32,7 @@ export interface GpuiViewportWindowModel extends ViewportWindowCellRegistry<Meas
   onViewportLayout: (height: number) => void;
   onContentSizeChange: (contentHeight: number) => void;
   notifyContentLayout: () => void;
+  cellEvents: ViewportWindowCellEvents<MeasurableNode>;
 }
 
 const DEFAULT_SCHEDULER: FrameScheduler = {
@@ -188,17 +190,18 @@ export function createGpuiViewportWindowModel(
     scheduleUpdate();
   }
 
-  function onCellFocus(cell: WindowCell<MeasurableNode>): void {
-    pendingBlurs.delete(cell);
-    cell.setFocused(true);
-  }
-
-  function onCellBlur(cell: WindowCell<MeasurableNode>): void {
-    // Defer blur settlement to the next frame so focus transfers between descendants of the same
-    // cell never unmount it mid-transition.
-    pendingBlurs.add(cell);
-    scheduleUpdate();
-  }
+  const cellEvents: ViewportWindowCellEvents<MeasurableNode> = {
+    onFocus(cell) {
+      pendingBlurs.delete(cell);
+      cell.setFocused(true);
+    },
+    onBlur(cell) {
+      // Defer blur settlement to the next frame so focus transfers between descendants of the same
+      // cell never unmount it mid-transition.
+      pendingBlurs.add(cell);
+      scheduleUpdate();
+    },
+  };
 
   return {
     attachViewport,
@@ -208,7 +211,6 @@ export function createGpuiViewportWindowModel(
     onContentSizeChange,
     notifyContentLayout: scheduleUpdate,
     createCell: core.createCell,
-    onCellFocus,
-    onCellBlur,
+    cellEvents,
   };
 }

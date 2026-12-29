@@ -13,13 +13,14 @@ import type { ViewportWindowCellProps } from "../types";
 import {
   INITIAL_CELL,
   resolvePlaceholderHeight,
+  type ViewportWindowCellEvents,
   type ViewportWindowCellRegistry,
   type WindowCell,
 } from "./viewport-window-core";
 
 interface ViewportWindowContextValue {
   registry: ViewportWindowCellRegistry<unknown>;
-  tracksCellEvents: boolean;
+  cellEvents?: ViewportWindowCellEvents<unknown>;
 }
 
 const WindowContext = createContext<ViewportWindowContextValue | null>(null);
@@ -27,19 +28,23 @@ const CellContext = createContext<WindowCell<unknown> | null>(null);
 
 export function ViewportWindowProvider<Node>({
   registry,
-  tracksCellEvents,
+  cellEvents,
   children,
 }: {
   registry: ViewportWindowCellRegistry<Node>;
-  tracksCellEvents: boolean;
+  /**
+   * Provided by hosts that track cell layout and focus via React Native `View` callbacks instead
+   * of DOM observers. Focus and blur are paired so a host always owns settlement policy in full.
+   */
+  cellEvents?: ViewportWindowCellEvents<Node>;
   children: ReactNode;
 }): ReactNode {
   const value = useMemo<ViewportWindowContextValue>(
     () => ({
       registry: registry as ViewportWindowCellRegistry<unknown>,
-      tracksCellEvents,
+      cellEvents: cellEvents as ViewportWindowCellEvents<unknown> | undefined,
     }),
-    [registry, tracksCellEvents],
+    [cellEvents, registry],
   );
   return <WindowContext value={value}>{children}</WindowContext>;
 }
@@ -59,7 +64,7 @@ export function ViewportWindowCell({
   return (
     <WindowedCell
       registry={context.registry}
-      tracksCellEvents={context.tracksCellEvents}
+      cellEvents={context.cellEvents}
       estimatedHeight={estimatedHeight}
     >
       {children}
@@ -69,7 +74,7 @@ export function ViewportWindowCell({
 
 function WindowedCell({
   registry,
-  tracksCellEvents,
+  cellEvents,
   estimatedHeight,
   children,
 }: ViewportWindowCellProps & ViewportWindowContextValue) {
@@ -93,24 +98,12 @@ function WindowedCell({
   );
 
   const focusProps = useMemo(() => {
-    if (!tracksCellEvents) return undefined;
+    if (!cellEvents) return undefined;
     return {
-      onFocus: () => {
-        if (registry.onCellFocus) {
-          registry.onCellFocus(cell);
-        } else {
-          cell.setFocused(true);
-        }
-      },
-      onBlur: () => {
-        if (registry.onCellBlur) {
-          registry.onCellBlur(cell);
-        } else {
-          cell.setFocused(false);
-        }
-      },
+      onFocus: () => cellEvents.onFocus(cell),
+      onBlur: () => cellEvents.onBlur(cell),
     } as ViewProps;
-  }, [cell, registry, tracksCellEvents]);
+  }, [cell, cellEvents]);
 
   const height = resolvePlaceholderHeight(measured, estimatedHeight);
   const spaceStyle = useMemo(() => ({ height }), [height]);
@@ -118,8 +111,8 @@ function WindowedCell({
   return (
     <View
       ref={ref}
-      collapsable={tracksCellEvents ? false : undefined}
-      onLayout={tracksCellEvents ? handleLayout : undefined}
+      collapsable={cellEvents ? false : undefined}
+      onLayout={cellEvents ? handleLayout : undefined}
       {...focusProps}
       style={mounted ? undefined : spaceStyle}
     >

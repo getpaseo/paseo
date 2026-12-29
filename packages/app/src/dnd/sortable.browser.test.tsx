@@ -2,6 +2,7 @@ import React, {
   act,
   createRef,
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1376,21 +1377,20 @@ describe("SortableList browser behavior", () => {
 
   it("defers offscreen SortableRow and SortableTransformHost mounting with renderCell while preserving drag and reorder", async () => {
     const reorderLog: string[][] = [];
-    const mountedIds = new Set<string>();
+    const committedHosts = new Set<string>();
 
-    mount(<WindowedSortableScene reorderLog={reorderLog} mountedIds={mountedIds} />);
+    mount(<WindowedSortableScene reorderLog={reorderLog} committedHosts={committedHosts} />);
 
     const scroller = byId("windowed-sortable-scroll");
     const sortableEl = byId("windowed-sortable");
 
-    // Commit 1 mounts only visible + overscan items, leaving far offscreen slots as empty placeholders
-    // (no SortableRow / SortableTransformHost / DraggableHost mounted inside them).
+    // Commit 1 mounts only visible + overscan SortableRow/SortableTransformHost trees, leaving
+    // far offscreen items uncommitted until they scroll into reach.
     expect(sortableEl.querySelector('[data-testid="wrow-w0"]')).not.toBeNull();
     expect(sortableEl.querySelector('[data-testid="wrow-w62"]')).toBeNull();
-    expect(mountedIds.size).toBeLessThan(20);
-    // The 63rd slot view (index 62) has only the empty ViewportWindowCell placeholder div.
-    const lastSlot = sortableEl.children[62] as HTMLElement;
-    expect(lastSlot.firstElementChild?.childElementCount).toBe(0);
+    expect(committedHosts.has("w0")).toBe(true);
+    expect(committedHosts.has("w62")).toBe(false);
+    expect(committedHosts.size).toBeLessThan(20);
 
     // Start dragging visible w2.
     const w2Handle = sortableEl.querySelector<HTMLElement>('[data-testid="whandle-w2"]');
@@ -1412,6 +1412,7 @@ describe("SortableList browser behavior", () => {
         sortableEl.querySelector('[data-testid="wrow-w0"]') === null,
     );
     expect(sortableEl.querySelector('[data-testid="wrow-w2"]')).not.toBeNull();
+    expect(committedHosts.has("w40")).toBe(true);
 
     // Hover over newly mounted w40, verify sibling displacement, and drop to reorder.
     const w40El = sortableEl.querySelector<HTMLElement>('[data-testid="wrow-w40"]');
@@ -1438,16 +1439,22 @@ function WindowedLiftedHold() {
   return null;
 }
 
-function WindowedRowContent({
-  item,
-  isDragging,
-  mountedIds,
+function CommittedHostProbe({
+  id,
+  committedHosts,
+  children,
 }: {
-  item: RowItem;
-  isDragging: boolean;
-  mountedIds: Set<string>;
+  id: string;
+  committedHosts: Set<string>;
+  children: ReactElement;
 }) {
-  mountedIds.add(item.id);
+  useLayoutEffect(() => {
+    committedHosts.add(id);
+  }, [committedHosts, id]);
+  return children;
+}
+
+function WindowedRowContent({ item, isDragging }: { item: RowItem; isDragging: boolean }) {
   return (
     <>
       {isDragging ? <WindowedLiftedHold /> : null}
@@ -1467,10 +1474,10 @@ function WindowedRowContent({
 
 function WindowedSortableBody({
   reorderLog,
-  mountedIds,
+  committedHosts,
 }: {
   reorderLog: string[][];
-  mountedIds: Set<string>;
+  committedHosts: Set<string>;
 }) {
   const scrollRef = useRef<ScrollView>(null);
   const { scrollProps, ScrollScope } = useDragScrollContainer({
@@ -1482,15 +1489,19 @@ function WindowedSortableBody({
   const [items, setItems] = useState<RowItem[]>(createWindowedItems);
   const renderItem = useCallback(
     ({ item, isDragging }: SortableListRenderItemInfo<RowItem>) => (
-      <WindowedRowContent item={item} isDragging={isDragging} mountedIds={mountedIds} />
+      <WindowedRowContent item={item} isDragging={isDragging} />
     ),
-    [mountedIds],
+    [],
   );
   const renderCell = useCallback(
     ({ item, children }: SortableListCellInfo<RowItem>) => (
-      <ViewportWindowCell estimatedHeight={item.size}>{children}</ViewportWindowCell>
+      <ViewportWindowCell estimatedHeight={item.size}>
+        <CommittedHostProbe id={item.id} committedHosts={committedHosts}>
+          {children}
+        </CommittedHostProbe>
+      </ViewportWindowCell>
     ),
-    [],
+    [committedHosts],
   );
   const handleReorder = useCallback(
     (next: RowItem[]) => {
@@ -1529,14 +1540,14 @@ function WindowedSortableBody({
 
 function WindowedSortableScene({
   reorderLog,
-  mountedIds,
+  committedHosts,
 }: {
   reorderLog: string[][];
-  mountedIds: Set<string>;
+  committedHosts: Set<string>;
 }) {
   return (
     <DragProvider>
-      <WindowedSortableBody reorderLog={reorderLog} mountedIds={mountedIds} />
+      <WindowedSortableBody reorderLog={reorderLog} committedHosts={committedHosts} />
     </DragProvider>
   );
 }

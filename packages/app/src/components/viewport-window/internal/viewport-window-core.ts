@@ -34,13 +34,16 @@ export interface WindowCell<Node = unknown> {
   hold: () => () => void;
 }
 
+export interface ViewportWindowCellEvents<Node = unknown> {
+  onFocus: (cell: WindowCell<Node>) => void;
+  onBlur: (cell: WindowCell<Node>) => void;
+}
+
 export interface ViewportWindowCellRegistry<Node = unknown> {
   createCell: (options: {
     parent: WindowCell<Node> | null;
     publish: (snapshot: CellSnapshot) => void;
   }) => WindowCell<Node>;
-  onCellFocus?: (cell: WindowCell<Node>) => void;
-  onCellBlur?: (cell: WindowCell<Node>) => void;
 }
 
 export interface ViewportWindowCoreHost<Node, MeasureContext = void> {

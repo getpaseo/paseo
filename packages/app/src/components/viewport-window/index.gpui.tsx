@@ -10,11 +10,7 @@ import {
   ViewportWindowCell,
   ViewportWindowProvider,
 } from "./internal/viewport-window-react";
-import type {
-  ViewportWindowBinding,
-  ViewportWindowProps,
-  ViewportWindowScrollProps,
-} from "./types";
+import type { ViewportWindowBinding, ViewportWindowProps } from "./types";
 
 export const usesViewportWindow = true;
 
@@ -23,11 +19,11 @@ export const usesViewportWindow = true;
  * mount their contents, and none do while the enclosing panel is hidden. Wrap the scroll view, not
  * its content, and spread the provided `scrollProps` onto it.
  */
-export function ViewportWindow<T extends ViewportWindowScrollProps = ViewportWindowScrollProps>({
+export function ViewportWindow({
   scrollRef,
   scrollProps,
   children,
-}: ViewportWindowProps<T>): ReactNode {
+}: ViewportWindowProps): ReactNode {
   const [model] = useState(() => createGpuiViewportWindowModel());
   const active = useRetainedPanelActive();
   const didMountRef = useRef(false);
@@ -58,10 +54,9 @@ export function ViewportWindow<T extends ViewportWindowScrollProps = ViewportWin
   const onContentSizeChange = scrollProps?.onContentSizeChange;
   const scrollEventThrottle = scrollProps?.scrollEventThrottle;
 
-  const binding = useMemo<ViewportWindowBinding<T>>(
+  const binding = useMemo<ViewportWindowBinding>(
     () => ({
       scrollProps: {
-        ...scrollProps,
         scrollEventThrottle: scrollEventThrottle ?? 16,
         onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
           const { contentOffset, layoutMeasurement } = event.nativeEvent;
@@ -76,14 +71,14 @@ export function ViewportWindow<T extends ViewportWindowScrollProps = ViewportWin
           model.onContentSizeChange(height);
           onContentSizeChange?.(width, height);
         },
-      } as T,
+      },
       onContentLayout: model.notifyContentLayout,
     }),
-    [model, onContentSizeChange, onLayout, onScroll, scrollEventThrottle, scrollProps],
+    [model, onContentSizeChange, onLayout, onScroll, scrollEventThrottle],
   );
 
   return (
-    <ViewportWindowProvider registry={model} tracksCellEvents>
+    <ViewportWindowProvider registry={model} cellEvents={model.cellEvents}>
       {children(binding)}
     </ViewportWindowProvider>
   );

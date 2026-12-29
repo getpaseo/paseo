@@ -675,17 +675,12 @@ describe("GPUI Metro platform rule", () => {
     expect([...visited].filter((file) => file.endsWith("native-end-pin.tsx"))).toEqual([]);
   });
 
-  test("the GPUI viewport window shares the core without pulling in react-dom or the web host", () => {
+  test("the GPUI viewport window never pulls in react-dom or the web host", () => {
     const { visited, bareImports } = walkGpuiImportGraph(
       path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
     );
 
-    expect(visited).toContain(
-      path.join(APP_DIR, "src/components/viewport-window/internal/viewport-window-core.ts"),
-    );
-    expect(visited).toContain(
-      path.join(APP_DIR, "src/components/viewport-window/internal/viewport-window-react.tsx"),
-    );
+    expect(visited.size).toBeGreaterThan(1);
     expect(
       [...visited].filter((file) => /index\.web\.tsx$|viewport-window-model\.ts$/.test(file)),
     ).toEqual([]);

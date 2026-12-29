@@ -10,23 +10,19 @@ export interface ViewportWindowScrollProps {
 }
 
 /** Bindings returned by `ViewportWindow` so every caller wires scroll and layout together. */
-export interface ViewportWindowBinding<
-  T extends ViewportWindowScrollProps = ViewportWindowScrollProps,
-> {
+export interface ViewportWindowBinding {
   /** Spread onto the hosted `<ScrollView>` so the window tracks scroll and viewport geometry. */
-  scrollProps: T;
+  scrollProps: ViewportWindowScrollProps;
   /** Attach to `onLayout` of content regions whose height changes shift cells below them. */
   onContentLayout: () => void;
 }
 
-export interface ViewportWindowProps<
-  T extends ViewportWindowScrollProps = ViewportWindowScrollProps,
-> {
+export interface ViewportWindowProps {
   /** The scroll container whose viewport decides which cells mount. */
   scrollRef: RefObject<unknown>;
   /** Optional scroll props (e.g. from `useDragScrollContainer`) to compose with window tracking. */
-  scrollProps?: T;
-  children: (binding: ViewportWindowBinding<T>) => ReactNode;
+  scrollProps?: ViewportWindowScrollProps;
+  children: (binding: ViewportWindowBinding) => ReactNode;
 }
 
 export interface ViewportWindowCellProps {

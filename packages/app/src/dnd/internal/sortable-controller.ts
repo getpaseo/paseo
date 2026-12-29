@@ -118,6 +118,7 @@ export function createSortableController(initial: SortableControllerConfig) {
 
   const rowLayouts = new Map<string, RowLayoutBox>();
   const rowOffsets = new Map<string, DisplacementCell>();
+  let currentDisplacements: ReadonlyMap<string, number> = new Map();
 
   const previewListeners = new Set<() => void>();
   const indicatorListeners = new Set<() => void>();
@@ -181,6 +182,7 @@ export function createSortableController(initial: SortableControllerConfig) {
   };
 
   const resetDisplacements = () => {
+    currentDisplacements = new Map();
     for (const cell of rowOffsets.values()) {
       initial.writeDisplacement(cell, 0, false);
     }
@@ -197,6 +199,7 @@ export function createSortableController(initial: SortableControllerConfig) {
       return;
     }
     const shifts = computeSiblingDisplacements(slots, fromIndex, toIndex, options);
+    currentDisplacements = shifts;
     for (const [key, cell] of rowOffsets) {
       const shift = shifts.get(key) ?? 0;
       initial.writeDisplacement(cell, shift, true);
@@ -527,35 +530,9 @@ export function createSortableController(initial: SortableControllerConfig) {
 
     registerRowOffset: (key: string, cell: DisplacementCell) => {
       rowOffsets.set(key, cell);
-      if (feedback !== "displace") return;
-      if (activeDrag && activeDrag.targetIndex !== activeDrag.fromIndex) {
-        if (activeDrag.slotsDirty || activeDrag.slots.length === 0) {
-          activeDrag.slots = buildSlotsFromLayouts(activeDrag.dragStartKeys);
-          activeDrag.slotsDirty = false;
-        }
-        const shifts = computeSiblingDisplacements(
-          activeDrag.slots,
-          activeDrag.fromIndex,
-          activeDrag.targetIndex,
-        );
-        const shift = shifts.get(key) ?? 0;
-        if (shift !== 0) {
-          initial.writeDisplacement(cell, shift, false);
-        }
-        return;
-      }
-      const kb = keyboard.getState();
-      if (kb.activeKey !== null && kb.currentIndex !== kb.originIndex) {
-        const shifts = computeSiblingDisplacements(
-          buildSlotsFromLayouts(keys),
-          kb.originIndex,
-          kb.currentIndex,
-          { includeActive: true },
-        );
-        const shift = shifts.get(key) ?? 0;
-        if (shift !== 0) {
-          initial.writeDisplacement(cell, shift, false);
-        }
+      const shift = currentDisplacements.get(key);
+      if (shift !== undefined && shift !== 0) {
+        initial.writeDisplacement(cell, shift, false);
       }
     },
 

@@ -78,6 +78,38 @@ interface VirtualizedCellContextValue {
 
 const VirtualizedCellContext = createContext<VirtualizedCellContextValue | null>(null);
 
+function useSortableRowLayout(
+  controller: SortableController | null,
+  itemKey: string,
+  options: {
+    enabled: boolean;
+    ownsCleanup: boolean;
+    onItemLayout?: (key: string, layout: SortableItemLayout) => void;
+  },
+): ((event: LayoutChangeEvent) => void) | undefined {
+  const { enabled, ownsCleanup, onItemLayout } = options;
+
+  useLayoutEffect(() => {
+    if (!controller || !ownsCleanup) return undefined;
+    return () => {
+      controller.removeRowLayout(itemKey);
+    };
+  }, [controller, itemKey, ownsCleanup]);
+
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (!controller) return;
+      const { x, y, width, height } = event.nativeEvent.layout;
+      const box = { x, y, width, height };
+      controller.reportRowLayout(itemKey, box);
+      onItemLayout?.(itemKey, box);
+    },
+    [controller, itemKey, onItemLayout],
+  );
+
+  return enabled ? handleLayout : undefined;
+}
+
 function VirtualizedSortableCell<T>({
   item,
   index,
@@ -87,16 +119,17 @@ function VirtualizedSortableCell<T>({
 }: CellRendererProps<T>): ReactElement {
   const ctx = useContext(VirtualizedCellContext);
   const itemKey = ctx ? ctx.getKey(item, index) : String(index);
+  const reportRowLayout = useSortableRowLayout(ctx?.controller ?? null, itemKey, {
+    enabled: Boolean(ctx),
+    ownsCleanup: false,
+    onItemLayout: ctx?.onItemLayout,
+  });
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
       onLayout?.(event);
-      if (!ctx) return;
-      const { x, y, width, height } = event.nativeEvent.layout;
-      const box = { x, y, width, height };
-      ctx.controller.reportRowLayout(itemKey, box);
-      ctx.onItemLayout?.(itemKey, box);
+      reportRowLayout?.(event);
     },
-    [ctx, itemKey, onLayout],
+    [onLayout, reportRowLayout],
   );
   return (
     <View style={style} onLayout={handleLayout} collapsable={false}>
@@ -272,21 +305,17 @@ function SortableTransformHost({
     [itemKey, onRegisterRowNode],
   );
 
-  const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const { x, y, width, height } = event.nativeEvent.layout;
-      const box = { x, y, width, height };
-      controller.reportRowLayout(itemKey, box);
-      onItemLayout?.(itemKey, box);
-    },
-    [controller, itemKey, onItemLayout],
-  );
+  const handleLayout = useSortableRowLayout(controller, itemKey, {
+    enabled: reportLayout,
+    ownsCleanup: reportLayout,
+    onItemLayout,
+  });
 
   return (
     <Animated.View
       ref={onRegisterRowNode ? attachRowRef : undefined}
       collapsable={false}
-      onLayout={reportLayout ? handleLayout : undefined}
+      onLayout={handleLayout}
       style={[itemStyle, animatedStyle]}
     >
       {children}
@@ -322,22 +351,11 @@ function SortableExternalCellInner<T>({
     [itemKey, onRegisterRowNode],
   );
 
-  const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const { x, y, width, height } = event.nativeEvent.layout;
-      const box = { x, y, width, height };
-      controller.reportRowLayout(itemKey, box);
-      onItemLayout?.(itemKey, box);
-    },
-    [controller, itemKey, onItemLayout],
-  );
-
-  useLayoutEffect(
-    () => () => {
-      controller.removeRowLayout(itemKey);
-    },
-    [controller, itemKey],
-  );
+  const handleLayout = useSortableRowLayout(controller, itemKey, {
+    enabled: true,
+    ownsCleanup: true,
+    onItemLayout,
+  });
 
   return (
     <View ref={attachSlotRef} collapsable={false} onLayout={handleLayout}>
@@ -374,15 +392,6 @@ function SortableRowInner<T>({
 }: SortableRowProps<T>): ReactElement {
   const sourceId = sortableSourceId(listId, itemKey);
   const hasExternalLayout = virtualized || externalCell;
-
-  useLayoutEffect(
-    () => () => {
-      if (!hasExternalLayout) {
-        controller.removeRowLayout(itemKey);
-      }
-    },
-    [controller, hasExternalLayout, itemKey],
-  );
 
   const getPointerDragging = useCallback(
     () => session.isDraggingSource(sourceId),

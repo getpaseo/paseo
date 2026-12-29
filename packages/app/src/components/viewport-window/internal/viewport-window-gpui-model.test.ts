@@ -221,21 +221,21 @@ describe("createGpuiViewportWindowModel", () => {
     child.attach({ getBoundingClientRect: () => ({ top: 0, height: 40 }) });
     model.attachViewport(scrollNode);
 
-    model.onCellFocus?.(child);
+    model.cellEvents.onFocus(child);
     model.onScroll(1000, 200);
     scheduler.flush();
     expect(parentSnap.mounted).toBe(true);
     expect(childSnap.mounted).toBe(true);
 
     // Focus transfers between descendants inside child before the next frame: neither unmounts.
-    model.onCellBlur?.(child);
-    model.onCellFocus?.(child);
+    model.cellEvents.onBlur(child);
+    model.cellEvents.onFocus(child);
     scheduler.flush();
     expect(parentSnap.mounted).toBe(true);
     expect(childSnap.mounted).toBe(true);
 
     // Real blur settles on the next frame and releases the ancestor hold too.
-    model.onCellBlur?.(child);
+    model.cellEvents.onBlur(child);
     scheduler.flush();
     expect(childSnap.mounted).toBe(false);
     expect(parentSnap.mounted).toBe(false);

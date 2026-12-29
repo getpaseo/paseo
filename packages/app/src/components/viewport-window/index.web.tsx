@@ -20,29 +20,25 @@ const EMPTY_SCROLL_PROPS: ViewportWindowScrollProps = {};
  * mount their contents, and none do while the container is hidden. Wrap the scroll view, not its
  * content.
  */
-export function ViewportWindow<T extends ViewportWindowScrollProps = ViewportWindowScrollProps>({
+export function ViewportWindow({
   scrollRef,
   scrollProps,
   children,
-}: ViewportWindowProps<T>): ReactNode {
+}: ViewportWindowProps): ReactNode {
   const [model] = useState(createViewportWindowModel);
   useLayoutEffect(() => {
     // React Native Web's scroll view ref is the scrolling element.
     if (!(scrollRef.current instanceof HTMLElement)) return undefined;
     return model.attachViewport(scrollRef.current);
   }, [model, scrollRef]);
-  const binding = useMemo<ViewportWindowBinding<T>>(
+  const binding = useMemo<ViewportWindowBinding>(
     () => ({
-      scrollProps: (scrollProps ?? EMPTY_SCROLL_PROPS) as T,
+      scrollProps: scrollProps ?? EMPTY_SCROLL_PROPS,
       onContentLayout: model.notifyContentLayout,
     }),
     [model, scrollProps],
   );
-  return (
-    <ViewportWindowProvider registry={model} tracksCellEvents={false}>
-      {children(binding)}
-    </ViewportWindowProvider>
-  );
+  return <ViewportWindowProvider registry={model}>{children(binding)}</ViewportWindowProvider>;
 }
 
 export { ViewportWindowCell, useViewportWindowHold };
