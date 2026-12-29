@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.23.1 - 2026-12-29
+
+### Fixed
+
+- Fixed listing, paging, and searching archived agents reading every stored record and pausing the daemon on hosts with thousands of archived agents ([#15535](https://github.com/getpaseo/paseo/pull/15535), [#15544](https://github.com/getpaseo/paseo/pull/15544), [#15554](https://github.com/getpaseo/paseo/pull/15554))
+- Fixed the **Updating messages** banner staying stuck for 65 seconds after opening a cached chat that is more than one page behind ([#15509](https://github.com/getpaseo/paseo/pull/15509), [#15570](https://github.com/getpaseo/paseo/pull/15570) by [@june-oh](https://github.com/june-oh))
+- Fixed separate Codex user seats in the same ChatGPT Team, Business, or Enterprise workspace merging into a single usage card (existing Codex usage card visibility and order preferences reset once) ([#15519](https://github.com/getpaseo/paseo/pull/15519) by [@HoangNguyen0403](https://github.com/HoangNguyen0403))
+- Normalized `null` optional fields in edited workspace records so they load cleanly without failing validation ([#15517](https://github.com/getpaseo/paseo/pull/15517))
+
+> **Try the native desktop app (GPUI)**
+>
+> An experimental native Paseo desktop app running on GPUI instead of Electron is now available for macOS (Apple Silicon) and Linux. [Download the latest Nightly](https://paseo.sh/download#native) and send feedback on [Discord](https://discord.gg/jz8T2uahpH) or [GitHub](https://github.com/getpaseo/paseo/issues).
+>
+> The standard Electron desktop app continues to work as normal.
+
 ## 0.23.0 - 2026-12-28
 
 > **Try the native desktop app (GPUI)**
