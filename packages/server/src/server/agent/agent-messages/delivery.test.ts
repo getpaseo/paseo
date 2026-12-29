@@ -2131,6 +2131,20 @@ test("an interrupt the provider runs as a command beside the turn takes no queue
   await recipient.delivery.close();
 });
 
+test("an idle agent receives a queued /compact and the next question in separate turns", async () => {
+  const recipient = createRecipient({ running: false });
+  recipient.send("queue", "/compact");
+  recipient.send("queue", "What changed?");
+
+  await recipient.tick();
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["/compact"]]);
+
+  await recipient.endTurn();
+  await recipient.tick();
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["/compact"], ["What changed?"]]);
+  await recipient.delivery.close();
+});
+
 test("an interrupt keeps its place ahead of a later person's prompt when a queue step is already in line", async () => {
   // The provider is offered waiting messages as commands, so a closed window lines up a
   // queue step behind the dispatch in flight.
