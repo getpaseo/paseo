@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { Locale } from "~/i18n";
+import { type Locale, localizePath } from "~/i18n";
 import { getPost, getPosts } from "~/posts";
 import { BlogMarkdown } from "~/routes/{-$locale}/blog/$";
 
@@ -55,7 +55,7 @@ describe("blog markdown rendering", () => {
 
     const englishLinks = extractLinks(englishHtml);
     const chineseLinks = extractLinks(chineseHtml);
-    expect(chineseLinks).toEqual(englishLinks);
+    expect(chineseLinks).toEqual(englishLinks.map((url) => localizePath(url, "zh-CN")));
     expect(
       englishLinks.filter((url) =>
         url.includes("?utm_source=paseo&utm_medium=blog&utm_campaign=sponsor"),

@@ -27,6 +27,8 @@ export interface LandingPageProps {
   title: React.ReactNode;
   subtitle: React.ReactNode;
   data: LandingData;
+  /** Rendered above the hero headline. */
+  heroEyebrow?: React.ReactNode;
   /** Rendered under the hero subtitle. */
   heroNote?: React.ReactNode;
   /** A section of its own, directly after the introduction. */
@@ -34,7 +36,14 @@ export interface LandingPageProps {
 }
 
 /** The homepage, and with its own words each agent's page. */
-export function LandingPage({ title, subtitle, data, heroNote, details }: LandingPageProps) {
+export function LandingPage({
+  title,
+  subtitle,
+  data,
+  heroEyebrow,
+  heroNote,
+  details,
+}: LandingPageProps) {
   const headlineRef = React.useRef<HTMLHeadingElement>(null);
   const mockupRef = React.useRef<HTMLDivElement>(null);
   return (
@@ -46,7 +55,13 @@ export function LandingPage({ title, subtitle, data, heroNote, details }: Landin
 
         <main>
           <div className={`${PAGE_CONTAINER_CLASS} ${PAGE_INSET_CLASS}`}>
-            <Hero title={title} subtitle={subtitle} note={heroNote} headlineRef={headlineRef} />
+            <Hero
+              eyebrow={heroEyebrow}
+              title={title}
+              subtitle={subtitle}
+              note={heroNote}
+              headlineRef={headlineRef}
+            />
           </div>
 
           <motion.div
