@@ -164,8 +164,22 @@ class FakeDaemonClient {
     hosts: [],
   });
 
+  private hostUpdateListeners = new Set<(message: SessionOutboundMessage) => void>();
+
   observeHosts() {
-    return subscriptionFixture(this.hostDirectory, () => () => {});
+    return subscriptionFixture(this.hostDirectory, (receive) => {
+      this.hostUpdateListeners.add(receive);
+      return () => this.hostUpdateListeners.delete(receive);
+    });
+  }
+
+  hostsChanged(directory: HostDirectory): void {
+    for (const listener of this.hostUpdateListeners)
+      listener({ type: "hosts.changed", payload: { subscriptionId: "hosts", directory } });
+  }
+
+  get observesAgents(): boolean {
+    return this.agentUpdateListeners.size > 0;
   }
 
   public ownedSubscriptions = true;
@@ -3571,6 +3585,192 @@ async function readRegistry(storage: HostRuntimeStorage): Promise<unknown> {
   const raw = await storage.getItem(REGISTRY_KEY);
   return raw === null ? null : JSON.parse(raw);
 }
+
+describe("HostRuntimeStore when an origin stops listing a host", () => {
+  const viaA: HostConnection = { id: "via:srv_a", type: "routed", originServerId: "srv_a" };
+  const viaC: HostConnection = { id: "via:srv_c", type: "routed", originServerId: "srv_c" };
+  const directRouteToB: HostConnection = {
+    id: "direct:b:6767",
+    type: "directTcp",
+    endpoint: "b:6767",
+    useTls: false,
+  };
+
+  function registration(
+    serverId: string | null,
+    overrides: Partial<HostDirectory["hosts"][number]> = {},
+  ): HostDirectory["hosts"][number] {
+    return {
+      registrationId: `reg_${serverId}`,
+      serverId,
+      label: serverId,
+      source: { id: "user", key: `${serverId}` },
+      metadata: {},
+      enabled: true,
+      status: "online",
+      targetDescription: "b:6767",
+      lastOnlineAt: "2026-01-01T00:00:00.000Z",
+      nextRetryAt: null,
+      error: null,
+      ...overrides,
+    };
+  }
+
+  function directoryOfA(...hosts: HostDirectory["hosts"]): HostDirectory {
+    return { self: { serverId: "srv_a", label: "A" }, hosts, hostCount: hosts.length };
+  }
+
+  /** An app connected to A and B, with A's first directory still listing B. */
+  async function appWithRoutedHost(
+    input: {
+      connections?: HostConnection[];
+      agentsOfB?: Promise<never>;
+      store?: Partial<ConstructorParameters<typeof HostRuntimeStore>[0]>;
+    } = {},
+  ) {
+    const origin = makeConnectedProbeClient(5);
+    origin.connectedHosts = true;
+    origin.hostDirectory = Promise.resolve(directoryOfA(registration("srv_b")));
+    const target = makeConnectedProbeClient(5);
+    if (input.agentsOfB) target.fetchAgentsResponses.push(input.agentsOfB);
+    const connections = input.connections ?? [viaA];
+    const directRouteToA: HostConnection = {
+      id: "direct:a:6767",
+      type: "directTcp",
+      endpoint: "a:6767",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:e2e": "1",
+      [REGISTRY_KEY]: JSON.stringify([
+        makeHost({ serverId: "srv_a", connections: [directRouteToA] }),
+        makeHost({ serverId: "srv_b", connections }),
+      ]),
+    });
+    const store = new HostRuntimeStore({
+      storage,
+      revokePushNotifications: async () => undefined,
+      deps: {
+        getClientId: async () => "cid_unlisted_host",
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, connection }) => {
+          // A second route has a client of its own, so closing it leaves the first open.
+          const clientOfB =
+            connection.id === connections[0]?.id ? target : makeConnectedProbeClient(5);
+          return {
+            client: (host.serverId === "srv_a" ? origin : clientOfB) as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: host.label,
+          };
+        },
+      },
+      ...input.store,
+    });
+    onTestFinished(() => {
+      store.syncHosts([]);
+      store.dispose();
+    });
+    await store.boot();
+    await Promise.all([waitForHostOnline(store, "srv_a"), waitForHostOnline(store, "srv_b")]);
+    const connectionsOfB = () =>
+      store.getHosts().find((host) => host.serverId === "srv_b")?.connections;
+    return { store, storage, origin, target, connectionsOfB };
+  }
+
+  /** Sends a directory and waits until the app has done everything it asks for. */
+  async function sendDirectory(origin: FakeDaemonClient, directory: HostDirectory): Promise<void> {
+    origin.hostsChanged(directory);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  it("forgets a host with no other connection, without asking it anything", async () => {
+    const deviceKeys = createAppDeviceKeyStore({ storage: inMemoryDeviceKeyStorage().storage });
+    await deviceKeys.perDaemon.saveKeypair("srv_b", deviceKeys.perDaemon.createKeypair());
+    const deletedReplicas: string[] = [];
+    const pushRevocations: Array<{ serverId: string; asked: boolean }> = [];
+    const agentsOfB = createDeferred<never>();
+    const { store, storage, origin, target } = await appWithRoutedHost({
+      agentsOfB: agentsOfB.promise,
+      store: {
+        deviceKeys,
+        replicaRowStore: {
+          ...createMemoryReplicaRowStore(),
+          deleteHost: async (serverId) => void deletedReplicas.push(serverId),
+        },
+        revokePushNotifications: async ({ client, serverId }) =>
+          void pushRevocations.push({ serverId, asked: client !== null }),
+      },
+    });
+    await vi.waitFor(() => expect(target.fetchAgentsCalls).toHaveLength(1));
+    // Still connected as far as the app knows, but no longer answering.
+    target.currentCredentialId = "cred_b";
+    target.close = () => new Promise<void>(() => {});
+
+    await sendDirectory(origin, directoryOfA());
+    agentsOfB.reject(new Error("Subscription released"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(store.getHosts().map((host) => host.serverId)).toEqual(["srv_a"]);
+    expect(useSessionStore.getState().sessions["srv_b"]).toBeUndefined();
+    await vi.waitFor(() => expect(deletedReplicas).toEqual(["srv_b"]));
+    expect(await readRegistry(storage)).toMatchObject([{ serverId: "srv_a" }]);
+    expect(await deviceKeys.peekPublicKeyB64("srv_b")).toBeNull();
+    expect(pushRevocations).toEqual([{ serverId: "srv_b", asked: false }]);
+    expect(target.revokedCredentials).toEqual([]);
+  });
+
+  it.each([
+    { name: "directly", other: directRouteToB, observesAgents: false },
+    { name: "through another daemon", other: viaC, observesAgents: true },
+  ])("drops only the route of a host also reached $name", async ({ other, observesAgents }) => {
+    const { storage, origin, target, connectionsOfB } = await appWithRoutedHost({
+      connections: [other, viaA],
+    });
+    await vi.waitFor(() => expect(target.observesAgents).toBe(true));
+
+    await sendDirectory(origin, directoryOfA());
+
+    expect(connectionsOfB()).toEqual([other]);
+    expect(await readRegistry(storage)).toMatchObject([
+      { serverId: "srv_a" },
+      { serverId: "srv_b", connections: [{ id: other.id }] },
+    ]);
+    // Only a routed host's directory is kept without a screen asking for it.
+    expect(target.observesAgents).toBe(observesAgents);
+  });
+
+  it.each([
+    {
+      name: "is disabled",
+      directory: directoryOfA(registration("srv_b", { enabled: false, status: "disabled" })),
+    },
+    {
+      name: "waits for its replaced identity",
+      directory: directoryOfA(registration(null, { status: "connecting" })),
+    },
+    {
+      name: "is one the app could not read",
+      directory: { ...directoryOfA(), hostCount: 1 },
+    },
+    {
+      name: "is missing from a directory A sends as another daemon",
+      directory: { ...directoryOfA(), self: { serverId: "srv_c", label: "C" } },
+    },
+  ])("keeps a host that $name", async ({ directory }) => {
+    const { origin, connectionsOfB } = await appWithRoutedHost({ connections: [viaA, viaC] });
+
+    await sendDirectory(origin, directory);
+
+    expect(connectionsOfB()).toEqual([viaA, viaC]);
+  });
+
+  it("removes a host while a registration that was never online has no identity", async () => {
+    const { origin, connectionsOfB } = await appWithRoutedHost();
+
+    await sendDirectory(origin, directoryOfA(registration(null, { lastOnlineAt: null })));
+
+    expect(connectionsOfB()).toBeUndefined();
+  });
+});
 
 describe("HostRuntimeStore", () => {
   function gatewayRecoveryFixture() {
