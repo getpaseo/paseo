@@ -135,9 +135,13 @@ export function listOlder(
 export async function inferFromHistory(
   host: HistoryHost,
   query: string,
+  searchGroup: string,
+  signal: AbortSignal,
 ): Promise<ArchivedWorkspace[]> {
   const reply = await host.client.fetchAgentHistory({
     search: query,
+    searchGroup,
+    signal,
     sort: [{ key: "updated_at", direction: "desc" }],
     page: { limit: HOST_REPLY_LIMIT },
   });

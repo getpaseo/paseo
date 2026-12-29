@@ -67,11 +67,14 @@ test("an agent history search keeps what the host matched, whatever its title sa
     },
   };
 
-  const workspaces = await inferFromHistory(host, "stripe");
+  const { signal } = new AbortController();
+  const workspaces = await inferFromHistory(host, "stripe", "archive-search", signal);
 
   expect(searches).toEqual([
     {
       search: "stripe",
+      searchGroup: "archive-search",
+      signal,
       sort: [{ key: "updated_at", direction: "desc" }],
       page: { limit: 200 },
     },

@@ -89,6 +89,8 @@ export interface ArchivedWorkspaceSourceOptions {
  * and pages past its head with nothing typed. A host with no head in memory answers from its
  * list request, or from its agent history when it cannot list.
  */
+let nextArchiveHistorySearchGroup = 0;
+
 export function createArchivedWorkspaceSource(
   options: ArchivedWorkspaceSourceOptions = {},
 ): SearchSource<ArchiveScope, ArchivedWorkspaceHit> {
@@ -160,6 +162,8 @@ export function createArchivedWorkspaceSource(
     );
   }
 
+  const searchGroup = `archived-workspaces-${++nextArchiveHistorySearchGroup}`;
+
   return {
     id: "archived-workspaces",
 
@@ -192,7 +196,8 @@ export function createArchivedWorkspaceSource(
         if (before) older.push({ host, before });
       }
       if (typed) {
-        for (const host of hosts.history) replies.push(() => inferFromHistory(host, typed));
+        for (const host of hosts.history)
+          replies.push(() => inferFromHistory(host, typed, searchGroup, signal));
       }
 
       // Nothing typed lists rather than searches: the heads answer as a host that replied at once,
