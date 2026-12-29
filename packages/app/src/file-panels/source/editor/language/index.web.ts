@@ -24,7 +24,6 @@ import { standardSQL } from "@codemirror/legacy-modes/mode/sql";
 import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { swift } from "@codemirror/legacy-modes/mode/swift";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
-import { createLanguageRegistry, FILENAME_ALIAS_NAMES } from "@getpaseo/highlight/rules";
 import type { NodePropSource, Parser } from "@lezer/common";
 import { parser as cppParser } from "@lezer/cpp";
 import { parser as cssParser } from "@lezer/css";
@@ -42,6 +41,7 @@ import { parser as xmlParser } from "@lezer/xml";
 import { parser as yamlParser } from "@lezer/yaml";
 import { parser as elixirParser } from "lezer-elixir";
 import { csharpLanguage, hclLanguage, nixLanguage } from "./custom-languages";
+import { detectLanguageForFile, getEditorExtensions, type EditorLanguageName } from "./detect";
 import { astroParser } from "./grammars/astro/parser";
 import { parser as csharpParser } from "./grammars/csharp/parser";
 import { parser as hclParser } from "./grammars/hcl/parser";
@@ -51,8 +51,9 @@ import { parser as svelteParser } from "./grammars/svelte/parser";
 import { vueParser } from "./grammars/vue/parser";
 import { htmlEmbeddedCodeSublanguage, jsxChildComments, jsxSublanguages } from "./jsx-comments";
 
-// The languages the editor knows: which file names mean which, and for each its parser with the
-// comment tokens, JSX-aware commenting, indent and fold rules the editor uses.
+export { getEditorExtensions };
+
+// CodeMirror/Lezer parser construction strictly for web and Electron.
 
 type LanguageData = Parameters<typeof defineLanguageFacet>[0];
 
@@ -132,7 +133,7 @@ const LANGUAGES = {
   csharp: () => csharpLanguage(csharpParser),
   nix: () => nixLanguage(nixParser),
   hcl: () => hclLanguage(hclParser),
-  shell: () => StreamLanguage.define(shell),
+  bash: () => StreamLanguage.define(shell),
   dockerfile: () => StreamLanguage.define(dockerFile),
   diff: () => StreamLanguage.define(unifiedDiff),
   ruby: () => StreamLanguage.define(ruby),
@@ -151,104 +152,25 @@ const LANGUAGES = {
   r: () => StreamLanguage.define(r),
   perl: () => StreamLanguage.define(perl),
   latex: () => StreamLanguage.define(stex),
-} satisfies Record<string, () => Language>;
+} satisfies Partial<Record<EditorLanguageName, () => Language>>;
 
-type LanguageName = keyof typeof LANGUAGES;
+type CodeMirrorLanguageName = keyof typeof LANGUAGES;
 
-const EXTENSIONS: Record<string, LanguageName> = {
-  js: "javascript",
-  jsx: "jsx",
-  ts: "typescript",
-  tsx: "tsx",
-  mjs: "javascript",
-  cjs: "javascript",
-  // C, C++ and Objective-C
+const PARSER_ALIASES: Partial<Record<EditorLanguageName, CodeMirrorLanguageName>> = {
   c: "cpp",
-  cc: "cpp",
-  cpp: "cpp",
-  cxx: "cpp",
-  hpp: "cpp",
-  hxx: "cpp",
-  m: "cpp",
-  mm: "cpp",
-  json: "json",
-  css: "css",
-  scss: "scss",
-  html: "html",
-  htm: "html",
-  svelte: "svelte",
-  astro: "astro",
-  vue: "vue",
-  xml: "xml",
-  java: "java",
-  py: "python",
-  go: "go",
-  php: "php",
-  yaml: "yaml",
-  yml: "yaml",
-  rs: "rust",
-  sh: "shell",
-  bash: "shell",
-  zsh: "shell",
-  dockerfile: "dockerfile",
-  swift: "swift",
-  dart: "dart",
-  diff: "diff",
-  rb: "ruby",
-  kt: "kotlin",
-  kts: "kotlin",
-  scala: "scala",
-  sc: "scala",
-  toml: "toml",
-  sql: "sql",
-  lua: "lua",
-  proto: "protobuf",
-  ps1: "powershell",
-  psm1: "powershell",
-  psd1: "powershell",
-  groovy: "groovy",
-  gradle: "groovy",
-  cmake: "cmake",
-  properties: "ini",
-  ini: "ini",
-  r: "r",
-  pl: "perl",
-  pm: "perl",
-  tex: "latex",
-  cs: "csharp",
-  nix: "nix",
-  tf: "hcl",
-  tfvars: "hcl",
-  hcl: "hcl",
-  ex: "elixir",
-  exs: "elixir",
-  md: "markdown",
-  mdx: "mdx",
 };
 
-// Typed by builder name, so a shared alias for a language the editor cannot build does not compile.
-const registry = createLanguageRegistry<LanguageName>({
-  byExtension: {
-    ...Object.fromEntries(
-      Object.entries(EXTENSIONS).map(([extension, name]) => [extension, () => name]),
-    ),
-    // The names every Paseo highlighter reads the same way.
-    ...FILENAME_ALIAS_NAMES.byExtension,
-  },
-  byFilename: FILENAME_ALIAS_NAMES.byFilename,
-  byFilenameIgnoringCase: FILENAME_ALIAS_NAMES.byFilenameIgnoringCase,
-});
+const built = new Map<CodeMirrorLanguageName, Language>();
 
-const built = new Map<LanguageName, Language>();
-
-/** The extensions the editor has a language for. */
-export function getEditorExtensions(): string[] {
-  return registry.extensions();
+function isCodeMirrorLanguage(name: EditorLanguageName): name is CodeMirrorLanguageName {
+  return Object.prototype.hasOwnProperty.call(LANGUAGES, name);
 }
 
-/** The editor language of a file, or null when Paseo has no grammar for it. */
+/** The editor language of a file, or null when Paseo has no CodeMirror grammar for it. */
 export function getLanguageForFile(filename: string): Language | null {
-  const name = registry.find(filename);
+  const detected = detectLanguageForFile(filename);
+  if (!detected) return null;
+  const name = PARSER_ALIASES[detected] ?? (isCodeMirrorLanguage(detected) ? detected : null);
   if (!name) return null;
   let language = built.get(name);
   if (!language) {

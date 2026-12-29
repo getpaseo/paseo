@@ -2046,7 +2046,6 @@ export const ru: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "Не удалось загрузить ветки. Откройте список заново, чтобы повторить попытку.",
-    triggerTooltip: "Переключить ветку рабочего пространства",
     currentBranch: "Текущая ветка: {{branchName}}. Нажмите, чтобы переключить ветку.",
     detachedHead: "HEAD отсоединён на {{commit}}. Нажмите, чтобы сменить ветку.",
     unknown: "Неизвестная ветка",

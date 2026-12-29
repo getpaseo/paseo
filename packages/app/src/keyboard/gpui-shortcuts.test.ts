@@ -124,6 +124,19 @@ function terminalViewClaims(isMac: boolean) {
   return { names, afterDetach };
 }
 
+/** What a view is told while an editable code editor surface holds focus. */
+function editableViewClaims(isMac: boolean) {
+  const releaseEditable = focusSurfaces.declare("editable");
+  const shortcuts = attachGpuiShortcuts(isMac);
+  const view = watchClaims();
+  const names = view.names();
+  releaseEditable();
+  const afterRelease = view.names();
+  shortcuts.dispose();
+  view.unsubscribe();
+  return { names, afterRelease };
+}
+
 function workspaceCandidate(id: string): SwitcherWorkspaceCandidate {
   return {
     serverId: "host-a",
@@ -208,6 +221,26 @@ describe("GPUI keyboard shortcuts", () => {
     expect(names).not.toContain("Meta+KeyC");
     expect(names).not.toContain("Meta+KeyV");
     expect(afterDetach).toEqual([]);
+  });
+
+  it("excludes editable-guarded shortcuts while an editable surface holds focus", () => {
+    const mac = editableViewClaims(true);
+    expect(mac.names).toEqual(expect.arrayContaining(["Meta+KeyK", "Meta+KeyW", "Meta+Digit1"]));
+    for (const editingKey of [
+      "Meta+KeyZ",
+      "Meta+Shift+ArrowLeft",
+      "Meta+Shift+ArrowRight",
+      "Meta+Shift+ArrowUp",
+      "Meta+Shift+ArrowDown",
+    ]) {
+      expect(mac.names).not.toContain(editingKey);
+    }
+    expect(mac.afterRelease).toEqual(expect.arrayContaining(["Meta+KeyZ", "Meta+Shift+ArrowLeft"]));
+
+    const nonMac = editableViewClaims(false);
+    expect(nonMac.names).toContain("Ctrl+KeyK");
+    expect(nonMac.names).not.toContain("Ctrl+KeyZ");
+    expect(nonMac.afterRelease).toContain("Ctrl+KeyZ");
   });
 
   it("leaves a focused terminal view its Ctrl keys on Linux and Windows", () => {

@@ -3,12 +3,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { Platform, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { RetainedPanelActivity } from "@/components/retained-panel";
-import { KeyboardShiftProvider } from "@/keyboard/shift";
-import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { usePanelStore } from "@/stores/panel-store";
-import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell-layout";
-import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { solveShellLayout } from "@/shell-layout";
+import {
+  NATIVE_VIEWPORT_SHELL_INTENT,
+  NativeViewportShell,
+  mountedHistory,
+  renderNativeViewport,
+} from "./native-viewport.browser-support";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
@@ -28,20 +30,7 @@ const FILL = { flex: 1 };
 const ROW_STYLE = { height: ROW_HEIGHT };
 const LIVE_FOOTER_STYLE = { height: 24 };
 
-const INTENT: ShellIntent = {
-  chromeEnabled: true,
-  focusMode: false,
-  leadingWantedDocked: false,
-  leadingPreferredWidth: 280,
-  trailingWantedOpen: false,
-  trailingPreferredWidth: 320,
-  trailingMinWidth: 240,
-  centerMinWidth: 0,
-  activeOverlay: "none",
-  floatingHeaderEligible: false,
-  hasTopLeftWindowControls: false,
-  leadingUsageItemShown: false,
-};
+const INTENT = NATIVE_VIEWPORT_SHELL_INTENT;
 
 function makeRows(count: number): StreamItem[] {
   return Array.from({ length: count }, (_, index) => ({
@@ -53,13 +42,6 @@ function makeRows(count: number): StreamItem[] {
 }
 
 /** A timeline whose rows are all mounted history, with the boundary flags that say so. */
-function mountedHistory(rows: StreamItem[]): Pick<StreamRenderInput, "segments" | "boundary"> {
-  return {
-    segments: { historyVirtualized: [], historyMounted: rows, liveHead: [] },
-    boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
-  };
-}
-
 let root: Root;
 let host: HTMLDivElement;
 const initialPanelState = usePanelStore.getState();
@@ -84,19 +66,7 @@ function countRenderedRows(): number {
   return host.querySelectorAll('[data-testid^="native-row-"]').length;
 }
 
-function Shell({ children }: { children: ReactNode }) {
-  return (
-    <ViewportProvider>
-      <ShellLayoutProvider intent={INTENT} reconcileOverlayStore={false}>
-        <KeyboardShiftProvider>
-          <MobilePanelsProvider>
-            <RetainedPanelActivity active>{children}</RetainedPanelActivity>
-          </MobilePanelsProvider>
-        </KeyboardShiftProvider>
-      </ShellLayoutProvider>
-    </ViewportProvider>
-  );
-}
+const Shell = NativeViewportShell;
 
 function triggerScrollDragEvent(
   scroller: HTMLElement,
@@ -241,37 +211,15 @@ describe("NativeStreamViewport", () => {
         <Shell>
           <Profiler id="timeline" onRender={countCommit}>
             <View style={FILL}>
-              {options.strategy.render({
-                agentId: options.agentId,
-                ...mountedHistory(options.rows),
-                renderers: {
-                  renderHistoryVirtualizedRow: () => null,
-                  renderHistoryMountedRow: (item) => {
-                    options.onRenderRow?.(item);
-                    return <View testID={`native-row-${item.id}`} style={rowStyle} />;
-                  },
-                  renderLiveHeadRow: (item) => (
-                    <View testID={`native-row-${item.id}`} style={rowStyle} />
-                  ),
-                  renderLiveAuxiliary: () => null,
-                },
-                listEmptyComponent: null,
+              {renderNativeViewport({
+                strategy: options.strategy,
                 viewportRef,
-                routeBottomAnchorRequest: null,
-                isAuthoritativeHistoryReady: true,
-                isInitialHistoryLoading: false,
-                revealInitialHistory: true,
+                agentId: options.agentId,
+                rows: options.rows,
+                rowStyle,
                 onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
-                onNearBottomChange: options.onNearBottomChange ?? (() => {}),
-                onNearHistoryStart: loadNoHistory,
-                isLoadingOlderHistory: false,
-                hasOlderHistory: false,
-                olderHistoryProgressKey: null,
-                scrollEnabled: true,
-                listStyle: FILL,
-                baseListContentContainerStyle: undefined,
-                forwardListContentContainerStyle: undefined,
-                contentMaxWidth: undefined,
+                onNearBottomChange: options.onNearBottomChange,
+                onRenderRow: options.onRenderRow,
               })}
             </View>
           </Profiler>

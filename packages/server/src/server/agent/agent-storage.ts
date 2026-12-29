@@ -440,6 +440,10 @@ export class AgentStorage {
     return this.preferCached(table.readWithoutWorkspaceId());
   }
 
+  async archivedAgentUpdates(workspaceIds: readonly string[]) {
+    return (await this.load()).readArchivedAgentUpdates(workspaceIds);
+  }
+
   async lastUserMessageAtByWorkspace(
     workspaceIds?: Iterable<string>,
     options?: { excludeAgentIds?: Iterable<string> },

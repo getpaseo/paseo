@@ -554,6 +554,7 @@ async function requestWorkerShutdown(
     connection = await connectTerminalWorker({
       socketPath: record.socketPath,
       secret: record.secret,
+      protocolVersion: record.protocolVersion,
       timeoutMs: Math.min(gracefulMs, 2_000),
     });
   } catch (error) {

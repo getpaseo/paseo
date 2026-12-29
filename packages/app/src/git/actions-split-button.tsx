@@ -12,22 +12,23 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { bySizing, HEADER_CONTROL_HEIGHT, TOUCH_TARGET } from "@/components/ui/control-geometry";
+import {
+  bySizing,
+  HEADER_CONTROL_HEIGHT,
+  HEADER_CONTROL_TOUCH_REACH,
+} from "@/components/ui/control-geometry";
 import { FOCUS_RING_INSET } from "@/components/ui/icon-button-chrome";
 import { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { GitAction, GitActionDetail, GitActions } from "@/git/policy";
 import { useGitActionRunner } from "@/git/use-actions";
-import type { Theme } from "@/styles/theme";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { formatTimeAgo } from "@/utils/time";
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedGitBranch = withUnistyles(GitBranch);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const spinnerMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-
-const TOUCH_CONTROL_HEIGHT = 32;
-const CONTROL_HIT_SLOP = (TOUCH_TARGET - TOUCH_CONTROL_HEIGHT) / 2;
 
 function describeDetail(detail: GitActionDetail | undefined, t: TFunction): string | undefined {
   if (!detail) {
@@ -109,12 +110,12 @@ export function GitActionsSplitButton({ gitActions }: { gitActions: GitActions }
         <DropdownMenuTrigger
           testID="changes-actions-menu-trigger"
           style={menuTriggerStyle}
-          hitSlop={CONTROL_HIT_SLOP}
+          hitSlop={HEADER_CONTROL_TOUCH_REACH}
           accessibilityRole="button"
           accessibilityLabel={t("workspace.git.actions.gitActions")}
         >
-          <ThemedGitBranch size={16} uniProps={mutedIconColorMapping} />
-          <ThemedChevronDown size={12} uniProps={extraMutedIconColorMapping} />
+          <ThemedGitBranch size={ICON_SIZE.md} uniProps={mutedIconColorMapping} />
+          <ThemedChevronDown size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
         </DropdownMenuTrigger>
         <GitActionMenuContent actions={secondary} onSelect={runGitAction} />
       </DropdownMenu>
@@ -132,7 +133,7 @@ export function GitActionsSplitButton({ gitActions }: { gitActions: GitActions }
           accessibilityRole="button"
           accessibilityLabel={t("workspace.git.actions.moreOptions")}
         >
-          <ThemedChevronDown size={14} uniProps={extraMutedIconColorMapping} />
+          <ThemedChevronDown size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
         </DropdownMenuTrigger>
         <GitActionMenuContent actions={secondary} onSelect={runGitAction} />
       </DropdownMenu>
@@ -174,7 +175,11 @@ function PrimaryAction({
     >
       <View style={contentStyle}>
         <View style={styles.icon}>
-          {isPending ? <ThemedLoadingSpinner size={14} uniProps={spinnerMapping} /> : action.icon}
+          {isPending ? (
+            <ThemedLoadingSpinner size={ICON_SIZE.sm} uniProps={spinnerMapping} />
+          ) : (
+            action.icon
+          )}
         </View>
         <Text style={styles.primaryLabel} numberOfLines={1}>
           {action.buttonLabel ?? action.label}
@@ -184,8 +189,16 @@ function PrimaryAction({
   );
 }
 
-const PRIMARY_HIT_SLOP = { top: CONTROL_HIT_SLOP, bottom: CONTROL_HIT_SLOP, left: 4 };
-const CARET_HIT_SLOP = { top: CONTROL_HIT_SLOP, bottom: CONTROL_HIT_SLOP, right: 8 };
+const PRIMARY_HIT_SLOP = {
+  top: HEADER_CONTROL_TOUCH_REACH,
+  bottom: HEADER_CONTROL_TOUCH_REACH,
+  left: 4,
+};
+const CARET_HIT_SLOP = {
+  top: HEADER_CONTROL_TOUCH_REACH,
+  bottom: HEADER_CONTROL_TOUCH_REACH,
+  right: 8,
+};
 
 type TriggerState = PressableStateCallbackType & { hovered?: boolean; open?: boolean };
 
@@ -239,8 +252,8 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.normal,
   },
   icon: {
-    width: 16,
-    height: 16,
+    width: ICON_SIZE.md,
+    height: ICON_SIZE.md,
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
