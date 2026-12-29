@@ -1,8 +1,8 @@
 import { expect, onTestFinished, test, vi } from "vitest";
-import { mkdtemp, rm, mkdir, writeFile, readdir, symlink } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { execFileSync, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { agentStorageSchema, parseStoredAgentRecord } from "../agent-storage.js";
 import { openDaemonDatabase } from "../../database/index.js";
@@ -923,106 +923,100 @@ test("archiving an agent drops its pending resume", () => {
   ).toBe(false);
 });
 
-const bashAvailable =
-  process.platform !== "win32" &&
-  spawnSync("bash", ["-c", "true"], { stdio: "ignore" }).status === 0;
-for (const seeder of ["setup", "shell", "setup-bom"] as const) {
-  test.skipIf(seeder === "shell" && !bashAvailable)(
-    `${seeder} seed never dispatches copied running or pending agents and excludes automation`,
-    async () => {
-      const root = await mkdtemp(join(tmpdir(), "inert-seed-"));
-      const source = join(root, "source");
-      await mkdir(source, { recursive: true });
-      const database = openDaemonDatabase({
-        path: join(source, "paseo.db"),
-        modules: [agentStorageSchema],
-        logger: createTestLogger(),
-      });
-      try {
-        const targetRoot = join(root, "target");
-        const target = join(targetRoot, ".dev/paseo-home");
-        const storage = new AgentStorage(join(source, "agents"), createTestLogger(), { database });
-        for (const [id, lastStatus, resumeOnStartup] of [
-          ["live", "running", false],
-          ["crashed", "running", true],
-          ["stopped", "closed", true],
-        ] as const) {
-          await storage.upsert(
-            parseStoredAgentRecord({
-              id,
-              lastStatus,
-              resumeOnStartup,
-              provider: "codex",
-              cwd: root,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            }),
-          );
-        }
-        await storage.flush();
-        await mkdir(join(source, "schedules"), { recursive: true });
-        await writeFile(join(source, "schedules", "schedule.json"), '{"kind":"scheduled"}');
-        await writeFile(join(source, "schedules", "heartbeat.json"), '{"kind":"heartbeat"}');
-        await writeFile(
-          join(source, "config.json"),
-          (seeder === "setup-bom" ? "\uFEFF" : "") +
-            JSON.stringify({
-              version: 1,
-              agents: { resumeOnStartup: true, resumePrompt: "Continue" },
-            }),
-        );
-        const repo = fileURLToPath(new URL("../../../../../../", import.meta.url));
-        const env = {
-          ...process.env,
-          PASEO_SOURCE_CHECKOUT_PATH: join(root, "checkout"),
-          PASEO_WORKTREE_PATH: targetRoot,
-          PASEO_DEV_SEED_HOME: source,
-          PASEO_HOME: target,
-        };
-        if (seeder !== "shell")
-          execFileSync(process.execPath, [join(repo, "scripts/seed-worktree-dev-state.mjs")], {
-            env,
-          });
-        else {
-          const linkedRepo = join(root, "linked-checkout");
-          await symlink(repo, linkedRepo, "dir");
-          execFileSync("bash", [join(linkedRepo, "scripts/dev-home.sh")], { env });
-        }
-        expect((await readdir(target)).sort()).toEqual(["agents", "config.json"]);
-        const config = readPersistedConfig(target);
-        const copied = new AgentStorage(join(target, "agents"), createTestLogger());
-        const dispatched: string[] = [];
-        const recovery = createRestartRecovery({
-          storage: copied,
-          settings: () => ({
-            enabled: config.agents?.resumeOnStartup === true,
-            prompt: "Continue",
+for (const seeder of ["setup", "launcher", "setup-bom"] as const) {
+  test(`${seeder} seed never dispatches copied running or pending agents and excludes automation`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "inert-seed-"));
+    const source = join(root, "source");
+    await mkdir(source, { recursive: true });
+    const database = openDaemonDatabase({
+      path: join(source, "paseo.db"),
+      modules: [agentStorageSchema],
+      logger: createTestLogger(),
+    });
+    try {
+      const targetRoot = join(root, "target");
+      const target = join(targetRoot, ".dev/paseo-home");
+      const storage = new AgentStorage(join(source, "agents"), createTestLogger(), { database });
+      for (const [id, lastStatus, resumeOnStartup] of [
+        ["live", "running", false],
+        ["crashed", "running", true],
+        ["stopped", "closed", true],
+      ] as const) {
+        await storage.upsert(
+          parseStoredAgentRecord({
+            id,
+            lastStatus,
+            resumeOnStartup,
+            provider: "codex",
+            cwd: root,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
           }),
-          eligible: async () => true,
-          dispatch: async (id) => {
-            dispatched.push(id);
-          },
-          report: () => {},
-        });
-        await recovery.prepareStartup();
-        recovery.resumePending();
-        for (const record of await copied.listAll())
-          await recovery.waitForResume(record.id, new AbortController().signal);
-        expect(dispatched).toEqual([]);
-        expect((await copied.listAll()).map((r) => [r.lastStatus, r.resumeOnStartup])).toEqual([
-          ["closed", false],
-          ["closed", false],
-          ["closed", false],
-        ]);
-        expect(readPersistedConfig(source).agents?.resumeOnStartup).toBe(true);
-        const untouched = await withHomeAgentStorage(source, (reopened) => reopened.get("live"));
-        expect(untouched?.lastStatus).toBe("running");
-      } finally {
-        database.close();
-        await rm(root, { recursive: true, force: true });
+        );
       }
-    },
-  );
+      await storage.flush();
+      await mkdir(join(source, "schedules"), { recursive: true });
+      await writeFile(join(source, "schedules", "schedule.json"), '{"kind":"scheduled"}');
+      await writeFile(join(source, "schedules", "heartbeat.json"), '{"kind":"heartbeat"}');
+      await writeFile(
+        join(source, "config.json"),
+        (seeder === "setup-bom" ? "\uFEFF" : "") +
+          JSON.stringify({
+            version: 1,
+            agents: { resumeOnStartup: true, resumePrompt: "Continue" },
+          }),
+      );
+      const repo = fileURLToPath(new URL("../../../../../../", import.meta.url));
+      const env = {
+        ...process.env,
+        PASEO_SOURCE_CHECKOUT_PATH: join(root, "checkout"),
+        PASEO_WORKTREE_PATH: targetRoot,
+        PASEO_DEV_SEED_HOME: source,
+        PASEO_HOME: target,
+      };
+      if (seeder !== "launcher")
+        execFileSync(process.execPath, [join(repo, "scripts/seed-worktree-dev-state.mjs")], {
+          env,
+        });
+      else {
+        const devHome = pathToFileURL(join(repo, "scripts/dev-home.mjs")).href;
+        const configure = `import { configureDevHome } from "${devHome}"; await configureDevHome();`;
+        execFileSync(process.execPath, ["--input-type=module", "-e", configure], { env });
+      }
+      expect((await readdir(target)).sort()).toEqual(["agents", "config.json"]);
+      const config = readPersistedConfig(target);
+      const copied = new AgentStorage(join(target, "agents"), createTestLogger());
+      const dispatched: string[] = [];
+      const recovery = createRestartRecovery({
+        storage: copied,
+        settings: () => ({
+          enabled: config.agents?.resumeOnStartup === true,
+          prompt: "Continue",
+        }),
+        eligible: async () => true,
+        dispatch: async (id) => {
+          dispatched.push(id);
+        },
+        report: () => {},
+      });
+      await recovery.prepareStartup();
+      recovery.resumePending();
+      for (const record of await copied.listAll())
+        await recovery.waitForResume(record.id, new AbortController().signal);
+      expect(dispatched).toEqual([]);
+      expect((await copied.listAll()).map((r) => [r.lastStatus, r.resumeOnStartup])).toEqual([
+        ["closed", false],
+        ["closed", false],
+        ["closed", false],
+      ]);
+      expect(readPersistedConfig(source).agents?.resumeOnStartup).toBe(true);
+      const untouched = await withHomeAgentStorage(source, (reopened) => reopened.get("live"));
+      expect(untouched?.lastStatus).toBe("running");
+    } finally {
+      database.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 }
 
 test("seeding skips an existing home without reading invalid source config", async () => {

@@ -77,7 +77,7 @@ class ImageSpanMeasureOnlyTest {
   fun measureOnlyImageSpanSkipsBitmapDecodeAndPreservesBoxHeight() {
     val context = RuntimeEnvironment.getApplication()
     val file = writeTempPng("measure-only-fixed.png", 120, 80)
-    val uri = "file://${file.absolutePath}"
+    val uri = file.toURI().toString()
     val style = imageStyleConfig(320.0)
 
     val span =
@@ -102,7 +102,7 @@ class ImageSpanMeasureOnlyTest {
   fun decodeBoundsReadsDimensionsWithoutDecodingBitmapIntoCache() {
     val context = RuntimeEnvironment.getApplication()
     val file = writeTempPng("bounds-only.png", 160, 90)
-    val uri = "file://${file.absolutePath}"
+    val uri = file.toURI().toString()
 
     val bounds = LocalImageLoader.decodeBounds(context, uri)
     assertEquals(160 to 90, bounds)
@@ -135,7 +135,7 @@ class ImageSpanMeasureOnlyTest {
   @Test
   fun loadAsyncDecodesLocalImageOffThreadAndCachesOriginal() {
     val file = writeTempPng("async-decode.png", 64, 48)
-    val uri = "file://${file.absolutePath}"
+    val uri = file.toURI().toString()
 
     val decoded = awaitAsyncLocalImage(uri)
     assertNotNull(decoded)
@@ -147,7 +147,7 @@ class ImageSpanMeasureOnlyTest {
   @Test
   fun loadAsyncWithMaxDimensionDoesNotPolluteOriginalImageCache() {
     val file = writeTempPng("async-inline-downscaled.png", 128, 128)
-    val uri = "file://${file.absolutePath}"
+    val uri = file.toURI().toString()
 
     val decoded = awaitAsyncLocalImage(uri, maxDimension = 16)
     assertNotNull(decoded)

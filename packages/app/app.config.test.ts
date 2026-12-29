@@ -161,6 +161,18 @@ describe("hardware keyboard scene integration", () => {
   });
 });
 
+// CMake output under node_modules passes Windows' 260 character path limit.
+it("keeps one short native build path across repeated Android prebuilds", () => {
+  const {
+    configureShortNativeBuildPath,
+  } = require("./plugins/with-android-short-native-build-path.js");
+  const settings = "rootProject.name = 'Paseo'\ninclude ':app'\n";
+  const configured = configureShortNativeBuildPath(settings);
+  expect(configured.startsWith(settings)).toBe(true);
+  expect(configured).toContain("gradle.gradleUserHomeDir");
+  expect(configureShortNativeBuildPath(configured)).toBe(configured);
+});
+
 // Android Bold text bolds unstyled text at draw time after React Native measured it
 // unbolded, which clips trailing words (#4057, #10152, #10850). The activity must opt out
 // with a sparse Configuration() so other configuration fields still update live.
@@ -380,6 +392,14 @@ describe("F-Droid shared-root Android autolinking", () => {
     "",
   ].join("\n");
 
+  // Windows prebuilds also append the short native build path.
+  const EXPECTED_SETTINGS_GRADLE =
+    process.platform === "win32"
+      ? require("./plugins/with-android-short-native-build-path.js").configureShortNativeBuildPath(
+          SETTINGS_GRADLE_TEMPLATE,
+        )
+      : SETTINGS_GRADLE_TEMPLATE;
+
   const APP_BUILD_GRADLE_TEMPLATE = [
     "android {",
     '    namespace "sh.paseo"',
@@ -522,7 +542,7 @@ describe("F-Droid shared-root Android autolinking", () => {
 
       expect(existsSync(join(androidDir, "fdroid-autolinking"))).toBe(false);
       expect(readFileSync(join(androidDir, "settings.gradle"), "utf8")).toBe(
-        SETTINGS_GRADLE_TEMPLATE,
+        EXPECTED_SETTINGS_GRADLE,
       );
 
       const fdroidPkg = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
@@ -573,11 +593,11 @@ describe("F-Droid shared-root Android autolinking", () => {
         expect.arrayContaining(["expo-camera", "expo-notifications"]),
       );
 
-      // Clean normal prebuild leaves package.json and settings.gradle untouched and omits F-Droid Gradle policy.
+      // Clean normal prebuild leaves package.json untouched, adds no autolinking settings and omits F-Droid Gradle policy.
       await runPrebuildAndroidAutolinkingMods(appDir, "0");
       expect(readFileSync(join(appDir, "package.json"), "utf8")).toBe(originalPackageJson);
       expect(readFileSync(join(androidDir, "settings.gradle"), "utf8")).toBe(
-        SETTINGS_GRADLE_TEMPLATE,
+        EXPECTED_SETTINGS_GRADLE,
       );
       const normalAppBuildGradle = readFileSync(join(androidDir, "app/build.gradle"), "utf8");
       expect(normalAppBuildGradle).not.toContain("dependenciesInfo");

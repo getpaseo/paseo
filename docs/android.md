@@ -25,6 +25,10 @@ EAS profiles in `packages/app/eas.json`: `development`, `production`, `productio
 
 Pin `android-sdk 21.0` in `.tool-versions`, not `latest`. The mise plugin's `latest` resolved to an ancient `1.0` bundle whose `sdkmanager` predates `emulator`.
 
+The commands in this doc are written for bash. In PowerShell, `./gradlew` starts `gradlew.bat` as written; write `NAME=value command` as `$env:NAME = "value"` followed by `command`, read `$NAME` as `$env:NAME`, and join lines that end in `\`. Keep the quotes around `-D` and `-P` properties that contain a dot: PowerShell otherwise splits them there.
+
+On Windows, prebuild moves each module's CMake output into `cxx/` under the Gradle user home (`%USERPROFILE%\.gradle`): inside `node_modules` the paths pass the 260 character limit and the build fails with `ninja: error: manifest 'build.ninja' still dirty`. Removing a checkout leaves its folders there; delete `cxx/` to reclaim the space.
+
 The Android emulator does not share host loopback (`localhost` is the emulator itself). Point both Metro and the daemon at `10.0.2.2`, or use `adb reverse`:
 
 ```bash
@@ -61,7 +65,7 @@ npm run build:app-deps
 cd packages/app
 PASEO_FDROID_BUILD=1 APP_VARIANT=production npx expo prebuild --platform android --clean --non-interactive
 cd android
-PASEO_FDROID_BUILD=1 ./gradlew assembleRelease --no-daemon --max-workers=1 -Dorg.gradle.parallel=false
+PASEO_FDROID_BUILD=1 ./gradlew assembleRelease --no-daemon --max-workers=1 "-Dorg.gradle.parallel=false"
 ```
 
 - Keep the Gradle run serial and daemon-free; parallel workers exhaust memory when compiling all Expo modules from source.

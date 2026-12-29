@@ -6,7 +6,6 @@
 | ------------------------------------------ | ----------------------- | ------------------- |
 | Packaged app / production daemon           | `127.0.0.1:6767`        | `~/.paseo`          |
 | Checkout dev daemon (`npm run dev:server`) | `127.0.0.1:6768`        | `.dev/paseo-home`   |
-| Windows dev (`npm run dev:win`)            | `localhost:6768`        | derived / temp home |
 | Expo web (`npm run dev:app`)               | `http://localhost:8081` | uses dev daemon     |
 | Desktop dev Expo (`npm run dev:desktop`)   | first free `8082-8089`  | scoped to dev root  |
 
@@ -25,7 +24,7 @@ In Paseo-managed worktrees, use the injected service environment rather than har
 
 ## Worktree scripts and `paseo.json`
 
-Lifecycle commands (`worktree.setup`, `worktree.teardown`) run in `bash` on macOS/Linux and PowerShell `-NoProfile` on Windows. Use `node ./scripts/<name>.mjs` instead of POSIX syntax or `.sh` scripts.
+Lifecycle commands (`worktree.setup`, `worktree.teardown`) run in `bash` on macOS/Linux and PowerShell `-NoProfile` on Windows, and service scripts run in the default shell (`cmd.exe` on Windows). Use `node ./scripts/<name>.mjs` instead of POSIX syntax (`VAR=1`, `${VAR:-default}`, `exec`) or `.sh` scripts; the `daemon`, `app`, and `desktop` services use `scripts/dev-service.mjs`.
 
 `portScript` executes directly without a shell, so point it at a binary or shebang script rather than an inline command or pipeline.
 
@@ -73,5 +72,7 @@ npm run cli -- ls -a -g   # runs packages/cli/src/index.js against .dev/paseo-ho
 npm run typecheck         # always run after changes
 sqlite3 -readonly "$PASEO_HOME/paseo.db" "SELECT record_json FROM agents WHERE id = '{agent-id}'"
 ```
+
+In PowerShell, quote npm's argument separator (for example `npm run cli '--' ls -a -g` or `npm run build:desktop '--' --publish never --win`). PowerShell runs `npm` through the `npm.ps1` shim, which loses a bare `--`, so npm keeps the flags after it for itself.
 
 The globally installed `paseo` binary on macOS symlinks into the packaged desktop app, not this checkout. Session transcripts live at `~/.claude/projects/{cwd-with-dashes}/{session-id}.jsonl` and `~/.codex/sessions/{YYYY}/{MM}/{DD}/rollout-{timestamp}-{session-id}.jsonl`.
