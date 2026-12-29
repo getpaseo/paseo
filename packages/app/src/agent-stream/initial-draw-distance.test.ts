@@ -4,7 +4,7 @@ import {
   type DrawDistanceStage,
 } from "./initial-draw-distance";
 
-function mountDrawDistanceController() {
+function mountDrawDistanceController(options?: { initialStage?: DrawDistanceStage }) {
   let nextId = 0;
   const pending = new Map<number, () => void>();
   const stages: DrawDistanceStage[] = [];
@@ -20,13 +20,14 @@ function mountDrawDistanceController() {
       },
     },
     (stage) => stages.push(stage),
+    options,
   );
   function advanceFrame() {
     const callbacks = [...pending.values()];
     pending.clear();
     for (const callback of callbacks) callback();
   }
-  return { controller, stages, advanceFrame };
+  return { controller, stages, advanceFrame, pendingCount: () => pending.size };
 }
 
 it("expands from initial to idle after two frame callbacks once eligible", () => {
@@ -116,6 +117,30 @@ it("collapses scroll reserve to initial when sidebar opens and restores idle whe
   advanceFrame();
   advanceFrame();
   expect(stages).toEqual(["idle", "scroll", "initial", "idle"]);
+});
+
+it("starts at idle without scheduling extra expansion frames, promotes on scroll, and still collapses for sidebar", () => {
+  const { controller, stages, advanceFrame, pendingCount } = mountDrawDistanceController({
+    initialStage: "idle",
+  });
+
+  const stop = controller.schedule();
+  expect(pendingCount()).toBe(0);
+  expect(stages).toEqual([]);
+
+  controller.beginScroll();
+  expect(stages).toEqual(["scroll"]);
+
+  stop();
+  controller.collapse();
+  expect(stages).toEqual(["scroll", "initial"]);
+
+  controller.endScroll();
+  controller.schedule();
+  expect(pendingCount()).toBe(1);
+  advanceFrame();
+  advanceFrame();
+  expect(stages).toEqual(["scroll", "initial", "idle"]);
 });
 
 it("cancels a pending idle expansion when collapsing before it fires without emitting a redundant stage", () => {

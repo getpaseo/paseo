@@ -490,6 +490,47 @@ describe("NativeStreamViewport", () => {
     expect(afterPaint.scheduledCount()).toBe(0);
   });
 
+  it("mounts the compact idle reserve on Commit 1 and settles without afterPaint hops when initial end-pinning is synchronous", async () => {
+    const originalOS = Platform.OS;
+    // Use a non-web OS so LegendList attaches native onScrollBeginDrag and exercises nativeInitialEndPin.
+    (Platform as { OS: string }).OS = "ios";
+    try {
+      const afterPaint = createManualAfterPaintScheduler();
+      const strategy = createNativeStreamStrategy({
+        afterPaint,
+        initialEndPinMode: "synchronous",
+      });
+      const rows = makeRows(ROW_COUNT);
+      const visibilityEvents: boolean[] = [];
+
+      await renderMountedHistory({
+        strategy,
+        agentId: "agent-sync-end-pin",
+        rows,
+        onInitialHistoryVisibilityChange: (visible) => visibilityEvents.push(visible),
+      });
+
+      await expect.poll(() => visibilityEvents.at(-1)).toBe(true);
+      // Settled directly without waiting on afterPaint (rAF + setTimeout(0)).
+      expect(afterPaint.scheduledCount()).toBe(0);
+      // Idle reserve row (500dp) is already mounted on Commit 1 without waiting for a 2-frame rAF
+      // drawDistance expansion, while far scroll-reserve rows remain unmounted until drag.
+      expect(host.querySelector('[data-testid="native-row-msg-22"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="native-row-msg-14"]')).toBeNull();
+
+      const scroller = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
+      if (!scroller) throw new Error("Expected agent chat scroll container");
+      await act(async () => {
+        triggerScrollDragEvent(scroller, "onScrollBeginDrag");
+      });
+      await expect
+        .poll(() => host.querySelector('[data-testid="native-row-msg-14"]'))
+        .not.toBeNull();
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
   function renderShortHistoryViewport(options: {
     strategy: ReturnType<typeof createNativeStreamStrategy>;
     viewportRef: React.RefObject<StreamViewportHandle | null>;

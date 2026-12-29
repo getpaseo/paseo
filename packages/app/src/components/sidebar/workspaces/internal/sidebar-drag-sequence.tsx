@@ -9,8 +9,11 @@ import {
 import type { ViewStyle } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { SidebarSurfaceProvider, useSidebarSurface } from "@/components/sidebar-surface";
-import { useViewportWindowHold, ViewportWindowCell } from "@/components/viewport-window";
-import { isNative as platformIsNative } from "@/constants/platform";
+import {
+  usesViewportWindow,
+  useViewportWindowHold,
+  ViewportWindowCell,
+} from "@/components/viewport-window";
 import { usesTouchLongPressHold } from "@/constants/touch-timing";
 import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
 import { useSidebarModelPortalBridge } from "./model-provider";
@@ -134,7 +137,7 @@ export function SidebarDragSequence<T>({
       disabled={disabled}
       simultaneousGestureRef={parentGestureRef}
       retainedGestureHost
-      virtualized={platformIsNative}
+      virtualized={!usesViewportWindow}
       style={containerStyle}
     />
   );

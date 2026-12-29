@@ -374,6 +374,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/photo-capture/index.native.ts"),
     web: path.join(APP_DIR, "src/photo-capture/index.web.ts"),
   },
+  {
+    label: "viewport window",
+    origin: path.join(APP_DIR, "src/components/sidebar/sidebar-list-scroll.tsx"),
+    specifier: "../viewport-window",
+    gpui: path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/viewport-window/index.tsx"),
+    web: path.join(APP_DIR, "src/components/viewport-window/index.web.tsx"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
@@ -427,6 +435,10 @@ describe("GPUI Metro platform rule", () => {
       [
         "@/screens/workspace/workspace-tabs-scroll",
         path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
+      ],
+      [
+        "@/components/viewport-window",
+        path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
       ],
     ] as const) {
       const ctx = createResolutionContext(

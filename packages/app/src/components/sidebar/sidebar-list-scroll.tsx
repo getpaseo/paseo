@@ -8,6 +8,7 @@ import {
   type ComponentType,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 import {
   ScrollView,
@@ -23,9 +24,13 @@ import { useSidebarSurface } from "@/components/sidebar-surface";
 import { withContentDrag } from "@/components/ui/content-drag";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
-import { ViewportWindow } from "@/components/viewport-window";
+import {
+  useViewportWindowScrollProps,
+  usesViewportWindow,
+  ViewportWindow,
+} from "@/components/viewport-window";
 import { isNative } from "@/constants/platform";
-import { useDragScrollContainer, type ScrollableRef } from "@/dnd";
+import { useDragScrollContainer, type DragScrollContainerBinding, type ScrollableRef } from "@/dnd";
 
 const RevealContext = createContext<((block: View) => Promise<void>) | null>(null);
 
@@ -171,7 +176,17 @@ export function SidebarListScroll({
 
   return (
     <View ref={viewportRef} style={styles.viewport} collapsable={false}>
-      {isNative ? (
+      {usesViewportWindow ? (
+        <ViewportWindow scrollRef={scrollRef}>
+          <SidebarWindowedScrollView
+            scrollRef={scrollRef}
+            scrollProps={scrollProps}
+            testID={testID}
+          >
+            {content}
+          </SidebarWindowedScrollView>
+        </ViewportWindow>
+      ) : (
         <ContentDragFlatList
           // Keep vertical scroll and the sidebar close pan mutually exclusive: whichever activates
           // first cancels the other so slow vertical drift during a close drag never scrolls the list.
@@ -190,19 +205,6 @@ export function SidebarListScroll({
           {...scrollProps}
           testID={testID}
         />
-      ) : (
-        <ViewportWindow scrollRef={scrollRef}>
-          <ScrollView
-            ref={scrollRef as unknown as Ref<ScrollView>}
-            style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
-            contentContainerStyle={styles.listContent}
-            showsVerticalScrollIndicator={false}
-            {...scrollProps}
-            testID={testID}
-          >
-            {content}
-          </ScrollView>
-        </ViewportWindow>
       )}
       {topScrimStyle ? (
         <EdgeFade
@@ -214,6 +216,33 @@ export function SidebarListScroll({
         />
       ) : null}
     </View>
+  );
+}
+
+function SidebarWindowedScrollView({
+  scrollRef,
+  scrollProps,
+  testID,
+  children,
+}: {
+  scrollRef: RefObject<ScrollableRef | null>;
+  scrollProps: DragScrollContainerBinding["scrollProps"];
+  testID: string;
+  children: ReactNode;
+}) {
+  const windowedScrollProps = useViewportWindowScrollProps(scrollProps);
+  return (
+    <ScrollView
+      ref={scrollRef as unknown as Ref<ScrollView>}
+      style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
+      contentContainerStyle={styles.listContent}
+      showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      {...windowedScrollProps}
+      testID={testID}
+    >
+      {children}
+    </ScrollView>
   );
 }
 

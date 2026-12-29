@@ -5,14 +5,19 @@ interface InitialDrawDistanceFrames {
   cancelFrame(id: number): void;
 }
 
+export interface InitialDrawDistanceOptions {
+  initialStage?: DrawDistanceStage;
+}
+
 export function createInitialDrawDistanceExpansion(
   frames: InitialDrawDistanceFrames,
   onStageChange: (stage: DrawDistanceStage) => void,
+  options?: InitialDrawDistanceOptions,
 ) {
   let frame: number | null = null;
   let eligible = false;
   let scrolling = false;
-  let stage: DrawDistanceStage = "initial";
+  let stage: DrawDistanceStage = options?.initialStage ?? "initial";
 
   function cancel() {
     if (frame === null) return;

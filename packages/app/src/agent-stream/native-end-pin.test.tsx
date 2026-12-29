@@ -161,4 +161,68 @@ describe("native-end-pin (gpui)", () => {
       expect(container.querySelector('[data-testid="chat-row"]')).not.toBeNull();
     },
   );
+
+  it("reports committed inner content size in a post-commit microtask during initial mode only", async () => {
+    const onContentSizeChange = vi.fn();
+    const ref = createRef<ScrollView>();
+    const TestEndPinnedScrollView = createGpuiEndPinnedScrollView(
+      createSpyScrollView(() => undefined),
+    );
+
+    const { rerender, unmount } = render(
+      <TestEndPinnedScrollView
+        ref={ref}
+        endPinMode="initial"
+        onContentSizeChange={onContentSizeChange}
+      >
+        <View testID="chat-row" />
+      </TestEndPinnedScrollView>,
+    );
+
+    const inner = (
+      ref.current as unknown as { getInnerViewRef?: () => HTMLElement | null } | null
+    )?.getInnerViewRef?.();
+    expect(inner).not.toBeNull();
+    vi.spyOn(inner!, "getBoundingClientRect").mockReturnValue({
+      width: 640,
+      height: 1200,
+      top: 0,
+      left: 0,
+      bottom: 1200,
+      right: 640,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    expect(onContentSizeChange).toHaveBeenCalledTimes(0);
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(onContentSizeChange).toHaveBeenCalledTimes(1);
+    expect(onContentSizeChange).toHaveBeenCalledWith(640, 1200);
+
+    rerender(
+      <TestEndPinnedScrollView
+        ref={ref}
+        endPinMode="following"
+        onContentSizeChange={onContentSizeChange}
+      >
+        <View testID="chat-row" />
+      </TestEndPinnedScrollView>,
+    );
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(onContentSizeChange).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <TestEndPinnedScrollView
+        ref={ref}
+        endPinMode="initial"
+        onContentSizeChange={onContentSizeChange}
+      >
+        <View testID="chat-row" />
+      </TestEndPinnedScrollView>,
+    );
+    unmount();
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(onContentSizeChange).toHaveBeenCalledTimes(1);
+  });
 });

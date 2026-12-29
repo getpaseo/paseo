@@ -14,7 +14,13 @@ import {
   type ViewportWindowModel,
   type WindowCell,
 } from "./internal/viewport-window-model";
-import type { ViewportWindowCellProps, ViewportWindowProps } from "./types";
+import type {
+  ViewportWindowCellProps,
+  ViewportWindowProps,
+  ViewportWindowScrollProps,
+} from "./types";
+
+export const usesViewportWindow = true;
 
 const WindowContext = createContext<ViewportWindowModel | null>(null);
 const CellContext = createContext<WindowCell | null>(null);
@@ -80,4 +86,10 @@ function WindowedCell({
 export function useViewportWindowHold(held: boolean): void {
   const cell = use(CellContext);
   useLayoutEffect(() => (held ? cell?.hold() : undefined), [cell, held]);
+}
+
+export function useViewportWindowScrollProps<T extends ViewportWindowScrollProps>(
+  scrollProps: T,
+): T {
+  return scrollProps;
 }

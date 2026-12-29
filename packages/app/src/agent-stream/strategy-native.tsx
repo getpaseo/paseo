@@ -43,7 +43,12 @@ import {
   createEndHoldDistance,
   type EndHoldDistance,
 } from "./native-disclosure-hold";
-import { EndPinnedScrollView, getInitialEndPinMode, type EndPinMode } from "./native-end-pin";
+import {
+  EndPinnedScrollView,
+  getInitialEndPinMode,
+  type EndPinMode,
+  type InitialEndPinMode,
+} from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
 import { createInitialRowEstimates } from "./initial-row-estimate";
 import {
@@ -194,7 +199,11 @@ export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometr
 const initialRowEstimates = createInitialRowEstimates(512);
 
 function NativeStreamViewport(
-  props: StreamRenderInput & { strategy: StreamStrategy; afterPaint: AfterPaintScheduler },
+  props: StreamRenderInput & {
+    strategy: StreamStrategy;
+    afterPaint: AfterPaintScheduler;
+    initialEndPinMode?: InitialEndPinMode;
+  },
 ) {
   const {
     contentMaxWidth,
@@ -226,14 +235,18 @@ function NativeStreamViewport(
     bottomOverlayInset = 0,
     strategy,
     afterPaint,
+    initialEndPinMode: initialEndPinModeOverride,
   } = props;
   const isActive = useRetainedPanelActive();
+  const initialEndPinMode = initialEndPinModeOverride ?? getInitialEndPinMode();
+  const usesSynchronousInitialPlacement = initialEndPinMode === "synchronous";
+  const initialDrawStage: DrawDistanceStage = usesSynchronousInitialPlacement ? "idle" : "initial";
   const centerLayout = useCenterRegionLayout();
   const estimatedListSize = useMemo(
     () => computeEstimatedNativeListSize(centerLayout),
     [centerLayout],
   );
-  const [drawDistance, setDrawDistance] = useState(INITIAL_NATIVE_STREAM_DRAW_DISTANCE);
+  const [drawDistance, setDrawDistance] = useState(DRAW_DISTANCE_BY_STAGE[initialDrawStage]);
   const drawDistanceRef = useRef(drawDistance);
   drawDistanceRef.current = drawDistance;
   const [drawDistanceExpansion] = useState(() =>
@@ -243,6 +256,7 @@ function NativeStreamViewport(
         cancelFrame: (id) => cancelAnimationFrame(id),
       },
       (stage) => setDrawDistance(DRAW_DISTANCE_BY_STAGE[stage]),
+      { initialStage: initialDrawStage },
     ),
   );
   const { renderHistoryMountedRow, renderLiveHeadRow, renderLiveAuxiliary } = renderers;
@@ -552,7 +566,7 @@ function NativeStreamViewport(
     endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
   const isEndPinned = isFollowingEnd || isEndHeld;
   isEndPinnedRef.current = isEndPinned;
-  const usesInitialEndPin = getInitialEndPinMode() !== "none";
+  const usesInitialEndPin = initialEndPinMode !== "none";
   let endPinMode: EndPinMode = "off";
   if (isEndPinned) {
     if (isListPlaced) {
@@ -851,7 +865,12 @@ function NativeStreamViewport(
   const handleListPlaced = useStableEvent(() => {
     isListPlacedRef.current = true;
     cancelPlacedCommitRef.current?.();
-    cancelPlacedCommitRef.current = afterPaint.schedule(() => setIsListPlaced(true));
+    if (usesSynchronousInitialPlacement) {
+      cancelPlacedCommitRef.current = null;
+      setIsListPlaced(true);
+    } else {
+      cancelPlacedCommitRef.current = afterPaint.schedule(() => setIsListPlaced(true));
+    }
     const metrics = streamViewportMetricsRef.current;
     // LegendList records the authoritative settled offset before firing `onReady`; read it
     // directly when native initial end-pinning settles without an `onScroll` event.
@@ -1011,10 +1030,19 @@ function NativeStreamViewport(
 
 export function createNativeStreamStrategy({
   afterPaint = afterPaintScheduler,
-}: { afterPaint?: AfterPaintScheduler } = {}): StreamStrategy {
+  initialEndPinMode,
+}: {
+  afterPaint?: AfterPaintScheduler;
+  initialEndPinMode?: InitialEndPinMode;
+} = {}): StreamStrategy {
   const strategy = createStreamStrategy({
     render: (renderInput) => (
-      <NativeStreamViewport {...renderInput} strategy={strategy} afterPaint={afterPaint} />
+      <NativeStreamViewport
+        {...renderInput}
+        strategy={strategy}
+        afterPaint={afterPaint}
+        initialEndPinMode={initialEndPinMode}
+      />
     ),
     orderTailReverse: false,
     orderHeadReverse: false,

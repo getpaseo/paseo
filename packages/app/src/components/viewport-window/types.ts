@@ -1,4 +1,5 @@
 import type { ReactNode, RefObject } from "react";
+import type { ScrollViewProps } from "react-native";
 
 export interface ViewportWindowProps {
   /** The scroll container whose viewport decides which cells mount. */
@@ -11,3 +12,8 @@ export interface ViewportWindowCellProps {
   estimatedHeight: number;
   children: ReactNode;
 }
+
+export type ViewportWindowScrollProps = Pick<
+  ScrollViewProps,
+  "onScroll" | "onLayout" | "onContentSizeChange" | "scrollEventThrottle"
+>;
