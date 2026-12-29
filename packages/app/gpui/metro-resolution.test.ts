@@ -406,6 +406,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/components/viewport-window/index.tsx"),
     web: path.join(APP_DIR, "src/components/viewport-window/index.web.tsx"),
   },
+  {
+    label: "initial theme",
+    origin: path.join(APP_DIR, "src/styles/unistyles.ts"),
+    specifier: "./initial-theme",
+    gpui: path.join(APP_DIR, "src/styles/initial-theme.gpui.ts"),
+    native: path.join(APP_DIR, "src/styles/initial-theme.ts"),
+    web: path.join(APP_DIR, "src/styles/initial-theme.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's

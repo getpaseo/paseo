@@ -11,6 +11,7 @@ import {
   useDesktopSettings,
 } from "@/desktop/settings/desktop-settings";
 import { isElectronRuntime } from "@/desktop/host";
+import { getInitialThemeResolution } from "@/styles/initial-theme";
 import {
   APP_SETTINGS_KEY,
   APP_SETTINGS_QUERY_KEY,
@@ -147,12 +148,16 @@ type SettingsSelector<TSelected> = (settings: Settings) => TSelected;
 
 export function useAppSettings(): UseAppSettingsReturn {
   const queryClient = useQueryClient();
+  const initialSettings = getInitialThemeResolution().initialSettings;
   const { data, isPending, error } = useLocalQuery({
     queryKey: APP_SETTINGS_QUERY_KEY,
     queryFn: () => loadAppSettingsFromStorage(),
     dataShape: "value",
     staleTimeMs: "untilInvalidated",
-    refetchOnMount: false,
+    refetchOnMount: initialSettings
+      ? (query) => query.state.isInvalidated || query.state.dataUpdatedAt === 0
+      : false,
+    ...(initialSettings ? { initialData: initialSettings, initialDataUpdatedAt: 0 } : {}),
     gcTime: Infinity,
   });
 
@@ -171,6 +176,9 @@ export function useAppSettings(): UseAppSettingsReturn {
   const resetSettings = useCallback(async () => {
     try {
       const next = { ...DEFAULT_CLIENT_SETTINGS };
+      if (queryClient.isFetching({ queryKey: APP_SETTINGS_QUERY_KEY }) > 0) {
+        void queryClient.cancelQueries({ queryKey: APP_SETTINGS_QUERY_KEY });
+      }
       queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
       await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(next));
     } catch (err) {

@@ -66,7 +66,7 @@ function applyTheme({ preference, contributedTheme }: ApplyThemeInput): void {
 
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const { settings, updateSettings, isLoading } = useAppSettings();
-  const [hasAppliedAppearance, setHasAppliedAppearance] = useState(false);
+  const [hasAppliedAppearance, setHasAppliedAppearance] = useState(() => !isLoading);
   const usesPluginTheme = settings.theme === PLUGIN_THEME_PREFERENCE;
   const storedSnapshot = usesPluginTheme ? settings.pluginThemeSnapshot : null;
   const options = usePluginThemeCatalog(storedSnapshot);

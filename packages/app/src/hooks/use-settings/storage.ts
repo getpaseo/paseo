@@ -417,6 +417,11 @@ export async function saveAppSettings(input: {
   const merged = { ...current, ...updates };
   const next =
     merged.theme === PLUGIN_THEME_PREFERENCE ? merged : { ...merged, pluginThemeSnapshot: null };
+  // Cancel any in-flight startup read synchronously before mutating so it cannot clobber `next`,
+  // without yielding a microtask between consecutive functional updates.
+  if (input.queryClient.isFetching({ queryKey: APP_SETTINGS_QUERY_KEY }) > 0) {
+    void input.queryClient.cancelQueries({ queryKey: APP_SETTINGS_QUERY_KEY });
+  }
   input.queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
   await writeAppSettings(
     input.deps.storage,

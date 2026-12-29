@@ -6,6 +6,7 @@ import {
   DEFAULT_WINDOW_HEIGHT,
   DEFAULT_WINDOW_WIDTH,
   getMainWindowChromeOptions,
+  getWindowBackgroundColor,
   readBadgeCount,
   readWindowChromeUpdate,
   readWindowTheme,
@@ -32,6 +33,13 @@ describe("window-manager", () => {
       expect(readBadgeCount(1.5)).toBe(0);
       expect(readBadgeCount("2")).toBe(0);
       expect(readBadgeCount({ count: 2 })).toBe(0);
+    });
+  });
+
+  describe("getWindowBackgroundColor", () => {
+    it("uses pure black for dark and white for light", () => {
+      expect(getWindowBackgroundColor("dark")).toBe("#000000");
+      expect(getWindowBackgroundColor("light")).toBe("#ffffff");
     });
   });
 
