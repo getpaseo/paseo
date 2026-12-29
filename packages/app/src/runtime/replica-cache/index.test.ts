@@ -693,6 +693,80 @@ describe("ReplicaCache", () => {
     expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
   });
 
+  it("applies script defaults, catches unknown PR mergeable values, and rejects invalid ISO dates", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const checkpoint = {
+      agents: { generation: "g", afterSeq: 12 },
+      projects: { generation: "g", afterSeq: 4 },
+      workspaces: { generation: "g", afterSeq: 8 },
+    };
+    const baseline = directory(checkpoint);
+    baseline.workspaces.set(
+      "workspace-1",
+      normalizeWorkspaceDescriptor({
+        ...workspacePayload(),
+        githubRuntime: {
+          pullRequest: {
+            url: "https://github.com/org/repo/pull/1",
+            title: "PR",
+            state: "OPEN",
+            baseRefName: "main",
+            headRefName: "feat",
+            isMerged: false,
+            mergeable: "MERGEABLE",
+          },
+        },
+      }),
+    );
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+
+    const wsKey = `${SERVER_ID}:workspace:workspace-1`;
+    const wsRow = storage.rows.get(wsKey)!;
+    const wsPayload = JSON.parse(wsRow.payload);
+    wsPayload.scripts = [
+      {
+        scriptName: "legacy",
+        hostname: "localhost",
+        port: 3000,
+        lifecycle: "running",
+        health: "healthy",
+      },
+    ];
+    wsPayload.githubRuntime.pullRequest.mergeable = "FUTURE_STATE";
+    storage.rows.set(wsKey, { ...wsRow, payload: JSON.stringify(wsPayload) });
+
+    const agentKey = `${SERVER_ID}:agent:agent-1`;
+    const agentRow = storage.rows.get(agentKey)!;
+    const agentPayload = JSON.parse(agentRow.payload);
+    agentPayload.snapshot.createdAt = "2026-02-29T10:00:00.000Z";
+    storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(agentPayload) });
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    const workspace = restored.workspaces.get("workspace-1")!;
+    expect(workspace.scripts).toEqual([
+      {
+        scriptName: "legacy",
+        type: "service",
+        hostname: "localhost",
+        port: 3000,
+        proxyUrl: null,
+        lifecycle: "running",
+        health: "healthy",
+        exitCode: null,
+        terminalId: null,
+      },
+    ]);
+    expect(workspace.githubRuntime?.pullRequest?.mergeable).toBe("UNKNOWN");
+    expect(restored.agents.size).toBe(0);
+    expect(storage.rows.has(agentKey)).toBe(false);
+    expect(restored.checkpoint).toEqual({
+      projects: checkpoint.projects,
+      workspaces: checkpoint.workspaces,
+    });
+  });
+
   it("round-trips populated workspace, agent, and project fields without dropping rows", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);

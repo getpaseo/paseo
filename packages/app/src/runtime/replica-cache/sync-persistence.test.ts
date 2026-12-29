@@ -512,4 +512,95 @@ describe("ReplicaCache sync persistence", () => {
 
     expect(await createCache(store).readSyncRow("srv-1", key)).toEqual(empty);
   });
+
+  it("normalizes queued attachment defaults and rejects malformed heartbeat GUIDs", async () => {
+    const store = sqliteStore();
+    await store.open();
+    const qKey = queueKey("agent-attach");
+    const hbKey = formatSyncPartitionKey(LiveHeartbeatCollection, {});
+
+    await store.apply({
+      upserts: [
+        {
+          serverId: "srv-1",
+          kind: "sync",
+          id: qKey,
+          payload: JSON.stringify({
+            build: "0.23.0",
+            accountId: "acc_owner",
+            cursor: { epoch: "e1", afterSeq: 1 },
+            hasOlder: false,
+            items: [
+              {
+                seq: 1,
+                value: {
+                  ...queuedItem("m1", 1),
+                  attachments: [
+                    {
+                      type: "forge_change_request",
+                      mimeType: "application/paseo-forge-change-request",
+                      number: 12,
+                      title: "PR",
+                      url: "https://github.com/org/repo/pull/12",
+                    },
+                    {
+                      type: "text",
+                      mimeType: "text/plain",
+                      contextKind: "unknown_kind",
+                      text: "note",
+                    },
+                  ],
+                },
+              },
+            ],
+            meta: { held: false },
+          }),
+        },
+        {
+          serverId: "srv-1",
+          kind: "sync",
+          id: hbKey,
+          payload: JSON.stringify({
+            build: "0.23.0",
+            accountId: "acc_owner",
+            cursor: { epoch: "e1", afterSeq: 1 },
+            hasOlder: false,
+            items: [
+              {
+                seq: 1,
+                value: {
+                  id: "hb-bad",
+                  name: "Bad",
+                  prompt: "Check",
+                  cadence: { type: "every", everyMs: 60_000 },
+                  target: { type: "agent", agentId: "not-a-guid" },
+                  status: "active",
+                  createdAt: "2026-12-01T00:00:00.000Z",
+                  updatedAt: "2026-12-01T00:00:00.000Z",
+                  nextRunAt: null,
+                  lastRunAt: null,
+                  pausedAt: null,
+                  expiresAt: null,
+                  maxRuns: null,
+                },
+              },
+            ],
+            meta: null,
+          }),
+        },
+      ],
+      deletes: [],
+    });
+
+    const cache = createCache(store);
+    const restored = await cache.readSyncRow("srv-1", qKey);
+    expect(restored).not.toBeNull();
+    const attachments = (
+      restored!.state.items[0]!.value as { attachments: Array<Record<string, unknown>> }
+    ).attachments;
+    expect(attachments[0]?.forge).toBe("github");
+    expect(attachments[1]).not.toHaveProperty("contextKind");
+    expect(await cache.readSyncRow("srv-1", hbKey)).toBeNull();
+    expect(await store.read("srv-1", ["sync"], [hbKey])).toEqual([]);
+  });
 });

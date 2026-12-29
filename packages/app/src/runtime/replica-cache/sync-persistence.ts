@@ -1,28 +1,38 @@
-import {
-  parseSyncPartitionKey,
-  type PersistedSyncState,
-  type SyncPersistence,
-} from "@getpaseo/client";
-import {
-  AgentQueueCollection,
-  AgentQueueMetaSchema,
-  ArchivedAgentHead,
-  ArchivedAgentHeadItemSchema,
-  ArchivedWorkspaceHead,
-  ArchivedWorkspaceHeadItemSchema,
-  ArchiveHeadMetaSchema,
-  LiveHeartbeatCollection,
-  QueuedAgentMessagePayloadSchema,
+import type { PersistedSyncState, SyncPersistence } from "@getpaseo/client";
+import type {
+  AgentAttachment,
+  ArchivedAgentHeadItem,
+  ArchivedWorkspaceHeadItem,
+  ArchiveHeadMeta,
+  QueuedAgentMessagePayload,
+  QueuedMessageSender,
+  QueuedProviderSwitch,
 } from "@getpaseo/protocol/messages";
-import { ScheduleSummarySchema } from "@getpaseo/protocol/schedule/types";
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import type {
   SyncCollectionSnapshot,
   SyncCursor,
   VersionedItem,
 } from "@getpaseo/protocol/sync/descriptor";
-import { SyncCursorSchema, versionedItemSchema } from "@getpaseo/protocol/sync/schemas";
-import { z } from "zod";
+import {
+  AgentQueueCollection,
+  ArchivedAgentHead,
+  ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
+} from "@getpaseo/protocol/sync/resources";
 import { replicaPayloadBytes } from "./payload-bytes";
+import {
+  isBoolean,
+  isNonEmptyTrimmedString,
+  isNonNegativeInt,
+  isNullableString,
+  isOptionalBoolean,
+  isOptionalNullableString,
+  isOptionalString,
+  isPositiveInt,
+  isRecord,
+  isString,
+} from "./row-validators";
 import type { ReplicaCache } from "./index";
 
 /** Maximum UTF-8 byte length of a single persisted `"sync"` row payload. */
@@ -30,10 +40,382 @@ export const MAX_SYNC_ROW_BYTES = 2 * 1024 * 1024;
 
 /** Opt-in persistence policy for one synced collection prefix. */
 export interface SyncPersistenceResourceSpec<TItem = unknown, TMeta = unknown> {
-  readonly item: z.ZodType<TItem>;
-  readonly meta: z.ZodType<TMeta>;
+  readonly parseItem: (value: unknown) => TItem | undefined;
+  readonly parseMeta: (value: unknown) => TMeta | undefined;
   readonly max: number;
   readonly deleteWhenEmpty?: boolean;
+}
+
+const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isGuid(value: unknown): value is string {
+  return typeof value === "string" && GUID_RE.test(value);
+}
+
+function isAgentEventKind(
+  value: unknown,
+): value is "finished" | "errored" | "permission-required" | "closed" {
+  return (
+    value === "finished" ||
+    value === "errored" ||
+    value === "permission-required" ||
+    value === "closed"
+  );
+}
+
+function isExternalResourceMetadata(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isString(value.provider) &&
+    isString(value.providerLabel) &&
+    isString(value.resourceType) &&
+    isString(value.id) &&
+    isString(value.identifier) &&
+    isString(value.title) &&
+    isString(value.url)
+  );
+}
+
+function isReviewContextLine(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.oldLineNumber === null || isPositiveInt(value.oldLineNumber)) &&
+    (value.newLineNumber === null || isPositiveInt(value.newLineNumber)) &&
+    (value.type === "add" || value.type === "remove" || value.type === "context") &&
+    isString(value.content)
+  );
+}
+
+function isReviewComment(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (
+    !isString(value.filePath) ||
+    (value.side !== "old" && value.side !== "new") ||
+    !isPositiveInt(value.lineNumber) ||
+    !isString(value.body) ||
+    !isRecord(value.context)
+  ) {
+    return false;
+  }
+  const ctx = value.context;
+  if (
+    !isString(ctx.hunkHeader) ||
+    !isReviewContextLine(ctx.targetLine) ||
+    !Array.isArray(ctx.lines)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < ctx.lines.length; i += 1) {
+    if (!isReviewContextLine(ctx.lines[i])) return false;
+  }
+  return true;
+}
+
+function parseGitHubOrForgePrAttachment(
+  value: Record<string, unknown>,
+): AgentAttachment | undefined {
+  if (
+    !isPositiveInt(value.number) ||
+    !isString(value.title) ||
+    !isString(value.url) ||
+    !isOptionalNullableString(value.body) ||
+    !isOptionalNullableString(value.baseRefName) ||
+    !isOptionalNullableString(value.headRefName)
+  ) {
+    return undefined;
+  }
+  if (value.type === "github_pr" && value.mimeType === "application/github-pr") {
+    return value as AgentAttachment;
+  }
+  if (
+    value.type === "forge_change_request" &&
+    value.mimeType === "application/paseo-forge-change-request" &&
+    isOptionalString(value.forge) &&
+    isOptionalString(value.projectPath)
+  ) {
+    return (value.forge === undefined ? { ...value, forge: "github" } : value) as AgentAttachment;
+  }
+  return undefined;
+}
+
+function parseIssueAttachment(value: Record<string, unknown>): AgentAttachment | undefined {
+  if (
+    !isPositiveInt(value.number) ||
+    !isString(value.title) ||
+    !isString(value.url) ||
+    !isOptionalNullableString(value.body)
+  ) {
+    return undefined;
+  }
+  if (value.type === "github_issue" && value.mimeType === "application/github-issue") {
+    return value as AgentAttachment;
+  }
+  if (
+    value.type === "forge_issue" &&
+    value.mimeType === "application/paseo-forge-issue" &&
+    isOptionalString(value.forge) &&
+    isOptionalString(value.projectPath)
+  ) {
+    return (value.forge === undefined ? { ...value, forge: "github" } : value) as AgentAttachment;
+  }
+  return undefined;
+}
+
+function parseTextAttachment(value: Record<string, unknown>): AgentAttachment | undefined {
+  if (
+    value.mimeType !== "text/plain" ||
+    !isOptionalString(value.contextKind) ||
+    !isOptionalNullableString(value.title) ||
+    !isString(value.text) ||
+    (value.externalResource !== undefined && !isExternalResourceMetadata(value.externalResource))
+  ) {
+    return undefined;
+  }
+  if (value.contextKind !== undefined && value.contextKind !== "chat_history") {
+    const { contextKind: _dropped, ...rest } = value;
+    return rest as AgentAttachment;
+  }
+  return value as AgentAttachment;
+}
+
+function parseReviewAttachment(value: Record<string, unknown>): AgentAttachment | undefined {
+  if (
+    value.mimeType !== "application/paseo-review" ||
+    !isString(value.cwd) ||
+    (value.mode !== "uncommitted" && value.mode !== "base" && value.mode !== "all") ||
+    !isOptionalNullableString(value.baseRef) ||
+    !Array.isArray(value.comments)
+  ) {
+    return undefined;
+  }
+  for (let i = 0; i < value.comments.length; i += 1) {
+    if (!isReviewComment(value.comments[i])) return undefined;
+  }
+  return value as AgentAttachment;
+}
+
+function parseUploadedFileAttachment(value: Record<string, unknown>): AgentAttachment | undefined {
+  if (
+    isString(value.id) &&
+    isString(value.fileName) &&
+    isString(value.mimeType) &&
+    isNonNegativeInt(value.size) &&
+    isString(value.path) &&
+    (value.role === undefined || value.role === "image")
+  ) {
+    return value as AgentAttachment;
+  }
+  return undefined;
+}
+
+function parseAgentAttachment(value: unknown): AgentAttachment | undefined {
+  if (!isRecord(value) || !isString(value.type)) return undefined;
+  switch (value.type) {
+    case "github_pr":
+    case "forge_change_request":
+      return parseGitHubOrForgePrAttachment(value);
+    case "github_issue":
+    case "forge_issue":
+      return parseIssueAttachment(value);
+    case "text":
+      return parseTextAttachment(value);
+    case "review":
+      return parseReviewAttachment(value);
+    case "uploaded_file":
+      return parseUploadedFileAttachment(value);
+    default:
+      return undefined;
+  }
+}
+
+function isQueuedMessageSender(value: unknown): value is QueuedMessageSender {
+  if (!isRecord(value) || !isString(value.kind)) return false;
+  switch (value.kind) {
+    case "user":
+      return true;
+    case "agent_message":
+      return (
+        isString(value.agentId) && isOptionalString(value.serverId) && isOptionalString(value.title)
+      );
+    case "agent_notification":
+      return (
+        isString(value.agentId) &&
+        isOptionalString(value.serverId) &&
+        isOptionalString(value.title) &&
+        isAgentEventKind(value.event)
+      );
+    case "change_request_update":
+      return isString(value.url);
+    default:
+      return false;
+  }
+}
+
+function isQueuedProviderSwitch(value: unknown): value is QueuedProviderSwitch {
+  return (
+    isRecord(value) &&
+    isString(value.provider) &&
+    isOptionalNullableString(value.model) &&
+    isOptionalNullableString(value.modeId) &&
+    isOptionalNullableString(value.thinkingOptionId) &&
+    (value.providerOptions === undefined || isRecord(value.providerOptions))
+  );
+}
+
+function parseQueuedAgentMessage(value: unknown): QueuedAgentMessagePayload | undefined {
+  if (!isRecord(value)) return undefined;
+  if (
+    !isString(value.id) ||
+    !isPositiveInt(value.seq) ||
+    !isString(value.enqueuedAt) ||
+    !isString(value.text) ||
+    !isQueuedMessageSender(value.sender) ||
+    !isBoolean(value.held) ||
+    (value.state !== "queued" && value.state !== "dispatching") ||
+    (value.providerSwitch !== undefined && !isQueuedProviderSwitch(value.providerSwitch))
+  ) {
+    return undefined;
+  }
+  if (value.attachments !== undefined) {
+    if (!Array.isArray(value.attachments)) return undefined;
+    let changed = false;
+    let attachments: AgentAttachment[] | undefined;
+    for (let i = 0; i < value.attachments.length; i += 1) {
+      const parsed = parseAgentAttachment(value.attachments[i]);
+      if (!parsed) return undefined;
+      if (parsed !== value.attachments[i]) {
+        if (!attachments) attachments = value.attachments.slice(0, i) as AgentAttachment[];
+        changed = true;
+      }
+      if (changed) attachments!.push(parsed);
+    }
+    if (changed) {
+      return { ...value, attachments } as QueuedAgentMessagePayload;
+    }
+  }
+  return value as QueuedAgentMessagePayload;
+}
+
+function parseAgentQueueMeta(value: unknown): { held: boolean } | undefined {
+  if (!isRecord(value) || !isBoolean(value.held)) return undefined;
+  return value as { held: boolean };
+}
+
+function parseArchivedAgentHeadItem(value: unknown): ArchivedAgentHeadItem | undefined {
+  if (
+    !isRecord(value) ||
+    !isString(value.id) ||
+    !isNullableString(value.title) ||
+    !isString(value.provider) ||
+    !isString(value.archivedAt)
+  ) {
+    return undefined;
+  }
+  return value as ArchivedAgentHeadItem;
+}
+
+function parseArchivedWorkspaceHeadItem(value: unknown): ArchivedWorkspaceHeadItem | undefined {
+  if (
+    !isRecord(value) ||
+    !isString(value.workspaceId) ||
+    !isNullableString(value.projectId) ||
+    !isNullableString(value.projectName) ||
+    !isString(value.name) ||
+    !isNullableString(value.branch) ||
+    !isString(value.archivedAt) ||
+    !isBoolean(value.background) ||
+    !Array.isArray(value.agents)
+  ) {
+    return undefined;
+  }
+  for (let i = 0; i < value.agents.length; i += 1) {
+    const agent = value.agents[i];
+    if (
+      !isRecord(agent) ||
+      !isString(agent.id) ||
+      !isNullableString(agent.title) ||
+      !isString(agent.provider)
+    ) {
+      return undefined;
+    }
+  }
+  return value as ArchivedWorkspaceHeadItem;
+}
+
+function parseArchiveHeadMeta(value: unknown): ArchiveHeadMeta | undefined {
+  if (!isRecord(value) || !isBoolean(value.hasOlder) || !isBoolean(value.complete)) {
+    return undefined;
+  }
+  return value as ArchiveHeadMeta;
+}
+
+function isScheduleCadence(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (value.type === "every") return isPositiveInt(value.everyMs);
+  if (value.type === "cron") {
+    return (
+      isNonEmptyTrimmedString(value.expression) &&
+      (value.timezone === undefined || isNonEmptyTrimmedString(value.timezone))
+    );
+  }
+  return false;
+}
+
+function isOptionalNonEmptyTrimmedString(value: unknown): boolean {
+  return value === undefined || isNonEmptyTrimmedString(value);
+}
+
+function isNewAgentScheduleConfig(c: unknown): boolean {
+  if (!isRecord(c)) return false;
+  const hasCore =
+    isString(c.provider) &&
+    isNonEmptyTrimmedString(c.cwd) &&
+    isOptionalNonEmptyTrimmedString(c.modeId) &&
+    isOptionalNonEmptyTrimmedString(c.model) &&
+    isOptionalNonEmptyTrimmedString(c.thinkingOptionId) &&
+    isOptionalBoolean(c.archiveOnFinish);
+  if (!hasCore) return false;
+  const hasValidOptions =
+    (c.isolation === undefined || c.isolation === "local" || c.isolation === "worktree") &&
+    (c.title === undefined || c.title === null || isNonEmptyTrimmedString(c.title)) &&
+    (c.providerOptions === undefined || isRecord(c.providerOptions)) &&
+    (c.featureValues === undefined || isRecord(c.featureValues)) &&
+    isOptionalString(c.systemPrompt) &&
+    (c.mcpServers === undefined || isRecord(c.mcpServers));
+  return hasValidOptions;
+}
+
+function isScheduleTarget(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (value.type === "agent") return isGuid(value.agentId);
+  return value.type === "new-agent" && isNewAgentScheduleConfig(value.config);
+}
+
+function parseScheduleSummary(value: unknown): ScheduleSummary | undefined {
+  if (
+    !isRecord(value) ||
+    !isString(value.id) ||
+    !isNullableString(value.name) ||
+    !isString(value.prompt) ||
+    value.prompt.length < 1 ||
+    !isScheduleCadence(value.cadence) ||
+    !isScheduleTarget(value.target) ||
+    (value.status !== "active" && value.status !== "paused" && value.status !== "completed") ||
+    !isString(value.createdAt) ||
+    !isString(value.updatedAt) ||
+    !isNullableString(value.nextRunAt) ||
+    !isNullableString(value.lastRunAt) ||
+    !isNullableString(value.pausedAt) ||
+    !isNullableString(value.expiresAt) ||
+    (value.maxRuns !== null && !isPositiveInt(value.maxRuns))
+  ) {
+    return undefined;
+  }
+  return value as ScheduleSummary;
+}
+
+function parseNullMeta(value: unknown): null | undefined {
+  return value === null ? null : undefined;
 }
 
 /**
@@ -47,8 +429,8 @@ export const SYNC_PERSIST_RESOURCES: ReadonlyMap<string, SyncPersistenceResource
   [
     AgentQueueCollection.prefix,
     {
-      item: QueuedAgentMessagePayloadSchema,
-      meta: AgentQueueMetaSchema,
+      parseItem: parseQueuedAgentMessage,
+      parseMeta: parseAgentQueueMeta,
       max: 50,
       deleteWhenEmpty: true,
     },
@@ -56,24 +438,24 @@ export const SYNC_PERSIST_RESOURCES: ReadonlyMap<string, SyncPersistenceResource
   [
     ArchivedAgentHead.prefix,
     {
-      item: ArchivedAgentHeadItemSchema,
-      meta: ArchiveHeadMetaSchema,
+      parseItem: parseArchivedAgentHeadItem,
+      parseMeta: parseArchiveHeadMeta,
       max: 50,
     },
   ],
   [
     ArchivedWorkspaceHead.prefix,
     {
-      item: ArchivedWorkspaceHeadItemSchema,
-      meta: ArchiveHeadMetaSchema,
+      parseItem: parseArchivedWorkspaceHeadItem,
+      parseMeta: parseArchiveHeadMeta,
       max: 1,
     },
   ],
   [
     LiveHeartbeatCollection.prefix,
     {
-      item: ScheduleSummarySchema,
-      meta: z.null(),
+      parseItem: parseScheduleSummary,
+      parseMeta: parseNullMeta,
       max: 1,
     },
   ],
@@ -98,31 +480,30 @@ export interface CachedSyncEntry {
   state: SyncCollectionSnapshot<unknown, unknown>;
 }
 
-const AccountIdEnvelopeSchema = z.object({
-  accountId: z.string().nullable(),
-});
-
-const rowSchemas = new WeakMap<SyncPersistenceResourceSpec, z.ZodType<StoredSyncRow>>();
-
-function schemaForSpec(spec: SyncPersistenceResourceSpec): z.ZodType<StoredSyncRow> {
-  let schema = rowSchemas.get(spec);
-  if (!schema) {
-    schema = z.object({
-      build: z.string(),
-      accountId: z.string().nullable(),
-      cursor: SyncCursorSchema,
-      hasOlder: z.boolean(),
-      items: z.array(versionedItemSchema(spec.item)),
-      meta: spec.meta,
-    }) as z.ZodType<StoredSyncRow>;
-    rowSchemas.set(spec, schema);
-  }
-  return schema;
+function isSyncCursor(value: unknown): value is SyncCursor {
+  return isRecord(value) && isString(value.epoch) && isNonNegativeInt(value.afterSeq);
 }
 
-/** Extracts the resource prefix using the client's partition key codec. */
+/**
+ * Extracts the resource prefix from a sync partition key (`[prefix, key]` JSON tuple).
+ * Mirrors `@getpaseo/client`'s `parseSyncPartitionKey` so importing `replica-cache` does not load
+ * the client barrel (which eagerly imports `@getpaseo/protocol/messages` and `zod`).
+ */
 export function parseSyncPartitionPrefix(partitionKey: string): string | null {
-  return parseSyncPartitionKey(partitionKey)?.prefix ?? null;
+  try {
+    const parsed: unknown = JSON.parse(partitionKey);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      typeof parsed[1] === "string"
+    ) {
+      return parsed[0];
+    }
+  } catch {
+    // Malformed partition key.
+  }
+  return null;
 }
 
 /**
@@ -141,15 +522,39 @@ export function parseStoredSyncRow(
   } catch {
     return null;
   }
-  const parsed = schemaForSpec(spec).safeParse(raw);
-  if (!parsed.success) return null;
-  const row = parsed.data;
-  const canResume = appVersion.length > 0 && row.build === appVersion;
+  if (
+    !isRecord(raw) ||
+    !isString(raw.build) ||
+    !isNullableString(raw.accountId) ||
+    !isSyncCursor(raw.cursor) ||
+    !isBoolean(raw.hasOlder) ||
+    !Array.isArray(raw.items)
+  ) {
+    return null;
+  }
+  const meta = spec.parseMeta(raw.meta);
+  if (meta === undefined) return null;
+
+  let itemsChanged = false;
+  let items: VersionedItem<unknown>[] | undefined;
+  for (let i = 0; i < raw.items.length; i += 1) {
+    const entry = raw.items[i];
+    if (!isRecord(entry) || !isNonNegativeInt(entry.seq)) return null;
+    const value = spec.parseItem(entry.value);
+    if (value === undefined) return null;
+    if (value !== entry.value) {
+      if (!items) items = raw.items.slice(0, i) as VersionedItem<unknown>[];
+      itemsChanged = true;
+    }
+    if (itemsChanged) items!.push({ seq: entry.seq, value });
+  }
+
+  const canResume = appVersion.length > 0 && raw.build === appVersion;
   return {
-    accountId: row.accountId,
-    cursor: canResume ? row.cursor : null,
-    hasOlder: row.hasOlder,
-    state: { items: row.items, meta: row.meta },
+    accountId: raw.accountId,
+    cursor: canResume ? raw.cursor : null,
+    hasOlder: raw.hasOlder,
+    state: { items: itemsChanged ? items! : (raw.items as VersionedItem<unknown>[]), meta },
   };
 }
 
@@ -164,8 +569,8 @@ export function parseStoredSyncRowAccountId(payload: string): string | null | un
   } catch {
     return undefined;
   }
-  const parsed = AccountIdEnvelopeSchema.safeParse(raw);
-  return parsed.success ? parsed.data.accountId : undefined;
+  if (!isRecord(raw) || !isNullableString(raw.accountId)) return undefined;
+  return raw.accountId;
 }
 
 /**
