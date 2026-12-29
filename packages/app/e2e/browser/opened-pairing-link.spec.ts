@@ -86,7 +86,12 @@ test("an opened link to an unreachable host saves nothing and can be retried", a
     await test.step("the sheet keeps the link and says why", async () => {
       await openPairingLink(page, link);
       await connectToConfirmedHost(page);
-      await expect(page.getByTestId("pair-link-field-error")).toBeVisible({ timeout: 30_000 });
+      const error = page.getByTestId("pair-link-field-error");
+      await expect(error).toContainText(
+        "Couldn't connect to the relay. Check your connection or try another network.",
+        { timeout: 30_000 },
+      );
+      await expect(error).toContainText("Details: Transport closed");
       await expectPairingSheetFor(page, link);
       await expect(page.getByTestId("app-toast")).toHaveCount(0);
     });
