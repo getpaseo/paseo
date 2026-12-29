@@ -2531,6 +2531,26 @@ describe("overflow catch-up replacement", () => {
     };
   }
 
+  function assistantEntry(input: {
+    startSeq: number;
+    endSeq: number;
+    text: string;
+  }): TimelineResponsePayload["entries"][number] {
+    return {
+      provider: "mock",
+      item: {
+        type: "assistant_message",
+        text: input.text,
+        messageId: `msg-${input.endSeq}`,
+      },
+      timestamp: TIMESTAMP,
+      seqStart: input.startSeq,
+      seqEnd: input.endSeq,
+      sourceSeqRanges: [{ startSeq: input.startSeq, endSeq: input.endSeq }],
+      collapsed: [],
+    };
+  }
+
   function assistantPage(input: {
     direction: "after" | "tail";
     startSeq: number;
@@ -2542,21 +2562,7 @@ describe("overflow catch-up replacement", () => {
     return projectedPage({
       ...input,
       epoch: EPOCH,
-      entries: [
-        {
-          provider: "mock",
-          item: {
-            type: "assistant_message",
-            text: input.text,
-            messageId: `msg-${input.endSeq}`,
-          },
-          timestamp: TIMESTAMP,
-          seqStart: input.startSeq,
-          seqEnd: input.endSeq,
-          sourceSeqRanges: [{ startSeq: input.startSeq, endSeq: input.endSeq }],
-          collapsed: [],
-        },
-      ],
+      entries: [assistantEntry(input)],
     });
   }
 
@@ -3029,6 +3035,143 @@ describe("overflow catch-up replacement", () => {
       first.owner.dispose();
       second?.owner.dispose();
     }
+  });
+
+  function displayOnlyCachedTimeline(): CachedTimeline {
+    return {
+      agentId: AGENT_ID,
+      items: Array.from({ length: 8 }, (_, index) => {
+        const seq = index + 1;
+        return item(`cached-${seq}`, `m${seq}`, seq);
+      }),
+      range: null,
+      hasOlder: true,
+    };
+  }
+
+  function authoritativeTailRange(startSeq: number, endSeq: number): TimelineResponsePayload {
+    return projectedPage({
+      direction: "tail",
+      epoch: EPOCH,
+      startSeq,
+      endSeq,
+      maxSeq: endSeq,
+      hasNewer: false,
+      entries: Array.from({ length: endSeq - startSeq + 1 }, (_, index) => {
+        const seq = startSeq + index;
+        return assistantEntry({ startSeq: seq, endSeq: seq, text: `m${seq}` });
+      }),
+    });
+  }
+
+  async function verifyLateTailAfterCancel(input: {
+    shouldRejectObserve?: (agentIds: string[]) => boolean;
+    cancel: (chat: ReturnType<typeof openChat>) => Promise<void> | void;
+    recover: (chat: ReturnType<typeof openChat>) => void;
+  }): Promise<void> {
+    const initKey = getInitKey(SERVER_ID, AGENT_ID);
+    const expectInitCleared = () => {
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        false,
+      );
+      expect(getInitDeferred(initKey)).toBeUndefined();
+    };
+    resolveInitDeferred(initKey);
+    useSessionStore.getState().clearSession(SERVER_ID);
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+
+    const observedCursors: Array<Record<string, { epoch: string; seq: number }> | undefined> = [];
+    const chat = openChat(
+      { readTimeline: async () => displayOnlyCachedTimeline(), commitTimeline: () => undefined },
+      {
+        observe: (agentIds, cursors) => {
+          observedCursors.push(cursors);
+          if (input.shouldRejectObserve?.(agentIds)) {
+            return {
+              ready: Promise.reject(new Error("subscription failed")),
+              release: async () => undefined,
+            };
+          }
+          const timelines = cursors?.[AGENT_ID]
+            ? {
+                [AGENT_ID]:
+                  cursors[AGENT_ID].seq >= 54 ? ("current" as const) : ("behind" as const),
+              }
+            : undefined;
+          return {
+            ready: Promise.resolve(timelines && agentIds.includes(AGENT_ID) ? { timelines } : {}),
+            release: async () => undefined,
+          };
+        },
+      },
+    );
+
+    try {
+      const tailFetch = await chat.nextFetch();
+      expect(tailFetch.request).toEqual(planTimelineTailFetch());
+      expect(tailTexts()).toEqual(["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"]);
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.initializingAgents.get(AGENT_ID)).toBe(
+        true,
+      );
+      expect(getInitDeferred(initKey)?.requestDirection).toBe("tail");
+
+      await input.cancel(chat);
+      expectInitCleared();
+
+      // The in-flight authoritative tail (>40 rows ahead) lands after the latch was cleared.
+      expect(tailFetch.deliver(authoritativeTailRange(50, 54))).toBe("applied");
+      expect(tailTexts()).toEqual(["m50", "m51", "m52", "m53", "m54"]);
+      expect(
+        selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID),
+      ).toMatchObject({
+        status: "synced",
+        range: { epoch: EPOCH, startSeq: 50, endSeq: 54 },
+        older: "available",
+      });
+      expectInitCleared();
+
+      input.recover(chat);
+      await expect.poll(() => chat.owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
+      expect(observedCursors.at(-1)?.[AGENT_ID]).toEqual({ epoch: EPOCH, seq: 54 });
+      expect(tailTexts()).toEqual(["m50", "m51", "m52", "m53", "m54"]);
+      expectInitCleared();
+    } finally {
+      resolveInitDeferred(initKey);
+      chat.owner.dispose();
+    }
+  }
+
+  it("replaces un-ranged cached rows when a late tail arrives after closing the tab mid-catch-up", async () => {
+    await verifyLateTailAfterCancel({
+      cancel(chat) {
+        // Closing the tab cancels the catch-up while keeping the chat resident in hidden retention.
+        chat.owner.replaceVisibleAgentIds("test", []);
+        chat.owner.replaceOpenTabAgentIds([]);
+      },
+      recover(chat) {
+        chat.owner.replaceVisibleAgentIds("test", [AGENT_ID]);
+        chat.owner.replaceOpenTabAgentIds([AGENT_ID]);
+      },
+    });
+  });
+
+  it("replaces un-ranged cached rows when a late tail arrives after a failed subscription cancels catch-up", async () => {
+    let rejectedOtherAgent = false;
+    await verifyLateTailAfterCancel({
+      shouldRejectObserve(agentIds) {
+        if (rejectedOtherAgent || !agentIds.includes("other-agent")) return false;
+        rejectedOtherAgent = true;
+        return true;
+      },
+      async cancel(chat) {
+        // A failing membership reconcile cancels the in-flight catch-up and clears the init latch.
+        chat.owner.replaceVisibleAgentIds("other", ["other-agent"]);
+        await expect.poll(() => chat.owner.getAgentTimelineStatus(AGENT_ID)).toBe("error");
+      },
+      recover(chat) {
+        chat.owner.retryVisibleAgentTimeline(AGENT_ID);
+      },
+    });
   });
 });
 
