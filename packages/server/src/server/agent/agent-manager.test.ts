@@ -6228,7 +6228,7 @@ test("createAgent rejects a disabled provider without creating a session", async
     ),
   ).rejects.toThrow("Provider 'codex' is disabled");
   expect(disabledClient.createSessionCalls).toBe(0);
-  expect(await storage.listAll()).toHaveLength(0);
+  expect(await storage.countAll()).toBe(0);
 });
 
 test("updateProviderRegistry re-enables a previously disabled provider", async () => {
@@ -11336,7 +11336,7 @@ test("archiveAgent closes an internal agent without writing a record", async () 
   expect(Number.isNaN(Date.parse(archivedAt))).toBe(false);
   expect(manager.getAgent(internalAgentId)).toBeNull();
   expect(await storage.get(internalAgentId)).toBeNull();
-  expect(await storage.listAll()).toEqual([]);
+  expect(await storage.countAll()).toBe(0);
   expect(manager.getRetiredInternalAgent(internalAgentId)).toEqual({
     record: expect.objectContaining({
       id: internalAgentId,
@@ -13348,15 +13348,14 @@ test("archiveAgent re-reads a child before deciding whether to cascade", async (
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cascade-fresh-child-"));
 
   class ChildOpensAfterCascadeListStorage extends AgentStorage {
+    parentId: string | null = null;
     childId: string | null = null;
 
     override async listActive(): Promise<StoredAgentRecord[]> {
-      const records = await super.listAll();
-      const parentIsArchived = records.some(
-        (record) => record.id !== this.childId && Boolean(record.archivedAt),
-      );
+      const records = await super.listActive();
+      const parent = this.parentId ? await super.get(this.parentId) : null;
       const staleChild = records.find((record) => record.id === this.childId);
-      if (parentIsArchived && staleChild) {
+      if (parent?.archivedAt && staleChild) {
         await super.upsert({
           ...staleChild,
           labels: { ...staleChild.labels, [MOBILE_OPEN_AGENT_TAB_LABEL]: "true" },
@@ -13388,6 +13387,7 @@ test("archiveAgent re-reads a child before deciding whether to cascade", async (
       },
     },
   );
+  storage.parentId = parent.id;
   storage.childId = child.id;
 
   await manager.archiveAgent(parent.id);

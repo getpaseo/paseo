@@ -7,7 +7,11 @@ import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
-import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
+import {
+  TestAgentStorage as AgentStorage,
+  readAllTestAgentRecords,
+} from "../test-utils/agent-storage.js";
+import { workspaceReadsFromListAll } from "../test-utils/workspace-reads.js";
 import {
   AgentDirectory,
   createFetchAgentsPager,
@@ -16,11 +20,7 @@ import {
   type FetchAgentsSortKey,
   type QueryAgentHistoryInput,
 } from "./directory.js";
-import type {
-  PersistedWorkspaceRecord,
-  WorkspaceIdFilter,
-  WorkspaceListMetadata,
-} from "../workspace-registry.js";
+import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { SortSpec } from "../pagination/sortable-pager.js";
 import { openDaemonDatabase } from "../database/index.js";
 import {
@@ -55,33 +55,9 @@ function workspace(workspaceId: string, background: boolean): PersistedWorkspace
 
 function workspacesStub(entries: readonly PersistedWorkspaceRecord[]) {
   return {
+    ...workspaceReadsFromListAll,
+    listAll: async () => [...entries],
     get: async (id: string) => entries.find((entry) => entry.workspaceId === id) ?? null,
-    listMetadataByIds: async (ids: readonly string[]) => {
-      const out = new Map<string, WorkspaceListMetadata>();
-      for (const id of ids) {
-        const ws = entries.find((entry) => entry.workspaceId === id);
-        if (ws) {
-          out.set(id, {
-            workspaceId: ws.workspaceId,
-            projectId: ws.projectId,
-            background: ws.background,
-            archivedAt: ws.archivedAt,
-          });
-        }
-      }
-      return out;
-    },
-    listWorkspaceIdsByFilter: async (filter: WorkspaceIdFilter) =>
-      entries
-        .filter((ws) => {
-          if (filter.projectIds !== undefined) {
-            if (ws.projectId === null || !filter.projectIds.includes(ws.projectId)) return false;
-          }
-          if (filter.projectlessOnly && ws.projectId !== null) return false;
-          if (filter.backgroundOnly && !ws.background) return false;
-          return true;
-        })
-        .map((ws) => ws.workspaceId),
   };
 }
 
@@ -127,17 +103,16 @@ async function listedIds(includeBackground: BackgroundVisibility): Promise<strin
   return (await directory.list({ includeBackground })).map((agent) => agent.id).toSorted();
 }
 
-test("paging candidates only project the selected stored row, once per request", async () => {
-  const rows = await directory.listCandidates({ includeBackground: true });
-  const row = rows.find((candidate) => candidate.id === "visible")!;
-  expect(row.workspaceId).toBe("open");
-  expect(projected).toEqual([]);
-  expect(row.snapshot()).toBe(row.snapshot());
-  expect(projected).toEqual(["visible"]);
+test("queryAgents only projects the selected page winners", async () => {
+  const page = await directory.queryAgents({ includeBackground: true, limit: 1 });
+  expect(page.entries).toHaveLength(1);
+  expect(projected).toEqual([page.entries[0]!.agent.id]);
 });
 
-test("archived status priorities match projected rows without projecting the archive", async () => {
+test("archived status priorities in SQLite queryRows match projected snapshots without hydrating non-page rows", async () => {
   const record = (await storage.get("visible"))!;
+  const pager = createFetchAgentsPager();
+  const sort = [{ key: "status_priority", direction: "asc" }] as const;
   for (const [lastStatus, attentionReason, requiresAttention] of [
     ["idle", "permission", true],
     ["idle", "permission", false],
@@ -161,11 +136,16 @@ test("archived status priorities match projected rows without projecting the arc
     expect(full.backgroundWork).toBeUndefined();
     expect(full.waitingOn).toBeUndefined();
     await storage.upsert(stored);
-    const [row] = await directory.listCandidates({ includeArchived: true });
-    expect(row.archivedAt).toBe(NOW);
-    const pager = createFetchAgentsPager();
-    const sort = [{ key: "status_priority", direction: "asc" }] as const;
-    expect(pager.encode(row, sort)).toBe(pager.encode(full, sort));
+    const batch = await storage.queryRows({
+      filter: { archived: "only" },
+      order: { kind: "sort", specs: sort },
+      limit: 1,
+    });
+    expect(batch.rows).toHaveLength(1);
+    expect(batch.rows[0]!.archivedAt).toBe(NOW);
+    expect(batch.rows[0]!.sortValues[0]).toBe(
+      pager.decode(pager.encode(full, sort), sort).values.status_priority,
+    );
     expect(projected).toEqual([]);
   }
 });
@@ -703,23 +683,34 @@ test("queryAgentHistory lists what sorting the whole directory lists, from any c
     }
   }
 
+  const allRecords = await readAllTestAgentRecords(storage);
+  const liveById = new Map(live.map((record) => [record.id, record]));
+  const combinedRecords = [...live, ...allRecords.filter((record) => !liveById.has(record.id))];
+
   for (const filter of filters) {
-    const candidates = await history.listCandidates({
-      ...filter,
-      includeArchived: filter.includeArchived || filter.archivedOnly,
-      workspaceIds: filter.workspaceId ? [filter.workspaceId] : undefined,
-      includeUnavailablePersisted: true,
-    });
-    const snapshots = new Map(candidates.map((row) => [row.id, row.snapshot()]));
-    const kept = (id: string) => {
-      const agent = snapshots.get(id);
-      return Boolean(agent?.workspaceId) && matchesAgentSnapshotFilters(agent!, filter);
-    };
+    const visibility = filter.includeBackground ?? false;
+    const includeArchived = Boolean(filter.includeArchived || filter.archivedOnly);
+    const candidateSnapshots = combinedRecords
+      .filter((record) => {
+        if (record.internal) return false;
+        if (record.provider === "hidden-provider") return false;
+        if (!includeArchived && record.archivedAt) return false;
+        if (filter.workspaceId && record.workspaceId !== filter.workspaceId) return false;
+        if (record.background && visibility !== true) return false;
+        if (record.workspaceId === "hidden" && visibility === false) return false;
+        if (
+          filter.labels &&
+          !Object.entries(filter.labels).every(([key, value]) => record.labels?.[key] === value)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((record) => projectTestStoredAgent(record, { validProviders: registeredProviders }))
+      .filter((agent) => Boolean(agent.workspaceId) && matchesAgentSnapshotFilters(agent, filter));
+    const snapshots = new Map(candidateSnapshots.map((agent) => [agent.id, agent]));
     for (const sort of sorts) {
-      const expected = pager
-        .sorted(candidates, sort)
-        .map((row) => row.id)
-        .filter(kept);
+      const expected = pager.sorted(candidateSnapshots, sort).map((row) => row.id);
       const positions = [-1, 0, 4, 5, 505, expected.length - 1];
       for (const position of positions.filter((index) => index < expected.length)) {
         const last = snapshots.get(expected[position] ?? "");
