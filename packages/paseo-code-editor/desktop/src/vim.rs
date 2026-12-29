@@ -28,7 +28,7 @@ use paseo_vim::keymap::Key;
 use paseo_vim::{AppCommand, Mode, Outcome, VimState, clamp_normal_offset};
 
 use crate::line_ending::LineSeparator;
-use crate::theme::ResolvedTheme;
+use crate::theme::{EditorStyleOverrides, ResolvedTheme};
 
 /// Keys that only report a modifier key going down.
 const MODIFIER_KEYS: [&str; 6] = ["shift", "control", "alt", "platform", "function", "fn"];
@@ -198,6 +198,16 @@ pub struct VimCursorSpec {
     pub visual_head_lf: Option<usize>,
 }
 
+/// Single authoritative modal presentation decision derived from Vim state.
+///
+/// Computing native caret/selection suppression and the modal overlay cursor
+/// together prevents future modes from showing both cursors or neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VimPresentation {
+    pub style_overrides: EditorStyleOverrides,
+    pub cursor: Option<VimCursorSpec>,
+}
+
 impl VimBridge {
     pub fn new(editor: &Entity<EditorState>, cx: &mut App) -> Self {
         let (visual_block_marks, search_marks) = editor.update(cx, |s, cx| {
@@ -221,39 +231,32 @@ impl VimBridge {
         vim_enabled && presented && self.state.mode() != Mode::Insert
     }
 
-    /// Suppress GPUI Kit's native thin vertical line caret in every non-Insert
-    /// Vim mode (`NORMAL`, `VISUAL`, `VISUAL LINE`, `VISUAL BLOCK`, `REPLACE`,
-    /// `COMMAND LINE`) while keeping it in `INSERT` and when Vim is disabled.
-    pub fn suppresses_native_caret(&self, vim_enabled: bool) -> bool {
-        vim_enabled && self.state.mode() != Mode::Insert
-    }
-
-    /// Suppress GPUI Kit's continuous multi-line selection wash during
-    /// Visual-Block mode so only `visual_block_marks`'s per-line column
-    /// highlights appear.
-    pub fn suppresses_native_selection(&self, vim_enabled: bool) -> bool {
-        vim_enabled && self.state.mode() == Mode::VisualBlock
-    }
-
-    /// Returns the active modal cursor spec when Vim should paint a block or
-    /// underline cursor overlay, or `None` in Insert mode / when disabled / hidden.
-    pub fn block_cursor_spec(&self, vim_enabled: bool, presented: bool) -> Option<VimCursorSpec> {
-        if !vim_enabled || !presented {
-            return None;
+    /// Computes both GPUI Kit style overrides (suppressing the native vertical
+    /// caret outside Insert mode and the continuous multi-line selection wash
+    /// in Visual-Block mode) and the modal overlay cursor from one mode match.
+    pub fn presentation(&self, vim_enabled: bool, presented: bool) -> VimPresentation {
+        if !vim_enabled {
+            return VimPresentation::default();
         }
-        let shape = match self.state.mode() {
-            Mode::Insert => return None,
-            Mode::Replace => VimCursorShape::Underline,
-            Mode::Normal
-            | Mode::Visual
-            | Mode::VisualLine
-            | Mode::VisualBlock
-            | Mode::CommandLine => VimCursorShape::Block,
+        let mode = self.state.mode();
+        let (shape, suppress_selection) = match mode {
+            Mode::Insert => return VimPresentation::default(),
+            Mode::Replace => (VimCursorShape::Underline, false),
+            Mode::VisualBlock => (VimCursorShape::Block, true),
+            Mode::Normal | Mode::Visual | Mode::VisualLine | Mode::CommandLine => {
+                (VimCursorShape::Block, false)
+            }
         };
-        Some(VimCursorSpec {
-            shape,
-            visual_head_lf: self.state.visual_head(),
-        })
+        VimPresentation {
+            style_overrides: EditorStyleOverrides {
+                suppress_caret: true,
+                suppress_selection,
+            },
+            cursor: presented.then_some(VimCursorSpec {
+                shape,
+                visual_head_lf: self.state.visual_head(),
+            }),
+        }
     }
 
     /// Formats the active `:` / `/` / `?` command line for display (e.g. `":w"`, `"/foo"`).
@@ -1093,18 +1096,18 @@ impl Element for VimBlockCursor {
             return None;
         }
 
-        let raw_text = state.value();
-        let raw = raw_text.as_ref();
+        let rope = state.text();
         let raw_offset = match self.spec.visual_head_lf {
-            Some(lf_head) => lf_offset_to_raw(raw, lf_head),
+            Some(lf_head) => rope_lf_offset_to_raw(rope, lf_head),
             None => state.cursor(),
         };
-        let offset = clamp_char_boundary(raw, raw_offset);
+        let offset = rope.floor_char_boundary(raw_offset.min(rope.len()));
         let start_bounds = state.range_to_bounds(&(offset..offset))?;
 
         // Exclude the line-number gutter from the cursor clip mask so horizontal
         // scrolling never lets the block cursor paint over line numbers.
-        let line_start = raw_line_start(raw, offset);
+        let line_row = rope.offset_to_point(offset).row;
+        let line_start = rope.line_start_offset(line_row);
         let line_number_width = state
             .range_to_bounds(&(line_start..line_start))
             .map(|b| (b.origin.x - last_bounds.origin.x).max(px(0.0)))
@@ -1133,16 +1136,17 @@ impl Element for VimBlockCursor {
             .layout_width(font_id, font_size, ' ')
             .max(px(1.0));
 
-        let ch = raw.get(offset..).and_then(|rest| rest.chars().next());
+        let ch = rope.char_at(offset);
         let (cell_w, shaped_glyph) = match ch {
             None | Some('\n') | Some('\r') | Some('\t') => (cell_width, None),
             Some(c) => {
                 let char_end = offset + c.len_utf8();
-                let char_str: SharedString = raw[offset..char_end].to_owned().into();
                 let shaped = if self.spec.shape == VimCursorShape::Block
                     && self.cursor_color.a >= 0.85
                     && c != ' '
                 {
+                    let mut utf8 = [0u8; 4];
+                    let char_str: SharedString = c.encode_utf8(&mut utf8).to_owned().into();
                     let run = TextRun {
                         len: char_str.len(),
                         font: font.clone(),
@@ -1236,25 +1240,52 @@ impl Element for VimBlockCursor {
     }
 }
 
-fn clamp_char_boundary(raw: &str, offset: usize) -> usize {
-    let mut clamped = offset.min(raw.len());
-    while clamped > 0 && !raw.is_char_boundary(clamped) {
-        clamped -= 1;
-    }
-    clamped
-}
-
-fn raw_line_start(raw: &str, offset: usize) -> usize {
-    let bytes = raw.as_bytes();
-    let mut i = offset.min(bytes.len());
-    while i > 0 {
-        let b = bytes[i - 1];
-        if b == b'\n' || b == b'\r' {
-            break;
+/// Maps an LF-normalized byte offset to a raw byte offset directly over a
+/// borrowed `Rope` without allocating a full-document `String`.
+fn rope_lf_offset_to_raw(rope: &gpui_base::input::Rope, lf_offset: usize) -> usize {
+    let mut raw_idx = 0usize;
+    let mut lf_idx = 0usize;
+    let mut prev_was_cr = false;
+    for chunk in rope.chunks() {
+        let bytes = chunk.as_bytes();
+        let mut i = 0;
+        if prev_was_cr {
+            prev_was_cr = false;
+            if bytes.first() == Some(&b'\n') {
+                raw_idx += 1;
+                i = 1;
+                if lf_idx >= lf_offset {
+                    return raw_idx;
+                }
+            }
         }
-        i -= 1;
+        while i < bytes.len() && lf_idx < lf_offset {
+            if bytes[i] == b'\r' {
+                lf_idx += 1;
+                if i + 1 < bytes.len() {
+                    if bytes[i + 1] == b'\n' {
+                        raw_idx += 2;
+                        i += 2;
+                    } else {
+                        raw_idx += 1;
+                        i += 1;
+                    }
+                } else {
+                    raw_idx += 1;
+                    i += 1;
+                    prev_was_cr = true;
+                }
+            } else {
+                raw_idx += 1;
+                lf_idx += 1;
+                i += 1;
+            }
+        }
+        if lf_idx >= lf_offset && !prev_was_cr {
+            return raw_idx;
+        }
     }
-    i
+    raw_idx
 }
 
 #[cfg(test)]
@@ -1273,6 +1304,14 @@ mod unit_tests {
         assert_eq!(lf_offset_to_raw(raw, 5), 5);
         assert_eq!(lf_offset_to_raw(raw, 6), 7);
         assert_eq!(lf_offset_to_raw(raw, 13), 15);
+        let rope = gpui_base::input::Rope::from(raw);
+        for lf_off in 0..=lf.len() {
+            assert_eq!(
+                rope_lf_offset_to_raw(&rope, lf_off),
+                lf_offset_to_raw(raw, lf_off),
+                "rope_lf_offset_to_raw mismatch at lf_off={lf_off}"
+            );
+        }
     }
 
     #[test]

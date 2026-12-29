@@ -442,19 +442,25 @@ pub(crate) const SUPPRESSED_EDITOR_COLOR: Hsla = Hsla {
     a: f32::MIN_POSITIVE,
 };
 
+/// Modal presentation overrides projected onto `InputEditorStyle`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EditorStyleOverrides {
+    pub suppress_caret: bool,
+    pub suppress_selection: bool,
+}
+
 impl ResolvedTheme {
     pub fn from_json(raw: &str) -> Self {
         EditorAppearance::from_json(raw).resolve()
     }
 
     pub fn editor_style(&self) -> InputEditorStyle {
-        self.editor_style_with_overrides(false, false)
+        self.editor_style_with_overrides(EditorStyleOverrides::default())
     }
 
     pub fn editor_style_with_overrides(
         &self,
-        suppress_caret: bool,
-        suppress_selection: bool,
+        overrides: EditorStyleOverrides,
     ) -> InputEditorStyle {
         let mut active_line = self.foreground;
         active_line.a = if self.is_dark { 0.04 } else { 0.03 };
@@ -466,12 +472,12 @@ impl ResolvedTheme {
             muted_foreground: self.foreground_muted,
             background: self.background,
             border: self.border,
-            selection: if suppress_selection {
+            selection: if overrides.suppress_selection {
                 SUPPRESSED_EDITOR_COLOR
             } else {
                 self.selection
             },
-            caret: if suppress_caret {
+            caret: if overrides.suppress_caret {
                 SUPPRESSED_EDITOR_COLOR
             } else {
                 self.cursor

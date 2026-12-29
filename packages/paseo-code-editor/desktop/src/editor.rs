@@ -22,7 +22,7 @@ use crate::highlight::{canonical_language_name, highlighter_factory};
 use crate::init::ensure_initialized;
 use crate::line_ending::LineSeparator;
 use crate::shortcuts::{AppShortcut, is_app_shortcut};
-use crate::theme::ResolvedTheme;
+use crate::theme::{EditorStyleOverrides, ResolvedTheme};
 use crate::vim::{VimBlockCursor, VimBridge};
 
 const EDITOR_LINE_HEIGHT: f32 = 1.5;
@@ -122,7 +122,7 @@ pub struct CodeEditorSurface {
     soft_wrap: bool,
     appearance_json: String,
     theme: ResolvedTheme,
-    editor_style_overrides: (bool, bool),
+    editor_style_overrides: EditorStyleOverrides,
     last_cursor: Option<(i32, i32)>,
     last_focused: bool,
     suppressing_change: bool,
@@ -164,16 +164,13 @@ impl CodeEditorSurface {
 
         let app_shortcuts = Rc::new(RefCell::new(props.app_shortcuts));
         let mut vim = VimBridge::new(&editor, cx);
-        let mut editor_style_overrides = (false, false);
+        let mut editor_style_overrides = EditorStyleOverrides::default();
         let initial_vim_mode = if props.vim_enabled {
             let label = vim.activate(&editor, cx);
             let readonly = vim.is_readonly(true, props.presented);
-            let overrides = (
-                vim.suppresses_native_caret(true),
-                vim.suppresses_native_selection(true),
-            );
+            let overrides = vim.presentation(true, props.presented).style_overrides;
             editor_style_overrides = overrides;
-            let vim_style = theme.editor_style_with_overrides(overrides.0, overrides.1);
+            let vim_style = theme.editor_style_with_overrides(overrides);
             editor.update(cx, |state, cx| {
                 state.set_readonly(readonly, cx);
                 state.set_editor_style(vim_style);
@@ -357,6 +354,12 @@ impl CodeEditorSurface {
         self.vim.command_line_display(self.vim_enabled)
     }
 
+    #[cfg(test)]
+    pub fn active_editor_style(&self) -> gpui_base::input::InputEditorStyle {
+        self.theme
+            .editor_style_with_overrides(self.editor_style_overrides)
+    }
+
     pub fn update_props(&mut self, props: InitialProps, window: &mut Window, cx: &mut Context<Self>) {
         self.line_separator = LineSeparator::parse(&props.line_separator);
         let prev_vim = self.vim_enabled;
@@ -481,17 +484,15 @@ impl CodeEditorSurface {
     }
 
     fn apply_editor_style(&mut self, force: bool, cx: &mut Context<Self>) {
-        let overrides = (
-            self.vim.suppresses_native_caret(self.vim_enabled),
-            self.vim.suppresses_native_selection(self.vim_enabled),
-        );
+        let overrides = self
+            .vim
+            .presentation(self.vim_enabled, self.presented)
+            .style_overrides;
         if !force && overrides == self.editor_style_overrides {
             return;
         }
         self.editor_style_overrides = overrides;
-        let style = self
-            .theme
-            .editor_style_with_overrides(overrides.0, overrides.1);
+        let style = self.theme.editor_style_with_overrides(overrides);
         self.editor.update(cx, |state, cx| {
             state.set_editor_style(style);
             cx.notify();
@@ -967,7 +968,7 @@ impl Render for CodeEditorSurface {
             .size_full()
             .child(Editor::new(&self.editor))
             .when_some(
-                self.vim.block_cursor_spec(self.vim_enabled, self.presented),
+                self.vim.presentation(self.vim_enabled, self.presented).cursor,
                 |this, spec| {
                     this.child(VimBlockCursor::new(
                         self.editor.clone(),
