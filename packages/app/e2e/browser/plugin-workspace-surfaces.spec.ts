@@ -904,6 +904,34 @@ function botRow(page: Page, rowId: string): Locator {
   return headerRow(page, BOTS_PLUGIN_ID, `bots-${rowId}`);
 }
 
+async function boxOf(locator: Locator) {
+  const result = await locator.boundingBox();
+  expect(result).not.toBeNull();
+  return result!;
+}
+
+/** On the title's row, after the title, above the screen body. */
+async function expectInHeader(page: Page, button: Locator) {
+  await expect(button).toBeVisible();
+  const title = await boxOf(screenTitle(page));
+  const box = await boxOf(button);
+  const body = await boxOf(page.getByText("Deploys screen body", { exact: true }));
+  expect(Math.abs(box.y + box.height / 2 - (title.y + title.height / 2))).toBeLessThan(6);
+  expect(box.x).toBeGreaterThan(title.x + title.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(body.y);
+}
+
+/** The header's button sets the screen's state, and redraws with it. */
+async function expectHeaderActionDrivesScreen(page: Page, button: Locator) {
+  await expect(page.getByText("All deploys", { exact: true })).toBeVisible();
+  await button.click();
+  await expect(page.getByText("Deploys filtered", { exact: true })).toBeVisible();
+  await button.click();
+  await expect(page.getByText("All deploys", { exact: true })).toBeVisible();
+  await button.click();
+  await expect(page.getByText("Deploys filtered", { exact: true })).toBeVisible();
+}
+
 function screenTitle(page: Page): Locator {
   return page.locator('[data-testid="plugin-surface-title"]:visible').last();
 }
@@ -1721,6 +1749,16 @@ test("sidebar showcase, grouped bot rows, dynamic observations, and phone layout
       await expect(page.getByText("Deploys screen body", { exact: true })).toBeVisible();
       await expect(screenTitle(page)).toHaveText("Deploys");
       await expectRowActive(deploysRow, true);
+      const filter = page.getByRole("button", { name: "Filter deploys", exact: true });
+      await expectInHeader(page, filter);
+      const close = await boxOf(visibleTestId(page, "plugin-surface-close"));
+      expect((await boxOf(filter)).x).toBeLessThan(close.x);
+      await expectHeaderActionDrivesScreen(page, filter);
+      await page.setViewportSize(COMPACT);
+      await expectInHeader(page, filter);
+      await filter.click();
+      await expect(page.getByText("All deploys", { exact: true })).toBeVisible();
+      await page.setViewportSize(WIDE);
       await closeScreen(page);
       await expectRowActive(deploysRow, false);
 
