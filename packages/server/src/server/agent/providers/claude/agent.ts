@@ -105,7 +105,11 @@ import {
   type ClaudeProviderOptions,
 } from "./options.js";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
-import { ClaudeModelAccess, withoutRefusedModels } from "./model-access.js";
+import {
+  CHECK_VERTEX_MODELS_ENV,
+  ClaudeModelAccess,
+  withoutRefusedModels,
+} from "./model-access.js";
 import {
   type ClaudeDiscoveryResult,
   discoverClaudeModels,
@@ -2110,7 +2114,7 @@ export class ClaudeAgentClient implements AgentClient {
       );
     }
 
-    if (discovery?.apiProvider === "vertex") {
+    if (discovery?.apiProvider === "vertex" && env[CHECK_VERTEX_MODELS_ENV] !== "0") {
       discovery = await this.dropRefusedModels(discovery, env, options.force === true, context);
     }
 

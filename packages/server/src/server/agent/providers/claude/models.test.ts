@@ -459,6 +459,43 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     expect(forced).toHaveLength(3);
   });
 
+  it("asks Vertex AI nothing once the check is turned off", async () => {
+    const configDir = await createClaudeConfigDir({});
+    const listed = async (env: Record<string, string>) => {
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        resolveVersion: async () => "2.1.358",
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir, ...env } },
+        discoverModels: async () => ({
+          claudeCodeVersion: "2.1.358",
+          apiProvider: "vertex",
+          models: [
+            discoveredRow("claude-opus-5-6", "claude-opus-5-6", "Opus", FULL_EFFORT),
+            discoveredRow("claude-opus-5-5", "claude-opus-5-5", "Opus 5.5", FULL_EFFORT),
+          ],
+        }),
+        modelAccess: {
+          refusedModels: async () => {
+            asked += 1;
+            return { refused: new Set(["claude-opus-5-6"]), stepIns: new Map() };
+          },
+        },
+      });
+      const { models } = await client.fetchCatalog({ scope: "global", force: true });
+      return models.map((model) => model.id);
+    };
+    let asked = 0;
+
+    expect(await listed({ PASEO_CLAUDE_CHECK_VERTEX_MODELS: "0" })).toEqual([
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+    ]);
+    expect(asked).toBe(0);
+
+    expect(await listed({ PASEO_CLAUDE_CHECK_VERTEX_MODELS: "1" })).toEqual(["claude-opus-5-5"]);
+    expect(asked).toBe(1);
+  });
+
   it("falls back to version-filtered manifest + settings on discovery failure and keeps ready catalog and version on incomplete background refresh", async () => {
     const configDir = await createClaudeConfigDir({ model: "claude-opus-6-0" });
     let fail = false;

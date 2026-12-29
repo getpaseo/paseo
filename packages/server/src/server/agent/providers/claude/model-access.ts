@@ -19,6 +19,8 @@ const MODELS_PER_PROCESS = 6;
 const ANSWERS_TTL_MS = 6 * 60 * 60_000;
 const ONE_MILLION_SUFFIX = "[1m]";
 const UNLISTED_DEFAULT = "paseo-model-check";
+/** `0` turns the check off. */
+export const CHECK_VERTEX_MODELS_ENV = "PASEO_CLAUDE_CHECK_VERTEX_MODELS";
 
 /** Where the default goes when its own family has no model left. */
 const DEFAULT_FAMILY_ORDER: readonly ClaudeModelFamily[] = ["opus", "sonnet", "haiku", "fable"];

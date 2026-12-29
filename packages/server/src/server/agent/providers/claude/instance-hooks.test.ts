@@ -33,6 +33,14 @@ describe("Claude instance hooks", () => {
     );
   }
 
+  test("the check of Vertex AI models is on until the setting turns it off", async () => {
+    const unset = await launch(instance());
+    const off = await launch(instance({ instanceSettings: { checkVertexModels: false } }));
+
+    expect(unset.env).not.toHaveProperty("PASEO_CLAUDE_CHECK_VERTEX_MODELS");
+    expect(off.env.PASEO_CLAUDE_CHECK_VERTEX_MODELS).toBe("0");
+  });
+
   test("the sign-in command chooses where the login is stored, whatever the terminal exports", async () => {
     const line = await instance({
       instanceSettings: { configDir: { mode: "managed" } },
