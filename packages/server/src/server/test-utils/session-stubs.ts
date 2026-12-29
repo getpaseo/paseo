@@ -33,6 +33,15 @@ import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
   ProviderSnapshotManager,
 } from "../agent/provider-snapshot-manager.js";
+import {
+  agentStorageSchema,
+  parseStoredAgentRecord,
+  type AgentQueryFilter,
+  type AgentRowQuery,
+  type StoredAgentRecord,
+} from "../agent/agent-storage.js";
+import { AgentStorageTable } from "../agent/agent-storage-table.js";
+import { openDaemonDatabase } from "../database/index.js";
 import type { SessionOptions } from "../session.js";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { asInternals, createStub } from "./class-mocks.js";
@@ -53,6 +62,7 @@ export function asAgentManager(stub: {
   [K in keyof SessionOptions["agentManager"]]?: unknown;
 }): SessionOptions["agentManager"] {
   return createStub<SessionOptions["agentManager"]>({
+    listBusyAgentIds: () => [],
     listProviderSubagentActivity: () => [],
     getRetiredInternalAgent: () => null,
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
@@ -70,6 +80,29 @@ export function asAgentManager(stub: {
   });
 }
 
+export async function queryStubAgents<T>(
+  listAll: () => Promise<StoredAgentRecord[]>,
+  run: (table: AgentStorageTable) => T,
+): Promise<T> {
+  const records = await listAll();
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [agentStorageSchema],
+    logger: pino({ level: "silent" }),
+  });
+  try {
+    const table = new AgentStorageTable(database, (json) =>
+      parseStoredAgentRecord(JSON.parse(json)),
+    );
+    for (const record of records) {
+      table.writeIfChanged(record);
+    }
+    return run(table);
+  } finally {
+    database.close();
+  }
+}
+
 export function asAgentStorage(stub: {
   [K in keyof SessionOptions["agentStorage"]]?: unknown;
 }): SessionOptions["agentStorage"] {
@@ -84,6 +117,24 @@ export function asAgentStorage(stub: {
       const selected = new Set(ids);
       return (await this.listActive(options)).filter((record) =>
         selected.has(record.workspaceId ?? ""),
+      );
+    },
+    queryRows: async function (query: AgentRowQuery) {
+      return queryStubAgents(
+        () => this.listAll(),
+        (table) => table.queryRows(query),
+      );
+    },
+    countByWorkspace: async function (filter: AgentQueryFilter) {
+      return queryStubAgents(
+        () => this.listAll(),
+        (table) => table.countByWorkspace(filter),
+      );
+    },
+    getMany: async function (agentIds: readonly string[]) {
+      return queryStubAgents(
+        () => this.listAll(),
+        (table) => table.getMany(agentIds),
       );
     },
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),

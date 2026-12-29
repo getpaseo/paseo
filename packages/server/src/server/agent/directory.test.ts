@@ -14,9 +14,13 @@ import {
   matchesAgentSnapshotFilters,
   type BackgroundVisibility,
   type FetchAgentsSortKey,
-  type ScanAgentsInput,
+  type QueryAgentHistoryInput,
 } from "./directory.js";
-import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+import type {
+  PersistedWorkspaceRecord,
+  WorkspaceIdFilter,
+  WorkspaceListMetadata,
+} from "../workspace-registry.js";
 import type { SortSpec } from "../pagination/sortable-pager.js";
 import { openDaemonDatabase } from "../database/index.js";
 import {
@@ -49,6 +53,38 @@ function workspace(workspaceId: string, background: boolean): PersistedWorkspace
   };
 }
 
+function workspacesStub(entries: readonly PersistedWorkspaceRecord[]) {
+  return {
+    get: async (id: string) => entries.find((entry) => entry.workspaceId === id) ?? null,
+    listMetadataByIds: async (ids: readonly string[]) => {
+      const out = new Map<string, WorkspaceListMetadata>();
+      for (const id of ids) {
+        const ws = entries.find((entry) => entry.workspaceId === id);
+        if (ws) {
+          out.set(id, {
+            workspaceId: ws.workspaceId,
+            projectId: ws.projectId,
+            background: ws.background,
+            archivedAt: ws.archivedAt,
+          });
+        }
+      }
+      return out;
+    },
+    listWorkspaceIdsByFilter: async (filter: WorkspaceIdFilter) =>
+      entries
+        .filter((ws) => {
+          if (filter.projectIds !== undefined) {
+            if (ws.projectId === null || !filter.projectIds.includes(ws.projectId)) return false;
+          }
+          if (filter.projectlessOnly && ws.projectId !== null) return false;
+          if (filter.backgroundOnly && !ws.background) return false;
+          return true;
+        })
+        .map((ws) => ws.workspaceId),
+  };
+}
+
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "agent-directory-"));
   storage = new AgentStorage(home, createTestLogger());
@@ -69,10 +105,8 @@ beforeEach(async () => {
   projected = [];
   directory = new AgentDirectory({
     storage,
-    manager: { listAgents: () => [] },
-    workspaces: {
-      get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
-    },
+    manager: { listAgents: () => [], listBusyAgentIds: () => [] },
+    workspaces: workspacesStub(workspaces),
     projectLive: () => {
       throw new Error("No live agents in this suite");
     },
@@ -310,10 +344,8 @@ async function withAgentQueryDirectory(run: (directory: AgentDirectory) => Promi
 
     const queryDir = new AgentDirectory({
       storage: queryStorage,
-      manager: { listAgents: () => [] },
-      workspaces: {
-        get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
-      },
+      manager: { listAgents: () => [], listBusyAgentIds: () => [] },
+      workspaces: workspacesStub(workspaces),
       resolveProjectPlacement: async (workspaceId) => {
         const ws = workspaces.find((entry) => entry.workspaceId === workspaceId);
         if (!ws) return null;
@@ -464,10 +496,8 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
     const resolvedPlacementIds: string[] = [];
     const queryDir = new AgentDirectory({
       storage: queryStorage,
-      manager: { listAgents: () => [] },
-      workspaces: {
-        get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
-      },
+      manager: { listAgents: () => [], listBusyAgentIds: () => [] },
+      workspaces: workspacesStub(workspaces),
       listWorkspaceProjectKeys: async (workspaceIds) =>
         new Map(
           workspaces
@@ -612,10 +642,9 @@ async function historyDirectory(input: {
             background: record.background,
           }),
         ),
+      listBusyAgentIds: () => [],
     },
-    workspaces: {
-      get: async (id) => workspaces.find((entry) => entry.workspaceId === id) ?? null,
-    },
+    workspaces: workspacesStub(workspaces),
     projectLive: async (agent) =>
       projectTestStoredAgent(byId.get(agent.id)!, { validProviders: registeredProviders }),
     projectStored: (record, providers) =>
@@ -625,11 +654,11 @@ async function historyDirectory(input: {
   });
 }
 
-test("a batched scan lists what sorting the whole directory lists, from any cursor", async () => {
+test("queryAgentHistory lists what sorting the whole directory lists, from any cursor", async () => {
   const { live } = await seedHistory();
   const history = await historyDirectory({ live });
   const pager = createFetchAgentsPager();
-  const filters: ScanAgentsInput["filter"][] = [
+  const filters: QueryAgentHistoryInput[] = [
     { includeArchived: true },
     { includeArchived: true, includeBackground: true },
     { includeArchived: true, includeBackground: "workspaces" },
@@ -653,6 +682,27 @@ test("a batched scan lists what sorting the whole directory lists, from any curs
     ],
   ];
 
+  async function collectAllHistoryIds(
+    filter: QueryAgentHistoryInput,
+    sort: SortSpec<FetchAgentsSortKey>[],
+    startCursor: string | undefined,
+  ): Promise<string[]> {
+    const collected: string[] = [];
+    let cursor = startCursor;
+    for (;;) {
+      const page = await history.queryAgentHistory({
+        ...filter,
+        includeUnavailablePersisted: true,
+        sort,
+        cursor,
+        limit: 120,
+      });
+      collected.push(...page.entries.map((entry) => entry.agent.id));
+      if (!page.hasMore) return collected;
+      cursor = page.nextCursor ?? undefined;
+    }
+  }
+
   for (const filter of filters) {
     const candidates = await history.listCandidates({
       ...filter,
@@ -661,7 +711,6 @@ test("a batched scan lists what sorting the whole directory lists, from any curs
       includeUnavailablePersisted: true,
     });
     const snapshots = new Map(candidates.map((row) => [row.id, row.snapshot()]));
-    // What the scan applies and `listCandidates` does not.
     const kept = (id: string) => {
       const agent = snapshots.get(id);
       return Boolean(agent?.workspaceId) && matchesAgentSnapshotFilters(agent!, filter);
@@ -674,16 +723,9 @@ test("a batched scan lists what sorting the whole directory lists, from any curs
       const positions = [-1, 0, 4, 5, 505, expected.length - 1];
       for (const position of positions.filter((index) => index < expected.length)) {
         const last = snapshots.get(expected[position] ?? "");
-        const cursor = last ? pager.decode(pager.encode(last, sort), sort) : null;
-        const scanned: string[] = [];
-        const scan = history.scan({
-          filter: { ...filter, includeUnavailablePersisted: true },
-          sort,
-          cursor,
-          firstBatchSize: 5,
-        });
-        for await (const batch of scan) scanned.push(...batch.map((agent) => agent.id));
-        expect(scanned, JSON.stringify({ filter, sort, position })).toEqual(
+        const startCursor = last ? pager.encode(last, sort) : undefined;
+        const collected = await collectAllHistoryIds(filter, sort, startCursor);
+        expect(collected, JSON.stringify({ filter, sort, position })).toEqual(
           expected.slice(position + 1),
         );
       }
@@ -691,7 +733,7 @@ test("a batched scan lists what sorting the whole directory lists, from any curs
   }
 }, 60_000);
 
-test("a scan places a live agent by its live timestamp, once, on its side of the cursor", async () => {
+test("queryAgentHistory places a live agent by its live timestamp, once, on its side of the cursor", async () => {
   const at = (seconds: number) => new Date(Date.parse(NOW) + seconds * 1000).toISOString();
   const record = (id: string, seconds: number): StoredAgentRecord => ({
     id,
@@ -711,28 +753,31 @@ test("a scan places a live agent by its live timestamp, once, on its side of the
   const history = await historyDirectory({ live: [{ ...resumed, updatedAt: at(40) }] });
   const sort: SortSpec<FetchAgentsSortKey>[] = [{ key: "updated_at", direction: "desc" }];
   const pager = createFetchAgentsPager();
-  const scanAfter = async (cursor: ScanAgentsInput["cursor"]) => {
-    const scan = history.scan({
-      filter: { includeArchived: true },
-      sort,
-      cursor,
-      firstBatchSize: 1,
-    });
-    const listed = [];
-    for await (const batch of scan) listed.push(...batch);
-    return listed;
-  };
 
   // `visible` is the suite's seeded agent, older than these three.
-  const all = await scanAfter(null);
-  expect(all.map((agent) => agent.id)).toEqual(["resumed", "newest", "middle", "visible"]);
+  const all = await history.queryAgentHistory({
+    includeArchived: true,
+    sort,
+    limit: 10,
+  });
+  expect(all.entries.map((entry) => entry.agent.id)).toEqual([
+    "resumed",
+    "newest",
+    "middle",
+    "visible",
+  ]);
 
-  const newest = (await all[1]!.load())!;
-  const older = await scanAfter(pager.decode(pager.encode(newest, sort), sort));
-  expect(older.map((agent) => agent.id)).toEqual(["middle", "visible"]);
+  const newest = all.entries[1]!.agent;
+  const older = await history.queryAgentHistory({
+    includeArchived: true,
+    sort,
+    cursor: pager.encode(newest, sort),
+    limit: 10,
+  });
+  expect(older.entries.map((entry) => entry.agent.id)).toEqual(["middle", "visible"]);
 });
 
-test("a scan decodes a record only when it is loaded, and never a subagent it leaves out", async () => {
+test("queryAgentHistory decodes only page winners, and never a subagent or lookahead row", async () => {
   const database = openDaemonDatabase({
     path: ":memory:",
     modules: [agentStorageSchema],
@@ -762,27 +807,34 @@ test("a scan decodes a record only when it is loaded, and never a subagent it le
     live: [],
     storage: {
       get: async (id) => table.get(id),
-      listOrdered: async (query) => table.readOrdered(query),
+      getMany: async (ids) => table.getMany(ids),
+      queryRows: async (query) => table.queryRows(query),
+      countByWorkspace: async (filter) => table.countByWorkspace(filter),
       listActive: () => storage.listActive(),
       listByWorkspaces: (ids) => storage.listByWorkspaces(ids),
       lastUserMessageAtByWorkspace: (ids) => storage.lastUserMessageAtByWorkspace(ids),
     },
   });
 
-  const listed = [];
-  const scan = history.scan({
-    filter: { archivedOnly: true, excludeSubagents: true },
+  const page1 = await history.queryAgentHistory({
+    archivedOnly: true,
+    excludeSubagents: true,
     sort: [{ key: "updated_at", direction: "desc" }],
-    cursor: null,
-    firstBatchSize: 10,
+    limit: 1,
   });
-  for await (const batch of scan) listed.push(...batch);
-  expect(listed.map((agent) => agent.id)).toEqual(["root-a", "root-b"]);
-  expect(decoded).toEqual([]);
-
-  await listed[0]!.load();
+  expect(page1.entries.map((entry) => entry.agent.id)).toEqual(["root-a"]);
+  expect(page1.hasMore).toBe(true);
   expect(decoded).toEqual(["root-a"]);
-  await listed[1]!.load();
+
+  const page2 = await history.queryAgentHistory({
+    archivedOnly: true,
+    excludeSubagents: true,
+    sort: [{ key: "updated_at", direction: "desc" }],
+    cursor: page1.nextCursor!,
+    limit: 1,
+  });
+  expect(page2.entries.map((entry) => entry.agent.id)).toEqual(["root-b"]);
+  expect(page2.hasMore).toBe(false);
   expect(decoded).toEqual(["root-a", "root-b"]);
   database.close();
 });
