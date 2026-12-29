@@ -11,6 +11,7 @@ export type HostResolver = (host: string) => Promise<ResolvedAddress[]>;
 export type TunnelDestinationResolution =
   | {
       ok: true;
+      host: string;
       addresses: ResolvedAddress[];
       port: number;
     }
@@ -211,7 +212,12 @@ export async function resolveAndValidateTunnelDestination(
         message: `Destination address is blocked by daemon tunnel policy: ${unbracketed}`,
       };
     }
-    return { ok: true, addresses: [{ address: unbracketed, family: ipVersion }], port };
+    return {
+      ok: true,
+      host: unbracketed.toLowerCase(),
+      addresses: [{ address: unbracketed, family: ipVersion }],
+      port,
+    };
   }
 
   const normalized = normalizeHostname(unbracketed);
@@ -239,5 +245,5 @@ export async function resolveAndValidateTunnelDestination(
     }
   }
 
-  return { ok: true, addresses: resolved.addresses, port };
+  return { ok: true, host: normalized, addresses: resolved.addresses, port };
 }

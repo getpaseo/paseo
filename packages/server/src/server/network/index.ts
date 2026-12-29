@@ -1,6 +1,6 @@
 import { request as httpRequest, type Agent, type ClientRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { BlockList, isIP, isIPv6 } from "node:net";
+import { Socket, BlockList, isIP, isIPv6 } from "node:net";
 import { EnvHttpProxyAgent, Pool, setGlobalDispatcher } from "undici";
 import { HttpsProxyAgent } from "https-proxy-agent";
 
@@ -139,28 +139,167 @@ directAddresses.addAddress("::1", "ipv6");
 directAddresses.addSubnet("fc00::", 7, "ipv6");
 directAddresses.addSubnet("ff00::", 8, "ipv6");
 
-export function createTunnelProxyRequest(
-  host: string,
-  address: string,
-  port: number,
-): ClientRequest | undefined {
+/** @package */
+export function tunnelProxy(host: string, address: string, port: number): URL | undefined {
   // Tunnel opens carry no URL scheme. Limit HTTPS proxying to its standard port.
   if (port !== 443 || !environment.httpsProxy || address.includes("%")) return undefined;
   const ipv6 = isIPv6(address);
   if (directAddresses.check(address, ipv6 ? "ipv6" : "ipv4")) return undefined;
-  if (bypassProxy(host.trim().toLowerCase().replace(/\.+$/, ""), port)) return undefined;
+  if (bypassProxy(host, port)) return undefined;
 
+  return new URL(environment.httpsProxy);
+}
+
+function createTunnelProxyRequest(
+  proxy: URL,
+  address: string,
+  port: number,
+  signal: AbortSignal,
+): ClientRequest {
+  const ipv6 = isIPv6(address);
   // Match NO_PROXY on the requested host, but never let a proxy re-resolve it.
   const target = `${ipv6 ? `[${address}]` : address}:${port}`;
-  const proxy = new URL(environment.httpsProxy);
+
   const authorization = proxyAuthorization(proxy);
   const request = proxy.protocol === "https:" ? httpsRequest : httpRequest;
   return request(proxy.origin, {
+    signal,
     agent: false,
     method: "CONNECT",
     path: target,
     // Host describes the tunnel destination. The outer TLS handshake is with the proxy.
     servername: isIP(proxy.hostname) || proxy.hostname.startsWith("[") ? "" : proxy.hostname,
-    headers: { host: target, ...(authorization && { "proxy-authorization": authorization }) },
+    headers: {
+      host: target,
+      ...(authorization && { "proxy-authorization": authorization }),
+    },
+  });
+}
+
+interface ResolvedAddress {
+  address: string;
+  family: 4 | 6;
+}
+
+export async function dialTunnel(
+  { host, addresses, port }: { host: string; addresses: ResolvedAddress[]; port: number },
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<Socket> {
+  let lastError: unknown = new Error("No addresses to dial");
+  const deadlineMs = Date.now() + timeoutMs;
+  let attemptedProxy = false;
+
+  for (const entry of addresses) {
+    signal.throwIfAborted();
+    const remainingMs = deadlineMs - Date.now();
+    if (attemptedProxy && remainingMs <= 0) break;
+    try {
+      const proxy = tunnelProxy(host, entry.address, port);
+      if (proxy) {
+        attemptedProxy = true;
+        return await dialProxy(
+          createTunnelProxyRequest(proxy, entry.address, port, signal),
+          remainingMs,
+        );
+      }
+      // A mixed DNS answer must not turn proxy failure into a direct retry.
+      if (attemptedProxy) continue;
+      return await dialSingleAddress(signal, entry, port, Math.max(100, remainingMs));
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError;
+}
+
+async function dialProxy(request: ClientRequest, timeoutMs: number): Promise<Socket> {
+  const timer = setTimeout(() => {
+    request.destroy(Object.assign(new Error("Proxy CONNECT timed out"), { code: "ETIMEDOUT" }));
+  }, timeoutMs);
+  try {
+    return await new Promise<Socket>((resolve, reject) => {
+      request.once("error", (error: NodeJS.ErrnoException) => {
+        // The close frame goes to the client. Keep proxy details on the daemon.
+        reject(Object.assign(new Error("Proxy CONNECT failed"), { code: error.code }));
+      });
+      request.once("connect", (response, socket, head) => {
+        if (response.statusCode !== 200) {
+          socket.destroy();
+          reject(new Error(`Proxy CONNECT returned HTTP ${response.statusCode}`));
+          return;
+        }
+        // The browser owns TLS. Preserve any bytes read alongside the CONNECT response.
+        socket.allowHalfOpen = true;
+        if (head.length) socket.unshift(head);
+        resolve(socket);
+      });
+      request.end();
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function dialSingleAddress(
+  signal: AbortSignal,
+  address: ResolvedAddress,
+  port: number,
+  timeoutMs: number,
+): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = new Socket({ allowHalfOpen: true });
+    const cancel = () => {
+      socket.destroy();
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      signal.removeEventListener("abort", cancel);
+      settled = true;
+      socket.destroy();
+      const err = new Error(`TCP connect timed out after ${timeoutMs}ms`) as NodeJS.ErrnoException;
+      err.code = "ETIMEDOUT";
+      reject(err);
+    }, timeoutMs);
+
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      signal.removeEventListener("abort", cancel);
+      settled = true;
+      clearTimeout(timer);
+      socket.removeListener("connect", onConnect);
+      socket.removeListener("error", onError);
+      socket.removeListener("close", onClose);
+      cb();
+    };
+
+    const onConnect = () => finish(() => resolve(socket));
+    const onError = (err: Error) =>
+      finish(() => {
+        socket.destroy();
+        reject(err);
+      });
+    const onClose = () =>
+      finish(() => {
+        reject(new Error("TCP socket closed before connect completed"));
+      });
+
+    socket.once("connect", onConnect);
+    socket.once("error", onError);
+    socket.once("close", onClose);
+
+    // Pass the already-validated IP directly with a pinned lookup callback so Node never re-resolves DNS.
+    socket.connect({
+      host: address.address,
+      port,
+      family: address.family,
+      lookup: (_hostname, _options, callback) => {
+        callback(null, address.address, address.family);
+      },
+    });
   });
 }

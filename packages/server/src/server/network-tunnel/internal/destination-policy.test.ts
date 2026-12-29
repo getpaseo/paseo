@@ -77,10 +77,11 @@ describe("destination SSRF & DNS-rebinding policy", () => {
       return [{ address: "93.184.216.34", family: 4 }];
     };
 
-    const result = await resolveAndValidateTunnelDestination("example.test", 443, resolveHost);
+    const result = await resolveAndValidateTunnelDestination("[Example.Test.]", 443, resolveHost);
     expect(lookups).toBe(1);
     expect(result).toEqual({
       ok: true,
+      host: "example.test",
       addresses: [{ address: "93.184.216.34", family: 4 }],
       port: 443,
     });
@@ -110,6 +111,7 @@ describe("destination SSRF & DNS-rebinding policy", () => {
     });
     expect(ipv6).toEqual({
       ok: true,
+      host: "::1",
       addresses: [{ address: "::1", family: 6 }],
       port: 5173,
     });
@@ -125,6 +127,7 @@ describe("destination SSRF & DNS-rebinding policy", () => {
     );
     expect(serviceLocalhost).toEqual({
       ok: true,
+      host: "web.localhost",
       addresses: [{ address: "127.0.0.1", family: 4 }],
       port: 6768,
     });

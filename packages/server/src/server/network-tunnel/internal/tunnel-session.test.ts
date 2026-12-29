@@ -292,10 +292,19 @@ describe("TunnelSession binary TCP multiplexer", () => {
 
   it("applies the stream deadline while waiting for the CONNECT response", async () => {
     const { proxy, ws } = await startProxiedSession(150);
-    proxy.on("connect", (_, socket) => holdOpen(socket));
-    ws.receiveFrame({ type: "open", streamId: 1, host: "example.test", port: 443 });
+    const connecting = once(proxy, "connect");
+    ws.receiveFrame({
+      type: "open",
+      streamId: 1,
+      host: "example.test",
+      port: 443,
+    });
+    const [request, socket] = await connecting;
+    holdOpen(socket);
+    expect(request.url).toBe("192.0.2.10:443");
     const reply = await ws.waitForFrame((frame) => frame.type === "close");
     expect(reply).toMatchObject({ reason: NetworkTunnelCloseReason.Timeout });
+    await waitForSocketClose(socket);
   });
 
   it("sends tunnel_ready, relays bidirectional TCP data and half-close, and echoes pings", async () => {
