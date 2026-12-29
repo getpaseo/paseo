@@ -19,6 +19,7 @@ nav: 插件 API
 - 工作区标题栏中的[按钮](#header-buttons)，以及新建工作区界面上的[字段](#new-workspace-items)；
 - [设置界面](#settings-screens)，以及 **设置 → 外观** 中的浅色和深色主题；
 - 经过转换的、以及由 daemon 推送的 Agent 时间线行，以及随对话滚动的[聊天底部栏项](#chat-footer-items)；
+- [用户消息操作](#user-message-actions)，即用户所发消息下方的按钮；
 - 用于 Markdown 围栏代码块的[代码块渲染器](#code-block-renderers)；
 - 面向活跃客户端或移动推送的[通知](#notifications)以及自定义点击处理函数；
 - 在 daemon 旁运行、经过 schema 校验的 RPC 处理函数和事件流；
@@ -2762,6 +2763,55 @@ export default function contribute(client: PluginClientContext) {
   };
 }
 ```
+
+## 用户消息操作 {#user-message-actions}
+
+`client.addUserMessageAction(contribution)` 会在用户发送的每条消息下方的操作行中添加一个图标按钮，位于时间与 Paseo 自带按钮之间，并返回一个清理函数。适用于用户对自己的消息执行的操作：编辑、重新发送、加书签或复制到别处。
+
+```tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+
+export default function contribute(client: PluginClientContext) {
+  // Apps older than this API have no addUserMessageAction.
+  if (!client.addUserMessageAction) return () => {};
+  return client.addUserMessageAction({
+    id: "use-again",
+    title: "Use this text again",
+    icon: "CornerDownLeft",
+    isVisible: ({ message }) => message.text.trim() !== "",
+    async onPress({ agent, message, composers }) {
+      const composer = composers({ agentId: agent.id })[0];
+      if (!composer) throw new Error("This chat has no message box here.");
+      composer.insertText(message.text);
+      await composer.focus();
+    },
+  });
+}
+```
+
+| 字段        | 含义                                                                                                                          |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | 在此插件的消息操作中保持唯一。                                                                                                |
+| `title`     | 按钮的提示文字和无障碍名称。                                                                                                  |
+| `icon`      | Lucide 图标名称或内联 SVG。                                                                                                   |
+| `isVisible` | 可选。操作行显示时调用，接收 `{ agentId, message }`。返回 `false` 则不在该消息上显示按钮。请保持快速，且不要在其中使用 Hook。 |
+| `onPress`   | 接收 Agent 命令上下文和 `message`。操作行保持显示期间，返回的 Promise 完成之前按钮处于禁用状态。抛出的错误会以 toast 显示。   |
+
+`message` 是一个 `PluginUserMessage`：
+
+| 字段              | 含义                                                            |
+| ----------------- | --------------------------------------------------------------- |
+| `messageId`       | 该消息在 Agent 时间线中的 ID。                                  |
+| `clientMessageId` | 发送方赋予的 ID。导入的历史记录中没有。                         |
+| `text`、`sentAt`  | 该行显示的内容。                                                |
+| `fileNames`       | 随消息发送的图片和文件的名称。没有时为空数组。                  |
+| `author`          | 宿主记录的发送账户 `{ accountId, label }`。宿主没有记录时为空。 |
+
+这些按钮适用于所有提供商。在桌面端，指针悬停在消息上时按钮随操作行出现。在手机等触屏设备上操作行始终显示，按钮也始终显示。操作行隐藏的消息不会运行你的插件代码，因此很长的聊天也没有额外开销。
+
+在桌面端，指针离开消息后操作行会隐藏，再次悬停时按钮会重新创建。因此较慢的操作在第一次尚未完成时可能被再次点击。如果某个操作不能重复执行，请在插件中自行防护。
+
+来自其他 Agent 的消息、仍在发送的消息以及没有 ID 的消息不会显示按钮。按钮先按插件顺序、再按注册顺序排列。
 
 ## 时间线条目 {#timeline-items}
 

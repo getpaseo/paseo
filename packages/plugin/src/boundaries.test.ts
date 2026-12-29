@@ -1904,6 +1904,38 @@ describe("plugin chat footer item SDK boundary", () => {
   });
 });
 
+describe("plugin user message action SDK boundary", () => {
+  it("hands the message to isVisible and, with the agent context, to onPress", () => {
+    expect(
+      typeErrors(`
+      import type { PluginClientContext, PluginUserMessage } from "@getpaseo/plugin/client";
+
+      export default function contribute(client: PluginClientContext) {
+        const seen: PluginUserMessage[] = [];
+        const remove = client.addUserMessageAction({
+          id: "again",
+          title: "Use again",
+          icon: "RotateCw",
+          isVisible: ({ agentId, message }) => agentId !== "" && message.author !== undefined,
+          async onPress({ agent, message, composers }) {
+            seen.push(message);
+            const id: string = message.messageId;
+            const sentAt: Date = message.sentAt;
+            const clientId: string | undefined = message.clientMessageId;
+            void [id, sentAt, clientId, composers({ agentId: agent.id })];
+            // @ts-expect-error the message is read-only
+            message.text = "changed";
+          },
+        });
+        // @ts-expect-error onPress is required
+        client.addUserMessageAction({ id: "again", title: "Use again", icon: "RotateCw" });
+        return remove;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("plugin chat surface workspace SDK boundary", () => {
   it("gives chat footers and timeline renderers an optional workspaceId", () => {
     expect(

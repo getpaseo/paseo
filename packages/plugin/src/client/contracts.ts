@@ -399,6 +399,10 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;
   addChatFooterItem(contribution: PluginChatFooterItemContribution): PluginCleanup;
+  /** Adds a button to the row under each message a person sent, beside Paseo's own. */
+  addUserMessageAction(
+    contribution: PluginUserMessageActionContribution<PluginText>,
+  ): PluginCleanup;
   /** Draws fenced code blocks of the given languages in the Markdown of the plugin's host. */
   addCodeBlockRenderer(contribution: PluginCodeBlockRendererContribution): PluginCleanup;
   addTimelineTransformer<ItemType extends AgentTimelineItem["type"]>(
@@ -544,6 +548,37 @@ export interface PluginChatFooterItemProps extends PluginSurfaceProps {
 export interface PluginChatFooterItemContribution {
   id: string;
   Component: ComponentType<PluginChatFooterItemProps>;
+}
+
+/** One message a person sent to an agent, as its row shows it. */
+export interface PluginUserMessage {
+  /** The message's id in the agent's timeline. */
+  readonly messageId: string;
+  /** The id its sender gave it. Absent on imported history. */
+  readonly clientMessageId?: string;
+  readonly text: string;
+  /** Names of the pictures and files sent with it, in the order the row shows them. */
+  readonly fileNames: readonly string[];
+  readonly sentAt: Date;
+  /** The account that sent it, as the host stamped it. Absent when the host named none. */
+  readonly author?: { readonly accountId: string; readonly label: string };
+}
+
+export interface PluginUserMessageActionContribution<Text extends PluginText = string> {
+  id: string;
+  /** The button's tooltip and accessible name. */
+  title: Text;
+  icon: PluginIcon;
+  /** Called when a message's row shows. Return `false` to leave the button off that message. */
+  isVisible?(input: { agentId: string; message: PluginUserMessage }): boolean;
+  /**
+   * While the row stays in view, the button is disabled until a returned promise settles. The row
+   * hides when the pointer leaves the message and its button is new when it comes back, so guard an
+   * action that must not run twice. A thrown error shows as a toast.
+   */
+  onPress(
+    context: PluginAgentCommandContext & { message: PluginUserMessage },
+  ): void | Promise<void>;
 }
 
 /** Where the Markdown holding a code block is shown. */

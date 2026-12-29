@@ -12,6 +12,7 @@ import {
   isRewindableMessage,
   UserMessageRewindMenu,
 } from "@/components/rewind";
+import { PluginUserMessageActions, toPluginUserMessage } from "@/plugins/user-message-actions";
 import { TaskListRow } from "@/components/task-list-row";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -45,6 +46,7 @@ import { formatDuration, formatMessageTimestamp } from "@/utils/time";
 import { useToolCallExpanded } from "@/tool-calls/expansion-context";
 import { useToolCallPresentation } from "@/tool-calls/use-tool-call-presentation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { PluginUserMessage } from "@getpaseo/plugin/client";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type {
   AgentCapabilityFlags,
@@ -53,6 +55,7 @@ import type {
   ProviderSwitchContextSummary,
   ToolCallDetail,
   McpToolIdentity,
+  UserMessageAuthor,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
@@ -114,6 +117,9 @@ interface UserMessageProps {
   serverId?: string;
   agentId?: string;
   messageId?: string;
+  clientMessageId?: string;
+  /** The account the host stamped on the prompt, which plugins receive. Never drawn. */
+  stampedAuthor?: UserMessageAuthor;
   message: string;
   images?: UserMessageImageAttachment[];
   attachments?: AgentAttachment[];
@@ -451,6 +457,8 @@ function UserMessageBody({
   serverId,
   agentId,
   messageId,
+  clientMessageId,
+  stampedAuthor,
   message,
   images,
   attachments,
@@ -493,6 +501,31 @@ function UserMessageBody({
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
   const getMessageContent = useCallback(() => message, [message]);
+  const pluginMessage = useMemo<PluginUserMessage | null>(
+    () =>
+      showTrailingRow && messageId && !sender
+        ? toPluginUserMessage({
+            messageId,
+            clientMessageId,
+            text: message,
+            images,
+            attachments,
+            timestamp,
+            author: stampedAuthor,
+          })
+        : null,
+    [
+      attachments,
+      clientMessageId,
+      images,
+      message,
+      messageId,
+      sender,
+      showTrailingRow,
+      stampedAuthor,
+      timestamp,
+    ],
+  );
 
   const containerStyle = useMemo(
     () => getUserMessageContainerStyle(resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup),
@@ -540,6 +573,13 @@ function UserMessageBody({
           <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
             {formattedTimestamp}
           </Text>
+          {pluginMessage && serverId && agentId ? (
+            <PluginUserMessageActions
+              serverId={serverId}
+              agentId={agentId}
+              message={pluginMessage}
+            />
+          ) : null}
           {showRewind ? (
             <UserMessageRewindMenu
               serverId={serverId}

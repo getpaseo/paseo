@@ -43,6 +43,8 @@ export type {
   PluginSidebarContribution,
   PluginChatFooterItemProps,
   PluginChatFooterItemContribution,
+  PluginUserMessage,
+  PluginUserMessageActionContribution,
   PluginCodeBlockContext,
   PluginCodeBlockRenderInput,
   PluginCodeBlockRendererContribution,
