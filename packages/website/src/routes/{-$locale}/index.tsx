@@ -53,10 +53,13 @@ function BlogHeroEyebrow() {
   );
 }
 
+// BlogHeroEyebrow reads language and locale from context when it renders, so this element can be hoisted.
+const HERO_EYEBROW = <BlogHeroEyebrow />;
+
 function Home() {
   return (
     <LandingPage
-      heroEyebrow={<BlogHeroEyebrow />}
+      heroEyebrow={HERO_EYEBROW}
       title={TITLE}
       subtitle={SUBTITLE}
       data={Route.useLoaderData()}
