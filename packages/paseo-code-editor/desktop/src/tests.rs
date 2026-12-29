@@ -2542,3 +2542,135 @@ fn vim_commands_ending_in_u_record_undo_and_redo_history(cx: &mut TestAppContext
         );
     });
 }
+
+#[gpui::test]
+fn platform_key_down_plain_enter_and_basic_editing_keys_without_simulated_ime(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{KeyDownEvent, Modifiers, PlatformInput};
+
+    fn send_platform_key_down(
+        vcx: &mut VisualTestContext,
+        key: &str,
+        modifiers: Modifiers,
+        key_char: Option<&str>,
+    ) {
+        let keystroke = Keystroke {
+            modifiers,
+            key: key.to_string(),
+            key_char: key_char.map(str::to_string),
+        };
+        vcx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        vcx.run_until_parked();
+    }
+
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            presented: true,
+            initial_content: "{}".to_string(),
+            initial_content_revision: 1,
+            language: "typescript".to_string(),
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+        let editor = view.read(cx).editor_state().clone();
+        editor.update(cx, |state, cx| state.set_selected_range(1..1, cx));
+    });
+    draw(vcx);
+
+    // Real macOS `parse_keystroke` emits `key: "enter", key_char: Some("\n")` and
+    // relies on GPUI's `"Input"` `"enter"` binding (not a simulated-IME fallback,
+    // because AppKit maps Return to `doCommandBySelector:insertNewline:`).
+    send_platform_key_down(vcx, "enter", Modifiers::none(), Some("\n"));
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "{\n  \n}",
+            "plain Enter must dispatch EditorState::enter (bracket split + indent) via PlatformInput::KeyDown"
+        );
+    });
+
+    // Shift+Enter, Tab, Shift+Tab, Backspace, Delete, arrows, and Shift+Arrows
+    // also run through `"Input"` keybindings without simulated IME.
+    send_platform_key_down(
+        vcx,
+        "enter",
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        Some("\n"),
+    );
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "{\n  \n  \n}"
+        );
+    });
+
+    send_platform_key_down(vcx, "tab", Modifiers::none(), Some("\t"));
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "{\n  \n    \n}"
+        );
+    });
+
+    send_platform_key_down(
+        vcx,
+        "tab",
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        None,
+    );
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "{\n  \n  \n}"
+        );
+    });
+
+    send_platform_key_down(vcx, "backspace", Modifiers::none(), None);
+    send_platform_key_down(vcx, "backspace", Modifiers::none(), None);
+    send_platform_key_down(vcx, "delete", Modifiers::none(), None);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "{\n  \n}"
+        );
+    });
+
+    // Arrow + Shift+Arrow selection + Backspace.
+    send_platform_key_down(vcx, "left", Modifiers::none(), None);
+    send_platform_key_down(
+        vcx,
+        "left",
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        None,
+    );
+    send_platform_key_down(vcx, "backspace", Modifiers::none(), None);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "{\n \n}"
+        );
+    });
+}
