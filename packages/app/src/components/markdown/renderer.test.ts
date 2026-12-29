@@ -1443,11 +1443,37 @@ it.each([
   "123.ts",
   "FILE.TS",
   "https://example.com/path",
+  "file:///C:/other/location/report.md",
+  "file:///tmp/file.ts#L10-L20",
+  "file://localhost/C:/x.md",
 ])("recognizes complete paths and URLs in prose: %s", (token) => {
   const { linkRecognition } = prepareMarkdownSource(`Open ${token} then \`${token}\`.`, "/repo");
   expect(
     [...`Open ${token} then continue.`.matchAll(linkRecognition.text)].map(([text]) => text),
   ).toEqual([token]);
+});
+
+it("links a bare file URI in prose without taking the trailing period", async () => {
+  const url = "file:///C:/other/location/report.md";
+  const prepared = prepareMarkdownSource(`See ${url}.`, "/repo");
+  const tree = recognizeTextLinks(
+    await parseMarkdown(prepared.render(), { latexMath: false }),
+    prepared.linkRecognition.text,
+    prepared.linkRecognition.inlineCode,
+  );
+  expect(tree.children?.[0]?.children).toEqual([
+    { type: "Text", content: "See " },
+    {
+      type: "Link",
+      attributes: expect.objectContaining({ url }),
+      children: [{ type: "Text", content: url }],
+    },
+    { type: "Text", content: "." },
+  ]);
+  expect(classifyAssistantFileLink(url, { workspaceRoot: "/repo" })).toMatchObject({
+    kind: "directFile",
+    target: { path: "C:/other/location/report.md" },
+  });
 });
 
 it.each([
@@ -1693,6 +1719,11 @@ describe("https-only destinations Markdown", () => {
     expect("Docs at https://example.com/a.".match(linkRecognition.text)).toEqual([
       "https://example.com/a",
     ]);
+  });
+
+  it("leaves bare file URIs unlinked because they are not https destinations", () => {
+    const { linkRecognition } = httpsOnly("See file:///C:/other/location/report.md.");
+    expect("See file:///C:/other/location/report.md.".match(linkRecognition.text)).toBeNull();
   });
 
   it("keeps forge references alongside https URLs without recognizing local file paths", () => {
