@@ -635,6 +635,20 @@ describe("bare URL sentence punctuation", () => {
       "见https://zh.wikipedia.org/wiki/人工智能。",
       ["见", "https://zh.wikipedia.org/wiki/人工智能", "。"],
     ],
+    // After a space md4c autolinks the URL itself, so its own scan must stop at the same characters.
+    ["上线至 https://example.com/intake。", ["上线至 ", "https://example.com/intake", "。"]],
+    ["见 https://example.com/a/b，还有", ["见 ", "https://example.com/a/b", "，还有"]],
+    ["见 https://example.com/a（说明）以及", ["见 ", "https://example.com/a", "（说明）以及"]],
+    ["见 https://example.com/?q=1、下一个", ["见 ", "https://example.com/?q=1", "、下一个"]],
+    ["참고 https://example.com/a#b”까지", ["참고 ", "https://example.com/a#b", "”까지"]],
+    [
+      "见 https://example.com/a、https://example.com/b。",
+      ["见 ", "https://example.com/a", "、", "https://example.com/b", "。"],
+    ],
+    [
+      "见 https://zh.wikipedia.org/wiki/人工智能 ok",
+      ["见 ", "https://zh.wikipedia.org/wiki/人工智能", " ok"],
+    ],
   ])("ends a bare URL at CJK and typographic punctuation: %s", async (source, expected) => {
     const prepared = prepareMarkdownSource(source);
     const tree = recognizeTextLinks(
@@ -650,6 +664,17 @@ describe("bare URL sentence punctuation", () => {
       isDisabled: false,
       isDefault: false,
     });
+  });
+
+  it.each([
+    ["https://example.com/very/long/pa…", "https://example.com/very/long/path"],
+    ["见 https://example.com/a。", "https://example.com/a"],
+    ["see https://example.com/a for more", "https://example.com/b"],
+  ])("keeps a URL in link text as text: [%s](%s)", async (text, url) => {
+    const tree = await parseMarkdown(prepareMarkdownSource(`[${text}](${url})`).render());
+    expect(tree.children?.[0]?.children).toEqual([
+      { type: "Link", attributes: { url }, children: [{ type: "Text", content: text }] },
+    ]);
   });
 });
 
