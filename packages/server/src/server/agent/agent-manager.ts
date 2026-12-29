@@ -1717,6 +1717,8 @@ export class AgentManager {
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
   private acceptingAgentRegistrations = true;
+  /** Set for the rest of this process's life once shutdown starts closing agents. */
+  private shutdownDraining = false;
 
   constructor(options: AgentManagerOptions) {
     this.pluginLifecycle = options.pluginLifecycle;
@@ -1938,6 +1940,7 @@ export class AgentManager {
 
   prepareForShutdown(): void {
     this.acceptingAgentRegistrations = false;
+    this.shutdownDraining = true;
   }
 
   setPaseoToolsEnabled(enabled: boolean): void {
@@ -8668,7 +8671,12 @@ export class AgentManager {
     if (agent.internal) {
       return;
     }
-    await this.registry.applySnapshot(agent, options);
+    // Shutdown ends active turns only to tell clients they stopped; keep the resume captured
+    // for the next start instead of letting the running-to-idle snapshot clear it.
+    const snapshotOptions = this.shutdownDraining
+      ? { ...options, preserveResumeOnStartup: true }
+      : options;
+    await this.registry.applySnapshot(agent, snapshotOptions);
   }
 
   private requireRegistry(): AgentStorage {
