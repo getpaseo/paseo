@@ -446,9 +446,14 @@ export async function saveAppSettings(input: {
   updates: AppSettingsUpdate;
   deps: SettingsDeps;
 }): Promise<void> {
+  // An untouched startup seed (`dataUpdatedAt === 0`) may hold fallback defaults rather than the
+  // persisted settings (e.g. legacy `@paseo:settings` recovery or a failed sync read). Only merge
+  // synchronously against settled cache data; otherwise load from storage first.
+  const queryState = input.queryClient.getQueryState<AppSettings>(APP_SETTINGS_QUERY_KEY);
   const storedCurrent =
-    input.queryClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY) ??
-    (await loadAppSettingsFromStorage(input.deps));
+    queryState?.data !== undefined && queryState.dataUpdatedAt > 0
+      ? queryState.data
+      : await loadAppSettingsFromStorage(input.deps);
   const current = normalizeAppSettings(storedCurrent);
   const updates = typeof input.updates === "function" ? input.updates(current) : input.updates;
   const merged = { ...current, ...updates };

@@ -1,6 +1,6 @@
 import type { AppearanceInput } from "@/appearance/apply";
 import { resolveContentMaxWidth, type AppSettings } from "@/hooks/use-settings/storage";
-import { buildPluginTheme } from "@/plugins/themes/palette";
+import { buildPluginTheme, isStoredPluginThemeMatch } from "@/plugins/themes/palette";
 import {
   DEFAULT_THEME_PREFERENCE,
   isSystemThemePreference,
@@ -58,8 +58,7 @@ export function resolveStoredPluginTheme(
 ): Theme | null {
   if (
     settings.theme !== PLUGIN_THEME_PREFERENCE ||
-    settings.pluginThemeSnapshot === null ||
-    settings.pluginThemeSnapshot.id !== settings.pluginThemeId
+    !isStoredPluginThemeMatch(settings.pluginThemeSnapshot, settings.pluginThemeId)
   ) {
     return null;
   }

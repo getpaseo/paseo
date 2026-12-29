@@ -751,6 +751,64 @@ describe("saveAppSettings", () => {
       observer.destroy();
     }
   });
+
+  it("preserves legacy preferences when saving an edit before a delayed startup read finishes", async () => {
+    let releaseStartupRead: ((value: string | null) => void) | null = null;
+    let startupReadStarted = false;
+    let resolveStartupDone!: () => void;
+    const startupDone = new Promise<void>((resolve) => {
+      resolveStartupDone = resolve;
+    });
+    const baseStorage = createInMemoryKeyValueStorage({
+      [LEGACY_SETTINGS_KEY]: JSON.stringify({ theme: "claude", uiBaseFontSize: 17 }),
+    });
+    const delayedStorage: KeyValueStorage = {
+      getItem: (key) => {
+        if (key === APP_SETTINGS_KEY && !startupReadStarted) {
+          startupReadStarted = true;
+          return new Promise<string | null>((resolve) => {
+            releaseStartupRead = resolve;
+          });
+        }
+        return baseStorage.getItem(key);
+      },
+      setItem: (key, value) => baseStorage.setItem(key, value),
+      removeItem: (key) => baseStorage.removeItem(key),
+    };
+    const deps: SettingsDeps = {
+      storage: delayedStorage,
+      desktop: createFakeDesktopBridge(),
+    };
+    const queryClient = new QueryClient();
+    const options = withFreshness(
+      createAppSettingsQueryOptions({
+        initialSettings: DEFAULT_CLIENT_SETTINGS,
+        queryFn: ({ signal }) =>
+          loadAppSettingsFromStorage(deps, { signal }).finally(resolveStartupDone),
+      }),
+    );
+
+    const observer = new QueryObserver(queryClient, options);
+    const unsubscribe = observer.subscribe(() => {});
+    expect(releaseStartupRead).not.toBeNull();
+
+    await saveAppSettings({ queryClient, updates: { theme: "light" }, deps });
+    releaseStartupRead!(null);
+    await startupDone;
+
+    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({
+      theme: "light",
+      uiBaseFontSize: 17,
+      contentFontSize: 17,
+    });
+    expect(JSON.parse(baseStorage.entries.get(APP_SETTINGS_KEY) ?? "null")).toMatchObject({
+      theme: "light",
+      uiBaseFontSize: 17,
+      contentFontSize: 17,
+    });
+    unsubscribe();
+    observer.destroy();
+  });
 });
 
 describe("loadSettingsFromStorage", () => {
