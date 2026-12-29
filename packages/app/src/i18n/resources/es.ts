@@ -2029,7 +2029,6 @@ export const es: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "No se pudieron cargar las ramas. Vuelve a abrir el selector para reintentarlo.",
-    triggerTooltip: "Cambiar rama del espacio de trabajo",
     currentBranch: "Sucursal actual:{{branchName}}. Presione para cambiar de rama.",
     detachedHead: "HEAD desacoplado en {{commit}}. Pulsa para cambiar de rama.",
     unknown: "Rama desconocida",

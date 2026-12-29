@@ -9,12 +9,11 @@ import {
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { PaneFind, type PaneFindHandle } from "@/pane-find";
+import { PaneFind, usePaneFindShortcut, type PaneFindHandle } from "@/pane-find";
 import type {
   TerminalEmulatorHandle,
   TerminalFindResult,
 } from "@/components/terminal-emulator-contract";
-import { useTerminalFindShortcut } from "./terminal-find-shortcut";
 
 export interface TerminalPaneFindHandle {
   open(): void;
@@ -59,7 +58,7 @@ export const TerminalFind = forwardRef<
     }),
     [show],
   );
-  useTerminalFindShortcut({ active, onShortcut: show });
+  usePaneFindShortcut({ active, onShortcut: show });
   const search = useCallback(
     (text: string) => {
       setQuery(text);

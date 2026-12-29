@@ -2059,7 +2059,6 @@ export const ar: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "تعذّر تحميل الفروع. أعد فتح قائمة الفروع للمحاولة مرة أخرى.",
-    triggerTooltip: "تبديل فرع مساحة العمل",
     currentBranch: "الفرع الحالي:{{branchName}}. اضغط لتبديل الفرع.",
     detachedHead: "منفصل عند {{commit}}. اضغط لتبديل الفرع.",
     unknown: "فرع غير معروف",

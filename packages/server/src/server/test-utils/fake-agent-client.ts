@@ -145,6 +145,7 @@ export interface TestAgentClientOptions {
   onSession?: (session: { id: string; emit: (event: AgentStreamEvent) => void }) => void;
   beforeCreateSession?: (config: AgentSessionConfig) => Promise<void>;
   beforeResumeSession?: (handle: AgentPersistenceHandle) => Promise<void>;
+  archiveNativeSession?: (handle: AgentPersistenceHandle) => Promise<void>;
   closeSession?: () => Promise<void>;
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
@@ -1398,6 +1399,9 @@ class FakeAgentSession implements AgentSession {
 }
 
 class FakeAgentClient implements AgentClient {
+  get archiveNativeSession() {
+    return this.options.archiveNativeSession;
+  }
   readonly capabilities: AgentCapabilityFlags;
   readonly supportsLaunchWrap?: boolean;
 

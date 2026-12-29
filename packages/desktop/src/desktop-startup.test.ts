@@ -8,7 +8,7 @@ import { runDesktopStartup } from "./desktop-startup";
 const desktopSrcDir = path.dirname(fileURLToPath(import.meta.url));
 
 describe("desktop startup", () => {
-  it("runs CLI passthrough before GUI login-shell env inheritance", async () => {
+  it("reads no login shell env for CLI passthrough", async () => {
     const calls: string[] = [];
     await runDesktopStartup({
       hasPendingGuiLaunchRequest: false,
@@ -16,7 +16,7 @@ describe("desktop startup", () => {
         calls.push("cli");
         return true;
       }),
-      inheritLoginShellEnv: vi.fn(() => calls.push("env")),
+      startLoginShellEnv: vi.fn(() => calls.push("env")),
       acquireSingleInstance: () => {
         calls.push("lock");
         return true;
@@ -32,7 +32,7 @@ describe("desktop startup", () => {
     expect(calls).toEqual(["cli"]);
   });
 
-  it("keeps login-shell env inheritance on normal GUI startup", async () => {
+  it("starts reading the login shell env before the daemon and window on normal GUI startup", async () => {
     const calls: string[] = [];
     await runDesktopStartup({
       hasPendingGuiLaunchRequest: false,
@@ -40,7 +40,7 @@ describe("desktop startup", () => {
         calls.push("cli");
         return false;
       }),
-      inheritLoginShellEnv: vi.fn(() => calls.push("env")),
+      startLoginShellEnv: vi.fn(() => calls.push("env")),
       acquireSingleInstance: () => {
         calls.push("lock");
         return true;
@@ -53,7 +53,7 @@ describe("desktop startup", () => {
       }),
     });
 
-    expect(calls).toEqual(["cli", "env", "lock", "daemon", "gui"]);
+    expect(calls).toEqual(["cli", "lock", "env", "daemon", "gui"]);
   });
 
   it("does not route open-project launches through CLI passthrough", async () => {
@@ -63,7 +63,7 @@ describe("desktop startup", () => {
     await runDesktopStartup({
       hasPendingGuiLaunchRequest: true,
       runCliPassthroughIfRequested,
-      inheritLoginShellEnv: vi.fn(() => calls.push("env")),
+      startLoginShellEnv: vi.fn(() => calls.push("env")),
       acquireSingleInstance: () => {
         calls.push("lock");
         return true;
@@ -77,7 +77,7 @@ describe("desktop startup", () => {
     });
 
     expect(runCliPassthroughIfRequested).not.toHaveBeenCalled();
-    expect(calls).toEqual(["env", "lock", "daemon", "gui"]);
+    expect(calls).toEqual(["lock", "env", "daemon", "gui"]);
   });
 
   it("opens the window without waiting for the daemon", async () => {
@@ -90,7 +90,7 @@ describe("desktop startup", () => {
     const startup = runDesktopStartup({
       hasPendingGuiLaunchRequest: true,
       runCliPassthroughIfRequested: async () => false,
-      inheritLoginShellEnv: () => {},
+      startLoginShellEnv: () => {},
       acquireSingleInstance: () => true,
       prestartManagedDaemon: () => daemonStarted,
       bootstrapGui: async () => {
@@ -104,13 +104,13 @@ describe("desktop startup", () => {
     expect(openedBeforeDaemon).toBe(true);
   });
 
-  it("starts neither a daemon nor a window when another instance holds the lock", async () => {
+  it("starts no login shell, daemon, or window when another instance holds the lock", async () => {
     const calls: string[] = [];
 
     await runDesktopStartup({
       hasPendingGuiLaunchRequest: true,
       runCliPassthroughIfRequested: vi.fn(async () => false),
-      inheritLoginShellEnv: vi.fn(() => calls.push("env")),
+      startLoginShellEnv: vi.fn(() => calls.push("env")),
       acquireSingleInstance: () => {
         calls.push("lock");
         return false;
@@ -123,7 +123,7 @@ describe("desktop startup", () => {
       }),
     });
 
-    expect(calls).toEqual(["env", "lock"]);
+    expect(calls).toEqual(["lock"]);
   });
 
   it("main entry does not statically pull heavy updater, tunnel, protocol, or zod graphs", async () => {

@@ -335,12 +335,20 @@ const CASES = [
     web: path.join(APP_DIR, "src/components/terminal-emulator.tsx"),
   },
   {
-    label: "terminal find shortcut",
-    origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
-    specifier: "./terminal-find-shortcut",
-    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.gpui.ts"),
-    native: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
-    web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
+    label: "pane-find shortcut",
+    origin: path.join(APP_DIR, "src/pane-find/index.tsx"),
+    specifier: "./shortcut",
+    gpui: path.join(APP_DIR, "src/pane-find/shortcut.gpui.ts"),
+    native: path.join(APP_DIR, "src/pane-find/shortcut.ts"),
+    web: path.join(APP_DIR, "src/pane-find/shortcut.web.ts"),
+  },
+  {
+    label: "pane-find escape key",
+    origin: path.join(APP_DIR, "src/pane-find/index.tsx"),
+    specifier: "./escape-key",
+    gpui: path.join(APP_DIR, "src/pane-find/escape-key.gpui.ts"),
+    native: path.join(APP_DIR, "src/pane-find/escape-key.ts"),
+    web: path.join(APP_DIR, "src/pane-find/escape-key.web.ts"),
   },
   {
     label: "startup splash logo",
@@ -373,6 +381,14 @@ const CASES = [
     gpui: path.join(APP_DIR, "src/photo-capture/index.gpui.ts"),
     native: path.join(APP_DIR, "src/photo-capture/index.native.ts"),
     web: path.join(APP_DIR, "src/photo-capture/index.web.ts"),
+  },
+  {
+    label: "viewport window",
+    origin: path.join(APP_DIR, "src/components/sidebar/sidebar-list-scroll.tsx"),
+    specifier: "../viewport-window",
+    gpui: path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/viewport-window/index.tsx"),
+    web: path.join(APP_DIR, "src/components/viewport-window/index.web.tsx"),
   },
 ];
 
@@ -427,6 +443,10 @@ describe("GPUI Metro platform rule", () => {
       [
         "@/screens/workspace/workspace-tabs-scroll",
         path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
+      ],
+      [
+        "@/components/viewport-window",
+        path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
       ],
     ] as const) {
       const ctx = createResolutionContext(
@@ -580,6 +600,95 @@ describe("GPUI Metro platform rule", () => {
     ).toEqual([]);
   });
 
+  function getRuntimeImportSpecifiers(filePath: string): string[] {
+    const source = readFileSync(filePath, "utf8");
+    const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+    const specifiers: string[] = [];
+
+    for (const statement of sourceFile.statements) {
+      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+        const clause = statement.importClause;
+        if (clause?.isTypeOnly) continue;
+        if (
+          clause &&
+          !clause.name &&
+          clause.namedBindings &&
+          ts.isNamedImports(clause.namedBindings) &&
+          clause.namedBindings.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue;
+        }
+        specifiers.push(statement.moduleSpecifier.text);
+        continue;
+      }
+      if (
+        ts.isExportDeclaration(statement) &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        if (statement.isTypeOnly) continue;
+        if (
+          statement.exportClause &&
+          ts.isNamedExports(statement.exportClause) &&
+          statement.exportClause.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue;
+        }
+        specifiers.push(statement.moduleSpecifier.text);
+      }
+    }
+
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isCallExpression(node) &&
+        node.arguments.length === 1 &&
+        ts.isStringLiteral(node.arguments[0]!)
+      ) {
+        const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+        const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        if (isRequire || isDynamicImport) {
+          specifiers.push(node.arguments[0].text);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+
+    return specifiers;
+  }
+
+  test("the GPUI native end pin resolves without self-cycling", () => {
+    const entry = path.join(APP_DIR, "src/agent-stream/native-end-pin.gpui.tsx");
+    const resolve = createDesktopResolver();
+    const runtimeSpecifiers = getRuntimeImportSpecifiers(entry).filter(
+      (specifier) => specifier.startsWith(".") || specifier.startsWith("@/"),
+    );
+    const runtimeResolved = runtimeSpecifiers.map((specifier) => resolve(entry, specifier));
+
+    expect(runtimeResolved).not.toContain(entry);
+    expect(runtimeResolved.filter((file) => file?.endsWith("native-end-pin.tsx"))).toEqual([]);
+    expect(runtimeResolved).toContain(
+      path.join(APP_DIR, "src/agent-stream/use-committed-content-size.ts"),
+    );
+
+    const { visited } = walkGpuiImportGraph(entry);
+    expect([...visited].filter((file) => file.endsWith("native-end-pin.tsx"))).toEqual([]);
+  });
+
+  test("the GPUI viewport window never pulls in react-dom or the web host", () => {
+    const { visited, bareImports } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
+    );
+
+    expect(visited.size).toBeGreaterThan(1);
+    expect(
+      [...visited].filter((file) => /index\.web\.tsx$|viewport-window-model\.ts$/.test(file)),
+    ).toEqual([]);
+    expect(
+      bareImports.map((entry) => entry.specifier).filter((name) => name === "react-dom"),
+    ).toEqual([]);
+  });
+
   test("the GPUI switch cover surface resolves to the Reanimated implementation without self-cycling or pulling native", () => {
     const { visited } = walkGpuiImportGraph(
       path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.gpui.tsx"),
@@ -657,6 +766,65 @@ describe("GPUI Metro platform rule", () => {
       ),
     ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
   });
+
+  test("editor capabilities resolve to false on GPUI/native and true on web/Electron", async () => {
+    const origin = path.join(APP_DIR, "src/file-panels/source/panel.tsx");
+    const specifier = "./editor/capabilities";
+    const baseFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.ts");
+    const webFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.web.ts");
+
+    const desktopResolve = createDesktopResolver();
+    expect(desktopResolve(origin, specifier)).toBe(baseFile);
+
+    const standard = loadAppMetroConfig();
+    const electron = loadAppMetroConfig("electron");
+    for (const target of [
+      { ...standard, platform: "ios", preferNative: true, expected: baseFile },
+      { ...standard, platform: "android", preferNative: true, expected: baseFile },
+      { ...standard, platform: "web", preferNative: false, expected: webFile },
+      { ...electron, platform: "web", preferNative: false, expected: webFile },
+    ]) {
+      const ctx = createResolutionContext(
+        origin,
+        target.config.resolver.sourceExts,
+        target.preferNative,
+        target.resolver,
+      );
+      expect(
+        target.config.resolver.resolveRequest(ctx, specifier, target.platform).filePath,
+        target.platform,
+      ).toBe(target.expected);
+    }
+
+    const baseCaps = await import("../src/file-panels/source/editor/capabilities.ts");
+    const webCaps = await import("../src/file-panels/source/editor/capabilities.web.ts");
+    expect(baseCaps).toMatchObject({
+      supportsSourceEditing: false,
+      supportsVimKeybindings: false,
+    });
+    expect(webCaps).toMatchObject({
+      supportsSourceEditing: true,
+      supportsVimKeybindings: true,
+    });
+  });
+
+  test.each([
+    path.join(APP_DIR, "src/file-pane/pane.tsx"),
+    path.join(APP_DIR, "src/screens/settings-screen.tsx"),
+  ])(
+    "the GPUI import graph for %s never pulls in CodeMirror or Lezer",
+    (entry) => {
+      const { visited, specifiers } = walkGpuiImportGraph(entry);
+      expect(visited.size, entry).toBeGreaterThan(1);
+      expect(
+        [...specifiers].filter(
+          (name) => name.startsWith("@codemirror/") || name.startsWith("@lezer/"),
+        ),
+        entry,
+      ).toEqual([]);
+    },
+    30_000,
+  );
 });
 
 describe("GPUI Metro inline requires", () => {

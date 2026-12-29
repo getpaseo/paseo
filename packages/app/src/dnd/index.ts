@@ -24,6 +24,7 @@ export type {
   SortableExternalDrop,
   SortableFeedback,
   SortableItemLayout,
+  SortableListCellInfo,
   SortableListProps,
   SortableListRenderItemInfo,
   WindowRect,

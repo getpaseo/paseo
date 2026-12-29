@@ -2023,7 +2023,6 @@ export const ko: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "브랜치를 불러오지 못했습니다. 선택기를 다시 열어 재시도하세요.",
-    triggerTooltip: "워크스페이스 브랜치 전환",
     currentBranch: "현재 브랜치: {{branchName}}. 브랜치를 전환하려면 누르세요.",
     detachedHead: "{{commit}}에서 분리됨. 눌러서 브랜치를 전환하세요.",
     unknown: "알 수 없는 브랜치",

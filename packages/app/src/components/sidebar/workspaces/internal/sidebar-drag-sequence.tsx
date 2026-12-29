@@ -9,10 +9,13 @@ import {
 import type { ViewStyle } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { SidebarSurfaceProvider, useSidebarSurface } from "@/components/sidebar-surface";
-import { useViewportWindowHold, ViewportWindowCell } from "@/components/viewport-window";
-import { isNative as platformIsNative } from "@/constants/platform";
+import {
+  usesViewportWindow,
+  useViewportWindowHold,
+  ViewportWindowCell,
+} from "@/components/viewport-window";
 import { usesTouchLongPressHold } from "@/constants/touch-timing";
-import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
+import { SortableList, type SortableListCellInfo, type SortableListRenderItemInfo } from "@/dnd";
 import { useSidebarModelPortalBridge } from "./model-provider";
 import {
   SidebarWorkspaceSwitchProvider,
@@ -73,8 +76,9 @@ export interface SidebarDragSequenceProps<T> {
  * workspace rows, and whole project sections). Coordinates with `SidebarListScroll`'s outer
  * `ScrollScope` and `withContentDrag`, preserves simultaneous drawer close-swipe arbitration,
  * reattaches native handlers across retained host transitions, and bridges sidebar contexts into
- * the root `<DragOverlayHost>` preview. An item's drag wrapper stays mounted wherever the list
- * scrolls, so every slot can be measured and dropped on; what it holds is windowed.
+ * the root `<DragOverlayHost>` preview. Each slot stays mounted so drop targets stay measurable;
+ * when `ViewportWindow` is active, `renderCell` windows the entire `SortableRow` (including
+ * `SortableTransformHost` and drag handlers) so offscreen items do not allocate Reanimated hosts.
  */
 export function SidebarDragSequence<T>({
   items,
@@ -98,29 +102,31 @@ export function SidebarDragSequence<T>({
     [keyExtractor, onReorderKeys],
   );
 
-  const renderWindowedItem = useCallback(
+  const renderListItem = useCallback(
     (info: SortableListRenderItemInfo<T>): ReactElement => {
       const element = renderItem(info);
+      if (!info.isDragging) return element;
       return (
-        <ViewportWindowCell estimatedHeight={estimateItemHeight(info.item)}>
-          {info.isDragging ? (
-            <>
-              <LiftedItemHold />
-              {bridgeModel(
-                <SidebarSurfaceProvider surface={sidebarSurface}>
-                  <SidebarWorkspaceSwitchProvider value={switchCommand}>
-                    {element}
-                  </SidebarWorkspaceSwitchProvider>
-                </SidebarSurfaceProvider>,
-              )}
-            </>
-          ) : (
-            element
+        <>
+          <LiftedItemHold />
+          {bridgeModel(
+            <SidebarSurfaceProvider surface={sidebarSurface}>
+              <SidebarWorkspaceSwitchProvider value={switchCommand}>
+                {element}
+              </SidebarWorkspaceSwitchProvider>
+            </SidebarSurfaceProvider>,
           )}
-        </ViewportWindowCell>
+        </>
       );
     },
-    [bridgeModel, estimateItemHeight, renderItem, sidebarSurface, switchCommand],
+    [bridgeModel, renderItem, sidebarSurface, switchCommand],
+  );
+
+  const renderWindowedCell = useCallback(
+    ({ item, children }: SortableListCellInfo<T>): ReactElement => (
+      <ViewportWindowCell estimatedHeight={estimateItemHeight(item)}>{children}</ViewportWindowCell>
+    ),
+    [estimateItemHeight],
   );
 
   return (
@@ -128,13 +134,14 @@ export function SidebarDragSequence<T>({
       testID={testID}
       data={items}
       keyExtractor={keyExtractor}
-      renderItem={renderWindowedItem}
+      renderItem={renderListItem}
+      renderCell={usesViewportWindow ? renderWindowedCell : undefined}
       onReorder={handleReorder}
       handleOnly
       disabled={disabled}
       simultaneousGestureRef={parentGestureRef}
       retainedGestureHost
-      virtualized={platformIsNative}
+      virtualized={!usesViewportWindow}
       style={containerStyle}
     />
   );
