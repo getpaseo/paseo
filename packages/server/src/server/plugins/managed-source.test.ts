@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, symlink, unlink, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn } from "node:child_process";
@@ -32,11 +32,13 @@ async function commitAll(repository: string, message: string): Promise<string> {
 }
 
 async function serveGitHttp({
+  traffic,
   request,
   response,
   root,
 }: {
   request: IncomingMessage;
+  traffic: { bytes: number };
   response: ServerResponse;
   root: string;
 }) {
@@ -83,6 +85,7 @@ async function serveGitHttp({
     if (name.toLowerCase() === "status") response.statusCode = Number(value.slice(0, 3));
     else response.setHeader(name, value);
   }
+  traffic.bytes += data.length - end - 4;
   response.end(data.subarray(end + 4));
 }
 
@@ -97,6 +100,7 @@ async function withGitFixtureServer(
     authorization: string;
     posts: string[];
   }) => Promise<void>,
+  traffic = { bytes: 0 },
 ): Promise<void> {
   const posts: string[] = [];
   const server = createServer((request, response) => {
@@ -106,7 +110,9 @@ async function withGitFixtureServer(
     }
     const url = new URL(request.url!, "http://localhost");
     if (request.method === "POST") posts.push(url.pathname);
-    void serveGitHttp({ request, response, root }).catch(() => response.writeHead(500).end());
+    void serveGitHttp({ request, response, root, traffic }).catch(() =>
+      response.writeHead(500).end(),
+    );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -244,8 +250,319 @@ describe("managed Git plugin sources", () => {
     expect(missing.split("\n")).toContain(`?${historyBlob.trim()}`);
   }, 30_000);
 
+  it("downloads only declared files for a Git plugin inside a repository", async () => {
+    const repository = await createRepository();
+    const plugin = path.join(repository, "plugins", "review");
+    await mkdir(path.join(plugin, "src"), { recursive: true });
+    await writeFile(
+      path.join(plugin, "paseo-plugin.json"),
+      JSON.stringify({ id: "review", gitFiles: ["index.server.ts", "src", "a file.txt"] }),
+    );
+    await writeFile(path.join(plugin, "index.server.ts"), "export default () => {};\n");
+    await writeFile(path.join(plugin, "src", "needed.ts"), "export const needed = true;\n");
+    await writeFile(path.join(plugin, "a file.txt"), "needed\n");
+    await writeFile(path.join(plugin, "unused.bin"), "unneeded plugin file\n");
+    await writeFile(path.join(repository, "unrelated.bin"), "unneeded repository file\n");
+    const revision = await commitAll(repository, "nested plugin");
+    const pluginBlob = (
+      await runGitCommand(["rev-parse", `${revision}:plugins/review/unused.bin`], {
+        cwd: repository,
+      })
+    ).stdout.trim();
+    const otherBlob = (
+      await runGitCommand(["rev-parse", `${revision}:unrelated.bin`], { cwd: repository })
+    ).stdout.trim();
+    await runGitCommand(["config", "uploadpack.allowFilter", "true"], { cwd: repository });
+    const home = await createTempDir("paseo-plugin-sparse-home-");
+    const sources = new ManagedPluginSources(home);
+    let candidate = await sources.prepareInstall({
+      source: `git:${pathToFileURL(repository).href}`,
+      pluginPath: "plugins/review",
+      ref: revision,
+    });
+    expect(await readFile(path.join(candidate.directory, "src", "needed.ts"), "utf8")).toContain(
+      "needed",
+    );
+    expect(await readFile(path.join(candidate.directory, "a file.txt"), "utf8")).toBe("needed\n");
+    expect(existsSync(path.join(candidate.directory, "unused.bin"))).toBe(false);
+    expect(existsSync(path.join(candidate.versionRoot, "checkout", "unrelated.bin"))).toBe(false);
+    const missing = (
+      await runGitCommand(["rev-list", "--objects", "--all", "--missing=print"], {
+        cwd: candidate.directory,
+      })
+    ).stdout.split("\n");
+    expect(missing).toContain(`?${pluginBlob}`);
+    expect(missing).toContain(`?${otherBlob}`);
+
+    candidate = await sources.place("review", candidate);
+    sources.commit("review", candidate.record);
+    await writeFile(
+      path.join(plugin, "paseo-plugin.json"),
+      JSON.stringify({ id: "review", gitFiles: ["index.server.ts", "new.txt"] }),
+    );
+    await writeFile(path.join(plugin, "new.txt"), "new selection\n");
+    const next = await commitAll(repository, "change selected files");
+    const preview = await sources.preview("review", candidate.directory);
+    expect(preview.target).toEqual({ kind: "git", commit: next });
+    const updated = await sources.prepareUpdate(preview.proposal!, candidate.directory);
+    expect(await readFile(path.join(updated.directory, "new.txt"), "utf8")).toBe("new selection\n");
+    expect(existsSync(path.join(updated.directory, "src", "needed.ts"))).toBe(false);
+    expect(await readFile(path.join(candidate.directory, "src", "needed.ts"), "utf8")).toContain(
+      "needed",
+    );
+  }, 30_000);
+
+  it("rejects a missing declared Git file without replacing the installed plugin", async () => {
+    const repository = await createRepository();
+    const home = await createTempDir("paseo-plugin-sparse-home-");
+    const sources = new ManagedPluginSources(home);
+    const remote = `git:${pathToFileURL(repository).href}`;
+    let installed = await sources.prepareInstall({ source: remote });
+    installed = await sources.place("managed-example", installed);
+    sources.commit("managed-example", installed.record);
+    await writeFile(
+      path.join(repository, "paseo-plugin.json"),
+      JSON.stringify({ id: "managed-example", gitFiles: ["missing.ts"] }),
+    );
+    await commitAll(repository, "invalid selection");
+    const preview = await sources.preview("managed-example", installed.directory);
+    await expect(sources.prepareUpdate(preview.proposal!, installed.directory)).rejects.toThrow(
+      "Git plugin installation path does not exist: missing.ts",
+    );
+    expect(await readFile(path.join(installed.directory, "index.server.ts"), "utf8")).toContain(
+      "export default",
+    );
+  }, 30_000);
+
+  it.each(["main", "v1"])(
+    "selects declared files from Git ref %s",
+    async (ref) => {
+      const repository = await createRepository();
+      await writeFile(
+        path.join(repository, "paseo-plugin.json"),
+        JSON.stringify({ id: "managed-example", gitFiles: ["index.server.ts"] }),
+      );
+      await writeFile(path.join(repository, "unused.txt"), "not needed");
+      await commitAll(repository, "select files");
+      await runGitCommand(["tag", "v1"], { cwd: repository });
+      const home = await createTempDir("paseo-plugin-ref-home-");
+      const sources = new ManagedPluginSources(home);
+      const candidate = await sources.prepareInstall({
+        source: `git:${pathToFileURL(repository).href}`,
+        ref,
+      });
+      expect(candidate.defaultId).toBe("managed-example");
+      expect(existsSync(path.join(candidate.directory, "index.server.ts"))).toBe(true);
+      expect(existsSync(path.join(candidate.directory, "unused.txt"))).toBe(false);
+    },
+    30_000,
+  );
+
+  it("retains all files when a Git plugin has no file list", async () => {
+    const repository = await createRepository();
+    await writeFile(path.join(repository, "extra.txt"), "kept");
+    await commitAll(repository, "extra file");
+    const home = await createTempDir("paseo-plugin-full-home-");
+    const sources = new ManagedPluginSources(home);
+    const candidate = await sources.prepareInstall({
+      source: `git:${pathToFileURL(repository).href}`,
+    });
+    expect(await readFile(path.join(candidate.directory, "extra.txt"), "utf8")).toBe("kept");
+  }, 30_000);
+
+  it("continues to install a plugin with a symlinked manifest", async () => {
+    const repository = await createRepository();
+    await rename(
+      path.join(repository, "paseo-plugin.json"),
+      path.join(repository, "manifest.json"),
+    );
+    await symlink("manifest.json", path.join(repository, "paseo-plugin.json"));
+    await commitAll(repository, "symlinked manifest");
+    const home = await createTempDir("paseo-plugin-symlink-home-");
+    const sources = new ManagedPluginSources(home);
+    const candidate = await sources.prepareInstall({
+      source: `git:${pathToFileURL(repository).href}`,
+    });
+    expect(candidate.defaultId).toBe("managed-example");
+    expect(await readFile(path.join(candidate.directory, "index.server.ts"), "utf8")).toContain(
+      "export default",
+    );
+  }, 30_000);
+
+  it("initializes a selected submodule", async () => {
+    const repository = await createRepository();
+    const module = await createRepository();
+    await runGitCommand(
+      [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        pathToFileURL(module).href,
+        "module",
+      ],
+      { cwd: repository },
+    );
+    await writeFile(
+      path.join(repository, "paseo-plugin.json"),
+      JSON.stringify({ id: "managed-example", gitFiles: ["index.server.ts", "module"] }),
+    );
+    await commitAll(repository, "select submodule");
+    const home = await createTempDir("paseo-plugin-submodule-home-");
+    const previous = process.env.GIT_CONFIG_PARAMETERS;
+    process.env.GIT_CONFIG_PARAMETERS = [previous, "'protocol.file.allow=always'"]
+      .filter(Boolean)
+      .join(" ");
+    try {
+      const sources = new ManagedPluginSources(home);
+      const candidate = await sources.prepareInstall({
+        source: `git:${pathToFileURL(repository).href}`,
+      });
+      expect(
+        await readFile(path.join(candidate.directory, "module", "index.server.ts"), "utf8"),
+      ).toContain("export default");
+    } finally {
+      if (previous === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+      else process.env.GIT_CONFIG_PARAMETERS = previous;
+    }
+  }, 30_000);
+
+  it("continues to install a plugin located inside a Git submodule", async () => {
+    const repository = await createRepository();
+    const module = await createRepository();
+    await runGitCommand(
+      [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        pathToFileURL(module).href,
+        "module",
+      ],
+      { cwd: repository },
+    );
+    await commitAll(repository, "add plugin submodule");
+    const home = await createTempDir("paseo-plugin-submodule-home-");
+    const previous = process.env.GIT_CONFIG_PARAMETERS;
+    process.env.GIT_CONFIG_PARAMETERS = [previous, "'protocol.file.allow=always'"]
+      .filter(Boolean)
+      .join(" ");
+    try {
+      const sources = new ManagedPluginSources(home);
+      const candidate = await sources.prepareInstall({
+        source: `git:${pathToFileURL(repository).href}`,
+        pluginPath: "module",
+      });
+      expect(candidate.defaultId).toBe("managed-example");
+      expect(await readFile(path.join(candidate.directory, "index.server.ts"), "utf8")).toContain(
+        "export default",
+      );
+    } finally {
+      if (previous === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+      else process.env.GIT_CONFIG_PARAMETERS = previous;
+    }
+  }, 30_000);
+
+  it("transfers fewer bytes when current files are excluded", async () => {
+    const repository = await createRepository();
+    const bytes = Buffer.alloc(512 * 1024);
+    let state = 0x12345678;
+    for (let i = 0; i < bytes.length; i++) {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      bytes[i] = state & 255;
+    }
+    await writeFile(path.join(repository, "unused.bin"), bytes);
+    const baseline = await commitAll(repository, "full checkout");
+    await writeFile(
+      path.join(repository, "paseo-plugin.json"),
+      JSON.stringify({ id: "managed-example", gitFiles: ["index.server.ts"] }),
+    );
+    const selected = await commitAll(repository, "select plugin files");
+    const root = await createTempDir("paseo-plugin-transfer-");
+    await runGitCommand(["clone", "--bare", repository, "plugin.git"], { cwd: root });
+    await runGitCommand(
+      ["--git-dir", path.join(root, "plugin.git"), "config", "uploadpack.allowFilter", "true"],
+      { cwd: root },
+    );
+    const traffic = { bytes: 0 };
+
+    const home = await createTempDir("paseo-plugin-transfer-home-");
+    const previous = process.env.GIT_CONFIG_PARAMETERS;
+    process.env.GIT_CONFIG_PARAMETERS = [previous, "'credential.helper='"]
+      .filter(Boolean)
+      .join(" ");
+    try {
+      await withGitFixtureServer(
+        root,
+        async ({ authenticatedRemote }) => {
+          const remote = authenticatedRemote("plugin.git");
+          const sources = new ManagedPluginSources(home);
+          const full = await sources.prepareInstall({ source: remote, ref: baseline });
+          expect(existsSync(path.join(full.directory, "unused.bin"))).toBe(true);
+          const fullBytes = traffic.bytes;
+          const sparse = await sources.prepareInstall({ source: remote, ref: selected });
+          expect(existsSync(path.join(sparse.directory, "unused.bin"))).toBe(false);
+          const sparseBytes = traffic.bytes - fullBytes;
+          expect(fullBytes - sparseBytes).toBeGreaterThan(256 * 1024);
+          console.log(`Git HTTP fixture: full ${fullBytes} bytes; selected ${sparseBytes} bytes`);
+        },
+        traffic,
+      );
+    } finally {
+      if (previous === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+      else process.env.GIT_CONFIG_PARAMETERS = previous;
+    }
+  }, 30_000);
+
+  it("retains full history objects for credentialed installs without gitFiles so builds can run git log -p", async () => {
+    const repository = await createRepository();
+    await writeFile(path.join(repository, "changelog-source.txt"), "first entry\n");
+    await commitAll(repository, "add history entry");
+    await writeFile(path.join(repository, "changelog-source.txt"), "second entry\n");
+    await commitAll(repository, "update history entry");
+    const root = await createTempDir("paseo-plugin-credential-history-");
+    await runGitCommand(["clone", "--bare", repository, "plugin.git"], { cwd: root });
+    const bare = path.join(root, "plugin.git");
+    await runGitCommand(["--git-dir", bare, "config", "uploadpack.allowFilter", "true"], {
+      cwd: bare,
+    });
+
+    const home = await createTempDir("paseo-plugin-credential-history-home-");
+    const previous = process.env.GIT_CONFIG_PARAMETERS;
+    process.env.GIT_CONFIG_PARAMETERS = [previous, "'credential.helper='"]
+      .filter(Boolean)
+      .join(" ");
+    try {
+      await withGitFixtureServer(root, async ({ authenticatedRemote }) => {
+        const remote = authenticatedRemote("plugin.git");
+        const sources = new ManagedPluginSources(home);
+        let candidate = await sources.prepareInstall({ source: remote });
+        candidate = await sources.place("managed-example", candidate);
+        sources.commit("managed-example", candidate.record);
+
+        const log = await runGitCommand(["log", "-p", "--", "changelog-source.txt"], {
+          cwd: candidate.directory,
+        });
+        expect(log.stdout).toContain("first entry");
+        expect(log.stdout).toContain("second entry");
+        const config = await readFile(path.join(candidate.directory, ".git", "config"), "utf8");
+        expect(config).not.toContain("partialclonefilter");
+      });
+    } finally {
+      if (previous === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+      else process.env.GIT_CONFIG_PARAMETERS = previous;
+    }
+  }, 30_000);
+
   it("fetches filtered checkout blobs for credentialed Git installs and updates", async () => {
     const repository = await createRepository();
+    await writeFile(
+      path.join(repository, "paseo-plugin.json"),
+      JSON.stringify({ id: "managed-example", gitFiles: ["index.server.ts"] }),
+    );
+    await commitAll(repository, "declare installation files");
     const root = await createTempDir("paseo-plugin-smart-http-");
     await runGitCommand(["clone", "--bare", repository, "plugin.git"], { cwd: root });
     const bare = path.join(root, "plugin.git");

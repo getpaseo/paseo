@@ -25,6 +25,24 @@ const PluginAssetPathSchema = z
       value.split("/").at(-1) !== ".",
     "Expected a relative file path inside the plugin package",
   );
+const GitInstallPathSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (value) =>
+      value === value.trim() &&
+      !/[\\:*?[\]\p{Cc}]/u.test(value) &&
+      value
+        .split("/")
+        .every(
+          (segment) =>
+            segment !== "" &&
+            segment !== "." &&
+            segment !== ".." &&
+            segment.toLowerCase() !== ".git",
+        ),
+    "Expected a literal relative file or directory path inside the plugin package",
+  );
 const PluginManifestSchema = z.object({
   id: PluginIdSchema,
   name: z.string().trim().min(1).optional(),
@@ -36,11 +54,21 @@ const PluginManifestSchema = z.object({
   media: z.array(z.union([PluginAssetPathSchema, z.url({ protocol: /^https$/ })])).optional(),
   requirements: PluginRequirementsSchema.strip().optional(),
   build: z.array(PluginBuildCommandSchema).min(1).optional(),
+  gitFiles: z.array(GitInstallPathSchema).min(1).optional(),
 });
 
 const KNOWN_REQUIREMENT_KEYS = new Set(Object.keys(PluginRequirementsSchema.shape));
 
 export type PluginManifest = z.infer<typeof PluginManifestSchema>;
+
+export function parsePluginManifest(contents: string): PluginManifest {
+  return validateManifest(JSON.parse(contents));
+}
+function validateManifest(raw: unknown): PluginManifest {
+  const manifest = PluginManifestSchema.parse(raw);
+  validatePluginRequirements(manifest.requirements);
+  return manifest;
+}
 
 export async function readPluginManifest(directory: string): Promise<PluginManifest> {
   const manifestPath = path.join(directory, MANIFEST_FILENAME);
@@ -61,9 +89,7 @@ export async function readPluginManifest(directory: string): Promise<PluginManif
       );
     }
   }
-  const manifest = PluginManifestSchema.parse(raw);
-  validatePluginRequirements(manifest.requirements);
-  return manifest;
+  return validateManifest(raw);
 }
 
 /** The manifest of a plugin this daemon is about to run: right ID, satisfied requirements. */
