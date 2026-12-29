@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Image } from "expo-image";
 import { Platform, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ImageContextMenu, supportsImageContextMenu } from "@/components/image-context-menu";
-import type { Rect } from "@/components/ui/menu";
+import { supportsImageContextMenu, useImageContextMenu } from "@/components/image-context-menu";
 import type { ViewportFitOptions, ViewportSize } from "./geometry";
 import { measureImage } from "./image-size";
 import { ZoomableViewport } from "./index";
@@ -47,16 +46,19 @@ export function ZoomableImage({
   const resolvedSize = contentSize ?? (loaded?.uri === uri ? loaded.size : null);
   const source = useMemo(() => ({ uri }), [uri]);
   const [paintedUri, setPaintedUri] = useState<string | null>(null);
-  const [contextMenuAnchor, setContextMenuAnchor] = useState<Rect | null>(null);
+  const imageMenu = useImageContextMenu(`${testID}-context-menu`);
+  const { close: closeImageMenu, open: openImageMenu } = imageMenu;
   const handleLoad = useCallback(() => setPaintedUri(uri), [uri]);
-  const handleContentContextMenu = useCallback(({ pageX, pageY }: ViewportContextMenuEvent) => {
-    setContextMenuAnchor({ x: pageX, y: pageY, width: 0, height: 0 });
-  }, []);
-  const handleCloseContextMenu = useCallback(() => setContextMenuAnchor(null), []);
+  const handleContentContextMenu = useCallback(
+    ({ pageX, pageY }: ViewportContextMenuEvent) => {
+      openImageMenu({ uri, pageX, pageY, suggestedFileName });
+    },
+    [openImageMenu, suggestedFileName, uri],
+  );
 
   useEffect(() => {
-    setContextMenuAnchor(null);
-  }, [uri]);
+    closeImageMenu();
+  }, [closeImageMenu, uri]);
 
   useEffect(() => {
     if (contentSize) return;
@@ -112,16 +114,7 @@ export function ZoomableImage({
           testID={`${testID}-image`}
         />
       </ZoomableViewport>
-      {supportsImageContextMenu && contextMenuAnchor ? (
-        <ImageContextMenu
-          open
-          anchorRect={contextMenuAnchor}
-          uri={uri}
-          suggestedFileName={suggestedFileName}
-          onClose={handleCloseContextMenu}
-          testID={`${testID}-context-menu`}
-        />
-      ) : null}
+      {imageMenu.menu}
     </>
   );
 }

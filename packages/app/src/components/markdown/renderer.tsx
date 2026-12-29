@@ -35,8 +35,7 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
-import { ImageContextMenu, supportsImageContextMenu } from "@/components/image-context-menu";
-import type { Rect } from "@/components/ui/menu";
+import { supportsImageContextMenu, useImageContextMenu } from "@/components/image-context-menu";
 import type { Theme } from "@/styles/theme";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
@@ -509,12 +508,11 @@ function MarkdownPartBody({
     return { kind: "path", source: link.source, inspection, workspace: linkWorkspace };
   });
   const isCompactLayout = useIsCompactFormFactor();
-  const [imageMenu, setImageMenu] = useState<{ uri: string; anchorRect: Rect } | null>(null);
+  const imageMenu = useImageContextMenu("markdown-image-menu");
   const handleImageContextMenu = useStableEvent(({ url, pageX, pageY }: ImageContextMenuEvent) => {
     if (url === PENDING_MARKDOWN_IMAGE) return;
-    setImageMenu({ uri: url, anchorRect: { x: pageX, y: pageY, width: 0, height: 0 } });
+    imageMenu.open({ uri: url, pageX, pageY, suggestedFileName: imageSources[url] });
   });
-  const closeImageMenu = useStableEvent(() => setImageMenu(null));
   const textStyle = useMatcherStyle(
     pickMarkdownStyle({ compact, muted, isCompactLayout }),
     activeMatchers,
@@ -551,16 +549,7 @@ function MarkdownPartBody({
               ),
             )}
           </MarkdownBlockStack>
-          {supportsImageContextMenu && imageMenu ? (
-            <ImageContextMenu
-              open
-              anchorRect={imageMenu.anchorRect}
-              uri={imageMenu.uri}
-              suggestedFileName={imageSources[imageMenu.uri]}
-              onClose={closeImageMenu}
-              testID="markdown-image-menu"
-            />
-          ) : null}
+          {imageMenu.menu}
         </LinkMenu>
       </CodeFenceDocument>
     </LinkModeContext.Provider>

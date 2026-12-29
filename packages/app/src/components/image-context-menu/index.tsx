@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactElement } from "react";
+import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import Copy from "lucide-react-native/icons/copy";
@@ -10,11 +10,54 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { copyImageFromUri, saveImageFromUri, supportsImageContextMenu } from "./actions";
 import { suggestImageFileName } from "./filename";
 
-export { copyImageFromUri, saveImageFromUri, supportsImageContextMenu, suggestImageFileName };
+export { supportsImageContextMenu };
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedCopy = withUnistyles(Copy);
 const ThemedDownload = withUnistyles(Download);
+
+export interface ImageContextMenuRequest {
+  uri: string;
+  pageX: number;
+  pageY: number;
+  suggestedFileName?: string | null;
+}
+
+interface ImageContextMenuSession {
+  uri: string;
+  anchorRect: Rect;
+  suggestedFileName?: string | null;
+}
+
+/** Owns the open state and anchor rectangle for a desktop image context menu. */
+export function useImageContextMenu(testID?: string) {
+  const [session, setSession] = useState<ImageContextMenuSession | null>(null);
+
+  const open = useCallback(({ uri, pageX, pageY, suggestedFileName }: ImageContextMenuRequest) => {
+    if (!supportsImageContextMenu) return;
+    setSession({
+      uri,
+      anchorRect: { x: pageX, y: pageY, width: 0, height: 0 },
+      suggestedFileName,
+    });
+  }, []);
+
+  const close = useCallback(() => setSession(null), []);
+
+  const menu =
+    supportsImageContextMenu && session ? (
+      <ImageContextMenu
+        open
+        anchorRect={session.anchorRect}
+        uri={session.uri}
+        suggestedFileName={session.suggestedFileName}
+        onClose={close}
+        testID={testID}
+      />
+    ) : null;
+
+  return { open, close, menu };
+}
 
 export interface ImageContextMenuProps {
   open: boolean;
