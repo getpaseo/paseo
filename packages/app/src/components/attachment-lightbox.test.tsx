@@ -216,4 +216,33 @@ describe("AttachmentLightbox", () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("steps through images with the arrow buttons and keys", () => {
+    const onPrevious = vi.fn();
+    const onNext = vi.fn();
+    render(
+      <AttachmentLightbox
+        source={assistantImageSource}
+        onClose={vi.fn()}
+        onPrevious={onPrevious}
+        onNext={onNext}
+      />,
+    );
+
+    click(queryByTestId("attachment-lightbox-previous")!);
+    click(queryByTestId("attachment-lightbox-next")!);
+    act(() => {
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight" }));
+    });
+
+    expect(onPrevious).toHaveBeenCalledTimes(1);
+    expect(onNext).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers no arrows for a single image", () => {
+    render(<AttachmentLightbox source={assistantImageSource} onClose={vi.fn()} />);
+
+    expect(queryByTestId("attachment-lightbox-previous")).toBeNull();
+    expect(queryByTestId("attachment-lightbox-next")).toBeNull();
+  });
 });

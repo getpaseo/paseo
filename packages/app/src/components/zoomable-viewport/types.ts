@@ -13,6 +13,8 @@ export interface ZoomableViewportProps {
   contentSize: ViewportSize;
   children: ReactNode;
   actions?: ZoomableViewportAction[];
+  /** Keeps the toolbar shown while the pointer is on controls drawn over the viewport. */
+  toolbarAlwaysVisible?: boolean;
   accessibilityLabel?: string;
   fit?: ViewportFitOptions;
   maxScale?: number;
