@@ -14,6 +14,11 @@ export function timeoutRoute(step: StepIR): TransitionTargetIR | undefined {
   return "onTimeout" in step ? step.onTimeout : undefined;
 }
 
+/** Only agent and integration steps can route errors. */
+export function errorRoute(step: StepIR): TransitionTargetIR | undefined {
+  return "onError" in step ? step.onError : undefined;
+}
+
 export function untimedStepRefusal(kind: "agent" | "sleep", field: string): string {
   const step = kind === "agent" ? "an agent step" : "a sleep step";
   return `${step} cannot time out; ${field} is for gate, integration and wait_workflow steps`;
@@ -35,6 +40,7 @@ export function routesOf(step: StepIR): readonly StepRoute[] {
     { path: "on_timeout", target: timeoutRoute(step) },
     { path: "on_skipped", target: step.onSkipped },
     { path: "on_max_loops_exceeded", target: step.onMaxLoopsExceeded },
+    { path: "on_error", target: errorRoute(step) },
   ];
   for (const { path, target } of engineRoutes) {
     if (target !== undefined) {

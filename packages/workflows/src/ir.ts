@@ -140,6 +140,21 @@ export interface StepPaceIR {
   readonly windowMs: number;
 }
 
+/** Backoff growth strategy between failed step attempts. */
+export type StepRetryBackoffStrategy = "fixed" | "exponential";
+
+/** Retry policy on one agent or integration step. */
+export interface StepRetryIR {
+  /** Positive integer (`>= 1`): retries after the first failure. */
+  readonly max: number;
+  /** Delay before the first retry (and base delay for exponential). */
+  readonly backoffMs: number;
+  /** Backoff growth rule (`"exponential"` uses factor 2). */
+  readonly strategy: StepRetryBackoffStrategy;
+  /** Optional ceiling on exponential backoff delay (`>= backoffMs`). */
+  readonly maxBackoffMs?: number;
+}
+
 /** Limits on one step across all runs of its workflow. */
 export interface StepLimitsIR {
   /** Most attempts running at once. */
@@ -149,6 +164,8 @@ export interface StepLimitsIR {
 
 export interface AgentStepIR extends StepBaseIR, StepLimitsIR {
   readonly kind: "agent";
+  readonly retry?: StepRetryIR;
+  readonly onError?: TransitionTargetIR;
   readonly target?: AgentTargetIR;
   readonly agent?: AgentSpecIR;
   readonly continuation?: ContinuationIR;
@@ -170,6 +187,8 @@ export interface AgentStepIR extends StepBaseIR, StepLimitsIR {
 
 export interface IntegrationStepIR extends TimedStepBaseIR, StepLimitsIR {
   readonly kind: "integration";
+  readonly retry?: StepRetryIR;
+  readonly onError?: TransitionTargetIR;
   readonly integration: string;
   readonly step: string;
   readonly input: Readonly<Record<string, ExprNode>>;
@@ -428,10 +447,25 @@ const StepLimitFields = {
     .optional(),
 };
 
+const StepRetrySchema: z.ZodType<StepRetryIR> = z
+  .object({
+    max: z.number().int().positive(),
+    backoffMs: z.number().int().nonnegative(),
+    strategy: z.enum(["fixed", "exponential"]),
+    maxBackoffMs: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
+const StepRetryFields = {
+  retry: StepRetrySchema.optional(),
+  onError: TransitionTargetSchema.optional(),
+};
+
 const AgentStepSchema = z
   .object({
     ...StepBaseFields,
     ...StepLimitFields,
+    ...StepRetryFields,
     kind: z.literal("agent"),
     target: AgentTargetSchema.optional(),
     agent: AgentSpecSchema.optional(),
@@ -459,6 +493,7 @@ const IntegrationStepSchema = z
   .object({
     ...TimedStepBaseFields,
     ...StepLimitFields,
+    ...StepRetryFields,
     kind: z.literal("integration"),
     integration: z.string().min(1),
     step: z.string().min(1),
@@ -592,6 +627,18 @@ function validateStepDefinition(
     issues.push({
       path: `states.${key}`,
       message: `step "${key}": max_loops needs on_max_loops_exceeded`,
+    });
+  }
+
+  if (
+    (step.kind === "agent" || step.kind === "integration") &&
+    step.retry !== undefined &&
+    step.retry.maxBackoffMs !== undefined &&
+    step.retry.maxBackoffMs < step.retry.backoffMs
+  ) {
+    issues.push({
+      path: `states.${key}.retry.maxBackoffMs`,
+      message: `step "${key}": retry.max_backoff must be >= retry.backoff`,
     });
   }
 
