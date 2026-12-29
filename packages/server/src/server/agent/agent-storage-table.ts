@@ -450,6 +450,19 @@ export class AgentStorageTable {
   }
 
   /** Each workspace's latest prompt, not counting internal or background agents. */
+  readArchivedAgentUpdates(workspaceIds: readonly string[]) {
+    return this.database.read((sql) =>
+      sql.all<{ workspaceId: string; provider: string; updatedAt: string }>(
+        `SELECT workspace_id AS workspaceId, provider, MAX(updated_at) AS updatedAt
+         FROM agents
+         WHERE workspace_id IN (SELECT value FROM json_each(?))
+           AND archived_at IS NOT NULL AND internal = 0 AND background = 0
+         GROUP BY workspace_id, provider`,
+        JSON.stringify(workspaceIds),
+      ),
+    );
+  }
+
   readLastUserMessageTimes(input: {
     workspaceIds: readonly string[] | undefined;
     excludeAgentIds: readonly string[];

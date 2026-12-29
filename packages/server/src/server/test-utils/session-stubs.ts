@@ -86,6 +86,7 @@ export function asAgentStorage(stub: {
         selected.has(record.workspaceId ?? ""),
       );
     },
+    archivedAgentUpdates: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
     listIdsByPrefix: async () => [],
     listIdsByTitle: async () => [],

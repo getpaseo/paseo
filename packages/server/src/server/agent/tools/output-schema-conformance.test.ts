@@ -458,10 +458,15 @@ function createConformanceDeps(options?: {
     get: async () => null,
     listActive: async () => [],
     listByWorkspaces: async () => [],
+    archivedAgentUpdates: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map(),
   } satisfies Pick<
     AgentStorage,
-    "get" | "listActive" | "listByWorkspaces" | "lastUserMessageAtByWorkspace"
+    | "get"
+    | "listActive"
+    | "listByWorkspaces"
+    | "archivedAgentUpdates"
+    | "lastUserMessageAtByWorkspace"
   > as unknown as AgentStorage;
 
   const providerEntries = [
