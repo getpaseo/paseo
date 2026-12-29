@@ -24,6 +24,7 @@ import {
   resolveEffectiveThinkingOptionId,
 } from "./agent-projections.js";
 import type {
+  AgentListQuery,
   AgentListRow,
   AgentOrderKey,
   AgentOrderPosition,
@@ -510,7 +511,12 @@ export class AgentDirectory {
       manager: Pick<AgentManager, "listAgents">;
       storage: Pick<
         AgentStorage,
-        "get" | "listActive" | "listByWorkspaces" | "listOrdered" | "lastUserMessageAtByWorkspace"
+        | "get"
+        | "listActive"
+        | "listByWorkspaces"
+        | "listOrdered"
+        | "countListed"
+        | "lastUserMessageAtByWorkspace"
       >;
       workspaces: Pick<WorkspaceRegistry, "get">;
       listWorkspaceProjectKeys?(
@@ -638,8 +644,14 @@ export class AgentDirectory {
       includeUnavailable: boolean | undefined;
     },
   ): boolean {
+    return !listing.liveIds.has(agent.id) && this.listsProvider(agent, listing);
+  }
+
+  private listsProvider(
+    agent: Pick<StoredAgentRecord, "provider">,
+    listing: { providers: ReadonlySet<string>; includeUnavailable: boolean | undefined },
+  ): boolean {
     return (
-      !listing.liveIds.has(agent.id) &&
       this.deps.isProviderVisible(agent.provider) &&
       (listing.includeUnavailable || isStoredAgentProviderAvailable(agent, listing.providers))
     );
@@ -668,27 +680,54 @@ export class AgentDirectory {
    */
   async *scan(input: ScanAgentsInput): AsyncGenerator<ListedAgent[]> {
     const { sort, cursor } = input;
-    const filter = input.filter.archivedOnly
-      ? { ...input.filter, includeArchived: true }
-      : input.filter;
-    const listed = (agent: DirectoryCandidate) =>
-      agent.workspaceId !== undefined && matchesListingState(agent.listingState, filter);
+    const filter = scanFilter(input.filter);
     const order = databaseOrder(sort);
     if (!order) {
       const candidates = await this.listCandidates({
         ...filter,
         workspaceIds: filter.workspaceId ? [filter.workspaceId] : undefined,
       });
-      const sorted = this.pager.sorted(candidates.filter(listed), sort);
+      const sorted = this.pager.sorted(
+        candidates.filter((agent) => isListed(agent, filter)),
+        sort,
+      );
       yield cursor
         ? sorted.filter((agent) => this.pager.compareWithCursor(agent, cursor, sort) > 0)
         : sorted;
       return;
     }
+    yield* this.scanOrdered(input, order, await this.prepareListing(filter));
+  }
 
-    const orderedSort = [order];
-    const direction = order.direction === "asc" ? 1 : -1;
-    const orderedCursor = cursor && { ...cursor, sort: orderedSort };
+  /**
+   * A scan, with how many agents each workspace has in the whole listing, counted without reading
+   * their records. Null when the database cannot order by `sort`.
+   */
+  async countedScan(input: ScanAgentsInput): Promise<{
+    counts: ReadonlyMap<string, number>;
+    batches: AsyncGenerator<ListedAgent[]>;
+  } | null> {
+    const order = databaseOrder(input.sort);
+    if (!order) return null;
+    const filter = scanFilter(input.filter);
+    const listing = await this.prepareListing(filter);
+    const stored = await this.deps.storage.countListed(listQuery(filter), [...listing.liveIds]);
+    const visibility = filter.includeBackground ?? false;
+    const background = await this.backgroundWorkspaceIds(stored, visibility);
+    const counts = new Map<string, number>();
+    const add = (workspaceId: string, count: number) =>
+      counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + count);
+    for (const agent of listing.live) add(agent.workspaceId!, 1);
+    for (const group of stored) {
+      if (admitsIn(group, background, visibility) && this.listsProvider(group, listing)) {
+        add(group.workspaceId, group.count);
+      }
+    }
+    return { counts, batches: this.scanOrdered(input, order, listing) };
+  }
+
+  /** The live agents of a listing, and what decides which stored ones join them. */
+  private async prepareListing(filter: ScanAgentsFilter) {
     const live = this.deps.manager.listAgents();
     const liveIds = new Set(live.map((agent) => agent.id));
     const selectedLive = filter.workspaceId
@@ -705,8 +744,26 @@ export class AgentDirectory {
       (agent) => matchesDirectoryFilter(agent, filter, liveBackground),
       project,
     );
-    let pendingLive = liveListed.filter(listed);
-    const listing = { liveIds, providers, includeUnavailable: filter.includeUnavailablePersisted };
+    return {
+      live: liveListed.filter((agent) => isListed(agent, filter)),
+      liveIds,
+      providers,
+      project,
+      includeUnavailable: filter.includeUnavailablePersisted,
+    };
+  }
+
+  private async *scanOrdered(
+    input: ScanAgentsInput,
+    order: SortSpec<AgentOrderKey>,
+    listing: Awaited<ReturnType<AgentDirectory["prepareListing"]>>,
+  ): AsyncGenerator<ListedAgent[]> {
+    const { cursor } = input;
+    const filter = scanFilter(input.filter);
+    const orderedSort = [order];
+    const direction = order.direction === "asc" ? 1 : -1;
+    const orderedCursor = cursor && { ...cursor, sort: orderedSort };
+    let pendingLive = listing.live;
 
     let from: AgentOrderPosition | undefined = cursor
       ? { sortValue: Number(cursor.values[order.key]), inclusive: true }
@@ -714,13 +771,9 @@ export class AgentDirectory {
     let limit = input.firstBatchSize;
     for (;;) {
       const batch = await this.deps.storage.listOrdered({
+        ...listQuery(filter),
         key: order.key,
         direction: order.direction,
-        workspaceId: filter.workspaceId,
-        archived: archivedState(filter),
-        labels: filter.labels,
-        statuses: filter.statuses,
-        excludeSubagents: filter.excludeSubagents,
         from,
         limit,
       });
@@ -734,7 +787,7 @@ export class AgentDirectory {
             admitsIn(row, background, filter.includeBackground ?? false) &&
             this.listsStored(row, listing),
         )
-        .map((row) => new StoredRowAgent(row, () => this.loadStored(row.id, project)));
+        .map((row) => new StoredRowAgent(row, () => this.loadStored(row.id, listing.project)));
 
       // Live agents that sort no later than where this batch ends belong to it.
       const end = batch.next?.sortValue;
@@ -1068,9 +1121,26 @@ function admitsIn(
   );
 }
 
-function archivedState(filter: ScanAgentsFilter): "exclude" | "include" | "only" {
-  if (filter.archivedOnly) return "only";
-  return filter.includeArchived ? "include" : "exclude";
+function scanFilter(filter: ScanAgentsFilter): ScanAgentsFilter {
+  return filter.archivedOnly ? { ...filter, includeArchived: true } : filter;
+}
+
+/** The part of a filter the database's columns answer. */
+function listQuery(filter: ScanAgentsFilter): AgentListQuery {
+  let archived: AgentListQuery["archived"] = filter.includeArchived ? "include" : "exclude";
+  if (filter.archivedOnly) archived = "only";
+  return {
+    workspaceId: filter.workspaceId,
+    archived,
+    labels: filter.labels,
+    statuses: filter.statuses,
+    excludeSubagents: filter.excludeSubagents,
+  };
+}
+
+/** Whether a candidate belongs to a listing, which files agents under their workspace. */
+function isListed(agent: DirectoryCandidate, filter: ScanAgentsFilter): boolean {
+  return agent.workspaceId !== undefined && matchesListingState(agent.listingState, filter);
 }
 
 function admits(

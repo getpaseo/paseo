@@ -1250,6 +1250,25 @@ describe("AgentStorage", () => {
     }
   });
 
+  test("reads a page in creation order off its index", async () => {
+    const database = openDatabase();
+    const queries: RecordedQuery[] = [];
+    const observed = openStorage(
+      interceptDatabase(database, { onQuery: (query) => queries.push(query) }),
+    );
+    await observed.upsert({ ...storedRecord("a"), workspaceId: "w" });
+    for (const direction of ["asc", "desc"] as const) {
+      queries.length = 0;
+      await observed.listOrdered({ key: "created_at", direction, archived: "include", limit: 1 });
+      expect(queries).not.toEqual([]);
+      for (const query of queries) {
+        const plan = queryPlan(database, query).join("; ");
+        expect(plan).toContain("USING INDEX idx_agents_created");
+        expect(plan).not.toContain("TEMP B-TREE");
+      }
+    }
+  });
+
   test("upgrades a database an older daemon made and leaves it readable by one", async () => {
     const file = path.join(tmpDir, "paseo.db");
     const older = { name: "agents", migrations: agentStorageSchema.migrations.slice(0, 1) };

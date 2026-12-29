@@ -3510,7 +3510,7 @@ test("legacy unscoped fetch_agents keeps global workspace behavior", async () =>
 /** A session over real agent storage, for history: the database answers its reads. */
 function databaseAgentSession(
   registeredProviders: string[],
-  options: Pick<WorkspaceSessionOptions, "onStoredProjection"> = {},
+  options: Pick<WorkspaceSessionOptions, "onStoredProjection" | "agentManager"> = {},
 ) {
   const agentStorage = new AgentStorage(
     path.join(tmpdir(), `agent-history-${randomUUID()}`),
@@ -3576,6 +3576,151 @@ async function historySession(ids: string[], registeredProviders: string[]) {
   session.workspaceRegistry.get = async () => workspace;
   return { session, emitted, projected, store };
 }
+
+/** Agents of every visibility, with tied and missing timestamps, over five kinds of workspace. */
+async function sortedDirectorySession() {
+  const at = (minute: number) => new Date(Date.UTC(2026, 2, 1, 0, minute)).toISOString();
+  const cwd = path.resolve("/tmp/sorted");
+  const projects = ["one", "two"].map((name) =>
+    createPersistedProjectRecord({
+      projectId: `proj-${name}`,
+      rootPath: path.join(cwd, name),
+      kind: "non_git",
+      displayName: name,
+      createdAt: at(0),
+      updatedAt: at(0),
+    }),
+  );
+  const workspaces = [
+    { id: "ws-one", projectId: "proj-one" },
+    { id: "ws-two", projectId: "proj-two" },
+    { id: "ws-background", projectId: "proj-one", background: true },
+    { id: "ws-projectless", projectId: null },
+  ].map(({ id, projectId, background }) =>
+    createPersistedWorkspaceRecord({
+      workspaceId: id,
+      projectId,
+      cwd: path.join(cwd, id),
+      kind: "directory",
+      displayName: id,
+      background,
+      createdAt: at(0),
+      updatedAt: at(0),
+    }),
+  );
+  const workspaceIds = [...workspaces.map((workspace) => workspace.workspaceId), "ws-unregistered"];
+  const records = Array.from({ length: 120 }, (_, i): StoredAgentRecord => {
+    const record = makeStoredAgent({
+      id: `agent-${String((i * 37) % 120).padStart(3, "0")}`,
+      cwd,
+      workspaceId: i % 23 === 0 ? undefined : workspaceIds[i % workspaceIds.length],
+      status: i % 7 === 0 ? "error" : "idle",
+      updatedAt: at(i % 13),
+      labels: {
+        ...(i % 4 === 0 ? { team: "a" } : {}),
+        ...(i % 9 === 0 ? { [PARENT_AGENT_ID_LABEL]: "agent-000" } : {}),
+      },
+    });
+    return {
+      ...record,
+      provider: i % 11 === 0 ? "gone" : "codex",
+      createdAt: at(i % 9),
+      lastActivityAt: i % 4 === 1 ? undefined : at(i % 17),
+      archivedAt: i % 3 === 0 ? null : at(i % 5),
+      internal: i % 17 === 0,
+      background: i % 19 === 0,
+    };
+  });
+  const live = [
+    // Stored too, with live state newer than its record.
+    { id: records[1]!.id, workspaceId: records[1]!.workspaceId, updatedAt: at(30) },
+    { id: records[2]!.id, workspaceId: records[2]!.workspaceId, updatedAt: at(4) },
+    { id: "live-only", workspaceId: "ws-two", updatedAt: at(6) },
+    { id: "live-projectless", workspaceId: "ws-projectless", updatedAt: at(6) },
+  ].map((agent) => makeManagedAgent({ ...agent, cwd, lifecycle: "idle" }));
+
+  const projected: string[] = [];
+  const { session, store } = databaseAgentSession(["codex"], {
+    agentManager: { listAgents: () => live },
+    onStoredProjection: (id) => projected.push(id),
+  });
+  await store(...records);
+  const emitted: SessionOutboundMessage[] = [];
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  session.projectRegistry.get = async (id) =>
+    projects.find((project) => project.projectId === id) ?? null;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => workspaces;
+  session.workspaceRegistry.get = async (id) =>
+    workspaces.find((workspace) => workspace.workspaceId === id) ?? null;
+  async function fetchPage(request: {
+    filter?: Record<string, unknown>;
+    sort?: Array<{ key: string; direction: string }>;
+    page: { limit: number; cursor?: string };
+  }) {
+    emitted.length = 0;
+    await session.handleMessage({ type: "fetch_agents_request", requestId: "page", ...request });
+    const response = findByType(emitted, "fetch_agents_response");
+    if (!response) throw new Error(JSON.stringify(emitted));
+    return response.payload;
+  }
+  return { session, cwd, projected, fetchPage };
+}
+
+test.each([
+  { includeArchived: true },
+  { includeArchived: true, includeBackground: true },
+  { archivedOnly: true },
+  { includeArchived: true, labels: { team: "a" } },
+  { includeArchived: true, statuses: ["error"] },
+  { includeArchived: true, excludeSubagents: true },
+  { includeArchived: true, workspaceId: "ws-two" },
+  { includeArchived: true, projectKeys: ["proj-two"] },
+])("sorted pages with archived agents match a full read for %j", async (filter) => {
+  const { session, cwd, fetchPage } = await sortedDirectorySession();
+  async function walk(request: Omit<Parameters<typeof fetchPage>[0], "page">) {
+    const pages = [];
+    let cursor: string | undefined;
+    do {
+      const page = await fetchPage({
+        ...request,
+        page: { limit: 11, ...(cursor ? { cursor } : {}) },
+      });
+      pages.push(page);
+      cursor = page.pageInfo.nextCursor ?? undefined;
+    } while (cursor);
+    return pages;
+  }
+  // With and without the capability that shows workspaces that have no project.
+  for (const capabilities of [{ [CLIENT_CAPS.projectlessWorkspaces]: true }, {}]) {
+    session.updateClientCapabilities(capabilities);
+    for (const key of ["created_at", "updated_at", "archived_at"]) {
+      for (const direction of ["asc", "desc"]) {
+        const sort = [{ key, direction }];
+        // Every agent is under this directory, and filtering by one reads every record.
+        const expected = await walk({ filter: { ...filter, cwd }, sort });
+        const actual = await walk({ filter, sort });
+        expect(expected[0]!.entries.length).toBeGreaterThan(0);
+        expect(actual, JSON.stringify({ capabilities, sort })).toEqual(expected);
+      }
+    }
+  }
+});
+
+test("a sorted page with archived agents reads only the records on it", async () => {
+  const { session, projected, fetchPage } = await sortedDirectorySession();
+  session.updateClientCapabilities({ [CLIENT_CAPS.projectlessWorkspaces]: true });
+  const page = await fetchPage({
+    filter: { includeArchived: true },
+    sort: [{ key: "created_at", direction: "desc" }],
+    page: { limit: 2 },
+  });
+  expect(page.entries).toHaveLength(2);
+  expect(page.pageInfo.totalCount).toBeGreaterThan(30);
+  // At most the page and the one record that says whether another follows.
+  expect(projected.length).toBeLessThanOrEqual(3);
+});
 
 test("a small history page leaves distant archives unprojected", async () => {
   async function firstPageProjectionCount(length: number) {

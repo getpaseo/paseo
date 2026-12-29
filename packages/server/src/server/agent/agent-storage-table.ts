@@ -96,18 +96,30 @@ export interface AgentOrderPosition {
   inclusive: boolean;
 }
 
-/** One batch of a listing of agents that are not internal and have a workspace. */
-export interface AgentOrderQuery {
-  key: AgentOrderKey;
-  direction: "asc" | "desc";
+/** Which agents that are not internal and have a workspace a listing takes. */
+export interface AgentListQuery {
   workspaceId?: string;
   archived: "exclude" | "include" | "only";
   labels?: Record<string, string>;
   statuses?: readonly string[];
   /** Leave out agents labelled with a parent agent, as `isDelegatedAgent` reads the label. */
   excludeSubagents?: boolean;
+}
+
+/** One batch of such a listing. */
+export interface AgentOrderQuery extends AgentListQuery {
+  key: AgentOrderKey;
+  direction: "asc" | "desc";
   from?: AgentOrderPosition;
   limit: number;
+}
+
+/** How many listed agents share what decides whether a caller may see them. */
+export interface AgentCount {
+  workspaceId: string;
+  provider: string;
+  background: boolean;
+  count: number;
 }
 
 export interface AgentOrderBatch {
@@ -203,9 +215,25 @@ CREATE INDEX IF NOT EXISTS idx_agents_history
   WHERE internal = 0;
 `;
 
+// Indexes only, so not a breaking step either. The second lets `readCounts` skip the records.
+const SCHEMA_V3 = `
+CREATE INDEX IF NOT EXISTS idx_agents_created
+  ON agents (${ORDER_EXPRESSIONS.created_at})
+  WHERE internal = 0;
+
+CREATE INDEX IF NOT EXISTS idx_agents_listed
+  ON agents (workspace_id, provider, background, archived_at, last_status, id, internal)
+  WHERE internal = 0
+    AND workspace_id IS NOT NULL;
+`;
+
 export const agentStorageSchema: SchemaModule = {
   name: "agents",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }, { up: (sql) => sql.exec(SCHEMA_V2) }],
+  migrations: [
+    { up: (sql) => sql.exec(SCHEMA_V1) },
+    { up: (sql) => sql.exec(SCHEMA_V2) },
+    { up: (sql) => sql.exec(SCHEMA_V3) },
+  ],
 };
 
 const LEGACY_IMPORT_KEY = "legacy_json_import_v1";
@@ -328,34 +356,7 @@ export class AgentStorageTable {
   readOrdered(query: AgentOrderQuery): AgentOrderBatch {
     const order = ORDER_EXPRESSIONS[query.key];
     const direction = query.direction === "asc" ? "ASC" : "DESC";
-    const conditions = ["internal = 0"];
-    const params: SqlValue[] = [];
-    if (query.workspaceId) {
-      conditions.push("workspace_id = ?");
-      params.push(query.workspaceId);
-    } else {
-      conditions.push("workspace_id IS NOT NULL");
-    }
-    if (query.archived !== "include") {
-      conditions.push(`archived_at IS ${query.archived === "only" ? "NOT NULL" : "NULL"}`);
-    }
-    for (const [key, value] of Object.entries(query.labels ?? {})) {
-      conditions.push(
-        "EXISTS (SELECT 1 FROM json_each(record_json, '$.labels') WHERE key = ? AND value = ?)",
-      );
-      params.push(key, value);
-    }
-    if (query.excludeSubagents) {
-      conditions.push(
-        "NOT EXISTS (SELECT 1 FROM json_each(record_json, '$.labels') " +
-          "WHERE key = ? AND trim(value, ?) <> '')",
-      );
-      params.push(PARENT_AGENT_ID_LABEL, TRIMMED_BY_JS);
-    }
-    if (query.statuses?.length) {
-      conditions.push("last_status IN (SELECT value FROM json_each(?))");
-      params.push(JSON.stringify(query.statuses));
-    }
+    const { conditions, params } = listConditions(query);
     const select =
       "SELECT id, provider, workspace_id, title, last_status, internal, background, " +
       `archived_at, created_at, updated_at, last_activity_at, ${order} AS sort_value ` +
@@ -385,6 +386,29 @@ export class AgentStorageTable {
         next: { sortValue: last.sort_value, inclusive: false },
       };
     });
+  }
+
+  /** Counts the listing's agents from columns, leaving out `excludeAgentIds`. */
+  readCounts(query: AgentListQuery, excludeAgentIds: readonly string[]): AgentCount[] {
+    const { conditions, params } = listConditions(query);
+    if (excludeAgentIds.length > 0) {
+      conditions.push("id NOT IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(excludeAgentIds));
+    }
+    const rows = this.database.read((sql) =>
+      sql.all<{ workspaceId: string; provider: string; background: number; count: number }>(
+        "SELECT workspace_id AS workspaceId, provider, background, COUNT(*) AS count " +
+          `FROM agents WHERE ${conditions.join(" AND ")} ` +
+          "GROUP BY workspace_id, provider, background",
+        ...params,
+      ),
+    );
+    return rows.map(({ workspaceId, provider, background, count }) => ({
+      workspaceId,
+      provider,
+      background: background === 1,
+      count,
+    }));
   }
 
   /** Archived records that still say a turn was under way. */
@@ -566,6 +590,38 @@ export class AgentStorageTable {
       .read((sql) => sql.all<RecordRow>(query, ...params))
       .flatMap((row) => this.decode(row.record_json, row.id) ?? []);
   }
+}
+
+function listConditions(query: AgentListQuery): { conditions: string[]; params: SqlValue[] } {
+  const conditions = ["internal = 0"];
+  const params: SqlValue[] = [];
+  if (query.workspaceId) {
+    conditions.push("workspace_id = ?");
+    params.push(query.workspaceId);
+  } else {
+    conditions.push("workspace_id IS NOT NULL");
+  }
+  if (query.archived !== "include") {
+    conditions.push(`archived_at IS ${query.archived === "only" ? "NOT NULL" : "NULL"}`);
+  }
+  for (const [key, value] of Object.entries(query.labels ?? {})) {
+    conditions.push(
+      "EXISTS (SELECT 1 FROM json_each(record_json, '$.labels') WHERE key = ? AND value = ?)",
+    );
+    params.push(key, value);
+  }
+  if (query.excludeSubagents) {
+    conditions.push(
+      "NOT EXISTS (SELECT 1 FROM json_each(record_json, '$.labels') " +
+        "WHERE key = ? AND trim(value, ?) <> '')",
+    );
+    params.push(PARENT_AGENT_ID_LABEL, TRIMMED_BY_JS);
+  }
+  if (query.statuses?.length) {
+    conditions.push("last_status IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(query.statuses));
+  }
+  return { conditions, params };
 }
 
 /** `JSON.stringify` escapes NUL bytes and lone surrogates, which SQLite text would not keep. */

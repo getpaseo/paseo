@@ -970,6 +970,17 @@ const pendingAgentRefreshes = new WeakMap<
   >
 >();
 
+/** Whether an agent under this placement shows in a listing. */
+function isPlacementListed(
+  project: ProjectPlacementPayload | null,
+  includeProjectless: boolean,
+  projectKeys: ReadonlySet<string> | null,
+): boolean {
+  if (!includeProjectless && !project) return false;
+  if (!projectKeys?.size) return true;
+  return project !== null && projectKeys.has(project.projectKey);
+}
+
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
@@ -7919,9 +7930,7 @@ export class Session {
   }): Promise<boolean> {
     const { agent, projectKeys, queryText, includeProjectless, getPlacement } = input;
     const resolved = await getPlacement(agent.workspaceId);
-    if (!resolved) return false;
-    if (!includeProjectless && !resolved.project) return false;
-    if (projectKeys?.size && (!resolved.project || !projectKeys.has(resolved.project.projectKey))) {
+    if (!resolved || !isPlacementListed(resolved.project, includeProjectless, projectKeys)) {
       return false;
     }
     if (!queryText) return true;
@@ -7959,6 +7968,78 @@ export class Session {
     return this.agentsPager.sorted(agents, sort);
   }
 
+  /**
+   * A sorted page that includes archived agents, reading only the records on it. Null when the
+   * sort, filter or cursor needs every record.
+   */
+  private async listPagedSortedAgentEntries(input: {
+    filter: AgentUpdatesFilter | undefined;
+    backgroundVisibility: BackgroundVisibility;
+    activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
+    includeProjectless: boolean;
+    sort: SortSpec<FetchAgentsRequestSort["key"]>[];
+    limit: number;
+    cursorToken: string | undefined;
+  }): Promise<{
+    entries: FetchAgentsResponseEntry[];
+    pageInfo: FetchAgentsResponsePageInfo;
+  } | null> {
+    const { filter, includeProjectless, sort, limit, cursorToken } = input;
+    // Without archived agents every candidate is already in memory.
+    if (!filter?.includeArchived || input.activePlacementsByWorkspaceId) return null;
+    if (filter.query?.trim() || filter.cwd?.trim()) return null;
+    if (filter.requiresAttention !== undefined || filter.thinkingOptionId !== undefined) {
+      return null;
+    }
+    const cursor = cursorToken ? this.decodeAgentCursor(cursorToken, sort) : null;
+    // A record with an unreadable timestamp leaves no number to seek to.
+    if (cursor && !sort.every(({ key }) => Number.isFinite(cursor.values[key]))) return null;
+    const scan = await this.agentDirectory.countedScan({
+      filter: {
+        workspaceId: filter.workspaceId?.trim() || undefined,
+        labels: filter.labels,
+        statuses: filter.statuses,
+        includeArchived: true,
+        archivedOnly: filter.archivedOnly,
+        excludeSubagents: filter.excludeSubagents,
+        includeBackground: input.backgroundVisibility,
+      },
+      sort,
+      cursor,
+      firstBatchSize: limit + 1,
+    });
+    if (!scan) return null;
+
+    const projectKeys = new Set(filter.projectKeys?.filter((key) => key.trim().length > 0));
+    const getPlacement = this.createAgentPlacementLookup(null);
+    const listedWorkspaceIds = new Set<string>();
+    let totalCount = 0;
+    await Promise.all(
+      Array.from(scan.counts, async ([workspaceId, count]) => {
+        const resolved = await getPlacement(workspaceId);
+        if (!resolved || !isPlacementListed(resolved.project, includeProjectless, projectKeys)) {
+          return;
+        }
+        listedWorkspaceIds.add(workspaceId);
+        totalCount += count;
+      }),
+    );
+
+    const matched: FetchAgentsResponseEntry[] = [];
+    for await (const batch of scan.batches) {
+      const found = await this.collectFetchAgentsEntries({
+        candidates: batch.filter((agent) => listedWorkspaceIds.has(agent.workspaceId!)),
+        limit: limit - matched.length,
+        getPlacement,
+        filter,
+        includeProjectless,
+      });
+      matched.push(...found);
+      if (matched.length > limit) break;
+    }
+    return this.fetchAgentsPage({ matched, limit, sort, cursorToken, totalCount });
+  }
+
   private async listSortedFetchAgentsEntries(input: {
     filter: AgentUpdatesFilter | undefined;
     backgroundVisibility: BackgroundVisibility;
@@ -7977,6 +8058,8 @@ export class Session {
       limit,
       cursorToken,
     } = input;
+    const paged = await this.listPagedSortedAgentEntries(input);
+    if (paged) return paged;
     const decodedCursor = cursorToken ? this.decodeAgentCursor(cursorToken, sort) : null;
     let candidates = await this.loadSortedAgentCandidates({
       filter,

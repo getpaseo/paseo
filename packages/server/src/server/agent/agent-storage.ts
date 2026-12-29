@@ -20,6 +20,8 @@ import {
   type ImportHoldings,
   providerSessionHandles,
   type AgentHead,
+  type AgentCount,
+  type AgentListQuery,
   type AgentOrderBatch,
   type AgentOrderQuery,
 } from "./agent-storage-table.js";
@@ -194,6 +196,8 @@ const STORED_AGENT_SCHEMA = RAW_STORED_AGENT_SCHEMA.transform(foldLegacyRecordFi
 export { agentStorageSchema, isMidTurn, providerSessionHandles };
 export type {
   AgentHead,
+  AgentCount,
+  AgentListQuery,
   AgentListRow,
   AgentOrderKey,
   AgentOrderPosition,
@@ -399,6 +403,15 @@ export class AgentStorage {
   async listOrdered(query: AgentOrderQuery): Promise<AgentOrderBatch> {
     const table = await this.load();
     return table.readOrdered(query);
+  }
+
+  /** How many agents `listOrdered` would list, without reading their records. */
+  async countListed(
+    query: AgentListQuery,
+    excludeAgentIds: readonly string[],
+  ): Promise<AgentCount[]> {
+    const table = await this.load();
+    return table.readCounts(query, excludeAgentIds);
   }
 
   /** Archived records that still say a turn was under way, for startup to close. */
