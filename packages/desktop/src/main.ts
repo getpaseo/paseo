@@ -99,6 +99,14 @@ import {
   resolveAppTrustedOrigin,
 } from "./features/session-permissions.js";
 import {
+  BROWSER_PERMISSION_PROMPT_EVENT,
+  createBrowserPermissionPromptTransport,
+  createBrowserPermissionService,
+  parseBrowserPermissionProfileSlug,
+  parseBrowserPermissionReply,
+  parseBrowserPermissionRevokeInput,
+} from "./features/browser-permissions-prompt.js";
+import {
   applyProxiedWebContentsPolicy,
   createElectronBrowserProxyController,
 } from "./features/browser-proxy/index.js";
@@ -450,6 +458,76 @@ ipcMain.handle("paseo:agent-navigation:ready", (event) => {
 });
 
 const profileCatalog = createBrowserProfileCatalog(app.getPath("userData"));
+
+// Per-origin browser permission prompts: main owns the persisted grants and
+// the transport to the host window that owns the requesting guest. Only the
+// registered guest's host window may answer (checked in resolveReply).
+const browserPermissionTransport = createBrowserPermissionPromptTransport({
+  sendPrompt: (hostWebContentsId, request) => {
+    webContents.fromId(hostWebContentsId)?.send(BROWSER_PERMISSION_PROMPT_EVENT, request);
+  },
+});
+const browserPermissionService = createBrowserPermissionService({
+  userDataPath: app.getPath("userData"),
+  prompt: (request) => browserPermissionTransport.ask(request),
+  onError: (error) => {
+    // Only origin + permission + profile partition are logged, never payloads.
+    log.warn("[browser-permissions] store problem", {
+      kind: error.kind,
+      partition: error.partition,
+      origin: error.origin,
+      permission: error.permission,
+    });
+  },
+});
+
+function resolveBrowserPermissionPromptTarget(
+  contents: { id: number } | null,
+): { hostWebContentsId: number; browserId: string } | null {
+  if (!contents || !Number.isInteger(contents.id)) {
+    return null;
+  }
+  const registration = getPaseoBrowserWebviewRegistry().getRegistrationForWebContents(contents.id);
+  if (!registration) {
+    return null;
+  }
+  return {
+    hostWebContentsId: registration.hostWebContentsId,
+    browserId: registration.browserId,
+  };
+}
+
+ipcMain.handle("paseo:browser-permission-reply", (event, rawInput: unknown) => {
+  const reply = parseBrowserPermissionReply(rawInput);
+  if (!reply) {
+    return false;
+  }
+  return browserPermissionTransport.resolveReply(reply, event.sender.id);
+});
+
+ipcMain.handle("paseo:browser:list-permission-grants", async () => {
+  await browserPermissionService.ready;
+  return browserPermissionService.listGrants();
+});
+
+ipcMain.handle("paseo:browser:revoke-permission-grant", async (_event, rawInput: unknown) => {
+  const input = parseBrowserPermissionRevokeInput(rawInput);
+  if (!input) {
+    return false;
+  }
+  return browserPermissionService.revokeGrant(input);
+});
+
+ipcMain.handle(
+  "paseo:browser:revoke-permission-grants-for-profile",
+  async (_event, rawInput: unknown) => {
+    const slug = parseBrowserPermissionProfileSlug(rawInput);
+    if (!slug) {
+      return 0;
+    }
+    return browserPermissionService.revokeGrantsForProfile(slug);
+  },
+);
 let startupProfilePrune: Promise<void> = Promise.resolve();
 ipcMain.handle("paseo:browser:list-profiles", () => profileCatalog.list());
 ipcMain.handle("paseo:browser:create-profile", async (_event, input: unknown) => {
@@ -516,6 +594,16 @@ ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) =>
       error,
     });
   }
+  // Revoke saved per-origin permission grants only after guests are closed
+  // and sessions cleared: a still-open guest could otherwise recreate a
+  // grant during teardown, or a cleared session could resurrect it. Failure
+  // is logged and does not change the IPC result below.
+  await browserPermissionService.revokeGrantsForProfile(slug).catch((error) => {
+    log.warn("[browser-permissions] failed to revoke grants for removed profile", {
+      slug,
+      error,
+    });
+  });
   try {
     await deleteBrowserProfilePartitionDirectories(userData, slug);
   } catch (error) {
@@ -1000,7 +1088,11 @@ async function createWindow(
       return;
     }
     if (params.partition) {
-      installBrowserWebviewSessionPermissions(session.fromPartition(params.partition));
+      installBrowserWebviewSessionPermissions(session.fromPartition(params.partition), {
+        partition: params.partition,
+        permissions: browserPermissionService,
+        resolvePromptTarget: resolveBrowserPermissionPromptTarget,
+      });
     }
     webPreferences.nodeIntegration = false;
     // The sandboxed keyboard preload must run in every frame so focused iframes keep

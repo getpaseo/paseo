@@ -772,6 +772,22 @@ export const ja: TranslationResources = {
       },
     },
     browser: {
+      permissions: {
+        title: "{{origin}} が許可を求めています",
+        description: "このサイトは{{permission}}を使用しようとしています。",
+        allowOnce: "今回のみ許可",
+        allowAlways: "このサイトでは常に許可",
+        block: "ブロック",
+        types: {
+          microphone: "マイク",
+          camera: "カメラ",
+          microphoneAndCamera: "マイクとカメラ",
+          screenSharing: "画面共有",
+          location: "現在地",
+          notifications: "通知",
+          clipboard: "クリップボード",
+        },
+      },
       unavailable: {
         title: "ブラウザはデスクトップ専用です",
         subtitle: "組み込みブラウザを使用するには、このワークスペースをElectronで開いてください。",
@@ -3469,6 +3485,22 @@ export const ja: TranslationResources = {
         resetFailed: "許可された外部アプリリンクをリセットできませんでした",
       },
       browserData: {
+        permissions: {
+          title: "サイトの許可",
+          description:
+            "このプロファイルでマイク、カメラ、現在地、通知、クリップボードの使用を許可したサイトです。取り消すと、サイトは再度確認します。",
+          empty: "どのプロファイルにも保存された許可を持つサイトはありません",
+          grantCount: "保存済み {{count}} 件",
+          revoke: "取り消す",
+          revokeAll: "すべて取り消す",
+          confirmRevokeAllTitle: "{{name}} の許可をすべて取り消しますか？",
+          confirmRevokeAllMessage:
+            "このプロファイルのサイトは、マイク、カメラ、現在地、通知、クリップボードを使用する前に再確認します。",
+          revoked: "許可を取り消しました",
+          revokedAll: "{{name}} の許可を取り消しました",
+          loadFailed: "保存されたサイトの許可を読み込めませんでした",
+          revokeFailed: "許可を取り消せませんでした",
+        },
         title: "ブラウザーデータ",
         profilesTitle: "ブラウザープロファイル",
         siteData: "Cookie とサイトデータ",

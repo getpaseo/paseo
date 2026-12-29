@@ -771,6 +771,22 @@ export const ptBR: TranslationResources = {
       },
     },
     browser: {
+      permissions: {
+        title: "{{origin}} está pedindo permissão",
+        description: "Este site quer usar {{permission}}.",
+        allowOnce: "Permitir uma vez",
+        allowAlways: "Permitir sempre para este site",
+        block: "Bloquear",
+        types: {
+          microphone: "O microfone",
+          camera: "A câmera",
+          microphoneAndCamera: "O microfone e a câmera",
+          screenSharing: "Compartilhamento de tela",
+          location: "Sua localização",
+          notifications: "As notificações",
+          clipboard: "A área de transferência",
+        },
+      },
       unavailable: {
         title: "O navegador é exclusivo do desktop",
         subtitle: "Abra este workspace no Electron para usar o navegador integrado.",
@@ -3467,6 +3483,22 @@ export const ptBR: TranslationResources = {
         resetFailed: "Não foi possível redefinir os links de aplicativos externos aprovados",
       },
       browserData: {
+        permissions: {
+          title: "Permissões dos sites",
+          description:
+            "Sites com permissão para usar seu microfone, câmera, localização, notificações ou área de transferência neste perfil. Revogar fará o site perguntar novamente.",
+          empty: "Nenhum site tem permissão salva em nenhum perfil",
+          grantCount: "{{count}} salvas",
+          revoke: "Revogar",
+          revokeAll: "Revogar tudo",
+          confirmRevokeAllTitle: "Revogar todas as permissões de {{name}}?",
+          confirmRevokeAllMessage:
+            "Os sites deste perfil perguntarão novamente antes de usar seu microfone, câmera, localização, notificações ou área de transferência.",
+          revoked: "Permissão revogada",
+          revokedAll: "Permissões de {{name}} revogadas",
+          loadFailed: "Não foi possível carregar as permissões salvas dos sites",
+          revokeFailed: "Não foi possível revogar a permissão",
+        },
         title: "Dados do navegador",
         profilesTitle: "Perfis do navegador",
         siteData: "Cookies e dados de sites",

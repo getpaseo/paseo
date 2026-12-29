@@ -775,6 +775,22 @@ export const fr: TranslationResources = {
       },
     },
     browser: {
+      permissions: {
+        title: "{{origin}} demande une autorisation",
+        description: "Ce site veut utiliser {{permission}}.",
+        allowOnce: "Autoriser une fois",
+        allowAlways: "Toujours autoriser pour ce site",
+        block: "Bloquer",
+        types: {
+          microphone: "Le microphone",
+          camera: "La caméra",
+          microphoneAndCamera: "Le microphone et la caméra",
+          screenSharing: "Partage d’écran",
+          location: "Votre position",
+          notifications: "Les notifications",
+          clipboard: "Le presse-papiers",
+        },
+      },
       unavailable: {
         title: "Le navigateur est réservé à l’app de bureau",
         subtitle: "Ouvrez cet espace de travail dans Electron pour utiliser le navigateur intégré.",
@@ -3560,6 +3576,22 @@ export const fr: TranslationResources = {
         resetFailed: "Impossible de réinitialiser les liens d'applications externes autorisés",
       },
       browserData: {
+        permissions: {
+          title: "Autorisations des sites",
+          description:
+            "Sites autorisés à utiliser votre microphone, votre caméra, votre position, vos notifications ou votre presse-papiers dans ce profil. La révocation obligera le site à redemander.",
+          empty: "Aucun site n'a d'autorisation enregistrée dans un profil",
+          grantCount: "{{count}} enregistrées",
+          revoke: "Révoquer",
+          revokeAll: "Tout révoquer",
+          confirmRevokeAllTitle: "Révoquer toutes les autorisations de {{name}} ?",
+          confirmRevokeAllMessage:
+            "Les sites de ce profil redemanderont avant d'utiliser votre microphone, votre caméra, votre position, vos notifications ou votre presse-papiers.",
+          revoked: "Autorisation révoquée",
+          revokedAll: "Autorisations révoquées pour {{name}}",
+          loadFailed: "Impossible de charger les autorisations enregistrées des sites",
+          revokeFailed: "Impossible de révoquer cette autorisation",
+        },
         title: "Données du navigateur",
         profilesTitle: "Profils du navigateur",
         siteData: "Cookies et données de site",

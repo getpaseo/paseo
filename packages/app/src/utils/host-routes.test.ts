@@ -13,6 +13,7 @@ import {
   encodeFilePathForPathSegment,
   encodeWorkspaceIdForPathSegment,
   buildClientHostSettingsRoute,
+  buildSettingsSectionRoute,
   isSettingsSectionSlug,
   normalizeHostSectionSlug,
   normalizeSettingsSectionSlug,
@@ -301,6 +302,8 @@ describe("settings section slugs", () => {
     expect(isSettingsSectionSlug("general")).toBe(true);
     expect(isSettingsSectionSlug("hosts")).toBe(true);
     expect(isSettingsSectionSlug("chat")).toBe(true);
+    expect(isSettingsSectionSlug("browser")).toBe(true);
+    expect(buildSettingsSectionRoute("browser")).toBe("/settings/browser");
     expect(isSettingsSectionSlug("notifications")).toBe(true);
     expect(isSettingsSectionSlug("about")).toBe(true);
     expect(buildClientHostSettingsRoute("host a")).toBe("/settings/device-hosts/host%20a");
@@ -308,7 +311,7 @@ describe("settings section slugs", () => {
 
   it("maps legacy app settings sections to their consolidated sections", () => {
     expect(normalizeSettingsSectionSlug("terminal")).toBe("chat");
-    expect(normalizeSettingsSectionSlug("browser")).toBe("chat");
+    expect(normalizeSettingsSectionSlug("browser")).toBe("browser");
     expect(normalizeSettingsSectionSlug("editor")).toBe("chat");
     expect(normalizeSettingsSectionSlug("files")).toBe("chat");
     expect(normalizeSettingsSectionSlug("integrations")).toBe("general");

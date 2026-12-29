@@ -777,6 +777,22 @@ export const ru: TranslationResources = {
       },
     },
     browser: {
+      permissions: {
+        title: "{{origin}} запрашивает разрешение",
+        description: "Этот сайт хочет использовать {{permission}}.",
+        allowOnce: "Разрешить один раз",
+        allowAlways: "Всегда разрешать для этого сайта",
+        block: "Заблокировать",
+        types: {
+          microphone: "Микрофон",
+          camera: "Камеру",
+          microphoneAndCamera: "Микрофон и камеру",
+          screenSharing: "Общий доступ к экрану",
+          location: "Ваше местоположение",
+          notifications: "Уведомления",
+          clipboard: "Буфер обмена",
+        },
+      },
       unavailable: {
         title: "Встроенный браузер доступен только в настольном приложении",
         subtitle:
@@ -3551,6 +3567,22 @@ export const ru: TranslationResources = {
         resetFailed: "Не удалось сбросить разрешённые ссылки на внешние приложения",
       },
       browserData: {
+        permissions: {
+          title: "Разрешения сайтов",
+          description:
+            "Сайты, którym разрешено использовать ваш микрофон, камеру, местоположение, уведомления или буфер обмена в этом профиле. После отзыва сайт спросит снова.",
+          empty: "Ни у одного сайта нет сохранённого разрешения ни в одном профиле",
+          grantCount: "Сохранено: {{count}}",
+          revoke: "Отозвать",
+          revokeAll: "Отозвать все",
+          confirmRevokeAllTitle: "Отозвать все разрешения для {{name}}?",
+          confirmRevokeAllMessage:
+            "Сайты в этом профиле снова спросят разрешение перед использованием вашего микрофона, камеры, местоположения, уведомлений или буфера обмена.",
+          revoked: "Разрешение отозвано",
+          revokedAll: "Разрешения для {{name}} отозваны",
+          loadFailed: "Не удалось загрузить сохранённые разрешения сайтов",
+          revokeFailed: "Не удалось отозвать разрешение",
+        },
         title: "Данные браузера",
         profilesTitle: "Профили браузера",
         siteData: "Файлы cookie и данные сайтов",

@@ -1,5 +1,10 @@
 import type { BrowserWindow, Session, WebContents } from "electron";
 import type { ExternalProtocolPolicy } from "./external-protocol-policy.js";
+import {
+  isPromptableBrowserPermission,
+  type BrowserPermissionService,
+} from "./browser-permissions-prompt.js";
+import { parseBrowserPartition } from "./browser-partition.js";
 
 /**
  * Subset of Electron's `Session` surface needed to enforce permission handlers.
@@ -94,24 +99,119 @@ export function resolveAppTrustedOrigin(input: {
   return extractOrigin(input.devServerUrl);
 }
 
+export interface BrowserWebviewPermissionPromptTarget {
+  hostWebContentsId: number;
+  browserId: string;
+}
+
+export interface BrowserWebviewSessionPermissionOptions {
+  partition: string;
+  permissions?: Pick<BrowserPermissionService, "hasGrant" | "requestPermission">;
+  /**
+   * Resolves the host window that owns a guest webContents from the browser
+   * registry. Returning null means the sender is not a registered browser
+   * guest, so promptable permissions are denied without a prompt. When the
+   * resolver is omitted, requests carry no host target, so the prompt
+   * transport resolves them as block immediately; only previously persisted
+   * grants pass permission checks.
+   */
+  resolvePromptTarget?: (
+    webContents: WebContents | null,
+  ) => BrowserWebviewPermissionPromptTarget | null;
+}
+
 /**
  * Installs a deny-by-default permission policy on an embedded browser webview
  * session, allowing only non-sensitive UX permissions (`fullscreen`,
- * `clipboard-sanitized-write`). Safe to call repeatedly on the same session.
+ * `clipboard-sanitized-write`) up front. Sensitive promptable permissions
+ * (media, geolocation, notifications, clipboard-read) delegate to the prompt
+ * service when one is supplied: persisted grants pass checks silently, new
+ * requests prompt the user, and everything else (including all device
+ * permissions) stays denied. Without a service the policy is exactly the
+ * old deny-sensitive behavior. Safe to call repeatedly on the same session.
  */
 export function installBrowserWebviewSessionPermissions(
   targetSession: PermissionSessionLike,
+  options?: BrowserWebviewSessionPermissionOptions,
 ): void {
   if (configuredSessionPolicies.get(targetSession) === "browser-webview") {
     return;
   }
   configuredSessionPolicies.set(targetSession, "browser-webview");
 
-  targetSession.setPermissionCheckHandler((_webContents, permission) => {
-    return BROWSER_WEBVIEW_ALLOWED_PERMISSIONS.has(permission);
+  const permissions =
+    options &&
+    options.permissions &&
+    parseBrowserPartition(options.partition) !== null &&
+    typeof options.partition === "string"
+      ? options.permissions
+      : null;
+  const partition = options?.partition ?? "";
+  const resolvePromptTarget = options?.resolvePromptTarget;
+
+  targetSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    if (BROWSER_WEBVIEW_ALLOWED_PERMISSIONS.has(permission)) {
+      return true;
+    }
+    if (!permissions || !isPromptableBrowserPermission(permission)) {
+      return false;
+    }
+    if (resolvePromptTarget && resolvePromptTarget(webContents ?? null) === null) {
+      return false;
+    }
+    // Media checks carry the requested sub-type as `mediaType` (audio/video);
+    // a check without a known sub-type fails closed in the service and lets
+    // the request handler prompt instead.
+    const checkDetails = details as { mediaType?: unknown; mediaTypes?: unknown };
+    let mediaTypes: string[] = [];
+    if (Array.isArray(checkDetails.mediaTypes)) {
+      mediaTypes = checkDetails.mediaTypes.filter(
+        (type): type is string => typeof type === "string",
+      );
+    } else if (checkDetails.mediaType === "audio" || checkDetails.mediaType === "video") {
+      mediaTypes = [checkDetails.mediaType];
+    }
+    return permissions.hasGrant({
+      partition,
+      origin: requestingOrigin || details.requestingUrl || "",
+      permission,
+      mediaTypes,
+    });
   });
-  targetSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(BROWSER_WEBVIEW_ALLOWED_PERMISSIONS.has(permission));
+  targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (BROWSER_WEBVIEW_ALLOWED_PERMISSIONS.has(permission)) {
+      callback(true);
+      return;
+    }
+    if (!permissions || !isPromptableBrowserPermission(permission)) {
+      callback(false);
+      return;
+    }
+    const target = resolvePromptTarget ? resolvePromptTarget(webContents ?? null) : null;
+    if (resolvePromptTarget && target === null) {
+      callback(false);
+      return;
+    }
+    const mediaDetails = details as { securityOrigin?: string; mediaTypes?: unknown };
+    // Pass the requested media tokens through untouched; the permission
+    // service normalizes them into grant sub-types (audio/video/screen).
+    const mediaTypes = Array.isArray(mediaDetails.mediaTypes)
+      ? mediaDetails.mediaTypes.filter((type): type is string => typeof type === "string")
+      : [];
+    const respond = callback;
+    void permissions
+      .requestPermission({
+        partition,
+        origin: mediaDetails.securityOrigin || details.requestingUrl || "",
+        permission,
+        browserId: target?.browserId ?? null,
+        hostWebContentsId: target?.hostWebContentsId ?? null,
+        mediaTypes,
+      })
+      .then(
+        (granted) => respond(granted),
+        () => respond(false),
+      );
   });
   installSharedDeviceDenyHandlers(targetSession);
 }

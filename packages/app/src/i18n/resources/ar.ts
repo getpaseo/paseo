@@ -777,6 +777,22 @@ export const ar: TranslationResources = {
       },
     },
     browser: {
+      permissions: {
+        title: "{{origin}} يطلب إذنًا",
+        description: "يريد هذا الموقع استخدام {{permission}}.",
+        allowOnce: "السماح مرة واحدة",
+        allowAlways: "السماح دائمًا لهذا الموقع",
+        block: "حظر",
+        types: {
+          microphone: "الميكروفون",
+          camera: "الكاميرا",
+          microphoneAndCamera: "الميكروفون والكاميرا",
+          screenSharing: "مشاركة الشاشة",
+          location: "موقعك",
+          notifications: "الإشعارات",
+          clipboard: "الحافظة",
+        },
+      },
       unavailable: {
         title: "المتصفح مخصص لسطح المكتب فقط",
         subtitle: "افتح مساحة العمل هذه في Electron لاستخدام المتصفح المدمج.",
@@ -3536,6 +3552,22 @@ export const ar: TranslationResources = {
         resetFailed: "تعذرت إعادة تعيين روابط التطبيقات الخارجية الموافق عليها",
       },
       browserData: {
+        permissions: {
+          title: "أذونات المواقع",
+          description:
+            "المواقع التي سمحت لها باستخدام الميكروفون أو الكاميرا أو الموقع أو الإشعارات أو الحافظة في هذا الملف. يؤدي الإلغاء إلى سؤال الموقع مرة أخرى.",
+          empty: "لا يملك أي موقع إذنًا محفوظًا في أي ملف تعريف",
+          grantCount: "{{count}} محفوظة",
+          revoke: "إلغاء",
+          revokeAll: "إلغاء الكل",
+          confirmRevokeAllTitle: "إلغاء جميع أذونات {{name}}؟",
+          confirmRevokeAllMessage:
+            "ستسأل المواقع في هذا الملف مرة أخرى قبل استخدام الميكروفون أو الكاميرا أو الموقع أو الإشعارات أو الحافظة.",
+          revoked: "تم إلغاء الإذن",
+          revokedAll: "تم إلغاء أذونات {{name}}",
+          loadFailed: "تعذّر تحميل أذونات المواقع المحفوظة",
+          revokeFailed: "تعذّر إلغاء الإذن",
+        },
         title: "بيانات المتصفح",
         profilesTitle: "ملفات المتصفح",
         siteData: "ملفات تعريف الارتباط وبيانات المواقع",

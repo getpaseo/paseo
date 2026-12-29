@@ -3,6 +3,11 @@ import type { BrowserKeyboardPolicy } from "./features/browser-keyboard/index.js
 import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 import type { BrowserProxyStatusSnapshot } from "./features/browser-proxy/index.js";
+import type {
+  BrowserPermissionDecision,
+  BrowserPermissionGrant,
+  BrowserPermissionGrantSnapshot,
+} from "./features/browser-permissions-prompt.js";
 import type { DesktopWindowChromeMode } from "./window/chrome.js";
 
 // This preload runs in Electron's sandbox and is tsc-compiled (not bundled), so it MUST
@@ -190,5 +195,17 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     ) => ipcRenderer.invoke("paseo:browser:capture-element", browserId, rect),
     copyElement: (payload: { text?: string; imageDataUrl?: string }) =>
       ipcRenderer.invoke("paseo:browser:copy-element", payload),
+    respondToPermissionRequest: (input: {
+      requestId: string;
+      decision: BrowserPermissionDecision;
+    }) => ipcRenderer.invoke("paseo:browser-permission-reply", input),
+    listPermissionGrants: () =>
+      ipcRenderer.invoke("paseo:browser:list-permission-grants") as Promise<
+        BrowserPermissionGrantSnapshot[]
+      >,
+    revokePermissionGrant: (input: BrowserPermissionGrant) =>
+      ipcRenderer.invoke("paseo:browser:revoke-permission-grant", input),
+    revokePermissionGrantsForProfile: (input: { slug: string }) =>
+      ipcRenderer.invoke("paseo:browser:revoke-permission-grants-for-profile", input),
   },
 });

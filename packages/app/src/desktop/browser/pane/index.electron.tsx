@@ -67,9 +67,12 @@ import { useElementBounds } from "@/lib/use-element-bounds";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import {
   getDesktopHost,
   isElectronRuntime,
+  type DesktopBrowserPermissionDecision,
+  type DesktopBrowserPermissionRequestEvent,
   type DesktopBrowserShortcutEvent,
 } from "@/desktop/host";
 import {
@@ -446,6 +449,68 @@ function isDesktopBrowserShortcutEvent(payload: unknown): payload is DesktopBrow
   }
   const event = payload as Partial<DesktopBrowserShortcutEvent>;
   return event.action === "focus-url";
+}
+
+const BROWSER_PERMISSION_PROMPT_PERMISSIONS = new Set([
+  "media",
+  "geolocation",
+  "notifications",
+  "clipboard-read",
+]);
+
+function isBrowserPermissionRequestEvent(
+  payload: unknown,
+): payload is DesktopBrowserPermissionRequestEvent {
+  if (!payload || typeof payload !== "object") {
+    return false;
+  }
+  const event = payload as Partial<DesktopBrowserPermissionRequestEvent>;
+  return (
+    typeof event.requestId === "string" &&
+    event.requestId.length > 0 &&
+    typeof event.origin === "string" &&
+    event.origin.length > 0 &&
+    typeof event.permission === "string" &&
+    BROWSER_PERMISSION_PROMPT_PERMISSIONS.has(event.permission) &&
+    Array.isArray(event.mediaTypes)
+  );
+}
+
+type BrowserPermissionPromptTranslate = (key: string, options?: Record<string, unknown>) => string;
+
+export function browserPermissionTypeLabel(
+  t: BrowserPermissionPromptTranslate,
+  request: DesktopBrowserPermissionRequestEvent,
+): string {
+  if (request.permission === "media") {
+    // Grants are keyed by media sub-type, so the prompt asks only for the
+    // sub-types this request needs. `window` captures count as screen.
+    const types = new Set(request.mediaTypes.map((type) => (type === "window" ? "screen" : type)));
+    const parts: string[] = [];
+    if (types.has("audio") && types.has("video")) {
+      parts.push(t("workspace.browser.permissions.types.microphoneAndCamera"));
+    } else if (types.has("audio")) {
+      parts.push(t("workspace.browser.permissions.types.microphone"));
+    } else if (types.has("video")) {
+      parts.push(t("workspace.browser.permissions.types.camera"));
+    }
+    if (types.has("screen")) {
+      parts.push(t("workspace.browser.permissions.types.screenSharing"));
+    }
+    // Unknown sub-types: main persists the legacy audio+video set for this
+    // prompt, so ask for exactly that.
+    if (parts.length === 0) {
+      parts.push(t("workspace.browser.permissions.types.microphoneAndCamera"));
+    }
+    return parts.join(" + ");
+  }
+  if (request.permission === "geolocation") {
+    return t("workspace.browser.permissions.types.location");
+  }
+  if (request.permission === "notifications") {
+    return t("workspace.browser.permissions.types.notifications");
+  }
+  return t("workspace.browser.permissions.types.clipboard");
 }
 
 function ToolbarButton({
@@ -855,6 +920,10 @@ export function BrowserPane({
   const navigateRef = useRef<(nextUrl: string) => void>(() => {});
   const annotationMarkersRef = useRef<BrowserAnnotationMarker[]>([]);
   const [selectorMode, setSelectorMode] = useState<"annotate" | "screenshot" | null>(null);
+  const [permissionRequest, setPermissionRequest] =
+    useState<DesktopBrowserPermissionRequestEvent | null>(null);
+  const permissionRequestRef = useRef<DesktopBrowserPermissionRequestEvent | null>(null);
+  const permissionAnsweredRequestIdRef = useRef<string | null>(null);
   const selectorControllerRef = useRef<ReturnType<typeof createElementSelectorController> | null>(
     null,
   );
@@ -1336,6 +1405,57 @@ export function BrowserPane({
       void unsubscribe?.then((dispose) => dispose());
     };
   }, [focusUrlBar, isInteractive]);
+
+  const respondToPermissionRequest = useCallback((decision: DesktopBrowserPermissionDecision) => {
+    const request = permissionRequestRef.current;
+    if (!request || permissionAnsweredRequestIdRef.current === request.requestId) {
+      return;
+    }
+    permissionAnsweredRequestIdRef.current = request.requestId;
+    permissionRequestRef.current = null;
+    setPermissionRequest(null);
+    void getDesktopHost()
+      ?.browser?.respondToPermissionRequest?.({ requestId: request.requestId, decision })
+      .catch(() => undefined);
+  }, []);
+
+  const handlePermissionPromptClose = useCallback(() => {
+    respondToPermissionRequest("block");
+  }, [respondToPermissionRequest]);
+
+  useEffect(() => {
+    if (!isElectronRuntime()) {
+      return;
+    }
+    const unsubscribe = getDesktopHost()?.events?.on?.("browser-permission-request", (payload) => {
+      if (!isBrowserPermissionRequestEvent(payload)) {
+        return;
+      }
+      // Main sends each prompt only to the guest's host window; within that
+      // window only the pane owning the guest may answer it.
+      if (payload.browserId !== browserIdRef.current) {
+        return;
+      }
+      // This pane has a single prompt slot. A new prompt (main serializes
+      // per partition+origin, so a different origin can still arrive while
+      // one is open) must not silently orphan the previous request: answer
+      // it block before replacing it. No-op when nothing is open.
+      respondToPermissionRequest("block");
+      permissionRequestRef.current = payload;
+      setPermissionRequest(payload);
+    });
+
+    return () => {
+      // Leaving this pane (or switching tabs) denies a still-open prompt
+      // instead of leaving the guest waiting for the main-process timeout.
+      respondToPermissionRequest("block");
+      if (typeof unsubscribe === "function") {
+        unsubscribe();
+      } else {
+        void unsubscribe?.then((dispose) => dispose());
+      }
+    };
+  }, [browserId, respondToPermissionRequest]);
 
   const handleSubmitUrlBar = useCallback(() => {
     navigate(urlInputRef.current?.getText() ?? "");
@@ -1884,7 +2004,80 @@ export function BrowserPane({
           <BrowserProxyStatusPanel state={proxyState} onBrowseLocally={handleBrowseLocally} />
         )}
       </View>
+      <BrowserPermissionPromptSheet
+        request={permissionRequest}
+        onRespond={respondToPermissionRequest}
+        onClose={handlePermissionPromptClose}
+      />
     </View>
+  );
+}
+
+function BrowserPermissionPromptSheet({
+  request,
+  onRespond,
+  onClose,
+}: {
+  request: DesktopBrowserPermissionRequestEvent | null;
+  onRespond: (decision: DesktopBrowserPermissionDecision) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const header = useMemo<SheetHeader>(
+    () => ({
+      title: request
+        ? t("workspace.browser.permissions.title", { origin: request.origin })
+        : t("workspace.browser.permissions.title", { origin: "" }),
+    }),
+    [request, t],
+  );
+  const handleBlock = useCallback(() => onRespond("block"), [onRespond]);
+  const handleAllowOnce = useCallback(() => onRespond("allow-once"), [onRespond]);
+  const handleAllowAlways = useCallback(() => onRespond("allow-always"), [onRespond]);
+  const footer = useMemo(
+    () => (
+      <View style={styles.permissionPromptActions}>
+        <Button variant="outline" onPress={handleBlock} testID="browser-permission-block">
+          {t("workspace.browser.permissions.block")}
+        </Button>
+        <Button
+          variant="secondary"
+          onPress={handleAllowOnce}
+          testID="browser-permission-allow-once"
+        >
+          {t("workspace.browser.permissions.allowOnce")}
+        </Button>
+        <Button
+          variant="default"
+          onPress={handleAllowAlways}
+          testID="browser-permission-allow-always"
+        >
+          {t("workspace.browser.permissions.allowAlways")}
+        </Button>
+      </View>
+    ),
+    [handleAllowAlways, handleAllowOnce, handleBlock, t],
+  );
+
+  return (
+    <AdaptiveModalSheet
+      visible={request !== null}
+      onClose={onClose}
+      header={header}
+      footer={footer}
+      testID="browser-permission-prompt"
+    >
+      {request ? (
+        <View style={styles.permissionPromptBody}>
+          <Text style={styles.permissionPromptOrigin}>{request.origin}</Text>
+          <Text style={styles.permissionPromptDescription}>
+            {t("workspace.browser.permissions.description", {
+              permission: browserPermissionTypeLabel(t, request),
+            })}
+          </Text>
+        </View>
+      ) : null}
+    </AdaptiveModalSheet>
   );
 }
 
@@ -2136,6 +2329,24 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[2],
   },
   annotationActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
+  },
+  permissionPromptBody: {
+    gap: theme.spacing[2],
+  },
+  permissionPromptOrigin: {
+    fontSize: theme.fontSize.base,
+    fontWeight: "600",
+    color: theme.colors.foreground,
+  },
+  permissionPromptDescription: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  permissionPromptActions: {
+    flex: 1,
     flexDirection: "row",
     justifyContent: "flex-end",
     gap: theme.spacing[2],
