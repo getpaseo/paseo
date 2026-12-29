@@ -45,9 +45,7 @@ export interface AppDeviceKeyStore extends DeviceKeyStore {
    * Gives every saved host its own copy of the shared key, once. A host saved later, or removed and
    * added again, never sees the shared key.
    */
-  migrateSharedKeypair(
-    savedServerIds: readonly string[] | (() => Promise<readonly string[]>),
-  ): Promise<void>;
+  migrateSharedKeypair(getSavedServerIds: () => Promise<readonly string[]>): Promise<void>;
 }
 
 /** A key storage does not hold: waiting for its host to admit it, or not yet written. */
@@ -108,7 +106,7 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
   }
 
   async function copySharedKeypair(
-    savedServerIds: readonly string[] | (() => Promise<readonly string[]>),
+    getSavedServerIds: () => Promise<readonly string[]>,
   ): Promise<void> {
     const listed = await readPendingHosts();
     if (listed?.length === 0) return;
@@ -116,10 +114,8 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
     const shared = raw === null ? null : parseDeviceKeypairJson(raw);
     if (!shared) return writePendingHosts([]);
 
-    const resolvedServerIds =
-      typeof savedServerIds === "function" ? await savedServerIds() : savedServerIds;
     const hosts =
-      listed ?? resolvedServerIds.filter((serverId) => !isPlaceholderServerId(serverId));
+      listed ?? (await getSavedServerIds()).filter((serverId) => !isPlaceholderServerId(serverId));
     // Listed before copying, so a retry cannot reach a host added after this attempt. A failure
     // must not stop the copies, and the write after them reports it.
     await writePendingHosts(hosts).catch(() => {});
@@ -179,10 +175,8 @@ export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): AppDeviceK
     isAdmittedKeyStored(serverId: string): Promise<boolean> {
       return inOrder(async () => !unsaved.get(serverId)?.admitted);
     },
-    migrateSharedKeypair(
-      savedServerIds: readonly string[] | (() => Promise<readonly string[]>),
-    ): Promise<void> {
-      return inOrder(() => copySharedKeypair(savedServerIds));
+    migrateSharedKeypair(getSavedServerIds: () => Promise<readonly string[]>): Promise<void> {
+      return inOrder(() => copySharedKeypair(getSavedServerIds));
     },
   };
 }

@@ -9473,14 +9473,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const migrationStarted = createDeferred<void>();
     const deviceKeys = {
       ...createAppDeviceKeyStore({ storage: inMemoryDeviceKeyStorage().storage }),
-      migrateSharedKeypair: vi.fn(
-        async (savedServerIds: readonly string[] | (() => Promise<readonly string[]>)) => {
-          migrationStarted.resolve();
-          if (typeof savedServerIds === "function") {
-            await savedServerIds();
-          }
-        },
-      ),
+      migrateSharedKeypair: vi.fn(async (getSavedServerIds: () => Promise<readonly string[]>) => {
+        migrationStarted.resolve();
+        await getSavedServerIds();
+      }),
     };
 
     const store = new HostRuntimeStore({
