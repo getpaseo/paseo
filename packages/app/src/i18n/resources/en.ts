@@ -3857,6 +3857,7 @@ export const en = {
     shortcuts: {
       dialogTitle: "Shortcuts",
       searchPlaceholder: "Search shortcuts",
+      clearSearch: "Clear search",
       noSearchMatches: 'No shortcuts match "{{query}}"',
       unavailableOnMobile: "Keyboard shortcuts are only available on desktop",
       capturePrompt: "Press shortcut...",

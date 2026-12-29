@@ -56,7 +56,12 @@ import {
   collisionNoticesFor,
   type ShortcutNotice,
 } from "./shortcut-notices";
-import { NO_SHORTCUT_SEARCH, searchShortcuts, visibleShortcutSections } from "./shortcut-search";
+import {
+  holdShortcut,
+  NO_SHORTCUT_SEARCH,
+  searchShortcuts,
+  visibleShortcutSections,
+} from "./shortcut-search";
 
 const EMPTY_CAPTURED_COMBOS: string[] = [];
 
@@ -505,6 +510,7 @@ export function KeyboardShortcutsSection() {
     ) {
       return;
     }
+    setSearch((current) => holdShortcut(current, capturingBinding.id));
     void setOverride(capturingBinding.id, capturedCombos.join(" "));
     cancelCapture();
   }, [capturingBinding, capturedCombos, captureCheck, setOverride, cancelCapture]);
@@ -557,11 +563,17 @@ export function KeyboardShortcutsSection() {
   }, [capturing]);
 
   const handleClearOverride = useCallback(
-    (bindingId: string) => void clearOverride(bindingId),
+    (bindingId: string) => {
+      setSearch((current) => holdShortcut(current, bindingId));
+      void clearOverride(bindingId);
+    },
     [clearOverride],
   );
   const handleRemoveOverride = useCallback(
-    (bindingId: string) => void removeOverride(bindingId),
+    (bindingId: string) => {
+      setSearch((current) => holdShortcut(current, bindingId));
+      void removeOverride(bindingId);
+    },
     [removeOverride],
   );
 
@@ -576,7 +588,7 @@ export function KeyboardShortcutsSection() {
           onChangeText={handleSearch}
           onFocus={cancelCapture}
           placeholder={t("settings.shortcuts.searchPlaceholder")}
-          clearAccessibilityLabel={t("providerCatalog.clearSearch")}
+          clearAccessibilityLabel={t("settings.shortcuts.clearSearch")}
           clearOnEscape
           testID="shortcuts-search"
         />

@@ -1499,10 +1499,17 @@ test("Settings → Shortcuts search filters live and stays out of recording", as
   });
 
   await test.step("Reset all stays in reach with no results", async () => {
+    await searchShortcuts(page, "ctrl k");
+    await expectShortcutRows(page, []);
     await resetAllShortcuts(page).click();
     await expect(resetAllShortcuts(page)).toBeHidden();
-    await searchShortcuts(page, "ctrl k");
     await expectShortcutRows(page, [commandCenter]);
+  });
+
+  await test.step("a row that Reset all brought back stays when it is edited", async () => {
+    await clearShortcut(page, commandCenter);
+    await expect(resetAllShortcuts(page)).toBeVisible();
+    await expect(shortcutRow(page, commandCenter)).toContainText("Not set");
   });
 
   await test.step("Escape leaves Settings once nothing is focused", async () => {

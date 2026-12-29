@@ -3,33 +3,29 @@ import type { ShortcutOs } from "@/utils/format-shortcut";
 
 export interface ShortcutSearch {
   query: string;
-  /** The bindings the query found when it was typed. */
-  foundBindingIds: ReadonlySet<string>;
+  /** The bindings the query found when it was typed, and the ones edited since. */
+  heldBindingIds: ReadonlySet<string>;
 }
 
-export const NO_SHORTCUT_SEARCH: ShortcutSearch = { query: "", foundBindingIds: new Set() };
+export const NO_SHORTCUT_SEARCH: ShortcutSearch = { query: "", heldBindingIds: new Set() };
 
-interface SearchInput {
+export function searchShortcuts(input: {
   sections: readonly ShortcutSection[];
   query: string;
   shortcutOs: ShortcutOs;
+}): ShortcutSearch {
+  const found = filterShortcutHelpSections(input).flatMap((section) => section.rows);
+  return { query: input.query, heldBindingIds: new Set(found.map((row) => row.binding.id)) };
 }
 
-function findBindingIds(input: SearchInput): Set<string> {
-  return new Set(
-    filterShortcutHelpSections(input).flatMap((section) =>
-      section.rows.map((row) => row.binding.id),
-    ),
-  );
-}
-
-export function searchShortcuts(input: SearchInput): ShortcutSearch {
-  return { query: input.query, foundBindingIds: findBindingIds(input) };
+/** Keeps a row the user is editing, which may be on the page only because of an earlier edit. */
+export function holdShortcut(search: ShortcutSearch, bindingId: string): ShortcutSearch {
+  return { ...search, heldBindingIds: new Set([...search.heldBindingIds, bindingId]) };
 }
 
 /**
- * The sections a search leaves on the page. A row the query found stays until the query changes,
- * so rebinding, clearing or resetting it never takes it out from under the user.
+ * The sections a search leaves on the page. A held row stays until the query changes, so
+ * rebinding, clearing or resetting it never takes it out from under the user.
  */
 export function visibleShortcutSections({
   sections,
@@ -40,11 +36,10 @@ export function visibleShortcutSections({
   search: ShortcutSearch;
   shortcutOs: ShortcutOs;
 }): ShortcutSection[] {
-  const matching = findBindingIds({ sections, query: search.query, shortcutOs });
-  return sections.flatMap((section) => {
-    const rows = section.rows.filter(
-      ({ binding }) => matching.has(binding.id) || search.foundBindingIds.has(binding.id),
-    );
-    return rows.length > 0 ? [{ ...section, rows }] : [];
+  return filterShortcutHelpSections({
+    sections,
+    query: search.query,
+    shortcutOs,
+    keepBindingIds: search.heldBindingIds,
   });
 }

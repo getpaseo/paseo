@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { buildShortcutSections, createCoreRegistries } from "@/core-actions";
 import { UNASSIGNED_COMBO, type ShortcutOverrides } from "@/keyboard/shortcut-override-store";
-import { NO_SHORTCUT_SEARCH, searchShortcuts, visibleShortcutSections } from "./shortcut-search";
+import {
+  holdShortcut,
+  NO_SHORTCUT_SEARCH,
+  searchShortcuts,
+  visibleShortcutSections,
+} from "./shortcut-search";
 
 const COMMAND_CENTER = "command-center-toggle-cmd-k-mac";
 const NEW_WORKSPACE = "workspace-new-cmd-n-mac";
@@ -49,6 +54,17 @@ describe("shortcut search", () => {
 
     expect(visibleBindings(found, { [COMMAND_CENTER]: "Shift+Cmd+J" })).toEqual([COMMAND_CENTER]);
     expect(visibleBindings(found, { [COMMAND_CENTER]: UNASSIGNED_COMBO })).toEqual([
+      COMMAND_CENTER,
+    ]);
+  });
+
+  it("keeps an edited row that the query did not find when it was typed", () => {
+    const cleared = { [COMMAND_CENTER]: UNASSIGNED_COMBO };
+    const typedWhileCleared = search("cmd k", cleared);
+    expect(visibleBindings(typedWhileCleared, cleared)).toEqual([]);
+    expect(visibleBindings(typedWhileCleared)).toEqual([COMMAND_CENTER]);
+
+    expect(visibleBindings(holdShortcut(typedWhileCleared, COMMAND_CENTER), cleared)).toEqual([
       COMMAND_CENTER,
     ]);
   });

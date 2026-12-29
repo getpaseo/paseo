@@ -3777,6 +3777,7 @@ export const ko: TranslationResources = {
     shortcuts: {
       dialogTitle: "단축키",
       searchPlaceholder: "검색 단축키",
+      clearSearch: "검색 지우기",
       noSearchMatches: '"{{query}}"와 일치하는 단축키가 없습니다',
       unavailableOnMobile: "키보드 단축키는 데스크톱에서만 사용할 수 있습니다",
       capturePrompt: "단축키를 누르세요...",

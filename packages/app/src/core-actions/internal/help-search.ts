@@ -50,15 +50,12 @@ function orderQueryModifiers(query: string, shortcutOs: ShortcutOs): string {
 }
 
 /**
- * Alternative spellings for one combo, so searching "cmd k" and "command+k" both
- * find ⌘K. The modifier a user types rarely matches the token the binding
+ * Alternative spellings for one ordered combo, so searching "cmd k" and "command+k"
+ * both find ⌘K. The modifier a user types rarely matches the token the binding
  * stores, and never matches the symbol the badge renders.
  */
-export function shortcutSearchAliases(
-  keys: readonly ShortcutKey[],
-  shortcutOs: ShortcutOs,
-): string {
-  const aliases = orderComboModifiers(keys, shortcutOs).map(
+function comboAliases(keys: readonly ShortcutKey[], shortcutOs: ShortcutOs): string {
+  const aliases = keys.map(
     (key) => MODIFIERS[shortcutOs].find((modifier) => modifier.key === key)?.names ?? [key],
   );
   const combinations = aliases.reduce<string[][]>(
@@ -79,11 +76,14 @@ export function shortcutSearchAliases(
  */
 export function shortcutSearchText(chord: ShortcutKey[][], shortcutOs: ShortcutOs): string {
   return chord
-    .flatMap((combo) => [
-      orderComboModifiers(combo, shortcutOs).join(" "),
-      formatShortcut(combo, shortcutOs),
-      shortcutSearchAliases(combo, shortcutOs),
-    ])
+    .flatMap((combo) => {
+      const ordered = orderComboModifiers(combo, shortcutOs);
+      return [
+        ordered.join(" "),
+        formatShortcut(combo, shortcutOs),
+        comboAliases(ordered, shortcutOs),
+      ];
+    })
     .join(" ");
 }
 
@@ -96,10 +96,13 @@ export function filterShortcutHelpSections({
   sections,
   query,
   shortcutOs,
+  keepBindingIds,
 }: {
   sections: readonly ShortcutSection[];
   query: string;
   shortcutOs: ShortcutOs;
+  /** Rows that stay whether or not they match. */
+  keepBindingIds?: ReadonlySet<string>;
 }): ShortcutSection[] {
   const normalizedQuery = query.trim().toLocaleLowerCase();
   if (!normalizedQuery) return [...sections];
@@ -111,6 +114,7 @@ export function filterShortcutHelpSections({
     }
 
     const rows = section.rows.filter((row) => {
+      if (keepBindingIds?.has(row.binding.id)) return true;
       const keysText = row.chord
         ? shortcutSearchText(row.chord, shortcutOs).toLocaleLowerCase()
         : "";
