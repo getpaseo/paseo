@@ -84,6 +84,7 @@ import { lstat, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "path";
 import { homedir } from "node:os";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
+import { timelineItemForClient } from "./timeline-item-capabilities.js";
 import { formatPluginSourceReference } from "@getpaseo/protocol/plugin-source-reference";
 import {
   AgentQueueCollection,
@@ -2018,6 +2019,16 @@ export class Session {
     return source ? this.supportsForSource(capability, source) : this.supports(capability);
   }
 
+  // COMPAT(timelineCompactionCancelled): added in v0.23.0, remove after 2027-06-30 once
+  // client floor >= v0.23.0. Older clients drop a cancelled compaction outcome, leaving their
+  // loading marker open; they receive the pre-change completed outcome instead.
+  private timelineItemForSource<T extends { type: string }>(item: T, source?: object): T {
+    const supportsCancelled = source
+      ? this.supportsForSource(CLIENT_CAPS.timelineCompactionCancelled, source)
+      : this.supports(CLIENT_CAPS.timelineCompactionCancelled);
+    return timelineItemForClient(item, supportsCancelled);
+  }
+
   private forwardAgentStream(
     event: Extract<AgentManagerEvent, { type: "agent_stream" }>,
     serializedEvent: Extract<SessionOutboundMessage, { type: "agent_stream" }>["payload"]["event"],
@@ -2036,16 +2047,26 @@ export class Session {
       });
     }
     const payload = this.buildAgentStreamPayload(event, serializedEvent);
-    const messageFor = (source?: object): SessionOutboundMessage => ({
-      type: "agent_stream",
-      payload:
-        payload.epoch === undefined
-          ? payload
-          : {
-              ...payload,
-              epoch: this.wireEpoch(payload.epoch, event.retirementCount ?? 0, source),
-            },
-    });
+    const payloadFor = (source?: object): typeof payload => {
+      if (payload.event.type !== "timeline") return payload;
+      const item = this.timelineItemForSource(payload.event.item, source);
+      return item === payload.event.item
+        ? payload
+        : { ...payload, event: { ...payload.event, item } };
+    };
+    const messageFor = (source?: object): SessionOutboundMessage => {
+      const sourcePayload = payloadFor(source);
+      return {
+        type: "agent_stream",
+        payload:
+          sourcePayload.epoch === undefined
+            ? sourcePayload
+            : {
+                ...sourcePayload,
+                epoch: this.wireEpoch(sourcePayload.epoch, event.retirementCount ?? 0, source),
+              },
+      };
+    };
     for (const subscription of this.timelineSubscriptions.values()) {
       const source = subscription.owner.source;
       if (!subscription.agentIds.has(event.agentId)) continue;
@@ -2664,6 +2685,12 @@ export class Session {
     message: SessionOutboundMessage,
     source?: object,
   ): SessionOutboundMessage {
+    if (message.type === "agent.provider_subagents.update" && message.payload.kind === "timeline") {
+      const item = this.timelineItemForSource(message.payload.item, source);
+      return item === message.payload.item
+        ? message
+        : { ...message, payload: { ...message.payload, item } };
+    }
     if (update.type !== "upsert" || update.subagent.archivedAt == null) {
       return message;
     }
@@ -6920,13 +6947,14 @@ export class Session {
     source?: object,
   ): void {
     for (const row of rows) {
-      if (!this.supportsTimelineItem(row.item, source)) {
+      const item = this.timelineItemForSource(row.item, source);
+      if (!this.supportsTimelineItem(item, source)) {
         continue;
       }
       const event = serializeAgentStreamEvent({
         type: "timeline",
         provider: row.provider ?? provider,
-        item: row.item,
+        item,
         ...(row.turnId ? { turnId: row.turnId } : {}),
         timestamp: row.timestamp,
       });
@@ -10372,9 +10400,12 @@ export class Session {
         selectedTimeline.startSeq !== null ? { epoch, seq: selectedTimeline.startSeq } : null;
       const endCursor =
         selectedTimeline.endSeq !== null ? { epoch, seq: selectedTimeline.endSeq } : null;
-      const entries = selectedTimeline.entries.filter((entry) =>
-        this.supportsTimelineItem(entry.item, source),
-      );
+      const entries = selectedTimeline.entries
+        .map((entry) => {
+          const item = this.timelineItemForSource(entry.item, source);
+          return item === entry.item ? entry : { ...entry, item };
+        })
+        .filter((entry) => this.supportsTimelineItem(entry.item, source));
 
       const response: SessionOutboundMessage = {
         type: "fetch_agent_timeline_response",
@@ -11078,7 +11109,12 @@ export class Session {
           legacyPages,
         },
       );
-      const rows = timeline.rows.filter((row) => this.supportsTimelineItem(row.item, source));
+      const rows = timeline.rows
+        .map((row) => {
+          const item = this.timelineItemForSource(row.item, source);
+          return item === row.item ? row : { ...row, item };
+        })
+        .filter((row) => this.supportsTimelineItem(row.item, source));
       this.emitForSource(
         {
           type: "agent.provider_subagents.timeline.get.response",

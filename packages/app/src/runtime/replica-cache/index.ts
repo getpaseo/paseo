@@ -199,7 +199,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     ...TimelineItemBaseShape,
     kind: z.literal("compaction"),
-    status: z.enum(["loading", "completed"]),
+    status: z.enum(["loading", "completed", "cancelled"]),
     trigger: z.enum(["auto", "manual"]).optional(),
     preTokens: z.number().nonnegative().optional(),
   }),

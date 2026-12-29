@@ -93,6 +93,10 @@ export const CLIENT_CAPS = {
   // Clients without it keep the previous behavior: built-in checks are skipped and non-forced disposal refuses
   // to destroy dirty state (reporting directoryLeftBehind).
   workspaceArchiveWarnings: "workspace_archive_warnings",
+  // COMPAT(timelineCompactionCancelled): added in v0.23.0, remove after 2027-06-30 once
+  // client floor >= v0.23.0. Older clients validate compaction `status` as loading|completed
+  // and drop a cancelled outcome; the daemon sends them the pre-change completed outcome.
+  timelineCompactionCancelled: "timeline_compaction_cancelled",
   deviceAuth: "device_auth",
   // The device saves the host password and sends it on every connection, so it needs no saved
   // sign-in from a password.

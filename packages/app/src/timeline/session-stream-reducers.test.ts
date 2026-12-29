@@ -110,7 +110,7 @@ function makeTimelineEntry(
 
 function compactionEntry(
   seq: number,
-  status: "loading" | "completed",
+  status: "loading" | "completed" | "cancelled",
   turnId?: string,
 ): TimelineResponseEntry {
   return {
@@ -6173,6 +6173,30 @@ describe("history that loads in parts", () => {
 
     expect(compactionRows(loaded)).toEqual([{ status: "completed", anchorSeq: 5, seq: 8 }]);
   });
+
+  it.each(["after", "before"] as const)(
+    "clears a loading compaction when the cancellation loads on a %s page",
+    (page) => {
+      const loaded =
+        page === "after"
+          ? receivePage(
+              receivePage(nothingLoaded, "tail", [compactionEntry(1, "loading", "a")]),
+              "after",
+              [compactionEntry(2, "cancelled", "a")],
+            )
+          : receivePage(
+              receivePage(nothingLoaded, "tail", [compactionEntry(2, "cancelled", "a")]),
+              "before",
+              [compactionEntry(1, "loading", "a")],
+            );
+
+      expect(
+        [...loaded.tail, ...loaded.head].some(
+          (item) => item.kind === "compaction" && item.status === "loading",
+        ),
+      ).toBe(false);
+    },
+  );
 
   describe.each([
     ["without message IDs", undefined],

@@ -1113,6 +1113,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             return <TodoListCard items={item.items} activity={item.activity} />;
 
           case "compaction":
+            if (item.status === "cancelled") return null;
             return (
               <CompactionMarker
                 status={item.status}
