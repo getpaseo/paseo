@@ -606,6 +606,11 @@ export interface PluginTimelineItemProps<Data = unknown> extends PluginSurfacePr
   agentId: string;
   /** Opens one of this plugin's screens. Undefined on older apps. */
   readonly openScreen?: (input: PluginOpenScreenInput) => void;
+  /**
+   * Opens an absolute HTTP(S) URL in a new browser tab of the workspace that owns this stream.
+   * Present only on desktop app clients that support it; use the system browser when absent.
+   */
+  openBrowser?: (input: { readonly url: string }) => void;
   item: {
     type: "plugin";
     kind: string;

@@ -135,6 +135,8 @@ import { PluginMarkdownSurface } from "@/plugins/markdown-surface";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
 import { useInstalledPlugins } from "@/plugins/registry";
+import { usePluginHostNavigation } from "@/plugins/host-navigation";
+import { bindTimelineBrowser } from "@/plugins/host-navigation-model";
 
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
@@ -598,6 +600,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       onOpenWorkspaceDirectory?.(targetPath);
     });
     const openInlineOutsideDirectory = useOpenOutsideWorkspaceFolder(resolvedServerId);
+    // Plugin rows open links in a browser tab of the workspace this stream belongs to.
+    const openWorkspaceBrowser = usePluginHostNavigation(resolvedServerId).openBrowser;
+    const streamWorkspaceId = workspaceId;
+    const handlePluginOpenBrowser = useMemo(
+      () => bindTimelineBrowser(openWorkspaceBrowser, streamWorkspaceId),
+      [openWorkspaceBrowser, streamWorkspaceId],
+    );
     const inlinePathOpener = useMemo(
       () =>
         createInlinePathOpener({
@@ -1140,6 +1149,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 workspaceId={workspaceId}
                 item={item}
                 serverId={resolvedServerId}
+                openBrowser={handlePluginOpenBrowser}
               />,
             );
 
@@ -1153,6 +1163,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         renderAssistantMessageItem,
         renderToolCallItem,
         renderWithFileLinks,
+        handlePluginOpenBrowser,
         setTurnExpanded,
         resolvedServerId,
         workspaceId,
