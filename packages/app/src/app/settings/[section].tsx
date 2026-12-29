@@ -1,5 +1,5 @@
 import { Redirect, useLocalSearchParams } from "expo-router";
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useHostRuntimeBootstrapState } from "@/app/_layout";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
@@ -43,18 +43,15 @@ export default function SettingsSectionRoute() {
   const section: SettingsSectionSlug = normalized ?? "general";
   const view = useMemo(() => ({ kind: "section" as const, section }), [section]);
 
+  let content: ReactNode;
   // COMPAT(settingsDaemonRedirect): added 2026-07-08, remove after 2027-01-08.
   if (rawSection === "daemon") {
-    return (
-      <HostRouteBootstrapBoundary>
-        <SettingsDaemonRedirect />
-      </HostRouteBootstrapBoundary>
-    );
+    content = <SettingsDaemonRedirect />;
+  } else if (normalized && !isSettingsSectionSlug(rawSection)) {
+    content = <Redirect href={buildSettingsSectionRoute(normalized)} />;
+  } else {
+    content = <LazySettingsScreen view={view} />;
   }
 
-  if (normalized && !isSettingsSectionSlug(rawSection)) {
-    return <Redirect href={buildSettingsSectionRoute(normalized)} />;
-  }
-
-  return <LazySettingsScreen view={view} />;
+  return <HostRouteBootstrapBoundary>{content}</HostRouteBootstrapBoundary>;
 }
