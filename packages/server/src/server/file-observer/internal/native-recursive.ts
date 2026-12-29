@@ -1,6 +1,6 @@
 import type { Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { type DirectoryWatcher, watchDirectory } from "../../../utils/watch-directory.js";
 import { FileObservationLimitError } from "./errors.js";
 import type { BackendDiagnostics, ObservationBackend, ObservationHost } from "./contracts.js";
@@ -24,6 +24,8 @@ const FULL_AUDIT_MIN_INTERVAL_MS = 30_000;
 const FULL_AUDIT_MAX_DIRTY_MS = 5 * 60_000;
 
 interface DirectoryEntry {
+  // Child names relative to the directory that owns this entry. Full paths
+  // live only in the inventory sets, so each tracked path is stored once.
   directories: Set<string>;
   files: Set<string>;
 }
@@ -183,7 +185,7 @@ class NativeRecursiveBackend implements ObservationBackend {
             // Remember files as soon as we announce them. A coalesced delete must
             // still be found by the next audit, even before the first directory scan.
             this.files.add(path);
-            entry.files.add(path);
+            entry.files.add(basename(path));
           } else {
             // No inventory for the parent yet. startClassification already
             // announced this as a create, so it must stay findable for a
@@ -326,15 +328,15 @@ class NativeRecursiveBackend implements ObservationBackend {
       const path = join(directory, child.name);
       if (this.host.isIgnoredRoot(path)) continue;
       if (child.isDirectory()) {
-        entry.directories.add(path);
+        entry.directories.add(child.name);
       } else {
-        entry.files.add(path);
+        entry.files.add(child.name);
         this.assertWithinLimit(baseCount + entry.files.size);
       }
     }
     inventory.directories.add(directory);
-    for (const file of entry.files) inventory.files.add(file);
-    for (const childDir of entry.directories) pending.push(childDir);
+    for (const file of entry.files) inventory.files.add(join(directory, file));
+    for (const childDir of entry.directories) pending.push(join(directory, childDir));
     inventory.entries.set(directory, entry);
     return true;
   }
@@ -392,28 +394,31 @@ class NativeRecursiveBackend implements ObservationBackend {
       directories: new Set<string>(),
       files: new Set<string>(),
     };
-    for (const path of previous.files) {
-      if (!next.files.has(path)) {
+    for (const name of previous.files) {
+      if (!next.files.has(name)) {
+        const path = join(directory, name);
         this.files.delete(path);
         this.host.queueEvent("delete", path);
       }
     }
-    for (const path of previous.directories) {
-      if (!next.directories.has(path)) this.removeSubtree(path, true);
+    for (const name of previous.directories) {
+      if (!next.directories.has(name)) this.removeSubtree(join(directory, name), true);
     }
-    for (const path of next.files) {
+    for (const name of next.files) {
+      const path = join(directory, name);
       this.orphanFiles.delete(path);
-      if (!previous.files.has(path)) {
+      if (!previous.files.has(name)) {
         this.files.add(path);
         this.host.queueEvent("create", path);
       }
     }
-    for (const path of next.directories) {
-      if (previous.directories.has(path)) continue;
+    for (const name of next.directories) {
+      if (previous.directories.has(name)) continue;
+      const path = join(directory, name);
       const inventory = await this.scanTree(path, generation);
       if (!this.canCommit(generation)) return;
       if (!inventory.directories.has(path)) {
-        next.directories.delete(path);
+        next.directories.delete(name);
         continue;
       }
       this.mergeInventory(inventory, true);
@@ -430,7 +435,7 @@ class NativeRecursiveBackend implements ObservationBackend {
       this.removeSubtree(directory, true);
       return;
     }
-    this.entries.get(dirname(directory))?.directories.add(directory);
+    this.entries.get(dirname(directory))?.directories.add(basename(directory));
     this.mergeInventory(inventory, true);
   }
 
@@ -456,8 +461,8 @@ class NativeRecursiveBackend implements ObservationBackend {
       }
       const path = join(directory, child.name);
       if (this.host.isIgnoredRoot(path)) continue;
-      if (child.isDirectory()) entry.directories.add(path);
-      else entry.files.add(path);
+      if (child.isDirectory()) entry.directories.add(child.name);
+      else entry.files.add(child.name);
     }
     return entry;
   }
@@ -470,7 +475,7 @@ class NativeRecursiveBackend implements ObservationBackend {
     for (const tracked of this.walkSubtree(directory)) {
       const entry = this.entries.get(tracked);
       if (!entry) continue;
-      for (const file of entry.files) previousFiles.add(file);
+      for (const file of entry.files) previousFiles.add(join(tracked, file));
     }
     this.queueDiff(inventory.files, previousFiles);
     this.queueRemovedDirectories(inventory.directories, this.walkSubtree(directory));
@@ -481,7 +486,7 @@ class NativeRecursiveBackend implements ObservationBackend {
     // vanish between the `this.directories.has` check above and this scan --
     // or walkSubtree can no longer reach anything under it from the root.
     if (inventory.directories.has(directory)) {
-      this.entries.get(dirname(directory))?.directories.add(directory);
+      this.entries.get(dirname(directory))?.directories.add(basename(directory));
     }
     this.mergeInventory(inventory, false);
   }
@@ -535,7 +540,7 @@ class NativeRecursiveBackend implements ObservationBackend {
       const entry = this.entries.get(directory);
       if (!entry) continue;
       yield directory;
-      for (const child of entry.directories) stack.push(child);
+      for (const child of entry.directories) stack.push(join(directory, child));
     }
   }
 
@@ -543,9 +548,10 @@ class NativeRecursiveBackend implements ObservationBackend {
     for (const directory of this.walkSubtree(root)) {
       const entry = this.entries.get(directory);
       if (entry) {
-        for (const file of entry.files) {
-          if (!this.files.delete(file)) continue;
-          if (emitDeletes) this.host.queueEvent("delete", file);
+        for (const name of entry.files) {
+          const path = join(directory, name);
+          if (!this.files.delete(path)) continue;
+          if (emitDeletes) this.host.queueEvent("delete", path);
         }
         // A native rename can name only a deleted file. The scoped scan still
         // knows its parent disappeared, so report that topology change too.
@@ -566,8 +572,8 @@ class NativeRecursiveBackend implements ObservationBackend {
     // `root` can be a tracked file rather than a directory.
     if (this.files.delete(root) && emitDeletes) this.host.queueEvent("delete", root);
     const parent = this.entries.get(dirname(root));
-    parent?.directories.delete(root);
-    parent?.files.delete(root);
+    parent?.directories.delete(basename(root));
+    parent?.files.delete(basename(root));
   }
 
   private requestAudit(scope: string, recursive = false): void {
