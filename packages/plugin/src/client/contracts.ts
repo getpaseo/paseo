@@ -603,6 +603,8 @@ export type PluginTimelineTransformerContribution<
 export interface PluginTimelineItemProps<Data = unknown> extends PluginSurfaceProps {
   /** The agent's workspace. Undefined when the agent has none here, and on older apps. */
   readonly workspaceId?: string;
+  /** Electron only. Opens an HTTP(S) link beside the conversation in its own workspace. */
+  readonly openBrowserBeside?: (url: string) => void;
   agentId: string;
   /** Opens one of this plugin's screens. Undefined on older apps. */
   readonly openScreen?: (input: PluginOpenScreenInput) => void;
