@@ -1,7 +1,9 @@
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
+import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type {
   AgentStreamEvent,
+  AgentTimelineItem,
   ToolCallDetail,
   ToolCallTimelineItem,
   McpToolIdentity,
@@ -24,7 +26,12 @@ import {
   type OmpToolResult,
   type OmpTrackedToolCall,
 } from "./tool-call-detail.js";
-import { renderOmpToolResultImages, splitOmpToolResultImages } from "./tool-result-images.js";
+import {
+  readOmpImageBlob,
+  renderOmpToolResultImages,
+  splitOmpToolResultImages,
+} from "./tool-result-images.js";
+import { materializeProviderImage } from "../provider-image-output.js";
 
 export interface OmpCapturedUserMessageEntry {
   id: string;
@@ -69,6 +76,52 @@ export function getUserMessageText(content: string | (OmpTextContent | OmpImageC
   return textParts.join("\n\n");
 }
 
+export function getUserMessageImages(
+  content: string | (OmpTextContent | OmpImageContent)[],
+): OmpImageContent[] {
+  if (typeof content === "string") return [];
+  return content.filter((block) => block?.type === "image");
+}
+
+export async function renderOmpUserMessage(
+  event: {
+    type: "timeline";
+    provider: string;
+    turnId?: string;
+    item: Extract<AgentTimelineItem, { type: "user_message" }>;
+  },
+  rawImages: readonly OmpImageContent[],
+  blobDirectory?: string,
+): Promise<AgentStreamEvent[]> {
+  const images: UploadedImage[] = [];
+  for (const image of rawImages) {
+    let data = image.data;
+    if (data.startsWith("blob:")) {
+      try {
+        data = await readOmpImageBlob(data, blobDirectory);
+      } catch {
+        // A missing transcript blob must not hide the rest of the conversation.
+        continue;
+      }
+    }
+    images.push(await materializeProviderImage({ data, mimeType: image.mimeType }));
+  }
+  const events: AgentStreamEvent[] = [
+    images.length ? { ...event, item: { ...event.item, images } } : event,
+  ];
+  if (images.length < rawImages.length) {
+    events.push({
+      ...event,
+      item: {
+        type: "notification",
+        level: "warning",
+        message: "An image attachment was omitted because its OMP file could not be read.",
+      },
+    });
+  }
+  return events;
+}
+
 export class OmpHistoryMapper {
   private readonly pendingToolCalls = new Map<string, OmpTrackedToolCall>();
   private userIndex = 0;
@@ -89,7 +142,7 @@ export class OmpHistoryMapper {
     for (const message of messages) {
       switch (message.role) {
         case "user":
-          events.push(...this.mapUserMessage(message));
+          events.push(...(await this.mapUserMessage(message)));
           break;
         case "custom":
           events.push(...this.mapCustomMessage(message));
@@ -110,14 +163,15 @@ export class OmpHistoryMapper {
     return events;
   }
 
-  private mapUserMessage(message: Extract<OmpAgentMessage, { role: "user" }>): AgentStreamEvent[] {
+  private async mapUserMessage(
+    message: Extract<OmpAgentMessage, { role: "user" }>,
+  ): Promise<AgentStreamEvent[]> {
     const text = getUserMessageText(message.content);
+    const rawImages = getUserMessageImages(message.content);
     this.userIndex += 1;
-    if (!text) {
-      return [];
-    }
+    if (!text && rawImages.length === 0) return [];
     const userEntry = this.userEntries[this.userIndex - 1];
-    return [
+    return renderOmpUserMessage(
       {
         type: "timeline",
         provider: this.provider,
@@ -127,7 +181,9 @@ export class OmpHistoryMapper {
           ...(userEntry ? { messageId: userEntry.id } : {}),
         },
       },
-    ];
+      rawImages,
+      this.blobDirectory,
+    );
   }
 
   private mapCustomMessage(
