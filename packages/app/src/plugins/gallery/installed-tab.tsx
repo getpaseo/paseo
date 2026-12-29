@@ -18,6 +18,7 @@ import { OfflineHosts } from "./host-states";
 import { installedPluginChoice, type InstallTarget } from "./install-target";
 import {
   installedVersion,
+  pluginIcon,
   listingAuthor,
   listingAuthorAvatar,
   listingText,
@@ -97,7 +98,7 @@ function useEntryRow({ entry, listing, directory }: EntryRowProps) {
   }, [directory, listingId, serverId]);
   return {
     name,
-    icon: listing?.icon,
+    icon: pluginIcon(entry.plugin, listing),
     accessibilityLabel: name,
     onPress: open,
     onPrepareOpen: prepare,
