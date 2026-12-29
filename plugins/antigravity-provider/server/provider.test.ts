@@ -597,6 +597,62 @@ it.each([true, false])(
   },
 );
 
+it("keeps the model and thinking level already restored by Antigravity", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { appendFileSync } = require("node:fs");
+    const { createInterface } = require("node:readline");
+    const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+    const configOptions = [
+      { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon",
+        options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }] },
+      { id: "thought_level", name: "Thinking", category: "thought_level", type: "select", currentValue: "high",
+        options: [{ value: "high", name: "High" }] },
+      { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default",
+        options: [{ value: "default", name: "Default" }] },
+    ];
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      appendFileSync(process.env.CAPTURE, line + "\\n");
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") send(id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });
+      if (method === "session/load" || method === "session/set_config_option") send(id, { configOptions });
+      if (method === "session/close") send(id, {});
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "restore",
+      sessionId: "test",
+      history: "skip",
+      persistence: { version: 1, data: { sessionId: "saved-conversation" } },
+      config: {
+        cwd: directory,
+        model: "gemini-4-neon",
+        thinkingOption: "high",
+        env: {},
+        mcpServers: {},
+        settings: {},
+        persist: true,
+      },
+    });
+    await expect
+      .poll(() => events.map((event) => event.type), { timeout: 5_000 })
+      .toContain("session.ready");
+    const requests = await readFile(launch.env.CAPTURE, "utf8");
+    expect(requests).toContain('"method":"session/load"');
+    expect(requests).not.toContain('"method":"session/set_config_option"');
+  } finally {
+    await connection.close();
+  }
+});
+
 const completedToolCalls = [
   {
     toolCallId: "shell",
