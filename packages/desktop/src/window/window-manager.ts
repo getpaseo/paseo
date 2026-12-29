@@ -14,10 +14,9 @@ import type { WindowState, WindowStateStore } from "../settings/window-state.js"
 import type { DesktopWindowChromeMode } from "./chrome.js";
 import {
   type ChromeAppearance,
+  type StartupChromeStore,
   isChromeAppearance,
   normalizeHexColorForElectron,
-  saveStartupWindowChrome,
-  serializeStartupChromePreference,
 } from "./startup-chrome.js";
 
 const WINDOW_STATE_SAVE_DEBOUNCE_MS = 400;
@@ -47,14 +46,6 @@ export function readWindowTheme(input: unknown): WindowTheme | null {
   }
 
   return null;
-}
-
-export function resolveSystemWindowTheme(): WindowTheme {
-  return nativeTheme.shouldUseDarkColors ? "dark" : "light";
-}
-
-export function getWindowBackgroundColor(theme: WindowTheme): string {
-  return theme === "dark" ? "#000000" : "#ffffff";
 }
 
 export function getMainWindowChromeOptions(input: {
@@ -169,10 +160,8 @@ export function applyMacWindowControlsUpdate(input: {
 
 export function registerWindowManager(input: {
   mode: DesktopWindowChromeMode;
-  chromeFilePath?: string;
+  startupChromeStore?: StartupChromeStore;
 }): void {
-  let lastPersistedChromeJson: string | null = null;
-
   ipcMain.handle("paseo:window:minimize", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.minimize();
   });
@@ -241,19 +230,12 @@ export function registerWindowManager(input: {
       if (nativeTheme.themeSource !== nextUpdate.appearance) {
         nativeTheme.themeSource = nextUpdate.appearance;
       }
-      if (input.chromeFilePath) {
-        const serialized = serializeStartupChromePreference({
-          appearance: nextUpdate.appearance,
-          backgroundColor: nextUpdate.backgroundColor,
-          darkBackgroundColor: nextUpdate.darkBackgroundColor,
-          lightBackgroundColor: nextUpdate.lightBackgroundColor,
-        });
-        if (serialized !== null && serialized !== lastPersistedChromeJson) {
-          if (saveStartupWindowChrome(input.chromeFilePath, serialized)) {
-            lastPersistedChromeJson = serialized;
-          }
-        }
-      }
+      input.startupChromeStore?.save({
+        appearance: nextUpdate.appearance,
+        backgroundColor: nextUpdate.backgroundColor,
+        darkBackgroundColor: nextUpdate.darkBackgroundColor,
+        lightBackgroundColor: nextUpdate.lightBackgroundColor,
+      });
     }
 
     if (input.mode === "native-mac") {

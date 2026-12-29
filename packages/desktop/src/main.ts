@@ -47,7 +47,7 @@ import {
   setupDefaultContextMenu,
   buildStandardContextMenuItems,
 } from "./window/window-manager.js";
-import { getStartupChromePath, loadStartupWindowChrome } from "./window/startup-chrome.js";
+import { createStartupChromeStore, getStartupChromePath } from "./window/startup-chrome.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
@@ -400,6 +400,7 @@ const APP_TRUSTED_ORIGIN = resolveAppTrustedOrigin({
   appScheme: APP_SCHEME,
   devServerUrl: DEV_SERVER_URL,
 });
+const startupChromeStore = createStartupChromeStore(getStartupChromePath(app.getPath("userData")));
 const externalProtocolPolicy = createExternalProtocolPolicy({
   userDataPath: app.getPath("userData"),
   prompt: showExternalProtocolPrompt,
@@ -863,10 +864,7 @@ async function createWindow(
   } = {},
 ): Promise<BrowserWindow> {
   const iconPath = await getEffectiveAppIconPath();
-  const startupChrome = loadStartupWindowChrome(
-    getStartupChromePath(app.getPath("userData")),
-    nativeTheme.shouldUseDarkColors,
-  );
+  const startupChrome = startupChromeStore.load(nativeTheme.shouldUseDarkColors);
   if (nativeTheme.themeSource !== startupChrome.themeSource) {
     nativeTheme.themeSource = startupChrome.themeSource;
   }
@@ -1214,7 +1212,7 @@ async function bootstrap(): Promise<void> {
   registerDaemonManager({ attachments: desktopAttachments, outputMute });
   registerWindowManager({
     mode: DESKTOP_WINDOW_CHROME_MODE,
-    chromeFilePath: getStartupChromePath(app.getPath("userData")),
+    startupChromeStore,
   });
   registerDialogHandlers();
   registerNotificationHandlers();

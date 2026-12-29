@@ -165,7 +165,13 @@ describe("window-chrome-host", () => {
       { method: "setFullscreen", arg: false },
       {
         method: "updateChrome",
-        arg: { backgroundColor: "#181B1A", appearance: "dark", trafficLightOffsetY: -4 },
+        arg: {
+          backgroundColor: "#181B1A",
+          appearance: "dark",
+          darkBackgroundColor: "#000000",
+          lightBackgroundColor: "#ffffff",
+          trafficLightOffsetY: -4,
+        },
       },
       {
         method: "updateChrome",

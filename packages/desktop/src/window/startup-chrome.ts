@@ -29,6 +29,22 @@ export interface StartupChromeWriteInput {
   lightBackgroundColor?: string;
 }
 
+export interface StartupChromeStore {
+  /**
+   * Resolves the frame-0 background color and `nativeTheme.themeSource`.
+   * Reads `window-chrome.json` once on first access and retains any subsequent
+   * valid `save()` preference in memory so a failed disk write cannot revert
+   * live windows when another window opens.
+   */
+  load(isOsDark: boolean): StartupWindowChrome;
+  /**
+   * Validates, caches in memory, deduplicates, and atomically persists the
+   * preference. Returns `true` if persisted (or already persisted identically)
+   * and `false` on invalid input or I/O failure. Never throws.
+   */
+  save(payload: StartupChromeWriteInput): boolean;
+}
+
 const HEX_DIGITS = /^[0-9a-fA-F]+$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -81,8 +97,16 @@ export function normalizeHexColorForElectron(input: string): string | null {
   return cssHex;
 }
 
+interface RawStartupChromeRecord {
+  version?: unknown;
+  appearance?: unknown;
+  backgroundColor?: unknown;
+  darkBackgroundColor?: unknown;
+  lightBackgroundColor?: unknown;
+}
+
 function parseVersionAndAppearance(
-  rawObject: Record<string, unknown>,
+  rawObject: RawStartupChromeRecord,
 ): { appearance: ChromeAppearance } | null {
   if (Object.hasOwn(rawObject, "version") && rawObject.version !== undefined) {
     if (rawObject.version !== SCHEMA_VERSION) {
@@ -96,8 +120,8 @@ function parseVersionAndAppearance(
 }
 
 function readNormalizedColor(
-  record: Record<string, unknown>,
-  key: string,
+  record: RawStartupChromeRecord,
+  key: "backgroundColor" | "darkBackgroundColor" | "lightBackgroundColor",
   normalize: (value: string) => string | null,
 ): string | undefined {
   const value = record[key];
@@ -105,6 +129,36 @@ function readNormalizedColor(
     return undefined;
   }
   return normalize(value) ?? undefined;
+}
+
+function toElectronPreference(record: RawStartupChromeRecord): StartupChromePreference | null {
+  const header = parseVersionAndAppearance(record);
+  if (!header) {
+    return null;
+  }
+
+  const backgroundColor = readNormalizedColor(
+    record,
+    "backgroundColor",
+    normalizeHexColorForElectron,
+  );
+  const darkBackgroundColor = readNormalizedColor(
+    record,
+    "darkBackgroundColor",
+    normalizeHexColorForElectron,
+  );
+  const lightBackgroundColor = readNormalizedColor(
+    record,
+    "lightBackgroundColor",
+    normalizeHexColorForElectron,
+  );
+
+  return {
+    appearance: header.appearance,
+    ...(backgroundColor !== undefined ? { backgroundColor } : {}),
+    ...(darkBackgroundColor !== undefined ? { darkBackgroundColor } : {}),
+    ...(lightBackgroundColor !== undefined ? { lightBackgroundColor } : {}),
+  };
 }
 
 /**
@@ -122,33 +176,7 @@ export function parseStartupChromePreference(raw: string): StartupChromePreferen
   if (!isRecord(parsed)) {
     return null;
   }
-  const header = parseVersionAndAppearance(parsed);
-  if (!header) {
-    return null;
-  }
-
-  const backgroundColor = readNormalizedColor(
-    parsed,
-    "backgroundColor",
-    normalizeHexColorForElectron,
-  );
-  const darkBackgroundColor = readNormalizedColor(
-    parsed,
-    "darkBackgroundColor",
-    normalizeHexColorForElectron,
-  );
-  const lightBackgroundColor = readNormalizedColor(
-    parsed,
-    "lightBackgroundColor",
-    normalizeHexColorForElectron,
-  );
-
-  return {
-    appearance: header.appearance,
-    ...(backgroundColor !== undefined ? { backgroundColor } : {}),
-    ...(darkBackgroundColor !== undefined ? { darkBackgroundColor } : {}),
-    ...(lightBackgroundColor !== undefined ? { lightBackgroundColor } : {}),
-  };
+  return toElectronPreference(parsed);
 }
 
 export function resolveStartupWindowChrome(
@@ -182,20 +210,22 @@ export function resolveStartupWindowChrome(
   };
 }
 
+function readPreferenceFromDisk(filePath: string): StartupChromePreference | null {
+  try {
+    const raw = readFileSync(filePath, "utf8");
+    return parseStartupChromePreference(raw);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Synchronously reads `window-chrome.json` and resolves the frame-0 background
  * color and `nativeTheme.themeSource`. Never throws: any read or parse error
  * falls back to `"system"` (`#000000` on Dark OS, `#ffffff` on Light OS).
  */
 export function loadStartupWindowChrome(filePath: string, isOsDark: boolean): StartupWindowChrome {
-  let preference: StartupChromePreference | null = null;
-  try {
-    const raw = readFileSync(filePath, "utf8");
-    preference = parseStartupChromePreference(raw);
-  } catch {
-    preference = null;
-  }
-  return resolveStartupWindowChrome(preference, isOsDark);
+  return resolveStartupWindowChrome(readPreferenceFromDisk(filePath), isOsDark);
 }
 
 /**
@@ -203,26 +233,16 @@ export function loadStartupWindowChrome(filePath: string, isOsDark: boolean): St
  * format (preserving CSS `#RRGGBB` / `#RRGGBBAA` byte order for cross-runtime
  * compatibility and lossless reload). Returns `null` when invalid.
  */
-export function serializeStartupChromePreference(
-  payload: StartupChromeWriteInput | string,
-): string | null {
-  let parsed: unknown = payload;
-  if (typeof payload === "string") {
-    try {
-      parsed = JSON.parse(payload);
-    } catch {
-      return null;
-    }
-  }
-  if (!isRecord(parsed)) {
+function serializeStartupChromePreference(payload: StartupChromeWriteInput): string | null {
+  if (!isRecord(payload)) {
     return null;
   }
-  const header = parseVersionAndAppearance(parsed);
+  const header = parseVersionAndAppearance(payload);
   if (!header) {
     return null;
   }
 
-  const backgroundColor = readNormalizedColor(parsed, "backgroundColor", normalizeCssHexColor);
+  const backgroundColor = readNormalizedColor(payload, "backgroundColor", normalizeCssHexColor);
   const document: {
     version: 1;
     appearance: ChromeAppearance;
@@ -237,12 +257,12 @@ export function serializeStartupChromePreference(
 
   if (header.appearance === "system") {
     const darkBackgroundColor = readNormalizedColor(
-      parsed,
+      payload,
       "darkBackgroundColor",
       normalizeCssHexColor,
     );
     const lightBackgroundColor = readNormalizedColor(
-      parsed,
+      payload,
       "lightBackgroundColor",
       normalizeCssHexColor,
     );
@@ -257,20 +277,7 @@ export function serializeStartupChromePreference(
   return JSON.stringify(document);
 }
 
-/**
- * Validates and atomically persists `window-chrome.json` via sibling
- * `<file>.<pid>.tmp` + `renameSync`. Deduplicates identical content already on
- * disk, cleans up the temp file on failure, and swallows all I/O errors.
- */
-export function saveStartupWindowChrome(
-  filePath: string,
-  payload: StartupChromeWriteInput | string,
-): boolean {
-  const serialized = serializeStartupChromePreference(payload);
-  if (serialized === null) {
-    return false;
-  }
-
+function writeSerializedAtomically(filePath: string, serialized: string): boolean {
   try {
     if (readFileSync(filePath, "utf8") === serialized) {
       return true;
@@ -296,4 +303,56 @@ export function saveStartupWindowChrome(
     }
     return false;
   }
+}
+
+/**
+ * Validates and atomically persists `window-chrome.json` via sibling
+ * `<file>.<pid>.tmp` + `renameSync`. Deduplicates identical content already on
+ * disk, cleans up the temp file on failure, and swallows all I/O errors.
+ */
+export function saveStartupWindowChrome(
+  filePath: string,
+  payload: StartupChromeWriteInput,
+): boolean {
+  const serialized = serializeStartupChromePreference(payload);
+  if (serialized === null) {
+    return false;
+  }
+  return writeSerializedAtomically(filePath, serialized);
+}
+
+export function createStartupChromeStore(filePath: string): StartupChromeStore {
+  let inMemoryPreference: StartupChromePreference | null | undefined;
+  let lastPersistedJson: string | null = null;
+
+  return {
+    load(isOsDark: boolean): StartupWindowChrome {
+      if (inMemoryPreference === undefined) {
+        inMemoryPreference = readPreferenceFromDisk(filePath);
+      }
+      return resolveStartupWindowChrome(inMemoryPreference, isOsDark);
+    },
+
+    save(payload: StartupChromeWriteInput): boolean {
+      const serialized = serializeStartupChromePreference(payload);
+      if (serialized === null) {
+        return false;
+      }
+
+      const nextPreference = toElectronPreference(payload);
+      if (nextPreference !== null) {
+        inMemoryPreference = nextPreference;
+      }
+
+      if (serialized === lastPersistedJson) {
+        return true;
+      }
+
+      const wrote = writeSerializedAtomically(filePath, serialized);
+      if (wrote) {
+        lastPersistedJson = serialized;
+      }
+      return wrote;
+    },
+  };
 }

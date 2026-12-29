@@ -14,6 +14,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CHROME_FILE_NAME,
+  createStartupChromeStore,
   getStartupChromePath,
   loadStartupWindowChrome,
   normalizeHexColorForElectron,
@@ -257,10 +258,63 @@ describe("startup-chrome", () => {
       themeSource: "dark",
     });
     expect(readdirSync(nested)).toEqual([CHROME_FILE_NAME]);
+  });
 
-    // Invalid raw JSON string is rejected cleanly.
-    expect(saveStartupWindowChrome(filePath, "{broken")).toBe(false);
-    expect(readdirSync(nested)).toEqual([CHROME_FILE_NAME]);
+  it("retains live preference in memory across failed writes, deduplicates successful writes, and retries failed ones", () => {
+    const dir = createTempDir("store");
+    const targetDirAsFile = path.join(dir, CHROME_FILE_NAME);
+    mkdirSync(targetDirAsFile);
+
+    const store = createStartupChromeStore(targetDirAsFile);
+    expect(store.load(true)).toEqual({
+      backgroundColor: "#000000",
+      themeSource: "system",
+    });
+
+    // Save fails (target is a directory), yet in-memory preference updates so a new window stays dark.
+    expect(
+      store.save({
+        appearance: "dark",
+        backgroundColor: "#1f1f1e",
+      }),
+    ).toBe(false);
+    expect(store.load(false)).toEqual({
+      backgroundColor: "#1f1f1e",
+      themeSource: "dark",
+    });
+
+    // Invalid writes are ignored without clobbering the live in-memory preference.
+    expect(
+      store.save({
+        appearance: "sepia" as never,
+        backgroundColor: "#ffffff",
+      }),
+    ).toBe(false);
+    expect(store.load(false)).toEqual({
+      backgroundColor: "#1f1f1e",
+      themeSource: "dark",
+    });
+
+    // Once disk becomes writable, retrying the same preference persists it cleanly.
+    rmSync(targetDirAsFile, { recursive: true, force: true });
+    expect(
+      store.save({
+        appearance: "dark",
+        backgroundColor: "#1f1f1e",
+      }),
+    ).toBe(true);
+    expect(loadStartupWindowChrome(targetDirAsFile, false)).toEqual({
+      backgroundColor: "#1f1f1e",
+      themeSource: "dark",
+    });
+    const firstInode = statSync(targetDirAsFile).ino;
+    expect(
+      store.save({
+        appearance: "dark",
+        backgroundColor: "#1f1f1e",
+      }),
+    ).toBe(true);
+    expect(statSync(targetDirAsFile).ino).toBe(firstInode);
   });
 
   it("swallows write failures and leaves no lingering .tmp file", () => {
