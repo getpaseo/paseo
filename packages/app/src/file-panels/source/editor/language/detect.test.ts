@@ -1,5 +1,26 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, test } from "vitest";
-import { detectLanguageForFile, shouldSoftWrapFile, WRAPPED_EXTENSIONS } from "./detect";
+import {
+  detectLanguageForFile,
+  getEditorExtensions,
+  shouldSoftWrapFile,
+  WRAPPED_EXTENSIONS,
+  type EditorLanguageName,
+} from "./detect";
+
+interface LanguageParityManifest {
+  supported: Record<string, string>;
+  dropped: string[];
+}
+
+function loadLanguageParityManifest(): LanguageParityManifest {
+  const manifestPath = path.resolve(
+    import.meta.dirname,
+    "../../../../../../paseo-code-editor/language-parity.json",
+  );
+  return JSON.parse(readFileSync(manifestPath, "utf8")) as LanguageParityManifest;
+}
 
 describe("detectLanguageForFile", () => {
   test("uses canonical highlight IDs for shell and C vs C++", () => {
@@ -37,5 +58,34 @@ describe("soft-wrap policy", () => {
     expect(shouldSoftWrapFile("page.mdx")).toBe(false);
     expect(shouldSoftWrapFile("index.ts")).toBe(false);
     expect(shouldSoftWrapFile("Makefile")).toBe(false);
+  });
+});
+
+describe("native GPUI grammar parity", () => {
+  test("every canonical editor language is covered by the shared native parity manifest", () => {
+    const manifest = loadLanguageParityManifest();
+    const dropped = new Set(manifest.dropped);
+    const canonicalLanguages = new Set<EditorLanguageName>(["makefile"]);
+    for (const ext of getEditorExtensions()) {
+      const detected = detectLanguageForFile(`sample.${ext}`);
+      if (detected) {
+        canonicalLanguages.add(detected);
+      }
+    }
+
+    expect(canonicalLanguages.size).toBeGreaterThanOrEqual(46);
+
+    const drift: string[] = [];
+    for (const lang of [...canonicalLanguages].sort()) {
+      const inSupported = Object.prototype.hasOwnProperty.call(manifest.supported, lang);
+      const inDropped = dropped.has(lang);
+      if (inSupported && inDropped) {
+        drift.push(`${lang}: listed in both supported and dropped`);
+      } else if (!inSupported && !inDropped) {
+        drift.push(`${lang}: missing from language-parity.json`);
+      }
+    }
+
+    expect(drift).toEqual([]);
   });
 });
