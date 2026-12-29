@@ -24,13 +24,12 @@ import {
 } from "@/composer/submission/model";
 import { hiddenTimelineRetentionLimit } from "@/constants/resource-budget";
 import {
+  createAgentInitializationTracker,
   createSetAgentInitializing,
-  fetchWithAgentInitialization,
   getInitDeferred,
   getInitKey,
   rejectInitDeferred,
   resolveInitDeferred,
-  type DeferredInit,
 } from "@/utils/agent-initialization";
 import {
   createSessionAgentStreamReducerQueue,
@@ -662,53 +661,29 @@ export function createViewedTimelineOwner(input: {
   const readCursor = (agentId: string) =>
     selectLoadedTimelineEnd(useSessionStore.getState().sessions[input.serverId], agentId);
   const initialSession = useSessionStore.getState().sessions[input.serverId];
-  const setAgentInitializing = createSetAgentInitializing(
-    input.serverId,
-    useSessionStore.getState().setInitializingAgents,
-  );
-  const ownedInitDeferreds = new Map<string, DeferredInit>();
-  const clearOwnedInit = (agentId: string, reason: string, options?: { clearFlag?: boolean }) => {
-    const owned = ownedInitDeferreds.get(agentId);
-    if (!owned) return;
-    ownedInitDeferreds.delete(agentId);
-    const initKey = getInitKey(input.serverId, agentId);
-    if (getInitDeferred(initKey) !== owned) return;
-    if (options?.clearFlag !== false) setAgentInitializing(agentId, false);
-    rejectInitDeferred(initKey, new Error(reason));
-  };
-  const settleOwnedInit = (agentId: string) => {
-    const owned = ownedInitDeferreds.get(agentId);
-    if (!owned) return;
-    ownedInitDeferreds.delete(agentId);
-    const initKey = getInitKey(input.serverId, agentId);
-    if (getInitDeferred(initKey) !== owned) return;
-    setAgentInitializing(agentId, false);
-    resolveInitDeferred(initKey);
-  };
+  const initialization = createAgentInitializationTracker({
+    serverId: input.serverId,
+    setAgentInitializing: createSetAgentInitializing(
+      input.serverId,
+      useSessionStore.getState().setInitializingAgents,
+    ),
+  });
   const sync = createViewedTimelineSync({
     ...input.ports,
     fetchPage: (agentId, request, options) =>
-      fetchWithAgentInitialization({
-        serverId: input.serverId,
+      initialization.runFetch({
         agentId,
         direction: request.direction,
-        setAgentInitializing,
-        onDeferred: (deferred) => ownedInitDeferreds.set(agentId, deferred),
         isDiscarded: (result) => result.outcome === "discarded",
         fetch: () => input.ports.fetchPage(agentId, request, options),
       }),
     fetchLatestTail: async (agentId) => {
-      await fetchWithAgentInitialization({
-        serverId: input.serverId,
+      await initialization.runFetch({
         agentId,
         direction: "tail",
-        setAgentInitializing,
-        onDeferred: (deferred) => ownedInitDeferreds.set(agentId, deferred),
+        terminal: true,
         fetch: () => input.ports.fetchLatestTail(agentId),
       });
-      // Overflow fallback ends on this tail read. If it settled without applying an authoritative
-      // tail (for example, discarded while in flight), clear the owned init deferred now.
-      clearOwnedInit(agentId, "Timeline initialization discarded");
     },
     isArchived,
     isInUse: (agentId) => {
@@ -750,12 +725,12 @@ export function createViewedTimelineOwner(input: {
     onCatchUpOwed: (agentId) => input.replica.catchUpOwed(agentId),
     onCatchUpSettled: (agentId, outcome) => {
       input.replica.catchUpSettled(agentId);
-      if (outcome === "error") clearOwnedInit(agentId, "Timeline catch-up failed");
-      else settleOwnedInit(agentId);
+      if (outcome === "error") initialization.cancel(agentId, "Timeline catch-up failed");
+      else initialization.settle(agentId);
     },
-    onCatchUpCancelled: (agentId) => clearOwnedInit(agentId, "Timeline catch-up cancelled"),
+    onCatchUpCancelled: (agentId) => initialization.cancel(agentId, "Timeline catch-up cancelled"),
     onCatchUpSuperseded: (agentId) =>
-      clearOwnedInit(agentId, "Timeline catch-up superseded", { clearFlag: false }),
+      initialization.cancel(agentId, "Timeline catch-up superseded", { clearFlag: false }),
     flushStreamAgent: (agentId) => streamQueue.flushAgent(agentId),
     gapAnswered: (agentId) => streamQueue.gapAnswered(agentId),
   });
@@ -849,9 +824,7 @@ export function createViewedTimelineOwner(input: {
       stopObservingArchive();
       streamQueue.dispose({ flush: true });
       sync.dispose();
-      for (const agentId of ownedInitDeferreds.keys()) {
-        clearOwnedInit(agentId, "Timeline owner disposed");
-      }
+      initialization.dispose("Timeline owner disposed");
     },
   };
 }

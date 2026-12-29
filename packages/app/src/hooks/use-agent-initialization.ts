@@ -3,10 +3,8 @@ import { useTranslation } from "react-i18next";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import {
-  createHistorySyncTimeoutError,
   createInitDeferred,
   createSetAgentInitializing,
-  fetchWithAgentInitialization,
   getInitDeferred,
   getInitKey,
   refreshAgentInitializationTimeout,
@@ -16,14 +14,6 @@ import {
 import { getHostRuntimeStore, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelineResumeFetch, planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { i18n } from "@/i18n/i18next";
-
-export {
-  createHistorySyncTimeoutError,
-  createSetAgentInitializing,
-  fetchWithAgentInitialization,
-  refreshAgentInitializationTimeout,
-  type SetAgentInitializing,
-};
 
 export interface EnsureAgentIsInitializedInput {
   serverId: string;
@@ -47,7 +37,11 @@ export function ensureAgentIsInitialized(input: EnsureAgentIsInitializedInput): 
     timeline.status === "synced" ? timeline.range : null,
   );
 
-  const deferred = createInitDeferred(key, timelineRequest.direction, serverId);
+  const deferred = createInitDeferred({
+    serverId,
+    agentId,
+    requestDirection: timelineRequest.direction,
+  });
   refreshAgentInitializationTimeout({ key, agentId, setAgentInitializing });
 
   setAgentInitializing(agentId, true);

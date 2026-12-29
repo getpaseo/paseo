@@ -3,18 +3,16 @@ import { useSessionStore } from "@/stores/session-store";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import type { HostRuntimeStore } from "@/runtime/host-runtime";
 import {
+  createAgentInitializationTracker,
+  createSetAgentInitializing,
+  fetchWithAgentInitialization,
   getInitDeferred,
   getInitKey,
+  refreshAgentInitializationTimeout,
   rejectInitDeferredsForServer,
   resolveInitDeferred,
 } from "@/utils/agent-initialization";
-import {
-  createSetAgentInitializing,
-  ensureAgentIsInitialized,
-  fetchWithAgentInitialization,
-  refreshAgentInitializationTimeout,
-  refreshAgent,
-} from "./use-agent-initialization";
+import { ensureAgentIsInitialized, refreshAgent } from "./use-agent-initialization";
 
 const serverId = "server-1";
 const agentId = "agent-1";
@@ -392,6 +390,64 @@ describe("fetchWithAgentInitialization and server disconnect cleanup", () => {
       resolveInitDeferred(key1);
       resolveInitDeferred(key2);
       useSessionStore.getState().clearSession(otherServerId);
+    }
+  });
+
+  it("keeps a superseding catch-up deferred intact when a stale terminal fallback tail settles", async () => {
+    useSessionStore.getState().initializeSession(serverId, null);
+    const key = getInitKey(serverId, agentId);
+    const tracker = createAgentInitializationTracker({
+      serverId,
+      setAgentInitializing: bindSetAgentInitializing(),
+    });
+
+    let finishStaleTail!: () => void;
+    const staleTailPromise = tracker.runFetch({
+      agentId,
+      direction: "tail",
+      terminal: true,
+      fetch: () =>
+        new Promise<void>((resolve) => {
+          finishStaleTail = resolve;
+        }),
+    });
+
+    try {
+      const staleDeferred = getInitDeferred(key);
+      expect(staleDeferred?.requestDirection).toBe("tail");
+
+      // A newer catch-up supersedes the running one and creates its own deferred.
+      tracker.cancel(agentId, "Timeline catch-up superseded", { clearFlag: false });
+      let finishReplacement!: () => void;
+      const replacementPromise = tracker.runFetch({
+        agentId,
+        direction: "after",
+        fetch: () =>
+          new Promise<void>((resolve) => {
+            finishReplacement = resolve;
+          }),
+      });
+      const replacementDeferred = getInitDeferred(key);
+      expect(replacementDeferred).toBeDefined();
+      expect(replacementDeferred).not.toBe(staleDeferred);
+
+      // The superseded terminal tail finishing must not clear the replacement deferred or flag.
+      finishStaleTail();
+      await staleTailPromise;
+      expect(getInitDeferred(key)).toBe(replacementDeferred);
+      expect(useSessionStore.getState().sessions[serverId]?.initializingAgents.get(agentId)).toBe(
+        true,
+      );
+
+      finishReplacement();
+      await replacementPromise;
+      tracker.settle(agentId);
+      expect(getInitDeferred(key)).toBeUndefined();
+      expect(useSessionStore.getState().sessions[serverId]?.initializingAgents.get(agentId)).toBe(
+        false,
+      );
+    } finally {
+      tracker.dispose("test cleanup");
     }
   });
 });

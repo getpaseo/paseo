@@ -8,7 +8,9 @@ export interface DeferredInit {
   reject: (error: Error) => void;
   timeoutId: ReturnType<typeof setTimeout> | null;
   requestDirection: "tail" | "after";
-  serverId?: string;
+  serverId: string;
+  agentId: string;
+  owner?: object;
 }
 
 const initPromises = new Map<string, DeferredInit>();
@@ -42,11 +44,13 @@ export function getInitDeferred(key: string): DeferredInit | undefined {
   return initPromises.get(key);
 }
 
-export function createInitDeferred(
-  key: string,
-  requestDirection: "tail" | "after",
-  serverId?: string,
-): DeferredInit {
+export function createInitDeferred(input: {
+  serverId: string;
+  agentId: string;
+  requestDirection: "tail" | "after";
+  owner?: object;
+}): DeferredInit {
+  const key = getInitKey(input.serverId, input.agentId);
   let resolve!: () => void;
   let reject!: (error: Error) => void;
 
@@ -60,8 +64,10 @@ export function createInitDeferred(
     resolve,
     reject,
     timeoutId: null,
-    requestDirection,
-    ...(serverId !== undefined ? { serverId } : {}),
+    requestDirection: input.requestDirection,
+    serverId: input.serverId,
+    agentId: input.agentId,
+    ...(input.owner ? { owner: input.owner } : {}),
   };
   initPromises.set(key, deferred);
   return deferred;
@@ -123,19 +129,12 @@ export function rejectInitDeferred(key: string, error: Error): void {
 }
 
 export function rejectInitDeferredsForServer(serverId: string, error: Error): void {
-  const prefix = `${serverId}:`;
-  const matching: Array<[string, DeferredInit]> = [];
+  const keys: string[] = [];
   for (const [key, deferred] of initPromises.entries()) {
-    const matches =
-      deferred.serverId !== undefined ? deferred.serverId === serverId : key.startsWith(prefix);
-    if (matches) matching.push([key, deferred]);
+    if (deferred.serverId === serverId) keys.push(key);
   }
-  for (const [key, deferred] of matching) {
-    if (deferred.timeoutId) {
-      clearTimeout(deferred.timeoutId);
-    }
-    initPromises.delete(key);
-    deferred.reject(error);
+  for (const key of keys) {
+    rejectInitDeferred(key, error);
   }
 }
 
@@ -148,8 +147,10 @@ export async function fetchWithAgentInitialization<T>(input: {
   agentId: string;
   direction: "tail" | "after";
   setAgentInitializing: SetAgentInitializing;
-  onDeferred?: (deferred: DeferredInit) => void;
+  owner?: object;
   isDiscarded?: (result: T) => boolean;
+  /** When true, clears this attempt's deferred if the fetch finishes without resolving it. */
+  terminal?: boolean;
   fetch: () => Promise<T>;
 }): Promise<T> {
   const { serverId, agentId, setAgentInitializing } = input;
@@ -161,15 +162,19 @@ export async function fetchWithAgentInitialization<T>(input: {
 
   let deferred = getInitDeferred(key);
   if (!deferred) {
-    deferred = createInitDeferred(key, input.direction, serverId);
+    deferred = createInitDeferred({
+      serverId,
+      agentId,
+      requestDirection: input.direction,
+      owner: input.owner,
+    });
     void deferred.promise.catch(() => undefined);
   }
-  input.onDeferred?.(deferred);
   refreshAgentInitializationTimeout({ key, agentId, setAgentInitializing });
   setAgentInitializing(agentId, true);
   try {
     const result = await input.fetch();
-    if (input.isDiscarded?.(result)) {
+    if (input.isDiscarded?.(result) || input.terminal) {
       if (getInitDeferred(key) === deferred) {
         setAgentInitializing(agentId, false);
         rejectInitDeferred(key, new Error("Timeline initialization discarded"));
@@ -187,4 +192,63 @@ export async function fetchWithAgentInitialization<T>(input: {
     }
     throw error;
   }
+}
+
+export interface AgentInitializationTracker {
+  runFetch<T>(input: {
+    agentId: string;
+    direction: "tail" | "after";
+    isDiscarded?: (result: T) => boolean;
+    terminal?: boolean;
+    fetch: () => Promise<T>;
+  }): Promise<T>;
+  settle(agentId: string): void;
+  cancel(agentId: string, reason: string, options?: { clearFlag?: boolean }): void;
+  dispose(reason: string): void;
+}
+
+/** Scopes catch-up initialization ownership to one timeline owner inside the shared registry. */
+export function createAgentInitializationTracker(input: {
+  serverId: string;
+  setAgentInitializing: SetAgentInitializing;
+}): AgentInitializationTracker {
+  const { serverId, setAgentInitializing } = input;
+  const owner = {};
+
+  return {
+    runFetch: (fetchInput) =>
+      fetchWithAgentInitialization({
+        serverId,
+        agentId: fetchInput.agentId,
+        direction: fetchInput.direction,
+        setAgentInitializing,
+        owner,
+        isDiscarded: fetchInput.isDiscarded,
+        terminal: fetchInput.terminal,
+        fetch: fetchInput.fetch,
+      }),
+    settle(agentId) {
+      const key = getInitKey(serverId, agentId);
+      if (getInitDeferred(key)?.owner !== owner) return;
+      setAgentInitializing(agentId, false);
+      resolveInitDeferred(key);
+    },
+    cancel(agentId, reason, options) {
+      const key = getInitKey(serverId, agentId);
+      if (getInitDeferred(key)?.owner !== owner) return;
+      if (options?.clearFlag !== false) setAgentInitializing(agentId, false);
+      rejectInitDeferred(key, new Error(reason));
+    },
+    dispose(reason) {
+      const owned: Array<{ key: string; agentId: string }> = [];
+      for (const [key, deferred] of initPromises.entries()) {
+        if (deferred.owner === owner) owned.push({ key, agentId: deferred.agentId });
+      }
+      const error = new Error(reason);
+      for (const entry of owned) {
+        setAgentInitializing(entry.agentId, false);
+        rejectInitDeferred(entry.key, error);
+      }
+    },
+  };
 }
