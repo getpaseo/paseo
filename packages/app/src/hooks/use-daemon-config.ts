@@ -1,5 +1,6 @@
 import { useCallback } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 import { useHostQueries, useHostQuery, type HostQueriesInput } from "@/data/host-query";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
@@ -43,6 +44,21 @@ export function useDaemonConfig(serverId: string | null): UseDaemonConfigResult 
     isLoading: configQuery.isLoading,
     patchConfig,
   };
+}
+
+/** Saves a patch for a settings control, failing when the host is disconnected. */
+export function useDaemonConfigMutation(serverId: string) {
+  const { t } = useTranslation();
+  const { patchConfig } = useDaemonConfig(serverId);
+  return useMutation({
+    mutationFn: async (patch: MutableDaemonConfigPatch) => {
+      const result = await patchConfig(patch);
+      if (!result) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      return result;
+    },
+  });
 }
 
 /** Several hosts' configs, in the order asked for. Null until a host has answered. */

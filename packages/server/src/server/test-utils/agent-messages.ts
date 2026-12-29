@@ -7,7 +7,6 @@ import {
   agentTakeoverHooks,
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
-  waitForQueuedRunStart,
 } from "../agent/agent-prompt.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
@@ -67,9 +66,7 @@ export function createTestAgentMessages(params: {
         clearPendingPermissions: request.clearPendingPermissions,
         runOptions: { clientMessageId: request.messageIds[0] },
       });
-      if (result.disposition === "turn_started")
-        await waitForQueuedRunStart(params.agentManager, request.recipientId, result.started);
-      return result.disposition;
+      return result;
     },
     awaitStart: (agentId, started) =>
       waitForAgentRunStartWithTimeout(params.agentManager, agentId, started),

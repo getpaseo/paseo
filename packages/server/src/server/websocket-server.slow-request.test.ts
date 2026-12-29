@@ -140,7 +140,6 @@ function createSlowRequestHarness(options?: {
     undefined,
     undefined,
     undefined,
-    undefined,
     createProviderSnapshotManagerStub().manager,
   );
 

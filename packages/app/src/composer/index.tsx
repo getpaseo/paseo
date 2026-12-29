@@ -112,7 +112,11 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandTarget } from "@/agent-commands";
 import { normalizePickedImageAssets } from "@/hooks/image-attachment-picker";
 import { supportsPhotoCapture } from "@/photo-capture";
-import { focusWithRetries } from "@/utils/web-focus";
+import {
+  focusComposerInput,
+  focusMessageInputWithPlatformStrategy,
+  takeMessageInputFocus,
+} from "./focus";
 import {
   cancelComposerAgent,
   dispatchComposerAgentMessage,
@@ -473,28 +477,15 @@ function attemptStartRealtimeVoice(args: AttemptStartRealtimeVoiceArgs): void {
   });
 }
 
-function focusMessageInputWithPlatformStrategy(messageInputRef: {
-  current: MessageInputRef | null;
-}): void {
-  if (isNative) {
-    messageInputRef.current?.focus();
-    return;
-  }
-  focusWithRetries({
-    focus: () => messageInputRef.current?.focus(),
-    isFocused: () => messageInputRef.current?.isFocused() ?? false,
-  });
-}
-
 const DECLINED: ActionDeclined = { handled: false };
 
 const COMPOSER_KEYBOARD_ACTIONS = [
-  "paseo/agent.interrupt",
-  "paseo/message-input.focus",
-  "paseo/message-input.dictation-toggle",
-  "paseo/message-input.dictation-confirm",
-  "paseo/message-input.voice-toggle",
-  "paseo/message-input.voice-mute-toggle",
+  "paseo.agent.interrupt",
+  "paseo.message-input.focus",
+  "paseo.message-input.dictation-toggle",
+  "paseo.message-input.dictation-confirm",
+  "paseo.message-input.voice-toggle",
+  "paseo.message-input.voice-mute-toggle",
 ] as const;
 
 interface ComposerKeyboardActionArgs {
@@ -517,14 +508,14 @@ function runComposerKeyboardAction(
     focusMessageInputForKeyboardAction,
   } = args;
 
-  if (invocation.actionId === "paseo/agent.interrupt") {
+  if (invocation.actionId === "paseo.agent.interrupt") {
     if (messageInputRef.current?.runKeyboardAction("dictation-cancel")) return;
     if (!isAgentRunning || !isConnected) return DECLINED;
     handleCancelAgent();
     return;
   }
 
-  if (invocation.actionId === "paseo/message-input.focus") {
+  if (invocation.actionId === "paseo.message-input.focus") {
     focusMessageInputForKeyboardAction();
     return;
   }
@@ -552,13 +543,13 @@ function resolveMessageInputPassthroughAction(
   actionId: string,
 ): MessageInputKeyboardActionKind | null {
   switch (actionId) {
-    case "paseo/message-input.dictation-confirm":
+    case "paseo.message-input.dictation-confirm":
       return "dictation-confirm";
-    case "paseo/message-input.dictation-toggle":
+    case "paseo.message-input.dictation-toggle":
       return "dictation-toggle";
-    case "paseo/message-input.voice-toggle":
+    case "paseo.message-input.voice-toggle":
       return "voice-toggle";
-    case "paseo/message-input.voice-mute-toggle":
+    case "paseo.message-input.voice-mute-toggle":
       return "voice-mute-toggle";
     default:
       return null;
@@ -1115,8 +1106,8 @@ function ComposerContentImpl({
   toastErrorRef.current = toast.error;
   const lastDockHeightRef = useRef<number | null>(null);
   const voice = useVoiceOptional();
-  const voiceToggleKeys = useShortcutKeys("paseo/message-input.voice-toggle");
-  const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
+  const voiceToggleKeys = useShortcutKeys("paseo.message-input.voice-toggle");
+  const agentInterruptKeys = useShortcutKeys("paseo.agent.interrupt");
   const isDictationReady = useIsDictationReady({
     serverId,
   });
@@ -1381,20 +1372,7 @@ function ComposerContentImpl({
           // A newer request decides where the cursor goes, and this one ends with it.
           const latest = latestFocusRef.current;
           if (latest && latest !== request) return latest;
-          if (isNative) {
-            place();
-            // A native input refuses focus without saying so, such as while dictation holds it.
-            if (!isFocused()) throw new Error("The composer input could not take focus.");
-            return;
-          }
-          return new Promise<void>((resolve, reject) => {
-            focusWithRetries({
-              focus: place,
-              isFocused,
-              onSuccess: resolve,
-              onTimeout: () => reject(new Error("The composer input could not take focus.")),
-            });
-          });
+          return takeMessageInputFocus({ place, isFocused });
         },
       );
       latestFocusRef.current = request;
@@ -1557,11 +1535,7 @@ function ComposerContentImpl({
   );
 
   const focusInput = useCallback(() => {
-    if (isNative) return;
-    focusWithRetries({
-      focus: () => messageInputRef.current?.focus(),
-      isFocused: () => messageInputRef.current?.isFocused() ?? false,
-    });
+    focusComposerInput(messageInputRef);
   }, []);
 
   const handleImagesDropped = useCallback(

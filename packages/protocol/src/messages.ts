@@ -100,7 +100,6 @@ import {
   AccessSessionSetScopeResponseSchema,
   AccessStatusGetRequestSchema,
   AccessStatusGetResponseSchema,
-  HelloRejectedActionSchema,
   type HelloRejectedAction,
 } from "./access.js";
 export * from "./access.js";
@@ -413,6 +412,7 @@ export const MutableDaemonConfigSchema = z
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
     autoArchiveAfterMerge: z.boolean().default(false),
+    // COMPAT(terminalAgentHooksRemoved): kept as false for older clients after native OSC 7501 replaced hooks, remove after 2027-06-01.
     enableTerminalAgentHooks: z.boolean().default(false),
     // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, keep optional while old daemons are supported.
     // Persisted host-wide value, applied live by the daemon.
@@ -421,6 +421,8 @@ export const MutableDaemonConfigSchema = z
     resumeOnStartup: z.boolean().optional(),
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().default(""),
+    // COMPAT(defaultSystemPrompt): added in v0.23.0, optional while older daemons omit it.
+    defaultSystemPrompt: z.boolean().optional(),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).optional(),
@@ -446,11 +448,13 @@ export const MutableDaemonConfigPatchSchema = z
     removeProviders: z.array(z.string().min(1)).optional(),
     metadataGeneration: MutableMetadataGenerationConfigPatchSchema.optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
+    // COMPAT(terminalAgentHooksRemoved): accepted and ignored so older clients can patch without errors, remove after 2027-06-01.
     enableTerminalAgentHooks: z.boolean().optional(),
     idleRuntimeCleanup: z.boolean().optional(),
     resumeOnStartup: z.boolean().optional(),
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().optional(),
+    defaultSystemPrompt: z.boolean().optional(),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     pluginsEnabled: z.boolean().optional(),
@@ -3052,6 +3056,9 @@ const CheckoutErrorCodeSchema = z.enum([
 const CheckoutErrorSchema = z.object({
   code: CheckoutErrorCodeSchema,
   message: z.string(),
+  // What the failed Git command printed, without ANSI escapes. Absent when no command ran or it
+  // printed nothing, and from daemons that predate it.
+  output: z.string().optional(),
 });
 
 const CheckoutDiffCompareSchema = z.object({
@@ -3159,17 +3166,35 @@ export const CheckoutMergeFromBaseRequestSchema = z.object({
 export const CheckoutPullRequestSchema = z.object({
   type: z.literal("checkout_pull_request"),
   cwd: z.string(),
+  // Rebase local commits onto the upstream. Absent means Git's own pull configuration decides.
+  // Gated by features.checkoutRemoteOps: a daemon that predates it ignores the field and pulls.
+  rebase: z.boolean().optional(),
   requestId: z.string(),
 });
 
 export const CheckoutPushRequestSchema = z.object({
   type: z.literal("checkout_push_request"),
   cwd: z.string(),
+  // Replace the remote branch, but only when it holds nothing this checkout has not seen.
+  // Gated by features.checkoutRemoteOps: a daemon that predates it ignores the field and pushes.
+  forceWithLease: z.boolean().optional(),
   requestId: z.string(),
 });
 
 export const CheckoutRefreshRequestSchema = z.object({
   type: z.literal("checkout.refresh.request"),
+  cwd: z.string(),
+  requestId: z.string(),
+});
+
+export const CheckoutFetchRequestSchema = z.object({
+  type: z.literal("checkout.fetch.request"),
+  cwd: z.string(),
+  requestId: z.string(),
+});
+
+export const CheckoutSyncRequestSchema = z.object({
+  type: z.literal("checkout.sync.request"),
   cwd: z.string(),
   requestId: z.string(),
 });
@@ -4485,6 +4510,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   CheckoutPullRequestSchema,
   CheckoutPushRequestSchema,
   CheckoutRefreshRequestSchema,
+  CheckoutFetchRequestSchema,
+  CheckoutSyncRequestSchema,
   CheckoutDiscardChangesRequestSchema,
   CheckoutPrCreateRequestSchema,
   CheckoutPrMergeRequestSchema,
@@ -5085,6 +5112,10 @@ export const ServerInfoStatusPayloadSchema = z
         fsEntryDuplicate: z.boolean().optional(),
         // COMPAT(checkoutDiscardChanges): added in v0.3.0, remove gate after 2027-02-08.
         checkoutDiscardChanges: z.boolean().optional(),
+        // COMPAT(checkoutRemoteOps): added in v0.23.0, remove gate after 2027-06-28.
+        // Covers checkout.fetch, checkout.sync, and the rebase and forceWithLease options, which
+        // an older daemon would silently ignore and run as a plain pull or push.
+        checkoutRemoteOps: z.boolean().optional(),
         checkoutDiffAll: z.boolean().optional(),
         // COMPAT(agentProfiles): added in v0.3.2, remove gate after 2027-02-11.
         // An older daemon parses its persisted config strictly, so writing
@@ -5093,6 +5124,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfiles: z.boolean().optional(),
         // COMPAT(agentConfigApply): added in v0.3.2, remove gate after 2027-02-11.
         agentConfigApply: z.boolean().optional(),
+        // COMPAT(defaultSystemPrompt): added in v0.23.0, remove gate after 2027-06-28.
+        defaultSystemPrompt: z.boolean().optional(),
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
         networkTunnel: z.boolean().optional(),
         // COMPAT(routedNetworkTunnel): added in v0.18.3, remove gate after 2027-06-01.
@@ -6919,10 +6952,27 @@ const AheadBehindSchema = z.object({
   behind: z.number(),
 });
 
+const CheckoutFetchStateSchema = z.object({
+  // "paused-auth" means background fetching stopped until the user fetches or signs in.
+  status: z.enum(["idle", "fetching", "paused-auth", "error"]),
+  // ISO time of the last fetch that reached every remote, since the daemon started.
+  lastFetchedAt: z.string().nullable(),
+  lastError: z.string().nullable(),
+});
+
 const CheckoutStatusCommonSchema = z.object({
   cwd: z.string(),
   error: CheckoutErrorSchema.nullable(),
   requestId: z.string(),
+  // Abbreviated commit at HEAD, which names a detached checkout. Null before the first commit.
+  // Absent from daemons that predate it, as are the three fields below.
+  headShortSha: z.string().nullable().optional(),
+  // Unresolved merge conflicts. isDirty is also true while they exist.
+  hasConflicts: z.boolean().optional(),
+  conflictedCount: z.number().int().min(0).optional(),
+  // How fetching this repository's remotes is going. Also absent when the daemon does not fetch
+  // for this checkout, as when it has no remote.
+  fetchState: CheckoutFetchStateSchema.optional(),
   baseRefExact: z.string().nullable().optional(),
   comparisonBaseRef: z.string().nullable().optional(),
   // The exact ref a worktree created from this repository starts from when no base is named:
@@ -7206,6 +7256,7 @@ export const CheckoutCommitResponseSchema = z.object({
   payload: z.object({
     cwd: z.string(),
     success: z.boolean(),
+    output: z.string().optional(),
     error: CheckoutErrorSchema.nullable(),
     requestId: z.string(),
   }),
@@ -7236,6 +7287,7 @@ export const CheckoutPullResponseSchema = z.object({
   payload: z.object({
     cwd: z.string(),
     success: z.boolean(),
+    output: z.string().optional(),
     error: CheckoutErrorSchema.nullable(),
     requestId: z.string(),
   }),
@@ -7246,6 +7298,7 @@ export const CheckoutPushResponseSchema = z.object({
   payload: z.object({
     cwd: z.string(),
     success: z.boolean(),
+    output: z.string().optional(),
     error: CheckoutErrorSchema.nullable(),
     requestId: z.string(),
   }),
@@ -7302,6 +7355,30 @@ export const CheckoutGithubSetAutoMergeResponseSchema = z.object({
     cwd: z.string(),
     enabled: z.boolean(),
     success: z.boolean(),
+    error: CheckoutErrorSchema.nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const CheckoutFetchResponseSchema = z.object({
+  type: z.literal("checkout.fetch.response"),
+  payload: z.object({
+    cwd: z.string(),
+    success: z.boolean(),
+    summary: z.string().optional(),
+    output: z.string().optional(),
+    error: CheckoutErrorSchema.nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const CheckoutSyncResponseSchema = z.object({
+  type: z.literal("checkout.sync.response"),
+  payload: z.object({
+    cwd: z.string(),
+    success: z.boolean(),
+    summary: z.string().optional(),
+    output: z.string().optional(),
     error: CheckoutErrorSchema.nullable(),
     requestId: z.string(),
   }),
@@ -9173,6 +9250,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   CheckoutPullResponseSchema,
   CheckoutPushResponseSchema,
   CheckoutRefreshResponseSchema,
+  CheckoutFetchResponseSchema,
+  CheckoutSyncResponseSchema,
   CheckoutDiscardChangesResponseSchema,
   CheckoutPrCreateResponseSchema,
   CheckoutPrMergeResponseSchema,
@@ -9618,6 +9697,11 @@ export type CheckoutPushRequest = z.infer<typeof CheckoutPushRequestSchema>;
 export type CheckoutPushResponse = z.infer<typeof CheckoutPushResponseSchema>;
 export type CheckoutRefreshRequest = z.infer<typeof CheckoutRefreshRequestSchema>;
 export type CheckoutRefreshResponse = z.infer<typeof CheckoutRefreshResponseSchema>;
+export type CheckoutFetchState = z.infer<typeof CheckoutFetchStateSchema>;
+export type CheckoutFetchRequest = z.infer<typeof CheckoutFetchRequestSchema>;
+export type CheckoutFetchResponse = z.infer<typeof CheckoutFetchResponseSchema>;
+export type CheckoutSyncRequest = z.infer<typeof CheckoutSyncRequestSchema>;
+export type CheckoutSyncResponse = z.infer<typeof CheckoutSyncResponseSchema>;
 export type CheckoutDiscardChangesRequest = z.infer<typeof CheckoutDiscardChangesRequestSchema>;
 export type CheckoutDiscardChangesResponse = z.infer<typeof CheckoutDiscardChangesResponseSchema>;
 export type CheckoutCommitFile = z.infer<typeof CheckoutCommitFileSchema>;
@@ -9937,7 +10021,8 @@ export const WSHelloRejectedMessageSchema = z.object({
   reason: z.string().min(1),
   accepts: z.array(z.string().min(1)).optional(),
   message: z.string().optional(),
-  action: HelloRejectedActionSchema.optional(),
+  // Open to future action types; read it with `parseHelloRejectedAction`.
+  action: z.unknown().optional(),
 });
 export type WSHelloRejectedMessage = z.infer<typeof WSHelloRejectedMessageSchema>;
 export type { HelloRejectedAction };

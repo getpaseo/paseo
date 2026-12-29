@@ -365,7 +365,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
 
   const cancelPointerOnEscape = useCallback(() => cancelPointerKeyDown(ctrl, "Escape"), [ctrl]);
   useDragEscapeOverlay({
-    name: "paseo/dnd-pointer-drag",
+    name: "paseo.dnd-pointer-drag",
     active: isDragging,
     onEscape: cancelPointerOnEscape,
   });

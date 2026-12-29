@@ -9,6 +9,7 @@ import {
 import type { ViewStyle } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { SidebarSurfaceProvider, useSidebarSurface } from "@/components/sidebar-surface";
+import { useViewportWindowHold, ViewportWindowCell } from "@/components/viewport-window";
 import { isNative as platformIsNative } from "@/constants/platform";
 import { usesTouchLongPressHold } from "@/constants/touch-timing";
 import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
@@ -49,9 +50,16 @@ export function useSidebarDragPressGuard(isDragging: boolean): SidebarDragPressG
   return { didDragRef, onPressIn, consumeDidDrag };
 }
 
+/** A lifted item outlives scrolling away from its slot, along with the group it came from. */
+function LiftedItemHold() {
+  useViewportWindowHold(true);
+  return null;
+}
+
 export interface SidebarDragSequenceProps<T> {
   items: readonly T[];
   keyExtractor: (item: T) => string;
+  estimateItemHeight: (item: T) => number;
   renderItem: (info: SortableListRenderItemInfo<T>) => ReactElement;
   onReorderKeys: (reorderedVisibleKeys: string[]) => void;
   disabled?: boolean;
@@ -65,11 +73,13 @@ export interface SidebarDragSequenceProps<T> {
  * workspace rows, and whole project sections). Coordinates with `SidebarListScroll`'s outer
  * `ScrollScope` and `withContentDrag`, preserves simultaneous drawer close-swipe arbitration,
  * reattaches native handlers across retained host transitions, and bridges sidebar contexts into
- * the root `<DragOverlayHost>` preview.
+ * the root `<DragOverlayHost>` preview. An item's drag wrapper stays mounted wherever the list
+ * scrolls, so every slot can be measured and dropped on; what it holds is windowed.
  */
 export function SidebarDragSequence<T>({
   items,
   keyExtractor,
+  estimateItemHeight,
   renderItem,
   onReorderKeys,
   disabled = false,
@@ -88,23 +98,29 @@ export function SidebarDragSequence<T>({
     [keyExtractor, onReorderKeys],
   );
 
-  const renderItemWithPreviewBridge = useCallback(
+  const renderWindowedItem = useCallback(
     (info: SortableListRenderItemInfo<T>): ReactElement => {
       const element = renderItem(info);
-      if (!info.isDragging) return element;
       return (
-        <>
-          {bridgeModel(
-            <SidebarSurfaceProvider surface={sidebarSurface}>
-              <SidebarWorkspaceSwitchProvider value={switchCommand}>
-                {element}
-              </SidebarWorkspaceSwitchProvider>
-            </SidebarSurfaceProvider>,
+        <ViewportWindowCell estimatedHeight={estimateItemHeight(info.item)}>
+          {info.isDragging ? (
+            <>
+              <LiftedItemHold />
+              {bridgeModel(
+                <SidebarSurfaceProvider surface={sidebarSurface}>
+                  <SidebarWorkspaceSwitchProvider value={switchCommand}>
+                    {element}
+                  </SidebarWorkspaceSwitchProvider>
+                </SidebarSurfaceProvider>,
+              )}
+            </>
+          ) : (
+            element
           )}
-        </>
+        </ViewportWindowCell>
       );
     },
-    [bridgeModel, renderItem, sidebarSurface, switchCommand],
+    [bridgeModel, estimateItemHeight, renderItem, sidebarSurface, switchCommand],
   );
 
   return (
@@ -112,7 +128,7 @@ export function SidebarDragSequence<T>({
       testID={testID}
       data={items}
       keyExtractor={keyExtractor}
-      renderItem={renderItemWithPreviewBridge}
+      renderItem={renderWindowedItem}
       onReorder={handleReorder}
       handleOnly
       disabled={disabled}

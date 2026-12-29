@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
@@ -9,7 +8,7 @@ import { FormTextInput } from "@/components/ui/form-field";
 import { SettingsInfoTip, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useDaemonConfig, useDaemonConfigMutation } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
@@ -21,17 +20,9 @@ export function RestartRecoveryRow({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const isSupported = useHostFeature(serverId, "resumeOnStartupSetting");
-  const { config, patchConfig } = useDaemonConfig(serverId);
+  const { config } = useDaemonConfig(serverId);
   const [isEditing, setIsEditing] = useState(false);
-  const mutation = useMutation({
-    mutationFn: async (next: { resumeOnStartup?: boolean; resumePrompt?: string }) => {
-      const result = await patchConfig(next);
-      if (!result) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      return result;
-    },
-  });
+  const mutation = useDaemonConfigMutation(serverId);
 
   const handleValueChange = useCallback(
     (next: boolean) => {

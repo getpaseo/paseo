@@ -463,7 +463,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
       label={t("newWorkspace.fields.project")}
       accessibilityLabel="Workspace project"
       tooltip={t("newWorkspace.tooltips.project")}
-      shortcutAction="paseo/workspace.new"
+      shortcutAction="paseo.workspace.new"
       icon={projectTrigger.icon}
       value={projectTrigger.value}
       onPress={project.open}

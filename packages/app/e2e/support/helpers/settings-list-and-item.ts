@@ -178,7 +178,6 @@ export async function openProjectSettingsFromSidebar(
   projectKey: string,
 ): Promise<void> {
   const projectViewKey = projectEquivalenceViewKey(projectKey);
-  await page.getByTestId(`sidebar-project-row-${projectViewKey}`).scrollIntoViewIfNeeded();
   await openProjectContextMenu(page, projectViewKey);
   await page.getByRole("menuitem", { name: "Open project settings" }).click();
 }

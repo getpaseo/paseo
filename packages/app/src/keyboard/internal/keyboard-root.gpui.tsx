@@ -1,9 +1,102 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { View, type ViewProps } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
-import { forwardGpuiKeyEvent, type GpuiKeyEvent } from "./sources/hardware.gpui";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import {
+  forwardGpuiKeyEvent,
+  subscribeHardwareKeyboardTabSuppression,
+  type GpuiKeyEvent,
+  type TabNavigationSuppression,
+} from "./sources/hardware.gpui";
 
 type GpuiKeyHandler = (event: { nativeEvent: GpuiKeyEvent }) => void;
+
+export interface GpuiDesktopWindowHandle {
+  suppressTabNavigation(options: TabNavigationSuppression): { remove(): void };
+  setFocusRingColor(color: string | null): Promise<void>;
+}
+
+interface GpuiDesktopModule {
+  DesktopWindow: new (id: number) => GpuiDesktopWindowHandle;
+  useDesktopWindowId: () => number;
+}
+
+function loadGpuiDesktopModule(): GpuiDesktopModule | null {
+  try {
+    // Only the GPUI Metro build installs `@react-native-gpui/core`.
+    const desktop = require("@react-native-gpui/core/desktop") as Partial<GpuiDesktopModule>;
+    if (
+      typeof desktop?.DesktopWindow === "function" &&
+      typeof desktop?.useDesktopWindowId === "function"
+    ) {
+      return desktop as GpuiDesktopModule;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const gpuiDesktop = loadGpuiDesktopModule();
+
+/**
+ * Mirrors Tab / Shift+Tab suppression changes onto one window's ref-counted
+ * native suppression API. Acquires the replacement subscription before removing
+ * the previous one so a direction that remains suppressed never drops to zero.
+ */
+export function bindTabNavigationSuppression(
+  window: Pick<GpuiDesktopWindowHandle, "suppressTabNavigation">,
+  subscribe: (listener: (next: TabNavigationSuppression) => void) => () => void,
+): () => void {
+  let active: { remove(): void } | null = null;
+
+  const unsubscribe = subscribe((next) => {
+    const previous = active;
+    active = next.tab || next.shiftTab ? window.suppressTabNavigation(next) : null;
+    previous?.remove();
+  });
+
+  return () => {
+    unsubscribe();
+    active?.remove();
+    active = null;
+  };
+}
+
+/** Forwards the active theme's focus ring color to one GPUI window. */
+export function syncWindowFocusRingColor(
+  window: Pick<GpuiDesktopWindowHandle, "setFocusRingColor">,
+  color: string | null,
+): Promise<void> {
+  return window.setFocusRingColor(color).catch(() => {});
+}
+
+// Keep theme subscription in a leaf component so theme changes never re-render the router tree.
+function FocusRingColorSink({
+  windowHandle,
+  ringColor = null,
+}: {
+  windowHandle: Pick<GpuiDesktopWindowHandle, "setFocusRingColor">;
+  ringColor?: string | null;
+}): null {
+  useEffect(() => {
+    void syncWindowFocusRingColor(windowHandle, ringColor);
+  }, [windowHandle, ringColor]);
+  return null;
+}
+
+export const GpuiWindowFocusRingSync = withUnistyles(FocusRingColorSink, (theme) => ({
+  ringColor: theme?.colors?.ring ?? null,
+}));
+
+function GpuiWindowSync({ desktop }: { desktop: GpuiDesktopModule }): ReactNode {
+  const windowId = desktop.useDesktopWindowId();
+  const windowHandle = useMemo(() => new desktop.DesktopWindow(windowId), [desktop, windowId]);
+  useEffect(
+    () => bindTabNavigationSuppression(windowHandle, subscribeHardwareKeyboardTabSuppression),
+    [windowHandle],
+  );
+  return <GpuiWindowFocusRingSync windowHandle={windowHandle} />;
+}
 
 // GPUI's desktop View props, which React Native's own types do not list.
 const keyHandlers = {
@@ -32,6 +125,7 @@ export function KeyboardRoot({ children }: { children: ReactNode }): ReactNode {
       style={styles.root}
       {...keyHandlers}
     >
+      {gpuiDesktop ? <GpuiWindowSync desktop={gpuiDesktop} /> : null}
       {children}
     </View>
   );
