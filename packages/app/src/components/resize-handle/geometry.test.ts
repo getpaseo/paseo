@@ -1,3 +1,4 @@
+import { resizeEdgeOffset } from "./geometry";
 import { describe, expect, it } from "vitest";
 import { resolvePointerHandleGeometry, resolveTouchHandleGeometry } from "./geometry";
 
@@ -31,4 +32,10 @@ describe("resize handle geometry", () => {
       expect(geometry.offset).toBe(-geometry.thickness / 2);
     },
   );
+});
+
+it("moves the native edge without changing the settled panel width", () => {
+  expect(resizeEdgeOffset("left", 300, 400)).toBe(-100);
+  expect(resizeEdgeOffset("right", 300, 400)).toBe(100);
+  expect(resizeEdgeOffset("left", 300, 240)).toBe(60);
 });
