@@ -84,8 +84,6 @@ const EXTENSIONS = {
 
 export type EditorLanguageName = (typeof EXTENSIONS)[keyof typeof EXTENSIONS] | "makefile";
 
-const makefile = (): EditorLanguageName => "makefile";
-
 // Typed by canonical name, so a shared alias for an unknown language does not compile.
 const registry = createLanguageRegistry<EditorLanguageName>({
   byExtension: {
@@ -96,11 +94,7 @@ const registry = createLanguageRegistry<EditorLanguageName>({
     ...FILENAME_ALIAS_NAMES.byExtension,
   },
   byFilename: FILENAME_ALIAS_NAMES.byFilename,
-  byFilenameIgnoringCase: {
-    ...FILENAME_ALIAS_NAMES.byFilenameIgnoringCase,
-    makefile,
-    gnumakefile: makefile,
-  },
+  byFilenameIgnoringCase: FILENAME_ALIAS_NAMES.byFilenameIgnoringCase,
 });
 
 /** The extensions the editor has a language for. */

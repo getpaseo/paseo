@@ -3,7 +3,15 @@ import type { LanguageTable } from "./language-registry.js";
 // The files Paseo knows by a name that is not their language's own. Every registry shares these
 // rules.
 
-type AliasedLanguage = "cpp" | "ruby" | "ini" | "diff" | "latex" | "cmake" | "dockerfile";
+type AliasedLanguage =
+  | "cpp"
+  | "ruby"
+  | "ini"
+  | "diff"
+  | "latex"
+  | "cmake"
+  | "dockerfile"
+  | "makefile";
 
 function named(language: AliasedLanguage): () => AliasedLanguage {
   return () => language;
@@ -16,6 +24,7 @@ const diff = named("diff");
 const latex = named("latex");
 const cmake = named("cmake");
 const dockerfile = named("dockerfile");
+const makefile = named("makefile");
 
 export const FILENAME_ALIAS_NAMES: LanguageTable<AliasedLanguage> = {
   byExtension: {
@@ -48,5 +57,5 @@ export const FILENAME_ALIAS_NAMES: LanguageTable<AliasedLanguage> = {
     Dangerfile: ruby,
     "CMakeLists.txt": cmake,
   },
-  byFilenameIgnoringCase: { dockerfile },
+  byFilenameIgnoringCase: { dockerfile, makefile, gnumakefile: makefile },
 };

@@ -335,20 +335,12 @@ const CASES = [
     web: path.join(APP_DIR, "src/components/terminal-emulator.tsx"),
   },
   {
-    label: "terminal find shortcut",
-    origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
-    specifier: "./terminal-find-shortcut",
-    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.gpui.ts"),
-    native: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
-    web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
-  },
-  {
-    label: "file find shortcut",
-    origin: path.join(APP_DIR, "src/file-panels/source/find/index.web.tsx"),
+    label: "pane-find shortcut",
+    origin: path.join(APP_DIR, "src/pane-find/index.tsx"),
     specifier: "./shortcut",
-    gpui: path.join(APP_DIR, "src/file-panels/source/find/shortcut.gpui.ts"),
-    native: path.join(APP_DIR, "src/file-panels/source/find/shortcut.ts"),
-    web: path.join(APP_DIR, "src/file-panels/source/find/shortcut.web.ts"),
+    gpui: path.join(APP_DIR, "src/pane-find/shortcut.gpui.ts"),
+    native: path.join(APP_DIR, "src/pane-find/shortcut.ts"),
+    web: path.join(APP_DIR, "src/pane-find/shortcut.web.ts"),
   },
   {
     label: "pane-find escape key",
@@ -674,7 +666,7 @@ describe("GPUI Metro platform rule", () => {
     ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
   });
 
-  test("editor capabilities resolve to false on GPUI/native and true on web/Electron", () => {
+  test("editor capabilities resolve to false on GPUI/native and true on web/Electron", async () => {
     const origin = path.join(APP_DIR, "src/file-panels/source/panel.tsx");
     const specifier = "./editor/capabilities";
     const baseFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.ts");
@@ -702,6 +694,17 @@ describe("GPUI Metro platform rule", () => {
         target.platform,
       ).toBe(target.expected);
     }
+
+    const baseCaps = await import("../src/file-panels/source/editor/capabilities.ts");
+    const webCaps = await import("../src/file-panels/source/editor/capabilities.web.ts");
+    expect(baseCaps).toMatchObject({
+      supportsSourceEditing: false,
+      supportsVimKeybindings: false,
+    });
+    expect(webCaps).toMatchObject({
+      supportsSourceEditing: true,
+      supportsVimKeybindings: true,
+    });
   });
 
   test.each([

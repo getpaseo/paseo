@@ -1,12 +1,11 @@
 import { useCallback, useRef, useSyncExternalStore, type RefObject } from "react";
 import type { EditorView } from "@codemirror/view";
 import type { View as ViewInstance } from "react-native";
-import type { PaneFindHandle } from "@/pane-find";
+import { usePaneFindShortcut, type PaneFindHandle } from "@/pane-find";
 import { usePaneFocus } from "@/panels/pane-context";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { FileFindModel } from "./model.web";
 import { FileFindOverlay } from "./overlay";
-import { useFileFindShortcut } from "./shortcut";
 
 export { FileFindModel } from "./model.web";
 
@@ -31,7 +30,7 @@ export function FileFind({
     widget.current?.focus();
     return true;
   }, [editor, model]);
-  useFileFindShortcut({ active: isInteractive && active, onShortcut: open });
+  usePaneFindShortcut({ active: isInteractive && active, onShortcut: open });
 
   return (
     <FileFindOverlay

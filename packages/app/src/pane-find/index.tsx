@@ -40,6 +40,7 @@ import { useEscapeKeyProps } from "./escape-key";
 import { isFindShortcut, type FindShortcutPlatform } from "./find-shortcut";
 
 export { isFindShortcut, type FindShortcutPlatform } from "./find-shortcut";
+export { usePaneFindShortcut, type PaneFindShortcutInput } from "./shortcut";
 
 /** The platform every Find surface judges the shortcut against. */
 export function findShortcutPlatform(): FindShortcutPlatform {

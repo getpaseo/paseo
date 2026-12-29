@@ -165,10 +165,9 @@ function EditableTextFile({
   const { t } = useTranslation();
   const [model] = useState(() => new FileEditorModel({ file }));
   const [view, setView] = useTextFileView(params, revision);
+  const vimEnabled = supportsVimKeybindings && settings.vimKeybindings;
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
-  const [vimMode, setVimMode] = useState<string | null>(
-    supportsVimKeybindings && settings.vimKeybindings ? "NORMAL" : null,
-  );
+  const [vimMode, setVimMode] = useState<string | null>(vimEnabled ? "NORMAL" : null);
   const snapshot = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
 
   useEffect(() => {
@@ -253,7 +252,7 @@ function EditableTextFile({
           filename={params.path}
           location={editorLocation}
           navigationRevision={revision}
-          vimEnabled={settings.vimKeybindings}
+          vimEnabled={vimEnabled}
           onCursorChange={setCursor}
           onVimModeChange={setVimMode}
         />
