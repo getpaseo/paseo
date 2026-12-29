@@ -624,6 +624,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       handleInlinePathPress({ raw: filePath, path: filePath }, "preferred");
     });
 
+    const handlePluginOpenFile = useStableEvent((location: WorkspaceFileLocation) => {
+      handleInlinePathPress({ raw: location.path, ...location }, "preferred");
+    });
+
     const handleForkAssistantTurn: AssistantTurnForkHandler = useStableEvent(
       async ({ target, boundary }) => {
         await forkAgent({
@@ -1140,6 +1144,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 workspaceId={workspaceId}
                 item={item}
                 serverId={resolvedServerId}
+                openFile={handlePluginOpenFile}
               />,
             );
 
@@ -1153,6 +1158,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         renderAssistantMessageItem,
         renderToolCallItem,
         renderWithFileLinks,
+        handlePluginOpenFile,
         setTurnExpanded,
         resolvedServerId,
         workspaceId,

@@ -600,12 +600,21 @@ export type PluginTimelineTransformerContribution<
     }
   : never;
 
+export interface PluginOpenFileLocation {
+  /** Absolute path, or a path relative to the agent's working directory. */
+  readonly path: string;
+  readonly lineStart?: number;
+  readonly lineEnd?: number;
+}
+
 export interface PluginTimelineItemProps<Data = unknown> extends PluginSurfaceProps {
   /** The agent's workspace. Undefined when the agent has none here, and on older apps. */
   readonly workspaceId?: string;
   agentId: string;
   /** Opens one of this plugin's screens. Undefined on older apps. */
   readonly openScreen?: (input: PluginOpenScreenInput) => void;
+  /** Opens in the file pane belonging to this stream. Absent on older app clients. */
+  openFile?: (location: PluginOpenFileLocation) => void;
   item: {
     type: "plugin";
     kind: string;

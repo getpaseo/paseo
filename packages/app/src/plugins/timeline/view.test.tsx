@@ -116,7 +116,7 @@ const workspaceBundle = `(function(require) {
   const React = require("react");
   return { default: function(plugin) {
     function Card(props) {
-      const open = () => props.openScreen({ screenId: "details", params: { from: "timeline" } });
+      const open = () => props.openFile ? props.openFile({path:"docs/report.md",lineStart:2,lineEnd:3}) : props.openScreen({ screenId: "details", params: { from: "timeline" } });
       return React.createElement(
         "button",
         { onClick: open },
@@ -167,6 +167,7 @@ afterEach(() => {
 });
 
 interface WorkspaceCardProps {
+  openFile?: (location: { path: string }) => void;
   workspaceId?: string;
   navigate?: (route: PluginNavigationRoute) => void;
 }
@@ -188,7 +189,7 @@ async function mountWorkspaceCard(initial: WorkspaceCardProps) {
   document.body.appendChild(container);
   const root = createRoot(container);
   roots.push(root);
-  const render = ({ workspaceId, navigate }: WorkspaceCardProps) =>
+  const render = ({ workspaceId, navigate, openFile }: WorkspaceCardProps) =>
     act(async () =>
       root.render(
         <PluginNavigateProvider navigate={navigate}>
@@ -196,6 +197,7 @@ async function mountWorkspaceCard(initial: WorkspaceCardProps) {
             serverId="host-1"
             agentId="agent-1"
             workspaceId={workspaceId}
+            openFile={openFile}
             item={timelineItem}
           />
         </PluginNavigateProvider>,
@@ -261,6 +263,13 @@ describe("PluginTimelineItemView", () => {
     act(() => container.querySelector("button")!.click());
 
     expect(navigate).toHaveBeenCalledWith(buildHostAgentDetailRoute("host-1", "agent-2"));
+  });
+
+  it("passes a file location from a timeline card to the owning stream", async () => {
+    const openFile = vi.fn();
+    const card = await mountWorkspaceCard({ openFile });
+    act(() => card.container.querySelector("button")!.click());
+    expect(openFile).toHaveBeenCalledWith({ path: "docs/report.md", lineStart: 2, lineEnd: 3 });
   });
 
   it("passes the agent's workspaceId to the renderer, and undefined without one", async () => {
