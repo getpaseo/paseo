@@ -20,7 +20,10 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
-import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
+import {
+  resolveDesktopSidebarWidth,
+  resolveSidebarContentWidth,
+} from "@/components/desktop-sidebar-layout";
 import {
   DOCK_DIVIDER_WIDTH,
   ResizableDockFrame,
@@ -378,17 +381,24 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   // Horizontal safe areas are owned by WindowLayoutSurface (dock) and RegionSlot (overlay).
   // In compact mode, the list runs to the screen's bottom edge under the system navigation area;
   // PhoneSidebarChrome's floating controls clear the bottom inset.
+  const contentWidth = resolveSidebarContentWidth({
+    nativePlatform: platformIsNative,
+    dragging: isDragging,
+    settledWidth: resize.width,
+  });
   const sidebarSurfaceStyle = useMemo(
     () => [
       styles.sidebarSurface,
       sidebarSurfaceStyles.base,
       hasDivider && styles.sidebarSurfaceUnderDivider,
       {
+        width: contentWidth,
         paddingTop: leading.insets.top,
         paddingBottom: isCompactLayout ? 0 : leading.insets.bottom,
       },
     ],
     [
+      contentWidth,
       hasDivider,
       isCompactLayout,
       leading.insets.bottom,
@@ -502,6 +512,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
             docked={isDocked}
             resize={resize}
             resizeHandleTestID="left-sidebar-resize-handle"
+            style={contentWidth !== undefined ? sidebarSurfaceStyles.base : undefined}
             divider={hasDivider}
             scrollbarOnEdge={!showsDefaultView}
           >
