@@ -8,10 +8,6 @@ import { useTranslation } from "react-i18next";
 import { useClientActivity } from "@/hooks/use-client-activity";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { startPushNotifications } from "@/push-notifications";
-import {
-  createSetAgentInitializing,
-  fetchWithAgentInitialization,
-} from "@/hooks/use-agent-initialization";
 import { rejectInitDeferredsForServer } from "@/utils/agent-initialization";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { requestTimelineReplacement } from "@/timeline/timeline-replacement";
@@ -256,7 +252,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   }, [flushAgentLastActivity, serverId, isConnected, setInitializingAgents, t]);
 
   useEffect(() => {
-    const setAgentInitializing = createSetAgentInitializing(serverId, setInitializingAgents);
     const onStream = (message: SessionOutboundMessage) => {
       if (message.type !== "agent_stream") return;
       const { agentId, event, timestamp, seq, seqStart, epoch } = message.payload;
@@ -318,37 +313,17 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         });
         return observation;
       },
-      fetchPage: (agentId, request, options) =>
-        fetchWithAgentInitialization({
+      fetchPage: async (agentId, request, options) => {
+        const { page, outcome } = await getHostRuntimeStore().fetchAgentTimelinePage(
           serverId,
           agentId,
-          direction: request.direction,
-          setAgentInitializing,
-          isDiscarded: (result) => result.outcome === "discarded",
-          fetch: async () => {
-            const { page, outcome } = await getHostRuntimeStore().fetchAgentTimelinePage(
-              serverId,
-              agentId,
-              request,
-              options,
-            );
-            return { hasNewer: page.hasNewer, endCursor: page.endCursor, outcome };
-          },
-        }),
+          request,
+          options,
+        );
+        return { hasNewer: page.hasNewer, endCursor: page.endCursor, outcome };
+      },
       fetchLatestTail: async (agentId) => {
-        await fetchWithAgentInitialization({
-          serverId,
-          agentId,
-          direction: "tail",
-          setAgentInitializing,
-          isDiscarded: (result) => result.outcome === "discarded",
-          fetch: () =>
-            getHostRuntimeStore().fetchAgentTimelinePage(
-              serverId,
-              agentId,
-              planTimelineTailFetch(),
-            ),
-        });
+        await getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, planTimelineTailFetch());
       },
       reportError: (error) => {
         console.warn("[Session] viewed timeline synchronization failed", { serverId, error });
@@ -371,7 +346,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       setViewedTimelineSync(serverId, null);
       sync.dispose();
     };
-  }, [client, serverId, setInitializingAgents, setViewedTimelineSync, voiceRuntime]);
+  }, [client, serverId, setViewedTimelineSync, voiceRuntime]);
 
   useEffect(() => {
     viewedTimelineSyncRef.current?.setConnected(isConnected);

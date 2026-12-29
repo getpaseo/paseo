@@ -4416,6 +4416,22 @@ describe("processTimelineResponse", () => {
     expect(result.clearInitializing).toBe(false);
   });
 
+  it("does not clear initializing on a before page without an active deferred", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: false,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        entries: [],
+      },
+    });
+
+    expect(result.clearInitializing).toBe(false);
+    expect(result.initResolution).toBe(null);
+  });
+
   it("clears initializing even without deferred", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,

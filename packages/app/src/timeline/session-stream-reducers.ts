@@ -808,7 +808,8 @@ export function processTimelineResponse(
     responseDirection: payload.direction,
     reset: payload.reset,
   });
-  const timelineResponseComplete = payload.direction !== "after" || !payload.hasNewer;
+  const timelineResponseComplete =
+    payload.reset || (!payload.hasNewer && payload.direction !== "before");
   const clearInitializing =
     (shouldResolveDeferredInit || (isInitializing && !hasActiveInitDeferred)) &&
     timelineResponseComplete;

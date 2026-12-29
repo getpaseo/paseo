@@ -24,10 +24,13 @@ import {
 } from "@/composer/submission/model";
 import { hiddenTimelineRetentionLimit } from "@/constants/resource-budget";
 import {
+  createSetAgentInitializing,
+  fetchWithAgentInitialization,
   getInitDeferred,
   getInitKey,
   rejectInitDeferred,
   resolveInitDeferred,
+  type DeferredInit,
 } from "@/utils/agent-initialization";
 import {
   createSessionAgentStreamReducerQueue,
@@ -502,7 +505,11 @@ export interface ViewedTimelineSyncPorts {
   /** The chat stopped receiving every row, so a catch-up is owed before it is current again. */
   onCatchUpOwed(agentId: string): void;
   /** The owed catch-up reached current or failed. The chat can take the true turn status. */
-  onCatchUpSettled(agentId: string): void;
+  onCatchUpSettled(agentId: string, outcome?: "ready" | "error"): void;
+  /** An in-flight or parked catch-up was cancelled (release, disconnect, membership error, dispose). */
+  onCatchUpCancelled?(agentId: string): void;
+  /** A running catch-up is being replaced by a newer request for the same chat. */
+  onCatchUpSuperseded?(agentId: string): void;
   /** Applies the live rows that follow the loaded ones. Returns whether any are left waiting. */
   flushStreamAgent(agentId: string): boolean;
   /** As above, after a gap read that began once the rows it was for had arrived. */
@@ -579,6 +586,8 @@ export type ViewedTimelineOwnerPorts = Omit<
   | "onCatchUpEnded"
   | "onCatchUpOwed"
   | "onCatchUpSettled"
+  | "onCatchUpCancelled"
+  | "onCatchUpSuperseded"
   | "flushStreamAgent"
   | "gapAnswered"
   | "readCursor"
@@ -653,8 +662,54 @@ export function createViewedTimelineOwner(input: {
   const readCursor = (agentId: string) =>
     selectLoadedTimelineEnd(useSessionStore.getState().sessions[input.serverId], agentId);
   const initialSession = useSessionStore.getState().sessions[input.serverId];
+  const setAgentInitializing = createSetAgentInitializing(
+    input.serverId,
+    useSessionStore.getState().setInitializingAgents,
+  );
+  const ownedInitDeferreds = new Map<string, DeferredInit>();
+  const clearOwnedInit = (agentId: string, reason: string, options?: { clearFlag?: boolean }) => {
+    const owned = ownedInitDeferreds.get(agentId);
+    if (!owned) return;
+    ownedInitDeferreds.delete(agentId);
+    const initKey = getInitKey(input.serverId, agentId);
+    if (getInitDeferred(initKey) !== owned) return;
+    if (options?.clearFlag !== false) setAgentInitializing(agentId, false);
+    rejectInitDeferred(initKey, new Error(reason));
+  };
+  const settleOwnedInit = (agentId: string) => {
+    const owned = ownedInitDeferreds.get(agentId);
+    if (!owned) return;
+    ownedInitDeferreds.delete(agentId);
+    const initKey = getInitKey(input.serverId, agentId);
+    if (getInitDeferred(initKey) !== owned) return;
+    setAgentInitializing(agentId, false);
+    resolveInitDeferred(initKey);
+  };
   const sync = createViewedTimelineSync({
     ...input.ports,
+    fetchPage: (agentId, request, options) =>
+      fetchWithAgentInitialization({
+        serverId: input.serverId,
+        agentId,
+        direction: request.direction,
+        setAgentInitializing,
+        onDeferred: (deferred) => ownedInitDeferreds.set(agentId, deferred),
+        isDiscarded: (result) => result.outcome === "discarded",
+        fetch: () => input.ports.fetchPage(agentId, request, options),
+      }),
+    fetchLatestTail: async (agentId) => {
+      await fetchWithAgentInitialization({
+        serverId: input.serverId,
+        agentId,
+        direction: "tail",
+        setAgentInitializing,
+        onDeferred: (deferred) => ownedInitDeferreds.set(agentId, deferred),
+        fetch: () => input.ports.fetchLatestTail(agentId),
+      });
+      // Overflow fallback ends on this tail read. If it settled without applying an authoritative
+      // tail (for example, discarded while in flight), clear the owned init deferred now.
+      clearOwnedInit(agentId, "Timeline initialization discarded");
+    },
     isArchived,
     isInUse: (agentId) => {
       const session = useSessionStore.getState().sessions[input.serverId];
@@ -693,7 +748,14 @@ export function createViewedTimelineOwner(input: {
     onCatchUpEnded: (agentId) =>
       useCreateFlowStore.getState().clearByAgent({ serverId: input.serverId, agentId }),
     onCatchUpOwed: (agentId) => input.replica.catchUpOwed(agentId),
-    onCatchUpSettled: (agentId) => input.replica.catchUpSettled(agentId),
+    onCatchUpSettled: (agentId, outcome) => {
+      input.replica.catchUpSettled(agentId);
+      if (outcome === "error") clearOwnedInit(agentId, "Timeline catch-up failed");
+      else settleOwnedInit(agentId);
+    },
+    onCatchUpCancelled: (agentId) => clearOwnedInit(agentId, "Timeline catch-up cancelled"),
+    onCatchUpSuperseded: (agentId) =>
+      clearOwnedInit(agentId, "Timeline catch-up superseded", { clearFlag: false }),
     flushStreamAgent: (agentId) => streamQueue.flushAgent(agentId),
     gapAnswered: (agentId) => streamQueue.gapAnswered(agentId),
   });
@@ -787,6 +849,9 @@ export function createViewedTimelineOwner(input: {
       stopObservingArchive();
       streamQueue.dispose({ flush: true });
       sync.dispose();
+      for (const agentId of ownedInitDeferreds.keys()) {
+        clearOwnedInit(agentId, "Timeline owner disposed");
+      }
     },
   };
 }
@@ -1050,7 +1115,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     const wasPending = visibilityCatchUpPending.delete(agentId);
     const hadError = visibilityCatchUpErrors.delete(agentId);
     const wasRetrying = manualRetries.delete(agentId);
-    ports.onCatchUpSettled(agentId);
+    ports.onCatchUpSettled(agentId, "ready");
     ports.onCatchUpEnded(agentId);
     if (wasPending || hadError || wasRetrying) notifyListeners();
   };
@@ -1060,7 +1125,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     let changed = false;
     for (const agentId of agentIds) {
       endOpenQuiet(agentId);
-      ports.onCatchUpSettled(agentId);
+      ports.onCatchUpSettled(agentId, "error");
       if (manualRetries.delete(agentId)) changed = true;
       if (visibilityCatchUpPending.delete(agentId)) changed = true;
       if (visibilityCatchUpErrors.get(agentId) !== message) {
@@ -1106,6 +1171,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     pendingCatchUps.delete(agentId);
     fetchedAhead.delete(agentId);
     automaticRetries.delete(agentId);
+    ports.onCatchUpCancelled?.(agentId);
   };
 
   /** The chat has everything the daemon had. Rows that still wait can start a gap read. */
@@ -1230,6 +1296,39 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     return hidden >= MAX_HIDDEN_CATCH_UPS;
   };
 
+  const launchCatchUp = (
+    agentId: string,
+    nextRequest: CatchUpRequest,
+    current: CatchUpState | undefined,
+    applied: { epoch: string; endSeq: number } | undefined,
+  ) => {
+    if (current?.status === "running") {
+      ports.onCatchUpSuperseded?.(agentId);
+    }
+    const generation = (catchUpGenerations.get(agentId) ?? 0) + 1;
+    catchUpGenerations.set(agentId, generation);
+    catchUps.set(agentId, { generation, status: "running", request: nextRequest });
+    pendingCatchUps.delete(agentId);
+    if (isAcknowledged(agentId)) fetchedAhead.delete(agentId);
+    const attempt = { agentId };
+    inFlightCatchUps.add(attempt);
+    if (current?.status === "error" && !manualRetries.has(agentId)) {
+      visibilityCatchUpErrors.delete(agentId);
+      markCatchUpOwed(agentId);
+      notifyListeners();
+    }
+    // A queued gap uses the coverage available when its fetch starts.
+    void fetchUntilCurrent(
+      agentId,
+      generation,
+      nextRequest,
+      nextRequest.kind === "resume" || !applied,
+    ).finally(() => {
+      inFlightCatchUps.delete(attempt);
+      startAcknowledgedCatchUps();
+    });
+  };
+
   const runCatchUp = (
     agentId: string,
     options: {
@@ -1266,28 +1365,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (request) pendingCatchUps.set(agentId, request);
       return;
     }
-    const generation = (catchUpGenerations.get(agentId) ?? 0) + 1;
-    catchUpGenerations.set(agentId, generation);
-    catchUps.set(agentId, { generation, status: "running", request: nextRequest });
-    pendingCatchUps.delete(agentId);
-    if (isAcknowledged(agentId)) fetchedAhead.delete(agentId);
-    const attempt = { agentId };
-    inFlightCatchUps.add(attempt);
-    if (current?.status === "error" && !manualRetries.has(agentId)) {
-      visibilityCatchUpErrors.delete(agentId);
-      markCatchUpOwed(agentId);
-      notifyListeners();
-    }
-    // A queued gap uses the coverage available when its fetch starts.
-    void fetchUntilCurrent(
-      agentId,
-      generation,
-      nextRequest,
-      nextRequest.kind === "resume" || !applied,
-    ).finally(() => {
-      inFlightCatchUps.delete(attempt);
-      startAcknowledgedCatchUps();
-    });
+    launchCatchUp(agentId, nextRequest, current, applied);
   };
 
   // A hidden chat keeps the read owed and takes it when it is shown again.
