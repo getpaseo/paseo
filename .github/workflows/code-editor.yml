@@ -68,12 +68,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run gpui:install
 
-      - name: Test paseo-vim engine and CodeMirror parity
-        run: |
-          cargo test --manifest-path packages/paseo-code-editor/crates/paseo-vim/Cargo.toml
-          node packages/paseo-code-editor/scripts/vim-parity.mjs
+      - name: Test CodeMirror Vim differential parity
+        run: node packages/paseo-code-editor/scripts/vim-parity.mjs
 
-      - name: Test the GPUI code editor host
+      - name: Test paseo-vim and GPUI code editor host
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node packages/paseo-code-editor/scripts/test-desktop.mjs

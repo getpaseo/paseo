@@ -23,7 +23,7 @@ use paseo_vim::{Mode, Outcome, VimState};
 fn vim_layer_consumes_normal_mode_keys_before_editor_keymap() {
     let mut buf = FakeBuffer::new("first line\nsecond line\n");
     buf.sel = 3..3;
-    let mut vim = VimState::new(false);
+    let mut vim = VimState::new();
     for k in ["enter", "backspace", "left", "right", "up", "down"] {
         assert_eq!(
             vim.feed(&Key::plain(k), false, &mut buf),

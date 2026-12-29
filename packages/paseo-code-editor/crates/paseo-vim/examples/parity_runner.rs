@@ -200,9 +200,7 @@ fn mode_label(mode: Mode) -> &'static str {
 
 fn run_case(case: Case) -> CaseResult {
     let mut buf = ParityBuffer::new(case.text, case.cursor);
-    // `macos = true` disables FrankMD's hardcoded Linux Ctrl passthrough so
-    // `<C-v>` (Visual Block) and all standard Vim bindings match CodeMirror.
-    let mut vim = VimState::new(true);
+    let mut vim = VimState::new();
     let mut saved = 0usize;
 
     for raw_key in &case.keys {

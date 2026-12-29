@@ -1,60 +1,12 @@
-//! FrankMD's ex commands (**[COMPAT]** `vim_mode.js` `EX_COMMANDS`, `nextNoteIndex`).
+//! Ex commands delegated to the host (`:w`, `:write`, `:wq`, `:x`, `:xit`).
 
-/// App-level commands reachable from ex mode. They dispatch the *same*
-/// actions as the keyboard shortcuts (one registry, HP-018).
-///
-/// Variant ↔ original logical name: see [`AppCommand::logical_name`].
+/// Host-level commands reachable from Ex mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppCommand {
-    /// `"save"` (`:w`, `:write`).
+    /// `:w`, `:write`.
     Save,
-    /// `"close"` (`:q`, `:quit`). Closes dialogs/menus/Library — **not** the note (**[COMPAT]**).
-    CloseDialogs,
-    /// `"save-and-close"` (`:wq`, `:x`, `:xit`).
+    /// `:wq`, `:x`, `:xit`.
     SaveAndClose,
-    /// `"help"` (`:help`).
-    Help,
-    /// `"finder"` (`:e`, `:edit`, `:find`).
-    OpenFinder,
-    /// `"toggle-sidebar"` (`:Explore`).
-    ToggleSidebar,
-    /// `"next-note"` (`:n`, `:next`).
-    NextNote,
-    /// `"prev-note"` (`:prev`).
-    PrevNote,
-}
-
-impl AppCommand {
-    /// The original logical command name passed to `onCommand`.
-    pub fn logical_name(self) -> &'static str {
-        match self {
-            Self::Save => "save",
-            Self::CloseDialogs => "close",
-            Self::SaveAndClose => "save-and-close",
-            Self::Help => "help",
-            Self::OpenFinder => "finder",
-            Self::ToggleSidebar => "toggle-sidebar",
-            Self::NextNote => "next-note",
-            Self::PrevNote => "prev-note",
-        }
-    }
-
-    /// Keyboard-shortcut action ids (`frankmd_workspace::shortcuts`) this command runs, in
-    /// order (`app_controller.js#onVimCommand`): save → `["save"]`, close →
-    /// `["closeDialogs"]`, save-and-close → `["save", "closeDialogs"]`, finder →
-    /// `["fileFinder"]`, toggle-sidebar → `["toggleSidebar"]`, help → `["help"]`.
-    /// Next/prev note are tree navigation (see [`next_note_index`]) → `[]`.
-    pub fn shortcut_actions(self) -> &'static [&'static str] {
-        match self {
-            Self::Save => &["save"],
-            Self::CloseDialogs => &["closeDialogs"],
-            Self::SaveAndClose => &["save", "closeDialogs"],
-            Self::Help => &["help"],
-            Self::OpenFinder => &["fileFinder"],
-            Self::ToggleSidebar => &["toggleSidebar"],
-            Self::NextNote | Self::PrevNote => &[],
-        }
-    }
 }
 
 /// One ex-command definition: `(full name, shortest accepted prefix, command)`.
@@ -68,18 +20,13 @@ pub struct ExCommand {
     pub command: AppCommand,
 }
 
-/// **[COMPAT]** the table, verbatim and in order. `:noh`/`:nohlsearch` is intentionally
-/// absent — the engine implements it natively.
-pub const EX_COMMANDS: [ExCommand; 10] = [
+/// Ex commands routed to the host. Engine-native commands (`:noh`, `:s`, `:<n>`)
+/// are handled directly by [`crate::VimState`].
+pub const EX_COMMANDS: [ExCommand; 3] = [
     ExCommand {
         name: "write",
         prefix: "w",
         command: AppCommand::Save,
-    },
-    ExCommand {
-        name: "quit",
-        prefix: "q",
-        command: AppCommand::CloseDialogs,
     },
     ExCommand {
         name: "wq",
@@ -91,44 +38,14 @@ pub const EX_COMMANDS: [ExCommand; 10] = [
         prefix: "x",
         command: AppCommand::SaveAndClose,
     },
-    ExCommand {
-        name: "help",
-        prefix: "help",
-        command: AppCommand::Help,
-    },
-    ExCommand {
-        name: "edit",
-        prefix: "e",
-        command: AppCommand::OpenFinder,
-    },
-    ExCommand {
-        name: "find",
-        prefix: "find",
-        command: AppCommand::OpenFinder,
-    },
-    ExCommand {
-        name: "Explore",
-        prefix: "Explore",
-        command: AppCommand::ToggleSidebar,
-    },
-    ExCommand {
-        name: "next",
-        prefix: "n",
-        command: AppCommand::NextNote,
-    },
-    ExCommand {
-        name: "prev",
-        prefix: "prev",
-        command: AppCommand::PrevNote,
-    },
 ];
 
-/// A parsed app ex command with its whitespace-split arguments (`:e notes/a.md`).
+/// A parsed host ex command with its whitespace-split arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExCall {
     /// Command.
     pub command: AppCommand,
-    /// Arguments after the command word (`params.args || []`).
+    /// Arguments after the command word.
     pub args: Vec<String>,
 }
 
@@ -153,19 +70,5 @@ pub fn parse(line: &str) -> Option<ExCall> {
     Some(ExCall {
         command: entry.command,
         args,
-    })
-}
-
-/// `nextNoteIndex` for `:n` / `:prev`: wraps around; with nothing selected starts at the
-/// first note (forward) or last (backward). `None` when there are no notes.
-pub fn next_note_index(count: usize, current: Option<usize>, forward: bool) -> Option<usize> {
-    if count == 0 {
-        return None;
-    }
-    Some(match current {
-        None if forward => 0,
-        None => count - 1,
-        Some(i) if forward => (i % count + 1) % count,
-        Some(i) => (i % count + count - 1) % count,
     })
 }

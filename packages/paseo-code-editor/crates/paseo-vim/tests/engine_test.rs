@@ -37,7 +37,7 @@ fn type_keys(vim: &mut VimState, buf: &mut FakeBuffer, keys: &str) {
 fn run(text: &str, caret: usize, keys: &str) -> (String, usize) {
     let mut buf = FakeBuffer::new(text);
     buf.sel = caret..caret;
-    let mut vim = VimState::new(false);
+    let mut vim = VimState::new();
     type_keys(&mut vim, &mut buf, keys);
     (buf.text, buf.sel.end)
 }
@@ -183,7 +183,7 @@ fn dot_repeat() {
 #[test]
 fn undo_redo() {
     let mut buf = FakeBuffer::new("one two");
-    let mut vim = VimState::new(false);
+    let mut vim = VimState::new();
     feed_str(&mut vim, &mut buf, "dw");
     assert_eq!(buf.text, "two");
     feed_str(&mut vim, &mut buf, "u");
@@ -224,7 +224,7 @@ fn visual_modes() {
     );
     assert_eq!(text(t, 0, "VjJ"), "hello world second\nthird\n");
     let mut buf = FakeBuffer::new(t);
-    let mut vim = VimState::new(false);
+    let mut vim = VimState::new();
     feed_str(&mut vim, &mut buf, "vl");
     assert_eq!(vim.mode(), Mode::Visual);
     assert_eq!(buf.sel, 0..2);
@@ -240,7 +240,7 @@ fn visual_block() {
     let t = "abcd\nefgh\nijkl\n";
     let mut buf = FakeBuffer::new(t);
     buf.sel = 1..1;
-    let mut vim = VimState::new(false);
+    let mut vim = VimState::new();
     vim.feed(&Key::ctrl("q"), false, &mut buf);
     assert_eq!(vim.mode(), Mode::VisualBlock);
     feed_str(&mut vim, &mut buf, "jld");
@@ -261,7 +261,7 @@ fn search_and_star() {
     assert_eq!(caret(t, 0, "#"), 16);
     assert_eq!(text(t, 0, "d/baz\n"), "baz foo\nfoo\n");
     let mut buf = FakeBuffer::new(t);
-    let mut vim = VimState::new(false);
+    let mut vim = VimState::new();
     feed_str(&mut vim, &mut buf, "/nope\n");
     assert_eq!(vim.message(), Some("Pattern not found: nope"));
     feed_str(&mut vim, &mut buf, "/bar\n");
@@ -286,7 +286,7 @@ fn ex_native_commands() {
     assert_eq!(text(t, 0, "Vj:s/o/0/g\n"), "a f00 f00\nb f00\nc\n");
     assert_eq!(text("Foo foo", 0, ":s/foo/x/gi\n"), "x x");
     let mut buf = FakeBuffer::new(t);
-    let mut vim = VimState::new(false);
+    let mut vim = VimState::new();
     feed_str(&mut vim, &mut buf, ":bogus\n");
     assert_eq!(vim.message(), Some("Not an editor command: bogus"));
     feed_str(&mut vim, &mut buf, ":s/zzz/y/\n");
@@ -323,17 +323,17 @@ fn utf8_offsets() {
 #[test]
 fn unbound_ctrl_keys_reach_the_app() {
     let mut buf = FakeBuffer::new("x");
-    let mut vim = VimState::new(false);
+    let mut vim = VimState::new();
     assert_eq!(
         vim.feed(&Key::ctrl("s"), false, &mut buf),
         Outcome::PassThrough
     );
     assert_eq!(vim.feed(&Key::ctrl("d"), false, &mut buf), Outcome::Handled);
-    // A pending count is dropped by a passthrough key.
+    // An unbound Ctrl chord after a pending count clears the pending count.
     feed_str(&mut vim, &mut buf, "2");
     assert_eq!(
-        vim.feed(&Key::ctrl("p"), false, &mut buf),
-        Outcome::PassThrough
+        vim.feed(&Key::ctrl("s"), false, &mut buf),
+        Outcome::Handled
     );
     assert_eq!(caret("abc", 0, "l"), 1);
 }

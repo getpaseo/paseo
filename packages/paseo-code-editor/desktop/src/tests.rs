@@ -2356,3 +2356,189 @@ fn vim_disabled_bypasses_vim_completely(cx: &mut TestAppContext) {
     assert!(vim_modes(&events).is_empty());
     assert_eq!(save_count(&events), 0);
 }
+
+#[gpui::test]
+fn vim_panefind_replace_shrinking_visual_block_exits_visual_without_panicking(
+    cx: &mut TestAppContext,
+) {
+    let (view, events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "abcdef".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // Move to the last character (`f` at byte 5) and enter Visual Block.
+    dispatch_keys(vcx, &["$", "ctrl-v"]);
+    assert_eq!(vim_modes(&events).last().map(String::as_str), Some("VISUAL BLOCK"));
+    events.borrow_mut().clear();
+
+    // PaneFind shrinks the entire buffer from 6 bytes down to 1 byte (`"x"`).
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.search("abcdef".to_string(), SearchStep::Current, window, cx);
+            surface.replace("x".to_string(), false, window, cx);
+        });
+    });
+    draw(vcx);
+
+    assert_eq!(vim_modes(&events), vec!["NORMAL"]);
+    vcx.read(|cx| {
+        let editor = view.read(cx).editor_state().read(cx);
+        assert_eq!(editor.value().as_ref(), "x");
+        assert!(!editor.is_editable());
+        assert_eq!(editor.cursor(), 0);
+    });
+}
+
+#[gpui::test]
+fn vim_undo_after_panefind_replace_during_insert_mode_never_duplicates_text(
+    cx: &mut TestAppContext,
+) {
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "abc".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // Enter Insert mode at byte 0 and type `X` -> `"Xabc"`.
+    dispatch_keys(vcx, &["i", "shift-x"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "Xabc"
+        );
+    });
+
+    // PaneFind deletes `b` while still in Insert mode -> `"Xac"`.
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| {
+            surface.search("b".to_string(), SearchStep::Current, window, cx);
+            surface.replace(String::new(), false, window, cx);
+        });
+    });
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "Xac"
+        );
+    });
+
+    // Exit Insert mode and undo/redo step by step: must visit only real states.
+    dispatch_keys(vcx, &["escape", "u"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "Xabc",
+            "first undo must revert the PaneFind edit cleanly"
+        );
+    });
+
+    dispatch_keys(vcx, &["u"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "abc",
+            "second undo must revert Insert typing without duplicating text"
+        );
+    });
+
+    dispatch_keys(vcx, &["ctrl-r"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "Xabc"
+        );
+    });
+
+    dispatch_keys(vcx, &["ctrl-r"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "Xac"
+        );
+    });
+}
+
+#[gpui::test]
+fn vim_commands_ending_in_u_record_undo_and_redo_history(cx: &mut TestAppContext) {
+    let (view, _events, vcx) = mount(
+        cx,
+        InitialProps {
+            initial_content: "ABC".to_string(),
+            initial_content_revision: 1,
+            vim_enabled: true,
+            ..Default::default()
+        },
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |surface, cx| surface.focus(window, cx));
+    });
+    draw(vcx);
+
+    // `ru` replaces `A` with `u`, then `u` undoes and `Ctrl-R` redoes it.
+    dispatch_keys(vcx, &["r", "u"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "uBC"
+        );
+    });
+    dispatch_keys(vcx, &["u"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "ABC",
+            "`ru` must be undoable"
+        );
+    });
+    dispatch_keys(vcx, &["ctrl-r"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "uBC"
+        );
+    });
+
+    // Visual `vu` lowercases `B` at col 1, then `u` undoes and `Ctrl-R` redoes it.
+    dispatch_keys(vcx, &["l", "v", "u"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "ubC"
+        );
+    });
+    dispatch_keys(vcx, &["u"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "uBC",
+            "visual lowercase `vu` must be undoable"
+        );
+    });
+    dispatch_keys(vcx, &["ctrl-r"]);
+    vcx.read(|cx| {
+        assert_eq!(
+            view.read(cx).editor_state().read(cx).value().as_ref(),
+            "ubC"
+        );
+    });
+}

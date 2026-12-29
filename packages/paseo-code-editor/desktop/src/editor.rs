@@ -697,8 +697,19 @@ impl CodeEditorSurface {
                 let state = self.editor.read(cx);
                 (state.value().to_string(), state.selected_range())
             };
-            self.vim
-                .record_external_edit(&current_text, &new_text, prev_sel, new_sel);
+            if let Some(mode) = self.vim.on_external_edit(
+                &current_text,
+                &new_text,
+                prev_sel,
+                new_sel,
+                &self.editor,
+                cx,
+            ) {
+                (self.emit)(Output::VimMode {
+                    mode: mode.to_string(),
+                });
+            }
+            self.sync_vim_readonly(cx);
             self.sync_vim_decorations(cx);
         }
 

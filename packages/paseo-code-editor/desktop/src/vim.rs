@@ -6,8 +6,8 @@
 //!   file's configured `LineSeparator` (including `\r\n` and `\r`)
 //! - Commit multi-edit Vim commands as a single minimal `EditorState::replace`
 //!   so each Vim command is one undo step in Kit 0.10.0
-//! - Drive read-only state outside Insert mode while temporarily lifting it for
-//!   Vim `u` / `Ctrl-R` history replay
+//! - Drive read-only state outside Insert mode while storing minimal raw byte
+//!   deltas for synchronous `u` / `Ctrl-R` history replay
 //! - Render Normal-mode block cursor, Visual-Block column highlights, and Vim
 //!   search highlights via `RangeDecorationCollection`
 
@@ -135,6 +135,15 @@ impl VimHistory {
         self.insert_start = None;
     }
 
+    fn push(&mut self, delta: HistoryDelta) {
+        self.undo.push(delta);
+        if self.undo.len() > MAX_HISTORY_ENTRIES {
+            let excess = self.undo.len() - MAX_HISTORY_ENTRIES;
+            self.undo.drain(0..excess);
+        }
+        self.redo.clear();
+    }
+
     fn record_diff(
         &mut self,
         old_full: &str,
@@ -146,25 +155,18 @@ impl VimHistory {
         if range.is_empty() && replacement.is_empty() {
             return;
         }
-        self.undo.push(HistoryDelta {
+        self.push(HistoryDelta {
             range_start: range.start,
             old_text: old_full[range].to_owned(),
             new_text: replacement.to_owned(),
             sel_before,
             sel_after,
         });
-        if self.undo.len() > MAX_HISTORY_ENTRIES {
-            let excess = self.undo.len() - MAX_HISTORY_ENTRIES;
-            self.undo.drain(0..excess);
-        }
-        self.redo.clear();
     }
 }
 
 /// Per-editor Vim state and visual decoration collections.
 pub struct VimBridge {
-    /// `macos = true` disables FrankMD's hardcoded Linux Ctrl passthrough list;
-    /// Paseo passes its own `appShortcuts` ahead of Vim at the interceptor layer.
     state: VimState,
     history: VimHistory,
     last_emitted_label: Option<&'static str>,
@@ -186,7 +188,7 @@ impl VimBridge {
             )
         });
         Self {
-            state: VimState::new(true),
+            state: VimState::new(),
             history: VimHistory::default(),
             last_emitted_label: None,
             block_cursor,
@@ -223,7 +225,7 @@ impl VimBridge {
     /// Marks Vim active, resets transient state, clamps the cursor for Normal mode,
     /// and returns the initial mode label to emit.
     pub fn activate(&mut self, editor: &Entity<EditorState>, cx: &mut App) -> &'static str {
-        self.state = VimState::new(true);
+        self.state = VimState::new();
         self.history.clear();
         clamp_editor_to_normal(editor, cx);
         let label = paseo_mode_label(self.state.mode());
@@ -234,7 +236,7 @@ impl VimBridge {
     /// Deactivates Vim, clears state and decorations, and returns whether a mode
     /// clear (`""`) should be emitted.
     pub fn deactivate(&mut self, cx: &mut App) -> bool {
-        self.state = VimState::new(true);
+        self.state = VimState::new();
         self.history.clear();
         self.clear_decorations(cx);
         self.last_emitted_label.take().is_some()
@@ -248,24 +250,55 @@ impl VimBridge {
 
     /// Resets transient Vim state on external `setContent` reload and returns a
     /// mode label if the visible mode changed (e.g. Visual/Insert -> NORMAL).
-    pub fn reset_for_reload(&mut self, editor: &Entity<EditorState>, cx: &mut App) -> Option<&'static str> {
+    pub fn reset_for_reload(
+        &mut self,
+        editor: &Entity<EditorState>,
+        cx: &mut App,
+    ) -> Option<&'static str> {
         self.state.reset_for_reload();
         self.history.clear();
         clamp_editor_to_normal(editor, cx);
         self.take_emitted_mode_change()
     }
 
-    /// Records an edit made outside Vim (such as `PaneFind` replace) so Normal
-    /// mode `u` / `Ctrl-R` stays consistent with buffer mutations.
-    pub fn record_external_edit(
+    /// Reconciles Vim history and Visual selection after an edit made outside
+    /// Vim (such as `PaneFind` replace).
+    ///
+    /// - In Insert mode: flushes any typed Insert delta before the external
+    ///   edit, records the external edit once, and re-anchors `insert_start` to
+    ///   the post-edit text so exiting Insert never double-records it.
+    /// - Outside Insert mode: records the external edit, exits any active
+    ///   Visual selection whose anchor/head could be invalidated, clamps the
+    ///   cursor, and returns a mode label if the visible mode changed.
+    pub fn on_external_edit(
         &mut self,
         old_full: &str,
         new_full: &str,
         sel_before: Range<usize>,
         sel_after: Range<usize>,
-    ) {
+        editor: &Entity<EditorState>,
+        cx: &mut App,
+    ) -> Option<&'static str> {
+        if let Some((insert_start_text, insert_start_sel)) = self.history.insert_start.take() {
+            self.history.record_diff(
+                &insert_start_text,
+                old_full,
+                insert_start_sel,
+                sel_before.clone(),
+            );
+            self.history
+                .record_diff(old_full, new_full, sel_before, sel_after.clone());
+            self.history.insert_start = Some((new_full.to_owned(), sel_after));
+            return None;
+        }
+
         self.history
             .record_diff(old_full, new_full, sel_before, sel_after);
+        self.state.exit_visual_mode();
+        if self.state.mode() == Mode::Normal {
+            clamp_editor_to_normal(editor, cx);
+        }
+        self.take_emitted_mode_change()
     }
 
     /// Feeds one keystroke to `paseo-vim`. Assumes `vim_enabled && focused && presented`
@@ -298,31 +331,25 @@ impl VimBridge {
 
         let mode_before = self.state.mode();
         let had_pending = self.state.has_pending();
-        let pre_key_snapshot = (mode_before != Mode::Insert).then(|| {
-            let s = editor.read(cx);
-            (s.value().to_string(), s.selected_range())
-        });
 
-        let outcome = {
-            let mut buf = EditorBuffer::new(
-                editor,
-                &mut self.history,
-                line_separator,
-                false,
-                window,
-                cx,
-            );
+        let (outcome, committed_edit) = {
+            let mut buf = EditorBuffer::new(editor, &mut self.history, line_separator, window, cx);
             let outcome = self.state.feed(&key, false, &mut buf);
             buf.flush();
-            outcome
+            (outcome, buf.take_committed_edit())
         };
-        let _ = self.state.take_mode_change();
 
         let mode_after = self.state.mode();
         if mode_before != Mode::Insert && mode_after == Mode::Insert {
             // Keep the pre-command snapshot so `ciw` + typing + `<Esc>`, `o` + typing + `<Esc>`,
             // and `3ifoo<Esc>` each undo in a single `u` step (matching Vim and codemirror-vim).
-            self.history.insert_start = pre_key_snapshot;
+            self.history.insert_start = match committed_edit {
+                Some(edit) => Some((edit.raw_before, edit.delta.sel_before)),
+                None => {
+                    let s = editor.read(cx);
+                    Some((s.value().to_string(), s.selected_range()))
+                }
+            };
         } else if mode_before == Mode::Insert && mode_after != Mode::Insert {
             if let Some((start_text, start_sel)) = self.history.insert_start.take() {
                 let s = editor.read(cx);
@@ -332,14 +359,8 @@ impl VimBridge {
                     .record_diff(&start_text, &now_text, start_sel, now_sel);
             }
         } else if mode_before != Mode::Insert && mode_after != Mode::Insert {
-            if let Some((start_text, start_sel)) = pre_key_snapshot {
-                if !matches!(key.key.as_str(), "u") && !(key.ctrl && key.key == "r") {
-                    let s = editor.read(cx);
-                    let now_text = s.value().to_string();
-                    let now_sel = s.selected_range();
-                    self.history
-                        .record_diff(&start_text, &now_text, start_sel, now_sel);
-                }
+            if let Some(edit) = committed_edit {
+                self.history.push(edit.delta);
             }
         }
 
@@ -431,17 +452,15 @@ impl VimBridge {
             self.block_cursor.set(decs, cx);
         }
 
-        // 2. Visual-Block per-line column decorations.
+        // 2. Visual-Block per-line column decorations (mapped in one linear pass).
         let lf = raw_to_lf(&raw_text);
-        let next_vb: Vec<Range<usize>> = self
+        let vb_lf = self
             .state
             .visual_block_ranges(lf.as_ref())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let next_vb: Vec<Range<usize>> = map_sorted_lf_ranges_to_raw(&raw_text, &vb_lf)
             .into_iter()
-            .filter_map(|r| {
-                let mapped = lf_range_to_raw(&raw_text, r);
-                (!mapped.is_empty()).then_some(mapped)
-            })
+            .filter(|r| !r.is_empty())
             .collect();
         if next_vb != self.visual_block_ranges {
             self.visual_block_ranges = next_vb.clone();
@@ -457,7 +476,7 @@ impl VimBridge {
             self.visual_block_marks.set(decs, cx);
         }
 
-        // 3. Vim `/` / `?` search match highlights (independent of PaneFind).
+        // 3. Vim `/` / `?` search match highlights (independent of PaneFind, mapped in O(N)).
         let next_search_key = self
             .state
             .search_highlight()
@@ -465,12 +484,11 @@ impl VimBridge {
         if next_search_key != self.last_search_state {
             self.last_search_state = next_search_key;
             let color = theme.selection;
-            let decs = self
-                .state
-                .search_matches(lf.as_ref())
+            let lf_matches = self.state.search_matches(lf.as_ref());
+            let decs = map_sorted_lf_ranges_to_raw(&raw_text, &lf_matches)
                 .into_iter()
                 .map(|r| {
-                    RangeDecoration::new(lf_range_to_raw(&raw_text, r))
+                    RangeDecoration::new(r)
                         .with_style(RangeDecorationStyle::Fill)
                         .with_color(color)
                 })
@@ -519,6 +537,13 @@ fn clamp_editor_to_normal(editor: &Entity<EditorState>, cx: &mut App) {
     }
 }
 
+/// Captures the edit committed during one `EditorBuffer` flush so the bridge
+/// records history directly from the adapter without re-diffing the whole buffer.
+struct CommittedEdit {
+    raw_before: String,
+    delta: HistoryDelta,
+}
+
 /// `VimBuffer` over Kit `EditorState` for one keystroke, presenting LF line
 /// breaks to `paseo-vim` and committing changes back with `line_separator` as a
 /// single minimal `EditorState::replace` (one undo step).
@@ -526,7 +551,6 @@ struct EditorBuffer<'a> {
     state: &'a Entity<EditorState>,
     history: &'a mut VimHistory,
     line_separator: LineSeparator,
-    record_history: bool,
     window: &'a mut Window,
     cx: &'a mut App,
     /// Raw `EditorState` text at the start of the keystroke (loaded lazily).
@@ -539,6 +563,7 @@ struct EditorBuffer<'a> {
     lf_selection: Range<usize>,
     selection_dirty: bool,
     scroll: Option<(usize, ScrollAnchor)>,
+    committed_edit: Option<CommittedEdit>,
 }
 
 impl<'a> EditorBuffer<'a> {
@@ -546,7 +571,6 @@ impl<'a> EditorBuffer<'a> {
         state: &'a Entity<EditorState>,
         history: &'a mut VimHistory,
         line_separator: LineSeparator,
-        record_history: bool,
         window: &'a mut Window,
         cx: &'a mut App,
     ) -> Self {
@@ -569,7 +593,6 @@ impl<'a> EditorBuffer<'a> {
             state,
             history,
             line_separator,
-            record_history,
             window,
             cx,
             raw_original,
@@ -579,7 +602,12 @@ impl<'a> EditorBuffer<'a> {
             lf_selection,
             selection_dirty: false,
             scroll: None,
+            committed_edit: None,
         }
+    }
+
+    fn take_committed_edit(&mut self) -> Option<CommittedEdit> {
+        self.committed_edit.take()
     }
 
     fn ensure_loaded(&self) -> (&String, &String) {
@@ -612,14 +640,17 @@ impl<'a> EditorBuffer<'a> {
             let raw_sel = lf_range_to_raw(&new_raw, self.lf_selection.clone());
             let (range, replacement) = minimal_replacement(&raw_original, &new_raw);
             if !range.is_empty() || !replacement.is_empty() {
-                if self.record_history {
-                    self.history.record_diff(
-                        &raw_original,
-                        &new_raw,
-                        self.raw_sel_original.clone(),
-                        raw_sel.clone(),
-                    );
-                }
+                let delta = HistoryDelta {
+                    range_start: range.start,
+                    old_text: raw_original[range.clone()].to_owned(),
+                    new_text: replacement.to_owned(),
+                    sel_before: self.raw_sel_original.clone(),
+                    sel_after: raw_sel.clone(),
+                };
+                self.committed_edit = Some(CommittedEdit {
+                    raw_before: raw_original,
+                    delta,
+                });
                 let replacement = replacement.to_owned();
                 let window = &mut *self.window;
                 self.state.update(self.cx, |s, cx| {
@@ -879,6 +910,53 @@ pub(crate) fn lf_range_to_raw(raw: &str, range: Range<usize>) -> Range<usize> {
     start..end
 }
 
+/// Maps sorted, non-decreasing LF byte ranges back to raw byte ranges in a
+/// single O(N + M) forward scan over `raw`.
+pub(crate) fn map_sorted_lf_ranges_to_raw(raw: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    if !raw.contains('\r') {
+        let len = raw.len();
+        return ranges
+            .iter()
+            .map(|r| {
+                let start = r.start.min(len);
+                let end = r.end.min(len).max(start);
+                start..end
+            })
+            .collect();
+    }
+
+    let bytes = raw.as_bytes();
+    let mut raw_idx = 0usize;
+    let mut lf_idx = 0usize;
+    let mut advance_to = |target_lf: usize| -> usize {
+        if target_lf < lf_idx {
+            raw_idx = 0;
+            lf_idx = 0;
+        }
+        while raw_idx < bytes.len() && lf_idx < target_lf {
+            if bytes[raw_idx] == b'\r' && bytes.get(raw_idx + 1) == Some(&b'\n') {
+                raw_idx += 2;
+                lf_idx += 1;
+            } else {
+                raw_idx += 1;
+                lf_idx += 1;
+            }
+        }
+        raw_idx
+    };
+
+    let mut out = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        let start = advance_to(r.start);
+        let end = advance_to(r.end).max(start);
+        out.push(start..end);
+    }
+    out
+}
+
 /// Smallest `(old_range, new_slice)` turning `old` into `new` on UTF-8 char boundaries.
 pub(crate) fn minimal_replacement<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
     let mut prefix = old
@@ -922,6 +1000,23 @@ mod unit_tests {
         assert_eq!(lf_offset_to_raw(raw, 5), 5);
         assert_eq!(lf_offset_to_raw(raw, 6), 7);
         assert_eq!(lf_offset_to_raw(raw, 13), 15);
+    }
+
+    #[test]
+    fn map_sorted_lf_ranges_handles_large_crlf_in_single_pass() {
+        let mut raw = String::new();
+        let mut lf_ranges = Vec::new();
+        let mut lf_off = 0usize;
+        for _ in 0..20_000 {
+            raw.push_str("a\r\n");
+            lf_ranges.push(lf_off..lf_off + 1);
+            lf_off += 2;
+        }
+        let mapped = map_sorted_lf_ranges_to_raw(&raw, &lf_ranges);
+        assert_eq!(mapped.len(), 20_000);
+        assert_eq!(mapped[0], 0..1);
+        assert_eq!(mapped[1], 3..4);
+        assert_eq!(mapped[19_999], 59_997..59_998);
     }
 
     #[test]

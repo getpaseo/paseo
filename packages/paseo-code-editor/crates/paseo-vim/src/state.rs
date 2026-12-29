@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::buffer::VimBuffer;
 use crate::cmdline::{self, ExLine, LineCtx, Substitute};
 use crate::ex::ExCall;
-use crate::keymap::{self, Key};
+use crate::keymap::Key;
 use crate::motion::{FindSpec, Motion, MotionCtx, Target, word_end};
 use crate::operator::{self, Operator, rewrite};
 use crate::parse::{self, Action, InsertAt, OpTarget, Parse, Parsed, Tok, VisualAction};
@@ -33,32 +33,16 @@ pub enum Mode {
     CommandLine,
 }
 
-/// What the app should do with the key after the engine saw it.
+/// What the host should do with the key after the engine saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Consumed; do not forward to the editor.
     Handled,
-    /// Not ours (insert-mode text, IME composition, passthrough Ctrl-key):
-    /// forward to the editor / app keymap.
+    /// Not ours (insert-mode text, IME composition, unbound modifier chord):
+    /// forward to the editor / host keymap.
     PassThrough,
-    /// An ex command mapped to an app action.
+    /// An ex command mapped to a host action.
     App(ExCall),
-}
-
-impl Mode {
-    /// **[COMPAT]** indicator label (`observeVimMode`): `"normal"`, `"insert"`, `"visual"`,
-    /// `"visual-linewise"`, `"visual-blockwise"`, `"replace"`. While typing a `:`/`/` line
-    /// codemirror-vim still reports normal mode, so [`Mode::CommandLine`] → `"normal"`.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Normal | Self::CommandLine => "normal",
-            Self::Insert => "insert",
-            Self::Visual => "visual",
-            Self::VisualLine => "visual-linewise",
-            Self::VisualBlock => "visual-blockwise",
-            Self::Replace => "replace",
-        }
-    }
 }
 
 /// A repeatable change, replayed by `.` as keys.
@@ -116,10 +100,6 @@ pub struct VimState {
     mode: Mode,
     pending: Vec<Key>,
     command_line: String,
-    /// Platform: on macOS vim keeps its whole Ctrl keymap (no passthrough).
-    macos: bool,
-    /// Mode change not yet observed by the app.
-    mode_changed: Option<Mode>,
     cmd: CmdLine,
     /// Visual selection ends (byte offsets of chars).
     anchor: usize,
@@ -141,19 +121,10 @@ pub struct VimState {
 }
 
 impl VimState {
-    /// New engine in normal mode. `macos` selects the passthrough policy
-    /// ([`crate::keymap::app_owned_keys`]).
-    pub fn new(macos: bool) -> Self {
-        Self {
-            macos,
-            ..Self::default()
-        }
-    }
-
-    /// The mode the engine switched to since the last call, if it changed
-    /// (`vim-mode-change`; no change → `None`, like events without a mode).
-    pub fn take_mode_change(&mut self) -> Option<Mode> {
-        self.mode_changed.take()
+    /// New engine in Normal mode. Application-owned shortcuts are filtered by
+    /// the host before calling [`Self::feed`].
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Current mode.
@@ -240,13 +211,22 @@ impl VimState {
             .filter(|_| self.search.highlight)
     }
 
+    /// Exits an active Visual selection (`Visual`, `VisualLine`, `VisualBlock`) back to Normal
+    /// mode (used when an external edit such as PaneFind replace mutates the buffer).
+    pub fn exit_visual_mode(&mut self) {
+        if matches!(
+            self.mode,
+            Mode::Visual | Mode::VisualLine | Mode::VisualBlock
+        ) {
+            self.pending.clear();
+            self.last_visual = None;
+            self.set_mode(Mode::Normal);
+        }
+    }
+
     /// Feed one key. `composing` = IME preedit active (always PassThrough).
     pub fn feed(&mut self, key: &Key, composing: bool, buf: &mut dyn VimBuffer) -> Outcome {
         if composing {
-            return Outcome::PassThrough;
-        }
-        if self.mode != Mode::CommandLine && keymap::is_app_owned(key, self.macos) {
-            self.pending.clear();
             return Outcome::PassThrough;
         }
         match self.mode {
@@ -258,7 +238,7 @@ impl VimState {
         }
     }
 
-    /// Whether IME should be enabled (insert/replace only, OM-007).
+    /// Whether IME should be enabled (insert/replace/command-line).
     pub fn ime_allowed(&self) -> bool {
         matches!(self.mode, Mode::Insert | Mode::Replace | Mode::CommandLine)
     }
@@ -266,13 +246,7 @@ impl VimState {
     // ----- helpers ---------------------------------------------------------
 
     fn set_mode(&mut self, mode: Mode) {
-        if self.mode != mode {
-            let old = self.mode;
-            self.mode = mode;
-            if old.label() != mode.label() {
-                self.mode_changed = Some(mode);
-            }
-        }
+        self.mode = mode;
     }
 
     /// Normal-mode caret (selection head, snapped onto a char).
@@ -1013,16 +987,19 @@ impl VimState {
         }
     }
 
-    /// The selection as an operator region.
+    /// The selection as an operator region, safely clamped to `t` even if the
+    /// buffer shrank externally.
     fn visual_region(&self, t: &str) -> Region {
-        let (s, e) = (self.anchor.min(self.head), self.anchor.max(self.head));
+        let anchor = clamp_boundary(t, self.anchor);
+        let head = clamp_boundary(t, self.head);
+        let (s, e) = (anchor.min(head), anchor.max(head));
         match self.mode {
             Mode::VisualLine => Region::Lines {
                 first: line_index(t, s),
                 last: line_index(t, e),
             },
             Mode::VisualBlock => {
-                let (ca, ch) = (column(t, self.anchor), column(t, self.head));
+                let (ca, ch) = (column(t, anchor), column(t, head));
                 let (c1, c2) = (ca.min(ch), ca.max(ch));
                 let to_end = self.goal_col == Some(usize::MAX);
                 let pieces = (line_index(t, s)..=line_index(t, e))
