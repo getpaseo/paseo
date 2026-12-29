@@ -604,6 +604,8 @@ async function seedHistory() {
   return { records, live };
 }
 
+const isHistoryProviderVisible = (provider: string) => provider !== "hidden-provider";
+
 async function historyDirectory(input: {
   live: StoredAgentRecord[];
   storage?: ConstructorParameters<typeof AgentDirectory>[0]["storage"];
@@ -629,7 +631,7 @@ async function historyDirectory(input: {
       projectTestStoredAgent(byId.get(agent.id)!, { validProviders: registeredProviders }),
     projectStored: (record, providers) =>
       projectTestStoredAgent(record, { validProviders: providers }),
-    isProviderVisible: (provider) => provider !== "hidden-provider",
+    isProviderVisible: isHistoryProviderVisible,
     registeredProviders: () => registeredProviders,
   });
 }
@@ -688,26 +690,27 @@ test("queryAgentHistory lists what sorting the whole directory lists, from any c
   const combinedRecords = [...live, ...allRecords.filter((record) => !liveById.has(record.id))];
 
   for (const filter of filters) {
-    const visibility = filter.includeBackground ?? false;
     const includeArchived = Boolean(filter.includeArchived || filter.archivedOnly);
-    const candidateSnapshots = combinedRecords
-      .filter((record) => {
-        if (record.internal) return false;
-        if (record.provider === "hidden-provider") return false;
-        if (!includeArchived && record.archivedAt) return false;
-        if (filter.workspaceId && record.workspaceId !== filter.workspaceId) return false;
-        if (record.background && visibility !== true) return false;
-        if (record.workspaceId === "hidden" && visibility === false) return false;
-        if (
-          filter.labels &&
-          !Object.entries(filter.labels).every(([key, value]) => record.labels?.[key] === value)
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .map((record) => projectTestStoredAgent(record, { validProviders: registeredProviders }))
-      .filter((agent) => Boolean(agent.workspaceId) && matchesAgentSnapshotFilters(agent, filter));
+    const candidateSnapshots = (
+      await Promise.all(
+        combinedRecords.map(async (record) => {
+          if (!isHistoryProviderVisible(record.provider)) return null;
+          if (!includeArchived && record.archivedAt) return null;
+          if (filter.workspaceId && record.workspaceId !== filter.workspaceId) return null;
+          if (!(await history.includes(record, filter.includeBackground))) return null;
+          if (
+            filter.labels &&
+            !Object.entries(filter.labels).every(([key, value]) => record.labels?.[key] === value)
+          ) {
+            return null;
+          }
+          return projectTestStoredAgent(record, { validProviders: registeredProviders });
+        }),
+      )
+    ).filter(
+      (agent): agent is NonNullable<typeof agent> =>
+        agent !== null && Boolean(agent.workspaceId) && matchesAgentSnapshotFilters(agent, filter),
+    );
     const snapshots = new Map(candidateSnapshots.map((agent) => [agent.id, agent]));
     for (const sort of sorts) {
       const expected = pager.sorted(candidateSnapshots, sort).map((row) => row.id);

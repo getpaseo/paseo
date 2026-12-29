@@ -102,70 +102,82 @@ function extractStringExpressions(code: string): string[] {
   return results;
 }
 
+/** Returns the SELECT projection before `FROM agents`, or null if not a SELECT ... FROM agents query. */
+function selectProjectionBeforeAgents(normalizedSql: string): string | null {
+  const match = /\bSELECT\s+([\s\S]+?)\s+FROM\s+agents\b/i.exec(normalizedSql);
+  return match?.[1] ?? null;
+}
+
+/** True when `projection` selects raw `record_json` rather than scalar `json_extract` / `json_type`. */
+function selectsRawRecordJson(projection: string): boolean {
+  const stripped = projection
+    .replace(/json_extract\s*\([^)]*\)/gi, "")
+    .replace(/json_type\s*\([^)]*\)/gi, "");
+  return /\brecord_json\b/i.test(stripped);
+}
+
+/** Summarizing aggregate queries (`COUNT(*)` or `GROUP BY workspace_id...`) that never read raw `record_json`. */
+function isSummarizingAggregateSelect(normalized: string, projection: string): boolean {
+  if (selectsRawRecordJson(projection)) {
+    return false;
+  }
+  const hasAggregateFn = /\b(?:COUNT|MAX|MIN|SUM)\s*\(/i.test(projection);
+  if (!hasAggregateFn) {
+    return false;
+  }
+  const hasGroupBy = /\bGROUP\s+BY\b/i.test(normalized);
+  if (!hasGroupBy) {
+    return /^COUNT\s*\([^)]*\)(?:\s+AS\s+\w+)?$/i.test(projection.trim());
+  }
+  return /\bGROUP\s+BY\s+workspace_id(?:\s*,\s*provider)?(?:\s|$|;)/i.test(normalized);
+}
+
+const APPROVED_BOUNDED_AGENTS_PATTERNS: readonly RegExp[] = [
+  // Strictly bounded queries (`LIMIT ?` or `LIMIT <n>`).
+  /\bLIMIT\s+(?:\?(?=$|\s|;)|\d+\b)/i,
+  // Point, batch, or range `id` lookups.
+  /\bWHERE\s+id\s*=\s*\?/i,
+  /\bWHERE\s+id\s+IN\s*\(/i,
+  /\bWHERE\s+id\s*>=\s*\?\s+AND\s+id\s*<\s*\?/i,
+  // Exact title lookup returning only `id`.
+  /^SELECT\s+id\s+FROM\s+agents\s+WHERE\s+title\s*=\s*\?/i,
+  // Workspace-scoped reads (`WHERE workspace_id IN (...)`).
+  /\bWHERE\s+workspace_id\s+IN\s*\(/i,
+  // Startup active-only cache load (`idx_agents_active`).
+  /^SELECT\s+id,\s*record_json\s+FROM\s+agents\s+WHERE\s+archived_at\s+IS\s+NULL$/i,
+  // Startup mid-turn archived recovery (`idx_agents_archived_mid_turn`).
+  /\bWHERE\s+archived_at\s+IS\s+NOT\s+NULL\s+AND\s+\$\{IS_MID_TURN_SQL\}/i,
+  // Startup missing-workspace backfill (`idx_agents_missing_workspace`).
+  /^SELECT\s+id,\s*record_json\s+FROM\s+agents\s+WHERE\s+workspace_id\s+IS\s+NULL$/i,
+];
+
 /**
  * Bounded / aggregate SQL shapes allowed on `agents` inside `agent-storage-table.ts`.
  * Any new `SELECT ... FROM agents` statement that omits a `LIMIT`, key/workspace predicate,
- * aggregate (`COUNT`/`GROUP BY`), or one of the documented startup partial-index reads fails.
+ * non-`record_json` summarizing aggregate, or one of the documented startup partial-index reads fails.
  */
 function isApprovedAgentsSelect(sql: string): boolean {
   const normalized = sql.replace(/\s+/g, " ").trim();
-  // Never allow `SELECT * FROM agents`.
-  if (/\bSELECT\s+\*\s+FROM\s+agents\b/i.test(normalized)) {
+  const projection = selectProjectionBeforeAgents(normalized);
+  if (!projection) {
     return false;
   }
-  // Strictly bounded queries (`LIMIT ?` or `LIMIT <n>`).
-  if (/\bLIMIT\s+(\?|\d+)\b/i.test(normalized)) {
+  // Never allow `SELECT * FROM agents`.
+  if (/(?:^|,)\s*(?:agents\.)?\*(?:\s|,|$)/i.test(projection)) {
+    return false;
+  }
+  if (isSummarizingAggregateSelect(normalized, projection)) {
     return true;
   }
-  // Aggregate queries (`COUNT(...)` or `GROUP BY ...`).
-  if (/\bCOUNT\s*\(/i.test(normalized) || /\bGROUP\s+BY\b/i.test(normalized)) {
-    return true;
-  }
-  // Point, batch, or range `id` lookups.
-  if (
-    /\bWHERE\s+id\s*=\s*\?/i.test(normalized) ||
-    /\bWHERE\s+id\s+IN\s*\(/i.test(normalized) ||
-    /\bWHERE\s+id\s*>=\s*\?\s+AND\s+id\s*<\s*\?/i.test(normalized)
-  ) {
-    return true;
-  }
-  // Exact title lookup returning only `id`.
-  if (/^SELECT\s+id\s+FROM\s+agents\s+WHERE\s+title\s*=\s*\?/i.test(normalized)) {
-    return true;
-  }
-  // Workspace-scoped reads (`WHERE workspace_id IN (...)`).
-  if (/\bWHERE\s+workspace_id\s+IN\s*\(/i.test(normalized)) {
-    return true;
-  }
-  // Startup active-only cache load (`idx_agents_active`).
-  if (
-    /^SELECT\s+id,\s*record_json\s+FROM\s+agents\s+WHERE\s+archived_at\s+IS\s+NULL$/i.test(
-      normalized,
-    )
-  ) {
-    return true;
-  }
-  // Startup mid-turn archived recovery (`idx_agents_archived_mid_turn`).
-  if (/\bWHERE\s+archived_at\s+IS\s+NOT\s+NULL\s+AND\s+\$\{IS_MID_TURN_SQL\}/i.test(normalized)) {
-    return true;
-  }
-  // Startup missing-workspace backfill (`idx_agents_missing_workspace`).
-  if (
-    /^SELECT\s+id,\s*record_json\s+FROM\s+agents\s+WHERE\s+workspace_id\s+IS\s+NULL$/i.test(
-      normalized,
-    )
-  ) {
+  if (APPROVED_BOUNDED_AGENTS_PATTERNS.some((pattern) => pattern.test(normalized))) {
     return true;
   }
   // Import picker slim session holdings (`idx_agents_holding_sessions`, no `record_json`).
-  if (
+  return (
     /\bFROM\s+agents\s+CROSS\s+JOIN\s+agent_provider_sessions\b/i.test(normalized) &&
     /\bWHERE\s+\$\{HOLDS_SESSIONS_SQL\}/i.test(normalized) &&
-    !/\brecord_json\b/i.test(normalized)
-  ) {
-    return true;
-  }
-  return false;
+    !selectsRawRecordJson(projection)
+  );
 }
 
 /** True when `expr` is `queryRows`'s slim SELECT prefix (verified separately at every `${selectClause}` site). */
@@ -381,5 +393,34 @@ describe("Bounded agent queries permanent regression guardrails", () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  test("SQL classifier rejects unbounded GROUP BY / wildcard reads and accepts bounded LIMIT ? queries", () => {
+    const rejected = [
+      "SELECT * FROM agents",
+      "SELECT * FROM agents LIMIT 10",
+      "SELECT id, record_json FROM agents",
+      "SELECT id, record_json FROM agents GROUP BY id",
+      "SELECT id, record_json, COUNT(*) FROM agents GROUP BY workspace_id",
+      "SELECT id FROM agents GROUP BY id",
+      "SELECT id, COUNT(*) FROM agents",
+      "SELECT id, record_json FROM agents WHERE internal = 0",
+      "SELECT id, record_json FROM agents ORDER BY updated_at DESC",
+    ];
+    for (const sql of rejected) {
+      expect(isApprovedAgentsSelect(sql), `should reject: ${sql}`).toBe(false);
+    }
+
+    const accepted = [
+      "SELECT id FROM agents LIMIT ?",
+      "SELECT id, record_json FROM agents ORDER BY updated_at DESC LIMIT 1",
+      "SELECT COUNT(*) AS count FROM agents",
+      "SELECT workspace_id AS workspaceId, COUNT(*) AS count FROM agents WHERE internal = 0 GROUP BY workspace_id",
+      "SELECT workspace_id AS workspaceId, provider, MAX(updated_at) AS updatedAt FROM agents WHERE archived_at IS NOT NULL GROUP BY workspace_id, provider",
+      "SELECT id, record_json FROM agents WHERE id = ?",
+    ];
+    for (const sql of accepted) {
+      expect(isApprovedAgentsSelect(sql), `should accept: ${sql}`).toBe(true);
+    }
   });
 });
