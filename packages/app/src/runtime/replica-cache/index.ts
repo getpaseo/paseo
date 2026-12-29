@@ -1,3 +1,4 @@
+import { startsNewTurn } from "@/agent-stream/turn-membership";
 import type { AccessAccountSummary } from "@getpaseo/protocol/access";
 import type {
   AgentCapabilityFlags,
@@ -1132,7 +1133,7 @@ function serializeTimeline(timeline: CachedTimeline): EncodedTimeline | null {
   const items = timeline.items.filter(
     (item) => item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item),
   );
-  // A copy without its oldest items claims no range, and there is history before it.
+  // Size the display-only tail first. A certified suffix must also pay for its range.
   const trimmed = encodeTimelineEnvelope(timeline, { range: null, hasOlder: true });
   const newest = encodeNewestItems(items, MAX_TIMELINE_BYTES - trimmed.bytes);
   if (newest.reachesOldest) {
@@ -1147,6 +1148,38 @@ function serializeTimeline(timeline: CachedTimeline): EncodedTimeline | null {
   }
   // Every item may fit beside the smaller envelope only: drop one so that envelope holds.
   const kept = newest.reachesOldest ? newest.encoded.slice(1) : newest.encoded;
+
+  const range = storableRange(timeline, items);
+  if (range && kept.length > 0) {
+    const floor = items.length - kept.length;
+    let omittedEnd = -1;
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index]!;
+      const seq = item.timelineCursor!.seq;
+
+      const priorEnd = omittedEnd;
+      omittedEnd = Math.max(omittedEnd, seq);
+      if (
+        index < floor ||
+        priorEnd >= seq ||
+        item.kind !== "user_message" ||
+        !startsNewTurn(item, items[index - 1] ?? null)
+      )
+        continue;
+      const suffix = items.slice(index);
+      if (
+        suffix.some((row) => row.timelineCursor!.anchorSeq < seq) ||
+        !suffix.some((row) => row.timelineCursor!.seq === range.endSeq)
+      )
+        continue;
+      const envelope = encodeTimelineEnvelope(timeline, {
+        range: { ...range, startSeq: seq },
+        hasOlder: true,
+      });
+      const copy = encodeTimeline(envelope, kept.slice(index - floor));
+      if (replicaPayloadBytes(copy.payload) <= MAX_TIMELINE_BYTES) return copy;
+    }
+  }
   return kept.length > 0 ? encodeTimeline(trimmed, kept) : null;
 }
 
