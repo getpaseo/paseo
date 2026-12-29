@@ -1036,7 +1036,7 @@ export class VoiceAssistantWebSocketServer {
   } | null;
   private readonly voiceSpeakHandlers = new Map<
     string,
-    { handler: VoiceSpeakHandler; sessionId: string }
+    { handler: VoiceSpeakHandler; ownerId: string }
   >();
   private readonly voiceCallerContexts = new Map<string, VoiceCallerContext>();
   private readonly workspaceSetupObservation = new WorkspaceSetupObservation();
@@ -2597,22 +2597,23 @@ export class VoiceAssistantWebSocketServer {
         turnDetection: () => this.speech?.resolveTurnDetection() ?? null,
       },
       voiceBridge: {
-        registerVoiceSpeakHandler: (agentId, handler, sessionId) => {
+        registerVoiceSpeakHandler: (agentId, handler, ownerId) => {
           const existing = this.voiceSpeakHandlers.get(agentId);
-          if (existing && existing.sessionId !== sessionId) {
+          if (existing && existing.ownerId !== ownerId) {
             throw new VoiceModeActiveOnAnotherDeviceError();
           }
-          this.voiceSpeakHandlers.set(agentId, { handler, sessionId });
+          this.voiceSpeakHandlers.set(agentId, { handler, ownerId });
           this.broadcastVoiceModeState(agentId, true);
         },
-        unregisterVoiceSpeakHandler: (agentId, sessionId) => {
+        unregisterVoiceSpeakHandler: (agentId, ownerId) => {
           const existing = this.voiceSpeakHandlers.get(agentId);
-          if (!existing || existing.sessionId !== sessionId) {
+          if (!existing || existing.ownerId !== ownerId) {
             return;
           }
           this.voiceSpeakHandlers.delete(agentId);
           this.broadcastVoiceModeState(agentId, false);
         },
+        listActiveVoiceAgents: () => [...this.voiceSpeakHandlers.keys()],
         registerVoiceCallerContext: (agentId, context) => {
           this.voiceCallerContexts.set(agentId, context);
         },

@@ -151,6 +151,11 @@ export interface VoiceSessionOptions {
   host: VoiceSessionHost;
   logger: pino.Logger;
   sessionId: string;
+  /**
+   * Identifies this voice source for ownership; two sockets sharing a logical session share
+   * sessionId but each owns its own voice source, so ownership needs this token instead.
+   */
+  voiceOwnerId?: string;
   onIdle?: () => void;
   sttLanguage?: string;
   tts: Resolvable<TextToSpeechProvider | null>;
@@ -162,11 +167,13 @@ export interface VoiceSessionOptions {
     registerVoiceSpeakHandler?: (
       agentId: string,
       handler: VoiceSpeakHandler,
-      sessionId: string,
+      ownerId: string,
     ) => void;
-    unregisterVoiceSpeakHandler?: (agentId: string, sessionId: string) => void;
+    unregisterVoiceSpeakHandler?: (agentId: string, ownerId: string) => void;
     registerVoiceCallerContext?: (agentId: string, context: VoiceCallerContext) => void;
     unregisterVoiceCallerContext?: (agentId: string) => void;
+    /** Agents whose voice mode is armed on any device, replayed to new subscribers. */
+    listActiveVoiceAgents?: () => string[];
   };
   dictation?: {
     finalTimeoutMs?: number;
@@ -217,12 +224,13 @@ export class VoiceSession {
   private readonly ttsManager: TTSManager;
   private readonly sttManager: STTManager;
 
+  private readonly voiceOwnerId: string;
   private readonly registerVoiceSpeakHandler?: (
     agentId: string,
     handler: VoiceSpeakHandler,
-    sessionId: string,
+    ownerId: string,
   ) => void;
-  private readonly unregisterVoiceSpeakHandler?: (agentId: string, sessionId: string) => void;
+  private readonly unregisterVoiceSpeakHandler?: (agentId: string, ownerId: string) => void;
   private readonly registerVoiceCallerContext?: (
     agentId: string,
     context: VoiceCallerContext,
@@ -240,6 +248,7 @@ export class VoiceSession {
     this.onIdle = options.onIdle;
     this.sessionLogger = logger;
     this.sessionId = sessionId;
+    this.voiceOwnerId = options.voiceOwnerId ?? sessionId;
     this.sttLanguage = sttLanguage ?? "en";
     this.abortController = new AbortController();
 
@@ -552,7 +561,7 @@ export class VoiceSession {
       return refreshed.id;
     } catch (error) {
       if (registeredSpeakHandler) {
-        this.unregisterVoiceSpeakHandler?.(agentId, this.sessionId);
+        this.unregisterVoiceSpeakHandler?.(agentId, this.voiceOwnerId);
         this.unregisterVoiceCallerContext?.(agentId);
       }
       this.voiceModeBaseConfig = null;
@@ -569,7 +578,7 @@ export class VoiceSession {
       return;
     }
 
-    this.unregisterVoiceSpeakHandler?.(agentId, this.sessionId);
+    this.unregisterVoiceSpeakHandler?.(agentId, this.voiceOwnerId);
     this.unregisterVoiceCallerContext?.(agentId);
 
     if (restoreAgentConfig && this.voiceModeBaseConfig) {
@@ -1134,7 +1143,7 @@ export class VoiceSession {
           },
         });
       },
-      this.sessionId,
+      this.voiceOwnerId,
     );
 
     this.registerVoiceCallerContext?.(agentId, {

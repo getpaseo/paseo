@@ -15,6 +15,7 @@ import {
   SessionOutboundMessageSchema,
   WorkspaceProjectDescriptorPayloadSchema,
 } from "./messages.js";
+import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
 
 function workspaceDescriptor(overrides: Record<string, unknown> = {}) {
   return {
@@ -759,6 +760,19 @@ describe("push notification preferences protocol compatibility", () => {
       type: "voice_mode_state",
       payload: { agentId: "agent-1", enabled: true },
     });
+  });
+
+  test("keeps the owned subscription routing key on voice_mode_state", () => {
+    const message = {
+      type: "voice_mode_state" as const,
+      payload: { agentId: "agent-1", enabled: true, subscriptionId: "sub-1" },
+    };
+    expect(SessionOutboundMessageSchema.parse(message)).toEqual({
+      type: "voice_mode_state",
+      payload: { agentId: "agent-1", enabled: true, subscriptionId: "sub-1" },
+    });
+    const validated = validateWSOutboundMessage({ type: "session", message });
+    expect(validated.success && validated.data).toEqual({ type: "session", message });
   });
 
   test("parses pushNotificationPreferences and pushNotificationHidePreviews feature flags on server_info", () => {

@@ -3039,11 +3039,13 @@ export const SetVoiceModeResponseMessageSchema = z.object({
   }),
 });
 
-// Broadcast to every connected session whenever an agent's voice-mode ownership changes.
-// Voice audio is held by one device; other sessions use this to show the real toggle state.
+// Sent through the voice_mode_state owned subscription whenever an agent's voice-mode ownership
+// changes, and replayed to a subscriber when it subscribes. Voice audio is held by one device;
+// other sessions use this to show the real toggle state.
 export const VoiceModeStateMessageSchema = z.object({
   type: z.literal("voice_mode_state"),
   payload: z.object({
+    subscriptionId: z.string().optional(),
     agentId: z.string(),
     enabled: z.boolean(),
   }),
@@ -4194,6 +4196,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "agent.provider_subagents.update",
   "agent.background_work.update",
   "terminal_attention_required",
+  // Agents whose voice mode another device holds, so every session can show the real toggle state.
+  "voice_mode_state",
   "plugin.notification",
   "status.server_info",
   "status.daemon_config_changed",

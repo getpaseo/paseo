@@ -178,8 +178,13 @@ export interface VoiceRuntime {
   stopVoice(): Promise<void>;
   destroy(): Promise<void>;
   toggleMute(): void;
+  /** Voice mode is on for the agent on any device, including this one. */
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
+  /** This client holds local capture for the agent; only it may stop or mute that voice. */
+  ownsVoiceForAgent(serverId: string, agentId: string): boolean;
   onVoiceModeState(serverId: string, agentId: string, enabled: boolean): void;
+  /** Drops cached remote ownership for one server before a reconciling snapshot replays it. */
+  onVoiceModeSnapshot(serverId: string): void;
   shouldPlayVoiceAudio(serverId: string): boolean;
   onAssistantAudioStarted(serverId: string): void;
   onAssistantAudioFinished(serverId: string): void;
@@ -522,7 +527,19 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     state.lastDisplayVolumePublishMs = 0;
     uploader.reset();
     resetCaptureTelemetry();
-    patchSnapshot({ ...INITIAL_SNAPSHOT });
+    // Remote devices keep holding their agents; clearing local capture must not hide them.
+    patchSnapshot((prev) => ({
+      ...INITIAL_SNAPSHOT,
+      activeVoiceAgentKeys: prev.activeVoiceAgentKeys,
+    }));
+  }
+
+  function ownsVoiceForAgent(serverId: string, agentId: string): boolean {
+    return (
+      state.snapshot.isVoiceMode &&
+      state.snapshot.activeServerId === serverId &&
+      state.snapshot.activeAgentId === agentId
+    );
   }
 
   function publishDisplayVolume(level: number, nowMs: number): void {
@@ -862,14 +879,23 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     isVoiceModeForAgent(serverId, agentId) {
-      if (
-        state.snapshot.isVoiceMode &&
-        state.snapshot.activeServerId === serverId &&
-        state.snapshot.activeAgentId === agentId
-      ) {
-        return true;
-      }
-      return state.snapshot.activeVoiceAgentKeys.includes(`${serverId}:${agentId}`);
+      return (
+        ownsVoiceForAgent(serverId, agentId) ||
+        state.snapshot.activeVoiceAgentKeys.includes(`${serverId}:${agentId}`)
+      );
+    },
+
+    ownsVoiceForAgent,
+
+    onVoiceModeSnapshot(serverId) {
+      const prefix = `${serverId}:`;
+      patchSnapshot((prev) => {
+        const kept = prev.activeVoiceAgentKeys.filter((key) => !key.startsWith(prefix));
+        if (kept.length === prev.activeVoiceAgentKeys.length) {
+          return prev;
+        }
+        return { ...prev, activeVoiceAgentKeys: kept };
+      });
     },
 
     onVoiceModeState(serverId, agentId, enabled) {

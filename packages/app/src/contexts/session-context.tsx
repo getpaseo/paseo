@@ -372,6 +372,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         "agent_permission_resolved",
         "agent.provider_subagents.update",
         "checkout_status_update",
+        "voice_mode_state",
         "status.server_info",
       ],
       { notifications: true },
@@ -540,9 +541,15 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       voiceRuntime?.onServerSpeechStateChanged(serverId, message.payload.isSpeaking);
     });
 
-    const unsubVoiceModeState = client.on("voice_mode_state", (message) => {
-      if (message.type !== "voice_mode_state") return;
-      voiceRuntime?.onVoiceModeState(serverId, message.payload.agentId, message.payload.enabled);
+    const unsubVoiceModeState = feeds.subscribe({
+      snapshot: () => {
+        // The daemon replays the armed agents after this snapshot, so start from none.
+        voiceRuntime?.onVoiceModeSnapshot(serverId);
+      },
+      update: (message) => {
+        if (message.type !== "voice_mode_state") return;
+        voiceRuntime?.onVoiceModeState(serverId, message.payload.agentId, message.payload.enabled);
+      },
     });
 
     const unsubTerminalAttention = onFeed("terminal_attention_required", (message) => {

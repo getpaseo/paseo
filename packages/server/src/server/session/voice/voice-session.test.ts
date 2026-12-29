@@ -658,3 +658,59 @@ describe("VoiceSession cross-client voice ownership", () => {
     expect(shared.has(VOICE_AGENT_ID)).toBe(false);
   });
 });
+
+describe("VoiceSession voice owner tokens", () => {
+  test("two sources sharing a logical sessionId still own voice separately", async () => {
+    const shared = new Map<string, { handler: VoiceSpeakHandler; ownerId: string }>();
+    const makeSession = (voiceOwnerId: string) => {
+      const host = createFakeHost();
+      const detector = new FakeVoiceTurnDetectionSession();
+      const sttSession = new FakeVoiceSttSession();
+      const voiceSession = new VoiceSession({
+        host,
+        logger: pino({ level: "silent" }),
+        // Direct and relay sockets of one client share the logical session id.
+        sessionId: "shared-session",
+        voiceOwnerId,
+        sttLanguage: "en",
+        tts: null,
+        stt: { id: "local", createSession: vi.fn(() => sttSession) },
+        voice: {
+          turnDetection: { id: "local", createSession: vi.fn(() => detector) },
+        },
+        voiceBridge: {
+          registerVoiceSpeakHandler: (agentId, handler, ownerId) => {
+            const existing = shared.get(agentId);
+            if (existing && existing.ownerId !== ownerId) {
+              throw new VoiceModeActiveOnAnotherDeviceError();
+            }
+            shared.set(agentId, { handler, ownerId });
+          },
+          unregisterVoiceSpeakHandler: (agentId, ownerId) => {
+            const existing = shared.get(agentId);
+            if (existing?.ownerId === ownerId) shared.delete(agentId);
+          },
+        },
+      });
+      return { voiceSession, host };
+    };
+
+    const direct = makeSession("owner-direct");
+    const relay = makeSession("owner-relay");
+
+    await direct.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-direct-on");
+    expect(shared.get(VOICE_AGENT_ID)?.ownerId).toBe("owner-direct");
+
+    await relay.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "req-relay-on");
+    expect(relay.voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(false);
+    expect(shared.get(VOICE_AGENT_ID)?.ownerId).toBe("owner-direct");
+
+    // Disarming the relay source must not unregister the direct source's handler.
+    await relay.voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-relay-off");
+    expect(shared.get(VOICE_AGENT_ID)?.ownerId).toBe("owner-direct");
+    expect(direct.voiceSession.isActiveForAgent(VOICE_AGENT_ID)).toBe(true);
+
+    await direct.voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-direct-off");
+    expect(shared.has(VOICE_AGENT_ID)).toBe(false);
+  });
+});
