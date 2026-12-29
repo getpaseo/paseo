@@ -80,6 +80,20 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
     };
   }
 
+  function assertBoundedPageQueries(
+    pageQueries: readonly RecordedQuery[],
+    after: AgentQueryPosition | undefined,
+    label?: string,
+  ): void {
+    const maxQueries = after ? after.values.length + 1 : 1;
+    expect(pageQueries.length, label).toBeGreaterThanOrEqual(1);
+    expect(pageQueries.length, label).toBeLessThanOrEqual(maxQueries);
+    for (const query of pageQueries) {
+      expect(query.sql, label).toMatch(/\bLIMIT\s+\?/i);
+      expect(selectsRawRecordJsonColumn(query.sql), label).toBe(false);
+    }
+  }
+
   beforeEach(() => {
     tmpDir = createTempDirSync("agent-storage-query-");
     storagePath = path.join(tmpDir, "agents");
@@ -364,12 +378,7 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
           limit: 2,
         });
         pages++;
-        // Every SQL query executed in the batch must be strictly bounded and skip raw record_json.
-        expect(queries.length).toBeGreaterThanOrEqual(1);
-        for (const query of queries) {
-          expect(query.sql).toMatch(/\bLIMIT\s+\?/i);
-          expect(selectsRawRecordJsonColumn(query.sql)).toBe(false);
-        }
+        assertBoundedPageQueries(queries, after);
         expect(batch.rows.length).toBeLessThanOrEqual(2);
         collected.push(...batch.rows.map((row) => row.id));
         if (!batch.endPosition) break;
@@ -486,9 +495,7 @@ describe("AgentStorage bounded SQLite queries & SCHEMA_V3", () => {
           after,
           limit: 2,
         });
-        for (const query of queries) {
-          expect(query.sql).toMatch(/\bLIMIT\s+\?/i);
-        }
+        assertBoundedPageQueries(queries, after, testCase.name);
         collected.push(...batch.rows.map((r) => r.id));
         if (!batch.endPosition) break;
         after = batch.endPosition;
