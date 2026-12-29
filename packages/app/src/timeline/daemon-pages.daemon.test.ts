@@ -5,10 +5,6 @@
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import {
-  createSetAgentInitializing,
-  fetchWithAgentInitialization,
-} from "@/hooks/use-agent-initialization";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import { createTestTimelineOwner } from "@/test/timeline-owner";
 import { type DaemonProcess, startDaemonProcess } from "@/test-utils/daemon-process";
@@ -78,17 +74,7 @@ class OpenChat {
       });
       return observation;
     },
-    fetchPage: (agentId, request, options) =>
-      fetchWithAgentInitialization({
-        serverId: SERVER_ID,
-        agentId,
-        direction: request.direction,
-        setAgentInitializing: createSetAgentInitializing(
-          SERVER_ID,
-          useSessionStore.getState().setInitializingAgents,
-        ),
-        fetch: () => this.read(request, options),
-      }),
+    fetchPage: (_agentId, request, options) => this.read(request, options),
     fetchLatestTail: async () => {
       await this.read(planTimelineTailFetch());
     },

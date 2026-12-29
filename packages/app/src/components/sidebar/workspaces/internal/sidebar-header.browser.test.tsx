@@ -1,10 +1,11 @@
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act } from "react";
+import React, { act, type PropsWithChildren } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { SidebarSurfaceProvider } from "@/components/sidebar-surface";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
@@ -44,6 +45,20 @@ const MENU_PROJECT_HEADER: Header = {
   menu: { viewKey: "alpha", hosts: [], projectName: "Alpha" },
 };
 
+const ALPHA_HOST = { serverId: "srv", projectId: "alpha", iconWorkingDir: "/repo/alpha" };
+
+const CREATABLE_PROJECT_HEADER: Header = {
+  ...MENU_PROJECT_HEADER,
+  create: {
+    kind: "inProject",
+    fallbackHost: ALPHA_HOST,
+    connectedHosts: [ALPHA_HOST],
+    displayName: "Alpha",
+    testID: "sidebar-project-new-worktree-alpha",
+    ghostTestID: "sidebar-project-ghost-alpha",
+  },
+};
+
 function HeaderSurfaceFixture({
   surface,
   header,
@@ -59,6 +74,22 @@ function HeaderSurfaceFixture({
         <SidebarHeader header={header} onToggleFold={NOOP} isDragging={isDragging} />
       </SidebarSurfaceProvider>
     </SidebarModelProvider>
+  );
+}
+
+const queryClient = new QueryClient();
+
+function HeaderProviders({ children }: PropsWithChildren) {
+  return (
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={queryClient}>
+        <CoreRegistriesProvider>
+          <ToastProvider>
+            <PortalProvider>{children}</PortalProvider>
+          </ToastProvider>
+        </CoreRegistriesProvider>
+      </QueryClientProvider>
+    </I18nextProvider>
   );
 }
 
@@ -87,6 +118,15 @@ afterEach(() => {
   });
 });
 
+function createHeaderRoot() {
+  const container = document.createElement("div");
+  container.style.cssText = "position:relative;width:320px;height:120px";
+  document.body.appendChild(container);
+  const entry = { root: createRoot(container), container };
+  mounted.push(entry);
+  return entry;
+}
+
 function setTheme(name: "darkTeal" | "light" | "darkPureBlack") {
   act(() => {
     UnistylesRuntime.setAdaptiveThemes(false);
@@ -97,7 +137,6 @@ function setTheme(name: "darkTeal" | "light" | "darkPureBlack") {
 describe.each(THEMES)("SidebarHeader surface precedence in $name", ({ name, theme }) => {
   it("keeps hovered and dragging fill and badge cutout on the same selected token", () => {
     setTheme(name);
-    const queryClient = new QueryClient();
 
     for (const withMenu of [false, true]) {
       const header = withMenu ? MENU_PROJECT_HEADER : PLAIN_PROJECT_HEADER;
@@ -114,29 +153,12 @@ describe.each(THEMES)("SidebarHeader surface precedence in $name", ({ name, them
             : theme.colors.surfaceSidebarSelected,
         );
 
+        const { root, container } = createHeaderRoot();
         const renderHeader = (isDragging: boolean) => (
-          <I18nextProvider i18n={i18n}>
-            <QueryClientProvider client={queryClient}>
-              <CoreRegistriesProvider>
-                <ToastProvider>
-                  <PortalProvider>
-                    <HeaderSurfaceFixture
-                      surface={surface}
-                      header={header}
-                      isDragging={isDragging}
-                    />
-                  </PortalProvider>
-                </ToastProvider>
-              </CoreRegistriesProvider>
-            </QueryClientProvider>
-          </I18nextProvider>
+          <HeaderProviders>
+            <HeaderSurfaceFixture surface={surface} header={header} isDragging={isDragging} />
+          </HeaderProviders>
         );
-
-        const container = document.createElement("div");
-        container.style.cssText = "position:relative;width:320px;height:120px";
-        document.body.appendChild(container);
-        const root = createRoot(container);
-        mounted.push({ root, container });
 
         act(() => {
           root.render(renderHeader(false));
@@ -176,5 +198,31 @@ describe.each(THEMES)("SidebarHeader surface precedence in $name", ({ name, them
         expect(getComputedStyle(badgeWhileDragging).backgroundColor, label).toBe(expectedSelected);
       }
     }
+  });
+});
+
+describe("SidebarHeader new workspace button", () => {
+  it("mounts once the pointer reaches the header", async () => {
+    const { root, container } = createHeaderRoot();
+    act(() => {
+      root.render(
+        <HeaderProviders>
+          <HeaderSurfaceFixture
+            surface="surfaceSidebar"
+            header={CREATABLE_PROJECT_HEADER}
+            isDragging={false}
+          />
+        </HeaderProviders>,
+      );
+    });
+    const createButton = () =>
+      container.querySelector('[aria-label="Create a new workspace for Alpha"]');
+    expect(createButton()).toBeNull();
+
+    await act(() =>
+      userEvent.hover(container.querySelector('[data-testid="sidebar-header-alpha"]')!),
+    );
+
+    expect(createButton()).not.toBeNull();
   });
 });

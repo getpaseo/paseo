@@ -11,6 +11,7 @@ import {
   useDragScrollContainer,
   type DragPayload,
 } from "./index";
+import { measureViewNode } from "./internal/components";
 import {
   DRAG_ACTIVATION_STEP_PX,
   dragElementTo,
@@ -356,5 +357,43 @@ describe("@/dnd browser components", () => {
       firePointer(window, "pointerup", dropPt.x, dropPt.y, 16);
     });
     expect(pressableRowDrops).toBe(2);
+  });
+
+  it("measureViewNode prefers measureInWindow on native Fabric hosts and getBoundingClientRect on web", () => {
+    const dualNode = {
+      getBoundingClientRect: () => ({ left: 16, top: 99, width: 280, height: 2520 }),
+      measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) =>
+        cb(16, -463, 280, 2520),
+    };
+
+    let nativeRect = null;
+    measureViewNode(
+      dualNode,
+      (r) => {
+        nativeRect = r;
+      },
+      { preferDomRect: false },
+    );
+    expect(nativeRect).toEqual({ x: 16, y: -463, width: 280, height: 2520 });
+
+    let webRect = null;
+    measureViewNode(
+      dualNode,
+      (r) => {
+        webRect = r;
+      },
+      { preferDomRect: true },
+    );
+    expect(webRect).toEqual({ x: 16, y: 99, width: 280, height: 2520 });
+
+    let fallbackRect = null;
+    measureViewNode(
+      { getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 40 }) },
+      (r) => {
+        fallbackRect = r;
+      },
+      { preferDomRect: false },
+    );
+    expect(fallbackRect).toEqual({ x: 10, y: 20, width: 100, height: 40 });
   });
 });

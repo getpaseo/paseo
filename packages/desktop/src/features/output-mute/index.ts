@@ -1,3 +1,4 @@
+import { loginShellEnv } from "../../login-shell-env.js";
 import type { DesktopCommandHandler } from "../../settings/desktop-settings-commands.js";
 import {
   onWebContentsDocumentEnd,
@@ -148,8 +149,14 @@ export function createSystemOutputMuteController({
   info?: OutputMuteLogger;
   warn?: OutputMuteLogger;
 }): OutputMuteController {
+  const system = createSystemOutputMutePlatform({ platform, warn });
   return createOutputMuteController({
-    platform: createSystemOutputMutePlatform({ platform, warn }),
+    platform: {
+      async muteIfUnmuted() {
+        await loginShellEnv.whenReady();
+        return system.muteIfUnmuted();
+      },
+    },
     info,
     warn,
   });

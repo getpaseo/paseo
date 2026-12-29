@@ -728,6 +728,9 @@ export async function createTerminal(
       rows,
       cwd,
       env: terminalEnv,
+      // Windows' inbox conhost.exe drops all inbound OSC sequences (including OSC 7501;? replies);
+      // node-pty's bundled conpty.dll delivers them intact.
+      ...(process.platform === "win32" ? { useConptyDll: true } : {}),
     });
   } catch (error) {
     terminal.dispose();

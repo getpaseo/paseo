@@ -85,14 +85,24 @@ export class MessageReceiptsTable {
     );
   }
 
-  clearFailure(key: string): void {
+  confirmPending(key: string, fingerprint: string) {
     this.database.write((sql) => {
-      sql.run("DELETE FROM message_receipts_failures WHERE receipt_key = ?", key);
+      sql.run(
+        "UPDATE message_receipts SET state = 'completed', updated_at_ms = ? WHERE receipt_key = ? AND fingerprint = ? AND state = 'pending'",
+        Date.now(),
+        key,
+        fingerprint,
+      );
     });
   }
 
   fail(key: string, fingerprint: string, outcome: "not_submitted" | "rejected"): void {
     this.database.write((sql) => {
+      sql.run(
+        "DELETE FROM message_receipts WHERE receipt_key = ? AND fingerprint = ? AND state = 'pending'",
+        key,
+        fingerprint,
+      );
       sql.run(
         "INSERT OR REPLACE INTO message_receipts_failures (receipt_key, fingerprint, outcome, updated_at_ms) VALUES (?, ?, ?, ?)",
         key,

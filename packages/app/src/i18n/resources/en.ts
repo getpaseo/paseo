@@ -666,6 +666,13 @@ export const en = {
       linkCopiedLabel: "Link",
       openFailed: "Couldn't open link",
     },
+    imageActions: {
+      copyImage: "Copy Image",
+      saveImageAs: "Save Image As…",
+      imageCopiedLabel: "Image",
+      copyFailed: "Couldn't copy image",
+      saveFailed: "Couldn't save image",
+    },
     fileActions: {
       revealInFiles: "Reveal in Files",
       openInDefaultApp: "Open in default app",
@@ -803,6 +810,7 @@ export const en = {
         reservedName: "This name is reserved",
         invalidName: "Use up to 80 characters",
         notFound: "Profile not found",
+        loadFailed: "Unable to load browser profiles",
         saveFailed: "Unable to save profile",
         attachFailed: "Unable to open browser profile",
       },
@@ -2035,7 +2043,6 @@ export const en = {
     openPath: "Open path",
   },
   branchSwitcher: {
-    triggerTooltip: "Switch workspace branch",
     currentBranch: "Current branch: {{branchName}}. Press to switch branch.",
     detachedHead: "Detached at {{commit}}. Press to switch branch.",
     unknown: "Unknown branch",
@@ -3875,6 +3882,8 @@ export const en = {
     shortcuts: {
       dialogTitle: "Shortcuts",
       searchPlaceholder: "Search shortcuts",
+      clearSearch: "Clear search",
+      noSearchMatches: 'No shortcuts match "{{query}}"',
       unavailableOnMobile: "Keyboard shortcuts are only available on desktop",
       capturePrompt: "Press shortcut...",
       captureIndexPrompt: "End with a number from 1 to 9.",

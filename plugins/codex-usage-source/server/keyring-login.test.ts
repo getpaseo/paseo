@@ -142,7 +142,10 @@ test("a login in auth.json is read without starting Codex", async () => {
   const accounts = await discover(session(), lookup());
 
   expect(accounts.map((account) => [account.key, account.input])).toEqual([
-    ["acct-file", { route: { store: "codex", path: join(codexHome, "auth.json") } }],
+    [
+      "acct-file",
+      { route: { store: "codex", path: join(codexHome, "auth.json") }, accountKey: "acct-file" },
+    ],
   ]);
   expect(await starts()).toEqual([]);
 });
@@ -329,4 +332,166 @@ test("a Codex that is not installed shows no account", async () => {
   codex = join(root, "missing", "codex");
 
   expect(await discover(session(), lookup())).toEqual([]);
+});
+
+test("keyring logins distinguish two user seats sharing the same Business workspace ID", async () => {
+  await answer({
+    ...SIGNED_IN,
+    "account/read": {
+      result: {
+        account: { type: "chatgpt", email: "alice@company.test", planType: "business" },
+        userId: "user-alice",
+        workspaceRouting: { chatgptAccountId: "ws-shared" },
+      },
+    },
+    "account/rateLimits/read": {
+      result: { ...SIGNED_IN["account/rateLimits/read"].result, accountId: "ws-shared" },
+    },
+  });
+  const otherFolder = join(root, "seat-b");
+  const otherCodex = await installCodex(otherFolder, {
+    ...SIGNED_IN,
+    "account/read": {
+      result: {
+        account: { type: "chatgpt", email: "bob@company.test", planType: "business" },
+        userId: "user-bob",
+        workspaceRouting: { chatgptAccountId: "ws-shared" },
+      },
+    },
+    "account/rateLimits/read": {
+      result: { ...SIGNED_IN["account/rateLimits/read"].result, accountId: "ws-shared" },
+    },
+  });
+
+  const codexLookup = lookup();
+  const [alice] = await discover(session(), codexLookup);
+  const [bob] = await discover(session({ command: otherCodex }), codexLookup);
+
+  expect(alice).toMatchObject({ key: "user-alice.ws-shared", label: "alice@company.test" });
+  expect(bob).toMatchObject({ key: "user-bob.ws-shared", label: "bob@company.test" });
+});
+
+test("keyring login matches auth.json key for the same Business seat and rejects switching to another seat in the same workspace", async () => {
+  await answer({
+    ...SIGNED_IN,
+    "account/read": {
+      result: {
+        account: { type: "chatgpt", email: "alice@company.test", planType: "business" },
+        userId: "user-alice",
+      },
+    },
+    "account/rateLimits/read": {
+      result: { ...SIGNED_IN["account/rateLimits/read"].result, accountId: "ws-shared" },
+    },
+  });
+
+  const codexLookup = lookup();
+  const [keyringAlice] = await discover(session(), codexLookup);
+
+  const fileHome = join(root, "file-home");
+  await mkdir(fileHome, { recursive: true });
+  const token = `header.${Buffer.from(
+    JSON.stringify({
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "ws-shared",
+        chatgpt_user_id: "user-alice",
+      },
+    }),
+  ).toString("base64url")}.signature`;
+  await writeFile(
+    join(fileHome, "auth.json"),
+    JSON.stringify({ tokens: { access_token: token, account_id: "ws-shared" } }),
+  );
+  const [fileAlice] = await discover(
+    {
+      kind: "session",
+      provider: "codex",
+      env: { CODEX_HOME: fileHome, HOME: root },
+    },
+    codexLookup,
+  );
+  expect(keyringAlice?.key).toBe("user-alice.ws-shared");
+  expect(fileAlice?.key).toBe(keyringAlice?.key);
+
+  // Switch the keyring login to another user seat in the SAME workspace.
+  await answer({
+    ...SIGNED_IN,
+    "account/read": {
+      result: {
+        account: { type: "chatgpt", email: "bob@company.test", planType: "business" },
+        userId: "user-bob",
+      },
+    },
+    "account/rateLimits/read": {
+      result: { ...SIGNED_IN["account/rateLimits/read"].result, accountId: "ws-shared" },
+    },
+  });
+
+  await expect(
+    fetchUsage(inputSchema.parse(keyringAlice!.input), fetch, codexLookup),
+  ).rejects.toThrow("another account");
+  expect(await discover(session(), codexLookup)).toMatchObject([{ key: "user-bob.ws-shared" }]);
+});
+
+test("keyring login with userId first seen during a limits error refines cleanly once limits succeed and keeps its full key across later errors", async () => {
+  await answer({
+    "account/read": {
+      result: {
+        account: { type: "chatgpt", email: "alice@company.test", planType: "business" },
+        userId: "user-alice",
+      },
+    },
+    "account/rateLimits/read": { error: { message: "rate limits unavailable" } },
+  });
+  const codexLookup = lookup();
+  const [first] = await discover(session(), codexLookup);
+  expect(first).toMatchObject({ key: "user-alice" });
+
+  // Limits succeed: accountId arrives and refines the key without throwing "another account".
+  await answer({
+    ...SIGNED_IN,
+    "account/read": {
+      result: {
+        account: { type: "chatgpt", email: "alice@company.test", planType: "business" },
+        userId: "user-alice",
+      },
+    },
+    "account/rateLimits/read": {
+      result: { ...SIGNED_IN["account/rateLimits/read"].result, accountId: "ws-shared" },
+    },
+  });
+  const refreshed = await fetchUsage(inputSchema.parse(first!.input), fetch, codexLookup);
+  expect(refreshed).toMatchObject({ status: "available" });
+  const [named] = await discover(session(), codexLookup);
+  expect(named).toMatchObject({ key: "user-alice.ws-shared" });
+
+  // A subsequent limits error for the same user keeps the full seat key.
+  await answer({
+    "account/read": {
+      result: {
+        account: { type: "chatgpt", email: "alice@company.test", planType: "business" },
+        userId: "user-alice",
+      },
+    },
+    "account/rateLimits/read": { error: { message: "temporary outage" } },
+  });
+  expect(await fetchUsage(inputSchema.parse(named!.input), fetch, codexLookup)).toEqual({
+    status: "error",
+    error: "temporary outage",
+  });
+  expect(await discover(session(), codexLookup)).toMatchObject([{ key: "user-alice.ws-shared" }]);
+
+  // If the user switched seats while limits are failing, it is detected as another account.
+  await answer({
+    "account/read": {
+      result: {
+        account: { type: "chatgpt", email: "bob@company.test", planType: "business" },
+        userId: "user-bob",
+      },
+    },
+    "account/rateLimits/read": { error: { message: "temporary outage" } },
+  });
+  await expect(fetchUsage(inputSchema.parse(named!.input), fetch, codexLookup)).rejects.toThrow(
+    "another account",
+  );
 });

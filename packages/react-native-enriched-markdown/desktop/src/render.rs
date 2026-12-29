@@ -145,6 +145,7 @@ pub fn render_document(
                         let header_para = RichParagraph {
                             runs: vec![RichTextRun {
                                 text: cb.display_language.clone(),
+                                family: cb.header_font_family.clone(),
                                 size: cb.header_font_size,
                                 weight: 500,
                                 color: cb.header_text_color,
@@ -331,8 +332,10 @@ pub fn render_document(
     for link in &doc.links {
         root = root.child(pointer_hotspot(link.x, link.y, link.width, link.height));
     }
-    for image in &doc.images {
-        root = root.child(pointer_hotspot(image.x, image.y, image.width, image.height));
+    if doc.image_press_enabled {
+        for image in &doc.images {
+            root = root.child(pointer_hotspot(image.x, image.y, image.width, image.height));
+        }
     }
 
     root.into_any_element()

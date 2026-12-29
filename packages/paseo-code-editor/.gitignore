@@ -1,0 +1,4 @@
+desktop/target/
+desktop/Cargo.lock
+crates/paseo-vim/target/
+crates/paseo-vim/Cargo.lock

@@ -5,5 +5,6 @@ export interface Spec extends TurboModule {
   timezone(): string;
   sha256(text: string): string;
   randomBytes(length: number): Array<number>;
+  setStartupWindowChrome(json: string): boolean;
 }
 export default TurboModuleRegistry.getEnforcing<Spec>("PaseoDesktop");

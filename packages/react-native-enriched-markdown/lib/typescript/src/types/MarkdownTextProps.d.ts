@@ -2,7 +2,7 @@ import type { MarkdownRenderers } from './MarkdownRenderers';
 import type { ColorValue, ViewProps, ViewStyle, TextStyle } from 'react-native';
 import type { MarkdownStyle, Md4cFlags } from './MarkdownStyle';
 import type { AccessibilityLabels } from './AccessibilityLabels';
-import type { LinkPressEvent, LinkLongPressEvent, LinkContextMenuEvent, ImagePressEvent, TaskListItemPressEvent, CopyPressEvent, LatexErrorEvent, CodeBlockPressEvent } from './events';
+import type { LinkPressEvent, LinkLongPressEvent, LinkContextMenuEvent, ImagePressEvent, ImageContextMenuEvent, TaskListItemPressEvent, CopyPressEvent, LatexErrorEvent, CodeBlockPressEvent } from './events';
 /** Patterns for `linkRecognition`. An omitted key is off. */
 export interface LinkRecognition {
     /** Matched inside plain-text runs. */
@@ -204,6 +204,14 @@ export interface EnrichedMarkdownTextProps extends Omit<ViewProps, 'style'> {
      * @platform ios, android, macos, web
      */
     onImagePress?: (event: ImagePressEvent) => void;
+    /**
+     * Callback fired when a rendered image is right-clicked, with the pointer's
+     * window coordinates for anchoring a menu. Only the GPUI desktop renderer
+     * fires it, in place of its Copy and Select All menu. Images that are also
+     * links keep link behavior and fire `onLinkContextMenu` instead.
+     * @platform gpui
+     */
+    onImageContextMenu?: (event: ImageContextMenuEvent) => void;
     /**
      * Callback fired when a task list checkbox is tapped.
      *

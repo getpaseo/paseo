@@ -14,6 +14,7 @@ import {
   AgentModeUnavailableError,
   AgentTurnBusyError,
   AgentTurnChangedError,
+  isCommand,
 } from "./agent-prompt.js";
 import { TimelineProjection, type ProjectedTimelineRow } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
@@ -699,6 +700,7 @@ export type AgentAttentionCallback = (event: AgentAttentionEvent) => void;
 export interface AwaitedAgents {
   awaitedCount(agentId: string): number;
   localAwaitedCount?(agentId: string): number;
+  listAwaitedAgentIds(): string[];
   onAwaitedChange(listener: (agentId: string) => void): () => void;
   beginAgentArchive?(agentId: string): () => void;
 }
@@ -847,6 +849,7 @@ export type ActiveTurnSteerDispatchResult =
   | { status: "replaced"; iterator: AsyncGenerator<AgentStreamEvent> };
 
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
+  onProviderAccepted?: () => void;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
@@ -858,6 +861,7 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
+  onProviderAccepted?: () => void;
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
@@ -901,6 +905,7 @@ function formatSubmittedTimelineItem(input: {
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
   const {
+    onProviderAccepted: _accepted,
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
     authorsByMessageId: _authors,
@@ -913,6 +918,7 @@ function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunO
 function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOptions | undefined {
   if (!options) return undefined;
   const {
+    onProviderAccepted: _accepted,
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
     authorsByMessageId: _authors,
@@ -2918,6 +2924,19 @@ export class AgentManager {
         this.awaitedAgents?.awaitedCount(agentId) ??
         0)
     );
+  }
+
+  /**
+   * Agent IDs currently holding non-zero counted background work or awaited agents in memory
+   * (`getAgentWaitingOn(id) > 0`), so callers sorting by `status_priority` can merge them without
+   * hydrating archived rows.
+   */
+  listBusyAgentIds(): string[] {
+    const ids = new Set<string>(this.backgroundWork.listRunningAgentIds());
+    for (const agentId of this.awaitedAgents?.listAwaitedAgentIds() ?? []) {
+      ids.add(agentId);
+    }
+    return Array.from(ids);
   }
 
   /** Counts the agents each agent awaits, and announces a change in that count. */
@@ -5801,14 +5820,16 @@ export class AgentManager {
     options?: AgentPromptSubmissionOptions,
     onAccepted?: () => boolean | void | Promise<boolean | void>,
   ): Promise<boolean> {
-    const agent = await this.findOutOfBandRecipient(agentId);
-    if (!agent) return false;
     // Providers parse slash commands from the raw text, so a command another agent sent
     // must reach them without its sender envelope.
     const agentMessage = typeof prompt === "string" ? parseAgentMessage(prompt) : null;
-    const handler = agent.session.tryHandleOutOfBand?.(
-      agentMessage?.source ? agentMessage.text : prompt,
-    );
+    const rawPrompt = agentMessage?.source ? agentMessage.text : prompt;
+    if (!this.hasInteractiveSession(agentId) && !isCommand(rawPrompt)) {
+      return false;
+    }
+    const agent = await this.findOutOfBandRecipient(agentId);
+    if (!agent) return false;
+    const handler = agent.session.tryHandleOutOfBand?.(rawPrompt);
     if (!handler) {
       return false;
     }
@@ -5818,6 +5839,7 @@ export class AgentManager {
         return false;
       }
     }
+    options?.onProviderAccepted?.();
     this.touchUpdatedAt(agent);
     if (options?.clientMessageId) {
       await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
@@ -5883,11 +5905,17 @@ export class AgentManager {
       const storage = this.requireRegistry();
       // Normal dispatch owns unarchiving. Decline without loading archived history.
       if ((await storage.get(agentId))?.archivedAt) return null;
-      await ensureAgentLoaded(agentId, {
-        agentManager: this,
-        agentStorage: storage,
-        logger: this.logger,
-      });
+      try {
+        await ensureAgentLoaded(agentId, {
+          agentManager: this,
+          agentStorage: storage,
+          logger: this.logger,
+        });
+      } catch (error) {
+        // Normal dispatch loads the agent again, and keeps the message when that fails too.
+        this.logger.warn({ err: error, agentId }, "Could not load agent for a queued message");
+        return null;
+      }
     }
     return this.runLifecycleMutation(agentId, async () => {
       const record = await this.registry?.get(agentId);
@@ -6017,6 +6045,20 @@ export class AgentManager {
     }
   }
 
+  private async recordRejectedPrompt(
+    agent: ActiveManagedAgent,
+    prompt: AgentPromptInput,
+    options: AgentPromptSubmissionOptions | undefined,
+  ): Promise<void> {
+    if (!options?.clientMessageId) return;
+    await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "rejected", {
+      messageId: options.clientMessageId,
+      uploadedImages: options.uploadedImages,
+      uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+      authorsByMessageId: options.authorsByMessageId,
+    });
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -6037,6 +6079,7 @@ export class AgentManager {
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
       const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
+      options?.onProviderAccepted?.();
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -6046,20 +6089,7 @@ export class AgentManager {
       this.clearPendingSubmittedPrompt(agentId, options);
       if (error instanceof AgentTurnStartCanceledError) {
         if (!pendingRun.settled) {
-          if (options?.clientMessageId) {
-            await this.recordSubmittedPrompt(
-              agent,
-              effectivePrompt,
-              options.clientMessageId,
-              "rejected",
-              {
-                messageId: options.clientMessageId,
-                uploadedImages: options.uploadedImages,
-                uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-                authorsByMessageId: options.authorsByMessageId,
-              },
-            );
-          }
+          await this.recordRejectedPrompt(agent, effectivePrompt, options);
           await this.handleStreamEvent(agent, {
             type: "turn_canceled",
             provider: agent.provider,
@@ -6086,28 +6116,18 @@ export class AgentManager {
         throw error;
       }
       agent.pendingTurnClaim = null;
-      const errorMsg = error instanceof Error ? error.message : "Failed to start turn";
-      this.runs.settleForegroundStart(pendingRun, { status: "failed", error: errorMsg });
+      const startError = error instanceof Error ? error : new Error("Failed to start turn");
+      this.runs.settleForegroundStart(pendingRun, {
+        status: "failed",
+        error: startError.message,
+        cause: startError,
+      });
       try {
-        // A terminal rejection belongs after the submitted prompt even though no provider turn exists.
-        if (options?.clientMessageId) {
-          await this.recordSubmittedPrompt(
-            agent,
-            effectivePrompt,
-            options.clientMessageId,
-            "rejected",
-            {
-              messageId: options.clientMessageId,
-              uploadedImages: options.uploadedImages,
-              uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-              authorsByMessageId: options.authorsByMessageId,
-            },
-          );
-        }
+        await this.recordRejectedPrompt(agent, effectivePrompt, options);
         await this.handleStreamEvent(agent, {
           type: "turn_failed",
           provider: agent.provider,
-          error: errorMsg,
+          error: startError.message,
         });
         const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_failed" });
         if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
@@ -6117,6 +6137,13 @@ export class AgentManager {
       }
       throw error;
     }
+  }
+
+  /** False while a prompt would first have to load the agent's stored history. */
+  hasInteractiveSession(agentId: string): boolean {
+    const session = this.agents.get(agentId)?.session;
+    if (!session || this.pendingAgentInitializations.has(agentId)) return false;
+    return !this.historySessions.has(session);
   }
 
   async ensureInteractiveSession(agentId: string): Promise<ManagedAgent> {
@@ -6597,6 +6624,7 @@ export class AgentManager {
         expectedTurnId,
       });
       if (admission.status === "accepted") {
+        options?.onProviderAccepted?.();
         this.applySteerCaller(agent, expectedTurnId, options?.caller);
         this.runs.noteSteeredNotificationSources(
           agent.id,
@@ -6646,6 +6674,7 @@ export class AgentManager {
             expectedTurnId,
           });
           if (admission.status === "accepted") {
+            options?.onProviderAccepted?.();
             this.applySteerCaller(agent, expectedTurnId, options?.caller);
             this.runs.noteSteeredNotificationSources(
               agent.id,
@@ -8406,11 +8435,12 @@ export class AgentManager {
     }
     const pendingRun = this.runs.getPendingRun(agentId);
     if (pendingRun?.start.status === "pending") {
-      // Rewinds never start a turn. Permission requests can block the rewind, and
-      // subagent updates belong to children of turns that already started.
+      // A provider can wait for a permission response before acknowledging the prompt.
+      // Deliver the permission lifecycle without treating it as admission of the pending turn.
       if (
-        pendingRun.holdsRewind &&
-        (event.type === "permission_requested" || event.type === "provider_subagent")
+        event.type === "permission_requested" ||
+        event.type === "permission_resolved" ||
+        (pendingRun.holdsRewind && event.type === "provider_subagent")
       ) {
         this.enqueueSessionQueueItem(agentId, { kind: "event", event, delivery });
         return;

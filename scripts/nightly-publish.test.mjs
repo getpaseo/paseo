@@ -624,7 +624,7 @@ test("quiet-day iOS backfill updates nightly.json and notes on the target publis
     assert.equal(platformHead(result.state, "ios")?.version, VERSION);
     assert.equal(result.state.nightlies[0].pendingPlatforms, undefined);
     assert.equal(fake.editedNotes.length, 1);
-    assert.match(fake.editedNotes[0], /## Changes since Stable 0\.21\.4/);
+    assert.match(fake.editedNotes[0], /All changes since Stable 0\.21\.4/);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

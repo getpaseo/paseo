@@ -1,3 +1,5 @@
+import { promptSubmissionError, waitForProviderPromptAdmission } from "../prompt-admission.js";
+import { AgentTurnStartCanceledError } from "../../agent-sdk-types.js";
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
@@ -1373,6 +1375,13 @@ export class PiRpcAgentSession implements AgentSession {
     });
   }
 
+  private takePendingPromptResult(requestId: string | null | undefined) {
+    if (!requestId) return undefined;
+    const result = this.pendingPromptResults.get(requestId);
+    this.pendingPromptResults.delete(requestId);
+    return result;
+  }
+
   async startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<StartTurnResult> {
     this.requireSessionAfterStop();
     if (this.runtimeExit === "unexpected") {
@@ -1404,84 +1413,87 @@ export class PiRpcAgentSession implements AgentSession {
     );
     const payload = await convertPromptInput(prompt, { model: this.state.model });
     if (this.closed) throw new Error("Pi session is closed");
-    if (this.activeTurnId !== turnId) return { turnId };
+    if (this.activeTurnId !== turnId) throw new AgentTurnStartCanceledError();
     this.activeNoTurnPromptText = payload.text;
 
-    void (async () => {
-      try {
-        const preflight = { turnId, sawCustomMessage: false };
-        this.promptPreflight = preflight;
-        let ack: PiPromptAck;
+    let submitted = false;
+    await waitForProviderPromptAdmission({
+      turnId,
+      subscribe: this.subscribe.bind(this),
+      submit: async (accepted) => {
         try {
-          if (this.compactionPromise) {
-            // Pi RPC rejects prompts until the manual compaction request settles.
-            await this.compactionPromise.catch(() => undefined);
-            const turnCanceled =
-              this.closed ||
-              this.activeTurnId !== turnId ||
-              this.interruptingTurn?.turnId === turnId;
-            if (turnCanceled) {
-              return;
+          const preflight = { turnId, sawCustomMessage: false };
+          this.promptPreflight = preflight;
+          let ack: PiPromptAck;
+          try {
+            if (this.compactionPromise) {
+              // Pi RPC rejects prompts until the manual compaction request settles.
+              await this.compactionPromise.catch(() => undefined);
+              const turnCanceled =
+                this.closed ||
+                this.activeTurnId !== turnId ||
+                this.interruptingTurn?.turnId === turnId;
+              if (turnCanceled) throw new AgentTurnStartCanceledError();
+              // Extension context received during compaction belongs to that command.
+              preflight.sawCustomMessage = false;
             }
+            submitted = true;
+            ack = await this.runtimeSession.prompt(payload.text, payload.images);
+            accepted();
+          } finally {
+            if (this.promptPreflight === preflight) this.promptPreflight = null;
           }
-          ack = await this.runtimeSession.prompt(payload.text, payload.images);
-        } finally {
-          if (this.promptPreflight === preflight) this.promptPreflight = null;
-        }
-        this.activePromptRequestId = ack.requestId ?? null;
-        const correlatedResult = ack.requestId
-          ? this.pendingPromptResults.get(ack.requestId)
-          : undefined;
-        if (ack.requestId) {
-          this.pendingPromptResults.delete(ack.requestId);
-        }
-        const agentInvoked = correlatedResult ?? ack.agentInvoked;
-        if (agentInvoked === false) {
-          await this.completeNoTurnPrompt(turnId);
-          return;
-        }
-        // A custom message or a handled acknowledgment can precede a run started by the extension.
-        if (
-          agentInvoked === undefined &&
-          (preflight.sawCustomMessage ||
-            ack.handledByExtension ||
-            this.parseSlashCommandInput(payload.text) !== null)
-        ) {
-          await this.completePromptIfHandledWithoutTurn(turnId);
-        }
-      } catch (error) {
-        if (this.closed || this.activeTurnId !== turnId) {
-          return;
-        }
-        this.flushActiveAssistantContent(turnId);
-        this.usagePoller.stopTurn();
-        this.activeTurnId = null;
-        this.activeClientMessageId = null;
-        this.activeTurnStarted = false;
-        this.activeTurnStartedEmitted = false;
-        this.autonomousTurnId = null;
-        this.pendingSettledMessages = null;
-        this.activeAssistantMessageId = null;
-        this.pendingSteerSubmissions.length = 0;
-        this.clearNoTurnBuffers();
-        if (isPiRequestAbortError(error)) {
+          this.activePromptRequestId = ack.requestId ?? null;
+          const correlatedResult = this.takePendingPromptResult(ack.requestId);
+          const agentInvoked = correlatedResult ?? ack.agentInvoked;
+          if (agentInvoked === false) {
+            await this.completeNoTurnPrompt(turnId);
+            return;
+          }
+          // A custom message or a handled acknowledgment can precede a run started by the extension.
+          if (
+            agentInvoked === undefined &&
+            (preflight.sawCustomMessage ||
+              ack.handledByExtension ||
+              this.parseSlashCommandInput(payload.text) !== null)
+          ) {
+            await this.completePromptIfHandledWithoutTurn(turnId);
+          }
+        } catch (error) {
+          const failure = promptSubmissionError(error, submitted);
+          if (this.closed || this.activeTurnId !== turnId) {
+            throw failure;
+          }
+          this.flushActiveAssistantContent(turnId);
+          this.usagePoller.stopTurn();
+          this.activeTurnId = null;
+          this.activeClientMessageId = null;
+          this.activeTurnStarted = false;
+          this.activeTurnStartedEmitted = false;
+          this.autonomousTurnId = null;
+          this.pendingSettledMessages = null;
+          this.activeAssistantMessageId = null;
+          this.pendingSteerSubmissions.length = 0;
+          this.clearNoTurnBuffers();
+          if (error instanceof AgentTurnStartCanceledError || isPiRequestAbortError(error)) {
+            this.emit({
+              type: "turn_canceled",
+              provider: this.provider,
+              turnId,
+              reason: toDiagnosticErrorMessage(error),
+            });
+            throw failure;
+          }
           this.emit({
-            type: "turn_canceled",
+            type: "turn_failed",
             provider: this.provider,
             turnId,
-            reason: toDiagnosticErrorMessage(error),
+            error: toDiagnosticErrorMessage(error),
           });
-          return;
+          throw failure;
         }
-        this.emit({
-          type: "turn_failed",
-          provider: this.provider,
-          turnId,
-          error: toDiagnosticErrorMessage(error),
-        });
-      }
-    })();
-
+      },
+    });
     return { turnId };
   }
 

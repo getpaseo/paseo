@@ -304,45 +304,67 @@ test("status rechecks the identity of any receipt stored during a queue lookup",
   ).rejects.toThrow("agent_request_key_conflict");
 });
 
-test("queue pre-admission refusal is retryable after restart and never masks an ambiguous retry", async () => {
-  const directory = await createTempDir("refused-queue-");
+test("late provider admission confirms the original request across a restart", async () => {
+  const directory = await createTempDir("late-start-");
   const first = startDaemon(directory);
   const input = {
     agentId: "agent",
-    messageId: "refused",
-    request: { prompt: "later", activeTurnBehavior: "queue" },
+    messageId: "late",
+    request: { prompt: "first" },
     queuedFingerprint: async () => undefined,
   };
+  let accepted!: () => void;
   await expect(
-    first.requests.accept({
+    first.requests.send({
       ...input,
-      admit: async () => {
-        throw new MessageDeliveryError({ outcome: "not_submitted", message: "Denied by policy" });
+      send: async (before, confirm) => {
+        await before();
+        accepted = confirm;
+        throw new Error("disconnected");
       },
     }),
-  ).rejects.toThrow("Denied by policy");
+  ).rejects.toThrow("disconnected");
+  expect(await first.requests.getStatus(input)).toEqual({ status: "unknown" });
+  accepted();
   first.shutDown();
   const second = startDaemon(directory);
-  expect(await second.requests.getStatus(input)).toMatchObject({
-    status: "rejected",
-    failure: { outcome: "not_submitted" },
+  expect(await second.requests.getStatus(input)).toEqual({ status: "accepted" });
+  await second.requests.send({
+    ...input,
+    send: async () => {
+      throw new Error("duplicate");
+    },
   });
+});
+
+test("a refused attempt cannot acknowledge a later pending retry", async () => {
+  const { requests } = await fixture();
+  const input = {
+    agentId: "agent",
+    messageId: "same-id",
+    request: { prompt: "first" },
+    queuedFingerprint: async () => undefined,
+  };
+  let stale!: () => void;
   await expect(
-    second.requests.accept({ ...input, request: { prompt: "different" }, admit: async () => {} }),
-  ).rejects.toThrow("agent_request_key_conflict");
-  await expect(
-    second.requests.accept({
+    requests.send({
       ...input,
-      admit: async () => {
-        throw new Error("lost acknowledgement");
+      send: async (before, confirm) => {
+        await before();
+        stale = confirm;
+        throw new MessageDeliveryError({ outcome: "not_submitted", message: "Refused" });
       },
     }),
-  ).rejects.toThrow("lost acknowledgement");
-  expect(await second.requests.getStatus(input)).toEqual({ status: "unknown" });
-  expect(
-    await second.requests.getStatus({
+  ).rejects.toThrow("Refused");
+  await expect(
+    requests.send({
       ...input,
-      queuedFingerprint: async () => fingerprintRequest(input.request),
+      send: async (before) => {
+        await before();
+        throw new Error("disconnected");
+      },
     }),
-  ).toEqual({ status: "accepted", deliveryStatus: "queued" });
+  ).rejects.toThrow("disconnected");
+  stale();
+  expect(await requests.getStatus(input)).toEqual({ status: "unknown" });
 });

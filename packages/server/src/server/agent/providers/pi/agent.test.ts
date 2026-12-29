@@ -1693,7 +1693,8 @@ describe("PiRpcAgentSession", () => {
 
     // Pi answers `prompt` after before_agent_start, where extensions inject hidden context.
     fakeSession.holdNextPrompt();
-    const { turnId } = await session.startTurn("hello", { clientMessageId: "client-hello" });
+    const starting = session.startTurn("hello", { clientMessageId: "client-hello" });
+    await flushTurnScheduling();
     fakeSession.emit({
       type: "message_end",
       message: {
@@ -1708,6 +1709,7 @@ describe("PiRpcAgentSession", () => {
     fakeSession.emit({ type: "agent_start" });
     fakeSession.emit({ type: "turn_start" });
     await answered;
+    const { turnId } = await starting;
     fakeSession.finishSubmittedUserMessage({ id: "entry-hello", parentId: null, text: "hello" });
 
     expect(events.turnCompletedEvents()).toHaveLength(0);
@@ -1731,7 +1733,8 @@ describe("PiRpcAgentSession", () => {
     const fakeSession = pi.latestSession();
 
     fakeSession.holdNextPrompt();
-    const { turnId } = await session.startTurn("hello");
+    const starting = session.startTurn("hello");
+    await flushTurnScheduling();
     fakeSession.emit({
       type: "message_end",
       message: {
@@ -1742,6 +1745,7 @@ describe("PiRpcAgentSession", () => {
     });
     fakeSession.state = { ...fakeSession.state, isStreaming: true };
     await fakeSession.answerHeldPrompt();
+    const { turnId } = await starting;
     await flushTurnScheduling();
     expect(events.turnCompletedEvents()).toHaveLength(0);
 
@@ -1756,7 +1760,8 @@ describe("PiRpcAgentSession", () => {
     const fakeSession = pi.latestSession();
 
     fakeSession.holdNextPrompt();
-    const { turnId } = await session.startTurn("show status");
+    const starting = session.startTurn("show status");
+    await flushTurnScheduling();
     fakeSession.emit({
       type: "message_end",
       message: { role: "custom", content: [{ type: "text", text: "Extension output" }] },
@@ -1764,6 +1769,7 @@ describe("PiRpcAgentSession", () => {
     expect(events.turnCompletedEvents()).toHaveLength(0);
 
     await fakeSession.answerHeldPrompt();
+    const { turnId } = await starting;
     expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
     await session.close();
   });
@@ -1821,7 +1827,9 @@ describe("PiRpcAgentSession", () => {
     const fakeSession = pi.latestSession();
 
     fakeSession.holdNextPrompt();
-    const firstTurn = await session.startTurn("/silent-search");
+    const firstTurn = session.startTurn("/silent-search");
+    const failedAdmission = expect(firstTurn).rejects.toMatchObject({ deliveryOutcome: "unknown" });
+    await waitForImmediate();
     fakeSession.emit({
       type: "extension_ui_request",
       id: "notify-1",
@@ -1832,12 +1840,13 @@ describe("PiRpcAgentSession", () => {
     const cancellation = await events.nextTurnCancellation();
     await session.startTurn("next request");
     await fakeSession.failHeldPrompt(new Error("Canceled prompt timed out"));
+    await failedAdmission;
 
     expect(cancellation).toEqual({
       type: "turn_canceled",
       provider: "pi",
       reason: "interrupted",
-      turnId: firstTurn.turnId,
+      turnId: expect.any(String),
     });
     expect(fakeSession.prompts).toEqual([
       { message: "/silent-search", imageCount: 0 },
@@ -2984,21 +2993,28 @@ describe("PiRpcAgentSession", () => {
   test("closing Pi before prompt acknowledgement preserves the unfinished turn", async () => {
     const { pi, session, events } = await createSession();
     pi.latestSession().holdNextPrompt();
-    await session.startTurn("keep working");
+    const failedAdmission = expect(session.startTurn("keep working")).rejects.toMatchObject({
+      deliveryOutcome: "unknown",
+    });
+    await flushTurnScheduling();
     expect(pi.latestSession().prompts).toHaveLength(1);
     const before = events.turnLifecycleEvents();
 
     await session.close();
-
+    await failedAdmission;
     expect(events.turnLifecycleEvents()).toEqual(before);
   });
 
   test("a rejected prompt still fails an open Pi session", async () => {
     const { pi, session, events } = await createSession();
     pi.latestSession().holdNextPrompt();
-    await session.startTurn("keep working");
+    const failedAdmission = expect(session.startTurn("keep working")).rejects.toMatchObject({
+      deliveryOutcome: "unknown",
+    });
+    await flushTurnScheduling();
 
     await pi.latestSession().failHeldPrompt(new Error("Prompt rejected"));
+    await failedAdmission;
 
     await expect(events.nextTurnFailure()).resolves.toMatchObject({ error: "Prompt rejected" });
     await session.close();
@@ -4159,13 +4175,14 @@ describe("PiRpcAgentClient", () => {
     const handler = session.tryHandleOutOfBand("/compact");
     const compaction = handler!.run({ emit: () => {} });
 
-    const { turnId } = await session.startTurn("continue after compaction");
+    const starting = session.startTurn("continue after compaction");
     await flushTurnScheduling();
     expect(fakeSession.compactRequests).toEqual([{}]);
     expect(fakeSession.prompts).toEqual([]);
 
     compactionFinished.resolve();
     await compaction;
+    const { turnId } = await starting;
     await flushTurnScheduling();
     expect(fakeSession.prompts).toEqual([{ message: "continue after compaction", imageCount: 0 }]);
 
@@ -4183,7 +4200,7 @@ describe("PiRpcAgentClient", () => {
     fakeSession.compactCompletion = compactionFinished.promise;
     const handler = session.tryHandleOutOfBand("/compact");
     const compaction = handler!.run({ emit: () => {} });
-    const { turnId } = await session.startTurn("continue after compaction");
+    const starting = session.startTurn("continue after compaction");
     await flushTurnScheduling();
 
     // A session_compact handler calling pi.sendMessage() while Pi is idle appends the message
@@ -4194,6 +4211,7 @@ describe("PiRpcAgentClient", () => {
     });
     compactionFinished.resolve();
     await compaction;
+    const { turnId } = await starting;
     await flushTurnScheduling();
     expect(fakeSession.prompts).toEqual([{ message: "continue after compaction", imageCount: 0 }]);
     expect(events.turnLifecycleEvents()).toEqual([]);
@@ -4213,12 +4231,15 @@ describe("PiRpcAgentClient", () => {
       const handler = session.tryHandleOutOfBand("/compact");
       const compaction = handler!.run({ emit: () => {} });
 
-      await session.startTurn("do not send this prompt");
+      const starting = session.startTurn("do not send this prompt");
+      const canceled = expect(starting).rejects.toMatchObject({ deliveryOutcome: "not_submitted" });
+      await flushTurnScheduling();
       await session[action]();
       compactionFinished.resolve();
       await compaction;
       await flushTurnScheduling();
 
+      await canceled;
       expect(fakeSession.prompts).toEqual([]);
     },
   );
@@ -4233,7 +4254,9 @@ describe("PiRpcAgentClient", () => {
     fakeSession.clearQueueCompletion = clearQueueFinished.promise;
     const handler = session.tryHandleOutOfBand("/compact");
     const compaction = handler!.run({ emit: () => {} });
-    const { turnId } = await session.startTurn("do not send this prompt");
+    const starting = session.startTurn("do not send this prompt");
+    const canceled = expect(starting).rejects.toMatchObject({ deliveryOutcome: "not_submitted" });
+    await flushTurnScheduling();
 
     const interruption = session.interrupt();
     compactionFinished.resolve();
@@ -4244,7 +4267,10 @@ describe("PiRpcAgentClient", () => {
 
     clearQueueFinished.resolve();
     await interruption;
-    expect(events.turnLifecycleEvents()).toEqual([{ type: "turn_canceled", turnId }]);
+    await canceled;
+    expect(events.turnLifecycleEvents()).toEqual([
+      { type: "turn_canceled", turnId: expect.any(String) },
+    ]);
     expect(fakeSession.prompts).toEqual([]);
   });
 
@@ -5475,16 +5501,17 @@ test("interrupting Pi during image conversion cancels the admitted turn and perm
       admitted = true;
       return result;
     });
+  const canceled = expect(first).rejects.toThrow("canceled before starting");
   await waitForImmediate();
   expect(admitted).toBe(false);
   expect(pi.latestSession().prompts).toHaveLength(0);
   await session.interrupt();
   const followup = await session.startTurn("follow-up after image interrupt");
-  const original = await first;
+  await canceled;
   expect(events).toContainEqual(
-    expect.objectContaining({ type: "turn_canceled", turnId: original.turnId }),
+    expect.objectContaining({ type: "turn_canceled", turnId: expect.any(String) }),
   );
-  expect(followup.turnId).not.toBe(original.turnId);
+  expect(followup.turnId).toBeTruthy();
   expect(pi.latestSession().prompts).toEqual([
     { message: "follow-up after image interrupt", imageCount: 0 },
   ]);
@@ -5798,3 +5825,37 @@ test("live Pi grep shows a multiline diagnostic once as plain text", async () =>
     detail: { type: "search", query: "needle", content: undefined },
   });
 });
+
+for (const nativeStarted of [false, true]) {
+  test(`PI startup waits for native evidence (start event: ${nativeStarted})`, async () => {
+    const runtime = new FakePi();
+    const session = await createClient(runtime).createSession({
+      provider: "pi",
+      cwd: process.cwd(),
+    });
+    onTestFinished(() => session.close());
+    const native = runtime.latestSession();
+    let acknowledge!: () => void;
+    const ack = new Promise<void>((resolve) => {
+      acknowledge = resolve;
+    });
+    const prompt = native.prompt.bind(native);
+    native.prompt = async (...args: Parameters<typeof native.prompt>) => {
+      const result = await prompt(...args);
+      await ack;
+      return result;
+    };
+    let settled = false;
+    const starting = session.startTurn("Wait for admission").then((result) => {
+      settled = true;
+      return result;
+    });
+    await waitForImmediate();
+    expect(settled).toBe(false);
+    if (nativeStarted) native.emit({ type: "turn_start" });
+    else acknowledge();
+    await starting;
+    expect(settled).toBe(true);
+    acknowledge();
+  });
+}

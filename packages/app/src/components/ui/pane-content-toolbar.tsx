@@ -21,8 +21,12 @@ import {
   smallIconButtonChromeFrameSize,
   type IconButtonChromeSize,
 } from "@/components/ui/icon-button-chrome";
-import { TOOLBAR_LABEL_TRIGGER_INSET } from "@/components/ui/toolbar-label-trigger";
-import { WORKSPACE_PANE_TRAILING_GLYPH_RAIL } from "@/components/tree-primitives";
+import { TOOLBAR_LABEL_PADDING } from "@/components/ui/control-geometry";
+import { TOOLBAR_LABEL_TRIGGER_END_PADDING } from "@/components/ui/toolbar-label-trigger";
+import {
+  treeRowPaddingLeft,
+  WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
+} from "@/components/tree-primitives";
 
 /** Shared chrome at the boundary between a workspace pane's tabs and content. */
 export function PaneContentToolbar({
@@ -171,6 +175,12 @@ export function paneContentToolbarIconSize(isCompact: boolean): number {
 }
 
 /**
+ * What a toolbar row pads by before a label trigger, so the label starts on the rail the pane's
+ * tree rows start on and the trigger's highlight grows outward from there.
+ */
+export const PANE_TOOLBAR_LEADING_PADDING = treeRowPaddingLeft(0) - TOOLBAR_LABEL_PADDING;
+
+/**
  * What the last control in a toolbar row ends with. A `glyph` control paints an icon
  * inside a larger invisible hitbox; a `label` control paints text or a chevron inside a label
  * trigger's highlight; a `framed` control (bordered trigger, split button) paints its own frame,
@@ -192,7 +202,7 @@ export function paneContentToolbarTrailingPadding(
     return WORKSPACE_PANE_TRAILING_GLYPH_RAIL;
   }
   if (trailing === "label") {
-    return WORKSPACE_PANE_TRAILING_GLYPH_RAIL - TOOLBAR_LABEL_TRIGGER_INSET;
+    return WORKSPACE_PANE_TRAILING_GLYPH_RAIL - TOOLBAR_LABEL_TRIGGER_END_PADDING;
   }
   const buttonSize = smallIconButtonChromeFrameSize(isCompact);
   return (

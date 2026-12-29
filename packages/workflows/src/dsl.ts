@@ -15,6 +15,7 @@ import {
 import { isZodSchema, normalizeJsonSchema, zodToJsonSchema } from "./internal/json-schema.js";
 import { untimedStepRefusal } from "./internal/routes.js";
 import { PACE_FORMAT_REFUSAL, parsePace, UNLIMITED_STEP_REFUSAL } from "./internal/step-limits.js";
+import { normalizeStepRetry, UNRETRYABLE_STEP_REFUSAL } from "./internal/step-retry.js";
 import {
   validateWorkflowIR,
   type AgentSpecIR,
@@ -32,6 +33,8 @@ import {
   type StepIR,
   type StepLimitsIR,
   type StepPaceIR,
+  type StepRetryBackoffStrategy,
+  type StepRetryIR,
   type SubjectConflictPolicy,
   type TerminalStatus,
   type TransitionTargetIR,
@@ -257,6 +260,18 @@ export interface TimedEngineRouteConfig extends EngineRouteConfig {
 export type PaceInput = string | { readonly max: number; readonly per: DurationInput };
 
 /** For agent and integration steps. */
+export interface StepRetryConfig {
+  /** Positive integer (`>= 1`): retries after the first failure (`2` = up to 3 total attempts). */
+  readonly max: number;
+  /** Delay before the first retry (and base delay for exponential). Defaults to `"30s"`. */
+  readonly backoff?: DurationInput;
+  /** Backoff growth strategy. Defaults to `"exponential"` (factor 2). */
+  readonly strategy?: StepRetryBackoffStrategy;
+  /** Optional ceiling on exponential backoff delay (`>= backoff`). */
+  readonly maxBackoff?: DurationInput;
+}
+
+/** For agent and integration steps. */
 export interface StepLimitConfig {
   /** Most attempts of this step running at once, across the workflow's runs. */
   readonly concurrency?: number;
@@ -266,6 +281,8 @@ export interface StepLimitConfig {
 
 export interface AgentStepConfig<TOutcome extends string = string>
   extends EngineRouteConfig, StepLimitConfig {
+  readonly retry?: StepRetryConfig;
+  readonly onError?: TransitionTargetInput;
   readonly when?: ExprNode | string;
   readonly maxLoops?: number;
   readonly target?: AgentTargetInput;
@@ -290,6 +307,8 @@ export interface AgentStepConfig<TOutcome extends string = string>
 }
 
 export interface IntegrationStepConfig extends TimedEngineRouteConfig, StepLimitConfig {
+  readonly retry?: StepRetryConfig;
+  readonly onError?: TransitionTargetInput;
   readonly when?: ExprNode | string;
   readonly maxLoops?: number;
   readonly input?: Readonly<Record<string, ExprInput>>;
@@ -432,6 +451,7 @@ function buildAgentBlueprint(config: AgentStepConfig): StepBlueprint {
       return canonicalizeStep({
         ...compiled,
         ...compileStepLimits(id, config),
+        ...compileStepRetry(id, config),
         outcomes: compileOutcomes(config.outcomes),
         ...compileEngineRoutes(config),
       }) as AgentStepIR;
@@ -489,6 +509,7 @@ function buildIntegrationBlueprint(
       return canonicalizeStep({
         ...compiled,
         ...compileStepLimits(id, config),
+        ...compileStepRetry(id, config),
         ...compileEngineRoutes(config),
       }) as IntegrationStepIR;
     },
@@ -513,6 +534,7 @@ function buildWaitWorkflowBlueprint(
     __kind: "step_blueprint",
     compile(id, extraTransitions): WaitWorkflowStepIR {
       refuseStepLimits(id, config);
+      refuseStepRetry(id, config);
       const compiled: {
         id: string;
         kind: "wait_workflow";
@@ -559,6 +581,7 @@ function buildGateBlueprint(config: GateStepConfig): StepBlueprint {
     __kind: "step_blueprint",
     compile(id, extraTransitions): GateStepIR {
       refuseStepLimits(id, config);
+      refuseStepRetry(id, config);
       const compiled: {
         id: string;
         kind: "gate";
@@ -612,6 +635,7 @@ function buildSleepBlueprint(config: SleepStepConfig): StepBlueprint {
     compile(id, extraTransitions): SleepStepIR {
       refuseTimeoutRoute(id, "sleep", config);
       refuseStepLimits(id, config);
+      refuseStepRetry(id, config);
       const compiled: {
         id: string;
         kind: "sleep";
@@ -999,6 +1023,7 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     "maxLoops",
     "concurrency",
     "pace",
+    "retry",
     "target",
     "agent",
     "continuation",
@@ -1017,6 +1042,7 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     "allowOutputs",
     "on",
     ...ENGINE_ROUTE_KEYS,
+    "onError",
   ],
   integration: [
     "id",
@@ -1025,6 +1051,7 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     "maxLoops",
     "concurrency",
     "pace",
+    "retry",
     "integration",
     "step",
     "input",
@@ -1032,6 +1059,7 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     "timeoutMs",
     "on",
     ...TIMED_ENGINE_ROUTE_KEYS,
+    "onError",
   ],
   wait_workflow: [
     "id",
@@ -1215,6 +1243,41 @@ function compileStepLimits(id: string, config: StepLimitConfig): StepLimitsIR {
     concurrency: config.concurrency,
     pace: config.pace === undefined ? undefined : compilePace(id, config.pace),
   };
+}
+
+/** A JavaScript caller or a spread can carry retry fields past the types. */
+function refuseStepRetry(id: string, config: object): void {
+  for (const field of ["retry", "onError"] as const) {
+    if ((config as { retry?: unknown; onError?: unknown })[field] !== undefined) {
+      const message = `step "${id}": ${UNRETRYABLE_STEP_REFUSAL}`;
+      throw new WorkflowValidationError([{ path: `states.${id}.${field}`, message }]);
+    }
+  }
+}
+
+function compileStepRetry(
+  id: string,
+  config: { readonly retry?: StepRetryConfig; readonly onError?: TransitionTargetInput },
+): { readonly retry?: StepRetryIR; readonly onError?: TransitionTargetIR } {
+  const onError =
+    config.onError === undefined ? undefined : compileTransitionTarget(config.onError);
+  if (config.retry === undefined) {
+    return { onError };
+  }
+  const parsed = normalizeStepRetry({
+    stepId: id,
+    max: config.retry.max,
+    backoff: config.retry.backoff,
+    strategy: config.retry.strategy,
+    maxBackoff: config.retry.maxBackoff,
+    maxBackoffField: "maxBackoff",
+  });
+  if (!parsed.ok) {
+    throw new WorkflowValidationError([
+      { path: `states.${id}.retry.${parsed.field}`, message: parsed.message },
+    ]);
+  }
+  return { retry: parsed.retry, onError };
 }
 
 /** Absent routes stay `undefined`; `canonicalizeStep` drops them. */

@@ -1,4 +1,4 @@
-import { MessageDeliveryError } from "./outcome.js";
+import { deliveryFailureOutcome, MessageDeliveryError } from "./outcome.js";
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
 import type { DaemonDatabase } from "../database/index.js";
@@ -20,7 +20,10 @@ interface SendMessageInput {
    * Returning `"queued"` hands delivery ownership to the queue, so no completed receipt is written
    * until `complete` is called on dispatch.
    */
-  send: (beforeDispatch: () => Promise<void>) => Promise<"queued" | void>;
+  send: (
+    beforeDispatch: () => Promise<void>,
+    onProviderAccepted: () => void,
+  ) => Promise<"queued" | void>;
 }
 
 interface AcceptMessageInput {
@@ -53,6 +56,7 @@ export interface MessageReceiptsOptions {
 /** Owns message delivery receipts; creation is owned by CreationService. */
 export class MessageReceipts {
   private readonly pending = new Map<string, Promise<void>>();
+  private readonly logger: Logger;
   private readonly table: MessageReceiptsTable;
   private readonly lifecycle: ReceiptLifecycle;
 
@@ -60,6 +64,7 @@ export class MessageReceipts {
     const { database, legacyDirectory } = options;
     const table = new MessageReceiptsTable(database);
     const logger = options.logger.child({ module: "message-receipts" });
+    this.logger = logger;
     this.table = table;
     this.lifecycle = new ReceiptLifecycle({
       meta: table,
@@ -101,18 +106,7 @@ export class MessageReceipts {
   accept(input: AcceptMessageInput): Promise<void> {
     const key = receiptKey(input);
     return this.exclusive(key, async () => {
-      const fingerprint = digest(input.request);
-      if (this.isDelivered(key, fingerprint)) return;
-      // An earlier rejection cannot classify a new attempt that loses its reply.
-      if (this.table.failure(key)) this.table.clearFailure(key);
-      try {
-        await input.admit();
-      } catch (error) {
-        if (error instanceof MessageDeliveryError && error.deliveryOutcome === "not_submitted") {
-          this.table.fail(key, fingerprint, "not_submitted");
-        }
-        throw error;
-      }
+      if (!this.isDelivered(key, digest(input.request))) await input.admit();
     });
   }
 
@@ -197,20 +191,35 @@ export class MessageReceipts {
     if (this.isDelivered(key, fingerprint)) return;
     const receipt = { fingerprint, agentId: input.agentId };
     let dispatched = false;
+    let accepted = false;
+    let refused = false;
+    // The original key stays with this dispatch even if the prompt is quoted or rewritten.
+    // The RPC can stop waiting before the native reply arrives.
+    const onProviderAccepted = () => {
+      if (!dispatched || accepted || refused) return;
+      accepted = true;
+      try {
+        this.table.confirmPending(key, fingerprint);
+      } catch (error) {
+        this.logger.error(
+          { err: error, agentId: input.agentId },
+          "Could not record provider acceptance",
+        );
+      }
+    };
     let outcome: "queued" | void;
     try {
       outcome = await input.send(async () => {
         this.table.save(key, { ...receipt, state: "pending" });
         dispatched = true;
-      });
+      }, onProviderAccepted);
     } catch (error) {
-      if (
-        !dispatched &&
-        error instanceof MessageDeliveryError &&
-        error.deliveryOutcome === "not_submitted"
-      ) {
-        this.table.fail(key, fingerprint, "not_submitted");
+      const failure = deliveryFailureOutcome(error);
+      if (!accepted && failure !== "unknown") {
+        refused = true;
+        this.table.fail(key, fingerprint, failure);
       }
+      if (accepted) throw new MessageDeliveryError({ outcome: "unknown", cause: error });
       throw error;
     }
     if (outcome !== "queued") this.table.save(key, { ...receipt, state: "completed" });

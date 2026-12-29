@@ -600,6 +600,8 @@ function createNoopWorkspaceRegistry(): WorkspaceRegistry {
     listActive: async () => [],
     countAll: async () => 0,
     listArchived: async () => [],
+    listMetadataByIds: async () => new Map(),
+    listWorkspaceIdsByFilter: async () => [],
     listUntrusted: async () => [],
     listByDirectories: async () => [],
     listNearDirectories: async () => [],
@@ -1270,6 +1272,7 @@ export class VoiceAssistantWebSocketServer {
               replaceRunning: batch.replaceRunning,
               sessionMode: batch.sessionMode,
               runOptions: { clientMessageId: batch.messageIds[0] },
+              rearchiveOnLoadFailure: batch.rearchiveOnLoadFailure,
             });
         return dispatch;
       },

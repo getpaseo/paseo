@@ -8,6 +8,8 @@ import {
   type ArchivedWorkspaceQuery,
   type ArchivedWorkspaceRecord,
   type PersistedWorkspaceRecord,
+  type WorkspaceIdFilter,
+  type WorkspaceListMetadata,
 } from "./workspace-registry.js";
 import { WorkspaceDirectoryKeys } from "./workspace-directory-keys.js";
 
@@ -70,6 +72,13 @@ const LegacyImportSchema = z.object({
 });
 
 export type LegacyImport = z.infer<typeof LegacyImportSchema>;
+
+interface MetadataRow {
+  workspace_id: string;
+  project_id: string | null;
+  background: number;
+  archived_at: string | null;
+}
 
 interface ArchivedRow {
   workspace_id: string;
@@ -244,6 +253,70 @@ export class WorkspaceRegistryTable {
       background: row.background === 1,
       archivedAt: row.archived_at,
     }));
+  }
+
+  /** Reads column-only metadata for `workspaceIds` without touching `record_json`. */
+  readMetadataByIds(workspaceIds: readonly string[]): Map<string, WorkspaceListMetadata> {
+    if (workspaceIds.length === 0) return new Map();
+    const uniqueIds = Array.from(new Set(workspaceIds));
+    const rows = this.database.read((sql) =>
+      uniqueIds.length === 1
+        ? sql.all<MetadataRow>(
+            "SELECT workspace_id, project_id, background, archived_at " +
+              "FROM workspaces WHERE workspace_id = ?",
+            uniqueIds[0]!,
+          )
+        : sql.all<MetadataRow>(
+            "SELECT workspace_id, project_id, background, archived_at " +
+              "FROM workspaces WHERE workspace_id IN (SELECT value FROM json_each(?))",
+            JSON.stringify(uniqueIds),
+          ),
+    );
+    return new Map(
+      rows.map((row) => [
+        row.workspace_id,
+        {
+          workspaceId: row.workspace_id,
+          projectId: row.project_id,
+          background: row.background === 1,
+          archivedAt: row.archived_at,
+        },
+      ]),
+    );
+  }
+
+  /** Lists workspace IDs matching column-only filters without touching `record_json`. */
+  readWorkspaceIdsByFilter(filter: WorkspaceIdFilter): string[] {
+    if (filter.projectIds !== undefined && filter.projectIds.length === 0) return [];
+    if (filter.projectIds !== undefined && filter.projectlessOnly) return [];
+
+    const conditions: string[] = [];
+    const params: SqlValue[] = [];
+    if (filter.projectIds !== undefined) {
+      const uniqueProjectIds = Array.from(new Set(filter.projectIds));
+      if (uniqueProjectIds.length === 1) {
+        conditions.push("project_id = ?");
+        params.push(uniqueProjectIds[0]!);
+      } else {
+        conditions.push("project_id IN (SELECT value FROM json_each(?))");
+        params.push(JSON.stringify(uniqueProjectIds));
+      }
+    }
+    if (filter.projectlessOnly) {
+      conditions.push("project_id IS NULL");
+    }
+    if (filter.backgroundOnly) {
+      conditions.push("background = 1");
+    }
+    const where = conditions.length > 0 ? ` WHERE ${conditions.join(" AND ")}` : "";
+    return this.database
+      .read((sql) =>
+        sql.all<{ workspace_id: string }>(
+          `SELECT workspace_id FROM workspaces${where} ORDER BY workspace_id ASC`,
+          ...params,
+        ),
+      )
+      .map((row) => row.workspace_id);
   }
 
   count(): number {

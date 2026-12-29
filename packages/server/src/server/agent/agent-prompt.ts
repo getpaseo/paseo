@@ -53,6 +53,7 @@ export interface StartAgentRunOptions {
   idleOnly?: boolean;
   admit?: () => boolean;
   /** Called after selecting the run, before consuming its events. */
+  onProviderAccepted?: () => void;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
   replaceRunning?: boolean;
   activeTurnBehavior?: ActiveTurnBehavior;
@@ -72,12 +73,17 @@ export interface StartAgentRunOptions {
 /** What the daemon records about a prompt's rows in the timeline; never forwarded to providers. */
 type TimelineMetadataOptions = Pick<
   StartAgentRunOptions,
-  "uploadedImages" | "uploadedImagesByMessageId" | "authorsByMessageId" | "caller"
+  | "onProviderAccepted"
+  | "uploadedImages"
+  | "uploadedImagesByMessageId"
+  | "authorsByMessageId"
+  | "caller"
 >;
 
 function toSubmissionOptions(
   runOptions: AgentRunOptions | undefined,
   {
+    onProviderAccepted,
     uploadedImages,
     uploadedImagesByMessageId,
     authorsByMessageId,
@@ -89,11 +95,12 @@ function toSubmissionOptions(
     uploadedImagesByMessageId && uploadedImagesByMessageId.size > 0,
   );
   const hasAuthors = Boolean(authorsByMessageId && authorsByMessageId.size > 0);
-  if (!hasImages && !hasPerMessageImages && !hasAuthors && !caller) {
+  if (!hasImages && !hasPerMessageImages && !hasAuthors && !caller && !onProviderAccepted) {
     return runOptions;
   }
   return {
     ...runOptions,
+    ...(onProviderAccepted ? { onProviderAccepted } : {}),
     ...(hasImages ? { uploadedImages } : {}),
     ...(hasPerMessageImages ? { uploadedImagesByMessageId } : {}),
     ...(hasAuthors ? { authorsByMessageId } : {}),
@@ -395,6 +402,7 @@ export interface SendPromptToAgentParams {
   admit?: StartAgentRunOptions["admit"];
   /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
   beforeDispatch?: () => Promise<void>;
+  onProviderAccepted?: () => void;
   onDispatch?: StartAgentRunOptions["onDispatch"];
   agentManager: AgentManager;
   agentStorage: AgentStorage;
@@ -423,6 +431,11 @@ export interface SendPromptToAgentParams {
    * schedule fires, notify-on-finish).
    */
   unarchive?: boolean;
+  /**
+   * Called if loading an unarchived agent fails; returning false leaves it unarchived so an
+   * already-acknowledged queued message is not cleared by re-archiving.
+   */
+  rearchiveOnLoadFailure?: () => boolean;
   /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
   clearPendingPermissions?: boolean;
   logger: Logger;
@@ -606,7 +619,7 @@ export async function sendPreparedPromptToAgent(
   } catch (error) {
     // A send that could not load the agent leaves it where it was: still archived.
     // Concurrent sends share this load, so none of them holds a live session.
-    if (archivedAtToRestore) {
+    if (archivedAtToRestore && params.rearchiveOnLoadFailure?.() !== false) {
       await params.agentManager.archiveSnapshot(params.agentId, archivedAtToRestore);
     }
     throw error;
@@ -635,6 +648,7 @@ export async function sendPreparedPromptToAgent(
     replaceRunning: params.replaceRunning ?? !params.idleOnly,
     idleOnly: params.idleOnly,
     admit: params.admit,
+    onProviderAccepted: params.onProviderAccepted,
     onDispatch: params.onDispatch,
     activeTurnBehavior: params.activeTurnBehavior,
     clearPendingPermissions: params.clearPendingPermissions,

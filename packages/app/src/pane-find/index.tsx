@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type KeyboardEvent,
 } from "react";
 import {
   Text,
@@ -35,12 +34,13 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { getShortcutOs } from "@/utils/shortcut-platform";
+import { useEscapeKeyProps } from "./escape-key";
 import { isFindShortcut, type FindShortcutPlatform } from "./find-shortcut";
 
 export { isFindShortcut, type FindShortcutPlatform } from "./find-shortcut";
+export { usePaneFindShortcut, type PaneFindShortcutInput } from "./shortcut";
 
 /** The platform every Find surface judges the shortcut against. */
 export function findShortcutPlatform(): FindShortcutPlatform {
@@ -220,22 +220,10 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
     [status, t],
   );
 
+  const escapeKeyProps = useEscapeKeyProps(onClose);
+
   return (
-    <View
-      style={styles.widget}
-      accessibilityLabel={t("paneFind.title")}
-      {...(isWeb
-        ? {
-            onKeyDown: (event: KeyboardEvent) => {
-              if (event.key === "Escape" && !isImeComposingKeyboardEvent(event.nativeEvent)) {
-                event.preventDefault();
-                event.stopPropagation();
-                onClose();
-              }
-            },
-          }
-        : {})}
-    >
+    <View style={styles.widget} accessibilityLabel={t("paneFind.title")} {...escapeKeyProps}>
       {replace ? (
         <View style={gutterStyle}>
           <ToolbarButton

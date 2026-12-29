@@ -943,7 +943,12 @@ test("an accepted prompt the timeline fails to commit surfaces a history error",
     await manager.appendTimelineItem(agent.id, earlier);
     await manager.flush();
     backend.failNextAppend = true;
-    await manager.runAgent(agent.id, "hello", { clientMessageId: "hello-client" });
+    const accepted = vi.fn();
+    await manager.runAgent(agent.id, "hello", {
+      clientMessageId: "hello-client",
+      onProviderAccepted: accepted,
+    });
+    expect(accepted).toHaveBeenCalledOnce();
     await manager.flush();
 
     expect(manager.getAgent(agent.id)).toMatchObject({
@@ -1768,7 +1773,9 @@ test("orders an accepted steer before output emitted while acknowledgement is pe
     })();
     await manager.waitForAgentRunStart(agent.id);
 
+    const accepted = vi.fn();
     const steer = manager.steerAgentRun(agent.id, "hello", {
+      onProviderAccepted: accepted,
       clientMessageId: "hello-client",
     });
     await entered.promise;
@@ -1787,8 +1794,10 @@ test("orders an accepted steer before output emitted while acknowledgement is pe
       expect.objectContaining({ type: "assistant_message", text: "terminal output" }),
     );
 
+    expect(accepted).not.toHaveBeenCalled();
     release.resolve();
     await expect(steer).resolves.toEqual({ status: "accepted" });
+    expect(accepted).toHaveBeenCalledOnce();
     await consume;
     const rows = (await manager.fetchTimeline(agent.id, { limit: 0 })).rows.filter((row) => {
       return (
@@ -6228,7 +6237,7 @@ test("createAgent rejects a disabled provider without creating a session", async
     ),
   ).rejects.toThrow("Provider 'codex' is disabled");
   expect(disabledClient.createSessionCalls).toBe(0);
-  expect(await storage.listAll()).toHaveLength(0);
+  expect(await storage.countAll()).toBe(0);
 });
 
 test("updateProviderRegistry re-enables a previously disabled provider", async () => {
@@ -11336,7 +11345,7 @@ test("archiveAgent closes an internal agent without writing a record", async () 
   expect(Number.isNaN(Date.parse(archivedAt))).toBe(false);
   expect(manager.getAgent(internalAgentId)).toBeNull();
   expect(await storage.get(internalAgentId)).toBeNull();
-  expect(await storage.listAll()).toEqual([]);
+  expect(await storage.countAll()).toBe(0);
   expect(manager.getRetiredInternalAgent(internalAgentId)).toEqual({
     record: expect.objectContaining({
       id: internalAgentId,
@@ -13348,15 +13357,14 @@ test("archiveAgent re-reads a child before deciding whether to cascade", async (
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cascade-fresh-child-"));
 
   class ChildOpensAfterCascadeListStorage extends AgentStorage {
+    parentId: string | null = null;
     childId: string | null = null;
 
     override async listActive(): Promise<StoredAgentRecord[]> {
-      const records = await super.listAll();
-      const parentIsArchived = records.some(
-        (record) => record.id !== this.childId && Boolean(record.archivedAt),
-      );
+      const records = await super.listActive();
+      const parent = this.parentId ? await super.get(this.parentId) : null;
       const staleChild = records.find((record) => record.id === this.childId);
-      if (parentIsArchived && staleChild) {
+      if (parent?.archivedAt && staleChild) {
         await super.upsert({
           ...staleChild,
           labels: { ...staleChild.labels, [MOBILE_OPEN_AGENT_TAB_LABEL]: "true" },
@@ -13388,6 +13396,7 @@ test("archiveAgent re-reads a child before deciding whether to cascade", async (
       },
     },
   );
+  storage.parentId = parent.id;
   storage.childId = child.id;
 
   await manager.archiveAgent(parent.id);
@@ -18800,6 +18809,10 @@ test("an agent is waiting on its counted background work plus the agents it awai
   const listeners = new Set<(agentId: string) => void>();
   manager.setAwaitedAgents({
     awaitedCount: (agentId) => awaited.get(agentId) ?? 0,
+    listAwaitedAgentIds: () =>
+      Array.from(awaited.entries())
+        .filter(([, count]) => count > 0)
+        .map(([agentId]) => agentId),
     onAwaitedChange: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -18808,6 +18821,7 @@ test("an agent is waiting on its counted background work plus the agents it awai
   const events: AgentManagerEvent[] = [];
   manager.subscribe((event) => events.push(event), { agentId: snapshot.id, replayState: false });
   expect(manager.getAgentWaitingOn(snapshot.id)).toBe(0);
+  expect(manager.listBusyAgentIds()).toEqual([]);
 
   // A heartbeat is listed but not counted.
   manager.setDaemonBackgroundWork({
@@ -18821,6 +18835,7 @@ test("an agent is waiting on its counted background work plus the agents it awai
     stop: async () => undefined,
   });
   expect(manager.getAgentWaitingOn(snapshot.id)).toBe(0);
+  expect(manager.listBusyAgentIds()).toEqual([]);
 
   activeSession?.pushEvent({
     type: "background_work",
@@ -18828,11 +18843,17 @@ test("an agent is waiting on its counted background work plus the agents it awai
     items: [{ id: "bash-1", kind: "shell", description: "sleep 20" }],
   });
   await vi.waitFor(() => expect(manager.getAgentWaitingOn(snapshot.id)).toBe(1));
+  expect(manager.listBusyAgentIds()).toEqual([snapshot.id]);
 
   awaited.set(snapshot.id, 2);
+  awaited.set("stored-waiting-agent", 1);
   for (const listener of listeners) listener(snapshot.id);
   expect(manager.getAgentWaitingOn(snapshot.id)).toBe(3);
+  expect(manager.listBusyAgentIds().sort()).toEqual([snapshot.id, "stored-waiting-agent"].sort());
   expect(events).toContainEqual({ type: "waiting_on", agentId: snapshot.id });
+
+  awaited.delete("stored-waiting-agent");
+  expect(manager.listBusyAgentIds()).toEqual([snapshot.id]);
 });
 
 test("PR watches count toward waitingOn across idle runtime cleanup while heartbeats stay excluded", async () => {
@@ -23316,6 +23337,42 @@ async function createPersistenceHarness(options?: { timeline?: AgentTimeline }) 
     writesDuring: countRecordWrites(manager, storage),
   };
 }
+
+test("preflight permission reaches the client before prompt admission", async () => {
+  const { manager, agentId, session } = await createPersistenceHarness();
+  const release = deferred<void>();
+  const request: AgentPermissionRequest = {
+    id: "preflight-1",
+    provider: session.provider,
+    name: "Confirm extension input",
+    kind: "tool",
+  };
+  const start = session.startTurn.bind(session);
+  session.startTurn = async () => {
+    session.pendingRequests.push(request);
+    session.pushEvent({ type: "permission_requested", provider: session.provider, request });
+    await release.promise;
+    return start();
+  };
+  const accepted = vi.fn();
+  const run = manager.runAgent(agentId, "pending preflight", {
+    clientMessageId: "preflight-message",
+    onProviderAccepted: accepted,
+  });
+  try {
+    await expect
+      .poll(() => manager.getAgent(agentId)?.pendingPermissions.has(request.id))
+      .toBe(true);
+    expect(accepted).not.toHaveBeenCalled();
+    await manager.respondToPermission(agentId, request.id, { behavior: "allow" });
+    await expect.poll(() => manager.getAgent(agentId)?.pendingPermissions.size).toBe(0);
+    expect(accepted).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await run;
+  }
+  expect(accepted).toHaveBeenCalledOnce();
+});
 
 test("answering a permission stores the agent once", async () => {
   const { manager, storage, agentId, session, writesDuring } = await createPersistenceHarness();

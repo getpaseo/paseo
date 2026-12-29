@@ -81,8 +81,12 @@ import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { BackHeader } from "@/components/headers/back-header";
 import { PageLayout } from "@/components/page-layout";
-import { KeyboardShortcutsSection } from "@/screens/settings/keyboard-shortcuts-section";
+import {
+  KeyboardShortcutsSection,
+  ResetAllShortcutsAction,
+} from "@/screens/settings/keyboard-shortcuts-section";
 import { EditorSection } from "@/screens/settings/editor-section";
+import { supportsVimKeybindings } from "@/file-panels/source/editor/capabilities";
 import { FilesSection } from "@/screens/settings/files-section";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
@@ -1809,10 +1813,12 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   })();
 
   const devicesServerId = view.kind === "host" && view.section === "devices" ? view.serverId : null;
+  const showsShortcuts = view.kind === "section" && view.section === "shortcuts";
   const detailActions = useMemo(() => {
     if (devicesServerId) return <PairDeviceHeaderAction serverId={devicesServerId} />;
+    if (showsShortcuts) return <ResetAllShortcutsAction />;
     return undefined;
-  }, [devicesServerId]);
+  }, [devicesServerId, showsShortcuts]);
 
   const aboutDiagnostics = useMemo(
     () => ({
@@ -1863,7 +1869,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
               <SendingSection />
               <ChatSection />
               {isDesktopApp ? <OpenLocationSection /> : null}
-              {isWeb ? <EditorSection /> : null}
+              {supportsVimKeybindings ? <EditorSection /> : null}
               <TerminalSection />
               <FilesSection />
               {isDesktopApp ? <BrowserDataSection /> : null}

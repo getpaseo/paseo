@@ -665,6 +665,13 @@ export const zhCN: TranslationResources = {
       linkCopiedLabel: "链接",
       openFailed: "无法打开链接",
     },
+    imageActions: {
+      copyImage: "复制图片",
+      saveImageAs: "图片另存为…",
+      imageCopiedLabel: "图片",
+      copyFailed: "无法复制图片",
+      saveFailed: "无法保存图片",
+    },
     fileActions: {
       revealInFiles: "在文件中显示",
       openInDefaultApp: "用默认应用打开",
@@ -802,6 +809,7 @@ export const zhCN: TranslationResources = {
         reservedName: "此名称为保留名称，请选择其他名称。",
         invalidName: "请输入不超过 80 个字符的名称。",
         notFound: "该配置文件已不存在。",
+        loadFailed: "无法加载浏览器配置文件。",
         saveFailed: "无法保存配置文件，请重试。",
         attachFailed: "无法在其浏览器配置文件中打开此标签页。",
       },
@@ -2021,7 +2029,6 @@ export const zhCN: TranslationResources = {
   },
   branchSwitcher: {
     failedToLoad: "无法加载分支，请重新打开选择器以重试。",
-    triggerTooltip: "切换工作区分支",
     currentBranch: "当前分支：{{branchName}}。按下以切换分支。",
     detachedHead: "分离于 {{commit}}。按下以切换分支。",
     unknown: "未知分支",
@@ -3729,6 +3736,8 @@ export const zhCN: TranslationResources = {
     shortcuts: {
       dialogTitle: "快捷键",
       searchPlaceholder: "搜索快捷键",
+      clearSearch: "清除搜索",
+      noSearchMatches: "没有匹配“{{query}}”的快捷键",
       unavailableOnMobile: "键盘快捷键仅在桌面端可用",
       capturePrompt: "按下快捷键...",
       captureIndexPrompt: "请以 1 到 9 的数字结尾。",
