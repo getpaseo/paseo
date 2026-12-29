@@ -10,6 +10,7 @@ import ShieldEllipsis from "lucide-react-native/icons/shield-ellipsis";
 import ShieldOff from "lucide-react-native/icons/shield-off";
 import ShieldPlus from "lucide-react-native/icons/shield-plus";
 import ShieldQuestionMark from "lucide-react-native/icons/shield-question-mark";
+import Workflow from "lucide-react-native/icons/workflow";
 import Zap from "lucide-react-native/icons/zap";
 import { isLucideIconName, pluginIconComponent } from "@/plugins/icons";
 import { getModeVisuals, type AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
@@ -36,9 +37,11 @@ const MODE_ICONS: Record<string, AgentControlIcon> = {
   ShieldQuestionMark,
 };
 
+// Built-in controls list their icon here; any other name loads the whole Lucide catalog.
 const FEATURE_ICONS: Record<string, AgentControlIcon> = {
   "list-todo": ListTodo,
   "shield-check": ShieldCheck,
+  Workflow,
   zap: Zap,
 };
 
