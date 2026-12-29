@@ -284,9 +284,16 @@ impl CodeEditorSurface {
         &self.editor
     }
 
-    #[cfg(test)]
     pub fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
         self.editor.read(cx).focus_handle(cx)
+    }
+
+    pub fn is_presented(&self) -> bool {
+        self.presented
+    }
+
+    pub fn app_shortcuts(&self) -> &Rc<RefCell<Vec<AppShortcut>>> {
+        &self.app_shortcuts
     }
 
     #[cfg(test)]
