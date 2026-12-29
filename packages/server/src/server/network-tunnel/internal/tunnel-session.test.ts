@@ -4,7 +4,7 @@ import { createServer, type AddressInfo, type Server, type Socket } from "node:n
 import type { Duplex } from "node:stream";
 import pino from "pino";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   decodeNetworkTunnelFrame,
   encodeNetworkTunnelFrame,
@@ -292,6 +292,10 @@ describe("TunnelSession binary TCP multiplexer", () => {
 
   it("applies the stream deadline while waiting for the CONNECT response", async () => {
     const { proxy, ws } = await startProxiedSession(150);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const connecting = once(proxy, "connect");
     ws.receiveFrame({
       type: "open",
@@ -302,6 +306,10 @@ describe("TunnelSession binary TCP multiplexer", () => {
     const [request, socket] = await connecting;
     holdOpen(socket);
     expect(request.url).toBe("192.0.2.10:443");
+    vi.advanceTimersByTime(149);
+    expect(ws.sentFrames).toEqual([]);
+    vi.advanceTimersByTime(1);
+    vi.useRealTimers();
     const reply = await ws.waitForFrame((frame) => frame.type === "close");
     expect(reply).toMatchObject({ reason: NetworkTunnelCloseReason.Timeout });
     await waitForSocketClose(socket);

@@ -77,10 +77,9 @@ test("fetch and WebSockets send non-loopback traffic through CONNECT", async () 
     recorder.tunnels.filter((host) => host === "vendor.invalid:443").length,
   ).toBeGreaterThanOrEqual(2);
 });
-test("tunnel streams keep local routes, NO_PROXY and non-443 ports direct", async () => {
-  const recorder = await proxy();
+test("tunnel streams keep local routes, NO_PROXY and non-443 ports direct", () => {
   initializeEnvironmentProxy({
-    HTTPS_PROXY: recorder.url,
+    HTTPS_PROXY: "http://proxy.test:8080",
     NO_PROXY: ".example.test:443,[2001:db8::1]:443,2001:db8::2",
   });
   expect(tunnelProxy("sub.example.test", "192.0.2.1", 443)).toBeUndefined();
@@ -99,7 +98,6 @@ test("tunnel streams keep local routes, NO_PROXY and non-443 ports direct", asyn
   ]) {
     expect(tunnelProxy("dev.test", address, 443)).toBeUndefined();
   }
-  expect(recorder.tunnels).toEqual([]);
 });
 
 test("NO_PROXY and absent variables keep matching WebSockets direct", async () => {
