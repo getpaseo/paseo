@@ -502,7 +502,7 @@ interface DispatchBoundary {
 }
 
 function travelsAlone(entry: DispatchBoundary): boolean {
-  return Boolean(entry.providerSwitch) || (!entry.source && isCommand(entry.prompt));
+  return Boolean(entry.providerSwitch) || isCommand(entry.prompt);
 }
 
 function hasConflictingSessionMode(input: {
@@ -515,7 +515,7 @@ function hasConflictingSessionMode(input: {
 }
 
 /**
- * Provider switches, explicitly conflicting session modes and non-agent commands require
+ * Provider switches, explicitly conflicting session modes and commands require
  * separate, ordered dispatches.
  */
 function dispatchGroups<Entry>(input: {
@@ -1285,7 +1285,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   /**
    * Dispatch what the latest steer or interrupt releases: it does not jump the queue, so
    * everything admitted before it goes first. The first compatible boundary group runs now
-   * (respecting provider switches, conflicting session modes and non-agent commands), and
+   * (respecting provider switches, conflicting session modes and commands), and
    * later groups follow as turns end. False when nothing may go into the running turn.
    */
   function selectReleasePrefix(prefix: Admitted[]): {
