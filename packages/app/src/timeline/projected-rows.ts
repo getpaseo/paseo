@@ -7,6 +7,7 @@ import {
   hydrateStreamState,
   isAgentToolCallItem,
   isMatchingPendingProviderSwitch,
+  getStreamItemLatestTimestamp,
   mergeAgentToolCallItem,
   streamTimelineItemIdentity,
   upsertUserMessageAcrossStream,
@@ -457,7 +458,7 @@ function mergeRow(
   const [base, overlay] = incomingWins ? [newest, incoming] : [incoming, newest];
   const complete =
     isAgentToolCallItem(base) && isAgentToolCallItem(overlay)
-      ? mergeAgentToolCallItem(base, overlay.payload.data, overlay.timestamp)
+      ? mergeAgentToolCallItem(base, overlay.payload.data, getStreamItemLatestTimestamp(overlay))
       : overlay;
   return adoptMountedRow(mounted, complete, { ...(incomingWins ? next : current), anchorSeq });
 }
