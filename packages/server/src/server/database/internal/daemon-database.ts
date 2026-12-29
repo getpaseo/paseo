@@ -113,6 +113,8 @@ export function openDaemonDatabase(input: {
     // sidecars that inherit the database file's mode, and again after migration creates them.
     if (isFile) ensurePrivateDatabaseFiles(input.path);
     if (isEmptyDatabase(connection)) {
+      // 16 KiB pages keep most tool-call rows off overflow chains and reduce B-tree depth.
+      connection.exec("PRAGMA page_size = 16384");
       connection.exec("PRAGMA auto_vacuum = INCREMENTAL");
     }
     const journalMode = enableWalMode(connection);
@@ -122,11 +124,20 @@ export function openDaemonDatabase(input: {
         "PRAGMA checkpoint_fullfsync = ON",
         "PRAGMA foreign_keys = ON",
         "PRAGMA temp_store = MEMORY",
+        "PRAGMA cache_size = -65536",
         `PRAGMA journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES}`,
       ].join(";"),
     );
     const database = new SqliteDaemonDatabase(connection, input.logger);
     migrate({ database, file: input.path, modules: input.modules });
+    if (isFile) {
+      try {
+        // SQLite clamps mmap_size to min(file_size, SQLITE_MAX_MMAP_SIZE).
+        connection.exec("PRAGMA mmap_size = 17179869184");
+      } catch {
+        // Memory-mapped I/O is optional and may be unsupported on some builds or filesystems.
+      }
+    }
     if (isFile) ensurePrivateDatabaseFiles(input.path);
     if (isFile) {
       if (journalMode === "wal") {
