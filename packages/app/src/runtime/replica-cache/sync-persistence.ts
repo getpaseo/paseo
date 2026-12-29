@@ -1,27 +1,16 @@
-import {
-  parseSyncPartitionKey,
-  type PersistedSyncState,
-  type SyncPersistence,
-} from "@getpaseo/client";
-import {
-  AgentQueueCollection,
-  AgentQueueMetaSchema,
-  ArchivedAgentHead,
-  ArchivedAgentHeadItemSchema,
-  ArchivedWorkspaceHead,
-  ArchivedWorkspaceHeadItemSchema,
-  ArchiveHeadMetaSchema,
-  LiveHeartbeatCollection,
-  QueuedAgentMessagePayloadSchema,
-} from "@getpaseo/protocol/messages";
-import { ScheduleSummarySchema } from "@getpaseo/protocol/schedule/types";
+import type { PersistedSyncState, SyncPersistence } from "@getpaseo/client";
+import { parseSyncPartitionKey } from "@getpaseo/client/internal/sync-partition-codec";
 import type {
   SyncCollectionSnapshot,
   SyncCursor,
   VersionedItem,
 } from "@getpaseo/protocol/sync/descriptor";
-import { SyncCursorSchema, versionedItemSchema } from "@getpaseo/protocol/sync/schemas";
-import { z } from "zod";
+import {
+  AgentQueueCollection,
+  ArchivedAgentHead,
+  ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
+} from "@getpaseo/protocol/sync/resources";
 import { replicaPayloadBytes } from "./payload-bytes";
 import type { ReplicaCache } from "./index";
 
@@ -29,9 +18,7 @@ import type { ReplicaCache } from "./index";
 export const MAX_SYNC_ROW_BYTES = 2 * 1024 * 1024;
 
 /** Opt-in persistence policy for one synced collection prefix. */
-export interface SyncPersistenceResourceSpec<TItem = unknown, TMeta = unknown> {
-  readonly item: z.ZodType<TItem>;
-  readonly meta: z.ZodType<TMeta>;
+export interface SyncPersistenceResourceSpec {
   readonly max: number;
   readonly deleteWhenEmpty?: boolean;
 }
@@ -44,39 +31,10 @@ export const SYNC_PERSIST_RESOURCES: ReadonlyMap<string, SyncPersistenceResource
   string,
   SyncPersistenceResourceSpec
 >([
-  [
-    AgentQueueCollection.prefix,
-    {
-      item: QueuedAgentMessagePayloadSchema,
-      meta: AgentQueueMetaSchema,
-      max: 50,
-      deleteWhenEmpty: true,
-    },
-  ],
-  [
-    ArchivedAgentHead.prefix,
-    {
-      item: ArchivedAgentHeadItemSchema,
-      meta: ArchiveHeadMetaSchema,
-      max: 50,
-    },
-  ],
-  [
-    ArchivedWorkspaceHead.prefix,
-    {
-      item: ArchivedWorkspaceHeadItemSchema,
-      meta: ArchiveHeadMetaSchema,
-      max: 1,
-    },
-  ],
-  [
-    LiveHeartbeatCollection.prefix,
-    {
-      item: ScheduleSummarySchema,
-      meta: z.null(),
-      max: 1,
-    },
-  ],
+  [AgentQueueCollection.prefix, { max: 50, deleteWhenEmpty: true }],
+  [ArchivedAgentHead.prefix, { max: 50 }],
+  [ArchivedWorkspaceHead.prefix, { max: 1 }],
+  [LiveHeartbeatCollection.prefix, { max: 1 }],
 ]);
 
 /** Stored JSON payload for a `(serverId, "sync", partitionKey)` row. */
@@ -98,26 +56,33 @@ export interface CachedSyncEntry {
   state: SyncCollectionSnapshot<unknown, unknown>;
 }
 
-const AccountIdEnvelopeSchema = z.object({
-  accountId: z.string().nullable(),
-});
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-const rowSchemas = new WeakMap<SyncPersistenceResourceSpec, z.ZodType<StoredSyncRow>>();
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
 
-function schemaForSpec(spec: SyncPersistenceResourceSpec): z.ZodType<StoredSyncRow> {
-  let schema = rowSchemas.get(spec);
-  if (!schema) {
-    schema = z.object({
-      build: z.string(),
-      accountId: z.string().nullable(),
-      cursor: SyncCursorSchema,
-      hasOlder: z.boolean(),
-      items: z.array(versionedItemSchema(spec.item)),
-      meta: spec.meta,
-    }) as z.ZodType<StoredSyncRow>;
-    rowSchemas.set(spec, schema);
-  }
-  return schema;
+function isSyncCursor(value: unknown): value is SyncCursor {
+  return isRecord(value) && typeof value.epoch === "string" && isNonNegativeInt(value.afterSeq);
+}
+
+function isVersionedItem(value: unknown): value is VersionedItem<unknown> {
+  return isRecord(value) && isNonNegativeInt(value.seq) && "value" in value;
+}
+
+function isStoredSyncRow(value: unknown): value is StoredSyncRow {
+  return (
+    isRecord(value) &&
+    typeof value.build === "string" &&
+    (value.accountId === null || typeof value.accountId === "string") &&
+    isSyncCursor(value.cursor) &&
+    typeof value.hasOlder === "boolean" &&
+    Array.isArray(value.items) &&
+    value.items.every(isVersionedItem) &&
+    "meta" in value
+  );
 }
 
 /** Extracts the resource prefix using the client's partition key codec. */
@@ -126,30 +91,24 @@ export function parseSyncPartitionPrefix(partitionKey: string): string | null {
 }
 
 /**
- * Validates a stored `"sync"` row payload against its resource spec. Returns `null` on invalid
- * JSON or schema mismatch (never throws). When `build !== appVersion`, keeps items so the UI can
- * paint `stale` immediately, but strips the cursor so the host sends one fresh snapshot.
+ * Validates a stored `"sync"` row envelope. Returns `null` on invalid JSON or broken envelope
+ * (never throws). When `build !== appVersion`, keeps items so the UI can paint `stale`
+ * immediately, but strips the cursor so the host sends one fresh snapshot.
  */
-export function parseStoredSyncRow(
-  payload: string,
-  spec: SyncPersistenceResourceSpec,
-  appVersion: string,
-): CachedSyncEntry | null {
+export function parseStoredSyncRow(payload: string, appVersion: string): CachedSyncEntry | null {
   let raw: unknown;
   try {
     raw = JSON.parse(payload);
   } catch {
     return null;
   }
-  const parsed = schemaForSpec(spec).safeParse(raw);
-  if (!parsed.success) return null;
-  const row = parsed.data;
-  const canResume = appVersion.length > 0 && row.build === appVersion;
+  if (!isStoredSyncRow(raw)) return null;
+  const canResume = appVersion.length > 0 && raw.build === appVersion;
   return {
-    accountId: row.accountId,
-    cursor: canResume ? row.cursor : null,
-    hasOlder: row.hasOlder,
-    state: { items: row.items, meta: row.meta },
+    accountId: raw.accountId,
+    cursor: canResume ? raw.cursor : null,
+    hasOlder: raw.hasOlder,
+    state: { items: raw.items, meta: raw.meta },
   };
 }
 
@@ -164,8 +123,8 @@ export function parseStoredSyncRowAccountId(payload: string): string | null | un
   } catch {
     return undefined;
   }
-  const parsed = AccountIdEnvelopeSchema.safeParse(raw);
-  return parsed.success ? parsed.data.accountId : undefined;
+  if (!isRecord(raw)) return undefined;
+  return raw.accountId === null || typeof raw.accountId === "string" ? raw.accountId : undefined;
 }
 
 /**
@@ -187,13 +146,7 @@ export function serializeStoredSyncRow(entry: CachedSyncEntry, appVersion: strin
 }
 
 function isCollectionSnapshot(value: unknown): value is SyncCollectionSnapshot<unknown, unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "items" in value &&
-    Array.isArray((value as { items: unknown }).items) &&
-    "meta" in value
-  );
+  return isRecord(value) && Array.isArray(value.items) && "meta" in value;
 }
 
 /** Projects a cached `"sync"` entry into `@getpaseo/client`'s persisted hydration envelope. */

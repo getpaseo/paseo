@@ -648,7 +648,7 @@ describe("ReplicaCache", () => {
     );
   });
 
-  it("self-heals a cached workspace whose script tunnel is malformed", async () => {
+  it("self-heals a cached workspace whose scripts envelope is malformed", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
     const checkpoint = {
@@ -664,20 +664,7 @@ describe("ReplicaCache", () => {
     const key = `${SERVER_ID}:workspace:workspace-1`;
     const row = storage.rows.get(key)!;
     const payload = JSON.parse(row.payload);
-    payload.scripts = [
-      {
-        scriptName: "dev",
-        type: "service",
-        hostname: "localhost",
-        port: 3000,
-        proxyUrl: null,
-        tunnel: { exposureId: 123 },
-        lifecycle: "running",
-        health: "healthy",
-        exitCode: null,
-        terminalId: null,
-      },
-    ];
+    payload.scripts = ["not-a-script-object"];
     storage.rows.set(key, { ...row, payload: JSON.stringify(payload) });
 
     const reader = createCache(storage);
@@ -2089,7 +2076,7 @@ describe("cached tool_call timeline validation", () => {
     expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
   });
 
-  it("rejects malformed nested tool_call detail fields", async () => {
+  it("rejects malformed tool_call envelope fields", async () => {
     const storage = await seedRawTimeline([
       makeToolCallRow("tc-1", {
         type: "search",
@@ -2098,14 +2085,14 @@ describe("cached tool_call timeline validation", () => {
       }),
     ]);
     rewriteStoredItem(storage, (stored) => {
-      const item = stored.item as { detail: Record<string, unknown> };
-      item.detail.filePaths = "not-an-array";
+      const item = stored.item as Record<string, unknown>;
+      item.detail = "not-an-object";
     });
 
     expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
   });
 
-  it("strips unknown extra fields on tool_call payloads and detail objects", async () => {
+  it("preserves forward-compatible extra fields on tool_call detail objects without rejecting", async () => {
     const original = makeToolCallRow("tc-1", {
       type: "search",
       query: "foo",
@@ -2114,12 +2101,20 @@ describe("cached tool_call timeline validation", () => {
     const storage = await seedRawTimeline([original]);
     rewriteStoredItem(storage, (stored) => {
       const item = stored.item as Record<string, unknown> & { detail: Record<string, unknown> };
-      item.extraTopLevel = "strip-me";
-      item.detail.extraDetailField = "strip-me-too";
+      item.extraTopLevel = "ignored";
+      item.detail.extraDetailField = "forward-compat";
     });
 
     const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
-    expect(restored?.items).toEqual([original]);
+    expect(restored?.items).toHaveLength(1);
+    expect(restored?.items[0]).toMatchObject({
+      kind: "tool_call",
+      id: "tc-1",
+      payload: {
+        source: "agent",
+        data: { callId: "tc-1", name: "search", status: "completed" },
+      },
+    });
   });
 });
 
@@ -2486,11 +2481,12 @@ describe("ReplicaCache asleep agent metadata", () => {
     return { storage, agentKey };
   }
 
-  it("accepts forward-compatible extra fields inside nested modes, controls, and runtimeInfo", async () => {
+  it("accepts forward-compatible extra fields on snapshot and nested modes, controls, and runtimeInfo", async () => {
     const { storage } = await seedRichAgentWithEdit((snapshot) => {
       const availableModes = snapshot.availableModes as Array<Record<string, unknown>>;
       const controls = snapshot.controls as Array<Record<string, unknown>>;
       const runtimeInfo = snapshot.runtimeInfo as Record<string, unknown>;
+      snapshot.futureField = "forward-compatible";
       availableModes[0].futureModeField = true;
       controls[0].futureControlField = "v2";
       runtimeInfo.futureRuntimeField = 123;
@@ -2506,33 +2502,33 @@ describe("ReplicaCache asleep agent metadata", () => {
 
   it.each([
     [
-      "malformed availableModes",
+      "non-array availableModes",
       (snapshot: Record<string, unknown>) => {
-        snapshot.availableModes = [{ id: "auto" }];
+        snapshot.availableModes = "not-an-array";
       },
     ],
     [
-      "malformed controls",
+      "non-array controls",
       (snapshot: Record<string, unknown>) => {
-        snapshot.controls = [{ type: "slider", key: "temp", label: "Temperature" }];
+        snapshot.controls = "not-an-array";
       },
     ],
     [
-      "malformed options",
+      "non-record options",
       (snapshot: Record<string, unknown>) => {
         snapshot.options = ["not-a-record"];
       },
     ],
     [
-      "malformed runtimeInfo",
+      "non-record runtimeInfo",
       (snapshot: Record<string, unknown>) => {
-        snapshot.runtimeInfo = { provider: "codex" };
+        snapshot.runtimeInfo = ["not-a-record"];
       },
     ],
     [
-      "unknown top-level snapshot field",
+      "invalid createdAt timestamp",
       (snapshot: Record<string, unknown>) => {
-        snapshot.futureField = "incompatible";
+        snapshot.createdAt = "not-a-date";
       },
     ],
   ])(
@@ -2557,7 +2553,7 @@ describe("ReplicaCache asleep agent metadata", () => {
 
   it("self-heals malformed agent row via readAgent without losing other cursors or timelines", async () => {
     const { storage, agentKey } = await seedRichAgentWithEdit((snapshot) => {
-      snapshot.runtimeInfo = { provider: "codex" };
+      snapshot.runtimeInfo = ["not-a-record"];
     });
 
     const reader = createCache(storage);
