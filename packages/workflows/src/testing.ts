@@ -390,6 +390,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
 
   return {
     enforcesStepLimits: true,
+    supportsStepRetry: true,
 
     async acceptRun(input: AcceptWorkflowRunInput): Promise<AcceptWorkflowRunResult> {
       const existing =
@@ -548,6 +549,21 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       run.attempts.push(attempt);
       run.updatedAt = new Date(input.now.getTime());
       attemptsById.set(attemptId, attempt);
+      if (input.park !== undefined) {
+        const live = run.status === "running" || run.status === "waiting";
+        if (!live) {
+          attempt.status = "cancelled";
+          attempt.error = run.terminalReason ?? run.status;
+          attempt.finishedAt = new Date(input.now.getTime());
+        } else {
+          attempt.status = "waiting";
+          attempt.wait = structuredClone(input.park);
+          attempt.admittedAt = undefined;
+          run.status = "waiting";
+          run.currentState = attempt.stepId;
+        }
+        return cloneAttempt(attempt);
+      }
       admit(run, attempt, input.limits, input.now);
       return cloneAttempt(attempt);
     },

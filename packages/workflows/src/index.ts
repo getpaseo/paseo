@@ -12,6 +12,8 @@ import type {
   OutcomeIR,
   StepLimitsIR,
   StepPaceIR,
+  StepRetryBackoffStrategy,
+  StepRetryIR,
   TerminalStatus,
   WorkflowIR,
 } from "./ir.js";
@@ -28,6 +30,8 @@ export type {
   OutcomeIR,
   StepLimitsIR,
   StepPaceIR,
+  StepRetryBackoffStrategy,
+  StepRetryIR,
   TerminalStatus,
   WorkflowIR,
 };
@@ -373,6 +377,8 @@ export interface BeginStepAttemptInput {
   readonly incrementLoop: boolean;
   /** Set for a step with `concurrency` or `pace`: the store admits the attempt or parks it. */
   readonly limits?: StepLimitsIR;
+  /** Atomically park the new attempt on a pending wait (e.g. `step_retry_backoff`) without starting it. */
+  readonly park?: Extract<StepWaitSpec, { readonly kind: "pending" }>;
   readonly now: Date;
 }
 
@@ -443,6 +449,11 @@ export interface WorkflowStore {
    * refuses to register a workflow that has a limit.
    */
   readonly enforcesStepLimits?: true;
+  /**
+   * Set once `beginStepAttempt` honors `park` atomically without starting the attempt. Without it
+   * the engine refuses to register a workflow that uses step `retry`.
+   */
+  readonly supportsStepRetry?: true;
   acceptRun(input: AcceptWorkflowRunInput): Promise<AcceptWorkflowRunResult>;
   loadRun(runId: string): Promise<WorkflowRunSnapshot | undefined>;
   listRuns(filter?: ListRunsFilter): Promise<readonly WorkflowRunSnapshot[]>;
@@ -560,7 +571,7 @@ export interface AgentStepRequest {
 export type AgentStepStartResult =
   | { readonly status: "completed"; readonly outcome?: string; readonly output?: JsonObject }
   | { readonly status: "running"; readonly executionId?: string }
-  | { readonly status: "failed"; readonly error: string }
+  | { readonly status: "failed"; readonly error: string; readonly retryable?: boolean }
   /**
    * The agent did not start and can be retried. The engine revokes the step's credentials and
    * calls `start` again later with fresh ones, for the same attempt and execution id.
@@ -599,6 +610,8 @@ export interface CompleteAgentStepInput {
   readonly outcome?: string;
   readonly output?: JsonObject;
   readonly error?: string;
+  /** Default `true`; host sets `false` on permanent denials so retries are skipped. */
+  readonly retryable?: boolean;
 }
 
 export interface PublishOutputInput {

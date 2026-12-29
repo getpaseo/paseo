@@ -1,6 +1,6 @@
 import { load as parseYaml } from "js-yaml";
 import { assembleWorkflowIR, canonicalizeStep } from "./dsl.js";
-import { parseDurationMs } from "./internal/duration.js";
+import { parseDurationMs, parseNonNegativeDurationMs } from "./internal/duration.js";
 import {
   isJsonObject,
   isJsonValue,
@@ -15,6 +15,12 @@ import {
 import { normalizeJsonSchema } from "./internal/json-schema.js";
 import { untimedStepRefusal } from "./internal/routes.js";
 import { PACE_FORMAT_REFUSAL, parsePace, UNLIMITED_STEP_REFUSAL } from "./internal/step-limits.js";
+import {
+  DEFAULT_RETRY_BACKOFF_MS,
+  DEFAULT_RETRY_STRATEGY,
+  isRetryBackoffStrategy,
+  UNRETRYABLE_STEP_REFUSAL,
+} from "./internal/step-retry.js";
 import {
   validateWorkflowIR,
   type AgentSpecIR,
@@ -31,6 +37,7 @@ import {
   type StepIR,
   type StepLimitsIR,
   type StepPaceIR,
+  type StepRetryIR,
   type SubjectConflictPolicy,
   type TerminalStatus,
   type TransitionTargetIR,
@@ -59,6 +66,7 @@ const KNOWN_AGENT_STEP_KEYS = new Set([
   "maxLoops",
   "concurrency",
   "pace",
+  "retry",
   "target",
   "agent",
   "continuation",
@@ -86,6 +94,8 @@ const KNOWN_AGENT_STEP_KEYS = new Set([
   "onMaxLoopsExceeded",
   "on_skipped",
   "onSkipped",
+  "on_error",
+  "onError",
 ]);
 
 /**
@@ -285,6 +295,7 @@ function parseAgentStep(
     when: parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`),
     maxLoops: parseOptionalPositiveInt(raw["max_loops"] ?? raw["maxLoops"], `${path}.max_loops`),
     ...parseStepLimits(raw, path),
+    ...parseStepRetry(raw, path),
     target: parseOptionalAgentTarget(raw["target"], `${path}.target`),
     agent: parseOptionalAgentSpec(raw["agent"], `${path}.agent`),
     continuation: parseOptionalContinuation(raw["continuation"], `${path}.continuation`),
@@ -363,6 +374,7 @@ function parseIntegrationStep(
   return canonicalizeStep({
     ...step,
     ...parseStepLimits(raw, path),
+    ...parseStepRetry(raw, path),
     ...parseTimedEngineRoutes(raw, path),
   }) as IntegrationStepIR;
 }
@@ -373,6 +385,7 @@ function parseWaitWorkflowStep(
   path: string,
 ): WaitWorkflowStepIR {
   refuseStepLimits(raw, path);
+  refuseStepRetry(raw, path);
   const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
@@ -429,6 +442,7 @@ function parseWaitWorkflowStep(
 
 function parseGateStep(stateId: string, raw: Record<string, unknown>, path: string): GateStepIR {
   refuseStepLimits(raw, path);
+  refuseStepRetry(raw, path);
   const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
@@ -487,6 +501,7 @@ function parseGateStep(stateId: string, raw: Record<string, unknown>, path: stri
 function parseSleepStep(stateId: string, raw: Record<string, unknown>, path: string): SleepStepIR {
   refuseTimeoutRoute("sleep", raw, path);
   refuseStepLimits(raw, path);
+  refuseStepRetry(raw, path);
   const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
@@ -530,6 +545,59 @@ function parseStepLimits(raw: Record<string, unknown>, path: string): StepLimits
     concurrency: parseOptionalPositiveInt(raw["concurrency"], `${path}.concurrency`),
     pace: parseOptionalPace(raw["pace"], `${path}.pace`),
   };
+}
+
+function refuseStepRetry(raw: Record<string, unknown>, path: string): void {
+  const field = ["retry", "on_error", "onError"].find((key) => raw[key] !== undefined);
+  if (field !== undefined) {
+    throw new WorkflowYamlError(`${path}.${field}`, UNRETRYABLE_STEP_REFUSAL);
+  }
+}
+
+function parseStepRetry(
+  raw: Record<string, unknown>,
+  path: string,
+): { readonly retry?: StepRetryIR; readonly onError?: TransitionTargetIR } {
+  const onError = parseOptionalRoute(raw["on_error"] ?? raw["onError"], `${path}.on_error`);
+  const retryRaw = raw["retry"];
+  if (retryRaw === undefined) {
+    return { onError };
+  }
+  if (!isPlainObject(retryRaw)) {
+    throw new WorkflowYamlError(`${path}.retry`, "retry must be a mapping");
+  }
+  const max = parseOptionalPositiveInt(retryRaw["max"], `${path}.retry.max`);
+  if (max === undefined) {
+    throw new WorkflowYamlError(`${path}.retry.max`, "must be a positive integer");
+  }
+  const strategyRaw = retryRaw["strategy"] ?? DEFAULT_RETRY_STRATEGY;
+  if (!isRetryBackoffStrategy(strategyRaw)) {
+    throw new WorkflowYamlError(
+      `${path}.retry.strategy`,
+      'strategy must be "fixed" or "exponential"',
+    );
+  }
+  const backoffRaw = retryRaw["backoff"];
+  const backoffMs =
+    backoffRaw === undefined
+      ? DEFAULT_RETRY_BACKOFF_MS
+      : parseYamlNonNegativeDuration(backoffRaw, `${path}.retry.backoff`);
+  const maxBackoffRaw = retryRaw["max_backoff"] ?? retryRaw["maxBackoff"];
+  const maxBackoffMs =
+    maxBackoffRaw === undefined
+      ? undefined
+      : parseYamlNonNegativeDuration(maxBackoffRaw, `${path}.retry.max_backoff`);
+  if (maxBackoffMs !== undefined && maxBackoffMs < backoffMs) {
+    throw new WorkflowYamlError(
+      `${path}.retry.max_backoff`,
+      "retry.max_backoff must be >= retry.backoff",
+    );
+  }
+  const retry: StepRetryIR =
+    maxBackoffMs === undefined
+      ? { max, backoffMs, strategy: strategyRaw }
+      : { max, backoffMs, strategy: strategyRaw, maxBackoffMs };
+  return { retry, onError };
 }
 
 function parseOptionalPace(raw: unknown, path: string): StepPaceIR | undefined {
@@ -1083,6 +1151,19 @@ function parseYamlDuration(raw: unknown, path: string): number {
   }
   try {
     return parseDurationMs(raw, path);
+  } catch (error) {
+    throw new WorkflowYamlError(path, error instanceof Error ? error.message : String(error), {
+      cause: error,
+    });
+  }
+}
+
+function parseYamlNonNegativeDuration(raw: unknown, path: string): number {
+  if (typeof raw !== "string" && typeof raw !== "number") {
+    throw new WorkflowYamlError(path, "duration must be a string or non-negative number of ms");
+  }
+  try {
+    return parseNonNegativeDurationMs(raw, path);
   } catch (error) {
     throw new WorkflowYamlError(path, error instanceof Error ? error.message : String(error), {
       cause: error,
