@@ -1943,6 +1943,10 @@ export const ko: TranslationResources = {
     },
     permissions: {
       notifications: {
+        macDenied:
+          "macOS에서 Paseo 알림이 꺼져 있습니다. 시스템 설정 → 알림 → Paseo에서 허용하세요.",
+        macUnknown: "macOS 권한을 확인할 수 없습니다. 시스템 설정 → 알림 → Paseo를 확인하세요.",
+        macSettings: "시스템 설정 열기",
         allowed: "OS에서 알림이 허용되어 있습니다.",
         denied: "시스템 설정에서 알림이 거부되어 있습니다.",
         notGranted: "알림이 아직 허용되지 않았습니다.",
@@ -3344,8 +3348,8 @@ export const ko: TranslationResources = {
       permissionRequired: "테스트하기 전에 알림 접근을 허용하세요",
       send: "보내기",
       sending: "보내는 중...",
-      sentTitle: "테스트 알림을 보냈습니다",
-      sentDescription: "Paseo가 알림을 운영 체제에 전달했습니다.",
+      sentTitle: "테스트 알림 요청됨",
+      sentDescription: "시스템 설정에 따라 알림 표시 여부가 결정됩니다.",
       sendFailedTitle: "테스트 알림을 보낼 수 없음",
     },
     hostSections: {

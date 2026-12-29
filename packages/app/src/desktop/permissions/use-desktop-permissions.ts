@@ -7,6 +7,8 @@ import {
   type DesktopPermissionKind,
   type DesktopPermissionSnapshot,
 } from "@/desktop/permissions/desktop-permissions";
+import { useToast } from "@/contexts/toast-api-context";
+import { getDesktopHost } from "@/desktop/host";
 import { sendOsNotification } from "@/utils/os-notifications";
 
 export interface UseDesktopPermissionsReturn {
@@ -28,6 +30,7 @@ export type TestNotificationState =
 
 export function useDesktopPermissions(): UseDesktopPermissionsReturn {
   const { t } = useTranslation();
+  const toast = useToast();
   const isDesktopApp = shouldShowDesktopPermissionSection();
   const isMountedRef = useRef(true);
   const [snapshot, setSnapshot] = useState<DesktopPermissionSnapshot | null>(null);
@@ -40,31 +43,38 @@ export function useDesktopPermissions(): UseDesktopPermissionsReturn {
   });
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
     };
   }, []);
 
-  const refreshPermissions = useCallback(async () => {
-    if (!isDesktopApp) {
-      return;
-    }
-
-    setIsRefreshing(true);
-    try {
-      const nextSnapshot = await getDesktopPermissionSnapshot();
-      if (!isMountedRef.current) {
+  const refreshId = useRef(0);
+  const refreshPermissions = useCallback(
+    async (silent = false) => {
+      if (!isDesktopApp) {
         return;
       }
-      setSnapshot(nextSnapshot);
-    } catch (error) {
-      console.error("[Settings] Failed to load desktop permission status", error);
-    } finally {
-      if (isMountedRef.current) {
-        setIsRefreshing(false);
+
+      const id = ++refreshId.current;
+      if (!silent) setIsRefreshing(true);
+      setTestNotificationState({ status: "idle" });
+      try {
+        const nextSnapshot = await getDesktopPermissionSnapshot();
+        if (!isMountedRef.current || id !== refreshId.current) {
+          return;
+        }
+        setSnapshot(nextSnapshot);
+      } catch (error) {
+        console.error("[Settings] Failed to load desktop permission status", error);
+      } finally {
+        if (isMountedRef.current && id === refreshId.current) {
+          setIsRefreshing(false);
+        }
       }
-    }
-  }, [isDesktopApp]);
+    },
+    [isDesktopApp],
+  );
 
   const requestPermission = useCallback(
     async (kind: DesktopPermissionKind) => {
@@ -107,6 +117,9 @@ export function useDesktopPermissions(): UseDesktopPermissionsReturn {
           };
         });
       } catch (error) {
+        if (kind === "notifications" && getDesktopHost()?.platform === "darwin") {
+          toast.error(t("desktop.permissions.notifications.macUnknown"));
+        }
         console.error(`[Settings] Failed to request ${kind} permission`, error);
       } finally {
         if (isMountedRef.current) {
@@ -115,7 +128,7 @@ export function useDesktopPermissions(): UseDesktopPermissionsReturn {
         await refreshPermissions();
       }
     },
-    [isDesktopApp, refreshPermissions, t],
+    [isDesktopApp, refreshPermissions, t, toast],
   );
 
   const sendTestNotification = useCallback(async () => {
@@ -156,6 +169,10 @@ export function useDesktopPermissions(): UseDesktopPermissionsReturn {
     }
 
     void refreshPermissions();
+    if (getDesktopHost()?.platform !== "darwin") return;
+    const onFocus = () => void refreshPermissions(true);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [isDesktopApp, refreshPermissions]);
 
   return {

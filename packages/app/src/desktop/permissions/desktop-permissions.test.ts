@@ -45,6 +45,68 @@ describe("desktop-permissions", () => {
     ).toBe(true);
   });
 
+  it("never treats Electron support or browser permission as macOS authorization", async () => {
+    const notification = { isSupported: async () => true };
+    const permissions = createDesktopPermissions(
+      fakeEnvironment({
+        desktopHost: { platform: "darwin", notification },
+        notification: { permission: "granted" },
+      }),
+    );
+    expect((await permissions.getDesktopPermissionSnapshot()).notifications.state).toBe("unknown");
+  });
+
+  it("requests macOS authorization only on an explicit request while undecided", async () => {
+    const requestPermission = vi.fn(async () => "granted" as const);
+    const openSettings = vi.fn(async () => {});
+    const getPermission = vi
+      .fn()
+      .mockResolvedValueOnce("default")
+      .mockResolvedValueOnce("default")
+      .mockResolvedValue("granted");
+    const permissions = createDesktopPermissions(
+      fakeEnvironment({
+        desktopHost: {
+          platform: "darwin",
+          notification: { getPermission, requestPermission, openSettings },
+        },
+      }),
+    );
+    expect((await permissions.getNotificationPermissionStatus()).state).toBe("prompt");
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect((await permissions.requestDesktopPermission({ kind: "notifications" })).state).toBe(
+      "granted",
+    );
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(openSettings).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed macOS check distinct from a denial", async () => {
+    const permissions = createDesktopPermissions(
+      fakeEnvironment({
+        desktopHost: {
+          platform: "darwin",
+          notification: {
+            getPermission: async () => {
+              throw new Error("IPC failed");
+            },
+            isSupported: async () => true,
+          },
+        },
+      }),
+    );
+    expect((await permissions.getNotificationPermissionStatus()).state).toBe("unknown");
+  });
+
+  it("keeps the support check on other desktop platforms", async () => {
+    const permissions = createDesktopPermissions(
+      fakeEnvironment({
+        desktopHost: { platform: "linux", notification: { isSupported: async () => true } },
+      }),
+    );
+    expect((await permissions.getNotificationPermissionStatus()).state).toBe("granted");
+  });
+
   it("reads notification and microphone status", async () => {
     const permissions = createDesktopPermissions(
       fakeEnvironment({
