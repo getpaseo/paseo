@@ -55,8 +55,9 @@ function effectiveBindings(overrides: ShortcutOverrides = {}): readonly Effectiv
 }
 
 /** A keyboard on the core registries; each press reports the action it ran. */
-function createKeys(overrides: ShortcutOverrides = {}) {
+function createKeys(overrides: ShortcutOverrides = {}, scopes: readonly string[] = []) {
   const core = createRecordingCoreRegistries(overrides);
+  const activations = scopes.map((name) => core.scopes.activate(name));
   return {
     press(event: Partial<KeyboardShortcutInput>, context: Partial<KeyboardShortcutContext> = {}) {
       const ranBefore = core.ran.length;
@@ -71,7 +72,10 @@ function createKeys(overrides: ShortcutOverrides = {}) {
         match: first ? { action: first.actionId, index: first.index } : null,
       };
     },
-    dispose: () => core.keybindings.dispose(),
+    dispose: () => {
+      for (const activation of activations) activation.release();
+      core.keybindings.dispose();
+    },
   };
 }
 
@@ -79,8 +83,9 @@ function resolveShortcut(input: {
   event: Partial<KeyboardShortcutInput>;
   context?: Partial<KeyboardShortcutContext>;
   overrides?: ShortcutOverrides;
+  scopes?: readonly string[];
 }) {
-  const keys = createKeys(input.overrides);
+  const keys = createKeys(input.overrides, input.scopes);
   const result = keys.press(input.event, input.context);
   keys.dispose();
   return result;
@@ -89,6 +94,7 @@ function resolveShortcut(input: {
 function expectShortcutResolution(input: {
   event: Partial<KeyboardShortcutInput>;
   context?: Partial<KeyboardShortcutContext>;
+  scopes?: readonly string[];
   action: string;
   index?: number;
   preventDefault?: boolean;
@@ -97,6 +103,7 @@ function expectShortcutResolution(input: {
   const result = resolveShortcut({
     event: input.event,
     context: input.context,
+    scopes: input.scopes,
   });
 
   expect(result.match?.action).toBe(input.action);
@@ -111,10 +118,12 @@ function expectShortcutResolution(input: {
 function expectNoShortcutResolution(input: {
   event: Partial<KeyboardShortcutInput>;
   context?: Partial<KeyboardShortcutContext>;
+  scopes?: readonly string[];
 }) {
   const result = resolveShortcut({
     event: input.event,
     context: input.context,
+    scopes: input.scopes,
   });
 
   expect(result.match).toBeNull();
@@ -148,6 +157,7 @@ interface MatchingShortcutCase {
   name: string;
   event: Partial<KeyboardShortcutInput>;
   context?: Partial<KeyboardShortcutContext>;
+  scopes?: readonly string[];
   action: string;
   index?: number;
   preventDefault?: boolean;
@@ -158,6 +168,7 @@ interface NonMatchingShortcutCase {
   name: string;
   event: Partial<KeyboardShortcutInput>;
   context?: Partial<KeyboardShortcutContext>;
+  scopes?: readonly string[];
 }
 
 interface HelpSectionCase {
@@ -437,6 +448,20 @@ describe("keyboard-shortcuts", () => {
       preventDefault: false,
       stopPropagation: false,
     },
+    {
+      name: "routes Enter to confirm dictation in the composer while dictation is active",
+      event: { key: "Enter", code: "Enter" },
+      context: { focusScope: "message-input" },
+      scopes: ["paseo.dictation"],
+      action: "paseo.message-input.dictation-confirm",
+    },
+    {
+      name: "routes Enter to confirm dictation from other focus while dictation is active",
+      event: { key: "Enter", code: "Enter" },
+      context: { focusScope: "other" },
+      scopes: ["paseo.dictation"],
+      action: "paseo.message-input.dictation-confirm",
+    },
     // macOS rewrites event.key when Option is held (Option+T -> "†",
     // Option+[ -> "“", Option+Shift+W -> "„", etc.). Every Alt-bound
     // letter / bracket shortcut must still resolve.
@@ -484,10 +509,11 @@ describe("keyboard-shortcuts", () => {
 
   it.each(matchingCases)(
     "$name",
-    ({ event, context, action, index, preventDefault, stopPropagation }) => {
+    ({ event, context, scopes, action, index, preventDefault, stopPropagation }) => {
       expectShortcutResolution({
         event,
         context,
+        ...(scopes !== undefined ? { scopes } : {}),
         action,
         ...(index !== undefined ? { index } : {}),
         ...(preventDefault !== undefined ? { preventDefault } : {}),
@@ -648,6 +674,17 @@ describe("keyboard-shortcuts", () => {
       context: { commandCenterOpen: true },
     },
     {
+      name: "does not claim Enter for dictation confirmation when dictation is inactive",
+      event: { key: "Enter", code: "Enter" },
+      context: { isMac: true, focusScope: "message-input" },
+    },
+    {
+      name: "does not claim Enter in editable surfaces even while dictation is active",
+      event: { key: "Enter", code: "Enter" },
+      context: { isMac: true, focusScope: "editable" },
+      scopes: ["paseo.dictation"],
+    },
+    {
       name: "leaves Ctrl+Shift+Enter to a focused terminal",
       event: { key: "Enter", code: "Enter", ctrlKey: true, shiftKey: true },
       context: { isMac: false, focusScope: "terminal" },
@@ -687,8 +724,12 @@ describe("keyboard-shortcuts", () => {
     },
   ];
 
-  it.each(nonMatchingCases)("$name", ({ event, context }) => {
-    expectNoShortcutResolution({ event, context });
+  it.each(nonMatchingCases)("$name", ({ event, context, scopes }) => {
+    expectNoShortcutResolution({
+      event,
+      context,
+      ...(scopes !== undefined ? { scopes } : {}),
+    });
   });
 
   // A rebound pane-focus shortcut has to fire wherever the user is typing.

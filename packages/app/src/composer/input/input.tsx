@@ -1,3 +1,4 @@
+import { useActionScope } from "@/actions";
 import {
   supportsConfigurableComposerSendKeys,
   useHardwareKeyboardPresent,
@@ -1621,6 +1622,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       muteAudioWhileDictating,
     });
     const isDictating = isDictationCapturing(dictationStatus);
+    useActionScope("paseo.dictation", {
+      active: isDictating || dictationStatus.kind === "uploading",
+    });
 
     const isRealtimeVoiceForCurrentAgent = computeIsRealtimeVoiceForAgent(
       voice,
