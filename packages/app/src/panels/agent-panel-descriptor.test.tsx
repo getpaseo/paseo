@@ -57,12 +57,12 @@ describe("buildDraftPanelDescriptor", () => {
     });
 
     expect(idleDescriptor).toMatchObject({
-      label: "新建 Agent",
-      subtitle: "新建 Agent",
+      label: "新建智能体",
+      subtitle: "新建智能体",
     });
     expect(creatingDescriptor).toMatchObject({
-      label: "新建 Agent",
-      subtitle: "正在创建 Agent",
+      label: "新建智能体",
+      subtitle: "正在创建智能体",
     });
     await i18n.changeLanguage("en");
   });
@@ -78,7 +78,6 @@ describe("shared agent descriptor", () => {
       requiresAttention: false,
       attentionReason: null,
       isTurnActive: false,
-      hasActiveDescendants: false,
       icon: TestIcon,
       ...overrides,
     });
@@ -106,31 +105,27 @@ describe("shared agent descriptor", () => {
     expect(describeAgent({ isTurnActive: true }).statusBucket).toBe("running");
   });
 
-  it("preserves own active, error and permission priorities above inherited work", () => {
-    expect(describeAgent({ hasActiveDescendants: true })).toMatchObject({
-      statusBucket: "running",
-      subtitle: "Codex agent",
+  // waitingOn counts the agent's running background work plus the agents it awaits, so what is
+  // left after the background work is agents.
+  it("says it waits on agents when no background work of its own is running", () => {
+    expect(describeAgent({ waitingOn: 2 })).toMatchObject({
+      statusBucket: "waiting",
+      subtitle: "Waiting on agents",
     });
     expect(
-      describeAgent({
-        status: "error",
-        hasActiveDescendants: true,
-        requiresAttention: true,
-        attentionReason: "error",
-      }).statusBucket,
-    ).toBe("failed");
-    expect(
-      describeAgent({ status: "error", isTurnActive: true, hasActiveDescendants: true })
-        .statusBucket,
-    ).toBe("running");
-    expect(
-      describeAgent({ pendingPermissionCount: 1, hasActiveDescendants: true }).statusBucket,
-    ).toBe("needs_input");
+      describeAgent({ waitingOn: 2, backgroundWork: { count: 1, runningCount: 0 } }),
+    ).toMatchObject({
+      statusBucket: "waiting",
+      subtitle: "Waiting on agents",
+    });
+    expect(describeAgent({ waitingOn: 3, backgroundWork: { count: 1 } }).subtitle).toBe(
+      "Background work running",
+    );
   });
 
-  it("shows background work as running without making the turn active", () => {
+  it("shows background work as waiting without making the turn active", () => {
     expect(describeAgent({ backgroundWork: { count: 1 } })).toMatchObject({
-      statusBucket: "running",
+      statusBucket: "waiting",
       subtitle: "Background work running",
     });
     expect(
@@ -141,6 +136,9 @@ describe("shared agent descriptor", () => {
       }).statusBucket,
     ).toBe("failed");
     expect(describeAgent({ backgroundWork: { count: 1 }, status: "error" }).statusBucket).toBe(
+      "waiting",
+    );
+    expect(describeAgent({ backgroundWork: { count: 1 }, isTurnActive: true }).statusBucket).toBe(
       "running",
     );
   });

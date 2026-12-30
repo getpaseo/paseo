@@ -1,3 +1,4 @@
+import { WEB_SURFACE_PLANE } from "./web-surface-plane";
 import { createContext, createElement, useContext, useState, type ReactNode } from "react";
 import { getTopOverlayLayer } from "@/keyboard";
 
@@ -29,10 +30,10 @@ export function getOverlayRoot(): HTMLElement {
   return el;
 }
 
-export const WEB_SURFACE_PLANE = {
-  browser: 0,
-  overlay: 1,
-} as const;
+/** Each portal renders its own surface under the shared root. */
+export function getFocusedOverlaySurface(): Element | null {
+  return document.activeElement?.closest("#overlay-root > *") ?? null;
+}
 
 export const OVERLAY_Z = {
   floating: 10,

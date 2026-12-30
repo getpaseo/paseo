@@ -16,7 +16,11 @@ import {
   type TerminalSessionControllerOptions,
 } from "./terminal-session-controller.js";
 import { SessionDelivery } from "../server/session/owned-subscriptions/index.js";
-import type { TerminalManager, TerminalsChangedEvent } from "./terminal-manager.js";
+import {
+  createTerminalManager,
+  type TerminalManager,
+  type TerminalsChangedEvent,
+} from "./terminal-manager.js";
 import { isSameOrDescendantPath } from "../server/path-utils.js";
 import { PluginSessionSocket } from "../server/plugins/session-socket.js";
 import { TerminalWorkerIncompatibleError } from "./terminal-worker-pool.js";
@@ -124,7 +128,6 @@ describe("terminal-session-controller restore", () => {
       getTitle: () => undefined,
       getActivity: () => null,
       setActivity: vi.fn(),
-      setTitle: vi.fn(),
       getExitInfo: () => null,
       kill: vi.fn(),
       killAndWait: vi.fn(),
@@ -133,7 +136,6 @@ describe("terminal-session-controller restore", () => {
       getTerminals: vi.fn(),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(() => terminal),
       replayTerminal: replayFixture(() => snapshot.promise),
       setTerminalTitle: vi.fn(),
@@ -222,7 +224,6 @@ function listSession(input: {
     getTitle: () => undefined,
     getActivity: () => null,
     setActivity: vi.fn(),
-    setTitle: vi.fn(),
     getExitInfo: () => null,
     kill: vi.fn(),
     killAndWait: vi.fn(),
@@ -248,7 +249,6 @@ describe("terminal-session-controller legacy terminal creation", () => {
       getTerminals: vi.fn(),
       createTerminal,
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -323,7 +323,6 @@ describe("terminal-session-controller legacy terminal creation", () => {
       getTerminals: vi.fn(),
       createTerminal,
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -370,25 +369,14 @@ describe("terminal-session-controller with terminals held by a newer Paseo", () 
 
   function incompatibleManager(): TerminalManager {
     return {
+      ...createTerminalManager(),
       getUnavailableError: () => incompatible,
-      getTerminals: vi.fn(async () => Promise.reject(incompatible)),
-      createTerminal: vi.fn(async () => Promise.reject(incompatible)),
-      registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
-      getTerminal: vi.fn(),
-      replayTerminal: async () => null,
-      setTerminalTitle: vi.fn(),
-      setTerminalActivity: vi.fn(),
-      clearTerminalAttention: vi.fn(),
-      killTerminal: vi.fn(),
-      killTerminalAndWait: vi.fn(),
-      captureTerminal: vi.fn(),
-      // The incompatible worker's terminals are not in this daemon's view.
-      listDirectories: vi.fn(() => []),
-      killAll: vi.fn(),
-      subscribeTerminalsChanged: vi.fn(() => vi.fn()),
-      subscribeTerminalActivity: vi.fn(() => vi.fn()),
-      subscribeTerminalWorkspaceContributionChanged: vi.fn(() => vi.fn()),
+      getTerminals: async () => {
+        throw incompatible;
+      },
+      createTerminal: async () => {
+        throw incompatible;
+      },
     };
   }
 
@@ -477,7 +465,6 @@ describe("terminal-session-controller subdirectory aggregation", () => {
       getTerminals: vi.fn(async (cwd: string) => (cwd === rootCwd ? aggregatedRootTerminals : [])),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -559,7 +546,6 @@ describe("terminal-session-controller subdirectory aggregation", () => {
       ),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -655,7 +641,6 @@ describe("terminal-session-controller workspace-scoped subscriptions", () => {
       ),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -739,7 +724,6 @@ describe("terminal-session-controller script ownership", () => {
       getTerminals: vi.fn(async () => [terminal]),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -829,7 +813,6 @@ describe("terminal-session-controller backpressure snapshot fallback", () => {
       hasOutput: () => true,
       getReplayPreamble: () => "",
       getTitle: () => undefined,
-      setTitle: vi.fn(),
       getExitInfo: () => null,
       kill: vi.fn(),
       killAndWait: vi.fn(),
@@ -851,7 +834,6 @@ describe("terminal-session-controller backpressure snapshot fallback", () => {
       listDirectories: vi.fn(() => []),
       killAll: vi.fn(),
       subscribeTerminalsChanged: vi.fn(() => vi.fn()),
-      validateTerminalActivityToken: () => "unknown",
       setTerminalActivity: async () => true,
       clearTerminalAttention: async () => false,
       subscribeTerminalActivity: () => () => {},
@@ -1092,7 +1074,6 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
     getActivity: () => null,
     setActivity() {},
     clearActivityAttention: () => false,
-    setTitle() {},
     getExitInfo: () => null,
     kill() {},
     async killAndWait() {},
@@ -1103,8 +1084,7 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
     getTerminals: async () => [terminal],
     createTerminal: async () => terminal,
     registerCwdEnv() {},
-    validateTerminalActivityToken: () => "unknown",
-    setTerminalTitle: () => true,
+    setTerminalTitle: async () => true,
     setTerminalActivity: async () => true,
     clearTerminalAttention: async () => false,
     killTerminal() {},

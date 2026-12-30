@@ -3,7 +3,7 @@ import { hideDeveloperToasts } from "../developer-ui.mjs";
 import {
   agentStopButton,
   composerLocator,
-  expectComposerDraft,
+  expectComposerText,
   fillComposerDraft,
   sendDraftToQueue,
 } from "./composer";
@@ -50,7 +50,7 @@ export async function queueMessage(page: Page, text: string): Promise<void> {
   await fillComposerDraft(page, text);
   await sendDraftToQueue(page);
   await expect(queuedRow(page, text)).toBeVisible();
-  await expectComposerDraft(page, "");
+  await expectComposerText(page, "");
 }
 
 export async function editQueuedMessage(page: Page, text: string): Promise<void> {
@@ -82,6 +82,14 @@ export async function queueThroughHost(agent: AgentWithOpenTurn, texts: string[]
   }
 }
 
+/** Withdraws every currently queued message directly through the host. */
+export async function withdrawQueuedMessagesOnHost(agent: AgentWithOpenTurn): Promise<void> {
+  const { items } = await agent.client.listAgentQueue(agent.agentId);
+  for (const item of items) {
+    await agent.client.withdrawAgentQueueItem(agent.agentId, item.id);
+  }
+}
+
 /** The composer input and Stop are both fully on screen. */
 export async function expectComposerOnScreen(page: Page): Promise<void> {
   await expect(composerLocator(page)).toBeInViewport({ ratio: 1 });
@@ -92,13 +100,6 @@ export async function expectComposerOnScreen(page: Page): Promise<void> {
 export async function scrollQueueFrom(page: Page, text: string, deltaY: number): Promise<void> {
   await queuedRow(page, text).hover();
   await page.mouse.wheel(0, deltaY);
-}
-
-/** The icon leading a row's "Sent by" line is drawn at its full width. */
-export async function expectSenderIconUnsquashed(row: Locator): Promise<void> {
-  const icon = await row.locator("svg").first().boundingBox();
-  if (!icon) throw new Error("The row has no visible sender icon");
-  expect(icon.width).toBeGreaterThanOrEqual(icon.height);
 }
 
 /** The queued prompt reached the transcript exactly once and left the queue. */

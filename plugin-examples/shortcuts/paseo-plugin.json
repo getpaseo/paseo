@@ -1,0 +1,5 @@
+{
+  "id": "shortcuts",
+  "name": "Shortcut examples",
+  "requirements": { "paseo": ">=0.19.0", "app": ">0.19.2" }
+}

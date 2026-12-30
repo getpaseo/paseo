@@ -1,25 +1,25 @@
-import { PARENT_AGENT_ID_LABEL, parentAddressLabels } from "@getpaseo/protocol/agent-labels";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { expect } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import {
   archiveFinishedSubagents,
-  delegateFleetThroughMcp,
-  expectArchiveFinishedInProgress,
+  archiveSubagentRowOnHover,
+  createProviderSubagentArchiveWorkspace,
   expectArchiveFinishedRetry,
   expectManagedSubagentArchived,
   expectManagedSubagentUnarchived,
   expectSubagentRowGone,
   expectSubagentRowVisible,
+  expectSubagentsTrackClosed,
+  expectZeroArchiveProgressTicker,
   holdManagedSubagentArchiveRequest,
   openSubagentsTrack,
   rejectNextManagedSubagentArchiveRequest,
   seedParentWithSubagent,
   seedSubagent,
 } from "../support/helpers/subagents";
-
-test.use({ e2eInjectPaseoTools: true });
 
 test.describe("Archive finished subagents", () => {
   let workspace: SeededWorkspace;
@@ -32,59 +32,9 @@ test.describe("Archive finished subagents", () => {
     await workspace?.cleanup();
   });
 
-  test("keeps an idle child's active subtree working and out of Archive finished", async ({
+  test("archives a finished managed child in one frame without a progress ticker and closes the popover", async ({
     page,
-  }, testInfo) => {
-    const agents = await seedParentWithSubagent(workspace, {
-      parentTitle: "Active subtree parent",
-      childTitle: "Idle child with delegated work",
-    });
-    const sibling = await seedSubagent(workspace, {
-      parentId: agents.parent.id,
-      title: "Finished sibling",
-    });
-    const grandchild = await workspace.client.createAgent({
-      provider: "mock",
-      cwd: workspace.repoPath,
-      workspaceId: workspace.workspaceId,
-      title: "Running grandchild",
-      modeId: "load-test",
-      model: "five-minute-stream",
-      initialPrompt: "stay running",
-      labels: { [PARENT_AGENT_ID_LABEL]: agents.child.id },
-    });
-    await workspace.client.waitForAgentUpsert(grandchild.id, (agent) => agent.status === "running");
-    await openAgentRoute(page, { workspaceId: agents.workspaceId, agentId: agents.parent.id });
-    const pill = page.getByTestId("subagents-track-header");
-    await expect(pill).toHaveAttribute("aria-label", "1 working");
-    const parentTab = page.getByTestId(`workspace-tab-agent_${agents.parent.id}`);
-    await expect(parentTab.getByRole("progressbar", { name: "Agent running" })).toBeVisible();
-    await openSubagentsTrack(page);
-    const childRow = page.getByTestId(`subagents-track-row-${agents.child.id}`);
-    await expect(childRow.getByRole("progressbar", { name: "Agent running" })).toBeVisible();
-    const screenshotPath = testInfo.outputPath("active-descendant-track-and-tab.png");
-    await page.screenshot({ path: screenshotPath });
-    await testInfo.attach("active-descendant-track-and-tab", {
-      path: screenshotPath,
-      contentType: "image/png",
-    });
-    await archiveFinishedSubagents(page);
-    await expectManagedSubagentArchived(workspace, sibling.id);
-    await expectManagedSubagentUnarchived(workspace, agents.child.id);
-    await expectManagedSubagentUnarchived(workspace, grandchild.id);
-    await expectSubagentRowVisible(page, agents.child.id);
-    await expect(page.getByTestId("subagents-track-archive-finished")).toHaveCount(0);
-    await workspace.client.cancelAgent(grandchild.id);
-    await workspace.client.waitForAgentUpsert(grandchild.id, (agent) => agent.status === "idle");
-    await expect(pill).toHaveAttribute("aria-label", "1 subagent");
-    await expect(parentTab.getByRole("progressbar", { name: "Agent running" })).toHaveCount(0);
-    await expect(childRow.getByRole("progressbar", { name: "Agent running" })).toHaveCount(0);
-    await archiveFinishedSubagents(page);
-    await expectManagedSubagentArchived(workspace, agents.child.id);
-    await expectManagedSubagentArchived(workspace, grandchild.id);
-  });
-
-  test("archives a finished managed child from the track", async ({ page }) => {
+  }) => {
     const agents = await seedParentWithSubagent(workspace, {
       parentTitle: "Archive parent",
       childTitle: "Finished child",
@@ -102,14 +52,65 @@ test.describe("Archive finished subagents", () => {
     await archiveFinishedSubagents(page);
     await archiveGate.waitForRequest();
 
+    await expectZeroArchiveProgressTicker(page);
+    await expectSubagentsTrackClosed(page);
     await expectSubagentRowGone(page, agents.child.id);
-    await expectArchiveFinishedInProgress(page, 0, 1);
     await expectManagedSubagentUnarchived(workspace, agents.child.id);
+
     archiveGate.release();
     await expectManagedSubagentArchived(workspace, agents.child.id);
   });
 
-  test("restores a failed child and retries the archive", async ({ page }) => {
+  test("keeps an idle child whose own subagent is still running", async ({ page }) => {
+    const agents = await seedParentWithSubagent(workspace, {
+      parentTitle: "Nested parent",
+      childTitle: "Idle child",
+    });
+    const sibling = await seedSubagent(workspace, {
+      parentId: agents.parent.id,
+      title: "Finished sibling",
+    });
+    const grandchild = await workspace.client.createAgent({
+      provider: "mock",
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      title: "Running grandchild",
+      modeId: "load-test",
+      model: "five-minute-stream",
+      initialPrompt: "stay running",
+      labels: { [PARENT_AGENT_ID_LABEL]: agents.child.id },
+    });
+    await workspace.client.waitForAgentUpsert(
+      grandchild.id,
+      (snapshot) => snapshot.status === "running",
+    );
+
+    await openAgentRoute(page, { workspaceId: agents.workspaceId, agentId: agents.parent.id });
+    await expect(page.getByTestId("subagents-track-header")).toHaveAttribute(
+      "aria-label",
+      "1 waiting",
+    );
+    await openSubagentsTrack(page);
+    await archiveFinishedSubagents(page);
+    await expectManagedSubagentArchived(workspace, sibling.id);
+    await expectManagedSubagentUnarchived(workspace, agents.child.id);
+    await expectManagedSubagentUnarchived(workspace, grandchild.id);
+
+    await workspace.client.cancelAgent(grandchild.id);
+    await workspace.client.waitForAgentUpsert(
+      grandchild.id,
+      (snapshot) => snapshot.status === "idle",
+    );
+    await expect(page.getByTestId("subagents-track-header")).toHaveAttribute(
+      "aria-label",
+      "1 subagent",
+    );
+    await openSubagentsTrack(page);
+    await archiveFinishedSubagents(page);
+    await expectManagedSubagentArchived(workspace, agents.child.id);
+  });
+
+  test("restores a failed child with an error toast and retries the archive", async ({ page }) => {
     const agents = await seedParentWithSubagent(workspace, {
       parentTitle: "Retry parent",
       childTitle: "Retry child",
@@ -127,8 +128,11 @@ test.describe("Archive finished subagents", () => {
     await archiveFinishedSubagents(page);
     await rejection.waitForRejection();
 
+    await expect(page.getByText("Archive rejected for test")).toBeVisible({ timeout: 10_000 });
+    await openSubagentsTrack(page);
     await expectSubagentRowVisible(page, agents.child.id);
     await expectArchiveFinishedRetry(page, 1, 1);
+
     await archiveFinishedSubagents(page);
 
     await expectSubagentRowGone(page, agents.child.id);
@@ -136,113 +140,153 @@ test.describe("Archive finished subagents", () => {
   });
 });
 
-test("keeps a remote child's active subtree working and archives on its own host", async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(120_000);
-  const fleet = await delegateFleetThroughMcp();
-  try {
-    // Settle both MCP-created child turns and their notifications before seeding
-    // the remote descendant, so the local child is the finished sibling.
-    await Promise.all([fleet.expectCompletion(fleet.local), fleet.expectCompletion(fleet.remote)]);
-    await Promise.all([
-      fleet.a.waitForAgentUpsert(fleet.local.agentId, (agent) => agent.status === "idle"),
-      fleet.b.waitForAgentUpsert(fleet.remote.agentId, (agent) => agent.status === "idle"),
-      fleet.a.waitForAgentUpsert(fleet.parent.id, (agent) => agent.status === "idle"),
-    ]);
-
-    const grandchild = await fleet.b.createAgent({
-      provider: "mock",
-      cwd: fleet.workspace.repoPath,
-      workspaceId: fleet.remote.workspaceId,
-      title: "Running grandchild on B",
-      modeId: "load-test",
-      model: "five-minute-stream",
-      initialPrompt: "stay running",
-      labels: parentAddressLabels(fleet.remote),
-    });
-    await fleet.b.waitForAgentUpsert(grandchild.id, (agent) => agent.status === "running");
-
-    // Open only A's parent. B and its grandchild have never had an open pane.
-    await openAgentRoute(page, {
-      workspaceId: fleet.workspace.workspaceId,
-      agentId: fleet.parent.id,
-    });
-    await openSubagentsTrack(page);
-    const remoteRow = page.getByTestId(`subagents-track-row-${fleet.remote.agentId}`);
-    const localRow = page.getByTestId(`subagents-track-row-${fleet.local.agentId}`);
-    const pill = page.getByTestId("subagents-track-header");
-    const parentTab = page.getByTestId(`workspace-tab-agent_${fleet.parent.id}`);
-    await expect(remoteRow).toContainText("MCP child on B");
-    await expect(remoteRow).toContainText("Fleet B");
-    await expect(localRow).toContainText("MCP child on A");
-    await expect(fleet.b.fetchAgent(fleet.remote.agentId)).resolves.toMatchObject({
-      agent: { status: "idle", archivedAt: null },
-    });
-
-    // Capture the same opened track on both baseline failure and fixed success.
-    // The existing failure-only Playwright screenshot would otherwise miss the
-    // track if an inherited-activity assertion ran before opening it.
+test.describe("Provider subagent archival journeys", () => {
+  test("clears mixed Paseo and provider finished rows across reload and second client, and restores when provider resumes running", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const ctx = await createProviderSubagentArchiveWorkspace(page);
+    const secondPage = await page.context().newPage();
     try {
-      await expect(pill).toHaveAttribute("aria-label", "1 working");
-      await expect(remoteRow.getByRole("progressbar", { name: "Agent running" })).toBeVisible();
-      await expect(localRow.getByRole("progressbar", { name: "Agent running" })).toHaveCount(0);
-      await expect(parentTab.getByRole("progressbar", { name: "Agent running" })).toBeVisible();
-    } finally {
-      const screenshotPath = testInfo.outputPath("cross-host-active-descendant-track-and-tab.png");
-      await expect
-        .poll(() =>
-          remoteRow.evaluate((element) => {
-            let opacity = 1;
-            for (let node: Element | null = element; node; node = node.parentElement) {
-              opacity *= Number(getComputedStyle(node).opacity);
-            }
-            return opacity;
-          }),
-        )
-        .toBeGreaterThan(0.99);
-      await page.screenshot({ path: screenshotPath });
-      await testInfo.attach("cross-host-active-descendant-track-and-tab", {
-        path: screenshotPath,
-        contentType: "image/png",
+      const paseoChild = await seedSubagent(ctx.workspace, {
+        parentId: ctx.parentAgentId,
+        title: "Finished Paseo child",
       });
+      await ctx.workspace.client.waitForAgentUpsert(
+        paseoChild.id,
+        (snapshot) => snapshot.status === "idle",
+      );
+
+      await ctx.sendPrompt("spawn-mixed");
+      await openAgentRoute(secondPage, {
+        workspaceId: ctx.workspace.workspaceId,
+        agentId: ctx.parentAgentId,
+      });
+
+      await test.step("verify mixed Paseo + provider rows on both clients", async () => {
+        await openSubagentsTrack(page);
+        await expect(page.getByRole("menuitem", { name: "Finished Paseo child" })).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: "Finished provider child" })).toBeVisible();
+        await expect(page.getByRole("menuitem", { name: "Running provider child" })).toBeVisible();
+
+        await openSubagentsTrack(secondPage);
+        await expect(
+          secondPage.getByRole("menuitem", { name: "Finished provider child" }),
+        ).toBeVisible();
+        await expect(
+          secondPage.getByRole("menuitem", { name: "Finished Paseo child" }),
+        ).toBeVisible();
+      });
+
+      await test.step("Archive finished clears both finished rows with zero ticker and syncs to second client", async () => {
+        await archiveFinishedSubagents(page);
+        await expectZeroArchiveProgressTicker(page);
+
+        await expect(page.getByRole("menuitem", { name: "Finished Paseo child" })).toHaveCount(0);
+        await expect(page.getByRole("menuitem", { name: "Finished provider child" })).toHaveCount(
+          0,
+        );
+        await expect(page.getByRole("menuitem", { name: "Running provider child" })).toBeVisible();
+
+        await expect(
+          secondPage.getByRole("menuitem", { name: "Finished Paseo child" }),
+        ).toHaveCount(0);
+        await expect(
+          secondPage.getByRole("menuitem", { name: "Finished provider child" }),
+        ).toHaveCount(0);
+        await expect(
+          secondPage.getByRole("menuitem", { name: "Running provider child" }),
+        ).toBeVisible();
+      });
+
+      await test.step("both archived rows stay gone after full page reload", async () => {
+        await page.reload();
+        await openSubagentsTrack(page);
+        await expect(page.getByRole("menuitem", { name: "Finished Paseo child" })).toHaveCount(0);
+        await expect(page.getByRole("menuitem", { name: "Finished provider child" })).toHaveCount(
+          0,
+        );
+        await expect(page.getByRole("menuitem", { name: "Running provider child" })).toBeVisible();
+      });
+
+      await test.step("provider resuming archived child as running makes it reappear in the track", async () => {
+        await ctx.sendPrompt("resume-finished");
+        await expect(page.getByRole("menuitem", { name: "Finished provider child" })).toBeVisible({
+          timeout: 15_000,
+        });
+      });
+    } finally {
+      await secondPage.close();
+      await ctx.cleanup();
     }
+  });
 
-    await archiveFinishedSubagents(page);
-    await expectManagedSubagentArchived({ client: fleet.a }, fleet.local.agentId);
-    await expectSubagentRowGone(page, fleet.local.agentId);
-    await expectManagedSubagentUnarchived({ client: fleet.b }, fleet.remote.agentId);
-    await expectManagedSubagentUnarchived({ client: fleet.b }, grandchild.id);
-    await expect(remoteRow).toBeVisible();
-    await expect(page.getByTestId("subagents-track-archive-finished")).toHaveCount(0);
+  test("per-row hover Archive hides provider child durably while open tab stays readable across reload, and nested track supports Archive finished", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const ctx = await createProviderSubagentArchiveWorkspace(page);
+    try {
+      await ctx.sendPrompt("spawn-nested");
+      const parentSubagentRow = page.getByRole("menuitem", { name: "Parent provider child" });
 
-    // The fleet helper creates unrelated equal-ID agents on the opposite hosts.
-    // Neither archiving local A nor protecting remote B may touch those agents.
-    await expectManagedSubagentUnarchived({ client: fleet.b }, fleet.local.agentId);
-    await expectManagedSubagentUnarchived({ client: fleet.a }, fleet.remote.agentId);
+      await test.step("open nested provider subagent and archive its finished grandchild via nested track", async () => {
+        await openSubagentsTrack(page);
+        await expect(parentSubagentRow).toBeVisible();
+        await parentSubagentRow.click();
 
-    await fleet.b.cancelAgent(grandchild.id);
-    await fleet.b.waitForAgentUpsert(grandchild.id, (agent) => agent.status === "idle");
-    await expect(pill).toHaveAttribute("aria-label", "1 subagent");
-    await expect(remoteRow.getByRole("progressbar", { name: "Agent running" })).toHaveCount(0);
-    await expect(parentTab.getByRole("progressbar", { name: "Agent running" })).toHaveCount(0);
-    await expect(page.getByRole("menuitem", { name: "Archive finished subagents" })).toBeEnabled();
+        const panel = page.getByTestId("provider-subagent-panel");
+        await expect(panel).toBeVisible();
+        await expect(panel).toContainText("Parent provider child transcript");
 
-    const finishedScreenshotPath = testInfo.outputPath("cross-host-descendant-finished.png");
-    await page.screenshot({ path: finishedScreenshotPath });
-    await testInfo.attach("cross-host-descendant-finished", {
-      path: finishedScreenshotPath,
-      contentType: "image/png",
-    });
+        await panel.getByTestId("subagents-track-header").click();
+        await expect(
+          page.getByRole("menuitem", { name: "Nested finished grandchild" }),
+        ).toBeVisible();
+        await archiveFinishedSubagents(page);
+        await expect(
+          page.getByRole("menuitem", { name: "Nested finished grandchild" }),
+        ).toHaveCount(0);
+        await expect(panel.getByTestId("subagents-track-header")).toHaveCount(0);
+      });
 
-    await archiveFinishedSubagents(page);
-    await expectManagedSubagentArchived({ client: fleet.b }, fleet.remote.agentId);
-    await expectManagedSubagentArchived({ client: fleet.b }, grandchild.id);
-    await expectSubagentRowGone(page, fleet.remote.agentId);
-    await expectManagedSubagentUnarchived({ client: fleet.a }, fleet.remote.agentId);
-    await expectManagedSubagentUnarchived({ client: fleet.b }, fleet.local.agentId);
-    await expectManagedSubagentUnarchived({ client: fleet.a }, fleet.parent.id);
-  } finally {
-    await fleet.close();
-  }
+      await test.step("per-row hover Archive hides parent provider child without confirm dialog while its open tab stays readable", async () => {
+        let dialogOpened = false;
+        const onDialog = () => {
+          dialogOpened = true;
+        };
+        page.once("dialog", onDialog);
+
+        await page.getByTestId("parent-agent-callout-open").click();
+        await openSubagentsTrack(page);
+
+        const rowTestId = await parentSubagentRow.getAttribute("data-testid");
+        if (!rowTestId) throw new Error("Missing subagents track row testID");
+        const childId = rowTestId.replace("subagents-track-row-", "");
+        await archiveSubagentRowOnHover(page, childId);
+
+        expect(dialogOpened).toBe(false);
+        await expectSubagentRowGone(page, childId);
+
+        await page.getByRole("button", { name: "Parent provider child" }).click();
+        const panel = page.getByTestId("provider-subagent-panel");
+        await expect(panel).toContainText("Parent provider child transcript");
+      });
+
+      await test.step("archived provider subagent tab hydrates its title and transcript after reload while track remains clear", async () => {
+        await page.reload();
+        await expect(page.getByRole("button", { name: "Parent provider child" })).toBeVisible({
+          timeout: 30_000,
+        });
+        const panel = page.getByTestId("provider-subagent-panel");
+        await expect(panel).toContainText("Parent provider child transcript");
+        await expect(panel.getByTestId("subagents-track-header")).toHaveCount(0);
+
+        await page.getByTestId("parent-agent-callout-open").click();
+        await expect(page.getByTestId("subagents-track-header")).toHaveCount(0);
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
 });

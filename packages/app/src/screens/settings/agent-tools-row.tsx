@@ -1,15 +1,12 @@
-import { useMutation } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import type { MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 import { SettingsCollapsibleRow, SettingsRow } from "@/components/settings";
 import { Switch } from "@/components/ui/switch";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useDaemonConfig, useDaemonConfigMutation } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { settingsStyles } from "@/styles/settings";
 import {
   AGENT_TOOL_GROUP_ORDER,
   createAgentToolGroupPatch,
@@ -67,24 +64,15 @@ function resolveHintStatus(
 
 /** The host's expandable "Enable tools" row, bound to the host's config, for composing inside a SettingsCard. */
 export function HostAgentToolsRow({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supportsToolsConfig = useHostFeature(serverId, "daemonToolsConfig");
-  const { config, patchConfig } = useDaemonConfig(serverId);
+  const { config } = useDaemonConfig(serverId);
   const state = useMemo(
     () => resolveAgentToolsState({ config, supportsToolsConfig }),
     [config, supportsToolsConfig],
   );
 
-  const mutation = useMutation({
-    mutationFn: async (patch: MutableDaemonConfigPatch) => {
-      const result = await patchConfig(patch);
-      if (!result) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      return result;
-    },
-  });
+  const mutation = useDaemonConfigMutation(serverId);
 
   const handleEnabledChange = useCallback(
     (enabled: boolean) => {
@@ -102,8 +90,6 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
     [mutation, supportsToolsConfig],
   );
 
-  if (!isConnected) return null;
-
   return (
     <AgentToolsRow
       enabled={state.enabled}
@@ -111,6 +97,7 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
       supportsGroupControls={state.supportsGroupControls}
       onEnabledChange={handleEnabledChange}
       onGroupChange={handleGroupChange}
+      disabled={!isConnected}
       isPending={mutation.isPending}
       error={mutation.error ? toErrorMessage(mutation.error) : null}
     />
@@ -203,7 +190,7 @@ export function AgentToolsRow({
         />
       ))}
       <View style={styles.noteRow}>
-        <Text style={settingsStyles.rowHint}>
+        <Text style={styles.noteText}>
           {supportsGroupControls
             ? t("settings.host.tools.pluginNote")
             : t("settings.host.tools.updateHostForGroups")}
@@ -268,5 +255,9 @@ const styles = StyleSheet.create((theme) => ({
   noteRow: {
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[2],
+  },
+  noteText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
 }));

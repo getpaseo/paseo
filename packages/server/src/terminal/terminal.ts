@@ -1,6 +1,5 @@
 import * as pty from "node-pty";
-import type { Terminal as TerminalType } from "@xterm/headless";
-import { randomUUID } from "crypto";
+import { createTerminalId } from "@getpaseo/protocol/terminal-id";
 import {
   accessSync,
   chmodSync,
@@ -31,32 +30,29 @@ import {
   findExecutableWithoutProbing,
 } from "../executable-resolution/executable-resolution.js";
 import { signalProcessTree } from "../utils/tree-kill.js";
-import { createHeadlessTerminal } from "./headless-terminal.js";
-import { createTerminalSerializer } from "./terminal-serializer.js";
 import {
-  captureTerminalLines,
+  createHeadlessTerminalEmulator,
+  type TerminalCommandFinishedInfo,
+} from "./headless-terminal.js";
+import {
+  lastOutputLines,
   type CaptureTerminalLinesOptions,
   type CaptureTerminalLinesResult,
 } from "./terminal-capture.js";
 import type { TerminalReplayOptions, TerminalReplayMetadata } from "./terminal-replay.js";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
-import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
 import { TerminalActivityTracker } from "./activity/terminal-activity-tracker.js";
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
-import {
-  formatColorSchemeModeReport,
-  formatColorSchemeReport,
-  resolveTerminalPalette,
-  type ResolvedTerminalPalette,
-} from "./terminal-palette.js";
+import { resolveTerminalPalette } from "./terminal-palette.js";
 
 const require = createRequire(import.meta.url);
 let nodePtySpawnHelperChecked = false;
 const TERMINAL_TITLE_DEBOUNCE_MS = 150;
 const TERMINAL_EXIT_OUTPUT_LINE_LIMIT = 12;
 const TERMINAL_EXIT_OUTPUT_CHAR_LIMIT = 16000;
-const DEC_COLOR_SCHEME_REPORTING_MODE = 2031;
+
+export type { TerminalCommandFinishedInfo };
 
 export interface TerminalExitInfo {
   exitCode: number | null;
@@ -76,10 +72,6 @@ export class TerminalCommandNotFoundError extends Error {
     this.name = "TerminalCommandNotFoundError";
     this.command = command;
   }
-}
-
-export interface TerminalCommandFinishedInfo {
-  exitCode: number | null;
 }
 
 export type ClientMessage =
@@ -119,7 +111,6 @@ export interface TerminalSession {
   getActivity(): TerminalActivity | null;
   setActivity(state: TerminalActivityState): void;
   clearActivityAttention(): boolean;
-  setTitle(title: string): void;
   getExitInfo(): TerminalExitInfo | null;
   kill(): void;
   killAndWait(options?: { gracefulTimeoutMs?: number; forceTimeoutMs?: number }): Promise<void>;
@@ -127,29 +118,13 @@ export interface TerminalSession {
 
 /** A session that owns its PTY in this process, so it knows the program's pid. */
 export interface LocalTerminalSession extends TerminalSession {
+  setTitle(title: string): void;
   readonly pid: number;
   serializeReplay(options?: TerminalReplayOptions): {
     metadata: TerminalReplayMetadata;
     data: Uint8Array;
   };
   captureLines(options?: CaptureTerminalLinesOptions): CaptureTerminalLinesResult;
-}
-
-function parseCommandFinishedOsc(data: string): TerminalCommandFinishedInfo | null {
-  // OSC 633 is terminal control traffic, but a foreground command can still
-  // print arbitrary control bytes. Keep this boundary to the exact VS Code
-  // command-finished shape emitted by our shell integration.
-  const parts = data.split(";");
-  if (parts[0] !== "D") {
-    return null;
-  }
-  if (parts.length === 1) {
-    return { exitCode: null };
-  }
-  if (parts.length !== 2 || !/^-?\d+$/.test(parts[1])) {
-    return null;
-  }
-  return { exitCode: Number(parts[1]) };
 }
 
 export interface CreateTerminalOptions {
@@ -159,7 +134,6 @@ export interface CreateTerminalOptions {
   defaultColors?: TerminalDefaultColors;
   shell?: string;
   env?: Record<string, string>;
-  activityEnv?: Record<string, string>;
   rows?: number;
   cols?: number;
   name?: string;
@@ -192,6 +166,8 @@ function resolveInitialTitleMode(presetTitle: string | undefined): "auto" | "man
   return presetTitle?.trim() ? "manual" : "auto";
 }
 
+// A standalone Ctrl-C or Escape clears a working state when the agent emits no completion status
+// on interrupt. The exact match leaves out escape sequences and pasted text.
 function isTerminalActivityInterruptInput(data: string): boolean {
   return data === "\x03" || data === "\x1b";
 }
@@ -203,7 +179,6 @@ interface BuildTerminalEnvironmentInput {
   baseEnv?: Record<string, string>;
   zshShellIntegrationDir?: string;
   paseoCliBinDir?: string | null;
-  paseoHookCliPath?: string | null;
 }
 
 interface EnsureNodePtySpawnHelperExecutableOptions {
@@ -401,38 +376,20 @@ export function buildTerminalEnvironment(
     input.env,
     terminalOverrides,
   );
-  const envWithAgentHooks = prependPaseoCliToPath(
+  const envWithPaseoCli = prependPaseoCliToPath(
     baseEnv,
     input.paseoCliBinDir === undefined ? resolvePaseoCliBinDir() : input.paseoCliBinDir,
   );
-  const envWithHookCli = injectPaseoHookCli(
-    envWithAgentHooks,
-    input.paseoHookCliPath === undefined ? resolvePaseoCliExecutablePath() : input.paseoHookCliPath,
-  );
 
   if (basename(input.shell) !== "zsh") {
-    return envWithHookCli;
+    return envWithPaseoCli;
   }
 
-  const originalZdotdir = envWithHookCli.ZDOTDIR ?? "";
+  const originalZdotdir = envWithPaseoCli.ZDOTDIR ?? "";
   return {
-    ...envWithHookCli,
+    ...envWithPaseoCli,
     PASEO_ZSH_ZDOTDIR: originalZdotdir,
     ZDOTDIR: prepareZshShellIntegrationRuntimeDir(input.zshShellIntegrationDir),
-  };
-}
-
-function injectPaseoHookCli(
-  env: Record<string, string>,
-  cliPath: string | null,
-): Record<string, string> {
-  if (!cliPath) {
-    return env;
-  }
-
-  return {
-    ...env,
-    PASEO_HOOK_CLI: resolvePath(resolveExternalProcessPath(cliPath)),
   };
 }
 
@@ -440,15 +397,11 @@ function injectPaseoHookCli(
 // daemon controlling a detached worker does), this process's otherwise.
 function resolveTerminalEnvironmentSource(
   input: Pick<CreateTerminalOptions, "baseEnv" | "paseoCliPath">,
-): Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir" | "paseoHookCliPath"> {
-  const source: Pick<
-    BuildTerminalEnvironmentInput,
-    "baseEnv" | "paseoCliBinDir" | "paseoHookCliPath"
-  > = {};
+): Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir"> {
+  const source: Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir"> = {};
   if (input.baseEnv) source.baseEnv = input.baseEnv;
   if (input.paseoCliPath !== undefined) {
     source.paseoCliBinDir = input.paseoCliPath ? dirname(input.paseoCliPath) : null;
-    source.paseoHookCliPath = input.paseoCliPath;
   }
   return source;
 }
@@ -583,35 +536,6 @@ export function humanizeProcessTitle(processTitle: string): string | undefined {
   return normalized;
 }
 
-function extractLastOutputLines(terminal: TerminalType, limit: number): string[] {
-  const buffer = terminal.buffer.active;
-  const mergedLines: string[] = [];
-
-  for (let row = 0; row < buffer.length; row++) {
-    const line = buffer.getLine(row);
-    if (!line) {
-      continue;
-    }
-
-    const text = line.translateToString(true);
-    const isWrapped = (line as { isWrapped?: boolean }).isWrapped === true;
-    if (isWrapped && mergedLines.length > 0) {
-      mergedLines[mergedLines.length - 1] += text;
-      continue;
-    }
-    mergedLines.push(text);
-  }
-
-  while (mergedLines.length > 0 && mergedLines[0]?.trim().length === 0) {
-    mergedLines.shift();
-  }
-  while (mergedLines.length > 0 && mergedLines[mergedLines.length - 1]?.trim().length === 0) {
-    mergedLines.pop();
-  }
-
-  return mergedLines.slice(-limit);
-}
-
 const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
 const ANSI_SEQUENCE_PATTERN = new RegExp(
@@ -623,16 +547,32 @@ function stripAnsiSequences(input: string): string {
   return input.replace(ANSI_SEQUENCE_PATTERN, "");
 }
 
-function extractLastOutputLinesFromText(text: string, limit: number): string[] {
+function logicalLinesOfOutput(text: string): string[] {
   const normalized = stripAnsiSequences(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const lines = normalized.split("\n").map((line) => line.trimEnd());
-  while (lines[0]?.trim().length === 0) {
-    lines.shift();
+  return normalized.split("\n").map((line) => line.trimEnd());
+}
+
+export interface ExitOutputLinesInput {
+  /** The emulator's last `limit` lines; it can throw when its engine trapped and was reset. */
+  readEmulatorLines: (limit: number) => string[];
+  recentOutput: string;
+  limit: number;
+}
+
+/**
+ * The last lines a terminal printed, for its exit event. The emulator's screen is preferred;
+ * when it is empty or fails, the raw recent output stands in so the exit is still published.
+ */
+export function exitOutputLines(input: ExitOutputLinesInput): string[] {
+  try {
+    const lines = input.readEmulatorLines(input.limit);
+    if (lines.length > 0) {
+      return lines;
+    }
+  } catch {
+    // The engine trapped while reading; it has already been rebuilt empty.
   }
-  while (lines[lines.length - 1]?.trim().length === 0) {
-    lines.pop();
-  }
-  return lines.slice(-limit);
+  return lastOutputLines(logicalLinesOfOutput(input.recentOutput), input.limit);
 }
 
 function isExecutableFile(path: string): boolean {
@@ -700,7 +640,6 @@ export async function createTerminal(
     defaultColors,
     shell,
     env = {},
-    activityEnv = {},
     rows = 24,
     cols = 80,
     name = "Terminal",
@@ -712,10 +651,8 @@ export async function createTerminal(
   } = options;
   const resolvedShell = shell ?? resolveDefaultTerminalShell({ env: baseEnv });
 
-  const id = options.id ?? randomUUID();
+  const id = options.id ?? createTerminalId();
   let activeDefaultColors: TerminalDefaultColors | undefined = defaultColors;
-  let activePalette: ResolvedTerminalPalette = resolveTerminalPalette(defaultColors);
-  let colorSchemeReportingEnabled = false;
   const listeners = new Set<(msg: ServerMessage) => void>();
   const exitListeners = new Set<(info: TerminalExitInfo) => void>();
   const commandFinishedListeners = new Set<(info: TerminalCommandFinishedInfo) => void>();
@@ -739,14 +676,8 @@ export async function createTerminal(
   let pendingInput = "";
   let inputFlushImmediate: ReturnType<typeof setImmediate> | null = null;
   let stateRevision = 0;
-  const inputModeTracker = new TerminalInputModeTracker();
   const activityTracker = new TerminalActivityTracker();
   const activityChangeListeners = new Set<(transition: TerminalActivityTransition) => void>();
-  let titleChangeSubscription: { dispose(): void } | null = null;
-
-  const terminal = createHeadlessTerminal({ rows, cols, scrollback: 10000 });
-
-  const serialize = createTerminalSerializer(terminal);
 
   ensureNodePtySpawnHelperExecutableForCurrentPlatform();
 
@@ -758,7 +689,7 @@ export async function createTerminal(
     shell: spawnCommand,
     env: {
       ...env,
-      ...activityEnv,
+      PASEO_TERMINAL_ID: id,
       PASEO_WORKSPACE_ID: workspaceId,
     },
     ...(defaultColors ? { defaultColors } : {}),
@@ -767,13 +698,44 @@ export async function createTerminal(
 
   await assertTerminalCommandCanStart({ command, cwd, env: terminalEnv });
 
-  const ptyProcess = pty.spawn(spawnCommand, spawnArgs, {
-    name: "xterm-256color",
-    cols,
+  const terminal = await createHeadlessTerminalEmulator({
     rows,
-    cwd,
-    env: terminalEnv,
+    cols,
+    // ConPTY keeps its own screen buffer, so growing the screen must not pull history back in.
+    resizePullScrollback: process.platform !== "win32",
+    palette: resolveTerminalPalette(defaultColors),
+    callbacks: {
+      onWritePty: (data) => ptyProcess.write(data),
+      onTitleChange: handleTerminalTitleChange,
+      onCommandFinished: (info) => {
+        activityTracker.clear();
+        emitCommandFinished(info);
+      },
+      onPromptStart: () => {
+        activityTracker.clear();
+      },
+      onProgramStatus: (status) => {
+        activityTracker.applyProgramStatus(status);
+      },
+    },
   });
+
+  let ptyProcess: pty.IPty;
+  try {
+    ptyProcess = pty.spawn(spawnCommand, spawnArgs, {
+      name: "xterm-256color",
+      cols,
+      rows,
+      cwd,
+      env: terminalEnv,
+      // Windows' inbox conhost.exe drops all inbound OSC sequences (including OSC 7501;? replies);
+      // node-pty's bundled conpty.dll delivers them intact.
+      ...(process.platform === "win32" ? { useConptyDll: true } : {}),
+    });
+  } catch (error) {
+    terminal.dispose();
+    throw error;
+  }
 
   function emitTitleChange(nextTitle: string | undefined): void {
     if (title === nextTitle) {
@@ -804,11 +766,6 @@ export async function createTerminal(
     }
   }
 
-  function disposeTitleChangeSubscription(): void {
-    titleChangeSubscription?.dispose();
-    titleChangeSubscription = null;
-  }
-
   function setTitle(nextTitle: string): void {
     const manualTitle = nextTitle.trim();
     if (!manualTitle) {
@@ -816,9 +773,33 @@ export async function createTerminal(
     }
 
     titleMode = "manual";
-    disposeTitleChangeSubscription();
     clearPendingTitleChange();
     emitTitleChange(manualTitle);
+  }
+
+  function handleTerminalTitleChange(nextTitle: string): void {
+    if (titleMode !== "auto" || disposed || killed) {
+      return;
+    }
+    pendingTitle = nextTitle.trim().length > 0 ? nextTitle : undefined;
+    if (titleDebounceTimer) {
+      clearTimeout(titleDebounceTimer);
+    }
+    titleDebounceTimer = setTimeout(() => {
+      titleDebounceTimer = null;
+      emitTitleChange(pendingTitle);
+      pendingTitle = undefined;
+    }, TERMINAL_TITLE_DEBOUNCE_MS);
+  }
+
+  function emitCommandFinished(info: TerminalCommandFinishedInfo): void {
+    for (const listener of Array.from(commandFinishedListeners)) {
+      try {
+        listener(info);
+      } catch {
+        // no-op
+      }
+    }
   }
 
   const initialManualTitle = presetTitle?.trim() || undefined;
@@ -828,114 +809,6 @@ export async function createTerminal(
     initialTitle = humanizeProcessTitle(processTitle) ?? normalizeProcessTitle(processTitle);
   }
   emitTitleChange(initialTitle);
-
-  // Respond to DA1 queries (CSI c or CSI 0 c) — apps like nvim query terminal capabilities
-  terminal.parser.registerCsiHandler({ final: "c" }, (params) => {
-    if (params.length === 0 || (params.length === 1 && params[0] === 0)) {
-      ptyProcess.write("\x1b[?62;4;22c");
-      return true;
-    }
-    return false;
-  });
-  terminal.parser.registerCsiHandler({ final: "n" }, (params) => {
-    if (params.length !== 1) {
-      return false;
-    }
-    if (params[0] === 5) {
-      ptyProcess.write("\x1b[0n");
-      return true;
-    }
-    if (params[0] === 6) {
-      const buffer = terminal.buffer.active;
-      ptyProcess.write(`\x1b[${buffer.cursorY + 1};${buffer.cursorX + 1}R`);
-      return true;
-    }
-    return false;
-  });
-  terminal.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => {
-    if (params.includes(DEC_COLOR_SCHEME_REPORTING_MODE)) {
-      colorSchemeReportingEnabled = true;
-    }
-    return false;
-  });
-  terminal.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => {
-    if (params.includes(DEC_COLOR_SCHEME_REPORTING_MODE)) {
-      colorSchemeReportingEnabled = false;
-    }
-    return false;
-  });
-  terminal.parser.registerEscHandler({ final: "c" }, () => {
-    colorSchemeReportingEnabled = false;
-    return false;
-  });
-  terminal.parser.registerCsiHandler({ prefix: "?", intermediates: "$", final: "p" }, (params) => {
-    if (params.length === 1 && params[0] === DEC_COLOR_SCHEME_REPORTING_MODE) {
-      ptyProcess.write(formatColorSchemeModeReport(colorSchemeReportingEnabled));
-      return true;
-    }
-    return false;
-  });
-  terminal.parser.registerCsiHandler({ prefix: "?", final: "n" }, (params) => {
-    if (params.length !== 1) {
-      return false;
-    }
-    if (params[0] === 6) {
-      const buffer = terminal.buffer.active;
-      ptyProcess.write(`\x1b[?${buffer.cursorY + 1};${buffer.cursorX + 1}R`);
-      return true;
-    }
-    if (params[0] === 996) {
-      ptyProcess.write(formatColorSchemeReport(activePalette.colorScheme));
-      return true;
-    }
-    return false;
-  });
-  for (const code of [10, 11, 12] as const) {
-    terminal.parser.registerOscHandler(code, (data) => {
-      if (data.trim() !== "?") {
-        return false;
-      }
-      const response = activePalette.oscResponses.get(code);
-      if (!response) {
-        return false;
-      }
-      ptyProcess.write(`\x1b]${code};${response}\x1b\\`);
-      return true;
-    });
-  }
-
-  if (titleMode === "auto") {
-    titleChangeSubscription = terminal.onTitleChange((nextTitle) => {
-      if (disposed || killed) {
-        return;
-      }
-      pendingTitle = nextTitle.trim().length > 0 ? nextTitle : undefined;
-      if (titleDebounceTimer) {
-        clearTimeout(titleDebounceTimer);
-      }
-      titleDebounceTimer = setTimeout(() => {
-        titleDebounceTimer = null;
-        emitTitleChange(pendingTitle);
-        pendingTitle = undefined;
-      }, TERMINAL_TITLE_DEBOUNCE_MS);
-    });
-  }
-
-  const disposeCommandLifecycleSubscription = terminal.parser.registerOscHandler(633, (data) => {
-    const commandFinished = parseCommandFinishedOsc(data);
-    if (!commandFinished) {
-      return true;
-    }
-
-    for (const listener of Array.from(commandFinishedListeners)) {
-      try {
-        listener(commandFinished);
-      } catch {
-        // no-op
-      }
-    }
-    return true;
-  });
 
   activityTracker.onChange((snapshot, previousSnapshot) => {
     if (disposed || killed) {
@@ -958,17 +831,14 @@ export async function createTerminal(
     exitCode?: number | null;
     signal?: number | null;
   }): TerminalExitInfo {
-    const lastOutputLines = extractLastOutputLines(terminal, TERMINAL_EXIT_OUTPUT_LINE_LIMIT);
     return {
       exitCode: input?.exitCode ?? null,
       signal: input?.signal && input.signal > 0 ? input.signal : null,
-      lastOutputLines:
-        lastOutputLines.length > 0
-          ? lastOutputLines
-          : extractLastOutputLinesFromText(
-              recentOutputChunks.join("").slice(-TERMINAL_EXIT_OUTPUT_CHAR_LIMIT),
-              TERMINAL_EXIT_OUTPUT_LINE_LIMIT,
-            ),
+      lastOutputLines: exitOutputLines({
+        readEmulatorLines: (limit) => terminal.extractLastOutputLines(limit),
+        recentOutput: recentOutputChunks.join("").slice(-TERMINAL_EXIT_OUTPUT_CHAR_LIMIT),
+        limit: TERMINAL_EXIT_OUTPUT_LINE_LIMIT,
+      }),
     };
   }
 
@@ -997,16 +867,14 @@ export async function createTerminal(
     pendingInput = "";
     recentOutputChunks.length = 0;
     recentOutputLength = 0;
-    inputModeTracker.reset();
     if (inputFlushImmediate) {
       clearImmediate(inputFlushImmediate);
       inputFlushImmediate = null;
     }
     clearPendingTitleChange();
-    disposeTitleChangeSubscription();
-    disposeCommandLifecycleSubscription.dispose();
     activityTracker.dispose();
-    terminal.dispose();
+    // The emulator stays readable: the worker still reads the exited session's size, output and
+    // replay while it publishes the exit. It is reclaimed with the session.
     listeners.clear();
     exitListeners.clear();
     commandFinishedListeners.clear();
@@ -1015,19 +883,16 @@ export async function createTerminal(
   }
 
   function writeOutputToHeadless(data: string): void {
-    terminal.write(data, () => {
-      if (disposed || killed) {
-        return;
-      }
-      // Commit protocol modes with the parsed bytes, so a replay cut cannot
-      // combine an older xterm buffer with modes from queued future output.
-      const inputModeUpdate = inputModeTracker.feed(data);
-      for (const response of inputModeUpdate.responses) ptyProcess.write(response);
-      stateRevision += 1;
-      for (const listener of listeners) {
-        listener({ type: "output", data, revision: stateRevision });
-      }
-    });
+    terminal.write(data);
+    if (disposed || killed) {
+      return;
+    }
+    // Commit protocol modes with the parsed bytes, so a replay cut cannot
+    // combine an older screen with modes from queued future output.
+    stateRevision += 1;
+    for (const listener of listeners) {
+      listener({ type: "output", data, revision: stateRevision });
+    }
   }
 
   // Pipe PTY output to terminal emulator
@@ -1094,11 +959,11 @@ export async function createTerminal(
     const metadata = {
       rows: terminal.rows,
       cols: terminal.cols,
-      retainedHistoryLines: terminal.buffer.normal.baseY,
+      retainedHistoryLines: terminal.getRetainedHistoryLines(),
       revision: stateRevision,
       replayPreamble: getReplayPreamble(),
     };
-    return { metadata, data: serialize(replayOptions) };
+    return { metadata, data: terminal.serializeReplay(replayOptions) };
   }
 
   function getSize(): { rows: number; cols: number } {
@@ -1109,7 +974,8 @@ export async function createTerminal(
   }
 
   function getReplayPreamble(): string {
-    return inputModeTracker.getPreamble();
+    // A finished program's modes no longer apply, so an exited session replays none.
+    return disposed ? "" : terminal.getInputModePreamble();
   }
 
   function writeInputToPty(data: string): void {
@@ -1162,16 +1028,11 @@ export async function createTerminal(
         // For now, we'll just ignore them - can be implemented later
         break;
       case "palette": {
-        const previousScheme = activePalette.colorScheme;
         activeDefaultColors = msg.defaultColors;
-        activePalette = resolveTerminalPalette(msg.defaultColors);
-        if (
-          colorSchemeReportingEnabled &&
-          activePalette.colorScheme !== previousScheme &&
-          !disposed
-        ) {
+        const { report } = terminal.setPalette(resolveTerminalPalette(msg.defaultColors));
+        if (report && !disposed) {
           flushPendingInput();
-          ptyProcess.write(formatColorSchemeReport(activePalette.colorScheme));
+          ptyProcess.write(report);
         }
         break;
       }
@@ -1180,14 +1041,8 @@ export async function createTerminal(
 
   function subscribe(listener: (msg: ServerMessage) => void): () => void {
     let active = true;
-    let snapshotDelivered = false;
-    const queuedMessages: ServerMessage[] = [];
     const subscriptionListener = (msg: ServerMessage): void => {
       if (!active) {
-        return;
-      }
-      if (!snapshotDelivered) {
-        queuedMessages.push(msg);
         return;
       }
       listener(msg);
@@ -1195,23 +1050,16 @@ export async function createTerminal(
 
     listeners.add(subscriptionListener);
 
-    terminal.write("", () => {
-      if (!disposed && active && listeners.has(subscriptionListener)) {
-        snapshotDelivered = true;
-        listener({
-          type: "snapshotReady",
-          revision: stateRevision,
-          replayPreamble: getReplayPreamble(),
-        });
-        for (const message of queuedMessages.splice(0)) {
-          listener(message);
-        }
-      }
-    });
+    if (!disposed) {
+      listener({
+        type: "snapshotReady",
+        revision: stateRevision,
+        replayPreamble: getReplayPreamble(),
+      });
+    }
 
     return () => {
       active = false;
-      queuedMessages.length = 0;
       listeners.delete(subscriptionListener);
     };
   }
@@ -1404,14 +1252,8 @@ export async function createTerminal(
     getSize,
     getDefaultColors: () => activeDefaultColors,
     serializeReplay,
-    captureLines: (captureOptions) => captureTerminalLines(terminal.buffer.active, captureOptions),
-    hasOutput: () => {
-      const buffer = terminal.buffer.active;
-      for (let row = 0; row < buffer.length; row++) {
-        if (buffer.getLine(row)?.translateToString(true).trim()) return true;
-      }
-      return false;
-    },
+    captureLines: (captureOptions) => terminal.captureLines(captureOptions),
+    hasOutput: () => terminal.hasOutput(),
     getReplayPreamble,
     getTitle,
     getActivity,

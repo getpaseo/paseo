@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createHostRuntimeBootstrapController,
   resolveStartupBlocker,
   resolveStartupNavigationReady,
   resolveHostIndexRoute,
@@ -261,7 +262,7 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "redirect", href: "/h/server-offline" });
   });
 
-  it("does not restore a saved workspace after workspace hydration proves it is missing", () => {
+  it("opens new workspace directly after workspace hydration proves the saved workspace is missing", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
@@ -269,10 +270,10 @@ describe("resolveStartupRoute", () => {
         workspaceSelection: { serverId: "server-1", workspaceId: "workspace-a" },
         workspaceSelectionStatus: "missing",
       }),
-    ).toEqual({ kind: "redirect", href: "/h/server-1" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-1" });
   });
 
-  it("falls back to a saved host when the restored workspace host is no longer saved", () => {
+  it("opens new workspace directly for a saved host when the restored workspace host is no longer saved", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
@@ -280,16 +281,16 @@ describe("resolveStartupRoute", () => {
         hosts: [{ serverId: "server-next" }],
         isWaitingForHost: false,
       }),
-    ).toEqual({ kind: "redirect", href: "/h/server-next" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-next" });
   });
 
-  it("redirects to the online host when no saved workspace is selected", () => {
+  it("redirects directly to new workspace for the online host when no saved workspace is selected", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
         anyOnlineHostServerId: "srv-desktop",
       }),
-    ).toEqual({ kind: "redirect", href: "/h/srv-desktop" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=srv-desktop" });
   });
 
   it("holds the splash over the empty home while setup may still open", () => {
@@ -314,14 +315,14 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "redirect", href: "/h/server-1" });
   });
 
-  it("keeps a known connecting host in app-owned routing instead of showing welcome", () => {
+  it("keeps a known connecting host in app-owned routing directly on new workspace instead of showing welcome", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
         hosts: [{ serverId: "server-saved" }],
         isWaitingForHost: false,
       }),
-    ).toEqual({ kind: "redirect", href: "/h/server-saved" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-saved" });
   });
 
   it("holds the splash while a startup host source can still add a host", () => {
@@ -369,14 +370,14 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "render" });
   });
 
-  it("sends removed host routes to global project selection instead of welcome", () => {
+  it("sends removed host routes to the new workspace screen for a saved host instead of welcome", () => {
     expect(
       resolveStartupRoute({
         ...baseHostInput,
         route: { kind: "host", serverId: "server-removed" },
         hosts: [{ serverId: "server-next" }],
       }),
-    ).toEqual({ kind: "redirect", href: "/open-project" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-next" });
   });
 
   it("shows welcome from a host route only after the registry proves no hosts exist", () => {
@@ -410,34 +411,67 @@ describe("resolveHostIndexRoute", () => {
     ).toEqual("/h/server-saved/workspace/workspace-a");
   });
 
-  it("opens global project selection when the remembered workspace is proven missing", () => {
+  it("opens new workspace for the host when the remembered workspace is proven missing", () => {
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
         workspaceSelection: { serverId: "server-saved", workspaceId: "workspace-a" },
         workspaceSelectionStatus: "missing",
       }),
-    ).toEqual("/open-project");
+    ).toEqual("/new?serverId=server-saved");
   });
 
-  it("opens global project selection when the remembered workspace belongs to another host", () => {
+  it("opens new workspace for the host when the remembered workspace belongs to another host", () => {
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
         workspaceSelection: { serverId: "server-other", workspaceId: "workspace-a" },
         workspaceSelectionStatus: "exists",
       }),
-    ).toEqual("/open-project");
+    ).toEqual("/new?serverId=server-saved");
   });
 
-  it("opens global project selection when no workspace is remembered", () => {
+  it("opens new workspace for the host when no workspace is remembered", () => {
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
         workspaceSelection: null,
         workspaceSelectionStatus: "unknown",
       }),
-    ).toEqual("/open-project");
+    ).toEqual("/new?serverId=server-saved");
+  });
+});
+
+describe("createHostRuntimeBootstrapController", () => {
+  it("starts once idempotently and exposes settled waiting state immediately to late subscribers", async () => {
+    let starts = 0;
+    const deferred = Promise.withResolvers<void>();
+    const controller = createHostRuntimeBootstrapController(() => {
+      starts += 1;
+      return deferred.promise;
+    });
+
+    expect(controller.isWaitingForHost()).toBe(true);
+    const notifications: boolean[] = [];
+    const unsubscribe = controller.subscribe(() => {
+      notifications.push(controller.isWaitingForHost());
+    });
+
+    const first = controller.start();
+    const second = controller.start();
+    expect(starts).toBe(1);
+    expect(second).toBe(first);
+    expect(controller.isWaitingForHost()).toBe(true);
+
+    deferred.resolve();
+    await first;
+
+    expect(controller.isWaitingForHost()).toBe(false);
+    expect(notifications).toEqual([false]);
+    unsubscribe();
+
+    // A provider mounting after preload settled sees isWaitingForHost() === false synchronously.
+    expect(controller.isWaitingForHost()).toBe(false);
   });
 });
 

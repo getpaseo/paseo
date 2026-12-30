@@ -1,10 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { DraggableList } from "@/components/draggable-list";
-import type { DraggableRenderItemInfo } from "@/components/draggable-list.types";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
+import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { settingsStyles } from "@/styles/settings";
 import { UsageCard } from "./card";
 import type { UsageDisplay } from "./display";
@@ -30,35 +28,32 @@ export function UsageList({
 }) {
   const { inSidebar } = useUsageInSidebar();
   const { arrangeCards } = display;
-  const handleDragEnd = useCallback(
+  const handleReorder = useCallback(
     (next: UsageReportEntry[], moved: string) =>
       arrangeCards({ moved, after: next.map(reportKey) }),
     [arrangeCards],
   );
   const renderItem = useCallback(
-    ({ item, isActive }: DraggableRenderItemInfo<UsageReportEntry>) => (
-      <View style={styles.item}>
-        <UsageListCard
-          serverId={serverId}
-          entry={item}
-          display={display}
-          pinnable={inSidebar}
-          dragging={isActive}
-        />
-      </View>
+    ({ item, isDragging }: SortableListRenderItemInfo<UsageReportEntry>) => (
+      <UsageListCard
+        serverId={serverId}
+        entry={item}
+        display={display}
+        pinnable={inSidebar}
+        dragging={isDragging}
+      />
     ),
     [display, inSidebar, serverId],
   );
   return (
-    <DraggableList
+    <SortableList
       data={reports}
       keyExtractor={reportKey}
       renderItem={renderItem}
-      onDragEnd={handleDragEnd}
-      extraData={display}
-      scrollEnabled={false}
-      useDragHandle
-      containerStyle={styles.list}
+      onReorder={handleReorder}
+      handleOnly
+      style={styles.list}
+      itemStyle={styles.item}
       testID="usage-list"
     />
   );
@@ -81,7 +76,7 @@ function UsageListCard({
   pinnable: boolean;
   dragging: boolean;
 }) {
-  const isCompact = useIsCompactFormFactor();
+  const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
@@ -91,9 +86,9 @@ function UsageListCard({
   const handleBlur = useCallback(() => setHasFocus(false), []);
   const arrangement = useMemo(
     () => ({
-      handleVisible: isHovered || hasFocus || dragging || isNative || isCompact,
+      handleVisible: isHovered || hasFocus || dragging || revealsWithoutHover,
     }),
-    [dragging, hasFocus, isCompact, isHovered],
+    [dragging, hasFocus, isHovered, revealsWithoutHover],
   );
   return (
     <View

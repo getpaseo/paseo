@@ -6,13 +6,14 @@ import {
   composerLocator,
   expectComposerVisible,
   submitMessage,
+  expectComposerText,
+  typeInComposerAndPressBeforeRender,
 } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
-  expectSessionRowArchived,
   expectWorkspaceTabHidden,
   expectWorkspaceTabVisible,
-  openSessions,
+  openArchivedAgent,
 } from "../support/helpers/archive-tab";
 
 interface SlashCommandScenario {
@@ -54,7 +55,7 @@ async function runClientSlashCommand(page: Page, command: "/quit" | "/clear"): P
   const input = composerLocator(page);
   await expect(input).toBeEditable({ timeout: 30_000 });
   await input.fill(command);
-  await expect(input).toHaveValue(command);
+  await expectComposerText(page, command);
   await input.press("Enter");
 }
 
@@ -66,38 +67,18 @@ async function selectClientSlashCommand(page: Page, query: string, label: string
   await input.press("Enter");
 }
 
-async function typeBeforeMenuFilters(
-  page: Page,
-  input: { text: string; key: "Tab" | "Enter" },
-): Promise<void> {
-  await composerLocator(page).evaluate(async (element, { text, key }) => {
-    if (!(element instanceof HTMLTextAreaElement)) {
-      throw new Error("Composer input is not a textarea");
-    }
-    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-    if (!setValue) throw new Error("Textarea value setter is unavailable");
-    setValue.call(element, text);
-    element.setSelectionRange(text.length, text.length);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-    await Promise.resolve();
-    element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
-  }, input);
-}
-
 async function showExitSuggestion(page: Page, query: string): Promise<void> {
   await composerLocator(page).fill(query);
   await expect(page.getByText("/exit", { exact: true }).first()).toBeVisible();
 }
 
 async function expectOpenAgentWithInput(page: Page, agentId: string, text: string): Promise<void> {
-  await expect(composerLocator(page)).toHaveValue(text);
+  await expectComposerText(page, text);
   await expectWorkspaceTabVisible(page, agentId);
 }
 
-async function expectAgentArchivedInSessions(page: Page, title: string): Promise<void> {
-  await openSessions(page);
-  await expectSessionRowArchived(page, title);
+async function expectAgentArchived(page: Page, agentId: string): Promise<void> {
+  await openArchivedAgent(page, { agentId });
 }
 
 async function expectReplacementDraftMatchesPreviousSetup(page: Page): Promise<void> {
@@ -179,7 +160,7 @@ test.describe("Client slash commands", () => {
           await expect(
             page.getByRole("alert").filter({ hasText: "Remove attachments to run /picture." }),
           ).toBeVisible();
-          await expect(input).toHaveValue("/picture what is this?");
+          await expectComposerText(page, "/picture what is this?");
           await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
           await expect(
             page.getByTestId("user-message").filter({ hasText: "/picture what is this?" }),
@@ -190,10 +171,10 @@ test.describe("Client slash commands", () => {
   });
 
   test("slash quit archives the active agent and removes its tab", async ({ page }) => {
-    await withOpenReadyMockAgent(page, { title: "Slash quit e2e" }, async ({ agentId, title }) => {
+    await withOpenReadyMockAgent(page, { title: "Slash quit e2e" }, async ({ agentId }) => {
       await runClientSlashCommand(page, "/quit");
       await expectWorkspaceTabHidden(page, agentId);
-      await expectAgentArchivedInSessions(page, title);
+      await expectAgentArchived(page, agentId);
     });
   });
 
@@ -201,10 +182,10 @@ test.describe("Client slash commands", () => {
     await withOpenReadyMockAgent(
       page,
       { title: "Slash quit autocomplete e2e" },
-      async ({ agentId, title }) => {
+      async ({ agentId }) => {
         await selectClientSlashCommand(page, "/qu", "/exit");
         await expectWorkspaceTabHidden(page, agentId);
-        await expectAgentArchivedInSessions(page, title);
+        await expectAgentArchived(page, agentId);
       },
     );
   });
@@ -213,7 +194,7 @@ test.describe("Client slash commands", () => {
     test(`${key} ignores an exit suggestion for an earlier query`, async ({ page }) => {
       await withOpenReadyMockAgent(page, { title: "Stale slash command" }, async ({ agentId }) => {
         await showExitSuggestion(page, "/e");
-        await typeBeforeMenuFilters(page, { text: "/co", key });
+        await typeInComposerAndPressBeforeRender(page, { text: "/co", key });
         await expectOpenAgentWithInput(page, agentId, "/co");
       });
     });
@@ -223,13 +204,13 @@ test.describe("Client slash commands", () => {
     await withOpenReadyMockAgent(
       page,
       { title: "Slash clear e2e", model: "ten-second-stream", modeId: "load-test" },
-      async ({ agentId, title }) => {
+      async ({ agentId }) => {
         await runClientSlashCommand(page, "/clear");
         await expectWorkspaceTabHidden(page, agentId);
         await expectReplacementDraftMatchesPreviousSetup(page);
         await createAgentFromReplacementDraft(page);
         await waitForReplacementAgentId(page, agentId);
-        await expectAgentArchivedInSessions(page, title);
+        await expectAgentArchived(page, agentId);
       },
     );
   });

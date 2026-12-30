@@ -61,6 +61,11 @@ export interface JsonlRpcProcessOptions {
   diagnosticName?: string;
   defaultRequestTimeoutMs?: number;
   spawn?: (launch: JsonlRpcLaunch) => ChildProcessWithoutNullStreams;
+  /**
+   * Scope of the graceful stop signal. Defaults to the whole tree; set
+   * `"process"` when the child may share descendants with other owners.
+   */
+  gracefulSignalScope?: "tree" | "process";
 }
 
 function assertChildWithPipes(
@@ -90,7 +95,7 @@ export class JsonlRpcProcess {
   private readonly exitSubscribers = new Set<(exit: JsonlRpcExit) => void>();
   private stderrBuffer = "";
   private nextRequestId = 1;
-  private disposed = false;
+  private readonly closeController = new AbortController();
   private streamFailure: ProviderStreamLimitError | null = null;
   private exited = false;
   private stopTimedOut = false;
@@ -147,6 +152,11 @@ export class JsonlRpcProcess {
     });
   }
 
+  /** Aborts with the error that made the transport unusable, even before child exit. */
+  get closed(): AbortSignal {
+    return this.closeController.signal;
+  }
+
   onMessage(callback: (message: Record<string, unknown>) => void): () => void {
     this.messageSubscribers.add(callback);
     return () => {
@@ -165,7 +175,7 @@ export class JsonlRpcProcess {
     command: { type: string; [key: string]: unknown },
     timeoutMs?: number | null,
   ): { id: string; promise: Promise<unknown> } {
-    if (this.disposed) {
+    if (this.closed.aborted) {
       return {
         id: "",
         promise: Promise.reject(new Error(`${this.diagnosticName} process is closed`)),
@@ -258,7 +268,7 @@ export class JsonlRpcProcess {
   }
 
   send(message: Record<string, unknown>): void {
-    if (this.disposed) {
+    if (this.closed.aborted) {
       return;
     }
     if (this.child.stdin.destroyed || !this.child.stdin.writable) {
@@ -274,7 +284,7 @@ export class JsonlRpcProcess {
 
   async close(error = new Error(`${this.diagnosticName} process is closed`)): Promise<void> {
     if (this.closing) return this.closing;
-    if (this.disposed) return;
+    if (this.closed.aborted) return;
     this.failAll(error);
     this.closing = this.terminate();
     await this.closing;
@@ -294,6 +304,12 @@ export class JsonlRpcProcess {
       gracefulSignal: this.stopTimedOut ? "SIGKILL" : "SIGTERM",
       gracefulTimeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
       forceTimeoutMs: FORCE_SHUTDOWN_TIMEOUT_MS,
+      // Timed-out Stop already escalated to SIGKILL, and its tree walk has to clean up
+      // the tool processes the hung turn left behind; process scope only covers the
+      // cooperative SIGTERM close.
+      ...(this.options.gracefulSignalScope && !this.stopTimedOut
+        ? { gracefulSignalScope: this.options.gracefulSignalScope }
+        : {}),
       onForceSignal: () => {
         this.options.logger.warn(
           { timeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS },
@@ -350,7 +366,7 @@ export class JsonlRpcProcess {
   }
 
   private handleStdinError(error: unknown): void {
-    if (this.disposed) {
+    if (this.closed.aborted) {
       return;
     }
     const err = error instanceof Error ? error : new Error(String(error));
@@ -359,10 +375,10 @@ export class JsonlRpcProcess {
   }
 
   private failAll(error: Error): void {
-    if (this.disposed) {
+    if (this.closed.aborted) {
       return;
     }
-    this.disposed = true;
+    this.closeController.abort(error);
     for (const pending of this.pending.values()) {
       if (pending.timer) {
         clearTimeout(pending.timer);

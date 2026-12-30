@@ -6,9 +6,8 @@ env APP_ID=sh.paseo.debug
 # Hold past press feedback (130ms) and drag arming (180ms), then release.
 open "${APP_ID}"
 press "label=\"Open menu\""
-wait "id=\"sidebar-close\"" 10000
-press "id=\"sidebar-close\""
-# The close target must clear system controls, including a trailing status column.
+wait "id=\"sidebar-settings\"" 10000
+swipe 300 400 30 400
 wait "label=\"Open menu\"" 5000
 press "label=\"Open menu\""
 wait "id=\"${WORKSPACE_ROW}\"" 10000

@@ -4,35 +4,16 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import {
   createInitDeferred,
+  createSetAgentInitializing,
   getInitDeferred,
   getInitKey,
-  INIT_TIMEOUT_MS,
+  refreshAgentInitializationTimeout,
   rejectInitDeferred,
-  refreshInitTimeout,
+  type SetAgentInitializing,
 } from "@/utils/agent-initialization";
 import { getHostRuntimeStore, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelineResumeFetch, planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { i18n } from "@/i18n/i18next";
-
-export type SetAgentInitializing = (agentId: string, initializing: boolean) => void;
-
-export function createHistorySyncTimeoutError(): Error {
-  return new Error(`History sync timed out after ${Math.round(INIT_TIMEOUT_MS / 1000)}s`);
-}
-
-export function refreshAgentInitializationTimeout(input: {
-  key: string;
-  agentId: string;
-  setAgentInitializing: SetAgentInitializing;
-}): void {
-  refreshInitTimeout({
-    key: input.key,
-    onTimeout: () => {
-      input.setAgentInitializing(input.agentId, false);
-      rejectInitDeferred(input.key, createHistorySyncTimeoutError());
-    },
-  });
-}
 
 export interface EnsureAgentIsInitializedInput {
   serverId: string;
@@ -56,7 +37,11 @@ export function ensureAgentIsInitialized(input: EnsureAgentIsInitializedInput): 
     timeline.status === "synced" ? timeline.range : null,
   );
 
-  const deferred = createInitDeferred(key, timelineRequest.direction);
+  const deferred = createInitDeferred({
+    serverId,
+    agentId,
+    requestDirection: timelineRequest.direction,
+  });
   refreshAgentInitializationTimeout({ key, agentId, setAgentInitializing });
 
   setAgentInitializing(agentId, true);
@@ -101,22 +86,6 @@ export async function refreshAgent(input: RefreshAgentInput): Promise<void> {
     setAgentInitializing(agentId, false);
     throw error;
   }
-}
-
-export function createSetAgentInitializing(
-  serverId: string,
-  setInitializingAgents: ReturnType<typeof useSessionStore.getState>["setInitializingAgents"],
-): SetAgentInitializing {
-  return (agentId, initializing) => {
-    setInitializingAgents(serverId, (prev) => {
-      if (prev.get(agentId) === initializing) {
-        return prev;
-      }
-      const next = new Map(prev);
-      next.set(agentId, initializing);
-      return next;
-    });
-  };
 }
 
 export function useAgentInitialization({

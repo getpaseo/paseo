@@ -60,19 +60,27 @@ interface ListStyleInternal extends BaseBlockStyleInternal {
 
 interface CodeBlockSyntaxColorsInternal {
   keyword: ColorValue;
-  operatorColor: ColorValue;
-  punctuation: ColorValue;
+  comment: ColorValue;
   string: ColorValue;
   number: ColorValue;
-  constant: ColorValue;
-  comment: ColorValue;
+  literal: ColorValue;
   function: ColorValue;
+  definition: ColorValue;
+  classColor: ColorValue;
   type: ColorValue;
-  variable: ColorValue;
-  property: ColorValue;
   tag: ColorValue;
   attribute: ColorValue;
-  embedded: ColorValue;
+  property: ColorValue;
+  variable: ColorValue;
+  operatorColor: ColorValue;
+  punctuation: ColorValue;
+  regexp: ColorValue;
+  escape: ColorValue;
+  meta: ColorValue;
+  heading: ColorValue;
+  link: ColorValue;
+  diffAddition: ColorValue;
+  diffDeletion: ColorValue;
 }
 
 interface CodeBlockStyleInternal extends BaseBlockStyleInternal {
@@ -284,9 +292,23 @@ export interface LinkLongPressEvent {
   url: string;
 }
 
+export interface LinkContextMenuEvent {
+  url: string;
+  sourceType: string;
+  pageX: CodegenTypes.Double;
+  pageY: CodegenTypes.Double;
+}
+
 export interface ImagePressEvent {
   url: string;
   altText: string;
+}
+
+export interface ImageContextMenuEvent {
+  url: string;
+  altText: string;
+  pageX: CodegenTypes.Double;
+  pageY: CodegenTypes.Double;
 }
 
 export interface TaskListItemPressEvent {
@@ -482,6 +504,11 @@ export interface NativeProps extends ViewProps {
    */
   onLinkLongPress?: CodegenTypes.BubblingEventHandler<LinkLongPressEvent>;
   /**
+   * Fired when a link is right-clicked, with the pointer in window coordinates.
+   * Only the GPUI desktop renderer emits it.
+   */
+  onLinkContextMenu?: CodegenTypes.BubblingEventHandler<LinkContextMenuEvent>;
+  /**
    * Callback fired when a rendered image is tapped.
    * Receives the image URL and its alt text (empty string when the image has
    * no alt text). Images that are also links keep link behavior and emit
@@ -497,6 +524,18 @@ export interface NativeProps extends ViewProps {
    * @default false
    */
   enableImagePress?: CodegenTypes.WithDefault<boolean, false>;
+  /**
+   * Fired when an image is right-clicked, with the pointer in window coordinates.
+   * Only the GPUI desktop renderer emits it.
+   */
+  onImageContextMenu?: CodegenTypes.BubblingEventHandler<ImageContextMenuEvent>;
+  /**
+   * Gates native image context-menu hit testing. Set automatically to `true`
+   * by the JS wrapper when `onImageContextMenu` is provided.
+   *
+   * @default false
+   */
+  enableImageContextMenu?: CodegenTypes.WithDefault<boolean, false>;
   /**
    * Callback fired when a task list checkbox is tapped.
    * Receives the 0-based task index, current checked state, and the item's plain text.

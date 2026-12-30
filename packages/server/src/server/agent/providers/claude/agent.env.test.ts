@@ -1,7 +1,10 @@
 import { once } from "node:events";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, test, vi } from "vitest";
 
+import { createTempDirSync, removeTempDirSync } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { AgentLaunchContext } from "../../agent-sdk-types.js";
 import { ClaudeAgentClient } from "./agent.js";
@@ -37,6 +40,9 @@ describe("Claude SDK env", () => {
   )(
     "preserves explicit launch identity $entrypoint and the SDK version in $command while clearing inherited session env",
     async ({ command, entrypoint }) => {
+      // A daemon started from a Claude Code terminal carries that session's env.
+      vi.stubEnv("CLAUDECODE", "1");
+      vi.stubEnv("CLAUDE_CODE_ENTRYPOINT", "cli");
       let output = "";
       let exited = Promise.resolve<unknown[]>([]);
       const query = claudeQuery(
@@ -44,6 +50,7 @@ describe("Claude SDK env", () => {
         {
           runtimeSettings: { env: { CLAUDE_CODE_ENTRYPOINT: "sdk-ts" } },
           launchEnv: entrypoint === undefined ? {} : { CLAUDE_CODE_ENTRYPOINT: entrypoint },
+          wrap: undefined,
           queryFactory: ({ options }) => {
             if (!options.spawnClaudeCodeProcess) {
               throw new Error("Missing Claude process launcher");
@@ -81,9 +88,54 @@ describe("Claude SDK env", () => {
         });
       } finally {
         query.close();
+        vi.unstubAllEnvs();
       }
     },
   );
+
+  test("reads the Claude Code launch version through the session's launch wrap", async () => {
+    const root = createTempDirSync("claude-version-probe-");
+    const launchesFile = join(root, "wrapped-launches");
+    const wrapper = join(root, "wrap.cjs");
+    writeFileSync(
+      wrapper,
+      `require("node:fs").appendFileSync(${JSON.stringify(launchesFile)}, JSON.stringify(process.argv.slice(2)));
+process.stdout.write("2.1.999 (Claude Code)");`,
+    );
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory: () =>
+        createQueryMock([
+          { type: "system", subtype: "init", session_id: "probe", model: "opus" },
+          {
+            type: "result",
+            subtype: "success",
+            usage: { input_tokens: 1, cache_read_input_tokens: 0, output_tokens: 1 },
+            total_cost_usd: 0,
+          },
+        ]),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession(
+      {
+        provider: "claude",
+        cwd: root,
+        // The version is only read when there are external MCP servers to deliver.
+        mcpServers: { docs: { type: "http", url: "http://127.0.0.1/docs" } },
+      },
+      { wrap: [process.execPath, wrapper] },
+    );
+
+    try {
+      await session.run("version check");
+      expect(readFileSync(launchesFile, "utf8")).toBe(
+        JSON.stringify(["/test/claude/bin", "--version"]),
+      );
+    } finally {
+      await session.close();
+      removeTempDirSync(root);
+    }
+  });
 
   test("forwards launch-context env through Claude process env", async () => {
     let capturedEnv: Record<string, string | undefined> | undefined;

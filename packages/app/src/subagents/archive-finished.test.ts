@@ -16,7 +16,6 @@ function paseo(id: string, status: PaseoSubagentRow["status"] = "idle"): PaseoSu
       status === "running"
         ? { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null }
         : { phase: "idle", cancellationRequestId: null },
-    hasActiveDescendants: false,
     requiresAttention: false,
     createdAt: new Date(),
   };
@@ -35,7 +34,6 @@ function provider(
     description: null,
     subtitle: null,
     status,
-    hasActiveDescendants: false,
     requiresAttention: false,
     createdAt: new Date(),
   };
@@ -50,8 +48,6 @@ function managed(
     id,
     status,
     parentAgentId: "parent",
-    turn: { phase: "idle", cancellationRequestId: null },
-    hasActiveDescendants: false,
     archivedAt: null,
     ...overrides,
   };
@@ -68,204 +64,136 @@ function deferred<T>() {
 }
 
 describe("createArchiveFinishedSubagents", () => {
-  it("waits for cold native discovery before rechecking a managed subtree", async () => {
-    const hydration = deferred<void>();
-    let snapshot = managed("child");
-    const calls: string[] = [];
-    const archive = createArchiveFinishedSubagents([paseo("child")], {
-      parentAgentId: "parent",
-      hydrateActivity: () => hydration.promise,
-      getManagedSubagent: () => snapshot,
-      archiveManagedSubagent: async ({ agentId: id }) => {
-        calls.push(id);
-      },
-      dismissProviderSubagents: () => undefined,
-    });
-    const operation = archive.archiveFinished();
-    expect(archive.getState().status.kind).toBe("archiving");
-    expect(calls).toEqual([]);
-    snapshot = managed("child", "idle", { hasActiveDescendants: true });
-    hydration.resolve();
-    expect((await operation).skippedPaseoIds).toEqual(["child"]);
-    expect(calls).toEqual([]);
-  });
-
-  it("reports discovery failures without archiving and allows retry", async () => {
-    const error = new Error("Native list unavailable");
-    let unavailable = true;
-    const calls: string[] = [];
-    const archive = createArchiveFinishedSubagents([paseo("child")], {
-      parentAgentId: "parent",
-      hydrateActivity: async () => {
-        if (unavailable) throw error;
-      },
-      getManagedSubagent: () => managed("child"),
-      archiveManagedSubagent: async ({ agentId: id }) => {
-        calls.push(id);
-      },
-      dismissProviderSubagents: () => undefined,
-    });
-    expect((await archive.archiveFinished()).failures).toEqual([{ id: "child", error }]);
-    expect(calls).toEqual([]);
-    expect(archive.getState().status).toEqual({ kind: "failed", failedCount: 1, totalCount: 1 });
-    unavailable = false;
-    expect((await archive.archiveFinished()).archivedPaseoIds).toEqual(["child"]);
-  });
-
-  it("excludes both kinds of finished rows with running descendants", () => {
-    const rows = [
-      { ...paseo("managed"), hasActiveDescendants: true },
-      { ...provider("native"), hasActiveDescendants: true },
-      {
-        ...paseo("open-turn"),
-        turn: {
-          phase: "open" as const,
-          turnId: null,
-          startedAt: null,
-          cancellationRequestId: null,
-        },
-      },
-    ];
-    const archive = createArchiveFinishedSubagents(rows, {
-      parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
-      getManagedSubagent: () => undefined,
-      archiveManagedSubagent: async () => undefined,
-      dismissProviderSubagents: () => undefined,
-    });
-    expect(archive.getState().eligibleCount).toBe(0);
-  });
-
-  it("rechecks descendants immediately before later managed archives without waiting for new rows", async () => {
-    const first = deferred<void>();
-    const current = new Map([
-      ["first", managed("first")],
-      ["later", managed("later")],
-    ]);
-    const calls: string[] = [];
-    const archive = createArchiveFinishedSubagents([paseo("first"), paseo("later")], {
-      parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
-      getManagedSubagent: ({ agentId: id }) => current.get(id),
-      archiveManagedSubagent: async ({ agentId: id }) => {
-        calls.push(id);
-        await first.promise;
-      },
-      dismissProviderSubagents: () => undefined,
-    });
-    const operation = archive.archiveFinished();
-    current.set("later", managed("later", "idle", { hasActiveDescendants: true }));
-    first.resolve();
-    expect((await operation).skippedPaseoIds).toEqual(["later"]);
-    expect(calls).toEqual(["first"]);
-  });
-
-  it("dismisses provider rows before sequential managed archives and reports combined progress", async () => {
-    const first = deferred<void>();
-    const second = deferred<void>();
+  it("dispatches provider and Paseo finished rows in parallel in one synchronous turn without a progress ticker", async () => {
+    const settledFirst = deferred<void>();
+    const settledSecond = deferred<void>();
+    const providerBatch = deferred<{
+      archivedIds: string[];
+      skippedIds: string[];
+      dismissedIds: string[];
+      failures: Array<{ id: string; error: unknown }>;
+    }>();
     const current = new Map([
       ["first", managed("first")],
       ["second", managed("second")],
       ["resumed", managed("resumed", "running")],
     ]);
     const events: string[] = [];
+    const statusSnapshots: string[] = [];
     const archive = createArchiveFinishedSubagents(
       [provider("native"), paseo("first"), paseo("second", "error"), paseo("resumed")],
       {
         parentAgentId: "parent",
-        hydrateActivity: async () => undefined,
         getManagedSubagent: ({ agentId: id }) => current.get(id),
-        archiveManagedSubagent: ({ agentId: id }) => {
-          events.push(`archive:${id}`);
-          return id === "first" ? first.promise : second.promise;
+        archiveManagedSubagentsBatch: (items) => {
+          events.push(`paseo-batch:${items.map((item) => item.address.agentId).join(",")}`);
         },
-        dismissProviderSubagents: (ids) => events.push(`dismiss:${ids.join(",")}`),
+        whenManagedSubagentSettled: ({ agentId: id }) =>
+          id === "first" ? settledFirst.promise : settledSecond.promise,
+        archiveProviderSubagents: (ids) => {
+          events.push(`provider-batch:${ids.join(",")}`);
+          return providerBatch.promise;
+        },
       },
     );
-    const progress: string[] = [];
     archive.subscribe(() => {
-      const status = archive.getState().status;
-      if (status.kind === "archiving") {
-        progress.push(`${status.completedCount}/${status.totalCount}`);
-      }
+      statusSnapshots.push(archive.getState().status.kind);
     });
 
     const operation = archive.archiveFinished();
-    await Promise.resolve();
-    expect(archive.getState()).toEqual({
-      eligibleCount: 4,
-      status: { kind: "archiving", completedCount: 1, totalCount: 4 },
-    });
-    expect(events).toEqual(["dismiss:native", "archive:first"]);
+    // Both batches are dispatched synchronously in the same turn with zero 1/N archiving state.
+    expect(events).toEqual(["paseo-batch:first,second", "provider-batch:native"]);
+    expect(archive.getState()).toEqual({ eligibleCount: 4, status: { kind: "idle" } });
 
-    first.resolve();
-    await Promise.resolve();
-    expect(archive.getState()).toEqual({
-      eligibleCount: 4,
-      status: { kind: "archiving", completedCount: 2, totalCount: 4 },
-    });
-    expect(events).toEqual(["dismiss:native", "archive:first", "archive:second"]);
-
-    second.resolve();
-    await expect(operation).resolves.toEqual({
-      archivedPaseoIds: ["first", "second"],
-      dismissedProviderIds: ["native"],
-      skippedPaseoIds: ["resumed"],
+    settledFirst.resolve();
+    settledSecond.resolve();
+    providerBatch.resolve({
+      archivedIds: ["native"],
+      skippedIds: [],
+      dismissedIds: [],
       failures: [],
     });
-    expect(progress).toEqual(["0/4", "1/4", "2/4", "3/4", "4/4"]);
+
+    await expect(operation).resolves.toEqual({
+      archivedPaseoIds: ["first", "second"],
+      archivedProviderIds: ["native"],
+      dismissedProviderIds: [],
+      skippedPaseoIds: ["resumed"],
+      skippedProviderIds: [],
+      failures: [],
+    });
+    expect(statusSnapshots.includes("archiving")).toBe(false);
     expect(archive.getState()).toEqual({ eligibleCount: 4, status: { kind: "idle" } });
   });
 
-  it("retains failure through optimistic rollback, retries current rows, and resets for a later eligible-set change", async () => {
-    const first = deferred<void>();
-    const second = deferred<void>();
-    const retry = deferred<void>();
+  it("rolls back only failed rows, retains retry state for retryable failures, and resets on eligible-set change", async () => {
+    const firstSettled = deferred<void>();
+    const secondSettled = deferred<void>();
+    const retrySettled = deferred<void>();
     const current = new Map([
       ["first", managed("first")],
       ["second", managed("second")],
     ]);
-    const responses = [first.promise, second.promise, retry.promise];
-    const calls: string[] = [];
+    const calls: string[][] = [];
+    const errors: unknown[] = [];
+    const firstError = new Error("first failed");
+    let attempt = 0;
+
     const archive = createArchiveFinishedSubagents([paseo("first"), paseo("second")], {
       parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
       getManagedSubagent: ({ agentId: id }) => current.get(id),
-      archiveManagedSubagent: ({ agentId: id }) => {
-        calls.push(id);
-        const response = responses.shift();
-        if (!response) throw new Error("Unexpected archive");
-        return response;
+      archiveManagedSubagentsBatch: (items) => {
+        attempt += 1;
+        calls.push(items.map((item) => item.address.agentId));
+        if (attempt === 1) {
+          queueMicrotask(() => {
+            items[0]?.onError(firstError);
+            firstSettled.resolve();
+            secondSettled.resolve();
+          });
+          return;
+        }
+        const retryError = new Error("retry failed");
+        queueMicrotask(() => {
+          items[0]?.onError(retryError);
+          retrySettled.resolve();
+        });
       },
-      dismissProviderSubagents: () => undefined,
+      whenManagedSubagentSettled: ({ agentId: id }) => {
+        if (attempt !== 1) return retrySettled.promise;
+        return id === "first" ? firstSettled.promise : secondSettled.promise;
+      },
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
+      reportError: (error) => errors.push(error),
     });
 
     const firstAttempt = archive.archiveFinished();
-    await Promise.resolve();
     archive.setRows([paseo("second")]);
-    const firstError = new Error("first failed");
-    first.reject(firstError);
-    await Promise.resolve();
-    second.resolve();
-    archive.setRows([]);
     await expect(firstAttempt).resolves.toEqual({
       archivedPaseoIds: ["second"],
+      archivedProviderIds: [],
       dismissedProviderIds: [],
       skippedPaseoIds: [],
+      skippedProviderIds: [],
       failures: [{ id: "first", error: firstError }],
     });
-
-    expect(archive.getState()).toEqual({
-      eligibleCount: 0,
-      status: { kind: "failed", failedCount: 1, totalCount: 1 },
-    });
-    archive.setRows([paseo("first")]);
+    expect(errors).toEqual([firstError]);
 
     expect(archive.getState()).toEqual({
       eligibleCount: 1,
       status: { kind: "failed", failedCount: 1, totalCount: 1 },
     });
-    expect(calls).toEqual(["first", "second"]);
+
+    archive.setRows([paseo("first")]);
+    expect(archive.getState()).toEqual({
+      eligibleCount: 1,
+      status: { kind: "failed", failedCount: 1, totalCount: 1 },
+    });
 
     archive.setRows([paseo("first", "error")]);
     expect(archive.getState()).toEqual({
@@ -274,20 +202,10 @@ describe("createArchiveFinishedSubagents", () => {
     });
 
     const retryAttempt = archive.archiveFinished();
-    await Promise.resolve();
-    expect(archive.getState()).toEqual({
-      eligibleCount: 1,
-      status: { kind: "archiving", completedCount: 0, totalCount: 1 },
-    });
-    expect(calls).toEqual(["first", "second", "first"]);
-    const retryError = new Error("retry failed");
-    retry.reject(retryError);
-    await expect(retryAttempt).resolves.toEqual({
-      archivedPaseoIds: [],
-      dismissedProviderIds: [],
-      skippedPaseoIds: [],
-      failures: [{ id: "first", error: retryError }],
-    });
+    expect(calls).toEqual([["first", "second"], ["first"]]);
+    const retryResult = await retryAttempt;
+    expect(retryResult.failures).toHaveLength(1);
+    expect(retryResult.failures[0]?.id).toBe("first");
 
     expect(archive.getState()).toEqual({
       eligibleCount: 1,
@@ -306,12 +224,19 @@ describe("createArchiveFinishedSubagents", () => {
     ]);
     const archive = createArchiveFinishedSubagents([paseo("first"), paseo("second")], {
       parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
       getManagedSubagent: ({ agentId: id }) => current.get(id),
-      archiveManagedSubagent: async ({ agentId: id }) => {
-        throw id === "first" ? firstError : secondError;
+      archiveManagedSubagentsBatch: (items) => {
+        for (const item of items) {
+          item.onError(item.address.agentId === "first" ? firstError : secondError);
+        }
       },
-      dismissProviderSubagents: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
     });
 
     const operation = archive.archiveFinished();
@@ -333,13 +258,18 @@ describe("createArchiveFinishedSubagents", () => {
     const current = new Map([["failed", managed("failed")]]);
     const archive = createArchiveFinishedSubagents([paseo("failed")], {
       parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
       getManagedSubagent: ({ agentId: id }) => current.get(id),
-      archiveManagedSubagent: async () => {
+      archiveManagedSubagentsBatch: (items) => {
         current.set("failed", managed("failed", "running"));
-        throw new Error("archive failed");
+        items[0]?.onError(new Error("archive failed"));
       },
-      dismissProviderSubagents: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
     });
 
     const operation = archive.archiveFinished();
@@ -350,8 +280,10 @@ describe("createArchiveFinishedSubagents", () => {
     expect(archive.getState()).toEqual({ eligibleCount: 0, status: { kind: "idle" } });
     await expect(archive.archiveFinished()).resolves.toEqual({
       archivedPaseoIds: [],
+      archivedProviderIds: [],
       dismissedProviderIds: [],
       skippedPaseoIds: [],
+      skippedProviderIds: [],
       failures: [],
     });
   });
@@ -360,13 +292,18 @@ describe("createArchiveFinishedSubagents", () => {
     const current = new Map([["failed", managed("failed")]]);
     const archive = createArchiveFinishedSubagents([paseo("failed")], {
       parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
       getManagedSubagent: ({ agentId: id }) => current.get(id),
-      archiveManagedSubagent: async () => {
+      archiveManagedSubagentsBatch: (items) => {
         current.set("failed", managed("failed", "initializing"));
-        throw new Error("archive failed");
+        items[0]?.onError(new Error("archive failed"));
       },
-      dismissProviderSubagents: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
     });
 
     const operation = archive.archiveFinished();
@@ -377,8 +314,10 @@ describe("createArchiveFinishedSubagents", () => {
     expect(archive.getState()).toEqual({ eligibleCount: 0, status: { kind: "idle" } });
     await expect(archive.archiveFinished()).resolves.toEqual({
       archivedPaseoIds: [],
+      archivedProviderIds: [],
       dismissedProviderIds: [],
       skippedPaseoIds: [],
+      skippedProviderIds: [],
       failures: [],
     });
   });
@@ -402,19 +341,26 @@ describe("createArchiveFinishedSubagents", () => {
       const current = new Map([["failed", managed("failed")]]);
       const archive = createArchiveFinishedSubagents([paseo("failed")], {
         parentAgentId: "parent",
-        hydrateActivity: async () => undefined,
         getManagedSubagent: ({ agentId: id }) => current.get(id),
-        archiveManagedSubagent: async () => {
+        archiveManagedSubagentsBatch: (items) => {
           updateSnapshot(current);
-          throw error;
+          items[0]?.onError(error);
         },
-        dismissProviderSubagents: () => undefined,
+        whenManagedSubagentSettled: async () => undefined,
+        archiveProviderSubagents: async () => ({
+          archivedIds: [],
+          skippedIds: [],
+          dismissedIds: [],
+          failures: [],
+        }),
       });
 
       await expect(archive.archiveFinished()).resolves.toEqual({
         archivedPaseoIds: [],
+        archivedProviderIds: [],
         dismissedProviderIds: [],
         skippedPaseoIds: [],
+        skippedProviderIds: [],
         failures: [{ id: "failed", error }],
       });
       expect(archive.getState()).toEqual({ eligibleCount: 1, status: { kind: "idle" } });
@@ -428,28 +374,37 @@ describe("createArchiveFinishedSubagents", () => {
       ["first", managed("first")],
       ["second", managed("second")],
     ]);
-    const calls: string[] = [];
+    const calls: string[][] = [];
+    let attempt = 0;
     const archive = createArchiveFinishedSubagents([paseo("first"), paseo("second")], {
       parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
       getManagedSubagent: ({ agentId: id }) => current.get(id),
-      archiveManagedSubagent: async ({ agentId: id }) => {
-        calls.push(id);
-        if (calls.length === 1) throw firstError;
-        if (calls.length === 2) {
+      archiveManagedSubagentsBatch: (items) => {
+        attempt += 1;
+        calls.push(items.map((item) => item.address.agentId));
+        if (attempt === 1) {
+          items[0]?.onError(firstError);
           current.set("second", managed("second", "running"));
-          throw secondError;
+          items[1]?.onError(secondError);
         }
       },
-      dismissProviderSubagents: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
     });
 
     const operation = archive.archiveFinished();
     archive.setRows([]);
     await expect(operation).resolves.toEqual({
       archivedPaseoIds: [],
+      archivedProviderIds: [],
       dismissedProviderIds: [],
       skippedPaseoIds: [],
+      skippedProviderIds: [],
       failures: [
         { id: "first", error: firstError },
         { id: "second", error: secondError },
@@ -463,11 +418,13 @@ describe("createArchiveFinishedSubagents", () => {
     });
     await expect(archive.archiveFinished()).resolves.toEqual({
       archivedPaseoIds: ["first"],
+      archivedProviderIds: [],
       dismissedProviderIds: [],
       skippedPaseoIds: [],
+      skippedProviderIds: [],
       failures: [],
     });
-    expect(calls).toEqual(["first", "second", "first"]);
+    expect(calls).toEqual([["first", "second"], ["first"]]);
   });
 
   it("rechecks each managed child and skips resumed, missing, archived, reparented, running, and initializing rows", async () => {
@@ -482,7 +439,7 @@ describe("createArchiveFinishedSubagents", () => {
     ];
     const current = new Map<string, ManagedSubagentSnapshot>([
       ["first", managed("first")],
-      ["resumed", managed("resumed")],
+      ["resumed", managed("resumed", "running")],
       ["archived", managed("archived", "idle", { archivedAt: new Date() })],
       ["reparented", managed("reparented", "idle", { parentAgentId: "other-parent" })],
       ["running", managed("running", "running")],
@@ -491,19 +448,25 @@ describe("createArchiveFinishedSubagents", () => {
     const archived: string[] = [];
     const archive = createArchiveFinishedSubagents(rows, {
       parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
       getManagedSubagent: ({ agentId: id }) => current.get(id),
-      archiveManagedSubagent: async ({ agentId: id }) => {
-        archived.push(id);
-        current.set("resumed", managed("resumed", "running"));
+      archiveManagedSubagentsBatch: (items) => {
+        archived.push(...items.map((item) => item.address.agentId));
       },
-      dismissProviderSubagents: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
     });
 
     await expect(archive.archiveFinished()).resolves.toEqual({
       archivedPaseoIds: ["first"],
+      archivedProviderIds: [],
       dismissedProviderIds: [],
       skippedPaseoIds: ["resumed", "missing", "archived", "reparented", "running", "initializing"],
+      skippedProviderIds: [],
       failures: [],
     });
 
@@ -511,32 +474,70 @@ describe("createArchiveFinishedSubagents", () => {
     expect(archive.getState()).toEqual({ eligibleCount: 7, status: { kind: "idle" } });
   });
 
-  it("dismisses finished provider rows locally without removing their descriptors", async () => {
+  it("records provider failure retry state and reports error while leaving succeeded Paseo rows archived", async () => {
+    const providerError = new Error("provider archive failed");
+    const errors: unknown[] = [];
+    const current = new Map([["managed-ok", managed("managed-ok")]]);
+    const archive = createArchiveFinishedSubagents([paseo("managed-ok"), provider("native-fail")], {
+      parentAgentId: "parent",
+      getManagedSubagent: ({ agentId: id }) => current.get(id),
+      archiveManagedSubagentsBatch: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async (ids) => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: ids.map((id) => ({ id, error: providerError })),
+      }),
+      reportError: (error) => errors.push(error),
+    });
+
+    const outcome = await archive.archiveFinished();
+    expect(outcome).toEqual({
+      archivedPaseoIds: ["managed-ok"],
+      archivedProviderIds: [],
+      dismissedProviderIds: [],
+      skippedPaseoIds: [],
+      skippedProviderIds: [],
+      failures: [{ id: "native-fail", error: providerError }],
+    });
+    expect(errors).toEqual([providerError]);
+    expect(archive.getState()).toEqual({
+      eligibleCount: 2,
+      status: { kind: "failed", failedCount: 1, totalCount: 1 },
+    });
+  });
+
+  it("supports legacy local dismissal on older daemons without providerSubagentArchive", async () => {
     const finished = provider("finished");
     const running = provider("running", "running");
-    const descriptors = new Map([
-      ["finished", finished],
-      ["running", running],
-    ]);
     const dismissed: string[][] = [];
-    const archive = createArchiveFinishedSubagents([...descriptors.values()], {
+    const archive = createArchiveFinishedSubagents([finished, running], {
       parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
       getManagedSubagent: () => undefined,
-      archiveManagedSubagent: async () => undefined,
-      dismissProviderSubagents: (ids) => dismissed.push(ids),
+      archiveManagedSubagentsBatch: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async (ids) => {
+        dismissed.push([...ids]);
+        return {
+          archivedIds: [],
+          skippedIds: [],
+          dismissedIds: [...ids],
+          failures: [],
+        };
+      },
     });
 
     await expect(archive.archiveFinished()).resolves.toEqual({
       archivedPaseoIds: [],
+      archivedProviderIds: [],
       dismissedProviderIds: ["finished"],
       skippedPaseoIds: [],
+      skippedProviderIds: [],
       failures: [],
     });
 
     expect(dismissed).toEqual([["finished"]]);
-    expect(descriptors.get("finished")).toBe(finished);
-    expect(descriptors.get("running")).toBe(running);
   });
 });
 
@@ -544,10 +545,15 @@ describe("closed managed subagents", () => {
   it("counts a closed child as finished", () => {
     const archive = createArchiveFinishedSubagents([paseo("closed-child", "closed")], {
       parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
       getManagedSubagent: () => undefined,
-      archiveManagedSubagent: async () => undefined,
-      dismissProviderSubagents: () => undefined,
+      archiveManagedSubagentsBatch: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
     });
 
     expect(archive.getState().eligibleCount).toBe(1);
@@ -563,19 +569,26 @@ describe("closed managed subagents", () => {
       [paseo("closed-child", "closed"), paseo("idle-child")],
       {
         parentAgentId: "parent",
-        hydrateActivity: async () => undefined,
         getManagedSubagent: ({ agentId }) => current.get(agentId),
-        archiveManagedSubagent: async ({ agentId }) => {
-          archived.push(agentId);
+        archiveManagedSubagentsBatch: (items) => {
+          archived.push(...items.map((item) => item.address.agentId));
         },
-        dismissProviderSubagents: () => undefined,
+        whenManagedSubagentSettled: async () => undefined,
+        archiveProviderSubagents: async () => ({
+          archivedIds: [],
+          skippedIds: [],
+          dismissedIds: [],
+          failures: [],
+        }),
       },
     );
 
     await expect(archive.archiveFinished()).resolves.toEqual({
       archivedPaseoIds: ["closed-child", "idle-child"],
+      archivedProviderIds: [],
       dismissedProviderIds: [],
       skippedPaseoIds: [],
+      skippedProviderIds: [],
       failures: [],
     });
     expect(archived).toEqual(["closed-child", "idle-child"]);
@@ -585,16 +598,23 @@ describe("closed managed subagents", () => {
     const current = new Map([["closed-child", managed("closed-child", "running")]]);
     const archive = createArchiveFinishedSubagents([paseo("closed-child", "closed")], {
       parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
       getManagedSubagent: ({ agentId }) => current.get(agentId),
-      archiveManagedSubagent: async () => undefined,
-      dismissProviderSubagents: () => undefined,
+      archiveManagedSubagentsBatch: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
     });
 
     await expect(archive.archiveFinished()).resolves.toEqual({
       archivedPaseoIds: [],
+      archivedProviderIds: [],
       dismissedProviderIds: [],
       skippedPaseoIds: ["closed-child"],
+      skippedProviderIds: [],
       failures: [],
     });
   });
@@ -603,18 +623,61 @@ describe("closed managed subagents", () => {
     const active = { ...paseo("closed-child", "closed"), backgroundWork: { count: 1 } };
     const archive = createArchiveFinishedSubagents([active], {
       parentAgentId: "parent",
-      hydrateActivity: async () => undefined,
       getManagedSubagent: () => undefined,
-      archiveManagedSubagent: async () => undefined,
-      dismissProviderSubagents: () => undefined,
+      archiveManagedSubagentsBatch: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: async () => ({
+        archivedIds: [],
+        skippedIds: [],
+        dismissedIds: [],
+        failures: [],
+      }),
     });
 
     expect(archive.getState().eligibleCount).toBe(0);
   });
 });
 
-it("excludes live background work and rechecks it before each archive", async () => {
-  const first = deferred<void>();
+it("keeps a child that waits on agents it started out of Archive finished, then rechecks before archiving", async () => {
+  const awaiting = { ...paseo("awaiting"), waitingOn: 1 };
+  const current = new Map([
+    ["awaiting", managed("awaiting", "idle", { waitingOn: 1 })],
+    ["done", managed("done")],
+  ]);
+  const archive = createArchiveFinishedSubagents([awaiting, paseo("done")], {
+    parentAgentId: "parent",
+    getManagedSubagent: ({ agentId }) => current.get(agentId),
+    archiveManagedSubagentsBatch: () => undefined,
+    whenManagedSubagentSettled: async () => undefined,
+    archiveProviderSubagents: async () => ({
+      archivedIds: [],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [],
+    }),
+  });
+
+  expect(archive.getState().eligibleCount).toBe(1);
+
+  const stale = createArchiveFinishedSubagents([paseo("done")], {
+    parentAgentId: "parent",
+    getManagedSubagent: () => managed("done", "idle", { waitingOn: 2 }),
+    archiveManagedSubagentsBatch: () => undefined,
+    whenManagedSubagentSettled: async () => undefined,
+    archiveProviderSubagents: async () => ({
+      archivedIds: [],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [],
+    }),
+  });
+  expect(await stale.archiveFinished()).toMatchObject({
+    archivedPaseoIds: [],
+    skippedPaseoIds: ["done"],
+  });
+});
+
+it("excludes live background work and rechecks it before dispatching batch archive", async () => {
   const active = { ...paseo("active"), backgroundWork: { count: 1 } };
   const current = new Map([
     ["first", managed("first")],
@@ -624,19 +687,21 @@ it("excludes live background work and rechecks it before each archive", async ()
   const calls: string[] = [];
   const archive = createArchiveFinishedSubagents([paseo("first"), paseo("later"), active], {
     parentAgentId: "parent",
-    hydrateActivity: async () => undefined,
     getManagedSubagent: ({ agentId }) => current.get(agentId),
-    archiveManagedSubagent: ({ agentId }) => {
-      calls.push(agentId);
-      return first.promise;
+    archiveManagedSubagentsBatch: (items) => {
+      calls.push(...items.map((item) => item.address.agentId));
     },
-    dismissProviderSubagents: () => undefined,
+    whenManagedSubagentSettled: async () => undefined,
+    archiveProviderSubagents: async () => ({
+      archivedIds: [],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [],
+    }),
   });
   expect(archive.getState().eligibleCount).toBe(2);
-  const operation = archive.archiveFinished();
   current.set("later", managed("later", "idle", { backgroundWork: { count: 1 } }));
-  first.resolve();
-  expect(await operation).toMatchObject({
+  expect(await archive.archiveFinished()).toMatchObject({
     archivedPaseoIds: ["first"],
     skippedPaseoIds: ["later"],
   });

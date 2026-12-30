@@ -70,7 +70,8 @@ export async function expectSeparateProjects(
 export async function beginWorkspaceFromProject(page: Page, projectName: string): Promise<void> {
   const group = projectGroup(page, projectName);
   await expect(group).toBeVisible({ timeout: PROJECT_VISIBILITY_TIMEOUT });
-  await group.hover();
+  // The button shows while the pointer is on the project's name, not on the rows under it.
+  await group.getByText(projectName, { exact: true }).hover();
   await group.getByLabel(`Create a new workspace for ${projectName}`).click();
   await expect(page.getByRole("button", { name: "Workspace project", exact: true })).toContainText(
     projectName,
@@ -80,7 +81,7 @@ export async function beginWorkspaceFromProject(page: Page, projectName: string)
 
 export async function selectWorkspaceHost(page: Page, hostName: string): Promise<void> {
   await page.getByRole("button", { name: "Host", exact: true }).click();
-  await page.getByRole("button", { name: hostName, exact: true }).click();
+  await page.getByRole("option", { name: hostName, exact: true }).click();
   await expect(page.getByRole("button", { name: "Host", exact: true })).toContainText(hostName);
 }
 

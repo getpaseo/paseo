@@ -6,7 +6,8 @@ import { TerminalProfileEditModal, type ProfileDraft } from "./terminal-profile-
 
 const { theme } = vi.hoisted(() => ({
   theme: {
-    spacing: { 2: 8, 3: 12, 4: 16, 6: 24 },
+    spacing: { 0.5: 2, 1: 4, 2: 8, 3: 12, 4: 16, 6: 24 },
+    fontFamily: { mono: "monospace" },
     fontSize: { sm: 13, base: 15, xs: 11 },
     fontWeight: { medium: 500 },
     borderRadius: { md: 6, lg: 8, xl: 12 },
@@ -19,6 +20,8 @@ const { theme } = vi.hoisted(() => ({
       border: "#555",
       accent: "#0a84ff",
       borderAccent: "#555",
+      borderFocus: "#777",
+      interactionHighlight: "rgba(255, 255, 255, 0.08)",
       palette: { red: { 300: "#f87171" } },
     },
   },
@@ -29,6 +32,7 @@ vi.mock("react-native-unistyles", () => ({
     create: (factory: unknown) => (typeof factory === "function" ? factory(theme) : factory),
   },
   useUnistyles: () => ({ theme }),
+  withUnistyles: <T,>(component: T) => component,
 }));
 
 vi.mock("@/constants/platform", () => ({
@@ -77,7 +81,12 @@ vi.mock("@/components/adaptive-modal-sheet", async () => {
       children,
     );
   };
-  const AdaptiveTextInput = ReactModule.forwardRef<HTMLInputElement, Record<string, unknown>>(
+  return { AdaptiveModalSheet };
+});
+
+vi.mock("@/components/ui/text-input", async () => {
+  const ReactModule = await import("react");
+  const EditingTextInput = ReactModule.forwardRef<HTMLInputElement, Record<string, unknown>>(
     (props, ref) => {
       const p = props as {
         initialValue?: string;
@@ -108,7 +117,19 @@ vi.mock("@/components/adaptive-modal-sheet", async () => {
       });
     },
   );
-  return { AdaptiveModalSheet, AdaptiveTextInput };
+  return { EditingTextInput };
+});
+
+vi.mock("@/components/ui/alert", async () => {
+  const ReactModule = await import("react");
+  return {
+    Alert: ({ title, variant, testID }: { title?: string; variant?: string; testID?: string }) =>
+      ReactModule.createElement(
+        "div",
+        { role: "alert", "data-testid": testID, "data-variant": variant },
+        title,
+      ),
+  };
 });
 
 vi.mock("@/components/ui/button", async () => {
@@ -175,6 +196,7 @@ interface RenderOptions {
   visible?: boolean;
   title?: string;
   initialDraft?: ProfileDraft;
+  isOffline?: boolean;
   onClose?: () => void;
   onSave?: (draft: ProfileDraft) => Promise<void>;
 }
@@ -184,6 +206,7 @@ function renderModal(options: RenderOptions = {}): void {
     visible = true,
     title = "Add terminal profile",
     initialDraft = { name: "", command: "", args: "" },
+    isOffline = false,
     onClose = vi.fn(),
     onSave = vi.fn().mockResolvedValue(undefined),
   } = options;
@@ -193,6 +216,7 @@ function renderModal(options: RenderOptions = {}): void {
         visible={visible}
         title={title}
         initialDraft={initialDraft}
+        isOffline={isOffline}
         onClose={onClose}
         onSave={onSave}
         testID="terminal-profile-edit-modal"
@@ -376,5 +400,27 @@ describe("TerminalProfileEditModal", () => {
       command: "codex",
       args: "",
     });
+  });
+
+  it("shows a warning alert and disables Save while keeping inputs editable when offline", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    renderModal({
+      initialDraft: { name: "Claude", command: "claude", args: "" },
+      isOffline: true,
+      onSave,
+    });
+
+    const alert = queryError("terminal-profile-offline-alert");
+    expect(alert?.getAttribute("role")).toBe("alert");
+    expect(alert?.getAttribute("data-variant")).toBe("warning");
+    expect(querySubmit()?.disabled).toBe(true);
+    expect(queryInput("terminal-profile-name-input")?.disabled).toBe(false);
+
+    typeInto("terminal-profile-name-input", "Claude Offline Draft");
+    expect(queryInput("terminal-profile-name-input")?.value).toBe("Claude Offline Draft");
+
+    click(querySubmit());
+    await flush();
+    expect(onSave).not.toHaveBeenCalled();
   });
 });

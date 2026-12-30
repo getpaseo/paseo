@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { createHoverSafeZoneTracker, type RectLike } from "@/hooks/hover-safe-zone-tracker";
+import {
+  computeHoverBridgeRect,
+  createHoverSafeZoneTracker,
+  type RectLike,
+} from "@/hooks/hover-safe-zone-tracker";
 
 const TRIGGER: RectLike = { left: 0, right: 100, top: 20, bottom: 60 };
 const CONTENT: RectLike = { left: 120, right: 240, top: 20, bottom: 120 };
 
 interface TrackerHandle {
   pointerMoved(x: number, y: number): void;
-  pointerLeftWindow(): void;
-  windowBlurred(): void;
   readonly enters: number;
   readonly leaves: number;
 }
@@ -32,8 +34,6 @@ function createHandle(
   });
   return {
     pointerMoved: tracker.pointerMoved,
-    pointerLeftWindow: tracker.pointerLeftWindow,
-    windowBlurred: tracker.windowBlurred,
     get enters() {
       return enters;
     },
@@ -69,17 +69,6 @@ describe("hover safe-zone tracker", () => {
 
     expect(handle.enters).toBe(2);
     expect(handle.leaves).toBe(0);
-  });
-
-  it("treats leaving the browser window as leaving the safe zone", () => {
-    const handle = createHandle();
-
-    handle.pointerLeftWindow();
-    expect(handle.leaves).toBe(1);
-
-    // Already outside — blur does not fire a second leave.
-    handle.windowBlurred();
-    expect(handle.leaves).toBe(1);
   });
 
   it("falls back to trigger-or-content membership when a rect is missing", () => {
@@ -120,5 +109,26 @@ describe("hover safe-zone tracker", () => {
     handle.pointerMoved(250, 20);
     expect(handle.enters).toBe(0);
     expect(handle.leaves).toBe(1);
+  });
+
+  it("computes the connecting bridge rectangle for vertical and horizontal placements", () => {
+    expect(
+      computeHoverBridgeRect(
+        { left: 100, right: 130, top: 60, bottom: 90 },
+        { left: 0, right: 300, top: 0, bottom: 52 },
+      ),
+    ).toEqual({ left: 0, right: 300, top: 52, bottom: 60 });
+    expect(computeHoverBridgeRect(TRIGGER, CONTENT)).toEqual({
+      left: 100,
+      right: 120,
+      top: 20,
+      bottom: 120,
+    });
+    expect(
+      computeHoverBridgeRect(
+        { left: 0, right: 200, top: 0, bottom: 50 },
+        { left: 100, right: 300, top: 40, bottom: 100 },
+      ),
+    ).toBeNull();
   });
 });

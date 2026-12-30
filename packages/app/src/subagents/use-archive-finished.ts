@@ -1,43 +1,23 @@
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
-import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { useArchiveAgent } from "@/hooks/use-archive-agent";
+import { useToast } from "@/contexts/toast-context";
+import { useHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { toErrorMessage } from "@/utils/error-messages";
 import {
   createArchiveFinishedSubagents,
   type ArchiveFinishedOutcome,
   type ArchiveFinishedState,
   type ArchiveFinishedSubagents,
 } from "./archive-finished";
-import { useProviderSubagentStore } from "./provider-store";
-import { hydrateSubagentActivity, type SubagentRow } from "./select";
-import { getSubagentActivity, managedActivityKey } from "./activity";
-
-const EMPTY_PENDING_ARCHIVE_KEYS = new Set<string>();
-
-export async function hydrateArchiveFinishedActivity(parent: AgentAddress): Promise<void> {
-  const sessions = useSessionStore.getState().sessions;
-  // An unloaded host can contain descendants missing from the current activity graph.
-  if (Object.values(sessions).some((session) => !session.hasHydratedAgents)) {
-    throw new DaemonConnectionError(
-      "Host agent directories are still loading; retry Archive finished",
-    );
-  }
-  const activity = getSubagentActivity({
-    sessions,
-    descriptors: useProviderSubagentStore.getState().descriptors,
-    hiddenFromTrack: useProviderSubagentStore.getState().hiddenFromTrack,
-    pendingArchiveKeys: EMPTY_PENDING_ARCHIVE_KEYS,
-  });
-  await hydrateSubagentActivity(sessions, activity, parent);
-}
+import { selectSubagentWaitingOn, type SubagentRow } from "./select";
 
 export type { ArchiveFinishedStatus } from "./archive-finished";
 
 export interface UseArchiveFinishedSubagentsInput {
   serverId: string;
   parentAgentId: string;
+  parentSubagentId?: string | null;
   rows: readonly SubagentRow[];
 }
 
@@ -48,41 +28,49 @@ export interface ArchiveFinishedSubagentsCapability extends ArchiveFinishedState
 export function useArchiveFinishedSubagents({
   serverId,
   parentAgentId,
+  parentSubagentId,
   rows,
 }: UseArchiveFinishedSubagentsInput): ArchiveFinishedSubagentsCapability {
-  const { archiveAgent } = useArchiveAgent();
+  const toast = useToast();
+  const runtime = useHostRuntimeStore();
   const archiveFinished = useMemo<ArchiveFinishedSubagents>(
     () =>
       createArchiveFinishedSubagents([], {
         parentAgentId,
-        hydrateActivity: () => hydrateArchiveFinishedActivity({ serverId, agentId: parentAgentId }),
         getManagedSubagent: (address) => {
-          const agent = useSessionStore
-            .getState()
-            .sessions[address.serverId]?.agents.get(address.agentId);
+          const state = useSessionStore.getState();
+          const agent = state.sessions[address.serverId]?.agents.get(address.agentId);
           if (!agent) return undefined;
           const parent = getParentAddressFromLabels(agent.labels, address.serverId);
           if (parent?.serverId !== serverId || parent.agentId !== parentAgentId) return undefined;
-          const activity = getSubagentActivity({
-            sessions: useSessionStore.getState().sessions,
-            descriptors: useProviderSubagentStore.getState().descriptors,
-            hiddenFromTrack: useProviderSubagentStore.getState().hiddenFromTrack,
-            pendingArchiveKeys: EMPTY_PENDING_ARCHIVE_KEYS,
-          });
-          const key = managedActivityKey(address);
           return {
             ...agent,
             parentAgentId: parent.agentId,
-            hasActiveDescendants: activity.managed.has(key),
-            hasDescendantsWithWaitingWork: activity.managedWithWaitingDescendants.has(key),
+            waitingOn: selectSubagentWaitingOn(state, agent),
           };
         },
-        archiveManagedSubagent: archiveAgent,
-        dismissProviderSubagents: (ids) => {
-          useProviderSubagentStore.getState().hideFromTrack(serverId, parentAgentId, ids);
+        archiveManagedSubagentsBatch: (items) => {
+          runtime.setAgentArchiveDesiredBatch(
+            items.map((item) => ({
+              serverId: item.address.serverId,
+              agentId: item.address.agentId,
+              desired: "archived",
+              onError: item.onError,
+            })),
+            { immediate: true },
+          );
+        },
+        whenManagedSubagentSettled: (address) =>
+          runtime.whenAgentArchiveSettled(address.serverId, address.agentId),
+        archiveProviderSubagents: (ids) =>
+          runtime.archiveProviderSubagents(serverId, parentAgentId, ids, {
+            parentSubagentId,
+          }),
+        reportError: (error) => {
+          toast.error(toErrorMessage(error));
         },
       }),
-    [archiveAgent, parentAgentId, serverId],
+    [parentAgentId, parentSubagentId, runtime, serverId, toast],
   );
   const state = useSyncExternalStore(
     archiveFinished.subscribe,

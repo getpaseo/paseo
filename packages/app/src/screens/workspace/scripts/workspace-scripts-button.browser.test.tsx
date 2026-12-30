@@ -1,6 +1,7 @@
 import { i18n } from "@/i18n/i18next";
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { createRegistriesRoot } from "@/core-actions/testing";
 import { View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -105,7 +106,7 @@ function wait(ms: number): Promise<void> {
 async function openScriptsMenu(script: WorkspaceScriptPayload): Promise<void> {
   container = document.createElement("div");
   document.body.appendChild(container);
-  root = createRoot(container);
+  root = createRegistriesRoot(container);
   act(() =>
     root?.render(
       <View style={AT_HEADER_RIGHT}>

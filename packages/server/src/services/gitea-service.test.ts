@@ -467,9 +467,183 @@ describe("createGiteaService getReferenceRepository", () => {
 
     await expect(service.getReferenceRepository?.({ cwd: "/repo" })).resolves.toBeNull();
   });
+
+  it("uses provided remoteUrl without calling resolveRemoteUrl for auth and reference lookups", async () => {
+    let remoteReads = 0;
+    const { service, calls } = makeService(
+      (args) => {
+        if (args[0] === "login") {
+          return ok(
+            JSON.stringify([{ name: "gitea.example.com", url: "https://gitea.example.com" }]),
+          );
+        }
+        return ok(
+          JSON.stringify({
+            full_name: "passed-user/passed-repo",
+            fork: true,
+            parent: { full_name: "upstream-org/passed-repo" },
+          }),
+        );
+      },
+      {
+        resolveRemoteUrl: async () => {
+          remoteReads += 1;
+          return "https://wrong.example.com/wrong/repo.git";
+        },
+      },
+    );
+    const remoteUrl = "https://gitea.example.com/passed-user/passed-repo.git";
+
+    await expect(service.isAuthenticated({ cwd: "/repo", remoteUrl })).resolves.toBe(true);
+    await expect(service.getReferenceRepository?.({ cwd: "/repo", remoteUrl })).resolves.toBe(
+      "upstream-org/passed-repo",
+    );
+    expect(remoteReads).toBe(0);
+    expect(calls).toEqual([
+      ["login", "list", "-o", "json"],
+      ["api", "repos/passed-user/passed-repo"],
+    ]);
+  });
+
+  it("does not fall back to resolveRemoteUrl when a provided remoteUrl cannot be parsed", async () => {
+    let remoteReads = 0;
+    const { service } = makeService(() => ok("[]"), {
+      resolveRemoteUrl: async () => {
+        remoteReads += 1;
+        return "https://gitea.example.com/wrong/repo.git";
+      },
+    });
+
+    await expect(
+      service.getCurrentPullRequestStatus({
+        cwd: "/repo",
+        headRef: "feat/unparseable",
+        remoteUrl: "not-a-valid-remote-url",
+      }),
+    ).resolves.toBeNull();
+    expect(remoteReads).toBe(0);
+  });
+
+  it("bypasses the shared poll response cache on forced current PR status reads with remoteUrl", async () => {
+    const repo = "repos/example-user/sample-repo";
+    const headSha = "1".repeat(40);
+    let prListCalls = 0;
+    const openPull = currentPullRequestApi({
+      number: 9,
+      state: "open",
+      headRef: "feat/forced",
+      headSha,
+    });
+    const mergedPull = currentPullRequestApi({
+      number: 9,
+      state: "closed",
+      merged: true,
+      headRef: "feat/forced",
+      headSha,
+    });
+    const { service } = makeService((args) => {
+      const endpoint = args.at(-1);
+      const json = (body: unknown) => ok(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}`);
+      if (endpoint === `${repo}/pulls?state=open&limit=50&page=1`) {
+        prListCalls += 1;
+        return json(prListCalls === 1 ? [openPull] : []);
+      }
+      if (endpoint === `${repo}/pulls?state=all&sort=recentupdate&page=1&limit=50`) {
+        return json([mergedPull]);
+      }
+      if (endpoint?.startsWith(`${repo}/commits/`)) {
+        return json({ statuses: [] });
+      }
+      if (endpoint === `${repo}/actions/tasks?limit=50`) {
+        return json({ workflow_runs: [] });
+      }
+      throw new Error(`unexpected tea call: ${args.join(" ")}`);
+    });
+    const remoteUrl = "https://gitea.com/example-user/sample-repo.git";
+
+    const first = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/forced",
+      headSha,
+      remoteUrl,
+    });
+    const forced = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/forced",
+      headSha,
+      remoteUrl,
+      force: true,
+      reason: "post-merge-refresh",
+    });
+    const followUp = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/forced",
+      headSha,
+      remoteUrl,
+    });
+
+    expect(first?.state).toBe("open");
+    expect(forced?.state).toBe("merged");
+    expect(followUp?.state).toBe("merged");
+    expect(prListCalls).toBe(3);
+  });
 });
 
 describe("createGiteaService", () => {
+  it("shares Actions tasks across concurrent open PR status polls", async () => {
+    const repo = "repos/example-user/sample-repo";
+    const pulls = [1, 2, 3].map((number) => {
+      const pull = currentPullRequestApi({
+        number,
+        state: "open",
+        headRef: `feature-${number}`,
+        headSha: String(number).repeat(40),
+      });
+      pull.title = `Feature ${number}`;
+      return pull;
+    });
+    const tasks = pulls.map((pull) => ({
+      id: pull.number,
+      name: pull.title,
+      head_sha: pull.head.sha,
+      status: "success",
+    }));
+    const { service, calls } = makeService((args) => {
+      const endpoint = args.at(-1);
+      const json = (body: unknown) => ok(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}`);
+      if (endpoint === `${repo}/pulls?state=open&limit=50&page=1`) return json(pulls);
+      if (endpoint?.startsWith(`${repo}/commits/`)) {
+        return json({ state: "", statuses: [], total_count: 0 });
+      }
+      if (endpoint === `${repo}/actions/tasks?limit=50&page=1`) {
+        return json({ total_count: tasks.length, workflow_runs: tasks });
+      }
+      throw new Error(`unexpected call: ${args.join(" ")}`);
+    });
+
+    const statuses = await Promise.all(
+      pulls.map((pull) =>
+        service.getCurrentPullRequestStatus({
+          cwd: `/worktrees/${pull.head.ref}`,
+          headRef: pull.head.ref,
+          pollRemoteUrl: "https://gitea.com/example-user/sample-repo.git",
+          reason: "self-heal-forge-pr-status",
+        }),
+      ),
+    );
+
+    expect(statuses).toMatchObject(
+      pulls.map((pull) => ({ title: pull.title, checks: [{ name: pull.title }] })),
+    );
+    expect(calls.map((args) => args.at(-1)).sort()).toEqual(
+      [
+        `${repo}/pulls?state=open&limit=50&page=1`,
+        `${repo}/actions/tasks?limit=50&page=1`,
+        ...pulls.map((pull) => `${repo}/commits/${pull.head.sha}/status`),
+      ].sort(),
+    );
+  });
+
   it("maps a tea pr list item to the neutral current PR status by head branch", async () => {
     const { service, calls } = makeService((args) => {
       if (args[0] === "pr" && args[1] === "list")
@@ -2484,7 +2658,12 @@ describe("createGiteaService", () => {
   it("maps a same-repo pull request to a checkout target", async () => {
     const { service } = makeService((args) =>
       args[0] === "api"
-        ? ok(JSON.stringify({ head: { repo: { id: 1 } }, base: { repo: { id: 1 } } }))
+        ? ok(
+            JSON.stringify({
+              head: { ref: "feat/sample-change", repo: { id: 1 } },
+              base: { repo: { id: 1 } },
+            }),
+          )
         : ok(JSON.stringify(STATUS_PR_VIEW)),
     );
 
@@ -2504,6 +2683,7 @@ describe("createGiteaService", () => {
       headRepositoryUrl: null,
       isCrossRepository: false,
       headRefKind: "branch",
+      headTrust: { trusted: true },
     });
   });
 
@@ -2541,9 +2721,57 @@ describe("createGiteaService", () => {
       headRepositoryUrl: "https://gitea.com/contributor/sample-repo",
       isCrossRepository: true,
       headRefKind: "branch",
+      headTrust: { trusted: false, headRepository: "contributor/sample-repo" },
     });
 
-    expect(calls).toContainEqual(["api", "repos/example-user/sample-repo/pulls/5"]);
+    expect(calls).toContainEqual(["api", "repos/{owner}/{repo}/pulls/5"]);
+  });
+
+  it.each([
+    ["only a pull ref", { ref: "refs/pull/5/head" }],
+    ["flow 1", { flow: 1, ref: "feat/sample-change" }],
+  ])("does not trust a pull-ref head reported with %s", async (_name, { flow, ref }) => {
+    const repo = {
+      id: 1,
+      owner: { login: "example-user" },
+      ssh_url: "git@gitea.com:example-user/sample-repo.git",
+      html_url: "https://gitea.com/example-user/sample-repo",
+    };
+    const { service } = makeService((args) =>
+      args[0] === "api"
+        ? ok(
+            JSON.stringify({
+              ...(flow === undefined ? {} : { flow }),
+              head: { ref, label: "", repo },
+              base: { repo },
+            }),
+          )
+        : ok(JSON.stringify(STATUS_PR_VIEW)),
+    );
+
+    const target = await service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 5 });
+
+    expect(target).toMatchObject({
+      headTrust: { trusted: false, headRepository: "example-user/sample-repo" },
+      isCrossRepository: false,
+      headRefKind: "pull-ref",
+    });
+  });
+
+  it.each([
+    ["is missing", {}],
+    ["is empty", { ref: "" }],
+    ["is another ref under refs/", { ref: "refs/for/main" }],
+  ])("does not trust a base repository head whose ref %s", async (_name, head) => {
+    const { service } = makeService((args) =>
+      args[0] === "api"
+        ? ok(JSON.stringify({ head: { ...head, repo: { id: 1 } }, base: { repo: { id: 1 } } }))
+        : ok(JSON.stringify(STATUS_PR_VIEW)),
+    );
+
+    const target = await service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 5 });
+
+    expect(target.headTrust).toEqual({ trusted: false, headRepository: "unknown repository" });
   });
 
   it("skips the origin branch fallback and tracking for an AGit pull request", async () => {
@@ -2636,7 +2864,100 @@ describe("createGiteaService", () => {
       headOwnerLogin: null,
       isCrossRepository: true,
       headRefKind: "branch",
+      headTrust: { trusted: false, headRepository: "unknown repository" },
     });
+  });
+
+  it("throws instead of classifying a pull request as same-repository when tea api returns an exit-0 error body", async () => {
+    const { service } = makeService((args) =>
+      args[0] === "api"
+        ? ok(
+            JSON.stringify({
+              message: "pull request does not exist",
+              url: "https://gitea.com/api/swagger",
+            }),
+          )
+        : ok(JSON.stringify(STATUS_PR_VIEW)),
+    );
+
+    await expect(
+      service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 5 }),
+    ).rejects.toThrow();
+  });
+
+  it("throws when the pull request response carries no base repository id", async () => {
+    const { service } = makeService((args) =>
+      args[0] === "api"
+        ? ok(JSON.stringify({ head: { repo: { id: 2 } }, base: { repo: null } }))
+        : ok(JSON.stringify(STATUS_PR_VIEW)),
+    );
+
+    await expect(
+      service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 5 }),
+    ).rejects.toThrow();
+  });
+
+  it("throws when the pull request response carries no head", async () => {
+    const { service } = makeService((args) =>
+      args[0] === "api"
+        ? ok(JSON.stringify({ base: { repo: { id: 1 } } }))
+        : ok(JSON.stringify(STATUS_PR_VIEW)),
+    );
+
+    await expect(
+      service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 5 }),
+    ).rejects.toThrow();
+  });
+
+  it("classifies a fork pull request on a sub-path Gitea instance as cross-repository", async () => {
+    const { service, calls } = makeService((args) =>
+      args[0] === "api"
+        ? ok(
+            JSON.stringify({
+              head: {
+                repo: {
+                  id: 2,
+                  owner: { login: "contributor" },
+                  ssh_url: "git@host:contributor/sample-repo.git",
+                  html_url: "https://host/gitea/contributor/sample-repo",
+                },
+              },
+              base: { repo: { id: 1 } },
+            }),
+          )
+        : ok(
+            JSON.stringify({
+              ...STATUS_PR_VIEW,
+              url: "https://host/gitea/example-user/sample-repo/pulls/5",
+            }),
+          ),
+    );
+
+    const target = await service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 5 });
+
+    expect(target).toMatchObject({
+      isCrossRepository: true,
+      headOwnerLogin: "contributor",
+      headRepositoryUrl: "https://host/gitea/contributor/sample-repo",
+    });
+    expect(calls).toContainEqual(["api", "repos/{owner}/{repo}/pulls/5"]);
+  });
+
+  it("classifies a same-repository pull request on a sub-path Gitea instance as same-repository", async () => {
+    const { service } = makeService((args) =>
+      args[0] === "api"
+        ? ok(JSON.stringify({ head: { repo: { id: 1 } }, base: { repo: { id: 1 } } }))
+        : ok(
+            JSON.stringify({
+              ...STATUS_PR_VIEW,
+              url: "https://host/gitea/example-user/sample-repo/pulls/5",
+            }),
+          ),
+    );
+
+    const target = await service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 5 });
+
+    expect(target.isCrossRepository).toBe(false);
   });
 
   it("keeps the origin branch fallback when the server sends no head ref", async () => {
@@ -2668,6 +2989,7 @@ describe("createGiteaService", () => {
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
         isCrossRepository: true,
+        headTrust: { trusted: false, headRepository: "contributor/sample-repo" },
       },
     });
 
@@ -2687,6 +3009,7 @@ describe("createGiteaService", () => {
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
         isCrossRepository: false,
+        headTrust: { trusted: false, headRepository: "unknown repository" },
         headRefKind: "pull-ref",
       },
     });
@@ -2707,6 +3030,7 @@ describe("createGiteaService", () => {
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
         isCrossRepository: true,
+        headTrust: { trusted: false, headRepository: "contributor/sample-repo" },
         headRefKind: "pull-ref",
       },
     });
@@ -2727,6 +3051,7 @@ describe("createGiteaService", () => {
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
         isCrossRepository: true,
+        headTrust: { trusted: false, headRepository: "unknown repository" },
         headRefKind: "pull-ref",
       },
     });

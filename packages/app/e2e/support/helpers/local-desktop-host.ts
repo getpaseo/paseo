@@ -7,14 +7,30 @@ export async function installLocalDesktopHost(
   page: Page,
   directory: string,
   // `fileManager` adds the editor bridge: a file manager of that name, and the default-app opener.
-  { fileManager = null }: { fileManager?: string | null } = {},
+  // `launchFolder` is the folder the desktop app was launched with.
+  // `platform` decides the window controls: "darwin" puts them over the top-left corner.
+  {
+    fileManager = null,
+    launchFolder = null,
+    platform = "linux",
+  }: {
+    fileManager?: string | null;
+    launchFolder?: string | null;
+    platform?: "linux" | "darwin";
+  } = {},
 ): Promise<void> {
   const serverId = process.env.E2E_SERVER_ID;
   if (!serverId) {
     throw new Error("E2E_SERVER_ID is not set");
   }
   await page.addInitScript(
-    (localHost: { serverId: string; directory: string; fileManager: string | null }) => {
+    (localHost: {
+      serverId: string;
+      directory: string;
+      fileManager: string | null;
+      launchFolder: string | null;
+      platform: string;
+    }) => {
       const editor = localHost.fileManager
         ? {
             listTargets: async () => [
@@ -30,10 +46,10 @@ export async function installLocalDesktopHost(
           }
         : undefined;
       (window as unknown as { paseoDesktop: unknown }).paseoDesktop = {
-        platform: "linux",
+        platform: localHost.platform,
         editor,
         invoke: async (command: string) => {
-          if (command === "desktop_daemon_status") {
+          if (command === "desktop_daemon_status" || command === "start_desktop_daemon") {
             return {
               serverId: localHost.serverId,
               status: "running",
@@ -48,11 +64,11 @@ export async function installLocalDesktopHost(
           }
           return null;
         },
-        getPendingOpenProject: async () => null,
+        getPendingOpenProject: async () => localHost.launchFolder,
         events: { on: async () => () => undefined },
         webUtils: { getPathForFile: (file: File) => `${localHost.directory}/${file.name}` },
       };
     },
-    { serverId, directory, fileManager },
+    { serverId, directory, fileManager, launchFolder, platform },
   );
 }

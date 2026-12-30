@@ -19,6 +19,7 @@ import { submitMessage, submitMessageWithButton } from "../support/helpers/compo
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { scrollSidebarTo } from "../support/helpers/sidebar";
 import { gotoAppShell } from "../support/helpers/app";
 
 interface TaskScenario {
@@ -523,7 +524,7 @@ test("Claude shows monitor description and command in the wide track", async ({ 
     const workspaceRow = page.getByTestId(
       `sidebar-workspace-row-${getServerId()}:${handle.workspaceId}`,
     );
-    await workspaceRow.scrollIntoViewIfNeeded();
+    await scrollSidebarTo(page, workspaceRow);
     await expect(workspaceRow.getByTestId("workspace-status-indicator-running")).toBeVisible();
     const panel = await openBackgroundInventory(page, {
       compact: false,

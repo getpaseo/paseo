@@ -4,6 +4,7 @@ import type { PickerItem } from "../new-workspace-picker-item";
 import {
   BranchInWorktreeError,
   createNewWorkspaceSetup,
+  placementKeyOf,
   setupTargetOf,
   type NewWorkspaceSetup,
   type SetupEffects,
@@ -13,12 +14,16 @@ import {
 const READY: SetupInputs = {
   serverId: "host-a",
   locked: false,
-  project: { id: "p1", name: "repo" },
+  placement: { kind: "project", id: "p1", name: "repo" },
   canCreateWorktree: true,
   supportsMetadata: true,
   supportsRefActions: true,
   worktrees: [],
 };
+/** The screen while it is still resolving what to create in. */
+const RESOLVING: SetupInputs = { ...READY, placement: { kind: "unset" } };
+/** The screen creating a workspace with no project. */
+const NO_PROJECT: SetupInputs = { ...READY, placement: { kind: "no-project" } };
 
 function worktree(path: string, branchName: string | null, containsCwd = false): CheckoutWorktree {
   return { path, branchName, head: null, createdAt: "2026-11-01T00:00:00.000Z", containsCwd };
@@ -123,17 +128,52 @@ describe("New workspace setup commands", () => {
   });
 
   it("drops the branch and metadata chosen for another project, but not while the project resolves", async () => {
-    const resolving = { ...READY, project: null };
-    const setup = createNewWorkspaceSetup(resolving, recordingEffects().effects);
-    await commandsOf(setup, resolving).setBranch("pas-101");
+    const setup = createNewWorkspaceSetup(RESOLVING, recordingEffects().effects);
+    await commandsOf(setup, RESOLVING).setBranch("pas-101");
     setup.syncInputs(READY);
     expect(setup.getSnapshot().branch).toBe("pas-101");
 
     await commandsOf(setup).setMetadata({ issue: "PAS-101" });
-    setup.syncInputs({ ...READY, project: { id: "p2", name: "other" } });
+    setup.syncInputs({ ...READY, placement: { kind: "project", id: "p2", name: "other" } });
 
     expect(setup.getSnapshot().branch).toBeNull();
     expect(setup.getSnapshot().metadata).toEqual({});
+  });
+
+  it("drops the project's branch, metadata and existing worktree when the user picks No project", async () => {
+    const setup = createNewWorkspaceSetup(READY, recordingEffects().effects);
+    await commandsOf(setup).setBranch("pas-101");
+    await commandsOf(setup).setMetadata({ issue: "PAS-101" });
+    setup.chooseExistingWorktree("/worktrees/feature");
+
+    setup.syncInputs(NO_PROJECT);
+
+    expect(setup.getSnapshot()).toMatchObject({
+      branch: null,
+      metadata: {},
+      existingWorktreePath: null,
+    });
+  });
+
+  it("drops what was chosen with No project when the user picks a project or another host", async () => {
+    const setup = createNewWorkspaceSetup(NO_PROJECT, recordingEffects().effects);
+    await commandsOf(setup, NO_PROJECT).setMetadata({ issue: "PAS-101" });
+    setup.syncInputs(READY);
+    expect(setup.getSnapshot().metadata).toEqual({});
+
+    setup.syncInputs(NO_PROJECT);
+    await commandsOf(setup, NO_PROJECT).setMetadata({ issue: "PAS-102" });
+    setup.syncInputs({ ...NO_PROJECT, serverId: "host-b" });
+    expect(setup.getSnapshot().metadata).toEqual({});
+  });
+
+  it("keeps what was chosen while the project resolves when it resolves to No project", async () => {
+    const setup = createNewWorkspaceSetup(RESOLVING, recordingEffects().effects);
+    await commandsOf(setup, RESOLVING).setMetadata({ issue: "PAS-101" });
+
+    setup.syncInputs(NO_PROJECT);
+
+    expect(setup.getSnapshot().metadata).toEqual({ issue: "PAS-101" });
   });
 
   it("drops the branch and metadata when the host changes under the same project id", async () => {
@@ -150,7 +190,10 @@ describe("New workspace setup commands", () => {
   it("rejects a late command from the project or host the screen has left, and leaves the new choices alone", async () => {
     const setup = createNewWorkspaceSetup(READY, recordingEffects().effects);
     const old = commandsOf(setup);
-    const otherProject = { ...READY, project: { id: "p2", name: "other" } };
+    const otherProject: SetupInputs = {
+      ...READY,
+      placement: { kind: "project", id: "p2", name: "other" },
+    };
     const otherHost = { ...READY, serverId: "host-b" };
 
     setup.syncInputs(otherProject);
@@ -178,7 +221,7 @@ describe("New workspace setup commands", () => {
     const setup = createNewWorkspaceSetup(READY, recordingEffects().effects);
     const first = commandsOf(setup);
 
-    setup.syncInputs({ ...READY, project: { id: "p2", name: "other" } });
+    setup.syncInputs({ ...READY, placement: { kind: "project", id: "p2", name: "other" } });
     setup.syncInputs(READY);
     await first.setBranch("back");
 
@@ -202,11 +245,10 @@ describe("New workspace setup commands", () => {
 
   it("reads the inputs when a command runs, so a project change after render is seen", async () => {
     const setup = createNewWorkspaceSetup(READY, recordingEffects().effects);
-    const resolving = { ...READY, project: null };
-    setup.syncInputs(resolving);
+    setup.syncInputs(RESOLVING);
 
     await expect(
-      commandsOf(setup, resolving).setBaseRef({ type: "branch", name: "main" }),
+      commandsOf(setup, RESOLVING).setBaseRef({ type: "branch", name: "main" }),
     ).rejects.toThrow("Choose a project first.");
   });
 
@@ -317,8 +359,67 @@ describe("New workspace isolation and ref actions", () => {
     const setup = createNewWorkspaceSetup(WITH_WORKTREES, recordingEffects().effects);
     setup.chooseExistingWorktree(FEATURE_WORKTREE.path);
 
-    setup.syncInputs({ ...WITH_WORKTREES, project: { id: "p2", name: "other" } });
+    setup.syncInputs({
+      ...WITH_WORKTREES,
+      placement: { kind: "project", id: "p2", name: "other" },
+    });
 
     expect(setup.getSnapshot().existingWorktreePath).toBeNull();
+  });
+});
+
+describe("placement key", () => {
+  const NEW_WORKTREE = {
+    createsWorktree: true,
+    workingDirectory: "/repo",
+    baseItem: branchItem("refs/remotes/origin/main"),
+    supportsRefActions: true,
+  };
+  const IN_PLACE = { ...NEW_WORKTREE, createsWorktree: false };
+
+  function newSetup() {
+    return createNewWorkspaceSetup(READY, recordingEffects().effects);
+  }
+
+  it("changes with the directory the workspace works in", () => {
+    const state = newSetup().getSnapshot();
+    const keyIn = (workingDirectory: string) =>
+      placementKeyOf(state, { ...IN_PLACE, workingDirectory });
+
+    expect(keyIn("/worktrees/a")).not.toBe(keyIn("/worktrees/b"));
+    expect(keyIn("/worktrees/a")).toBe(keyIn("/worktrees/a"));
+  });
+
+  it("changes with what a new worktree starts from", () => {
+    const state = newSetup().getSnapshot();
+    const keyFrom = (baseItem: PickerItem) => placementKeyOf(state, { ...NEW_WORKTREE, baseItem });
+
+    expect(keyFrom(branchItem("refs/heads/dev"))).not.toBe(keyFrom(PULL_REQUEST));
+  });
+
+  it("changes when the default base is checked out instead of branched off", () => {
+    const setup = newSetup();
+    const branchedOff = placementKeyOf(setup.getSnapshot(), NEW_WORKTREE);
+
+    setup.chooseRefAction("branch", "checkout");
+
+    expect(placementKeyOf(setup.getSnapshot(), NEW_WORKTREE)).not.toBe(branchedOff);
+  });
+
+  it("changes with the new branch's name", async () => {
+    const setup = newSetup();
+    const unnamed = placementKeyOf(setup.getSnapshot(), NEW_WORKTREE);
+
+    await commandsOf(setup).setBranch("spoken");
+
+    expect(placementKeyOf(setup.getSnapshot(), NEW_WORKTREE)).not.toBe(unnamed);
+  });
+
+  it("ignores the starting ref when no worktree is created", () => {
+    const state = newSetup().getSnapshot();
+
+    expect(placementKeyOf(state, { ...IN_PLACE, baseItem: PULL_REQUEST })).toBe(
+      placementKeyOf(state, IN_PLACE),
+    );
   });
 });

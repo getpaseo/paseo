@@ -1,21 +1,22 @@
 import { useTranslation } from "react-i18next";
-import { supportsUsageReports } from "@getpaseo/client/internal/daemon-client";
+import { supportsUsageReports, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useCallback, useEffect, useMemo } from "react";
 import { UsageReportChangedStatusPayloadSchema } from "@getpaseo/protocol/messages";
 import {
-  skipToken,
   useMutation,
   useQueryClient,
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery, type HostQueryInput } from "@/data/host-query";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
   useHostRuntimeClient,
   useHostRuntimeConnectionStatuses,
+  useHostsOnFirstConnection,
   useHostRuntimeIsConnected,
   useHosts,
 } from "@/runtime/host-runtime";
@@ -23,6 +24,7 @@ import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useUsageSetting } from "./setting";
 import { usageCopy } from "./copy";
 import {
+  acknowledgeDeferredRefresh,
   applyPushedReport,
   markUsageRefreshFailure,
   nextUsagePollDelayMs,
@@ -37,6 +39,7 @@ import {
   type UsageRefresh,
   upsertReport,
 } from "./model";
+import { usageReportsOn } from "./preferences";
 import type { UsageReportEntry, UsageView } from "./types";
 
 // The daemon caches each report for five minutes, so re-reading it is cheap.
@@ -84,28 +87,33 @@ function requireClient(serverId: string) {
  * any report the host no longer has, but never a report refreshed while the list streamed.
  */
 async function streamReports(input: {
+  client: DaemonClient;
   queryClient: QueryClient;
   queryKey: QueryKey;
-  serverId: string;
   agentId?: string;
   forceRefresh?: boolean;
   /** Once aborted, reports still on their way are dropped instead of written. */
   signal?: AbortSignal;
 }): Promise<UsageReportEntry[]> {
-  const { queryClient, queryKey, serverId, agentId, forceRefresh = false, signal } = input;
-  const { reports } = await requireClient(serverId).listUsageReports(
-    { agentId, forceRefresh },
-    (report) => {
-      if (signal?.aborted) return;
-      queryClient.setQueryData<UsageReportEntry[]>(queryKey, (current) =>
-        upsertReport(current, report),
-      );
-    },
-  );
-  return settleReports(queryClient.getQueryData<UsageReportEntry[]>(queryKey), reports);
+  const { client, queryClient, queryKey, agentId, forceRefresh = false, signal } = input;
+  const { reports } = await client.listUsageReports({ agentId, forceRefresh }, (report) => {
+    if (signal?.aborted) return;
+    const entry = forceRefresh ? acknowledgeDeferredRefresh(report) : report;
+    // A streamed report is not a loaded list: `dataUpdatedAt` stays where the last finished list
+    // set it, 0 before the first, so the sidebar knows the first list is still loading.
+    const { dataUpdatedAt = 0 } = queryClient.getQueryState(queryKey) ?? {};
+    queryClient.setQueryData<UsageReportEntry[]>(
+      queryKey,
+      (current) => upsertReport(current, entry),
+      { updatedAt: dataUpdatedAt },
+    );
+  });
+  const normalized = forceRefresh ? reports.map(acknowledgeDeferredRefresh) : reports;
+  return settleReports(queryClient.getQueryData<UsageReportEntry[]>(queryKey), normalized);
 }
 
 async function listReports(
+  client: DaemonClient,
   queryClient: QueryClient,
   serverId: string,
   forceRefresh = false,
@@ -113,7 +121,7 @@ async function listReports(
   const queryKey = usageReportsQueryKey(serverId);
   const attempted = queryClient.getQueryData<UsageReportEntry[]>(queryKey) ?? [];
   try {
-    return await streamReports({ queryClient, queryKey, serverId, forceRefresh });
+    return await streamReports({ client, queryClient, queryKey, forceRefresh });
   } catch (error) {
     recordUsageRefreshFailure(queryClient, queryKey, attempted);
     throw error;
@@ -209,7 +217,7 @@ function supportsUsage(session: SessionState | undefined): boolean {
 async function refreshReports(queryClient: QueryClient, serverId: string): Promise<void> {
   await queryClient.fetchQuery({
     queryKey: usageReportsQueryKey(serverId),
-    queryFn: () => listReports(queryClient, serverId, true),
+    queryFn: () => listReports(requireClient(serverId), queryClient, serverId, true),
     staleTime: 0,
   });
 }
@@ -222,19 +230,41 @@ function toQueryState(query: {
   return { data: query.data, error: query.error, isFetching: query.isFetching };
 }
 
+/**
+ * A host's own reports: the one read behind the settings page and the sidebar, which share a cache
+ * entry and differ only in when they ask.
+ */
+function useHostReportsQuery(
+  serverId: string | null,
+  timing: Pick<
+    HostQueryInput<
+      UsageReportEntry[],
+      Error,
+      UsageReportEntry[],
+      ReturnType<typeof usageReportsQueryKey>
+    >,
+    "enabled" | "refetchOnMount" | "refetchInterval"
+  >,
+) {
+  const queryClient = useQueryClient();
+  const host = serverId ?? "";
+  return useHostQuery({
+    ...timing,
+    serverId,
+    queryKey: usageReportsQueryKey(host),
+    read: (client) => listReports(client, queryClient, host),
+    dataShape: "value",
+    staleTimeMs: REPORTS_STALE_TIME_MS,
+  });
+}
+
 /** Usage reports for one host, as shown on its settings page. */
 export function useHostUsage(serverId: string): { view: UsageView; refresh: () => void } {
   const setting = useUsageSetting(serverId);
   const queryClient = useQueryClient();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const isSupported = useSessionStore((state) => supportsUsage(state.sessions[serverId]));
-  const query = useFetchQuery({
-    queryKey: usageReportsQueryKey(serverId),
-    queryFn: () => listReports(queryClient, serverId),
-    enabled: isConnected && isSupported && setting.enabled,
-    dataShape: "value",
-    staleTimeMs: REPORTS_STALE_TIME_MS,
-  });
+  const query = useHostReportsQuery(serverId, { enabled: isSupported && setting.enabled });
   useLiveUsageReports(serverId, isConnected && isSupported && setting.enabled);
   const mutation = useMutation({
     mutationKey: [...usageReportsQueryKey(serverId), "refresh"],
@@ -265,28 +295,36 @@ interface UsageHostReportsInput {
   shouldPoll?: boolean;
 }
 
-/** A host's reports, with periodic refresh enabled only by the visible sidebar summary. */
-export function useUsageHostReports({
-  serverId,
-  shouldPoll = false,
-}: UsageHostReportsInput): UsageReportEntry[] {
+/**
+ * A host's reports, with periodic refresh enabled only by the visible sidebar summary. The last
+ * list stays while the host is away. `settled` turns true once a report list has finished loading
+ * or failed, or there is none to load, which includes a host that is away.
+ */
+export function useUsageHostReports({ serverId, shouldPoll = false }: UsageHostReportsInput): {
+  reports: UsageReportEntry[];
+  settled: boolean;
+} {
   const setting = useUsageSetting(serverId);
-  const queryClient = useQueryClient();
-  const query = useFetchQuery({
+  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
+  const query = useHostReportsQuery(serverId, {
     enabled: setting.enabled,
-    queryKey: usageReportsQueryKey(serverId ?? ""),
-    queryFn: serverId ? () => listReports(queryClient, serverId) : skipToken,
-    dataShape: "value",
-    staleTimeMs: REPORTS_STALE_TIME_MS,
-    // Respect `staleTimeMs` instead of `useFetchQuery`'s `"always"` default so hiding and
-    // reopening the sidebar does not trigger an extra fetch or reset `dataUpdatedAt`.
-    refetchOnMount: true,
+    // Respect `staleTimeMs` instead of the `"always"` default so hiding and
+    // reopening the sidebar does not trigger an extra fetch or reset `dataUpdatedAt`, and do not
+    // refetch stale cached reports when an inactive offscreen drawer warms up on idle.
+    refetchOnMount: shouldPoll,
     // Re-read after every update of the reports, so the next poll is due five minutes after the
     // last one landed, however often the summary was hidden in between.
     refetchInterval: shouldPoll ? pollDelay : false,
   });
   useLiveUsageReports(serverId, setting.enabled);
-  return setting.enabled ? (query.data ?? NO_REPORTS) : NO_REPORTS;
+  if (serverId === null || !setting.ready) {
+    return { reports: NO_REPORTS, settled: serverId === null };
+  }
+  if (!setting.enabled) return { reports: NO_REPORTS, settled: true };
+  return {
+    reports: query.data ?? NO_REPORTS,
+    settled: !isConnected || query.dataUpdatedAt > 0 || query.errorUpdatedAt > 0,
+  };
 }
 
 /**
@@ -296,14 +334,16 @@ export function useUsageHostReports({
  */
 export function useAgentUsage(serverId: string, agentId: string): AgentUsageView {
   const queryClient = useQueryClient();
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const canReport = useHostReportsUsage(serverId);
   const usageScopeKey = useAgentUsageScopeKey(serverId, agentId);
   const queryKey = agentUsageQueryKey(serverId, agentId, usageScopeKey);
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey,
     // Consuming the signal cancels the request when the details close, so a report still on its
     // way cannot land under a scope the agent has since left.
-    queryFn: ({ signal }) => streamReports({ queryClient, queryKey, serverId, agentId, signal }),
+    read: (client, { signal }) => streamReports({ client, queryClient, queryKey, agentId, signal }),
     enabled: canReport,
     // Another agent's reports never stand in while this one's load.
     dataShape: "value",
@@ -315,17 +355,24 @@ export function useAgentUsage(serverId: string, agentId: string): AgentUsageView
     retry: false,
     staleTimeMs: REPORTS_STALE_TIME_MS,
   });
-  useLiveUsageReports(serverId, canReport);
+  useLiveUsageReports(serverId, isConnected && canReport);
   const { t } = useTranslation();
-  return resolveAgentUsageView({ canReport, query: toQueryState(query) }, t);
+  const { settings } = useAppSettings();
+  const data = useMemo(
+    () => (query.data ? usageReportsOn(query.data, settings.usage) : undefined),
+    [query.data, settings.usage],
+  );
+  return resolveAgentUsageView(
+    { canReport, isConnected, query: { ...toQueryState(query), data } },
+    t,
+  );
 }
 
-/** Whether a host is connected and reports usage, read without fetching anything. */
+/** Whether a host reports usage (even while transiently away), read without fetching anything. */
 export function useHostReportsUsage(serverId: string): boolean {
-  const isConnected = useHostRuntimeIsConnected(serverId);
   const isSupported = useSessionStore((state) => supportsUsage(state.sessions[serverId]));
   const setting = useUsageSetting(serverId);
-  return isConnected && isSupported && setting.enabled;
+  return isSupported && setting.enabled;
 }
 
 /** Every host with whether it is connected and reports usage, in host order. */
@@ -333,18 +380,29 @@ export function useUsageHosts(): UsageHost[] {
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const connectionStatuses = useHostRuntimeConnectionStatuses(serverIds);
+  const firstConnecting = useHostsOnFirstConnection(serverIds);
   const supportedServerIds = useSessionStore(
     useShallow((state) => serverIds.filter((serverId) => supportsUsage(state.sessions[serverId]))),
   );
+  const informedServerIds = useSessionStore(
+    useShallow((state) => serverIds.filter((serverId) => state.sessions[serverId]?.serverInfo)),
+  );
   return useMemo(
     () =>
-      hosts.map((host) => ({
-        serverId: host.serverId,
-        label: host.label,
-        isConnected: connectionStatuses.get(host.serverId) === "online",
-        supportsUsage: supportedServerIds.includes(host.serverId),
-      })),
-    [connectionStatuses, hosts, supportedServerIds],
+      hosts.map((host) => {
+        const status = connectionStatuses.get(host.serverId);
+        const isConnected = status === "online";
+        return {
+          serverId: host.serverId,
+          label: host.label,
+          isConnected,
+          isConnecting:
+            firstConnecting.has(host.serverId) ||
+            (isConnected && !informedServerIds.includes(host.serverId)),
+          supportsUsage: supportedServerIds.includes(host.serverId),
+        };
+      }),
+    [connectionStatuses, firstConnecting, hosts, informedServerIds, supportedServerIds],
   );
 }
 
@@ -367,8 +425,9 @@ export function useReportRefresh(
     mutationKey: [...queryKey, "refresh", entry.id],
     mutationFn: (attempted: UsageReportEntry) => getReport(serverId, attempted.id, true, agentId),
     onSuccess: (report, attempted) => {
+      const next = report ? acknowledgeDeferredRefresh(report) : null;
       queryClient.setQueryData<UsageReportEntry[]>(queryKey, (reports) =>
-        reports ? replaceReport(reports, attempted.id, report) : reports,
+        reports ? replaceReport(reports, attempted.id, next) : reports,
       );
     },
     onError: (_error, attempted) => recordUsageRefreshFailure(queryClient, queryKey, [attempted]),

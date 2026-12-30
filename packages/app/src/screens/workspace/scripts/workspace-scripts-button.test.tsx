@@ -4,94 +4,24 @@
 import { i18n as testI18n } from "@/i18n/i18next";
 import React, { type ReactElement } from "react";
 import { act, fireEvent, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { WorkspaceScriptPayload } from "@getpaseo/protocol/messages";
 import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot } from "react-dom/client";
-import { ToastApiProvider } from "@/contexts/toast-api-context";
-import { useWorkspaceScriptActions } from "./use-workspace-script-actions";
+import { resolveWorkspaceScriptLink } from "@/utils/workspace-script-links";
+import type { WorkspaceScriptActions } from "./use-workspace-script-actions";
 import { WorkspaceScriptsButton } from "./workspace-scripts-button";
 import { useWorkspaceScriptsMenuPages } from "./workspace-scripts-menu-pages";
 
 void testI18n;
 
-const {
-  theme,
-  startWorkspaceScriptMock,
-  killTerminalMock,
-  listTunnelProvidersMock,
-  openWorkspaceScriptTunnelMock,
-  closeWorkspaceScriptTunnelMock,
-  setStringAsyncMock,
-  copiedToastMock,
-  openExternalUrlMock,
-  openedSubPagesMock,
-  sessionStateMock,
-} = vi.hoisted(() => {
-  const hoistedTheme = {
-    spacing: { 1: 4, 1.5: 6, 2: 8, 3: 12 },
-    borderWidth: { 1: 1 },
-    borderRadius: { md: 6, lg: 8 },
-    fontSize: { xs: 11, sm: 12, base: 13 },
-    fontWeight: { normal: "400", medium: "500" },
-    colors: {
-      foreground: "#fff",
-      foregroundMuted: "#aaa",
-      popoverForeground: "#fff",
-      surface2: "#222",
-      borderAccent: "#444",
-      statusDanger: "#ff453a",
-      statusSuccess: "#30d158",
-      palette: {
-        blue: { 500: "#0a84ff" },
-        green: { 500: "#30d158" },
-        red: { 300: "#ff9f99", 500: "#ff453a" },
-      },
-    },
-  };
-
+const { theme, openExternalUrlMock, openedSubPagesMock } = await vi.hoisted(async () => {
+  // The real light theme, so every style token the menu components read exists.
+  const { lightTheme } = await import("@/styles/theme");
   return {
-    theme: hoistedTheme,
-    startWorkspaceScriptMock: vi.fn(async () => ({
-      terminalId: "terminal-script-1",
-      requestId: "start-1",
-      workspaceId: "workspace-1",
-      scriptName: "dev",
-      error: null,
-    })),
-    killTerminalMock: vi.fn(async () => ({
-      terminalId: "terminal-script-1",
-      success: true,
-      requestId: "request-1",
-    })),
-    listTunnelProvidersMock: vi.fn(
-      async (): Promise<{ requestId: string; providers: TunnelProviderInfo[] }> => ({
-        requestId: "req-providers",
-        providers: [],
-      }),
-    ),
-    openWorkspaceScriptTunnelMock: vi.fn(
-      async (): Promise<{ requestId: string; workspaceId: string; error: string | null }> => ({
-        requestId: "req-open",
-        workspaceId: "workspace-1",
-        error: null,
-      }),
-    ),
-    closeWorkspaceScriptTunnelMock: vi.fn(
-      async (): Promise<{ requestId: string; workspaceId: string; error: string | null }> => ({
-        requestId: "req-close",
-        workspaceId: "workspace-1",
-        error: null,
-      }),
-    ),
-    setStringAsyncMock: vi.fn(async () => true),
-    copiedToastMock: vi.fn(),
+    theme: lightTheme,
     openExternalUrlMock: vi.fn(),
     openedSubPagesMock: vi.fn((_id: string) => {}),
-    sessionStateMock: {
-      supportsTunnels: false,
-    },
   };
 });
 
@@ -119,47 +49,6 @@ vi.mock("react-native-unistyles", () => ({
 vi.mock("@/constants/platform", () => ({
   isNative: false,
   isWeb: true,
-}));
-
-vi.mock("@/runtime/host-runtime", () => ({
-  useHostRuntimeSnapshot: () => ({ activeConnection: null }),
-}));
-
-vi.mock("@/stores/session-store", () => ({
-  useSessionStore: <T,>(
-    selector: (state: {
-      sessions: Record<
-        string,
-        {
-          serverInfo?: {
-            features?: { tunnelProviders?: boolean; workspaceScriptTunnels?: boolean };
-          };
-          workspaces?: Map<string, unknown>;
-        }
-      >;
-    }) => T,
-  ) =>
-    selector({
-      sessions: {
-        "test-server": {
-          serverInfo: {
-            features: {
-              tunnelProviders: true,
-              workspaceScriptTunnels: sessionStateMock.supportsTunnels,
-            },
-          },
-          workspaces: new Map(),
-        },
-      },
-    }),
-}));
-
-vi.mock("@/contexts/toast-context", () => ({
-  useToast: () => ({ show: vi.fn(), error: vi.fn(), copied: copiedToastMock }),
-}));
-
-vi.mock("expo-clipboard", () => ({
-  setStringAsync: setStringAsyncMock,
 }));
 
 vi.mock("@/utils/open-external-url", () => ({
@@ -272,35 +161,6 @@ vi.mock("@/components/ui/tooltip", () => ({
   ),
 }));
 
-vi.mock("lucide-react-native", () => {
-  const createIcon = (name: string) => (props: Record<string, unknown>) =>
-    React.createElement("span", {
-      "data-icon": name,
-      "data-color": props.color,
-      "data-size": props.size,
-      "data-testid": props.testID,
-    });
-  return {
-    ChevronDown: createIcon("ChevronDown"),
-    Copy: createIcon("Copy"),
-    Eye: createIcon("Eye"),
-    ExternalLink: createIcon("ExternalLink"),
-    ChevronRight: createIcon("ChevronRight"),
-    Globe: createIcon("Globe"),
-    Info: createIcon("Info"),
-    Play: createIcon("Play"),
-    Radio: createIcon("Radio"),
-    RotateCw: createIcon("RotateCw"),
-    Square: createIcon("Square"),
-    SquareTerminal: createIcon("SquareTerminal"),
-  };
-});
-
-vi.mock("react-native", async () => {
-  const actual = await vi.importActual<Record<string, unknown>>("react-native");
-  return actual;
-});
-
 function script(
   input: Partial<WorkspaceScriptPayload> & Pick<WorkspaceScriptPayload, "scriptName">,
 ): WorkspaceScriptPayload {
@@ -325,32 +185,53 @@ const LIVE_TERMINAL_IDS: string[] = ["terminal-script-1"];
 interface RenderScriptsOptions {
   hideLabels?: boolean;
   includeSheetPages?: boolean;
+  supportsTunnels?: boolean;
+  tunnelProviders?: TunnelProviderInfo[];
+  tunnelErrors?: Record<string, string>;
 }
 
-const testToast = { show: () => () => {}, error: () => {}, copied: copiedToastMock };
-const scriptClient = {
-  startWorkspaceScript: startWorkspaceScriptMock,
-  killTerminal: killTerminalMock,
-  listTunnelProviders: listTunnelProvidersMock,
-  openWorkspaceScriptTunnel: openWorkspaceScriptTunnelMock,
-  closeWorkspaceScriptTunnel: closeWorkspaceScriptTunnelMock,
-};
+/** The actions the screen hands the menus. The model owns what they do and has its own tests. */
+function createActions(options: RenderScriptsOptions) {
+  const providers = options.tunnelProviders ?? [];
+  const spies = {
+    start: vi.fn(),
+    stop: vi.fn(),
+    restart: vi.fn(),
+    copyUrl: vi.fn(),
+    openTunnel: vi.fn(),
+    closeTunnel: vi.fn(),
+    loadTunnelProviders: vi.fn(),
+  };
+  const actions: WorkspaceScriptActions = {
+    ...spies,
+    serverId: "test-server",
+    resolveLocalLink: (scriptEntry) =>
+      resolveWorkspaceScriptLink({ script: scriptEntry, activeConnection: null }),
+    isStartPending: false,
+    isStopPending: false,
+    supportsTunnels: options.supportsTunnels ?? false,
+    tunnelProviders: providers,
+    tunnelProvidersStatus: "ready",
+    tunnelProvidersError: null,
+    isOpeningTunnel: () => false,
+    isClosingTunnel: () => false,
+    getTunnelError: (scriptName) => options.tunnelErrors?.[scriptName] ?? null,
+    getTunnelProviderLabel: () => "Tunnel provider",
+  };
+  return { actions, spies };
+}
 
 function ScriptsOwner({
   scripts,
+  actions,
   hideLabels,
   includeSheetPages,
 }: {
   scripts: WorkspaceScriptPayload[];
+  actions: WorkspaceScriptActions;
   hideLabels?: boolean;
   includeSheetPages?: boolean;
 }) {
-  const actions = useWorkspaceScriptActions({
-    client: scriptClient,
-    serverId: "test-server",
-    workspaceId: "workspace-1",
-    scripts,
-  });
   const sheet = useWorkspaceScriptsMenuPages({
     actions,
     scripts,
@@ -384,30 +265,23 @@ function renderScripts(
   scripts: WorkspaceScriptPayload[],
   options: RenderScriptsOptions = {},
 ): {
+  spies: ReturnType<typeof createActions>["spies"];
   rerender: (nextScripts: WorkspaceScriptPayload[]) => Promise<void>;
   unmount: () => void;
 } {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  });
+  const { actions, spies } = createActions(options);
 
   function element(nextScripts: WorkspaceScriptPayload[]): ReactElement {
     return (
-      <QueryClientProvider client={queryClient}>
-        <ToastApiProvider api={testToast}>
-          <ScriptsOwner
-            scripts={nextScripts}
-            hideLabels={options.hideLabels}
-            includeSheetPages={options.includeSheetPages}
-          />
-        </ToastApiProvider>
-      </QueryClientProvider>
+      <ScriptsOwner
+        scripts={nextScripts}
+        actions={actions}
+        hideLabels={options.hideLabels}
+        includeSheetPages={options.includeSheetPages}
+      />
     );
   }
 
@@ -416,6 +290,7 @@ function renderScripts(
   });
 
   return {
+    spies,
     rerender: async (nextScripts) => {
       await act(async () => {
         root.render(element(nextScripts));
@@ -461,26 +336,7 @@ describe("WorkspaceScriptsButton", () => {
       },
     );
     document.body.innerHTML = "";
-    sessionStateMock.supportsTunnels = false;
     openedSubPagesMock.mockClear();
-    startWorkspaceScriptMock.mockClear();
-    killTerminalMock.mockClear();
-    listTunnelProvidersMock.mockReset();
-    listTunnelProvidersMock.mockResolvedValue({ requestId: "req-providers", providers: [] });
-    openWorkspaceScriptTunnelMock.mockReset();
-    openWorkspaceScriptTunnelMock.mockResolvedValue({
-      requestId: "req-open",
-      workspaceId: "workspace-1",
-      error: null,
-    });
-    closeWorkspaceScriptTunnelMock.mockReset();
-    closeWorkspaceScriptTunnelMock.mockResolvedValue({
-      requestId: "req-close",
-      workspaceId: "workspace-1",
-      error: null,
-    });
-    setStringAsyncMock.mockClear();
-    copiedToastMock.mockClear();
     openExternalUrlMock.mockClear();
   });
 
@@ -502,7 +358,7 @@ describe("WorkspaceScriptsButton", () => {
     let row = requireRow("typecheck");
     let icon = requirePrimaryIcon(row);
     expect(icon.dataset.icon).toBe("SquareTerminal");
-    expect(icon.dataset.color).toBe(theme.colors.palette.blue[500]);
+    expect(icon.getAttribute("color")).toBe(theme.colors.palette.blue[500]);
 
     await current.rerender([
       script({
@@ -516,7 +372,7 @@ describe("WorkspaceScriptsButton", () => {
     row = requireRow("typecheck");
     icon = requirePrimaryIcon(row);
     expect(icon.dataset.icon).toBe("SquareTerminal");
-    expect(icon.dataset.color).toBe(theme.colors.foregroundMuted);
+    expect(icon.getAttribute("color")).toBe(theme.colors.foregroundMuted);
     expect(row.textContent).toContain("typecheck");
     expect(row.textContent).toContain("exit 0");
     expect(row.querySelector('[data-testid="workspace-scripts-start-typecheck"]')).not.toBeNull();
@@ -533,7 +389,7 @@ describe("WorkspaceScriptsButton", () => {
     row = requireRow("typecheck");
     icon = requirePrimaryIcon(row);
     expect(icon.dataset.icon).toBe("SquareTerminal");
-    expect(icon.dataset.color).toBe(theme.colors.foregroundMuted);
+    expect(icon.getAttribute("color")).toBe(theme.colors.foregroundMuted);
     expect(row.textContent).toContain("exit 7");
     expect(row.querySelector('[data-testid="workspace-scripts-start-typecheck"]')).not.toBeNull();
   });
@@ -569,14 +425,16 @@ describe("WorkspaceScriptsButton", () => {
       }),
     ]);
 
-    expect(requirePrimaryIcon(requireRow("web")).dataset.color).toBe(
+    expect(requirePrimaryIcon(requireRow("web")).getAttribute("color")).toBe(
       theme.colors.palette.green[500],
     );
-    expect(requirePrimaryIcon(requireRow("api")).dataset.color).toBe(theme.colors.palette.red[500]);
-    expect(requirePrimaryIcon(requireRow("worker")).dataset.color).toBe(
+    expect(requirePrimaryIcon(requireRow("api")).getAttribute("color")).toBe(
+      theme.colors.palette.red[500],
+    );
+    expect(requirePrimaryIcon(requireRow("worker")).getAttribute("color")).toBe(
       theme.colors.palette.blue[500],
     );
-    expect(requirePrimaryIcon(requireRow("old-service")).dataset.color).toBe(
+    expect(requirePrimaryIcon(requireRow("old-service")).getAttribute("color")).toBe(
       theme.colors.foregroundMuted,
     );
   });
@@ -606,13 +464,13 @@ describe("WorkspaceScriptsButton", () => {
     const copyButton = row.querySelector('[data-testid="workspace-scripts-copy-dev"]');
     expect(copyButton).not.toBeNull();
     fireEvent.click(copyButton as HTMLElement);
-    expect(setStringAsyncMock).toHaveBeenCalledWith("http://localhost:57483");
-    expect(copiedToastMock).toHaveBeenCalledWith("localhost:57483");
+    expect(current?.spies.copyUrl).toHaveBeenCalledWith({
+      url: "http://localhost:57483",
+      label: "localhost:57483",
+    });
   });
 
-  it("hides Tunnel controls on a daemon with tunnel providers but no script tunnels", () => {
-    sessionStateMock.supportsTunnels = false;
-
+  it("hides Tunnel controls when the daemon has no script tunnels", () => {
     current = renderScripts([
       script({
         scriptName: "dev",
@@ -624,46 +482,45 @@ describe("WorkspaceScriptsButton", () => {
     ]);
 
     expect(document.querySelector('[data-testid="workspace-scripts-tunnel-dev"]')).toBeNull();
-    expect(listTunnelProvidersMock).not.toHaveBeenCalled();
+    expect(current.spies.loadTunnelProviders).not.toHaveBeenCalled();
   });
 
   it("lists available and unavailable tunnel providers and opens an exposure on click", async () => {
-    sessionStateMock.supportsTunnels = true;
-    listTunnelProvidersMock.mockResolvedValue({
-      requestId: "req-providers",
-      providers: [
-        {
-          id: "cloudflare-tunnel",
-          pluginId: "cloudflare-tunnel",
-          label: "Cloudflare Tunnel",
-          description: "Quick public HTTPS URL via cloudflared",
-          availability: {
-            status: "available",
-          },
+    const tunnelProviders: TunnelProviderInfo[] = [
+      {
+        id: "cloudflare-tunnel",
+        pluginId: "cloudflare-tunnel",
+        label: "Cloudflare Tunnel",
+        description: "Quick public HTTPS URL via cloudflared",
+        availability: {
+          status: "available",
         },
-        {
-          id: "tailscale-funnel",
-          pluginId: "tailscale-funnel",
-          label: "Tailscale Funnel",
-          description: "Stable tailnet HTTPS URL",
-          availability: {
-            status: "unavailable",
-            reason: "Tailscale is not logged in",
-            fixHint: "Run tailscale up to connect",
-          },
+      },
+      {
+        id: "tailscale-funnel",
+        pluginId: "tailscale-funnel",
+        label: "Tailscale Funnel",
+        description: "Stable tailnet HTTPS URL",
+        availability: {
+          status: "unavailable",
+          reason: "Tailscale is not logged in",
+          fixHint: "Run tailscale up to connect",
         },
-      ],
-    });
+      },
+    ];
 
-    current = renderScripts([
-      script({
-        scriptName: "dev",
-        type: "service",
-        lifecycle: "running",
-        port: 57483,
-        terminalId: "terminal-script-1",
-      }),
-    ]);
+    current = renderScripts(
+      [
+        script({
+          scriptName: "dev",
+          type: "service",
+          lifecycle: "running",
+          port: 57483,
+          terminalId: "terminal-script-1",
+        }),
+      ],
+      { supportsTunnels: true, tunnelProviders },
+    );
 
     const tunnelTrigger = document.querySelector(
       '[data-testid="workspace-scripts-tunnel-dev"]',
@@ -674,6 +531,8 @@ describe("WorkspaceScriptsButton", () => {
     expect(tunnelTrigger.querySelector('[data-icon="ChevronRight"]')).not.toBeNull();
     fireEvent.click(tunnelTrigger);
     expect(openedSubPagesMock).toHaveBeenCalledWith("workspace-scripts-tunnel/dev");
+    // Opening the picker on a supported host asks for the providers.
+    expect(current.spies.loadTunnelProviders).toHaveBeenCalled();
 
     let cloudflareOption: HTMLButtonElement | null = null;
     await waitFor(() => {
@@ -711,47 +570,43 @@ describe("WorkspaceScriptsButton", () => {
     expect(tailscaleTrailing?.textContent).toContain("Run tailscale up to connect");
 
     fireEvent.click(cloudflareOption!);
-    await waitFor(() => {
-      expect(openWorkspaceScriptTunnelMock).toHaveBeenCalledWith({
-        workspaceId: "workspace-1",
-        scriptName: "dev",
-        providerId: "cloudflare-tunnel",
-      });
-    });
+    expect(current.spies.openTunnel).toHaveBeenCalledWith(
+      expect.objectContaining({ scriptName: "dev" }),
+      "cloudflare-tunnel",
+    );
   });
 
   it("renders connecting, ready, and error tunnel states with Open, Copy, and Stop actions", async () => {
-    sessionStateMock.supportsTunnels = true;
-    listTunnelProvidersMock.mockResolvedValue({
-      requestId: "req-providers",
-      providers: [
-        {
-          id: "cloudflare-tunnel",
-          pluginId: "cloudflare-tunnel",
-          label: "Cloudflare Tunnel",
-          availability: { status: "available" },
-        },
-      ],
-    });
+    const tunnelProviders: TunnelProviderInfo[] = [
+      {
+        id: "cloudflare-tunnel",
+        pluginId: "cloudflare-tunnel",
+        label: "Cloudflare Tunnel",
+        availability: { status: "available" },
+      },
+    ];
 
-    current = renderScripts([
-      script({
-        scriptName: "dev",
-        type: "service",
-        lifecycle: "running",
-        port: 57483,
-        terminalId: "terminal-script-1",
-        tunnel: {
-          exposureId: "service:workspace-1:dev",
-          providerId: "cloudflare-tunnel",
-          state: "connecting",
-          url: null,
-          stability: null,
-          detail: null,
-          error: null,
-        },
-      }),
-    ]);
+    current = renderScripts(
+      [
+        script({
+          scriptName: "dev",
+          type: "service",
+          lifecycle: "running",
+          port: 57483,
+          terminalId: "terminal-script-1",
+          tunnel: {
+            exposureId: "service:workspace-1:dev",
+            providerId: "cloudflare-tunnel",
+            state: "connecting",
+            url: null,
+            stability: null,
+            detail: null,
+            error: null,
+          },
+        }),
+      ],
+      { supportsTunnels: true, tunnelProviders },
+    );
 
     let activeBlock = document.querySelector('[data-testid="workspace-scripts-tunnel-active-dev"]');
     expect(activeBlock?.textContent).toContain("Connecting...");
@@ -798,16 +653,15 @@ describe("WorkspaceScriptsButton", () => {
     expect(openExternalUrlMock).toHaveBeenCalledWith("https://bright-sky.trycloudflare.com");
 
     fireEvent.click(copyButton);
-    expect(setStringAsyncMock).toHaveBeenCalledWith("https://bright-sky.trycloudflare.com");
-    expect(copiedToastMock).toHaveBeenCalledWith("bright-sky.trycloudflare.com");
+    expect(current.spies.copyUrl).toHaveBeenCalledWith({
+      url: "https://bright-sky.trycloudflare.com",
+      label: "bright-sky.trycloudflare.com",
+    });
 
     fireEvent.click(stopButton);
-    await waitFor(() => {
-      expect(closeWorkspaceScriptTunnelMock).toHaveBeenCalledWith({
-        workspaceId: "workspace-1",
-        scriptName: "dev",
-      });
-    });
+    expect(current.spies.closeTunnel).toHaveBeenCalledWith(
+      expect.objectContaining({ scriptName: "dev" }),
+    );
 
     await current.rerender([
       script({
@@ -832,50 +686,38 @@ describe("WorkspaceScriptsButton", () => {
     expect(activeBlock?.textContent).toContain("cloudflared exited unexpectedly");
   });
 
-  it("shows an inline error if opening a tunnel fails", async () => {
-    sessionStateMock.supportsTunnels = true;
-    listTunnelProvidersMock.mockResolvedValue({
-      requestId: "req-providers",
-      providers: [
-        {
-          id: "cloudflare-tunnel",
-          pluginId: "cloudflare-tunnel",
-          label: "Cloudflare Tunnel",
-          availability: { status: "available" },
-        },
+  it("shows the inline error of a failed tunnel open", () => {
+    const tunnelProviders: TunnelProviderInfo[] = [
+      {
+        id: "cloudflare-tunnel",
+        pluginId: "cloudflare-tunnel",
+        label: "Cloudflare Tunnel",
+        availability: { status: "available" },
+      },
+    ];
+
+    current = renderScripts(
+      [
+        script({
+          scriptName: "dev",
+          type: "service",
+          lifecycle: "running",
+          port: 57483,
+          terminalId: "terminal-script-1",
+        }),
       ],
-    });
-    openWorkspaceScriptTunnelMock.mockRejectedValueOnce(new Error("cloudflared binary missing"));
+      {
+        supportsTunnels: true,
+        tunnelProviders,
+        tunnelErrors: { dev: "cloudflared binary missing" },
+      },
+    );
 
-    current = renderScripts([
-      script({
-        scriptName: "dev",
-        type: "service",
-        lifecycle: "running",
-        port: 57483,
-        terminalId: "terminal-script-1",
-      }),
-    ]);
-
-    let cloudflareOption: HTMLElement | null = null;
-    await waitFor(() => {
-      cloudflareOption = document.querySelector(
-        '[data-testid="workspace-scripts-tunnel-dev-provider-cloudflare-tunnel"]',
-      ) as HTMLElement | null;
-      expect(cloudflareOption).not.toBeNull();
-    });
-    fireEvent.click(cloudflareOption!);
-
-    await waitFor(() => {
-      const errorNode = document.querySelector(
-        '[data-testid="workspace-scripts-tunnel-error-dev"]',
-      );
-      expect(errorNode?.textContent).toContain("cloudflared binary missing");
-    });
+    const errorNode = document.querySelector('[data-testid="workspace-scripts-tunnel-error-dev"]');
+    expect(errorNode?.textContent).toContain("cloudflared binary missing");
   });
 
-  it("exposes tunnel actions in compact sheet script pages", async () => {
-    sessionStateMock.supportsTunnels = true;
+  it("exposes tunnel actions in compact sheet script pages", () => {
     current = renderScripts(
       [
         script({
@@ -895,7 +737,7 @@ describe("WorkspaceScriptsButton", () => {
           },
         }),
       ],
-      { includeSheetPages: true },
+      { includeSheetPages: true, supportsTunnels: true },
     );
 
     const scriptPage = document.querySelector('[data-testid="sheet-page-workspace-scripts/dev"]');
@@ -911,16 +753,12 @@ describe("WorkspaceScriptsButton", () => {
       '[data-testid="workspace-script-dev-tunnel-stop"]',
     ) as HTMLElement;
     fireEvent.click(stopSheetButton);
-    await waitFor(() => {
-      expect(closeWorkspaceScriptTunnelMock).toHaveBeenCalledWith({
-        workspaceId: "workspace-1",
-        scriptName: "dev",
-      });
-    });
+    expect(current?.spies.closeTunnel).toHaveBeenCalledWith(
+      expect.objectContaining({ scriptName: "dev" }),
+    );
   });
 
   it("tells compact sheet users that a ready tunnel URL is temporary", () => {
-    sessionStateMock.supportsTunnels = true;
     current = renderScripts(
       [
         script({
@@ -940,7 +778,7 @@ describe("WorkspaceScriptsButton", () => {
           },
         }),
       ],
-      { includeSheetPages: true },
+      { includeSheetPages: true, supportsTunnels: true },
     );
 
     const scriptPage = document.querySelector('[data-testid="sheet-page-workspace-scripts/dev"]');
@@ -952,7 +790,7 @@ describe("WorkspaceScriptsButton", () => {
     ).toBe("Copy tunnel URL");
   });
 
-  it("stops a running script through its terminal", async () => {
+  it("stops the running script it was pressed on", () => {
     current = renderScripts([
       script({
         scriptName: "dev",
@@ -966,9 +804,10 @@ describe("WorkspaceScriptsButton", () => {
     );
     expect(stopButton).not.toBeNull();
     fireEvent.click(stopButton as HTMLElement);
-    await act(async () => {});
 
-    expect(killTerminalMock).toHaveBeenCalledWith("terminal-script-1");
+    expect(current.spies.stop).toHaveBeenCalledWith(
+      expect.objectContaining({ scriptName: "dev", terminalId: "terminal-script-1" }),
+    );
   });
 
   it("uses icon-only actions with view and fixed-position lifecycle controls", async () => {
@@ -1032,7 +871,7 @@ describe("WorkspaceScriptsButton", () => {
     ).toBe("Copy URL");
   });
 
-  it("restarts a script once its stopped lifecycle arrives", async () => {
+  it("restarts the running script it was pressed on", () => {
     current = renderScripts([
       script({
         scriptName: "dev",
@@ -1046,21 +885,9 @@ describe("WorkspaceScriptsButton", () => {
     );
     expect(restartButton).not.toBeNull();
     fireEvent.click(restartButton as HTMLElement);
-    await act(async () => {});
 
-    expect(killTerminalMock).toHaveBeenCalledWith("terminal-script-1");
-    expect(startWorkspaceScriptMock).not.toHaveBeenCalled();
-
-    await current.rerender([
-      script({
-        scriptName: "dev",
-        lifecycle: "stopped",
-        exitCode: 0,
-        terminalId: "terminal-script-1",
-      }),
-    ]);
-    await act(async () => {});
-
-    expect(startWorkspaceScriptMock).toHaveBeenCalledWith("workspace-1", "dev");
+    expect(current.spies.restart).toHaveBeenCalledWith(
+      expect.objectContaining({ scriptName: "dev", terminalId: "terminal-script-1" }),
+    );
   });
 });
