@@ -30,8 +30,23 @@ const dependencySections = [
 // Packages with independent semver lifecycles stay on their own version until
 // folded into the main Paseo release train.
 const INDEPENDENT_VERSION_WORKSPACES = new Set(["@getpaseo/workflows"]);
+// Standalone apps outside npm workspaces whose version should track root package.json.
+const STANDALONE_VERSION_PACKAGES = ["packages/app/gpui"];
 
 const touched = [];
+
+for (const packageDir of STANDALONE_VERSION_PACKAGES) {
+  const packagePath = path.join(rootDir, packageDir, "package.json");
+  if (!existsSync(packagePath)) {
+    continue;
+  }
+  const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+  if (pkg.version !== rootVersion) {
+    pkg.version = rootVersion;
+    writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
+    touched.push(path.relative(rootDir, packagePath));
+  }
+}
 
 for (const workspacePath of workspacePaths) {
   const packagePath = path.join(rootDir, workspacePath, "package.json");

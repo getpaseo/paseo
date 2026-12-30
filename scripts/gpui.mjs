@@ -43,10 +43,11 @@ export function renderLinuxDesktopEntry() {
     "Name=Paseo GPUI",
     "GenericName=AI Coding Agents",
     "Comment=Self-hosted daemon for AI coding agents",
-    "Exec=paseo-gpui",
+    "Exec=paseo-gpui %u",
     `Icon=${LINUX_APP_ID}`,
     "Terminal=false",
     "Categories=Development;",
+    "MimeType=x-scheme-handler/paseo;",
     `StartupWMClass=${LINUX_APP_ID}`,
   ].join("\n")}\n`;
 }
@@ -118,7 +119,8 @@ export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = ro
   const desktopEntry = readFileSync(desktopEntryPath, "utf8");
   for (const expectedLine of [
     "Name=Paseo GPUI",
-    "Exec=paseo-gpui",
+    "Exec=paseo-gpui %u",
+    "MimeType=x-scheme-handler/paseo;",
     `Icon=${LINUX_APP_ID}`,
     `StartupWMClass=${LINUX_APP_ID}`,
   ]) {
@@ -191,12 +193,30 @@ function adhocResignMacosApp(resolvedApp) {
   );
 }
 
+const GPUI_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+export function resolveGpuiAppVersion({ env = process.env, repoRoot = root } = {}) {
+  const override = typeof env.PASEO_GPUI_VERSION === "string" ? env.PASEO_GPUI_VERSION.trim() : "";
+  const version =
+    override ||
+    String(
+      JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).version ?? "",
+    ).trim();
+  if (!GPUI_VERSION_PATTERN.test(version)) {
+    throw new Error(`Invalid GPUI app version: ${JSON.stringify(version)}`);
+  }
+  if (version === "0.0.0") {
+    throw new Error("GPUI app version must not be 0.0.0");
+  }
+  return version;
+}
+
 // The CLI parses `bundle.macos.infoPlist` from desktop.json but does not forward it to the
-// packager (@react-native-gpui/cli 0.87.0-alpha.5), so the keys never reach the bundle. Merge them
-// here, before the app is signed. Delete this once the CLI applies `infoPlist` itself.
+// packager (@react-native-gpui/cli 0.87.0-alpha.5), and Nightly builds stamp their version via
+// PASEO_GPUI_VERSION rather than mutating tracked manifests. Apply both before signing.
 export async function applyMacosInfoPlist(
   appPath,
-  { adhocResign = false, projectRoot = project } = {},
+  { adhocResign = false, projectRoot = project, repoRoot = root, env = process.env } = {},
 ) {
   if (process.platform !== "darwin") {
     throw new Error("gpui apply-macos-info-plist only runs on macOS");
@@ -213,6 +233,14 @@ export async function applyMacosInfoPlist(
     }
     execFileSync("plutil", ["-replace", key, "-string", value, plistPath], { stdio: "inherit" });
   }
+  const appVersion = resolveGpuiAppVersion({ env, repoRoot });
+  execFileSync(
+    "plutil",
+    ["-replace", "CFBundleShortVersionString", "-string", appVersion, plistPath],
+    {
+      stdio: "inherit",
+    },
+  );
   if (adhocResign) {
     adhocResignMacosApp(resolvedApp);
   }

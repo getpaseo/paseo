@@ -1,6 +1,6 @@
 {
   "name": "paseo-gpui",
-  "version": "0.0.0",
+  "version": "0.23.1",
   "private": true,
   "dependencies": {
     "@formatjs/intl-datetimeformat": "7.9.0",

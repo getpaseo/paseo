@@ -138,6 +138,39 @@ function readExecutableEntitlements(executable) {
   );
 }
 
+const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+export function verifyMacosUrlSchemes(info, expectedSchemes = ["paseo"]) {
+  assert.ok(
+    Array.isArray(info.CFBundleURLTypes) && info.CFBundleURLTypes.length > 0,
+    "Info.plist must declare CFBundleURLTypes for deep-link handling",
+  );
+  const registeredSchemes = info.CFBundleURLTypes.flatMap((entry) =>
+    entry && typeof entry === "object" && Array.isArray(entry.CFBundleURLSchemes)
+      ? entry.CFBundleURLSchemes.filter((scheme) => typeof scheme === "string")
+      : [],
+  );
+  for (const scheme of expectedSchemes) {
+    assert.ok(
+      registeredSchemes.includes(scheme),
+      `Info.plist CFBundleURLTypes must register scheme "${scheme}" (found: ${JSON.stringify(registeredSchemes)})`,
+    );
+  }
+}
+
+export function verifyMacosAppVersion(info) {
+  assert.ok(
+    typeof info.CFBundleShortVersionString === "string" &&
+      SEMVER_PATTERN.test(info.CFBundleShortVersionString.trim()),
+    `Info.plist must declare a valid semver CFBundleShortVersionString (got: ${JSON.stringify(info.CFBundleShortVersionString)})`,
+  );
+  assert.notEqual(
+    info.CFBundleShortVersionString.trim(),
+    "0.0.0",
+    "Info.plist CFBundleShortVersionString must not be 0.0.0",
+  );
+}
+
 /**
  * Dictation records from the microphone. Without the usage string the system refuses the
  * microphone without asking, and a hardened-runtime app also needs the audio-input entitlement.
@@ -174,6 +207,8 @@ export function verifyMacosPackage(appPath, options = {}) {
     : [];
 
   verifyMacosAppIcon(app, { info, ...options });
+  verifyMacosUrlSchemes(info);
+  verifyMacosAppVersion(info);
   verifyAsciiBundle(path.join(contents, "Resources", "index.bundle"));
 
   execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" });
@@ -208,7 +243,7 @@ export function verifyMacosPackage(appPath, options = {}) {
   }
 
   console.log(
-    `PASS: bundle icon, pure-ASCII JS bundle, signatures, ad-hoc library loading policy, microphone access, and macOS deployment targets: ${app}`,
+    `PASS: bundle icon, URL schemes, app version, pure-ASCII JS bundle, signatures, ad-hoc library loading policy, microphone access, and macOS deployment targets: ${app}`,
   );
 }
 

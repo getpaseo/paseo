@@ -839,6 +839,15 @@ describe("GPUI Metro platform rule", () => {
         "@mattermost/react-native-paste-input",
       ),
     ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
+    expect(resolve(path.join(APP_DIR, "src/utils/app-version.ts"), "expo-constants")).toBe(
+      path.join(GPUI_DIR, "adapters/expo-constants.js"),
+    );
+    expect(
+      resolve(
+        path.join(APP_DIR, "../../node_modules/expo-linking/build/Linking.js"),
+        "./ExpoLinking",
+      ),
+    ).toBe(path.join(GPUI_DIR, "adapters/expo-linking.js"));
   });
 
   test("editor capabilities enable editing and Vim on GPUI and web/Electron, and disable them on mobile", async () => {
