@@ -2464,37 +2464,56 @@ describe("deriveModelDefinitionsFromACP", () => {
     });
   });
 
-  test("reads per-model effortOptions without losing the session's default toggle", () => {
-    const models = deriveModelDefinitionsFromACP(
-      "acp",
-      {
-        currentModelId: "startup",
-        availableModels: [
-          { modelId: "startup", name: "Startup" },
-          {
-            modelId: "other",
-            name: "Other",
-            _meta: {
-              effortOptions: [
-                { value: "low", name: "Low" },
-                { value: "xhigh", name: "X-High" },
-              ],
-            },
-          },
-        ],
-      },
-      [selectConfigOption("thought_level", ["high", "enabled"], "enabled")],
-    );
-
-    expect(models[1]).toMatchObject({
-      thinkingOptions: [
-        { id: "low", label: "Low" },
-        { id: "xhigh", label: "X-High" },
-        { id: "enabled", isDefault: true },
+  test("keeps thinking_levels when effortOptions is malformed", () => {
+    const [model] = deriveModelDefinitionsFromACP("acp", {
+      currentModelId: "other",
+      availableModels: [
+        {
+          modelId: "other",
+          name: "Other",
+          _meta: { thinking_levels: ["low"], effortOptions: null },
+        },
       ],
-      defaultThinkingOptionId: "enabled",
     });
+
+    expect(model.thinkingOptions).toMatchObject([{ id: "low", label: "Low" }]);
   });
+
+  test.each(["enabled", "high"])(
+    "keeps On in effortOptions with %s selected at startup",
+    (selected) => {
+      const defaultId = selected === "enabled" ? "enabled" : undefined;
+      const models = deriveModelDefinitionsFromACP(
+        "acp",
+        {
+          currentModelId: "startup",
+          availableModels: [
+            { modelId: "startup", name: "Startup" },
+            {
+              modelId: "other",
+              name: "Other",
+              _meta: {
+                effortOptions: [
+                  { value: "low", name: "Low" },
+                  { value: "xhigh", name: "X-High" },
+                ],
+              },
+            },
+          ],
+        },
+        [selectConfigOption("thought_level", ["high", "enabled"], selected)],
+      );
+
+      expect(models[1]).toMatchObject({
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "xhigh", label: "X-High" },
+          { id: "enabled", isDefault: selected === "enabled" },
+        ],
+        defaultThinkingOptionId: defaultId,
+      });
+    },
+  );
 
   test("uses the wire value and a model's marked default when no reasoningEffort is provided", () => {
     const models = deriveModelDefinitionsFromACP("acp", {
