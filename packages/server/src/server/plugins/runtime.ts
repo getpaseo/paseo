@@ -171,7 +171,14 @@ interface PluginCallScope {
   attaching: Promise<PluginSessionSocket | null> | null;
   pendingFrames: Array<{ frame: string | Uint8Array; isBinary: boolean }>;
   closed: boolean;
+  /** Set for RPC scopes that can be reused by later calls from the same caller. */
+  cacheKey?: string;
+  refs?: number;
+  idleTimer?: ReturnType<typeof setTimeout> | null;
 }
+
+/** Idle RPC scopes stay warm briefly so bursts of calls do not rebuild a scoped client. */
+const CALL_SCOPE_IDLE_TTL_MS = 30_000;
 
 const worktreeCreateResultSchema = z
   .object({ type: z.literal("created"), path: z.string().min(1) })
@@ -271,6 +278,7 @@ interface LoadedPlugin {
   methodPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
   subscriptionPermissions: ReadonlyMap<string, readonly DaemonPermission[]>;
   callScopes: Map<string, PluginCallScope>;
+  callScopeCache: Map<string, string>;
   subscriptions: Map<string, BufferedPluginSubscription>;
   hooks: string[];
   worktreeManager: PluginWorktreeManagerCapabilities | null;
@@ -1026,22 +1034,82 @@ export class PluginRuntime {
     return { loaded, requiredPermissions: permissions };
   }
 
-  private openCallScope(loaded: LoadedPlugin, caller: PluginRpcCaller): string {
+  private createCallScope(
+    loaded: LoadedPlugin,
+    caller: PluginRpcCaller,
+    cacheKey?: string,
+  ): PluginCallScope {
     const id = randomUUID();
-    loaded.callScopes.set(id, {
+    const scope: PluginCallScope = {
       id,
       caller: { ...caller.scopedSession, permissions: caller.account.permissions },
       socket: null,
       attaching: null,
       pendingFrames: [],
       closed: false,
+      ...(cacheKey === undefined ? {} : { cacheKey }),
+    };
+    loaded.callScopes.set(id, scope);
+    if (cacheKey !== undefined) loaded.callScopeCache.set(cacheKey, id);
+    return scope;
+  }
+
+  private openCallScope(loaded: LoadedPlugin, caller: PluginRpcCaller): string {
+    return this.createCallScope(loaded, caller).id;
+  }
+
+  private callScopeCacheKey(caller: PluginRpcCaller): string {
+    return JSON.stringify({
+      ...caller.scopedSession,
+      permissions: [...caller.account.permissions].sort(),
     });
-    return id;
+  }
+
+  private acquireCallScope(
+    loaded: LoadedPlugin,
+    caller: PluginRpcCaller,
+  ): { id: string; release: () => void } {
+    const key = this.callScopeCacheKey(caller);
+    const cachedId = loaded.callScopeCache.get(key);
+    const cached = cachedId === undefined ? undefined : loaded.callScopes.get(cachedId);
+    if (cached && !cached.closed) {
+      cached.refs = (cached.refs ?? 0) + 1;
+      if (cached.idleTimer) {
+        clearTimeout(cached.idleTimer);
+        cached.idleTimer = null;
+      }
+      return { id: cached.id, release: () => this.releaseCallScope(loaded, cached.id) };
+    }
+    const scope = this.createCallScope(loaded, caller, key);
+    scope.refs = 1;
+    return { id: scope.id, release: () => this.releaseCallScope(loaded, scope.id) };
+  }
+
+  private releaseCallScope(loaded: LoadedPlugin, callScopeId: string): void {
+    const scope = loaded.callScopes.get(callScopeId);
+    if (!scope) return;
+    if (scope.cacheKey === undefined) {
+      this.closeCallScope(loaded, callScopeId);
+      return;
+    }
+    scope.refs = Math.max(0, (scope.refs ?? 1) - 1);
+    if (scope.refs > 0) return;
+    if (scope.idleTimer) clearTimeout(scope.idleTimer);
+    scope.idleTimer = setTimeout(() => {
+      const current = loaded.callScopes.get(callScopeId);
+      if (current !== scope || (scope.refs ?? 0) > 0) return;
+      this.closeCallScope(loaded, callScopeId);
+    }, CALL_SCOPE_IDLE_TTL_MS);
+    scope.idleTimer.unref?.();
   }
 
   private closeCallScope(loaded: LoadedPlugin, callScopeId: string): void {
     const scope = loaded.callScopes.get(callScopeId);
     if (!scope) return;
+    if (scope.idleTimer) clearTimeout(scope.idleTimer);
+    if (scope.cacheKey !== undefined && loaded.callScopeCache.get(scope.cacheKey) === callScopeId) {
+      loaded.callScopeCache.delete(scope.cacheKey);
+    }
     scope.closed = true;
     scope.pendingFrames.length = 0;
     loaded.callScopes.delete(callScopeId);
@@ -1066,21 +1134,19 @@ export class PluginRuntime {
     caller?: PluginRpcCaller,
   ): Promise<{ output: unknown; requiredPermissions: readonly DaemonPermission[] }> {
     const { loaded, requiredPermissions } = this.resolveContract(pluginId, "rpc", method, caller);
-    const callScopeId = caller ? this.openCallScope(loaded, caller) : undefined;
+    const scope = caller ? this.acquireCallScope(loaded, caller) : undefined;
     try {
       const output = await this.request(loaded, {
         type: "invoke",
         requestId: randomUUID(),
         method,
         input,
-        ...(callScopeId !== undefined ? { callScopeId } : {}),
+        ...(scope !== undefined ? { callScopeId: scope.id } : {}),
         ...(caller ? { account: caller.account, origin: caller.origin } : {}),
       });
       return { output, requiredPermissions };
     } finally {
-      if (callScopeId !== undefined) {
-        this.closeCallScope(loaded, callScopeId);
-      }
+      scope?.release();
     }
   }
 
@@ -1807,6 +1873,7 @@ export class PluginRuntime {
         methodPermissions: new Map(),
         subscriptionPermissions: new Map(),
         callScopes: new Map(),
+        callScopeCache: new Map(),
         subscriptions: new Map(),
         hooks: [],
         worktreeManager: null,
@@ -1975,6 +2042,7 @@ export class PluginRuntime {
         ready.subscriptionPermissions,
       ),
       callScopes: new Map(),
+      callScopeCache: new Map(),
       subscriptions: new Map(),
       hooks: ready.hooks ?? [],
       worktreeManager: ready.worktreeManager ?? null,

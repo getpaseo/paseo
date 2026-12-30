@@ -228,7 +228,12 @@ export function createPluginWorker(options: {
   let paseo: PaseoApi | null = null;
   let initializedPluginId = "";
   let initializedAppVersion = "";
-  const scopedApis = new Set<{ dispose(): Promise<void> }>();
+  interface ScopedPaseo {
+    paseo: PaseoApi;
+    dispose(): Promise<void>;
+  }
+  const scopedApis = new Set<ScopedPaseo>();
+  const scopedPaseoCache = new Map<string, Promise<ScopedPaseo>>();
   let stopping = false;
   function send(message: PluginProcessMessage): void {
     channel.send(message);
@@ -732,10 +737,22 @@ export function createPluginWorker(options: {
     });
   }
 
-  async function openScopedPaseo(callScopeId: string): Promise<{
-    paseo: PaseoApi;
-    dispose(): Promise<void>;
-  }> {
+  function acquireScopedPaseo(callScopeId: string): Promise<ScopedPaseo> {
+    const existing = scopedPaseoCache.get(callScopeId);
+    if (existing) return existing;
+    let pending!: Promise<ScopedPaseo>;
+    const drop = () => {
+      if (scopedPaseoCache.get(callScopeId) === pending) scopedPaseoCache.delete(callScopeId);
+    };
+    pending = openScopedPaseo(callScopeId, drop).catch((error) => {
+      drop();
+      throw error;
+    });
+    scopedPaseoCache.set(callScopeId, pending);
+    return pending;
+  }
+
+  async function openScopedPaseo(callScopeId: string, onClosed?: () => void): Promise<ScopedPaseo> {
     let closePromise: Promise<void> | null = null;
     const client = createPluginDaemonClient({
       url: `ipc://plugin/${encodeURIComponent(initializedPluginId)}/scope/${encodeURIComponent(callScopeId)}`,
@@ -761,11 +778,15 @@ export function createPluginWorker(options: {
     });
     const api = createPaseoApi(client);
     let disposed = false;
-    const scope = {
+    let stopStatusSubscription: (() => void) | null = null;
+    const scope: ScopedPaseo = {
       paseo: api,
       async dispose(): Promise<void> {
         if (disposed) return;
         disposed = true;
+        stopStatusSubscription?.();
+        stopStatusSubscription = null;
+        scopedPaseoCache.delete(callScopeId);
         scopedApis.delete(scope);
         await api.dispose().catch(() => undefined);
         await client.close().catch(() => undefined);
@@ -774,6 +795,13 @@ export function createPluginWorker(options: {
       },
     };
     scopedApis.add(scope);
+    stopStatusSubscription = client.subscribeConnectionStatus((status) => {
+      if (status.status !== "disconnected" && status.status !== "disposed") return;
+      stopStatusSubscription?.();
+      stopStatusSubscription = null;
+      onClosed?.();
+      if (!disposed) void scope.dispose();
+    });
     try {
       await client.connect();
     } catch (error) {
@@ -1045,7 +1073,7 @@ export function createPluginWorker(options: {
       return;
     }
     const callScopeId = message.callScopeId;
-    subscriptions.start(message, () => openScopedPaseo(callScopeId));
+    subscriptions.start(message, () => acquireScopedPaseo(callScopeId));
   }
 
   /** Handles a provider's status, catalogue key and installation requests; false for others. */
@@ -1273,12 +1301,8 @@ export function createPluginWorker(options: {
         if (!message.callScopeId) {
           return await registered.handler(input, { paseo, account, origin });
         }
-        const scoped = await openScopedPaseo(message.callScopeId);
-        try {
-          return await registered.handler(input, { paseo: scoped.paseo, account, origin });
-        } finally {
-          await scoped.dispose();
-        }
+        const scoped = await acquireScopedPaseo(message.callScopeId);
+        return await registered.handler(input, { paseo: scoped.paseo, account, origin });
       })
       .then((output: unknown) => {
         assertPluginWireValue(output, "output");
