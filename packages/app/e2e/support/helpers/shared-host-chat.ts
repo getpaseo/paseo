@@ -7,7 +7,7 @@ import { keepStorageOnNextLoad } from "./hosts";
 import { startIsolatedHostDaemon, type IsolatedHostDaemon } from "./isolated-host-daemon";
 import { openAgentChat, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { readReplicaCache } from "./replica-cache-storage";
-import { openClientHostSettings } from "./settings";
+import { openHostConnectionPage } from "./settings";
 import { runCleanups } from "./sidebar-views";
 
 /** A host with an agent on it, and the person who runs it. Teammates join through the browser. */
@@ -44,7 +44,7 @@ export async function joinSharedChat(page: Page, host: SharedHost, name: string)
   await gotoAppShell(page);
   await openSettings(page);
   await joinHostWithInviteLink(page, await host.owner.inviteMember(name));
-  await openClientHostSettings(page, host.daemon.serverId);
+  await openHostConnectionPage(page, host.daemon.serverId);
   await keepStorageOnNextLoad(page);
   await openAgentChat(page, host.agent, host.daemon.serverId);
 }

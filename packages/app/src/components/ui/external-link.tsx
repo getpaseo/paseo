@@ -76,7 +76,9 @@ export function ExternalLinkLabel({
   return (
     <View style={styles.trigger}>
       {children ? <Text style={[styles.label, hovered && styles.hovered]}>{children}</Text> : null}
-      <ThemedArrowUpRight size={12} uniProps={hovered ? hoveredIconColor : iconColor} />
+      <View style={styles.arrow}>
+        <ThemedArrowUpRight size={12} uniProps={hovered ? hoveredIconColor : iconColor} />
+      </View>
     </View>
   );
 }
@@ -94,6 +96,10 @@ const styles = StyleSheet.create((theme) => ({
   label: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  // Optical: the arrow's ink ends about 3px inside its box; this puts the ink on the trailing rail.
+  arrow: {
+    marginRight: -3,
   },
   hovered: {
     color: theme.colors.foreground,
