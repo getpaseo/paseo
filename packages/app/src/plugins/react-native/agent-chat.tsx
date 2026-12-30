@@ -1,4 +1,4 @@
-import type { AgentChatProps } from "@getpaseo/plugin/client/ui";
+import type { AgentChatProps, ProviderSubagentChatProps } from "@getpaseo/plugin/client/ui";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { EmbeddedComposer } from "@/agent-embed";
@@ -14,6 +14,11 @@ import { usePluginInstallationServerId } from "../installation-provider";
  */
 const AgentEmbed = createLazyPanel(
   async () => (await import("@/agent-embed")).AgentEmbed,
+  <FilePanelLoading />,
+);
+
+const ProviderSubagentEmbed = createLazyPanel(
+  async () => (await import("@/agent-embed/provider-subagent")).ProviderSubagentEmbed,
   <FilePanelLoading />,
 );
 
@@ -35,6 +40,30 @@ export function AgentChat({ agentId, hostId, composer, testID }: AgentChatProps)
   return (
     <QueryClientProvider client={queryClient}>
       <AgentEmbed serverId={serverId} agentId={agentId} composer={embedComposer} testID={testID} />
+    </QueryClientProvider>
+  );
+}
+
+export function ProviderSubagentChat({
+  parentAgentId,
+  subagentId,
+  hostId,
+  testID,
+}: ProviderSubagentChatProps) {
+  const installationServerId = usePluginInstallationServerId();
+  const serverId = hostId ?? installationServerId;
+  if (!serverId) {
+    throw new Error("ProviderSubagentChat needs a hostId outside a plugin surface");
+  }
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ProviderSubagentEmbed
+        serverId={serverId}
+        parentAgentId={parentAgentId}
+        subagentId={subagentId}
+        testID={testID}
+      />
     </QueryClientProvider>
   );
 }
