@@ -3,7 +3,7 @@ import { mkdtemp, writeFile, rm, mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, test } from "vitest";
-import { TOTAL_DIFF_MAX_BYTES } from "../../utils/checkout-git.js";
+import { buildGitPatchArgs, TOTAL_DIFF_MAX_BYTES } from "../../utils/checkout-git.js";
 import { DiffOpcode, type DiffFrame } from "@getpaseo/protocol/binary-frames/index";
 import { DiffSubscriptions } from "./index.js";
 import { createFileObserver } from "../file-observer/index.js";
@@ -1591,11 +1591,13 @@ test("a full diff budget omits remaining untracked files without running Git for
       ],
       { cwd },
     );
+    execFileSync("git", ["config", "diff.noprefix", "true"], { cwd });
     // Measure Git's headers so three single-line patches fill the budget exactly.
     let remaining = TOTAL_DIFF_MAX_BYTES;
     for (const path of ["a", "b", "c"]) {
       await writeFile(join(cwd, path), "x\n");
-      const patch = spawnSync("git", ["diff", "--no-index", "/dev/null", path], { cwd });
+      const args = buildGitPatchArgs("diff", ["--no-index", "--", "/dev/null", path]);
+      const patch = spawnSync("git", args, { cwd });
       expect(patch.status).toBe(1);
       const bytes = Math.min(800_000, remaining);
       await writeFile(join(cwd, path), "x".repeat(bytes - patch.stdout.length + 1) + "\n");
