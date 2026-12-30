@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -260,22 +261,50 @@ export function appendRustflag(existing, flag) {
   return `${trimmed} ${flag}`;
 }
 
+function buildBaseEnv(env = process.env) {
+  return {
+    ...env,
+    PASEO_RENDERER: "gpui",
+    RN_GPUI_JS_ENGINE: env.RN_GPUI_JS_ENGINE ?? "v8",
+    CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? "4",
+  };
+}
+
 export function buildDogfoodBuildEnv({
   env = process.env,
   targetDir,
   deploymentTarget = env.MACOSX_DEPLOYMENT_TARGET || "15.0",
 } = {}) {
   return {
-    ...env,
-    PASEO_RENDERER: "gpui",
-    RN_GPUI_JS_ENGINE: env.RN_GPUI_JS_ENGINE ?? "v8",
+    ...buildBaseEnv(env),
     RN_GPUI_KEEP_SYMBOLS: "1",
-    CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? "4",
     NODE_OPTIONS: env.NODE_OPTIONS ?? "--max-old-space-size=6144",
     MACOSX_DEPLOYMENT_TARGET: deploymentTarget,
     RUSTFLAGS: appendRustflag(env.RUSTFLAGS, DOGFOOD_FRAME_POINTER_FLAG),
     ...(targetDir ? { CARGO_TARGET_DIR: path.resolve(targetDir) } : {}),
   };
+}
+
+const TRAILING_SOURCE_MAP_COMMENT_PATTERN = /\r?\n\/\/# sourceMappingURL=[^\r\n]*\r?\n?$/;
+
+function stripTrailingSourceMapComment(contents) {
+  return contents.replace(TRAILING_SOURCE_MAP_COMMENT_PATTERN, "").replace(/\r?\n$/, "");
+}
+
+export function verifyBundleMatchesSourceMap(shippedBundlePath, mappedBundlePath) {
+  if (!existsSync(shippedBundlePath)) {
+    throw new Error(`Packaged GPUI JS bundle not found: ${shippedBundlePath}`);
+  }
+  if (!existsSync(mappedBundlePath)) {
+    throw new Error(`Mapped GPUI JS bundle not found: ${mappedBundlePath}`);
+  }
+  const shipped = stripTrailingSourceMapComment(readFileSync(shippedBundlePath, "utf8"));
+  const mapped = stripTrailingSourceMapComment(readFileSync(mappedBundlePath, "utf8"));
+  if (shipped !== mapped) {
+    throw new Error(
+      `Packaged JS bundle (${shippedBundlePath}) does not match the bundle used to generate paseo.bundle.map (${mappedBundlePath})`,
+    );
+  }
 }
 
 export function parseDwarfdumpUuid(output, preferredArch = "arm64") {
@@ -366,6 +395,19 @@ export function packDogfoodSymbolsArchive({ dsymPath, sourceMapPath, manifest, o
   }
 }
 
+export function isManagedDogfoodSymbolsDir(dirPath, expectedShortSha) {
+  const manifestPath = path.join(dirPath, DOGFOOD_MANIFEST_NAME);
+  if (!existsSync(manifestPath)) {
+    return false;
+  }
+  try {
+    const manifest = buildDogfoodManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
+    return dogfoodShortSha(manifest.sha) === expectedShortSha.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 export function planDsymPruning(entries, keep = DOGFOOD_DEFAULT_DSYMS_KEEP) {
   if (!Number.isInteger(keep) || keep < 1) {
     throw new Error(`keep must be a positive integer (got ${JSON.stringify(keep)})`);
@@ -374,6 +416,23 @@ export function planDsymPruning(entries, keep = DOGFOOD_DEFAULT_DSYMS_KEEP) {
     .filter((entry) => GIT_SHA_PATTERN.test(entry.name))
     .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
   return shaEntries.slice(keep).map((entry) => entry.name);
+}
+
+function removeManagedDestination(destDir, shortSha) {
+  try {
+    lstatSync(destDir);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
+  if (!isManagedDogfoodSymbolsDir(destDir, shortSha)) {
+    throw new Error(
+      `Refusing to replace unmanaged path ${destDir}: missing valid ${DOGFOOD_MANIFEST_NAME} matching ${shortSha}`,
+    );
+  }
+  rmSync(destDir, { recursive: true, force: true });
 }
 
 export function installMacosDogfoodSymbols(
@@ -414,7 +473,7 @@ export function installMacosDogfoodSymbols(
     }
 
     const destDir = path.join(resolvedRoot, shortSha);
-    rmSync(destDir, { recursive: true, force: true });
+    removeManagedDestination(destDir, shortSha);
     renameSync(stageDir, destDir);
     const now = new Date();
     utimesSync(destDir, now, now);
@@ -425,6 +484,9 @@ export function installMacosDogfoodSymbols(
 
     const existing = readdirSync(resolvedRoot, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
+      .filter((entry) =>
+        isManagedDogfoodSymbolsDir(path.join(resolvedRoot, entry.name), entry.name),
+      )
       .map((entry) => ({
         name: entry.name,
         mtimeMs: statSync(path.join(resolvedRoot, entry.name)).mtimeMs,
@@ -547,10 +609,7 @@ function run(command, args, env = {}) {
     cwd: project,
     stdio: "inherit",
     env: {
-      ...process.env,
-      PASEO_RENDERER: "gpui",
-      RN_GPUI_JS_ENGINE: process.env.RN_GPUI_JS_ENGINE ?? "v8",
-      CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "4",
+      ...buildBaseEnv(),
       ...env,
     },
   });
@@ -1003,6 +1062,10 @@ async function packageMacosDogfood(artifacts, extra) {
     if (!existsSync(dsymPath)) {
       throw new Error(`Dogfood dSYM not found next to packaged app: ${dsymPath}`);
     }
+    verifyBundleMatchesSourceMap(
+      path.join(appPath, "Contents", "Resources", "index.bundle"),
+      path.join(artifacts, "paseo.bundle"),
+    );
 
     applyMacosAssetCatalogIcon(appPath, { adhocResign: false });
     await applyMacosInfoPlist(appPath, { adhocResign: false, env: dogfoodEnv });

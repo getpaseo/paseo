@@ -19,9 +19,11 @@ import {
   buildDogfoodManifest,
   dogfoodShortSha,
   installMacosDogfoodSymbols,
+  isManagedDogfoodSymbolsDir,
   packDogfoodSymbolsArchive,
   parseDwarfdumpUuid,
   planDsymPruning,
+  verifyBundleMatchesSourceMap,
 } from "./gpui.mjs";
 
 const SAMPLE_SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -202,17 +204,32 @@ test("installMacosDogfoodSymbols extracts into dSYMs/<short-sha>, invokes mdimpo
     const dsymsRoot = path.join(tempDir, "Developer/Paseo/dSYMs");
     mkdirSync(dsymsRoot, { recursive: true });
 
-    // Seed 3 older SHA dirs and one unrelated directory that must never be pruned.
+    // Seed 3 older managed SHA dirs, one hex-named unmanaged dir, and one non-hex dir.
     const oldDirs = [
-      { name: "1111111111", sec: 1000 },
-      { name: "2222222222", sec: 2000 },
-      { name: "3333333333", sec: 3000 },
+      { name: "1111111111", sha: "1111111111abcdef0123456789abcdef01234567", sec: 1000 },
+      { name: "2222222222", sha: "2222222222abcdef0123456789abcdef01234567", sec: 2000 },
+      { name: "3333333333", sha: "3333333333abcdef0123456789abcdef01234567", sec: 3000 },
     ];
-    for (const { name, sec } of oldDirs) {
+    for (const { name, sha, sec } of oldDirs) {
       const dir = path.join(dsymsRoot, name);
       mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        path.join(dir, "build-manifest.json"),
+        JSON.stringify(
+          buildDogfoodManifest({
+            sha,
+            version: "0.23.1",
+            binaryUuid: SAMPLE_UUID,
+            createdAt: "2026-12-30T09:00:00.000Z",
+          }),
+        ),
+      );
       utimesSync(dir, sec, sec);
     }
+    const unmanagedHexDir = path.join(dsymsRoot, "deadbeef");
+    mkdirSync(unmanagedHexDir, { recursive: true });
+    writeFileSync(path.join(unmanagedHexDir, "notes"), "keep");
+    utimesSync(unmanagedHexDir, 50, 50);
     const unrelatedDir = path.join(dsymsRoot, "keep-me");
     mkdirSync(unrelatedDir, { recursive: true });
     utimesSync(unrelatedDir, 100, 100);
@@ -247,6 +264,8 @@ test("installMacosDogfoodSymbols extracts into dSYMs/<short-sha>, invokes mdimpo
     assert.deepEqual(mdimportCalls, [expectedDest]);
     assert.deepEqual(result.pruned, ["1111111111"]);
 
+    assert.equal(isManagedDogfoodSymbolsDir(expectedDest, "0123456789"), true);
+    assert.equal(isManagedDogfoodSymbolsDir(unmanagedHexDir, "deadbeef"), false);
     assert.ok(existsSync(path.join(expectedDest, "react-native-gpui-paseo-gpui.dSYM")));
     assert.ok(existsSync(path.join(expectedDest, "paseo.bundle.map")));
     assert.deepEqual(
@@ -256,7 +275,70 @@ test("installMacosDogfoodSymbols extracts into dSYMs/<short-sha>, invokes mdimpo
     assert.equal(existsSync(path.join(dsymsRoot, "1111111111")), false);
     assert.equal(existsSync(path.join(dsymsRoot, "2222222222")), true);
     assert.equal(existsSync(path.join(dsymsRoot, "3333333333")), true);
+    assert.equal(readFileSync(path.join(unmanagedHexDir, "notes"), "utf8"), "keep");
     assert.equal(existsSync(unrelatedDir), true);
+
+    // Re-installing the same managed SHA succeeds cleanly.
+    const reinstalled = installMacosDogfoodSymbols(archivePath, {
+      dsymsRoot,
+      keep: 3,
+      runMdimport: (target) => mdimportCalls.push(target),
+    });
+    assert.equal(reinstalled.shortSha, "0123456789");
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("installMacosDogfoodSymbols refuses to overwrite an unmanaged directory matching the SHA", () => {
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-symbols-collision-"));
+  try {
+    const dsymsRoot = path.join(tempDir, "dSYMs");
+    const collisionDir = path.join(dsymsRoot, "0123456789");
+    mkdirSync(collisionDir, { recursive: true });
+    writeFileSync(path.join(collisionDir, "sentinel"), "do-not-delete");
+
+    const sourceDir = path.join(tempDir, "src");
+    const dsymPath = createFakeDsym(sourceDir);
+    const sourceMapPath = path.join(sourceDir, "paseo.bundle.map");
+    writeFileSync(sourceMapPath, "{}");
+    const archivePath = packDogfoodSymbolsArchive({
+      dsymPath,
+      sourceMapPath,
+      manifest: buildDogfoodManifest({
+        sha: SAMPLE_SHA,
+        version: "0.23.1",
+        binaryUuid: SAMPLE_UUID,
+        createdAt: "2026-12-30T10:00:00.000Z",
+      }),
+      outDir: path.join(tempDir, "archives"),
+    });
+
+    assert.throws(
+      () =>
+        installMacosDogfoodSymbols(archivePath, {
+          dsymsRoot,
+          runMdimport: () => {},
+        }),
+      /unmanaged/i,
+    );
+    assert.equal(readFileSync(path.join(collisionDir, "sentinel"), "utf8"), "do-not-delete");
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("verifyBundleMatchesSourceMap ignores trailing sourceMappingURL comment and rejects drift", () => {
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-bundle-match-"));
+  try {
+    const shipped = path.join(tempDir, "index.bundle");
+    const mapped = path.join(tempDir, "paseo.bundle");
+    writeFileSync(shipped, "var a = 1;\n");
+    writeFileSync(mapped, "var a = 1;\n//# sourceMappingURL=paseo.bundle.map\n");
+    verifyBundleMatchesSourceMap(shipped, mapped);
+
+    writeFileSync(shipped, "var a = 2;\n");
+    assert.throws(() => verifyBundleMatchesSourceMap(shipped, mapped), /does not match/i);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

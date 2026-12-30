@@ -287,6 +287,18 @@ test("verifyMacosDebuggingEntitlements rejects get-task-allow on Developer ID bu
     binaryName: "Paseo GPUI",
   });
 
+  // --dogfood also rejects Developer ID signatures carrying get-task-allow.
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: developerIdSignature,
+        entitlements: { "com.apple.security.get-task-allow": true },
+        dogfood: true,
+        binaryName: "Paseo GPUI",
+      }),
+    /Developer ID.*get-task-allow/,
+  );
+
   // --dogfood requires get-task-allow === true.
   verifyMacosDebuggingEntitlements({
     signatureStderr: adhocSignature,
@@ -334,6 +346,15 @@ test("verifyMacosUnstrippedSymbols accepts defined Rust symbols and rejects stri
     () =>
       verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
         readSymbols: () => ["0000000100001000 T _main", "                 U _malloc"].join("\n"),
+      }),
+    /stripped|react_native_gpui/i,
+  );
+
+  // External-only (`T`) symbols survive `strip -x`, so they must not satisfy the local check.
+  assert.throws(
+    () =>
+      verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+        readSymbols: () => "0000000100123456 T _react_native_gpui_init\n",
       }),
     /stripped|react_native_gpui/i,
   );

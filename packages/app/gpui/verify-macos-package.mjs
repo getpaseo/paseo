@@ -194,17 +194,16 @@ export function verifyMacosDebuggingEntitlements({
 }) {
   const isAdhoc = signatureStderr.includes("Signature=adhoc");
   const hasGetTaskAllow = Object.hasOwn(entitlements, "com.apple.security.get-task-allow");
+  if (!isAdhoc && hasGetTaskAllow) {
+    assert.fail(
+      `Non-adhoc (Developer ID) binary ${binaryName} must not contain the com.apple.security.get-task-allow entitlement`,
+    );
+  }
   if (dogfood) {
     assert.equal(
       entitlements["com.apple.security.get-task-allow"],
       true,
       `Dogfood ${binaryName} must be signed with com.apple.security.get-task-allow = true (use entitlements.mac.dogfood.plist)`,
-    );
-    return;
-  }
-  if (!isAdhoc && hasGetTaskAllow) {
-    assert.fail(
-      `Non-adhoc (Developer ID) binary ${binaryName} must not contain the com.apple.security.get-task-allow entitlement`,
     );
   }
 }
@@ -216,7 +215,8 @@ function defaultReadSymbols(executable) {
   });
 }
 
-const DEFINED_RUST_SYMBOL_PATTERN = /^[0-9a-fA-F]+\s+[tT]\s+.*react_native_gpui/m;
+// `strip -x` removes local (`t`) symbols while preserving external (`T`) ones.
+const DEFINED_RUST_SYMBOL_PATTERN = /^[0-9a-fA-F]+\s+t\s+.*react_native_gpui/m;
 
 /**
  * Dogfood builds must retain local Rust symbols (`RN_GPUI_KEEP_SYMBOLS=1`, skipping `strip -x`)
