@@ -14,12 +14,16 @@ import {
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(__dirname, "..");
+import {
+  auditPublishedPackages,
+  collectUnpackedTarballFiles,
+  getWorkspaceManifests,
+  PACKED_TARBALL_EXCEPTIONS,
+  repoRoot,
+} from "./published-package-deps.mjs";
 
 function npmCommand() {
   return process.platform === "win32" ? "npm.cmd" : "npm";
@@ -27,21 +31,6 @@ function npmCommand() {
 
 function symlinkType() {
   return process.platform === "win32" ? "junction" : "dir";
-}
-
-function getWorkspaceDirs() {
-  const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-  const map = new Map();
-  for (const relDir of rootPkg.workspaces ?? []) {
-    const dir = path.resolve(repoRoot, relDir);
-    const manifestPath = path.join(dir, "package.json");
-    if (!existsSync(manifestPath)) continue;
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    if (manifest.name) {
-      map.set(manifest.name, { dir, manifest });
-    }
-  }
-  return map;
 }
 
 function findInstalledPackageDir(startDir, depName) {
@@ -77,7 +66,7 @@ function linkPackage(nodeModulesDir, depName, targetDir) {
  * optional peerDependencies like react/react-native, or sibling packages).
  */
 function createStrictIsolatedInstall() {
-  const workspaces = getWorkspaceDirs();
+  const workspaces = getWorkspaceManifests(repoRoot);
   const isolatedRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "paseo-strict-install-")));
   const tarballsDir = path.join(isolatedRoot, "tarballs");
   const storeDir = path.join(isolatedRoot, "store");
@@ -118,6 +107,7 @@ function createStrictIsolatedInstall() {
     );
     unpackedByName.set(pkgName, {
       workspaceDir: info.dir,
+      relDir: info.relDir,
       pkgDir: pkgExtractDir,
       nodeModulesDir: pkgNodeModules,
       manifest: packedManifest,
@@ -265,7 +255,7 @@ function waitForChildExit(child, timeoutMs = 15_000) {
 }
 
 test(
-  "packed @getpaseo/cli and @getpaseo/server boot cleanly under a strict non-hoisted install",
+  "packed @getpaseo/* tarballs pass full dependency audit and boot cleanly under a strict non-hoisted install",
   { timeout: 120_000 },
   async () => {
     const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
@@ -275,7 +265,30 @@ test(
 
     let daemonProc = null;
     try {
-      // 1. Verify `paseo --version` runs cleanly from the strict isolated install.
+      // 1. Audit EVERY code file and bin entrypoint actually present inside the packed tarballs
+      //    so copied scripts, prebuilt plugins, and lazy modules cannot escape the static check.
+      const packedPackages = PUBLISH_WORKSPACES.map((pkgName) => {
+        const entry = isolated.unpackedByName.get(pkgName);
+        return {
+          name: pkgName,
+          dir: entry.pkgDir,
+          relDir: entry.relDir,
+          relativeBaseDir: entry.pkgDir,
+          manifest: entry.manifest,
+          files: collectUnpackedTarballFiles(entry.pkgDir, entry.manifest),
+        };
+      });
+      const packedViolations = auditPublishedPackages({
+        packages: packedPackages,
+        exceptions: PACKED_TARBALL_EXCEPTIONS,
+      });
+      assert.equal(
+        packedViolations.length,
+        0,
+        `Packed tarball dependency audit failed (${packedViolations.length} issue(s)):\n- ${packedViolations.join("\n- ")}`,
+      );
+
+      // 2. Verify `paseo --version` runs cleanly from the strict isolated install.
       const versionOut = execFileSync(isolated.cliBin, ["--version"], {
         cwd: isolated.appDir,
         encoding: "utf8",
@@ -287,7 +300,7 @@ test(
       }).trim();
       assert.equal(versionOut, rootPkg.version);
 
-      // 2. Verify sherpa loader env resolves through sherpa-onnx-node even though the
+      // 3. Verify sherpa loader env resolves through sherpa-onnx-node even though the
       //    platform package is not hoisted into @getpaseo/server's node_modules/.
       const serverPkgDir = isolated.unpackedByName.get("@getpaseo/server").pkgDir;
       const sherpaEnvMod = await import(
@@ -305,7 +318,7 @@ test(
         assert.equal(resolved.packageName, hostSherpaPkg);
       }
 
-      // 3. Boot `paseo daemon run` from the strict isolated install and hit GET /api/health.
+      // 4. Boot `paseo daemon run` from the strict isolated install and hit GET /api/health.
       const cleanEnv = {
         ...process.env,
         PASEO_HOME: paseoHome,

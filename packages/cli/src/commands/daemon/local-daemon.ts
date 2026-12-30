@@ -1,5 +1,5 @@
 import { Command, Option } from "commander";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,17 +84,8 @@ function findNpmBinShim(startPath: string, platform: NodeJS.Platform): string | 
   }
 }
 
-function tryRealpath(filePath: string): string | null {
-  try {
-    return realpathSync(filePath);
-  } catch {
-    return null;
-  }
-}
-
 export function resolveCliExecutablePath(options?: {
   env?: NodeJS.ProcessEnv;
-  argv1?: string;
   moduleDir?: string;
   platform?: NodeJS.Platform;
 }): string | null {
@@ -120,23 +111,9 @@ export function resolveCliExecutablePath(options?: {
     return shim;
   }
 
-  // Preserve an invoked global bin symlink (e.g. /usr/local/bin/paseo) when it targets this
-  // installation's bin/paseo entrypoint.
-  const argv1 = options?.argv1 ?? process.argv[1];
-  if (argv1) {
-    const resolvedArgv1 = path.resolve(argv1);
-    if (
-      paseoCliShimNames(platform).includes(path.basename(resolvedArgv1)) &&
-      existsSync(resolvedArgv1)
-    ) {
-      const argvReal = tryRealpath(resolvedArgv1);
-      const entryReal = tryRealpath(cliEntrypoint);
-      if (argvReal && entryReal && argvReal === entryReal) {
-        return resolvedArgv1;
-      }
-    }
-  }
-
+  // On POSIX, fall back to the package's own bin/paseo rather than an ambient global symlink
+  // directory like /usr/local/bin so prepending dirname(PASEO_CLI) to terminal PATH does not
+  // promote unrelated system executables ahead of project virtualenvs or version managers.
   return existsSync(cliEntrypoint) ? cliEntrypoint : null;
 }
 

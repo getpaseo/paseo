@@ -88,7 +88,7 @@ describe("resolveCliExecutablePath", () => {
     ).toBe(globalCmd);
   });
 
-  it("preserves a global bin symlink when argv[1] targets this install's bin/paseo", () => {
+  it("uses the package bin/paseo on Unix instead of promoting a shared global bin directory", () => {
     const root = makeTempDir("paseo-cli-global-symlink-");
     const cliRoot = path.join(root, "lib", "node_modules", "@getpaseo", "cli");
     const { moduleDir, binEntry } = createFakeCliPackage(cliRoot);
@@ -96,15 +96,17 @@ describe("resolveCliExecutablePath", () => {
     mkdirSync(globalBinDir, { recursive: true });
     const globalSymlink = path.join(globalBinDir, "paseo");
     symlinkSync(binEntry, globalSymlink);
+    // Unrelated executable living in the same global bin directory (e.g. /usr/local/bin/python).
+    writeFileSync(path.join(globalBinDir, "python"), "#!/bin/sh\n");
 
-    expect(
-      resolveCliExecutablePath({
-        env: {},
-        argv1: globalSymlink,
-        moduleDir,
-        platform: "linux",
-      }),
-    ).toBe(globalSymlink);
+    const resolved = resolveCliExecutablePath({
+      env: {},
+      moduleDir,
+      platform: "linux",
+    });
+
+    expect(resolved).toBe(binEntry);
+    expect(path.dirname(resolved!)).not.toBe(globalBinDir);
   });
 
   it("falls back to the package's own bin/paseo when no shim exists", () => {
@@ -115,7 +117,6 @@ describe("resolveCliExecutablePath", () => {
     expect(
       resolveCliExecutablePath({
         env: {},
-        argv1: path.join(root, "unrelated", "paseo"),
         moduleDir,
         platform: "linux",
       }),
