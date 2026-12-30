@@ -1,3 +1,4 @@
+import { fireEvent } from "@testing-library/react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
@@ -85,4 +86,55 @@ describe("Switch hover and disabled states", () => {
       }
     },
   );
+});
+
+describe("Switch accessibility and toggle behavior", () => {
+  it("renders role switch, accessibility label, and aria-checked state", () => {
+    act(() => {
+      root.render(
+        <Switch value={true} accessibilityLabel="Enable Claude" testID="provider-switch" />,
+      );
+    });
+
+    const el = container.querySelector<HTMLElement>('[data-testid="provider-switch"]');
+    if (!el) throw new Error("Expected switch element");
+    expect(el.getAttribute("role")).toBe("switch");
+    expect(el.getAttribute("aria-label")).toBe("Enable Claude");
+    expect(el.getAttribute("aria-checked")).toBe("true");
+
+    act(() => {
+      root.render(
+        <Switch value={false} accessibilityLabel="Enable Claude" testID="provider-switch" />,
+      );
+    });
+    expect(el.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("toggles via onValueChange when enabled and ignores presses when disabled", () => {
+    const onEnabledChange = vi.fn();
+    const onDisabledChange = vi.fn();
+    act(() => {
+      root.render(
+        <View style={stageStyle}>
+          <Switch value={false} onValueChange={onEnabledChange} testID="toggle-enabled" />
+          <Switch
+            value={false}
+            disabled
+            onValueChange={onDisabledChange}
+            testID="toggle-disabled"
+          />
+        </View>,
+      );
+    });
+
+    const enabled = container.querySelector<HTMLElement>('[data-testid="toggle-enabled"]')!;
+    const disabled = container.querySelector<HTMLElement>('[data-testid="toggle-disabled"]')!;
+
+    fireEvent.click(enabled);
+    expect(onEnabledChange).toHaveBeenCalledTimes(1);
+    expect(onEnabledChange).toHaveBeenCalledWith(true);
+
+    fireEvent.click(disabled);
+    expect(onDisabledChange).not.toHaveBeenCalled();
+  });
 });

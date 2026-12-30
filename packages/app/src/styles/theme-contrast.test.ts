@@ -402,6 +402,22 @@ describe("edge-case plugin accent hover fills", () => {
       contrastRatio(blackAccentLight.colors.accent, blackAccentLight.colors.accentHover),
     ).toBeGreaterThanOrEqual(1.15);
   });
+
+  it("keeps translucent plugin accents distinct from their composited resting fill on hover", () => {
+    const translucentWhiteDark = buildPluginTheme({
+      ...MOCHA,
+      colors: { ...MOCHA.colors, background: "#000000", accent: "#ffffffea" },
+    });
+    const restingPainted = paintHexOver(
+      translucentWhiteDark.colors.surface0,
+      translucentWhiteDark.colors.accent,
+    );
+    const hoveredPainted = paintHexOver(
+      translucentWhiteDark.colors.surface0,
+      translucentWhiteDark.colors.accentHover,
+    );
+    expect(contrastRatio(restingPainted, hoveredPainted)).toBeGreaterThanOrEqual(1.15);
+  });
 });
 
 describe("built-in themes", () => {

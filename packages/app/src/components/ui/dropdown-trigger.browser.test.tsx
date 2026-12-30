@@ -37,7 +37,7 @@ describe("DropdownTrigger", () => {
     expect(style.flexShrink).toBe("1");
   });
 
-  it("applies hover styling to DropdownTriggerView only when enabled", () => {
+  it("applies hover and open styling to DropdownTriggerView only when enabled", () => {
     UnistylesRuntime.setTheme("darkPureBlack");
     const { getByTestId } = render(
       <View>
@@ -45,7 +45,10 @@ describe("DropdownTrigger", () => {
         <DropdownTriggerView hovered testID="view-hovered">
           Hovered
         </DropdownTriggerView>
-        <DropdownTriggerView hovered disabled testID="view-disabled">
+        <DropdownTriggerView open testID="view-open">
+          Open
+        </DropdownTriggerView>
+        <DropdownTriggerView hovered open disabled testID="view-disabled">
           Disabled
         </DropdownTriggerView>
       </View>,
@@ -53,10 +56,14 @@ describe("DropdownTrigger", () => {
 
     const rest = getComputedStyle(getByTestId("view-rest"));
     const hovered = getComputedStyle(getByTestId("view-hovered"));
+    const open = getComputedStyle(getByTestId("view-open"));
     const disabled = getComputedStyle(getByTestId("view-disabled"));
 
     expect(hovered.backgroundColor).not.toBe(rest.backgroundColor);
     expect(hovered.borderTopColor).not.toBe(rest.borderTopColor);
+    expect(open.backgroundColor).toBe(hovered.backgroundColor);
+    expect(open.borderTopColor).toBe(hovered.borderTopColor);
+    expect(open.opacity).toBe("1");
     expect(disabled.backgroundColor).toBe(rest.backgroundColor);
     expect(disabled.borderTopColor).toBe(rest.borderTopColor);
   });

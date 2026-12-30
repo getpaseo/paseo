@@ -34,6 +34,7 @@ export interface DropdownTriggerViewProps {
   size?: ControlSize;
   disabled?: boolean;
   hovered?: boolean;
+  open?: boolean;
   pressed?: boolean;
   testID?: string;
 }
@@ -96,6 +97,7 @@ export function DropdownTriggerView({
   size: sizeProp,
   disabled,
   hovered = false,
+  open = false,
   pressed = false,
   testID,
 }: DropdownTriggerViewProps): ReactElement {
@@ -104,8 +106,8 @@ export function DropdownTriggerView({
     disabled,
   });
   const triggerStyle = useMemo(
-    () => resolveStyle(pressed, hovered),
-    [hovered, pressed, resolveStyle],
+    () => resolveStyle(pressed, hovered, open),
+    [hovered, open, pressed, resolveStyle],
   );
 
   return (

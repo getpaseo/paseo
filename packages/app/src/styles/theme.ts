@@ -323,12 +323,17 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     ...borders,
 
     accent: tint.accent,
-    accentHover: deriveFilledHover(tint.accent, accentForeground, "light"),
+    accentHover: deriveFilledHover(tint.accent, accentForeground, "light", tint.surface0),
     accentBright: tint.accentBright,
     accentForeground,
 
     destructive: tint.destructive,
-    destructiveHover: deriveFilledHover(tint.destructive, destructiveForeground, "light"),
+    destructiveHover: deriveFilledHover(
+      tint.destructive,
+      destructiveForeground,
+      "light",
+      tint.surface0,
+    ),
     destructiveForeground,
     success: tint.accent,
     ...promptAccentColors(tint.accent, 0.12),
@@ -474,12 +479,17 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     ...borders,
 
     accent: tint.accent,
-    accentHover: deriveFilledHover(tint.accent, accentForeground, "dark"),
+    accentHover: deriveFilledHover(tint.accent, accentForeground, "dark", tint.surface0),
     accentBright: tint.accentBright,
     accentForeground,
 
     destructive: tint.destructive,
-    destructiveHover: deriveFilledHover(tint.destructive, destructiveForeground, "dark"),
+    destructiveHover: deriveFilledHover(
+      tint.destructive,
+      destructiveForeground,
+      "dark",
+      tint.surface0,
+    ),
     destructiveForeground,
     success: tint.accent,
     ...promptAccentColors(tint.accentBright, 0.16),

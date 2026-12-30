@@ -296,7 +296,8 @@ export function SettingsSelect<Value extends string>({
       <DropdownTriggerView
         disabled={triggerProps.disabled}
         hovered={triggerProps.hovered}
-        pressed={triggerProps.active}
+        open={triggerProps.open}
+        pressed={triggerProps.pressed}
       >
         {triggerProps.display?.label ?? triggerProps.placeholder}
       </DropdownTriggerView>

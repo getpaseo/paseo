@@ -231,19 +231,30 @@ const FILLED_HOVER_STEP = 1.2;
 const FILLED_HOVER_MIN_STEP = 1.15;
 const FILLED_HOVER_TEXT_FLOOR = 3.0;
 
-/** Hover fill for a saturated control (`accent`, `destructive`), preserving hue and text contrast. */
-export function deriveFilledHover(fill: string, foreground: string, scheme: ColorScheme): string {
+/**
+ * Hover fill for a saturated control (`accent`, `destructive`), preserving hue and text contrast.
+ * When `fill` is translucent (e.g. a plugin theme accent), measures contrast from its composited
+ * appearance over `surface` so hover never lands back on the resting painted color.
+ */
+export function deriveFilledHover(
+  fill: string,
+  foreground: string,
+  scheme: ColorScheme,
+  surface?: string,
+): string {
+  const resting = surface ? paintHexOver(surface, fill) : fill;
+  const paintedForeground = paintHexOver(resting, foreground);
   const primaryDirection = scheme === "dark" ? "lighter" : "darker";
   const fallbackDirection = scheme === "dark" ? "darker" : "lighter";
-  const primary = stepOklabContrast(fill, primaryDirection, FILLED_HOVER_STEP);
-  const textFloor = Math.min(FILLED_HOVER_TEXT_FLOOR, contrastRatio(fill, foreground));
+  const primary = stepOklabContrast(resting, primaryDirection, FILLED_HOVER_STEP);
+  const textFloor = Math.min(FILLED_HOVER_TEXT_FLOOR, contrastRatio(resting, paintedForeground));
   if (
-    contrastRatio(fill, primary) >= FILLED_HOVER_MIN_STEP &&
-    contrastRatio(primary, foreground) >= textFloor
+    contrastRatio(resting, primary) >= FILLED_HOVER_MIN_STEP &&
+    contrastRatio(primary, paintedForeground) >= textFloor
   ) {
     return primary;
   }
-  return stepOklabContrast(fill, fallbackDirection, FILLED_HOVER_STEP);
+  return stepOklabContrast(resting, fallbackDirection, FILLED_HOVER_STEP);
 }
 
 /**
