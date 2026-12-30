@@ -114,7 +114,7 @@ describe("overlay registration lifecycle", () => {
   it("uses the newest registration at equal layers and ignores composition", () => {
     const registry = createOverlayRegistry();
     const calls: string[] = [];
-    const first = registry.register({
+    const firstEntry = {
       manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Escape"],
@@ -122,8 +122,8 @@ describe("overlay registration lifecycle", () => {
         calls.push("first");
         return true;
       },
-    });
-    const second = registry.register({
+    };
+    const secondEntry = {
       manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Enter"],
@@ -131,12 +131,16 @@ describe("overlay registration lifecycle", () => {
         calls.push("second");
         return true;
       },
-    });
+    };
+    const first = registry.register(firstEntry);
+    const second = registry.register(secondEntry);
+    expect(registry.getTop()).toBe(secondEntry);
     expect(registry.dispatch({ ...keyEvent("Enter"), isComposing: true })).toBe(false);
     expect(calls).toEqual([]);
     expect(registry.dispatch(keyEvent("Enter"))).toBe(true);
     expect(calls).toEqual(["second"]);
     second();
+    expect(registry.getTop()).toBe(firstEntry);
     expect(registry.dispatch(keyEvent("Escape"))).toBe(true);
     expect(calls).toEqual(["second", "first"]);
     first();

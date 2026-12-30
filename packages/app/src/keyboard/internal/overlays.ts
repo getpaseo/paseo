@@ -17,12 +17,6 @@ export function createOverlayRegistry() {
   const notify = () => {
     for (const listener of listeners) listener();
   };
-  function getTop(): OverlayEntry | undefined {
-    return entries.reduce<OverlayEntry | undefined>(
-      (top, entry) => (!top || entry.getLayer() >= top.getLayer() ? entry : top),
-      undefined,
-    );
-  }
   /**
    * Active dispatch chain ordered from highest/newest overlay downward, stopping at the first
    * focus-managing overlay. Non-focus-managing overlays (such as HoverCard) get first refusal on
@@ -39,6 +33,9 @@ export function createOverlayRegistry() {
       if (item.entry.manageFocus) break;
     }
     return chain;
+  }
+  function getTop(): OverlayEntry | undefined {
+    return getActiveChain()[0];
   }
   return {
     getTop,
