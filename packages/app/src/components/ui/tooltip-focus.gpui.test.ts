@@ -1,28 +1,25 @@
-import { describe, expect, it } from "vitest";
-import { focusCameFromKeyboard } from "./focus-origin.gpui";
-import { evaluateGpuiTooltipFocus } from "./tooltip-focus.gpui";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({ restoring: false }));
+
+vi.mock("@/keyboard", () => ({
+  isRestoringOverlayFocus: () => state.restoring,
+}));
+
+vi.mock("./focus-origin", async () => await import("./focus-origin.gpui"));
+
+import { shouldOpenTooltipOnFocus } from "./tooltip-focus.gpui";
 
 describe("tooltip-focus (GPUI)", () => {
+  beforeEach(() => {
+    state.restoring = false;
+  });
+
   it("opens on focusVisible keyboard focus and ignores pointer clicks and restored overlay focus", () => {
-    expect(
-      evaluateGpuiTooltipFocus(
-        { nativeEvent: { focusVisible: true } },
-        { isRestoringOverlayFocus: () => false, focusCameFromKeyboard },
-      ),
-    ).toBe(true);
+    expect(shouldOpenTooltipOnFocus({ nativeEvent: { focusVisible: true } }, false)).toBe(true);
+    expect(shouldOpenTooltipOnFocus({ nativeEvent: { focusVisible: false } }, false)).toBe(false);
 
-    expect(
-      evaluateGpuiTooltipFocus(
-        { nativeEvent: { focusVisible: false } },
-        { isRestoringOverlayFocus: () => false, focusCameFromKeyboard },
-      ),
-    ).toBe(false);
-
-    expect(
-      evaluateGpuiTooltipFocus(
-        { nativeEvent: { focusVisible: true } },
-        { isRestoringOverlayFocus: () => true, focusCameFromKeyboard },
-      ),
-    ).toBe(false);
+    state.restoring = true;
+    expect(shouldOpenTooltipOnFocus({ nativeEvent: { focusVisible: true } }, false)).toBe(false);
   });
 });

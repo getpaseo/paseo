@@ -13,17 +13,13 @@ const ANCHOR_RECT = { x: 120, y: 240, width: 64, height: 18 };
 const mockIsCompactRef = vi.hoisted(() => ({ current: false }));
 const mockRestoringOverlayFocus = vi.hoisted(() => ({ current: false }));
 
-vi.mock("./tooltip-focus", async () => {
-  const { evaluateGpuiTooltipFocus } = await import("./tooltip-focus.gpui");
-  const { focusCameFromKeyboard } = await import("./focus-origin.gpui");
-  return {
-    shouldOpenTooltipOnFocus: (event: unknown) =>
-      evaluateGpuiTooltipFocus(event, {
-        isRestoringOverlayFocus: () => mockRestoringOverlayFocus.current,
-        focusCameFromKeyboard,
-      }),
-  };
-});
+vi.mock("@/keyboard", () => ({
+  isRestoringOverlayFocus: () => mockRestoringOverlayFocus.current,
+}));
+
+vi.mock("./focus-origin", async () => await import("./focus-origin.gpui"));
+
+vi.mock("./tooltip-focus", async () => await import("./tooltip-focus.gpui"));
 
 vi.mock("./anchor-move-listener", async () => {
   const actual = await import("./anchor-move-listener.gpui");

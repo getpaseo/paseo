@@ -15,26 +15,14 @@ interface PointerEventLike {
   stopPropagation?: () => void;
 }
 
-interface MeasurableRectNode {
-  measureInWindow(callback: (x: number, y: number, width: number, height: number) => void): void;
-}
-
-function isMeasurableRectNode(value: unknown): value is MeasurableRectNode {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as Partial<MeasurableRectNode>).measureInWindow === "function"
-  );
-}
-
 function isMiddleButton(event: unknown): boolean {
   if (typeof event !== "object" || event === null) return false;
   const nativeEvent = (event as PointerEventLike).nativeEvent;
   return nativeEvent?.button === MIDDLE_MOUSE_BUTTON;
 }
 
-function isReleaseInsideNode(node: unknown, event: PointerEventLike): boolean {
-  if (!isMeasurableRectNode(node)) return true;
+function isReleaseInsideNode(node: View | null, event: PointerEventLike): boolean {
+  if (!node) return true;
   const pageX = event.nativeEvent?.pageX;
   const pageY = event.nativeEvent?.pageY;
   if (typeof pageX !== "number" || typeof pageY !== "number") return true;
@@ -48,7 +36,7 @@ function isReleaseInsideNode(node: unknown, event: PointerEventLike): boolean {
 }
 
 export function createMiddleClickCloseHandlers(input: {
-  getNode: () => unknown;
+  getNode: () => View | null;
   onClose: () => void;
 }) {
   let middlePressed = false;

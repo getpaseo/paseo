@@ -1,12 +1,13 @@
+import type { View } from "react-native";
 import { describe, expect, it, vi } from "vitest";
 import { createMiddleClickCloseHandlers } from "./middle-click-close.gpui";
 
-function createFakeTabNode(rect: { x: number; y: number; width: number; height: number }) {
+function createFakeTabNode(rect: { x: number; y: number; width: number; height: number }): View {
   return {
     measureInWindow(cb: (x: number, y: number, width: number, height: number) => void) {
       cb(rect.x, rect.y, rect.width, rect.height);
     },
-  };
+  } as unknown as View;
 }
 
 describe("middle-click-close (GPUI)", () => {

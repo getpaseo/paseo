@@ -85,6 +85,19 @@ describe("ContextMenuTrigger", () => {
     expect(captured.onLongPress).toBe(callerLongPress);
   });
 
+  it("preserves caller-only long presses on coarse-pointer web", () => {
+    vi.stubGlobal("React", React);
+    captured.isWeb = true;
+    captured.finePointer = false;
+    const callerLongPress = vi.fn();
+
+    renderToStaticMarkup(<ContextMenuTrigger />);
+    expect(captured.onLongPress).toBeUndefined();
+
+    renderToStaticMarkup(<ContextMenuTrigger onLongPress={callerLongPress} />);
+    expect(captured.onLongPress).toBe(callerLongPress);
+  });
+
   it("attaches long-press menu opening on touch-only platforms", () => {
     vi.stubGlobal("React", React);
     captured.isWeb = false;

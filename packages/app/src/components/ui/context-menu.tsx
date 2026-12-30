@@ -20,6 +20,7 @@ import {
   type ViewProps,
   type ViewStyle,
 } from "react-native";
+import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import {
   MenuHint,
@@ -221,11 +222,11 @@ export function ContextMenuTrigger({
     },
     [propsOnLongPress, openAtEvent],
   );
-  // Desktop menus open on right-click, not long press. On web, any onLongPress also makes
-  // react-native-web cancel the click that ends a held press (which Ctrl+click never clears);
-  // on desktop native (GPUI), a held left-click should stay click/drag-only instead of opening
-  // the context menu.
-  const handleLongPress = finePointer ? propsOnLongPress : handleNativeLongPress;
+  // Web (including touch browsers) and fine-pointer desktops (GPUI) open context menus on
+  // right-click, not long press. On web, any onLongPress makes react-native-web suppress the
+  // release click on a held press even when enabledOnMobile is false; on GPUI desktop, holding
+  // left-click should stay click/drag-only.
+  const handleLongPress = isWeb || finePointer ? propsOnLongPress : handleNativeLongPress;
 
   const handleContextMenu = useCallback(
     (event: unknown) => {

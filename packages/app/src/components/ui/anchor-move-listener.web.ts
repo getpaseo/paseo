@@ -3,7 +3,8 @@ import type { AnchorMoveListenerOptions } from "./anchor-move-listener";
 
 export type { AnchorMoveListenerOptions };
 
-function containsKeyboardFocus(element: HTMLElement): boolean {
+export function containsKeyboardFocus(element: unknown): boolean {
+  if (!(element instanceof HTMLElement)) return false;
   const focused = element.ownerDocument.activeElement;
   return focused !== null && focused.matches(":focus-visible") && element.contains(focused);
 }

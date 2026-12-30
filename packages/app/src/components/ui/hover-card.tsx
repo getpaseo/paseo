@@ -29,7 +29,7 @@ import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-p
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
-import { useHoverSafeZone, usesHoverSafeZoneBridge } from "@/hooks/use-hover-safe-zone";
+import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import { useAnchorMoveDismiss } from "./anchor-move-listener";
 import {
   computePosition,
@@ -317,7 +317,7 @@ function PointerHoverCard({
   // While open, the safe zone covers trigger + content + the bridge between
   // them. Close only fires when the pointer leaves the safe zone; re-entering
   // it (including the bridge) cancels the pending close.
-  useHoverSafeZone({
+  const contentPointerHandlers = useHoverSafeZone({
     enabled: isOpen,
     triggerRef,
     contentRef,
@@ -343,14 +343,6 @@ function PointerHoverCard({
       releaseLayerRef.current();
     },
     [clearGraceTimer],
-  );
-
-  const contentPointerHandlers = useMemo(
-    () =>
-      usesHoverSafeZoneBridge
-        ? { onPointerEnter: clearGraceTimer, onPointerLeave: scheduleClose }
-        : null,
-    [clearGraceTimer, scheduleClose],
   );
 
   const value = useMemo<HoverCardContextValue>(

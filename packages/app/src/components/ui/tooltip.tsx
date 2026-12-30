@@ -39,7 +39,7 @@ import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
 import { holdSurfaceEdge, surfaceFrameStyles, type SurfacePosition } from "./anchor";
-import { useAnchorMoveDismiss } from "./anchor-move-listener";
+import { containsKeyboardFocus, useAnchorMoveDismiss } from "./anchor-move-listener";
 import { shouldOpenTooltipOnFocus } from "./tooltip-focus";
 
 type Side = "top" | "bottom" | "left" | "right";
@@ -76,11 +76,6 @@ function useTooltipContext(componentName: string): TooltipContextValue {
     throw new Error(`${componentName} must be used within <Tooltip />`);
   }
   return ctx;
-}
-
-function containsKeyboardFocus(element: HTMLElement): boolean {
-  const focused = element.ownerDocument.activeElement;
-  return focused !== null && focused.matches(":focus-visible") && element.contains(focused);
 }
 
 function isCallable(fn: unknown): fn is (...args: unknown[]) => void {
@@ -524,6 +519,7 @@ function EnabledTooltip({
     onDismiss: dismissTooltip,
     onFocusedScroll: measureTrigger,
     dismissOnAnyScroll: opensOnPress,
+    dismissOnResize: true,
   });
 
   const value = useMemo<TooltipContextValue>(

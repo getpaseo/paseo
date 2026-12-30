@@ -6,11 +6,11 @@ import {
 } from "./combobox-frame-style";
 
 describe("combobox desktop placement", () => {
-  it("enables above-search when usesDesktopPopoverSpacing is true (web and GPUI)", () => {
+  it("enables above-search when usesDesktopComboboxPlacement is true (web and GPUI)", () => {
     expect(
       resolveIsDesktopAboveSearch({
         isMobile: false,
-        usesDesktopPopoverSpacing: true,
+        usesDesktopComboboxPlacement: true,
         effectiveOptionsPosition: "above-search",
       }),
     ).toBe(true);
@@ -18,7 +18,7 @@ describe("combobox desktop placement", () => {
     expect(
       resolveIsDesktopAboveSearch({
         isMobile: false,
-        usesDesktopPopoverSpacing: false,
+        usesDesktopComboboxPlacement: false,
         effectiveOptionsPosition: "above-search",
       }),
     ).toBe(false);
@@ -26,23 +26,23 @@ describe("combobox desktop placement", () => {
     expect(
       resolveIsDesktopAboveSearch({
         isMobile: true,
-        usesDesktopPopoverSpacing: true,
+        usesDesktopComboboxPlacement: true,
         effectiveOptionsPosition: "above-search",
       }),
     ).toBe(false);
   });
 
-  it("honors top-start floating placement and measured anchoring on desktop popover targets", () => {
+  it("honors top-start floating placement and measured anchoring on desktop placement targets", () => {
     expect(
       resolveDesktopFloatingPlacement({
-        usesDesktopPopoverSpacing: true,
+        usesDesktopComboboxPlacement: true,
         desktopPlacement: "top-start",
       }),
     ).toBe("top-start");
 
     expect(
       resolveDesktopFloatingPlacement({
-        usesDesktopPopoverSpacing: false,
+        usesDesktopComboboxPlacement: false,
         desktopPlacement: "top-start",
       }),
     ).toBe("bottom-start");
@@ -50,7 +50,7 @@ describe("combobox desktop placement", () => {
     expect(
       shouldUseMeasuredTopStart({
         isDesktopAboveSearch: false,
-        usesDesktopPopoverSpacing: true,
+        usesDesktopComboboxPlacement: true,
         isMobile: false,
         desktopPlacement: "top-start",
         referenceTop: 720,
@@ -62,7 +62,7 @@ describe("combobox desktop placement", () => {
     expect(
       shouldUseMeasuredTopStart({
         isDesktopAboveSearch: false,
-        usesDesktopPopoverSpacing: false,
+        usesDesktopComboboxPlacement: false,
         isMobile: false,
         desktopPlacement: "top-start",
         referenceTop: 720,

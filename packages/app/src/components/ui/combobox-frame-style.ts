@@ -12,12 +12,12 @@ export interface DesktopFrameStyleInput {
 
 export function resolveIsDesktopAboveSearch(input: {
   isMobile: boolean;
-  usesDesktopPopoverSpacing: boolean;
+  usesDesktopComboboxPlacement: boolean;
   effectiveOptionsPosition: "below-search" | "above-search";
 }): boolean {
   return (
     !input.isMobile &&
-    input.usesDesktopPopoverSpacing &&
+    input.usesDesktopComboboxPlacement &&
     input.effectiveOptionsPosition === "above-search"
   );
 }
@@ -25,15 +25,15 @@ export function resolveIsDesktopAboveSearch(input: {
 type ComboboxDesktopPlacement = "top-start" | "bottom-start" | "bottom-end";
 
 export function resolveDesktopFloatingPlacement(input: {
-  usesDesktopPopoverSpacing: boolean;
+  usesDesktopComboboxPlacement: boolean;
   desktopPlacement: ComboboxDesktopPlacement;
 }): ComboboxDesktopPlacement {
-  return input.usesDesktopPopoverSpacing ? input.desktopPlacement : "bottom-start";
+  return input.usesDesktopComboboxPlacement ? input.desktopPlacement : "bottom-start";
 }
 
 export function shouldUseMeasuredTopStart(input: {
   isDesktopAboveSearch: boolean;
-  usesDesktopPopoverSpacing: boolean;
+  usesDesktopComboboxPlacement: boolean;
   isMobile: boolean;
   desktopPlacement: ComboboxDesktopPlacement;
   referenceTop: number | null;
@@ -42,7 +42,7 @@ export function shouldUseMeasuredTopStart(input: {
 }): boolean {
   return (
     !input.isDesktopAboveSearch &&
-    input.usesDesktopPopoverSpacing &&
+    input.usesDesktopComboboxPlacement &&
     !input.isMobile &&
     input.desktopPlacement === "top-start" &&
     input.referenceTop !== null &&

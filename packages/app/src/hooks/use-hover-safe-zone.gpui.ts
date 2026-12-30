@@ -1,11 +1,19 @@
-import type { UseHoverSafeZoneParams } from "./use-hover-safe-zone";
+import { useMemo } from "react";
+import type { HoverSafeZoneBridgeHandlers, UseHoverSafeZoneParams } from "./use-hover-safe-zone";
 
-export type { UseHoverSafeZoneParams };
+export type { HoverSafeZoneBridgeHandlers, UseHoverSafeZoneParams };
 
 /**
  * GPUI dispatches `topPointerMove` to the view under the pointer rather than globally over
- * `box-none` space, so HoverCard spans the trigger-to-card gap with a pointer-reactive bridge view.
+ * `box-none` space, so return pointer handlers that HoverCard attaches to its gap bridge and
+ * card surface.
  */
-export const usesHoverSafeZoneBridge = true;
-
-export function useHoverSafeZone(_params: UseHoverSafeZoneParams): void {}
+export function useHoverSafeZone({
+  onEnterSafeZone,
+  onLeaveSafeZone,
+}: UseHoverSafeZoneParams): HoverSafeZoneBridgeHandlers | null {
+  return useMemo(
+    () => ({ onPointerEnter: onEnterSafeZone, onPointerLeave: onLeaveSafeZone }),
+    [onEnterSafeZone, onLeaveSafeZone],
+  );
+}

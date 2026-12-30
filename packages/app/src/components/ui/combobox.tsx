@@ -89,6 +89,7 @@ import {
   resolveIsDesktopAboveSearch,
   shouldUseMeasuredTopStart,
 } from "./combobox-frame-style";
+import { usesDesktopComboboxPlacement } from "./combobox-placement-policy";
 
 export { buildDesktopFrameStyle } from "./combobox-frame-style";
 
@@ -683,7 +684,7 @@ function computeDesktopPosition(input: DesktopPositionInput): DesktopPositionRes
       : null;
   const useMeasuredTopStartPosition = shouldUseMeasuredTopStart({
     ...input,
-    usesDesktopPopoverSpacing,
+    usesDesktopComboboxPlacement,
   });
   const clampedMeasuredTopStartLeft =
     useMeasuredTopStartPosition && referenceLeft !== null && desktopContentWidth !== null
@@ -1080,8 +1081,8 @@ function buildFloatingMiddleware(input: FloatingMiddlewareInput) {
     bottom: collisionPadding + keyboardHeight,
   };
   return [
-    floatingOffset(usesDesktopPopoverSpacing ? 5 : 4),
-    ...(usesDesktopPopoverSpacing ? [] : [flip({ padding })]),
+    floatingOffset(usesDesktopComboboxPlacement ? 5 : 4),
+    ...(usesDesktopComboboxPlacement ? [] : [flip({ padding })]),
     ...(isDesktopAboveSearch ? [] : [shift({ padding })]),
     floatingSize({
       padding,
@@ -1691,7 +1692,7 @@ export function Combobox({
   const effectiveOptionsPosition = resolveEffectiveOptionsPosition(isMobile, optionsPosition);
   const isDesktopAboveSearch = resolveIsDesktopAboveSearch({
     isMobile,
-    usesDesktopPopoverSpacing,
+    usesDesktopComboboxPlacement,
     effectiveOptionsPosition,
   });
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
@@ -1757,7 +1758,7 @@ export function Combobox({
   );
 
   const { refs, floatingStyles, update } = useFloating({
-    placement: resolveDesktopFloatingPlacement({ usesDesktopPopoverSpacing, desktopPlacement }),
+    placement: resolveDesktopFloatingPlacement({ usesDesktopComboboxPlacement, desktopPlacement }),
     middleware,
     sameScrollView: false,
     elements: {

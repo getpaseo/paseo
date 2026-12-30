@@ -2,25 +2,23 @@ import { useEffect, type RefObject } from "react";
 import type { View } from "react-native";
 import { useWindowExit } from "@/hooks/use-window-exit";
 import { createHoverSafeZoneTracker, type RectLike } from "@/hooks/hover-safe-zone-tracker";
-import type { UseHoverSafeZoneParams } from "./use-hover-safe-zone";
+import type { HoverSafeZoneBridgeHandlers, UseHoverSafeZoneParams } from "./use-hover-safe-zone";
 
-export type { UseHoverSafeZoneParams };
-
-/** Web tracks the global pointer against the trigger, bridge, and card rects. */
-export const usesHoverSafeZoneBridge = false;
+export type { HoverSafeZoneBridgeHandlers, UseHoverSafeZoneParams };
 
 function readRect(ref: RefObject<View | null>): RectLike | null {
   const node = ref.current as unknown as Element | null;
   return node ? node.getBoundingClientRect() : null;
 }
 
+/** Web tracks the global pointer against the trigger, bridge, and card rects. */
 export function useHoverSafeZone({
   enabled,
   triggerRef,
   contentRef,
   onEnterSafeZone,
   onLeaveSafeZone,
-}: UseHoverSafeZoneParams): void {
+}: UseHoverSafeZoneParams): HoverSafeZoneBridgeHandlers | null {
   useWindowExit({ enabled, onExit: onLeaveSafeZone });
 
   useEffect(() => {
@@ -42,4 +40,6 @@ export function useHoverSafeZone({
       document.removeEventListener("pointermove", handlePointerMove);
     };
   }, [enabled, triggerRef, contentRef, onEnterSafeZone, onLeaveSafeZone]);
+
+  return null;
 }

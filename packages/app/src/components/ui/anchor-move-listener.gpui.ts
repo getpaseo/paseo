@@ -25,6 +25,10 @@ function isMeasurableNode(value: unknown): value is MeasurableNode {
   );
 }
 
+export function containsKeyboardFocus(_element: unknown): boolean {
+  return false;
+}
+
 export function hasAnchorMoved(baseline: MeasuredRect, next: MeasuredRect): boolean {
   return (
     Math.abs(next.x - baseline.x) > MOVE_TOLERANCE_PX ||
@@ -90,13 +94,16 @@ export function useAnchorMoveDismiss({
   enabled,
   triggerRef,
   onDismiss,
+  dismissOnResize = false,
 }: AnchorMoveListenerOptions): void {
   useEffect(() => {
     if (!enabled) return;
 
-    const subscription = Dimensions.addEventListener("change", () => {
-      onDismiss();
-    });
+    const subscription = dismissOnResize
+      ? Dimensions.addEventListener("change", () => {
+          onDismiss();
+        })
+      : null;
 
     const node = triggerRef.current;
     const stopWatching = isMeasurableNode(node)
@@ -113,8 +120,8 @@ export function useAnchorMoveDismiss({
       : null;
 
     return () => {
-      subscription.remove();
+      subscription?.remove();
       stopWatching?.();
     };
-  }, [enabled, onDismiss, triggerRef]);
+  }, [dismissOnResize, enabled, onDismiss, triggerRef]);
 }

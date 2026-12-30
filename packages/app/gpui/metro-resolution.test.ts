@@ -534,6 +534,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/hooks/use-hover-safe-zone.ts"),
     web: path.join(APP_DIR, "src/hooks/use-hover-safe-zone.web.ts"),
   },
+  {
+    label: "combobox placement policy",
+    origin: path.join(APP_DIR, "src/components/ui/combobox.tsx"),
+    specifier: "./combobox-placement-policy",
+    gpui: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.ts"),
+    web: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.web.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
