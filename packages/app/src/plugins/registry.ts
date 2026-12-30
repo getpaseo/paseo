@@ -19,6 +19,7 @@ import { runPluginClientBundle } from "./evaluate";
 import { pluginExecutionApprovals } from "./execution-approval";
 import type { InstalledPlugin } from "./types";
 import { emptyPluginContributions } from "./empty-contributions";
+import type { PluginAudioHostDeps } from "./plugin-audio";
 
 /** The parts of a catalog entry the registry reads. */
 type CatalogPlugin = Pick<
@@ -126,6 +127,7 @@ export class PluginRegistry {
       client?: DaemonClient;
       channel?: ServerChannel;
       audio: Pick<AudioEngine, "play">;
+      audioHost?: PluginAudioHostDeps;
     },
   ): boolean {
     const previous = this.byHost.get(serverId) ?? [];
@@ -158,6 +160,7 @@ export class PluginRegistry {
         preserved,
         channel,
         audio: options.audio,
+        audioHost: options.audioHost,
       }),
     );
     const configuredIds = new Set(catalog.map((entry) => entry.id));
@@ -228,12 +231,14 @@ export class PluginRegistry {
     preserved,
     channel,
     audio,
+    audioHost,
   }: {
     serverId: string;
     entry: CatalogPlugin;
     preserved: Installation[];
     channel: ServerChannel;
     audio: Pick<AudioEngine, "play">;
+    audioHost?: PluginAudioHostDeps;
   }): Installation[] {
     const key = `${serverId}/${entry.id}`;
     let installation: Installation | undefined;
@@ -280,7 +285,7 @@ export class PluginRegistry {
       installation.lifetime.signal.addEventListener("abort", unsubscribeTranslations, {
         once: true,
       });
-      const runtime = this.dependencies.createRuntime(installation, audio);
+      const runtime = this.dependencies.createRuntime(installation, audio, audioHost);
       const evaluated = runPluginClientBundle(
         { serverId, pluginId: entry.id },
         entry.clientBundle,

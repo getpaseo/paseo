@@ -322,6 +322,30 @@ export interface PluginClientOpenPanelOptions extends PluginOpenPanelOptions {
   agentId?: string;
 }
 
+export type PluginAudioCaptureMode = "conversation" | "dictation";
+
+export interface PluginAudioOpenOptions {
+  captureMode?: PluginAudioCaptureMode;
+}
+
+export interface PluginAudioSession {
+  /** Capture format is mono PCM16 at 16 kHz. */
+  readonly sampleRate: 16000;
+  startCapture(): Promise<void>;
+  stopCapture(options?: { discard?: boolean }): Promise<void>;
+  onCaptureData(listener: (pcm: Uint8Array) => void): () => void;
+  onVolume(listener: (level: number) => void): () => void;
+  onInterruption(listener: (reason: string) => void): () => void;
+  /** Queue mono PCM16 for playback; resolves when this chunk has played. */
+  playPcm(data: Uint8Array, options: { sampleRate: number }): Promise<void>;
+  clearPlayback(): void;
+  close(): Promise<void>;
+}
+
+export interface PluginAudioHost {
+  open(options?: PluginAudioOpenOptions): Promise<PluginAudioSession>;
+}
+
 // COMPAT(pluginSidebarAliases): added in v0.11.0, remove after 2027-03-29
 interface PluginClientContextAliases {
   /** @deprecated Use `addScreen`. */
@@ -336,6 +360,8 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   readonly sidebarView: PluginSidebarViewController;
   /** Play a base64-encoded audio file on this client; resolves when playback ends. */
   playAudio(source: { base64: string; mimeType: string }): Promise<void>;
+  /** Audio sessions for microphone capture and streaming PCM playback. Undefined on older hosts. */
+  readonly audio?: PluginAudioHost;
   addSettingsScreen(contribution: PluginSettingsScreenContribution<PluginText>): PluginCleanup;
   addScreen(contribution: PluginScreenContribution<PluginText>): PluginCleanup;
   addSidebarView(contribution: PluginSidebarViewContribution<PluginText>): PluginCleanup;

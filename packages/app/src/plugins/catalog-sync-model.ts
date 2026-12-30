@@ -6,6 +6,7 @@ import type { PluginExecutionApprovals } from "./execution-approval/store";
 import type { PluginRegistry } from "./registry";
 import type { ServerChannel } from "./server-channel";
 import { pluginSettingsKey, pluginSettingsPrefix } from "./settings/query";
+import type { PluginAudioHostDeps } from "./plugin-audio";
 
 type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number];
 
@@ -14,6 +15,7 @@ interface CatalogSyncInput {
   client: DaemonClient;
   channel?: ServerChannel;
   audio: Pick<AudioEngine, "play">;
+  audioHost?: PluginAudioHostDeps;
   connected: boolean;
   /** `null` while `server_info` has not yet arrived for this host. */
   supported: boolean | null;
@@ -37,6 +39,7 @@ export function syncPluginCatalog({
   client,
   channel,
   audio,
+  audioHost,
   connected,
   supported,
   supportsProviderSnapshots = false,
@@ -68,7 +71,7 @@ export function syncPluginCatalog({
   if (registry.getCatalogStatus?.(serverId) !== "ready") {
     registry.setCatalogStatus(serverId, "loading");
   }
-  const installationOptions = { client, channel, audio };
+  const installationOptions = { client, channel, audio, audioHost };
   let cancelled = false;
   const abortController = new AbortController();
   let latestCatalog: CatalogPlugin[] | null = null;

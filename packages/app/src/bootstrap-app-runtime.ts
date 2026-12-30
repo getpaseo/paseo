@@ -126,6 +126,9 @@ const defaultRuntime = createAppRuntime({
         subscribe: (listener) => useSessionStore.subscribe(listener),
       },
       audio: pluginAudioOutput,
+      // Plugin audio sessions use their own engines via the default host deps
+      // (process-wide audio-focus coordinator); no override needed here.
+      audioHost: undefined,
       registry: pluginRegistry,
       approvals: pluginExecutionApprovals,
       onCatalogChanged: (serverId) => invalidateHostPlugins(queryClient, serverId),

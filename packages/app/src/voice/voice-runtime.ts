@@ -64,6 +64,8 @@ export interface VoiceRuntimeDeps {
   activateKeepAwake(tag: string): Promise<void>;
   deactivateKeepAwake(tag: string): Promise<void>;
   loadThinkingCue(): Promise<ThinkingCue>;
+  /** Optional audio-focus claim; suspends plugin capture before this runtime starts capture. */
+  audioFocus?: { claimVoice(): Promise<() => void> };
 }
 
 interface RuntimeSessionState {
@@ -210,6 +212,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     timeout: null,
   };
   let cueLoad: Promise<ThinkingCue> | null = null;
+  let focusRelease: (() => void) | null = null;
   function loadCue(): Promise<ThinkingCue> {
     cueLoad ??= deps.loadThinkingCue().catch((error) => {
       cueLoad = null;
@@ -736,6 +739,9 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         throw new Error(unavailableMessage);
       }
 
+      // Claim audio focus before touching the engine so a plugin capture is
+      // suspended first. On failure, release the claim; on success, stopVoice owns it.
+      const releaseFocus = await deps.audioFocus?.claimVoice();
       const previousServerId = state.snapshot.activeServerId;
       const previousAgentId = state.snapshot.activeAgentId;
       const generation = state.generation + 1;
@@ -772,6 +778,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         enabledCurrentVoiceMode = true;
         await deps.engine.startCapture();
         if (state.generation !== generation) {
+          releaseFocus?.();
           return;
         }
 
@@ -779,6 +786,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         state.turnInProgress = false;
         uploader.reset();
         resetCaptureTelemetry();
+        if (releaseFocus) focusRelease = releaseFocus;
         patchSnapshot((prev) => ({
           ...prev,
           isVoiceMode: true,
@@ -787,6 +795,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           isMuted: deps.engine.isMuted(),
         }));
       } catch (error) {
+        releaseFocus?.();
         if (enabledCurrentVoiceMode) {
           await session.adapter.setVoiceMode(false).catch(() => undefined);
         }
@@ -797,6 +806,8 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
     async stopVoice() {
       const activeSession = getActiveSession();
+      const releaseFocus = focusRelease;
+      focusRelease = null;
       const generation = state.generation + 1;
       state.generation = generation;
       patchSnapshot((prev) => ({
@@ -828,6 +839,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         if (state.generation === generation) {
           resetToDisabledState();
         }
+        releaseFocus?.();
       }
     },
 

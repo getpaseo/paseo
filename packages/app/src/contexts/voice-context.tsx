@@ -12,6 +12,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { createAudioEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
 import { pluginAudioOutput } from "@/plugins/audio-output";
+import { audioFocus } from "@/audio/audio-focus";
 import {
   createVoiceRuntime,
   type VoiceRuntime,
@@ -145,6 +146,7 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
         await deactivateKeepAwake(tag);
       },
       loadThinkingCue,
+      audioFocus,
     });
 
     engineRef.current = engine;
@@ -155,6 +157,16 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
   const runtime = runtimeRef.current!;
 
   useEffect(() => pluginAudioOutput.attach(engine), [engine]);
+
+  // Plugin audio sessions claim focus through the coordinator, which suspends
+  // built-in voice via this callback before starting plugin capture.
+  useEffect(
+    () =>
+      audioFocus.registerVoiceSuspend(async () => {
+        await runtime.stopVoice();
+      }),
+    [runtime],
+  );
 
   useEffect(() => {
     return () => {

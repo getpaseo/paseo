@@ -14,10 +14,12 @@ import { pluginButtonStore } from "./buttons";
 import type { InstalledPlugin } from "./types";
 import { pluginWorkspaceLayoutSource } from "./workspace-layout";
 import { defaultSidebarViewSelectionStore } from "./sidebar-view/selection";
+import { createPluginAudioHost, type PluginAudioHostDeps } from "./plugin-audio";
 
 export function createPluginClientRuntime(
   installation: InstalledPlugin,
   audio: Pick<AudioEngine, "play">,
+  audioHostDeps?: PluginAudioHostDeps,
 ): PluginClientRuntime {
   const state = createPluginClientStateSource(installation.serverId);
   const capabilities = createPluginCapabilities(
@@ -28,6 +30,10 @@ export function createPluginClientRuntime(
     ...capabilities,
     i18n: installation.i18n,
     playAudio: createPlayAudio(audio, installation.lifetime.signal),
+    audio: createPluginAudioHost({
+      ...audioHostDeps,
+      lifetimeSignal: audioHostDeps?.lifetimeSignal ?? installation.lifetime.signal,
+    }),
     hosts: getPluginClientApi(installation).hosts,
     lifetimeSignal: installation.lifetime.signal,
     sidebarViewStore: defaultSidebarViewSelectionStore,

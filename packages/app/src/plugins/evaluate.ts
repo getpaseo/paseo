@@ -170,6 +170,7 @@ export type PluginClientRuntime = Pick<
   PluginClientContext,
   | "i18n"
   | "playAudio"
+  | "audio"
   | "paseo"
   | "rpc"
   | "openSettings"
@@ -183,6 +184,7 @@ export type PluginClientRuntime = Pick<
   | "addHeaderButton"
 > & {
   hosts: ReturnType<typeof createPluginHosts>;
+  // audio stays optional above via the Pick; older runtimes omit it.
   sidebarViewStore?: SidebarViewSelectionStore;
   lifetimeSignal?: AbortSignal;
 };

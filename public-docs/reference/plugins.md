@@ -339,6 +339,45 @@ Browsers require user interaction before allowing sound; handle rejection and of
 play button. The function plays on the device running the plugin client, not on the daemon,
 and does not promise delivery while the app is suspended or closed.
 
+### Audio sessions
+
+`client.audio` is present on hosts that support plugin audio sessions. Check for it before
+using capture or streaming playback. Each `open()` creates a dedicated audio session for
+the plugin:
+
+```ts
+const session = await client.audio!.open({ captureMode: "conversation" });
+// session.sampleRate is 16000: capture is mono PCM16 at 16 kHz.
+const off = session.onCaptureData((pcm) => sendToServer(pcm));
+await session.startCapture();
+// ...
+await session.stopCapture();
+off();
+await session.close();
+```
+
+`open({ captureMode })` accepts `"conversation"` (the default) or `"dictation"`. Sessions
+share the platform microphone with Paseo's built-in voice mode and dictation through audio
+focus: starting plugin capture suspends built-in voice, and starting built-in voice
+suspends a plugin capture and emits an `onInterruption` event with reason `"audio-focus"`.
+Native interruption reports arrive as `"interruption"`. Subscribe with `onVolume` for a
+0 to 1 level and `onInterruption` for capture loss; always `close()` sessions when the
+surface unmounts, and unload closes any session the plugin leaves open.
+
+`playPcm(data, { sampleRate })` queues mono PCM16 for playback and resolves when that
+chunk has played. Ignore the promise to stream chunks back to back; the engine queues
+them in call order. `clearPlayback()` stops the current chunk and drops queued chunks.
+`stopCapture({ discard: true })` drops in-flight frames instead of draining them.
+
+| Platform       | Capture                                                                           | Playback            |
+| -------------- | --------------------------------------------------------------------------------- | ------------------- |
+| iOS / Android  | Native microphone, requests permission on start                                   | Native PCM playback |
+| Web / Electron | Browser `getUserMedia` and Web Audio, requires a secure context and user gesture  | Web Audio           |
+| GPUI           | Capture only in dictation mode; conversation capture and playback are unavailable | Unavailable         |
+
+Playback does not request microphone permission. Capture rejections surface permission,
+unsupported-device, and busy-microphone errors; handle them and let the user retry.
+
 ### External links and workspace browsers
 
 Use `ExternalLink` to open documentation outside Paseo:

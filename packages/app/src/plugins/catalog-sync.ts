@@ -7,6 +7,7 @@ import { syncPluginCatalog } from "./catalog-sync-model";
 import type { PluginExecutionApprovals } from "./execution-approval/store";
 import type { PluginRegistry } from "./registry";
 import { createHostServerChannel, type ServerChannel } from "./server-channel";
+import type { PluginAudioHostDeps } from "./plugin-audio";
 
 export interface PluginCatalogSyncDeps {
   hosts: {
@@ -21,6 +22,7 @@ export interface PluginCatalogSyncDeps {
     subscribe(listener: () => void): () => void;
   };
   audio: Pick<AudioEngine, "play">;
+  audioHost?: PluginAudioHostDeps;
   registry: Pick<
     PluginRegistry,
     "installCatalog" | "getSnapshot" | "removeHost" | "setCatalogStatus"
@@ -161,6 +163,7 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
       client: nextInput.client,
       channel: entry.channel,
       audio: deps.audio,
+      audioHost: deps.audioHost,
       connected: nextInput.connected,
       supported: nextInput.supported,
       supportsProviderSnapshots: nextInput.supportsProviderSnapshots,
