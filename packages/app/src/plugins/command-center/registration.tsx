@@ -9,7 +9,11 @@ import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import { createPluginClientStateSource } from "../client-state/source";
-import { publishPluginLocation } from "../location";
+import {
+  acquirePluginLocationPublisher,
+  publishPluginLocation,
+  releasePluginLocationPublisher,
+} from "../location";
 import { pluginDisplayName, usePluginList } from "../plugin-list";
 import { useInstalledPlugins } from "../registry";
 import { buildPluginCommandCenterContributions } from "./contributions";
@@ -66,7 +70,10 @@ export function PluginCommandCenterActions() {
     handedWorkspaceId,
     serverId,
   ]);
-  useEffect(() => () => publishPluginLocation(null), []);
+  useEffect(() => {
+    acquirePluginLocationPublisher();
+    return () => releasePluginLocationPublisher();
+  }, []);
   const installed = useInstalledPlugins();
   const plugins = useMemo(
     () => installed.filter((plugin) => plugin.serverId === serverId),
@@ -76,7 +83,9 @@ export function PluginCommandCenterActions() {
     () => (serverId ? createPluginClientStateSource(serverId) : null),
     [serverId],
   );
-  const configured = usePluginList(serverId ?? "", { enabled: serverId !== null });
+  const configured = usePluginList(serverId ?? "", {
+    enabled: serverId !== null,
+  });
   const pluginNames = useMemo(
     () => new Map((configured.data ?? []).map((item) => [item.id, pluginDisplayName(item)])),
     [configured.data],

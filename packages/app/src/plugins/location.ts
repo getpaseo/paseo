@@ -16,16 +16,45 @@ export interface PluginLocation {
 
 let current: PluginLocation | null = null;
 const listeners = new Set<() => void>();
+let publishers = 0;
+let clearTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** A host unmount can be a route remount; wait briefly before clearing so plugins do not churn. */
+const LOCATION_CLEAR_DELAY_MS = 250;
 
 function sameLocation(left: PluginLocation | null, right: PluginLocation | null): boolean {
   const keys = ["serverId", "workspaceId", "agentId", "tabKind", "tabTargetId", "panelId"] as const;
   return keys.every((key) => (left?.[key] ?? null) === (right?.[key] ?? null));
 }
 
+function cancelScheduledClear(): void {
+  if (clearTimer) {
+    clearTimeout(clearTimer);
+    clearTimer = null;
+  }
+}
+
 export function publishPluginLocation(next: PluginLocation | null): void {
+  if (next !== null) cancelScheduledClear();
   if (sameLocation(current, next)) return;
   current = next;
   for (const listener of listeners) listener();
+}
+
+export function acquirePluginLocationPublisher(): void {
+  publishers += 1;
+  cancelScheduledClear();
+}
+
+export function releasePluginLocationPublisher(): void {
+  publishers = Math.max(0, publishers - 1);
+  if (publishers > 0) return;
+  cancelScheduledClear();
+  clearTimer = setTimeout(() => {
+    clearTimer = null;
+    if (publishers === 0) publishPluginLocation(null);
+  }, LOCATION_CLEAR_DELAY_MS);
+  clearTimer.unref?.();
 }
 
 export function getPluginLocation(): PluginLocation | null {
