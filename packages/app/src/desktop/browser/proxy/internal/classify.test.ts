@@ -131,6 +131,38 @@ describe("classifyHostBrowserRouting", () => {
     );
   });
 
+  it("keeps a learned route pinned when routing the desktop browser", () => {
+    const learned: HostConnection = {
+      id: "direct:100.101.102.103:6767",
+      type: "directTcp",
+      endpoint: "100.101.102.103:6767",
+      learnedFromConnectionId: relayConn.id,
+      daemonPublicKeyB64: "cHVibGljLWtleQ",
+    };
+    expect(
+      classifyHostBrowserRouting({
+        serverId: "remote-learned",
+        connections: [relayConn, learned],
+        activeConnection: {
+          type: "directTcp",
+          endpoint: learned.endpoint,
+          display: learned.endpoint,
+        },
+        activeConnectionId: learned.id,
+        connectionStatus: "online",
+        features: { networkTunnel: true },
+        origin: null,
+      }),
+    ).toEqual({
+      kind: "remote",
+      support: "supported",
+      target: "tcp://100.101.102.103:6767?key=cHVibGljLWtleQ&security=protected",
+    });
+    expect(
+      extractBrowserProxyTarget("remote-learned", { ...learned, daemonPublicKeyB64: undefined }),
+    ).toBeNull();
+  });
+
   it("fails closed for old daemons, connecting hosts, and offline remote hosts", () => {
     expect(
       classifyHostBrowserRouting({

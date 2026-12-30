@@ -624,10 +624,10 @@ function chooseConnectionAuth(config: DaemonClientConfig): {
       ...(config.pluginAuth.payload ? { payload: config.pluginAuth.payload } : {}),
     };
   const headers: Record<string, string> = {};
-  const compatibleBearer = compatibleBearerPassword(password);
+  const compatibleBearer = config.e2ee?.enabled ? null : compatibleBearerPassword(password);
   // COMPAT(headerAuth): added in v0.9.1, remove after 2027-03-24.
   if (compatibleBearer) headers.Authorization = `Bearer ${compatibleBearer}`;
-  else if (config.authHeader) headers.Authorization = config.authHeader;
+  else if (!config.e2ee?.enabled && config.authHeader) headers.Authorization = config.authHeader;
   return {
     helloAuth,
     headers,

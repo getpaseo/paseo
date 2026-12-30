@@ -61,6 +61,12 @@ export function extractBrowserProxyTarget(
   connection: HostConnection,
 ): string | null {
   if (isLocalHostConnection(connection)) return null;
+  if (
+    connection.type === "directTcp" &&
+    connection.learnedFromConnectionId &&
+    !connection.daemonPublicKeyB64
+  )
+    return null;
   return hostConnectionUri(connection, serverId);
 }
 

@@ -263,6 +263,19 @@ describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => 
     expect(await httpGetThroughWire(wire, port)).toMatch(/^HTTP\/1\.1 200 OK[\s\S]*direct ok$/);
   });
 
+  test("a learned direct route carries browser HTTP over the protected tunnel", async () => {
+    const port = await httpTarget("protected direct ok");
+    const b = await daemon();
+    const { publicKeyB64 } = await loadOrCreateDaemonKeyPair(b.paseoHome);
+    const target = new URL(`tcp://127.0.0.1:${b.port}`);
+    target.searchParams.set("key", publicKeyB64);
+    target.searchParams.set("security", "protected");
+    const wire = await open(target.toString(), await ticketFor(b));
+    expect(await httpGetThroughWire(wire, port)).toMatch(
+      /^HTTP\/1\.1 200 OK[\s\S]*protected direct ok$/,
+    );
+  });
+
   test("relay: the handshake runs inside the E2EE channel", async () => {
     const port = await httpTarget("relay ok");
     const relay = await localRelay();

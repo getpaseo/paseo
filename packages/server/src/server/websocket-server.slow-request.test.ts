@@ -105,6 +105,7 @@ function createSlowRequestHarness(options?: {
     {
       allowedOrigins: new Set(),
       ...serverResources,
+      getBoundTcpAddresses: () => [],
       ...(options?.monotonicNow ? { monotonicNow: options.monotonicNow } : {}),
       ...(options?.suspendGapDetector ? { suspendGapDetector: options.suspendGapDetector } : {}),
     } as never,

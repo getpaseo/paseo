@@ -18,6 +18,7 @@ import {
   directEndpoint,
   parseConnectionUri,
   parseRelayConnectionUri,
+  protectedDirectLinkError,
   readDirectInviteLink,
   serializeConnectionUri,
 } from "@/utils/daemon-endpoints";
@@ -244,6 +245,9 @@ function resolveTcpUri(
 ): ResolvedDirectConnection {
   // An empty invite parses as none, which would connect to an open host without enrolling this device.
   const link = readDirectInviteLink(uri);
+  if (link.status === "invalid" && link.reason === "protected") {
+    throw new Error(protectedDirectLinkError);
+  }
   if (link.status === "invalid" && link.reason === "empty") {
     throw new Error(labels.emptyInvite);
   }

@@ -12,6 +12,8 @@ export interface HostPortParts {
 
 export interface ConnectionUriParts extends HostPortParts {
   useTls: boolean;
+  /** Pinned daemon identity for a protected direct connection. */
+  daemonPublicKeyB64?: string;
 }
 
 export interface ParsedConnectionUri extends ConnectionUriParts {
@@ -215,6 +217,11 @@ export function parseConnectionUri(input: string): ParsedConnectionUri {
   const host = isIpv6 ? parsed.hostname.slice(1, -1) : parsed.hostname;
   const password = parsed.searchParams.get("password") || undefined;
   const invite = readSingleOptionalInvite(parsed.searchParams, "Connection URI");
+  const daemonPublicKeyB64 = parsed.searchParams.get("key");
+  const security = parsed.searchParams.get("security");
+  if ((daemonPublicKeyB64 && security !== "protected") || (!daemonPublicKeyB64 && security)) {
+    throw new Error("Protected direct connection requires a daemon key");
+  }
 
   return {
     host,
@@ -223,6 +230,7 @@ export function parseConnectionUri(input: string): ParsedConnectionUri {
     useTls: parsed.searchParams.get("ssl") === "true",
     ...(password ? { password } : {}),
     ...(invite ? { invite } : {}),
+    ...(daemonPublicKeyB64 ? { daemonPublicKeyB64 } : {}),
   };
 }
 
@@ -246,6 +254,10 @@ function createConnectionUri(parts: ConnectionUriParts): URL {
   const url = new URL(`tcp://${hostPart}:${parts.port}`);
   if (parts.useTls) {
     url.searchParams.set("ssl", "true");
+  }
+  if (parts.daemonPublicKeyB64) {
+    url.searchParams.set("key", parts.daemonPublicKeyB64);
+    url.searchParams.set("security", "protected");
   }
   return url;
 }

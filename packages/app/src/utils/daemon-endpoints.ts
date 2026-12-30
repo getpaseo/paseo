@@ -57,18 +57,28 @@ export function directEndpoint(address: {
  */
 export type DirectInviteLink =
   | { status: "none" }
-  | { status: "invalid"; reason: "empty" | "malformed" }
+  | { status: "invalid"; reason: "empty" | "malformed" | "protected" }
   | { status: "valid"; endpoint: string; useTls: boolean; invite: string; password?: string };
 
 // The query of a `tcp://` link, up to its `#fragment`.
 const TCP_LINK_QUERY = /^tcp:\/\/[^?#]*(?:\?([^#]*))?/i;
 
+export const protectedDirectLinkError =
+  "Add Host cannot import a protected TCP link. Use the daemon’s relay pairing link instead.";
+
 export function readDirectInviteLink(input: string): DirectInviteLink {
   const trimmed = input.trim();
+  // URL parsing ignores embedded ASCII tabs and newlines.
+  const query = TCP_LINK_QUERY.exec(trimmed.replace(/[\t\r\n]/g, ""));
+  if (!query) return { status: "none" };
+  const params = new URLSearchParams(query[1] ?? "");
+  // Manual direct records cannot retain a key. Keep this input intact through form paste and
+  // reject it before pairing, including when the same URI carries an invitation.
+  if (params.has("key") || params.has("security"))
+    return { status: "invalid", reason: "protected" };
   if (/[\r\n]/.test(trimmed)) return { status: "none" };
-  const query = TCP_LINK_QUERY.exec(trimmed);
   // `has` reads keys the way the connection URI parser does, so `?%69nvite=` and `?invite=` count.
-  if (!query || !new URLSearchParams(query[1] ?? "").has("invite")) return { status: "none" };
+  if (!params.has("invite")) return { status: "none" };
   try {
     const parsed = parseConnectionUri(trimmed);
     if (!parsed.invite) return { status: "invalid", reason: "empty" };

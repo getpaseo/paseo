@@ -11,6 +11,7 @@ import { openExternalUrl } from "@/utils/open-external-url";
 export interface OpenServiceUrlOptions {
   openInApp?: (url: string) => void;
   serverId?: string;
+  proxiedUrl?: string;
 }
 
 export async function openServiceUrl(url: string, options?: OpenServiceUrlOptions): Promise<void> {
@@ -20,11 +21,12 @@ export async function openServiceUrl(url: string, options?: OpenServiceUrlOption
     return;
   }
 
+  const proxiedUrl = options?.proxiedUrl ?? url;
   if (
     options?.serverId &&
-    shouldRouteWorkspaceUrlToProxiedBrowser({ serverId: options.serverId, url })
+    shouldRouteWorkspaceUrlToProxiedBrowser({ serverId: options.serverId, url: proxiedUrl })
   ) {
-    openInApp(url);
+    openInApp(proxiedUrl);
     return;
   }
 

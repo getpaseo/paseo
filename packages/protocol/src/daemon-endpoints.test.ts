@@ -39,6 +39,20 @@ describe("connection URI parsing", () => {
     expect(serializeConnectionUri(parsed)).toBe("tcp://example.com:443?ssl=true");
   });
 
+  test("round-trips a pinned protected direct connection", () => {
+    const uri = "tcp://100.101.102.103:6767?key=cHVibGljLWtleQ&security=protected";
+    expect(parseConnectionUri(uri)).toEqual({
+      host: "100.101.102.103",
+      port: 6767,
+      isIpv6: false,
+      useTls: false,
+      daemonPublicKeyB64: "cHVibGljLWtleQ",
+    });
+    expect(serializeConnectionUri(parseConnectionUri(uri))).toBe(uri);
+    expect(() => parseConnectionUri("tcp://100.101.102.103:6767?key=cHVibGljLWtleQ")).toThrow();
+    expect(() => parseConnectionUri("tcp://100.101.102.103:6767?security=protected")).toThrow();
+  });
+
   test("round-trips an IPv6 host", () => {
     const parsed = parseConnectionUri("tcp://[::1]:6767?ssl=true");
 

@@ -131,6 +131,12 @@ paseo daemon config unset daemon.relay.endpoint
 
 该命令同时移除公开地址和两项 TLS 设置，daemon 重新使用 `relay.paseo.sh:443`。请重新配对你的设备。
 
+### 自动发现的直连地址 {#learned-direct-connections}
+
+通过中继配对后，Paseo 会学习 daemon 正在监听的私有 IPv4 地址，并在同一主机下尝试这些地址和中继连接。自动发现的直连会先使用配对时保存的 daemon 密钥建立加密会话，再发送密码。网络变化时地址会自动更新。移除中继连接也会移除从它学习的地址。
+
+daemon 只会报告 TCP 监听器可以接受连接的局域网和 VPN 地址。仅监听回环接口时不会报告任何地址。浏览器的安全策略可能会阻止 HTTPS 页面连接到普通 WebSocket 地址，此时仍可使用中继。
+
 ## Tailscale {#tailscale}
 
 在 daemon 所在的机器和你的手机上安装 [Tailscale](https://tailscale.com/download)，并在两台设备上登录同一个 tailnet。
