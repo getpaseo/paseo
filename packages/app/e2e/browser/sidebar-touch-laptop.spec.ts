@@ -41,3 +41,35 @@ test("a touchscreen laptop keeps sidebar actions visible with a fine primary poi
     "sidebar-settings",
   ]);
 });
+
+test("moving the mouse during a touch resize keeps the sidebar under the finger", async ({
+  page,
+}) => {
+  await seedDockedSidebarWidth(page, 320);
+  await gotoAppShell(page);
+  const handle = page.getByTestId("left-sidebar-resize-handle");
+  await expect(handle).toHaveCSS("cursor", "col-resize");
+  const edge = () => handle.evaluate((el) => el.getBoundingClientRect().right);
+  const session = await page.context().newCDPSession(page);
+  const drag = async (distance: number, moveMouse: boolean) => {
+    const x = (await edge()) - 4;
+    const y = await handle.evaluate((el) => el.getBoundingClientRect().y + el.clientHeight / 2);
+    await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (let step = 1; step <= 6; step++) {
+      if (moveMouse && step === 3) await page.mouse.move(600, 200);
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: x + (distance * step) / 6, y }],
+      });
+    }
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+
+  await drag(60, false);
+  await expect.poll(edge).toBe(380);
+  await expect(handle).not.toHaveCSS("cursor", "col-resize");
+  await drag(-60, true);
+  await expect.poll(edge).toBe(320);
+  await page.mouse.move(317, 100);
+  await expect(handle).toHaveCSS("cursor", "col-resize");
+});

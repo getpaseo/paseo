@@ -39,6 +39,10 @@ function createFakeDisplay(initial: {
 }) {
   const queries = {
     finePointer: new FakeMediaQueryList("(hover: hover) and (pointer: fine)", initial.finePointer),
+    secondaryMouse: new FakeMediaQueryList(
+      "(any-hover: hover) and (any-pointer: fine)",
+      initial.finePointer,
+    ),
     touchScreen: new FakeMediaQueryList("(any-pointer: coarse)", initial.touchScreen),
     touchPrimaryPointer: new FakeMediaQueryList(
       "(pointer: coarse)",
@@ -54,6 +58,27 @@ function createFakeDisplay(initial: {
 }
 
 describe("pointer capabilities", () => {
+  it("keeps touch controls when a tablet's secondary mouse connects and disconnects", () => {
+    const display = createFakeDisplay({
+      finePointer: false,
+      touchScreen: true,
+      touchPrimaryPointer: true,
+    });
+    const source = createPointerCapabilitiesSource(display.matchMedia);
+    const seen = [source.getSnapshot()];
+    const unsubscribe = source.subscribe(() => seen.push(source.getSnapshot()));
+    display.queries.secondaryMouse.setMatches(true);
+    display.queries.secondaryMouse.setMatches(false);
+    unsubscribe();
+
+    expect(seen).toEqual([
+      { finePointer: false, touchScreen: true },
+      { finePointer: true, touchScreen: true },
+      { finePointer: false, touchScreen: true },
+    ]);
+    expect(source.hasTouchPrimaryPointer()).toBe(true);
+  });
+
   it("reports a hybrid touch laptop as both a fine pointer and a touch screen", () => {
     const display = createFakeDisplay({ finePointer: true, touchScreen: true });
     const source = createPointerCapabilitiesSource(display.matchMedia);

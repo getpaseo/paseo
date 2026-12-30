@@ -1,12 +1,8 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { isWeb } from "@/constants/platform";
 
-// A touch tablet running the desktop layout is still `isWeb === false || true`
-// depending on the build, so neither platform gate answers "can this user
-// hover and point precisely" or "can this user touch the screen". Only the
-// media queries do, and the same queries notify when the answer changes
-// (detachable keyboards, tablet mode, devtools touch emulation).
 const FINE_POINTER_QUERY = "(hover: hover) and (pointer: fine)";
+const ANY_FINE_POINTER_QUERY = "(any-hover: hover) and (any-pointer: fine)";
 const TOUCH_SCREEN_QUERY = "(any-pointer: coarse)";
 const TOUCH_PRIMARY_POINTER_QUERY = "(pointer: coarse)";
 
@@ -18,6 +14,7 @@ export interface PointerCapabilities {
 }
 
 type MatchMedia = (query: string) => MediaQueryList;
+type PointerInput = "fine" | "touch";
 
 export interface PointerCapabilitiesSource {
   getSnapshot: () => PointerCapabilities;
@@ -25,56 +22,139 @@ export interface PointerCapabilitiesSource {
   hasTouchPrimaryPointer: () => boolean;
 }
 
+function fixedPointerCapabilities(touchScreen: boolean): PointerCapabilitiesSource {
+  const snapshot = { finePointer: false, touchScreen };
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    hasTouchPrimaryPointer: () => touchScreen,
+  };
+}
+
 export function createPointerCapabilitiesSource(
   matchMedia: MatchMedia | null,
+  browser: Window | null = null,
 ): PointerCapabilitiesSource {
-  const finePointerQuery = matchMedia?.(FINE_POINTER_QUERY) ?? null;
-  const touchScreenQuery = matchMedia?.(TOUCH_SCREEN_QUERY) ?? null;
-  const touchPrimaryPointerQuery = matchMedia?.(TOUCH_PRIMARY_POINTER_QUERY) ?? null;
+  if (!matchMedia) return fixedPointerCapabilities(false);
+
+  const finePointerQuery = matchMedia(FINE_POINTER_QUERY);
+  const anyFinePointerQuery = matchMedia(ANY_FINE_POINTER_QUERY);
+  const touchScreenQuery = matchMedia(TOUCH_SCREEN_QUERY);
+  const touchPrimaryPointerQuery = matchMedia(TOUCH_PRIMARY_POINTER_QUERY);
+  const queries = [
+    finePointerQuery,
+    anyFinePointerQuery,
+    touchScreenQuery,
+    touchPrimaryPointerQuery,
+  ];
+  const listeners = new Set<() => void>();
   let snapshot: PointerCapabilities = { finePointer: false, touchScreen: false };
+  let lastInput: PointerInput | undefined;
+  let observedTouch = false;
+  let stopWatching: (() => void) | undefined;
+
+  function notify() {
+    for (const listener of listeners) listener();
+  }
+
+  function onDevicesChanged() {
+    lastInput = undefined;
+    observedTouch = false;
+    notify();
+  }
+
+  function onInput(input: PointerInput) {
+    if (input === lastInput) return;
+    lastInput = input;
+    if (input === "touch") observedTouch = true;
+    notify();
+  }
 
   return {
-    hasTouchPrimaryPointer: () => touchPrimaryPointerQuery?.matches ?? false,
+    hasTouchPrimaryPointer: () => touchPrimaryPointerQuery.matches,
     getSnapshot() {
-      const finePointer = finePointerQuery?.matches ?? false;
-      const touchScreen = touchScreenQuery?.matches ?? false;
+      const touchScreen =
+        observedTouch || touchScreenQuery.matches || (browser?.navigator.maxTouchPoints ?? 0) > 0;
+      // Chromium can keep reporting no pointer after a desktop starts without its mouse.
+      const finePointer = lastInput
+        ? lastInput === "fine"
+        : finePointerQuery.matches || anyFinePointerQuery.matches || !touchScreen;
       if (snapshot.finePointer !== finePointer || snapshot.touchScreen !== touchScreen) {
         snapshot = { finePointer, touchScreen };
       }
       return snapshot;
     },
     subscribe(onChange) {
-      finePointerQuery?.addEventListener("change", onChange);
-      touchScreenQuery?.addEventListener("change", onChange);
-      touchPrimaryPointerQuery?.addEventListener("change", onChange);
+      listeners.add(onChange);
+      if (listeners.size === 1) {
+        for (const query of queries) query.addEventListener("change", onDevicesChanged);
+        if (browser) stopWatching = watchPointerInput(browser, onInput);
+      }
       return () => {
-        finePointerQuery?.removeEventListener("change", onChange);
-        touchScreenQuery?.removeEventListener("change", onChange);
-        touchPrimaryPointerQuery?.removeEventListener("change", onChange);
+        listeners.delete(onChange);
+        if (listeners.size !== 0) return;
+        for (const query of queries) query.removeEventListener("change", onDevicesChanged);
+        stopWatching?.();
+        onDevicesChanged();
       };
     },
   };
 }
 
-function browserMatchMedia(): MatchMedia | null {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return null;
-  return (query) => window.matchMedia(query);
-}
-
-// Native builds run on iOS and Android touch screens. A paired mouse or pen is
-// filtered per gesture event by its pointer type, not by this capability.
-const NATIVE_POINTER_CAPABILITIES: PointerCapabilities = { finePointer: false, touchScreen: true };
-
-export function createNativePointerCapabilitiesSource(): PointerCapabilitiesSource {
-  return {
-    getSnapshot: () => NATIVE_POINTER_CAPABILITIES,
-    subscribe: () => () => {},
-    hasTouchPrimaryPointer: () => true,
+function watchPointerInput(browser: Window, onInput: (input: PointerInput) => void) {
+  const pressed = new Set<number>();
+  let pending: number | undefined;
+  function cancel() {
+    if (pending === undefined) return;
+    browser.clearTimeout(pending);
+    pending = undefined;
+  }
+  function onPress(event: PointerEvent) {
+    cancel();
+    pressed.add(event.pointerId);
+  }
+  function onHover(event: PointerEvent) {
+    if (event.buttons !== 0 || (event.pointerType !== "mouse" && event.pointerType !== "pen"))
+      return;
+    if (pressed.size) {
+      pressed.delete(event.pointerId);
+      if (pressed.size) return;
+    }
+    cancel();
+    onInput("fine");
+  }
+  function onRelease(event: PointerEvent) {
+    pressed.delete(event.pointerId);
+    if (pressed.size) return;
+    const { pointerType } = event;
+    if (pointerType !== "mouse" && pointerType !== "touch") return;
+    // Switching handles replaces the gesture target. Let the drag and its click finish first.
+    cancel();
+    pending = browser.setTimeout(() => {
+      pending = undefined;
+      onInput(pointerType === "mouse" ? "fine" : "touch");
+    }, 0);
+  }
+  const controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  browser.addEventListener("pointerdown", onPress, options);
+  browser.addEventListener("pointermove", onHover, options);
+  browser.addEventListener("pointerup", onRelease, options);
+  browser.addEventListener("pointercancel", onRelease, options);
+  browser.addEventListener("blur", () => pressed.clear(), { signal: controller.signal });
+  return () => {
+    cancel();
+    controller.abort();
   };
 }
 
+export function createNativePointerCapabilitiesSource(): PointerCapabilitiesSource {
+  return fixedPointerCapabilities(true);
+}
+
+const browser = isWeb && typeof window !== "undefined" ? window : null;
 const defaultSource = isWeb
-  ? createPointerCapabilitiesSource(browserMatchMedia())
+  ? createPointerCapabilitiesSource(browser?.matchMedia?.bind(browser) ?? null, browser)
   : createNativePointerCapabilitiesSource();
 const PointerCapabilitiesContext = createContext<PointerCapabilitiesSource>(defaultSource);
 

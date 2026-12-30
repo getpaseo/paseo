@@ -4,6 +4,10 @@ import { Dimensions, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { TreeRail } from "@/components/tree-rail";
+import {
+  createPointerCapabilitiesSource,
+  PointerCapabilitiesProvider,
+} from "@/hooks/pointer-capabilities";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ExplorerFrame } from "@/screens/workspace/explorer-sidebar/frame";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
@@ -293,6 +297,35 @@ describe.each([
 
     expect(find(handle).getBoundingClientRect().width).toBe(width);
   });
+});
+
+it.each([
+  { startup: "no pointer", touch: false },
+  { startup: "only a touchscreen", touch: true },
+])("lets a mouse resize Explorer after starting with $startup", async ({ touch }) => {
+  const source = createPointerCapabilitiesSource(
+    (query) => window.matchMedia(touch && query.includes("coarse") ? "all" : "not all"),
+    window,
+  );
+  await mount(<PointerCapabilitiesProvider value={source}>{EXPLORER}</PointerCapabilitiesProvider>);
+
+  const panel = find("panel-content");
+  const { left, top, width } = panel.getBoundingClientRect();
+  const x = left + 3;
+  const y = top + 40;
+  const cursor = () => surfaceAt(x, y, "workspace-explorer-sidebar-resize-handle").cursor;
+  expect(cursor() === "col-resize").toBe(!touch);
+  await act(() => userEvent.hover(panel));
+  await mouse("mouseMoved", x, y, 0);
+  await expect.poll(cursor).toBe("col-resize");
+  await mouse("mousePressed", x, y);
+  try {
+    await mouse("mouseMoved", x - 15, y);
+    await mouse("mouseMoved", x - 80, y);
+    await expect.poll(() => panel.getBoundingClientRect().width).toBe(width + 80);
+  } finally {
+    await mouse("mouseReleased", x - 80, y);
+  }
 });
 
 describe("split divider", () => {
