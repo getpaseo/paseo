@@ -592,4 +592,66 @@ describe("multi-trigger runtime routing", () => {
     );
     expect(await store.listSuspendedWaits()).toHaveLength(0);
   });
+
+  it("preserves failed wait_workflow child dispatch across a concurrent pause and resume", async () => {
+    const child = compileWorkflow(
+      defineWorkflow({
+        id: "event-only-child",
+        on: [{ event: "acme.ping", next: "work" }],
+        steps: {
+          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
+        },
+        publish: { key: "child-key", payload: { verdict: "ok" } },
+      }),
+    );
+    const parent = compileWorkflow(
+      defineWorkflow({
+        id: "parent-wf",
+        on: [{ event: "manual.run", next: "wait_child" }],
+        steps: {
+          wait_child: step.waitWorkflow({
+            workflow: "event-only-child",
+            outputKey: "child-key",
+            dispatchIfMissing: true,
+            on: { ok: terminal.done() },
+          }),
+        },
+      }),
+    );
+
+    const store = createMemoryWorkflowStore();
+    let paused = false;
+    const engine = createWorkflowEngine({
+      store: {
+        ...store,
+        async suspendStepAttempt(...args) {
+          const suspended = await store.suspendStepAttempt(...args);
+          if (suspended !== undefined && !paused) {
+            paused = true;
+            await engine.pause(suspended.runId);
+          }
+          return suspended;
+        },
+      },
+      runner: createFakeAgentRunner(),
+      gates: createFakeGateSink(),
+      integrations: [],
+      clock: createFakeClock(),
+      workflows: [child, parent],
+    });
+
+    const run = await engine.start({ workflowId: "parent-wf" });
+    expect(run.status).toBe("paused");
+    expect(run.attempts[0]?.status).toBe("failed");
+    expect(run.attempts[0]?.error).toBe(
+      'workflow "event-only-child" has no trigger for manual.run',
+    );
+    expect(await store.listSuspendedWaits()).toHaveLength(0);
+
+    const resumed = await engine.resume(run.id);
+    expect(resumed.status).toBe("failed");
+    expect(resumed.terminalReason).toBe(
+      'workflow "event-only-child" has no trigger for manual.run',
+    );
+  });
 });

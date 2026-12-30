@@ -925,7 +925,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         const currentAttempt = current?.attempts.find((item) => item.id === attempt.id);
         if (
           current !== undefined &&
-          current.status === "waiting" &&
+          (current.status === "waiting" || current.status === "paused") &&
           currentAttempt?.status === "waiting"
         ) {
           const message = error instanceof Error ? error.message : String(error);
@@ -936,7 +936,9 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
             error: message,
             now: clock.now(),
           });
-          await finalizeRunTerminal(workflow, run.id, "failed", message);
+          if (current.status === "waiting") {
+            await finalizeRunTerminal(workflow, run.id, "failed", message);
+          }
           return { done: false };
         }
       }
@@ -1372,11 +1374,11 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       const integration = registry.get(integrationId);
       const triggerSpec = integration?.triggers?.[event.type];
       if (triggerSpec?.matchFilters !== undefined) {
-        return triggerSpec.matchFilters(event, trigger.filters!);
+        return triggerSpec.matchFilters(event, trigger.filters);
       }
     }
 
-    return matchGenericFilters(event, trigger.filters!);
+    return matchGenericFilters(event, trigger.filters);
   };
 
   const findMatchingTrigger = (

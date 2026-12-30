@@ -1,7 +1,9 @@
-import type { StepIR, TransitionTargetIR, TriggerIR } from "../ir.js";
+import type { JsonObject, StepIR, TransitionTargetIR, TriggerIR } from "../ir.js";
 
 /** True when a trigger declares at least one filter entry. */
-export function hasTriggerFilters(trigger: TriggerIR): boolean {
+export function hasTriggerFilters(
+  trigger: TriggerIR,
+): trigger is TriggerIR & { readonly filters: JsonObject } {
   return trigger.filters !== undefined && Object.keys(trigger.filters).length > 0;
 }
 
