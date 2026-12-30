@@ -121,6 +121,32 @@ describe("AgentStorage", () => {
     });
   });
 
+  test.each([
+    ["internal", "9223372036854775807"],
+    ["internal", "-9223372036854775808"],
+    ["background", "9223372036854775807"],
+    ["background", "-9223372036854775808"],
+  ])("repairs %s = %s only on a changed write", (flag, value) => {
+    const database = openDatabase();
+    const table = new AgentStorageTable(database, (json) =>
+      parseStoredAgentRecord(JSON.parse(json)),
+    );
+    const record = { ...storedRecord("a"), background: true };
+    table.writeIfChanged(record);
+    database.write((sql) =>
+      sql.run(`UPDATE agents SET ${flag} = ? WHERE id = ?`, value, record.id),
+    );
+    const readFlag = () =>
+      database.read((sql) =>
+        sql.get(`SELECT CAST(${flag} AS TEXT) AS value FROM agents WHERE id = ?`, record.id),
+      );
+
+    expect(table.writeIfChanged(record)).toBe(false);
+    expect(readFlag()).toEqual({ value });
+    expect(table.writeIfChanged({ ...record, title: "repair" })).toBe(true);
+    expect(readFlag()).toEqual({ value: flag === "internal" ? "0" : "1" });
+  });
+
   test("repairs missing and misclassified handles on the next changed write", () => {
     const database = openDatabase();
     const table = new AgentStorageTable(database, (json) =>

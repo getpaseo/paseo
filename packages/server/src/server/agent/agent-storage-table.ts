@@ -987,8 +987,14 @@ export class AgentStorageTable {
     return this.database.write((sql) => {
       const columns = agentColumns(record, json);
       const names = Object.keys(columns) as AgentColumn[];
+      // Keep out-of-range integers out of node:sqlite and force a full update for invalid flags.
+      const projection = names.map((name) =>
+        name === "internal" || name === "background"
+          ? `CASE WHEN ${name} IN (0, 1) THEN ${name} ELSE -1 END AS ${name}`
+          : name,
+      );
       const stored = sql.get<AgentColumns>(
-        `SELECT ${names.join(", ")} FROM agents WHERE id = ?`,
+        `SELECT ${projection.join(", ")} FROM agents WHERE id = ?`,
         record.id,
       );
       if (stored?.record_json === json) return false;
