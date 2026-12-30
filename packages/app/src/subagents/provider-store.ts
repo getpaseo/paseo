@@ -39,9 +39,12 @@ interface ProviderSubagentState {
   hiddenFromTrack: Set<string>;
   pendingArchivedIds: Set<string>;
   archiveFenceByParent: Map<string, number>;
-  /** Parents whose list this client asked for, so a resubscribed update feed can catch them up. */
+  /** Parents a mounted observer is showing, so a resubscribed update feed catches them up. */
   trackedParents: Set<string>;
+  /** Number of mounted observers behind each entry in `trackedParents`. */
+  trackedParentCounts: Map<string, number>;
   trackParent(serverId: string, parentAgentId: string): void;
+  untrackParent(serverId: string, parentAgentId: string): void;
   hideFromTrack(serverId: string, parentAgentId: string, subagentIds: readonly string[]): void;
   markPendingArchive(serverId: string, parentAgentId: string, subagentIds: readonly string[]): void;
   confirmArchived(
@@ -94,7 +97,13 @@ export function refreshProviderSubagents(
   client: ProviderSubagentListClient,
   serverId: string,
   parentAgentId: string,
+  options?: { track?: boolean },
 ): Promise<void> {
+  // A mounted observer owns one reference; resync passes `track: false` so catching up never
+  // extends how long a parent stays tracked.
+  if (options?.track !== false) {
+    useProviderSubagentStore.getState().trackParent(serverId, parentAgentId);
+  }
   const requestKey = `${serverId}\0${parentAgentId}`;
   let clientRequests = pendingListRequests.get(client);
   if (!clientRequests) {
@@ -104,7 +113,6 @@ export function refreshProviderSubagents(
   const pending = clientRequests.get(requestKey);
   if (pending) return pending;
 
-  useProviderSubagentStore.getState().trackParent(serverId, parentAgentId);
   const expectedArchiveFence =
     useProviderSubagentStore
       .getState()
@@ -128,19 +136,27 @@ export function refreshProviderSubagents(
  * Updates are not replayed across a reconnect, so a child that finished or started while the
  * update feed was down stays stale until its parent is listed again. Call this once the feed has
  * resubscribed, so every update after the list is delivered.
+ *
+ * Only parents a mounted pane is still showing are listed: each list request resumes the parent
+ * on the daemon, and a chat nobody is looking at catches up when its pane mounts again. Resync
+ * never adds a reference of its own.
  */
 export async function resyncProviderSubagents(
   client: ProviderSubagentListClient,
   serverId: string,
 ): Promise<void> {
   const serverPrefix = `${serverId}\0`;
-  const parentAgentIds = [...useProviderSubagentStore.getState().trackedParents]
+  const state = useProviderSubagentStore.getState();
+  const parentAgentIds = [...state.trackedParents]
     .filter((key) => key.startsWith(serverPrefix))
+    .filter((key) => (state.trackedParentCounts.get(key) ?? 1) > 0)
     .map((key) => key.slice(serverPrefix.length, -1));
   await Promise.all(
     parentAgentIds.map((parentAgentId) =>
       // A parent that was archived meanwhile has nothing left to catch up.
-      refreshProviderSubagents(client, serverId, parentAgentId).catch(() => undefined),
+      refreshProviderSubagents(client, serverId, parentAgentId, { track: false }).catch(
+        () => undefined,
+      ),
     ),
   );
 }
@@ -275,11 +291,33 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
   pendingArchivedIds: new Set(),
   archiveFenceByParent: new Map(),
   trackedParents: new Set(),
+  trackedParentCounts: new Map(),
   trackParent(serverId, parentAgentId) {
     set((state) => {
       const prefix = parentPrefix(serverId, parentAgentId);
-      if (state.trackedParents.has(prefix)) return state;
-      return { trackedParents: new Set(state.trackedParents).add(prefix) };
+      const trackedParentCounts = new Map(state.trackedParentCounts);
+      const previous = state.trackedParents.has(prefix)
+        ? (trackedParentCounts.get(prefix) ?? 1)
+        : 0;
+      trackedParentCounts.set(prefix, previous + 1);
+      if (previous > 0) return { trackedParentCounts };
+      return { trackedParents: new Set(state.trackedParents).add(prefix), trackedParentCounts };
+    });
+  },
+  untrackParent(serverId, parentAgentId) {
+    set((state) => {
+      const prefix = parentPrefix(serverId, parentAgentId);
+      if (!state.trackedParents.has(prefix)) return state;
+      const trackedParentCounts = new Map(state.trackedParentCounts);
+      const remaining = (trackedParentCounts.get(prefix) ?? 1) - 1;
+      if (remaining > 0) {
+        trackedParentCounts.set(prefix, remaining);
+        return { trackedParentCounts };
+      }
+      trackedParentCounts.delete(prefix);
+      const trackedParents = new Set(state.trackedParents);
+      trackedParents.delete(prefix);
+      return { trackedParents, trackedParentCounts };
     });
   },
   // COMPAT(providerSubagentArchive): added in v0.23.0, remove after 2027-06-16.

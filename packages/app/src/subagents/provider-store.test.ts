@@ -46,6 +46,7 @@ afterEach(() => {
     pendingArchivedIds: new Set(),
     archiveFenceByParent: new Map(),
     trackedParents: new Set(),
+    trackedParentCounts: new Map(),
   });
 });
 
@@ -1006,6 +1007,83 @@ describe("resyncing after the update feed resubscribes", () => {
     await resyncProviderSubagents(daemon.client, SERVER_ID);
 
     expect(daemon.requested).toEqual([PARENT_ID]);
+  });
+
+  test("stops listing a parent once its pane unmounts while another parent stays shown", async () => {
+    const daemon = fakeDaemon({});
+    const store = useProviderSubagentStore.getState();
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    await refreshProviderSubagents(daemon.client, SERVER_ID, "second-parent");
+
+    // PARENT_ID's pane closed; second-parent is still on screen.
+    store.untrackParent(SERVER_ID, PARENT_ID);
+    daemon.requested.length = 0;
+    await resyncProviderSubagents(daemon.client, SERVER_ID);
+
+    expect(daemon.requested).toEqual(["second-parent"]);
+  });
+
+  test("keeps listing a parent until its last mounted observer unmounts", async () => {
+    const daemon = fakeDaemon({});
+    const store = useProviderSubagentStore.getState();
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    store.trackParent(SERVER_ID, PARENT_ID);
+    store.untrackParent(SERVER_ID, PARENT_ID);
+
+    daemon.requested.length = 0;
+    await resyncProviderSubagents(daemon.client, SERVER_ID);
+    expect(daemon.requested).toEqual([PARENT_ID]);
+
+    store.untrackParent(SERVER_ID, PARENT_ID);
+    daemon.requested.length = 0;
+    await resyncProviderSubagents(daemon.client, SERVER_ID);
+    expect(daemon.requested).toEqual([]);
+  });
+
+  test("lists a parent again once its pane mounts and refreshes after unmounting", async () => {
+    const daemon = fakeDaemon({});
+    const store = useProviderSubagentStore.getState();
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    store.untrackParent(SERVER_ID, PARENT_ID);
+
+    daemon.requested.length = 0;
+    await resyncProviderSubagents(daemon.client, SERVER_ID);
+    expect(daemon.requested).toEqual([]);
+
+    // The chat is opened again, so its pane lists the parent once more.
+    daemon.lists[PARENT_ID] = [child("child-1", PARENT_ID, "completed")];
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    daemon.requested.length = 0;
+    await resyncProviderSubagents(daemon.client, SERVER_ID);
+
+    expect(daemon.requested).toEqual([PARENT_ID]);
+    expect(status(PARENT_ID, "child-1")).toBe("completed");
+  });
+
+  test("does not extend tracking for a parent it caught up on", async () => {
+    const daemon = fakeDaemon({});
+    const store = useProviderSubagentStore.getState();
+    await refreshProviderSubagents(daemon.client, SERVER_ID, PARENT_ID);
+    await resyncProviderSubagents(daemon.client, SERVER_ID);
+
+    store.untrackParent(SERVER_ID, PARENT_ID);
+    daemon.requested.length = 0;
+    await resyncProviderSubagents(daemon.client, SERVER_ID);
+
+    expect(daemon.requested).toEqual([]);
+  });
+
+  test("skips a parent whose observer count is back to zero", async () => {
+    const daemon = fakeDaemon({});
+    const key = `${SERVER_ID}\0${PARENT_ID}\0`;
+    useProviderSubagentStore.setState({
+      trackedParents: new Set([key]),
+      trackedParentCounts: new Map([[key, 0]]),
+    });
+
+    await resyncProviderSubagents(daemon.client, SERVER_ID);
+
+    expect(daemon.requested).toEqual([]);
   });
 });
 

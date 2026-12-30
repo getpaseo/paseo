@@ -291,11 +291,18 @@ export function useRefreshProviderSubagents({
 
   useEffect(() => {
     if (!enabled || !client) return;
-    return runAfterSwitch(() => {
-      void refreshProviderSubagents(client, serverId, parentAgentId).catch(
+    // This mounted track holds one reference on the parent, so a reconnect only lists the chats
+    // still on screen.
+    useProviderSubagentStore.getState().trackParent(serverId, parentAgentId);
+    const cancel = runAfterSwitch(() => {
+      void refreshProviderSubagents(client, serverId, parentAgentId, { track: false }).catch(
         ignoreProviderSubagentRefreshError,
       );
     });
+    return () => {
+      cancel();
+      useProviderSubagentStore.getState().untrackParent(serverId, parentAgentId);
+    };
   }, [client, enabled, parentAgentId, runAfterSwitch, serverId]);
 }
 
