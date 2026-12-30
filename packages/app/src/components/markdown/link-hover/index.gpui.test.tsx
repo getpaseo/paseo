@@ -68,6 +68,10 @@ function hoverEvent(overrides: Partial<LinkHoverEvent> = {}): LinkHoverEvent {
   };
 }
 
+function describeWeb(link: { url: string }): LinkHoverSubject {
+  return { kind: "web", url: link.url };
+}
+
 function makeClient(getDirectorySuggestions: DirectorySuggestionsFn) {
   return { getDirectorySuggestions };
 }
@@ -276,5 +280,54 @@ describe("GPUI Markdown LinkHover", () => {
     expect(view.getByRole("tooltip").textContent).toBe(
       "https://github.com/getpaseo/paseo/issues/123",
     );
+  });
+
+  it("ignores a stale leave from one Markdown segment after another segment enters a link", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    let segmentA: ReturnType<typeof useLinkHover> = null;
+    let segmentB: ReturnType<typeof useLinkHover> = null;
+    function SegmentA() {
+      segmentA = useLinkHover();
+      return null;
+    }
+    function SegmentB() {
+      segmentB = useLinkHover();
+      return null;
+    }
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <AssistantFileLinkResolverProvider serverId="srv-1" workspaceRoot="/repo" client={null}>
+            <ForgeShorthandProvider forge={null} remoteUrl={null} forgeWeb={null}>
+              <LinkHover markdown="before ```code``` after" describeHover={describeWeb}>
+                <SegmentA />
+                <SegmentB />
+              </LinkHover>
+            </ForgeShorthandProvider>
+          </AssistantFileLinkResolverProvider>
+        </I18nextProvider>
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      segmentA?.onLinkHover(hoverEvent({ url: "https://paseo.sh/a", text: "Link A" }));
+    });
+    // Segment B enters during capture before Segment A's deferred leave arrives.
+    act(() => {
+      segmentB?.onLinkHover(hoverEvent({ url: "https://paseo.sh/b", text: "Link B" }));
+      segmentA?.onLinkHover(hoverEvent({ hovered: false, url: "", text: "" }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(view.getByRole("tooltip").textContent).toBe("https://paseo.sh/b");
+
+    act(() => {
+      segmentB?.onLinkHover(hoverEvent({ hovered: false, url: "", text: "" }));
+    });
+    expect(view.queryByRole("tooltip")).toBeNull();
   });
 });

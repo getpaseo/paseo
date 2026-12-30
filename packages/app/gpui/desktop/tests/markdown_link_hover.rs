@@ -126,23 +126,33 @@ fn open_window(
 }
 
 /// Mirrors rn-gpui's test_driver.rs mouseMove: draws the current frame, then
-/// dispatches one MouseMoveEvent.
-fn mouse_move(cx: &mut TestAppContext, window: gpui::WindowHandle<HoverTestView>, x: f32, y: f32) {
+/// dispatches one or more MouseMoveEvents before effects flush.
+fn mouse_moves(
+    cx: &mut TestAppContext,
+    window: gpui::WindowHandle<HoverTestView>,
+    positions: &[(f32, f32)],
+) {
     window
         .update(cx, |_, window, cx| {
             let clear = window.draw(cx);
             clear.clear(cx);
-            window.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position: point(px(x), px(y)),
-                    pressed_button: None,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
+            for &(x, y) in positions {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(x), px(y)),
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            }
         })
-        .expect("mouse move");
+        .expect("mouse moves");
     cx.run_until_parked();
+}
+
+fn mouse_move(cx: &mut TestAppContext, window: gpui::WindowHandle<HoverTestView>, x: f32, y: f32) {
+    mouse_moves(cx, window, &[(x, y)]);
 }
 
 fn mouse_exit(cx: &mut TestAppContext, window: gpui::WindowHandle<HoverTestView>) {
@@ -189,12 +199,19 @@ fn direct_switch_between_links_and_single_move_leave() {
 
     mouse_move(&mut cx, window, 30.0, 16.0);
     assert_eq!(interaction.hovered_link_id(1, hash), Some(1));
+    let after_enter = interaction.hover_changes();
 
     mouse_move(&mut cx, window, 130.0, 16.0);
     assert_eq!(interaction.hovered_link_id(1, hash), Some(2));
+    assert_eq!(
+        interaction.hover_changes(),
+        after_enter + 1,
+        "direct switch between links emitted an intervening leave"
+    );
 
     mouse_move(&mut cx, window, 30.0, 160.0);
     assert_eq!(interaction.hovered_link_id(1, hash), None);
+    assert_eq!(interaction.hover_changes(), after_enter + 2);
 }
 
 #[test]
@@ -204,33 +221,17 @@ fn move_off_and_immediately_back_to_same_link_keeps_link_hovered() {
 
     mouse_move(&mut cx, window, 30.0, 16.0);
     assert_eq!(interaction.hovered_link_id(1, hash), Some(1));
+    let after_enter = interaction.hover_changes();
 
     // Dispatch both moves without an intermediate draw, matching rapid pointer movement.
-    window
-        .update(&mut cx, |_, window, cx| {
-            let clear = window.draw(cx);
-            clear.clear(cx);
-            window.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position: point(px(30.0), px(160.0)),
-                    pressed_button: None,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
-            window.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position: point(px(30.0), px(16.0)),
-                    pressed_button: None,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
-        })
-        .expect("rapid moves");
-    cx.run_until_parked();
+    mouse_moves(&mut cx, window, &[(30.0, 160.0), (30.0, 16.0)]);
 
     assert_eq!(interaction.hovered_link_id(1, hash), Some(1));
+    assert_eq!(
+        interaction.hover_changes(),
+        after_enter,
+        "rapid move off and back emitted an intervening leave and reset the tooltip"
+    );
 }
 
 #[test]

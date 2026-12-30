@@ -469,19 +469,27 @@ fn emit_link_hover(node_tag: i32, link: Option<&HoveredLink>, window: &mut Windo
     }
 }
 
-fn schedule_link_hover_leave_check(
-    interaction: InteractionState,
+fn is_hitbox_hovered(hitbox_id: gpui::HitboxId, window: &Window, cx: &App) -> bool {
+    !cx.has_active_drag() && hitbox_id.is_hovered(window)
+}
+
+fn schedule_leave_if_hovered(
+    interaction: &InteractionState,
     node_tag: i32,
     hotspot_id: usize,
     hitbox_id: gpui::HitboxId,
     window: &Window,
     cx: &mut App,
 ) {
+    if !interaction.is_hovered_hotspot(node_tag, hotspot_id) {
+        return;
+    }
+    let interaction = interaction.clone();
     window.defer(cx, move |window, cx| {
         // Re-check against the latest hit test so a rapid move back onto this link
         // (or a frame drawn while hover is frozen during scrolling) does not emit a
         // stale leave event.
-        if !cx.has_active_drag() && hitbox_id.is_hovered(window) {
+        if is_hitbox_hovered(hitbox_id, window, cx) {
             return;
         }
         if interaction
@@ -516,16 +524,7 @@ fn link_hotspot(
             // If this link moved, clipped, or lost hover without a MouseMove (e.g.
             // scroll, resize, or keyboard input), verify against the newly committed
             // hit test once the frame finishes.
-            if interaction.is_hovered_hotspot(node_tag, hotspot_id) {
-                schedule_link_hover_leave_check(
-                    interaction.clone(),
-                    node_tag,
-                    hotspot_id,
-                    hitbox_id,
-                    window,
-                    cx,
-                );
-            }
+            schedule_leave_if_hovered(&interaction, node_tag, hotspot_id, hitbox_id, window, cx);
 
             // Listen in Capture phase so later siblings painted after EnrichedMarkdown
             // that stop Bubble propagation on MouseMoveEvent (such as rn-gpui's
@@ -537,8 +536,7 @@ fn link_hotspot(
                     if phase != DispatchPhase::Capture {
                         return;
                     }
-                    let is_hovered = !cx.has_active_drag() && hitbox_id.is_hovered(window);
-                    if is_hovered {
+                    if is_hitbox_hovered(hitbox_id, window, cx) {
                         let next = HoveredLink {
                             content_hash,
                             info: info.clone(),
@@ -550,9 +548,9 @@ fn link_hotspot(
                         if interaction.set_hovered_link(node_tag, hotspot_id, next.clone()) {
                             emit_link_hover(node_tag, Some(&next), window, cx);
                         }
-                    } else if interaction.is_hovered_hotspot(node_tag, hotspot_id) {
-                        schedule_link_hover_leave_check(
-                            interaction.clone(),
+                    } else {
+                        schedule_leave_if_hovered(
+                            &interaction,
                             node_tag,
                             hotspot_id,
                             hitbox_id,

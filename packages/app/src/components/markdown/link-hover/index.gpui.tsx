@@ -15,9 +15,13 @@ interface HoveredLinkSession {
   open: boolean;
 }
 
+type OwnerToken = object;
+
 const TOOLTIP_DELAY_MS = 400;
 
-const LinkHoverContext = createContext<((event: LinkHoverEvent) => void) | null>(null);
+const LinkHoverContext = createContext<((owner: OwnerToken, event: LinkHoverEvent) => void) | null>(
+  null,
+);
 
 function TooltipSurface({
   event,
@@ -115,6 +119,7 @@ function HoveredLinkTooltip({ session }: { session: HoveredLinkSession }) {
 export function LinkHover({ markdown, describeHover, children }: LinkHoverProps) {
   const [session, setSession] = useState<HoveredLinkSession | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeOwnerRef = useRef<OwnerToken | null>(null);
   const nextKeyRef = useRef(0);
   const prevMarkdownRef = useRef(markdown);
 
@@ -130,21 +135,32 @@ export function LinkHover({ markdown, describeHover, children }: LinkHoverProps)
   useEffect(() => {
     if (prevMarkdownRef.current === markdown) return;
     prevMarkdownRef.current = markdown;
+    activeOwnerRef.current = null;
     clearTimer();
     setSession(null);
   }, [markdown, clearTimer]);
 
-  const handleLinkHover = useStableEvent((event: LinkHoverEvent) => {
-    clearTimer();
+  const handleLinkHover = useStableEvent((owner: OwnerToken, event: LinkHoverEvent) => {
     if (!event.hovered) {
+      // A single message split across code fences mounts multiple Markdown views
+      // under one LinkHover provider; ignore a deferred leave from the previous view
+      // after another view has already taken ownership of the active tooltip session.
+      if (activeOwnerRef.current !== owner) {
+        return;
+      }
+      activeOwnerRef.current = null;
+      clearTimer();
       setSession(null);
       return;
     }
+    clearTimer();
     const subject = describeHover({ url: event.url, sourceType: event.sourceType });
     if (!subject) {
+      activeOwnerRef.current = null;
       setSession(null);
       return;
     }
+    activeOwnerRef.current = owner;
     const key = ++nextKeyRef.current;
     setSession({ key, subject, event, open: false });
     timerRef.current = setTimeout(() => {
@@ -165,5 +181,12 @@ export function LinkHover({ markdown, describeHover, children }: LinkHoverProps)
 
 export function useLinkHover(): LinkHoverHandlers | null {
   const onLinkHover = useContext(LinkHoverContext);
-  return useMemo(() => (onLinkHover ? { onLinkHover } : null), [onLinkHover]);
+  const ownerRef = useRef<OwnerToken>({});
+  return useMemo(
+    () =>
+      onLinkHover
+        ? { onLinkHover: (event: LinkHoverEvent) => onLinkHover(ownerRef.current, event) }
+        : null,
+    [onLinkHover],
+  );
 }

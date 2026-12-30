@@ -131,10 +131,16 @@ pub fn link_hover_payload(link: Option<&HoveredLink>) -> Value {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct HoveredState {
+    entries: HashMap<i32, HoveredEntry>,
+    changes: u64,
+}
+
 #[derive(Clone, Default)]
 pub struct InteractionState {
     pending: Arc<Mutex<HashMap<i32, PendingPress>>>,
-    hovered: Arc<Mutex<HashMap<i32, HoveredEntry>>>,
+    hovered: Arc<Mutex<HoveredState>>,
 }
 
 fn contains(rx: f32, ry: f32, rw: f32, rh: f32, x: f32, y: f32) -> bool {
@@ -333,21 +339,31 @@ impl InteractionState {
         self.hovered
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .entries
             .get(&tag)
             .filter(|entry| entry.link.content_hash == content_hash)
             .map(|entry| entry.link.info.id)
+    }
+
+    /// Number of times active hover state changed (enter, switch, or leave).
+    pub fn hover_changes(&self) -> u64 {
+        self.hovered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .changes
     }
 
     /// Records the hovered hotspot for `tag`, returning `true` when the active
     /// hover state changed.
     pub fn set_hovered_link(&self, tag: i32, hotspot_id: usize, link: HoveredLink) -> bool {
         let mut hovered = self.hovered.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = hovered.get(&tag) {
+        if let Some(existing) = hovered.entries.get(&tag) {
             if existing.hotspot_id == hotspot_id && existing.link == link {
                 return false;
             }
         }
-        hovered.insert(tag, HoveredEntry { hotspot_id, link });
+        hovered.entries.insert(tag, HoveredEntry { hotspot_id, link });
+        hovered.changes += 1;
         true
     }
 
@@ -355,6 +371,7 @@ impl InteractionState {
         self.hovered
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .entries
             .get(&tag)
             .is_some_and(|entry| entry.hotspot_id == hotspot_id)
     }
@@ -364,27 +381,31 @@ impl InteractionState {
     pub fn clear_hovered_hotspot(&self, tag: i32, hotspot_id: usize) -> Option<HoveredLink> {
         let mut hovered = self.hovered.lock().unwrap_or_else(|e| e.into_inner());
         if hovered
+            .entries
             .get(&tag)
             .is_some_and(|entry| entry.hotspot_id == hotspot_id)
         {
-            return hovered.remove(&tag).map(|entry| entry.link);
+            hovered.changes += 1;
+            return hovered.entries.remove(&tag).map(|entry| entry.link);
         }
         None
     }
 
     /// Clears `tag`'s hover unconditionally (used when the pointer leaves the view).
     pub fn clear_hovered_tag(&self, tag: i32) -> Option<HoveredLink> {
-        self.hovered
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&tag)
-            .map(|entry| entry.link)
+        let mut hovered = self.hovered.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = hovered.entries.remove(&tag).map(|entry| entry.link);
+        if removed.is_some() {
+            hovered.changes += 1;
+        }
+        removed
     }
 
     pub fn prune_hovered(&self, mut is_alive: impl FnMut(i32) -> bool) {
         self.hovered
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .entries
             .retain(|&tag, _| is_alive(tag));
     }
 
