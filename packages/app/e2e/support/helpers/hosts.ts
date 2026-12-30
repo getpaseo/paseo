@@ -214,6 +214,22 @@ export async function openHostAppearanceSettings(page: Page, serverId: string): 
   await expect(page.getByTestId("host-appearance-preview")).toBeVisible({ timeout: 15_000 });
 }
 
+const HOST_GLYPH_SLOTS = {
+  "page title": "title-host-icon",
+  "phone title": "header-title-icon",
+  "phone subtitle": "header-subtitle-icon",
+} as const;
+
+/** The host's icon, in its color, leading its name on a Settings title or phone header. */
+export async function expectHostGlyph(
+  page: Page,
+  slot: keyof typeof HOST_GLYPH_SLOTS,
+  color: IdentityColorName,
+): Promise<void> {
+  const glyph = page.getByTestId(HOST_GLYPH_SLOTS[slot]).filter({ visible: true }).locator("svg");
+  await expect(glyph).toHaveAttribute("stroke", identityForeground(color, "light"));
+}
+
 // Settings replaces the workspace sidebar, so badge assertions need the app shell back. Going
 // through the in-app back control (rather than a fresh goto) also keeps the auto-seed fixture
 // from rewriting the host registry, since init scripts only re-run on a real navigation.

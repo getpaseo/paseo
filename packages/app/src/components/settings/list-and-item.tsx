@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { PageLayout } from "@/components/page-layout";
+import { PageLayout, type PageHost } from "@/components/page-layout";
 import { Button } from "@/components/ui/button";
 import {
   SETTINGS_LIST_AND_ITEM_MIN_WIDTH,
@@ -47,7 +47,7 @@ export interface SettingsListAndItemProps {
   listKey: string;
   title: string;
   /** The host whose list this is. */
-  hostName?: string;
+  host?: PageHost;
   description?: string;
   descriptionTestID?: string;
   /** Standalone width of the list column when no item is open. Defaults to `"default"`. */
@@ -73,7 +73,7 @@ export interface SettingsListAndItemProps {
 export function SettingsListAndItem({
   listKey,
   title,
-  hostName,
+  host,
   description,
   descriptionTestID,
   listWidth = "default",
@@ -121,7 +121,7 @@ export function SettingsListAndItem({
               <SelectedRowContext.Provider value={revealRow}>
                 <PageLayout
                   title={title}
-                  hostName={hostName}
+                  host={host}
                   titlePlacement={isBesideItem ? "strip" : "page"}
                   description={description}
                   descriptionTestID={descriptionTestID}
@@ -146,7 +146,7 @@ export function SettingsListAndItem({
           <BesideListContext.Provider value={isSplit}>
             <PageLayout
               title={isCompact ? title : undefined}
-              hostName={isCompact ? hostName : undefined}
+              host={isCompact ? host : undefined}
               onBack={headerBack}
               testID={isCompact ? undefined : "settings-detail-scroll-body"}
             >
