@@ -58,7 +58,6 @@ export function PluginCommandCenterActions() {
           }
         : null,
     );
-    return () => publishPluginLocation(null);
   }, [
     focusedTab.panelId,
     focusedTab.tabKind,
@@ -67,6 +66,7 @@ export function PluginCommandCenterActions() {
     handedWorkspaceId,
     serverId,
   ]);
+  useEffect(() => () => publishPluginLocation(null), []);
   const installed = useInstalledPlugins();
   const plugins = useMemo(
     () => installed.filter((plugin) => plugin.serverId === serverId),
