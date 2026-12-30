@@ -22,7 +22,8 @@ import {
 import { createFileDeviceKeyStore, createLeanHostClient } from "@getpaseo/client/node/lean";
 import { connectToDaemon } from "../src/utils/client.js";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
-import { createTempDirs, getRandomPort, startTestDaemon } from "./helpers/test-daemon.ts";
+import { getAvailablePort } from "./helpers/network.ts";
+import { createTempDirs, startTestDaemon } from "./helpers/test-daemon.ts";
 
 console.log("=== Access Commands ===\n");
 
@@ -317,7 +318,7 @@ try {
     const lan = Object.values(networkInterfaces())
       .flat()
       .find((entry) => entry?.family === "IPv4" && !entry.internal);
-    const extra = lan && `${lan.address}:${getRandomPort()}`;
+    const extra = lan && `${lan.address}:${await getAvailablePort(lan.address)}`;
     restartedDaemon = await startTestDaemon({
       ...offlineDirs,
       probeViaHome: true,
@@ -328,6 +329,16 @@ try {
     assert.strictEqual(parseJson<PolicyView>(await online("status", "--json")).mode, "protected");
 
     if (extra) {
+      const client = await connectToDaemon({ target: { kind: "instance", home: offlineHome } });
+      try {
+        const { extraListeners } = await client.getDaemonStatus({ includeProviders: false });
+        assert.ok(
+          extraListeners?.some(({ address, state }) => address === extra && state === "listening"),
+          "the second listener must be bound before issuing an invite",
+        );
+      } finally {
+        await client.close();
+      }
       const liveInvite = parseJson<InviteView>(
         await online("invite", "--add-device", "owner", "--json"),
       );
