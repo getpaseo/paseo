@@ -5004,6 +5004,11 @@ export class CodexAppServerAgentSession implements AgentSession {
               : customConfig.model_provider;
           params.modelProvider = provider;
           codexConfig.model_provider = provider;
+          // Overriding the provider makes Codex drop the thread's saved model and fall back to
+          // the global default, which this provider may not serve.
+          if (this.config.model) {
+            params.model = this.config.model;
+          }
         }
         await this.resumeThread(this.client, this.currentThreadId, params);
       }

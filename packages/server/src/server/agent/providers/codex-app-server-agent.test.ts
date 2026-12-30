@@ -4573,6 +4573,44 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("reopening a custom-provider agent resumes its thread on the selected model", async () => {
+    const appServer = createFakeCodexAppServer({
+      "thread/read": () => ({ thread: { id: "saved-thread", modelProvider: "local" } }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project", model: "qwen4" }),
+      { provider: "codex", sessionId: "saved-thread" },
+      createTestLogger(),
+      async () => appServer.child,
+      {
+        customCodexConfig: {
+          model_provider: "local",
+          model_providers: {
+            local: {
+              name: "Local",
+              base_url: "http://127.0.0.1:8080/v1",
+              requires_openai_auth: false,
+              wire_api: "responses",
+            },
+          },
+        },
+      },
+    );
+
+    try {
+      await session.connect();
+      const resume = appServer.requests().find((request) => request.method === "thread/resume");
+      expect(resume?.params).toMatchObject({
+        threadId: "saved-thread",
+        modelProvider: "local",
+        model: "qwen4",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
   test("reopening an agent whose timeline Paseo still holds does not read Codex history", async () => {
     const codex = createReopenableCodexAgent({
       "saved-thread": [
