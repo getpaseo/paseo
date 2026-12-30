@@ -28,12 +28,20 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
  * A pill above an agent's composer. Matches Paseo's composer pill chrome, pending-promise state,
  * and error toast handling while anchoring any popover opened by `openPopover` to the pressed pill.
  */
-export function ComposerPill({ icon, label, title, disabled = false, onPress }: ComposerPillProps) {
+export function ComposerPill({
+  icon,
+  label,
+  title,
+  disabled = false,
+  onPress,
+  onLongPress,
+}: ComposerPillProps) {
   const frame = useComposerPillItemFrame();
   const toast = useToast();
   const pillRef = useRef<View | null>(null);
   const mountedRef = useRef(true);
   const pendingRef = useRef(false);
+  const longPressedRef = useRef(false);
   const [pending, setPending] = useState(false);
 
   useEffect(() => {
@@ -62,6 +70,7 @@ export function ComposerPill({ icon, label, title, disabled = false, onPress }: 
 
   const handlePress = useCallback(() => {
     if (disabled || pendingRef.current) return;
+    if (longPressedRef.current) return;
     frame?.anchorTo(pillRef.current);
     try {
       const result = onPress();
@@ -80,6 +89,16 @@ export function ComposerPill({ icon, label, title, disabled = false, onPress }: 
       toast.error(toErrorMessage(error));
     }
   }, [disabled, frame, onPress, toast]);
+
+  const handleLongPress = useCallback(() => {
+    if (!onLongPress || disabled || pendingRef.current) return;
+    longPressedRef.current = true;
+    onLongPress();
+  }, [disabled, onLongPress]);
+
+  const handlePressIn = useCallback(() => {
+    longPressedRef.current = false;
+  }, []);
 
   const accessibilityState = useMemo(
     () => ({ busy: pending, disabled: isDisabled }),
@@ -116,6 +135,8 @@ export function ComposerPill({ icon, label, title, disabled = false, onPress }: 
       aria-busy={pending}
       disabled={isDisabled}
       onPress={handlePress}
+      onPressIn={handlePressIn}
+      onLongPress={onLongPress ? handleLongPress : undefined}
       raised={isActive}
       icon={glyph}
       label={label || undefined}

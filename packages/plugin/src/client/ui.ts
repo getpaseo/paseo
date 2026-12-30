@@ -244,6 +244,8 @@ export interface ComposerPillProps {
   title?: string;
   disabled?: boolean;
   onPress(): void | Promise<void>;
+  /** Runs when the pill is held, such as a secondary stop or options action. */
+  onLongPress?(): void;
 }
 /** A pill above an agent's composer. Render it from a composer pill item's `Component`. */
 export declare const ComposerPill: ComponentType<ComposerPillProps>;
