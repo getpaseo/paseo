@@ -10,7 +10,7 @@ import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { DaemonRpcError } from "@getpaseo/client";
 import type { DaemonClientCore } from "@getpaseo/client/node/lean";
 import {
-  getMainListenAddress,
+  splitListen,
   readPersistedConfig,
   resolveConfigFromPersisted,
 } from "@getpaseo/server/configuration";
@@ -70,7 +70,7 @@ export interface AccessControl {
   /** The relay pairing URL the daemon offers, or null when relay is off or unavailable. */
   getRelayPairingUrl(): Promise<string | null>;
   /** Where the daemon accepts plain direct connections, for composing a direct invite link. */
-  getDirectEndpoint(): DirectEndpoint | null;
+  getDirectEndpoints(): Promise<DirectEndpoint[]>;
   close(): Promise<void>;
 }
 
@@ -118,16 +118,24 @@ export async function openAccessControl(target: DaemonTarget): Promise<AccessCon
       return openOfflineControl(target.home);
     }
     const client = await connectToDaemon({ target, instance });
-    return createOnlineControl(client, {
-      directEndpoint: instance.listen ? directEndpointOfListen(instance.listen) : null,
+    return createOnlineControl(client, async () => {
+      const status = await client
+        .getDaemonStatus({ includeProviders: false, timeout: ACCESS_RPC_TIMEOUT_MS })
+        .catch(() => null);
+      const addresses = instance.listen ? [instance.listen] : [];
+      for (const listener of status?.extraListeners ?? []) {
+        if (listener.state === "listening") addresses.push(listener.address);
+      }
+      return addresses.map(plainEndpoint);
     });
   }
   const client = await connectToDaemon({ target });
-  return createOnlineControl(client, { directEndpoint: directEndpointOfHost(target.host) });
+  const endpoint = directEndpointOfHost(target.host);
+  return createOnlineControl(client, async () => (endpoint ? [endpoint] : []));
 }
 
-function directEndpointOfListen(listen: string): DirectEndpoint | null {
-  return { hostPort: getMainListenAddress(listen), useTls: false };
+function plainEndpoint(hostPort: string): DirectEndpoint {
+  return { hostPort, useTls: false };
 }
 
 // A direct invite link carries a host, a port and whether TLS is used. An address that also has
@@ -148,7 +156,7 @@ function directEndpointOfHost(host: string): DirectEndpoint | null {
 
 function createOnlineControl(
   client: DaemonClientCore,
-  daemon: { directEndpoint: DirectEndpoint | null },
+  getDirectEndpoints: AccessControl["getDirectEndpoints"],
 ): AccessControl {
   return {
     offline: false,
@@ -196,7 +204,7 @@ function createOnlineControl(
       const offer = await client.getDaemonPairingOffer({ timeout: ACCESS_RPC_TIMEOUT_MS });
       return offer.relayEnabled ? offer.url || null : null;
     },
-    getDirectEndpoint: () => daemon.directEndpoint,
+    getDirectEndpoints,
     close: () => client.close().catch(() => undefined),
   };
 }
@@ -230,7 +238,7 @@ async function openOfflineControl(home: string): Promise<AccessControl> {
       const { resolveLocalPairingOffer } = await import("../daemon/pair.js");
       return (await resolveLocalPairingOffer({ paseoHome: home })).url;
     },
-    getDirectEndpoint: () => {
+    getDirectEndpoints: async () => {
       // Read only to compose an invite link: a damaged config must not block recovery.
       try {
         const config = resolveConfigFromPersisted(
@@ -238,9 +246,9 @@ async function openOfflineControl(home: string): Promise<AccessControl> {
           readPersistedConfig(home, { defaultsIfMissing: true }),
           { env: {} },
         );
-        return directEndpointOfListen(config.listen);
+        return splitListen(config.listen).map(plainEndpoint);
       } catch {
-        return null;
+        return [];
       }
     },
     close: async () => access.close(),

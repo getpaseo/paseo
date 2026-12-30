@@ -79,6 +79,28 @@ let restartedDaemon: Awaited<ReturnType<typeof startTestDaemon>> | null = null;
 
 try {
   {
+    const home = await mkdtemp(join(tmpdir(), "paseo-invite-listeners-"));
+    try {
+      const daemonConfig = { listen: "127.0.0.1:6797,192.0.2.10:6797", relay: { enabled: false } };
+      await writeFile(join(home, "config.json"), JSON.stringify({ daemon: daemonConfig }));
+      const invite = parseJson<InviteView>(
+        await runLocalPaseo([
+          "access",
+          "invite",
+          "--add-device",
+          "owner",
+          "--home",
+          home,
+          "--json",
+        ]),
+      );
+      assert.strictEqual(invite.links.direct, `tcp://192.0.2.10:6797?invite=${invite.token}`);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+
+  {
     console.log("Test 1: status reports an open daemon and the owner account");
     const status = parseJson<PolicyView>(await owner("status", "--json"));
     assert.strictEqual(status.mode, "open");
