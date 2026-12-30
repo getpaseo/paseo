@@ -23,10 +23,11 @@ import {
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { getWorkspaceFileAttachmentKey } from "@/attachments/workspace-file";
 import { getAttachmentKey } from "@/composer/attachments/workspace-cleanup";
+import { getPluginResourceAttachmentKey } from "@/plugins/attachments/model";
 import { getPluginResourcePillContent } from "@/plugins/attachments/pill";
 import { useInstalledPlugins } from "@/plugins/registry";
 import type { InstalledPlugin } from "@/plugins/types";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
 
 export interface ComposerPendingFile {
   id: number;
@@ -87,6 +88,7 @@ function useComposerAttachmentEntries({
 }: ComposerCompactAttachmentsProps): AttachmentEntry[] {
   const { t } = useTranslation();
   const plugins = useInstalledPlugins();
+  const hosts = useHosts();
   const client = useHostRuntimeClient(serverId);
   const restoredUploads = useMemo(
     () => attachments.flatMap((attachment) => restoredUploadedImage(attachment) ?? []),
@@ -107,6 +109,7 @@ function useComposerAttachmentEntries({
   const restoredMetadata = useDaemonUploadedImages({ images: restoredImages, client, serverId });
 
   return useMemo(() => {
+    const hostLabels = new Map(hosts.map((host) => [host.serverId, host.label]));
     const downloaded = new Map(
       restoredUploads.map((upload, i) => [upload.id, restoredMetadata[i]]),
     );
@@ -117,6 +120,7 @@ function useComposerAttachmentEntries({
         attachment,
         downloadedImage: upload ? (downloaded.get(upload.id) ?? null) : null,
         plugins,
+        hostLabels,
         labels,
         t,
         index,
@@ -143,6 +147,7 @@ function useComposerAttachmentEntries({
     return [...drafts.filter(isImage), ...drafts.filter((entry) => !isImage(entry)), ...uploading];
   }, [
     attachments,
+    hosts,
     labels,
     onOpen,
     onRemove,
@@ -162,6 +167,7 @@ interface DescribeComposerAttachmentInput {
   /** The host's copy of a restored image, once downloaded. */
   downloadedImage: AttachmentMetadata | null;
   plugins: readonly InstalledPlugin[];
+  hostLabels: ReadonlyMap<string, string>;
   labels: ComposerAttachmentLabels;
   t: TFunction;
   index: number;
@@ -170,7 +176,18 @@ interface DescribeComposerAttachmentInput {
 }
 
 function describeComposerAttachment(input: DescribeComposerAttachmentInput): AttachmentEntry {
-  const { serverId, attachment, downloadedImage, plugins, labels, t, index, open, remove } = input;
+  const {
+    serverId,
+    attachment,
+    downloadedImage,
+    plugins,
+    hostLabels,
+    labels,
+    t,
+    index,
+    open,
+    remove,
+  } = input;
   const call = { type: "call", run: open } as const;
 
   if (attachment.kind === "image") {
@@ -262,11 +279,16 @@ function describeComposerAttachment(input: DescribeComposerAttachmentInput): Att
     });
   }
   if (attachment.kind === "plugin_resource") {
+    const sourceServerId = attachment.sourceServerId ?? serverId;
     const plugin =
       plugins.find(
-        (candidate) => candidate.serverId === serverId && candidate.id === attachment.pluginId,
+        (candidate) =>
+          candidate.serverId === sourceServerId && candidate.id === attachment.pluginId,
       ) ?? null;
-    return pluginEntry({ attachment, plugin, labels, open: call, remove });
+    const sourceHostLabel = attachment.sourceServerId
+      ? hostLabels.get(attachment.sourceServerId)
+      : undefined;
+    return pluginEntry({ attachment, plugin, sourceHostLabel, labels, open: call, remove });
   }
   const { kindLabel, numberLabel } = getForgeItemReference(attachment.item);
   return contentEntry({
@@ -283,19 +305,22 @@ function describeComposerAttachment(input: DescribeComposerAttachmentInput): Att
 function pluginEntry(input: {
   attachment: Extract<ComposerAttachment, { kind: "plugin_resource" }>;
   plugin: InstalledPlugin | null;
+  sourceHostLabel: string | undefined;
   labels: ComposerAttachmentLabels;
   open: AttachmentEntryActions["open"];
   remove: () => void;
 }): AttachmentEntry {
-  const { attachment, plugin, labels, open, remove } = input;
+  const { attachment, plugin, sourceHostLabel, labels, open, remove } = input;
   const content: AttachmentPillContent & { sourceTitle: string } = getPluginResourcePillContent(
     attachment,
     plugin,
   );
   return contentEntry({
-    key: `${attachment.pluginId}:${attachment.sourceId}:${attachment.item.id}`,
-    content,
-    // The chip names the item and its identifier; the source's title is in the list's detail.
+    key: getPluginResourceAttachmentKey(attachment),
+    // The compact row can truncate the title. Keep the remote host at the start.
+    content: sourceHostLabel
+      ? { ...content, title: `${sourceHostLabel} · ${content.title}` }
+      : content,
     type: attachment.item.identifier.trim(),
     open,
     openLabel: labels.openGithub(content.sourceTitle, attachment.item.identifier),
