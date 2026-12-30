@@ -1,7 +1,8 @@
-import { cp, mkdir } from "node:fs/promises";
+import { cp, mkdir, readdir } from "node:fs/promises";
 import { request } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
+import { backup, DatabaseSync } from "node:sqlite";
 import { compare, hashSync } from "bcryptjs";
 import { ACCESS_PERMISSION_PRESETS, type AccessPolicy } from "@getpaseo/protocol/access";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
@@ -182,6 +183,21 @@ function writeConfigRelay(paseoHome: string, port: number): void {
   });
 }
 
+/** SQLite can remove its sidecars during a recursive copy, and the WAL may still hold commits. */
+export async function snapshotSeededHome(source: string, destination: string): Promise<void> {
+  await mkdir(destination);
+  for (const name of await readdir(source)) {
+    if (["paseo.db", "paseo.db-wal", "paseo.db-shm", "paseo.db-journal"].includes(name)) continue;
+    await cp(path.join(source, name), path.join(destination, name), { recursive: true });
+  }
+  const database = new DatabaseSync(path.join(source, "paseo.db"), { readOnly: true });
+  try {
+    await backup(database, path.join(destination, "paseo.db"));
+  } finally {
+    database.close();
+  }
+}
+
 /** Owns every home and daemon a suite creates. Call `dispose` when the suite is done. */
 export function createAdmissionHosts() {
   const homes: string[] = [];
@@ -217,11 +233,21 @@ export function createAdmissionHosts() {
     if (!seeded) {
       seeded = (async () => {
         const host = await boot(await createHome(), undefined);
-        const home = await seedDevices(host, stored);
-        await stop(host);
-        return home;
+        let home: SeededHome;
+        try {
+          home = await seedDevices(host, stored);
+        } finally {
+          await stop(host);
+        }
+        // Concurrent starts only copy this closed snapshot, never reopening the seed database.
+        const homeRoot = await createHome();
+        await snapshotSeededHome(host.paseoHome, path.join(homeRoot, ".paseo"));
+        return { ...home, homeRoot };
       })();
       seeds.set(stored, seeded);
+      void seeded.catch(() => {
+        if (seeds.get(stored) === seeded) seeds.delete(stored);
+      });
     }
     return seeded;
   }
