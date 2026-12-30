@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineTrigger, defineWorkflow, expr, ref, step, terminal, tpl } from "../src/dsl.js";
+import {
+  compileWorkflow,
+  defineTrigger,
+  defineWorkflow,
+  expr,
+  ref,
+  step,
+  terminal,
+  tpl,
+} from "../src/dsl.js";
 import {
   createWorkflowEngine,
   type JsonObject,
@@ -16,10 +25,6 @@ import {
   createMemoryWorkflowStore,
 } from "../src/testing.js";
 import { compileWorkflowYaml, WorkflowYamlError } from "../src/yaml.js";
-
-function roundTripIR(ir: WorkflowIR): WorkflowIR {
-  return JSON.parse(JSON.stringify(ir)) as WorkflowIR;
-}
 
 function makeEvent(
   type: string,
@@ -388,7 +393,7 @@ describe("multi-trigger static validation", () => {
 });
 
 describe("multi-trigger runtime routing", () => {
-  const twoEntryWorkflow = roundTripIR(
+  const twoEntryWorkflow = compileWorkflow(
     defineWorkflow({
       id: "multi-entry",
       on: [
@@ -441,7 +446,7 @@ describe("multi-trigger runtime routing", () => {
   });
 
   it("uses declaration-order first-match-wins for multiple triggers on the same event", async () => {
-    const orderedWorkflow = roundTripIR(
+    const orderedWorkflow = compileWorkflow(
       defineWorkflow({
         id: "ordered",
         on: [
@@ -488,7 +493,7 @@ describe("multi-trigger runtime routing", () => {
   });
 
   it("throws when engine.start has no manual.run trigger or no matching event trigger", async () => {
-    const noManual = roundTripIR(
+    const noManual = compileWorkflow(
       defineWorkflow({
         id: "event-only",
         on: [{ event: "acme.ping", connection: "acme-main", next: "work" }],
@@ -524,7 +529,7 @@ describe("multi-trigger runtime routing", () => {
   });
 
   it("skips disabled workflows during ingest while allowing explicit engine.start", async () => {
-    const disabled = roundTripIR(
+    const disabled = compileWorkflow(
       defineWorkflow({
         id: "disabled-wf",
         enabled: false,
@@ -545,5 +550,46 @@ describe("multi-trigger runtime routing", () => {
 
     const started = await engine.start({ workflowId: "disabled-wf" });
     expect(started.status).toBe("done");
+  });
+
+  it("fails the parent run cleanly when wait_workflow dispatchIfMissing targets an event-only child", async () => {
+    const child = compileWorkflow(
+      defineWorkflow({
+        id: "event-only-child",
+        on: [{ event: "acme.ping", next: "work" }],
+        steps: {
+          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
+        },
+        publish: { key: "child-key", payload: { verdict: "ok" } },
+      }),
+    );
+    const parent = compileWorkflow(
+      defineWorkflow({
+        id: "parent-wf",
+        on: [{ event: "manual.run", next: "wait_child" }],
+        steps: {
+          wait_child: step.waitWorkflow({
+            workflow: "event-only-child",
+            outputKey: "child-key",
+            dispatchIfMissing: true,
+            on: { ok: terminal.done() },
+          }),
+        },
+      }),
+    );
+
+    const { engine, store } = createTestHost([child, parent]);
+
+    const run = await engine.start({ workflowId: "parent-wf" });
+    expect(run.status).toBe("failed");
+    expect(run.terminalReason).toBe('workflow "event-only-child" has no trigger for manual.run');
+
+    const stored = await store.loadRun(run.id);
+    expect(stored?.status).toBe("failed");
+    expect(stored?.attempts[0]?.status).toBe("failed");
+    expect(stored?.attempts[0]?.error).toBe(
+      'workflow "event-only-child" has no trigger for manual.run',
+    );
+    expect(await store.listSuspendedWaits()).toHaveLength(0);
   });
 });

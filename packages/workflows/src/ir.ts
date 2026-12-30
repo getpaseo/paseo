@@ -24,7 +24,7 @@ import {
   validateOutcomeRoutes,
   type IntegrationLookup,
 } from "./internal/outcomes.js";
-import { routesOf } from "./internal/routes.js";
+import { hasTriggerConditions, routesOf } from "./internal/routes.js";
 import type { IntegrationRegistry, WorkflowIntegration } from "./index.js";
 
 export type {
@@ -709,13 +709,6 @@ export function validateWorkflowIR(
   }
 
   return ir;
-}
-
-function hasTriggerConditions(trigger: TriggerIR): boolean {
-  if (trigger.connection !== undefined) {
-    return true;
-  }
-  return trigger.filters !== undefined && Object.keys(trigger.filters).length > 0;
 }
 
 function validateTriggers(

@@ -51,7 +51,7 @@ import { buildExpressionContext } from "./expression-context.js";
 import { validateAgainstSchema } from "./json-schema.js";
 import { resolveTransition, type StepEnding } from "./machine.js";
 import { checkAgentOutcome, checkOutcome, integrationOutcomes } from "./outcomes.js";
-import { errorRoute } from "./routes.js";
+import { errorRoute, hasTriggerConditions, hasTriggerFilters } from "./routes.js";
 import { refuseUnenforcedLimits, stepLimitsOf } from "./step-limits.js";
 import {
   computeBackoffMs,
@@ -915,10 +915,31 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
     if (step.dispatchIfMissing === true) {
       const childInputs = evaluateExprMap(step.inputs, ctx);
-      await engine.start({
-        workflowId: step.workflow,
-        inputs: childInputs,
-      });
+      try {
+        await engine.start({
+          workflowId: step.workflow,
+          inputs: childInputs,
+        });
+      } catch (error) {
+        const current = await store.loadRun(run.id);
+        const currentAttempt = current?.attempts.find((item) => item.id === attempt.id);
+        if (
+          current !== undefined &&
+          current.status === "waiting" &&
+          currentAttempt?.status === "waiting"
+        ) {
+          const message = error instanceof Error ? error.message : String(error);
+          await store.completeStepAttempt({
+            runId: run.id,
+            attemptId: attempt.id,
+            status: "failed",
+            error: message,
+            now: clock.now(),
+          });
+          await finalizeRunTerminal(workflow, run.id, "failed", message);
+          return { done: false };
+        }
+      }
     }
 
     // Re-check whether the child workflow published synchronously while we were advancing.
@@ -1335,10 +1356,13 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (trigger.event !== event.type) {
       return false;
     }
+    if (!hasTriggerConditions(trigger)) {
+      return true;
+    }
     if (trigger.connection !== undefined && trigger.connection !== event.connection) {
       return false;
     }
-    if (trigger.filters === undefined || Object.keys(trigger.filters).length === 0) {
+    if (!hasTriggerFilters(trigger)) {
       return true;
     }
 
@@ -1348,11 +1372,11 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       const integration = registry.get(integrationId);
       const triggerSpec = integration?.triggers?.[event.type];
       if (triggerSpec?.matchFilters !== undefined) {
-        return triggerSpec.matchFilters(event, trigger.filters);
+        return triggerSpec.matchFilters(event, trigger.filters!);
       }
     }
 
-    return matchGenericFilters(event, trigger.filters);
+    return matchGenericFilters(event, trigger.filters!);
   };
 
   const findMatchingTrigger = (

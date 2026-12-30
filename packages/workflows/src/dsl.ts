@@ -39,7 +39,6 @@ import {
   type TerminalStatus,
   type TransitionTargetIR,
   type TriggerIR,
-  type TriggerRecurrenceIR,
   type WaitWorkflowStepIR,
   WorkflowValidationError,
   type WorkflowIR,
@@ -765,20 +764,11 @@ export const step = {
   sleep: sleepStep,
 } as const;
 
-export interface TriggerInput {
-  readonly event: string;
-  readonly connection?: string;
-  readonly filters?: JsonObject;
-  readonly recurrence?: TriggerRecurrenceIR;
+export type TriggerInput = Omit<TriggerIR, "next"> & {
   readonly next: string | StepHandle;
-}
+};
 
-export interface ShorthandTriggerInput {
-  readonly event: string;
-  readonly connection?: string;
-  readonly filters?: JsonObject;
-  readonly recurrence?: TriggerRecurrenceIR;
-}
+export type ShorthandTriggerInput = Omit<TriggerIR, "next">;
 
 export interface DefineWorkflowInput {
   readonly id?: string;
@@ -847,6 +837,14 @@ function collectStepBlueprints(input: DefineWorkflowInput): Map<string, StepBlue
   return blueprintMap;
 }
 
+function assertTriggerList(on: unknown): void {
+  if (!Array.isArray(on)) {
+    throw new WorkflowValidationError([
+      { path: "on", message: '"on" must be a list of triggers, each with an "event"' },
+    ]);
+  }
+}
+
 /**
  * Compile a declarative multi-step workflow into pure validated JSON `WorkflowIR` (zero closures).
  */
@@ -855,11 +853,7 @@ export function defineWorkflow(input: DefineWorkflowInput): WorkflowIR {
   if (workflowId === undefined || workflowId.trim().length === 0) {
     throw new Error("defineWorkflow requires a non-empty id (or name)");
   }
-  if (!Array.isArray(input.on)) {
-    throw new WorkflowValidationError([
-      { path: "on", message: '"on" must be a list of triggers, each with an "event"' },
-    ]);
-  }
+  assertTriggerList(input.on);
 
   const blueprintMap = collectStepBlueprints(input);
   const states: Record<string, StepIR> = {};
@@ -906,11 +900,7 @@ export function defineTrigger<TOutcome extends string = "ok">(
   if (workflowId === undefined || workflowId.trim().length === 0) {
     throw new Error("defineTrigger requires a non-empty name (or id)");
   }
-  if (!Array.isArray(input.on)) {
-    throw new WorkflowValidationError([
-      { path: "on", message: '"on" must be a list of triggers, each with an "event"' },
-    ]);
-  }
+  assertTriggerList(input.on);
 
   // Declared outcomes need their own routes; only a step without any gets `ok: done`.
   const declares = (input.run.outcomes?.length ?? 0) > 0;
@@ -939,23 +929,26 @@ export function compileWorkflow(workflow: WorkflowIR): WorkflowIR {
 }
 
 function normalizeTriggers(on: readonly TriggerIR[]): readonly TriggerIR[] {
-  return on.map((trigger) => {
-    const cleanTrigger: Record<string, unknown> = { event: trigger.event };
-    if (trigger.connection !== undefined) cleanTrigger["connection"] = trigger.connection;
-    if (trigger.filters !== undefined) cleanTrigger["filters"] = structuredClone(trigger.filters);
-    if (trigger.recurrence !== undefined) {
-      cleanTrigger["recurrence"] =
-        trigger.recurrence.timezone === undefined
-          ? { start: trigger.recurrence.start, rule: trigger.recurrence.rule }
-          : {
-              start: trigger.recurrence.start,
-              rule: trigger.recurrence.rule,
-              timezone: trigger.recurrence.timezone,
-            };
-    }
-    if (trigger.next !== undefined) cleanTrigger["next"] = trigger.next;
-    return cleanTrigger as unknown as TriggerIR;
-  });
+  return on.map(
+    (trigger): TriggerIR => ({
+      event: trigger.event,
+      ...(trigger.connection === undefined ? {} : { connection: trigger.connection }),
+      ...(trigger.filters === undefined ? {} : { filters: structuredClone(trigger.filters) }),
+      ...(trigger.recurrence === undefined
+        ? {}
+        : {
+            recurrence:
+              trigger.recurrence.timezone === undefined
+                ? { start: trigger.recurrence.start, rule: trigger.recurrence.rule }
+                : {
+                    start: trigger.recurrence.start,
+                    rule: trigger.recurrence.rule,
+                    timezone: trigger.recurrence.timezone,
+                  },
+          }),
+      next: trigger.next,
+    }),
+  );
 }
 
 function normalizeInputSpecs(
