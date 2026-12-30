@@ -3,6 +3,7 @@ import {
   Pressable,
   View,
   type NativeSyntheticEvent,
+  type PressableStateCallbackType,
   type TextInputKeyPressEventData,
   type TextInputProps,
 } from "react-native";
@@ -206,6 +207,25 @@ function FloatingClearSlot({
   accessibilityLabel: string;
   testID?: string;
 }) {
+  const renderDisc = useCallback(
+    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => (
+      <View
+        style={[
+          styles.floatingClearDisc,
+          hovered ? styles.floatingClearDiscHovered : null,
+          pressed ? styles.floatingClearDiscPressed : null,
+        ]}
+      >
+        <ThemedX
+          size={FLOATING_CLEAR_GLYPH_SIZE}
+          strokeWidth={FLOATING_CLEAR_GLYPH_STROKE}
+          absoluteStrokeWidth
+          uniProps={floatingFillColorMapping}
+        />
+      </View>
+    ),
+    [],
+  );
   if (!visible) return <View style={styles.floatingTrailingSlot} />;
   return (
     <Pressable
@@ -215,14 +235,7 @@ function FloatingClearSlot({
       testID={testID}
       style={styles.floatingTrailingSlot}
     >
-      <View style={styles.floatingClearDisc}>
-        <ThemedX
-          size={FLOATING_CLEAR_GLYPH_SIZE}
-          strokeWidth={FLOATING_CLEAR_GLYPH_STROKE}
-          absoluteStrokeWidth
-          uniProps={floatingFillColorMapping}
-        />
-      </View>
+      {renderDisc}
     </Pressable>
   );
 }
@@ -280,6 +293,12 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.foregroundMuted,
     alignItems: "center",
     justifyContent: "center",
+  },
+  floatingClearDiscHovered: {
+    backgroundColor: theme.colors.foreground,
+  },
+  floatingClearDiscPressed: {
+    opacity: 0.85,
   },
   leadingSlot: {
     width: 16,

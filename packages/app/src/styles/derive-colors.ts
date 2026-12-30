@@ -16,6 +16,7 @@ import {
   mixHexColors,
   paintHexOver,
   stepContrast,
+  stepOklabContrast,
   translucentStep,
 } from "@/utils/color";
 
@@ -220,6 +221,29 @@ function closestToForeground(candidates: readonly string[], foreground: string):
   return candidates.reduce((best, candidate) =>
     contrastRatio(candidate, foreground) < contrastRatio(best, foreground) ? candidate : best,
   );
+}
+
+// Hover fills for saturated controls (primary/destructive buttons, active switch tracks).
+// Dark themes lift brighter and light themes press deeper in OKLab so hue and chroma hold;
+// flipping direction only when near an edge or when the primary direction would pull text
+// contrast below 3:1.
+const FILLED_HOVER_STEP = 1.2;
+const FILLED_HOVER_MIN_STEP = 1.15;
+const FILLED_HOVER_TEXT_FLOOR = 3.0;
+
+/** Hover fill for a saturated control (`accent`, `destructive`), preserving hue and text contrast. */
+export function deriveFilledHover(fill: string, foreground: string, scheme: ColorScheme): string {
+  const primaryDirection = scheme === "dark" ? "lighter" : "darker";
+  const fallbackDirection = scheme === "dark" ? "darker" : "lighter";
+  const primary = stepOklabContrast(fill, primaryDirection, FILLED_HOVER_STEP);
+  const textFloor = Math.min(FILLED_HOVER_TEXT_FLOOR, contrastRatio(fill, foreground));
+  if (
+    contrastRatio(fill, primary) >= FILLED_HOVER_MIN_STEP &&
+    contrastRatio(primary, foreground) >= textFloor
+  ) {
+    return primary;
+  }
+  return stepOklabContrast(fill, fallbackDirection, FILLED_HOVER_STEP);
 }
 
 /**

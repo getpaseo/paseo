@@ -13,7 +13,9 @@ const { theme } = vi.hoisted(() => ({
     borderWidth: { 1: 1 },
     colors: {
       surface3: "#333",
+      surface4: "#444",
       accent: "#0a84ff",
+      accentHover: "#2a94ff",
       accentForeground: "#fff",
       borderAccent: "#555",
       palette: { white: "#fff" },
@@ -44,6 +46,7 @@ vi.mock("react-native", () => ({
   Platform: {
     select: (values: Record<string, unknown>) => values.web ?? values.default,
   },
+  View: "div",
   Pressable: ({
     "aria-checked": ariaChecked,
     accessibilityLabel,
@@ -58,7 +61,9 @@ vi.mock("react-native", () => ({
     accessibilityLabel?: string;
     accessibilityRole?: string;
     accessibilityState?: { checked?: boolean; disabled?: boolean };
-    children: React.ReactNode;
+    children:
+      | React.ReactNode
+      | ((state: { pressed: boolean; hovered?: boolean }) => React.ReactNode);
     disabled?: boolean;
     onPress?: (event: { stopPropagation: () => void }) => void;
     testID?: string;
@@ -75,7 +80,7 @@ vi.mock("react-native", () => ({
         role: accessibilityRole,
         type: "button",
       },
-      children,
+      typeof children === "function" ? children({ pressed: false, hovered: false }) : children,
     ),
 }));
 

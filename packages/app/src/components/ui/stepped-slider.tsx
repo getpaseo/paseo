@@ -52,6 +52,7 @@ export function SteppedSlider<T extends string>({
   testID,
 }: SteppedSliderProps<T>) {
   const travelWidthRef = useRef(0);
+  const [hovered, setHovered] = useState(false);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
   const scrubIndexRef = useRef<number | null>(null);
   const suppressNextTapRef = useRef(false);
@@ -173,7 +174,19 @@ export function SteppedSlider<T extends string>({
     [clearSuppressNextTap, disabled, onValueChange, value],
   );
 
+  const handlePointerEnter = useCallback(() => setHovered(true), []);
+  const handlePointerLeave = useCallback(() => setHovered(false), []);
+
+  const showHovered = hovered && !disabled;
   const containerStyle = useMemo(() => [styles.container, disabled && styles.disabled], [disabled]);
+  const capsuleStyle = useMemo(
+    () => [styles.capsule, showHovered ? styles.capsuleHovered : null],
+    [showHovered],
+  );
+  const trackFillStyle = useMemo(
+    () => [styles.trackFill, showHovered ? styles.trackFillHovered : null],
+    [showHovered],
+  );
   const fillAnchorStyle = useMemo(
     () => [styles.fillAnchor, { width: `${fraction * 100}%` as const }],
     [fraction],
@@ -189,12 +202,16 @@ export function SteppedSlider<T extends string>({
   return (
     <View style={containerStyle} accessibilityLabel={accessibilityLabel} testID={testID}>
       <GestureDetector gesture={panGesture}>
-        <View style={styles.trackBand}>
-          <View style={styles.capsule}>
+        <View
+          style={styles.trackBand}
+          onPointerEnter={disabled ? undefined : handlePointerEnter}
+          onPointerLeave={handlePointerLeave}
+        >
+          <View style={capsuleStyle} testID={testID ? `${testID}-capsule` : undefined}>
             <View style={styles.travelArea} onLayout={handleTravelLayout} pointerEvents="none">
               {activeIndex > 0 ? (
                 <View style={fillAnchorStyle}>
-                  <View style={styles.trackFill} />
+                  <View style={trackFillStyle} testID={testID ? `${testID}-fill` : undefined} />
                 </View>
               ) : null}
               {options.map((option, index) => (
@@ -291,6 +308,9 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     paddingHorizontal: TRAVEL_EDGE,
   },
+  capsuleHovered: {
+    backgroundColor: theme.colors.surface4,
+  },
   travelArea: {
     flex: 1,
     justifyContent: "center",
@@ -309,6 +329,9 @@ const styles = StyleSheet.create((theme) => ({
     right: -TRAVEL_EDGE,
     borderRadius: TRACK_HEIGHT / 2,
     backgroundColor: theme.colors.accent,
+  },
+  trackFillHovered: {
+    backgroundColor: theme.colors.accentHover,
   },
   dot: {
     position: "absolute",
