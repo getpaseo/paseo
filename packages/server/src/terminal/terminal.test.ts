@@ -1,9 +1,15 @@
+import {
+  createXtermReceiver,
+  replayCursorPresentation,
+  writeAndWait,
+} from "./test-utils/xterm-receiver.js";
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
-import { createTerminalSerializer } from "./terminal-serializer.js";
+import { createHeadlessTerminalEmulator } from "./headless-terminal.js";
+import { resolveTerminalPalette } from "./terminal-palette.js";
 import { readTerminalState } from "./test-utils/terminal-state.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, afterEach, onTestFinished, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import {
   buildTerminalEnvironment,
@@ -13,18 +19,15 @@ import {
   resolveTerminalSpawnCommand,
   humanizeProcessTitle,
   normalizeProcessTitle,
-  resolveZshShellIntegrationDir,
   type LocalTerminalSession as TerminalSession,
+  exitOutputLines,
 } from "./terminal.js";
 import {
   chmodSync,
-  cpSync,
   existsSync,
-  mkdtempSync,
   mkdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -36,6 +39,14 @@ import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
+import { waitForProcessExit } from "../test-utils/process-probe.js";
+import {
+  buildTcpTestProgramScript,
+  probeTcpPort,
+  stopTcpTestProgram,
+  waitForTcpPortFile,
+} from "../test-utils/tcp-test-program.js";
+import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 
 const hasZsh = existsSync("/bin/zsh");
 
@@ -130,6 +141,12 @@ if (isPlatform("win32") && !process.env.ComSpec && !process.env.COMSPEC) {
 const sessions: TerminalSession[] = [];
 const temporaryDirs: string[] = [];
 
+function createManagedTempDir(prefix: string): string {
+  const dir = createTempDirSync(prefix, { cleanup: "manual" });
+  temporaryDirs.push(dir);
+  return dir;
+}
+
 /**
  * `kill()` only signals; the shell exits asynchronously and keeps writing on
  * the way out (zsh drops a history file and a compdump into `$ZDOTDIR`).
@@ -164,7 +181,7 @@ afterEach(async () => {
     const dir = temporaryDirs.pop();
     if (dir) {
       try {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+        await removeTempDir(dir);
       } catch (error) {
         if (
           typeof error !== "object" ||
@@ -225,8 +242,7 @@ describe("createTerminal", () => {
 
   // macOS-only: node-pty ships the spawn-helper prebuild only for darwin.
   it.runIf(isPlatform("darwin"))("ensures darwin prebuild spawn-helper is executable", () => {
-    const packageRoot = mkdtempSync(join(tmpdir(), "terminal-node-pty-helper-"));
-    temporaryDirs.push(packageRoot);
+    const packageRoot = createManagedTempDir("terminal-node-pty-helper-");
     const prebuildDir = join(packageRoot, "prebuilds", `darwin-${process.arch}`);
     mkdirSync(prebuildDir, { recursive: true });
     const helperPath = join(prebuildDir, "spawn-helper");
@@ -419,6 +435,14 @@ describe("createTerminal", () => {
       expect(JSON.parse(getRowText(state, 0))).toEqual([nastyPrompt]);
     },
   );
+
+  it("names a terminal with a trm_ id when the caller gives none", async () => {
+    const session = trackSession(
+      await createTerminal({ workspaceId: "ws-test", cwd: realpathSync(tmpdir()) }),
+    );
+
+    expect(session.id).toMatch(/^trm_[0-9a-f]{16}$/);
+  });
 
   it("creates a terminal session with an id, name, and cwd", async () => {
     const session = trackSession(
@@ -746,8 +770,7 @@ describe("createTerminal", () => {
       // execve resolves the command against the child's PATH, which carries the
       // per-cwd registered environment. A version-manager shim lives there and
       // not necessarily on the daemon's own PATH.
-      const binDir = mkdtempSync(join(tmpdir(), "terminal-envpath-bin-"));
-      temporaryDirs.push(binDir);
+      const binDir = createManagedTempDir("terminal-envpath-bin-");
       const toolPath = join(binDir, "paseo-qa-envpath-tool");
       writeFileSync(toolPath, "#!/usr/bin/env bash\nprintf 'paseo-launch-ok\\n'\nsleep 30\n");
       chmodSync(toolPath, 0o755);
@@ -789,8 +812,7 @@ describe("createTerminal", () => {
     async () => {
       // execve resolves a path-ish command against the child's cwd, never the
       // daemon's own working directory.
-      const projectDir = mkdtempSync(join(tmpdir(), "terminal-relative-cmd-"));
-      temporaryDirs.push(projectDir);
+      const projectDir = createManagedTempDir("terminal-relative-cmd-");
       mkdirSync(join(projectDir, "scripts"));
       const scriptPath = join(projectDir, "scripts", "dev.sh");
       writeFileSync(scriptPath, "#!/usr/bin/env bash\nprintf 'paseo-launch-ok\\n'\nsleep 30\n");
@@ -812,8 +834,7 @@ describe("createTerminal", () => {
   );
 
   it.runIf(isPlatform("linux", "darwin"))("opens an absolute command path", async () => {
-    const projectDir = mkdtempSync(join(tmpdir(), "terminal-absolute-cmd-"));
-    temporaryDirs.push(projectDir);
+    const projectDir = createManagedTempDir("terminal-absolute-cmd-");
     const scriptPath = join(projectDir, "run.sh");
     writeFileSync(scriptPath, "#!/usr/bin/env bash\nprintf 'paseo-launch-ok\\n'\nsleep 30\n");
     chmodSync(scriptPath, 0o755);
@@ -871,346 +892,11 @@ describe("createTerminal", () => {
   );
 });
 
-describe.skipIf(isPlatform("win32"))("send input", () => {
-  it("executes a simple echo command", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-
-    // Wait for initial prompt, then send command
-    await waitForLines(session, ["$"]);
-
-    session.send({ type: "input", data: "echo hello\r" });
-
-    // After running "echo hello", terminal should show:
-    // Line 0: "$ echo hello"
-    // Line 1: "hello"
-    // Line 2: "$"
-    await waitForLines(session, ["$ echo hello", "hello", "$"]);
-
-    const state = await readTerminalState(session);
-    expect(getRowText(state, 0)).toBe("$ echo hello");
-    expect(getRowText(state, 1)).toBe("hello");
-    expect(getRowText(state, 2)).toBe("$");
-  });
-
-  it("captures output from pwd in specified cwd", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-
-    session.send({ type: "input", data: "pwd\r" });
-
-    await waitForLines(session, ["$ pwd", "/tmp", "$"]);
-
-    const state = await readTerminalState(session);
-    expect(getRowText(state, 0)).toBe("$ pwd");
-    expect(getRowText(state, 1)).toBe("/tmp");
-    expect(getRowText(state, 2)).toBe("$");
-  });
-});
-
 describe.skipIf(isPlatform("win32"))("terminal title", () => {
-  it.skipIf(!hasZsh)("restores the user's ZDOTDIR through the zsh wrapper", async () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-home-"));
-    temporaryDirs.push(homeDir);
-    const realZdotdir = join(homeDir, ".config", "zsh");
-    mkdirSync(realZdotdir, { recursive: true });
-    writeFileSync(join(realZdotdir, ".zshenv"), "export PASEO_TEST_REAL_ZDOTDIR=1\n");
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: homeDir,
-        command: "/bin/zsh",
-        args: ["-c", 'printf \'%s\\n%s\\n\' "${ZDOTDIR-}" "${PASEO_TEST_REAL_ZDOTDIR-}"'],
-        env: {
-          HOME: homeDir,
-          ZDOTDIR: realZdotdir,
-        },
-      }),
-    );
-
-    const exitInfo = await new Promise<NonNullable<ReturnType<TerminalSession["getExitInfo"]>>>(
-      (resolve) => {
-        session.onExit((info) => resolve(info));
-      },
-    );
-
-    expect(exitInfo.lastOutputLines).toEqual([realZdotdir, "1"]);
-  });
-
-  it("emits the initial title from command args to title listeners", async () => {
-    const packageRoot = mkdtempSync(join(tmpdir(), "terminal-title-script-"));
-    temporaryDirs.push(packageRoot);
-    const scriptPath = join(packageRoot, "npm-cli.js");
-    writeFileSync(scriptPath, "setTimeout(() => process.exit(0), 1000);\n");
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: packageRoot,
-        command: process.execPath,
-        args: [scriptPath, "run", "dev"],
-      }),
-    );
-    const seenTitles: Array<string | undefined> = [];
-    const unsubscribeTitle = session.onTitleChange((title) => {
-      seenTitles.push(title);
-    });
-
-    await waitForTitle(session, (title) => title === "npm run dev");
-    await waitForState(session, (state) => state.title === "npm run dev");
-
-    expect(seenTitles).toContain("npm run dev");
-    expect(session.getTitle()).toBe("npm run dev");
-
-    unsubscribeTitle();
-  });
-
-  it("emits OSC title updates to title listeners", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-    const seenTitles: Array<string | undefined> = [];
-    const unsubscribeTitle = session.onTitleChange((title) => {
-      seenTitles.push(title);
-    });
-
-    await waitForLines(session, ["$"]);
-    session.send({ type: "input", data: "printf '\\033]0;Build Log\\007'\r" });
-
-    await waitForTitle(session, (title) => title === "Build Log");
-
-    expect(seenTitles).toContain("Build Log");
-    expect(session.getTitle()).toBe("Build Log");
-
-    unsubscribeTitle();
-  });
-
-  it("keeps preset titles instead of applying OSC title updates", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-        title: "typecheck",
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-    session.send({ type: "input", data: "printf '\\033]0;Build Log\\007'\r" });
-    await new Promise((resolve) => setTimeout(resolve, 150));
-
-    expect(session.getTitle()).toBe("typecheck");
-  });
-
-  it("emits command completion from VS Code OSC 633 without visible output", async () => {
-    const packageRoot = mkdtempSync(join(tmpdir(), "terminal-command-finished-"));
-    temporaryDirs.push(packageRoot);
-    const scriptPath = join(packageRoot, "emit-command-finished.sh");
-    writeFileSync(scriptPath, "#!/bin/sh\nprintf '\\033]633;D;7\\007'\n");
-    chmodSync(scriptPath, 0o755);
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: packageRoot,
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-    const commandCompletions: Array<number | null> = [];
-    const unsubscribeCommandFinished = session.onCommandFinished((info) => {
-      commandCompletions.push(info.exitCode);
-    });
-
-    await waitForLines(session, ["$"]);
-    session.send({ type: "input", data: "./emit-command-finished.sh\r" });
-
-    await waitForState(session, () => commandCompletions.length === 1);
-
-    expect(commandCompletions).toEqual([7]);
-    expect(getLines(await readTerminalState(session)).join("\n")).not.toContain("633;D;7");
-
-    unsubscribeCommandFinished();
-  });
-
-  it("ignores malformed VS Code OSC 633 command completion payloads", async () => {
-    const packageRoot = mkdtempSync(join(tmpdir(), "terminal-command-finished-malformed-"));
-    temporaryDirs.push(packageRoot);
-    const scriptPath = join(packageRoot, "emit-malformed-command-finished.sh");
-    writeFileSync(
-      scriptPath,
-      "#!/bin/sh\nprintf '\\033]633;D;garbage\\007\\033]633;D;8;extra\\007\\033]633;D;3\\007'\n",
-    );
-    chmodSync(scriptPath, 0o755);
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: packageRoot,
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-    const commandCompletions: Array<number | null> = [];
-    const unsubscribeCommandFinished = session.onCommandFinished((info) => {
-      commandCompletions.push(info.exitCode);
-    });
-
-    await waitForLines(session, ["$"]);
-    session.send({ type: "input", data: "./emit-malformed-command-finished.sh\r" });
-
-    await waitForState(session, () => commandCompletions.length === 1);
-
-    expect(commandCompletions).toEqual([3]);
-    expect(getLines(await readTerminalState(session)).join("\n")).not.toContain("633;D;garbage");
-
-    unsubscribeCommandFinished();
-  });
-
-  it("debounces rapid title changes and emits only the final title", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-    const seenTitles: Array<string | undefined> = [];
-    const seenMessages: Array<string | undefined> = [];
-    const unsubscribeTitle = session.onTitleChange((title) => {
-      seenTitles.push(title);
-    });
-    const unsubscribeMessages = session.subscribe((message) => {
-      if (message.type === "titleChange") {
-        seenMessages.push(message.title);
-      }
-    });
-
-    await waitForLines(session, ["$"]);
-    session.send({
-      type: "input",
-      data: "printf '\\033]0;First\\007\\033]0;Second\\007\\033]0;Final\\007'\r",
-    });
-
-    await waitForTitle(session, (title) => title === "Final");
-
-    expect(seenTitles).toEqual(["Final"]);
-    expect(seenMessages).toEqual(["Final"]);
-
-    unsubscribeMessages();
-    unsubscribeTitle();
-  });
-
-  it.skipIf(!hasZsh)("emits zsh shell integration titles for commands and prompts", async () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-integration-home-"));
-    temporaryDirs.push(homeDir);
-    const realZdotdir = join(homeDir, ".config", "zsh");
-    const workingDir = join(homeDir, "dev", "faro");
-    mkdirSync(realZdotdir, { recursive: true });
-    mkdirSync(workingDir, { recursive: true });
-    writeFileSync(join(realZdotdir, ".zshenv"), "");
-    writeFileSync(join(realZdotdir, ".zshrc"), "PS1='$ '\n");
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: workingDir,
-        shell: "/bin/zsh",
-        env: {
-          HOME: homeDir,
-          ZDOTDIR: realZdotdir,
-        },
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-    await waitForTitle(session, (title) => title === "~/dev/faro");
-
-    session.send({ type: "input", data: "sleep 1\r" });
-
-    await waitForTitle(session, (title) => title === "sleep 1");
-    await waitForTitle(session, (title) => title === "~/dev/faro", 4000);
-  });
-
-  it.skipIf(!hasZsh)("loads the user's zsh prompt when the integration dir is packaged", () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-packaged-home-"));
-    temporaryDirs.push(homeDir);
-    writeFileSync(join(homeDir, ".zshrc"), "PS1='PASEO_CUSTOM_PROMPT> '\n");
-
-    const fakeAppRoot = join(homeDir, "Paseo.app", "Contents", "Resources");
-    const inaccessiblePackagedIntegrationDir = join(
-      fakeAppRoot,
-      "app.asar",
-      "node_modules",
-      "@getpaseo",
-      "server",
-      "dist",
-      "server",
-      "terminal",
-      "shell-integration",
-      "zsh",
-    );
-    const unpackedIntegrationDir = join(
-      fakeAppRoot,
-      "app.asar.unpacked",
-      "node_modules",
-      "@getpaseo",
-      "server",
-      "dist",
-      "server",
-      "terminal",
-      "shell-integration",
-      "zsh",
-    );
-    mkdirSync(unpackedIntegrationDir, { recursive: true });
-    cpSync(resolveZshShellIntegrationDir(), unpackedIntegrationDir, { recursive: true });
-    writeFileSync(join(fakeAppRoot, "app.asar"), "asar archive placeholder");
-
-    const env = buildTerminalEnvironment({
-      shell: "/bin/zsh",
-      env: {
-        HOME: homeDir,
-      },
-      zshShellIntegrationDir: inaccessiblePackagedIntegrationDir,
-    });
-
-    const result = spawnSync("/bin/zsh", ["-i", "-c", "print -r -- ${PROMPT}"], {
-      cwd: homeDir,
-      env,
-      encoding: "utf8",
-    });
-
-    expect(result.status).toBe(0);
-    expect(result.stdout.split(/\r?\n/)).toContain("PASEO_CUSTOM_PROMPT> ");
-  });
-
   it.skipIf(!hasZsh || !isPlatform("linux"))(
     "strips AppImage runtime vars and ARGV0 before spawning zsh terminals",
     () => {
-      const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-appimage-home-"));
-      temporaryDirs.push(homeDir);
+      const homeDir = createManagedTempDir("terminal-zsh-appimage-home-");
       writeFileSync(join(homeDir, ".zshrc"), "");
       const appDir = "/tmp/.mount_Paseo-terminal";
 
@@ -1227,7 +913,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
           APPIMAGE_LIBRARY_PATH: `${appDir}/usr/lib`,
         },
         paseoCliBinDir: null,
-        paseoHookCliPath: null,
       });
 
       expect("APPIMAGE" in env).toBe(false);
@@ -1254,7 +939,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       env: {},
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(defaultEnv.COLORFGBG).toBe("15;0");
 
@@ -1264,7 +948,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
       defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(lightEnv.COLORFGBG).toBe("0;15");
 
@@ -1274,7 +957,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "0;15" },
       defaultColors: { foreground: "#fafafa", background: "#181b1a" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(darkEnv.COLORFGBG).toBe("15;0");
 
@@ -1284,46 +966,8 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin" },
       defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(explicitEnv.COLORFGBG).toBe("7;0");
-  });
-
-  it.skipIf(!hasZsh)("emits zsh shell integration command completion", async () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-command-finished-home-"));
-    temporaryDirs.push(homeDir);
-    const realZdotdir = join(homeDir, ".config", "zsh");
-    const workingDir = join(homeDir, "dev", "faro");
-    mkdirSync(realZdotdir, { recursive: true });
-    mkdirSync(workingDir, { recursive: true });
-    writeFileSync(join(realZdotdir, ".zshenv"), "");
-    writeFileSync(join(realZdotdir, ".zshrc"), "PS1='$ '\n");
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: workingDir,
-        shell: "/bin/zsh",
-        env: {
-          HOME: homeDir,
-          ZDOTDIR: realZdotdir,
-        },
-      }),
-    );
-    const commandCompletions: Array<number | null> = [];
-    const unsubscribeCommandFinished = session.onCommandFinished((info) => {
-      commandCompletions.push(info.exitCode);
-    });
-
-    await waitForLines(session, ["$"]);
-    session.send({ type: "input", data: "false\r" });
-
-    await waitForState(session, () => commandCompletions.includes(1));
-
-    expect(commandCompletions).toEqual([1]);
-    expect(getLines(await readTerminalState(session)).join("\n")).not.toContain("633;D;1");
-
-    unsubscribeCommandFinished();
   });
 
   it("clears already scheduled OSC title debounce timers when setting a user title", async () => {
@@ -1350,7 +994,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     await waitForScheduledTimers(1);
 
     session.setTitle("User terminal");
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.runOnlyPendingTimersAsync();
     vi.useRealTimers();
 
     expect(seenTitles).toEqual(["Build Log", "User terminal"]);
@@ -1379,8 +1023,19 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     await waitForTitle(session, (title) => title === "Build Log");
 
     session.setTitle("User terminal");
-    session.send({ type: "input", data: "printf '\\033]0;Later Shell Title\\007'\r" });
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    vi.useFakeTimers();
+    try {
+      session.send({
+        type: "input",
+        data: "printf '\\033]0;Later Shell Title\\007processed\\n'\r",
+      });
+      await vi.waitFor(async () => {
+        expect(getLines(await readTerminalState(session))).toContain("processed");
+      });
+      await vi.runOnlyPendingTimersAsync();
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(seenTitles).toEqual(["Build Log", "User terminal"]);
     expect(session.getTitle()).toBe("User terminal");
@@ -1417,93 +1072,48 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
   });
 });
 
-describe.skipIf(isPlatform("win32"))("colors", () => {
-  it("captures ANSI 16 color codes (mode 1)", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ ", TERM: "xterm-256color" },
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-
-    // \033[31m = ANSI red (color 1)
-    session.send({ type: "input", data: "printf '\\033[31mRED\\033[0m'\r" });
-
-    await waitForLines(session, ["$ printf '\\033[31mRED\\033[0m'", "RED$"]);
-
-    const state = await readTerminalState(session);
-    const outputRow = state.grid[1];
-
-    expect(outputRow[0].char).toBe("R");
-    expect(outputRow[0].fg).toBe(1); // ANSI red = 1
-    expect(outputRow[0].fgMode).toBe(1); // Mode 1 = 16 ANSI colors
-
-    // The "$" after RED should have default color
-    expect(outputRow[3].char).toBe("$");
-    expect(outputRow[3].fg).toBe(undefined);
-    expect(outputRow[3].fgMode).toBe(undefined);
-  });
-
-  it("captures true color RGB (mode 3)", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ ", TERM: "xterm-256color" },
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-
-    // \033[38;2;255;128;64m = true color RGB(255, 128, 64)
-    session.send({ type: "input", data: "printf '\\033[38;2;255;128;64mRGB\\033[0m'\r" });
-
-    await waitForLines(session, ["$ printf '\\033[38;2;255;128;64mRGB\\033[0m'", "RGB$"]);
-
-    const state = await readTerminalState(session);
-    const outputRow = state.grid[1];
-
-    // Check R cell
-    expect(outputRow[0].char).toBe("R");
-    expect(outputRow[0].fgMode).toBe(3); // Mode 3 = true color
-
-    // The color value should be packed RGB: (255 << 16) | (128 << 8) | 64
-    const expectedPacked = (255 << 16) | (128 << 8) | 64;
-    expect(outputRow[0].fg).toBe(expectedPacked);
-  });
-
-  it("captures background colors", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ ", TERM: "xterm-256color" },
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-
-    // \033[41m = ANSI red background
-    session.send({ type: "input", data: "printf '\\033[41mBG\\033[0m'\r" });
-
-    await waitForLines(session, ["$ printf '\\033[41mBG\\033[0m'", "BG$"]);
-
-    const state = await readTerminalState(session);
-    const outputRow = state.grid[1];
-
-    expect(outputRow[0].char).toBe("B");
-    expect(outputRow[0].bg).toBe(1); // ANSI red = 1
-    expect(outputRow[0].bgMode).toBe(1); // Mode 1 = 16 ANSI colors
-  });
-});
-
 describe("resize", () => {
+  async function historyAfterGrowingScreen(): Promise<{ before: number; after: number }> {
+    const session = trackSession(
+      await createTerminal({
+        workspaceId: "ws-test",
+        cwd: realpathSync(tmpdir()),
+        rows: 4,
+        cols: 40,
+        command: process.execPath,
+        args: [
+          "-e",
+          // Prints one line per keystroke, so the test decides when each line exists.
+          'process.stdin.setRawMode(true); process.stdin.resume(); let i = 0; process.stdin.on("data", () => console.log("history-" + i++)); console.log("READY")',
+        ],
+      }),
+    );
+    await waitForState(session, (state) => getLines(state).includes("READY"));
+    for (let line = 0; line < 20; line++) {
+      session.send({ type: "input", data: "x" });
+      await waitForState(session, (state) => getLines(state).includes(`history-${line}`));
+    }
+    const before = session.serializeReplay().metadata.retainedHistoryLines;
+    // Twenty lines on a four-row screen leave more history than the growth below can reveal.
+    expect(before).toBeGreaterThanOrEqual(8);
+    session.send({ type: "resize", rows: 12, cols: 40 });
+    await waitForState(session, (state) => state.rows === 12);
+    return { before, after: session.serializeReplay().metadata.retainedHistoryLines };
+  }
+
+  it.skipIf(isPlatform("win32"))("shows history again when the screen grows", async () => {
+    const { before, after } = await historyAfterGrowingScreen();
+
+    expect(after).toBe(before - 8);
+  });
+
+  // ConPTY keeps its own screen buffer, so the terminal must not pull history back in.
+  it.runIf(isPlatform("win32"))("keeps history in place when the screen grows", async () => {
+    const { before, after } = await historyAfterGrowingScreen();
+
+    expect(after).toBeGreaterThanOrEqual(before);
+  });
+
   it("updates terminal dimensions on resize", async () => {
     const session = trackSession(
       await createTerminal({
@@ -1613,63 +1223,51 @@ describe("terminal activity interruption", () => {
 });
 
 describe("killAndWait", () => {
-  function isAlive(pid: number): boolean {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   // A program that ignores SIGHUP, so only a hard kill ends it.
   async function startStubbornProgram() {
-    const dir = mkdtempSync(join(tmpdir(), "terminal-kill-and-wait-"));
-    temporaryDirs.push(dir);
-    const pidFile = join(dir, "program.pid");
+    const dir = createManagedTempDir("terminal-kill-and-wait-");
+    const portFile = join(dir, "program.port");
     const session = trackSession(
       await createTerminal({
         workspaceId: "ws-test",
         cwd: dir,
         name: "Stubborn",
         command: process.execPath,
-        args: [
-          "-e",
-          `process.on("SIGHUP", () => {});
-           require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-           setInterval(() => {}, 1e9);`,
-        ],
+        args: ["-e", buildTcpTestProgramScript(portFile, { ignoreSighup: true })],
       }),
     );
-    const deadline = Date.now() + 10_000;
-    while (!existsSync(pidFile) && Date.now() < deadline) await delay(50);
-    const pid = Number(readFileSync(pidFile, "utf8"));
-    return { session, pid };
+    const port = await waitForTcpPortFile(portFile);
+    return { session, port };
   }
 
   // The worker's shutdown and "Restart and close terminals" end every terminal with
   // killAndWait and then exit, so the program must be gone when it resolves.
   it("ends a program that survives the soft kill before it resolves", async () => {
-    const { session, pid } = await startStubbornProgram();
-    expect(isAlive(pid)).toBe(true);
+    const { session, port } = await startStubbornProgram();
+    let exited = false;
+    try {
+      expect(await probeTcpPort(port)).toBe("alive");
 
-    await session.killAndWait({ gracefulTimeoutMs: 0 });
+      await session.killAndWait({ gracefulTimeoutMs: 0 });
 
-    expect(isAlive(pid)).toBe(false);
+      expect(await probeTcpPort(port)).toBe("stopped");
+      exited = true;
+    } finally {
+      if (!exited) {
+        await stopTcpTestProgram(port);
+      }
+    }
   });
 
   // The terminal worker's shutdown calls killAndWait and exits at once. On Windows, node-pty's
   // kill reports an exit when it closes the console, and kills the program only later, from a
   // helper process whose report the exited worker never receives.
   it("ends the program before the process that called it exits", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "terminal-kill-and-exit-"));
-    temporaryDirs.push(dir);
-    const pidFile = join(dir, "program.pid");
+    const dir = createManagedTempDir("terminal-kill-and-exit-");
+    const portFile = join(dir, "program.port");
     const script = join(dir, "kill-and-exit.mts");
     const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
-    const program = `process.on("SIGHUP", () => {});
-      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-      setInterval(() => {}, 1e9);`;
+    const program = buildTcpTestProgramScript(portFile, { ignoreSighup: true });
     writeFileSync(
       script,
       `import { existsSync } from "node:fs";
@@ -1683,7 +1281,7 @@ describe("killAndWait", () => {
          args: ["-e", ${JSON.stringify(program)}],
        });
        const deadline = Date.now() + 10_000;
-       while (!existsSync(${JSON.stringify(pidFile)}) && Date.now() < deadline) await delay(50);
+       while (!existsSync(${JSON.stringify(portFile)}) && Date.now() < deadline) await delay(50);
        await session.killAndWait();
        process.exit(0);`,
     );
@@ -1692,14 +1290,19 @@ describe("killAndWait", () => {
       encoding: "utf8",
       timeout: 30_000,
     });
-    expect(caller.status, caller.stderr).toBe(0);
-    const pid = Number(readFileSync(pidFile, "utf8"));
+    let exited = false;
     try {
-      const deadline = Date.now() + 5_000;
-      while (isAlive(pid) && Date.now() < deadline) await delay(100);
-      expect(isAlive(pid)).toBe(false);
+      expect(caller.status, caller.stderr).toBe(0);
+      const port = Number(readFileSync(portFile, "utf8"));
+      await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 });
+      exited = true;
     } finally {
-      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+      if (!exited && existsSync(portFile)) {
+        const port = Number(readFileSync(portFile, "utf8"));
+        if (Number.isInteger(port) && port > 0) {
+          await stopTcpTestProgram(port);
+        }
+      }
     }
   });
 });
@@ -1713,8 +1316,7 @@ describe.runIf(isPlatform("win32"))(".cmd shim argv round-trip on Windows", () =
   const argvMarker = "__PASEO_ARGV__";
 
   function writeArgvEchoShim(): { dir: string; cmdPath: string } {
-    const dir = mkdtempSync(join(tmpdir(), "paseo-cmd-shim-"));
-    temporaryDirs.push(dir);
+    const dir = createManagedTempDir("paseo-cmd-shim-");
     const cmdPath = join(dir, "echoargv.cmd");
     const scriptPath = join(dir, "echoargv.js");
     writeFileSync(
@@ -1790,10 +1392,114 @@ describe.runIf(isPlatform("win32"))(".cmd shim argv round-trip on Windows", () =
   });
 });
 
+describe("OSC 7501 program status", () => {
+  function findLine(session: TerminalSession, marker: string): string | undefined {
+    return session.captureLines().lines.find((line) => line.includes(marker));
+  }
+
+  it("answers OSC 7501;? over the real PTY and emits activity transitions", async () => {
+    const dir = createManagedTempDir("paseo-osc-7501-pty-");
+    const helper = join(dir, "osc-7501-probe.js");
+    writeFileSync(
+      helper,
+      `process.stdin.setRawMode(true);
+process.stdin.resume();
+let started = false;
+let done = false;
+let buf = "";
+const timer = setTimeout(() => {
+  process.stdout.write("OSC7501_TIMEOUT:" + JSON.stringify(buf) + "\\n");
+  process.exit(2);
+}, 10000);
+process.stdin.on("data", (chunk) => {
+  const text = chunk.toString("binary");
+  if (!started) {
+    if (!text.includes("G")) return;
+    started = true;
+    process.stdout.write("\\x1b]7501;?\\x1b\\\\");
+    return;
+  }
+  if (done) {
+    if (text.includes("Q")) {
+      clearTimeout(timer);
+      process.exit(0);
+    }
+    return;
+  }
+  buf += text;
+  const expected = "\\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\\x1b\\\\";
+  if (!buf.includes(expected)) return;
+  done = true;
+  process.stdout.write(
+    "OSC7501_QUERY_OK\\n" +
+      "\\x1b]7501;state=working:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=blocked:kind=permission:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=done:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=idle:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=clear\\x1b\\\\"
+  );
+});
+process.stdout.write("OSC7501_READY\\n");
+`,
+    );
+
+    const session = trackSession(
+      await createTerminal({
+        workspaceId: "ws-test",
+        cwd: dir,
+        command: process.execPath,
+        args: [helper],
+      }),
+    );
+
+    const transitions: Array<{ state: string | null; attentionReason: string | null }> = [];
+    session.onActivityChange(({ activity }) => {
+      transitions.push({
+        state: activity?.state ?? null,
+        attentionReason: activity?.attentionReason ?? null,
+      });
+    });
+
+    await expect
+      .poll(() => findLine(session, "OSC7501_READY") !== undefined, {
+        timeout: 10_000,
+        interval: 20,
+      })
+      .toBe(true);
+
+    session.send({ type: "input", data: "G" });
+
+    await expect
+      .poll(
+        () => {
+          const timeoutLine = findLine(session, "OSC7501_TIMEOUT");
+          if (timeoutLine) {
+            throw new Error(`Child did not receive OSC 7501;? reply: ${timeoutLine}`);
+          }
+          return findLine(session, "OSC7501_QUERY_OK") !== undefined;
+        },
+        { timeout: 15_000, interval: 20 },
+      )
+      .toBe(true);
+
+    await expect
+      .poll(() => transitions.length, { timeout: 10_000, interval: 20 })
+      .toBeGreaterThanOrEqual(4);
+    session.send({ type: "input", data: "Q" });
+
+    expect(transitions.slice(0, 4)).toEqual([
+      { state: "working", attentionReason: null },
+      { state: "idle", attentionReason: "needs_input" },
+      { state: "idle", attentionReason: "finished" },
+      { state: null, attentionReason: null },
+    ]);
+  }, 30_000);
+});
+
 it.runIf(isPlatform("linux", "darwin"))(
   "opens a profile command from a PATH entry relative to the terminal cwd",
   async () => {
-    const projectDir = mkdtempSync(join(tmpdir(), "terminal-relative-path-"));
+    const projectDir = createManagedTempDir("terminal-relative-path-");
     mkdirSync(join(projectDir, "bin"));
     const script = join(projectDir, "bin", "paseo-relative-path-tool");
     writeFileSync(script, "#!/bin/sh\nprintf 'paseo-launch-ok\\n'\nexec /bin/sleep 30\n");
@@ -1812,7 +1518,6 @@ it.runIf(isPlatform("linux", "darwin"))(
       expect(session.getExitInfo()).toBeNull();
     } finally {
       await session?.killAndWait({ gracefulTimeoutMs: 1000, forceTimeoutMs: 500 });
-      rmSync(projectDir, { recursive: true, force: true });
     }
   },
 );
@@ -1830,74 +1535,79 @@ it.runIf(isPlatform("linux", "darwin"))(
   },
 );
 
+async function createReplaySource(size: { rows: number; cols: number }) {
+  const emulator = await createHeadlessTerminalEmulator({
+    rows: size.rows,
+    cols: size.cols,
+    scrollbackLines: 10_000,
+    palette: resolveTerminalPalette(undefined),
+    callbacks: {
+      onWritePty: () => {},
+      onTitleChange: () => {},
+      onCommandFinished: () => {},
+    },
+  });
+  onTestFinished(() => emulator.dispose());
+  return emulator;
+}
+
+function createTrackedXtermReceiver(size: { rows: number; cols: number }) {
+  const receiver = createXtermReceiver(size);
+  onTestFinished(() => receiver.dispose());
+  return receiver;
+}
+
 it.each([false, true])(
   "serializes styled Unicode, cursor presentation and modes directly (alternate=%s)",
   async (alternate) => {
-    // Exercise the serializer's input model directly. ConPTY renders program
+    // Exercise the emulator's replay serializer directly. ConPTY renders program
     // output: it consumes input modes and need not publish a hidden cursor move.
-    const terminal = new xterm.Terminal({
-      rows: 4,
-      cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
-    });
-    const serialize = createTerminalSerializer(terminal);
-    const inputModes = new TerminalInputModeTracker();
+    const terminal = await createReplaySource({ rows: 4, cols: 16 });
     const content =
       Array.from({ length: 8 }, (_, i) => "normal-" + i + "\r\n").join("") +
       (alternate ? "\x1b[?1049h\x1b[H" : "") +
       "\x1b[38;2;255;128;64;4m界é🙂\x1b[0m\r\nVIEW-READY\x1b[?1h\x1b[?2004h\x1b[>1u\x1b[?9001h\x1b[?7l\x1b[?1000h\x1b[5 q\x1b[?25l";
     const output = content + "\x1b[2;7H";
-    await new Promise<void>((resolve) => terminal.write(output, resolve));
-    inputModes.feed(output);
-    const data = serialize();
+    terminal.write(output);
+    const data = terminal.serializeReplay();
+    const preamble = terminal.getInputModePreamble();
     const ansi = new TextDecoder().decode(data);
-    expect(ansi).toContain("\x1b[?25l\x1b[5 q");
     expect(ansi).not.toContain("NaN");
-    expect(terminal.buffer.normal.baseY).toBeGreaterThan(0);
-    const receiver = new xterm.Terminal({
-      rows: 4,
-      cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
+    expect(await replayCursorPresentation(data)).toEqual({ visible: false, styles: [5] });
+    expect(terminal.getRetainedHistoryLines()).toBeGreaterThan(0);
+    const receiver = createTrackedXtermReceiver({ rows: 4, cols: 16 });
+    await writeAndWait(receiver, data);
+    await writeAndWait(receiver, preamble);
+    expect(receiver.buffer.active.type).toBe(alternate ? "alternate" : "normal");
+    const lines = Array.from({ length: receiver.buffer.active.length }, (_, i) =>
+      receiver.buffer.active.getLine(i)!.translateToString(true),
+    );
+    expect(lines.join("\n")).toContain("界é🙂");
+    expect(lines.join("\n")).toContain("VIEW-READY");
+    const coloredIndex = lines.findIndex((line) => line.includes("界"));
+    const colored = receiver.buffer.active.getLine(coloredIndex)!.getCell(0)!;
+    expect(colored.getChars()).toBe("界");
+    expect(colored.getFgColor()).toBe(0xff8040);
+    expect(colored.isUnderline()).not.toBe(0);
+    expect(receiver.buffer.normal.getLine(0)!.translateToString(true)).toBe("normal-0");
+    expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual({
+      row: 1,
+      col: 6,
     });
-    try {
-      await new Promise<void>((resolve) => receiver.write(data, resolve));
-      await new Promise<void>((resolve) => receiver.write(inputModes.getPreamble(), resolve));
-      expect(receiver.buffer.active.type).toBe(alternate ? "alternate" : "normal");
-      const lines = Array.from({ length: receiver.buffer.active.length }, (_, i) =>
-        receiver.buffer.active.getLine(i)!.translateToString(true),
-      );
-      expect(lines.join("\n")).toContain("界é🙂");
-      expect(lines.join("\n")).toContain("VIEW-READY");
-      const coloredIndex = lines.findIndex((line) => line.includes("界"));
-      const colored = receiver.buffer.active.getLine(coloredIndex)!.getCell(0)!;
-      expect(colored.getChars()).toBe("界");
-      expect(colored.getFgColor()).toBe(0xff8040);
-      expect(colored.isUnderline()).not.toBe(0);
-      expect(receiver.buffer.normal.getLine(0)!.translateToString(true)).toBe("normal-0");
-      expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual({
-        row: 1,
-        col: 6,
-      });
-      expect(receiver.modes).toMatchObject({
-        applicationCursorKeysMode: true,
-        bracketedPasteMode: true,
-        wraparoundMode: false,
-        mouseTrackingMode: "vt200",
-      });
-      const modes = new TerminalInputModeTracker();
-      modes.feed(ansi + inputModes.getPreamble());
-      expect(modes.getState()).toMatchObject({
-        kittyKeyboardFlags: 1,
-        win32InputMode: true,
-        applicationCursorKeys: true,
-        bracketedPaste: true,
-      });
-    } finally {
-      receiver.dispose();
-      terminal.dispose();
-    }
+    expect(receiver.modes).toMatchObject({
+      applicationCursorKeysMode: true,
+      bracketedPasteMode: true,
+      wraparoundMode: false,
+      mouseTrackingMode: "vt200",
+    });
+    const modes = new TerminalInputModeTracker();
+    modes.feed(ansi + preamble);
+    expect(modes.getState()).toMatchObject({
+      kittyKeyboardFlags: 1,
+      win32InputMode: true,
+      applicationCursorKeys: true,
+      bracketedPaste: true,
+    });
   },
 );
 
@@ -1906,9 +1616,8 @@ it.each([
   { name: "SGR pixels", modes: "\x1b[?1016h", wheel: "\x1b[<64;80;90M" },
   { name: "disabled SGR", modes: "\x1b[?1006h\x1b[?1006l", wheel: "\x1b[M`*%" },
 ])("preserves $name wheel reports across repeated terminal replays", async (input) => {
-  const source = new xterm.Terminal({ rows: 10, cols: 80, allowProposedApi: true });
-  const receiver = new xterm.Terminal({ rows: 10, cols: 80, allowProposedApi: true });
-  const serialize = createTerminalSerializer(source);
+  const source = await createReplaySource({ rows: 10, cols: 80 });
+  const receiver = createTrackedXtermReceiver({ rows: 10, cols: 80 });
   const wheel = {
     button: 4,
     action: 0,
@@ -1930,20 +1639,13 @@ it.each([
       };
     }
   )._core.mouseStateService;
-  try {
-    await new Promise<void>((resolve) =>
-      source.write("\x1b[?1049h\x1b[?1002h" + input.modes + "TRANSCRIPT", resolve),
-    );
-    for (let replay = 0; replay < 2; replay++) {
-      receiver.reset();
-      await new Promise<void>((resolve) => receiver.write(serialize(), resolve));
-      expect(receiver.buffer.active.type).toBe("alternate");
-      expect(receiver.modes.mouseTrackingMode).toBe("drag");
-      expect(mouse.encodeMouseEvent(wheel)).toBe(input.wheel);
-    }
-  } finally {
-    receiver.dispose();
-    source.dispose();
+  source.write("\x1b[?1049h\x1b[?1002h" + input.modes + "TRANSCRIPT");
+  for (let replay = 0; replay < 2; replay++) {
+    receiver.reset();
+    await writeAndWait(receiver, source.serializeReplay());
+    expect(receiver.buffer.active.type).toBe("alternate");
+    expect(receiver.modes.mouseTrackingMode).toBe("drag");
+    expect(mouse.encodeMouseEvent(wheel)).toBe(input.wheel);
   }
 });
 
@@ -1976,24 +1678,11 @@ it.each([
   );
   await waitForLines(session, ["CURSOR-READY"]);
   const { data } = session.serializeReplay();
-  const ansi = new TextDecoder().decode(data);
-  const receiver = new xterm.Terminal({
-    cursorStyle: "bar",
-    cursorBlink: true,
-    allowProposedApi: true,
-  });
-  const styles: number[] = [];
-  receiver.parser.registerCsiHandler({ intermediates: " ", final: "q" }, (params) => {
-    styles.push(Number(params[0]));
-    return false;
-  });
-  try {
-    await new Promise<void>((resolve) => receiver.write(data, resolve));
-    expect(styles).toEqual(input.style === undefined ? [] : [input.style]);
-    expect(ansi).toContain(`\x1b[?25${input.visible ? "h" : "l"}`);
-  } finally {
-    receiver.dispose();
-  }
+
+  const replayed = await replayCursorPresentation(data);
+
+  expect(replayed.styles).toEqual(input.style === undefined ? [] : [input.style]);
+  expect(replayed.visible).toBe(input.visible);
 });
 
 it("captures input modes at the same committed cut as serialized bytes", async () => {
@@ -2058,49 +1747,24 @@ it.each(
 )(
   "replays a full-width row without losing cursor state ($alternate, pendingWrap=$pendingWrap)",
   async (input) => {
-    const source = new xterm.Terminal({
-      rows: 4,
-      cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
-    });
-    const serialize = createTerminalSerializer(source);
-    const receiver = new xterm.Terminal({
-      rows: 4,
-      cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
-    });
-    try {
-      await new Promise<void>((resolve) =>
-        source.write(
-          (input.alternate ? "\x1b[?1049h" : "") + "x".repeat(16) + input.position,
-          resolve,
-        ),
-      );
-      expect({ row: source.buffer.active.cursorY, col: source.buffer.active.cursorX }).toEqual(
-        input.cursor,
-      );
-      await new Promise<void>((resolve) => receiver.write(serialize(), resolve));
-      expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
-        input.cursor,
-      );
-      await new Promise<void>((resolve) => receiver.write("Z", resolve));
-      expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
-        input.after,
-      );
-    } finally {
-      receiver.dispose();
-      source.dispose();
-    }
+    const source = await createReplaySource({ rows: 4, cols: 16 });
+    const receiver = createTrackedXtermReceiver({ rows: 4, cols: 16 });
+    source.write((input.alternate ? "\x1b[?1049h" : "") + "x".repeat(16) + input.position);
+    await writeAndWait(receiver, source.serializeReplay());
+    expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
+      input.cursor,
+    );
+    await writeAndWait(receiver, "Z");
+    expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
+      input.after,
+    );
   },
 );
 
 it.each([false, true])(
   "replays the observed PTY projection including startup modes (alternate=%s)",
   async (alternate) => {
-    const gate = mkdtempSync(join(tmpdir(), "terminal-projection-"));
-    temporaryDirs.push(gate);
+    const gate = createManagedTempDir("terminal-projection-");
     const release = join(gate, "output");
     const content =
       Array.from({ length: 8 }, (_, i) => `normal-${i}\r\n`).join("") +
@@ -2181,3 +1845,47 @@ it.each([false, true])(
     }
   },
 );
+
+describe("exitOutputLines", () => {
+  const recentOutput = "building\r\n\x1b[31mfailed\x1b[0m\r\n";
+
+  it("uses the emulator's lines when it has them", () => {
+    expect(
+      exitOutputLines({ readEmulatorLines: () => ["screen"], recentOutput, limit: 5 }),
+    ).toEqual(["screen"]);
+  });
+
+  it("falls back to recent output when the emulator has nothing", () => {
+    expect(exitOutputLines({ readEmulatorLines: () => [], recentOutput, limit: 5 })).toEqual([
+      "building",
+      "failed",
+    ]);
+  });
+
+  it("asks the emulator for, and keeps from recent output, the same number of lines", () => {
+    const asked: number[] = [];
+    const fromEmulator = exitOutputLines({
+      readEmulatorLines: (limit) => {
+        asked.push(limit);
+        return [];
+      },
+      recentOutput,
+      limit: 1,
+    });
+
+    expect(asked).toEqual([1]);
+    expect(fromEmulator).toEqual(["failed"]);
+  });
+
+  it("falls back to recent output when the emulator trapped while reading", () => {
+    expect(
+      exitOutputLines({
+        readEmulatorLines: () => {
+          throw new WebAssembly.RuntimeError("unreachable");
+        },
+        recentOutput,
+        limit: 5,
+      }),
+    ).toEqual(["building", "failed"]);
+  });
+});

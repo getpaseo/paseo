@@ -432,8 +432,8 @@ function RunningScriptPage({
   const handleCopyUrl = useCallback(() => {
     if (localLink) copyUrl(localLink);
   }, [localLink, copyUrl]);
-  const handleRestart = useCallback(() => restart(scriptName), [restart, scriptName]);
-  const handleStop = useCallback(() => stop(scriptName), [stop, scriptName]);
+  const handleRestart = useCallback(() => restart(script), [restart, script]);
+  const handleStop = useCallback(() => stop(script), [stop, script]);
 
   return (
     <>

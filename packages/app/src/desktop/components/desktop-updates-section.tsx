@@ -531,7 +531,7 @@ const styles = StyleSheet.create((theme) => ({
   logOutput: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+    fontFamily: theme.fontFamily.mono,
     lineHeight: 18,
   },
   modalActions: {

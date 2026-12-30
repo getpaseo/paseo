@@ -15,11 +15,19 @@ import {
   parsePluginSourceReference,
   formatPluginIdentity,
 } from "@getpaseo/protocol/plugin-source-reference";
-import type { CommandOptions, ListResult, OutputSchema, SingleResult } from "../../output/index.js";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type {
+  CommandError,
+  CommandOptions,
+  ListResult,
+  OutputSchema,
+  SingleResult,
+} from "../../output/index.js";
 import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions, addJsonOption } from "../../utils/command-options.js";
 import { scaffoldPluginDirectory, type PluginScaffold } from "./scaffold.js";
 import {
+  assertPluginRequiredSupport,
   withPluginLogsClient,
   withPluginUpdateClient,
   withPluginManagementClient,
@@ -38,6 +46,7 @@ interface PluginOptions extends CommandOptions {
   yes?: boolean;
   serverOnly?: boolean;
   offline?: boolean;
+  require?: boolean;
 }
 
 const pluginSchema: OutputSchema<PluginListItem> = {
@@ -150,6 +159,23 @@ export async function runPluginLogsCommand(
   return { type: "list", data, schema: pluginLogsSchema };
 }
 
+async function requireInstalledPlugin(
+  client: DaemonClient,
+  pluginId: string,
+): Promise<PluginListItem> {
+  try {
+    return await client.setPluginRequired(pluginId, true);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw {
+      code: "PLUGIN_REQUIRE_FAILED",
+      // The daemon can save the flag and still fail the request, so do not claim it is unset.
+      message: `Installed plugin "${pluginId}", but could not confirm it is required: ${reason}`,
+      details: `Check REQUIRED in "paseo plugin ls" on the same host. If it is "no", fix the cause and run: paseo plugin require ${pluginId}`,
+    } satisfies CommandError;
+  }
+}
+
 export async function runPluginInstallCommand(
   source: string,
   options: PluginOptions,
@@ -170,13 +196,16 @@ export async function runPluginInstallCommand(
     resolvedSource = formatPluginSourceReference(absoluteDirectory, reference.pluginPath);
   }
   const sourceReference = formatPluginSourceReference(resolvedSource, options.path);
-  const data = await withPluginSourceClient(options.daemonTarget, (client) =>
-    client.installPluginSource({
+  const data = await withPluginSourceClient(options.daemonTarget, async (client) => {
+    // Checked before installing, so an older host never installs what it cannot require.
+    if (options.require) assertPluginRequiredSupport(client);
+    const installed = await client.installPluginSource({
       source: sourceReference,
       ...(options.id ? { id: options.id } : {}),
       ...(options.ref ? { ref: options.ref } : {}),
-    }),
-  );
+    });
+    return options.require ? requireInstalledPlugin(client, installed.id) : installed;
+  });
   return { type: "single", data, schema: pluginSchema };
 }
 
@@ -332,7 +361,8 @@ export function createPluginCommand(): Command {
       )
       .option("--id <id>", "Runtime plugin ID (defaults to paseo-plugin.json id)")
       .option("--ref <ref>", "Git branch, tag, or commit")
-      .option("--path <path>", "Legacy form of the :plugin/path source suffix"),
+      .option("--path <path>", "Legacy form of the :plugin/path source suffix")
+      .option("--require", "Mark the plugin as required for the daemon to start and stay running"),
   ).action(withOutput(runPluginInstallCommand));
   addJsonAndDaemonHostOptions(
     plugin

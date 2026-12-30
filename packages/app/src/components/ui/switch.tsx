@@ -21,8 +21,8 @@ import type { Theme } from "@/styles/theme";
 
 interface SwitchProps {
   /**
-   * `null` while the value is not known yet, such as while it loads from a host. The switch's space
-   * stays reserved and empty, so the switch takes it when the value arrives and nothing moves.
+   * `null` when there is no value to show: while it loads from a host, or in a list row that has
+   * nothing to switch. The switch's space stays reserved and empty, so nothing beside it moves.
    */
   value: boolean | null;
   onValueChange?: (value: boolean) => void;
@@ -104,6 +104,17 @@ const ThemedSwitchTrack = withUnistyles(SwitchTrack, (theme: Theme) => ({
   thumbOnColor: theme.colors.accentForeground,
 }));
 
+function useSwitchGeometry(): SwitchGeometry {
+  const size = useContainedControlSize() ?? "md";
+  const isCompact = useIsCompactFormFactor();
+  return useMemo(() => switchGeometryForLayout(size, isCompact), [size, isCompact]);
+}
+
+/** A switch's look on a row that is itself the control, such as a menu item that toggles. */
+export function SwitchIndicator({ value }: { value: boolean }) {
+  return <ThemedSwitchTrack value={value} geometry={useSwitchGeometry()} />;
+}
+
 export function Switch({
   value,
   onValueChange,
@@ -121,9 +132,7 @@ export function Switch({
     [disabled, onValueChange, value],
   );
 
-  const size = useContainedControlSize() ?? "md";
-  const isCompact = useIsCompactFormFactor();
-  const geometry = useMemo(() => switchGeometryForLayout(size, isCompact), [size, isCompact]);
+  const geometry = useSwitchGeometry();
 
   const accessibilityState = useMemo(
     () => ({ checked: value === true, disabled }),

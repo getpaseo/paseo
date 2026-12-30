@@ -1,6 +1,6 @@
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { resolvePaseoHome } from "@getpaseo/server/daemon-control";
+import { getPaseoHome } from "../paseo-home.js";
 
 const ATTACHMENTS_DIRNAME = "desktop-attachments";
 const ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -60,12 +60,12 @@ export interface DesktopAttachmentManager {
   ): Promise<number>;
 }
 
-function attachmentsDirPath(): string {
-  return path.join(resolvePaseoHome(process.env), ATTACHMENTS_DIRNAME);
+async function attachmentsDirPath(): Promise<string> {
+  return path.join(await getPaseoHome(), ATTACHMENTS_DIRNAME);
 }
 
 async function ensureAttachmentsDir(): Promise<string> {
-  const dirPath = attachmentsDirPath();
+  const dirPath = await attachmentsDirPath();
   await mkdir(dirPath, { recursive: true });
   return dirPath;
 }
@@ -96,16 +96,18 @@ function normalizeExtension(value: unknown): string {
   return extension;
 }
 
-function resolveManagedAttachmentPath(inputPath: unknown): string {
+function parseAttachmentPath(inputPath: unknown): string {
   if (typeof inputPath !== "string" || inputPath.trim().length === 0) {
     throw new Error("Attachment path is required.");
   }
-  const resolvedDir = `${path.resolve(attachmentsDirPath())}${path.sep}`;
-  const resolvedPath = path.resolve(inputPath.trim());
-  if (!resolvedPath.startsWith(resolvedDir)) {
+  return path.resolve(inputPath.trim());
+}
+
+async function assertManagedAttachmentPath(filePath: string): Promise<void> {
+  const resolvedDir = `${path.resolve(await attachmentsDirPath())}${path.sep}`;
+  if (!filePath.startsWith(resolvedDir)) {
     throw new Error("Attachment path must stay within desktop-managed storage.");
   }
-  return resolvedPath;
 }
 
 function parseAttachmentIdFromPath(filePath: string): string | null {
@@ -288,11 +290,13 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
     },
 
     async readManagedFileBase64(input, windowId = DEFAULT_WINDOW_ID) {
-      const filePath = resolveManagedAttachmentPath(input.path);
+      const filePath = parseAttachmentPath(input.path);
       const attachmentId = parseAttachmentIdFromPath(filePath);
+      // Touch before waiting for the home, so a report already queued cannot prune this file.
       if (attachmentId) {
         touchWindowAttachment(windowId, attachmentId);
       }
+      await assertManagedAttachmentPath(filePath);
       const bytes = await readFile(filePath);
       return bytes.toString("base64");
     },
@@ -301,12 +305,13 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
       let targetPath: string;
       let attachmentId: string | null;
       if (typeof input.path === "string" && input.path.trim().length > 0) {
-        targetPath = resolveManagedAttachmentPath(input.path);
+        targetPath = parseAttachmentPath(input.path);
+        await assertManagedAttachmentPath(targetPath);
         attachmentId = parseAttachmentIdFromPath(targetPath);
       } else {
         const normalizedId = normalizeAttachmentId(input.attachmentId);
         const extension = normalizeExtension(input.extension);
-        targetPath = path.join(attachmentsDirPath(), `${normalizedId}${extension}`);
+        targetPath = path.join(await attachmentsDirPath(), `${normalizedId}${extension}`);
         attachmentId = normalizedId;
       }
       try {
@@ -330,7 +335,8 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
     },
 
     async deleteManagedAttachmentFile(input, windowId = DEFAULT_WINDOW_ID) {
-      const filePath = resolveManagedAttachmentPath(input.path);
+      const filePath = parseAttachmentPath(input.path);
+      await assertManagedAttachmentPath(filePath);
       const attachmentId = parseAttachmentIdFromPath(filePath);
       const windowState = windows.get(windowId);
       if (attachmentId && windowState) {
@@ -350,6 +356,8 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
 
       const current = (async () => {
         await previous;
+        // Wait for the home first: windows can close meanwhile, and the checks below must see that.
+        const dirPath = await attachmentsDirPath();
         if (windows.get(windowId) !== windowState) {
           return;
         }
@@ -364,7 +372,7 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
           return;
         }
 
-        const dirPath = await ensureAttachmentsDir();
+        await mkdir(dirPath, { recursive: true });
         const entries = await readdir(dirPath, { withFileTypes: true });
         // Re-check after async readdir in case another window opened, reloaded, or wrote.
         if (hasUnreportedWindow()) {

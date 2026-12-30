@@ -38,6 +38,10 @@ export interface GpuiAppMenuModule {
   menuSetMenuBarVisible?(visible: boolean, windowId?: number): Promise<void>;
 }
 
+export interface GpuiPaseoDesktopModule {
+  setStartupWindowChrome?(json: string): boolean;
+}
+
 export interface GpuiEventSubscription {
   remove(): void;
 }
@@ -47,6 +51,7 @@ export interface GpuiWindowChromeDeps {
   getWindowsModule: () => GpuiWindowsModule | null;
   getDesktopModule: () => GpuiDesktopModule | null;
   getAppMenuModule?: () => GpuiAppMenuModule | null;
+  getPaseoDesktopModule?: () => GpuiPaseoDesktopModule | null;
   addEventListener: (
     eventName: string,
     handler: (payload: unknown) => void,
@@ -59,6 +64,8 @@ const DEFAULT_GPUI_DEPS: GpuiWindowChromeDeps = {
   getWindowsModule: () => TurboModuleRegistry.get("GpuiWindows") as GpuiWindowsModule | null,
   getDesktopModule: () => TurboModuleRegistry.get("GpuiDesktop") as GpuiDesktopModule | null,
   getAppMenuModule: () => TurboModuleRegistry.get("GpuiAppMenu") as GpuiAppMenuModule | null,
+  getPaseoDesktopModule: () =>
+    TurboModuleRegistry.get("PaseoDesktop") as GpuiPaseoDesktopModule | null,
   addEventListener: (eventName, handler) => DeviceEventEmitter.addListener(eventName, handler),
   resolveColor: (color) => {
     const resolved = processColor(color);
@@ -112,6 +119,34 @@ function ignoreUnsupported(promise: Promise<void> | undefined): Promise<void> {
   });
 }
 
+function serializeStartupWindowChrome(update: DesktopWindowChromeUpdate): string | null {
+  if (update.appearance === undefined) {
+    return null;
+  }
+  const payload: {
+    version: 1;
+    appearance: "light" | "dark" | "system";
+    backgroundColor?: string;
+    darkBackgroundColor?: string;
+    lightBackgroundColor?: string;
+  } = {
+    version: 1,
+    appearance: update.appearance,
+  };
+  if (update.backgroundColor !== undefined) {
+    payload.backgroundColor = update.backgroundColor;
+  }
+  if (update.appearance === "system") {
+    if (update.darkBackgroundColor !== undefined) {
+      payload.darkBackgroundColor = update.darkBackgroundColor;
+    }
+    if (update.lightBackgroundColor !== undefined) {
+      payload.lightBackgroundColor = update.lightBackgroundColor;
+    }
+  }
+  return JSON.stringify(payload);
+}
+
 export function createGpuiWindowChromeHost(
   deps: GpuiWindowChromeDeps = DEFAULT_GPUI_DEPS,
 ): DesktopWindowChromeHost {
@@ -119,6 +154,26 @@ export function createGpuiWindowChromeHost(
   let snapshot: DesktopWindowChromeSnapshot | null = null;
   let stateSub: GpuiEventSubscription | undefined;
   let decorationsSub: GpuiEventSubscription | undefined;
+  let lastPersistedChromeJson: string | null = null;
+
+  function persistStartupChrome(update: DesktopWindowChromeUpdate): void {
+    const serialized = serializeStartupWindowChrome(update);
+    if (serialized === null || serialized === lastPersistedChromeJson) {
+      return;
+    }
+    const persist = deps.getPaseoDesktopModule?.()?.setStartupWindowChrome;
+    if (typeof persist !== "function") {
+      return;
+    }
+    try {
+      if (persist(serialized) !== true) {
+        return;
+      }
+      lastPersistedChromeJson = serialized;
+    } catch (error) {
+      console.warn("[DesktopWindow] Failed to persist startup window chrome", error);
+    }
+  }
 
   function readSnapshot(): DesktopWindowChromeSnapshot {
     const { isFullscreen, isMaximized } = readWindowFlags(deps);
@@ -237,6 +292,7 @@ export function createGpuiWindowChromeHost(
       await deps.getWindowsModule()?.windowSetFullscreen?.(MAIN_WINDOW_ID, fullscreen);
     },
     async updateChrome(update: DesktopWindowChromeUpdate) {
+      persistStartupChrome(update);
       if (deps.getPlatformOS() !== "macos") return;
       const win = deps.getWindowsModule();
       if (!win) return;

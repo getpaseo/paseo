@@ -4,34 +4,28 @@ import {
   MIN_WORKSPACE_BODY_WIDTH,
   resolveExplorerSidebarWidth,
 } from "@/components/explorer-sidebar-layout";
+import { controlSizingForLayout, resolveControlSizing } from "@/components/ui/control-geometry";
 import {
-  resolveSidebarFooterLayout,
-  sidebarFooterActions,
-} from "@/components/sidebar-footer-layout";
-import {
-  controlSizingForLayout,
-  resolveControlSizing,
-  TOOLBAR_CONTROL_SIZES,
-} from "@/components/ui/control-geometry";
+  resolveToolbarStyle,
+  resolveWideTopRowClearance,
+} from "@/components/ui/toolbar-chrome-model";
 import {
   BAR_HEIGHT,
   COMPACT_CONTENT_WIDTH,
-  HEADER_INNER_HEIGHT_MOBILE,
+  compactHeaderInnerHeight,
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store/state";
-import { SPACING } from "@/styles/theme";
 import {
   resolveDesktopDivisionLayout,
-  resolveWorkspaceActionPlacement,
   type DesktopDivisionLayout,
   type WindowLayout,
 } from "@/window-layout/model";
+import { resolveBarUse, type VerticalBarUse } from "@/window-layout/vertical-bar-model";
 import type {
   ActiveShellOverlay,
   CenterChromeGeometry,
   RegionPlacement,
-  ShellActionsPlacement,
   ShellChromeCorners,
   ShellChromeCornersLayout,
   ShellIntent,
@@ -40,12 +34,11 @@ import type {
   ViewportSnapshot,
 } from "./types";
 import {
-  isCompactViewportWidth,
+  isPhoneShell,
   MIN_DESKTOP_CENTER_WIDTH,
+  resolveContentArea,
   ZERO_SAFE_AREA_INSETS,
 } from "./viewport-model";
-
-const FOOTER_ROW_PADDING = SPACING[2];
 
 function toWindowLayout(viewport: ViewportSnapshot): WindowLayout | null {
   if (
@@ -148,7 +141,7 @@ function resolveTrailingPlacement(input: {
 function resolveTrailingWidth(input: {
   placement: RegionPlacement;
   canDockSidebars: boolean;
-  viewportWidth: number;
+  contentAreaWidth: number;
   workspaceRowWidth: number;
   requestedWidth: number;
   minWidth: number;
@@ -160,7 +153,7 @@ function resolveTrailingWidth(input: {
       minWidth: input.minWidth,
     });
   }
-  return input.canDockSidebars ? 0 : input.viewportWidth;
+  return input.canDockSidebars ? 0 : input.contentAreaWidth;
 }
 
 function resolveEffectiveOverlay(input: {
@@ -179,7 +172,6 @@ function resolveEffectiveOverlay(input: {
 
 function resolveLeadingInsets(input: {
   placement: RegionPlacement;
-  canDockSidebars: boolean;
   surfaceTopInset: number;
   viewport: ViewportSnapshot;
 }): Readonly<EdgeInsets> {
@@ -194,16 +186,15 @@ function resolveLeadingInsets(input: {
   }
   return {
     top: input.viewport.safeArea.top,
-    right: input.canDockSidebars ? 0 : input.viewport.safeArea.right,
+    right: 0,
     bottom: input.viewport.safeArea.bottom,
-    left: input.viewport.safeArea.left,
+    left: 0,
   };
 }
 
 function resolveTrailingInsets(input: {
   placement: RegionPlacement;
   surfaceTopInset: number;
-  surfaceConsumesHorizontalInsets: boolean;
   viewport: ViewportSnapshot;
 }): Readonly<EdgeInsets> {
   if (input.placement === "hidden") return ZERO_SAFE_AREA_INSETS;
@@ -217,9 +208,9 @@ function resolveTrailingInsets(input: {
   }
   return {
     top: input.viewport.safeArea.top,
-    right: input.surfaceConsumesHorizontalInsets ? 0 : input.viewport.safeArea.right,
+    right: 0,
     bottom: input.viewport.safeArea.bottom,
-    left: input.surfaceConsumesHorizontalInsets ? 0 : input.viewport.safeArea.left,
+    left: 0,
   };
 }
 
@@ -255,13 +246,24 @@ function resolveChromeCorners(input: {
   return { leading, center, trailing, sidebarToggleOwner };
 }
 
+/**
+ * Shared titlebar-height rule used by both `solveShellLayout` and `CompactHeader` so reserved
+ * header height and rendered header height never diverge across bar poses.
+ */
+export function usesCompactHeaderTitlebarHeight(input: {
+  inTopBand: boolean;
+  inDesktopTitlebar: boolean;
+  barUse: VerticalBarUse;
+}): boolean {
+  return input.inTopBand || input.inDesktopTitlebar || input.barUse !== "nothing";
+}
+
 function resolveCenterChrome(input: {
   viewport: ViewportSnapshot;
   intent: ShellIntent;
   canDockSidebars: boolean;
   centerWidth: number;
   centerTopInset: number;
-  actionsPlacement: ShellActionsPlacement;
   obstructions: { topLeft: number; topRight: number };
 }): CenterChromeGeometry {
   const headerVariant =
@@ -273,14 +275,26 @@ function resolveCenterChrome(input: {
     compact: false,
     touchPrimaryPointer: input.intent.touchPrimaryPointer,
   });
-  const wideHeaderInnerHeight = BAR_HEIGHT[wideSizing];
-  const usesCompactTitlebarHeight =
-    input.viewport.topBand !== null ||
-    (input.canDockSidebars && input.intent.hasTopLeftWindowControls && !input.intent.focusMode);
+  const wideToolbarStyle = resolveToolbarStyle(wideSizing === "touch");
+  const barUse = resolveBarUse(
+    { viewport: input.viewport, canDockSidebars: input.canDockSidebars },
+    "center",
+  );
+  const usesCompactTitlebarHeight = usesCompactHeaderTitlebarHeight({
+    inTopBand: input.viewport.topBand !== null,
+    inDesktopTitlebar:
+      input.canDockSidebars && input.intent.hasTopLeftWindowControls && !input.intent.focusMode,
+    barUse,
+  });
 
-  let headerHeight = input.centerTopInset + wideHeaderInnerHeight;
+  let headerHeight = input.canDockSidebars
+    ? resolveWideTopRowClearance(input.centerTopInset, wideToolbarStyle)
+    : input.centerTopInset + BAR_HEIGHT[wideSizing];
   if (headerVariant === "compact" && !usesCompactTitlebarHeight) {
-    headerHeight = input.centerTopInset + HEADER_TOP_PADDING_MOBILE + HEADER_INNER_HEIGHT_MOBILE;
+    headerHeight =
+      input.centerTopInset +
+      HEADER_TOP_PADDING_MOBILE +
+      compactHeaderInnerHeight(input.viewport.fontScale);
   }
 
   const centerTabRailObstruction =
@@ -295,7 +309,6 @@ function resolveCenterChrome(input: {
     showsTabRail,
     tabRailWidth: Math.max(0, input.centerWidth - centerTabRailObstruction),
     floatingHeader,
-    actionsPlacement: input.actionsPlacement,
   };
 }
 
@@ -356,19 +369,13 @@ function resolveLeadingDockState(input: {
 
 function resolveSurfaceGeometry(input: {
   viewport: ViewportSnapshot;
+  contentAreaWidth: number;
   canDockSidebars: boolean;
-  actionsPlacement: ShellActionsPlacement;
   consumesWideTopInset: boolean;
 }) {
-  const surfaceConsumesHorizontalInsets =
-    input.canDockSidebars || input.actionsPlacement === "vertical-bar";
   const surfaceConsumesTopInset = input.consumesWideTopInset && input.canDockSidebars;
-  const horizontalInsetTotal = surfaceConsumesHorizontalInsets
-    ? input.viewport.safeArea.left + input.viewport.safeArea.right
-    : 0;
   return {
-    surfaceConsumesHorizontalInsets,
-    usableWidth: Math.max(0, input.viewport.width - horizontalInsetTotal),
+    usableWidth: input.contentAreaWidth,
     surfaceTopInset: surfaceConsumesTopInset ? 0 : input.viewport.safeArea.top,
     regionHeight: Math.max(
       0,
@@ -377,36 +384,28 @@ function resolveSurfaceGeometry(input: {
   };
 }
 
+/** Width in points of the divider painted over a docked panel's resizing edge. */
+export const DOCK_DIVIDER_WIDTH = 1;
+
 function resolveLeadingFooter(input: {
   leadingWidth: number;
   leadingInsets: Readonly<EdgeInsets>;
   canDockSidebars: boolean;
   hasDivision: boolean;
   touchPrimaryPointer: boolean | undefined;
-  usageItemShown: boolean;
 }) {
-  const leadingBorderWidth = input.canDockSidebars && !input.hasDivision ? 1 : 0;
+  const leadingBorderWidth = input.canDockSidebars && !input.hasDivision ? DOCK_DIVIDER_WIDTH : 0;
   const footerRowWidth = Math.max(
     0,
     input.leadingWidth - input.leadingInsets.left - input.leadingInsets.right - leadingBorderWidth,
   );
-  const footerControlSize =
-    TOOLBAR_CONTROL_SIZES[
-      resolveSizing({
-        compact: !input.canDockSidebars,
-        touchPrimaryPointer: input.touchPrimaryPointer,
-      })
-    ];
-  const footerLayout = resolveSidebarFooterLayout({
-    rowWidth: footerRowWidth,
-    controlSize: footerControlSize,
-    rowPadding: FOOTER_ROW_PADDING,
-    actions: sidebarFooterActions({ usageItemShown: input.usageItemShown }),
+  const footerSizing = resolveSizing({
+    compact: !input.canDockSidebars,
+    touchPrimaryPointer: input.touchPrimaryPointer,
   });
   return {
     footerRowWidth,
-    footerInlineActions: footerLayout.inline,
-    footerOverflowActions: footerLayout.overflow,
+    footerSizing,
   };
 }
 
@@ -416,16 +415,15 @@ function resolveLeadingFooter(input: {
  * tab-rail widths, and footer action splits in one pass before first paint.
  */
 export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent): ShellLayout {
-  const canDockSidebars = !isCompactViewportWidth(viewport.width);
+  const contentArea = resolveContentArea(viewport);
+  const canDockSidebars = !isPhoneShell(viewport);
   const windowLayout = toWindowLayout(viewport);
-  const actionsPlacement = resolveWorkspaceActionPlacement(windowLayout);
-  const { surfaceConsumesHorizontalInsets, usableWidth, surfaceTopInset, regionHeight } =
-    resolveSurfaceGeometry({
-      viewport,
-      canDockSidebars,
-      actionsPlacement,
-      consumesWideTopInset: Boolean(intent.consumesWideTopInset),
-    });
+  const { usableWidth, surfaceTopInset, regionHeight } = resolveSurfaceGeometry({
+    viewport,
+    contentAreaWidth: contentArea.width,
+    canDockSidebars,
+    consumesWideTopInset: Boolean(intent.consumesWideTopInset),
+  });
 
   // 1. Hardware book-fold division (vertical hinge spanning viewport height)
   const division = canDockSidebars
@@ -458,7 +456,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
     focusMode: intent.focusMode,
     leadingDocked,
   });
-  const leadingWidth = canDockSidebars ? candidateLeadingWidth : viewport.width;
+  const leadingWidth = canDockSidebars ? candidateLeadingWidth : contentArea.width;
 
   // WindowLayoutDivisionGap reserves the hinge gap (plus the sidebar slot when hidden),
   // so a live division always constrains workspaceRowWidth to division.contentWidth.
@@ -474,7 +472,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   const trailingWidth = resolveTrailingWidth({
     placement: trailingPlacement,
     canDockSidebars,
-    viewportWidth: viewport.width,
+    contentAreaWidth: contentArea.width,
     workspaceRowWidth,
     requestedWidth: intent.trailingPreferredWidth,
     minWidth: effectiveTrailingMinWidth,
@@ -492,20 +490,18 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   });
   const leadingInsets = resolveLeadingInsets({
     placement: leadingPlacement,
-    canDockSidebars,
     surfaceTopInset,
     viewport,
   });
   const centerInsets: Readonly<EdgeInsets> = {
     top: surfaceTopInset,
-    right: surfaceConsumesHorizontalInsets ? 0 : viewport.safeArea.right,
+    right: 0,
     bottom: viewport.safeArea.bottom,
-    left: surfaceConsumesHorizontalInsets ? 0 : viewport.safeArea.left,
+    left: 0,
   };
   const trailingInsets = resolveTrailingInsets({
     placement: trailingPlacement,
     surfaceTopInset,
-    surfaceConsumesHorizontalInsets,
     viewport,
   });
   const chromeCorners = resolveChromeCorners({
@@ -525,7 +521,6 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
     canDockSidebars,
     centerWidth,
     centerTopInset: centerInsets.top,
-    actionsPlacement,
     obstructions,
   });
   const trailingTabRailObstruction = includesCorner(chromeCorners.trailing, "top-right")
@@ -538,7 +533,6 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
     canDockSidebars,
     hasDivision: division !== null,
     touchPrimaryPointer: intent.touchPrimaryPointer,
-    usageItemShown: Boolean(intent.leadingUsageItemShown),
   });
 
   const leadingState = resolveLeadingVisibility(leadingPlacement);
@@ -546,6 +540,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
 
   return {
     viewport,
+    contentArea,
     canDockSidebars,
     division,
     effectiveOverlay,
@@ -579,6 +574,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
       minWidth: effectiveTrailingMinWidth,
       containerWidth: workspaceRowWidth,
       tabRailWidth: trailingTabRailWidth,
+      touchesVerticalBar: trailingPlacement !== "hidden" && viewport.verticalBarEdge === "trailing",
     },
     chromeCorners,
   };

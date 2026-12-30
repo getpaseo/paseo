@@ -4,18 +4,14 @@ protectConsoleStreams();
 process.emitWarning = (() => {}) as typeof process.emitWarning;
 
 import log from "electron-log/main";
-log.transports.console.level = "info";
-log.initialize({ spyRendererConsole: true });
 
-import { inheritLoginShellEnv } from "./login-shell-env.js";
+import { loginShellEnv } from "./login-shell-env.js";
 
 import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.js";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { pathToFileURL } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import {
   app,
   autoUpdater as electronAutoUpdater,
@@ -25,6 +21,7 @@ import {
   Menu,
   ipcMain,
   nativeImage,
+  nativeTheme,
   net,
   protocol,
   screen,
@@ -37,17 +34,20 @@ import { createDesktopAttachmentManager } from "./features/attachments.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions, registerTransportWindow } from "./daemon/local-transport.js";
 import {
+  createSystemOutputMuteController,
+  registerOutputMuteWindow,
+} from "./features/output-mute/index.js";
+import {
   applyDesktopWindowChromeMode,
   registerWindowManager,
   getMainWindowChromeOptions,
-  getWindowBackgroundColor,
-  resolveSystemWindowTheme,
   resolveWindowBounds,
   setupWindowResizeEvents,
   setupWindowStatePersistence,
   setupDefaultContextMenu,
   buildStandardContextMenuItems,
 } from "./window/window-manager.js";
+import { createStartupChromeStore, getStartupChromePath } from "./window/startup-chrome.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
@@ -103,15 +103,20 @@ import {
   createElectronBrowserProxyController,
 } from "./features/browser-proxy/index.js";
 import { parseOpenProjectPathFromArgv } from "./open-project-routing.js";
+import { detectDevWorktreeName } from "./dev-worktree.js";
 import {
   createDesktopWindowOwner,
   type DesktopWindowOwner,
   type OwnedDesktopWindow,
 } from "./window/desktop-window-owner.js";
+import { createOwnedWindowRegistry } from "./window/owned-window-registry.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
+  endDesktopDaemonStarts,
+  isDesktopDaemonStarting,
   isDesktopManagedDaemonRunningSync,
+  prestartManagedDaemon,
   stopDesktopDaemonViaCli,
 } from "./daemon/daemon-manager.js";
 import {
@@ -120,22 +125,32 @@ import {
   stopDesktopManagedDaemonOnQuitIfNeeded,
 } from "./daemon/quit-lifecycle.js";
 import { runDesktopStartup } from "./desktop-startup.js";
-import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
+import { registerBrowserAutomationIpc } from "./features/browser-automation/register.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
-import {
-  type AppReleaseChannel,
-  installAppUpdateOnQuit,
-  startAppUpdatePacing,
-} from "./features/auto-updater.js";
+import type { AppReleaseChannel } from "./features/app-update-types.js";
 import {
   buildInternalLinkRoute,
   parseInternalLink,
   type PaseoInternalLinkTarget,
 } from "@getpaseo/protocol/internal-link";
 import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
+import { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } from "./app-scheme.js";
+
+let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
+  argv: process.argv,
+  isDefaultApp: process.defaultApp,
+});
+let pendingInternalNavigation = parseInternalLinkFromArgv(process.argv);
+const hasPendingGuiLaunchRequest = Boolean(pendingOpenProjectPath || pendingInternalNavigation);
+const passthroughCliArgs = hasPendingGuiLaunchRequest
+  ? null
+  : parsePassthroughCliArgsFromArgv(process.argv);
+
+// Electron console logs can write to stdout, which belongs to the CLI in passthrough mode.
+log.transports.console.level = passthroughCliArgs === null ? "info" : false;
+log.initialize({ spyRendererConsole: true });
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
-const APP_SCHEME = "paseo";
 const PASEO_DEBUG = process.env.PASEO_DEBUG === "1";
 const DISABLE_SINGLE_INSTANCE_LOCK = process.env.PASEO_DISABLE_SINGLE_INSTANCE_LOCK === "1";
 const APP_NAME = process.env.PASEO_TEST_APP_NAME?.trim() || "Paseo";
@@ -148,6 +163,11 @@ const UPDATE_QUIT_DEADLINE_MS = 5_000;
 const pendingBrowserWindowOpenRequests = new PendingBrowserWindowOpenRequests();
 const internalNavigationInbox = new InternalNavigationInbox<PaseoInternalLinkTarget>();
 const desktopAttachments = createDesktopAttachmentManager();
+const outputMute = createSystemOutputMuteController({
+  platform: process.platform,
+  info: (message, details) => log.info(message, details),
+  warn: (message, details) => log.warn(message, details),
+});
 
 // A second-instance launch can arrive before the packaged protocol handler,
 // IPC handlers, and first window exist. Wait for full bootstrap, not just
@@ -346,32 +366,10 @@ if (forcedUserDataDir) {
   app.setPath("userData", forcedUserDataDir);
   log.info("[dev-user-data] forced userData dir:", forcedUserDataDir);
 } else if (!app.isPackaged) {
-  try {
-    const topLevel = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-      encoding: "utf-8",
-      timeout: 3000,
-      windowsHide: true,
-    }).trim();
-    devWorktreeName = path.basename(topLevel);
-    // Main checkout (e.g. "paseo") gets default userData — only worktrees diverge.
-    const commonDir = path.resolve(
-      topLevel,
-      execFileSync("git", ["rev-parse", "--git-common-dir"], {
-        cwd: topLevel,
-        encoding: "utf-8",
-        timeout: 3000,
-        windowsHide: true,
-      }).trim(),
-    );
-    const isWorktree = path.resolve(topLevel, ".git") !== commonDir;
-    if (isWorktree) {
-      app.setPath("userData", path.join(app.getPath("appData"), `Paseo-${devWorktreeName}`));
-      log.info("[worktree] isolated userData for worktree:", devWorktreeName);
-    } else {
-      devWorktreeName = null;
-    }
-  } catch {
-    devWorktreeName = null;
+  devWorktreeName = detectDevWorktreeName();
+  if (devWorktreeName) {
+    app.setPath("userData", path.join(app.getPath("appData"), `Paseo-${devWorktreeName}`));
+    log.info("[worktree] isolated userData for worktree:", devWorktreeName);
   }
 }
 
@@ -402,6 +400,7 @@ const APP_TRUSTED_ORIGIN = resolveAppTrustedOrigin({
   appScheme: APP_SCHEME,
   devServerUrl: DEV_SERVER_URL,
 });
+const startupChromeStore = createStartupChromeStore(getStartupChromePath(app.getPath("userData")));
 const externalProtocolPolicy = createExternalProtocolPolicy({
   userDataPath: app.getPath("userData"),
   prompt: showExternalProtocolPrompt,
@@ -410,7 +409,11 @@ const externalProtocolPolicy = createExternalProtocolPolicy({
   },
 });
 const externalUrlOpener = createExternalUrlOpener({
-  openExternal: shell.openExternal,
+  openExternal: async (url: string) => {
+    // Linux finds the browser through xdg-open on PATH.
+    await loginShellEnv.whenReady();
+    await shell.openExternal(url);
+  },
   openInternal: (target, options) =>
     desktopWindowOwner.openOrFocusNavigation(target, {
       preferredWindow: options?.parentWindow ? ownedDesktopWindow(options.parentWindow) : null,
@@ -418,12 +421,6 @@ const externalUrlOpener = createExternalUrlOpener({
   policy: externalProtocolPolicy,
   trustedOrigin: APP_TRUSTED_ORIGIN,
 });
-
-let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
-  argv: process.argv,
-  isDefaultApp: process.defaultApp,
-});
-let pendingInternalNavigation = parseInternalLinkFromArgv(process.argv);
 
 // Each window pulls its own pending open-project path on mount, keyed by
 // webContents id, so deep-linked windows (second-instance launches, the
@@ -454,10 +451,12 @@ ipcMain.handle("paseo:agent-navigation:ready", (event) => {
 });
 
 const profileCatalog = createBrowserProfileCatalog(app.getPath("userData"));
+let startupProfilePrune: Promise<void> = Promise.resolve();
 ipcMain.handle("paseo:browser:list-profiles", () => profileCatalog.list());
-ipcMain.handle("paseo:browser:create-profile", (_event, input: unknown) =>
-  profileCatalog.create(input),
-);
+ipcMain.handle("paseo:browser:create-profile", async (_event, input: unknown) => {
+  await startupProfilePrune;
+  return profileCatalog.create(input);
+});
 ipcMain.handle("paseo:browser:rename-profile", (_event, input: unknown) =>
   profileCatalog.rename(input),
 );
@@ -720,12 +719,7 @@ ipcMain.handle("paseo:browser:copy-element", (_event, payload: unknown) =>
   browserCapture.copy(payload),
 );
 
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: APP_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true },
-  },
-]);
+protocol.registerSchemesAsPrivileged([APP_PRIVILEGED_SCHEME]);
 
 // ---------------------------------------------------------------------------
 // Window creation
@@ -856,6 +850,10 @@ const browserHostComputerName =
 const desktopOsVersion = resolveDesktopOsVersion();
 const browserHostSessionCode = randomBytes(3).toString("hex").toUpperCase();
 let browserHostWindowNumber = 0;
+const ownedDesktopWindows = createOwnedWindowRegistry<BrowserWindow>({
+  webContentsId: (win) => win.webContents.id,
+  isDestroyed: (win) => win.isDestroyed(),
+});
 
 async function createWindow(
   options: {
@@ -866,7 +864,10 @@ async function createWindow(
   } = {},
 ): Promise<BrowserWindow> {
   const iconPath = await getEffectiveAppIconPath();
-  const systemTheme = resolveSystemWindowTheme();
+  const startupChrome = startupChromeStore.load(nativeTheme.shouldUseDarkColors);
+  if (nativeTheme.themeSource !== startupChrome.themeSource) {
+    nativeTheme.themeSource = startupChrome.themeSource;
+  }
 
   // Only the first window of a session restores and persists saved geometry.
   // Additional windows (⌘N, second-instance, "Open in new window") open at the
@@ -887,7 +888,7 @@ async function createWindow(
     title,
     ...resolveWindowBounds(restoredWindowState),
     show: false,
-    backgroundColor: getWindowBackgroundColor(systemTheme),
+    backgroundColor: startupChrome.backgroundColor,
     ...(iconPath ? { icon: iconPath } : {}),
     ...getMainWindowChromeOptions({
       mode: DESKTOP_WINDOW_CHROME_MODE,
@@ -909,8 +910,10 @@ async function createWindow(
   applyDesktopWindowChromeMode({ win: mainWindow, mode: DESKTOP_WINDOW_CHROME_MODE });
 
   const webContentsId = mainWindow.webContents.id;
+  ownedDesktopWindows.add(mainWindow);
   desktopAttachments.registerWindow(webContentsId);
   registerTransportWindow(mainWindow.webContents);
+  registerOutputMuteWindow(mainWindow.webContents, outputMute);
   options.onCreated?.(webContentsId);
   mainWindow.webContents.on("did-start-navigation", (_event, url, isSameDocument, isMainFrame) => {
     if (
@@ -927,6 +930,7 @@ async function createWindow(
     desktopAttachments.unregisterWindow(webContentsId);
   });
   mainWindow.on("closed", () => {
+    ownedDesktopWindows.remove(webContentsId);
     options.onClosed?.(webContentsId);
     internalNavigationInbox.removeWindow(webContentsId);
     desktopAttachments.unregisterWindow(webContentsId);
@@ -1076,11 +1080,10 @@ desktopWindowOwner = createDesktopWindowOwner<PaseoInternalLinkTarget>({
     });
     return ownedDesktopWindow(win);
   },
-  windows: () => BrowserWindow.getAllWindows().map(ownedDesktopWindow),
+  windows: () => ownedDesktopWindows.windows().map(ownedDesktopWindow),
   focusedWindow: () => {
-    const win = BrowserWindow.getFocusedWindow();
-    if (!win) return null;
-    return ownedDesktopWindow(win);
+    const win = ownedDesktopWindows.focused(BrowserWindow.getFocusedWindow());
+    return win ? ownedDesktopWindow(win) : null;
   },
   navigationRoute: buildInternalLinkRoute,
   deliverNavigation: (webContentsId, target) =>
@@ -1165,13 +1168,12 @@ function setupSingleInstanceLock(): boolean {
 }
 
 async function runCliPassthroughIfRequested(): Promise<boolean> {
-  const cliArgs = parsePassthroughCliArgsFromArgv(process.argv);
-  if (!cliArgs) {
+  if (!passthroughCliArgs) {
     return false;
   }
 
   try {
-    const exitCode = await runPassthroughCli(cliArgs);
+    const exitCode = await runPassthroughCli(passthroughCliArgs);
     app.exit(exitCode);
   } catch (error) {
     const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
@@ -1183,56 +1185,20 @@ async function runCliPassthroughIfRequested(): Promise<boolean> {
 }
 
 async function bootstrap(): Promise<void> {
-  if (!setupSingleInstanceLock()) {
-    return;
-  }
-
   await app.whenReady();
   installAppSessionPermissions(session.defaultSession, {
     trustedOrigin: APP_TRUSTED_ORIGIN,
     externalProtocolPolicy,
     resolveParentWindow: (contents) => BrowserWindow.fromWebContents(contents),
   });
-  try {
-    const profiles = await profileCatalog.list();
-    await pruneOrphanedBrowserProfilePartitions(
-      app.getPath("userData"),
-      new Set(profiles.map((entry) => entry.slug)),
-    );
-  } catch (error) {
-    log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
-  }
-  void startAppUpdatePacing();
 
-  const appDistDir = getAppDistDir();
-  protocol.handle(APP_SCHEME, (request) => {
-    const { hostname: requestHost, pathname, search, hash } = new URL(request.url);
-    if (requestHost.toLowerCase() !== "app") {
-      return new Response("Not found", { status: 404 });
-    }
-    const decodedPath = decodeURIComponent(pathname);
-
-    // Chromium can occasionally request the exported entrypoint directly.
-    // Canonicalize it back to the route URL so Expo Router sees `/`, not `/index.html`.
-    if (decodedPath.endsWith("/index.html")) {
-      const normalizedPath = decodedPath.slice(0, -"/index.html".length) || "/";
-      return Response.redirect(`${APP_SCHEME}://app${normalizedPath}${search}${hash}`, 307);
-    }
-
-    const filePath = path.join(appDistDir, decodedPath);
-    const relativePath = path.relative(appDistDir, filePath);
-
-    if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
-      return new Response("Not found", { status: 404 });
-    }
-
-    // SPA fallback: serve index.html for routes without a file extension
-    if (!relativePath || !path.extname(relativePath)) {
-      return net.fetch(pathToFileURL(path.join(appDistDir, "index.html")).toString());
-    }
-
-    return net.fetch(pathToFileURL(filePath).toString());
-  });
+  protocol.handle(
+    APP_SCHEME,
+    createAppProtocolHandler({
+      appDistDir: getAppDistDir(),
+      fetchFile: (fileUrl) => net.fetch(fileUrl),
+    }),
+  );
 
   await applyAppIcon();
   setupApplicationMenu({
@@ -1243,8 +1209,11 @@ async function bootstrap(): Promise<void> {
     },
   });
   ensureNotificationCenterRegistration();
-  registerDaemonManager({ attachments: desktopAttachments });
-  registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
+  registerDaemonManager({ attachments: desktopAttachments, outputMute });
+  registerWindowManager({
+    mode: DESKTOP_WINDOW_CHROME_MODE,
+    startupChromeStore,
+  });
   registerDialogHandlers();
   registerNotificationHandlers();
   ipcMain.handle("paseo:opener:openUrl", async (event, value: unknown) => {
@@ -1274,6 +1243,21 @@ async function bootstrap(): Promise<void> {
     });
   });
 
+  startupProfilePrune = profileCatalog
+    .list()
+    .then((profiles) =>
+      pruneOrphanedBrowserProfilePartitions(
+        app.getPath("userData"),
+        new Set(profiles.map((entry) => entry.slug)),
+      ),
+    )
+    .then(
+      () => undefined,
+      (error) => {
+        log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
+      },
+    );
+
   // The first window of the session restores and persists saved geometry.
   const initialInternalNavigation = pendingInternalNavigation;
   pendingInternalNavigation = null;
@@ -1290,6 +1274,10 @@ async function bootstrap(): Promise<void> {
   bootstrapIsComplete = true;
   resolveBootstrapComplete();
 
+  void import("./features/auto-updater.js")
+    .then(({ startAppUpdatePacing }) => startAppUpdatePacing())
+    .catch((error) => log.warn("[auto-updater] failed to start update pacing", error));
+
   if (pendingInternalNavigation) {
     const target = pendingInternalNavigation;
     pendingInternalNavigation = null;
@@ -1304,13 +1292,16 @@ async function bootstrap(): Promise<void> {
 }
 
 void runDesktopStartup({
-  hasPendingGuiLaunchRequest: Boolean(pendingOpenProjectPath || pendingInternalNavigation),
+  hasPendingGuiLaunchRequest,
   runCliPassthroughIfRequested,
-  inheritLoginShellEnv,
+  startLoginShellEnv: loginShellEnv.start,
+  acquireSingleInstance: setupSingleInstanceLock,
+  prestartManagedDaemon,
   bootstrapGui: bootstrap,
 }).catch((error) => {
   const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
   process.stderr.write(`${message}\n`);
+  loginShellEnv.cancel();
   process.exit(1);
 });
 
@@ -1322,15 +1313,19 @@ function showDaemonShutdownDialog(): void {
 
 const quitLifecycle = createQuitLifecycle({
   app,
+  cancelLoginShellEnvRead: loginShellEnv.cancel,
   closeTransportSessions: () => {
     closeAllTransportSessions();
     void browserProxy.dispose().catch((error) => {
       log.warn("[browser-proxy] failed to dispose browser proxies on quit", error);
     });
   },
+  restoreOutputMute: () => outputMute.restoreAll(),
   stopDesktopManagedDaemonIfNeeded: () =>
     stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: getDesktopSettingsStore(),
+      isDaemonStarting: isDesktopDaemonStarting,
+      endDaemonStarts: endDesktopDaemonStarts,
       isDesktopManagedDaemonRunning: isDesktopManagedDaemonRunningSync,
       stopDaemon: () => stopDesktopDaemonViaCli("quit"),
       showShutdownFeedback: showDaemonShutdownDialog,
@@ -1345,6 +1340,7 @@ const quitLifecycle = createQuitLifecycle({
         error,
       );
     }
+    const { installAppUpdateOnQuit } = await import("./features/auto-updater.js");
     return installAppUpdateOnQuit({
       currentVersion: app.getVersion(),
       releaseChannel,

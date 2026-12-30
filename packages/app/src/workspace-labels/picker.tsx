@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -161,6 +162,11 @@ function WorkspaceLabelPickerPage({
         {t("workspaceLabels.create")}
       </MenuSubTrigger>
       {error ? <MenuHint testID="workspace-label-picker-error">{error}</MenuHint> : null}
+      {host?.status === "offline" ? (
+        <MenuHint testID="workspace-label-picker-offline">
+          {t("workspace.terminal.hostDisconnected")}
+        </MenuHint>
+      ) : null}
       {host?.status === "unsupported" ? (
         <MenuHint>{t("workspaceLabels.updateHostUse")}</MenuHint>
       ) : null}
@@ -168,7 +174,7 @@ function WorkspaceLabelPickerPage({
   );
 }
 
-function WorkspaceLabelAssignRow({
+const WorkspaceLabelAssignRow = memo(function WorkspaceLabelAssignRow({
   row,
   offline,
   pending,
@@ -197,7 +203,7 @@ function WorkspaceLabelAssignRow({
       {row.name}
     </MenuItem>
   );
-}
+});
 
 /**
  * Naming a new label and giving it a colour, in place of the list rather than under it.

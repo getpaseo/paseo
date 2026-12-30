@@ -6,10 +6,14 @@ import { createAgentTabFromMenu } from "./workspace-tabs";
 
 // ─── Navigation ────────────────────────────────────────────────────────────
 
+/** Navigate to a workspace without assuming which tab controls the viewport shows. */
+export async function openWorkspaceRoute(page: Page, workspaceId: string): Promise<void> {
+  await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
+}
+
 /** Navigate to a workspace and wait for the tab bar to appear. */
 export async function gotoWorkspace(page: Page, workspaceId: string): Promise<void> {
-  const route = buildHostWorkspaceRoute(getServerId(), workspaceId);
-  await page.goto(route);
+  await openWorkspaceRoute(page, workspaceId);
   await waitForTabBar(page);
 }
 

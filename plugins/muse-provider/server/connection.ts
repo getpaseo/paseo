@@ -1,7 +1,7 @@
+import { readLines } from "./read-lines.js";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import { randomBytes } from "node:crypto";
-import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { MuseError, classifyExit } from "./errors.js";
@@ -64,8 +64,7 @@ export class MspConnection {
     this.child.stderr.on("data", (chunk: string) => {
       this.stderr = (this.stderr + chunk).slice(-8192);
     });
-    const lines = createInterface({ input: this.child.stdout });
-    lines.on("line", (line) => {
+    const lines = readLines(this.child.stdout, (line) => {
       try {
         this.receive(frameSchema.parse(JSON.parse(line)));
       } catch (error) {

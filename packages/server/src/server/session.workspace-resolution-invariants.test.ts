@@ -1,6 +1,7 @@
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
+  asLiveHeartbeats,
   createMessageReceiptsStub,
   createTestCreationService,
   createTestProjectConfigResources,
@@ -29,6 +30,7 @@ import {
   type PersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 
 interface Harness {
   session: Session;
@@ -113,6 +115,7 @@ function createHarness(input: {
     agentManager: createStub<SessionOptions["agentManager"]>({
       subscribe: () => () => {},
       listAgents: () => [],
+      listProviderSubagentActivity: async () => [],
       getAgent: () => null,
       archiveAgent: async () => ({ archivedAt: new Date().toISOString() }),
       archiveSnapshot: async () => ({}),
@@ -124,6 +127,7 @@ function createHarness(input: {
       listAll: async () => [],
       listActive: async () => [],
       listByWorkspaces: async () => [],
+      archivedAgentUpdates: async () => [],
       lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
       get: async () => null,
     }),
@@ -167,7 +171,8 @@ function createHarness(input: {
       isBroadcastDeferred: () => false,
       waitForDeferredPublication: async () => false,
       initialize: async () => {},
-      existsOnDisk: async () => true,
+      hasPersistedState: async () => true,
+      ...workspaceReadsFromListAll,
       listAll: async () => Array.from(workspaces.values()),
       listActive: async () =>
         Array.from(workspaces.values()).filter((record) => !record.archivedAt),
@@ -183,8 +188,9 @@ function createHarness(input: {
         workspaces.delete(id);
       },
     }),
-    filesystem: { isDirectory: async () => true },
+    filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
     scheduleService: createStub<SessionOptions["scheduleService"]>({}),
+    liveHeartbeats: asLiveHeartbeats(),
     checkoutDiffManager: createStub<SessionOptions["checkoutDiffManager"]>({
       subscribe: async () => ({
         initial: { cwd: "/tmp", files: [], error: null },

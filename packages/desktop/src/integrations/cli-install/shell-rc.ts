@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import log from "electron-log/main";
+import { loginShellEnv } from "../../login-shell-env.js";
 
 export interface ShellRcInfo {
   shell: string;
@@ -19,10 +20,10 @@ async function pathOrSymlinkExists(p: string): Promise<boolean> {
   }
 }
 
-export function detectShellRcInfo(): ShellRcInfo | null {
+function detectShellRcInfo(env: NodeJS.ProcessEnv): ShellRcInfo | null {
   if (process.platform === "win32") return null;
 
-  const shell = process.env.SHELL;
+  const shell = env.SHELL;
   if (!shell) return null;
 
   const shellName = path.basename(shell);
@@ -61,18 +62,19 @@ export function detectShellRcInfo(): ShellRcInfo | null {
   return null;
 }
 
-export function pathAlreadyContainsLocalBin(): boolean {
-  const pathEnv = process.env.PATH ?? "";
+function pathAlreadyContainsLocalBin(env: NodeJS.ProcessEnv): boolean {
+  const pathEnv = env.PATH ?? "";
   const localBin = path.join(os.homedir(), ".local", "bin");
   return pathEnv.split(path.delimiter).some((p) => p === localBin || p === "~/.local/bin");
 }
 
 export async function ensurePathInShellRc(): Promise<{ shellUpdated: boolean }> {
-  if (pathAlreadyContainsLocalBin()) {
+  const env = await loginShellEnv.whenReady();
+  if (pathAlreadyContainsLocalBin(env)) {
     return { shellUpdated: false };
   }
 
-  const info = detectShellRcInfo();
+  const info = detectShellRcInfo(env);
   if (!info) {
     return { shellUpdated: false };
   }

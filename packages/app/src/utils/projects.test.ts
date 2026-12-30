@@ -42,6 +42,30 @@ function workspace(id: string, projectId: string, root: string): WorkspaceDescri
 }
 
 describe("buildProjects", () => {
+  test("keeps workspaces in input order per host when project IDs repeat across hosts", () => {
+    const { projects } = buildProjects({
+      hosts: ["a", "b"].map((serverId) => ({
+        serverId,
+        serverName: serverId,
+        isOnline: true,
+        projects: [descriptor("shared", "remote:github.com/acme/app", `/${serverId}`)],
+        workspaces: [
+          workspace(`${serverId}-z`, "shared", `/${serverId}`),
+          workspace(`${serverId}-a`, "shared", `/${serverId}`),
+        ],
+      })),
+    });
+
+    expect(projects).toMatchObject([
+      {
+        hosts: [
+          { serverId: "a", workspaces: [{ id: "a-z" }, { id: "a-a" }] },
+          { serverId: "b", workspaces: [{ id: "b-z" }, { id: "b-a" }] },
+        ],
+      },
+    ]);
+  });
+
   test("uses the grouped project list while retaining each host project id", () => {
     const key = "remote:github.com/acme/app";
     const result = buildProjects({
@@ -238,6 +262,50 @@ describe("workspace change request number", () => {
       summarize({
         githubRuntime: { pullRequest: { ...pullRequest, url: "not-a-url" } },
         forge: "github",
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("workspace branch summary", () => {
+  function summarizeBranch(overrides: Partial<WorkspaceDescriptor>) {
+    const result = buildProjects({
+      hosts: [
+        {
+          serverId: "host-a",
+          serverName: "Host A",
+          isOnline: true,
+          projects: [descriptor("prj_a", "shared", "/a/app")],
+          workspaces: [{ ...workspace("ws-a", "prj_a", "/a/app"), ...overrides }],
+        },
+      ],
+    });
+    return result.projects[0]?.hosts[0]?.workspaces[0]?.currentBranch;
+  }
+
+  test("falls back to persisted workspace.branch when live gitRuntime is absent", () => {
+    expect(summarizeBranch({ branch: " feat/cold-start ", gitRuntime: undefined })).toBe(
+      "feat/cold-start",
+    );
+  });
+
+  test("prefers live gitRuntime.currentBranch and respects detached HEAD", () => {
+    expect(
+      summarizeBranch({
+        branch: "feat/old",
+        gitRuntime: { currentBranch: "feat/live" },
+      }),
+    ).toBe("feat/live");
+    expect(
+      summarizeBranch({
+        branch: "feat/old",
+        gitRuntime: { currentBranch: null },
+      }),
+    ).toBeNull();
+    expect(
+      summarizeBranch({
+        branch: "feat/old",
+        gitRuntime: { currentBranch: "HEAD" },
       }),
     ).toBeNull();
   });

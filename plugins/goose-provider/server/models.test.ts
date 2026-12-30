@@ -1,7 +1,11 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AcpConfigureContext, AcpRequest } from "@getpaseo/plugin/server/acp";
 import type { ProviderCatalog, ProviderConfigState } from "@getpaseo/plugin/server/provider";
 import { describe, expect, it } from "vitest";
 import { gooseModels } from "./models.js";
+import { createGooseProvider } from "./provider.js";
 
 const routerModel = "anthropic/claude-sonnet-4.5";
 const baseCatalog: ProviderCatalog = {
@@ -62,6 +66,44 @@ function configContext(request = configuredProviders) {
   };
   return { context, writes };
 }
+
+it("keys the shared Goose catalog by provider configuration in the launch root", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-goose-config-"));
+  try {
+    const config = join(root, "config");
+    const custom = join(config, "custom_providers");
+    await mkdir(custom, { recursive: true });
+    const getKey = createGooseProvider().getCatalogCacheKey!;
+    const launch = { command: process.execPath, args: [], env: { GOOSE_PATH_ROOT: root } };
+    const getGlobalKey = () => getKey({ scope: "global", launch });
+    const initialKey = await getGlobalKey();
+    expect(initialKey).toBeTruthy();
+    expect(await getKey({ scope: "workspace", cwd: root, launch, force: true })).toBe(initialKey);
+    await writeFile(join(custom, "notes.txt"), "ignored");
+    expect(await getGlobalKey()).toBe(initialKey);
+
+    const providerFile = join(custom, "custom_local.json");
+    await writeFile(providerFile, '{"model":"local-first"}');
+    const addedKey = await getGlobalKey();
+    expect(addedKey).not.toBe(initialKey);
+    expect(await getGlobalKey()).toBe(addedKey);
+    await writeFile(providerFile, '{"model":"local-second"}');
+    expect(await getGlobalKey()).not.toBe(addedKey);
+    await rm(providerFile);
+    expect(await getGlobalKey()).toBe(initialKey);
+
+    await writeFile(join(config, "config.yaml"), "GOOSE_MODEL: local-first\n");
+    const configuredKey = await getGlobalKey();
+    expect(configuredKey).not.toBe(initialKey);
+    await writeFile(join(config, "secrets.yaml"), "TEST_KEY: fixture\n");
+    expect(await getGlobalKey()).not.toBe(configuredKey);
+    expect(
+      await getKey({ scope: "global", launch: { ...launch, args: ["--another-launch"] } }),
+    ).not.toBe(await getGlobalKey());
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 describe("goose model transformer", () => {
   it("lists configured providers and keeps slash-delimited model IDs intact", async () => {

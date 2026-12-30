@@ -23,6 +23,7 @@ import {
   type WorktreeSource,
 } from "../../../utils/worktree.js";
 import type { PluginWorktreeManagerRuntime } from "../../plugins/runtime.js";
+import type { DaemonCaller } from "../../authorization/index.js";
 import type { PluginWorktreeRestoreTarget } from "@getpaseo/plugin/server";
 import { WorktreeRequestError, toWorktreeRequestError } from "../../worktree-errors.js";
 import {
@@ -56,7 +57,10 @@ export type WorkspaceRecoveryState =
 
 export interface WorkspaceRecoveryService {
   inspect(workspaceId: string): Promise<WorkspaceRecoveryState>;
-  restore(workspaceId: string): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }>;
+  restore(
+    workspaceId: string,
+    options?: { caller?: DaemonCaller },
+  ): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }>;
 }
 
 type RecoveryPlan =
@@ -166,6 +170,7 @@ export function createWorkspaceRecoveryService(deps: {
 
   async function restore(
     workspaceId: string,
+    options?: { caller?: DaemonCaller },
   ): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }> {
     const waited = (await deps.waitForDeferredPublication?.(workspaceId)) ?? false;
     if (waited) {
@@ -190,7 +195,7 @@ export function createWorkspaceRecoveryService(deps: {
     if (resolved.kind === "restore") {
       const { workspace, sourceRepoRoot } = resolved;
       recreated = await runWithRepositoryRoot(sourceRepoRoot, () =>
-        recreateArchivedWorktree(workspace, sourceRepoRoot),
+        recreateArchivedWorktree(workspace, sourceRepoRoot, options?.caller),
       );
       if ((resolved.workspace.worktreeManagerPluginId ?? null) !== recreated.pluginId) {
         const { worktreeManagerPluginId: _previous, ...withoutManager } = resolved.workspace;
@@ -213,6 +218,7 @@ export function createWorkspaceRecoveryService(deps: {
   async function recreateArchivedWorktree(
     workspace: PersistedWorkspaceRecord,
     sourceRepoRoot: string,
+    caller?: DaemonCaller,
   ): Promise<{ worktreePath: string; pluginId: string | null }> {
     let source: WorktreeSource;
     const checkout = parseWorkspaceHead(workspace);
@@ -270,6 +276,7 @@ export function createWorkspaceRecoveryService(deps: {
         previousWorktreePath,
         hasRecordedWorktreePath,
         untrusted,
+        caller,
       });
       recreatedWorktreePath = restored.worktreePath;
       restoredByPluginId = restored.pluginId;
@@ -324,6 +331,7 @@ export function createWorkspaceRecoveryService(deps: {
     previousWorktreePath: string;
     hasRecordedWorktreePath: boolean;
     untrusted: boolean;
+    caller?: DaemonCaller;
   }): Promise<{ worktreePath: string; pluginId: string | null }> {
     const {
       workspace,
@@ -332,6 +340,7 @@ export function createWorkspaceRecoveryService(deps: {
       previousWorktreePath,
       hasRecordedWorktreePath,
       untrusted,
+      caller,
     } = options;
     const managerPluginId = workspace.worktreeManagerPluginId;
     if (managerPluginId && hasRecordedWorktreePath && deps.worktreeManagers) {
@@ -354,7 +363,7 @@ export function createWorkspaceRecoveryService(deps: {
               baseRef: source.baseRef ?? null,
               untrusted,
             },
-            { preferredPluginId: managerPluginId },
+            { preferredPluginId: managerPluginId, caller },
           );
         },
         verifyValidatedPath: (validatedPath, pluginId) => {

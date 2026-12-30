@@ -1,10 +1,9 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { FlatList, Text, View, type ListRenderItem } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { HighlightToken } from "@getpaseo/highlight";
+import type { HighlightToken } from "@getpaseo/highlight/themes";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
-import type { EditorVisualTheme } from "../editor/extensions.web";
 import { FilePanelLoading } from "../../loading";
 import type { SourcePresentation } from "./presentation";
 import { buildSourceLines } from "./source-lines";
@@ -15,7 +14,6 @@ interface FileSourceViewProps {
   location: WorkspaceFileLocation;
   navigationRevision: number;
   presentation: Exclude<SourcePresentation, "unsupported">;
-  theme: EditorVisualTheme;
 }
 
 /** Lines past the opening line highlighted before the rest of a large file. */

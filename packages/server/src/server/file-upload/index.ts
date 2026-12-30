@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { appendFile, lstat, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
@@ -6,6 +5,7 @@ import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import type { UploadedFileAttachment, UploadedImage } from "@getpaseo/protocol/messages";
+import { createUploadId, uploadDirectory, uploadsRoot } from "../attachment-files.js";
 import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
 
 export const MAX_UPLOADED_IMAGE_BYTES = 50 * 1024 * 1024;
@@ -20,16 +20,16 @@ export interface ResolvedUploadedImageFile {
 
 /**
  * Reads an uploaded image from disk after proving its canonical realpath is strictly
- * inside `join(paseoHome, "uploads")` and that the opened target is a bounded regular file.
+ * inside the uploads directory and that the opened target is a bounded regular file.
  */
 export async function readUploadedImageFile(input: {
   paseoHome: string;
   uploadedImage: UploadedImage;
 }): Promise<ResolvedUploadedImageFile> {
-  const uploadsRootPath = join(input.paseoHome, "uploads");
-  let uploadsRoot: string;
+  const uploadsRootPath = uploadsRoot(input.paseoHome);
+  let canonicalRoot: string;
   try {
-    uploadsRoot = await realpath(uploadsRootPath);
+    canonicalRoot = await realpath(uploadsRootPath);
   } catch {
     throw new Error("Uploaded image path is outside the uploads directory.");
   }
@@ -52,7 +52,7 @@ export async function readUploadedImageFile(input: {
     throw error;
   }
 
-  const rel = relative(uploadsRoot, resolvedPath);
+  const rel = relative(canonicalRoot, resolvedPath);
   if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw new Error("Uploaded image path is outside the uploads directory.");
   }
@@ -82,10 +82,10 @@ export async function writeUploadedImage(input: {
   mimeType: string;
 }): Promise<UploadedFileAttachment & { role: "image" }> {
   const bytes = Buffer.from(input.data, "base64");
-  const id = `upload_${randomUUID()}`;
+  const id = createUploadId();
   const subtype = input.mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "bin";
   const fileName = `image.${subtype}`;
-  const directory = join(input.paseoHome, "uploads", id);
+  const directory = uploadDirectory(input.paseoHome, id);
   const path = join(directory, fileName);
   await mkdir(directory, { recursive: true });
   await writeFile(path, bytes);
@@ -144,8 +144,8 @@ export class FileUploadStore {
     const existingUpload = this.pending.get(source)?.get(request.requestId);
     if (existingUpload) void this.cancel(existingUpload).catch(() => {});
     const fileName = sanitizeFileName(request.fileName);
-    const id = `upload_${randomUUID()}`;
-    const uploadDir = join(this.paseoHome, "uploads", id);
+    const id = createUploadId();
+    const uploadDir = uploadDirectory(this.paseoHome, id);
     const upload: PendingUpload = {
       requestId: request.requestId,
       id,
@@ -218,7 +218,7 @@ export class FileUploadStore {
 
   private async startWriting(upload: PendingUpload): Promise<void> {
     if (upload.started) throw new Error("Upload begin frame repeated.");
-    await mkdir(join(this.paseoHome, "uploads", upload.id), { recursive: true });
+    await mkdir(uploadDirectory(this.paseoHome, upload.id), { recursive: true });
     await writeFile(upload.path, new Uint8Array());
     upload.started = true;
   }
@@ -293,7 +293,7 @@ export class FileUploadStore {
   }
 
   private async removeUploadDirectory(upload: PendingUpload): Promise<void> {
-    await rm(join(this.paseoHome, "uploads", upload.id), { recursive: true, force: true });
+    await rm(uploadDirectory(this.paseoHome, upload.id), { recursive: true, force: true });
   }
 }
 

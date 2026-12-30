@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import type { Logger } from "pino";
 import type { LaunchWrap } from "../../../../../utils/launch-wrap.js";
-import { spawnProcess } from "../../../../../utils/spawn.js";
+import { spawnProcess, waitForSpawnedPid } from "../../../../../utils/spawn.js";
 import { terminateWithTreeKill } from "../../../../../utils/tree-kill.js";
 import {
   createProviderEnvSpec,
@@ -274,20 +274,23 @@ export class V2Runtime {
       }),
     );
     let stopped: Promise<void> | undefined;
-    const record =
-      process.pid && managedProcesses
-        ? managedProcesses
-            .record({
-              owner: { provider: "opencode", kind: "helper-server" },
-              pid: process.pid,
-              command: launch.command,
-              args,
-            })
-            .catch((error: unknown) => {
-              logger.warn({ error }, "Could not record OpenCode helper process");
-              return null;
-            })
-        : Promise.resolve(null);
+    const record = managedProcesses
+      ? waitForSpawnedPid(process).then((pid) =>
+          pid === null
+            ? null
+            : managedProcesses
+                .record({
+                  owner: { provider: "opencode", kind: "helper-server" },
+                  pid,
+                  command: launch.command,
+                  args,
+                })
+                .catch((error: unknown) => {
+                  logger.warn({ error }, "Could not record OpenCode helper process");
+                  return null;
+                }),
+        )
+      : Promise.resolve(null);
     const stop = () => {
       stopped ??= (async () => {
         await terminateWithTreeKill(process, { gracefulTimeoutMs: 5_000, forceTimeoutMs: 1_000 });

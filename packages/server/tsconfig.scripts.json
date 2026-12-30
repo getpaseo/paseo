@@ -3,7 +3,7 @@
     "target": "ES2020",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2022"],
+    "lib": ["ES2023", "DOM"],
     "types": ["node"],
     "strict": true,
     "skipLibCheck": true,
@@ -21,7 +21,6 @@
   },
   "include": [
     "scripts/supervisor-entrypoint.ts",
-    "scripts/dev-runner.ts",
     "scripts/supervisor.ts",
     "src/executable-resolution/which.d.ts"
   ],

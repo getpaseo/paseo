@@ -1,0 +1,200 @@
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import type { CSSProperties } from "react";
+import { I18nextProvider } from "react-i18next";
+import { afterEach, describe, expect, it } from "vitest";
+import { FOOTER_HEIGHT } from "@/constants/layout";
+import type { DictationStatus } from "@/dictation";
+import { i18n } from "@/i18n/i18next";
+import { DictationOverlay } from "./dictation-controls";
+
+const COMPACT_FRAME = { width: 358, display: "flex", flexDirection: "column" } as const;
+const WIDE_FRAME = { ...COMPACT_FRAME, width: 820 } as const;
+
+interface OverlayCase {
+  label: string;
+  kind: DictationStatus["kind"];
+  canSave: boolean;
+  buttons: string[];
+  spinner: boolean;
+}
+
+const CAPTURE_BUTTONS = [
+  "Cancel dictation",
+  "Insert transcription",
+  "Insert transcription and send",
+];
+const DECISION_SAVE_BUTTONS = ["Discard recording", "Save recording", "Retry dictation"];
+const DECISION_BUTTONS = ["Discard recording", "Retry dictation"];
+
+const CASES: OverlayCase[] = [
+  {
+    label: "recording",
+    kind: "recording",
+    canSave: false,
+    buttons: CAPTURE_BUTTONS,
+    spinner: false,
+  },
+  {
+    label: "recording (ignores save handler)",
+    kind: "recording",
+    canSave: true,
+    buttons: CAPTURE_BUTTONS,
+    spinner: false,
+  },
+  {
+    label: "paused",
+    kind: "paused",
+    canSave: true,
+    buttons: CAPTURE_BUTTONS,
+    spinner: false,
+  },
+  {
+    label: "uploading online",
+    kind: "uploading",
+    canSave: false,
+    buttons: ["Cancel dictation"],
+    spinner: true,
+  },
+  {
+    label: "uploading offline (waiting_for_connection)",
+    kind: "uploading",
+    canSave: true,
+    buttons: ["Cancel dictation", "Save recording"],
+    spinner: true,
+  },
+  {
+    label: "failed with audio",
+    kind: "failed",
+    canSave: true,
+    buttons: DECISION_SAVE_BUTTONS,
+    spinner: false,
+  },
+  {
+    label: "failed without save handler",
+    kind: "failed",
+    canSave: false,
+    buttons: DECISION_BUTTONS,
+    spinner: false,
+  },
+  {
+    label: "empty (no-transcript) with audio",
+    kind: "empty",
+    canSave: true,
+    buttons: DECISION_SAVE_BUTTONS,
+    spinner: false,
+  },
+];
+
+const STATUSES: Record<DictationStatus["kind"], DictationStatus> = {
+  idle: { kind: "idle" },
+  recording: { kind: "recording" },
+  paused: { kind: "paused" },
+  uploading: { kind: "uploading" },
+  failed: { kind: "failed" },
+  empty: { kind: "empty" },
+};
+
+const pressed: string[] = [];
+const HANDLERS = {
+  onCancel: () => pressed.push("cancel"),
+  onAccept: () => pressed.push("accept"),
+  onAcceptAndSend: () => pressed.push("accept-and-send"),
+  onRetry: () => pressed.push("retry"),
+  onDiscard: () => pressed.push("discard"),
+};
+const ON_SAVE = () => pressed.push("save");
+
+afterEach(() => {
+  pressed.length = 0;
+  cleanup();
+});
+
+function overlay(kind: DictationStatus["kind"], canSave: boolean, frameStyle: CSSProperties) {
+  return (
+    <I18nextProvider i18n={i18n}>
+      <div data-testid="frame" style={frameStyle}>
+        <DictationOverlay
+          volume={0}
+          duration={65}
+          status={STATUSES[kind]}
+          onSaveRecording={canSave ? ON_SAVE : undefined}
+          {...HANDLERS}
+        />
+      </div>
+    </I18nextProvider>
+  );
+}
+
+function renderOverlay(
+  kind: DictationStatus["kind"],
+  canSave = false,
+  frameStyle: CSSProperties = COMPACT_FRAME,
+) {
+  const view = render(overlay(kind, canSave, frameStyle));
+  return {
+    ...view,
+    change: (next: DictationStatus["kind"], nextCanSave = false) =>
+      view.rerender(overlay(next, nextCanSave, frameStyle)),
+    buttonNames: () =>
+      view.getAllByRole("button").map((button) => button.getAttribute("aria-label")),
+  };
+}
+
+function rect(element: Element) {
+  const { left, right, top, bottom, height } = element.getBoundingClientRect();
+  return { left, right, top, bottom, height };
+}
+
+describe("DictationOverlay", () => {
+  it.each(CASES)("shows controls and the timer, and no text, while $label", (state) => {
+    const view = renderOverlay(state.kind, state.canSave);
+
+    expect(view.getByTestId("frame").textContent).toBe("01:05");
+    expect(view.buttonNames()).toEqual(state.buttons);
+    expect(view.queryByRole("progressbar") !== null).toBe(state.spinner);
+  });
+
+  it("routes Save recording independently without triggering Retry, Discard, or Cancel", () => {
+    const view = renderOverlay("uploading", true);
+    fireEvent.click(view.getByRole("button", { name: "Save recording" }));
+    fireEvent.click(view.getByRole("button", { name: "Cancel dictation" }));
+    expect(pressed).toEqual(["save", "cancel"]);
+
+    view.change("failed", true);
+    fireEvent.click(view.getByRole("button", { name: "Save recording" }));
+    fireEvent.click(view.getByRole("button", { name: "Retry dictation" }));
+    fireEvent.click(view.getByRole("button", { name: "Discard recording" }));
+    expect(pressed).toEqual(["save", "cancel", "save", "retry", "discard"]);
+  });
+
+  it.each([
+    ["compact", COMPACT_FRAME],
+    ["wide", WIDE_FRAME],
+  ])("holds the bar, timer and buttons still across states on %s", (_label, frameStyle) => {
+    const view = renderOverlay("recording", false, frameStyle);
+    const measure = () => ({
+      bar: rect(view.getByTestId("frame")),
+      timer: rect(view.getByText("01:05")),
+      leading: rect(view.getAllByRole("button")[0]!),
+    });
+    const recording = measure();
+    const recordingButtons = view.getAllByRole("button");
+    const leftActionSlot = rect(recordingButtons[1]!);
+    const rightActionSlot = rect(recordingButtons[2]!);
+    expect(recording.bar.height).toBe(FOOTER_HEIGHT);
+
+    for (const { label, kind, canSave } of CASES) {
+      view.change(kind, canSave);
+      expect(measure(), label).toEqual(recording);
+      if (kind !== "uploading") {
+        expect(rect(view.getAllByRole("button").at(-1)!), `${label}: right action slot`).toEqual(
+          rightActionSlot,
+        );
+      }
+      const saveButton = view.queryByRole("button", { name: "Save recording" });
+      if (saveButton) {
+        expect(rect(saveButton), `${label}: Save recording left slot`).toEqual(leftActionSlot);
+      }
+    }
+  });
+});
