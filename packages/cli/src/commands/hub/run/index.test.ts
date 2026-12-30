@@ -826,6 +826,93 @@ states:
       /only allows null/u,
     );
   });
+
+  it("reads version 2 list-shaped triggers alongside version 1 map-shaped triggers", async () => {
+    const listManual = trigger(
+      "issue-v2",
+      `version: 2
+name: issue-v2
+on:
+  - event: github.issue_created
+    filters:
+      repo: acme/widget
+    next: triage
+  - event: manual.run
+    next: diagnose
+inputs:
+  issue:
+    type: number
+    required: true
+  severity:
+    type: string
+    choices: [low, high]
+states:
+  triage:
+    kind: agent
+    prompt: Triage
+  diagnose:
+    kind: agent
+    prompt: Diagnose
+`,
+      "workflow_v2",
+    );
+    const listNoManual = trigger(
+      "events-only-v2",
+      `version: 2
+name: events-only-v2
+on:
+  - event: github.issue_created
+    next: triage
+states:
+  triage:
+    kind: agent
+    prompt: Triage
+`,
+      "workflow_v2",
+    );
+
+    const hub = await startHub({
+      triggers: [deployTrigger, listManual, listNoManual],
+      run: problem(404, "trigger_not_found", "Trigger not found"),
+    });
+    const cli = harness({
+      login: { origin: hub.origin, credential: "stored-secret" },
+      interactive: true,
+      answers: ["issue-v2", "42", "high"],
+    });
+
+    await rejectsWith(
+      cli.run("events-only-v2", undefined),
+      "HUB_TRIGGER_NOT_FOUND",
+      /Trigger "events-only-v2" has no manual\.run event/u,
+    );
+
+    await rejectsWith(
+      cli.run("issue-v2", undefined, { input: ["isue=42"] }),
+      "HUB_RUN_INPUT",
+      /Trigger "issue-v2" has no input "isue"/u,
+    );
+
+    const okHub = await startHub({
+      triggers: [deployTrigger, listManual, listNoManual],
+    });
+    const okCli = harness({
+      login: { origin: okHub.origin, credential: "stored-secret" },
+      interactive: true,
+      answers: ["issue-v2", "42", "high"],
+    });
+
+    await okCli.run(undefined, undefined);
+
+    assert.deepEqual(okCli.asked, [
+      { message: "Which trigger?", options: ["deploy", "issue-v2"] },
+      { message: "issue" },
+    ]);
+    assert.deepEqual(
+      okHub.dispatches().map(({ trigger: name, input }) => ({ name, input })),
+      [{ name: "issue-v2", input: "issue=42" }],
+    );
+  });
 });
 
 const runId = "f83dc934-02a0-4849-8de7-699110be24ed";

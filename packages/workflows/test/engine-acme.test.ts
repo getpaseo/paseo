@@ -194,8 +194,9 @@ describe("fake acme integration end-to-end engine contract", () => {
     const triggerIR = roundTripIR(
       defineTrigger({
         name: "acme-mention",
-        on: {
-          "acme.comment": {
+        on: [
+          {
+            event: "acme.comment",
             connection: "acme-main",
             filters: {
               repo: "acme/widget",
@@ -204,7 +205,7 @@ describe("fake acme integration end-to-end engine contract", () => {
               exclude_contains: "@bot ignore",
             },
           },
-        },
+        ],
         run: {
           auth: { acme: { connection: "acme-main" } },
           prompt: tpl`Handle comment on #${ref("event.item.number")}: ${ref("paseo.prompt")}`,
@@ -255,13 +256,12 @@ describe("fake acme integration end-to-end engine contract", () => {
     const reviewIR = roundTripIR(
       defineWorkflow({
         id: "acme-review",
-        on: { "manual.run": {} },
+        on: [{ event: "manual.run", next: "review" }],
         inputs: {
           repo: { type: "string", default: "acme/widget" },
           pr_number: { type: "number" },
           head_sha: { type: "string" },
         },
-        initial: "review",
         steps: {
           review: step.agent({
             auth: { acme: { connection: "acme-main" } },
@@ -289,17 +289,19 @@ describe("fake acme integration end-to-end engine contract", () => {
     const issueToPrIR = roundTripIR(
       defineWorkflow({
         id: "acme-issue-to-pr",
-        on: {
-          "acme.issue_created": {
+        on: [
+          {
+            event: "acme.issue_created",
             connection: "acme-main",
             filters: { repo: "acme/widget" },
+            next: "fix",
           },
-        },
+        ],
         subject: {
           key: tpl`${ref("event.repo")}#${ref("event.issue_number")}`,
           onConflict: "ignore",
         },
-        initial: "fix",
+
         steps: {
           fix: step.agent({
             maxLoops: 3,
@@ -442,9 +444,9 @@ describe("fake acme integration end-to-end engine contract", () => {
     const reviewIR = roundTripIR(
       defineWorkflow({
         id: "acme-review",
-        on: { "manual.run": {} },
+        on: [{ event: "manual.run", next: "review" }],
         inputs: { pr_number: { type: "number" }, head_sha: { type: "string" } },
-        initial: "review",
+
         steps: {
           review: step.agent({
             prompt: tpl`Review #${ref("inputs.pr_number")}`,
@@ -462,9 +464,9 @@ describe("fake acme integration end-to-end engine contract", () => {
     const consumerIR = roundTripIR(
       defineWorkflow({
         id: "acme-consumer",
-        on: { "manual.run": {} },
+        on: [{ event: "manual.run", next: "wait_review" }],
         inputs: { pr_number: { type: "number" }, head_sha: { type: "string" } },
-        initial: "wait_review",
+
         steps: {
           wait_review: step.waitWorkflow({
             workflow: "acme-review",
@@ -525,8 +527,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     const workflowIR = roundTripIR(
       defineWorkflow({
         id: "acme-loop-and-gate",
-        on: { "acme.issue_created": {} },
-        initial: "fix",
+        on: [{ event: "acme.issue_created", next: "fix" }],
+
         steps: {
           fix: step.agent({
             maxLoops: 2,
@@ -626,8 +628,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     const schemaWorkflow = roundTripIR(
       defineWorkflow({
         id: "acme-auth-test",
-        on: { "manual.run": {} },
-        initial: "work",
+        on: [{ event: "manual.run", next: "work" }],
+
         steps: {
           work: step.agent({
             auth: { acme: { connection: "acme-main" } },
@@ -714,10 +716,10 @@ describe("fake acme integration end-to-end engine contract", () => {
       roundTripIR(
         defineWorkflow({
           id,
-          on: { "manual.run": {} },
+          on: [{ event: "manual.run", next: "optional_prep" }],
           inputs: { skip_first: { type: "boolean", default: false } },
           subject: { key: "acme/widget#1", onConflict },
-          initial: "optional_prep",
+
           steps: {
             optional_prep: step.agent({
               when: expr.not(ref("inputs.skip_first")),
@@ -796,12 +798,12 @@ describe("fake acme integration end-to-end engine contract", () => {
     const signalWorkflow = roundTripIR(
       defineWorkflow({
         id: "acme-signal-wf",
-        on: { "acme.ci_status": { connection: "acme-main" } },
+        on: [{ event: "acme.ci_status", connection: "acme-main", next: "wait_ci" }],
         subject: {
           key: tpl`${ref("event.repo")}#${ref("event.pr_number")}`,
           onConflict: "signal",
         },
-        initial: "wait_ci",
+
         steps: {
           wait_ci: step.integration("acme.wait_ci", {
             input: {
@@ -881,8 +883,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     const waitWfIR = roundTripIR(
       defineWorkflow({
         id: "pause-wait-wf",
-        on: { "manual.run": {} },
-        initial: "wait_child",
+        on: [{ event: "manual.run", next: "wait_child" }],
+
         steps: {
           wait_child: step.waitWorkflow({
             workflow: "child-wf",
@@ -896,8 +898,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     const waitCiIR = roundTripIR(
       defineWorkflow({
         id: "pause-wait-ci",
-        on: { "manual.run": {} },
-        initial: "wait_ci",
+        on: [{ event: "manual.run", next: "wait_ci" }],
+
         steps: {
           wait_ci: step.integration("acme.wait_ci", {
             input: { repo: "acme/widget", pr_number: 5, head_sha: "sha_p" },
@@ -910,8 +912,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     const gateIR = roundTripIR(
       defineWorkflow({
         id: "pause-gate",
-        on: { "manual.run": {} },
-        initial: "ask",
+        on: [{ event: "manual.run", next: "ask" }],
+
         steps: {
           ask: step.gate({
             title: "Approve while paused?",
@@ -1022,12 +1024,12 @@ describe("fake acme integration end-to-end engine contract", () => {
     const twoStageSignalIR = roundTripIR(
       defineWorkflow({
         id: "acme-two-stage-signal",
-        on: { "acme.ci": { connection: "acme-main" } },
+        on: [{ event: "acme.ci", connection: "acme-main", next: "first" }],
         subject: {
           key: tpl`pr#${ref("event.pr")}`,
           onConflict: "signal",
         },
-        initial: "first",
+
         steps: {
           first: step.integration("acme.wait_stage", {
             input: { stage: "first", pr: ref("event.pr") },
@@ -1080,8 +1082,8 @@ function makeAuthedAgentWorkflow(
   return roundTripIR(
     defineWorkflow({
       id: "acme-authed-agent",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           maxLoops: options.maxLoops,
@@ -1145,8 +1147,8 @@ describe("agent step auth and temporarily unavailable targets", () => {
     const workflow = roundTripIR(
       defineWorkflow({
         id: "acme-no-auth",
-        on: { "manual.run": {} },
-        initial: "work",
+        on: [{ event: "manual.run", next: "work" }],
+
         steps: { work: step.agent({ prompt: "work", on: { ok: terminal.done() } }) },
       }),
     );
@@ -1268,8 +1270,8 @@ describe("agent step auth and temporarily unavailable targets", () => {
     const workflow = roundTripIR(
       defineWorkflow({
         id: "two-auths",
-        on: { "manual.run": {} },
-        initial: "work",
+        on: [{ event: "manual.run", next: "work" }],
+
         steps: {
           work: step.agent({
             auth: { acme: {}, beta: {} },
@@ -1478,8 +1480,8 @@ describe("agent steps whose lease revocation fails", () => {
     const workflow = roundTripIR(
       defineWorkflow({
         id: "flaky-revoke",
-        on: { "manual.run": {} },
-        initial: "work",
+        on: [{ event: "manual.run", next: "work" }],
+
         steps: {
           work: step.agent({
             auth: { beta: {}, acme: {} },
@@ -1596,8 +1598,8 @@ describe("integration auth grantSchema", () => {
     const workflow = roundTripIR(
       defineWorkflow({
         id: "bad-grant",
-        on: { "manual.run": {} },
-        initial: "work",
+        on: [{ event: "manual.run", next: "work" }],
+
         steps: {
           work: step.agent({
             auth: { acme: {}, beta: { repo: 7 } },
@@ -1633,8 +1635,8 @@ describe("integration auth grantSchema and mint", () => {
     const workflow = roundTripIR(
       defineWorkflow({
         id: "extra-grant-field",
-        on: { "manual.run": {} },
-        initial: "work",
+        on: [{ event: "manual.run", next: "work" }],
+
         steps: {
           work: step.agent({
             auth: { acme: { connection: "acme-main", duration: "1h" } },
@@ -1709,9 +1711,9 @@ describe("cancelling a run that is already cancelled", () => {
     const workflow = roundTripIR(
       defineWorkflow({
         id: "one-per-subject",
-        on: { "manual.run": {} },
+        on: [{ event: "manual.run", next: "work" }],
         subject: { key: subjectKey, onConflict },
-        initial: "work",
+
         steps: { work },
       }),
     );
@@ -1730,7 +1732,7 @@ describe("cancelling a run that is already cancelled", () => {
     const supersede = () =>
       store.acceptRun({
         workflowId: workflow.id,
-        initialState: workflow.initial,
+        initialState: workflow.on[0]!.next,
         subjectKey,
         subjectData: {},
         inputs: {},

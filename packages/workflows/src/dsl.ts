@@ -38,7 +38,8 @@ import {
   type SubjectConflictPolicy,
   type TerminalStatus,
   type TransitionTargetIR,
-  type TriggerBindingIR,
+  type TriggerIR,
+  type TriggerRecurrenceIR,
   type WaitWorkflowStepIR,
   WorkflowValidationError,
   type WorkflowIR,
@@ -764,11 +765,26 @@ export const step = {
   sleep: sleepStep,
 } as const;
 
+export interface TriggerInput {
+  readonly event: string;
+  readonly connection?: string;
+  readonly filters?: JsonObject;
+  readonly recurrence?: TriggerRecurrenceIR;
+  readonly next: string | StepHandle;
+}
+
+export interface ShorthandTriggerInput {
+  readonly event: string;
+  readonly connection?: string;
+  readonly filters?: JsonObject;
+  readonly recurrence?: TriggerRecurrenceIR;
+}
+
 export interface DefineWorkflowInput {
   readonly id?: string;
   readonly name?: string;
   readonly enabled?: boolean;
-  readonly on: Readonly<Record<string, TriggerBindingIR>>;
+  readonly on: readonly TriggerInput[];
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprInput>>;
@@ -777,7 +793,6 @@ export interface DefineWorkflowInput {
     readonly onConflict?: SubjectConflictPolicy;
   };
   readonly maxRuntime?: DurationInput;
-  readonly initial: string | StepHandle;
   readonly steps?: Readonly<Record<string, StepBlueprint | StepHandle>>;
   readonly transitions?: Readonly<Record<string, Readonly<Record<string, TransitionTargetInput>>>>;
   readonly publish?: {
@@ -791,7 +806,7 @@ export interface DefineTriggerInput<TOutcome extends string = string> {
   readonly id?: string;
   readonly name?: string;
   readonly enabled?: boolean;
-  readonly on: Readonly<Record<string, TriggerBindingIR>>;
+  readonly on: readonly ShorthandTriggerInput[];
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprInput>>;
@@ -814,9 +829,11 @@ function collectStepBlueprints(input: DefineWorkflowInput): Map<string, StepBlue
     }
   }
 
-  // Also collect handles referenced by `initial` or `transitions` when authored handle-first.
-  if (isStepHandle(input.initial) && !blueprintMap.has(input.initial.id)) {
-    blueprintMap.set(input.initial.id, input.initial.blueprint);
+  // Also collect handles referenced by `on` triggers or `transitions` when authored handle-first.
+  for (const trigger of input.on) {
+    if (isStepHandle(trigger.next) && !blueprintMap.has(trigger.next.id)) {
+      blueprintMap.set(trigger.next.id, trigger.next.blueprint);
+    }
   }
   if (input.transitions !== undefined) {
     for (const targetMap of Object.values(input.transitions)) {
@@ -838,6 +855,11 @@ export function defineWorkflow(input: DefineWorkflowInput): WorkflowIR {
   if (workflowId === undefined || workflowId.trim().length === 0) {
     throw new Error("defineWorkflow requires a non-empty id (or name)");
   }
+  if (!Array.isArray(input.on)) {
+    throw new WorkflowValidationError([
+      { path: "on", message: '"on" must be a list of triggers, each with an "event"' },
+    ]);
+  }
 
   const blueprintMap = collectStepBlueprints(input);
   const states: Record<string, StepIR> = {};
@@ -846,11 +868,14 @@ export function defineWorkflow(input: DefineWorkflowInput): WorkflowIR {
     states[stepId] = blueprint.compile(stepId, extraTransitions);
   }
 
-  const initialId = isStepHandle(input.initial) ? input.initial.id : input.initial;
+  const on: TriggerIR[] = input.on.map((trigger) => ({
+    ...trigger,
+    next: isStepHandle(trigger.next) ? trigger.next.id : trigger.next,
+  }));
   const ir = assembleWorkflowIR({
     id: workflowId,
     enabled: input.enabled ?? true,
-    on: input.on,
+    on,
     intake: input.intake,
     inputs: input.inputs,
     values: input.values === undefined ? undefined : compileExprRecord(input.values),
@@ -863,7 +888,6 @@ export function defineWorkflow(input: DefineWorkflowInput): WorkflowIR {
           },
     maxRuntimeMs:
       input.maxRuntime === undefined ? undefined : parseDurationMs(input.maxRuntime, "maxRuntime"),
-    initial: initialId,
     states,
     publish: input.publish === undefined ? undefined : compilePublish(input.publish),
   });
@@ -873,7 +897,7 @@ export function defineWorkflow(input: DefineWorkflowInput): WorkflowIR {
 
 /**
  * Compile a 1-state trigger shorthand (`name`, `on`, `run`) into the exact same
- * 1-state `WorkflowIR` (`initial: "run"`, `states.run.kind === "agent"`).
+ * 1-state `WorkflowIR` (`on[i].next === "run"`, `states.run.kind === "agent"`).
  */
 export function defineTrigger<TOutcome extends string = "ok">(
   input: DefineTriggerInput<TOutcome>,
@@ -881,6 +905,11 @@ export function defineTrigger<TOutcome extends string = "ok">(
   const workflowId = input.id ?? input.name;
   if (workflowId === undefined || workflowId.trim().length === 0) {
     throw new Error("defineTrigger requires a non-empty name (or id)");
+  }
+  if (!Array.isArray(input.on)) {
+    throw new WorkflowValidationError([
+      { path: "on", message: '"on" must be a list of triggers, each with an "event"' },
+    ]);
   }
 
   // Declared outcomes need their own routes; only a step without any gets `ok: done`.
@@ -893,12 +922,11 @@ export function defineTrigger<TOutcome extends string = "ok">(
   return defineWorkflow({
     id: workflowId,
     enabled: input.enabled ?? true,
-    on: input.on,
+    on: input.on.map((trigger) => ({ ...trigger, next: "run" })),
     intake: input.intake,
     inputs: input.inputs,
     values: input.values,
     maxRuntime: input.maxRuntime,
-    initial: "run",
     steps: {
       run: buildAgentBlueprint(runConfig),
     },
@@ -910,27 +938,24 @@ export function compileWorkflow(workflow: WorkflowIR): WorkflowIR {
   return validateWorkflowIR(JSON.parse(JSON.stringify(workflow)));
 }
 
-function normalizeTriggerBindings(
-  on: Readonly<Record<string, TriggerBindingIR>>,
-): Readonly<Record<string, TriggerBindingIR>> {
-  const normalizedOn: Record<string, TriggerBindingIR> = {};
-  for (const [eventName, binding] of Object.entries(on)) {
-    const cleanBinding: Record<string, unknown> = {};
-    if (binding.connection !== undefined) cleanBinding["connection"] = binding.connection;
-    if (binding.filters !== undefined) cleanBinding["filters"] = structuredClone(binding.filters);
-    if (binding.recurrence !== undefined) {
-      cleanBinding["recurrence"] =
-        binding.recurrence.timezone === undefined
-          ? { start: binding.recurrence.start, rule: binding.recurrence.rule }
+function normalizeTriggers(on: readonly TriggerIR[]): readonly TriggerIR[] {
+  return on.map((trigger) => {
+    const cleanTrigger: Record<string, unknown> = { event: trigger.event };
+    if (trigger.connection !== undefined) cleanTrigger["connection"] = trigger.connection;
+    if (trigger.filters !== undefined) cleanTrigger["filters"] = structuredClone(trigger.filters);
+    if (trigger.recurrence !== undefined) {
+      cleanTrigger["recurrence"] =
+        trigger.recurrence.timezone === undefined
+          ? { start: trigger.recurrence.start, rule: trigger.recurrence.rule }
           : {
-              start: binding.recurrence.start,
-              rule: binding.recurrence.rule,
-              timezone: binding.recurrence.timezone,
+              start: trigger.recurrence.start,
+              rule: trigger.recurrence.rule,
+              timezone: trigger.recurrence.timezone,
             };
     }
-    normalizedOn[eventName] = cleanBinding as TriggerBindingIR;
-  }
-  return normalizedOn;
+    if (trigger.next !== undefined) cleanTrigger["next"] = trigger.next;
+    return cleanTrigger as unknown as TriggerIR;
+  });
 }
 
 function normalizeInputSpecs(
@@ -964,13 +989,12 @@ function pickDefined(
 export function assembleWorkflowIR(parts: {
   readonly id: string;
   readonly enabled: boolean;
-  readonly on: Readonly<Record<string, TriggerBindingIR>>;
+  readonly on: readonly TriggerIR[];
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprNode>>;
   readonly subject?: { readonly key: ExprNode; readonly onConflict: SubjectConflictPolicy };
   readonly maxRuntimeMs?: number;
-  readonly initial: string;
   readonly states: Readonly<Record<string, StepIR>>;
   readonly publish?: WorkflowIR["publish"];
 }): WorkflowIR {
@@ -978,7 +1002,7 @@ export function assembleWorkflowIR(parts: {
     version: 1,
     id: parts.id,
     enabled: parts.enabled,
-    on: normalizeTriggerBindings(parts.on),
+    on: normalizeTriggers(parts.on),
     intake: parts.intake === undefined ? undefined : structuredClone(parts.intake),
     inputs:
       parts.inputs !== undefined && Object.keys(parts.inputs).length > 0
@@ -991,7 +1015,6 @@ export function assembleWorkflowIR(parts: {
         ? undefined
         : { key: parts.subject.key, onConflict: parts.subject.onConflict },
     maxRuntimeMs: parts.maxRuntimeMs,
-    initial: parts.initial,
     states: parts.states,
     publish: parts.publish,
   };
@@ -1006,7 +1029,6 @@ export function assembleWorkflowIR(parts: {
     "values",
     "subject",
     "maxRuntimeMs",
-    "initial",
     "states",
     "publish",
   ]) as unknown as WorkflowIR;

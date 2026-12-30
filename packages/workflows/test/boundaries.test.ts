@@ -149,8 +149,7 @@ describe("hard mechanical boundaries", () => {
 
     const ir = defineWorkflow({
       id: "boundary-ctx-check",
-      on: { "acme.ping": {} },
-      initial: "run_check",
+      on: [{ event: "manual.run", next: "run_check" }],
       steps: {
         run_check: step.integration("acme.check", {
           auth: { acme: { connection: "acme-main" } },

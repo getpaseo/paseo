@@ -37,6 +37,7 @@ import {
   type JsonValue,
   type SleepStepIR,
   type StepIR,
+  type TriggerIR,
   type WaitWorkflowStepIR,
   type WorkflowIR,
 } from "../ir.js";
@@ -1327,21 +1328,17 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return finalizeRunTerminal(workflow, run.id, "cancelled", reason);
   };
 
-  const matchesWorkflowTrigger = (
-    workflow: WorkflowIR,
+  const doesTriggerMatchEvent = (
+    trigger: TriggerIR,
     event: NormalizedIntegrationEvent,
   ): boolean => {
-    if (!workflow.enabled) {
+    if (trigger.event !== event.type) {
       return false;
     }
-    const binding = workflow.on[event.type];
-    if (binding === undefined) {
+    if (trigger.connection !== undefined && trigger.connection !== event.connection) {
       return false;
     }
-    if (binding.connection !== undefined && binding.connection !== event.connection) {
-      return false;
-    }
-    if (binding.filters === undefined || Object.keys(binding.filters).length === 0) {
+    if (trigger.filters === undefined || Object.keys(trigger.filters).length === 0) {
       return true;
     }
 
@@ -1351,11 +1348,36 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       const integration = registry.get(integrationId);
       const triggerSpec = integration?.triggers?.[event.type];
       if (triggerSpec?.matchFilters !== undefined) {
-        return triggerSpec.matchFilters(event, binding.filters);
+        return triggerSpec.matchFilters(event, trigger.filters);
       }
     }
 
-    return matchGenericFilters(event, binding.filters);
+    return matchGenericFilters(event, trigger.filters);
+  };
+
+  const findMatchingTrigger = (
+    workflow: WorkflowIR,
+    event: NormalizedIntegrationEvent,
+  ): TriggerIR | undefined => {
+    return workflow.on.find((trigger) => doesTriggerMatchEvent(trigger, event));
+  };
+
+  const resolveTriggerForStart = (
+    workflow: WorkflowIR,
+    event: NormalizedIntegrationEvent | undefined,
+  ): TriggerIR => {
+    if (event === undefined) {
+      const manual = workflow.on.find((trigger) => trigger.event === "manual.run");
+      if (manual === undefined) {
+        throw new Error(`workflow "${workflow.id}" has no trigger for manual.run`);
+      }
+      return manual;
+    }
+    const matched = findMatchingTrigger(workflow, event);
+    if (matched === undefined) {
+      throw new Error(`workflow "${workflow.id}" has no trigger for ${event.type}`);
+    }
+    return matched;
   };
 
   const resolveStartSubjectKey = (
@@ -1462,16 +1484,18 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
   const startInternal = async (
     input: StartWorkflowInput,
-    startOptions: { readonly skipSignalDelivery?: boolean } = {},
+    startOptions: { readonly skipSignalDelivery?: boolean; readonly initialState?: string } = {},
   ): Promise<WorkflowRunSnapshot> => {
     const workflow = getWorkflowOrThrow(input.workflowId);
+    const initialState =
+      startOptions.initialState ?? resolveTriggerForStart(workflow, input.event).next;
     const inputs = resolveInputsWithDefaults(workflow, input.inputs);
     const subjectData = input.subjectData ?? input.event?.subject?.data ?? {};
     const subjectKey = resolveStartSubjectKey(workflow, input, inputs, subjectData);
 
     const accepted = await store.acceptRun({
       workflowId: workflow.id,
-      initialState: workflow.initial,
+      initialState,
       subjectKey,
       subjectData,
       onConflict: workflow.subject?.onConflict,
@@ -1517,7 +1541,11 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       const matchedRuns: WorkflowRunSnapshot[] = [];
 
       for (const workflow of workflows.values()) {
-        if (!matchesWorkflowTrigger(workflow, event)) {
+        if (!workflow.enabled) {
+          continue;
+        }
+        const matchedTrigger = findMatchingTrigger(workflow, event);
+        if (matchedTrigger === undefined) {
           continue;
         }
         // `deliverEventToSuspendedRuns` already delivered this event to every matching
@@ -1527,7 +1555,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
             workflowId: workflow.id,
             event,
           },
-          { skipSignalDelivery: true },
+          { skipSignalDelivery: true, initialState: matchedTrigger.next },
         );
         matchedRuns.push(run);
       }

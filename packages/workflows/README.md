@@ -10,6 +10,48 @@ The workflow engine library behind Paseo automations. You write a workflow in Ty
 | `@getpaseo/workflows/ir`      | The compiled workflow and `validateWorkflowIR`         |
 | `@getpaseo/workflows/testing` | In-memory store, fake runner, fake gate sink and clock |
 
+## Triggers
+
+`on` is an ordered list of triggers. Each trigger declares an `event`, optional `connection`, `filters`, and `recurrence`, and the `next` step where matching runs start. There is no workflow-level `initial`.
+
+```yaml
+on:
+  - event: acme.issue_created
+    connection: acme-main
+    filters:
+      repo: acme/widget
+    next: triage
+  - event: acme.issue_label_added
+    connection: acme-main
+    filters:
+      repo: acme/widget
+      label: fast-track
+    next: diagnose
+  - event: manual.run
+    next: diagnose
+```
+
+```ts
+defineWorkflow({
+  id: "acme-issue",
+  on: [
+    {
+      event: "acme.issue_created",
+      connection: "acme-main",
+      filters: { repo: "acme/widget" },
+      next: triage,
+    },
+    { event: "manual.run", next: "diagnose" },
+  ],
+  steps: { triage, diagnose },
+});
+```
+
+- Multiple triggers may share an `event`. Triggers are matched in declaration order; the first match wins and starts the run at `trigger.next`.
+- An earlier trigger on an `event` with no `connection` and no non-empty `filters` shadows any later trigger on the same `event` (including duplicate `manual.run` triggers) and is refused by `validateWorkflowIR`.
+- `defineTrigger` and the single-state `run:` YAML shorthand take the same `on` list without `next`, since their only state is `run`.
+- `engine.start({ workflowId })` starts at the `manual.run` trigger's `next` step and throws if none exists. With `event`, it matches `on` in order and throws if no trigger matches.
+
 ## Outcomes and routes
 
 A step ends with an outcome or an engine result. `on:` routes outcomes. Each engine result has its own field.
@@ -139,6 +181,9 @@ Your store must support atomic parked inserts before running workflows with `ret
 
 `validateWorkflowIR` refuses:
 
+- a non-list or empty `on`
+- a trigger whose `next` does not exist in `states`
+- a trigger shadowed by an earlier trigger on the same `event` with no `connection` and no non-empty `filters` (including duplicate `manual.run` triggers)
 - an `on:` key that is not one of the step's outcomes
 - an outcome with no route and no `*`
 - `max_loops` without `on_max_loops_exceeded`

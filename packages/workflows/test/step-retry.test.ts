@@ -94,8 +94,8 @@ describe("step retry YAML, DSL, and IR validation", () => {
     const yamlIr = compileWorkflowYaml(`
 id: retry-defaults
 on:
-  manual.run: {}
-initial: work
+  - event: manual.run
+    next: work
 states:
   work:
     kind: agent
@@ -107,8 +107,8 @@ states:
 `);
     const dslIr = defineWorkflow({
       id: "retry-defaults",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "do work",
@@ -135,8 +135,8 @@ states:
     const yamlIr = compileWorkflowYaml(`
 id: retry-full
 on:
-  manual.run: {}
-initial: diagnose
+  - event: manual.run
+    next: diagnose
 states:
   diagnose:
     kind: agent
@@ -171,8 +171,8 @@ states:
 `);
     const dslIr = defineWorkflow({
       id: "retry-full",
-      on: { "manual.run": {} },
-      initial: "diagnose",
+      on: [{ event: "manual.run", next: "diagnose" }],
+
       steps: {
         diagnose: step.agent({
           concurrency: 2,
@@ -272,8 +272,8 @@ states:
     const withUntypedRetry = (blueprint: StepBlueprint) =>
       defineWorkflow({
         id: "bad-dsl",
-        on: { "manual.run": {} },
-        initial: "s",
+        on: [{ event: "manual.run", next: "s" }],
+
         steps: { s: blueprint },
       });
 
@@ -310,8 +310,8 @@ states:
       version: 1,
       id: "bad-ir",
       enabled: true,
-      on: { "manual.run": {} },
-      initial: "s",
+      on: [{ event: "manual.run", next: "s" }],
+
       states: {
         s: {
           id: "s",
@@ -343,8 +343,7 @@ states:
         () =>
           compileWorkflowYaml(`
 id: bad-retry
-on: { manual.run: {} }
-initial: s
+on: [{ event: manual.run, next: s }]
 states:
   s:
     kind: agent
@@ -359,8 +358,8 @@ states:
     expect(() =>
       defineWorkflow({
         id: "bad-dsl-max-backoff",
-        on: { "manual.run": {} },
-        initial: "s",
+        on: [{ event: "manual.run", next: "s" }],
+
         steps: {
           s: step.agent({
             prompt: "hi",
@@ -374,8 +373,8 @@ states:
     expect(() =>
       defineWorkflow({
         id: "bad-dsl-max",
-        on: { "manual.run": {} },
-        initial: "s",
+        on: [{ event: "manual.run", next: "s" }],
+
         steps: {
           s: step.agent({
             prompt: "hi",
@@ -389,8 +388,8 @@ states:
     expect(() =>
       defineWorkflow({
         id: "bad-dsl-negative-backoff",
-        on: { "manual.run": {} },
-        initial: "s",
+        on: [{ event: "manual.run", next: "s" }],
+
         steps: {
           s: step.agent({
             prompt: "hi",
@@ -408,8 +407,8 @@ states:
           version: 1,
           id: "bad-ir-max-backoff",
           enabled: true,
-          on: { "manual.run": {} },
-          initial: "s",
+          on: [{ event: "manual.run", next: "s" }],
+
           states: {
             s: {
               id: "s",
@@ -429,8 +428,7 @@ states:
     expect(() =>
       compileWorkflowYaml(`
 id: null-strategy
-on: { manual.run: {} }
-initial: s
+on: [{ event: manual.run, next: s }]
 states:
   s:
     kind: agent
@@ -446,8 +444,7 @@ states:
       issuesOf(() =>
         compileWorkflowYaml(`
 id: missing-on-error-target
-on: { manual.run: {} }
-initial: a
+on: [{ event: manual.run, next: a }]
 states:
   a:
     kind: agent
@@ -462,8 +459,7 @@ states:
       issuesOf(() =>
         compileWorkflowYaml(`
 id: unguarded-on-error-cycle
-on: { manual.run: {} }
-initial: a
+on: [{ event: manual.run, next: a }]
 states:
   a:
     kind: agent
@@ -480,8 +476,7 @@ states:
 
     const guarded = compileWorkflowYaml(`
 id: guarded-on-error-cycle
-on: { manual.run: {} }
-initial: a
+on: [{ event: manual.run, next: a }]
 states:
   a:
     kind: agent
@@ -503,8 +498,7 @@ states:
       issuesOf(() =>
         compileWorkflowYaml(`
 id: hint-error
-on: { manual.run: {} }
-initial: a
+on: [{ event: manual.run, next: a }]
 states:
   a:
     kind: agent
@@ -522,8 +516,8 @@ describe("supportsStepRetry capability", () => {
   it("refuses registering a workflow with retry on a store without supportsStepRetry", () => {
     const withRetry = defineWorkflow({
       id: "with-retry",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -534,8 +528,8 @@ describe("supportsStepRetry capability", () => {
     });
     const withOnErrorOnly = defineWorkflow({
       id: "with-on-error-only",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -572,8 +566,8 @@ describe("step retry backoff execution", () => {
   it("retries with exponential backoff (default factor 2), revokes leases, and succeeds", async () => {
     const workflow = defineWorkflow({
       id: "exp-retry",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -658,8 +652,8 @@ describe("step retry backoff execution", () => {
   it("caps exponential backoff at maxBackoff and supports fixed strategy", async () => {
     const capped = defineWorkflow({
       id: "capped",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -670,8 +664,8 @@ describe("step retry backoff execution", () => {
     });
     const fixed = defineWorkflow({
       id: "fixed",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -733,8 +727,8 @@ describe("step retry backoff execution", () => {
     };
     const workflow = defineWorkflow({
       id: "zero-backoff",
-      on: { "manual.run": {} },
-      initial: "call",
+      on: [{ event: "manual.run", next: "call" }],
+
       steps: {
         call: step.integration("acme.flaky", {
           retry: { max: 2, backoff: "0s" },
@@ -755,8 +749,8 @@ describe("step retry backoff execution", () => {
   it("retries async completeAgentStep failures with backoff and supports 0s immediate retry", async () => {
     const delayed = defineWorkflow({
       id: "async-delayed",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -768,8 +762,8 @@ describe("step retry backoff execution", () => {
     });
     const immediate = defineWorkflow({
       id: "async-immediate",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -819,8 +813,8 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
   it("frees concurrency slot immediately while backing off and honors limits on wake", async () => {
     const workflow = defineWorkflow({
       id: "limited-retry",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -886,8 +880,8 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
   it("honors pace on immediate 0s retries without charging parked waits", async () => {
     const workflow = defineWorkflow({
       id: "paced-retry",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -932,8 +926,8 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
     let calls = 0;
     const workflow = defineWorkflow({
       id: "loop-retry",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -970,8 +964,8 @@ describe("retry interaction with concurrency, pace, and max_loops", () => {
     let calls = 0;
     const workflow = defineWorkflow({
       id: "self-loop-on-error",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1008,8 +1002,8 @@ describe("pause, resume, and cancel during backoff", () => {
   it("stays waiting when resumed before wakeAt and runs when resumed after wakeAt", async () => {
     const workflow = defineWorkflow({
       id: "pause-backoff",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1048,8 +1042,8 @@ describe("pause, resume, and cancel during backoff", () => {
   it("cancels parked retry cleanly and ignores subsequent tick or advance", async () => {
     const workflow = defineWorkflow({
       id: "cancel-backoff",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1089,8 +1083,8 @@ describe("pause, resume, and cancel during backoff", () => {
     };
     const workflow = defineWorkflow({
       id: "race-cancel",
-      on: { "manual.run": {} },
-      initial: "call",
+      on: [{ event: "manual.run", next: "call" }],
+
       steps: {
         call: step.integration("acme.failAfterCancel", {
           retry: { max: 2, backoff: "30s" },
@@ -1122,8 +1116,8 @@ describe("pause, resume, and cancel during backoff", () => {
   it("refuses parking a retry atomically if cancelled at the park write", async () => {
     const workflow = defineWorkflow({
       id: "race-cancel-at-park",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1176,8 +1170,8 @@ describe("non-retryable errors and on_error routing", () => {
     };
     const agentWf = defineWorkflow({
       id: "agent-non-retryable",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1188,8 +1182,8 @@ describe("non-retryable errors and on_error routing", () => {
     });
     const intWf = defineWorkflow({
       id: "int-non-retryable",
-      on: { "manual.run": {} },
-      initial: "call",
+      on: [{ event: "manual.run", next: "call" }],
+
       steps: {
         call: step.integration("acme.denied", {
           retry: { max: 3, backoff: "0s" },
@@ -1269,8 +1263,8 @@ describe("non-retryable errors and on_error routing", () => {
 
     const unregistered = defineWorkflow({
       id: "unregistered",
-      on: { "manual.run": {} },
-      initial: "call",
+      on: [{ event: "manual.run", next: "call" }],
+
       steps: {
         call: step.integration("acme.missing", {
           retry: { max: 3, backoff: "0s" },
@@ -1281,8 +1275,8 @@ describe("non-retryable errors and on_error routing", () => {
     });
     const badInput = defineWorkflow({
       id: "bad-input",
-      on: { "manual.run": {} },
-      initial: "call",
+      on: [{ event: "manual.run", next: "call" }],
+
       steps: {
         call: step.integration("acme.badOutcome", {
           retry: { max: 3, backoff: "0s" },
@@ -1293,8 +1287,8 @@ describe("non-retryable errors and on_error routing", () => {
     });
     const badOutcome = defineWorkflow({
       id: "bad-outcome",
-      on: { "manual.run": {} },
-      initial: "call",
+      on: [{ event: "manual.run", next: "call" }],
+
       steps: {
         call: step.integration("acme.badOutcome", {
           retry: { max: 3, backoff: "0s" },
@@ -1305,8 +1299,8 @@ describe("non-retryable errors and on_error routing", () => {
     });
     const badOutput = defineWorkflow({
       id: "bad-output",
-      on: { "manual.run": {} },
-      initial: "call",
+      on: [{ event: "manual.run", next: "call" }],
+
       steps: {
         call: step.integration("acme.badOutput", {
           retry: { max: 3, backoff: "0s" },
@@ -1317,8 +1311,8 @@ describe("non-retryable errors and on_error routing", () => {
     });
     const badAgentAuth = defineWorkflow({
       id: "bad-agent-auth",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1330,8 +1324,8 @@ describe("non-retryable errors and on_error routing", () => {
     });
     const badAgentOutput = defineWorkflow({
       id: "bad-agent-output",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1343,8 +1337,8 @@ describe("non-retryable errors and on_error routing", () => {
     });
     const badAgentOutcome = defineWorkflow({
       id: "bad-agent-outcome",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1399,8 +1393,8 @@ describe("non-retryable errors and on_error routing", () => {
   it("keeps wakeup failure outside retry handling so only one retry is parked", async () => {
     const workflow = defineWorkflow({
       id: "wakeup-failure",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1455,8 +1449,8 @@ describe("non-retryable errors and on_error routing", () => {
     };
     const workflow = defineWorkflow({
       id: "no-repeat-after-success",
-      on: { "manual.run": {} },
-      initial: "call",
+      on: [{ event: "manual.run", next: "call" }],
+
       steps: {
         call: step.integration("acme.sideEffect", {
           retry: { max: 2, backoff: "0s" },
@@ -1487,8 +1481,8 @@ describe("non-retryable errors and on_error routing", () => {
   it("revokes each lease once on invalid asynchronous agent output", async () => {
     const workflow = defineWorkflow({
       id: "async-bad-output",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1516,8 +1510,8 @@ describe("non-retryable errors and on_error routing", () => {
   it("fails the step and frees its slot on a runner pending reason reserved for engine retry backoff", async () => {
     const workflow = defineWorkflow({
       id: "reserved-reason",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1548,8 +1542,8 @@ describe("non-retryable errors and on_error routing", () => {
   it("routes exhausted retries to on_error without matching wildcard *", async () => {
     const workflow = defineWorkflow({
       id: "exhaust-to-fallback",
-      on: { "manual.run": {} },
-      initial: "work",
+      on: [{ event: "manual.run", next: "work" }],
+
       steps: {
         work: step.agent({
           prompt: "work",
@@ -1606,8 +1600,8 @@ describe("non-retryable errors and on_error routing", () => {
     };
     const workflow = defineWorkflow({
       id: "wait-on-error",
-      on: { "manual.run": {} },
-      initial: "wait",
+      on: [{ event: "manual.run", next: "wait" }],
+
       steps: {
         wait: step.integration("acme.awaitHook", {
           input: {},
