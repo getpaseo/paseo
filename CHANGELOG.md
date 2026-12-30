@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.23.2 - 2026-12-30
+
+### Fixed
+
+- Fixed the daemon failing to start after a clean `pnpm` install by declaring `@noble/curves` directly in `@getpaseo/server` ([#15563](https://github.com/getpaseo/paseo/pull/15563) by [@nathanmcnulty](https://github.com/nathanmcnulty))
+
+> **Try the native desktop app (GPUI)**
+>
+> An experimental native Paseo desktop app running on GPUI instead of Electron is now available for macOS (Apple Silicon) and Linux. [Download the latest Nightly](https://paseo.sh/download#native) and send feedback on [Discord](https://discord.gg/jz8T2uahpH) or [GitHub](https://github.com/getpaseo/paseo/issues).
+>
+> The standard Electron desktop app continues to work as normal.
+
 ## 0.23.1 - 2026-12-29
 
 ### Fixed
