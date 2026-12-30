@@ -8,6 +8,8 @@ export interface PresentationCapabilities {
   usesCompactBottomSheet: boolean;
   /** Popover lists use tight desktop row padding instead of touch-sheet spacing. */
   usesDesktopPopoverSpacing: boolean;
+  /** Popovers stay mounted across initial placement instead of remounting to replay a native entering keyframe. */
+  keepsPopoverMountedOnPlace: boolean;
   /** Sidebar workspace rows show running service indicators when wide. */
   showsSidebarServiceStatus: boolean;
   /** Wide Explorer separates Changes navigation (tree) from workspace diff and PR views. */
@@ -34,6 +36,7 @@ export function resolvePresentationCapabilities(input: {
     allowsInlineWorkspaceRename: input.isWeb,
     usesCompactBottomSheet: input.isNative,
     usesDesktopPopoverSpacing: input.isWeb,
+    keepsPopoverMountedOnPlace: input.isWeb,
     showsSidebarServiceStatus: !input.isNative,
     opensSupportingViewsInWorkspace: !input.isNative,
     supportsDesktopPaneSplits: input.isWeb,
@@ -50,6 +53,7 @@ const CAPABILITIES = resolvePresentationCapabilities({ isNative, isWeb });
 export const allowsInlineWorkspaceRename = CAPABILITIES.allowsInlineWorkspaceRename;
 export const usesCompactBottomSheet = CAPABILITIES.usesCompactBottomSheet;
 export const usesDesktopPopoverSpacing = CAPABILITIES.usesDesktopPopoverSpacing;
+export const keepsPopoverMountedOnPlace = CAPABILITIES.keepsPopoverMountedOnPlace;
 export const showsSidebarServiceStatus = CAPABILITIES.showsSidebarServiceStatus;
 export const opensSupportingViewsInWorkspace = CAPABILITIES.opensSupportingViewsInWorkspace;
 export const supportsDesktopPaneSplits = CAPABILITIES.supportsDesktopPaneSplits;
