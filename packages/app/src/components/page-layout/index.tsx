@@ -21,6 +21,7 @@ import { withContentDrag } from "@/components/ui/content-drag";
 import { CONTROL_HEIGHTS, TITLE_GAP } from "@/components/ui/control-geometry";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useDragScrollContainer } from "@/dnd";
+import { HostGlyph } from "@/hosts/host-glyph";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 
 export const PAGE_LAYOUT_WIDE_MAX_WIDTH = 1080;
@@ -31,10 +32,16 @@ const PageScrollView = (
   Platform.OS === "android" ? withContentDrag(KeyboardAwareScrollView) : withContentDrag(ScrollView)
 ) as ReturnType<typeof withContentDrag<ScrollViewProps & { bottomOffset?: number }, ScrollView>>;
 
+/** The saved host a page belongs to. */
+export interface PageHost {
+  serverId: string;
+  name: string;
+}
+
 interface PageLayoutProps {
   title?: string;
-  /** The host the page belongs to: before the title on desktop, under it on compact. */
-  hostName?: string;
+  /** Its icon and name: before the title on desktop, under it on compact. */
+  host?: PageHost;
   /**
    * `page` is the heading inside the page. `strip` is a desktop title for a column beside another
    * page: one line as tall as the sidebar's top row, so the two share a bottom edge, with no
@@ -117,7 +124,7 @@ function usePageScroll(scroll: PageLayoutProps["scroll"]) {
  */
 export function PageLayout({
   title,
-  hostName,
+  host,
   titlePlacement = "page",
   description,
   onBack,
@@ -139,22 +146,31 @@ export function PageLayout({
     () => (actions ? <View style={styles.titleActions}>{actions}</View> : undefined),
     [actions],
   );
+  const hostServerId = host?.serverId;
+  const compactHostIcon = useMemo(
+    () => (hostServerId ? <HostGlyph serverId={hostServerId} size={ICON_SIZE.xs} /> : undefined),
+    [hostServerId],
+  );
   const hasStrip = !isCompact && titlePlacement === "strip";
   let topBand = <MenuHeader borderless />;
   if (isCompact) {
     topBand = (
-      <BackHeader title={title} subtitle={hostName} onBack={onBack} rightContent={actions} />
+      <BackHeader
+        title={title}
+        subtitle={host?.name}
+        subtitleIcon={compactHostIcon}
+        onBack={onBack}
+        rightContent={actions}
+      />
     );
   } else if (hasStrip) {
-    topBand = (
-      <TitleStrip title={title} hostName={hostName} actions={actions} testID={titleTestID} />
-    );
+    topBand = <TitleStrip title={title} host={host} actions={actions} testID={titleTestID} />;
   }
   let pageHeader: ReactNode = null;
   if (!isCompact && !hasStrip && title !== undefined) {
     pageHeader = (
       <PageTitle
-        hostName={hostName}
+        host={host}
         title={title}
         description={description}
         actions={titleActions}
@@ -206,22 +222,25 @@ export function PageLayout({
  */
 function TitleStrip({
   title,
-  hostName,
+  host,
   actions,
   testID,
-}: Pick<PageLayoutProps, "title" | "hostName" | "actions"> & { testID?: string }) {
+}: Pick<PageLayoutProps, "title" | "host" | "actions"> & { testID?: string }) {
   const insets = useSafeAreaInsets();
   const insetStyle = useMemo(() => ({ paddingTop: insets.top }), [insets.top]);
   return (
     <View style={insetStyle}>
       <TitlebarDragSurface style={styles.strip}>
         <View style={styles.stripParts}>
-          {hostName ? (
+          {host ? (
             <>
+              <View style={[styles.stripGlyph, styles.stripHostIcon]} testID="title-host-icon">
+                <HostGlyph serverId={host.serverId} size={ICON_SIZE.sm} />
+              </View>
               <Text style={[styles.stripTitle, styles.hostName]} numberOfLines={1}>
-                {hostName}
+                {host.name}
               </Text>
-              <View>
+              <View style={[styles.stripGlyph, styles.stripChevron]}>
                 <ThemedChevronRight size={ICON_SIZE.sm} uniProps={separatorColor} />
               </View>
             </>
@@ -246,8 +265,8 @@ export interface PageTitleParent {
 }
 
 interface PageTitleProps {
-  /** The host the page belongs to, before the title. It gives way first when room is short. */
-  hostName?: string;
+  /** The host the page belongs to, before the title. Its name gives way first when room is short. */
+  host?: PageHost;
   parent?: PageTitleParent;
   /** Drawn before the title and as large as it, such as the icon of the thing the page is about. */
   icon?: ReactNode;
@@ -270,7 +289,7 @@ interface PageTitleProps {
  * Providers, names that page first: "Providers > Antigravity".
  */
 export function PageTitle({
-  hostName,
+  host,
   parent,
   icon,
   title,
@@ -286,10 +305,15 @@ export function PageTitle({
     <View style={styles.titleBlock}>
       <View style={styles.titleRow}>
         <View style={styles.titleParts} testID={testID}>
-          {hostName ? (
-            <Text style={[styles.title, styles.hostName]} numberOfLines={1}>
-              {hostName}
-            </Text>
+          {host ? (
+            <>
+              <TitleIcon testID="title-host-icon">
+                <TitleHostGlyph serverId={host.serverId} uniProps={titleGlyphSize} />
+              </TitleIcon>
+              <Text style={[styles.title, styles.hostName]} numberOfLines={1}>
+                {host.name}
+              </Text>
+            </>
           ) : null}
           {parent ? (
             <PressHighlight
@@ -306,18 +330,18 @@ export function PageTitle({
             </PressHighlight>
           ) : null}
           {/* A View does not shrink, so a long title truncates instead of squeezing the glyphs. */}
-          {(parent || hostName) && title !== undefined ? (
-            <View testID="title-chevron">
+          {(parent || host) && title !== undefined ? (
+            <View style={styles.titleChevron} testID="title-chevron">
               <ThemedChevronRight size={ICON_SIZE.lg} uniProps={separatorColor} />
             </View>
           ) : null}
-          {icon ? <View testID="title-icon">{icon}</View> : null}
+          {icon ? <TitleIcon testID="title-icon">{icon}</TitleIcon> : null}
           {title !== undefined ? (
             <Text style={[styles.title, styles.titleLeaf]} numberOfLines={1} testID={titleTestID}>
               {title}
             </Text>
           ) : null}
-          {adornment}
+          {adornment ? <View style={styles.titleAdornment}>{adornment}</View> : null}
         </View>
         {actions}
       </View>
@@ -335,8 +359,34 @@ export function PageTitle({
   );
 }
 
+/** An icon in a title. It stands on the title's baseline by its own box, whatever it draws. */
+function TitleIcon({ testID, children }: { testID: string; children: ReactNode }) {
+  return (
+    <View style={styles.titleIcon} testID={testID}>
+      {/* The first child sets a box's baseline. Without this one, the letter of a project that has
+          no image would set it, and the tile would hang below the line. */}
+      <View style={styles.titleIconBaseline} />
+      {children}
+    </View>
+  );
+}
+
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const separatorColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const TitleHostGlyph = withUnistyles(HostGlyph);
+/** As large as the title it leads. */
+const titleGlyphSize = (theme: Theme) => ({ size: theme.fontSize["4xl"] });
+
+/**
+ * A title row sets its glyphs on the text's baseline. This drops one so that it centres 0.3em above
+ * it, between the middle of the lowercase letters and the middle of the capitals, in whatever font
+ * draws the title. Whole pixels, because a glyph at half a pixel paints at the next one down. A tall
+ * glyph also takes a negative top margin, so that standing on the baseline does not push the text
+ * down.
+ */
+function opticalDrop(glyphSize: number, fontSize: number): number {
+  return Math.floor(glyphSize / 2 - fontSize * 0.3);
+}
 
 const styles = StyleSheet.create((theme) => ({
   container: {
@@ -405,22 +455,47 @@ const styles = StyleSheet.create((theme) => ({
     // Line up with the section titles, which sit inset from their cards.
     marginLeft: theme.spacing[1],
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "baseline",
     gap: TITLE_GAP,
     flexShrink: 1,
     minWidth: 0,
   },
   title: {
     fontSize: theme.fontSize["4xl"],
+    lineHeight: Math.round(theme.fontSize["4xl"] * 1.2),
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
+  },
+  // Every icon centres on the same line: a larger one overflows the slot evenly.
+  titleIcon: {
+    height: theme.fontSize["4xl"],
+    flexDirection: "row",
+    alignItems: "center",
+    position: "relative",
+    top: opticalDrop(theme.fontSize["4xl"], theme.fontSize["4xl"]),
+    marginTop: -theme.spacing[1],
+  },
+  titleIconBaseline: {
+    alignSelf: "stretch",
+  },
+  titleChevron: {
+    position: "relative",
+    top: opticalDrop(ICON_SIZE.lg, theme.fontSize["4xl"]),
+    marginTop: -theme.spacing[1],
+    // Optical: the chevron's box is mostly empty at its sides.
+    marginHorizontal: -theme.spacing[1],
+  },
+  // An adornment holds controls, which centre on the line.
+  titleAdornment: {
+    alignSelf: "center",
   },
   titleLeaf: {
     flexShrink: 1,
   },
-  // The page's own name stays whole for as long as the host's has anything left to give.
+  // The page's own name stays whole for as long as the host's has anything left to give. The ratio
+  // is this large because a fraction of a pixel taken from a name already draws an ellipsis.
   hostName: {
-    flexShrink: 1000,
+    flexShrink: 1_000_000,
     color: theme.colors.foregroundMuted,
   },
   strip: {
@@ -440,11 +515,24 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "baseline",
     gap: theme.spacing[1],
+  },
+  // With the strip's own gap, the icon sits as far from the name as it does in a header row.
+  stripHostIcon: {
+    marginRight: theme.spacing[0.5],
+  },
+  stripGlyph: {
+    position: "relative",
+    top: opticalDrop(ICON_SIZE.sm, theme.fontSize.base),
+    marginTop: -theme.spacing[1],
+  },
+  stripChevron: {
+    marginHorizontal: -theme.spacing[0.5],
   },
   stripTitle: {
     fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.2),
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
   },

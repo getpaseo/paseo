@@ -36,11 +36,12 @@ import {
   type AppSettings,
   type Settings as EffectiveSettings,
 } from "@/hooks/use-settings";
+import { HostGlyph } from "@/hosts/host-glyph";
 import { useHosts } from "@/runtime/host-runtime";
 import { WindowChromeRegion } from "@/utils/desktop-window";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { BackHeader } from "@/components/headers/back-header";
-import { PageLayout } from "@/components/page-layout";
+import { PageLayout, type PageHost } from "@/components/page-layout";
 import {
   KeyboardShortcutsSection,
   ResetAllShortcutsAction,
@@ -127,6 +128,7 @@ import {
   type HostSectionSlug,
   type SettingsSectionSlug,
 } from "@/utils/host-routes";
+import { ICON_SIZE } from "@/styles/theme";
 import {
   leaveRemovedHostSettings,
   openAgentProfileSettings,
@@ -798,7 +800,7 @@ function DesktopAppUpdateRow() {
 function renderListAndItem(input: {
   view: SettingsView;
   title: string;
-  hostName: string | undefined;
+  host: PageHost | undefined;
   onBack: () => void;
   addProvider: ReturnType<typeof useAddProvider>;
   onOpenProvider: (providerId: string) => void;
@@ -807,7 +809,7 @@ function renderListAndItem(input: {
   onOpenAgentProfile: (profileId: string | null) => void;
   onAgentProfileRemoved: (serverId: string, profileId: string) => void;
 }): ReactNode {
-  const { view, title, hostName, onBack } = input;
+  const { view, title, host, onBack } = input;
   const section = hostPageOf(view);
   if (!("serverId" in view)) return null;
   if (section === "providers") {
@@ -815,7 +817,7 @@ function renderListAndItem(input: {
     const layout = {
       listKey: `providers:${view.serverId}`,
       title,
-      hostName,
+      host,
       onBack,
       list: (
         <HostProvidersPage
@@ -850,7 +852,7 @@ function renderListAndItem(input: {
     const layout = {
       listKey: `projects:${view.serverId}`,
       title,
-      hostName,
+      host,
       onBack,
       list: (
         <ProjectsScreen
@@ -881,7 +883,7 @@ function renderListAndItem(input: {
     const layout = {
       listKey: `agent-profiles:${view.serverId}`,
       title,
-      hostName,
+      host,
       onBack,
       item: isItemOpen
         ? {
@@ -913,12 +915,14 @@ function renderListAndItem(input: {
 /** A phone screen that lists where to go next. */
 function CompactListScreen({
   title,
+  titleIcon,
   subtitle,
   onBack,
   onLayout,
   children,
 }: {
   title: string;
+  titleIcon?: ReactNode;
   subtitle?: string;
   onBack: () => void;
   onLayout: () => void;
@@ -928,7 +932,7 @@ function CompactListScreen({
   const insetBottomStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
   return (
     <View style={[styles.container, COMPACT_LIST_TOUCH_STYLE]} onLayout={onLayout}>
-      <BackHeader title={title} subtitle={subtitle} onBack={onBack} />
+      <BackHeader title={title} titleIcon={titleIcon} subtitle={subtitle} onBack={onBack} />
       <ScrollView
         style={[styles.scrollView, COMPACT_LIST_TOUCH_STYLE]}
         contentContainerStyle={insetBottomStyle}
@@ -953,9 +957,16 @@ function HostRootScreen({
 }) {
   const host = useHosts().find((entry) => entry.serverId === serverId);
   const summary = useHostConnectionSummary(serverId);
+  const icon = useMemo(() => <HostGlyph serverId={serverId} size={ICON_SIZE.md} />, [serverId]);
   if (!host) return <Redirect href={buildSettingsRoute()} />;
   return (
-    <CompactListScreen title={host.label} subtitle={summary} onBack={onBack} onLayout={onLayout}>
+    <CompactListScreen
+      title={host.label}
+      titleIcon={icon}
+      subtitle={summary}
+      onBack={onBack}
+      onLayout={onLayout}
+    >
       <HostPagesList serverId={serverId} onOpenPage={onOpenPage} />
     </CompactListScreen>
   );
@@ -979,15 +990,16 @@ export default function SettingsScreen(props: SettingsScreenProps) {
 }
 
 /** What the open page is called, and the host it is about. */
-function useSettingsPageNames(view: SettingsView): { pageTitle?: string; hostName?: string } {
+function useSettingsPageNames(view: SettingsView): { pageTitle?: string; host?: PageHost } {
   const { t } = useTranslation();
   const hosts = useHosts();
   const hostPage = hostPageOf(view);
   if (view.kind === "section") return { pageTitle: t(APP_PAGE_LABEL_KEYS[view.section]) };
   if (!("serverId" in view)) return {};
+  const host = hosts.find((entry) => entry.serverId === view.serverId);
   return {
     pageTitle: hostPage ? t(HOST_PAGE_LABEL_KEYS[hostPage]) : undefined,
-    hostName: hosts.find((host) => host.serverId === view.serverId)?.label,
+    host: host ? { serverId: host.serverId, name: host.label } : undefined,
   };
 }
 
@@ -1007,7 +1019,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   const isSplit = useIsSettingsSplit();
   const hosts = useHosts();
 
-  const { pageTitle, hostName } = useSettingsPageNames(view);
+  const { pageTitle, host } = useSettingsPageNames(view);
 
   const handleLanguageChange = useCallback(
     (language: AppLanguage) => {
@@ -1280,7 +1292,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   const listAndItem = renderListAndItem({
     view,
     title: pageTitle ?? "",
-    hostName,
+    host,
     onBack: handleBackFromDetail,
     addProvider,
     onOpenProvider: handleOpenProvider,
@@ -1351,7 +1363,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
             {listAndItem ?? (
               <PageLayout
                 title={pageTitle}
-                hostName={hostName}
+                host={host}
                 onBack={isCompactLayout ? handleBackFromDetail : undefined}
                 actions={detailActions}
                 titleTestID={isCompactLayout ? undefined : "settings-detail-header-title"}

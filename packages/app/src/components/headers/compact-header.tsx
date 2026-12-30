@@ -35,6 +35,7 @@ import {
   HEADER_TOP_PADDING_MOBILE,
   useIsCompactFormFactor,
 } from "@/constants/layout";
+import { ICON_SIZE } from "@/styles/theme";
 import { usesCompactHeaderTitlebarHeight } from "@/shell-layout/solver";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
@@ -171,6 +172,8 @@ interface CompactHeaderProps {
   onBack?: () => void;
   title?: string;
   titleTestID?: string;
+  /** An icon leading the title. The subtitle starts where the title's text does. */
+  titleIcon?: ReactNode;
   /** A line under the title. */
   subtitle?: ReactNode;
   /** Show a placeholder instead of the title while it loads. */
@@ -199,6 +202,7 @@ export function CompactHeader({
   onBack,
   title,
   titleTestID,
+  titleIcon,
   subtitle,
   loading = false,
   actions,
@@ -281,6 +285,7 @@ export function CompactHeader({
             loading={loading}
             title={title}
             titleTestID={titleTestID}
+            titleIcon={titleIcon}
             subtitle={subtitle}
           />
         </View>
@@ -325,25 +330,40 @@ function CompactHeaderTitle({
   loading,
   title,
   titleTestID,
+  titleIcon,
   subtitle,
-}: Pick<CompactHeaderProps, "title" | "titleTestID" | "subtitle"> & {
+}: Pick<CompactHeaderProps, "title" | "titleTestID" | "titleIcon" | "subtitle"> & {
   loading: boolean;
 }) {
   if (loading) {
     return <View style={styles.titleSkeleton} />;
   }
+  const titleText = title ? (
+    <Text
+      style={subtitle ? styles.title : styles.singleLineTitle}
+      numberOfLines={1}
+      testID={titleTestID}
+    >
+      {title}
+    </Text>
+  ) : null;
+  if (!titleIcon) {
+    return (
+      <>
+        {titleText}
+        {subtitle}
+      </>
+    );
+  }
   return (
     <>
-      {title ? (
-        <Text
-          style={subtitle ? styles.title : styles.singleLineTitle}
-          numberOfLines={1}
-          testID={titleTestID}
-        >
-          {title}
-        </Text>
-      ) : null}
-      {subtitle}
+      <View style={styles.titleLine}>
+        <View style={styles.titleIcon} testID="header-title-icon">
+          {titleIcon}
+        </View>
+        {titleText}
+      </View>
+      {subtitle ? <View style={styles.subtitleAfterIcon}>{subtitle}</View> : null}
     </>
   );
 }
@@ -421,7 +441,21 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
+  titleLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  // A fixed slot, so the subtitle can start where the title's text does.
+  titleIcon: {
+    width: ICON_SIZE.md,
+    alignItems: "center",
+  },
+  subtitleAfterIcon: {
+    marginLeft: ICON_SIZE.md + theme.spacing[2],
+  },
   title: {
+    flexShrink: 1,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
@@ -429,6 +463,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // A title without a subtitle has the header to itself, so it reads one step larger.
   singleLineTitle: {
+    flexShrink: 1,
     fontSize: theme.fontSize.lg,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
