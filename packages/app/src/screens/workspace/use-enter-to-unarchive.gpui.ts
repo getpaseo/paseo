@@ -1,5 +1,4 @@
-import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { hasFocusedTextInput } from "@/keyboard/internal/focused-text-input";
+import { hasFocusedTextInput, useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 
 export const showsEnterToUnarchiveHint = true;
 

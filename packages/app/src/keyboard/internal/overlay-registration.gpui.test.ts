@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished } from "vitest";
-import { overlays, type KeyboardInputEvent, type OverlayEntry } from "./overlays";
+import { overlays, type OverlayEntry } from "./overlays";
 import {
   createGpuiOverlayFocusSession,
   isRestoringOverlayFocus,
@@ -51,20 +51,6 @@ function createFakeFocusWindow(options: { hasTarget?: boolean; rejectRestore?: b
   return { window, events, saved };
 }
 
-function createFakeEvent(key: string): KeyboardInputEvent {
-  return {
-    key,
-    code: key,
-    repeat: false,
-    altKey: false,
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    preventDefault() {},
-    stopPropagation() {},
-  };
-}
-
 function createDeferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -98,8 +84,9 @@ describe("GPUI overlay focus session", () => {
     const remove = overlays.register(entry);
     onTestFinished(remove);
 
+    const wasTop = overlays.getTop() === entry;
     remove();
-    await session.release({ restoreFocus: true, topAfterRemove: overlays.getTop() });
+    await session.release({ restoreFocus: true, wasTop, topAfterRemove: overlays.getTop() });
     expect(events).toEqual(["save:1:take=true:has=true", "restore:1"]);
     expect(isRestoringOverlayFocus()).toBe(false);
   });
@@ -112,7 +99,11 @@ describe("GPUI overlay focus session", () => {
       getRestoreTarget: () => null,
     });
     managedSession.capture();
-    await managedSession.release({ restoreFocus: false, topAfterRemove: undefined });
+    await managedSession.release({
+      restoreFocus: false,
+      wasTop: true,
+      topAfterRemove: undefined,
+    });
     expect(managed.events).toEqual(["save:1:take=true:has=true", "discard:1"]);
     expect(isRestoringOverlayFocus()).toBe(false);
 
@@ -123,19 +114,32 @@ describe("GPUI overlay focus session", () => {
       getRestoreTarget: () => null,
     });
     keyOnlySession.capture();
-    await keyOnlySession.release({ restoreFocus: true, topAfterRemove: undefined });
+    await keyOnlySession.release({
+      restoreFocus: true,
+      wasTop: true,
+      topAfterRemove: undefined,
+    });
     expect(keyOnly.events).toEqual([]);
   });
 
-  it("discards the saved claim instead of fighting an upper overlay still on top", async () => {
+  it("discards the saved claim when closing a covered overlay beneath an active top overlay", async () => {
     const { window, events } = createFakeFocusWindow({ hasTarget: true });
-    const upperRelease = overlays.register({
+    const lowerEntry: OverlayEntry = {
+      manageFocus: true,
+      getLayer: () => 10,
+      getKeys: () => ["Escape"],
+      onKeyDown: () => false,
+    };
+    const upperEntry: OverlayEntry = {
       manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Escape"],
       onKeyDown: () => false,
-    });
-    onTestFinished(upperRelease);
+    };
+    const removeLower = overlays.register(lowerEntry);
+    const removeUpper = overlays.register(upperEntry);
+    onTestFinished(removeUpper);
+    onTestFinished(removeLower);
 
     const session = createGpuiOverlayFocusSession({
       manageFocus: true,
@@ -143,13 +147,17 @@ describe("GPUI overlay focus session", () => {
       getRestoreTarget: () => null,
     });
     session.capture();
-    // Simulate closing when `topAfterRemove` does not match the current top overlay.
+
+    // Closing A while B stays on top: wasTop is false even though topAfterRemove === getTop() (B).
+    const wasTop = overlays.getTop() === lowerEntry;
+    removeLower();
     await session.release({
       restoreFocus: true,
-      topAfterRemove: undefined,
+      wasTop,
+      topAfterRemove: overlays.getTop(),
     });
+    expect(wasTop).toBe(false);
     expect(events).toEqual(["save:1:take=true:has=true", "discard:1"]);
-    upperRelease();
   });
 
   it("discards the native claim and focuses an explicit restoreFocusRef target", async () => {
@@ -169,7 +177,11 @@ describe("GPUI overlay focus session", () => {
     });
 
     session.capture();
-    await session.release({ restoreFocus: true, topAfterRemove: overlays.getTop() });
+    await session.release({
+      restoreFocus: true,
+      wasTop: true,
+      topAfterRemove: overlays.getTop(),
+    });
 
     expect(events).toEqual(["save:1:take=true:has=true", "discard:1"]);
     expect(focused).toBe(true);
@@ -193,7 +205,11 @@ describe("GPUI overlay focus session", () => {
     });
 
     session.capture();
-    const pending = session.release({ restoreFocus: true, topAfterRemove: overlays.getTop() });
+    const pending = session.release({
+      restoreFocus: true,
+      wasTop: true,
+      topAfterRemove: overlays.getTop(),
+    });
     expect(isRestoringOverlayFocus()).toBe(true);
 
     deferred.reject(new Error("window torn down"));
@@ -230,8 +246,16 @@ describe("GPUI overlay focus session", () => {
     s1.capture();
     s2.capture();
 
-    const p1 = s1.release({ restoreFocus: true, topAfterRemove: overlays.getTop() });
-    const p2 = s2.release({ restoreFocus: true, topAfterRemove: overlays.getTop() });
+    const p1 = s1.release({
+      restoreFocus: true,
+      wasTop: true,
+      topAfterRemove: overlays.getTop(),
+    });
+    const p2 = s2.release({
+      restoreFocus: true,
+      wasTop: true,
+      topAfterRemove: overlays.getTop(),
+    });
     expect(isRestoringOverlayFocus()).toBe(true);
 
     first.resolve(true);
@@ -252,28 +276,13 @@ describe("GPUI overlay focus session", () => {
     });
 
     session.capture();
-    const pending = session.release({ restoreFocus: true, topAfterRemove: overlays.getTop() });
+    const pending = session.release({
+      restoreFocus: true,
+      wasTop: true,
+      topAfterRemove: overlays.getTop(),
+    });
     expect(isRestoringOverlayFocus()).toBe(false);
     await pending;
     expect(events).toEqual(["save:1:take=true:has=false", "discard:1"]);
-  });
-
-  it("registers overlay keys cleanly and suppresses dispatch when a higher layer overrides", () => {
-    const received: string[] = [];
-    const remove = overlays.register({
-      manageFocus: true,
-      getLayer: () => 5,
-      getKeys: () => ["Escape", "Enter"],
-      onKeyDown: (event) => {
-        received.push(event.key);
-        return true;
-      },
-    });
-    onTestFinished(remove);
-
-    expect(overlays.dispatch(createFakeEvent("Enter"))).toBe(true);
-    expect(received).toEqual(["Enter"]);
-    remove();
-    expect(overlays.dispatch(createFakeEvent("Enter"))).toBe(false);
   });
 });

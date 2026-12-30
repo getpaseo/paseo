@@ -1,4 +1,9 @@
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useInsertionEffect, useLayoutEffect, useRef } from "react";
+import {
+  useGpuiDesktopWindow,
+  type GpuiDesktopWindowHandle,
+  type GpuiSavedFocus,
+} from "./gpui-desktop-window";
 import type { ResolvedOverlayRegistration } from "./overlay-contract";
 import { overlays, type OverlayEntry } from "./overlays";
 
@@ -6,38 +11,8 @@ interface FocusTarget {
   focus(): void;
 }
 
-export interface GpuiSavedFocus {
-  readonly hasTarget: boolean;
-  restore(): Promise<boolean>;
-  discard(): void;
-}
-
-export interface GpuiFocusWindow {
-  saveFocus(options?: { takeModalRestore?: boolean }): GpuiSavedFocus;
-}
-
-interface GpuiDesktopFocusModule {
-  DesktopWindow: new (id: number) => GpuiFocusWindow;
-  useDesktopWindowId: () => number;
-}
-
-function loadGpuiDesktopFocusModule(): GpuiDesktopFocusModule | null {
-  try {
-    // Only the GPUI Metro build installs `@react-native-gpui/core`.
-    const desktop = require("@react-native-gpui/core/desktop") as Partial<GpuiDesktopFocusModule>;
-    if (
-      typeof desktop?.DesktopWindow === "function" &&
-      typeof desktop?.useDesktopWindowId === "function"
-    ) {
-      return desktop as GpuiDesktopFocusModule;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-const gpuiDesktop = loadGpuiDesktopFocusModule();
+export type { GpuiSavedFocus };
+export type GpuiFocusWindow = Pick<GpuiDesktopWindowHandle, "saveFocus">;
 
 function isFocusTarget(value: unknown): value is FocusTarget {
   return (
@@ -68,6 +43,7 @@ export interface GpuiOverlayFocusSession {
   capture(): void;
   release(options: {
     restoreFocus: boolean;
+    wasTop: boolean;
     topAfterRemove: OverlayEntry | undefined;
   }): Promise<void>;
 }
@@ -77,7 +53,8 @@ export interface GpuiOverlayFocusSession {
  *
  * Captures `{ takeModalRestore: true }` before the modal mounts in Fabric so automatic
  * modal-close restoration does not race with JavaScript's `restore()`, `discard()`, or an
- * explicit `restoreFocusRef`.
+ * explicit `restoreFocusRef`. Only restores focus when this overlay owned the top position
+ * before removal and no other overlay took over on top after removal.
  */
 export function createGpuiOverlayFocusSession(
   options: GpuiOverlayFocusSessionOptions,
@@ -98,7 +75,7 @@ export function createGpuiOverlayFocusSession(
       saved = window.saveFocus({ takeModalRestore: true });
     },
 
-    release({ restoreFocus, topAfterRemove }) {
+    release({ restoreFocus, wasTop, topAfterRemove }) {
       const captured = saved;
       saved = null;
       if (!captured) {
@@ -106,7 +83,7 @@ export function createGpuiOverlayFocusSession(
       }
 
       const shouldRestore =
-        options.manageFocus && restoreFocus && overlays.getTop() === topAfterRemove;
+        options.manageFocus && restoreFocus && wasTop && overlays.getTop() === topAfterRemove;
       if (!shouldRestore) {
         captured.discard();
         return Promise.resolve();
@@ -140,9 +117,9 @@ export function createGpuiOverlayFocusSession(
   };
 }
 
-function useGpuiFocusWindow(): GpuiFocusWindow | null {
-  const windowId = gpuiDesktop ? gpuiDesktop.useDesktopWindowId() : 0;
-  return useMemo(() => (gpuiDesktop ? new gpuiDesktop.DesktopWindow(windowId) : null), [windowId]);
+interface OverlayRemovalSnapshot {
+  wasTop: boolean;
+  topAfterRemove: OverlayEntry | undefined;
 }
 
 /**
@@ -152,19 +129,28 @@ function useGpuiFocusWindow(): GpuiFocusWindow | null {
 export function useOverlayKeys(input: ResolvedOverlayRegistration) {
   const current = useRef(input);
   current.current = input;
-  const focusWindow = useGpuiFocusWindow();
+  const focusWindow = useGpuiDesktopWindow();
   const focusWindowRef = useRef(focusWindow);
   focusWindowRef.current = focusWindow;
   const scopeRef = useRef<unknown>(null);
   const sessionRef = useRef<GpuiOverlayFocusSession | null>(null);
-  const removeRef = useRef<(() => void) | null>(null);
-  const topAfterRemoveRef = useRef<OverlayEntry | undefined>(undefined);
+  const activeEntryRef = useRef<{ entry: OverlayEntry; remove: () => void } | null>(null);
+  const lastRemovalRef = useRef<OverlayRemovalSnapshot>({
+    wasTop: false,
+    topAfterRemove: undefined,
+  });
+
+  const keysSignature = input.keys.join("\0");
 
   const ensureSession = useCallback(() => {
     if (sessionRef.current && sessionRef.current.manageFocus !== input.manageFocus) {
       const previous = sessionRef.current;
       sessionRef.current = null;
-      void previous.release({ restoreFocus: false, topAfterRemove: overlays.getTop() });
+      void previous.release({
+        restoreFocus: false,
+        wasTop: false,
+        topAfterRemove: overlays.getTop(),
+      });
     }
     if (!sessionRef.current) {
       sessionRef.current = createGpuiOverlayFocusSession({
@@ -179,26 +165,34 @@ export function useOverlayKeys(input: ResolvedOverlayRegistration) {
     return sessionRef.current;
   }, [input.manageFocus]);
 
-  // Capture during render while active && manageFocus so the snapshot runs strictly
-  // before Fabric mounts the overlay's `<Modal>` portal and shifts window focus.
-  if (input.active && input.manageFocus) {
+  // Capture during insertion effect so:
+  // 1. Abandoned/suspended renders never leak an uncommitted native modal-restore claim.
+  // 2. Capture still executes before Fabric's root completes and mounts the `<Modal>` portal.
+  useInsertionEffect(() => {
+    if (!input.active || !input.manageFocus) {
+      return;
+    }
     ensureSession().capture();
-  }
+  }, [ensureSession, input.active, input.manageFocus]);
 
   useLayoutEffect(() => {
     if (!input.active) {
-      const remove = removeRef.current;
-      removeRef.current = null;
-      if (remove) {
-        remove();
-        topAfterRemoveRef.current = overlays.getTop();
+      const activeEntry = activeEntryRef.current;
+      activeEntryRef.current = null;
+      if (activeEntry) {
+        const wasTop = overlays.getTop() === activeEntry.entry;
+        activeEntry.remove();
+        lastRemovalRef.current = {
+          wasTop,
+          topAfterRemove: overlays.getTop(),
+        };
       }
       const session = sessionRef.current;
       sessionRef.current = null;
       if (session) {
         void session.release({
           restoreFocus: true,
-          topAfterRemove: topAfterRemoveRef.current,
+          ...lastRemovalRef.current,
         });
       }
       return;
@@ -206,22 +200,39 @@ export function useOverlayKeys(input: ResolvedOverlayRegistration) {
 
     const session = ensureSession();
     session.capture();
-    const remove = overlays.register({
+    const entry: OverlayEntry = {
       manageFocus: input.manageFocus,
       getLayer: () => current.current.layer,
       getKeys: () => current.current.keys,
       onKeyDown: (event) => current.current.onKeyDown(event),
-    });
-    removeRef.current = remove;
+    };
+    const remove = overlays.register(entry);
+    activeEntryRef.current = { entry, remove };
 
     return () => {
-      if (removeRef.current === remove) {
-        removeRef.current = null;
+      const wasTop = overlays.getTop() === entry;
+      if (activeEntryRef.current?.entry === entry) {
+        activeEntryRef.current = null;
       }
       remove();
-      topAfterRemoveRef.current = overlays.getTop();
+      lastRemovalRef.current = {
+        wasTop,
+        topAfterRemove: overlays.getTop(),
+      };
     };
   }, [ensureSession, input.active, input.manageFocus]);
+
+  // Re-publish effective keys (for example when an open sheet switches pages) without
+  // re-registering or disturbing focus / stack order.
+  useLayoutEffect(() => {
+    if (!input.active) {
+      return;
+    }
+    const activeEntry = activeEntryRef.current;
+    if (activeEntry) {
+      overlays.notifyKeysChanged(activeEntry.entry);
+    }
+  }, [input.active, keysSignature]);
 
   useLayoutEffect(() => {
     return () => {
@@ -230,10 +241,10 @@ export function useOverlayKeys(input: ResolvedOverlayRegistration) {
       if (!session) {
         return;
       }
-      const topAfterRemove = topAfterRemoveRef.current;
+      const removal = lastRemovalRef.current;
       // Defer restoration until after React's unmount commit finishes.
       queueMicrotask(() => {
-        void session.release({ restoreFocus: true, topAfterRemove });
+        void session.release({ restoreFocus: true, ...removal });
       });
     };
   }, []);

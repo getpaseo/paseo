@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { View, type ViewProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -9,37 +9,17 @@ import {
   type KeyActivationSuppression,
   type TabNavigationSuppression,
 } from "./sources/hardware.gpui";
+import {
+  useGpuiDesktopWindow,
+  type GpuiDesktopWindowHandle as SharedGpuiDesktopWindowHandle,
+} from "./gpui-desktop-window";
 
 type GpuiKeyHandler = (event: { nativeEvent: GpuiKeyEvent }) => void;
 
-export interface GpuiDesktopWindowHandle {
-  suppressTabNavigation(options: TabNavigationSuppression): { remove(): void };
-  suppressKeyActivation(options: KeyActivationSuppression): { remove(): void };
-  setFocusRingColor(color: string | null): Promise<void>;
-}
-
-interface GpuiDesktopModule {
-  DesktopWindow: new (id: number) => GpuiDesktopWindowHandle;
-  useDesktopWindowId: () => number;
-}
-
-function loadGpuiDesktopModule(): GpuiDesktopModule | null {
-  try {
-    // Only the GPUI Metro build installs `@react-native-gpui/core`.
-    const desktop = require("@react-native-gpui/core/desktop") as Partial<GpuiDesktopModule>;
-    if (
-      typeof desktop?.DesktopWindow === "function" &&
-      typeof desktop?.useDesktopWindowId === "function"
-    ) {
-      return desktop as GpuiDesktopModule;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-const gpuiDesktop = loadGpuiDesktopModule();
+export type GpuiDesktopWindowHandle = Pick<
+  SharedGpuiDesktopWindowHandle,
+  "suppressTabNavigation" | "suppressKeyActivation" | "setFocusRingColor"
+>;
 
 function bindRefCountedSuppression<T>(
   subscribe: (listener: (next: T) => void) => () => void,
@@ -119,19 +99,20 @@ export const GpuiWindowFocusRingSync = withUnistyles(FocusRingColorSink, (theme)
   ringColor: theme?.colors?.ring ?? null,
 }));
 
-function GpuiWindowSync({ desktop }: { desktop: GpuiDesktopModule }): ReactNode {
-  const windowId = desktop.useDesktopWindowId();
-  const windowHandle = useMemo(() => new desktop.DesktopWindow(windowId), [desktop, windowId]);
-  useEffect(
-    () => bindTabNavigationSuppression(windowHandle, subscribeHardwareKeyboardTabSuppression),
-    [windowHandle],
-  );
-  useEffect(
-    () =>
-      bindKeyActivationSuppression(windowHandle, subscribeHardwareKeyboardKeyActivationSuppression),
-    [windowHandle],
-  );
-  return <GpuiWindowFocusRingSync windowHandle={windowHandle} />;
+function GpuiWindowSync(): ReactNode {
+  const windowHandle = useGpuiDesktopWindow();
+  useEffect(() => {
+    if (!windowHandle) return;
+    return bindTabNavigationSuppression(windowHandle, subscribeHardwareKeyboardTabSuppression);
+  }, [windowHandle]);
+  useEffect(() => {
+    if (!windowHandle) return;
+    return bindKeyActivationSuppression(
+      windowHandle,
+      subscribeHardwareKeyboardKeyActivationSuppression,
+    );
+  }, [windowHandle]);
+  return windowHandle ? <GpuiWindowFocusRingSync windowHandle={windowHandle} /> : null;
 }
 
 // GPUI's desktop View props, which React Native's own types do not list.
@@ -161,7 +142,7 @@ export function KeyboardRoot({ children }: { children: ReactNode }): ReactNode {
       style={styles.root}
       {...keyHandlers}
     >
-      {gpuiDesktop ? <GpuiWindowSync desktop={gpuiDesktop} /> : null}
+      <GpuiWindowSync />
       {children}
     </View>
   );
