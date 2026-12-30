@@ -181,6 +181,59 @@ export function verifyMacosMicrophoneAccess(info, entitlements) {
   );
 }
 
+/**
+ * Public / Developer ID signed binaries must never carry `get-task-allow` (Apple notarization
+ * rejects it). Dogfood ad-hoc builds require `get-task-allow = true` so `sample` and `lldb` can
+ * attach under Hardened Runtime.
+ */
+export function verifyMacosDebuggingEntitlements({
+  signatureStderr,
+  entitlements,
+  dogfood = false,
+  binaryName = "app executable",
+}) {
+  const isAdhoc = signatureStderr.includes("Signature=adhoc");
+  const hasGetTaskAllow = Object.hasOwn(entitlements, "com.apple.security.get-task-allow");
+  if (dogfood) {
+    assert.equal(
+      entitlements["com.apple.security.get-task-allow"],
+      true,
+      `Dogfood ${binaryName} must be signed with com.apple.security.get-task-allow = true (use entitlements.mac.dogfood.plist)`,
+    );
+    return;
+  }
+  if (!isAdhoc && hasGetTaskAllow) {
+    assert.fail(
+      `Non-adhoc (Developer ID) binary ${binaryName} must not contain the com.apple.security.get-task-allow entitlement`,
+    );
+  }
+}
+
+function defaultReadSymbols(executable) {
+  return execFileSync("nm", ["-p", executable], {
+    encoding: "utf8",
+    maxBuffer: 128 * 1024 * 1024,
+  });
+}
+
+const DEFINED_RUST_SYMBOL_PATTERN = /^[0-9a-fA-F]+\s+[tT]\s+.*react_native_gpui/m;
+
+/**
+ * Dogfood builds must retain local Rust symbols (`RN_GPUI_KEEP_SYMBOLS=1`, skipping `strip -x`)
+ * so `sample`, Activity Monitor spindumps, and `lldb` resolve function names out of the box.
+ */
+export function verifyMacosUnstrippedSymbols(
+  executable,
+  { readSymbols = defaultReadSymbols } = {},
+) {
+  const output = readSymbols(executable);
+  assert.match(
+    output,
+    DEFINED_RUST_SYMBOL_PATTERN,
+    `Dogfood binary ${path.basename(executable)} appears stripped: no defined react_native_gpui text symbols found`,
+  );
+}
+
 function version(value) {
   const parts = value.split(".").map(Number);
   return (parts[0] * 256 + (parts[1] ?? 0)) * 256 + (parts[2] ?? 0);
@@ -188,6 +241,7 @@ function version(value) {
 
 export function verifyMacosPackage(appPath, options = {}) {
   assert.equal(process.platform, "darwin", "Run package verification on macOS");
+  const { dogfood = false } = options;
   const app = path.resolve(appPath);
   const contents = path.join(app, "Contents");
   const info = readBundleInfoPlist(app);
@@ -220,6 +274,27 @@ export function verifyMacosPackage(appPath, options = {}) {
     );
   }
 
+  verifyMacosDebuggingEntitlements({
+    signatureStderr: signature.stderr,
+    entitlements,
+    dogfood,
+    binaryName: path.basename(executable),
+  });
+  for (const library of libraries) {
+    const librarySignature = spawnSync("codesign", ["-dvvv", library], { encoding: "utf8" });
+    assert.equal(librarySignature.status, 0, librarySignature.stderr);
+    verifyMacosDebuggingEntitlements({
+      signatureStderr: librarySignature.stderr,
+      entitlements: readExecutableEntitlements(library),
+      dogfood: false,
+      binaryName: path.basename(library),
+    });
+  }
+
+  if (dogfood) {
+    verifyMacosUnstrippedSymbols(executable);
+  }
+
   verifyMacosMicrophoneAccess(info, entitlements);
 
   assert.ok(info.LSMinimumSystemVersion, "The app must declare its minimum macOS version");
@@ -235,8 +310,9 @@ export function verifyMacosPackage(appPath, options = {}) {
     }
   }
 
+  const modeSummary = dogfood ? "dogfood symbols + get-task-allow, " : "";
   console.log(
-    `PASS: bundle icon, URL schemes, app version, pure-ASCII JS bundle, signatures, ad-hoc library loading policy, microphone access, and macOS deployment targets: ${app}`,
+    `PASS: bundle icon, URL schemes, app version, pure-ASCII JS bundle, signatures, ${modeSummary}ad-hoc library loading policy, microphone access, and macOS deployment targets: ${app}`,
   );
 }
 
@@ -246,7 +322,8 @@ const isCli =
 if (isCli) {
   const args = process.argv.slice(2);
   const requireAssetCatalog = args.includes("--require-asset-catalog");
+  const dogfood = args.includes("--dogfood");
   const target = args.find((arg) => !arg.startsWith("-"));
   assert.ok(target, "Pass the packaged .app path");
-  verifyMacosPackage(target, { requireAssetCatalog });
+  verifyMacosPackage(target, { requireAssetCatalog, dogfood });
 }
