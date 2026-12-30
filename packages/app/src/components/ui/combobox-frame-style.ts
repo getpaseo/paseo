@@ -10,6 +10,47 @@ export interface DesktopFrameStyleInput {
   availableHeight: number | undefined;
 }
 
+export function resolveIsDesktopAboveSearch(input: {
+  isMobile: boolean;
+  usesDesktopPopoverSpacing: boolean;
+  effectiveOptionsPosition: "below-search" | "above-search";
+}): boolean {
+  return (
+    !input.isMobile &&
+    input.usesDesktopPopoverSpacing &&
+    input.effectiveOptionsPosition === "above-search"
+  );
+}
+
+type ComboboxDesktopPlacement = "top-start" | "bottom-start" | "bottom-end";
+
+export function resolveDesktopFloatingPlacement(input: {
+  usesDesktopPopoverSpacing: boolean;
+  desktopPlacement: ComboboxDesktopPlacement;
+}): ComboboxDesktopPlacement {
+  return input.usesDesktopPopoverSpacing ? input.desktopPlacement : "bottom-start";
+}
+
+export function shouldUseMeasuredTopStart(input: {
+  isDesktopAboveSearch: boolean;
+  usesDesktopPopoverSpacing: boolean;
+  isMobile: boolean;
+  desktopPlacement: ComboboxDesktopPlacement;
+  referenceTop: number | null;
+  referenceLeft: number | null;
+  desktopContentWidth: number | null;
+}): boolean {
+  return (
+    !input.isDesktopAboveSearch &&
+    input.usesDesktopPopoverSpacing &&
+    !input.isMobile &&
+    input.desktopPlacement === "top-start" &&
+    input.referenceTop !== null &&
+    input.referenceLeft !== null &&
+    input.desktopContentWidth !== null
+  );
+}
+
 function resolveFixedHeight(
   desktopFixedHeight: number | undefined,
   availableHeight: number | undefined,

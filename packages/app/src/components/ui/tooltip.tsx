@@ -39,6 +39,8 @@ import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
 import { holdSurfaceEdge, surfaceFrameStyles, type SurfacePosition } from "./anchor";
+import { useAnchorMoveDismiss } from "./anchor-move-listener";
+import { shouldOpenTooltipOnFocus } from "./tooltip-focus";
 
 type Side = "top" | "bottom" | "left" | "right";
 type Align = "start" | "center" | "end";
@@ -74,30 +76,6 @@ function useTooltipContext(componentName: string): TooltipContextValue {
     throw new Error(`${componentName} must be used within <Tooltip />`);
   }
   return ctx;
-}
-
-// Tooltips should open on hover or keyboard focus, not when focus is restored
-// programmatically (e.g. when a Modal closes and returns focus to its opener).
-// Track the last input modality on web so TooltipTrigger can ignore focus
-// events that weren't keyboard-driven.
-let lastInputWasKeyboard = false;
-if (isWeb && typeof window !== "undefined") {
-  const markKeyboard = () => {
-    lastInputWasKeyboard = true;
-  };
-  const markPointer = () => {
-    lastInputWasKeyboard = false;
-  };
-  window.addEventListener("keydown", markKeyboard, true);
-  window.addEventListener("mousedown", markPointer, true);
-  window.addEventListener("pointerdown", markPointer, true);
-  window.addEventListener("touchstart", markPointer, true);
-}
-
-// Off the web the runtime does not say what moved focus. A mouse-driven window (GPUI)
-// focuses a button on every click, so focus opens a tooltip only where a press does.
-function shouldOpenOnFocus(openOnPress: boolean): boolean {
-  return isWeb ? lastInputWasKeyboard : openOnPress;
 }
 
 function containsKeyboardFocus(element: HTMLElement): boolean {
@@ -534,29 +512,19 @@ function EnabledTooltip({
   }, []);
 
   useEffect(() => {
-    if (!isWeb) return;
     if (!isOpen || !enabled) {
       setTriggerRect(null);
-      return;
     }
+  }, [enabled, isOpen]);
 
-    const handleScroll = (event: Event) => {
-      const element = triggerRef.current;
-      const containsTrigger =
-        element instanceof HTMLElement &&
-        event.target instanceof Node &&
-        event.target.contains(element);
-      if (containsTrigger && containsKeyboardFocus(element)) {
-        measureTrigger();
-      } else if (containsTrigger || opensOnPress) {
-        setIsOpen(false);
-      }
-    };
-
-    // Element scroll events do not bubble.
-    window.addEventListener("scroll", handleScroll, { capture: true, passive: true });
-    return () => window.removeEventListener("scroll", handleScroll, true);
-  }, [enabled, isOpen, measureTrigger, opensOnPress, setIsOpen]);
+  const dismissTooltip = useCallback(() => setIsOpen(false), [setIsOpen]);
+  useAnchorMoveDismiss({
+    enabled: isOpen && enabled,
+    triggerRef,
+    onDismiss: dismissTooltip,
+    onFocusedScroll: measureTrigger,
+    dismissOnAnyScroll: opensOnPress,
+  });
 
   const value = useMemo<TooltipContextValue>(
     () => ({
@@ -610,6 +578,7 @@ export function TooltipTrigger({
     [ctx.triggerRef],
   );
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openedByKeyboardFocusRef = useRef(false);
 
   const clearOpenTimer = useCallback(() => {
     if (openTimerRef.current) {
@@ -646,6 +615,12 @@ export function TooltipTrigger({
     if (!ctx.enabled) clearOpenTimer();
   }, [ctx.enabled, clearOpenTimer]);
 
+  useEffect(() => {
+    if (!ctx.open) {
+      openedByKeyboardFocusRef.current = false;
+    }
+  }, [ctx.open]);
+
   const handleHoverIn = useCallback(
     (e?: unknown) => {
       if (isCallable(onHoverIn)) onHoverIn(e);
@@ -659,7 +634,12 @@ export function TooltipTrigger({
       if (isCallable(onHoverOut)) onHoverOut(e);
       if (!ctx.opensOnHover) return;
       const element = ctx.triggerRef.current;
-      if (isWeb && element instanceof HTMLElement && containsKeyboardFocus(element)) {
+      if (isWeb && element instanceof HTMLElement) {
+        if (containsKeyboardFocus(element)) {
+          clearOpenTimer();
+          return;
+        }
+      } else if (openedByKeyboardFocusRef.current) {
         clearOpenTimer();
         return;
       }
@@ -672,7 +652,8 @@ export function TooltipTrigger({
     (e: unknown) => {
       if (isCallable(onFocus)) onFocus(e);
       if (!ctx.enabled || disabled) return;
-      if (!shouldOpenOnFocus(ctx.openOnPress)) return;
+      if (!shouldOpenTooltipOnFocus(e, ctx.openOnPress)) return;
+      openedByKeyboardFocusRef.current = true;
       clearOpenTimer();
       ctx.setOpen(true);
     },
@@ -682,6 +663,7 @@ export function TooltipTrigger({
   const handleBlur = useCallback(
     (e: unknown) => {
       if (isCallable(onBlur)) onBlur(e);
+      openedByKeyboardFocusRef.current = false;
       close();
     },
     [close, onBlur],
@@ -698,6 +680,7 @@ export function TooltipTrigger({
         ctx.setOpen(true);
         return;
       }
+      openedByKeyboardFocusRef.current = false;
       close();
     },
     [clearOpenTimer, close, ctx, disabled, onPress],

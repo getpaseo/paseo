@@ -29,7 +29,8 @@ import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-p
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
-import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
+import { useHoverSafeZone, usesHoverSafeZoneBridge } from "@/hooks/use-hover-safe-zone";
+import { useAnchorMoveDismiss } from "./anchor-move-listener";
 import {
   computePosition,
   measureElement,
@@ -277,22 +278,22 @@ function PointerHoverCard({
         keyPressed(event);
     };
     // Only a scroll that moves the trigger detaches the card. A streaming chat beside it does not.
-    const scrolled = (event: Event) => {
-      if ((event.target as Node).contains(trigger)) closeWithFade();
-    };
     document.addEventListener("focusin", focusEntered);
     document.addEventListener("focusout", focusLeft);
     trigger.addEventListener("keydown", activateClosedTrigger);
-    document.addEventListener("scroll", scrolled, true);
-    window.addEventListener("resize", closeWithFade);
     return () => {
       document.removeEventListener("focusin", focusEntered);
       document.removeEventListener("focusout", focusLeft);
       trigger.removeEventListener("keydown", activateClosedTrigger);
-      document.removeEventListener("scroll", scrolled, true);
-      window.removeEventListener("resize", closeWithFade);
     };
   }, [clearGraceTimer, closeWithFade, enabled, isOpen, keyPressed, openNow, scheduleClose]);
+
+  useAnchorMoveDismiss({
+    enabled: isOpen,
+    triggerRef,
+    onDismiss: closeWithFade,
+    dismissOnResize: true,
+  });
 
   // The fixed web overlay does not move with the workspace when a sidebar slides.
   useLayoutEffect(() => {
@@ -345,7 +346,10 @@ function PointerHoverCard({
   );
 
   const contentPointerHandlers = useMemo(
-    () => (isWeb ? null : { onPointerEnter: clearGraceTimer, onPointerLeave: scheduleClose }),
+    () =>
+      usesHoverSafeZoneBridge
+        ? { onPointerEnter: clearGraceTimer, onPointerLeave: scheduleClose }
+        : null,
     [clearGraceTimer, scheduleClose],
   );
 

@@ -1,10 +1,7 @@
-import { useEffect, type RefObject } from "react";
+import type { RefObject } from "react";
 import type { View } from "react-native";
-import { isWeb } from "@/constants/platform";
-import { useWindowExit } from "@/hooks/use-window-exit";
-import { createHoverSafeZoneTracker, type RectLike } from "@/hooks/hover-safe-zone-tracker";
 
-interface UseHoverSafeZoneParams {
+export interface UseHoverSafeZoneParams {
   enabled: boolean;
   triggerRef: RefObject<View | null>;
   contentRef: RefObject<View | null>;
@@ -12,37 +9,7 @@ interface UseHoverSafeZoneParams {
   onLeaveSafeZone: () => void;
 }
 
-function readRect(ref: RefObject<View | null>): RectLike | null {
-  const node = ref.current as unknown as Element | null;
-  return node ? node.getBoundingClientRect() : null;
-}
+/** Whether HoverCard renders a hit-testable gap bridge instead of a global pointermove listener. */
+export const usesHoverSafeZoneBridge = false;
 
-export function useHoverSafeZone({
-  enabled,
-  triggerRef,
-  contentRef,
-  onEnterSafeZone,
-  onLeaveSafeZone,
-}: UseHoverSafeZoneParams): void {
-  useWindowExit({ enabled: isWeb && enabled, onExit: onLeaveSafeZone });
-
-  useEffect(() => {
-    if (!isWeb || !enabled) return;
-
-    const tracker = createHoverSafeZoneTracker({
-      getTriggerRect: () => readRect(triggerRef),
-      getContentRect: () => readRect(contentRef),
-      onEnterSafeZone,
-      onLeaveSafeZone,
-    });
-
-    function handlePointerMove(event: PointerEvent) {
-      tracker.pointerMoved(event.clientX, event.clientY);
-    }
-
-    document.addEventListener("pointermove", handlePointerMove);
-    return () => {
-      document.removeEventListener("pointermove", handlePointerMove);
-    };
-  }, [enabled, triggerRef, contentRef, onEnterSafeZone, onLeaveSafeZone]);
-}
+export function useHoverSafeZone(_params: UseHoverSafeZoneParams): void {}

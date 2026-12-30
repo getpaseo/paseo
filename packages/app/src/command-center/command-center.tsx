@@ -90,6 +90,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usesCompactBottomSheet } from "@/constants/presentation";
 import { useAggregatedAgents, type AggregatedAgent } from "@/hooks/use-aggregated-agents";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useProjects } from "@/hooks/use-projects";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 import { useUnarchiveAgent } from "@/hooks/use-unarchive-agent";
@@ -1927,6 +1928,7 @@ function CommandCenterOpen({
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
+  const { finePointer } = usePointerCapabilities();
   // The phone's LegendList or the panel's FlatList: both scroll by offset.
   const listRef = useRef<CommandCenterListScroller | null>(null);
   const setList = useCallback((list: CommandCenterListScroller | null) => {
@@ -2213,7 +2215,7 @@ function CommandCenterOpen({
               testID="command-center-panel"
               tabIndex={isWeb ? -1 : undefined}
               style={styles.panel}
-              onPointerMove={isWeb ? interaction.pointerMoved : undefined}
+              onPointerMove={finePointer ? interaction.pointerMoved : undefined}
             >
               <CommandCenterSearchHeader
                 inputRef={inputRef}
