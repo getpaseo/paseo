@@ -1,7 +1,9 @@
 import type { UsageInput } from "../shared/input.js";
+import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { z } from "zod";
 import {
   unavailable,
@@ -12,7 +14,7 @@ import {
   type UsageReport,
   type UsageDetail,
 } from "@getpaseo/plugin/server/usage";
-import { extractGithubComOAuthToken } from "./hosts-yml.js";
+import { extractGithubComLogin, type GithubLogin } from "./hosts-yml.js";
 
 const ApiOptionalStringSchema = z.preprocess(
   (value) => (value == null ? undefined : value),
@@ -42,11 +44,29 @@ const CopilotUsageResponseSchema = z.object({
     .nullish(),
 });
 
-async function readToken(input: UsageInput): Promise<string | undefined> {
-  if (input.store === "env") return process.env[input.locator];
+function ghConfigDirs(env: NodeJS.ProcessEnv, home: string): string[] {
+  if (env.GH_CONFIG_DIR) return [resolve(env.GH_CONFIG_DIR)];
+  const dirs = [join(home, ".config", "gh")];
+  if (env.APPDATA) dirs.unshift(join(env.APPDATA, "GitHub CLI"));
+  return dirs;
+}
+
+async function readLogin(input: UsageInput): Promise<GithubLogin | undefined> {
+  if (input.store === "env") {
+    const token = process.env[input.locator];
+    return token ? { token } : undefined;
+  }
   try {
     const raw = await fs.readFile(input.locator, "utf8");
-    return extractGithubComOAuthToken(raw);
+    const login = extractGithubComLogin(raw);
+    // Only the host's own configuration may select a login from its system keyring.
+    if (
+      login &&
+      "keyringUser" in login &&
+      !ghConfigDirs(process.env, homedir()).includes(dirname(input.locator))
+    )
+      return undefined;
+    return login;
   } catch {
     return undefined;
   }
@@ -58,22 +78,20 @@ async function discoverFromEnv(
   env: NodeJS.ProcessEnv,
   { matchHostEnv = false }: { matchHostEnv?: boolean } = {},
 ): Promise<UsageAccount[]> {
-  const candidates: UsageInput[] = [];
-  for (const locator of ["COPILOT_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT"]) {
+  for (const locator of ["COPILOT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT"]) {
     const value = env[locator];
-    if (value && (!matchHostEnv || value === process.env[locator])) {
-      candidates.push({ store: "env", locator });
-    }
+    if (!value) continue;
+    // A session with its own credential must not fall back to the host's account.
+    if (matchHostEnv && value !== process.env[locator]) return [];
+    return [{ key: "default", input: { store: "env", locator } }];
   }
-  // File store reflects the host GitHub CLI login (matching Host -> Usage).
   const home = matchHostEnv ? env.HOME || env.USERPROFILE || homedir() : homedir();
-  if (env.APPDATA)
-    candidates.push({
-      store: "file",
-      locator: join(env.APPDATA, "GitHub CLI", "hosts.yml"),
-    });
-  candidates.push({ store: "file", locator: join(home, ".config", "gh", "hosts.yml") });
-  for (const input of candidates) if (await readToken(input)) return [{ key: "default", input }];
+  for (const dir of ghConfigDirs(env, home)) {
+    const input = { store: "file" as const, locator: join(dir, "hosts.yml") };
+    const login = await readLogin(input);
+    if (!login || ("keyringUser" in login && home !== homedir())) continue;
+    return [{ key: "default", input }];
+  }
   return [];
 }
 
@@ -92,17 +110,50 @@ export async function discoverSession(
   return discoverFromEnv(scope.env, { matchHostEnv: true });
 }
 
+const execFileAsync = promisify(execFile);
+
+async function fetchWithGh(locator: string, user: string): Promise<UsageReport> {
+  // Keep keyring credentials inside gh. Pin it to the store we discovered.
+  let data: unknown;
+  try {
+    const { stdout } = await execFileAsync(
+      "gh",
+      ["api", "--hostname", "github.com", "copilot_internal/user"],
+      {
+        env: {
+          ...process.env,
+          GH_CONFIG_DIR: dirname(locator),
+          GH_TOKEN: "",
+          GITHUB_TOKEN: "",
+          GH_PROMPT_DISABLED: "1",
+        },
+        timeout: 15_000,
+        windowsHide: true,
+      },
+    );
+    data = JSON.parse(stdout);
+  } catch {
+    // Child process errors can include private diagnostics and response bodies.
+    throw new Error("GitHub CLI could not fetch Copilot usage");
+  }
+  const account = z.object({ login: z.string() }).parse(data);
+  if (account.login.toLowerCase() !== user.toLowerCase())
+    throw new Error("GitHub CLI account changed");
+  return usageReport(data);
+}
+
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
 ): Promise<UsageReport> {
-  const token = await readToken(input);
-  if (!token) throw new Error("Copilot login store no longer exists");
+  const login = await readLogin(input);
+  if (!login) throw new Error("Copilot login store no longer exists");
+  if ("keyringUser" in login) return fetchWithGh(input.locator, login.keyringUser);
 
   const res = await fetchApi("https://api.github.com/copilot_internal/user", {
     signal: AbortSignal.timeout(15_000),
     headers: {
-      Authorization: `token ${token}`,
+      Authorization: `token ${login.token}`,
       Accept: "application/json",
       "Editor-Version": "vscode/1.96.2",
       "Editor-Plugin-Version": "copilot-chat/0.26.7",
@@ -115,7 +166,11 @@ export async function fetchUsage(
     return unavailable({ kind: "rejected", status: res.status });
   if (!res.ok) throw new Error(`Copilot usage API returned ${res.status}`);
 
-  const resp = CopilotUsageResponseSchema.parse(await res.json());
+  return usageReport(await res.json());
+}
+
+function usageReport(data: unknown): UsageReport {
+  const resp = CopilotUsageResponseSchema.parse(data);
   const details: UsageDetail[] = resp.quota_reset_date
     ? [{ id: "reset", label: "Quota reset", value: resp.quota_reset_date }]
     : [];

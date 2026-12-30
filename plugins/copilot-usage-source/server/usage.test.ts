@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +33,7 @@ describe("copilot usage source", () => {
     for (const key of [
       "APPDATA",
       "COPILOT_TOKEN",
+      "GH_TOKEN",
       "GITHUB_TOKEN",
       "GITHUB_PAT",
       "CURSOR_ACCESS_TOKEN",
@@ -390,7 +391,14 @@ describe("gh hosts.yml scoping and parsing", () => {
   beforeEach(() => {
     homeDir = mkdtempSync(join(tmpdir(), "copilot-hosts-home-"));
     originalEnv = { ...process.env };
-    for (const key of ["COPILOT_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT", "APPDATA"]) {
+    for (const key of [
+      "COPILOT_TOKEN",
+      "GH_TOKEN",
+      "GITHUB_TOKEN",
+      "GITHUB_PAT",
+      "APPDATA",
+      "GH_CONFIG_DIR",
+    ]) {
       delete process.env[key];
     }
     process.env["HOME"] = homeDir;
@@ -527,24 +535,108 @@ describe("gh hosts.yml scoping and parsing", () => {
     expect(await captureAuthorizationHeader(locator)).toBe("token gho_alice_active");
   });
 
-  it("returns no account when active user has no oauth_token in multi-account hosts.yml", async () => {
-    const locator = writeHostsYml(
-      [
-        "github.com:",
-        "  users:",
-        "    alice:",
-        "      oauth_token: gho_alice_other_user",
-        "    bob: {}",
-        "  user: bob",
-        "",
-      ].join("\n"),
-    );
+  it.skipIf(process.platform === "win32")(
+    "uses gh for the active keyring login without borrowing an inactive user's token",
+    async () => {
+      const locator = writeHostsYml(
+        "github.com:\n  users:\n    alice:\n      oauth_token: inactive\n    bob:\n  user: bob\n",
+      );
+      const gh = join(homeDir, "gh");
+      writeFileSync(
+        gh,
+        `#!/bin/sh
+[ "$*" = "api --hostname github.com copilot_internal/user" ] || exit 1
+echo '{"login":"bob","quota_reset_date_utc":"2027-01-01T00:00:00Z","quota_snapshots":{"premium_interactions":{"percent_remaining":75}}}'
+`,
+      );
+      chmodSync(gh, 0o755);
+      process.env.PATH = homeDir;
+      const input = { store: "file" as const, locator };
+      const scope = { kind: "session" as const, provider: "copilot", env: { HOME: homeDir } };
+      expect(await discover()).toEqual([{ key: "default", input }]);
+      expect(await discoverSession(scope)).toEqual([{ key: "default", input }]);
+      const fetchApi = vi.fn(async () => jsonResponse({}));
+      expect(await fetchUsage(input, fetchApi)).toMatchObject({
+        status: "available",
+        windows: [
+          { id: "premium_interactions", remainingPct: 75, resetsAt: "2027-01-01T00:00:00Z" },
+        ],
+      });
+      expect(fetchApi).not.toHaveBeenCalled();
 
+      writeFileSync(
+        gh,
+        `#!/bin/sh
+echo '{"login":"alice"}'
+`,
+      );
+      await expect(fetchUsage(input, fetchApi)).rejects.toThrow("GitHub CLI account changed");
+      writeFileSync(gh, "#!/bin/sh\necho private-diagnostic >&2\nexit 1\n");
+      await expect(fetchUsage(input, fetchApi)).rejects.toThrow(
+        /^GitHub CLI could not fetch Copilot usage$/,
+      );
+    },
+  );
+
+  it("does not use the host keyring for a different session home", async () => {
+    const other = join(homeDir, "other");
+    mkdirSync(join(other, ".config", "gh"), { recursive: true });
+    writeFileSync(
+      join(other, ".config", "gh", "hosts.yml"),
+      "github.com:\n  users:\n    bob: {}\n  user: bob\n",
+    );
+    expect(
+      await discoverSession({ kind: "session", provider: "copilot", env: { HOME: other } }),
+    ).toEqual([]);
+  });
+
+  it("keeps session credentials and config directories separate from the host keyring", async () => {
+    const config = "github.com:\n  users:\n    bob: {}\n  user: bob\n";
+    writeHostsYml(config);
+    const scope = { kind: "session" as const, provider: "copilot" };
+    expect(
+      await discoverSession({ ...scope, env: { HOME: homeDir, GH_TOKEN: "session-only" } }),
+    ).toEqual([]);
+    const dir = join(homeDir, "other-gh");
+    mkdirSync(dir);
+    const locator = join(dir, "hosts.yml");
+    writeFileSync(locator, config);
+    const env = { HOME: homeDir, GH_CONFIG_DIR: dir };
+    expect(await discoverSession({ ...scope, env })).toEqual([]);
+    process.env.GH_CONFIG_DIR = dir;
+    expect(await discoverSession({ ...scope, env })).toEqual([
+      { key: "default", input: { store: "file", locator } },
+    ]);
+  });
+
+  it("prefers GH_TOKEN over GITHUB_TOKEN and keeps COPILOT_TOKEN first", async () => {
+    process.env.GH_TOKEN = "gh-fixture";
+    const input = { store: "env", locator: "GH_TOKEN" };
+    expect(await discover()).toEqual([{ key: "default", input }]);
+    expect(
+      await discoverSession({
+        kind: "session",
+        provider: "copilot",
+        env: { GH_TOKEN: "gh-fixture" },
+      }),
+    ).toEqual([{ key: "default", input }]);
+    process.env.GITHUB_TOKEN = "github-fixture";
+    expect(await discover()).toEqual([{ key: "default", input }]);
+    process.env.COPILOT_TOKEN = "copilot-fixture";
+    expect(await discover()).toEqual([
+      { key: "default", input: { store: "env", locator: "COPILOT_TOKEN" } },
+    ]);
+  });
+
+  it("never borrows a token when the active user is missing from the users block", async () => {
+    const locator = writeHostsYml(
+      "github.com:\n  users:\n    alice:\n      oauth_token: inactive\n  user: bob\n",
+    );
     expect(await discover()).toEqual([]);
     const fetchApi = vi.fn(async () => jsonResponse({}));
-    await expect(
-      fetchUsage({ store: "file", locator }, fetchApi as unknown as typeof fetch),
-    ).rejects.toThrow("Copilot login store no longer exists");
+    await expect(fetchUsage({ store: "file", locator }, fetchApi)).rejects.toThrow(
+      "Copilot login store no longer exists",
+    );
     expect(fetchApi).not.toHaveBeenCalled();
   });
 

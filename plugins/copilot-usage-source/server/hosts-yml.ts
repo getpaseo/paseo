@@ -108,7 +108,9 @@ function validToken(value: YamlNode | undefined): string | undefined {
   return typeof value === "string" && /^[!-~]+$/.test(value) ? value : undefined;
 }
 
-export function extractGithubComOAuthToken(raw: string): string | undefined {
+export type GithubLogin = { token: string } | { keyringUser: string };
+
+export function extractGithubComLogin(raw: string): GithubLogin | undefined {
   let root: Map<string, YamlNode>;
   try {
     root = parseHostsYaml(raw);
@@ -121,12 +123,19 @@ export function extractGithubComOAuthToken(raw: string): string | undefined {
   const githubHost = githubHosts.length === 1 ? githubHosts[0]![1] : undefined;
   if (!(githubHost instanceof Map)) return undefined;
 
+  let credentials = githubHost;
   if (githubHost.has("users")) {
     const users = githubHost.get("users");
     const activeUser = githubHost.get("user");
     if (!(users instanceof Map) || typeof activeUser !== "string" || !activeUser) return undefined;
     const account = users.get(activeUser);
-    return account instanceof Map ? validToken(account.get("oauth_token")) : undefined;
+    // gh leaves the active user's entry empty when it stores the login in the keyring.
+    if (account === null || (account instanceof Map && !account.has("oauth_token"))) {
+      return { keyringUser: activeUser };
+    }
+    if (!(account instanceof Map)) return undefined;
+    credentials = account;
   }
-  return validToken(githubHost.get("oauth_token"));
+  const token = validToken(credentials.get("oauth_token"));
+  return token ? { token } : undefined;
 }
