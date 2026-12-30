@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
@@ -9,6 +8,7 @@ import type { SpawnProcessOptions } from "../../../utils/spawn.js";
 import type { ACPProcessSpawner } from "./acp-agent.js";
 import { CopilotACPAgentClient } from "./copilot-acp-agent.js";
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
+import { createTempDir } from "../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 
 // Exercise the public catalog API with a real child, including stdout EOF and
@@ -76,16 +76,12 @@ async function withExecutableOnProviderPath(
   run: (fixture: { env: Record<string, string>; executablePath: string }) => Promise<void>,
   body = "echo 0.1",
 ): Promise<void> {
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-acp-path-"));
-  try {
-    const executablePath = await writeExecutable(directory, name, body);
-    const env = {
-      PATH: [directory, process.env.PATH].filter(Boolean).join(path.delimiter),
-    };
-    await run({ env, executablePath });
-  } finally {
-    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
+  const directory = await createTempDir("paseo-acp-path-");
+  const executablePath = await writeExecutable(directory, name, body);
+  const env = {
+    PATH: [directory, process.env.PATH].filter(Boolean).join(path.delimiter),
+  };
+  await run({ env, executablePath });
 }
 
 describe("ACP provider launch resolution", () => {
