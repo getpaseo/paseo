@@ -2251,6 +2251,7 @@ export const ja: TranslationResources = {
   devices: {
     title: "デバイス",
     waysToConnect: "接続方法",
+    waysToConnectOff: "オフ",
     docs: "ドキュメント",
     docsAccessibility: "接続のドキュメントを開く",
     refresh: "更新",
@@ -3206,12 +3207,9 @@ export const ja: TranslationResources = {
     loading: "設定を読み込み中...",
     loadFailed: "設定を読み込めませんでした",
     groups: {
-      app: "このデバイス",
-      host: "ホスト",
-    },
-    hostPicker: {
-      switchHost: "ホストを切り替え",
-      local: "ローカル",
+      app: "このアプリ",
+      onThisDevice: "このデバイス上",
+      onThisHost: "このホスト上",
     },
     backToWorkspace: "戻る",
     addHost: "ホストを追加",
@@ -3242,9 +3240,6 @@ export const ja: TranslationResources = {
       about: "アプリ情報",
     },
     clientHosts: {
-      title: "保存済みホスト",
-      info: "このデバイスが接続するホストです。ここでの名前、アイコン、バッジ、経路はこのデバイスにのみ反映されます。",
-      backToHosts: "ホスト一覧に戻る",
       routesTitle: "このデバイスの接続経路",
       routesInfo:
         "このデバイスがこのホストに到達するために保存された経路です。Paseoは利用可能な最速の経路を選びます。",
@@ -3332,7 +3327,7 @@ export const ja: TranslationResources = {
     },
     hostSections: {
       projects: "プロジェクト",
-      connections: "接続",
+      connection: "接続",
       agents: "エージェント",
       tools: "ツールとプロンプト",
       agentProfiles: "エージェントプロファイル",
@@ -3858,7 +3853,7 @@ export const ja: TranslationResources = {
         guidance: "このホストを削除し、パスワードを入力して追加し直してください。",
       },
       appearance: {
-        title: "外観",
+        title: "名前とアイコン",
         name: {
           label: "名前",
         },

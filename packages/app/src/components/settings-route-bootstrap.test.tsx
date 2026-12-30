@@ -13,6 +13,7 @@ const { state } = vi.hoisted(() => ({
     hostRegistryStatus: "ready" as StartupRegistryStatus,
     isCompactLayout: false,
     sectionParam: "shortcuts",
+    hosts: [] as { serverId: string }[],
   },
 }));
 
@@ -40,11 +41,17 @@ vi.mock("@/app/_layout", () => ({
 
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRegistryStatus: () => state.hostRegistryStatus,
-  useHosts: () => [],
+  useHosts: () => state.hosts,
+  useHostRuntimeSnapshot: () => null,
 }));
 
 vi.mock("@/hooks/use-is-local-daemon", () => ({
   useLocalDaemonServerIdState: () => ({ status: "resolved", serverId: null }),
+  useLocalDaemonServerId: () => null,
+}));
+
+vi.mock("@/stores/navigation-active-workspace-store", () => ({
+  useLastWorkspaceServerId: () => null,
 }));
 
 vi.mock("@/screens/startup-splash-screen", () => ({
@@ -72,6 +79,7 @@ beforeEach(() => {
   state.hostRegistryStatus = "ready";
   state.isCompactLayout = false;
   state.sectionParam = "shortcuts";
+  state.hosts = [];
 });
 
 describe("Settings route bootstrap boundary", () => {
@@ -105,8 +113,7 @@ describe("Settings route bootstrap boundary", () => {
     expect(sectionHtml).toContain("shortcuts");
 
     const hostsHtml = renderRoute(React.createElement(SettingsHostsSectionRoute));
-    expect(hostsHtml).toContain('data-testid="lazy-settings-screen"');
-    expect(hostsHtml).toContain("hosts");
+    expect(hostsHtml).toContain('data-href="/settings"');
 
     const indexHtml = renderRoute(React.createElement(SettingsIndexRoute));
     expect(indexHtml).toContain('data-testid="redirect"');
@@ -149,8 +156,15 @@ describe("Settings route bootstrap boundary", () => {
     );
 
     state.startupBlocker = { kind: "none" };
-    const readyHtml = renderRoute(React.createElement(SettingsHostsSectionRoute));
-    expect(readyHtml).toContain('data-testid="lazy-settings-screen"');
-    expect(readyHtml).toContain("hosts");
+    expect(renderRoute(React.createElement(SettingsHostsSectionRoute))).toContain(
+      'data-href="/settings"',
+    );
+  });
+
+  it("sends /settings/hosts to a saved host's Connection page", () => {
+    state.hosts = [{ serverId: "host-a" }];
+    expect(renderRoute(React.createElement(SettingsHostsSectionRoute))).toContain(
+      'data-href="/settings/hosts/host-a/connection"',
+    );
   });
 });

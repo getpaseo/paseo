@@ -22,7 +22,13 @@ import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { TEST_HOST_LABEL } from "../support/helpers/daemon-registry";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
-import { expectHostsSettingsOpen, manageHostsButton } from "../support/helpers/hosts";
+import { expectDevicesNeverLoadedOffline } from "../support/helpers/access-control";
+import {
+  addOfflineHostAndReload,
+  expectCompactHostsSettingsOpen,
+  keepStorageOnNextLoad,
+  manageHostsButton,
+} from "../support/helpers/hosts";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
   clickNewChat,
@@ -62,6 +68,8 @@ import {
   expectAppearanceContent,
   expectCompactSettingsList,
   expectCompactSidebarOpen,
+  expectDaemonPagesAvailable,
+  expectDaemonPagesUnavailable,
   expectDiagnosticsContent,
   expectDirectConnectionMode,
   expectDirectFormFullyVisible,
@@ -72,14 +80,17 @@ import {
   expectDirectHostUriHidden,
   expectDirectHostUriValue,
   expectGeneralContent,
+  expectCompactHeaderNamesHost,
+  expectCompactHostPages,
   expectHostActionCards,
+  expectHostConnectionPage,
+  expectNoSettingsHost,
   expectHostConnectionsCard,
   expectHostInjectMcpCard,
   expectHostLabelDisplayed,
   expectHostLabelEditMode,
   expectHostNoDaemonLifecycleRow,
   expectHostOnlineWithoutError,
-  expectHostPageVisible,
   expectHostPasswordRefusalInline,
   expectHostProvidersCard,
   expectHostRefusalPasswordError,
@@ -94,7 +105,8 @@ import {
   expectSettingsBackButton,
   expectSettingsDetailScrollOffset,
   expectSettingsHeader,
-  expectSettingsHostPickerLabel,
+  expectSettingsHostClosed,
+  expectSettingsHostOpen,
   expectSettingsSidebarHidden,
   expectSettingsSidebarScrollOffset,
   expectSettingsSidebarSections,
@@ -106,7 +118,7 @@ import {
   gotoProviderPage,
   normalizeSettingsFontSizes,
   openAddHostFlow,
-  openClientHostSettings,
+  openHostConnectionPage,
   openCompactSettings,
   openCompactSettingsHost,
   openCompactSidebarOverSettings,
@@ -114,6 +126,7 @@ import {
   openHostSection,
   openSettingsFromCompactSidebar,
   openSettingsHost,
+  pressSettingsHost,
   openSettingsHostSection,
   openSettingsSection,
   openSidebarHostPicker,
@@ -157,7 +170,6 @@ import {
 } from "../support/helpers/shortcut-settings";
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
 import { openCompactSidebar } from "../support/helpers/usage-sidebar-item";
-import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
 
 async function openWorkspace(page: Page, workspace: { workspaceId: string }) {
   await page.goto(buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
@@ -263,6 +275,8 @@ test.describe("Settings sidebar scroll and typography", () => {
     });
 
     await test.step("keeps sidebar and detail scrolling independent across selections", async () => {
+      // Tall enough for the end of the rail to hold every page this step opens.
+      await page.setViewportSize({ width: 1000, height: 700 });
       const sidebarOffset = await scrollSettingsSidebarToEnd(page);
       await openSettingsHostSection(page, getServerId(), "providers");
       await expect(page.getByTestId("host-page-providers-card")).toBeVisible();
@@ -288,12 +302,12 @@ test.describe("Settings sidebar scroll and typography", () => {
         "providers",
       ] as const) {
         await openSettingsHostSection(page, getServerId(), section);
-        await expect(page.getByTestId("page-title")).toHaveText(
-          section === "providers" ? "Providers" : "Terminals",
-        );
+        await expectSettingsHeader(page, section === "providers" ? "Providers" : "Terminals");
         await expectSettingsSidebarScrollOffset(page, scrollTop);
       }
 
+      // Short enough that the app's own pages scroll out of view.
+      await page.setViewportSize({ width: 1000, height: 500 });
       const sidebar = page.getByTestId("settings-sidebar");
       const appScrollTop = await revealSettingsSidebarSection(page, "about");
       await expect(sidebar.getByRole("button", { name: "About", exact: true })).toBeInViewport();
@@ -456,7 +470,9 @@ test.describe("Settings navigation and composer integration", () => {
     });
   });
 
-  test("host choice survives app sections and host screen replacements", async ({ page }) => {
+  test("the open host and the last page survive app sections and leaving Settings", async ({
+    page,
+  }) => {
     const primaryServerId = getServerId();
     const secondaryServerId = "srv_e2e_settings_secondary";
     const endpoint = `127.0.0.1:${getE2EDaemonPort()}`;
@@ -466,16 +482,56 @@ test.describe("Settings navigation and composer integration", () => {
     ]);
     await gotoAppShell(page);
     await openSettings(page);
-    await selectSettingsHost(page, secondaryServerId);
-    await openSettingsHostSection(page, secondaryServerId, "daemon");
-    await openSettingsSection(page, "appearance");
-    await expectSettingsHostPickerLabel(page, "Stable horse");
-    await openSettingsSection(page, "general");
-    await expectSettingsHostPickerLabel(page, "Stable horse");
-    await openSettingsHostSection(page, secondaryServerId, "daemon");
-    await selectSettingsHost(page, primaryServerId);
-    await openSettingsSection(page, "about");
-    await expectSettingsHostPickerLabel(page, "First horse");
+    await expectAppRoute(page, buildSettingsSectionRoute("general"));
+    await expectSettingsHostClosed(page, primaryServerId);
+    await expectSettingsHostClosed(page, secondaryServerId);
+
+    await test.step("a host opens on Connection first, and stays open on app pages", async () => {
+      await pressSettingsHost(page, primaryServerId);
+      await expectHostConnectionPage(page, primaryServerId);
+      await openSettingsHostSection(page, primaryServerId, "daemon");
+      await openSettingsSection(page, "appearance");
+      await expectSettingsHostOpen(page, primaryServerId);
+    });
+
+    await test.step("opening another host closes the first, which reopens on its last page", async () => {
+      await pressSettingsHost(page, secondaryServerId);
+      await expectHostConnectionPage(page, secondaryServerId);
+      await expectSettingsHostOpen(page, secondaryServerId);
+      await expectSettingsHostClosed(page, primaryServerId);
+      await pressSettingsHost(page, primaryServerId);
+      await expectAppRoute(page, buildSettingsHostSectionRoute(primaryServerId, "daemon"));
+      await expectSettingsHostClosed(page, secondaryServerId);
+    });
+
+    await test.step("closing the open host keeps its page", async () => {
+      await pressSettingsHost(page, primaryServerId);
+      await expectSettingsHostClosed(page, primaryServerId);
+      await expect(page.getByTestId("settings-host-section-daemon")).toHaveCount(0);
+      await expectAppRoute(page, buildSettingsHostSectionRoute(primaryServerId, "daemon"));
+      await expectSettingsHeader(page, "Daemon");
+    });
+
+    await test.step("reopening Settings returns to the page the user left, its host open", async () => {
+      await clickSettingsBackToWorkspace(page);
+      await openSettings(page);
+      await expectAppRoute(page, buildSettingsHostSectionRoute(primaryServerId, "daemon"));
+      await expectSettingsHostOpen(page, primaryServerId);
+
+      await openSettingsSection(page, "appearance");
+      await clickSettingsBackToWorkspace(page);
+      await openSettings(page);
+      await expectAppRoute(page, buildSettingsSectionRoute("appearance"));
+    });
+
+    await test.step("a removed host is not returned to", async () => {
+      await openHostConnectionPage(page, secondaryServerId);
+      await removeCurrentHostFromSettings(page);
+      await expectNoSettingsHost(page, secondaryServerId);
+      await clickSettingsBackToWorkspace(page);
+      await openSettings(page);
+      await expectAppRoute(page, buildSettingsSectionRoute("general"));
+    });
   });
 });
 
@@ -494,8 +550,9 @@ test.describe("Settings host page and connections", () => {
     await gotoAppShell(page);
     await openSettings(page);
 
-    await test.step("client host detail shows seeded endpoint and label editor", async () => {
-      await openClientHostSettings(page, serverId);
+    await test.step("a lone host is open on arrival and its Connection page shows the seeded endpoint and label editor", async () => {
+      await expectSettingsHostOpen(page, serverId);
+      await openHostConnectionPage(page, serverId);
       await expectHostConnectionsCard(page, port);
       await expectHostLabelDisplayed(page);
       await clickEditHostLabel(page);
@@ -537,12 +594,18 @@ test.describe("Settings host page and connections", () => {
       await editRestartRecoveryPrompt(page, "Resume working.");
     });
 
-    await test.step("navigating to /settings/hosts/[serverId] redirects to daemon", async () => {
-      await page.goto(`/settings/hosts/${encodeURIComponent(serverId)}`);
-      await expectHostPageVisible(page, serverId);
-      await expectSettingsHeader(page, "Daemon");
+    await test.step("earlier host addresses open the host's Connection page", async () => {
+      for (const address of [
+        `/settings/hosts/${encodeURIComponent(serverId)}`,
+        `/settings/device-hosts/${encodeURIComponent(serverId)}`,
+        "/settings/hosts",
+      ]) {
+        await page.goto(address);
+        await expectHostConnectionPage(page, serverId);
+        await expectSettingsHeader(page, "Connection");
+        await expectHostLabelDisplayed(page);
+      }
       await expectHostActionCards(page, serverId);
-      await expectHostLabelDisplayed(page);
     });
 
     await test.step("provider page loads on cold visit and reports missing providers", async () => {
@@ -633,8 +696,7 @@ test.describe("Settings host page and connections", () => {
         host: "127.0.0.1",
         port: Number(getE2EDaemonPort()),
       });
-      await expect(page.getByTestId("host-page-connections-card")).toBeVisible();
-      await expect(page).toHaveURL(new RegExp(`/settings/device-hosts/${getServerId()}$`));
+      await expectHostConnectionPage(page, getServerId());
     });
 
     await test.step("direct connection converts between Form and URI modes", async () => {
@@ -854,7 +916,7 @@ test.describe("Settings host page and connections", () => {
 
       await test.step("background refusal stays quiet until the host page is opened", async () => {
         await expectNoHostRefusalSheet(page);
-        await openClientHostSettings(page, daemon.serverId);
+        await pressSettingsHost(page, daemon.serverId);
         await expectHostRefusalSheet(page, {
           title: "Password required",
           hostLabel: "Password host",
@@ -968,47 +1030,63 @@ test.describe("Settings host page and connections", () => {
     }
   });
 
-  test("entering Settings from a remote workspace selects that remote host", async ({ page }) => {
-    const remoteDaemon = await startIsolatedHostDaemon("settings-host-selection-remote");
-    const remoteWorkspace = await seedWorkspace({
-      port: remoteDaemon.port,
-      repoPrefix: "settings-host-selection-remote-workspace-",
-      title: "Remote workspace",
+  test("an offline host opens on Connection with its daemon pages unavailable", async ({
+    page,
+  }) => {
+    const answeringHost = getServerId();
+    const silentHost = "srv_e2e_settings_silent";
+    const gate = await installDaemonWebSocketGate(page);
+    await gotoAppShell(page);
+    await addOfflineHostAndReload(page, { serverId: silentHost, label: "Sleeping horse" });
+    await openSettings(page);
+
+    await test.step("a host that never answered", async () => {
+      await pressSettingsHost(page, answeringHost);
+      await openSettingsHostSection(page, answeringHost, "daemon");
+      await pressSettingsHost(page, silentHost);
+      await expectHostConnectionPage(page, silentHost);
+      await expectDaemonPagesUnavailable(page);
+
+      await clickSettingsBackToWorkspace(page);
+      await openSettings(page);
+      await expectHostConnectionPage(page, silentHost);
     });
 
-    try {
-      // The default local profile remains in the registry, but its daemon is offline.
-      const localGate = await installDaemonWebSocketGate(page);
-      await localGate.drop();
+    await test.step("a host that stops answering, until it is back", async () => {
+      await pressSettingsHost(page, answeringHost);
+      await expectAppRoute(page, buildSettingsHostSectionRoute(answeringHost, "daemon"));
+      await expectDaemonPagesAvailable(page);
 
-      await page.goto("/");
-      await openSettings(page);
-      await addDirectHostFromSettings(page, {
-        host: "127.0.0.1",
-        port: remoteDaemon.port,
-      });
+      await openSettingsSection(page, "general");
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await expectDaemonPagesUnavailable(page);
+      await pressSettingsHost(page, silentHost);
+      await pressSettingsHost(page, answeringHost);
+      await expectHostConnectionPage(page, answeringHost);
 
+      gate.restore();
+      await expectDaemonPagesAvailable(page);
+    });
+
+    await test.step("a host that stops answering while Settings is closed", async () => {
+      await openSettingsHostSection(page, answeringHost, "daemon");
       await clickSettingsBackToWorkspace(page);
-      await switchWorkspaceViaSidebar({
-        page,
-        serverId: remoteDaemon.serverId,
-        workspaceId: remoteWorkspace.workspaceId,
-      });
-
+      await gate.drop();
+      await gate.waitForBlockedConnection();
       await openSettings(page);
-      await openSettingsHostSection(page, remoteDaemon.serverId, "daemon");
+      await expectHostConnectionPage(page, answeringHost);
+      await expectDaemonPagesUnavailable(page);
 
-      await selectSettingsHost(page, getServerId());
-      await openSettingsSection(page, "appearance");
-      await openSettingsHostSection(page, getServerId(), "daemon");
+      gate.restore();
+      await expectDaemonPagesAvailable(page);
+    });
 
-      await clickSettingsBackToWorkspace(page);
-      await openSettings(page);
-      await openSettingsHostSection(page, remoteDaemon.serverId, "daemon");
-    } finally {
-      await remoteWorkspace.cleanup().catch(() => undefined);
-      await remoteDaemon.close().catch(() => undefined);
-    }
+    await test.step("a link to a page the host has yet to answer for", async () => {
+      await keepStorageOnNextLoad(page);
+      await page.goto(buildSettingsHostSectionRoute(silentHost, "devices"));
+      await expectDevicesNeverLoadedOffline(page);
+    });
   });
 });
 
@@ -1221,7 +1299,7 @@ test.describe("Settings — compact master-detail", () => {
     }
   });
 
-  test("opens compact app, host, and picker settings and backs through the settings list", async ({
+  test("opens compact app and host settings and backs through the host to the settings list", async ({
     page,
     withWorkspace,
   }) => {
@@ -1229,7 +1307,7 @@ test.describe("Settings — compact master-detail", () => {
     await gotoAppShell(page);
     await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
 
-    await expectSettingsSidebarSections(page, ["general", "hosts", "about"]);
+    await expectSettingsSidebarSections(page, ["general", "about"]);
     await expectCompactSettingsList(page);
 
     await test.step("open app details and return to the list", async () => {
@@ -1242,10 +1320,23 @@ test.describe("Settings — compact master-detail", () => {
       await expectCompactSettingsList(page);
     });
 
-    await test.step("open host details and return through the list", async () => {
-      await openCompactSettingsHost(page);
+    await test.step("open a host, then one of its pages, and return the same way", async () => {
+      await openCompactSettingsHost(page, getServerId());
+      await expectCompactHeaderNamesHost(page, TEST_HOST_LABEL);
+      await openSettingsHostSection(page, getServerId(), "connection");
+      await expectHostConnectionPage(page, getServerId());
+      await goBackInSettings(page);
+      await expectCompactHostPages(page, getServerId());
+
+      await openSettingsHostSection(page, getServerId(), "providers");
+      await expectCompactHeaderNamesHost(page, TEST_HOST_LABEL);
+      await goBackInSettings(page);
+
+      await openSettingsHostSection(page, getServerId(), "daemon");
       await expectSettingsBackButton(page);
       await expectSettingsSidebarHidden(page);
+      await goBackInSettings(page);
+      await expectCompactHostPages(page, getServerId());
       await goBackInSettings(page);
       await expectAppRoute(page, buildSettingsRoute());
       await expectSettingsSidebarVisible(page);
@@ -1256,7 +1347,7 @@ test.describe("Settings — compact master-detail", () => {
       await openCompactWorkspaceFromSidebar(page, workspace);
     });
 
-    await test.step("host picker settings opens Daemon and cog opens Hosts", async () => {
+    await test.step("host picker settings opens Daemon and cog opens the settings list", async () => {
       await page.getByRole("button", { name: "Open menu", exact: true }).click();
       await openPhoneHostsPicker(page);
       await sidebarHostRowButton(page).click();
@@ -1265,51 +1356,19 @@ test.describe("Settings — compact master-detail", () => {
       await expect(page.getByText("Daemon", { exact: true }).first()).toBeVisible();
 
       await goBackInSettings(page);
+      await expectCompactHostPages(page, getServerId());
+      await goBackInSettings(page);
       await expectCompactSettingsList(page);
       await openCompactSidebarOverSettings(page);
 
       await openPhoneHostsPicker(page);
       await manageHostsButton(page).click();
-      await expectHostsSettingsOpen(page);
+      await expectCompactHostsSettingsOpen(page, getServerId());
 
-      await goBackInSettings(page);
       await expectCompactSettingsList(page);
       await openCompactSidebarOverSettings(page);
       await openCompactWorkspaceFromSidebar(page, workspace);
     });
-  });
-
-  test("switching the host picker on the settings list scopes host rows without navigating", async ({
-    page,
-  }) => {
-    const primaryServerId = getServerId();
-    const secondaryServerId = "srv_e2e_settings_secondary";
-    const secondaryHostLabel = "Stable horse";
-    const endpoint = `127.0.0.1:${getE2EDaemonPort()}`;
-
-    await seedSavedSettingsHosts(page, [
-      { serverId: primaryServerId, label: "First horse", endpoint },
-      { serverId: secondaryServerId, label: secondaryHostLabel, endpoint },
-    ]);
-    await gotoAppShell(page);
-    await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: primaryServerId }));
-
-    await selectSettingsHost(page, secondaryServerId);
-
-    await expectAppRoute(page, buildSettingsRoute());
-    await expectSettingsSidebarVisible(page);
-    await expectSettingsHostPickerLabel(page, secondaryHostLabel);
-
-    await openSettingsHostSection(page, secondaryServerId, "daemon");
-    await goBackInSettings(page);
-    await expectSettingsHostPickerLabel(page, secondaryHostLabel);
-
-    await openSettingsSection(page, "appearance");
-    await goBackInSettings(page);
-    await expectSettingsHostPickerLabel(page, secondaryHostLabel);
-    await openSettingsHostSection(page, secondaryServerId, "daemon");
-    await goBackInSettings(page);
-    await expectSettingsHostPickerLabel(page, secondaryHostLabel);
   });
 
   test("removing the last active host returns to welcome after settings closes", async ({
@@ -1320,9 +1379,10 @@ test.describe("Settings — compact master-detail", () => {
 
     await openWorkspace(page, workspace);
     await openCompactSettings(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
-    await openClientHostSettings(page, getServerId());
+    await openCompactSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "connection");
     await removeCurrentHostFromSettings(page);
-    await goBackInSettings(page);
+    await expectNoSettingsHost(page, getServerId());
     await closeCompactSettings(page);
 
     await expect(page).toHaveURL(/\/welcome$/);

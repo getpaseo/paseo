@@ -2248,6 +2248,7 @@ export const ptBR: TranslationResources = {
   devices: {
     title: "Dispositivos",
     waysToConnect: "Formas de conexão",
+    waysToConnectOff: "Desativado",
     docs: "Docs",
     docsAccessibility: "Abrir documentação de conectividade",
     refresh: "Atualizar",
@@ -3202,12 +3203,9 @@ export const ptBR: TranslationResources = {
     loading: "Carregando configurações...",
     loadFailed: "Não foi possível carregar as configurações",
     groups: {
-      app: "Este dispositivo",
-      host: "Host",
-    },
-    hostPicker: {
-      switchHost: "Trocar host",
-      local: "Local",
+      app: "Este aplicativo",
+      onThisDevice: "Neste dispositivo",
+      onThisHost: "Neste host",
     },
     backToWorkspace: "Voltar",
     addHost: "Adicionar host",
@@ -3238,9 +3236,6 @@ export const ptBR: TranslationResources = {
       about: "Sobre",
     },
     clientHosts: {
-      title: "Hosts salvos",
-      info: "Hosts aos quais este dispositivo se conecta. Nomes, ícones, selos e rotas aqui afetam apenas este dispositivo.",
-      backToHosts: "Voltar para hosts",
       routesTitle: "Como este dispositivo se conecta",
       routesInfo:
         "Rotas salvas que este dispositivo usa para alcançar este host. O Paseo escolhe a mais rápida disponível.",
@@ -3330,7 +3325,7 @@ export const ptBR: TranslationResources = {
     },
     hostSections: {
       projects: "Projetos",
-      connections: "Conexões",
+      connection: "Conexão",
       agents: "Agentes",
       tools: "Ferramentas e instruções",
       agentProfiles: "Perfis de agente",
@@ -3861,7 +3856,7 @@ export const ptBR: TranslationResources = {
         guidance: "Remova este host e adicione-o novamente com a senha dele.",
       },
       appearance: {
-        title: "Aparência",
+        title: "Nome e ícone",
         name: {
           label: "Nome",
         },

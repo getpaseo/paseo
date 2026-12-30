@@ -1,10 +1,15 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { buildSettingsSectionRoute } from "@/utils/host-routes";
+import { buildSettingsRoute } from "@/utils/host-routes";
 import { identityForeground, type IdentityColorName } from "@/styles/identity-colors";
 import { openSettings } from "./app";
 import { buildDirectTcpConnection, buildSeededHost } from "./daemon-registry";
 import { expectAppRoute } from "./route-assertions";
-import { clickSettingsBackToWorkspace, openClientHostSettings } from "./settings";
+import {
+  clickSettingsBackToWorkspace,
+  expectHostConnectionPage,
+  openHostConnectionPage,
+  settingsHost,
+} from "./settings";
 
 const REGISTRY_KEY = "@paseo:daemon-registry";
 const SEED_NONCE_KEY = "@paseo:e2e-seed-nonce";
@@ -162,10 +167,16 @@ export function manageHostsButton(page: Page): Locator {
   return page.getByRole("button", { name: "Manage hosts", exact: true });
 }
 
-/** Settings is on the Hosts screen and the picker that led there is gone. */
-export async function expectHostsSettingsOpen(page: Page): Promise<void> {
-  await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
-  await expect(page.getByTestId("client-hosts-section")).toBeVisible();
+/** Settings is on the host's Connection page and the picker that led there is gone. */
+export async function expectHostsSettingsOpen(page: Page, serverId: string): Promise<void> {
+  await expectHostConnectionPage(page, serverId);
+  await expect(manageHostsButton(page)).toHaveCount(0);
+}
+
+/** On a phone, the hosts are listed at the Settings root. */
+export async function expectCompactHostsSettingsOpen(page: Page, serverId: string): Promise<void> {
+  await expectAppRoute(page, buildSettingsRoute());
+  await expect(settingsHost(page, serverId)).toBeVisible();
   await expect(manageHostsButton(page)).toHaveCount(0);
 }
 
@@ -199,7 +210,7 @@ export async function selectAllHostsFilter(page: Page): Promise<void> {
 
 export async function openHostAppearanceSettings(page: Page, serverId: string): Promise<void> {
   await openSettings(page);
-  await openClientHostSettings(page, serverId);
+  await openHostConnectionPage(page, serverId);
   await expect(page.getByTestId("host-appearance-preview")).toBeVisible({ timeout: 15_000 });
 }
 
