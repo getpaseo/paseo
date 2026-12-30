@@ -42,8 +42,7 @@ const acme: WorkflowIntegration = {
 
 const quickWorkflow = defineWorkflow({
   id: "quick",
-  on: { "acme.ping": {} },
-  initial: "check",
+  on: [{ event: "acme.ping", next: "check" }],
   steps: {
     check: step.integration("acme.check", {
       input: { ticket: "ACME-1" },
@@ -54,15 +53,13 @@ const quickWorkflow = defineWorkflow({
 
 const sleepyWorkflow = defineWorkflow({
   id: "sleepy",
-  on: { "acme.ping": {} },
-  initial: "nap",
+  on: [{ event: "acme.ping", next: "nap" }],
   steps: { nap: step.sleep({ duration: "10m", on: { done: terminal.done() } }) },
 });
 
 const agentWorkflow = defineWorkflow({
   id: "agentic",
-  on: { "acme.ping": {} },
-  initial: "work",
+  on: [{ event: "acme.ping", next: "work" }],
   steps: { work: step.agent({ prompt: "do the work", on: { ok: terminal.done() } }) },
 });
 
@@ -169,8 +166,7 @@ describe("engine.advance", () => {
 const emptyWorkflow = (values?: Record<string, ExprNode>): WorkflowIR =>
   defineWorkflow({
     id: "empty",
-    on: { "acme.ping": {} },
-    initial: "nap",
+    on: [{ event: "acme.ping", next: "nap" }],
     values,
     steps: { nap: step.sleep({ duration: "1m", on: { done: terminal.done() } }) },
   });
@@ -192,8 +188,7 @@ describe("public expression evaluation", () => {
   it("evaluates every namespace the engine exposes, matching the engine's own results", async () => {
     const workflow = defineWorkflow({
       id: "parity",
-      on: { "acme.ping": {} },
-      initial: "check",
+      on: [{ event: "acme.ping", next: "check" }],
       values: { shout: expr.coalesce(ref("steps.check.outputs.seen"), "none") },
       steps: {
         check: step.integration("acme.check", {

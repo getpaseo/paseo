@@ -91,8 +91,7 @@ describe("static WorkflowIR validation", () => {
     expect(() =>
       defineWorkflow({
         id: "bad-target",
-        on: { "acme.go": {} },
-        initial: "first",
+        on: [{ event: "acme.go", next: "first" }],
         steps: {
           first: step.agent({
             prompt: "hi",
@@ -107,8 +106,7 @@ describe("static WorkflowIR validation", () => {
     expect(() =>
       defineWorkflow({
         id: "unguarded-cycle",
-        on: { "acme.go": {} },
-        initial: "a",
+        on: [{ event: "acme.go", next: "a" }],
         steps: {
           a: step.agent({ prompt: "a", on: { ok: "b" } }),
           b: step.agent({
@@ -125,8 +123,7 @@ describe("static WorkflowIR validation", () => {
     expect(() =>
       defineWorkflow({
         id: "missing-exceeded",
-        on: { "acme.go": {} },
-        initial: "a",
+        on: [{ event: "acme.go", next: "a" }],
         steps: {
           a: step.agent({ prompt: "a", maxLoops: 3, on: { ok: "b" } }),
           b: step.agent({
@@ -142,8 +139,7 @@ describe("static WorkflowIR validation", () => {
   it("accepts cycles guarded by maxLoops + onMaxLoopsExceeded", () => {
     const ir = defineWorkflow({
       id: "guarded-cycle",
-      on: { "acme.go": {} },
-      initial: "a",
+      on: [{ event: "acme.go", next: "a" }],
       steps: {
         a: step.agent({
           prompt: "a",
@@ -165,8 +161,7 @@ describe("static WorkflowIR validation", () => {
     expect(() =>
       defineWorkflow({
         id: "bad-step-ref",
-        on: { "acme.go": {} },
-        initial: "first",
+        on: [{ event: "acme.go", next: "first" }],
         steps: {
           first: step.agent({
             prompt: tpl`Look at ${ref("steps.ghost.outputs.pr_number")}`,
@@ -181,8 +176,7 @@ describe("static WorkflowIR validation", () => {
     expect(() =>
       defineWorkflow({
         id: "bad-gate",
-        on: { "acme.go": {} },
-        initial: "ask",
+        on: [{ event: "acme.go", next: "ask" }],
         steps: {
           ask: step.gate({
             title: "Decide",
@@ -198,8 +192,7 @@ describe("static WorkflowIR validation", () => {
       version: 1,
       id: "bad-sleep",
       enabled: true,
-      on: { "acme.go": {} },
-      initial: "nap",
+      on: [{ event: "acme.go", next: "nap" }],
       states: {
         nap: {
           id: "nap",

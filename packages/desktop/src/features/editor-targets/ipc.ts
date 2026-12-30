@@ -1,5 +1,6 @@
 import { ipcMain } from "electron";
 
+import { loginShellEnv } from "../../login-shell-env.js";
 import type { EditorTargetHandlers } from "./handlers.js";
 import type { EditorTarget, EditorTargetRuntime } from "./target.js";
 
@@ -17,7 +18,9 @@ export function registerEditorTargetHandlers(
   const ipc = options.ipc ?? ipcMain;
   let handlersPromise: Promise<EditorTargetHandlers> | undefined;
 
-  function loadHandlers(): Promise<EditorTargetHandlers> {
+  /** Editors are found on `PATH` and inherit the environment, so none is used before it is set. */
+  async function loadHandlers(): Promise<EditorTargetHandlers> {
+    await loginShellEnv.whenReady();
     if (!handlersPromise) {
       handlersPromise = import("./handlers.js").then(({ createEditorTargetHandlers }) =>
         createEditorTargetHandlers({ runtime: options.runtime, targets: options.targets }),

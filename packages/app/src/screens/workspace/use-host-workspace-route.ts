@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useIsFocused, useNavigation } from "expo-router/react-navigation";
 import { useLocalSearchParams } from "expo-router";
 import { isWeb } from "@/constants/platform";
 import { useHostRouteServerId } from "@/navigation/host-route-context";
+import { useRouteLocationStore } from "@/navigation/route-location";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import {
   replaceBrowserRouteWithCanonicalHostWorkspaceRoute,
@@ -80,6 +81,7 @@ export function useHostWorkspaceRoute(): WorkspaceRef | null {
   const navigation = useNavigation();
   const routeServerId = useHostRouteServerId();
   const isRouteFocused = useIsFocused();
+  const routeStore = useRouteLocationStore();
   const params = useLocalSearchParams<{
     workspaceId?: string | string[];
     open?: string | string[];
@@ -89,11 +91,15 @@ export function useHostWorkspaceRoute(): WorkspaceRef | null {
     const rawWorkspaceId = getParamValue(params.workspaceId);
     const workspaceId = rawWorkspaceId ? decodeWorkspaceIdFromPathSegment(rawWorkspaceId) : null;
     if (!routeServerId || !workspaceId) return null;
-    return parseWorkspaceRef({ serverId: routeServerId, workspaceId });
-  }, [routeServerId, params.workspaceId]);
+    const parsed = parseWorkspaceRef({ serverId: routeServerId, workspaceId });
+    if (!parsed) return null;
+    const storeActive = routeStore.getSnapshot().activeWorkspaceRef;
+    return storeActive !== null && storeActive.key === parsed.key ? storeActive : parsed;
+  }, [routeServerId, params.workspaceId, routeStore]);
 
   const activeWorkspace = isRouteFocused ? routeWorkspace : null;
   const openValue = getParamValue(params.open);
+  const hasCommittedInitialMountRef = useRef(false);
 
   useEffect(() => {
     if (!activeWorkspace) {
@@ -118,11 +124,36 @@ export function useHostWorkspaceRoute(): WorkspaceRef | null {
         { openTab: useWorkspaceLayoutStore.getState().deferOpenTab },
       );
     }
-    clearConsumedOpenIntent({
-      navigation: navigation as unknown as {
-        setParams: (params: { open?: string | undefined }) => void;
-      },
+    if (hasCommittedInitialMountRef.current) {
+      clearConsumedOpenIntent({
+        navigation: navigation as unknown as {
+          setParams: (params: { open?: string | undefined }) => void;
+        },
+      });
+    }
+  }, [navigation, openValue, routeWorkspace, isRouteFocused]);
+
+  // On initial mount of the workspace leaf (e.g. cold launch directly onto `?open=`), the parent
+  // `h/[serverId]` Stack has not yet flushed its initial mount effect to Expo Router's `useLinking`.
+  // Deferring `setParams({ open: undefined })` by one microtask lets `useLinking` finish recording
+  // the initial entry first so the follow-up `onStateChange` updates `history.get(0).path` cleanly
+  // and later browser Back preserves route identity instead of calling `resetRoot`.
+  useEffect(() => {
+    const isInitialMount = !hasCommittedInitialMountRef.current;
+    hasCommittedInitialMountRef.current = true;
+    if (!isInitialMount || !openValue || !routeWorkspace || !isRouteFocused) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      clearConsumedOpenIntent({
+        navigation: navigation as unknown as {
+          setParams: (params: { open?: string | undefined }) => void;
+        },
+      });
     });
+    return () => {
+      cancelled = true;
+    };
   }, [navigation, openValue, routeWorkspace, isRouteFocused]);
 
   return activeWorkspace;

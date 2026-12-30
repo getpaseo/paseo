@@ -44,6 +44,7 @@ import {
 } from "./frame";
 import { LegacyPluginSidebarRow } from "./legacy";
 import { resolvePluginPlatform } from "../platform";
+import { PluginOverlayLeaveProvider } from "../overlay-leave";
 import { usePluginHostNavigation } from "../host-navigation";
 
 export { SidebarRow, SidebarSeparator } from "./kit";
@@ -202,6 +203,7 @@ function SidebarItemPopoverHost({
   Popover,
   hostProps,
   close,
+  leave,
   openScreen,
 }: {
   plugin: PluginSidebarTarget["plugin"];
@@ -213,6 +215,8 @@ function SidebarItemPopoverHost({
   Popover: PopoverContent;
   hostProps: PluginSurfaceProps;
   close: () => void;
+  /** Closes everything between the popover and the screen, the compact sidebar included. */
+  leave: () => void;
   openScreen: (screen: PluginOpenScreenInput) => void;
 }) {
   return (
@@ -224,7 +228,7 @@ function SidebarItemPopoverHost({
       <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
         <PluginEnvironmentProvider environment={environment}>
           <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-            <PluginPopoverContent>
+            <PluginPopoverContent leave={leave}>
               <Popover {...hostProps} close={close} openScreen={openScreen} />
             </PluginPopoverContent>
           </MarkdownOccurrenceContext.Provider>
@@ -352,7 +356,9 @@ function SidebarItemContent({
   return (
     <SidebarItemFrameContext.Provider value={frame}>
       <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-        <Item {...itemProps} />
+        <PluginOverlayLeaveProvider value={dismiss}>
+          <Item {...itemProps} />
+        </PluginOverlayLeaveProvider>
         {Popover ? (
           <SidebarItemPopoverHost
             plugin={plugin}
@@ -364,6 +370,7 @@ function SidebarItemContent({
             Popover={Popover}
             hostProps={hostProps}
             close={close}
+            leave={dismiss}
             openScreen={openScreen}
           />
         ) : null}

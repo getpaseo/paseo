@@ -1,8 +1,8 @@
-import type { ProviderInstallationRead } from "@/components/provider-installation";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { readBlocker, type Blocker } from "./blocker";
 import { readMissingSecret } from "./instance-settings";
 import type { ProviderEntry } from "./provider-config";
+import type { ProviderInstallationRead } from "./use-provider-installation";
 
 /** What a provider's list row says under its name. */
 export type RowSummary =
@@ -56,9 +56,4 @@ function readSettled(entry: ProviderEntry, { state, updates }: InstallationFacts
   const updateCheck = updates.status === "ready" ? updates.updateCheck : null;
   if (updateCheck?.status === "available") return { kind: "updateAvailable", version };
   return { kind: "ready", version, models };
-}
-
-/** A provider that is not installed has nothing to switch: the picker leaves it out already. */
-export function rowHasSwitch(summary: RowSummary): boolean {
-  return summary.kind !== "notInstalled";
 }

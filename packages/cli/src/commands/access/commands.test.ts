@@ -10,7 +10,9 @@ import { render } from "../../output/render.js";
 import {
   runDisableCommand,
   runEnableCommand,
+  runListCommand,
   runRequireRelayInvitesCommand,
+  runRevokeCommand,
   runStatusCommand,
 } from "./commands.js";
 
@@ -25,6 +27,7 @@ interface HostState {
   policy: Policy;
   /** What the host answers a policy change with, and reports from then on. */
   policyAfterChange?: Policy;
+  disconnectedSessionCount?: number;
 }
 
 const UPDATED_AT = "2026-01-01T00:00:00.000Z";
@@ -75,8 +78,81 @@ async function startFakeHost(state: HostState) {
           payload: {
             requestId,
             policy: { ...policy, updatedAt: UPDATED_AT },
-            disconnectedSessionCount: DISCONNECTED,
+            disconnectedSessionCount: state.disconnectedSessionCount ?? DISCONNECTED,
           },
+        });
+      } else if (frame.message?.type === "access.accounts.list.request") {
+        reply({
+          type: "access.accounts.list.response",
+          payload: {
+            requestId: frame.message.requestId,
+            accounts: [
+              {
+                ...OWNER,
+                avatarRevision: null,
+                permissions: ["daemon.read", "daemon.manage", "access.manage"],
+                credentials: [
+                  {
+                    id: "cred_owner_1",
+                    accountId: "owner",
+                    alg: "ed25519",
+                    publicKeyB64: "pk_owner",
+                    label: "MacBook Pro",
+                    clientType: "desktop",
+                    createdAt: UPDATED_AT,
+                    lastUsedAt: UPDATED_AT,
+                    revokedAt: null,
+                  },
+                ],
+              },
+              {
+                id: "acc_coowner",
+                service: false,
+                label: "Sam",
+                avatarRevision: null,
+                permissions: ["daemon.read", "daemon.manage", "access.manage"],
+                credentials: [],
+              },
+              {
+                id: "acc_alex",
+                service: false,
+                label: "Alex",
+                avatarRevision: null,
+                permissions: ["daemon.read", "workspace.read", "workspace.write"],
+                credentials: [],
+              },
+              {
+                id: "plugin:ci",
+                service: true,
+                label: "CI",
+                avatarRevision: null,
+                permissions: ["daemon.read"],
+                credentials: [],
+              },
+            ],
+            invitations: [
+              {
+                id: "inv_1",
+                targetKind: "new_account",
+                targetAccountId: null,
+                targetLabel: "Jordan",
+                targetPermissions: ["daemon.read", "workspace.read"],
+                expiresAt: UPDATED_AT,
+                createdByAccountId: "owner",
+                createdAt: UPDATED_AT,
+              },
+            ],
+          },
+        });
+      } else if (frame.message?.type === "access.credential.revoke.request") {
+        reply({
+          type: "access.credential.revoke.response",
+          payload: { requestId: frame.message.requestId, revoked: true },
+        });
+      } else if (frame.message?.type === "access.invitation.revoke.request") {
+        reply({
+          type: "access.invitation.revoke.response",
+          payload: { requestId: frame.message.requestId, revoked: true },
         });
       }
     });
@@ -91,7 +167,7 @@ async function startFakeHost(state: HostState) {
 }
 
 const PASSWORD_NOTE =
-  "A daemon password also admits its holder and keeps access control on. Manage it with: paseo daemon set-password";
+  "A host password also admits its holder and keeps access control on. Manage it with: paseo daemon set-password";
 
 function statusText(accessControl: string, ...notes: string[]): string {
   return [
@@ -102,12 +178,12 @@ function statusText(accessControl: string, ...notes: string[]): string {
   ].join("\n");
 }
 
-const ON_TIED = "on (clients must be paired devices or hold an invitation)";
-const OFF_TIED = "off (no pairing required)";
-const OFF_RELAY_TIED = "off for direct connections, the relay requires an invitation";
+const ON_TIED = "on (devices must be signed in or hold an invite)";
+const OFF_TIED = "off (no sign-in required)";
+const OFF_RELAY_TIED = "off for direct connections, the relay requires an invite";
 
 const EITHER = "(host password or invite required: anyone with either can connect)";
-const INVITE = "(invite required: only people you invite can connect)";
+const INVITE = "(invite required: only invited accounts can connect)";
 const RELAY_ONLY = "(no sign-in required on direct connections: invite required over the relay)";
 const ANYONE = "(no sign-in required: anyone who can reach this host can connect)";
 
@@ -235,7 +311,7 @@ describe("access policy commands", () => {
     },
   );
 
-  const disconnected = `Disconnected ${DISCONNECTED} other session(s).`;
+  const disconnected = `Disconnected ${DISCONNECTED} other connections.`;
 
   test.each(changeRows)(
     "%s on a host keeping them apart: password %s",
@@ -278,4 +354,79 @@ describe("access policy commands", () => {
       });
     },
   );
+
+  test("uses singular wording when exactly one other connection disconnects", async () => {
+    const output = await runAgainst(runEnableCommand, {
+      independentHostPassword: true,
+      passwordConfigured: false,
+      policy: OPEN,
+      policyAfterChange: PROTECTED,
+      disconnectedSessionCount: 1,
+    });
+
+    expect(output.human).toBe(statusText(`on ${INVITE}`, "Disconnected 1 other connection."));
+  });
+
+  test("ls reports owner, collaborator, and service roles in table and JSON output", async () => {
+    fakeHost = await startFakeHost({
+      independentHostPassword: true,
+      passwordConfigured: false,
+      policy: PROTECTED,
+    });
+    const result = await runListCommand(
+      { daemonTarget: { kind: "endpoint", host: fakeHost.host } },
+      new Command(),
+    );
+    const human = render(result, { format: "table" });
+    const json = JSON.parse(render(result, { format: "json" })) as {
+      accounts: Array<{ id: string; label: string; role: string; service: boolean }>;
+    };
+
+    expect(human).toMatch(/ACCOUNT\s+NAME\s+ROLE\s+DEVICES/);
+    expect(human).toMatch(/^owner\s+Owner\s+owner\s+1\s*$/m);
+    expect(human).toMatch(/^acc_coowner\s+Sam\s+owner\s+0\s*$/m);
+    expect(human).toMatch(/^acc_alex\s+Alex\s+collaborator\s+0\s*$/m);
+    expect(human).toMatch(/^plugin:ci\s+CI\s+service\s+0\s*$/m);
+    expect(human).toMatch(/DEVICE\s+ACCOUNT\s+NAME\s+TYPE\s+LAST USED/);
+    expect(human).toMatch(/INVITE\s+FOR\s+EXPIRES/);
+    expect(human).not.toMatch(/\buser\b/);
+
+    expect(json.accounts.map(({ id, role, service }) => ({ id, role, service }))).toEqual([
+      { id: "owner", role: "owner", service: false },
+      { id: "acc_coowner", role: "owner", service: false },
+      { id: "acc_alex", role: "collaborator", service: false },
+      { id: "plugin:ci", role: "service", service: true },
+    ]);
+  });
+
+  test("revoke uses device and invite wording in human output while keeping JSON kind", async () => {
+    fakeHost = await startFakeHost({
+      independentHostPassword: true,
+      passwordConfigured: false,
+      policy: PROTECTED,
+    });
+    const cred = await runRevokeCommand(
+      "cred_owner_1",
+      { daemonTarget: { kind: "endpoint", host: fakeHost.host } },
+      new Command(),
+    );
+    expect(render(cred, { format: "table" })).toBe("Revoked device cred_owner_1.");
+    expect(JSON.parse(render(cred, { format: "json" }))).toEqual({
+      id: "cred_owner_1",
+      kind: "credential",
+      revoked: true,
+    });
+
+    const inv = await runRevokeCommand(
+      "inv_1",
+      { daemonTarget: { kind: "endpoint", host: fakeHost.host } },
+      new Command(),
+    );
+    expect(render(inv, { format: "table" })).toBe("Revoked invite inv_1.");
+    expect(JSON.parse(render(inv, { format: "json" }))).toEqual({
+      id: "inv_1",
+      kind: "invitation",
+      revoked: true,
+    });
+  });
 });

@@ -14,8 +14,14 @@ import {
   SettingsSection,
 } from "@/components/settings";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useRetainedValue } from "@/hooks/use-retained-value";
+import {
+  useHostRuntimeClient,
+  useHostRuntimeSnapshot,
+  type HostRuntimeConnectionStatus,
+} from "@/runtime/host-runtime";
 import { useSessionStore, type DaemonServerInfo } from "@/stores/session-store";
+import { ICON_SIZE } from "@/styles/theme";
 import {
   formatAppDetail,
   formatAuthMethodLabel,
@@ -28,19 +34,21 @@ import {
 } from "./device-display";
 import { partitionSessions, type LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
-import { StatusDot, type StatusDotTone } from "./status-dot";
+import { StatusDot, type StatusDotTone } from "@/components/ui/status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
+import type { RelayRowProps } from "./relay-row";
+import { UPDATES_DOCS_URL } from "./updates-docs";
 import { useEveryConnection, useLiveClients } from "./use-live-clients";
 import type { DaemonPasswordMode } from "./daemon-password-form-model";
+import { WaysToConnectRow } from "./ways-to-connect";
 
-const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const RELATIVE_TIME_REFRESH_MS = 60_000;
 
 const STATUS_DOTS: Record<StatusDotTone, React.ReactNode> = {
-  online: <StatusDot tone="online" />,
-  warning: <StatusDot tone="warning" />,
-  error: <StatusDot tone="error" />,
-  offline: <StatusDot tone="offline" />,
+  online: <StatusDot tone="online" slotWidth={ICON_SIZE.lg} />,
+  warning: <StatusDot tone="warning" slotWidth={ICON_SIZE.lg} />,
+  error: <StatusDot tone="error" slotWidth={ICON_SIZE.lg} />,
+  offline: <StatusDot tone="offline" slotWidth={ICON_SIZE.lg} />,
 };
 
 function useMinuteTick(): number {
@@ -301,36 +309,52 @@ function OutboundHostRow({ host, nowMs }: { host: HostSummary; nowMs: number }) 
   );
 }
 
-function useOutboundHosts(serverId: string, enabled: boolean): HostDirectory | null {
+type OutboundHostsLoadState =
+  | { status: "loading" }
+  | { status: "ready"; directory: HostDirectory }
+  | { status: "unavailable" };
+
+function useOutboundHosts(
+  serverId: string,
+  { isOnline, supported }: { isOnline: boolean; supported: boolean },
+): OutboundHostsLoadState {
   const client = useHostRuntimeClient(serverId);
-  const [directory, setDirectory] = useState<HostDirectory | null>(null);
+  const enabled = isOnline && supported;
+  const [state, setState] = useState<OutboundHostsLoadState>({ status: "loading" });
 
   useEffect(() => {
     if (!enabled || !client) {
-      setDirectory(null);
+      setState(isOnline && !supported ? { status: "unavailable" } : { status: "loading" });
       return;
     }
     let active = true;
+    setState({ status: "loading" });
     const observation = client.observeHosts();
-    const apply = (next: HostDirectory) => {
-      if (active) setDirectory(next);
+    const apply = (directory: HostDirectory) => {
+      if (active) setState({ status: "ready", directory });
     };
     const unsubscribe = observation.subscribe({
       snapshot: apply,
       update: (message) => {
         if (message.type === "hosts.changed") apply(message.payload.directory);
       },
+      error: () => {
+        if (active) setState({ status: "unavailable" });
+      },
     });
-    void observation.ready.then(apply).catch(() => undefined);
+    void observation.ready.then(apply).catch(() => {
+      if (active) setState({ status: "unavailable" });
+    });
 
     return () => {
       active = false;
       unsubscribe();
       void observation.release();
     };
-  }, [client, enabled]);
+  }, [client, enabled, isOnline, supported]);
 
-  return directory;
+  if (isOnline && !supported) return { status: "unavailable" };
+  return state;
 }
 
 const EMPTY_SESSIONS: readonly DaemonSessionSummary[] = [];
@@ -350,11 +374,11 @@ function ConnectedClientsCardBody({
 }) {
   const { t } = useTranslation();
   const updateLinks = useMemo(
-    () => [{ href: UPDATES_DOCS_URL, label: t("devices.tailscale.updateDocs") }],
+    () => [{ href: UPDATES_DOCS_URL, label: t("devices.updateDocs") }],
     [t],
   );
 
-  if (!isOnline) {
+  if (!isOnline && clients.status !== "ready") {
     return (
       <SettingsRow
         label={t("devices.connected.unavailable")}
@@ -404,16 +428,29 @@ function ConnectedClientsCardBody({
   );
 }
 
+function describePassword(
+  t: TFunction,
+  password: { managedByEnv: boolean; configured: boolean; besideAccessControl: boolean },
+): string | undefined {
+  if (password.managedByEnv) return t("devices.access.passwordEnvHint");
+  if (password.besideAccessControl) return undefined;
+  return t(
+    password.configured ? "devices.access.passwordSetHint" : "devices.access.passwordNotSetHint",
+  );
+}
+
 export function DevicesAccessSection({
   serverId,
-  isOnline,
+  disabled,
   serverInfo,
   connections,
   accessControl,
+  waysToConnect,
   callout,
 }: {
   serverId: string;
-  isOnline: boolean;
+  /** Disables row actions while the host is away or refreshing without unmounting an open password sheet. */
+  disabled: boolean;
   serverInfo: DaemonServerInfo | null;
   /** Every connection, for naming those a new password ends. */
   connections: LiveClients;
@@ -422,6 +459,8 @@ export function DevicesAccessSection({
    * connect there, so the password row drops its own hint.
    */
   accessControl?: ReactNode;
+  /** The last row: the ways into the host, for whoever may change them. */
+  waysToConnect?: RelayRowProps | null;
   /** Shown under the card. */
   callout?: ReactNode;
 }) {
@@ -445,18 +484,11 @@ export function DevicesAccessSection({
 
   const showPassword = supportsPasswordManagement && canManagePassword;
 
-  if (!isOnline || (!showPassword && !accessControl)) {
+  if (!showPassword && !accessControl && !waysToConnect) {
     return null;
   }
 
-  let passwordHint: string | undefined;
-  if (passwordManagedByEnv) {
-    passwordHint = t("devices.access.passwordEnvHint");
-  } else if (!accessControl) {
-    passwordHint = t(
-      passwordConfigured ? "devices.access.passwordSetHint" : "devices.access.passwordNotSetHint",
-    );
-  }
+  const rowDisabled = disabled || passwordManagedByEnv;
 
   return (
     <>
@@ -468,13 +500,18 @@ export function DevicesAccessSection({
               summary={t(
                 passwordConfigured ? "devices.access.passwordOn" : "devices.access.passwordOff",
               )}
-              hint={passwordHint}
-              disabled={passwordManagedByEnv}
+              hint={describePassword(t, {
+                managedByEnv: passwordManagedByEnv,
+                configured: passwordConfigured,
+                besideAccessControl: Boolean(accessControl),
+              })}
+              disabled={rowDisabled}
               onPress={handleOpenPasswordSheet}
               testID="devices-password-row"
             />
           ) : null}
           {accessControl}
+          {waysToConnect ? <WaysToConnectRow {...waysToConnect} /> : null}
         </SettingsCard>
         {callout}
       </SettingsSection>
@@ -495,6 +532,7 @@ export interface DevicesData {
   serverId: string;
   nowMs: number;
   isOnline: boolean;
+  connectionStatus: HostRuntimeConnectionStatus;
   serverInfo: DaemonServerInfo | null;
   /** `server_info.features.daemonAccounts`: the host has accounts, protection and invitations. */
   daemonAccounts: boolean;
@@ -513,7 +551,8 @@ const EMPTY_HOSTS: readonly HostSummary[] = [];
 
 export function useDevicesData(serverId: string): DevicesData {
   const nowMs = useMinuteTick();
-  const connectionStatus = useHostRuntimeSnapshot(serverId)?.connectionStatus;
+  const snapshot = useHostRuntimeSnapshot(serverId);
+  const connectionStatus: HostRuntimeConnectionStatus = snapshot?.connectionStatus ?? "connecting";
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
 
   const isOnline = connectionStatus === "online";
@@ -523,7 +562,13 @@ export function useDevicesData(serverId: string): DevicesData {
   const clients = useLiveClients(serverId);
   // Kept with the page, so a sheet names who it disconnects from its first frame.
   const connections = useEveryConnection(serverId);
-  const outboundDirectory = useOutboundHosts(serverId, isOnline && supportsConnectedHosts);
+  const liveOutbound = useOutboundHosts(serverId, {
+    isOnline,
+    supported: supportsConnectedHosts,
+  });
+  // Retain the last settled host directory across disconnects, and clear it if a reconnect fails
+  // or reports that connected hosts are no longer supported.
+  const outbound = useRetainedValue(liveOutbound, isOnline && liveOutbound.status !== "loading");
 
   const sessions = clients.status === "ready" ? clients.sessions : EMPTY_SESSIONS;
   const { hostLinks: inboundDaemons, clients: connectedClients } = useMemo(
@@ -549,6 +594,7 @@ export function useDevicesData(serverId: string): DevicesData {
     serverId,
     nowMs,
     isOnline,
+    connectionStatus,
     serverInfo,
     daemonAccounts,
     clients,
@@ -557,11 +603,17 @@ export function useDevicesData(serverId: string): DevicesData {
     inboundDaemons,
     hostNameBySessionId,
     routedByHostSessionId,
-    outboundHosts: outboundDirectory?.hosts ?? EMPTY_HOSTS,
+    outboundHosts: outbound.status === "ready" ? outbound.directory.hosts : EMPTY_HOSTS,
   };
 }
 
-export function ConnectedClientsSection({ data }: { data: DevicesData }) {
+export function ConnectedClientsSection({
+  data,
+  children,
+}: {
+  data: DevicesData;
+  children?: ReactNode;
+}) {
   const { t } = useTranslation();
   return (
     <SettingsSection title={t("devices.connected.title")}>
@@ -573,6 +625,7 @@ export function ConnectedClientsSection({ data }: { data: DevicesData }) {
           hostNameBySessionId={data.hostNameBySessionId}
           nowMs={data.nowMs}
         />
+        {children}
       </SettingsCard>
     </SettingsSection>
   );
@@ -581,7 +634,7 @@ export function ConnectedClientsSection({ data }: { data: DevicesData }) {
 export function HostsSectionIfAny({ data }: { data: DevicesData }) {
   const { t } = useTranslation();
   const hasConnectedHosts = data.inboundDaemons.length > 0 || data.outboundHosts.length > 0;
-  if (!data.isOnline || !hasConnectedHosts) return null;
+  if (!hasConnectedHosts) return null;
   return (
     <SettingsSection title={t("devices.hosts.title")}>
       <SettingsCard testID="devices-connected-hosts-card">
@@ -602,12 +655,12 @@ export function HostsSectionIfAny({ data }: { data: DevicesData }) {
 }
 
 /** The Devices screen of a host without accounts: its password and every connected client. */
-export function LegacyDevicesView({ data }: { data: DevicesData }) {
+export function LegacyDevicesView({ data, disabled }: { data: DevicesData; disabled: boolean }) {
   return (
     <View>
       <DevicesAccessSection
         serverId={data.serverId}
-        isOnline={data.isOnline}
+        disabled={disabled}
         serverInfo={data.serverInfo}
         connections={data.connections}
       />

@@ -24,7 +24,7 @@ import {
   validateOutcomeRoutes,
   type IntegrationLookup,
 } from "./internal/outcomes.js";
-import { routesOf } from "./internal/routes.js";
+import { hasTriggerConditions, routesOf } from "./internal/routes.js";
 import type { IntegrationRegistry, WorkflowIntegration } from "./index.js";
 
 export type {
@@ -59,10 +59,12 @@ export interface TriggerRecurrenceIR {
   readonly timezone?: string;
 }
 
-export interface TriggerBindingIR {
+export interface TriggerIR {
+  readonly event: string;
   readonly connection?: string;
   readonly filters?: JsonObject;
   readonly recurrence?: TriggerRecurrenceIR;
+  readonly next: string;
 }
 
 export interface InputSpecIR {
@@ -134,8 +136,38 @@ export interface TimedStepBaseIR extends StepBaseIR {
   readonly onTimeout?: TransitionTargetIR;
 }
 
-export interface AgentStepIR extends StepBaseIR {
+/** At most `max` starts in any `windowMs`. */
+export interface StepPaceIR {
+  readonly max: number;
+  readonly windowMs: number;
+}
+
+/** Backoff growth strategy between failed step attempts. */
+export type StepRetryBackoffStrategy = "fixed" | "exponential";
+
+/** Retry policy on one agent or integration step. */
+export interface StepRetryIR {
+  /** Positive integer (`>= 1`): retries after the first failure. */
+  readonly max: number;
+  /** Delay before the first retry (and base delay for exponential). */
+  readonly backoffMs: number;
+  /** Backoff growth rule (`"exponential"` uses factor 2). */
+  readonly strategy: StepRetryBackoffStrategy;
+  /** Optional ceiling on exponential backoff delay (`>= backoffMs`). */
+  readonly maxBackoffMs?: number;
+}
+
+/** Limits on one step across all runs of its workflow. */
+export interface StepLimitsIR {
+  /** Most attempts running at once. */
+  readonly concurrency?: number;
+  readonly pace?: StepPaceIR;
+}
+
+export interface AgentStepIR extends StepBaseIR, StepLimitsIR {
   readonly kind: "agent";
+  readonly retry?: StepRetryIR;
+  readonly onError?: TransitionTargetIR;
   readonly target?: AgentTargetIR;
   readonly agent?: AgentSpecIR;
   readonly continuation?: ContinuationIR;
@@ -155,8 +187,10 @@ export interface AgentStepIR extends StepBaseIR {
   readonly allowOutputs?: Readonly<Record<string, AllowOutputIR>>;
 }
 
-export interface IntegrationStepIR extends TimedStepBaseIR {
+export interface IntegrationStepIR extends TimedStepBaseIR, StepLimitsIR {
   readonly kind: "integration";
+  readonly retry?: StepRetryIR;
+  readonly onError?: TransitionTargetIR;
   readonly integration: string;
   readonly step: string;
   readonly input: Readonly<Record<string, ExprNode>>;
@@ -207,13 +241,12 @@ export interface WorkflowIR {
   readonly version: 1;
   readonly id: string;
   readonly enabled: boolean;
-  readonly on: Readonly<Record<string, TriggerBindingIR>>;
+  readonly on: readonly TriggerIR[];
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprNode>>;
   readonly subject?: WorkflowSubjectIR;
   readonly maxRuntimeMs?: number;
-  readonly initial: string;
   readonly states: Readonly<Record<string, StepIR>>;
   readonly publish?: WorkflowPublishIR;
 }
@@ -318,11 +351,13 @@ const TriggerRecurrenceSchema = z
   })
   .strict();
 
-const TriggerBindingSchema: z.ZodType<TriggerBindingIR> = z
+const TriggerIRSchema: z.ZodType<TriggerIR> = z
   .object({
+    event: z.string().min(1),
     connection: z.string().min(1).optional(),
     filters: JsonObjectSchema.optional(),
     recurrence: TriggerRecurrenceSchema.optional(),
+    next: z.string().min(1),
   })
   .strict();
 
@@ -407,9 +442,33 @@ const TimedStepBaseFields = {
   onTimeout: TransitionTargetSchema.optional(),
 };
 
+const StepLimitFields = {
+  concurrency: z.number().int().positive().optional(),
+  pace: z
+    .object({ max: z.number().int().positive(), windowMs: z.number().int().positive() })
+    .strict()
+    .optional(),
+};
+
+const StepRetrySchema: z.ZodType<StepRetryIR> = z
+  .object({
+    max: z.number().int().positive(),
+    backoffMs: z.number().int().nonnegative(),
+    strategy: z.enum(["fixed", "exponential"]),
+    maxBackoffMs: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
+const StepRetryFields = {
+  retry: StepRetrySchema.optional(),
+  onError: TransitionTargetSchema.optional(),
+};
+
 const AgentStepSchema = z
   .object({
     ...StepBaseFields,
+    ...StepLimitFields,
+    ...StepRetryFields,
     kind: z.literal("agent"),
     target: AgentTargetSchema.optional(),
     agent: AgentSpecSchema.optional(),
@@ -436,6 +495,8 @@ const AgentStepSchema = z
 const IntegrationStepSchema = z
   .object({
     ...TimedStepBaseFields,
+    ...StepLimitFields,
+    ...StepRetryFields,
     kind: z.literal("integration"),
     integration: z.string().min(1),
     step: z.string().min(1),
@@ -488,7 +549,7 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
     version: z.literal(1),
     id: z.string().min(1),
     enabled: z.boolean(),
-    on: z.record(z.string().min(1), TriggerBindingSchema),
+    on: z.array(TriggerIRSchema).min(1),
     intake: JsonObjectSchema.optional(),
     inputs: z.record(z.string().min(1), InputSpecSchema).optional(),
     values: z.record(z.string().min(1), ExprNodeSchema).optional(),
@@ -500,7 +561,6 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
       .strict()
       .optional(),
     maxRuntimeMs: z.number().int().positive().optional(),
-    initial: z.string().min(1),
     states: z.record(z.string().min(1), StepIRSchema),
     publish: z
       .object({
@@ -516,7 +576,8 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
 /**
  * Validate a `WorkflowIR` structurally and statically:
  * - Schema shape (pure JSON, zero closures)
- * - Initial state and all transition targets exist (or valid terminals)
+ * - Non-empty `on` trigger list with existing `next` states and no shadowed triggers
+ * - All transition targets exist (or valid terminals)
  * - `on` routes only outcomes the step can report, and every one of them has a route
  * - `maxLoops` comes with `onMaxLoopsExceeded`, and every cycle contains such a state
  * - All `steps.<id>.*` expression references point to existing states
@@ -572,6 +633,18 @@ function validateStepDefinition(
     });
   }
 
+  if (
+    (step.kind === "agent" || step.kind === "integration") &&
+    step.retry !== undefined &&
+    step.retry.maxBackoffMs !== undefined &&
+    step.retry.maxBackoffMs < step.retry.backoffMs
+  ) {
+    issues.push({
+      path: `states.${key}.retry.maxBackoffMs`,
+      message: `step "${key}": retry.max_backoff must be >= retry.backoff`,
+    });
+  }
+
   if (step.kind === "agent" && step.outputSchema !== undefined) {
     try {
       compileJsonSchema(step.outputSchema);
@@ -610,12 +683,7 @@ export function validateWorkflowIR(
   if (stateIds.size === 0) {
     issues.push({ path: "states", message: "workflow must declare at least one state" });
   }
-  if (!stateIds.has(ir.initial)) {
-    issues.push({
-      path: "initial",
-      message: `initial state "${ir.initial}" does not exist in states`,
-    });
-  }
+  validateTriggers(ir.on, stateIds, issues);
 
   const integrations = toIntegrationLookup(options.integrations);
   for (const [key, step] of Object.entries(ir.states)) {
@@ -641,6 +709,31 @@ export function validateWorkflowIR(
   }
 
   return ir;
+}
+
+function validateTriggers(
+  triggers: readonly TriggerIR[],
+  stateIds: ReadonlySet<string>,
+  issues: WorkflowValidationIssue[],
+): void {
+  const unconditionedEvents = new Set<string>();
+  for (let i = 0; i < triggers.length; i += 1) {
+    const trigger = triggers[i]!;
+    if (!stateIds.has(trigger.next)) {
+      issues.push({
+        path: `on.${i}.next`,
+        message: `step "${trigger.next}" does not exist in states`,
+      });
+    }
+    if (unconditionedEvents.has(trigger.event)) {
+      issues.push({
+        path: `on.${i}`,
+        message: `never runs: an earlier "${trigger.event}" trigger always matches first`,
+      });
+    } else if (!hasTriggerConditions(trigger)) {
+      unconditionedEvents.add(trigger.event);
+    }
+  }
 }
 
 function validateStepExpressionReferences(

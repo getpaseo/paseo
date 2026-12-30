@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -36,17 +36,13 @@ export function useWorkspaceRecovery(input: {
   const serverInfo = useSessionStore((store) => store.sessions[serverId]?.serverInfo ?? null);
   const supportsRecovery = serverInfo?.features?.workspaceRecovery === true;
 
-  const inspection = useFetchQuery({
+  const inspection = useHostQuery({
+    serverId,
     queryKey: ["workspaceRecovery", serverId, workspaceId],
     dataShape: "value",
     staleTimeMs: 5_000,
-    enabled: Boolean(input.enabled && client && isConnected && supportsRecovery),
-    queryFn: async () => {
-      if (!client) {
-        throw new Error("The host client is unavailable.");
-      }
-      return client.inspectWorkspaceRecovery(workspaceId);
-    },
+    enabled: Boolean(input.enabled && supportsRecovery),
+    read: (hostClient) => hostClient.inspectWorkspaceRecovery(workspaceId),
     retry: false,
   });
 

@@ -3,7 +3,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { projectIconCacheStorage } from "./icon-cache-storage";
 import type { ProjectIconTarget } from "./icon-target";
 
-const STORAGE_KEY = "@paseo:project-icon-cache";
+export const PROJECT_ICON_CACHE_STORAGE_KEY = "@paseo:project-icon-cache";
+const STORAGE_KEY = PROJECT_ICON_CACHE_STORAGE_KEY;
 const CACHE_VERSION = 1;
 const PERSIST_DELAY_MS = 250;
 const MAX_ENTRIES = 512;
@@ -79,12 +80,15 @@ export class ProjectIconCache {
     if (changed) this.schedulePersist();
   }
 
-  async restore(): Promise<void> {
+  async restore(getServerIds?: () => Promise<Iterable<string>>): Promise<void> {
     let raw: string | null;
     try {
       raw = await this.storage.getItem(STORAGE_KEY);
     } catch {
       return;
+    }
+    if (getServerIds) {
+      this.setHosts(await getServerIds());
     }
     if (!raw) return;
     try {
@@ -118,12 +122,7 @@ export class ProjectIconCache {
     this.schedulePersist();
   }
 
-  query(
-    target: ProjectIconTarget,
-    supportsCustomIcons: boolean | null,
-    getClient: () => DaemonClient | null,
-    connected: boolean,
-  ) {
+  query(target: ProjectIconTarget, supportsCustomIcons: boolean | null) {
     // COMPAT(projectIconCache): daemons before v0.2.7 do not expose an effective revision, so
     // their icon results remain memory-only.
     const revision = target.iconRevision ?? target.customIconRevision ?? "automatic";
@@ -141,11 +140,10 @@ export class ProjectIconCache {
       queryKey = ["projectIcon", target.serverId, "legacy", lookup.cwd];
     }
     return {
+      serverId: target.serverId,
       queryKey,
-      queryFn: async () => {
+      read: async (client: DaemonClient) => {
         if (!lookup) return null;
-        const client = getClient();
-        if (!client) return null;
         const result =
           lookup.kind === "project"
             ? await client.getProjectIcon(lookup.projectId)
@@ -154,12 +152,11 @@ export class ProjectIconCache {
         if (identity) this.write(identity, result.icon);
         return result.icon;
       },
-      enabled: Boolean(lookup && getClient() && connected),
-      staleTime: Infinity,
+      enabled: Boolean(lookup),
+      dataShape: "value" as const,
+      staleTimeMs: "untilInvalidated" as const,
       gcTime: 1000 * 60 * 60,
       refetchOnMount: false as const,
-      refetchOnWindowFocus: false as const,
-      refetchOnReconnect: false as const,
       ...(cached.hit ? { initialData: cached.icon } : {}),
     };
   }

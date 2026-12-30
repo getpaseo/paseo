@@ -13,6 +13,7 @@ import {
   createAgentMessageDelivery,
   createSqliteAgentMessageQueueStore,
   parseAgentMessages,
+  prepareAgentMessage,
 } from "../agent-messages/index.js";
 import type {
   AgentClient,
@@ -23,7 +24,7 @@ import type {
 } from "../agent-sdk-types.js";
 import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { createAgentCommand } from "../create-agent/create.js";
-import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
+import { sendPreparedPromptToAgent, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
 import { createAgentSubscriptions } from "./index.js";
 import { createSubscriptionObservation } from "./internal/observation.js";
 import {
@@ -107,6 +108,11 @@ class ControllableSession implements AgentSession {
 
   push(event: AgentStreamEvent): void {
     for (const listener of this.subscribers) listener(event);
+  }
+
+  tryHandleOutOfBand(prompt: AgentPromptInput) {
+    if (prompt !== "/compact") return null;
+    return { settlesOnReturn: true, run: async () => {} };
   }
 
   async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
@@ -204,6 +210,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     options: {
       canSteer?: boolean;
       manualTimers?: boolean;
+      onCommandProcessed?: () => void;
       waitForResume?: (agentId: string) => Promise<void>;
       onTurnStart?: (
         agentId: string,
@@ -290,6 +297,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
           { replayState: false },
         ),
       onStop: (notify) => manager.onStop(notify),
+      awaitStart: (id, started) => waitForAgentRunStartWithTimeout(manager, id, started),
       dispatch: async (request) => {
         const result = await sendPreparedPromptToAgent({
           agentManager: manager,
@@ -305,10 +313,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
           runOptions: { clientMessageId: request.messageIds[0] },
           logger,
         });
-        if (result.disposition === "turn_started") {
-          await waitForQueuedRunStart(manager, request.recipientId, result.started);
-        }
-        return result.disposition;
+        return result;
       },
       onError: (error) => {
         throw error;
@@ -344,6 +349,21 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       logger,
       retryDelayMs: 1,
       ...observation,
+      async open(...args) {
+        const session = await observation.open(...args);
+        if (!options.onCommandProcessed) return session;
+        let command = false;
+        return {
+          ...session,
+          async next() {
+            // The serial watch asks for another event only after handling the previous one.
+            if (command) options.onCommandProcessed?.();
+            const event = await session.next();
+            command = event.kind === "out_of_band_completed";
+            return event;
+          },
+        };
+      },
     });
     manager.setAwaitedAgents(subscriptions);
     await delivery.start(
@@ -823,6 +843,56 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(daemon.notificationsReceived(parent.session)).toBe(2);
       expect(daemon.notificationsReceived(c1.session)).toBeLessThanOrEqual(1);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("agent compaction waits for background work without replaying the previous reply", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-compact-"));
+    homes.push(home);
+    let processed = false;
+    const daemon = await openIntegratedDaemon(home, {
+      canSteer: false,
+      manualTimers: true,
+      onCommandProcessed: () => {
+        processed = true;
+      },
+    });
+    try {
+      const parent = await daemon.createAgent("Parent");
+      const child = await daemon.createAgent("Child");
+      await daemon.subscribeAndPrompt(parent.id, child.id, "First task", "queue");
+      await daemon.tickTimers();
+      await until(() => child.session.turns.length === 1);
+      child.session.completeTurn("Earlier reply");
+      await until(() => daemon.delivery.hasPending(parent.id));
+      await daemon.tickTimers();
+      await until(() => parent.session.turns.length === 1);
+      parent.session.completeTurn("Done");
+      const source = { kind: "agent-message" as const, agentId: parent.id };
+      const compact = prepareAgentMessage("/compact", source).prompt;
+      child.session.push({
+        type: "background_work",
+        provider: "codex",
+        items: [{ id: "task", kind: "shell", description: "build" }],
+      });
+      await until(() => daemon.manager.getAgentWaitingOn(child.id) === 1);
+      expect(await daemon.manager.tryRunOutOfBand(child.id, compact)).toBe(true);
+      await until(() => processed || daemon.delivery.hasPending(parent.id));
+      expect(daemon.delivery.hasPending(parent.id)).toBe(false);
+      expect(daemon.notificationsReceived(parent.session)).toBe(1);
+      child.session.push({ type: "background_work", provider: "codex", items: [] });
+      await until(() => daemon.delivery.hasPending(parent.id));
+      await daemon.tickTimers();
+      await until(() => parent.session.turns.length === 2);
+      expect(parent.session.turns[1]!.prompt).not.toContain("Earlier reply");
+      parent.session.completeTurn("Done again");
+      expect(await daemon.manager.tryRunOutOfBand(child.id, compact)).toBe(true);
+      await until(() => daemon.delivery.hasPending(parent.id));
+      await daemon.tickTimers();
+      await until(() => parent.session.turns.length === 3);
+      expect(parent.session.turns[2]!.prompt).not.toContain("Earlier reply");
     } finally {
       await daemon.close();
     }

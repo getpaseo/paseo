@@ -385,6 +385,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
     contribution: PluginCommandCenterItemContribution<PluginText> | PluginCommandCenterActionItem,
   ): PluginCleanup;
   addSlashCommand(contribution: PluginClientSlashCommandContribution<PluginText>): PluginCleanup;
+  addMarkdownMatcher(contribution: PluginMarkdownMatcherContribution): PluginCleanup;
   addHeaderButton(
     contribution: PluginHeaderButtonContribution<PluginText>,
   ): PluginButtonRegistration<PluginText>;
@@ -559,6 +560,17 @@ export type PluginCodeBlockRenderInput = PluginHostProps &
     language: string;
     /** `"streaming"` while this block is still being written. */
     phase: "streaming" | "complete";
+    /**
+     * Whether the line that closes the fence is in the Markdown. A block without one can still be
+     * `"complete"`: its message, or the quote or list item around it, ended first.
+     */
+    closed: boolean;
+    /**
+     * `"streaming"` until the message around the block has finished and its text has stopped
+     * appearing. Paseo can shorten a very long message, and then the rest is not on screen.
+     * Always `"complete"` in Markdown that does not stream, such as a file preview.
+     */
+    messagePhase: "streaming" | "complete";
   };
 
 export interface PluginCodeBlockRendererContribution {
@@ -699,6 +711,30 @@ export type PluginClientSlashCommandContribution<Text extends PluginText = strin
       context: "agent";
       onSubmit(context: PluginAgentCommandContext & { args: string }): void | Promise<void>;
     });
+
+/** How a matched run of text looks. Any style replaces the link color and underline. */
+export interface PluginMarkdownMatcherStyle {
+  color?: keyof PluginTheme["colors"];
+  backgroundColor?: keyof PluginTheme["colors"];
+  underline?: boolean;
+}
+
+export type PluginMarkdownMatcherPressContext = (
+  | PluginGlobalCommandContext
+  | PluginWorkspaceCommandContext
+  | PluginAgentCommandContext
+) & {
+  match: { text: string };
+};
+
+/** Makes text that matches `pattern` pressable wherever the app renders this host's Markdown. */
+export interface PluginMarkdownMatcherContribution {
+  id: string;
+  /** A portable subset of `RegExp`; registration throws for anything outside it. */
+  pattern: RegExp;
+  style?: PluginMarkdownMatcherStyle;
+  onPress(context: PluginMarkdownMatcherPressContext): void | Promise<void>;
+}
 
 export type SettingsState<Schema extends ZodType> = (
   | { status: "loading" }

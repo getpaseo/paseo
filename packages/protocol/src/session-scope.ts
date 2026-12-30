@@ -1,7 +1,11 @@
 import { z } from "zod";
 
 /**
- * Resource-level isolation boundary enforced by the daemon in memory.
+ * Limits which projects, workspaces and paths a session sees and can name in requests. The daemon
+ * enforces it in memory.
+ *
+ * It constrains what Paseo shows and accepts. It is not an OS sandbox: a session with
+ * `workspace.write` can run agents and terminals, and those run as the daemon user.
  *
  * - Omitted dimension = unrestricted on that dimension.
  * - Empty array `[]` = matches nothing on that dimension (fail-closed).

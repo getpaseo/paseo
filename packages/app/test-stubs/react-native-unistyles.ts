@@ -190,10 +190,32 @@ function resolveStyles<T>(styles: T): T {
   ) as T;
 }
 
+/**
+ * As on native: reading a style returns the active theme's values, and an object already read keeps
+ * the values it was read with. Nothing repaints an object a component holds on to.
+ */
+function createThemedStyles<T>(factory: StyleFactory<T>): T {
+  const initial = resolveStyles(factory(testTheme));
+  const snapshots = new WeakMap<typeof testTheme, T>([[testTheme, initial]]);
+  const snapshot = () => {
+    const known = snapshots.get(activeTheme);
+    if (known) return known;
+    const next = resolveStyles(factory(activeTheme));
+    snapshots.set(activeTheme, next);
+    return next;
+  };
+  const styles = {};
+  for (const name of Object.keys(initial as object) as (keyof T & string)[]) {
+    Object.defineProperty(styles, name, { enumerable: true, get: () => snapshot()[name] });
+  }
+  return styles as T;
+}
+
 export const StyleSheet = {
   absoluteFill: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0 } as const,
   create: <T>(styles: T | StyleFactory<T>): T =>
-    resolveStyles(isStyleFactory(styles) ? styles(testTheme) : styles),
+    isStyleFactory(styles) ? createThemedStyles(styles) : resolveStyles(styles),
+  addChangeListener: (listener: () => void) => subscribeTheme(listener),
 };
 
 type UniPropsMapping = (theme: typeof testTheme, runtime: object) => Record<string, unknown>;
@@ -235,7 +257,10 @@ export const UnistylesRuntime = {
   },
   hasAdaptiveThemes: false,
   setTheme: (name: string) => {
+    // As in Unistyles: selecting another theme repaints mounted components.
+    if (name === activeThemeName) return;
     activeThemeName = name;
+    paint(runtimeThemes[name] ?? testTheme);
   },
   setAdaptiveThemes: (enabled: boolean) => {
     UnistylesRuntime.hasAdaptiveThemes = enabled;

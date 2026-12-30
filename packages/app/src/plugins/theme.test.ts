@@ -68,8 +68,9 @@ function installed(serverId: string, themes: PluginThemeContribution[]): Install
 }
 
 describe("toPluginTheme", () => {
-  it("maps the app theme into the plugin color and fontSize tokens", () => {
+  it("maps the app theme into the plugin appearance, color and fontSize tokens", () => {
     expect(toPluginTheme(lightTheme)).toEqual({
+      appearance: "light",
       colors: {
         surface0: lightTheme.colors.surface0,
         surface1: lightTheme.colors.surface1,
@@ -95,6 +96,13 @@ describe("toPluginTheme", () => {
         code: lightTheme.fontSize.code,
       },
     });
+  });
+
+  it("reports the appearance of built-in and plugin-contributed themes", () => {
+    expect(toPluginTheme(lightTheme).appearance).toBe("light");
+    expect(toPluginTheme(darkTheme).appearance).toBe("dark");
+    expect(toPluginTheme(buildPluginTheme(LATTE)).appearance).toBe("light");
+    expect(toPluginTheme(buildPluginTheme(MOCHA)).appearance).toBe("dark");
   });
 
   it("preserves scaled interface, content, and code font sizes", () => {

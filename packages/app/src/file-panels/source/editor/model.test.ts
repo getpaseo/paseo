@@ -73,6 +73,38 @@ describe("FileEditorModel", () => {
     expect(model.getSnapshot()).toMatchObject({ status: "clean", modified: false });
   });
 
+  test("starts contentRevision at 0 before the initial load", () => {
+    const session = new InMemoryFileSession();
+    session.put("source.ts", "first\n");
+    const handle = new FileHandle(session, { cwd: "/repo", path: "source.ts" }, "/repo/source.ts");
+    const model = new FileEditorModel({ file: handle.file });
+
+    expect(model.getSnapshot().contentRevision).toBe(0);
+  });
+
+  test("increments contentRevision only when disk content is applied, never on edit", async () => {
+    const { session, model } = await openEditor();
+
+    const afterOpen = model.getSnapshot().contentRevision;
+    expect(afterOpen).toBe(1);
+
+    model.edit("second\n");
+    model.edit("third\n");
+    model.edit("first\n");
+    expect(model.getSnapshot().contentRevision).toBe(afterOpen);
+
+    session.put("source.ts", "external\n");
+    await settle();
+    expect(model.getSnapshot()).toMatchObject({
+      status: "clean",
+      content: "external\n",
+      contentRevision: afterOpen + 1,
+    });
+
+    await model.reload();
+    expect(model.getSnapshot().contentRevision).toBe(afterOpen + 2);
+  });
+
   test("autosaves the latest edit after inactivity", async () => {
     const { model, clock, disk } = await openEditor();
 

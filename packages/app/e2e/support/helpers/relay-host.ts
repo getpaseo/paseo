@@ -14,9 +14,7 @@ export async function startRelayHost(serverId: string, options: { password?: str
   let relay = await startLocalRelayBridge();
   const port = relay.port;
   const daemon = await startIsolatedHostDaemon(serverId, {
-    environment: options.password
-      ? { ...process.env, PASEO_PASSWORD: options.password }
-      : undefined,
+    environment: options.password ? { PASEO_PASSWORD: options.password } : undefined,
     mutableRelay: { enabled: true, endpoint: `127.0.0.1:${port}` },
   }).catch(async (error: unknown) => {
     await relay.close();
@@ -36,6 +34,40 @@ export async function startRelayHost(serverId: string, options: { password?: str
         await daemon.close();
       } finally {
         await relay.close();
+      }
+    },
+  };
+}
+
+/** A daemon with Relay off and on Paseo's relay, beside two relays of its own to move it to. */
+export async function startHostWithSpareRelays(serverId: string) {
+  const relayA = await startLocalRelayBridge();
+  const relayB = await startLocalRelayBridge().catch(async (error: unknown) => {
+    await relayA.close();
+    throw error;
+  });
+  const closeRelays = async () => {
+    try {
+      await relayA.close();
+    } finally {
+      await relayB.close();
+    }
+  };
+  const daemon = await startIsolatedHostDaemon(serverId, {
+    mutableRelay: { enabled: false, endpoint: null },
+  }).catch(async (error: unknown) => {
+    await closeRelays();
+    throw error;
+  });
+  return {
+    daemon,
+    relayA: `127.0.0.1:${relayA.port}`,
+    relayB: `127.0.0.1:${relayB.port}`,
+    async close(): Promise<void> {
+      try {
+        await daemon.close();
+      } finally {
+        await closeRelays();
       }
     },
   };

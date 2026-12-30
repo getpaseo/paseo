@@ -188,17 +188,36 @@ function collectSourceFiles(directory: string): string[] {
   });
 }
 
+let appSources: { path: string; contents: string }[] | undefined;
+
+function readAppSources(): { path: string; contents: string }[] {
+  appSources ??= collectSourceFiles(appSourceRoot).map((path) => ({
+    path: relative(appSourceRoot, path),
+    contents: readFileSync(path, "utf8"),
+  }));
+  return appSources;
+}
+
 function findUntranslatedConnectionErrors(): string[] {
-  return collectSourceFiles(appSourceRoot).flatMap((path) => {
-    const contents = readFileSync(path, "utf8");
+  return readAppSources().flatMap(({ path, contents }) => {
     const matches = [...untranslatedConnectionErrors, ...untranslatedLocalFallbacks].filter(
       (text) => contents.includes(`"${text}"`) || contents.includes(`\`${text}`),
     );
     if (matches.length === 0) {
       return [];
     }
-    return [`${relative(appSourceRoot, path)}: ${matches.join(", ")}`];
+    return [`${path}: ${matches.join(", ")}`];
   });
+}
+
+/** i18next renders an unknown key as the key itself, so a typo reaches the user as text. */
+function findUnknownTranslationKeys(): string[] {
+  const known = new Set(canonicalKeys(en));
+  return readAppSources().flatMap(({ path, contents }) =>
+    Array.from(contents.matchAll(/\bt\(\s*"([^"]+)"/g), ([, key]) => key)
+      .filter((key) => !known.has(key))
+      .map((key) => `${path}: ${key}`),
+  );
 }
 
 describe("translation resources", () => {
@@ -281,6 +300,12 @@ describe("translation resources", () => {
       "sidebar.project.confirmations.runningAgentCount",
       "workspaceLabels.manage.deleteMessage",
       "onboarding.setup.steps.projects.suggestions.addSelected",
+      "workspace.tabs.confirmations.bulkUnsaved",
+      "workspace.tabs.confirmations.bulk.archiveAgents",
+      "workspace.tabs.confirmations.bulk.closeTerminals",
+      "workspace.tabs.confirmations.bulk.closeTabs",
+      "devices.relay.turnOff.deviceCount",
+      "devices.relay.server.deviceCount",
     ] as const;
 
     const arabic = i18n.getFixedT("ar");
@@ -373,6 +398,7 @@ describe("translation resources", () => {
         "onboarding.setup.steps.phone.appStore",
         "onboarding.setup.steps.phone.googlePlay",
         "onboarding.setup.title",
+        "pairing.direct.errors.noAdditionalDetails",
         "pairing.direct.modes.uri",
         "panels.file.filePanels.builtin.html",
         "panels.file.filePanels.builtin.markdown",
@@ -398,6 +424,7 @@ describe("translation resources", () => {
         "settings.plugins.gallery.actions.sponsorPlatforms.buymeacoffee",
         "settings.plugins.gallery.details.platformNames.android",
         "settings.plugins.gallery.details.platformNames.ios",
+        "settings.shortcuts.sections.git",
         "settings.voice.openai.keyPlaceholder",
         "settings.voice.providers.openai",
         "sidebar.help.appName",
@@ -421,7 +448,6 @@ describe("translation resources", () => {
     const branchSwitcher = zhCN.branchSwitcher;
     const stashGuidance = [
       unavailable.pullDirty,
-      unavailable.pullAndPushDirty,
       unavailable.mergeDirty,
       unavailable.updateDirty,
       branchSwitcher.uncommittedMessage,
@@ -577,6 +603,10 @@ describe("translation resources", () => {
     expect(findUntranslatedConnectionErrors()).toEqual([]);
   });
 
+  it("only looks up keys that exist", () => {
+    expect(findUnknownTranslationKeys()).toEqual([]);
+  });
+
   it("includes shared shell keys for the Batch 1 migration", () => {
     expect(en.common.actions.back).toBe("Back");
     expect(en.common.actions.cancel).toBe("Cancel");
@@ -730,7 +760,7 @@ describe("translation resources", () => {
     expect(en.modelSelector.profiles).toBe("Profiles");
     expect(en.providerCatalog.title).toBe("Add provider");
     expect(en.providerCatalog.actions.installInstructions).toBe("Install instructions");
-    expect(en.pairing.link.title).toBe("Paste pairing link");
+    expect(en.pairing.link.title).toBe("Paste invite link");
     expect(en.pairing.connectionMethods.direct.title).toBe("Direct connection");
   });
 
@@ -776,13 +806,12 @@ describe("translation resources", () => {
     expect(en.message.attachments.closeImage).toBe("Close image");
     expect(en.message.attachments.imageLoadFailed).toBe("Couldn't load image");
     expect(en.message.attachments.imageUnavailable).toBe("Image unavailable");
-    expect(en.message.dictation.start).toBe("Start voice dictation");
     expect(en.message.dictation.cancel).toBe("Cancel dictation");
     expect(en.message.dictation.retry).toBe("Retry dictation");
     expect(en.message.dictation.insert).toBe("Insert transcription");
     expect(en.message.dictation.insertAndSend).toBe("Insert transcription and send");
-    expect(en.message.dictation.failed).toBe("Dictation failed: {{error}}");
-    expect(en.message.dictation.failedRetry).toBe("Dictation failed. Tap retry.");
+    expect(en.message.dictation.discard).toBe("Discard recording");
+    expect(en.message.dictation.transcriptionFailedReason).toBe("Transcription failed: {{reason}}");
     expect(en.message.question.submit).toBe("Submit");
     expect(en.message.question.answerPlaceholder).toBe("Type your answer...");
     expect(en.message.question.otherPlaceholder).toBe("Other...");
@@ -831,7 +860,7 @@ describe("translation resources", () => {
       pending: "Pending: {{count}}",
     });
     expect(en.sidebar.project.empty.title).toBe("No projects yet");
-    expect(en.sidebar.project.empty.addProjectDescription).toBe("Open a folder or repo");
+    expect(en.sidebar.project.empty.addProjectDescription).toBe("Add a local project");
     expect(en.sidebar.project.empty.importSessionDescription).toBe("Continue a past agent session");
     expect(en.settings.projectList.hostLoadFailed).toBe(
       "Couldn't load projects from host {{hostName}}: {{message}}",
@@ -864,7 +893,6 @@ describe("translation resources", () => {
     expect(en.imageAttachmentPicker.permissionMessage).toBe(
       "Please allow access to your photo library to attach images.",
     );
-    expect(en.imageAttachmentPicker.errorTitle).toBe("Error");
     expect(en.imageAttachmentPicker.failedToSelect).toBe("Failed to select image");
     expect(en.imageAttachmentPicker.dialogTitle).toBe("Attach images");
     expect(en.imageAttachmentPicker.dialogFilterName).toBe("Images");
@@ -873,12 +901,9 @@ describe("translation resources", () => {
     expect(en.common.errors.unableToSave).toBe("Unable to save");
     expect(en.common.errors.nameRequired).toBe("Name is required");
     expect(en.common.errors.daemonUnavailable).toBe("Daemon unavailable");
-    expect(en.common.errors.daemonClientUnavailable).toBe("Daemon client unavailable");
-    expect(en.common.errors.daemonClientDisconnected).toBe("Daemon client is disconnected");
+    expect(en.common.errors.daemonClientUnavailable).toBe("Host connection unavailable");
+    expect(en.common.errors.daemonClientDisconnected).toBe("Host is disconnected");
     expect(en.common.errors.noFileFound).toBe("No file found for {{token}}");
-    expect(en.common.errors.unexpectedDictationError).toBe(
-      "An unexpected error occurred while handling dictation.",
-    );
     expect(en.common.connectionStatus.online).toBe("Online");
     expect(en.common.connectionStatus.connecting).toBe("Connecting");
     expect(en.common.connectionStatus.offline).toBe("Offline");
@@ -889,7 +914,6 @@ describe("translation resources", () => {
     expect(en.workspace.tabs.explorerSidebar.files).toBe("Files");
     expect(en.workspace.tabs.actions.maximizePane).toBe("Maximize pane");
     expect(en.workspace.tabs.actions.restorePane).toBe("Restore pane");
-    expect(en.branchSwitcher.triggerTooltip).toBe("Switch workspace branch");
     expect(en.branchSwitcher.uncommittedTitle).toBe("Uncommitted changes");
     expect(en.branchSwitcher.uncommittedMessage).toBe(
       "You have uncommitted changes. Stash them before switching branches?",
@@ -1001,14 +1025,14 @@ describe("translation resources", () => {
     expect(en.desktop.updates.callout.installingTitle).toBe("Installing update");
     expect(en.desktop.updates.callout.failedTitle).toBe("Update failed");
     expect(en.desktop.updates.callout.availableTitle).toBe("Update available");
-    expect(en.desktop.updates.callout.genericError).toBe("Something went wrong.");
+    expect(en.desktop.updates.callout.genericError).toBe("Couldn't update Paseo. Try again.");
     expect(en.desktop.updates.callout.whatsNew).toBe("What's new");
     expect(en.desktop.updates.callout.installAndRestart).toBe("Install & restart");
     expect(en.desktop.updates.callout.installingDescription).toBe("Installing and restarting...");
     expect(en.desktop.updates.callout.versionReady).toBe("{{version}} is ready to install.");
     expect(en.desktop.updates.callout.newVersionReady).toBe("A new version is ready to install.");
     expect(en.desktop.updates.callout.restartWarning).toBe(
-      "Upgrading the app will stop running agents and close terminal sessions.",
+      "Updating stops running agents and closes open terminals.",
     );
     expect(en.desktop.rosetta.title).toBe("Download the Apple Silicon build");
     expect(en.desktop.rosetta.runningIntel).toBe(
@@ -1032,10 +1056,10 @@ describe("translation resources", () => {
     );
     expect(en.desktop.permissions.microphone.granted).toBe("Microphone access is granted.");
     expect(en.desktop.permissions.microphone.statusApiUnavailable).toBe(
-      "Microphone status API is unavailable in this runtime. Use Request to check access.",
+      "Can't check microphone status here. Use Request to check access.",
     );
     expect(en.desktop.permissions.microphone.requestDenied).toBe(
-      "Microphone permission was denied by the user or system.",
+      "Microphone access is blocked. Allow it in system settings.",
     );
     expect(en.desktop.permissions.empty.notifications).toBe(
       "Notification status has not been checked yet.",
@@ -1111,6 +1135,16 @@ describe("translation resources", () => {
     for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
       expect(resource.settings.project.dangerZone).not.toBe(en.settings.project.dangerZone);
       expect(resource.settings.project.removeHint).not.toBe(en.settings.project.removeHint);
+    }
+  });
+
+  it("localizes Load earlier and partial turn summary keys across all 9 locales without + suffixes", () => {
+    expect(en.loadOlderHistory.action).toBe("Load earlier");
+    expect(en.turnSummary.partial).toBe("Partial");
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      expect(resource.loadOlderHistory.action).not.toBe(en.loadOlderHistory.action);
+      expect(resource.turnSummary.partial).not.toBe(en.turnSummary.partial);
+      expect(resource.turnSummary.partial).not.toContain("+");
     }
   });
 });

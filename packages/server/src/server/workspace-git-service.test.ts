@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { existsSync } from "node:fs";
@@ -16,6 +17,7 @@ import type {
   CheckoutSnapshotFacts,
   CheckoutStatusGit,
   PullRequestStatusResult,
+  RemoteFetchOutcome,
 } from "../utils/checkout-git.js";
 import {
   BACKGROUND_GIT_FETCH_INTERVAL_MS,
@@ -30,6 +32,7 @@ import {
   workspaceFolderExists,
 } from "./workspace-git-service.js";
 import { FileObservationLimitError } from "./file-observer/index.js";
+import { parseGitConfigSections } from "./git-config-sections.js";
 
 const REPO_CWD = path.resolve("/tmp/repo");
 
@@ -41,6 +44,20 @@ function createLogger() {
     warn: vi.fn(),
   };
   return logger;
+}
+
+/** Leaves out the updates that differ from the one before only in their fetch state. */
+function withoutFetchProgress(
+  snapshots: readonly WorkspaceGitRuntimeSnapshot[],
+): WorkspaceGitRuntimeSnapshot[] {
+  return snapshots.filter((snapshot, index) => {
+    const previous = snapshots[index - 1];
+    return (
+      !previous ||
+      isDeepStrictEqual(previous.fetchState, snapshot.fetchState) ||
+      !isDeepStrictEqual({ ...previous, fetchState: null }, { ...snapshot, fetchState: null })
+    );
+  });
 }
 
 function createSnapshot(
@@ -178,6 +195,7 @@ function createCheckoutSnapshotFacts(cwd: string): CheckoutSnapshotFacts {
     comparisonBaseRef: null,
     branchRemoteName: "origin",
     branchMergeRef: "refs/heads/main",
+    fetchRemotes: ["origin"],
     upstreamStatus: { state: "none" },
     pushTarget: null,
     pullRequestLookupTarget: { headRef: "main" },
@@ -329,7 +347,7 @@ function buildDefaultTestServiceDeps() {
     forgeOverrides: { github: createGitHubServiceStub() },
     resolveAbsoluteGitDir: vi.fn(async () => join(REPO_CWD, ".git")),
     hasOriginRemote: vi.fn(async () => false),
-    runGitFetch: vi.fn(async () => ({ changes: [], error: null })),
+    runGitFetch: vi.fn(async () => ({ changes: [], failures: [] })),
     runGitCommand: vi.fn(async () => ({
       stdout: `${REPO_CWD}\n`,
       stderr: "",
@@ -380,6 +398,10 @@ interface FolderBackedGitOptions {
   unwatchableDirectories?: string[];
   heldWatch?: { directory: string; release: Promise<void> };
 }
+
+type RunGitFetch = NonNullable<
+  ConstructorParameters<typeof WorkspaceGitServiceImpl>[0]["deps"]
+>["runGitFetch"];
 
 function createFolderBackedGit(options?: FolderBackedGitOptions) {
   const watchCallbacks = new Map<string, WatchCallback>();
@@ -441,7 +463,7 @@ function createFolderBackedGit(options?: FolderBackedGitOptions) {
     exitCode: 0,
     signal: null,
   }));
-  const runGitFetch = vi.fn(async (_cwd: string) => ({ changes: [], error: null }));
+  const runGitFetch = vi.fn<RunGitFetch>(async () => ({ changes: [], failures: [] }));
   const callsIn = (fake: ReturnType<typeof vi.fn>, cwd: string) =>
     fake.mock.calls.filter(([calledCwd]) => calledCwd === cwd).length;
 
@@ -724,7 +746,7 @@ describe("WorkspaceGitServiceImpl", () => {
       const reads = getCheckoutStatus.mock.calls.length;
 
       const second = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
-      await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
+      await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toMatchObject(
         snapshot,
       );
       expect(getCheckoutStatus).toHaveBeenCalledTimes(reads);
@@ -800,15 +822,13 @@ describe("WorkspaceGitServiceImpl", () => {
       first.unsubscribe();
       await vi.advanceTimersByTimeAsync(90_000);
       expect(service.getMetrics().workspaceTargetCount).toBe(0);
-      expect(published).toHaveLength(1);
+      expect(withoutFetchProgress(published)).toHaveLength(1);
 
       // Unchanged revalidation after grace must not emit redundant updates.
-      const secondListener = vi.fn();
-      const second = service.registerWorkspace({ cwd: REPO_CWD }, secondListener);
+      const second = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
       await waitForRefreshesToSettle(service);
       await waitForObservationToSettle(service, 1);
-      expect(secondListener).toHaveBeenCalledTimes(0);
-      expect(published).toHaveLength(1);
+      expect(withoutFetchProgress(published)).toHaveLength(1);
       second.unsubscribe();
       await vi.advanceTimersByTimeAsync(90_000);
       expect(service.getMetrics().workspaceTargetCount).toBe(0);
@@ -816,19 +836,18 @@ describe("WorkspaceGitServiceImpl", () => {
       // A real Git change during disconnect must emit once revalidation finishes
       // (local Git immediately, followed by background forge hydration for the new branch).
       branch = "feature/changed-while-away";
-      const thirdListener = vi.fn();
-      const third = service.registerWorkspace({ cwd: REPO_CWD }, thirdListener);
-      await settle(() => {
-        expect(thirdListener).toHaveBeenCalledTimes(2);
+      const received: WorkspaceGitRuntimeSnapshot[] = [];
+      const third = service.registerWorkspace({ cwd: REPO_CWD }, (snapshot) => {
+        received.push(snapshot);
       });
-      expect(thirdListener.mock.calls[0]?.[0]?.git.currentBranch).toBe(
-        "feature/changed-while-away",
-      );
-      expect(thirdListener.mock.calls[1]?.[0]?.git.currentBranch).toBe(
-        "feature/changed-while-away",
-      );
-      expect(thirdListener.mock.calls[1]?.[0]?.forge.authState).toBe("authenticated");
-      expect(published).toHaveLength(3);
+      await settle(() => {
+        expect(withoutFetchProgress(received)).toHaveLength(2);
+      });
+      const [localGit, withForge] = withoutFetchProgress(received);
+      expect(localGit.git.currentBranch).toBe("feature/changed-while-away");
+      expect(withForge.git.currentBranch).toBe("feature/changed-while-away");
+      expect(withForge.forge.authState).toBe("authenticated");
+      expect(withoutFetchProgress(published)).toHaveLength(3);
       third.unsubscribe();
     } finally {
       await service.dispose();
@@ -1534,7 +1553,7 @@ describe("WorkspaceGitServiceImpl", () => {
       await firstFetch.promise;
       return {
         changes: [{ kind: "moved" as const, ref: "origin/main", beforeOid: "a", afterOid: "b" }],
-        error: null,
+        failures: [],
       };
     });
     const hasOriginRemote = vi.fn(async () => true);
@@ -1597,13 +1616,13 @@ describe("WorkspaceGitServiceImpl", () => {
         changes: [],
         nonRemoteRefsChanged: false,
         remoteRefs: new Set(["origin/main"]),
-        error: null,
+        failures: [],
       })
       .mockResolvedValueOnce({
         changes: [],
         nonRemoteRefsChanged: false,
         remoteRefs: new Set(["origin/main", "origin/new"]),
-        error: null,
+        failures: [],
       });
     const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => ({
       ...createCheckoutSnapshotFacts(cwd),
@@ -1647,12 +1666,12 @@ describe("WorkspaceGitServiceImpl", () => {
       name: "a deleted remote ref every workspace uses as its base",
       result: {
         changes: [{ kind: "deleted" as const, ref: "origin/main", beforeOid: "a" }],
-        error: null,
+        failures: [],
       },
     },
     {
       name: "a concurrent local ref change",
-      result: { changes: [], nonRemoteRefsChanged: true, error: null },
+      result: { changes: [], nonRemoteRefsChanged: true, failures: [] },
     },
   ])("$name refreshes every workspace", async ({ result }) => {
     const releaseFetch = createDeferred<void>();
@@ -1722,7 +1741,7 @@ describe("WorkspaceGitServiceImpl", () => {
         await releaseFetch.promise;
         return {
           changes: [{ kind: "added" as const, ref: "origin/new", afterOid: "b" }],
-          error: null,
+          failures: [],
         };
       }),
     });
@@ -1782,7 +1801,7 @@ describe("WorkspaceGitServiceImpl", () => {
         await releaseFetch.promise;
         return {
           changes: [{ kind: "moved" as const, ref: "origin/main", beforeOid: "a", afterOid: "b" }],
-          error: null,
+          failures: [],
         };
       }),
     });
@@ -2721,6 +2740,7 @@ describe("WorkspaceGitServiceImpl", () => {
     );
     const getCheckoutWorktreeState = vi.fn(async () => ({
       isDirty: true,
+      conflictedCount: 1,
       diffStat: { additions: 8, deletions: 3 },
     }));
     const backgroundFetch = createDeferred<void>();
@@ -2728,7 +2748,7 @@ describe("WorkspaceGitServiceImpl", () => {
       getCheckoutWorktreeState,
       runGitFetch: vi.fn(async () => {
         await backgroundFetch.promise;
-        return { changes: [], error: null };
+        return { changes: [], failures: [] };
       }),
       subscribe,
     });
@@ -2753,11 +2773,12 @@ describe("WorkspaceGitServiceImpl", () => {
       REPO_CWD,
       expect.objectContaining({ paseoHome: "/tmp/paseo-test" }),
     );
-    expect(workspaceListener).toHaveBeenCalledWith(
-      createSnapshot(REPO_CWD, {
-        git: { isDirty: true, diffStat: { additions: 8, deletions: 3 } },
+    expect(workspaceListener).toHaveBeenCalledWith({
+      ...createSnapshot(REPO_CWD, {
+        git: { isDirty: true, conflictedCount: 1, diffStat: { additions: 8, deletions: 3 } },
       }),
-    );
+      fetchState: { status: "fetching", lastFetchedAt: null, lastError: null },
+    });
 
     diffSubscription.unsubscribe();
     workspaceSubscription.unsubscribe();
@@ -3335,6 +3356,283 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     vi.useRealTimers();
   });
 
+  function recordFetchedRemotes(
+    git: ReturnType<typeof createFolderBackedGit>,
+    failing: Record<string, string> = {},
+  ): string[][] {
+    const fetched: string[][] = [];
+    git.deps.runGitFetch.mockImplementation(async (_cwd, _observer, _run, { remotes }) => {
+      fetched.push([...remotes]);
+      const failures = remotes
+        .filter((remote) => failing[remote])
+        .map((remote) => ({ remote, error: new Error(failing[remote]) }));
+      return { changes: [], failures };
+    });
+    return fetched;
+  }
+
+  test("fetches the remotes of every observed checkout of a repository", async () => {
+    const root = await createTemporaryFolder();
+    const gitCommonDir = join(root, "repo.git");
+    const first = join(root, "first");
+    const second = join(root, "second");
+    for (const directory of [gitCommonDir, first, second]) {
+      await mkdir(directory);
+    }
+    const git = createFolderBackedGit();
+    git.deps.getCheckoutSnapshotFacts.mockImplementation(async (cwd: string) => ({
+      ...linkedWorktreeFacts(gitCommonDir)(cwd),
+      fetchRemotes: cwd === first ? ["origin"] : ["upstream"],
+    }));
+    const fetched = recordFetchedRemotes(git);
+    const service = createService(git.deps);
+
+    const firstSubscription = service.registerWorkspace({ cwd: first }, vi.fn());
+    await settle(() => {
+      expect(fetched).toEqual([["origin"]]);
+    });
+    const secondSubscription = service.registerWorkspace({ cwd: second }, vi.fn());
+
+    await settle(() => {
+      expect(fetched.at(-1)).toEqual(["origin", "upstream"]);
+      expect(service.getMetrics().fetchInFlightCount).toBe(0);
+    });
+
+    firstSubscription.unsubscribe();
+    secondSubscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test("retries a paused remote once its configuration is edited", async () => {
+    const workspace = await createTemporaryFolder();
+    const gitDir = join(workspace, ".git");
+    await mkdir(gitDir);
+    let upstreamUrl = "https://example.invalid/old.git";
+    const git = createFolderBackedGit();
+    git.deps.getCheckoutSnapshotFacts.mockImplementation(async (cwd: string) => ({
+      ...createCheckoutSnapshotFacts(cwd),
+      fetchRemotes: ["origin", "upstream"],
+    }));
+    const fetched = recordFetchedRemotes(git, { upstream: "fatal: Authentication failed" });
+    const service = createService({
+      ...git.deps,
+      readSharedGitConfig: async () =>
+        parseGitConfigSections(`[remote "upstream"]\n\turl = ${upstreamUrl}\n`),
+    });
+    const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
+    await settle(() => {
+      expect(fetched).toHaveLength(1);
+      expect(service.getMetrics().fetchInFlightCount).toBe(0);
+    });
+
+    upstreamUrl = "https://example.invalid/new.git";
+    git.watchCallbackFor(gitDir)(null, [{ path: join(gitDir, "config"), type: "update" }]);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await settle(() => {
+      expect(fetched.at(-1)).toEqual(["origin", "upstream"]);
+      expect(fetched).toHaveLength(2);
+    });
+
+    subscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test("a remote that needs credentials or is unreachable does not hold back the others", async () => {
+    const workspace = await createTemporaryFolder();
+    const logger = createLogger();
+    const git = createFolderBackedGit();
+    git.deps.getCheckoutSnapshotFacts.mockImplementation(async (cwd: string) => ({
+      ...createCheckoutSnapshotFacts(cwd),
+      fetchRemotes: ["fork", "origin", "upstream"],
+    }));
+    const fetched = recordFetchedRemotes(git, {
+      fork: "fatal: Authentication failed for 'https://github.com/acme/fork.git/'",
+      upstream: "fatal: unable to access upstream: Could not resolve host",
+    });
+    const service = createService({ ...git.deps, logger: logger as never });
+    const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
+
+    const fetchCompleted = (count: number) =>
+      settle(() => {
+        expect(fetched).toHaveLength(count);
+        expect(service.getMetrics().fetchInFlightCount).toBe(0);
+      });
+    await fetchCompleted(1);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_GIT_FETCH_INTERVAL_MS);
+    await fetchCompleted(2);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_GIT_FETCH_INTERVAL_MS);
+    await fetchCompleted(3);
+
+    expect(fetched).toEqual([["fork", "origin", "upstream"], ["origin"], ["origin", "upstream"]]);
+    expect(
+      logger.warn.mock.calls.map(([context, message]) => [
+        (context as { remote?: string }).remote,
+        message,
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["fork", "Background git fetch paused due to authentication failure"],
+        ["upstream", "Background git fetch failed; retrying with backoff"],
+      ]),
+    );
+
+    subscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test("publishes a failing fetch until it recovers, to every checkout of the repository", async () => {
+    const root = await createTemporaryFolder();
+    const gitCommonDir = join(root, "repo.git");
+    const checkouts = [join(root, "first"), join(root, "second")];
+    for (const directory of [gitCommonDir, ...checkouts]) {
+      await mkdir(directory);
+    }
+    const git = createFolderBackedGit({ facts: linkedWorktreeFacts(gitCommonDir) });
+    const failing: Record<string, string> = { origin: "fatal: Could not resolve host" };
+    recordFetchedRemotes(git, failing);
+    const service = createService(git.deps);
+    const latest = new Map<string, WorkspaceGitRuntimeSnapshot>();
+    const remember = (snapshot: WorkspaceGitRuntimeSnapshot) => {
+      latest.set(snapshot.cwd, snapshot);
+    };
+    const subscriptions = checkouts.map((cwd) => service.registerWorkspace({ cwd }, remember));
+    const fetchStates = () => checkouts.map((cwd) => latest.get(cwd)?.fetchState);
+
+    const failed = {
+      status: "error",
+      lastFetchedAt: null,
+      lastError: "fatal: Could not resolve host",
+    };
+    await settle(() => {
+      expect(fetchStates()).toEqual([failed, failed]);
+    });
+
+    delete failing.origin;
+    await vi.advanceTimersByTimeAsync(2 * BACKGROUND_GIT_FETCH_INTERVAL_MS);
+    const recovered = { status: "idle", lastFetchedAt: expect.any(String), lastError: null };
+    await settle(() => {
+      expect(fetchStates()).toEqual([recovered, recovered]);
+    });
+
+    for (const subscription of subscriptions) subscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test("a manual fetch restarts the paused schedule, and a remote no checkout uses does not count", async () => {
+    const workspace = await createTemporaryFolder();
+    const git = createFolderBackedGit();
+    const failing: Record<string, string> = { origin: "fatal: Authentication failed" };
+    const fetched = recordFetchedRemotes(git, failing);
+    const userFetch = createDeferred<RemoteFetchOutcome>();
+    const service = createService({
+      ...git.deps,
+      fetchCheckoutRemotes: async (_cwd, { onFetched } = {}) => {
+        onFetched?.(await userFetch.promise);
+        return { summary: "Fetched new changes." };
+      },
+    });
+    let latest: WorkspaceGitRuntimeSnapshot | null = null;
+    const subscription = service.registerWorkspace({ cwd: workspace }, (snapshot) => {
+      latest = snapshot;
+    });
+    await settle(() => {
+      expect(latest?.fetchState?.status).toBe("paused-auth");
+    });
+
+    const fetching = service.fetchRemotes(workspace);
+    expect(latest?.fetchState?.status).toBe("fetching");
+    delete failing.origin;
+    userFetch.resolve({
+      attempted: ["deleted-fork", "origin"],
+      failures: [{ remote: "deleted-fork", error: new Error("fatal: repository not found") }],
+    });
+    await fetching;
+
+    expect(latest?.fetchState).toEqual({
+      status: "idle",
+      lastFetchedAt: expect.any(String),
+      lastError: null,
+    });
+    expect(fetched).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_GIT_FETCH_INTERVAL_MS);
+    await settle(() => {
+      expect(fetched).toEqual([["origin"], ["origin"]]);
+    });
+
+    subscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test.each([
+    { answered: true, failed: ["fork"], refreshes: true },
+    { answered: false, failed: ["origin", "fork"], refreshes: false },
+  ])(
+    "a user operation that stops partway refreshes every checkout only if a remote answered ($answered)",
+    async ({ failed, refreshes }) => {
+      const root = await createTemporaryFolder();
+      const gitCommonDir = join(root, "repo.git");
+      const checkouts = [join(root, "first"), join(root, "second")];
+      for (const directory of [gitCommonDir, ...checkouts]) {
+        await mkdir(directory);
+      }
+      const git = createFolderBackedGit({ facts: linkedWorktreeFacts(gitCommonDir) });
+      const service = createService({
+        ...git.deps,
+        fetchCheckoutRemotes: async (_cwd, { onFetched } = {}) => {
+          const failures = failed.map((remote) => ({ remote, error: new Error("unreachable") }));
+          onFetched?.({ attempted: ["origin", "fork"], failures });
+          throw new Error("Could not fetch 'fork'.");
+        },
+      });
+      const latest = new Map<string, WorkspaceGitRuntimeSnapshot>();
+      const remember = (snapshot: WorkspaceGitRuntimeSnapshot) => {
+        latest.set(snapshot.cwd, snapshot);
+      };
+      const subscriptions = checkouts.map((cwd) => service.registerWorkspace({ cwd }, remember));
+      const fetchStatuses = () => checkouts.map((cwd) => latest.get(cwd)?.fetchState?.status);
+      await settle(() => {
+        expect(fetchStatuses()).toEqual(["idle", "idle"]);
+      });
+      await waitForRefreshesToSettle(service);
+      const readsBefore = checkouts.map((cwd) => git.gitCommandsIn(cwd));
+
+      await expect(service.fetchRemotes(checkouts[0])).rejects.toThrow("Could not fetch 'fork'.");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitForRefreshesToSettle(service);
+
+      const wasRead = checkouts.map((cwd, index) => git.gitCommandsIn(cwd) > readsBefore[index]);
+      expect(wasRead).toEqual([refreshes, refreshes]);
+      for (const subscription of subscriptions) subscription.unsubscribe();
+      await service.dispose();
+    },
+  );
+
+  test("a sync that fails before it fetches stops showing a fetch", async () => {
+    const workspace = await createTemporaryFolder();
+    const git = createFolderBackedGit();
+    const service = createService({
+      ...git.deps,
+      syncCurrentBranch: async () => {
+        throw new Error("The repository is busy.");
+      },
+    });
+    let latest: WorkspaceGitRuntimeSnapshot | null = null;
+    const subscription = service.registerWorkspace({ cwd: workspace }, (snapshot) => {
+      latest = snapshot;
+    });
+    await settle(() => {
+      expect(latest?.fetchState?.status).toBe("idle");
+    });
+    const before = latest;
+
+    await expect(service.syncCurrentBranch(workspace)).rejects.toThrow("The repository is busy.");
+
+    expect(latest).toEqual(before);
+    subscription.unsubscribe();
+    await service.dispose();
+  });
+
   test("pauses periodic background fetches on auth failure and resumes on forced refresh, state change, or remoteUrl change", async () => {
     const workspace = await createTemporaryFolder();
     const logger = createLogger();
@@ -3349,9 +3647,14 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     );
     git.deps.runGitFetch.mockResolvedValue({
       changes: [],
-      error: new Error(
-        "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
-      ),
+      failures: [
+        {
+          remote: "origin",
+          error: new Error(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+          ),
+        },
+      ],
     });
 
     const service = createService({ ...git.deps, logger });
@@ -3396,7 +3699,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     expect(git.fetchesIn(workspace)).toBe(3);
 
     // 3. Changing remoteUrl and refreshing resumes fetching and restores periodic cadence on success.
-    git.deps.runGitFetch.mockResolvedValue({ changes: [], error: null });
+    git.deps.runGitFetch.mockResolvedValue({ changes: [], failures: [] });
     currentRemoteUrl = "git@github.com:acme/repo.git";
     await service.refresh(workspace);
     await settle(() => {
@@ -3426,7 +3729,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
         await releaseFirstFetch.promise;
         throw new Error("git@github.com: Permission denied (publickey).");
       }
-      return { changes: [], error: null };
+      return { changes: [], failures: [] };
     });
 
     const service = createService(git.deps);
@@ -3457,9 +3760,14 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     const git = createFolderBackedGit();
     git.deps.runGitFetch.mockResolvedValue({
       changes: [],
-      error: new Error(
-        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503",
-      ),
+      failures: [
+        {
+          remote: "origin",
+          error: new Error(
+            "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503",
+          ),
+        },
+      ],
     });
 
     const service = createService(git.deps);
@@ -3493,7 +3801,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
       expect(git.fetchesIn(workspace)).toBe(countBefore);
 
       if (index === expectedDelays.length - 1) {
-        git.deps.runGitFetch.mockResolvedValue({ changes: [], error: null });
+        git.deps.runGitFetch.mockResolvedValue({ changes: [], failures: [] });
       }
       await vi.advanceTimersByTimeAsync(1);
       await settle(() => {
@@ -3527,7 +3835,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
         firstFetchStarted.resolve();
         await releaseFirstFetch.promise;
       }
-      return { changes: [], error: null };
+      return { changes: [], failures: [] };
     });
 
     const service = createService(git.deps);
@@ -3579,7 +3887,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
         firstFetchStarted.resolve();
         await releaseFirstFetch.promise;
       }
-      return { changes: [], error: null };
+      return { changes: [], failures: [] };
     });
 
     const service = createService(git.deps);
@@ -3610,6 +3918,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     git.deps.getCheckoutSnapshotFacts.mockImplementation(async (cwd: string) => ({
       ...createCheckoutSnapshotFacts(cwd),
       remoteUrl: currentRemoteUrl,
+      fetchRemotes: currentRemoteUrl ? ["origin"] : [],
     }));
     git.deps.getCheckoutStatus.mockImplementation(async (cwd: string) =>
       createCheckoutStatus(cwd, { remoteUrl: currentRemoteUrl }),
@@ -3628,7 +3937,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
         secondFetchStarted.resolve();
         await releaseSecondFetch.promise;
       }
-      return { changes: [], error: null };
+      return { changes: [], failures: [] };
     });
 
     const service = createService(git.deps);
@@ -3690,6 +3999,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     git.deps.getCheckoutSnapshotFacts.mockImplementation(async (cwd: string) => ({
       ...createCheckoutSnapshotFacts(cwd),
       remoteUrl: currentRemoteUrl,
+      fetchRemotes: currentRemoteUrl ? ["origin"] : [],
     }));
     git.deps.getCheckoutStatus.mockImplementation(async (cwd: string) =>
       createCheckoutStatus(cwd, { remoteUrl: currentRemoteUrl }),

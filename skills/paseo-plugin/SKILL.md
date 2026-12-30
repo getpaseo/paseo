@@ -50,6 +50,7 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 | `addCommandCenterItem`                          | A global, workspace, or agent entry in the Command Center. Pass `action` to run a registered action.                         | Reference > Command Center items             | `local-plugin`, `shortcuts`         |
 | `addAction`, `addKeybinding`                    | A named action the user can run with a key, rebind in Settings > Shortcuts, and find in the Command Center                   | Reference > Actions and keyboard shortcuts   | `shortcuts`                         |
 | `addSlashCommand`                               | A `/name args` command that runs plugin code and sends nothing to the agent                                                  | Reference > Slash commands                   | `translations`                      |
+| `addMarkdownMatcher`                            | Pressable ticket IDs and other text in agent messages and Markdown, matched by a `RegExp`                                    | Reference > Markdown matchers                | `markdown-matcher`                  |
 | `addHeaderButton`                               | An action, menu, or popover in the workspace header                                                                          | Reference > Header buttons                   | `buttons`                           |
 | `addComposerPillItem`                           | Declarative pills above the composer of visible agent tabs, drawn with `ComposerPill`                                        | Reference > Composer pills                   |                                     |
 | `addComposerPill`                               | An imperative button above the composer of one agent, beside Tasks and Subagents                                             | Reference > Composer pills                   | `local-plugin`                      |
@@ -178,7 +179,7 @@ Client code runs on desktop, in browsers, and on iOS and Android. A component th
 - Use React Native primitives: `View`, `Text`, `Pressable`, `ScrollView`, and `TextInput`.
 - Do not use HTML elements, `className`, CSS strings, `onClick`, or DOM globals.
 - Do not add `"DOM"` to `tsconfig.json` or write `/// <reference lib="dom" />`. Put DOM code only in `client/web.ts`, gate each export on `Platform.OS === "web"`, and give native a fallback or a no-op.
-- Take every color from `theme.colors` and scale typography from `theme.fontSize` (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, `code`) with numeric fallbacks such as `theme.fontSize?.base ?? 14` for older apps. Text without a color is black and cannot be read in dark themes. Use `foreground` for text, `foregroundMuted` for labels, and `surface0` for the root view.
+- Take every color from `theme.colors` and scale typography from `theme.fontSize` (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, `code`) with numeric fallbacks such as `theme.fontSize?.base ?? 14` for older apps. Text without a color is black and cannot be read in dark themes. Use `foreground` for text, `foregroundMuted` for labels, and `surface0` for the root view. To pick a light or dark asset, read `theme.appearance`; older apps pass none.
 - Use `layout.compact` for padding and stacking. It is true on phones and narrow windows.
 - Set `icon` fields to a [Lucide](https://lucide.dev/icons/) name, an inline `{ svg }`, or a component. Use `<ProviderIcon />` and `<ProjectIcon />` from `@getpaseo/plugin/client/ui` for host provider or project icons. Do not import `lucide-react-native` or `react-native-svg`.
 
@@ -191,10 +192,12 @@ rg -n "document\.|window\.|localStorage|navigator\.|<(div|span|p|a|button|input|
 Read and change data through the API that owns it:
 
 - Read cached workspace and agent state with `useWorkspace(id, selector)` and `useAgent(id, selector)`. Select only the fields you render. Do not add an RPC to find the active workspace or agent.
+- Agent snapshots also carry `lastUsage` (`null` until reported), `sessionMetrics`, and `pendingPermissions`, with their types exported from `@getpaseo/plugin`. Older apps omit all three, so read them with `?.` unless `requirements.app` excludes those apps.
 - Use `usePaseo()` for normal Paseo operations on projects, workspaces, agents, terminals, providers, and daemon configuration. It is the plugin's one client for the selected host. Do not create another client, and release the subscriptions that you open.
 - To wake or message an agent without interrupting an active turn, call `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`. Without `activeTurnBehavior`, non-agent callers such as plugins default to `"interrupt"`. Older hosts without non-agent queue support reject `{ activeTurnBehavior: "queue" }` even when the agent is idle.
 - Use a plugin RPC only for work that Paseo does not do: vendor APIs, credentials, local files, and shell commands.
 - To show an agent's conversation inside plugin UI, render `<AgentChat agentId={id} />` from `/client/ui`. Do not redraw the timeline from fetched timeline items. Pass `composer={{ controls: "none" }}` for a plain message box or `composer={false}` for no composer. Check `typeof AgentChat === "function"` and fall back to `navigation.openAgent` in older apps. See Reference > Agent chat.
+- Render Markdown with `<Markdown>` from `/client/ui`. Outside a workspace (screens, settings, sidebar items), pass `workspace={id}` or a `WorkspaceRef` so relative file links, images, and `#12` resolve. Older apps ignore `workspace`, so set `requirements.app` when the plugin depends on those links. See Reference > Markdown.
 - Use TanStack Query for request state, caching, and mutations.
 
 ### Add a workspace panel
@@ -513,7 +516,7 @@ export default function contribute(client: PluginClientContext) {
 
 ## Add daemon-side behavior
 
-Define one Zod contract in `shared/`, handle it in `index.server.ts`, and call it from client code with `useRpc()`. `paseo plugin init` generates this RPC with the same files and export names:
+Define one Zod contract in `shared/`, handle it in `index.server.ts`, and call it from client code with `useRpc()`. `paseo plugin init` generates this RPC layout (without `permissions`; add `permissions` for Collaborators):
 
 ```ts
 // shared/greeting.ts
@@ -522,6 +525,7 @@ import { z } from "zod";
 
 export const greetingRpc = defineRpc({
   name: "greeting.create",
+  permissions: ["workspace.read"],
   input: z.object({ name: z.string() }),
   output: z.object({ message: z.string() }),
 });
@@ -575,6 +579,8 @@ export function GreetingScreen({ theme, layout }: PluginScreenProps) {
 
 The generated `index.client.tsx` registers `GreetingScreen` as a screen and adds a Greeting sidebar item that opens it. Keep it to try the RPC from the app.
 
+- Set `permissions` on every `defineRpc` and `defineSubscription` (for example `permissions: ["workspace.read"]` or `["workspace.write"]`). Omitting `permissions` defaults to `["daemon.manage"]` (Owner-only), so Collaborators see the plugin UI (`daemon.read`) but get denied on every RPC and subscription.
+- Inside RPC and subscription handlers, call `context.paseo` so calls run with the caller's live permissions and stamp their account. Reserve `server.paseo` (the Owner-level `plugin:<id>` service account) for background timers, webhooks, or explicitly privileged work.
 - Paseo validates the input and the output on both sides. A top-level `Uint8Array`, declared as `z.instanceof(Uint8Array)`, crosses as binary. A nested one fails validation.
 - For a stream of events, use `defineSubscription`, `server.handle`, and `useSubscription`. Return a cleanup function (synchronously or from an `async` handler) to release watchers or listeners when `signal` aborts; an `async` handler returning `undefined` closes the subscription on resolve, so async setup must return its cleanup function to stay open.
 - Keep credentials, file access, shell commands, and vendor calls in the server handler.

@@ -87,6 +87,9 @@ export async function admitSecuredRelaySocket(
       },
     });
     clearTimeout(handshakeTimeout);
+    // The daemon can drop its relay clients during the handshake. Admitting a closing socket now
+    // would leave a session behind that waits for a reconnect.
+    if (socket.readyState !== WebSocket.OPEN) return;
     const encryptedSocket = createEncryptedRelaySocket({
       channel,
       emitter,

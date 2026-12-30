@@ -69,6 +69,9 @@ const agent: PluginAgentSnapshot = {
   parentAgentId: null,
   labels: {},
   metadata: {},
+  lastUsage: null,
+  sessionMetrics: [],
+  pendingPermissions: [],
 };
 
 const inspect = defineRpc({
@@ -270,8 +273,7 @@ describe("plugin Command Center contributions", () => {
       },
       reportError() {},
       pluginName: (pluginId: string) => pluginId,
-      shortcutKeys: (actionId) =>
-        actionId === "plugin-review/open" ? [["mod", "shift", "r"]] : null,
+      shortcutKeys: (actionId) => (actionId === "review.open" ? [["mod", "shift", "r"]] : null),
       dispatch(actionId) {
         dispatched.push(actionId);
       },
@@ -285,7 +287,7 @@ describe("plugin Command Center contributions", () => {
     });
     expect(row?.keywords).toEqual(["inspect"]);
     void row?.run?.();
-    expect(dispatched).toEqual(["plugin-review/open"]);
+    expect(dispatched).toEqual(["review.open"]);
   });
 
   it("titles a plugin's group with its display name, not its install id", () => {
@@ -328,7 +330,7 @@ describe("plugin Command Center contributions", () => {
       reportError() {},
       shortcutKeys: () => null,
       pluginName: (pluginId: string) => pluginId,
-      canDispatch: (actionId) => actionId !== "plugin-review/open",
+      canDispatch: (actionId) => actionId !== "review.open",
       dispatch() {},
     });
 

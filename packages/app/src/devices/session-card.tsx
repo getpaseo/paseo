@@ -3,8 +3,8 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import { SettingsCard, SettingsRow } from "@/components/settings";
-import { formatSessionTitle, formatTransportLabel } from "./device-display";
-import { StatusDot } from "./status-dot";
+import { formatSessionConnection, formatSessionTitle } from "./device-display";
+import { StatusDot } from "@/components/ui/status-dot";
 
 const ONLINE_DOT = <StatusDot tone="online" />;
 const OFFLINE_DOT = <StatusDot tone="offline" />;
@@ -56,7 +56,7 @@ export function SessionRow({ session, hint }: { session: DaemonSessionSummary; h
   return (
     <SettingsRow
       label={formatSessionTitle(session, t)}
-      hint={hint ?? formatTransportLabel(session.transport, null, t)}
+      hint={hint ?? formatSessionConnection(session, null, t)}
       leading={isOpen ? ONLINE_DOT : OFFLINE_DOT}
       testID={`connected-session-${session.sessionId}`}
     />

@@ -1,5 +1,12 @@
 import { expect } from "../support/fixtures";
-import { openForkedListing, test } from "../support/helpers/plugin-directory";
+import {
+  FORKED_LISTING,
+  LISTING,
+  openForkedListing,
+  test,
+} from "../support/helpers/plugin-directory";
+import { answerDialog } from "../support/helpers/dialog";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
   confirmInstall,
   expectPluginHosts,
@@ -18,12 +25,15 @@ import {
   backToPlugins,
   expectPluginsOff,
   expectPluginsOn,
+  expectToast,
   openPluginPage,
   openPluginsWithHosts,
   pluginPageHost,
+  pluginPageName,
   selectHostPluginsAction,
   selectInstalledTab,
   selectPluginPageHostAction,
+  waitForHostPlugins,
 } from "../support/helpers/plugin-gallery";
 
 // Each install clones a repository on a real daemon, and these flows run several of them.
@@ -78,6 +88,27 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
     await expect(hostMenuRow(page, workstation.serverId)).toContainText("Disabled");
     await expect(hostMenuRow(page, laptop.serverId)).toContainText("Enabled");
     await page.keyboard.press("Escape");
+  });
+
+  await test.step("disabling a required copy asks first and names its host", async () => {
+    await selectHostAction(page, workstation.serverId, "Enable");
+    await openHostsMenu(page);
+    await expect(hostMenuRow(page, workstation.serverId)).toContainText("Enabled");
+    await hostMenuRow(page, workstation.serverId).click();
+    await page.getByRole("menuitem", { name: /^Mark required/ }).click();
+    await expectToast(page, "Marked Directory example as required");
+
+    const disable = () => selectHostAction(page, workstation.serverId, "Disable");
+    expect(await answerDialog(page, "dismiss", disable)).toBe(
+      "Disable Directory example?\n\nDirectory example is marked as required on workstation. " +
+        "Disabling it removes that mark, so new and reopened agents can run without it.",
+    );
+    await openHostsMenu(page);
+    await expect(hostMenuRow(page, workstation.serverId)).toContainText("Enabled");
+    await page.keyboard.press("Escape");
+
+    await answerDialog(page, "accept", disable);
+    await expectPluginStatus(page, "Disabled on workstation");
   });
 
   await test.step("uninstalling from one host names only that host", async () => {
@@ -150,6 +181,54 @@ test("Browse merges the hosts' directories and installs only where a listing mat
     await expect(
       installSheet(page).getByTestId(`plugin-install-host-${laptop.serverId}`),
     ).toContainText("Not available");
+  });
+});
+
+test("Browse keeps a host's listings while it is away and opens shared ones on a connected host", async ({
+  page,
+  directoryHost,
+  forkedDirectoryHost,
+}) => {
+  const laptop = { ...directoryHost, label: "laptop" };
+  const workstation = { ...forkedDirectoryHost, label: "workstation" };
+  const laptopConnection = await installDaemonWebSocketGate(page, { port: laptop.port });
+  const workstationConnection = await installDaemonWebSocketGate(page, { port: workstation.port });
+  await openPluginsWithHosts(page, [laptop, workstation]);
+  const listing = (id: string) =>
+    page.getByTestId(`plugin-listing-${id}`).filter({ visible: true });
+
+  /** Opens the listing both hosts have, and returns the host whose directory it opened from. */
+  const sharedListingHost = async () => {
+    await listing(LISTING.id).getByText(LISTING.name, { exact: true }).click();
+    await expect(pluginPageName(page)).toHaveText(LISTING.name);
+    const serverId = new URL(page.url()).searchParams.get("serverId");
+    await page.getByRole("button", { name: "Back to plugins", exact: true }).click();
+    return serverId;
+  };
+
+  await expect(listing(FORKED_LISTING.id)).toBeVisible();
+  expect(await sharedListingHost()).toBe(laptop.serverId);
+
+  await test.step("a listing only the away host has stays", async () => {
+    await workstationConnection.drop();
+    await workstationConnection.waitForBlockedConnection();
+    await expect(listing(FORKED_LISTING.id)).toBeVisible();
+    await expect(listing(LISTING.id)).toBeVisible();
+    workstationConnection.restore();
+    await waitForHostPlugins(page, workstation.label);
+  });
+
+  await test.step("a listing both have opens from the connected one", async () => {
+    await laptopConnection.drop();
+    await laptopConnection.waitForBlockedConnection();
+    await expect(listing(FORKED_LISTING.id)).toBeVisible();
+    expect(await sharedListingHost()).toBe(workstation.serverId);
+  });
+
+  await test.step("the first host stands for it again once it returns", async () => {
+    laptopConnection.restore();
+    await waitForHostPlugins(page, laptop.label);
+    expect(await sharedListingHost()).toBe(laptop.serverId);
   });
 });
 

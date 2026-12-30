@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Logger } from "pino";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
-import type { DaemonDatabase } from "../database/index.js";
+import { DatabaseClosedError, type DaemonDatabase } from "../database/index.js";
 import { moveToBackup } from "../file-backup.js";
 import {
   AgentFeatureSchema,
@@ -14,14 +14,17 @@ import { toStoredAgentRecord } from "./agent-projections.js";
 import { importLegacyAgentRecords } from "./agent-storage-legacy.js";
 import {
   AgentStorageTable,
+  MAX_AGENT_QUERY_LIMIT,
   agentStorageSchema,
   encodeAgentRecord,
   isMidTurn,
+  resolveAgentRowOrderDirections,
   type ImportHoldings,
   providerSessionHandles,
   type AgentHead,
-  type AgentOrderBatch,
-  type AgentOrderQuery,
+  type AgentQueryFilter,
+  type AgentRowBatch,
+  type AgentRowQuery,
 } from "./agent-storage-table.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import {
@@ -191,13 +194,23 @@ function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord
 
 const STORED_AGENT_SCHEMA = RAW_STORED_AGENT_SCHEMA.transform(foldLegacyRecordFields);
 
-export { agentStorageSchema, isMidTurn, providerSessionHandles };
+export {
+  MAX_AGENT_QUERY_LIMIT,
+  agentStorageSchema,
+  isMidTurn,
+  providerSessionHandles,
+  resolveAgentRowOrderDirections,
+};
 export type {
   AgentHead,
-  AgentListRow,
-  AgentOrderKey,
-  AgentOrderPosition,
-  AgentOrderQuery,
+  AgentQueryFilter,
+  AgentQueryPosition,
+  AgentQueryRow,
+  AgentRowBatch,
+  AgentRowOrder,
+  AgentRowQuery,
+  AgentSortKey,
+  AgentSortSpec,
 } from "./agent-storage-table.js";
 
 export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
@@ -383,22 +396,47 @@ export class AgentStorage {
     }
   }
 
-  /** Reads every archived record. Prefer a narrower query. */
-  async listAll(): Promise<StoredAgentRecord[]> {
-    const table = await this.load();
-    return this.preferCached(table.readAll());
-  }
-
-  async listActive(options?: { includeArchived?: boolean }): Promise<StoredAgentRecord[]> {
-    if (options?.includeArchived) return this.listAll();
+  /** Returns unarchived agents from memory only. */
+  async listActive(): Promise<StoredAgentRecord[]> {
     await this.load();
     return Array.from(this.active.values());
   }
 
-  /** A batch of agents in order, without reading their records. `get` reads one. */
-  async listOrdered(query: AgentOrderQuery): Promise<AgentOrderBatch> {
+  /** Strictly bounded slim-row query with keyset pagination and zero `record_json` output columns. */
+  async queryRows(query: AgentRowQuery): Promise<AgentRowBatch> {
     const table = await this.load();
-    return table.readOrdered(query);
+    return table.queryRows(query);
+  }
+
+  /** Counts matching non-internal agents grouped by workspace ID without hydrating `record_json`. */
+  async countByWorkspace(filter: AgentQueryFilter): Promise<Map<string, number>> {
+    const table = await this.load();
+    return table.countByWorkspace(filter);
+  }
+
+  /** Batch-hydrates full records for `agentIds`, serving unarchived records from memory first. */
+  async getMany(agentIds: readonly string[]): Promise<Map<string, StoredAgentRecord>> {
+    const table = await this.load();
+    const result = new Map<string, StoredAgentRecord>();
+    if (agentIds.length === 0) return result;
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    for (const agentId of agentIds) {
+      if (seen.has(agentId)) continue;
+      seen.add(agentId);
+      const cached = this.active.get(agentId);
+      if (cached) {
+        result.set(agentId, cached);
+      } else {
+        missing.push(agentId);
+      }
+    }
+    if (missing.length > 0) {
+      for (const [id, record] of table.getMany(missing)) {
+        result.set(id, record);
+      }
+    }
+    return result;
   }
 
   /** Archived records that still say a turn was under way, for startup to close. */
@@ -440,6 +478,10 @@ export class AgentStorage {
     return this.preferCached(table.readWithoutWorkspaceId());
   }
 
+  async archivedAgentUpdates(workspaceIds: readonly string[]) {
+    return (await this.load()).readArchivedAgentUpdates(workspaceIds);
+  }
+
   async lastUserMessageAtByWorkspace(
     workspaceIds?: Iterable<string>,
     options?: { excludeAgentIds?: Iterable<string> },
@@ -454,6 +496,17 @@ export class AgentStorage {
   async get(agentId: string): Promise<StoredAgentRecord | null> {
     const table = await this.load();
     return this.read(table, agentId);
+  }
+
+  /** A synchronous read, or undefined when the database is not loaded or has closed. */
+  peekSync(agentId: string): StoredAgentRecord | null | undefined {
+    if (!this.table) return undefined;
+    try {
+      return this.read(this.table, agentId);
+    } catch (error) {
+      if (error instanceof DatabaseClosedError) return undefined;
+      throw error;
+    }
   }
 
   async listByProviderSession(

@@ -7,7 +7,7 @@ pub mod render;
 pub mod selection;
 
 use crate::document_cache::{width_key, Document, DocumentCache};
-use crate::interaction::{ContextMenuAction, InteractionState};
+use crate::interaction::{link_hover_payload, ContextMenuAction, InteractionState};
 use crate::layout::LaidOutDocument;
 use crate::model::MarkdownSnapshot;
 use crate::selection::{Highlights, SelectionState, ShapedText};
@@ -200,6 +200,8 @@ impl MarkdownRenderer {
         let mut mounted = self.mounted();
         mounted.retain(|_, view| view.props.strong_count() > 0);
         mounted.insert(tag, view);
+        self.interaction
+            .prune_hovered(|hovered_tag| mounted.contains_key(&hovered_tag));
     }
 
     fn mounted(&self) -> MutexGuard<'_, HashMap<i32, MountedView>> {
@@ -253,6 +255,13 @@ impl ComponentRenderer for MarkdownRenderer {
 
     fn claims_press(&self, _node: &ComponentNode) -> bool {
         true
+    }
+
+    fn on_hover(&self, node: &ComponentNode, hovered: bool, cx: &mut InputContext<'_>) {
+        if !hovered && self.interaction.clear_hovered_tag(node.tag).is_some() {
+            cx.request_frame();
+            cx.dispatch_event("topLinkHover", &link_hover_payload(None));
+        }
     }
 
     fn on_mouse_down(
@@ -353,6 +362,23 @@ impl ComponentRenderer for MarkdownRenderer {
                     &json!({
                         "url": url,
                         "sourceType": source_type,
+                        "pageX": page_x,
+                        "pageY": page_y,
+                    }),
+                );
+                return Propagation::Stop;
+            }
+            ContextMenuAction::Image {
+                url,
+                alt_text,
+                page_x,
+                page_y,
+            } => {
+                cx.dispatch_event(
+                    "topImageContextMenu",
+                    &json!({
+                        "url": url,
+                        "altText": alt_text,
                         "pageX": page_x,
                         "pageY": page_y,
                     }),

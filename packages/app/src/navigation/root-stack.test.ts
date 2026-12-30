@@ -1,6 +1,9 @@
+import React, { type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { resolveCenterSlotPinnedWidth } from "@/shell-layout/region-slot";
 import {
+  AppRootStack,
   COMPACT_DETAIL_OPTIONS,
   PROTECTED_ROOT_SCREENS,
   ROOT_STACK_SCREEN_OPTIONS,
@@ -20,6 +23,8 @@ const DETAIL_SCREENS = new Set([
   "settings/hosts/[serverId]/projects/index",
   "settings/hosts/[serverId]/projects/[projectId]",
   "settings/hosts/[serverId]/providers/[providerId]",
+  "settings/hosts/[serverId]/agent-profiles/[profileId]",
+  "settings/hosts/[serverId]/new-agent-profile",
   "plugins/hosts/[serverId]/[pluginId]/index",
   "plugins/hosts/[serverId]/[pluginId]/[screenId]",
   "plugins/directory/[owner]/[slug]",
@@ -64,6 +69,36 @@ describe("root stack transitions", () => {
       expect(resolveRootStackScreenOptions(screenName, false), screenName).toBeUndefined();
       expect(resolveRootStackScreenOptions(screenName, false, true), screenName).toBeUndefined();
     }
+  });
+
+  it("keeps every Settings route registered outside Stack.Protected while storeReady is false", () => {
+    expect(PROTECTED_ROOT_SCREENS.filter((name) => name.startsWith("settings/"))).toEqual([]);
+    expect(UNPROTECTED_ROOT_SCREENS).toContain("settings/index");
+    expect(UNPROTECTED_ROOT_SCREENS).toContain("settings/[section]");
+    expect(UNPROTECTED_ROOT_SCREENS).toContain("settings/hosts/index");
+
+    const registeredWhileBooting: string[] = [];
+    const TestStack = ({ children }: { children?: ReactNode }) =>
+      React.createElement(React.Fragment, null, children);
+    const TestProtected = ({ guard, children }: { guard: boolean; children?: ReactNode }) =>
+      guard ? React.createElement(React.Fragment, null, children) : null;
+    const TestScreen = ({ name }: { name: string }) => {
+      registeredWhileBooting.push(name);
+      return null;
+    };
+
+    renderToStaticMarkup(
+      React.createElement(AppRootStack, {
+        storeReady: false,
+        StackComponent: TestStack as never,
+        ScreenComponent: TestScreen,
+        ProtectedComponent: TestProtected,
+      }),
+    );
+
+    expect(registeredWhileBooting).toContain("settings/index");
+    expect(registeredWhileBooting).toContain("settings/[section]");
+    expect(registeredWhileBooting).toContain("settings/hosts/index");
   });
 });
 

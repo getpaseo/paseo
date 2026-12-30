@@ -6,7 +6,9 @@ import type {
   LinkPressEvent,
   LinkLongPressEvent,
   LinkContextMenuEvent,
+  LinkHoverEvent,
   ImagePressEvent,
+  ImageContextMenuEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
   LatexErrorEvent,
@@ -198,6 +200,13 @@ export interface EnrichedMarkdownTextProps extends Omit<ViewProps, 'style'> {
    */
   onLinkContextMenu?: (event: LinkContextMenuEvent) => void;
   /**
+   * Callback fired when the pointer enters or leaves a link, with its metadata
+   * and window-coordinate bounds for anchoring a tooltip. Only the GPUI desktop
+   * renderer fires it.
+   * @platform gpui
+   */
+  onLinkHover?: (event: LinkHoverEvent) => void;
+  /**
    * Callback fired when a rendered image is tapped or clicked.
    *
    * Receives the image URL and its alt text (empty string when the image has
@@ -213,6 +222,14 @@ export interface EnrichedMarkdownTextProps extends Omit<ViewProps, 'style'> {
    * @platform ios, android, macos, web
    */
   onImagePress?: (event: ImagePressEvent) => void;
+  /**
+   * Callback fired when a rendered image is right-clicked, with the pointer's
+   * window coordinates for anchoring a menu. Only the GPUI desktop renderer
+   * fires it, in place of its Copy and Select All menu. Images that are also
+   * links keep link behavior and fire `onLinkContextMenu` instead.
+   * @platform gpui
+   */
+  onImageContextMenu?: (event: ImageContextMenuEvent) => void;
   /**
    * Callback fired when a task list checkbox is tapped.
    *
