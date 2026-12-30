@@ -215,6 +215,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
       {sheet && sheetSite ? (
         <SpeechProviderSheet
           key={sheet.openCount}
+          serverId={serverId}
           title={siteLabel(t, sheet.siteId)}
           siteId={sheet.siteId}
           site={sheetSite}

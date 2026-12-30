@@ -216,6 +216,8 @@ import {
   SpeechLocalModelsDownloadResponseSchema,
   SpeechLocalModelsListRequestSchema,
   SpeechLocalModelsListResponseSchema,
+  SpeechOpenAiModelsListRequestSchema,
+  SpeechOpenAiModelsListResponseSchema,
   SpeechSettingsPatchSchema,
   SpeechSettingsSchema,
 } from "./speech/rpc-schemas.js";
@@ -4599,6 +4601,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SpeechLocalModelsListRequestSchema,
   SpeechLocalModelsDownloadRequestSchema,
   SpeechLocalModelsDeleteRequestSchema,
+  SpeechOpenAiModelsListRequestSchema,
   ScheduleInspectRequestSchema,
   ScheduleLogsRequestSchema,
   SchedulePauseRequestSchema,
@@ -4886,6 +4889,8 @@ export const ServerInfoStatusPayloadSchema = z
         daemonPasswordManagement: z.boolean().optional(),
         // COMPAT(speechSettings): added in v0.12.0, remove gate after 2027-04-18.
         speechSettings: z.boolean().optional(),
+        // COMPAT(speechOpenAiModels): added in v0.24.0, remove gate after 2027-06-30.
+        speechOpenAiModels: z.boolean().optional(),
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         relayConfig: z.boolean().optional(),
         // COMPAT(relayControls): added in v0.23.0, remove gate after 2027-06-27.
@@ -9332,6 +9337,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SpeechLocalModelsListResponseSchema,
   SpeechLocalModelsDownloadResponseSchema,
   SpeechLocalModelsDeleteResponseSchema,
+  SpeechOpenAiModelsListResponseSchema,
   ScheduleInspectResponseSchema,
   ScheduleLogsResponseSchema,
   SchedulePauseResponseSchema,

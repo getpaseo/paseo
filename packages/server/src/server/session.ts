@@ -1550,6 +1550,7 @@ export class Session {
     this.speechModelsSession = new SpeechModelsSession({
       emit: (msg) => this.emit(msg),
       runtime: speechModels,
+      listOpenAiModels: (input) => daemonConfigStore.listOpenAiSpeechModels(input),
     });
     this.agentConfigSession = new AgentConfigSession({
       host: {

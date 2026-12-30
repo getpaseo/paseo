@@ -13,7 +13,16 @@ import { SpeechModelsSession } from "./speech-models-session.js";
 
 const [firstModel] = listLocalSpeechModels();
 
-function createSession(models: LocalSpeechModelStatus[], inUse: LocalSpeechModelId[] = []) {
+function createSession(
+  models: LocalSpeechModelStatus[],
+  inUse: LocalSpeechModelId[] = [],
+  listOpenAiModels?: (input: {
+    siteId: string;
+    baseUrl?: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+  }) => Promise<string[]>,
+) {
   const emitted: SessionOutboundMessage[] = [];
   const downloads: LocalSpeechModelId[] = [];
   const session = new SpeechModelsSession({
@@ -27,6 +36,7 @@ function createSession(models: LocalSpeechModelStatus[], inUse: LocalSpeechModel
         if (inUse.includes(modelId)) throw new LocalSpeechModelInUseError(modelId);
       },
     },
+    listOpenAiModels,
   });
   return { session, emitted, downloads };
 }
@@ -100,6 +110,46 @@ describe("SpeechModelsSession", () => {
       {
         type: "speech.local_models.delete.response",
         payload: { requestId: "r3", error: new LocalSpeechModelInUseError(firstModel.id).message },
+      },
+    ]);
+  });
+
+  test("lists OpenAI-compatible speech models and returns errors cleanly", async () => {
+    const requests: unknown[] = [];
+    const { session, emitted } = createSession([], [], async (input) => {
+      requests.push(input);
+      if (input.baseUrl === "http://127.0.0.1:9/v1") throw new Error("HTTP 404");
+      return ["voxtral-small-transcribe-3-1"];
+    });
+
+    await session.dispatch({
+      type: "speech.openai_models.list.request",
+      requestId: "r4",
+      siteId: "dictation.stt",
+      baseUrl: "http://127.0.0.1:18002/v1",
+      clearApiKey: true,
+    });
+    await session.dispatch({
+      type: "speech.openai_models.list.request",
+      requestId: "r5",
+      siteId: "dictation.stt",
+      baseUrl: "http://127.0.0.1:9/v1",
+    });
+
+    expect(requests[0]).toEqual({
+      siteId: "dictation.stt",
+      baseUrl: "http://127.0.0.1:18002/v1",
+      apiKey: undefined,
+      clearApiKey: true,
+    });
+    expect(emitted).toEqual([
+      {
+        type: "speech.openai_models.list.response",
+        payload: { requestId: "r4", models: ["voxtral-small-transcribe-3-1"], error: null },
+      },
+      {
+        type: "speech.openai_models.list.response",
+        payload: { requestId: "r5", models: [], error: "HTTP 404" },
       },
     ]);
   });

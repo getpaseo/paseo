@@ -3736,6 +3736,8 @@ export class VoiceAssistantWebSocketServer {
         connectedClients: true,
         // COMPAT(speechSettings): added in v0.12.0, remove gate after 2027-04-18.
         speechSettings: true,
+        // COMPAT(speechOpenAiModels): added in v0.24.0, remove gate after 2027-06-30.
+        speechOpenAiModels: true,
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         ...(this.advertiseRelayConfig ? { relayConfig: true } : {}),
         // COMPAT(relayControls): added in v0.23.0, remove gate after 2027-06-27.

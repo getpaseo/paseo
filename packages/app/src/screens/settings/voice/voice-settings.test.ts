@@ -259,6 +259,39 @@ describe("voice settings", () => {
     ]);
   });
 
+  it("prioritizes speech models from /models discovery for custom endpoints only", () => {
+    const ids = (options: ReturnType<typeof buildOpenAiModelOptions>) =>
+      options.map((option) => option.value);
+    expect(
+      ids(
+        buildOpenAiModelOptions("stt", "whisper-1", {
+          isCustomBaseUrl: true,
+          discoveredModels: [
+            "llama-3.3-70b",
+            "voxtral-small-transcribe-3-1",
+            "voxtral-small-transcribe-3-1",
+          ],
+        }),
+      ),
+    ).toEqual(["voxtral-small-transcribe-3-1", "llama-3.3-70b", "whisper-1"]);
+    expect(
+      ids(
+        buildOpenAiModelOptions("tts", "kokoro", {
+          isCustomBaseUrl: true,
+          discoveredModels: ["llama-3.3-70b", "kokoro", "piper-en"],
+        }),
+      ),
+    ).toEqual(["kokoro", "piper-en", "llama-3.3-70b"]);
+    expect(
+      ids(
+        buildOpenAiModelOptions("stt", "gpt-transcribe", {
+          isCustomBaseUrl: false,
+          discoveredModels: ["voxtral-small-transcribe-3-1"],
+        }),
+      ),
+    ).toEqual(["gpt-transcribe"]);
+  });
+
   it("reports download progress as a percentage", () => {
     expect(
       getLocalModelState(model({ status: "downloading", receivedBytes: 241, totalBytes: 482 })),

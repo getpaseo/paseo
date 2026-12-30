@@ -119,6 +119,33 @@ export interface SpeechModelOption {
 
 export interface OpenAiModelPresetOptions {
   isCustomBaseUrl?: boolean;
+  discoveredModels?: readonly string[];
+}
+
+const STT_MODEL_PATTERN =
+  /whisper|transcribe|voxtral|parakeet|scribe|moonshine|sense-?voice|canary|(?:^|[-_/:.])(stt|asr)(?:$|[-_/:.])/i;
+const TTS_MODEL_PATTERN =
+  /kokoro|piper|orpheus|chatterbox|cosyvoice|xtts|f5-?tts|kitten|speech|bark|(?:^|[-_/:.])tts(?:$|[-_/:.])/i;
+
+export function rankDiscoveredOpenAiModels(
+  kind: SpeechModelKind,
+  models: readonly string[],
+): string[] {
+  const pattern = kind === "tts" ? TTS_MODEL_PATTERN : STT_MODEL_PATTERN;
+  const preferred: string[] = [];
+  const other: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of models) {
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (pattern.test(id)) {
+      preferred.push(id);
+    } else {
+      other.push(id);
+    }
+  }
+  return [...preferred, ...other];
 }
 
 function getOpenAiModelPresetIds(
@@ -156,8 +183,13 @@ export function buildOpenAiModelOptions(
   selected: string,
   options?: OpenAiModelPresetOptions,
 ): SpeechModelOption[] {
+  const discovered =
+    options?.isCustomBaseUrl && options.discoveredModels?.length
+      ? rankDiscoveredOpenAiModels(kind, options.discoveredModels)
+      : [];
+  const ids = discovered.length > 0 ? discovered : getOpenAiModelPresetIds(kind, options);
   return withSelected(
-    getOpenAiModelPresetIds(kind, options).map((id) => ({ value: id, label: id })),
+    ids.map((id) => ({ value: id, label: id })),
     selected,
   );
 }
