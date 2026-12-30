@@ -37,6 +37,22 @@ import type {
 import type { PluginIconProps, PluginSerializableIcon } from "../icons.js";
 import type { PluginNotificationOpenHandler } from "./notifications.js";
 
+/** Where the plugin's host client is focused, from the top-level Paseo UI state. */
+export interface PluginClientLocation {
+  readonly serverId: string;
+  readonly workspaceId: string | null;
+  readonly agentId: string | null;
+  readonly tabKind: string | null;
+  readonly tabTargetId: string | null;
+  readonly panelId: string | null;
+}
+
+/** Reads and follows the client's active host, workspace, focused agent and tab. */
+export interface PluginClientLocationSource {
+  get(): PluginClientLocation | null;
+  subscribe(listener: () => void): () => void;
+}
+
 export interface PluginHostProps {
   theme: PluginTheme;
   host: {
@@ -336,6 +352,8 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   readonly sidebarView: PluginSidebarViewController;
   /** Play a base64-encoded audio file on this client; resolves when playback ends. */
   playAudio(source: { base64: string; mimeType: string }): Promise<void>;
+  /** Active host, workspace, focused agent and tab on this client. Undefined on older hosts. */
+  readonly location?: PluginClientLocationSource;
   addSettingsScreen(contribution: PluginSettingsScreenContribution<PluginText>): PluginCleanup;
   addScreen(contribution: PluginScreenContribution<PluginText>): PluginCleanup;
   addSidebarView(contribution: PluginSidebarViewContribution<PluginText>): PluginCleanup;

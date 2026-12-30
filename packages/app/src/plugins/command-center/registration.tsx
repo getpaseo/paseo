@@ -13,7 +13,7 @@ import { publishPluginLocation } from "../location";
 import { pluginDisplayName, usePluginList } from "../plugin-list";
 import { useInstalledPlugins } from "../registry";
 import { buildPluginCommandCenterContributions } from "./contributions";
-import { getFocusedAgentId } from "./context";
+import { getFocusedTabInfo } from "./context";
 import { createPluginNavigation } from "../navigation";
 
 export function PluginCommandCenterActions() {
@@ -26,7 +26,8 @@ export function PluginCommandCenterActions() {
   const layout = useWorkspaceLayoutStore((state) =>
     workspaceKey ? (state.layoutByWorkspace[workspaceKey] ?? null) : null,
   );
-  const focusedAgentId = getFocusedAgentId(layout);
+  const focusedTab = getFocusedTabInfo(layout);
+  const focusedAgentId = focusedTab.agentId;
   const agentExists = useSessionStore((state) => {
     if (!serverId || !focusedAgentId) return null;
     const session = state.sessions[serverId];
@@ -46,10 +47,26 @@ export function PluginCommandCenterActions() {
   // navigation/focus context would remove the gap.
   useEffect(() => {
     publishPluginLocation(
-      serverId ? { serverId, workspaceId: handedWorkspaceId, agentId: handedAgentId } : null,
+      serverId
+        ? {
+            serverId,
+            workspaceId: handedWorkspaceId,
+            agentId: handedAgentId,
+            tabKind: focusedTab.tabKind,
+            tabTargetId: focusedTab.tabTargetId,
+            panelId: focusedTab.panelId,
+          }
+        : null,
     );
     return () => publishPluginLocation(null);
-  }, [handedAgentId, handedWorkspaceId, serverId]);
+  }, [
+    focusedTab.panelId,
+    focusedTab.tabKind,
+    focusedTab.tabTargetId,
+    handedAgentId,
+    handedWorkspaceId,
+    serverId,
+  ]);
   const installed = useInstalledPlugins();
   const plugins = useMemo(
     () => installed.filter((plugin) => plugin.serverId === serverId),

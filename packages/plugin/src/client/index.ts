@@ -214,3 +214,5 @@ export type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js
 export type { Query, Group, GroupKey } from "./query.js";
 
 export type { PluginPaseoApi, PluginProjectHandle, PluginTerminalHandle } from "./reference-api.js";
+
+export type { PluginClientLocation, PluginClientLocationSource } from "./contracts.js";

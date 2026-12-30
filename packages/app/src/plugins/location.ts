@@ -9,17 +9,17 @@ export interface PluginLocation {
   serverId: string;
   workspaceId: string | null;
   agentId: string | null;
+  tabKind?: string | null;
+  tabTargetId?: string | null;
+  panelId?: string | null;
 }
 
 let current: PluginLocation | null = null;
 const listeners = new Set<() => void>();
 
 function sameLocation(left: PluginLocation | null, right: PluginLocation | null): boolean {
-  return (
-    left?.serverId === right?.serverId &&
-    left?.workspaceId === right?.workspaceId &&
-    left?.agentId === right?.agentId
-  );
+  const keys = ["serverId", "workspaceId", "agentId", "tabKind", "tabTargetId", "panelId"] as const;
+  return keys.every((key) => (left?.[key] ?? null) === (right?.[key] ?? null));
 }
 
 export function publishPluginLocation(next: PluginLocation | null): void {

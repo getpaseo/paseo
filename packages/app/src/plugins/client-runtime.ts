@@ -14,6 +14,7 @@ import { pluginButtonStore } from "./buttons";
 import type { InstalledPlugin } from "./types";
 import { pluginWorkspaceLayoutSource } from "./workspace-layout";
 import { defaultSidebarViewSelectionStore } from "./sidebar-view/selection";
+import { getPluginLocation, subscribePluginLocation } from "./location";
 
 export function createPluginClientRuntime(
   installation: InstalledPlugin,
@@ -28,6 +29,22 @@ export function createPluginClientRuntime(
     ...capabilities,
     i18n: installation.i18n,
     playAudio: createPlayAudio(audio, installation.lifetime.signal),
+    location: {
+      get() {
+        const location = getPluginLocation();
+        return location
+          ? {
+              serverId: location.serverId,
+              workspaceId: location.workspaceId,
+              agentId: location.agentId,
+              tabKind: location.tabKind ?? null,
+              tabTargetId: location.tabTargetId ?? null,
+              panelId: location.panelId ?? null,
+            }
+          : null;
+      },
+      subscribe: subscribePluginLocation,
+    },
     hosts: getPluginClientApi(installation).hosts,
     lifetimeSignal: installation.lifetime.signal,
     sidebarViewStore: defaultSidebarViewSelectionStore,

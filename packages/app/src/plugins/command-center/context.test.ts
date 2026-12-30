@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeLayout, type WorkspaceLayout } from "@/stores/workspace-layout-store";
-import { getFocusedAgentId } from "./context";
+import { getFocusedAgentId, getFocusedTabInfo } from "./context";
 
 function layout(target: import("@/workspace-tabs/model").WorkspaceTabTarget): WorkspaceLayout {
   return normalizeLayout({
@@ -47,5 +47,50 @@ describe("plugin Command Center agent context", () => {
         }),
       ),
     ).toBeNull();
+  });
+});
+
+describe("plugin client focus context", () => {
+  it("reports workspace panel and terminal tabs", () => {
+    expect(
+      getFocusedTabInfo(
+        layout({
+          kind: "plugin",
+          pluginId: "review",
+          panelId: "details",
+          context: "workspace",
+        }),
+      ),
+    ).toEqual({
+      agentId: null,
+      tabKind: "plugin",
+      tabTargetId: "details",
+      panelId: "review/details",
+    });
+    expect(getFocusedTabInfo(layout({ kind: "terminal", terminalId: "term-1" }))).toEqual({
+      agentId: null,
+      tabKind: "terminal",
+      tabTargetId: "term-1",
+      panelId: null,
+    });
+  });
+
+  it("keeps the agent id for an agent-scoped plugin panel", () => {
+    expect(
+      getFocusedTabInfo(
+        layout({
+          kind: "plugin",
+          pluginId: "review",
+          panelId: "details",
+          context: "agent",
+          agentId: "agent-1",
+        }),
+      ),
+    ).toEqual({
+      agentId: "agent-1",
+      tabKind: "plugin",
+      tabTargetId: "details",
+      panelId: "review/details",
+    });
   });
 });

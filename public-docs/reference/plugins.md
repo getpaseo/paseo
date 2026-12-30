@@ -339,6 +339,23 @@ Browsers require user interaction before allowing sound; handle rejection and of
 play button. The function plays on the device running the plugin client, not on the daemon,
 and does not promise delivery while the app is suspended or closed.
 
+### Active client location
+
+`client.location` is present on hosts that report the top-level Paseo UI focus. Check for it
+before reading. `get()` returns `{ serverId, workspaceId, agentId, tabKind, tabTargetId, panelId }`
+or `null` when no host is active; `subscribe(listener)` follows changes. `agentId` is the focused
+session when an agent tab or agent-scoped plugin panel is focused. `workspaceId` and `agentId` may
+be `null` while a route resolves. Compare `serverId` with the surface's `host.id` when a plugin is
+installed on several hosts, and treat this as a hint rather than an authoritative target.
+
+```ts
+const focus = client.location?.get();
+const stop = client.location?.subscribe(() => {
+  const next = client.location?.get();
+  // Update plugin UI or send the focus to the plugin server.
+});
+```
+
 ### External links and workspace browsers
 
 Use `ExternalLink` to open documentation outside Paseo:
