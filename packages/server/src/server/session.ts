@@ -83,6 +83,7 @@ import {
   ArchivedWorkspaceHead,
   LiveHeartbeatCollection,
   serializeAgentStreamEvent,
+  getPluginRpcLogFields,
   type AgentSnapshotPayload,
   type AgentAttachment,
   type FirstAgentContext,
@@ -3199,7 +3200,7 @@ export class Session {
           return;
         }
         const err = error instanceof Error ? error : new Error(String(error));
-        this.sessionLogger.error({ err }, "Error handling message");
+        this.sessionLogger.error({ err, ...getPluginRpcLogFields(msg) }, "Error handling message");
 
         const requestId =
           "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
