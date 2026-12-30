@@ -1,5 +1,7 @@
-use crate::interaction::{release_scroll, InteractionState};
-use crate::layout::{BulletKind, LaidOutDocument, LaidOutItem};
+use crate::interaction::{link_hover_payload, release_scroll, HoveredLink, InteractionState};
+use crate::layout::{
+    BulletKind, ImageAtom, InteractiveLinkRect, LaidOutDocument, LaidOutItem, LinkSpan,
+};
 use crate::model::hs_color;
 use crate::selection::{BlockSource, Highlights};
 use gpui::{
@@ -7,12 +9,107 @@ use gpui::{
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
     StatefulInteractiveElement, Style, Styled, StyledImage, Window,
 };
+use react_native_gpui::extensions::store_handle;
 use react_native_gpui::host_component::{
     rich_text_element, RichParagraph, RichTextAlign, RichTextRun,
 };
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
 
 /// The highlight of a selection the app did not give a color for.
 const DEFAULT_SELECTION_COLOR: u32 = 0x663B_82F6;
+
+fn subtract_ranges(base: Range<usize>, excluded: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut parts = vec![base];
+    for ex in excluded {
+        let mut next = Vec::with_capacity(parts.len());
+        for part in parts {
+            if ex.end <= part.start || ex.start >= part.end {
+                next.push(part);
+                continue;
+            }
+            if part.start < ex.start {
+                next.push(part.start..ex.start);
+            }
+            if ex.end < part.end {
+                next.push(ex.end..part.end);
+            }
+        }
+        parts = next;
+    }
+    parts
+}
+
+pub fn apply_hover_underline<'a>(
+    paragraph: &'a RichParagraph,
+    links: &[LinkSpan],
+    image_atoms: &[ImageAtom],
+    hovered_link_id: Option<usize>,
+) -> Cow<'a, RichParagraph> {
+    let Some(link_id) = hovered_link_id else {
+        return Cow::Borrowed(paragraph);
+    };
+    let excluded: Vec<Range<usize>> = image_atoms
+        .iter()
+        .map(|atom| atom.byte_range.clone())
+        .collect();
+    let mut underline_ranges: Vec<Range<usize>> = Vec::new();
+    for link in links {
+        if link.link_id == link_id && link.byte_range.start < link.byte_range.end {
+            underline_ranges.extend(subtract_ranges(link.byte_range.clone(), &excluded));
+        }
+    }
+    if underline_ranges.is_empty() {
+        return Cow::Borrowed(paragraph);
+    }
+    underline_ranges.sort_by_key(|range| range.start);
+
+    let mut runs = Vec::with_capacity(paragraph.runs.len() + underline_ranges.len());
+    let mut cursor = 0usize;
+    for run in &paragraph.runs {
+        let run_start = cursor;
+        let run_end = cursor + run.text.len();
+        cursor = run_end;
+
+        let mut pos = run_start;
+        for range in &underline_ranges {
+            if range.end <= run_start || range.start >= run_end {
+                continue;
+            }
+            let overlap_start = range.start.max(run_start);
+            let overlap_end = range.end.min(run_end);
+            if overlap_end <= pos {
+                continue;
+            }
+            if pos < overlap_start {
+                let mut before = run.clone();
+                before.text = run.text[pos - run_start..overlap_start - run_start].to_string();
+                runs.push(before);
+            }
+            let slice_start = overlap_start.max(pos);
+            if slice_start < overlap_end {
+                let mut hit = run.clone();
+                hit.text = run.text[slice_start - run_start..overlap_end - run_start].to_string();
+                hit.underline = true;
+                runs.push(hit);
+                pos = overlap_end;
+            }
+        }
+        if pos < run_end {
+            let mut after = run.clone();
+            after.text = run.text[pos - run_start..].to_string();
+            runs.push(after);
+        }
+    }
+
+    Cow::Owned(RichParagraph {
+        runs,
+        text_align: paragraph.text_align,
+        max_lines: paragraph.max_lines,
+    })
+}
 
 /// The paragraph's text, with `rects` painted behind it where it is selected.
 fn selectable_text(
@@ -52,6 +149,8 @@ pub fn render_document(
     } else {
         doc.selection_color
     });
+    let hovered_link_id = interaction.hovered_link_id(node_tag, doc.content_hash);
+    let mut next_hotspot_id = 0usize;
     let mut root = div()
         .relative()
         .w(px(doc.width.max(0.0)))
@@ -59,20 +158,28 @@ pub fn render_document(
 
     for (idx, item) in doc.items.iter().enumerate() {
         let element = match item {
-            LaidOutItem::Paragraph(para) => div()
-                .absolute()
-                .left(px(para.x))
-                .top(px(para.y))
-                .w(px(para.width.max(0.0)))
-                .h(px(para.height.max(0.0)))
-                .child(selectable_text(
+            LaidOutItem::Paragraph(para) => {
+                let paragraph = apply_hover_underline(
                     &para.paragraph,
-                    para.width.max(0.0),
-                    para.height.max(0.0),
-                    highlights.rects(BlockSource::Paragraph(idx)),
-                    selection_color,
-                ))
-                .into_any_element(),
+                    &para.links,
+                    &para.image_atoms,
+                    hovered_link_id,
+                );
+                div()
+                    .absolute()
+                    .left(px(para.x))
+                    .top(px(para.y))
+                    .w(px(para.width.max(0.0)))
+                    .h(px(para.height.max(0.0)))
+                    .child(selectable_text(
+                        &paragraph,
+                        para.width.max(0.0),
+                        para.height.max(0.0),
+                        highlights.rects(BlockSource::Paragraph(idx)),
+                        selection_color,
+                    ))
+                    .into_any_element()
+            }
             LaidOutItem::Bullet {
                 x,
                 y,
@@ -214,8 +321,10 @@ pub fn render_document(
                         .px(px(cell.pad_x))
                         .py(px(cell.pad_y));
                     let (text_w, text_h) = cell.text_size();
+                    let paragraph =
+                        apply_hover_underline(&cell.paragraph, &cell.links, &[], hovered_link_id);
                     cell_div = cell_div.child(selectable_text(
-                        &cell.paragraph,
+                        &paragraph,
                         text_w,
                         text_h,
                         highlights.rects(BlockSource::TableCell {
@@ -227,15 +336,17 @@ pub fn render_document(
                     content = content.child(cell_div);
                 }
                 for link in &table.links {
-                    content = content.child(
-                        div()
-                            .absolute()
-                            .left(px(link.x - table.x))
-                            .top(px(link.y - table.y))
-                            .w(px(link.width.max(1.0)))
-                            .h(px(link.height.max(1.0)))
-                            .cursor(CursorStyle::PointingHand),
-                    );
+                    let hotspot_id = next_hotspot_id;
+                    next_hotspot_id += 1;
+                    content = content.child(link_hotspot(
+                        link,
+                        link.x - table.x,
+                        link.y - table.y,
+                        node_tag,
+                        doc.content_hash,
+                        hotspot_id,
+                        interaction,
+                    ));
                 }
 
                 let mut outer = div()
@@ -327,10 +438,21 @@ pub fn render_document(
         root = root.child(element);
     }
 
-    // Add invisible cursor hotspots over link and interactive image rects so
-    // hovering shows a pointer cursor instead of the selectable I-beam.
+    // Add hoverable cursor hotspots over link rects and pointer cursor hotspots
+    // over interactive images so hovering shows a pointer cursor instead of the
+    // selectable I-beam.
     for link in &doc.links {
-        root = root.child(pointer_hotspot(link.x, link.y, link.width, link.height));
+        let hotspot_id = next_hotspot_id;
+        next_hotspot_id += 1;
+        root = root.child(link_hotspot(
+            link,
+            link.x,
+            link.y,
+            node_tag,
+            doc.content_hash,
+            hotspot_id,
+            interaction,
+        ));
     }
     if doc.image_press_enabled {
         for image in &doc.images {
@@ -339,6 +461,160 @@ pub fn render_document(
     }
 
     root.into_any_element()
+}
+
+fn link_hotspot(
+    link: &InteractiveLinkRect,
+    left: f32,
+    top: f32,
+    node_tag: i32,
+    content_hash: u64,
+    hotspot_id: usize,
+    interaction: &InteractionState,
+) -> AnyElement {
+    let key = ((node_tag as u64) << 24) | hotspot_id as u64;
+    let width = link.width.max(1.0);
+    let height = link.height.max(1.0);
+    let tracked_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+    let hover_bounds = tracked_bounds.clone();
+    let interaction = interaction.clone();
+    let link_id = link.link_id;
+    let url = link.url.clone();
+    let source_type = link.source_type.clone();
+    let title = link.title.clone().unwrap_or_default();
+    let text = link.text.clone();
+
+    div()
+        .id(("md-link", key))
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .h(px(height))
+        .cursor(CursorStyle::PointingHand)
+        .on_hover(move |hovered: &bool, window: &mut Window, cx: &mut App| {
+            if *hovered {
+                let (x, y, w, h) = hover_bounds
+                    .get()
+                    .map(|b| {
+                        (
+                            f32::from(b.origin.x),
+                            f32::from(b.origin.y),
+                            f32::from(b.size.width),
+                            f32::from(b.size.height),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        let pos = window.mouse_position();
+                        (f32::from(pos.x), f32::from(pos.y), 0.0, height)
+                    });
+                let next = HoveredLink {
+                    content_hash,
+                    link_id,
+                    url: url.clone(),
+                    source_type: source_type.clone(),
+                    title: title.clone(),
+                    text: text.clone(),
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                };
+                if interaction.set_hovered_link(node_tag, hotspot_id, next.clone()) {
+                    window.refresh();
+                    if let Some(store) = store_handle(cx) {
+                        store.dispatch_event(
+                            node_tag,
+                            "topLinkHover",
+                            &link_hover_payload(Some(&next)),
+                            cx,
+                        );
+                    }
+                }
+            } else if interaction
+                .clear_hovered_hotspot(node_tag, hotspot_id)
+                .is_some()
+            {
+                window.refresh();
+                if let Some(store) = store_handle(cx) {
+                    store.dispatch_event(node_tag, "topLinkHover", &link_hover_payload(None), cx);
+                }
+            }
+        })
+        .child(HotspotBounds {
+            bounds: tracked_bounds,
+        })
+        .into_any_element()
+}
+
+struct HotspotBounds {
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl IntoElement for HotspotBounds {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for HotspotBounds {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (
+            window.request_layout(
+                Style {
+                    position: gpui::Position::Absolute,
+                    size: gpui::size(gpui::relative(1.0).into(), gpui::relative(1.0).into()),
+                    ..Default::default()
+                },
+                [],
+                cx,
+            ),
+            (),
+        )
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.bounds.set(Some(bounds));
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
 }
 
 fn pointer_hotspot(x: f32, y: f32, width: f32, height: f32) -> AnyElement {
@@ -577,5 +853,85 @@ fn render_bullet(x: f32, y: f32, width: f32, line_height: f32, kind: &BulletKind
             }
             cb.into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{ImageAtom, LinkSpan};
+    use std::borrow::Cow;
+
+    #[test]
+    fn hover_underline_marks_only_hovered_link_span_and_skips_adjacent_and_inline_images() {
+        // Text: "αβ\u{a0}γ" — adjacent link 1 ("α"), link 2 ("β\u{a0}γ") with an inline image atom on "\u{a0}".
+        let text = "αβ\u{a0}γ".to_string();
+        let alpha_end = "α".len();
+        let beta_end = "αβ".len();
+        let img_end = "αβ\u{a0}".len();
+        let paragraph = RichParagraph {
+            runs: vec![RichTextRun {
+                text: text.clone(),
+                color: 0xFF25_63EB,
+                underline: false,
+                ..Default::default()
+            }],
+            text_align: RichTextAlign::Left,
+            max_lines: 0,
+        };
+        let links = vec![
+            LinkSpan {
+                byte_range: 0..alpha_end,
+                link_id: 1,
+                url: "https://example.com".to_string(),
+                source_type: "markdown".to_string(),
+                title: None,
+                text: "α".to_string(),
+            },
+            LinkSpan {
+                byte_range: alpha_end..text.len(),
+                link_id: 2,
+                url: "https://example.com".to_string(),
+                source_type: "markdown".to_string(),
+                title: None,
+                text: "β\u{a0}γ".to_string(),
+            },
+        ];
+        let image_atoms = vec![ImageAtom {
+            byte_range: beta_end..img_end,
+            label: "icon".to_string(),
+        }];
+
+        // No hovered link borrows the original paragraph without allocating.
+        assert!(matches!(
+            apply_hover_underline(&paragraph, &links, &image_atoms, None),
+            Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            apply_hover_underline(&paragraph, &links, &image_atoms, Some(99)),
+            Cow::Borrowed(_)
+        ));
+
+        // Hovering link 1 underlines only "α", leaving adjacent link 2 untouched.
+        let first = apply_hover_underline(&paragraph, &links, &image_atoms, Some(1));
+        assert_eq!(
+            first
+                .runs
+                .iter()
+                .map(|r| (r.text.as_str(), r.underline))
+                .collect::<Vec<_>>(),
+            vec![("α", true), ("β\u{a0}γ", false)]
+        );
+
+        // Hovering link 2 underlines "β" and "γ", skipping the inline image placeholder.
+        let second = apply_hover_underline(&paragraph, &links, &image_atoms, Some(2));
+        assert_eq!(
+            second
+                .runs
+                .iter()
+                .map(|r| (r.text.as_str(), r.underline))
+                .collect::<Vec<_>>(),
+            vec![("α", false), ("β", true), ("\u{a0}", false), ("γ", true)]
+        );
     }
 }

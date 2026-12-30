@@ -12,8 +12,11 @@ use std::ops::Range;
 #[derive(Clone, Debug)]
 pub struct LinkSpan {
     pub byte_range: Range<usize>,
+    pub link_id: usize,
     pub url: String,
     pub source_type: String,
+    pub title: Option<String>,
+    pub text: String,
 }
 
 #[derive(Clone, Debug)]
@@ -22,8 +25,11 @@ pub struct InteractiveLinkRect {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    pub link_id: usize,
     pub url: String,
     pub source_type: String,
+    pub title: Option<String>,
+    pub text: String,
 }
 
 #[derive(Clone, Debug)]
@@ -170,6 +176,7 @@ pub struct LaidOutTableCell {
     pub pad_y: f32,
     pub bg_color: u32,
     pub paragraph: RichParagraph,
+    pub links: Vec<LinkSpan>,
     pub text_width: f32,
     pub text_height: f32,
 }
@@ -274,8 +281,10 @@ struct InlineCtx {
     line_height: f32,
     underline: bool,
     strikethrough: bool,
+    link_id: Option<usize>,
     link_url: Option<String>,
     link_source_type: Option<String>,
+    link_title: Option<String>,
 }
 
 impl InlineCtx {
@@ -310,8 +319,10 @@ impl InlineCtx {
             line_height,
             underline: false,
             strikethrough: false,
+            link_id: None,
             link_url: None,
             link_source_type: None,
+            link_title: None,
         }
     }
 }
@@ -333,6 +344,7 @@ struct InlineImageSpan {
 
 struct InlineBuilder<'a> {
     style: &'a MarkdownStyle,
+    next_link_id: &'a mut usize,
     runs: Vec<RichTextRun>,
     links: Vec<LinkSpan>,
     plain_text: String,
@@ -342,9 +354,10 @@ struct InlineBuilder<'a> {
 }
 
 impl<'a> InlineBuilder<'a> {
-    fn new(style: &'a MarkdownStyle) -> Self {
+    fn new(style: &'a MarkdownStyle, next_link_id: &'a mut usize) -> Self {
         Self {
             style,
+            next_link_id,
             runs: Vec::new(),
             links: Vec::new(),
             plain_text: String::new(),
@@ -429,22 +442,31 @@ impl<'a> InlineBuilder<'a> {
         self.plain_text.push_str(text);
         let end = self.plain_text.len();
 
-        if let (Some(url), Some(src)) = (&ctx.link_url, &ctx.link_source_type) {
+        if let (Some(link_id), Some(url), Some(src)) =
+            (ctx.link_id, &ctx.link_url, &ctx.link_source_type)
+        {
             if let Some(last) = self.links.last_mut() {
-                if last.byte_range.end == start && last.url == *url && last.source_type == *src {
+                if last.byte_range.end == start && last.link_id == link_id {
                     last.byte_range.end = end;
+                    last.text.push_str(text);
                 } else {
                     self.links.push(LinkSpan {
                         byte_range: start..end,
+                        link_id,
                         url: url.clone(),
                         source_type: src.clone(),
+                        title: ctx.link_title.clone(),
+                        text: text.to_string(),
                     });
                 }
             } else {
                 self.links.push(LinkSpan {
                     byte_range: start..end,
+                    link_id,
                     url: url.clone(),
                     source_type: src.clone(),
+                    title: ctx.link_title.clone(),
+                    text: text.to_string(),
                 });
             }
         }
@@ -628,8 +650,15 @@ impl<'a> InlineBuilder<'a> {
                     next.background_color = link_bg;
                 }
                 if !url.is_empty() {
+                    let link_id = *self.next_link_id;
+                    *self.next_link_id += 1;
+                    next.link_id = Some(link_id);
                     next.link_url = Some(url);
                     next.link_source_type = Some(source_type.to_string());
+                    next.link_title = node
+                        .attr("title")
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
                 }
                 for child in node.children_slice() {
                     self.walk(child, &next);
@@ -683,6 +712,7 @@ struct LayoutEngine<'a> {
     snapshot: &'a MarkdownSnapshot,
     doc: LaidOutDocument,
     task_index: i32,
+    next_link_id: usize,
 }
 
 impl<'a> LayoutEngine<'a> {
@@ -691,6 +721,7 @@ impl<'a> LayoutEngine<'a> {
             snapshot,
             doc: LaidOutDocument::default(),
             task_index: 0,
+            next_link_id: 1,
         }
     }
 
@@ -792,7 +823,8 @@ impl<'a> LayoutEngine<'a> {
         if strikethrough_all {
             ctx.strikethrough = true;
         }
-        let mut builder = InlineBuilder::new(self.style()).with_inline_images();
+        let mut builder =
+            InlineBuilder::new(&self.snapshot.style, &mut self.next_link_id).with_inline_images();
         if node.node_type == "LatexMathDisplay" {
             builder.walk(node, &ctx);
         } else {
@@ -829,8 +861,11 @@ impl<'a> LayoutEngine<'a> {
                             y: y + ry,
                             width: rw,
                             height: rh,
+                            link_id: link.link_id,
                             url: link.url.clone(),
                             source_type: link.source_type.clone(),
+                            title: link.title.clone(),
+                            text: link.text.clone(),
                         });
                     }
                 }
@@ -1624,10 +1659,13 @@ impl<'a> LayoutEngine<'a> {
                             line_height,
                             underline: false,
                             strikethrough: false,
+                            link_id: None,
                             link_url: None,
                             link_source_type: None,
+                            link_title: None,
                         };
-                        let mut builder = InlineBuilder::new(self.style());
+                        let mut builder =
+                            InlineBuilder::new(&self.snapshot.style, &mut self.next_link_id);
                         if let Some(c) = cell_node {
                             for ch in c.children_slice() {
                                 builder.walk(ch, &ctx);
@@ -1728,8 +1766,11 @@ impl<'a> LayoutEngine<'a> {
                                     y: cur_y + pad_y + ry,
                                     width: rw,
                                     height: rh,
+                                    link_id: link.link_id,
                                     url: link.url.clone(),
                                     source_type: link.source_type.clone(),
+                                    title: link.title.clone(),
+                                    text: link.text.clone(),
                                 });
                             }
                         }
@@ -1743,6 +1784,7 @@ impl<'a> LayoutEngine<'a> {
                             pad_y,
                             bg_color: row_bg,
                             paragraph: cell.paragraph,
+                            links: cell.links,
                             text_width: text_w,
                             text_height: th,
                         });
@@ -2717,5 +2759,98 @@ mod tests {
         assert_eq!(doc.images.len(), 1);
         assert_eq!(doc.images[0].url, "file:///tmp/diagram.png");
         assert_eq!(doc.images[0].alt_text, "Diagram");
+    }
+
+    #[test]
+    fn layout_assigns_unique_link_ids_titles_and_visible_text_for_paragraph_and_table_links() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 42,
+            "isGFM": true,
+            "style": { "paragraph": { "fontSize": 14, "lineHeight": 20 } },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    {
+                        "type": "Paragraph",
+                        "children": [
+                            {
+                                "type": "Link",
+                                "attributes": { "url": "https://example.com", "title": "First doc" },
+                                "children": [
+                                    { "type": "Text", "content": "Docs" }
+                                ]
+                            },
+                            { "type": "Text", "content": " and " },
+                            {
+                                "type": "Link",
+                                "attributes": { "url": "https://example.com" },
+                                "children": [
+                                    { "type": "Text", "content": "Again" }
+                                ]
+                            }
+                        ]
+                    },
+                    {
+                        "type": "Table",
+                        "children": [
+                            {
+                                "type": "TableBody",
+                                "children": [
+                                    {
+                                        "type": "TableRow",
+                                        "children": [
+                                            {
+                                                "type": "TableCell",
+                                                "children": [
+                                                    {
+                                                        "type": "Link",
+                                                        "attributes": { "url": "src/index.ts:12", "title": "Entry" },
+                                                        "children": [
+                                                            { "type": "Text", "content": "index.ts" }
+                                                        ]
+                                                    }
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        }))
+        .expect("snapshot");
+
+        let doc = layout_document(&snap, Some(400.0));
+        let para = doc
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LaidOutItem::Paragraph(para) => Some(para),
+                _ => None,
+            })
+            .expect("paragraph");
+        assert_eq!(para.links.len(), 2);
+        assert_ne!(para.links[0].link_id, para.links[1].link_id);
+        assert_eq!(para.links[0].title.as_deref(), Some("First doc"));
+        assert_eq!(para.links[0].text, "Docs");
+        assert_eq!(para.links[1].title, None);
+        assert_eq!(para.links[1].text, "Again");
+
+        let table = doc
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LaidOutItem::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("table");
+        assert_eq!(table.cells.len(), 1);
+        assert_eq!(table.cells[0].links.len(), 1);
+        assert_ne!(table.cells[0].links[0].link_id, para.links[0].link_id);
+        assert_ne!(table.cells[0].links[0].link_id, para.links[1].link_id);
+        assert_eq!(table.cells[0].links[0].title.as_deref(), Some("Entry"));
+        assert_eq!(table.cells[0].links[0].text, "index.ts");
     }
 }

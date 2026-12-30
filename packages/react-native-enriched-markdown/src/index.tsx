@@ -36,6 +36,7 @@ export type {
   LinkPressEvent,
   LinkLongPressEvent,
   LinkContextMenuEvent,
+  LinkHoverEvent,
   ImagePressEvent,
   ImageContextMenuEvent,
   TaskListItemPressEvent,

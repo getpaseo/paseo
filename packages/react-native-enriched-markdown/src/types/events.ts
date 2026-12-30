@@ -17,6 +17,22 @@ export interface LinkContextMenuEvent {
   pageY: number;
 }
 
+export interface LinkHoverEvent {
+  hovered: boolean;
+  url: string;
+  /** Syntax of the hovered occurrence, as on `LinkPressEvent`. */
+  sourceType: NonNullable<LinkPressEvent['sourceType']>;
+  /** Markdown link title attribute, empty string when omitted. */
+  title: string;
+  /** Visible link text. */
+  text: string;
+  /** Hovered link rect, in window coordinates. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface ImagePressEvent {
   url: string;
   altText: string;
