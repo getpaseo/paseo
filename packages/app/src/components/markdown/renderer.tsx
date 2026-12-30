@@ -511,7 +511,11 @@ function MarkdownPartBody({
   });
   const describeHover = useStableEvent((hovered: LinkPressEvent): LinkHoverSubject | null => {
     const link = readLink(hovered);
-    if (link.kind === "web") return { kind: "web", url: link.url };
+    if (link.kind === "web") {
+      const isForgeShorthand =
+        hovered.sourceType === "text" && Boolean(activeForgeShorthand?.resolve(hovered.url));
+      return isForgeShorthand ? { kind: "forge", url: link.url } : { kind: "web", url: link.url };
+    }
     if (link.kind === "source") return { kind: "source", source: link.source };
     return null;
   });

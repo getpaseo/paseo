@@ -1,31 +1,12 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import type { LinkHoverEvent, LinkPressEvent } from "react-native-enriched-markdown";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { LinkHoverEvent } from "react-native-enriched-markdown";
 import { useFileLink, type AssistantFileLinkSource } from "@/assistant-file-links";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { hasLinkTooltipContent, LinkTooltipBody, resolveLinkTooltip } from "../link-tooltip";
+import type { LinkHoverHandlers, LinkHoverProps, LinkHoverSubject } from "./types";
 
-export type LinkHoverSubject =
-  | { kind: "web"; url: string }
-  | { kind: "source"; source: AssistantFileLinkSource };
-
-export interface LinkHoverProps {
-  markdown: string;
-  describeHover: (link: LinkPressEvent) => LinkHoverSubject | null;
-  children: ReactNode;
-}
-
-export interface LinkHoverHandlers {
-  onLinkHover: (event: LinkHoverEvent) => void;
-}
+export type { LinkHoverHandlers, LinkHoverProps, LinkHoverSubject };
 
 interface HoveredLinkSession {
   key: number;
@@ -41,11 +22,13 @@ const LinkHoverContext = createContext<((event: LinkHoverEvent) => void) | null>
 function TooltipSurface({
   event,
   open,
+  rawDestination,
   forgeUrl,
   tooltipPath,
 }: {
   event: LinkHoverEvent;
   open: boolean;
+  rawDestination: string;
   forgeUrl: string | null;
   tooltipPath: string | null;
 }) {
@@ -54,11 +37,11 @@ function TooltipSurface({
       resolveLinkTooltip({
         forgeUrl,
         tooltipPath,
-        rawDestination: forgeUrl ?? event.url,
+        rawDestination: forgeUrl ?? rawDestination,
         rawTitle: event.title || undefined,
         visibleText: event.text || null,
       }),
-    [event.text, event.title, event.url, forgeUrl, tooltipPath],
+    [event.text, event.title, forgeUrl, rawDestination, tooltipPath],
   );
   const anchorRect = useMemo(
     () => ({ x: event.x, y: event.y, width: event.width, height: event.height }),
@@ -89,16 +72,36 @@ function SourceLinkTooltip({
   useEffect(() => {
     onHoverIn();
   }, [onHoverIn, source]);
-  return <TooltipSurface event={event} open={open} forgeUrl={null} tooltipPath={tooltipPath} />;
+  return (
+    <TooltipSurface
+      event={event}
+      open={open}
+      rawDestination={event.url}
+      forgeUrl={null}
+      tooltipPath={tooltipPath}
+    />
+  );
 }
 
 function HoveredLinkTooltip({ session }: { session: HoveredLinkSession }) {
+  if (session.subject.kind === "forge") {
+    return (
+      <TooltipSurface
+        event={session.event}
+        open={session.open}
+        rawDestination={session.subject.url}
+        forgeUrl={session.subject.url}
+        tooltipPath={null}
+      />
+    );
+  }
   if (session.subject.kind === "web") {
     return (
       <TooltipSurface
         event={session.event}
         open={session.open}
-        forgeUrl={session.subject.url}
+        rawDestination={session.subject.url}
+        forgeUrl={null}
         tooltipPath={null}
       />
     );

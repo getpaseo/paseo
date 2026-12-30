@@ -244,4 +244,37 @@ describe("GPUI Markdown LinkHover", () => {
     view.rerenderMarkdown("Updated message without links.");
     expect(view.queryByRole("tooltip")).toBeNull();
   });
+
+  it("suppresses bare HTTPS autolinks on web subjects while showing forge shorthand destinations", () => {
+    const view = renderLinkHover({
+      describeHover: (link) =>
+        link.url === "#123"
+          ? { kind: "forge", url: "https://github.com/getpaseo/paseo/issues/123" }
+          : { kind: "web", url: link.url },
+    });
+
+    view.emitHover(
+      hoverEvent({ url: "https://example.com", text: "https://example.com", sourceType: "text" }),
+    );
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(view.queryByRole("tooltip")).toBeNull();
+
+    view.emitHover(
+      hoverEvent({ url: "https://example.com", text: "Docs", sourceType: "markdown" }),
+    );
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(view.getByRole("tooltip").textContent).toBe("https://example.com/");
+
+    view.emitHover(hoverEvent({ url: "#123", text: "#123", sourceType: "text" }));
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(view.getByRole("tooltip").textContent).toBe(
+      "https://github.com/getpaseo/paseo/issues/123",
+    );
+  });
 });

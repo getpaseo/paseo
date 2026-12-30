@@ -1,6 +1,6 @@
 use crate::layout::{
     InteractiveCopyRect, InteractiveImageRect, InteractiveLinkRect, InteractiveTaskRect,
-    LaidOutDocument, LaidOutItem,
+    LaidOutDocument, LaidOutItem, LinkInfo,
 };
 use gpui::{Pixels, Point, ScrollHandle};
 use react_native_gpui::extensions::input::{
@@ -91,11 +91,7 @@ pub enum ContextMenuAction {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoveredLink {
     pub content_hash: u64,
-    pub link_id: usize,
-    pub url: String,
-    pub source_type: String,
-    pub title: String,
-    pub text: String,
+    pub info: Arc<LinkInfo>,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -112,10 +108,10 @@ pub fn link_hover_payload(link: Option<&HoveredLink>) -> Value {
     match link {
         Some(link) => json!({
             "hovered": true,
-            "url": link.url,
-            "sourceType": link.source_type,
-            "title": link.title,
-            "text": link.text,
+            "url": link.info.url,
+            "sourceType": link.info.source_type,
+            "title": link.info.title.as_deref().unwrap_or(""),
+            "text": link.info.text,
             "x": link.x,
             "y": link.y,
             "width": link.width,
@@ -231,8 +227,8 @@ where
 {
     if let Some(link) = hit_test_link_with_scroll(doc, x, y, table_scroll_x) {
         return Some(PressTarget::Link {
-            url: link.url.clone(),
-            source_type: link.source_type.clone(),
+            url: link.info.url.clone(),
+            source_type: link.info.source_type.clone(),
         });
     }
     if let Some(task) = hit_test_task(doc, x, y) {
@@ -301,8 +297,8 @@ impl InteractionState {
             self.scroll_x(tag, item)
         }) {
             return ContextMenuAction::Link {
-                url: link.url.clone(),
-                source_type: link.source_type.clone(),
+                url: link.info.url.clone(),
+                source_type: link.info.source_type.clone(),
                 page_x: f32::from(position.x),
                 page_y: f32::from(position.y),
             };
@@ -339,7 +335,7 @@ impl InteractionState {
             .unwrap_or_else(|e| e.into_inner())
             .get(&tag)
             .filter(|entry| entry.link.content_hash == content_hash)
-            .map(|entry| entry.link.link_id)
+            .map(|entry| entry.link.info.id)
     }
 
     /// Records the hovered hotspot for `tag`, returning `true` when the active
@@ -521,11 +517,13 @@ mod tests {
                 y: 12.0,
                 width: 80.0,
                 height: 20.0,
-                link_id: 1,
-                url: "https://example.com".to_string(),
-                source_type: "markdown".to_string(),
-                title: None,
-                text: "example".to_string(),
+                info: Arc::new(LinkInfo {
+                    id: 1,
+                    url: "https://example.com".to_string(),
+                    source_type: "markdown".to_string(),
+                    title: None,
+                    text: "example".to_string(),
+                }),
             }],
             ..Default::default()
         };
@@ -585,11 +583,13 @@ mod tests {
             y,
             width: 80.0,
             height: 20.0,
-            link_id: 1,
-            url: url.to_string(),
-            source_type: "markdown".to_string(),
-            title: None,
-            text: url.to_string(),
+            info: Arc::new(LinkInfo {
+                id: 1,
+                url: url.to_string(),
+                source_type: "markdown".to_string(),
+                title: None,
+                text: url.to_string(),
+            }),
         }
     }
 
@@ -786,11 +786,13 @@ mod tests {
             y: 0.0,
             width: 320.0,
             height: 180.0,
-            link_id: 2,
-            url: "https://example.com/full".to_string(),
-            source_type: "markdown".to_string(),
-            title: None,
-            text: "full".to_string(),
+            info: Arc::new(LinkInfo {
+                id: 2,
+                url: "https://example.com/full".to_string(),
+                source_type: "markdown".to_string(),
+                title: None,
+                text: "full".to_string(),
+            }),
         });
 
         assert_eq!(
@@ -864,30 +866,24 @@ mod tests {
     #[test]
     fn hover_state_handles_out_of_order_leaves_stale_hashes_and_unmounts() {
         let state = InteractionState::default();
-        let link_a = HoveredLink {
-            content_hash: 10,
-            link_id: 1,
-            url: "https://a.example".to_string(),
-            source_type: "markdown".to_string(),
-            title: "A".to_string(),
-            text: "Link A".to_string(),
-            x: 10.0,
-            y: 20.0,
-            width: 40.0,
-            height: 16.0,
+        let make_link = |id: usize, url: &str, title: Option<&str>, text: &str, x: f32, y: f32| {
+            HoveredLink {
+                content_hash: 10,
+                info: Arc::new(LinkInfo {
+                    id,
+                    url: url.to_string(),
+                    source_type: "markdown".to_string(),
+                    title: title.map(str::to_string),
+                    text: text.to_string(),
+                }),
+                x,
+                y,
+                width: 40.0,
+                height: 16.0,
+            }
         };
-        let link_b = HoveredLink {
-            content_hash: 10,
-            link_id: 2,
-            url: "https://b.example".to_string(),
-            source_type: "markdown".to_string(),
-            title: String::new(),
-            text: "Link B".to_string(),
-            x: 60.0,
-            y: 20.0,
-            width: 40.0,
-            height: 16.0,
-        };
+        let link_a = make_link(1, "https://a.example", Some("A"), "Link A", 10.0, 20.0);
+        let link_b = make_link(2, "https://b.example", None, "Link B", 60.0, 20.0);
 
         assert!(state.set_hovered_link(5, 0, link_a.clone()));
         assert!(!state.set_hovered_link(5, 0, link_a));
@@ -907,18 +903,7 @@ mod tests {
         state.set_hovered_link(
             5,
             2,
-            HoveredLink {
-                content_hash: 10,
-                link_id: 3,
-                url: "https://c.example".to_string(),
-                source_type: "text".to_string(),
-                title: String::new(),
-                text: "c.example".to_string(),
-                x: 10.0,
-                y: 40.0,
-                width: 60.0,
-                height: 16.0,
-            },
+            make_link(3, "https://c.example", None, "c.example", 10.0, 40.0),
         );
         assert!(state.clear_hovered_tag(5).is_some());
         assert_eq!(state.hovered_link_id(5, 10), None);
@@ -927,18 +912,7 @@ mod tests {
         state.set_hovered_link(
             8,
             0,
-            HoveredLink {
-                content_hash: 10,
-                link_id: 4,
-                url: "https://d.example".to_string(),
-                source_type: "markdown".to_string(),
-                title: String::new(),
-                text: "D".to_string(),
-                x: 0.0,
-                y: 0.0,
-                width: 10.0,
-                height: 10.0,
-            },
+            make_link(4, "https://d.example", None, "D", 0.0, 0.0),
         );
         state.prune_hovered(|tag| tag != 8);
         assert_eq!(state.hovered_link_id(8, 10), None);

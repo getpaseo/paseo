@@ -1,20 +1,6 @@
-import type { ReactNode } from "react";
-import type { LinkHoverEvent, LinkPressEvent } from "react-native-enriched-markdown";
-import type { AssistantFileLinkSource } from "@/assistant-file-links";
+import type { LinkHoverHandlers, LinkHoverProps, LinkHoverSubject } from "./types";
 
-export type LinkHoverSubject =
-  | { kind: "web"; url: string }
-  | { kind: "source"; source: AssistantFileLinkSource };
-
-export interface LinkHoverProps {
-  markdown: string;
-  describeHover: (link: LinkPressEvent) => LinkHoverSubject | null;
-  children: ReactNode;
-}
-
-export interface LinkHoverHandlers {
-  onLinkHover: (event: LinkHoverEvent) => void;
-}
+export type { LinkHoverHandlers, LinkHoverProps, LinkHoverSubject };
 
 /** Non-GPUI hosts handle link hover in their own renderer (Web) or have no hover pointer (mobile). */
 export function LinkHover({ children }: LinkHoverProps) {

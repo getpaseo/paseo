@@ -5,7 +5,7 @@ use crate::layout::{
 use crate::model::hs_color;
 use crate::selection::{BlockSource, Highlights};
 use gpui::{
-    div, px, AnyElement, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
+    canvas, div, px, AnyElement, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
     StatefulInteractiveElement, Style, Styled, StyledImage, Window,
 };
@@ -57,7 +57,7 @@ pub fn apply_hover_underline<'a>(
         .collect();
     let mut underline_ranges: Vec<Range<usize>> = Vec::new();
     for link in links {
-        if link.link_id == link_id && link.byte_range.start < link.byte_range.end {
+        if link.info.id == link_id && link.byte_range.start < link.byte_range.end {
             underline_ranges.extend(subtract_ranges(link.byte_range.clone(), &excluded));
         }
     }
@@ -478,11 +478,7 @@ fn link_hotspot(
     let tracked_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
     let hover_bounds = tracked_bounds.clone();
     let interaction = interaction.clone();
-    let link_id = link.link_id;
-    let url = link.url.clone();
-    let source_type = link.source_type.clone();
-    let title = link.title.clone().unwrap_or_default();
-    let text = link.text.clone();
+    let info = link.info.clone();
 
     div()
         .id(("md-link", key))
@@ -510,11 +506,7 @@ fn link_hotspot(
                     });
                 let next = HoveredLink {
                     content_hash,
-                    link_id,
-                    url: url.clone(),
-                    source_type: source_type.clone(),
-                    title: title.clone(),
-                    text: text.clone(),
+                    info: info.clone(),
                     x,
                     y,
                     width: w,
@@ -541,80 +533,19 @@ fn link_hotspot(
                 }
             }
         })
-        .child(HotspotBounds {
-            bounds: tracked_bounds,
-        })
-        .into_any_element()
-}
-
-struct HotspotBounds {
-    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-}
-
-impl IntoElement for HotspotBounds {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl Element for HotspotBounds {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        (
-            window.request_layout(
-                Style {
-                    position: gpui::Position::Absolute,
-                    size: gpui::size(gpui::relative(1.0).into(), gpui::relative(1.0).into()),
-                    ..Default::default()
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    tracked_bounds.set(Some(bounds));
                 },
-                [],
-                cx,
-            ),
-            (),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
         )
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
-        _cx: &mut App,
-    ) -> Self::PrepaintState {
-        self.bounds.set(Some(bounds));
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
-        _window: &mut Window,
-        _cx: &mut App,
-    ) {
-    }
+        .into_any_element()
 }
 
 fn pointer_hotspot(x: f32, y: f32, width: f32, height: f32) -> AnyElement {
@@ -859,8 +790,9 @@ fn render_bullet(x: f32, y: f32, width: f32, line_height: f32, kind: &BulletKind
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{ImageAtom, LinkSpan};
+    use crate::layout::{ImageAtom, LinkInfo, LinkSpan};
     use std::borrow::Cow;
+    use std::sync::Arc;
 
     #[test]
     fn hover_underline_marks_only_hovered_link_span_and_skips_adjacent_and_inline_images() {
@@ -882,19 +814,23 @@ mod tests {
         let links = vec![
             LinkSpan {
                 byte_range: 0..alpha_end,
-                link_id: 1,
-                url: "https://example.com".to_string(),
-                source_type: "markdown".to_string(),
-                title: None,
-                text: "α".to_string(),
+                info: Arc::new(LinkInfo {
+                    id: 1,
+                    url: "https://example.com".to_string(),
+                    source_type: "markdown".to_string(),
+                    title: None,
+                    text: "α".to_string(),
+                }),
             },
             LinkSpan {
                 byte_range: alpha_end..text.len(),
-                link_id: 2,
-                url: "https://example.com".to_string(),
-                source_type: "markdown".to_string(),
-                title: None,
-                text: "β\u{a0}γ".to_string(),
+                info: Arc::new(LinkInfo {
+                    id: 2,
+                    url: "https://example.com".to_string(),
+                    source_type: "markdown".to_string(),
+                    title: None,
+                    text: "β\u{a0}γ".to_string(),
+                }),
             },
         ];
         let image_atoms = vec![ImageAtom {

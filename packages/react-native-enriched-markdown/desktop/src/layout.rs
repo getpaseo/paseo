@@ -7,16 +7,23 @@ use react_native_gpui::host_component::{
     measure_rich_text, measure_text, rich_text_range_rects, RichParagraph, RichTextAlign,
     RichTextRun, TextStyle,
 };
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
-#[derive(Clone, Debug)]
-pub struct LinkSpan {
-    pub byte_range: Range<usize>,
-    pub link_id: usize,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkInfo {
+    pub id: usize,
     pub url: String,
     pub source_type: String,
     pub title: Option<String>,
     pub text: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct LinkSpan {
+    pub byte_range: Range<usize>,
+    pub info: Arc<LinkInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -25,11 +32,7 @@ pub struct InteractiveLinkRect {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    pub link_id: usize,
-    pub url: String,
-    pub source_type: String,
-    pub title: Option<String>,
-    pub text: String,
+    pub info: Arc<LinkInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -342,11 +345,20 @@ struct InlineImageSpan {
     height: f32,
 }
 
+struct BuildingLink {
+    byte_range: Range<usize>,
+    id: usize,
+    url: String,
+    source_type: String,
+    title: Option<String>,
+    text: String,
+}
+
 struct InlineBuilder<'a> {
     style: &'a MarkdownStyle,
     next_link_id: &'a mut usize,
     runs: Vec<RichTextRun>,
-    links: Vec<LinkSpan>,
+    links: Vec<BuildingLink>,
     plain_text: String,
     /// `None` where the caller cannot paint over its text (table cells), so an
     /// image there stays its alt text.
@@ -446,13 +458,13 @@ impl<'a> InlineBuilder<'a> {
             (ctx.link_id, &ctx.link_url, &ctx.link_source_type)
         {
             if let Some(last) = self.links.last_mut() {
-                if last.byte_range.end == start && last.link_id == link_id {
+                if last.byte_range.end == start && last.id == link_id {
                     last.byte_range.end = end;
                     last.text.push_str(text);
                 } else {
-                    self.links.push(LinkSpan {
+                    self.links.push(BuildingLink {
                         byte_range: start..end,
-                        link_id,
+                        id: link_id,
                         url: url.clone(),
                         source_type: src.clone(),
                         title: ctx.link_title.clone(),
@@ -460,9 +472,9 @@ impl<'a> InlineBuilder<'a> {
                     });
                 }
             } else {
-                self.links.push(LinkSpan {
+                self.links.push(BuildingLink {
                     byte_range: start..end,
-                    link_id,
+                    id: link_id,
                     url: url.clone(),
                     source_type: src.clone(),
                     title: ctx.link_title.clone(),
@@ -688,13 +700,36 @@ impl<'a> InlineBuilder<'a> {
     }
 
     fn finish(self, text_align: RichTextAlign) -> BuiltParagraph {
+        let mut shared_info: HashMap<usize, Arc<LinkInfo>> = HashMap::new();
+        let links = self
+            .links
+            .into_iter()
+            .map(|link| {
+                let info = shared_info
+                    .entry(link.id)
+                    .or_insert_with(|| {
+                        Arc::new(LinkInfo {
+                            id: link.id,
+                            url: link.url,
+                            source_type: link.source_type,
+                            title: link.title,
+                            text: link.text,
+                        })
+                    })
+                    .clone();
+                LinkSpan {
+                    byte_range: link.byte_range,
+                    info,
+                }
+            })
+            .collect();
         BuiltParagraph {
             paragraph: RichParagraph {
                 runs: self.runs,
                 text_align,
                 max_lines: 0,
             },
-            links: self.links,
+            links,
             plain_text: self.plain_text,
             inline_images: self.inline_images.unwrap_or_default(),
         }
@@ -861,11 +896,7 @@ impl<'a> LayoutEngine<'a> {
                             y: y + ry,
                             width: rw,
                             height: rh,
-                            link_id: link.link_id,
-                            url: link.url.clone(),
-                            source_type: link.source_type.clone(),
-                            title: link.title.clone(),
-                            text: link.text.clone(),
+                            info: link.info.clone(),
                         });
                     }
                 }
@@ -1766,11 +1797,7 @@ impl<'a> LayoutEngine<'a> {
                                     y: cur_y + pad_y + ry,
                                     width: rw,
                                     height: rh,
-                                    link_id: link.link_id,
-                                    url: link.url.clone(),
-                                    source_type: link.source_type.clone(),
-                                    title: link.title.clone(),
-                                    text: link.text.clone(),
+                                    info: link.info.clone(),
                                 });
                             }
                         }
@@ -2269,8 +2296,8 @@ mod tests {
         assert!((body_runs[3].size - 12.0).abs() < 0.01);
         assert_eq!(body_runs[3].family, "monospace");
         assert_eq!(paras[2].links.len(), 2);
-        assert_eq!(paras[2].links[0].source_type, "markdown");
-        assert_eq!(paras[2].links[1].source_type, "inline-code");
+        assert_eq!(paras[2].links[0].info.source_type, "markdown");
+        assert_eq!(paras[2].links[1].info.source_type, "inline-code");
     }
 
     #[test]
@@ -2832,11 +2859,11 @@ mod tests {
             })
             .expect("paragraph");
         assert_eq!(para.links.len(), 2);
-        assert_ne!(para.links[0].link_id, para.links[1].link_id);
-        assert_eq!(para.links[0].title.as_deref(), Some("First doc"));
-        assert_eq!(para.links[0].text, "Docs");
-        assert_eq!(para.links[1].title, None);
-        assert_eq!(para.links[1].text, "Again");
+        assert_ne!(para.links[0].info.id, para.links[1].info.id);
+        assert_eq!(para.links[0].info.title.as_deref(), Some("First doc"));
+        assert_eq!(para.links[0].info.text, "Docs");
+        assert_eq!(para.links[1].info.title, None);
+        assert_eq!(para.links[1].info.text, "Again");
 
         let table = doc
             .items
@@ -2848,9 +2875,28 @@ mod tests {
             .expect("table");
         assert_eq!(table.cells.len(), 1);
         assert_eq!(table.cells[0].links.len(), 1);
-        assert_ne!(table.cells[0].links[0].link_id, para.links[0].link_id);
-        assert_ne!(table.cells[0].links[0].link_id, para.links[1].link_id);
-        assert_eq!(table.cells[0].links[0].title.as_deref(), Some("Entry"));
-        assert_eq!(table.cells[0].links[0].text, "index.ts");
+        assert_ne!(table.cells[0].links[0].info.id, para.links[0].info.id);
+        assert_ne!(table.cells[0].links[0].info.id, para.links[1].info.id);
+        assert_eq!(table.cells[0].links[0].info.title.as_deref(), Some("Entry"));
+        assert_eq!(table.cells[0].links[0].info.text, "index.ts");
+        for rect in &table.links {
+            assert!(Arc::ptr_eq(&table.cells[0].links[0].info, &rect.info));
+        }
+
+        // Multiple LinkSpans built from one occurrence share a single Arc<LinkInfo>.
+        let mut next_id = 10;
+        let mut builder = InlineBuilder::new(&snap.style, &mut next_id);
+        let mut ctx = InlineCtx::from_block(&snap.style.paragraph, 14.0, 400, 0xFF00_0000);
+        ctx.link_id = Some(99);
+        ctx.link_url = Some("https://shared.example".to_string());
+        ctx.link_source_type = Some("markdown".to_string());
+        ctx.link_title = Some("Shared".to_string());
+        builder.push_text("part1", &ctx);
+        // Simulate a non-contiguous gap (e.g. an inline image boundary).
+        builder.plain_text.push(' ');
+        builder.push_text("part2", &ctx);
+        let built = builder.finish(RichTextAlign::Left);
+        assert_eq!(built.links.len(), 2);
+        assert!(Arc::ptr_eq(&built.links[0].info, &built.links[1].info));
     }
 }
