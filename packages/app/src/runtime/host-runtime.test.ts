@@ -3586,7 +3586,7 @@ async function readRegistry(storage: HostRuntimeStorage): Promise<unknown> {
   return raw === null ? null : JSON.parse(raw);
 }
 
-describe("HostRuntimeStore when an origin stops listing a host", () => {
+describe("HostRuntimeStore with a host routed through another", () => {
   const viaA: HostConnection = { id: "via:srv_a", type: "routed", originServerId: "srv_a" };
   const viaC: HostConnection = { id: "via:srv_c", type: "routed", originServerId: "srv_c" };
   const directRouteToB: HostConnection = {
@@ -3624,6 +3624,7 @@ describe("HostRuntimeStore when an origin stops listing a host", () => {
   async function appWithRoutedHost(
     input: {
       connections?: HostConnection[];
+      passwordOfB?: string;
       agentsOfB?: Promise<never>;
       store?: Partial<ConstructorParameters<typeof HostRuntimeStore>[0]>;
     } = {},
@@ -3639,11 +3640,13 @@ describe("HostRuntimeStore when an origin stops listing a host", () => {
       type: "directTcp",
       endpoint: "a:6767",
     };
+    const browserWindow = new EventTarget();
+    vi.stubGlobal("window", browserWindow);
     const storage = createMemoryHostRuntimeStorage({
       "@paseo:e2e": "1",
       [REGISTRY_KEY]: JSON.stringify([
         makeHost({ serverId: "srv_a", connections: [directRouteToA] }),
-        makeHost({ serverId: "srv_b", connections }),
+        makeHost({ serverId: "srv_b", connections, password: input.passwordOfB }),
       ]),
     });
     const store = new HostRuntimeStore({
@@ -3667,13 +3670,23 @@ describe("HostRuntimeStore when an origin stops listing a host", () => {
     });
     onTestFinished(() => {
       store.syncHosts([]);
+      // afterEach has already removed it, and the store takes its listeners off it.
+      vi.stubGlobal("window", browserWindow);
       store.dispose();
+      vi.unstubAllGlobals();
     });
     await store.boot();
     await Promise.all([waitForHostOnline(store, "srv_a"), waitForHostOnline(store, "srv_b")]);
     const connectionsOfB = () =>
       store.getHosts().find((host) => host.serverId === "srv_b")?.connections;
-    return { store, storage, origin, target, connectionsOfB };
+    /** Has another tab save the hosts it changes with `change`. */
+    const saveInOtherTab = async (change: (hosts: HostProfile[]) => HostProfile[]) => {
+      const saved = (await readRegistry(storage)) as HostProfile[];
+      await storage.setItem(REGISTRY_KEY, JSON.stringify(change(saved)));
+      browserWindow.dispatchEvent(Object.assign(new Event("storage"), { key: REGISTRY_KEY }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    return { store, storage, origin, target, connectionsOfB, saveInOtherTab };
   }
 
   /** Sends a directory and waits until the app has done everything it asks for. */
@@ -3769,6 +3782,85 @@ describe("HostRuntimeStore when an origin stops listing a host", () => {
     await sendDirectory(origin, directoryOfA(registration(null, { lastOnlineAt: null })));
 
     expect(connectionsOfB()).toBeUndefined();
+  });
+
+  it("keeps what another tab saved when a host is then unlisted", async () => {
+    const { storage, origin, connectionsOfB, saveInOtherTab } = await appWithRoutedHost();
+    const unreadable = {
+      serverId: "srv_future",
+      connections: [{ id: "future:1", type: "future" }],
+    };
+    await saveInOtherTab(([a, b]) => [
+      a!,
+      { ...b!, connections: [viaA, directRouteToB] },
+      unreadable as unknown as HostProfile,
+    ]);
+
+    await sendDirectory(origin, directoryOfA());
+
+    expect(connectionsOfB()).toEqual([directRouteToB]);
+    expect(await readRegistry(storage)).toMatchObject([
+      { serverId: "srv_a" },
+      { serverId: "srv_b", connections: [{ id: directRouteToB.id }] },
+      unreadable,
+    ]);
+  });
+
+  it("loads the directory of a host another tab removed and added again", async () => {
+    const { target, connectionsOfB, saveInOtherTab } = await appWithRoutedHost();
+    await vi.waitFor(() => expect(target.observesAgents).toBe(true));
+    let removed: HostProfile[] = [];
+    await saveInOtherTab(([a, ...rest]) => {
+      removed = rest;
+      return [a!];
+    });
+    expect(connectionsOfB()).toBeUndefined();
+    expect(target.observesAgents).toBe(false);
+
+    await target.connect();
+    await saveInOtherTab((hosts) => [...hosts, ...removed]);
+
+    expect(connectionsOfB()).toEqual([viaA]);
+    await vi.waitFor(() => expect(target.observesAgents).toBe(true));
+  });
+
+  it("leaves a daemon whose relay key another tab replaced, and trusts the new one with nothing", async () => {
+    const relay = (daemonPublicKeyB64: string): HostConnection => ({
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      daemonPublicKeyB64,
+    });
+    const trustResets: unknown[] = [];
+    const { target, connectionsOfB, saveInOtherTab } = await appWithRoutedHost({
+      connections: [relay("pk_old")],
+      passwordOfB: "old",
+      store: { onHostTrustReset: (...reset) => trustResets.push(reset) },
+    });
+
+    await saveInOtherTab(([a, b]) => [{ ...a!, label: "Renamed" }, b!]);
+    expect(trustResets).toEqual([]);
+    expect(target.isConnected).toBe(true);
+
+    await saveInOtherTab(([a, b]) => [
+      a!,
+      { ...b!, password: "new", connections: [relay("pk_new")] },
+    ]);
+
+    expect(connectionsOfB()).toMatchObject([{ daemonPublicKeyB64: "pk_new" }]);
+    expect(trustResets).toEqual([["srv_b", { persist: false }]]);
+    expect(target.isConnected).toBe(false);
+    expect(target.passwordChanges).toEqual([]);
+  });
+
+  it("connects no host another tab saves before this one has started loading", async () => {
+    const { storage, saveInOtherTab } = await appWithRoutedHost();
+    const store = new HostRuntimeStore({ storage, deps: makeDeps({}, []) });
+
+    await saveInOtherTab(([a, b]) => [{ ...a!, label: "Renamed" }, b!]);
+
+    expect(store.getHosts()).toEqual([]);
+    store.dispose();
   });
 });
 

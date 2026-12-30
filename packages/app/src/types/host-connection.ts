@@ -1,3 +1,4 @@
+import equal from "fast-deep-equal/es6";
 import {
   buildConnectionOffer,
   RELAY_ROUTE_ID_PATTERN,
@@ -820,6 +821,21 @@ export function forgetUnreadableHost(
 function readStoredServerId(entry: unknown): string | null {
   if (typeof entry !== "object" || entry === null || !("serverId" in entry)) return null;
   return typeof entry.serverId === "string" ? entry.serverId.trim() : null;
+}
+
+/** Whether relay connections of `next` lead to other daemons than those of `current`. */
+export function isRelayIdentityReplaced(current: HostProfile, next: HostProfile): boolean {
+  const before = relayKeysOf(current);
+  const after = relayKeysOf(next);
+  return before.size > 0 && after.size > 0 && !equal(before, after);
+}
+
+function relayKeysOf(host: HostProfile): Set<string> {
+  return new Set(
+    host.connections.flatMap((connection) =>
+      connection.type === "relay" ? [connection.daemonPublicKeyB64] : [],
+    ),
+  );
 }
 
 /**

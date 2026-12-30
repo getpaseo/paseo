@@ -322,8 +322,11 @@ export class PluginExecutionApprovals {
     this.publish();
   }
 
-  /** Clears all persisted decisions and pending prompts for a removed or re-keyed host. */
-  clearHost(serverId: string): void {
+  /**
+   * Clears all decisions and pending prompts for a removed or re-keyed host. Saving replaces every
+   * host's decisions, so a tab does not `persist` what another tab has already cleared.
+   */
+  clearHost(serverId: string, { persist = true } = {}): void {
     if (!this.hydrated) {
       this.preHydrationClearedHosts.add(serverId);
       for (const key of this.preHydrationOverrides) {
@@ -335,7 +338,7 @@ export class PluginExecutionApprovals {
     const hadDecisions = this.approvals.delete(serverId);
     const removedPending = this.pruneQueue((item) => item.serverId === serverId);
     if (!hadDecisions && !removedPending) return;
-    this.schedulePersist();
+    if (persist) this.schedulePersist();
     this.publish();
   }
 

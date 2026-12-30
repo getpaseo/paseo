@@ -49,6 +49,7 @@ import {
   type HostProfile,
   type UnreadableHostEntries,
   isPlaceholderServerId,
+  isRelayIdentityReplaced,
 } from "@/types/host-connection";
 import {
   defaultHostAppearance,
@@ -2469,7 +2470,7 @@ export class HostRuntimeStore {
   /** Who is on each host, kept across connections and reloads. */
   readonly accounts: AccountsReplica;
   private readonly revokePushNotifications: typeof revokePushNotifications;
-  private readonly onHostTrustReset: (serverId: string) => void;
+  private readonly onHostTrustReset: (serverId: string, options?: { persist: boolean }) => void;
   private readonly agentArchiveReconciler: AgentArchiveReconciler;
   private readonly beforeUnloadCleanup: (() => void) | null;
 
@@ -2479,7 +2480,7 @@ export class HostRuntimeStore {
     replicaRowStore?: ReplicaRowStore;
     appVersion?: string;
     revokePushNotifications?: typeof revokePushNotifications;
-    onHostTrustReset?: (serverId: string) => void;
+    onHostTrustReset?: (serverId: string, options?: { persist: boolean }) => void;
     deviceKeys?: AppDeviceKeyStore;
   }) {
     this.deviceKeys = input?.deviceKeys ?? getAppDeviceKeyStore();
@@ -2496,7 +2497,8 @@ export class HostRuntimeStore {
     this.accounts = createAccountsReplica(this.replicaCache);
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
     this.onHostTrustReset =
-      input?.onHostTrustReset ?? ((serverId) => pluginExecutionApprovals.clearHost(serverId));
+      input?.onHostTrustReset ??
+      ((serverId, options) => pluginExecutionApprovals.clearHost(serverId, options));
     this.agentArchiveReconciler = createAgentArchiveReconciler({
       getDirectory: (serverId) => this.directorySyncByServer.get(serverId),
       getClient: (serverId) => this.getClient(serverId),
@@ -2510,9 +2512,18 @@ export class HostRuntimeStore {
       const handleBeforeUnload = () => {
         this.agentArchiveReconciler.flush();
       };
+      // Sent only for what another tab saves.
+      const handleStorage = (event: StorageEvent) => {
+        if (event.key !== REGISTRY_STORAGE_KEY) return;
+        void this.takeOverSavedHosts().catch((error) =>
+          console.error("[HostRuntime] Failed to read the hosts another tab saved", error),
+        );
+      };
       window.addEventListener("beforeunload", handleBeforeUnload);
+      window.addEventListener("storage", handleStorage);
       this.beforeUnloadCleanup = () => {
         window.removeEventListener("beforeunload", handleBeforeUnload);
+        window.removeEventListener("storage", handleStorage);
       };
     } else {
       this.beforeUnloadCleanup = null;
@@ -2642,6 +2653,27 @@ export class HostRuntimeStore {
         );
       }
     }
+  }
+
+  /** Makes the hosts here those another tab saved. Saves nothing, so tabs cannot answer each other. */
+  private async takeOverSavedHosts(): Promise<void> {
+    // Loading has yet to read what was saved.
+    if (!this.registryLoad) return;
+    await this.registryLoad;
+    const stored = await this.readStoredRegistry();
+    if (!stored) return;
+    const { hosts, unreadable } = readHostRegistry(stored);
+    const saved = new Map(hosts.map((host) => [host.serverId, host]));
+    // A host whose relay identity was replaced is another daemon, so it starts over.
+    const kept = this.hosts.filter((host) => {
+      const next = saved.get(host.serverId);
+      if (next && !isRelayIdentityReplaced(host, next)) return true;
+      this.onHostTrustReset(host.serverId, { persist: false });
+      return false;
+    });
+    this.unreadableHosts = unreadable;
+    if (kept.length < this.hosts.length) this.setHostsAndSync(kept);
+    this.setHostsAndSync(hosts);
   }
 
   private markHostRegistryLoaded(): void {
