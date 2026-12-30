@@ -30,7 +30,9 @@ import {
   readBundleInfoPlist,
   verifyMacosAppIcon,
   verifyMacosAppVersion,
+  verifyMacosDebuggingEntitlements,
   verifyMacosMicrophoneAccess,
+  verifyMacosUnstrippedSymbols,
   verifyMacosUrlSchemes,
 } from "./verify-macos-package.mjs";
 
@@ -206,6 +208,164 @@ test("verifyMacosMicrophoneAccess requires the usage description and the audio-i
   assert.throws(
     () => verifyMacosMicrophoneAccess(info, { "com.apple.security.device.audio-input": false }),
     /audio-input/,
+  );
+});
+
+test("entitlement plists keep get-task-allow exclusively on the dogfood ad-hoc plist", () => {
+  const publicEntitlements = parseBooleanEntitlements(
+    readFileSync(path.join(gpuiDir, "desktop/entitlements.mac.plist"), "utf8"),
+  );
+  assert.equal(Object.hasOwn(publicEntitlements, "com.apple.security.get-task-allow"), false);
+
+  const adhocEntitlements = parseBooleanEntitlements(
+    readFileSync(path.join(gpuiDir, "desktop/entitlements.mac.adhoc.plist"), "utf8"),
+  );
+  assert.equal(Object.hasOwn(adhocEntitlements, "com.apple.security.get-task-allow"), false);
+
+  const dogfoodEntitlements = parseBooleanEntitlements(
+    readFileSync(path.join(gpuiDir, "desktop/entitlements.mac.dogfood.plist"), "utf8"),
+  );
+  assert.deepEqual(dogfoodEntitlements, {
+    "com.apple.security.cs.allow-jit": true,
+    "com.apple.security.cs.disable-library-validation": true,
+    "com.apple.security.device.audio-input": true,
+    "com.apple.security.get-task-allow": true,
+  });
+});
+
+test("verifyMacosDebuggingEntitlements rejects get-task-allow on Developer ID builds and requires it in dogfood mode", () => {
+  const developerIdSignature = [
+    "Authority=Developer ID Application: Paseo (TEAMID1234)",
+    "TeamIdentifier=TEAMID1234",
+  ].join("\n");
+  const adhocSignature = "Signature=adhoc\nCodeDirectory v=20500 flags=0x10002(adhoc,runtime)";
+
+  // Public / Developer ID without get-task-allow passes.
+  verifyMacosDebuggingEntitlements({
+    signatureStderr: developerIdSignature,
+    entitlements: {
+      "com.apple.security.cs.allow-jit": true,
+      "com.apple.security.device.audio-input": true,
+    },
+    dogfood: false,
+    binaryName: "Paseo GPUI",
+  });
+
+  // Public / Developer ID with get-task-allow=true or false fails.
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: developerIdSignature,
+        entitlements: { "com.apple.security.get-task-allow": true },
+        dogfood: false,
+        binaryName: "Paseo GPUI",
+      }),
+    /get-task-allow/,
+  );
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: developerIdSignature,
+        entitlements: { "com.apple.security.get-task-allow": false },
+        dogfood: false,
+        binaryName: "libv8.dylib",
+      }),
+    /libv8\.dylib.*get-task-allow/,
+  );
+
+  // Ad-hoc without --dogfood is allowed to omit or include get-task-allow.
+  verifyMacosDebuggingEntitlements({
+    signatureStderr: adhocSignature,
+    entitlements: {},
+    dogfood: false,
+    binaryName: "Paseo GPUI",
+  });
+  verifyMacosDebuggingEntitlements({
+    signatureStderr: adhocSignature,
+    entitlements: { "com.apple.security.get-task-allow": true },
+    dogfood: false,
+    binaryName: "Paseo GPUI",
+  });
+
+  // --dogfood also rejects Developer ID signatures carrying get-task-allow.
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: developerIdSignature,
+        entitlements: { "com.apple.security.get-task-allow": true },
+        dogfood: true,
+        binaryName: "Paseo GPUI",
+      }),
+    /Developer ID.*get-task-allow/,
+  );
+
+  // --dogfood requires get-task-allow === true.
+  verifyMacosDebuggingEntitlements({
+    signatureStderr: adhocSignature,
+    entitlements: { "com.apple.security.get-task-allow": true },
+    dogfood: true,
+    binaryName: "Paseo GPUI",
+  });
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: adhocSignature,
+        entitlements: {},
+        dogfood: true,
+        binaryName: "Paseo GPUI",
+      }),
+    /get-task-allow/,
+  );
+  assert.throws(
+    () =>
+      verifyMacosDebuggingEntitlements({
+        signatureStderr: adhocSignature,
+        entitlements: { "com.apple.security.get-task-allow": false },
+        dogfood: true,
+        binaryName: "Paseo GPUI",
+      }),
+    /get-task-allow/,
+  );
+});
+
+test("verifyMacosUnstrippedSymbols accepts defined Rust symbols and rejects stripped binaries", () => {
+  verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+    readSymbols: () =>
+      [
+        "0000000100001000 T _main",
+        "0000000100123456 t __ZN17react_native_gpui7desktop4main17h0123456789abcdefE",
+      ].join("\n"),
+  });
+
+  // Rust v0 mangling also keeps crate name react_native_gpui.
+  verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+    readSymbols: () => "0000000100123456 t _RNvCs12345_17react_native_gpui3run\n",
+  });
+
+  assert.throws(
+    () =>
+      verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+        readSymbols: () => ["0000000100001000 T _main", "                 U _malloc"].join("\n"),
+      }),
+    /stripped|react_native_gpui/i,
+  );
+
+  // External-only (`T`) symbols survive `strip -x`, so they must not satisfy the local check.
+  assert.throws(
+    () =>
+      verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+        readSymbols: () => "0000000100123456 T _react_native_gpui_init\n",
+      }),
+    /stripped|react_native_gpui/i,
+  );
+
+  // Undefined imports must not satisfy the unstripped check.
+  assert.throws(
+    () =>
+      verifyMacosUnstrippedSymbols("/fake/react-native-gpui-paseo-gpui", {
+        readSymbols: () => "                 U _react_native_gpui_init\n",
+      }),
+    /stripped|react_native_gpui/i,
   );
 });
 
