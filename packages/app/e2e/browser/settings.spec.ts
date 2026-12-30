@@ -1069,6 +1069,19 @@ test.describe("Settings host page and connections", () => {
       await expectDaemonPagesAvailable(page);
     });
 
+    await test.step("a host that stops answering while Settings is closed", async () => {
+      await openSettingsHostSection(page, answeringHost, "daemon");
+      await clickSettingsBackToWorkspace(page);
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await openSettings(page);
+      await expectHostConnectionPage(page, answeringHost);
+      await expectDaemonPagesUnavailable(page);
+
+      gate.restore();
+      await expectDaemonPagesAvailable(page);
+    });
+
     await test.step("a link to a page the host has yet to answer for", async () => {
       await keepStorageOnNextLoad(page);
       await page.goto(buildSettingsHostSectionRoute(silentHost, "devices"));

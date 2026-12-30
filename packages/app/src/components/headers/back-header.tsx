@@ -51,6 +51,7 @@ export function BackHeader({
     return (
       <CompactHeader
         navigation="back"
+        testID="back-header"
         title={title}
         subtitle={subtitleLine}
         onBack={onBack}

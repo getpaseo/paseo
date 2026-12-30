@@ -333,10 +333,9 @@ export async function pressSettingsHost(page: Page, serverId: string): Promise<v
 /** Shows a host's pages in the navigation, whichever host was showing its own. */
 export async function selectSettingsHost(page: Page, serverId: string): Promise<void> {
   const host = settingsHost(page, serverId);
-  await expect(async () => {
-    if ((await host.getAttribute("aria-expanded")) === "false") await host.click();
-    await expect(host).toHaveAttribute("aria-expanded", "true", { timeout: 1_000 });
-  }).toPass();
+  await expect(host).toBeEnabled();
+  if ((await host.getAttribute("aria-expanded")) === "false") await host.click();
+  await expect(host).toHaveAttribute("aria-expanded", "true");
 }
 
 export async function expectSettingsHostOpen(page: Page, serverId: string): Promise<void> {
@@ -510,7 +509,8 @@ export async function expectCompactHostPages(page: Page, serverId: string): Prom
 
 /** The host's own screen has its name for a title; each of its pages carries it under the title. */
 export async function expectCompactHeaderNamesHost(page: Page, label: string): Promise<void> {
-  await expect(page.getByText(label, { exact: true }).filter({ visible: true })).toHaveCount(1);
+  const header = page.getByTestId("back-header").filter({ visible: true });
+  await expect(header.getByText(label, { exact: true })).toBeVisible();
 }
 
 export async function expectAddHostMethodOptions(page: Page): Promise<void> {

@@ -11,8 +11,17 @@ const HOST_B = { serverId: "b" };
 const WORKSPACE = "/h/a/workspace/workspace";
 
 describe("Settings last page", () => {
-  function openedAt(settings: ReturnType<typeof createSettingsPresentation>) {
-    return resolveSettingsEntryRoute(settings.store.getState().lastPage, [HOST_A, HOST_B]);
+  function openedAt(
+    settings: ReturnType<typeof createSettingsPresentation>,
+    now: Partial<Parameters<typeof resolveSettingsEntryRoute>[0]> = {},
+  ) {
+    return resolveSettingsEntryRoute({
+      lastPage: settings.store.getState().lastPage,
+      hosts: [HOST_A, HOST_B],
+      isHostOffline: false,
+      hasKeyboard: true,
+      ...now,
+    });
   }
 
   it("opens on General until the user has been somewhere", () => {
@@ -41,9 +50,20 @@ describe("Settings last page", () => {
   it("falls back to General when the page's host is gone", () => {
     const settings = createSettingsPresentation();
     settings.enterRoute("/settings/hosts/a/providers");
-    expect(resolveSettingsEntryRoute(settings.store.getState().lastPage, [HOST_B])).toBe(
-      "/settings/general",
-    );
+    expect(openedAt(settings, { hosts: [HOST_B] })).toBe("/settings/general");
+  });
+
+  it("opens on Connection when the last page's host went offline", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute("/settings/hosts/a/providers/claude");
+    expect(openedAt(settings, { isHostOffline: true })).toBe("/settings/hosts/a/connection");
+  });
+
+  it("opens on General when the last page was Shortcuts and the keyboard is gone", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute("/settings/shortcuts");
+    expect(openedAt(settings)).toBe("/settings/shortcuts");
+    expect(openedAt(settings, { hasKeyboard: false })).toBe("/settings/general");
   });
 
   it("opens each host on its own last page, and an unvisited or offline one on Connection", () => {

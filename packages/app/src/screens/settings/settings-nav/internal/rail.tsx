@@ -26,12 +26,12 @@ import {
 import { SETTINGS_DESKTOP_SIDEBAR_WIDTH } from "@/constants/layout";
 import { useEnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
+import { useIsHostOffline } from "@/hosts/use-is-host-offline";
 import { useSettingsRailHost, useSettingsScrollPosition } from "@/navigation/settings-presentation";
 import type { Theme } from "@/styles/theme";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { HostSectionSlug, SettingsSectionSlug } from "@/utils/host-routes";
-import { useIsHostOffline } from "./host-connection-summary";
 import { useOrderedHosts } from "./ordered-hosts";
 import { AppPageRow, HostPageRow } from "./page-rows";
 import { CONNECTION_PAGE, useAppPages, useDaemonPages } from "./pages";
@@ -264,7 +264,7 @@ function RailHostPages({
             page={page}
             onOpen={handleOpen}
             selected={selected}
-            disabled={isOffline && page !== CONNECTION_PAGE}
+            isOffline={isOffline}
             frame="rail"
             ref={selected ? selectedRowRef : undefined}
           />

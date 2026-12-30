@@ -19,6 +19,7 @@ import Sparkles from "lucide-react-native/icons/sparkles";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { lucideIcon } from "@/components/ui/icon";
 import { useHardwareKeyboardPresent } from "@/keyboard";
+import { isAppPageAvailable } from "@/navigation/settings-presentation/settings-place";
 import { useHostFeature } from "@/runtime/host-features";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
 import type { HostSectionSlug, SettingsSectionSlug } from "@/utils/host-routes";
@@ -66,7 +67,7 @@ const APP_PAGES: readonly NavPage<SettingsSectionSlug>[] = [
   { id: "about", icon: Info },
 ];
 
-/** What this app keeps about a host. It opens with the host offline. */
+/** What this app keeps about a host. */
 export const CONNECTION_PAGE: NavPage<HostSectionSlug> = { id: "connection", icon: Link };
 
 /** The pages the host itself answers for. */
@@ -87,7 +88,7 @@ const DAEMON_PAGES: readonly NavPage<HostSectionSlug>[] = [
 
 export function useIsAppPageAvailable(): (page: SettingsSectionSlug) => boolean {
   const hasKeyboard = useHardwareKeyboardPresent();
-  return (page) => page !== "shortcuts" || hasKeyboard;
+  return (page) => isAppPageAvailable(page, hasKeyboard);
 }
 
 export function useAppPages(): readonly NavPage<SettingsSectionSlug>[] {

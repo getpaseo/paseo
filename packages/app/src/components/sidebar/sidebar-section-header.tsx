@@ -67,8 +67,6 @@ export function SidebarSectionHeader({
   title: string;
   collapsed: boolean;
   onToggle: () => void;
-  icon?: SectionIcon;
-  leading?: ReactNode;
   titleSize?: "sm" | "base";
   current?: boolean;
   ruled?: boolean;
@@ -80,7 +78,7 @@ export function SidebarSectionHeader({
   /** Folded, a row still shows under the bar, such as the open workspace. */
   peek?: boolean;
   testID: string;
-}) {
+} & SectionIconSlot) {
   const revealsWithoutHover = useRevealsWithoutHover();
   const surfaceStyles = useSidebarSurfaceStyles();
   const { hovered, highlighted, hoverHandlers } = useBarHover();
@@ -136,8 +134,7 @@ export function SidebarSectionHeader({
     >
       <SectionTitle
         title={title}
-        icon={icon}
-        leading={leading}
+        {...(icon ? { icon } : { leading })}
         size={titleSize}
         tone={tone}
         lit={highlighted || current}
@@ -166,13 +163,11 @@ function SectionTitle({
   testID,
 }: {
   title: string;
-  icon?: SectionIcon;
-  leading?: ReactNode;
   size: "sm" | "base";
   tone: "foreground" | "foregroundMuted";
   lit: boolean;
   testID: string;
-}) {
+} & SectionIconSlot) {
   return (
     <>
       {icon || leading ? (
@@ -193,6 +188,11 @@ function SectionTitle({
 }
 
 type SectionIcon = ComponentType<{ size: number; color: string; strokeWidth?: number }>;
+
+/** One slot: an icon the bar colors, or an element that draws its own state. */
+type SectionIconSlot =
+  | { icon?: SectionIcon; leading?: undefined }
+  | { icon?: undefined; leading?: ReactNode };
 
 /** Tracks the pointer over a bar. Where nothing hovers, the bar never highlights. */
 function useBarHover() {

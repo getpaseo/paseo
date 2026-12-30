@@ -7,9 +7,9 @@ import { StyleSheet } from "react-native-unistyles";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useEnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
+import { useIsHostOffline } from "@/hosts/use-is-host-offline";
 import type { HostProfile } from "@/types/host-connection";
 import type { HostSectionSlug, SettingsSectionSlug } from "@/utils/host-routes";
-import { useIsHostOffline } from "./host-connection-summary";
 import { NavRow } from "./nav-row";
 import { useOrderedHosts } from "./ordered-hosts";
 import { AppPageRow, HostPageRow } from "./page-rows";
@@ -79,7 +79,12 @@ export function HostPagesList({
   return (
     <TileLists testID="settings-host-pages" label={t("settings.title")}>
       <TileGroup label={t("settings.groups.onThisDevice")}>
-        <HostPageRow page={CONNECTION_PAGE} onOpen={handleOpen} frame="tile" />
+        <HostPageRow
+          page={CONNECTION_PAGE}
+          onOpen={handleOpen}
+          isOffline={isOffline}
+          frame="tile"
+        />
       </TileGroup>
       <TileGroup label={t("settings.groups.onThisHost")}>
         {daemonPages.map((page) => (
@@ -87,7 +92,7 @@ export function HostPagesList({
             key={page.id}
             page={page}
             onOpen={handleOpen}
-            disabled={isOffline}
+            isOffline={isOffline}
             frame="tile"
           />
         ))}
