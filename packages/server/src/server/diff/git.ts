@@ -284,7 +284,10 @@ async function readComparisonList(
     async read(file, budget = {}) {
       const maxPatchBytes = budget.maxPatchBytes ?? PER_FILE_DIFF_MAX_BYTES;
       const remainingBytes = budget.remainingBytes ?? maxPatchBytes;
-      if (file.source.kind === "untracked" && file.source.size > maxPatchBytes) {
+      if (
+        file.source.kind === "untracked" &&
+        (remainingBytes === 0 || file.source.size > maxPatchBytes)
+      ) {
         return { kind: "too_large" };
       }
       const result =
