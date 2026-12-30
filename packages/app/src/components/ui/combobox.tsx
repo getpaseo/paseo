@@ -74,7 +74,10 @@ import {
 import { FloatingSurface } from "@/components/ui/floating";
 import { useDismissKeyboardOnOpen } from "@/components/ui/keyboard-dismiss";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
-import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
+import {
+  registerActiveOptionNode,
+  scrollActiveOptionIntoView,
+} from "@/components/ui/scroll-active-option";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { density, densityIconBox } from "@/styles/density";
 import { DensityIcon } from "@/components/ui/density-icon";
@@ -510,12 +513,21 @@ function OptionRow({
 }: OptionRowProps) {
   const handlePress = useCallback(() => onSelect(option.id), [onSelect, option.id]);
   const optionDataset = useMemo(() => ({ comboboxOptionIndex: String(index) }), [index]);
+  const rowId = optionIdPrefix !== undefined ? `${optionIdPrefix}-option-${index}` : undefined;
+  const rowRef = useCallback(
+    (node: unknown) => {
+      if (rowId !== undefined) {
+        registerActiveOptionNode(rowId, node);
+      }
+    },
+    [rowId],
+  );
   const rowContext = useMemo<ComboboxOptionRowContextValue | null>(() => {
-    if (optionIdPrefix === undefined || rowTabIndex === undefined) {
+    if (rowId === undefined || rowTabIndex === undefined) {
       return null;
     }
-    return { rowId: `${optionIdPrefix}-option-${index}`, tabIndex: rowTabIndex, selected };
-  }, [index, optionIdPrefix, rowTabIndex, selected]);
+    return { rowId, tabIndex: rowTabIndex, selected };
+  }, [rowId, rowTabIndex, selected]);
 
   let item: ReactElement;
   if (renderOption) {
@@ -535,7 +547,7 @@ function OptionRow({
 
   if (rowContext) {
     return (
-      <View dataSet={optionDataset}>
+      <View ref={rowRef} dataSet={optionDataset}>
         <ComboboxOptionRowContext.Provider value={rowContext}>
           {item}
         </ComboboxOptionRowContext.Provider>
@@ -543,7 +555,11 @@ function OptionRow({
     );
   }
 
-  return <View dataSet={optionDataset}>{item}</View>;
+  return (
+    <View ref={rowRef} dataSet={optionDataset}>
+      {item}
+    </View>
+  );
 }
 
 interface OptionsListProps {

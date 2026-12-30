@@ -523,4 +523,38 @@ describe("GPUI keyboard shortcuts", () => {
     releaseComposer();
     expect(states.at(-1)).toEqual({ tab: false, shiftTab: false });
   });
+
+  it("derives Enter and Space key-activation suppression from overlay keys only", () => {
+    const states: Array<{ enter: boolean; space: boolean }> = [];
+    const unsubscribe = gpuiHardware.subscribeHardwareKeyboardKeyActivationSuppression((next) => {
+      states.push(next);
+    });
+    onTestFinished(unsubscribe);
+    onTestFinished(() => {
+      gpuiHardware.setHardwareKeyboardOverlayKeys([]);
+    });
+
+    expect(states).toEqual([{ enter: false, space: false }]);
+
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Escape", "Enter", "ArrowDown"]);
+    expect(states.at(-1)).toEqual({ enter: true, space: false });
+
+    const countAfterEnter = states.length;
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Enter"]);
+    expect(states).toHaveLength(countAfterEnter);
+
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Enter", "Space"]);
+    expect(states.at(-1)).toEqual({ enter: true, space: true });
+
+    gpuiHardware.setHardwareKeyboardOverlayKeys([" "]);
+    expect(states.at(-1)).toEqual({ enter: false, space: true });
+
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Escape"]);
+    expect(states.at(-1)).toEqual({ enter: false, space: false });
+
+    const countBeforeUnsub = states.length;
+    unsubscribe();
+    gpuiHardware.setHardwareKeyboardOverlayKeys(["Enter", "Space"]);
+    expect(states).toHaveLength(countBeforeUnsub);
+  });
 });

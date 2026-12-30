@@ -34,6 +34,11 @@ export function createOverlayRegistry() {
         listeners.delete(listener);
       };
     },
+    notifyKeysChanged(entry: OverlayEntry) {
+      if (getTop() === entry) {
+        notify();
+      }
+    },
     register(entry: OverlayEntry) {
       entries.push(entry);
       notify();
