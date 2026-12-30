@@ -9,6 +9,7 @@ import {
   expectHostBadgeIconOnly,
   expectHostBadgeName,
   expectHostBadgeTinted,
+  expectHostGlyph,
   expectHostSelectorStatusIcon,
   expectHostsSettingsOpen,
   expectNoHostBadge,
@@ -19,7 +20,13 @@ import {
   renameHostFromSettings,
   waitForConnectedHost,
 } from "../support/helpers/hosts";
-import { clickSettingsBackToWorkspace, settingsHost } from "../support/helpers/settings";
+import {
+  clickSettingsBackToWorkspace,
+  openProviderDetail,
+  openSettingsHostSection,
+  settingsHost,
+} from "../support/helpers/settings";
+import { PHONE_WINDOW, SPLIT_WINDOW } from "../support/helpers/settings-list-and-item";
 import {
   type IsolatedHostDaemon,
   startIsolatedHostDaemon,
@@ -148,6 +155,29 @@ test("customizes a host badge and preserves its appearance after reload", async 
     await expect(hostRow).toContainText(/\d+(?:\.\d+)?(?:µs|ms|s)/);
     await expect(hostRow).not.toContainText(/agents?/i);
     await page.keyboard.press("Escape");
+  });
+
+  await test.step("lead the host's name on its settings titles with that icon", async () => {
+    await openHostAppearanceSettings(page, badge.serverId);
+    await expectHostGlyph(page, "page title", "teal");
+    await chooseHostColor(page, "Pink");
+    await expectHostGlyph(page, "page title", "pink");
+
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openSettingsHostSection(page, badge.serverId, "providers");
+    await openProviderDetail(page, "Claude");
+    // Beside the open provider, the list's title is the strip.
+    await expectHostGlyph(page, "page title", "pink");
+
+    await page.setViewportSize(PHONE_WINDOW);
+    await expectHostGlyph(page, "phone subtitle", "pink");
+    await page.getByRole("button", { name: "Back", exact: true }).filter({ visible: true }).click();
+    await page.getByRole("button", { name: "Back", exact: true }).filter({ visible: true }).click();
+    await expect(page.getByTestId("settings-host-pages")).toBeVisible();
+    await expectHostGlyph(page, "phone title", "pink");
+
+    await page.setViewportSize(SPLIT_WINDOW);
+    await leaveHostAppearanceSettings(page);
   });
 
   await test.step("keep the icon-only preference through reload", async () => {
