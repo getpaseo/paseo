@@ -1786,6 +1786,10 @@ const DEFAULT_DICTATION_START_TIMEOUT_MS = 30_000;
 const DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
 const DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS = 5000;
+// Timers can't wait longer than this; a longer delay fires at once, here and on the daemon.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+/** How long the client outwaits the daemon, so the daemon's own timeout reply arrives first. */
+const WAIT_FOR_FINISH_GRACE_MS = 5000;
 const DEFAULT_DICTATION_FINISH_MAX_TIMEOUT_MS = 30 * 60 * 1000;
 
 export interface DictationStreamErrorOptions {
@@ -9327,17 +9331,18 @@ export class DaemonClientCore {
   async waitForFinish(agentId: string, timeout = 60000): Promise<WaitForFinishResult> {
     const requestId = this.createRequestId();
     const hasTimeout = Number.isFinite(timeout) && timeout > 0;
+    const timeoutMs = Math.min(timeout, MAX_TIMER_DELAY_MS - WAIT_FOR_FINISH_GRACE_MS);
     const message = this.codec.parseInbound({
       type: "wait_for_finish_request",
       requestId,
       agentId,
-      ...(hasTimeout ? { timeoutMs: timeout } : {}),
+      ...(hasTimeout ? { timeoutMs } : {}),
     });
     const payload = await this.sendCorrelatedRequest({
       requestId,
       message,
       responseType: "wait_for_finish_response",
-      timeout: hasTimeout ? timeout + 5000 : 0,
+      timeout: hasTimeout ? timeoutMs + WAIT_FOR_FINISH_GRACE_MS : 0,
       options: { skipQueue: true },
     });
     return {

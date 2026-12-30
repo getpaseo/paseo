@@ -10123,6 +10123,51 @@ test("closeItems scales timeout proportionally and preserves failedAgents", asyn
   }
 });
 
+test("waitForFinish keeps waiting when the timeout is longer than a timer can hold", async () => {
+  useHeartbeatClock();
+  try {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen();
+    await connectPromise;
+
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    const waitPromise = client.waitForFinish("agent-long-wait", thirtyDaysMs);
+    const settled = vi.fn();
+    void waitPromise.then(settled, settled);
+
+    const request = parseSentFrame(mock.sent[0]);
+    expect(request.timeoutMs).toBeLessThanOrEqual(2_147_483_647);
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    expect(settled).not.toHaveBeenCalled();
+
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "wait_for_finish_response",
+        payload: {
+          requestId: request.requestId,
+          status: "idle",
+          final: null,
+          error: null,
+          lastMessage: null,
+        },
+      }),
+    );
+    await expect(waitPromise).resolves.toMatchObject({ status: "idle" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("waitForFinish with timeout=0 omits timeoutMs and has no client deadline", async () => {
   useHeartbeatClock();
   try {
