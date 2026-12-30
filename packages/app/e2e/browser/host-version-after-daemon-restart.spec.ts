@@ -53,7 +53,7 @@ test("host page shows the restarted daemon's version without reloading", async (
     await expect(hostVersionBadge(page, PREVIOUS_VERSION)).toBeVisible();
     await page.getByRole("button", { name: "Back" }).click();
     await expectHelpHostVersion(page, host.serverId, PREVIOUS_VERSION);
-    await openHostPage(page, host);
+    await openSettings(page);
     await expect(hostVersionBadge(page, PREVIOUS_VERSION)).toBeVisible();
   });
 

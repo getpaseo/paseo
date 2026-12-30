@@ -16,7 +16,7 @@ import {
 } from "../support/helpers/changelog";
 import {
   addOfflineHostsAndReload,
-  expectHostsSettingsOpen,
+  expectCompactHostsSettingsOpen,
   manageHostsButton,
 } from "../support/helpers/hosts";
 import { openAgentRoute } from "../support/helpers/mock-agent";
@@ -904,7 +904,7 @@ test.describe("Phone More sheet and Hosts picker on narrow viewports", () => {
 
     await openPhoneHostsPicker(page);
     await manageHostsButton(page).click();
-    await expectHostsSettingsOpen(page);
+    await expectCompactHostsSettingsOpen(page, "overflow-host-0");
   });
 });
 

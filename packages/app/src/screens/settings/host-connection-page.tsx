@@ -1,37 +1,18 @@
 import Plus from "lucide-react-native/icons/plus";
-import Server from "lucide-react-native/icons/server";
 import Trash2 from "lucide-react-native/icons/trash";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { HostStatusDot } from "@/components/host-status-dot";
-import {
-  SettingsAddRow,
-  SettingsCard,
-  SettingsDetailHeader,
-  SettingsDetailRow,
-  SettingsRow,
-  SettingsSection,
-} from "@/components/settings";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
-import { SignedInAccountSection } from "@/devices/access";
-import type { EnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
-import {
-  useIsConfirmedNotLocalDaemon,
-  useIsLocalDaemon,
-  useLocalDaemonServerId,
-} from "@/hooks/use-is-local-daemon";
-import { resolveHostIcon } from "@/hosts/appearance";
-import { describeDisplayedConnection, describeHostConnection } from "@/hosts/connection-display";
-import { HostIconGlyph } from "@/hosts/host-icon-glyph";
-import { resolveHostRefusal } from "@/hosts/host-refusal";
+import { useIsConfirmedNotLocalDaemon, useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { describeHostConnection } from "@/hosts/connection-display";
 import {
   useHostMutations,
   useHostRemovalRevokesAccess,
@@ -41,170 +22,21 @@ import {
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
 import { HostConnectionError } from "@/screens/settings/host-page";
 import { HOST_REMOVAL_COPY, useHostRemovalConfirmation } from "@/screens/settings/host-removal";
-import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import {
-  orderHostsLocalFirst,
-  type HostConnection,
-  type HostProfile,
-} from "@/types/host-connection";
+import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { formatLatency } from "@/utils/latency";
 
 const ThemedPlus = withUnistyles(Plus);
-const ThemedServer = withUnistyles(Server);
 const ThemedTrash2 = withUnistyles(Trash2);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
 
 const addRouteIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
-const enableDaemonIcon = <ThemedServer size={ICON_SIZE.md} uniProps={mutedColorMapping} />;
 const removeHostIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiveColorMapping} />;
 
-function formatDaemonVersion(version: string | null): string | undefined {
-  const trimmed = version?.trim();
-  if (!trimmed) return undefined;
-  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
-}
-
-function ClientHostListRow({
-  host,
-  isLocalHost,
-  hosts,
-  onSelectHost,
-}: {
-  host: HostProfile;
-  isLocalHost: boolean;
-  hosts: readonly HostProfile[];
-  onSelectHost: (serverId: string) => void;
-}) {
-  const { t } = useTranslation();
-  const snapshot = useHostRuntimeSnapshot(host.serverId);
-  const serverInfo = useSessionStore((state) => state.sessions[host.serverId]?.serverInfo);
-  const detectedMachineKind = serverInfo?.machineKind ?? null;
-  const resolvedIcon = resolveHostIcon({ appearance: host.appearance, detectedMachineKind });
-
-  const handleOpen = useCallback(() => {
-    onSelectHost(host.serverId);
-  }, [host.serverId, onSelectHost]);
-
-  const status = snapshot?.connectionStatus;
-  const activeConnection = snapshot?.activeConnection ?? null;
-  const activeConnectionId = snapshot?.activeConnectionId;
-  const activeProbe = activeConnectionId
-    ? snapshot?.probeByConnectionId.get(activeConnectionId)
-    : undefined;
-  const latencyMs =
-    status === "online" && activeProbe?.status === "available" ? activeProbe.latencyMs : null;
-
-  const hint = useMemo(() => {
-    const described = describeDisplayedConnection({
-      host,
-      activeConnection,
-      isLocalHost,
-      hosts,
-    })?.compact;
-    const parts: string[] = [];
-    if (described) {
-      parts.push(t(`settings.host.connectionKinds.${described.kind}`));
-      if ("endpoint" in described) {
-        parts.push(described.endpoint);
-      }
-    }
-    if (latencyMs !== null) {
-      parts.push(formatLatency(latencyMs));
-    }
-    return parts.join(" · ") || undefined;
-  }, [activeConnection, host, hosts, isLocalHost, latencyMs, t]);
-
-  let summary: string | undefined;
-  if (status === "online") {
-    summary = formatDaemonVersion(serverInfo?.version ?? null);
-  } else if (status === "offline" || status === "error") {
-    summary = snapshot?.helloRejection
-      ? resolveHostRefusal({
-          rejection: snapshot.helloRejection,
-          hostName: host.label,
-          t,
-        }).shortStatus
-      : t("settings.about.offline");
-  }
-
-  const leading = useMemo(
-    () => (
-      <View style={styles.listLeading}>
-        <HostStatusDot serverId={host.serverId} />
-        <HostIconGlyph icon={resolvedIcon} color={host.appearance.color} size={ICON_SIZE.md} />
-      </View>
-    ),
-    [host.appearance.color, host.serverId, resolvedIcon],
-  );
-
-  return (
-    <SettingsDetailRow
-      label={host.label}
-      leading={leading}
-      hint={hint}
-      summary={summary}
-      onPress={handleOpen}
-      testID={`client-host-row-${host.serverId}`}
-    />
-  );
-}
-
-export function ClientHostsSection({
-  onSelectHost,
-  onAddHost,
-  enableBuiltInDaemonOption,
-}: {
-  onSelectHost: (serverId: string) => void;
-  onAddHost: () => void;
-  enableBuiltInDaemonOption: EnableBuiltInDaemonOption;
-}) {
-  const { t } = useTranslation();
-  const hosts = useHosts();
-  const localServerId = useLocalDaemonServerId();
-  const sortedHosts = useMemo(
-    () => orderHostsLocalFirst(hosts, localServerId),
-    [hosts, localServerId],
-  );
-
-  return (
-    <SettingsSection
-      title={t("settings.clientHosts.title")}
-      info={t("settings.clientHosts.info")}
-      testID="client-hosts-section"
-    >
-      <SettingsCard testID="client-hosts-card">
-        {sortedHosts.map((host) => (
-          <ClientHostListRow
-            key={host.serverId}
-            host={host}
-            isLocalHost={host.serverId === localServerId}
-            hosts={sortedHosts}
-            onSelectHost={onSelectHost}
-          />
-        ))}
-        <SettingsAddRow
-          label={t("settings.addHost")}
-          onPress={onAddHost}
-          testID="client-hosts-add-row"
-        />
-        {enableBuiltInDaemonOption.visible ? (
-          <SettingsDetailRow
-            label={t("settings.enableBuiltInDaemon")}
-            leading={enableDaemonIcon}
-            onPress={enableBuiltInDaemonOption.onPress}
-            testID="client-hosts-enable-built-in-daemon"
-          />
-        ) : null}
-      </SettingsCard>
-    </SettingsSection>
-  );
-}
-
-function ClientHostRouteRow({
+function HostRouteRow({
   connection,
   isActive,
   isLocalHost,
@@ -250,7 +82,7 @@ function ClientHostRouteRow({
     <SettingsRow label={title} labelAccessory={activeBadge} hint={endpoint}>
       <View style={styles.routeTrailing}>
         <Text style={latencyError ? styles.latencyError : styles.latencyText}>{latencyText}</Text>
-        <Button variant="ghost" textStyle={styles.destructiveText} onPress={handlePressRemove}>
+        <Button variant="outline" textStyle={styles.destructiveText} onPress={handlePressRemove}>
           {t("settings.host.connections.removeAction")}
         </Button>
       </View>
@@ -258,7 +90,7 @@ function ClientHostRouteRow({
   );
 }
 
-function ClientHostRoutesSection({
+function HostRoutesSection({
   host,
   isLocalHost,
   onAddHost,
@@ -312,7 +144,7 @@ function ClientHostRoutesSection({
     void removeConnection(host.serverId, connectionId)
       .then(() => setPendingRemoveConnection(null))
       .catch((error) => {
-        console.error("[ClientHostDetail] Failed to remove connection", error);
+        console.error("[HostConnection] Failed to remove connection", error);
         Alert.alert(
           t("settings.host.connections.removeErrorTitle"),
           t("settings.host.connections.removeErrorMessage"),
@@ -345,7 +177,7 @@ function ClientHostRoutesSection({
         {host.connections.map((conn) => {
           const probe = probeByConnectionId.get(conn.id);
           return (
-            <ClientHostRouteRow
+            <HostRouteRow
               key={conn.id}
               connection={conn}
               isActive={snapshot?.connectionStatus === "online" && activeConnectionId === conn.id}
@@ -397,14 +229,14 @@ function ClientHostRoutesSection({
   );
 }
 
-function RemoveClientHostSection({
+function RemoveHostSection({
   host,
   isLocalDaemon,
   onRemoved,
 }: {
   host: HostProfile;
   isLocalDaemon: boolean;
-  onRemoved?: () => void;
+  onRemoved: () => void;
 }) {
   const { t } = useTranslation();
   const { removeHost } = useHostMutations();
@@ -468,7 +300,7 @@ function RemoveClientHostSection({
               await rollbackLocalhostRemoval(didStopDaemon);
             } catch (rollbackError) {
               console.error(
-                "[ClientHostDetail] Failed to roll back localhost removal",
+                "[HostConnection] Failed to roll back localhost removal",
                 rollbackError,
               );
             }
@@ -482,11 +314,11 @@ function RemoveClientHostSection({
     void remove()
       .then(() => {
         closeConfirmation();
-        onRemoved?.();
+        onRemoved();
         return;
       })
       .catch((error) => {
-        console.error("[ClientHostDetail] Failed to remove host", error);
+        console.error("[HostConnection] Failed to remove host", error);
         Alert.alert(
           t("settings.host.daemon.remove.errorTitle"),
           isLocalDaemon
@@ -561,90 +393,39 @@ function RemoveClientHostSection({
   );
 }
 
-export function ClientHostDetailPage({
+/** What this app keeps about a host: how it connects, its name and icon, and removing it. */
+export function HostConnectionPage({
   serverId,
-  onBack,
   onAddHost,
   onHostRemoved,
 }: {
   serverId: string;
-  onBack: () => void;
   onAddHost: () => void;
-  onHostRemoved?: () => void;
+  onHostRemoved: () => void;
 }) {
   const { t } = useTranslation();
-  const isCompact = useIsCompactFormFactor();
-  const hosts = useHosts();
-  const host = hosts.find((entry) => entry.serverId === serverId) ?? null;
+  const host = useHosts().find((entry) => entry.serverId === serverId) ?? null;
   const isLocalDaemon = useIsLocalDaemon(serverId);
-  const detectedMachineKind = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.machineKind ?? null,
-  );
-
-  const parent = useMemo(
-    () => ({
-      label: t("settings.sections.hosts"),
-      accessibilityLabel: t("settings.clientHosts.backToHosts"),
-      onPress: onBack,
-      testID: "client-host-detail-back",
-    }),
-    [onBack, t],
-  );
-
-  const resolvedIcon = host
-    ? resolveHostIcon({ appearance: host.appearance, detectedMachineKind })
-    : "server";
-
-  const icon = useMemo(
-    () =>
-      host ? (
-        <HostIconGlyph
-          icon={resolvedIcon}
-          color={host.appearance.color}
-          size={isCompact ? ICON_SIZE.md : ICON_SIZE.lg}
-        />
-      ) : undefined,
-    [host, isCompact, resolvedIcon],
-  );
 
   if (!host) {
     return (
-      <View testID="client-host-detail-page">
-        <SettingsDetailHeader parent={parent} titleTestID="client-host-detail-title" />
-        <View style={[settingsStyles.card, styles.emptyCard]}>
-          <Text style={styles.emptyText}>{t("settings.host.notFound")}</Text>
-        </View>
+      <View style={[settingsStyles.card, styles.emptyCard]} testID="host-connection-page">
+        <Text style={styles.emptyText}>{t("settings.host.notFound")}</Text>
       </View>
     );
   }
 
   return (
-    <View testID="client-host-detail-page">
-      <SettingsDetailHeader
-        parent={parent}
-        icon={icon}
-        title={host.label}
-        titleTestID="client-host-detail-title"
-      />
+    <View testID="host-connection-page">
       <HostConnectionError serverId={serverId} />
-      <SignedInAccountSection serverId={serverId} />
-      <ClientHostRoutesSection host={host} isLocalHost={isLocalDaemon} onAddHost={onAddHost} />
+      <HostRoutesSection host={host} isLocalHost={isLocalDaemon} onAddHost={onAddHost} />
       <HostAppearanceSection host={host} />
-      <RemoveClientHostSection
-        host={host}
-        isLocalDaemon={isLocalDaemon}
-        onRemoved={onHostRemoved}
-      />
+      <RemoveHostSection host={host} isLocalDaemon={isLocalDaemon} onRemoved={onHostRemoved} />
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  listLeading: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
   routeTrailing: {
     flexDirection: "row",
     alignItems: "center",

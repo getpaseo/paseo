@@ -2255,6 +2255,7 @@ export const ko: TranslationResources = {
   devices: {
     title: "기기",
     waysToConnect: "연결 방법",
+    waysToConnectOff: "꺼짐",
     docs: "문서",
     docsAccessibility: "연결 문서 열기",
     refresh: "새로 고침",
@@ -3196,12 +3197,9 @@ export const ko: TranslationResources = {
     loading: "설정 불러오는 중...",
     loadFailed: "설정을 불러올 수 없습니다",
     groups: {
-      app: "이 기기",
-      host: "호스트",
-    },
-    hostPicker: {
-      switchHost: "호스트 전환",
-      local: "로컬",
+      app: "이 앱",
+      onThisDevice: "이 기기에서",
+      onThisHost: "이 호스트에서",
     },
     backToWorkspace: "뒤로",
     addHost: "호스트 추가",
@@ -3232,9 +3230,6 @@ export const ko: TranslationResources = {
       about: "정보",
     },
     clientHosts: {
-      title: "저장된 호스트",
-      info: "이 기기가 연결하는 호스트입니다. 이름, 아이콘, 배지 및 경로는 이 기기에만 적용됩니다.",
-      backToHosts: "호스트로 돌아가기",
       routesTitle: "이 기기의 연결 방식",
       routesInfo:
         "이 기기가 이 호스트에 연결할 때 사용하는 저장된 경로입니다. Paseo가 가장 빠른 경로를 선택합니다.",
@@ -3357,7 +3352,7 @@ export const ko: TranslationResources = {
     },
     hostSections: {
       projects: "프로젝트",
-      connections: "연결",
+      connection: "연결",
       agents: "에이전트",
       tools: "도구 및 프롬프트",
       agentProfiles: "에이전트 프로필",
@@ -3894,7 +3889,7 @@ export const ko: TranslationResources = {
         guidance: "이 호스트를 제거한 뒤 비밀번호를 입력해 다시 추가하세요.",
       },
       appearance: {
-        title: "모양",
+        title: "이름 및 아이콘",
         name: {
           label: "이름",
         },

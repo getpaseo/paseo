@@ -2,6 +2,7 @@ import { Children, isValidElement, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { settingsStyles } from "@/styles/settings";
+import { RowCornersSlot } from "./row-corners";
 import { NestedSettingsRows } from "./row-density";
 
 /**
@@ -12,9 +13,11 @@ export function SettingsRowChildren({ children }: { children: ReactNode }) {
   return (
     <View style={styles.band}>
       <NestedSettingsRows>
-        {Children.toArray(children).map((child, index) => (
+        {Children.toArray(children).map((child, index, all) => (
           <View key={isValidElement(child) ? child.key : index} style={settingsStyles.rowBorder}>
-            {child}
+            <RowCornersSlot first={false} last={index === all.length - 1}>
+              {child}
+            </RowCornersSlot>
           </View>
         ))}
       </NestedSettingsRows>

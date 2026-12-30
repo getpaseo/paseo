@@ -13,12 +13,13 @@ import {
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { BackHeader } from "@/components/headers/back-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { withContentDrag } from "@/components/ui/content-drag";
 import { CONTROL_HEIGHTS, TITLE_GAP } from "@/components/ui/control-geometry";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useDragScrollContainer } from "@/dnd";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 
@@ -32,6 +33,14 @@ const PageScrollView = (
 
 interface PageLayoutProps {
   title?: string;
+  /** The host the page belongs to: before the title on desktop, under it on compact. */
+  hostName?: string;
+  /**
+   * `page` is the heading inside the page. `strip` is a desktop title for a column beside another
+   * page: one line as tall as the sidebar's top row, so the two share a bottom edge, with no
+   * description. Compact always has the back header.
+   */
+  titlePlacement?: "page" | "strip";
   /** Short page description shown below the title on desktop and above the body on compact. */
   description?: string;
   /** Compact back button. Defaults to navigating back. */
@@ -39,8 +48,6 @@ interface PageLayoutProps {
   testID?: string;
   titleTestID?: string;
   descriptionTestID?: string;
-  /** Cuts the description to one line, for a column too narrow to hold it. */
-  descriptionLines?: 1;
   /** Controls for the whole page: right of the title on desktop, in the back header on compact. */
   actions?: ReactNode;
   /** `wide` for pages that lay content out in a grid, such as a gallery. Defaults to a reading column. */
@@ -49,30 +56,15 @@ interface PageLayoutProps {
   scroll?: Pick<ScrollViewProps, "onScroll" | "onContentSizeChange" | "scrollEventThrottle"> & {
     ref: Ref<ScrollView>;
   };
+  /** Around everything that scrolls. */
+  contentRef?: Ref<View>;
+  /** Around `children` alone, under the title. */
+  bodyRef?: Ref<View>;
   children: ReactNode;
 }
 
-/**
- * A full-width page with a centered content column. On desktop the title is a
- * document heading inside the page and the header only keeps the titlebar drag
- * region and window controls; on compact the title moves into a back header.
- */
-export function PageLayout({
-  title,
-  description,
-  onBack,
-  testID,
-  titleTestID,
-  descriptionTestID,
-  descriptionLines,
-  actions,
-  width = "default",
-  scroll,
-  children,
-}: PageLayoutProps) {
-  const isCompact = useIsCompactFormFactor();
-  const insets = useSafeAreaInsets();
-  const scrollContentStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
+/** Scrolls the page for a row dragged to its edge, and tells the caller where the page is. */
+function usePageScroll(scroll: PageLayoutProps["scroll"]) {
   const internalScrollRef = useRef<ScrollView>(null);
   const externalScrollRef = scroll?.ref;
   const setScrollRef = useCallback(
@@ -106,30 +98,73 @@ export function PageLayout({
     },
     [dragScrollProps, externalOnContentSizeChange],
   );
+  return {
+    scrollProps: {
+      ref: setScrollRef,
+      onScroll: handleScroll,
+      onContentSizeChange: handleContentSizeChange,
+      onLayout: dragScrollProps.onLayout,
+      scrollEventThrottle: scroll?.scrollEventThrottle ?? dragScrollProps.scrollEventThrottle,
+    },
+    ScrollScope,
+  };
+}
+
+/**
+ * A full-width page with a centered content column. On desktop the title is a
+ * document heading inside the page and the header only keeps the titlebar drag
+ * region and window controls; on compact the title moves into a back header.
+ */
+export function PageLayout({
+  title,
+  hostName,
+  titlePlacement = "page",
+  description,
+  onBack,
+  testID,
+  titleTestID,
+  descriptionTestID,
+  actions,
+  width = "default",
+  scroll,
+  contentRef,
+  bodyRef,
+  children,
+}: PageLayoutProps) {
+  const isCompact = useIsCompactFormFactor();
+  const insets = useSafeAreaInsets();
+  const scrollContentStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
+  const { scrollProps, ScrollScope } = usePageScroll(scroll);
   const titleActions = useMemo(
     () => (actions ? <View style={styles.titleActions}>{actions}</View> : undefined),
     [actions],
   );
-  const showTitle = !isCompact && title !== undefined;
+  const hasStrip = !isCompact && titlePlacement === "strip";
+  let topBand = <MenuHeader borderless />;
+  if (isCompact) {
+    topBand = (
+      <BackHeader title={title} subtitle={hostName} onBack={onBack} rightContent={actions} />
+    );
+  } else if (hasStrip) {
+    topBand = (
+      <TitleStrip title={title} hostName={hostName} actions={actions} testID={titleTestID} />
+    );
+  }
   let pageHeader: ReactNode = null;
-  if (showTitle) {
+  if (!isCompact && !hasStrip && title !== undefined) {
     pageHeader = (
       <PageTitle
+        hostName={hostName}
         title={title}
         description={description}
         actions={titleActions}
-        testID={titleTestID}
+        titleTestID={titleTestID}
         descriptionTestID={descriptionTestID}
-        descriptionLines={descriptionLines}
       />
     );
-  } else if (description) {
+  } else if (description && !hasStrip) {
     pageHeader = (
-      <Text
-        style={styles.compactDescription}
-        numberOfLines={descriptionLines}
-        testID={descriptionTestID}
-      >
+      <Text style={styles.compactDescription} testID={descriptionTestID}>
         {description}
       </Text>
     );
@@ -137,17 +172,9 @@ export function PageLayout({
 
   return (
     <View style={styles.container}>
-      {isCompact ? (
-        <BackHeader title={title} onBack={onBack} rightContent={actions} />
-      ) : (
-        <MenuHeader borderless />
-      )}
+      {topBand}
       <PageScrollView
-        ref={setScrollRef}
-        onScroll={handleScroll}
-        onContentSizeChange={handleContentSizeChange}
-        onLayout={dragScrollProps.onLayout}
-        scrollEventThrottle={scroll?.scrollEventThrottle ?? dragScrollProps.scrollEventThrottle}
+        {...scrollProps}
         // Leave room for field borders and padding around the focused native input.
         {...(Platform.OS === "android" ? { bottomOffset: SPACING[4] } : {})}
         style={styles.scroll}
@@ -156,12 +183,55 @@ export function PageLayout({
         testID={testID}
       >
         <ScrollScope>
-          <View style={width === "wide" ? styles.contentWide : styles.content}>
+          <View
+            ref={contentRef}
+            style={[
+              width === "wide" ? styles.contentWide : styles.content,
+              hasStrip && styles.contentUnderStrip,
+            ]}
+          >
             {pageHeader}
-            {children}
+            <View ref={bodyRef}>{children}</View>
           </View>
         </ScrollScope>
       </PageScrollView>
+    </View>
+  );
+}
+
+/**
+ * A column's title in the window's top band, over the list it names. The band is measured like the
+ * Settings sidebar's top row (`SidebarHeaderRow`), so their bottom edges are one line, and it drags
+ * the window like every top band.
+ */
+function TitleStrip({
+  title,
+  hostName,
+  actions,
+  testID,
+}: Pick<PageLayoutProps, "title" | "hostName" | "actions"> & { testID?: string }) {
+  const insets = useSafeAreaInsets();
+  const insetStyle = useMemo(() => ({ paddingTop: insets.top }), [insets.top]);
+  return (
+    <View style={insetStyle}>
+      <TitlebarDragSurface style={styles.strip}>
+        <View style={styles.stripParts}>
+          {hostName ? (
+            <>
+              <Text style={[styles.stripTitle, styles.hostName]} numberOfLines={1}>
+                {hostName}
+              </Text>
+              <View>
+                <ThemedChevronRight size={ICON_SIZE.sm} uniProps={separatorColor} />
+              </View>
+            </>
+          ) : null}
+          <Text style={[styles.stripTitle, styles.titleLeaf]} numberOfLines={1} testID={testID}>
+            {title}
+          </Text>
+        </View>
+        {actions}
+      </TitlebarDragSurface>
     </View>
   );
 }
@@ -176,6 +246,8 @@ export interface PageTitleParent {
 }
 
 interface PageTitleProps {
+  /** The host the page belongs to, before the title. It gives way first when room is short. */
+  hostName?: string;
   parent?: PageTitleParent;
   /** Drawn before the title and as large as it, such as the icon of the thing the page is about. */
   icon?: ReactNode;
@@ -191,7 +263,6 @@ interface PageTitleProps {
   testID?: string;
   titleTestID?: string;
   descriptionTestID?: string;
-  descriptionLines?: 1;
 }
 
 /**
@@ -199,6 +270,7 @@ interface PageTitleProps {
  * Providers, names that page first: "Providers > Antigravity".
  */
 export function PageTitle({
+  hostName,
   parent,
   icon,
   title,
@@ -209,12 +281,16 @@ export function PageTitle({
   testID,
   titleTestID = "page-title",
   descriptionTestID,
-  descriptionLines,
 }: PageTitleProps) {
   return (
     <View style={styles.titleBlock}>
       <View style={styles.titleRow}>
         <View style={styles.titleParts} testID={testID}>
+          {hostName ? (
+            <Text style={[styles.title, styles.hostName]} numberOfLines={1}>
+              {hostName}
+            </Text>
+          ) : null}
           {parent ? (
             <PressHighlight
               accessibilityRole="button"
@@ -230,7 +306,7 @@ export function PageTitle({
             </PressHighlight>
           ) : null}
           {/* A View does not shrink, so a long title truncates instead of squeezing the glyphs. */}
-          {parent && title !== undefined ? (
+          {(parent || hostName) && title !== undefined ? (
             <View testID="title-chevron">
               <ThemedChevronRight size={ICON_SIZE.lg} uniProps={separatorColor} />
             </View>
@@ -251,11 +327,7 @@ export function PageTitle({
         </View>
       ) : null}
       {description ? (
-        <Text
-          style={styles.description}
-          numberOfLines={descriptionLines}
-          testID={descriptionTestID}
-        >
+        <Text style={styles.description} testID={descriptionTestID}>
           {description}
         </Text>
       ) : null}
@@ -289,6 +361,10 @@ const styles = StyleSheet.create((theme) => ({
     width: "100%",
     maxWidth: PAGE_LAYOUT_WIDE_MAX_WIDTH,
     alignSelf: "center",
+  },
+  // The strip already sets the page off from the window's edge.
+  contentUnderStrip: {
+    paddingTop: theme.spacing[4],
   },
   titleBlock: {
     marginBottom: theme.spacing[6],
@@ -341,6 +417,36 @@ const styles = StyleSheet.create((theme) => ({
   },
   titleLeaf: {
     flexShrink: 1,
+  },
+  // The page's own name stays whole for as long as the host's has anything left to give.
+  hostName: {
+    flexShrink: 1000,
+    color: theme.colors.foregroundMuted,
+  },
+  strip: {
+    height: HEADER_INNER_HEIGHT,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[4],
+    borderBottomWidth: theme.borderWidth[1],
+    borderBottomColor: theme.colors.border,
+    userSelect: "none",
+    // The scrollbar room the column under it keeps, so its actions end where the cards do.
+    _web: { overflow: "hidden", scrollbarGutter: "stable" },
+  },
+  stripParts: {
+    flexShrink: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  stripTitle: {
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.foreground,
   },
   parent: {
     color: theme.colors.foregroundMuted,

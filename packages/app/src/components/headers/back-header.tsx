@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable } from "react-native";
+import { Pressable, Text } from "react-native";
 import { router } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
 import { ScreenHeader } from "./screen-header";
@@ -17,6 +17,8 @@ const NO_SHORTCUT: ShortcutKey[] = [];
 
 interface BackHeaderProps {
   title?: string;
+  /** A line under the title on compact, such as the host a page belongs to. */
+  subtitle?: string;
   rightContent?: ReactNode;
   barGroups?: readonly VerticalBarGroupSpec<ReactNode>[];
   verticalBarActive?: boolean;
@@ -29,17 +31,28 @@ function goBack(): void {
 
 export function BackHeader({
   title,
+  subtitle,
   rightContent,
   barGroups,
   verticalBarActive,
   onBack,
 }: BackHeaderProps) {
   const isCompact = useIsCompactFormFactor();
+  const subtitleLine = useMemo(
+    () =>
+      subtitle ? (
+        <Text style={styles.subtitle} numberOfLines={1}>
+          {subtitle}
+        </Text>
+      ) : undefined,
+    [subtitle],
+  );
   if (isCompact) {
     return (
       <CompactHeader
         navigation="back"
         title={title}
+        subtitle={subtitleLine}
         onBack={onBack}
         actions={rightContent}
         barGroups={barGroups}
@@ -121,6 +134,10 @@ function DesktopBackHeader({ title, rightContent, barGroups, onBack }: BackHeade
 }
 
 const styles = StyleSheet.create((theme) => ({
+  subtitle: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
   left: {
     gap: theme.spacing[2],
   },

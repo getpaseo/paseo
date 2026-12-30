@@ -488,9 +488,12 @@ export function resolveKnownHostRoute(input: {
   return { kind: "redirect", href: "/welcome" };
 }
 
-export const SETTINGS_SECTION_SLUGS = INTERNAL_SETTINGS_SECTION_SLUGS;
+/** The app's own pages. `hosts` is a link into the active host, not a page. */
+export type SettingsSectionSlug = Exclude<InternalSettingsSectionSlug, "hosts">;
 
-export type SettingsSectionSlug = InternalSettingsSectionSlug;
+export const SETTINGS_SECTION_SLUGS = INTERNAL_SETTINGS_SECTION_SLUGS.filter(
+  (slug): slug is SettingsSectionSlug => slug !== "hosts",
+);
 
 const LEGACY_SETTINGS_SECTION_SLUGS: Record<string, SettingsSectionSlug> = {
   terminal: "chat",
@@ -514,6 +517,7 @@ export function normalizeSettingsSectionSlug(value: string): SettingsSectionSlug
 }
 
 export const HOST_SECTION_SLUGS = [
+  "connection",
   "providers",
   "agent-profiles",
   "tools",
@@ -531,6 +535,7 @@ export const HOST_SECTION_SLUGS = [
 export type HostSectionSlug = (typeof HOST_SECTION_SLUGS)[number];
 
 const LEGACY_HOST_SECTION_SLUGS: Record<string, HostSectionSlug> = {
+  connections: "connection",
   "pair-device": "devices",
   agents: "tools",
   orchestration: "tools",
@@ -565,22 +570,18 @@ export function buildSettingsSectionRoute(section: SettingsSectionSlug) {
   return `/settings/${section}` as const;
 }
 
-export function buildClientHostSettingsRoute(serverId: string) {
-  const normalized = trimNonEmpty(serverId);
-  if (!normalized) {
-    throw new Error("buildClientHostSettingsRoute requires a non-empty serverId");
-  }
-  return `/settings/device-hosts/${encodeSegment(normalized)}` as const;
+/** Opens the active host's connection page, or the Settings root without any host. */
+export function buildSettingsHostsRoute() {
+  return "/settings/hosts" as const;
 }
 
 /** Whether the path is one of the settings pages about this host. */
 export function isHostSettingsPathname(pathname: string, serverId: string): boolean {
-  return (
-    pathname === buildClientHostSettingsRoute(serverId) ||
-    pathname.startsWith(`${buildSettingsHostRoute(serverId)}/`)
-  );
+  const root = buildSettingsHostRoute(serverId);
+  return pathname === root || pathname.startsWith(`${root}/`);
 }
 
+/** The host's own list of pages on a phone. A wide window opens its connection page instead. */
 export function buildSettingsHostRoute(serverId: string) {
   const normalized = trimNonEmpty(serverId);
   if (!normalized) {
