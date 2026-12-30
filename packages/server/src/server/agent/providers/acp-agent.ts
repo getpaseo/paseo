@@ -925,7 +925,24 @@ const ACPModelReasoningSchema = z.object({
   reasoningEfforts: z.array(ACPReasoningEffortSchema).optional(),
   // Mistral Vibe lists a model's level ids as plain strings.
   thinking_levels: z.array(z.string().min(1)).optional(),
+  effortOptions: z.array(z.object({ value: z.string().min(1), name: z.string() })).optional(),
 });
+
+function deriveEffortOptions(
+  options: { value: string; name: string }[] | undefined,
+  session: ACPModelThinking,
+): ACPReasoningEffort[] | undefined {
+  if (!options?.length) return undefined;
+  const efforts: ACPReasoningEffort[] = options.map(({ value, name }) => ({
+    id: value,
+    label: name,
+  }));
+  const enabled = session.thinkingOptions?.find((option) => option.id === "enabled");
+  if (enabled && !efforts.some((effort) => effort.id === enabled.id)) {
+    efforts.push({ id: enabled.id, label: enabled.label, description: enabled.description });
+  }
+  return efforts;
+}
 
 function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
@@ -959,7 +976,8 @@ function deriveACPModelThinking(input: {
   const { supportsReasoningEffort, reasoningEffort, thinking_levels } = parsed.data;
   const reasoningEfforts: ACPReasoningEffort[] | undefined =
     parsed.data.reasoningEfforts ??
-    thinking_levels?.map((level) => ({ id: level, label: capitalize(level) }));
+    thinking_levels?.map((level) => ({ id: level, label: capitalize(level) })) ??
+    deriveEffortOptions(parsed.data.effortOptions, sessionThinking);
   if (supportsReasoningEffort === false || reasoningEfforts?.length === 0) {
     return NO_THINKING;
   }

@@ -2464,6 +2464,38 @@ describe("deriveModelDefinitionsFromACP", () => {
     });
   });
 
+  test("reads per-model effortOptions without losing the session's default toggle", () => {
+    const models = deriveModelDefinitionsFromACP(
+      "acp",
+      {
+        currentModelId: "startup",
+        availableModels: [
+          { modelId: "startup", name: "Startup" },
+          {
+            modelId: "other",
+            name: "Other",
+            _meta: {
+              effortOptions: [
+                { value: "low", name: "Low" },
+                { value: "xhigh", name: "X-High" },
+              ],
+            },
+          },
+        ],
+      },
+      [selectConfigOption("thought_level", ["high", "enabled"], "enabled")],
+    );
+
+    expect(models[1]).toMatchObject({
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "xhigh", label: "X-High" },
+        { id: "enabled", isDefault: true },
+      ],
+      defaultThinkingOptionId: "enabled",
+    });
+  });
+
   test("uses the wire value and a model's marked default when no reasoningEffort is provided", () => {
     const models = deriveModelDefinitionsFromACP("acp", {
       currentModelId: "current",
@@ -2510,6 +2542,7 @@ describe("deriveModelDefinitionsFromACP", () => {
 
   test.each([
     { supportsReasoningEffort: true },
+    { effortOptions: [{ value: "high", name: 42 }] },
     { reasoningEfforts: [{ id: "high", label: "High", description: 42 }] },
     {
       reasoningEfforts: [
