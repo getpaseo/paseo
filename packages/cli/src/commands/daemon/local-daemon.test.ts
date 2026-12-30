@@ -99,14 +99,20 @@ describe("resolveCliExecutablePath", () => {
     // Unrelated executable living in the same global bin directory (e.g. /usr/local/bin/python).
     writeFileSync(path.join(globalBinDir, "python"), "#!/bin/sh\n");
 
-    const resolved = resolveCliExecutablePath({
-      env: {},
-      moduleDir,
-      platform: "linux",
-    });
+    const previousArgv1 = process.argv[1];
+    process.argv[1] = globalSymlink;
+    try {
+      const resolved = resolveCliExecutablePath({
+        env: {},
+        moduleDir,
+        platform: "linux",
+      });
 
-    expect(resolved).toBe(binEntry);
-    expect(path.dirname(resolved!)).not.toBe(globalBinDir);
+      expect(resolved).toBe(binEntry);
+      expect(path.dirname(resolved!)).not.toBe(globalBinDir);
+    } finally {
+      process.argv[1] = previousArgv1;
+    }
   });
 
   it("falls back to the package's own bin/paseo when no shim exists", () => {
