@@ -52,6 +52,7 @@ describe("filterDirectory", () => {
     listing("acme/alpha", { installs: 50, updatedAt: "2026-01-01T00:00:00Z" }),
     listing("other/beta", {
       name: "Beta Review",
+      author: { github: "other", name: "Jane" },
       description: "Inspect large videos and diffs",
       updatedAt: "2026-02-01T00:00:00Z",
       translations: {
@@ -91,6 +92,7 @@ describe("filterDirectory", () => {
       ids(filterDirectory(index, { query, category: ALL_CATEGORIES, sort: "name" }, language));
     expect(search("  ACME ", "en")).toEqual(["acme/alpha", "acme/zeta"]);
     expect(search("revue", "fr-CA")).toEqual(["other/beta"]);
+    expect(search("Jane", "ko")).toEqual(["other/beta"]);
     expect(search("large videos", "ko-KR")).toEqual(["other/beta"]);
     expect(search("beta review", "ko-KR")).toEqual(["other/beta"]);
     expect(search("영상 확인", "ko-KR")).toEqual(["other/beta"]);
