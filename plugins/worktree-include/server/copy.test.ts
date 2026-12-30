@@ -463,13 +463,14 @@ describe("copyWorktreeIncludes", () => {
   it("reports the Git error when Git stops before reading every path", async () => {
     // Git exits at the first path inside a submodule. The paths need more room than a pipe
     // holds, so the rest of the write fails after Git has gone.
-    const folder = `vendor/${"a".repeat(200)}/${"b".repeat(200)}/${"c".repeat(200)}`;
-    const names = Array.from({ length: 300 }, (_, i) => `${folder}/${i}`);
-    await writeSource({
-      ".gitignore": "vendor/\n",
-      ".worktreeinclude": "vendor/\n",
-      ...Object.fromEntries(names.map((name) => [name, ""])),
-    });
+    // Keep individual paths short enough for Git on Windows.
+    await writeSource({ ".gitignore": "vendor/\n", ".worktreeinclude": "vendor/\n" });
+    const vendor = join(source, "vendor");
+    await mkdir(vendor);
+    const prefix = "a".repeat(140);
+    await Promise.all(
+      Array.from({ length: 1800 }, (_, i) => writeFile(join(vendor, `${prefix}${i}`), "")),
+    );
     const commit = "1".repeat(40);
     execFileSync("git", ["update-index", "--add", "--cacheinfo", `160000,${commit},vendor`], {
       cwd: worktree,
