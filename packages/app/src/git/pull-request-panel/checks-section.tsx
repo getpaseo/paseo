@@ -1,10 +1,13 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { useCallback, useMemo } from "react";
 import { Pressable, Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, MessageSquarePlus } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import MessageSquarePlus from "lucide-react-native/icons/message-square-plus";
 import { Button } from "@/components/ui/button";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { openForgeUrl } from "@/git/open-forge-url";
 import { ICON_SIZE } from "@/styles/theme";
 import { classifyCheck, type CheckPresentation } from "@/git/check-presentation";
 import { CheckPresentationIcon } from "@/git/check-presentation.view";
@@ -67,8 +70,16 @@ export function ChecksSection({
   onAddLogsToChat,
 }: ChecksSectionProps) {
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
   const summary = useMemo(() => summarizeChecks(checks, t), [checks, t]);
   const { collapsedGroups, toggle: handleToggleGroup } = useCheckGroupState();
+  const headerPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.header,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
 
   return (
     <View testID="pr-pane-checks">
@@ -180,8 +191,16 @@ function CheckRow({
   onAddLogsToChat: (check: PrPaneCheck) => void;
 }) {
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const rowPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      sectionKitStyles.checkRow,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const handlePress = useCallback(() => {
-    void openExternalUrl(check.url);
+    void openForgeUrl(check.url);
   }, [check.url]);
   const handleAddLogsToChat = useCallback(
     (event: GestureResponderEvent) => {
@@ -222,14 +241,6 @@ function CheckRow({
   );
 }
 
-function headerPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [styles.header, Boolean(hovered) && styles.hoverable];
-}
-
-function rowPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [sectionKitStyles.checkRow, Boolean(hovered) && styles.hoverable];
-}
-
 const styles = StyleSheet.create((theme) => ({
   header: {
     flexDirection: "row",
@@ -267,9 +278,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foregroundMuted,
-  },
-  hoverable: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   addButton: {
     paddingHorizontal: theme.spacing[1],

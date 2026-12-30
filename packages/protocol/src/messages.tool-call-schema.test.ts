@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { AgentTimelineItemPayloadSchema } from "./messages.js";
+import {
+  AgentPermissionRequestPayloadSchema,
+  AgentTimelineItemPayloadSchema,
+  ToolCallTimelineItemPayloadSchema,
+} from "./messages.js";
 
 function canonicalBase() {
   return {
@@ -198,5 +202,59 @@ describe("shared messages tool_call schema", () => {
     });
 
     expect(invalid.success).toBe(false);
+  });
+
+  it("exports ToolCallTimelineItemPayloadSchema with parity to AgentTimelineItemPayloadSchema", () => {
+    const valid = {
+      ...canonicalBase(),
+      status: "completed" as const,
+      error: null,
+      extraTopLevel: "strip-me",
+    };
+    const nonToolCall = {
+      type: "assistant_message",
+      text: "not a tool call",
+    };
+    const malformedSearch = {
+      type: "tool_call",
+      callId: "call_search_bad",
+      name: "search",
+      status: "completed",
+      error: null,
+      detail: {
+        type: "search",
+        query: "foo",
+        filePaths: "not-an-array",
+      },
+    };
+
+    expect(ToolCallTimelineItemPayloadSchema.parse(valid)).toEqual(
+      AgentTimelineItemPayloadSchema.parse(valid),
+    );
+    expect(ToolCallTimelineItemPayloadSchema.safeParse(nonToolCall).success).toBe(false);
+    expect(ToolCallTimelineItemPayloadSchema.safeParse(malformedSearch).success).toBe(false);
+  });
+});
+
+describe("MCP tool identity on the wire", () => {
+  const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+  it("keeps it on tool calls and permission requests", () => {
+    const item = AgentTimelineItemPayloadSchema.parse({
+      ...canonicalBase(),
+      mcp,
+      status: "completed",
+      error: null,
+    });
+    const request = AgentPermissionRequestPayloadSchema.parse({
+      id: "permission-1",
+      provider: "claude",
+      name: "mcp__test_mcp__echo_ping",
+      kind: "tool",
+      mcp,
+    });
+
+    expect(item).toMatchObject({ mcp });
+    expect(request).toMatchObject({ mcp });
   });
 });

@@ -14,15 +14,18 @@ import {
 } from "@/agent-commands/cache";
 import { shareCheckoutDiff } from "@/git/diff-sharing";
 import { orderCheckoutDiffFiles } from "@/git/diff-order";
+import { accessStatusQueryKey } from "@/data/access-status";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
+import { hostConnectivityQueryKeys } from "@/data/host-connectivity";
 import { type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import {
   normalizeProvidersSnapshotCwd,
-  fetchProvidersSnapshot,
   providersSnapshotQueryKey,
   providersSnapshotQueryRoot,
+  replaceProvidersSnapshotFetch,
 } from "@/data/providers-snapshot";
+import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 
 type ProvidersSnapshotUpdateMessage = Extract<
   SessionOutboundMessage,
@@ -188,11 +191,10 @@ export async function applyProvidersSnapshotUpdate(input: {
   const cwd = normalizeProvidersSnapshotCwd(snapshot.cwd);
   const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
   const cached = input.queryClient.getQueryCache().find({ queryKey, exact: true });
-  // Only a screen showing this directory is worth a download. A cached but unobserved
-  // directory refetches on its next mount; one this client never opened needs nothing.
+  // Only a screen showing this directory, or a caller waiting on its fetch, is worth a download.
+  // A cached directory with neither refetches on its next mount; one never opened needs nothing.
   if (!cached) return;
-  if (!cached.isActive()) {
-    await input.queryClient.cancelQueries({ queryKey, exact: true });
+  if (!cached.isActive() && cached.state.fetchStatus === "idle") {
     await input.queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
     await invalidateCommandsForDirectory({
       queryClient: input.queryClient,
@@ -202,24 +204,7 @@ export async function applyProvidersSnapshotUpdate(input: {
     return;
   }
   const previous = input.queryClient.getQueryData<{ entries: ProviderSnapshotEntry[] }>(queryKey);
-  let announcement: typeof snapshot | undefined = snapshot;
-  void input.queryClient.cancelQueries({ queryKey, exact: true });
-  const current = await input.queryClient.fetchQuery({
-    queryKey,
-    staleTime: 0,
-    structuralSharing: false,
-    retry: false,
-    queryFn: ({ signal }) => {
-      const incoming = announcement;
-      announcement = undefined;
-      return fetchProvidersSnapshot({
-        ...input,
-        cwd,
-        snapshot: incoming,
-        signal,
-      });
-    },
-  });
+  const current = await replaceProvidersSnapshotFetch({ ...input, cwd, announcement: snapshot });
   void invalidateCommandsForProviderChange({
     queryClient: input.queryClient,
     serverId: input.serverId,
@@ -298,6 +283,7 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
   const events = input.client.observeEvents([
     "providers_snapshot_update",
     "status.daemon_config_changed",
+    "status.server_info",
   ]);
   events.subscribe({
     snapshot: () => {},
@@ -312,12 +298,18 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
           /* Query state owns fetch failures; reconnect/refetch repairs them. */
         });
       }
-      if (message.type === "status")
+      if (message.type === "status") {
+        applyServerInfoStatus({
+          queryClient: input.queryClient,
+          serverId: input.serverId,
+          message,
+        });
         applyDaemonConfigStatus({
           queryClient: input.queryClient,
           serverId: input.serverId,
           message,
         });
+      }
     },
   });
 
@@ -423,6 +415,19 @@ function reconcileTerminalSubscriptions(input: {
   }
 }
 
+// The host sends its server info again when who can connect changes. The message carries no access
+// policy and can equal the last one, so every arrival makes the access status out of date.
+function applyServerInfoStatus(input: {
+  queryClient: QueryClient;
+  serverId: string;
+  message: StatusMessage;
+}): void {
+  if (input.message.payload.status !== "server_info") {
+    return;
+  }
+  void input.queryClient.invalidateQueries({ queryKey: accessStatusQueryKey(input.serverId) });
+}
+
 function applyDaemonConfigStatus(input: {
   queryClient: QueryClient;
   serverId: string;
@@ -436,9 +441,9 @@ function applyDaemonConfigStatus(input: {
     daemonConfigQueryKey(input.serverId),
     payload.config,
   );
-  void input.queryClient.invalidateQueries({
-    queryKey: daemonPairingOfferQueryKey(input.serverId),
-  });
+  for (const queryKey of hostConnectivityQueryKeys(input.serverId)) {
+    void input.queryClient.invalidateQueries({ queryKey });
+  }
 }
 
 function setCheckoutDiffPayload(input: {
@@ -702,10 +707,13 @@ function areCheckoutDiffRoutesEqual(
 }
 
 function isCheckoutDiffQueryKeyForRoute(queryKey: QueryKey, route: CheckoutDiffRoute): boolean {
+  const keyCwd =
+    typeof queryKey[2] === "string" ? (normalizeWorkspacePath(queryKey[2]) ?? queryKey[2]) : null;
+  const routeCwd = normalizeWorkspacePath(route.cwd) ?? route.cwd;
   return (
     queryKey[0] === "checkoutDiff" &&
     queryKey[1] === route.serverId &&
-    queryKey[2] === route.cwd &&
+    keyCwd === routeCwd &&
     queryKey[3] === route.compare.mode &&
     queryKey[4] === (route.compare.baseRef ?? "") &&
     queryKey[5] === (route.compare.ignoreWhitespace === true)

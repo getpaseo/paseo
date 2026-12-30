@@ -9,6 +9,8 @@ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.spans.ImageSpan
 import com.swmansion.enriched.markdown.styles.StyleConfig
 import com.swmansion.enriched.markdown.utils.common.FeatureFlags
+import com.swmansion.enriched.markdown.utils.text.LocalImageAsyncLoader
+import com.swmansion.enriched.markdown.utils.text.LocalImageLoader
 import com.swmansion.enriched.markdown.utils.text.span.SPAN_FLAGS_EXCLUSIVE_EXCLUSIVE
 
 interface NodeRenderer {
@@ -21,10 +23,19 @@ interface NodeRenderer {
   )
 }
 
-data class RendererConfig(
+@ConsistentCopyVisibility
+data class RendererConfig internal constructor(
   val style: StyleConfig,
   val onLatexError: LatexErrorReporter? = null,
-)
+  val measureOnly: Boolean = false,
+  internal val localImageLoader: LocalImageAsyncLoader = LocalImageLoader.defaultAsyncLoader,
+) {
+  constructor(
+    style: StyleConfig,
+    onLatexError: LatexErrorReporter? = null,
+    measureOnly: Boolean = false,
+  ) : this(style, onLatexError, measureOnly, LocalImageLoader.defaultAsyncLoader)
+}
 
 class RendererFactory(
   private val config: RendererConfig,
@@ -107,6 +118,8 @@ class RendererFactory(
       styleConfig = config.style,
       isInline = isInline,
       altText = altText,
+      measureOnly = config.measureOnly,
+      localImageLoader = config.localImageLoader,
     )
 
   private val textRenderer = TextRenderer()
@@ -152,7 +165,7 @@ class RendererFactory(
           // genuinely mid-line display math (e.g. `a $$x$$ b`); render it inline
           // rather than dropping it via the TextRenderer fallback.
           put(MarkdownASTNode.NodeType.LatexMathDisplay, mathInlineRenderer)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
           // math not available
         }
       }

@@ -25,6 +25,10 @@ function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
   return { promise, resolve };
 }
 
+const noDaemonStarting = { isDaemonStarting: () => false, endDaemonStarts: async () => {} };
+
+const noopRestoreOutputMute = async () => {};
+
 function waitForQuitLifecycle(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
@@ -59,6 +63,7 @@ describe("quit-lifecycle", () => {
 
     const stopped = await stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: { get: async () => SETTINGS_KEEP_RUNNING },
+      ...noDaemonStarting,
       isDesktopManagedDaemonRunning: () => {
         events.push("inspect");
         return true;
@@ -80,6 +85,7 @@ describe("quit-lifecycle", () => {
 
     const stopped = await stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: { get: async () => SETTINGS_STOP_ON_QUIT },
+      ...noDaemonStarting,
       isDesktopManagedDaemonRunning: () => false,
       stopDaemon: async () => {
         events.push("stop");
@@ -98,6 +104,7 @@ describe("quit-lifecycle", () => {
 
     const stopped = await stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: { get: async () => SETTINGS_STOP_ON_QUIT },
+      ...noDaemonStarting,
       isDesktopManagedDaemonRunning: () => true,
       stopDaemon: async () => {
         events.push("stop");
@@ -111,6 +118,27 @@ describe("quit-lifecycle", () => {
     expect(events).toEqual(["feedback", "stop"]);
   });
 
+  it("cancels a start in flight, then stops the daemon if it had already started", async () => {
+    const events: string[] = [];
+
+    await stopDesktopManagedDaemonOnQuitIfNeeded({
+      settingsStore: { get: async () => SETTINGS_STOP_ON_QUIT },
+      isDaemonStarting: () => true,
+      endDaemonStarts: async () => {
+        events.push("end-starts");
+      },
+      isDesktopManagedDaemonRunning: () => events.includes("end-starts"),
+      stopDaemon: async () => {
+        events.push("stop");
+      },
+      showShutdownFeedback: () => {
+        events.push("feedback");
+      },
+    });
+
+    expect(events).toEqual(["feedback", "end-starts", "stop"]);
+  });
+
   it("revalidates updates after daemon shutdown before exiting", async () => {
     const stopDecision = deferred<boolean>();
     const updateDecision = deferred<boolean>();
@@ -122,9 +150,11 @@ describe("quit-lifecycle", () => {
           events.push(`exit:${code}`);
         },
       },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => {
         events.push("close-transports");
       },
+      restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: () => stopDecision.promise,
       installAppUpdateOnQuit: () => updateDecision.promise,
       createUpdateDeadlineSignal: () => new AbortController().signal,
@@ -176,7 +206,9 @@ describe("quit-lifecycle", () => {
     const exits: number[] = [];
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => {},
+      restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: async () => false,
       installAppUpdateOnQuit: async () => true,
       createUpdateDeadlineSignal: () => new AbortController().signal,
@@ -197,7 +229,9 @@ describe("quit-lifecycle", () => {
     let preventedQuitCount = 0;
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => {},
+      restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: async () => false,
       installAppUpdateOnQuit: async () => true,
       createUpdateDeadlineSignal: () => new AbortController().signal,
@@ -221,7 +255,9 @@ describe("quit-lifecycle", () => {
     const exits: number[] = [];
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => {},
+      restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: async () => false,
       installAppUpdateOnQuit: async () => true,
       createUpdateDeadlineSignal: () =>
@@ -242,7 +278,9 @@ describe("quit-lifecycle", () => {
     const events: string[] = [];
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => events.push(`exit:${code}`) },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => events.push("close-transports"),
+      restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: async () => {
         events.push("stop-daemon");
         return false;
@@ -270,7 +308,9 @@ describe("quit-lifecycle", () => {
     const exits: number[] = [];
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => {},
+      restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: async () => false,
       installAppUpdateOnQuit: () => updateDecision.promise,
       createUpdateDeadlineSignal: () => deadline.signal,
@@ -288,5 +328,154 @@ describe("quit-lifecycle", () => {
     updateDecision.resolve(true);
     await waitForQuitLifecycle();
     expect(exits).toEqual([0]);
+  });
+
+  it("awaits restoreOutputMute before stopping the daemon on before-quit", async () => {
+    const restoreStarted = deferred<void>();
+    const releaseRestore = deferred<void>();
+    const stopStarted = deferred<void>();
+    const exited = deferred<void>();
+    const events: string[] = [];
+
+    const quitLifecycle = createQuitLifecycle({
+      app: {
+        exit: () => {
+          events.push("exit");
+          exited.resolve();
+        },
+      },
+      cancelLoginShellEnvRead: () => {},
+      closeTransportSessions: () => events.push("close-transports"),
+      restoreOutputMute: async () => {
+        events.push("restore-mute:start");
+        restoreStarted.resolve();
+        await releaseRestore.promise;
+        events.push("restore-mute:done");
+      },
+      stopDesktopManagedDaemonIfNeeded: async () => {
+        events.push("stop-daemon");
+        stopStarted.resolve();
+        return false;
+      },
+      installAppUpdateOnQuit: async () => false,
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onStopError: () => events.push("stop-error"),
+      onUpdateError: () => events.push("update-error"),
+    });
+
+    quitLifecycle.handleBeforeQuit({ preventDefault: () => events.push("prevent-default") });
+    await restoreStarted.promise;
+    expect(events).toEqual(["close-transports", "prevent-default", "restore-mute:start"]);
+
+    releaseRestore.resolve();
+    await stopStarted.promise;
+    await exited.promise;
+    expect(events).toEqual([
+      "close-transports",
+      "prevent-default",
+      "restore-mute:start",
+      "restore-mute:done",
+      "stop-daemon",
+      "exit",
+    ]);
+  });
+
+  it("stops reading the login shell env first, so quitting never waits for a slow shell", async () => {
+    const shellEnv = deferred<void>();
+    const exited = deferred<number>();
+    const quitLifecycle = createQuitLifecycle({
+      app: { exit: (code) => exited.resolve(code) },
+      cancelLoginShellEnvRead: () => shellEnv.resolve(),
+      closeTransportSessions: () => {},
+      restoreOutputMute: () => shellEnv.promise,
+      stopDesktopManagedDaemonIfNeeded: async () => false,
+      installAppUpdateOnQuit: async () => false,
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onStopError: () => {},
+      onUpdateError: () => {},
+    });
+
+    quitLifecycle.handleBeforeQuit({ preventDefault: () => {} });
+
+    await expect(exited.promise).resolves.toBe(0);
+  });
+
+  it("keeps a repeated quit blocked while restoreOutputMute is still running", async () => {
+    const restoreStarted = deferred<void>();
+    const releaseRestore = deferred<void>();
+    const exited = deferred<void>();
+    let preventedQuitCount = 0;
+    const events: string[] = [];
+
+    const quitLifecycle = createQuitLifecycle({
+      app: {
+        exit: () => {
+          events.push("exit");
+          exited.resolve();
+        },
+      },
+      cancelLoginShellEnvRead: () => {},
+      closeTransportSessions: () => events.push("close-transports"),
+      restoreOutputMute: async () => {
+        events.push("restore-mute:start");
+        restoreStarted.resolve();
+        await releaseRestore.promise;
+        events.push("restore-mute:done");
+      },
+      stopDesktopManagedDaemonIfNeeded: async () => {
+        events.push("stop-daemon");
+        return false;
+      },
+      installAppUpdateOnQuit: async () => {
+        events.push("install-update");
+        return false;
+      },
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onStopError: () => events.push("stop-error"),
+      onUpdateError: () => events.push("update-error"),
+    });
+
+    quitLifecycle.handleBeforeQuit({ preventDefault: () => preventedQuitCount++ });
+    await restoreStarted.promise;
+
+    quitLifecycle.handleBeforeQuit({ preventDefault: () => preventedQuitCount++ });
+    expect(preventedQuitCount).toBe(2);
+    expect(events).toEqual(["close-transports", "restore-mute:start", "close-transports"]);
+
+    releaseRestore.resolve();
+    await exited.promise;
+    expect(events).toEqual([
+      "close-transports",
+      "restore-mute:start",
+      "close-transports",
+      "restore-mute:done",
+      "stop-daemon",
+      "install-update",
+      "exit",
+    ]);
+  });
+
+  it("invokes restoreOutputMute on before-quit-for-update", async () => {
+    const restoreStarted = deferred<void>();
+    const events: string[] = [];
+
+    const quitLifecycle = createQuitLifecycle({
+      app: { exit: () => events.push("exit") },
+      cancelLoginShellEnvRead: () => {},
+      closeTransportSessions: () => events.push("close-transports"),
+      restoreOutputMute: async () => {
+        events.push("restore-mute");
+        restoreStarted.resolve();
+      },
+      stopDesktopManagedDaemonIfNeeded: async () => false,
+      installAppUpdateOnQuit: async () => false,
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onStopError: () => {},
+      onUpdateError: () => {},
+    });
+
+    quitLifecycle.handleBeforeQuitForUpdate();
+    await restoreStarted.promise;
+    expect(events).toEqual(["restore-mute"]);
   });
 });

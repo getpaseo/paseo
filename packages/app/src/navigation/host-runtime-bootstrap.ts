@@ -9,7 +9,7 @@ import type { Href } from "expo-router";
 import {
   buildHostRootRoute,
   buildHostWorkspaceRoute,
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
 } from "@/utils/host-routes";
 
 export interface HostRuntimeBootstrapStore {
@@ -24,6 +24,61 @@ export interface StartHostRuntimeBootstrapInput {
   store: HostRuntimeBootstrapStore;
   daemonStartService: HostRuntimeBootstrapDaemonStartService;
   shouldStartDaemon: DaemonStartCondition;
+}
+
+export interface HostRuntimeBootstrapController {
+  start: () => Promise<void>;
+  isWaitingForHost: () => boolean;
+  subscribe: (listener: () => void) => () => void;
+}
+
+/**
+ * Owns one idempotent startup bootstrap run so non-React startup (`startAppRuntime`) can kick off
+ * storage and daemon boot before React renders and `HostRuntimeBootstrapProvider` can observe its
+ * settled state synchronously on first render.
+ */
+export function createHostRuntimeBootstrapController(
+  runBootstrap: () => Promise<void>,
+): HostRuntimeBootstrapController {
+  let waitingForHost = true;
+  let bootPromise: Promise<void> | null = null;
+  const listeners = new Set<() => void>();
+
+  function notify() {
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+
+  return {
+    start() {
+      if (!bootPromise) {
+        let pending: Promise<void>;
+        try {
+          pending = runBootstrap();
+        } catch {
+          pending = Promise.resolve();
+        }
+        bootPromise = pending
+          .catch(() => undefined)
+          .finally(() => {
+            if (!waitingForHost) {
+              return;
+            }
+            waitingForHost = false;
+            notify();
+          });
+      }
+      return bootPromise;
+    },
+    isWaitingForHost: () => waitingForHost,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
 }
 
 /**
@@ -159,7 +214,7 @@ export function resolveHostIndexRoute(input: {
   ) {
     return buildHostWorkspaceRoute(input.serverId, input.workspaceSelection.workspaceId);
   }
-  return buildOpenProjectRoute();
+  return buildNewWorkspaceRoute({ serverId: input.serverId });
 }
 
 function isIndexPathname(pathname: string) {
@@ -201,12 +256,18 @@ function resolveReadyIndexStartupRoute(input: ResolveIndexStartupRouteInput): St
   }
 
   if (input.anyOnlineHostServerId) {
-    return { kind: "redirect", href: buildHostRootRoute(input.anyOnlineHostServerId) };
+    return {
+      kind: "redirect",
+      href: buildNewWorkspaceRoute({ serverId: input.anyOnlineHostServerId }),
+    };
   }
 
   const savedHostServerId = input.hosts[0]?.serverId ?? null;
   if (savedHostServerId) {
-    return { kind: "redirect", href: buildHostRootRoute(savedHostServerId) };
+    return {
+      kind: "redirect",
+      href: buildNewWorkspaceRoute({ serverId: savedHostServerId }),
+    };
   }
 
   if (input.isWaitingForHost) {
@@ -223,7 +284,7 @@ function resolveReadyHostStartupRoute(input: ResolveHostStartupRouteInput): Star
 
   const fallbackServerId = input.hosts[0]?.serverId ?? null;
   if (fallbackServerId) {
-    return { kind: "redirect", href: buildOpenProjectRoute() };
+    return { kind: "redirect", href: buildNewWorkspaceRoute({ serverId: fallbackServerId }) };
   }
 
   return { kind: "redirect", href: WELCOME_ROUTE };

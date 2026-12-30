@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  darkNikusTheme,
   darkPureBlackTheme,
   darkTheme,
   FONT_SIZE,
   getNextThemePreference,
   lightTheme,
+  REGISTERED_THEMES,
   THEME_OPTIONS,
 } from "./theme";
 
@@ -29,15 +31,25 @@ describe("Theme catalog", () => {
     expect(THEME_OPTIONS.map((option) => option.name)).toEqual([
       "light",
       "dark",
-      "auto",
+      "system",
       "zinc",
       "midnight",
       "claude",
       "ghostty",
+      "nikus",
       "pureBlack",
     ]);
-    expect(getNextThemePreference("dark")).toBe("auto");
+    expect(getNextThemePreference("dark")).toBe("system");
+    expect(getNextThemePreference("system")).toBe("zinc");
     expect(getNextThemePreference("pureBlack")).toBe("light");
+  });
+
+  it("cycles on from the older System look as it does from System", () => {
+    expect(getNextThemePreference("auto")).toBe("zinc");
+  });
+
+  it("defaults registered dark theme to pure black for initial paint", () => {
+    expect(REGISTERED_THEMES.dark.colors.surface0).toBe("#000000");
   });
 });
 
@@ -53,7 +65,12 @@ describe("Pure black theme", () => {
     expect(darkPureBlackTheme.colors.accentBright).toBe("#7ccba0");
   });
 
-  it("steps its sidebar hover and selection off the black sidebar", () => {
+  it("steps its sidebar and page hover/selection off black and lifts surface3/surface4", () => {
+    expect(darkPureBlackTheme.colors.surface1).toBe("#0a0a0a");
+    expect(darkPureBlackTheme.colors.surface3).toBe("#303030");
+    expect(darkPureBlackTheme.colors.surface4).toBe("#454545");
+    expect(darkPureBlackTheme.colors.surfaceHover).toBe("#111111");
+    expect(darkPureBlackTheme.colors.surfaceSelected).toBe("#1d1d1d");
     expect(darkPureBlackTheme.colors.surfaceSidebar).toBe("#000000");
     expect(darkPureBlackTheme.colors.surfaceSidebarHover).toBe("#111111");
     expect(darkPureBlackTheme.colors.surfaceSidebarSelected).toBe("#1d1d1d");
@@ -62,6 +79,19 @@ describe("Pure black theme", () => {
   it("keeps ANSI black output readable on its zero-luminance terminal background", () => {
     expect(darkPureBlackTheme.colors.terminal.black).toBe("#595959");
     expect(darkPureBlackTheme.colors.terminal.brightBlack).toBe("#8a8a8a");
+  });
+});
+
+describe("Nikus theme", () => {
+  it("uses warm charcoal surfaces, warm cream text, and muted gold accent with dark foreground", () => {
+    expect(darkNikusTheme.colors.surface0).toBe("#222222");
+    expect(darkNikusTheme.colors.surface1).toBe("#262626");
+    expect(darkNikusTheme.colors.surfaceSidebar).toBe("#222222");
+    expect(darkNikusTheme.colors.foreground).toBe("#dad7cb");
+    expect(darkNikusTheme.colors.foregroundMuted).toBe("#9b968c");
+    expect(darkNikusTheme.colors.border).toMatch(/^rgba\(/);
+    expect(darkNikusTheme.colors.accent).toBe("#e1cd81");
+    expect(darkNikusTheme.colors.accentForeground).toBe("#1e1d1b");
   });
 });
 
@@ -85,6 +115,13 @@ describe("Sidebar interaction surfaces", () => {
   it("keeps Dark hover and selection where they were", () => {
     expectWithin(darkTheme.colors.surfaceSidebarHover, "#1e2120", 2);
     expectWithin(darkTheme.colors.surfaceSidebarSelected, "#272a29", 2);
+  });
+
+  it("derives Light and Dark page hover and selection states", () => {
+    expectWithin(lightTheme.colors.surfaceHover, "#f3f3f4", 2);
+    expectWithin(lightTheme.colors.surfaceSelected, "#e9e9eb", 2);
+    expectWithin(darkTheme.colors.surfaceHover, "#222423", 1);
+    expectWithin(darkTheme.colors.surfaceSelected, "#2b2d2c", 1);
   });
 });
 

@@ -1,5 +1,12 @@
 import { expect, type Locator } from "@playwright/test";
 
+const SHEET_SETTLE_POLL_INTERVALS = [100, 100, 150, 200, 250] as const;
+
+/** Fresh copy per poll: Playwright's `pollAgainstDeadline` mutates `intervals` via `pop()`/`shift()`. */
+export function sheetSettlePollIntervals(): number[] {
+  return [...SHEET_SETTLE_POLL_INTERVALS];
+}
+
 interface Box {
   x: number;
   y: number;
@@ -33,7 +40,21 @@ export async function waitForSettledPosition(locator: Locator): Promise<void> {
         previousTop = y;
         return settled;
       },
-      { message: "Expected the sheet to stop moving" },
+      {
+        message: "Expected the sheet to stop moving",
+        intervals: sheetSettlePollIntervals(),
+      },
     )
     .toBe(true);
+}
+
+/**
+ * Taps a sheet row once the sheet has brought all of it on screen and stopped moving, as a finger
+ * would. Clicking while any edge is still below the fold or mid-animation makes Playwright scroll
+ * the overflow-hidden sheet host, shifting every sheet off its snap point.
+ */
+export async function tapSettledRow(row: Locator): Promise<void> {
+  await expect(row).toBeInViewport({ ratio: 1 });
+  await waitForSettledPosition(row);
+  await row.click();
 }

@@ -1,8 +1,9 @@
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { createRegistriesRoot } from "@/core-actions/testing";
 import { within } from "@testing-library/dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { DaemonClient, FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
@@ -54,6 +55,7 @@ function pullRequest(checks: PrPaneCheck[]): PrPaneData {
     repoName: "widgets",
     title: "Ship the widget",
     state: "open",
+    conflictsWith: null,
     url: "https://example.test/pull/42",
     reviewDecision: "pending",
     awaitingReviewers: [],
@@ -86,7 +88,7 @@ function mountPane(data: PrPaneData, insets = NO_INSETS) {
   container.style.display = "flex";
   container.style.flexDirection = "column";
   document.body.appendChild(container);
-  root = createRoot(container);
+  root = createRegistriesRoot(container);
   renderPane(data, insets);
   const pane = container.querySelector<HTMLElement>('[data-testid="pr-pane"]');
   if (!pane) throw new Error("The pull request pane did not render");
@@ -237,10 +239,11 @@ describe("pull request pane layout", () => {
 function createFakeFileReader() {
   const reads: { cwd: string; path: string }[] = [];
   const client = {
-    async readFile(cwd: string, path: string): Promise<FileReadResult> {
+    async readFileConditional(cwd: string, path: string) {
       reads.push({ cwd, path });
       return {
-        kind: "image",
+        status: "modified" as const,
+        kind: "image" as const,
         path,
         mime: "image/png",
         size: 4,
@@ -296,6 +299,18 @@ const PR_MARKDOWN_ACTIVITY: PrPaneActivity[] = [
 
 const PR_MARKDOWN_DATA: PrPaneData = { ...pullRequest([]), activity: PR_MARKDOWN_ACTIVITY };
 
+describe("pull request pane merge conflicts", () => {
+  it("says what a conflicted pull request needs, and nothing once it can merge", () => {
+    const pane = mountPane({ ...pullRequest(successfulChecks(1)), conflictsWith: "main" });
+    expect(within(pane).getByText("Merge conflicts")).toBeTruthy();
+    expect(within(pane).getByText("Update from main and resolve them")).toBeTruthy();
+
+    renderPane(pullRequest(successfulChecks(1)));
+
+    expect(within(pane).queryByText("Merge conflicts")).toBeNull();
+  });
+});
+
 describe("pull request pane Markdown safety and forge shorthand", () => {
   it("never calls client.readFile for local or UNC images across comments, reviews, and threads while keeping #123 and https links", async () => {
     const { reads, client: fakeClient } = createFakeFileReader();
@@ -307,7 +322,7 @@ describe("pull request pane Markdown safety and forge shorthand", () => {
     container.style.display = "flex";
     container.style.flexDirection = "column";
     document.body.appendChild(container);
-    root = createRoot(container);
+    root = createRegistriesRoot(container);
     act(() =>
       root?.render(
         <QueryClientProvider client={queryClient}>

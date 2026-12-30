@@ -6,13 +6,17 @@ export type PaneTabFocusHistory = Record<string, readonly string[]>;
 
 /**
  * Why a pane is losing its currently focused tab:
- * - "close": browser-style close returns to the tab's parent (if still open anywhere),
- *   otherwise steps to the adjacent neighbor (right, then left).
+ * - "close": closing a tab in a pane that keeps other tabs stays inside that pane: it returns
+ *   to the tab's same-pane parent, otherwise steps to the adjacent neighbor (right, then left).
+ *   Another pane's selection and the focused pane never change, so a user working in one split
+ *   is not pulled into a sibling split by closing a tab beside it.
+ * - "close-last-tab": the pane has nothing left to select, so browser-style close returns to
+ *   the tab's parent wherever it is still open.
  * - "relocate": split or move keeps the user's working context visible in the source pane
  *   by returning to the most recently focused remaining tab in that pane, then a same-pane
  *   parent tab (for example immediately after reload), then the adjacent neighbor.
  */
-export type TabDepartureReason = "close" | "relocate";
+export type TabDepartureReason = "close" | "close-last-tab" | "relocate";
 
 export interface PaneFocusSnapshot {
   id: string;
@@ -66,7 +70,8 @@ const adjacentNeighborInSourcePane: TabSuccessorRule = (context) => {
 };
 
 export const TAB_DEPARTURE_POLICIES: Record<TabDepartureReason, readonly TabSuccessorRule[]> = {
-  close: [openParentTabAnywhere, adjacentNeighborInSourcePane],
+  close: [parentTabInSourcePane, adjacentNeighborInSourcePane],
+  "close-last-tab": [openParentTabAnywhere],
   relocate: [mostRecentlyFocusedInSourcePane, parentTabInSourcePane, adjacentNeighborInSourcePane],
 };
 

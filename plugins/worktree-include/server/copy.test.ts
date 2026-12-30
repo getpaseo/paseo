@@ -1,6 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -351,6 +360,42 @@ describe("copyWorktreeIncludes", () => {
 
     await expect(copyWorktreeIncludes(worktree, source)).rejects.toThrow(/symlink/i);
     expect(await readFile(outsideTarget, "utf8")).toBe("ORIGINAL");
+  });
+
+  it("skips a leaf symlink the worktree manager already copied from the source", async () => {
+    await writeSource({
+      ".gitignore": "node_modules\n",
+      ".worktreeinclude": "node_modules\n",
+      "node_modules/acorn/bin/acorn": "#!/usr/bin/env node",
+    });
+    for (const checkout of [source, worktree]) {
+      await mkdir(join(checkout, "node_modules/.bin"), { recursive: true });
+      await symlink("../acorn/bin/acorn", join(checkout, "node_modules/.bin/acorn"));
+    }
+
+    const result = await copyWorktreeIncludes(worktree, source);
+    expect(result).toEqual({
+      kind: "copied",
+      copied: ["node_modules/acorn/bin/acorn"],
+      skipped: ["node_modules/.bin/acorn"],
+    });
+    expect(await readlink(join(worktree, "node_modules/.bin/acorn"))).toBe(
+      await readlink(join(source, "node_modules/.bin/acorn")),
+    );
+  });
+
+  it("rejects a leaf symlink that differs from the source symlink", async () => {
+    await writeSource({
+      ".gitignore": "node_modules\n",
+      ".worktreeinclude": "node_modules\n",
+      "node_modules/acorn/bin/acorn": "#!/usr/bin/env node",
+    });
+    await mkdir(join(source, "node_modules/.bin"), { recursive: true });
+    await symlink("../acorn/bin/acorn", join(source, "node_modules/.bin/acorn"));
+    await mkdir(join(worktree, "node_modules/.bin"), { recursive: true });
+    await symlink(join(root, "outside"), join(worktree, "node_modules/.bin/acorn"));
+
+    await expect(copyWorktreeIncludes(worktree, source)).rejects.toThrow(/symlink/i);
   });
 
   it("skips files that are not gitignored in the destination worktree", async () => {

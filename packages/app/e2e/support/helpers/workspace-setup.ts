@@ -9,6 +9,7 @@ import { connectDaemonClient } from "./daemon-client-loader";
 import { getServerId } from "./server-id";
 import { withProjectOwnership } from "./project-ownership";
 import { switchWorkspaceViaSidebar } from "./workspace-ui";
+import { createWsTextFrameDecoder } from "./ws-frames";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 
 type WorkspaceSetupDaemonClient = Pick<
@@ -178,12 +179,7 @@ export async function waitForWorkspaceSetupDialogToClose(
 }
 
 export async function expectSetupPanel(page: Page): Promise<void> {
-  // If the setup panel is already visible (auto-opened), we're done.
   const panel = page.getByTestId("workspace-setup-panel");
-  if (await panel.isVisible().catch(() => false)) {
-    return;
-  }
-  // Otherwise open it manually via workspace header actions menu.
   // Use the specific testID to avoid matching the sidebar kebab which shares
   // the same "Workspace actions" accessibility label.
   const actionsButton = page.getByTestId("workspace-header-menu-trigger");
@@ -255,7 +251,7 @@ export async function findWorktreeWorkspaceForProject(
   return {
     id: workspace.id,
     name: workspace.name,
-    projectRootPath: workspace.projectRootPath,
+    projectRootPath: workspace.projectRootPath ?? "",
     workspaceDirectory: workspace.workspaceDirectory,
   };
 }
@@ -274,7 +270,10 @@ export async function fetchWorkspaceById(
   if (!workspace) {
     throw new Error(`Workspace not found: ${workspaceId}`);
   }
-  return workspace;
+  return {
+    ...workspace,
+    projectRootPath: workspace.projectRootPath ?? "",
+  };
 }
 
 export async function navigateToWorkspaceViaSidebar(
@@ -288,9 +287,9 @@ export async function navigateToWorkspaceViaSidebar(
   });
 }
 
-export async function leaveWorkspaceViaHistory(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "History", exact: true }).click();
-  await expect(page).toHaveURL(/\/sessions$/, { timeout: 30_000 });
+export async function leaveWorkspaceViaSchedules(page: Page): Promise<void> {
+  await page.getByTestId("sidebar-schedules").click();
+  await expect(page).toHaveURL(/\/schedules$/, { timeout: 30_000 });
 }
 
 export async function openWorkspaceScriptsMenu(page: Page): Promise<void> {
@@ -339,25 +338,61 @@ export function observeSetupPanelTraffic(page: Page) {
   let legacySetupDemand = false;
   const outputWorkspaces: string[] = [];
   page.on("websocket", (socket) => {
+    const decodeSent = createWsTextFrameDecoder();
+    const decodeReceived = createWsTextFrameDecoder();
     socket.on("framesent", ({ payload }) => {
-      const frame = JSON.parse(String(payload));
+      const text = decodeSent(payload);
+      if (text === null) return;
+      let frame: {
+        type?: unknown;
+        message?: {
+          type?: unknown;
+          subscriptionId?: string;
+          workspaceId?: string;
+          events?: string[];
+        };
+      };
+      try {
+        frame = JSON.parse(text);
+      } catch {
+        return;
+      }
       if (frame.type !== "session") return;
-      if (frame.message?.type === "subscription.release.request")
+      if (
+        frame.message?.type === "subscription.release.request" &&
+        typeof frame.message.subscriptionId === "string"
+      )
         releases.add(frame.message.subscriptionId);
-      if (frame.message?.type === "workspace.setup.subscribe.request")
+      if (
+        frame.message?.type === "workspace.setup.subscribe.request" &&
+        typeof frame.message.workspaceId === "string"
+      )
         requests.push(frame.message.workspaceId);
       if (
         frame.message?.type === "session.events.set_subscription.request" &&
-        frame.message.events.includes("workspace_setup_progress")
+        frame.message.events?.includes("workspace_setup_progress")
       )
         legacySetupDemand = true;
     });
     socket.on("framereceived", ({ payload }) => {
-      const frame = JSON.parse(String(payload));
+      const text = decodeReceived(payload);
+      if (text === null) return;
+      let frame: {
+        type?: unknown;
+        message?: {
+          type?: unknown;
+          payload?: { workspaceId: string; subscriptionId: string };
+        };
+      };
+      try {
+        frame = JSON.parse(text);
+      } catch {
+        return;
+      }
       if (frame.type !== "session") return;
-      if (frame.message?.type === "workspace.setup.subscribe.response")
+      if (frame.message?.type === "workspace.setup.subscribe.response" && frame.message.payload)
         subscriptions.push(frame.message.payload);
-      if (frame.message?.type === "workspace_setup_progress")
+      if (frame.message?.type === "workspace_setup_progress" && frame.message.payload)
         outputWorkspaces.push(frame.message.payload.workspaceId);
     });
   });

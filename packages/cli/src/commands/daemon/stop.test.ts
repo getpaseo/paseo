@@ -12,6 +12,7 @@ function createFakeDaemon(features: { terminalsSurviveRestart?: boolean } = {}) 
   const shutdownRequests: Array<{ keepTerminals?: boolean }> = [];
   const deps: StopCommandDeps = {
     connectToDaemon: async () => ({
+      hostFeatures: () => features,
       getLastServerInfoMessage: () => ({
         status: "server_info",
         serverId: "fake-daemon",

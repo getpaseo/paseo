@@ -6,7 +6,8 @@ import {
   validatePort,
   validateSshHost,
 } from "@getpaseo/protocol/ssh-transport";
-import { stripAppImageRuntimeEnv } from "@getpaseo/server/process";
+import { stripLinuxDesktopRuntimeEnv } from "@getpaseo/server/process";
+import { loginShellEnv } from "../login-shell-env.js";
 
 export interface SshProxyTarget {
   host: string;
@@ -55,16 +56,22 @@ export function resolveSshFailureDetail(failure: string | null, stderr: string):
 }
 
 export function buildSshSpawnEnv(
-  baseEnv: NodeJS.ProcessEnv = process.env,
+  baseEnv: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const env = { ...baseEnv };
-  stripAppImageRuntimeEnv(env, { platform });
+  stripLinuxDesktopRuntimeEnv(env, { platform });
   return env;
 }
 
-export function createSshProxy(target: SshProxyTarget): Promise<SshProxyEndpoint> {
+/** The environment for every `ssh` Desktop runs: the user's own, once their shell has set it. */
+export async function resolveSshSpawnEnv(): Promise<NodeJS.ProcessEnv> {
+  return buildSshSpawnEnv(await loginShellEnv.whenReady());
+}
+
+export async function createSshProxy(target: SshProxyTarget): Promise<SshProxyEndpoint> {
   const sshArgs = buildSshProxyArgs(target);
+  const env = await resolveSshSpawnEnv();
   let server: Server | null = null;
   let socket: Socket | null = null;
   let child: ChildProcessWithoutNullStreams | null = null;
@@ -89,7 +96,7 @@ export function createSshProxy(target: SshProxyTarget): Promise<SshProxyEndpoint
       server = null;
 
       child = spawn("ssh", sshArgs, {
-        env: buildSshSpawnEnv(),
+        env,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });

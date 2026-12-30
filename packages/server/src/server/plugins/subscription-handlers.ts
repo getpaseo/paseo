@@ -1,16 +1,26 @@
 import type { PluginSubscriptionContract } from "@getpaseo/plugin";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "@getpaseo/client";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
-import type { PluginProcessMessage, PluginProcessRequest } from "./plugin-process-protocol.js";
+import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "../authorization/index.js";
+import {
+  buildContractPermissionsCatalog,
+  type PluginProcessMessage,
+  type PluginProcessRequest,
+} from "./plugin-process-protocol.js";
 
 export type PluginSubscriptionHandler = (
   input: unknown,
   context: PluginSubscriptionContext,
 ) => unknown;
 
+type CleanupFn = () => unknown;
+
 interface ActiveSubscription {
   controller: AbortController;
+  cleanup?: CleanupFn;
+  dispose?: () => Promise<void>;
 }
 
 interface SubscriptionChannel {
@@ -31,6 +41,8 @@ export class PluginSubscriptionHandlers {
     { contract: PluginSubscriptionContract; handler: PluginSubscriptionHandler }
   >();
   private readonly active = new Map<string, ActiveSubscription>();
+  private readonly pendingSetups = new Set<Promise<void>>();
+  private readonly pendingCleanups = new Set<Promise<void>>();
   private readonly channel: SubscriptionChannel;
 
   constructor(channel: SubscriptionChannel) {
@@ -49,7 +61,14 @@ export class PluginSubscriptionHandlers {
     return [...this.registered.keys()].sort();
   }
 
-  start(message: SubscribeRequest, paseo: PaseoApi): void {
+  permissionsCatalog(): Record<string, DaemonPermission[]> {
+    return buildContractPermissionsCatalog(this.registered);
+  }
+
+  start(
+    message: SubscribeRequest,
+    paseo: PaseoApi | (() => Promise<{ paseo: PaseoApi; dispose: () => Promise<void> }>),
+  ): void {
     const { requestId, subscriptionId } = message;
     const registered = this.registered.get(message.method);
     if (!registered) {
@@ -70,6 +89,51 @@ export class PluginSubscriptionHandlers {
       return;
     }
     const controller = new AbortController();
+    const active: ActiveSubscription = { controller };
+    this.active.set(subscriptionId, active);
+    if (typeof paseo !== "function") {
+      this.runRegistered(message, registered, parsed.data, active, paseo);
+      return;
+    }
+    const opening = paseo()
+      .then(
+        (scoped) => {
+          if (controller.signal.aborted || this.active.get(subscriptionId) !== active) {
+            this.disposeSubscription(scoped.dispose);
+            return undefined;
+          }
+          active.dispose = scoped.dispose;
+          this.runRegistered(message, registered, parsed.data, active, scoped.paseo);
+          return undefined;
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted || this.active.get(subscriptionId) !== active) {
+            return undefined;
+          }
+          this.active.delete(subscriptionId);
+          controller.abort();
+          this.channel.send({ type: "error", requestId, error: describeError(error) });
+          return undefined;
+        },
+      )
+      .finally(() => {
+        this.pendingSetups.delete(opening);
+      });
+    this.pendingSetups.add(opening);
+  }
+
+  private runRegistered(
+    message: SubscribeRequest,
+    registered: {
+      contract: PluginSubscriptionContract;
+      handler: PluginSubscriptionHandler;
+    },
+    input: unknown,
+    active: ActiveSubscription,
+    paseo: PaseoApi,
+  ): void {
+    const { requestId, subscriptionId } = message;
+    const { controller } = active;
     const { signal } = controller;
     let acknowledge = () => {};
     const acknowledged = new Promise<void>((resolve) => {
@@ -85,23 +149,45 @@ export class PluginSubscriptionHandlers {
       if (signal.aborted) return;
       await this.channel.sendAndWait({ type: "subscription.event", subscriptionId, event });
     };
-    this.active.set(subscriptionId, { controller });
     let result: unknown;
     try {
-      result = registered.handler(parsed.data, { paseo, push, signal });
+      result = registered.handler(input, {
+        paseo,
+        account: message.account ?? SYSTEM_PLUGIN_ACCOUNT,
+        origin: message.origin ?? EMPTY_PLUGIN_ORIGIN,
+        push,
+        signal,
+      });
     } catch (error) {
       this.active.delete(subscriptionId);
       controller.abort();
+      this.disposeSubscription(active.dispose);
       this.channel.send({ type: "error", requestId, error: describeError(error) });
       return;
     }
+    if (typeof result === "function") {
+      this.adoptOrInvokeCleanup(subscriptionId, active, signal, result as CleanupFn);
+    }
     this.channel.send({ type: "result", requestId, output: null });
     acknowledge();
-    if (result instanceof Promise)
-      result.then(
-        () => this.close(subscriptionId),
-        (error: unknown) => this.close(subscriptionId, describeError(error)),
-      );
+    if (typeof result !== "function" && isPromiseLike(result)) {
+      const pendingSetup = Promise.resolve(result)
+        .then(
+          (resolved) => {
+            if (typeof resolved === "function") {
+              this.adoptOrInvokeCleanup(subscriptionId, active, signal, resolved as CleanupFn);
+            } else {
+              this.close(subscriptionId);
+            }
+            return undefined;
+          },
+          (error: unknown) => this.close(subscriptionId, describeError(error)),
+        )
+        .finally(() => {
+          this.pendingSetups.delete(pendingSetup);
+        });
+      this.pendingSetups.add(pendingSetup);
+    }
   }
 
   /** The daemon released the subscription; it needs no closed message back. */
@@ -109,11 +195,70 @@ export class PluginSubscriptionHandlers {
     const active = this.active.get(subscriptionId);
     if (!active) return;
     this.active.delete(subscriptionId);
+    const cleanup = active.cleanup;
+    const dispose = active.dispose;
+    active.cleanup = undefined;
+    active.dispose = undefined;
     active.controller.abort();
+    if (cleanup) {
+      this.invokeCleanup(cleanup, dispose);
+    } else {
+      this.disposeSubscription(dispose);
+    }
   }
 
-  releaseAll(): void {
+  async releaseAll(): Promise<void> {
     for (const subscriptionId of this.active.keys()) this.release(subscriptionId);
+    while (this.pendingSetups.size > 0 || this.pendingCleanups.size > 0) {
+      await Promise.all(this.pendingSetups);
+      await Promise.all(this.pendingCleanups);
+    }
+  }
+
+  private adoptOrInvokeCleanup(
+    subscriptionId: string,
+    active: ActiveSubscription,
+    signal: AbortSignal,
+    cleanup: CleanupFn,
+  ): void {
+    if (signal.aborted || this.active.get(subscriptionId) !== active) {
+      this.invokeCleanup(cleanup);
+      return;
+    }
+    active.cleanup = cleanup;
+  }
+
+  private invokeCleanup(cleanup: CleanupFn, dispose?: () => Promise<void>): void {
+    try {
+      const result = cleanup();
+      if (isPromiseLike(result)) {
+        this.trackPending(Promise.resolve(result), () => this.disposeSubscription(dispose));
+        return;
+      }
+    } catch (error) {
+      console.error("Plugin subscription cleanup failed", error);
+    }
+    this.disposeSubscription(dispose);
+  }
+
+  private disposeSubscription(dispose?: () => Promise<void>): void {
+    if (!dispose) return;
+    this.trackPending(Promise.resolve().then(dispose));
+  }
+
+  private trackPending(promise: Promise<unknown>, after?: () => void): void {
+    const pending = promise
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          console.error("Plugin subscription cleanup failed", error);
+        },
+      )
+      .finally(() => {
+        after?.();
+        this.pendingCleanups.delete(pending);
+      });
+    this.pendingCleanups.add(pending);
   }
 
   private close(subscriptionId: string, error?: string): void {
@@ -125,6 +270,14 @@ export class PluginSubscriptionHandlers {
       ...(error === undefined ? {} : { error }),
     });
   }
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
 }
 
 function describeError(error: unknown): string {

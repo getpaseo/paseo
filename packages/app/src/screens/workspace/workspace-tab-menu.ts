@@ -1,3 +1,4 @@
+import { formatShortTerminalId } from "@getpaseo/protocol/terminal-id";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { i18n } from "@/i18n/i18next";
 import { encodeFilePathForPathSegment, encodeWorkspaceIdForPathSegment } from "@/utils/host-routes";
@@ -107,7 +108,6 @@ interface BuildWorkspaceDesktopTabActionsInput {
 export interface WorkspaceDesktopTabActions {
   contextMenuTestId: string;
   menuEntries: WorkspaceTabMenuEntry[];
-  closeButtonTestId: string;
 }
 
 function buildCloseBeforeLabel(
@@ -132,7 +132,7 @@ function buildCloseAfterTestIDSuffix(surface: WorkspaceTabMenuSurface): string {
   return surface === "mobile" ? "close-below" : "close-right";
 }
 
-function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
+export function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
   if (tab.target.kind === "agent") {
     return `workspace-agent-close-${tab.target.agentId}`;
   }
@@ -226,7 +226,7 @@ export function buildWorkspaceTabMenuEntries(
       key: "copy-terminal-id",
       label: labels.copyTerminalId,
       icon: "copy",
-      hint: terminalId.slice(0, 7),
+      hint: formatShortTerminalId(terminalId),
       testID: `${menuTestIDBase}-copy-terminal-id`,
       onSelect: () => {
         void onCopyTerminalId(terminalId);
@@ -341,6 +341,5 @@ export function buildWorkspaceDesktopTabActions(
       onCloseOtherTabs: input.onCloseOtherTabs,
       labels: input.labels,
     }),
-    closeButtonTestId: getCloseButtonTestId(input.tab),
   };
 }

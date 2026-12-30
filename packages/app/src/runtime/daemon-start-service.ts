@@ -13,7 +13,10 @@ export interface StartDaemonIfEnabledInput {
   shouldStart: DaemonStartCondition;
 }
 
-type DaemonConnectionStore = Pick<HostRuntimeStore, "getHosts" | "upsertConnectionFromListen">;
+type DaemonConnectionStore = Pick<
+  HostRuntimeStore,
+  "getHosts" | "upsertConnectionFromListen" | "probeNowIfUnconnected"
+>;
 
 export interface DaemonStartServiceDeps {
   store: DaemonConnectionStore;
@@ -29,14 +32,25 @@ export async function upsertDesktopDaemonConnection(
   if (!serverId) {
     return { ok: false, error: "Desktop daemon did not return a server id." };
   }
-  if (store.getHosts().some((host) => host.serverId === serverId)) {
-    return { ok: true };
+  const listenAddress = daemon.ownerEndpoint ?? daemon.listen?.trim() ?? "";
+  const existing = store.getHosts().find((host) => host.serverId === serverId);
+  const connection = connectionFromListen(listenAddress);
+  if (existing) {
+    if (!daemon.ownerEndpoint || !connection) return { ok: true };
+    const alreadyPreferred =
+      existing.preferredConnectionId === connection.id &&
+      existing.connections.some((c) => c.id === connection.id);
+    if (alreadyPreferred) {
+      // Nothing to save, so nothing else would probe. Not awaited: a slow route on the same host
+      // must not hold the startup UI.
+      void store.probeNowIfUnconnected(serverId);
+      return { ok: true };
+    }
   }
-  const listenAddress = daemon.listen?.trim() ?? "";
   if (!listenAddress) {
     return { ok: false, error: "Desktop daemon did not return a listen address." };
   }
-  if (!connectionFromListen(listenAddress)) {
+  if (!connection) {
     return {
       ok: false,
       error: `Desktop daemon returned an unsupported listen address: ${listenAddress}`,
@@ -46,6 +60,7 @@ export async function upsertDesktopDaemonConnection(
     listenAddress,
     serverId,
     hostname: daemon.hostname,
+    ...(daemon.ownerEndpoint ? { prefer: true } : {}),
   });
   return { ok: true };
 }

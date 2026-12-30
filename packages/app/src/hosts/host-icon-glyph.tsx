@@ -1,16 +1,14 @@
 import type { ReactElement } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
-import {
-  Cloud,
-  Computer,
-  Container,
-  Cpu,
-  Laptop,
-  Monitor,
-  PcCase,
-  Server,
-  Terminal,
-} from "lucide-react-native";
+import Cloud from "lucide-react-native/icons/cloud";
+import Computer from "lucide-react-native/icons/computer";
+import Container from "lucide-react-native/icons/container";
+import Cpu from "lucide-react-native/icons/cpu";
+import Laptop from "lucide-react-native/icons/laptop";
+import Monitor from "lucide-react-native/icons/monitor";
+import PcCase from "lucide-react-native/icons/pc-case";
+import Server from "lucide-react-native/icons/server";
+import Terminal from "lucide-react-native/icons/terminal";
 import { withUnistyles } from "react-native-unistyles";
 import { DEFAULT_HOST_ICON, HOST_COLORS, type HostColor, type HostIcon } from "@/hosts/appearance";
 import { densityIconProps, type DensityIconSize } from "@/styles/density";
@@ -86,57 +84,33 @@ export function HostIconGlyph({
   const uniProps = densitySize
     ? DENSITY_HOST_ICON_MAPPINGS[densitySize][color]
     : HOST_ICON_MAPPINGS[color];
-  const resolvedSize = densitySize ? undefined : size;
+  // Omit `size` when density-sized: Unistyles merges explicit `size: undefined` over `uniProps.size`.
+  const sizeProp = densitySize ? undefined : { size };
   switch (icon) {
     case "laptop":
       return (
-        <ThemedLaptop
-          size={resolvedSize}
-          strokeWidth={strokeWidth}
-          style={style}
-          uniProps={uniProps}
-        />
+        <ThemedLaptop {...sizeProp} strokeWidth={strokeWidth} style={style} uniProps={uniProps} />
       );
     case "desktop":
       return (
-        <ThemedMonitor
-          size={resolvedSize}
-          strokeWidth={strokeWidth}
-          style={style}
-          uniProps={uniProps}
-        />
+        <ThemedMonitor {...sizeProp} strokeWidth={strokeWidth} style={style} uniProps={uniProps} />
       );
     case "mini":
       return (
-        <ThemedComputer
-          size={resolvedSize}
-          strokeWidth={strokeWidth}
-          style={style}
-          uniProps={uniProps}
-        />
+        <ThemedComputer {...sizeProp} strokeWidth={strokeWidth} style={style} uniProps={uniProps} />
       );
     case "workstation":
       return (
-        <ThemedPcCase
-          size={resolvedSize}
-          strokeWidth={strokeWidth}
-          style={style}
-          uniProps={uniProps}
-        />
+        <ThemedPcCase {...sizeProp} strokeWidth={strokeWidth} style={style} uniProps={uniProps} />
       );
     case "cloud":
       return (
-        <ThemedCloud
-          size={resolvedSize}
-          strokeWidth={strokeWidth}
-          style={style}
-          uniProps={uniProps}
-        />
+        <ThemedCloud {...sizeProp} strokeWidth={strokeWidth} style={style} uniProps={uniProps} />
       );
     case "container":
       return (
         <ThemedContainer
-          size={resolvedSize}
+          {...sizeProp}
           strokeWidth={strokeWidth}
           style={style}
           uniProps={uniProps}
@@ -144,30 +118,15 @@ export function HostIconGlyph({
       );
     case "board":
       return (
-        <ThemedCpu
-          size={resolvedSize}
-          strokeWidth={strokeWidth}
-          style={style}
-          uniProps={uniProps}
-        />
+        <ThemedCpu {...sizeProp} strokeWidth={strokeWidth} style={style} uniProps={uniProps} />
       );
     case "terminal":
       return (
-        <ThemedTerminal
-          size={resolvedSize}
-          strokeWidth={strokeWidth}
-          style={style}
-          uniProps={uniProps}
-        />
+        <ThemedTerminal {...sizeProp} strokeWidth={strokeWidth} style={style} uniProps={uniProps} />
       );
     case "server":
       return (
-        <ThemedServer
-          size={resolvedSize}
-          strokeWidth={strokeWidth}
-          style={style}
-          uniProps={uniProps}
-        />
+        <ThemedServer {...sizeProp} strokeWidth={strokeWidth} style={style} uniProps={uniProps} />
       );
   }
 }

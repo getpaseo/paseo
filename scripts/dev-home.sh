@@ -44,7 +44,8 @@ resolve_dev_daemon_endpoint() {
 }
 
 configure_dev_paseo_home() {
-  if [ -n "${PASEO_HOME:-}" ]; then
+  # A blank value counts as unset, as it does in the daemon's home resolver.
+  if [[ "${PASEO_HOME:-}" =~ [^[:space:]] ]]; then
     export PASEO_HOME
     if [ -n "${PASEO_DEV_SEED_HOME:-}" ]; then
       seed_worktree_paseo_home "$PASEO_HOME"

@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   getPidLockInfo,
@@ -12,14 +11,21 @@ import {
 import {
   createDaemonNotReadyError,
   DaemonInstanceError,
+  daemonLogPath,
   readDaemonInstance,
 } from "./daemon-files.js";
 import { daemonLaunchEnvironment } from "./config-environment.js";
-import { readPersistedConfig } from "./persisted-config.js";
-import { reapTerminalWorkers } from "../terminal/terminal-worker-reaper.js";
-import treeKill from "tree-kill";
-const killTree = (pid: number, signal: string): Promise<void> =>
-  new Promise((resolve, reject) =>
+import { ensurePrivateDirectory } from "./private-files.js";
+import { withWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
+
+// How often startDaemonInstance rereads paseo.pid while a daemon boots. The launch waits half of
+// this on average after the daemon is ready, and a read costs far less. Polling behaves the same
+// on macOS, Linux, and Windows, unlike file watching.
+const START_POLL_INTERVAL_MS = 10;
+
+async function killTree(pid: number, signal: string): Promise<void> {
+  const { default: treeKill } = await import("tree-kill");
+  await new Promise<void>((resolve, reject) =>
     treeKill(pid, signal, (error) => {
       if (error) {
         reject(error);
@@ -28,31 +34,29 @@ const killTree = (pid: number, signal: string): Promise<void> =>
       resolve();
     }),
   );
+}
 
 // Process ownership only: desktop and CLI load this entry in their own processes.
-// Keep daemon bootstrap and WebSocket schemas out of its dependency tree.
+// Keep daemon bootstrap, persisted-config schemas, and terminal reaping out of its startup tree.
 export {
   DaemonInstanceError,
+  daemonLogPath,
   ensurePrivateDirectory,
   isSameDaemonInstance,
+  readDaemonConfigSummary,
   readDaemonInstance,
-  readLocalCredentialForTarget,
   resolvePaseoHome,
   waitForDaemonReady,
+  type DaemonConfigSummary,
   type DaemonInstance,
 } from "./daemon-files.js";
 export { daemonLaunchEnvironment } from "./config-environment.js";
-export {
-  TerminalCleanupNotConfirmedError,
-  retryUnconfirmedTerminalCleanup,
-} from "../terminal/terminal-worker-reaper.js";
+export { TerminalCleanupNotConfirmedError } from "../terminal/terminal-cleanup-error.js";
 
-export function daemonLogPath(home: string): string {
-  try {
-    return path.resolve(home, readPersistedConfig(home).log?.file?.path ?? "daemon.log");
-  } catch {
-    return path.join(home, "daemon.log");
-  }
+export async function retryUnconfirmedTerminalCleanup(paseoHome: string): Promise<void> {
+  const { retryUnconfirmedTerminalCleanup: retry } =
+    await import("../terminal/terminal-worker-reaper.js");
+  await retry(paseoHome);
 }
 
 function notReady(home: string, instance: PidLockInfo): Promise<DaemonInstanceError> {
@@ -70,6 +74,15 @@ async function requestInstanceStop(
 ) {
   let forced = false;
   let usedLifecycleRpc = false;
+  const requestShutdown = async (
+    shutdown: (ready: PidLockInfo & { listen: string }) => Promise<void>,
+    listen: string,
+  ) => {
+    // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+    // Resolved only for the RPC, so an unreadable worker record cannot block a signal stop.
+    const ready = await withWorkerOwnerEndpoint(home, instance);
+    await shutdown({ ...ready, listen });
+  };
   if (options.keepTerminals) {
     // SIGTERM means "stop and close terminals"; keeping them always goes over the RPC.
     if (!instance.listen || !options.requestShutdown) {
@@ -78,13 +91,13 @@ async function requestInstanceStop(
         `PID ${instance.pid} for ${home} has no listen address, so it cannot be asked to keep its terminals.`,
       );
     }
-    await options.requestShutdown({ ...instance, listen: instance.listen });
+    await requestShutdown(options.requestShutdown, instance.listen);
     return { forced, usedLifecycleRpc: true };
   }
   if (process.platform === "win32") {
     if (instance.listen && options.requestShutdown) {
       try {
-        await options.requestShutdown({ ...instance, listen: instance.listen });
+        await requestShutdown(options.requestShutdown, instance.listen);
         usedLifecycleRpc = true;
       } catch (error) {
         if (!options.force) throw error;
@@ -205,6 +218,7 @@ async function closeLeftoverTerminals(
   options: { keepTerminals?: boolean; forced: boolean },
 ): Promise<void> {
   if (options.keepTerminals) return;
+  const { reapTerminalWorkers } = await import("../terminal/terminal-worker-reaper.js");
   await reapTerminalWorkers({ paseoHome: home, gracefulMs: options.forced ? 0 : undefined });
 }
 
@@ -231,7 +245,12 @@ export async function startDaemonInstance(input: {
     onAcquired = () => {},
     onReady = () => {},
   } = input;
+  // A background daemon outlives its caller. It starts in the Paseo home, a directory that
+  // always exists, so deleting the caller's directory later cannot leave the daemon, its
+  // supervisor, and every process they spawn holding a directory that no longer exists.
+  if (!foreground) ensurePrivateDirectory(input.home);
   const child = spawn(input.command, input.args, {
+    cwd: foreground ? undefined : input.home,
     env: daemonLaunchEnvironment(input),
     detached: !foreground,
     stdio: foreground ? "inherit" : "ignore",
@@ -248,11 +267,19 @@ export async function startDaemonInstance(input: {
       resolve(code ?? 1);
     });
   });
+  let treeKilled: Promise<void> | undefined;
   const cancel = () => {
-    if (child.pid && !exit) {
-      child.ref();
+    if (!child.pid || exit) return;
+    child.ref();
+    if (process.platform !== "win32") {
       child.kill("SIGTERM");
+      return;
     }
+    // Windows has no SIGTERM: a kill ends the supervisor before it can stop its worker, and the
+    // worker would keep the install folder locked. End both.
+    treeKilled ??= killTree(child.pid, "SIGKILL").catch(() => {
+      child.kill();
+    });
   };
   signal?.addEventListener("abort", cancel, { once: true });
   if (!foreground) child.unref();
@@ -260,15 +287,16 @@ export async function startDaemonInstance(input: {
   let acquired: PidLockInfo | undefined;
   async function waitUntilReady() {
     while (true) {
-      signal?.throwIfAborted();
       const instance = await readDaemonInstance(input.home);
+      // After the read: it can still return a ready daemon that a cancel is already killing.
+      signal?.throwIfAborted();
       if (instance && instance.pid !== child.pid) return { instance, spawned: false };
       if (instance && !acquired) {
         acquired = instance;
         onAcquired(instance);
       }
       if (exit) {
-        const logPath = daemonLogPath(input.home);
+        const logPath = await daemonLogPath(input.home);
         const log = await readFile(logPath, "utf8").catch(() => "");
         throw new DaemonInstanceError(
           "DAEMON_START_FAILED",
@@ -288,10 +316,10 @@ export async function startDaemonInstance(input: {
         if (acquired) throw await notReady(input.home, acquired);
         throw new DaemonInstanceError(
           "DAEMON_NOT_READY",
-          `Supervisor PID ${child.pid} remains running but has not published its lock for ${input.home}. Logs: ${daemonLogPath(input.home)}. Check paseo daemon status --home ${JSON.stringify(input.home)}. Stop with paseo daemon stop --home ${JSON.stringify(input.home)} once its lock is published, or signal this PID.`,
+          `Supervisor PID ${child.pid} remains running but has not published its lock for ${input.home}. Logs: ${await daemonLogPath(input.home)}. Check paseo daemon status --home ${JSON.stringify(input.home)}. Stop with paseo daemon stop --home ${JSON.stringify(input.home)} once its lock is published, or signal this PID.`,
         );
       }
-      await delay(100, undefined, { signal });
+      await delay(START_POLL_INTERVAL_MS, undefined, { signal });
     }
   }
   try {
@@ -307,6 +335,7 @@ export async function startDaemonInstance(input: {
         await killTree(child.pid, "SIGKILL");
         await exited;
       }
+      await treeKilled;
     }
     throw error;
   } finally {

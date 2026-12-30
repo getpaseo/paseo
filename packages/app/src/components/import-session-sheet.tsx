@@ -1,19 +1,17 @@
 import React, { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, type PressableStateCallbackType, Text, View } from "react-native";
-import {
-  queryOptions,
-  useMutation,
-  useQueries,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useHostQueries, type HostQueriesInput } from "@/data/host-query";
 import { useTranslation } from "react-i18next";
 import type {
   DaemonClient,
   FetchRecentProviderSessionEntry,
 } from "@getpaseo/client/internal/daemon-client";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
-import { ChevronDown, Inbox, Layers, RotateCw } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Inbox from "lucide-react-native/icons/inbox";
+import Layers from "lucide-react-native/icons/layers";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
   AdaptiveModalSheet,
@@ -31,7 +29,6 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostProjects } from "@/projects/host-projects";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHosts } from "@/runtime/host-runtime";
-import { i18n } from "@/i18n/i18next";
 import {
   aggregateSessionEntries,
   ALL_FILTER_VALUE,
@@ -112,23 +109,22 @@ function buildSessionsQueriesConfig(args: {
   cwd: string | null;
   query: string;
   limit: number;
-  hostDisconnectedMessage?: string;
-}) {
+}): HostQueriesInput<SessionsListing>[] {
   const { queryClient, providersToFetch, visible, client, serverId, cwd, query, limit } = args;
-  const { hostDisconnectedMessage } = args;
   if (providersToFetch === null) return [];
   const enabled = visible && Boolean(client);
   const previousLimit = previousPageLimit(limit);
-  const defaultStaleTime = queryClient.getDefaultOptions().queries?.staleTime;
   return providersToFetch.map((provider) => {
     const queryKey = buildSessionsQueryKey({ serverId, cwd, query, limit, provider });
-    return queryOptions({
+    return {
+      serverId,
       queryKey,
       enabled,
       // Let the user retry a failed listing without an automatic retry loop.
       retry: false,
       // An import can invalidate an inactive host. Refresh its listing when observed again.
       refetchOnMount: true,
+      dataShape: "value",
       // While Load more fetches the next page, keep showing the page it grew from. React Query's
       // keepPreviousData cannot do this here: useQueries gives a changed key a new observer, which
       // has no previous data, so the rows would vanish and the list would remount at the top.
@@ -139,21 +135,11 @@ function buildSessionsQueriesConfig(args: {
         );
         return previous?.response ? { response: previous.response, requestError: null } : undefined;
       },
-      // Refetch failed listings when the sheet reopens.
-      staleTime: (listingQuery) => {
-        if (listingQuery.state.data?.requestError != null) return 0;
-        if (typeof defaultStaleTime !== "function") return defaultStaleTime ?? 0;
-        const cachedQuery = queryClient.getQueryCache().get(listingQuery.queryHash);
-        return cachedQuery ? defaultStaleTime(cachedQuery) : 0;
-      },
-      queryFn: async (): Promise<SessionsListing> => {
+      // Successful listings stay fresh until invalidated; failed listings refetch when the sheet reopens.
+      immutableWhen: (data) => data.requestError == null,
+      read: async (hostClient): Promise<SessionsListing> => {
         try {
-          if (!client) {
-            throw new Error(
-              hostDisconnectedMessage ?? i18n.t("workspace.terminal.hostDisconnected"),
-            );
-          }
-          const response = await client.fetchRecentProviderSessions({
+          const response = await hostClient.fetchRecentProviderSessions({
             ...(cwd ? { cwd } : {}),
             providers: [provider],
             limit,
@@ -168,7 +154,7 @@ function buildSessionsQueriesConfig(args: {
           };
         }
       },
-    });
+    };
   });
 }
 
@@ -302,7 +288,7 @@ function SheetEmptyState({ title }: { title: string }) {
   return (
     <View style={styles.emptyState} testID="import-session-empty-state">
       <View style={styles.emptyStateIcon}>
-        <Inbox size={theme.iconSize.lg} color={theme.colors.foregroundMuted} strokeWidth={1.5} />
+        <Inbox size={theme.iconSize.lg} color={theme.colors.foregroundMuted} />
       </View>
       <Text style={styles.emptyStateTitle}>{title}</Text>
     </View>
@@ -536,7 +522,6 @@ export function ImportSessionSheet({
   // an imported agent lands.
   const [isShowingAllDirectories, setIsShowingAllDirectories] = useState(false);
   const [searchInput, setSearchInput] = useState("");
-  const [pageLimit, setPageLimit] = useState(PER_PROVIDER_LIMIT);
   const [selectedProvider, setSelectedProvider] = useState<string>(ALL_FILTER_VALUE);
 
   const scopeCwd = isShowingAllDirectories ? null : (cwd ?? null);
@@ -549,11 +534,15 @@ export function ImportSessionSheet({
     setSearchInput("");
   }, [visible]);
 
-  // A narrower or wider list starts at page one; keeping a grown limit would
-  // fetch 200 rows for a query that matches three.
-  useEffect(() => {
-    setPageLimit(PER_PROVIDER_LIMIT);
-  }, [query, scopeCwd]);
+  const [page, setPage] = useState({ cwd: scopeCwd, query, limit: PER_PROVIDER_LIMIT });
+  let pageLimit = page.limit;
+  const pageScopeChanged = page.cwd !== scopeCwd || page.query !== query;
+  // Reset before React Query observes the new scope. An effect starts a request
+  // at the previous scope's larger limit before resetting it to page one.
+  if (pageScopeChanged) {
+    pageLimit = PER_PROVIDER_LIMIT;
+    setPage({ cwd: scopeCwd, query, limit: PER_PROVIDER_LIMIT });
+  }
 
   const { entries: snapshotEntries, supportsSnapshot } = useProvidersSnapshot(serverId, {
     cwd: scopeCwd,
@@ -592,12 +581,11 @@ export function ImportSessionSheet({
         cwd: scopeCwd,
         query,
         limit: pageLimit,
-        hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
       }),
-    [queryClient, providersToFetch, visible, client, serverId, scopeCwd, query, pageLimit, t],
+    [queryClient, providersToFetch, visible, client, serverId, scopeCwd, query, pageLimit],
   );
 
-  const queries = useQueries({ queries: queriesConfig });
+  const queries = useHostQueries(queriesConfig);
 
   const aggregatedEntries = useMemo(() => aggregateSessionEntries(queries), [queries]);
   const totalAlreadyImportedCount = useMemo(
@@ -789,7 +777,9 @@ export function ImportSessionSheet({
   );
 
   const handleShowAll = useCallback(() => setIsShowingAllDirectories(true), []);
-  const handleLoadMore = useCallback(() => setPageLimit(nextPageLimit), []);
+  const handleLoadMore = useCallback(() => {
+    setPage((current) => ({ ...current, limit: nextPageLimit(current.limit) }));
+  }, []);
 
   const hosts = useHosts();
   const hostLabel = useMemo(
@@ -1068,10 +1058,10 @@ const styles = StyleSheet.create((theme) => ({
     opacity: theme.opacity[50],
   },
   rowHovered: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceHover,
   },
   rowPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   rowIconWrap: {
     width: theme.iconSize.md,

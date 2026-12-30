@@ -15,21 +15,17 @@ import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 
 let tempRoot: string | null = null;
-let staticDir: string | null = null;
 
 afterEach(async () => {
-  await Promise.all([
-    tempRoot ? rm(tempRoot, { recursive: true, force: true }) : Promise.resolve(),
-    staticDir ? rm(staticDir, { recursive: true, force: true }) : Promise.resolve(),
-  ]);
+  if (tempRoot) {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
   tempRoot = null;
-  staticDir = null;
 });
 
 describe("daemon managed process bootstrap", () => {
   test("reaps stale helper process records during daemon bootstrap", async () => {
     tempRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-managed-bootstrap-"));
-    staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     const paseoHome = path.join(tempRoot, ".paseo");
     const managedProcesses = new FakeManagedProcesses();
     const daemon = await createPaseoDaemon(
@@ -39,7 +35,6 @@ describe("daemon managed process bootstrap", () => {
         corsAllowedOrigins: [],
         hostnames: true,
         mcpEnabled: false,
-        staticDir,
         mcpDebug: false,
         agentClients: createTestAgentClients(),
         agentStoragePath: path.join(paseoHome, "agents"),

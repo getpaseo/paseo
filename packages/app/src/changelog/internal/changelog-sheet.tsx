@@ -1,6 +1,7 @@
 import { memo, useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { ExternalLink, Gift } from "lucide-react-native";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Gift from "lucide-react-native/icons/gift";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 

@@ -8,11 +8,15 @@ function getCurrentBrowserRoute(): string | null {
   return `${window.location.pathname}${window.location.search}${window.location.hash}`;
 }
 
-export function replaceBrowserRouteWithCanonicalHostWorkspaceRoute(route: string): void {
+function replaceBrowserUrlPreservingHistoryState(route: string): void {
   if (!isWeb || typeof window === "undefined") {
     return;
   }
-  window.history.replaceState(null, "", stripHostWorkspaceRouteEchoSearch(route));
+  window.history.replaceState(window.history.state ?? null, "", route);
+}
+
+export function replaceBrowserRouteWithCanonicalHostWorkspaceRoute(route: string): void {
+  replaceBrowserUrlPreservingHistoryState(stripHostWorkspaceRouteEchoSearch(route));
 }
 
 export function stripHostWorkspaceRouteEchoSearchFromBrowserUrl(): void {
@@ -24,7 +28,7 @@ export function stripHostWorkspaceRouteEchoSearchFromBrowserUrl(): void {
   if (canonicalRoute === currentRoute) {
     return;
   }
-  window.history.replaceState(null, "", canonicalRoute);
+  replaceBrowserUrlPreservingHistoryState(canonicalRoute);
 }
 
 export function stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit(): void {

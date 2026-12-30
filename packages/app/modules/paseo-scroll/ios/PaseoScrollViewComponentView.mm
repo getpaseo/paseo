@@ -8,7 +8,8 @@
 using namespace facebook::react;
 
 /**
- * React Native's scroll view with three maintainVisibleContentPosition corrections.
+ * React Native's scroll view with maintainVisibleContentPosition corrections and initial
+ * end-pinning.
  *
  * An anchor removed by the mount it anchors. React Native picks the anchor before the mount and
  * moves the offset by the anchor's movement after it. When the mount removes that view, its frame
@@ -102,14 +103,29 @@ using namespace facebook::react;
   }
   if (![self didClampOffsetDuringMount]) {
     [super mountingTransactionDidMount:transaction withSurfaceTelemetry:surfaceTelemetry];
+    if ([self isInitialEndPinActive]) {
+      [self pinToContentEnd];
+    }
     return;
   }
   UIScrollView *scrollView = self.scrollView;
   scrollView.contentOffset = _offsetBeforeMount;
   [super mountingTransactionDidMount:transaction withSurfaceTelemetry:surfaceTelemetry];
+  if ([self isInitialEndPinActive]) {
+    [self pinToContentEnd];
+    return;
+  }
   CGFloat y = MAX(MIN(scrollView.contentOffset.y, [self maxOffsetY]), -scrollView.adjustedContentInset.top);
   if (y != scrollView.contentOffset.y) {
     scrollView.contentOffset = CGPointMake(scrollView.contentOffset.x, y);
+  }
+}
+
+- (void)layoutSubviews
+{
+  [super layoutSubviews];
+  if ([self isInitialEndPinActive]) {
+    [self pinToContentEnd];
   }
 }
 
@@ -149,6 +165,33 @@ using namespace facebook::react;
 {
   return [view isKindOfClass:[RCTViewComponentView class]] &&
       [((RCTViewComponentView *)view).nativeId isEqualToString:@"paseo-end-pin"];
+}
+
+- (BOOL)isInitialEndPin:(UIView *)view
+{
+  return [view isKindOfClass:[RCTViewComponentView class]] &&
+      [((RCTViewComponentView *)view).nativeId isEqualToString:@"paseo-initial-end-pin"];
+}
+
+- (BOOL)isInitialEndPinActive
+{
+  NSArray<UIView *> *children = [self paseoScrollContentView].subviews;
+  return children.count > 0 && [self isInitialEndPin:children[0]];
+}
+
+- (void)pinToContentEnd
+{
+  UIScrollView *scrollView = self.scrollView;
+  if (scrollView.isDragging || scrollView.isDecelerating) {
+    return;
+  }
+  if (scrollView.bounds.size.height <= 0 || scrollView.contentSize.height <= 0) {
+    return;
+  }
+  CGFloat maxY = [self maxOffsetY];
+  if (ABS(scrollView.contentOffset.y - maxY) > 0.5) {
+    scrollView.contentOffset = CGPointMake(scrollView.contentOffset.x, maxY);
+  }
 }
 
 // Not `contentView`: that name would override RCTViewComponentView's getter, which

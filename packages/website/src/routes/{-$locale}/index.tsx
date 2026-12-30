@@ -1,9 +1,10 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { Trans } from "react-i18next";
-import { LandingPage } from "~/components/landing-page";
-import { getTranslator, routeLocale } from "~/i18n";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { ArrowRight } from "lucide-react";
+import { Trans, useTranslation } from "react-i18next";
+import { LandingPage } from "~/components/landing";
+import { loadLandingData } from "~/components/landing/data";
+import { getTranslator, routeLocale, useLocalizePath } from "~/i18n";
 import { pageMeta } from "~/meta";
-import { getPluginCount } from "~/plugins";
 
 export const Route = createFileRoute("/{-$locale}/")({
   head: ({ params }) => {
@@ -16,7 +17,7 @@ export const Route = createFileRoute("/{-$locale}/")({
       locale,
     });
   },
-  loader: () => ({ pluginCount: getPluginCount().catch(() => null) }),
+  loader: loadLandingData,
   component: Home,
 });
 
@@ -33,7 +34,34 @@ const SUBTITLE = (
   />
 );
 
+function BlogHeroEyebrow() {
+  const { t } = useTranslation();
+  const localize = useLocalizePath();
+  return (
+    <Link
+      to={localize("/blog/first-year-of-paseo")}
+      className="group inline-flex max-w-full items-center gap-2 whitespace-nowrap rounded-full border border-hairline bg-surface-subtle px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground"
+    >
+      <span className="font-medium text-foreground">{t("home.announcement.tag")}</span>
+      <span aria-hidden="true" className="h-3 w-px shrink-0 bg-hairline-strong" />
+      <span className="truncate text-muted-foreground">{t("home.announcement.label")}</span>
+      <ArrowRight
+        aria-hidden="true"
+        className="h-3.5 w-3.5 shrink-0 text-extra-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+      />
+    </Link>
+  );
+}
+
+const HERO_EYEBROW = <BlogHeroEyebrow />;
+
 function Home() {
-  const { pluginCount } = Route.useLoaderData();
-  return <LandingPage title={TITLE} subtitle={SUBTITLE} pluginCount={pluginCount} showHubEyebrow />;
+  return (
+    <LandingPage
+      heroEyebrow={HERO_EYEBROW}
+      title={TITLE}
+      subtitle={SUBTITLE}
+      data={Route.useLoaderData()}
+    />
+  );
 }

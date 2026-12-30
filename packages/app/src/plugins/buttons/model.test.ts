@@ -1,13 +1,16 @@
 import { defineTranslations } from "@getpaseo/plugin/client";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PluginButton } from "@getpaseo/plugin/client";
 import type { InstalledPlugin } from "../types";
 import { PluginButtonStore, buttonMatches } from "./model";
+import { buttonPageId } from "./validation";
+import { emptyPluginContributions } from "../empty-contributions";
 
 function installation(): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     lifetime: new AbortController(),
     locale: "en",
     i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
@@ -21,23 +24,6 @@ function installation(): InstalledPlugin {
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
   };
 }
 
@@ -78,10 +64,10 @@ describe("plugin buttons", () => {
     expect(buttonMatches(buttons.getSnapshot()[1], "host-a", "workspace", "other-agent")).toBe(
       false,
     );
-    buttons.setOpen(first.key, true);
+    buttons.setOpen(first.key, "control", true);
     header.update({ visible: false, label: "3 reviews" });
     expect(buttonMatches(buttons.getSnapshot()[0], "host-a", "workspace", null)).toBe(false);
-    expect(buttons.getSnapshot()[0].open).toBe(false);
+    expect(buttons.getSnapshot()[0].openIn).toBeNull();
     header.update({ visible: true });
     expect(buttons.getSnapshot().map((entry) => entry.key)).toEqual([first.key, first.key + 1]);
     expect(buttons.getSnapshot()[0].button.label).toBe("3 reviews");
@@ -227,12 +213,12 @@ it("updates translated tooltips and nested menu labels without closing open cont
     },
   });
   const original = buttons.getSnapshot()[0];
-  buttons.setOpen(original.key, true);
+  buttons.setOpen(original.key, "control", true);
   locale = "zh-CN";
   for (const listener of listeners) listener();
   const translated = buttons.getSnapshot()[0];
   expect(translated.key).toBe(original.key);
-  expect(translated.open).toBe(true);
+  expect(translated.openIn).toBe("control");
   expect(translated.button.title).toBe("笔记");
   expect(translated.button.behavior).toMatchObject({
     kind: "menu",
@@ -261,4 +247,260 @@ it("keeps the previous descriptor after rejecting an invalid update", () => {
   expect(buttons.getSnapshot()[0].button.title).toBe("Review");
   registration.remove();
   plugin.i18n.dispose();
+});
+
+it("keeps an open popover open when update keeps the same popover Content reference, and closes on Content, kind, visible, or disabled change", () => {
+  const buttons = store();
+  const plugin = installation();
+  const FirstPopover = () => null;
+  const SecondPopover = () => null;
+  const registration = buttons.addComposerPill(plugin, {
+    id: "inbox",
+    workspaceId: "workspace",
+    agentId: "agent",
+    button: {
+      title: "Inbox",
+      icon: "Scan",
+      label: "1 decision",
+      behavior: { kind: "popover", Content: FirstPopover },
+    },
+  });
+  const key = buttons.getSnapshot()[0].key;
+  buttons.setOpen(key, "pill", true);
+  expect(buttons.getSnapshot()[0].openIn).toBe("pill");
+
+  registration.update({
+    label: "2 decisions",
+    behavior: { kind: "popover", Content: FirstPopover },
+  });
+  expect(buttons.getSnapshot()[0].openIn).toBe("pill");
+  expect(buttons.getSnapshot()[0].button.label).toBe("2 decisions");
+
+  registration.update({
+    behavior: { kind: "popover", Content: SecondPopover },
+  });
+  expect(buttons.getSnapshot()[0].openIn).toBeNull();
+
+  buttons.setOpen(key, "pill", true);
+  registration.update({ disabled: true, behavior: { kind: "popover", Content: SecondPopover } });
+  expect(buttons.getSnapshot()[0].openIn).toBeNull();
+
+  registration.update({ disabled: false });
+  buttons.setOpen(key, "pill", true);
+  registration.update({ visible: false, behavior: { kind: "popover", Content: SecondPopover } });
+  expect(buttons.getSnapshot()[0].openIn).toBeNull();
+
+  registration.update({ visible: true });
+  buttons.setOpen(key, "pill", true);
+  registration.update({ behavior: { kind: "action", onPress() {} } });
+  expect(buttons.getSnapshot()[0].openIn).toBeNull();
+
+  registration.remove();
+  plugin.i18n.dispose();
+});
+
+it("accepts non-empty trimmed unique menu entry IDs while keeping top-level button IDs kebab-case", async () => {
+  const buttons = store();
+  const plugin = installation();
+  expect(() =>
+    buttons.addComposerPill(plugin, {
+      id: "D42",
+      workspaceId: "workspace",
+      agentId: "agent",
+      button: button(),
+    }),
+  ).toThrow("Invalid plugin button id: D42");
+
+  const pressed: string[] = [];
+  const registration = buttons.addComposerPill(plugin, {
+    id: "inbox",
+    workspaceId: "workspace",
+    agentId: "agent",
+    button: {
+      title: "Inbox",
+      icon: "Scan",
+      behavior: {
+        kind: "menu",
+        items: [
+          {
+            kind: "item",
+            id: " D42 ",
+            title: "Decision 42",
+            behavior: { kind: "action", onPress: () => void pressed.push("D42") },
+          },
+          { kind: "separator", id: "sep_123e4567-e89b-12d3-a456-426614174000" },
+          {
+            kind: "item",
+            id: "550e8400-e29b-41d4-a716-446655440000",
+            title: "Decision UUID",
+            behavior: { kind: "action", onPress: () => void pressed.push("uuid") },
+          },
+        ],
+      },
+    },
+  });
+
+  const entry = buttons.getSnapshot()[0];
+  expect(entry.button.behavior).toMatchObject({
+    kind: "menu",
+    items: [
+      { kind: "item", id: "D42" },
+      { kind: "separator", id: "sep_123e4567-e89b-12d3-a456-426614174000" },
+      { kind: "item", id: "550e8400-e29b-41d4-a716-446655440000" },
+    ],
+  });
+  await buttons.run(entry.key, ["D42"]);
+  await buttons.run(entry.key, ["550e8400-e29b-41d4-a716-446655440000"]);
+  expect(pressed).toEqual(["D42", "uuid"]);
+
+  expect(() =>
+    registration.update({
+      behavior: {
+        kind: "menu",
+        items: [
+          {
+            kind: "item",
+            id: "   ",
+            title: "Blank",
+            behavior: { kind: "action", onPress() {} },
+          },
+        ],
+      },
+    }),
+  ).toThrow();
+
+  expect(() =>
+    registration.update({
+      behavior: {
+        kind: "menu",
+        items: [
+          {
+            kind: "item",
+            id: "D42",
+            title: "First",
+            behavior: { kind: "action", onPress() {} },
+          },
+          {
+            kind: "item",
+            id: " D42 ",
+            title: "Duplicate",
+            behavior: { kind: "action", onPress() {} },
+          },
+        ],
+      },
+    }),
+  ).toThrow("Duplicate plugin button menu item: D42");
+
+  expect(() =>
+    registration.update({
+      behavior: {
+        kind: "menu",
+        items: [{ kind: "separator", id: "" }],
+      },
+    }),
+  ).toThrow();
+
+  registration.remove();
+  plugin.i18n.dispose();
+});
+
+it("serializes submenu page IDs without collisions when entry IDs contain slashes", () => {
+  expect(buttonPageId(1, ["a/b"])).not.toBe(buttonPageId(1, ["a", "b"]));
+  expect(buttonPageId(1, ["D42"])).toBe("plugin-button/1/D42");
+});
+
+it("warns and skips buttons or menu entries with unknown behavior/item kinds while preserving valid siblings", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const buttons = store();
+    const plugin = installation();
+
+    const skipped = buttons.addHeaderButton(plugin, {
+      id: "future-btn",
+      workspaceId: "workspace",
+      button: {
+        title: "Future",
+        icon: "Scan",
+        behavior: { kind: "toggle", checked: true } as never,
+      },
+    });
+    expect(buttons.getSnapshot()).toEqual([]);
+    skipped.update({ title: "Changed" });
+    skipped.remove();
+
+    const menuRegistration = buttons.addHeaderButton(plugin, {
+      id: "menu-btn",
+      workspaceId: "workspace",
+      button: {
+        title: "Menu",
+        icon: "Scan",
+        behavior: {
+          kind: "menu",
+          items: [
+            { kind: "section_header", id: "hdr", label: "Group" } as never,
+            {
+              kind: "item",
+              id: "future-item",
+              title: "Future item",
+              behavior: { kind: "toggle" } as never,
+            },
+            {
+              kind: "item",
+              id: "valid-item",
+              title: "Valid item",
+              behavior: { kind: "action", onPress() {} },
+            },
+          ],
+        },
+      },
+    });
+    expect(buttons.getSnapshot()).toHaveLength(1);
+    expect(buttons.getSnapshot()[0].button.behavior).toEqual({
+      kind: "menu",
+      items: [
+        {
+          kind: "item",
+          id: "valid-item",
+          title: "Valid item",
+          icon: undefined,
+          visible: true,
+          disabled: false,
+          behavior: { kind: "action", onPress: expect.any(Function) },
+        },
+      ],
+    });
+
+    menuRegistration.update({
+      behavior: { kind: "future-update" } as never,
+    });
+    expect(buttons.getSnapshot()[0].button.behavior.kind).toBe("menu");
+    expect(warn).toHaveBeenCalled();
+
+    menuRegistration.remove();
+    plugin.i18n.dispose();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("opens only the control that was pressed when one button renders in two places", () => {
+  const plugin = installation();
+  const buttons = store();
+  buttons.addComposerPill(plugin, {
+    id: "status",
+    workspaceId: "workspace",
+    agentId: "agent",
+    button: { title: "Status", icon: "Scan", behavior: { kind: "popover", Content: () => null } },
+  });
+  const { key } = buttons.getSnapshot()[0];
+
+  buttons.setOpen(key, "visible-pill", true);
+  expect(buttons.getSnapshot()[0].openIn).toBe("visible-pill");
+
+  // The hidden copy closing, as a dismissed or unmounting surface does, leaves the open one alone.
+  buttons.setOpen(key, "hidden-pill", false);
+  expect(buttons.getSnapshot()[0].openIn).toBe("visible-pill");
+
+  buttons.setOpen(key, "visible-pill", false);
+  expect(buttons.getSnapshot()[0].openIn).toBeNull();
 });

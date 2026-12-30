@@ -22,6 +22,7 @@ export interface ProviderSubagentDescriptor {
   toolCallId: string | null;
   cwd: string | null;
   subtitle: string | null;
+  archivedAt?: string | null;
 }
 
 export type ProviderSubagentInputEvent =
@@ -111,22 +112,90 @@ export class ProviderSubagentStore {
 
     const subagent = await this.timeline.recordChild(scope, (previous) => {
       const timestamp = event.timestamp ?? new Date().toISOString();
+      const status = event.status ?? previous?.status ?? "running";
+      // Resuming a child clears archivedAt; late or terminal upserts preserve it.
+      const archivedAt = event.status === "running" ? null : (previous?.archivedAt ?? null);
       return {
         id: event.id,
         parentAgentId,
         provider,
         title: stickyField(event.title, previous?.title),
         description: stickyField(event.description, previous?.description),
-        status: event.status ?? previous?.status ?? "running",
+        status,
         createdAt: previous?.createdAt ?? timestamp,
         updatedAt: timestamp,
         toolCallId: stickyField(event.toolCallId, previous?.toolCallId),
         cwd: stickyField(event.cwd, previous?.cwd),
         subtitle: stickyField(event.subtitle, previous?.subtitle),
         parentSubagentId: stickyField(event.parentSubagentId, previous?.parentSubagentId),
+        archivedAt,
       };
     });
     return subagent ? { type: "upsert", subagent } : null;
+  }
+
+  /**
+   * Commits a batch of timeline items for one child in a single timeline transaction.
+   * Resolves an empty array when the child is retired or `items` is empty.
+   */
+  async applyTimelineBatch(
+    parentAgentId: string,
+    provider: AgentProvider,
+    subagentId: string,
+    items: readonly { item: AgentTimelineItem; timestamp?: string }[],
+  ): Promise<ProviderSubagentStoreEvent[]> {
+    if (items.length === 0) return [];
+    const scope = childScope(parentAgentId, subagentId);
+    const commits = await this.timeline.recordChildEntries(
+      scope,
+      items.map((entry) => ({ item: entry.item, provider, timestamp: entry.timestamp })),
+    );
+    if (!commits) return [];
+    return commits.map(({ row, epoch }) => ({
+      type: "timeline" as const,
+      parentAgentId,
+      subagentId,
+      provider,
+      row,
+      epoch,
+    }));
+  }
+
+  /**
+   * Applies a sequence of provider child events in exact order while coalescing consecutive
+   * timeline events for the same `(provider, id)` into a single `recordChildEntries` transaction.
+   */
+  async applyBatch(
+    parentAgentId: string,
+    events: readonly { provider: AgentProvider; event: ProviderSubagentInputEvent }[],
+  ): Promise<ProviderSubagentStoreEvent[]> {
+    const updates: ProviderSubagentStoreEvent[] = [];
+    for (let index = 0; index < events.length; ) {
+      const current = events[index];
+      if (current.event.type === "timeline") {
+        const subagentId = current.event.id;
+        const provider = current.provider;
+        const items: Array<{ item: AgentTimelineItem; timestamp?: string }> = [];
+        while (index < events.length) {
+          const candidate = events[index];
+          if (
+            candidate.provider !== provider ||
+            candidate.event.type !== "timeline" ||
+            candidate.event.id !== subagentId
+          )
+            break;
+          items.push({ item: candidate.event.item, timestamp: candidate.event.timestamp });
+          index += 1;
+        }
+        const committed = await this.applyTimelineBatch(parentAgentId, provider, subagentId, items);
+        updates.push(...committed);
+        continue;
+      }
+      const update = await this.apply(parentAgentId, current.provider, current.event);
+      if (update) updates.push(update);
+      index += 1;
+    }
+    return updates;
   }
 
   /**
@@ -140,24 +209,83 @@ export class ProviderSubagentStore {
     const held = new Set(
       (await this.timeline.listChildren(parentAgentId)).map((child) => child.subagentId),
     );
-    const updates: ProviderSubagentStoreEvent[] = [];
-    for (const { provider, event } of events) {
-      if (held.has(event.id)) continue;
-      const update = await this.apply(parentAgentId, provider, event);
-      if (update) updates.push(update);
-    }
-    return updates;
+    const filtered = events.filter(({ event }) => !held.has(event.id));
+    return this.applyBatch(parentAgentId, filtered);
   }
 
   /** The parent's listed children, oldest first. Retired children are not listed. */
-  async list(parentAgentId: string): Promise<ProviderSubagentDescriptor[]> {
-    return (await this.timeline.listChildren(parentAgentId))
-      .flatMap((child) => (!child.retired && child.descriptor ? [child.descriptor] : []))
+  async list(
+    parentAgentId: string,
+    options?: { includeArchived?: boolean; ids?: ReadonlySet<string> },
+  ): Promise<ProviderSubagentDescriptor[]> {
+    const includeArchived = options?.includeArchived === true;
+    return (await this.timeline.listChildren(parentAgentId, options?.ids))
+      .flatMap((child) => {
+        if (child.retired || !child.descriptor) return [];
+        if (!includeArchived && child.descriptor.archivedAt != null) return [];
+        return [child.descriptor];
+      })
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
   async get(parentAgentId: string, subagentId: string): Promise<ProviderSubagentDescriptor | null> {
-    return (await this.list(parentAgentId)).find((child) => child.id === subagentId) ?? null;
+    return (
+      (
+        await this.list(parentAgentId, {
+          includeArchived: true,
+          ids: new Set([subagentId]),
+        })
+      )[0] ?? null
+    );
+  }
+
+  /**
+   * Archives finished children under `parentAgentId` in one timeline commit, skipping any still
+   * `"running"`. Returns archived entries, skipped running IDs, and upsert events to broadcast.
+   */
+  async archiveFinished(
+    parentAgentId: string,
+    options?: {
+      subagentIds?: readonly string[];
+      parentSubagentId?: string | null;
+      archivedAt?: string;
+    },
+  ): Promise<{
+    archived: Array<{ subagentId: string; archivedAt: string }>;
+    skippedIds: string[];
+    events: Array<Extract<ProviderSubagentStoreEvent, { type: "upsert" }>>;
+  }> {
+    const requestedIds = options?.subagentIds ? new Set(options.subagentIds) : null;
+    const filterParent = options?.parentSubagentId !== undefined;
+    const stamp = options?.archivedAt ?? new Date().toISOString();
+    return this.timeline.updateChildren(parentAgentId, (children) => {
+      const updates: Array<{ subagentId: string; descriptor: ProviderSubagentDescriptor }> = [];
+      const archived: Array<{ subagentId: string; archivedAt: string }> = [];
+      const skippedIds: string[] = [];
+      const events: Array<Extract<ProviderSubagentStoreEvent, { type: "upsert" }>> = [];
+      const ordered = children
+        .flatMap((child) => (!child.retired && child.descriptor ? [child.descriptor] : []))
+        .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      for (const descriptor of ordered) {
+        if (requestedIds && !requestedIds.has(descriptor.id)) continue;
+        if (filterParent && (descriptor.parentSubagentId ?? null) !== options?.parentSubagentId) {
+          continue;
+        }
+        if (descriptor.status === "running") {
+          skippedIds.push(descriptor.id);
+          continue;
+        }
+        if (descriptor.archivedAt != null) {
+          archived.push({ subagentId: descriptor.id, archivedAt: descriptor.archivedAt });
+          continue;
+        }
+        const next: ProviderSubagentDescriptor = { ...descriptor, archivedAt: stamp };
+        updates.push({ subagentId: descriptor.id, descriptor: next });
+        archived.push({ subagentId: descriptor.id, archivedAt: stamp });
+        events.push({ type: "upsert", subagent: next });
+      }
+      return { updates, result: { archived, skippedIds, events } };
+    });
   }
 
   fetchTimeline(
@@ -170,7 +298,7 @@ export class ProviderSubagentStore {
 
   /** Deletes the parent's history and every child's, retired children included. */
   async deleteParent(parentAgentId: string): Promise<ProviderSubagentStoreEvent[]> {
-    const listed = await this.list(parentAgentId);
+    const listed = await this.list(parentAgentId, { includeArchived: true });
     await this.timeline.delete({ agentId: parentAgentId });
     return listed.map((child) => ({ type: "remove", parentAgentId, subagentId: child.id }));
   }

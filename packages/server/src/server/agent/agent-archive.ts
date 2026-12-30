@@ -1,4 +1,4 @@
-import type { StoredAgentRecord } from "./agent-storage.js";
+import { isMidTurn, type StoredAgentRecord } from "./agent-storage.js";
 
 export type ArchivedStoredAgentRecord = StoredAgentRecord & { archivedAt: string };
 
@@ -6,17 +6,25 @@ interface BuildArchivedAgentRecordOptions {
   archivedAt: string;
   /** When this archive happened. Re-archiving keeps the original archivedAt but still records it. */
   updatedAt: string;
+  /** Queued message IDs admitted before this archive whose durable clear is pending. */
+  archivedQueueIds?: readonly string[];
 }
 
 export function buildArchivedAgentRecord(
   record: StoredAgentRecord,
   options: BuildArchivedAgentRecordOptions,
 ): ArchivedStoredAgentRecord {
+  const archivedQueueIds = Array.from(
+    new Set([...(record.archivedQueueIds ?? []), ...(options.archivedQueueIds ?? [])]),
+  );
   return {
     ...record,
     archivedAt: options.archivedAt,
+    ...(archivedQueueIds.length ? { archivedQueueIds } : {}),
     updatedAt: latestTimestamp(record.updatedAt, options.updatedAt),
     lastStatus: normalizeArchivedStatus(record.lastStatus),
+    // An archived agent owes no resume, and startup does not read it to say so.
+    ...(record.resumeOnStartup ? { resumeOnStartup: false } : {}),
     requiresAttention: false,
     attentionReason: null,
     attentionTimestamp: null,
@@ -33,5 +41,5 @@ function latestTimestamp(current: string, archiveTime: string): string {
 function normalizeArchivedStatus(
   status: StoredAgentRecord["lastStatus"],
 ): StoredAgentRecord["lastStatus"] {
-  return status === "running" || status === "initializing" ? "idle" : status;
+  return isMidTurn(status) ? "idle" : status;
 }

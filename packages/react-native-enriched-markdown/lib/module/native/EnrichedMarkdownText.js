@@ -9,6 +9,7 @@ import { isLinkPillContentEqual, normalizeLinkPillContent } from "../linkVariant
 import { dispatchLinkContextMenuItem, isLinkContextMenuItemsEqual, normalizeLinkContextMenuItems } from "../linkContextMenuUtils.js";
 import { resolveAccessibilityLabels } from "../accessibilityLabelDefaults.js";
 import { normalizeMenuItem, normalizeLegacyBooleanMenuItem } from "../normalizeMenuItem.js";
+import { hostViewProps } from './hostViewProps';
 import { jsx as _jsx } from "react/jsx-runtime";
 // Default English labels for the built-in selection menu actions. Defaults are
 // resolved here (JS-side) so the native code always receives a concrete string.
@@ -75,7 +76,9 @@ export const EnrichedMarkdownText = ({
   containerStyle,
   onLinkPress,
   onLinkLongPress,
+  onLinkContextMenu,
   onImagePress,
+  onImageContextMenu,
   onTaskListItemPress,
   enableTaskListItemToggle = true,
   onCopyPress,
@@ -222,6 +225,20 @@ export const EnrichedMarkdownText = ({
       url
     });
   }, [onLinkLongPress]);
+  const handleLinkContextMenu = useCallback(e => {
+    const {
+      url,
+      sourceType,
+      pageX,
+      pageY
+    } = e.nativeEvent;
+    onLinkContextMenu?.({
+      url,
+      sourceType: sourceType,
+      pageX,
+      pageY
+    });
+  }, [onLinkContextMenu]);
   const handleImagePress = useCallback(e => {
     const {
       url,
@@ -232,6 +249,20 @@ export const EnrichedMarkdownText = ({
       altText
     });
   }, [onImagePress]);
+  const handleImageContextMenu = useCallback(e => {
+    const {
+      url,
+      altText,
+      pageX,
+      pageY
+    } = e.nativeEvent;
+    onImageContextMenu?.({
+      url,
+      altText,
+      pageX,
+      pageY
+    });
+  }, [onImageContextMenu]);
   const handleTaskListItemPress = useCallback(e => {
     const {
       index,
@@ -307,8 +338,11 @@ export const EnrichedMarkdownText = ({
     markdownStyle: normalizedStyle,
     onLinkPress: handleLinkPress,
     onLinkLongPress: handleLinkLongPress,
+    onLinkContextMenu: handleLinkContextMenu,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
+    onImageContextMenu: handleImageContextMenu,
+    enableImageContextMenu: onImageContextMenu != null,
     onTaskListItemPress: handleTaskListItemPress,
     enableTaskListItemToggle,
     onCopyPress: handleCopyPress,
@@ -342,6 +376,7 @@ export const EnrichedMarkdownText = ({
     writingDirection,
     numberOfLines,
     ellipsizeMode,
+    ...hostViewProps,
     ...rest
   };
   if (flavor === 'github') {

@@ -17,6 +17,12 @@ export function isMarkdownParserReady(): boolean {
 export function preloadMarkdownParser(): Promise<void> {
   return Promise.resolve();
 }
+export function getLoadedKaTeX(): null {
+  return null;
+}
+export function registerKaTeXStyleLoader(
+  _loader: () => Promise<void> | void
+): void {}
 export type {
   EnrichedMarkdownTextProps,
   StreamingConfig,
@@ -29,7 +35,9 @@ export type {
 export type {
   LinkPressEvent,
   LinkLongPressEvent,
+  LinkContextMenuEvent,
   ImagePressEvent,
+  ImageContextMenuEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
   LatexErrorEvent,
@@ -45,6 +53,7 @@ export {
 } from './accessibilityLabelDefaults';
 
 export { EnrichedMarkdownTextInput } from './EnrichedMarkdownTextInput';
+import { createCodeHighlighter, type CodeHighlighter } from './codeHighlighter';
 export type {
   EnrichedMarkdownTextInputProps,
   EnrichedMarkdownTextInputInstance,
@@ -63,3 +72,16 @@ export type {
   HeadingLevel,
   HeadingStyle,
 } from './EnrichedMarkdownTextInput';
+
+export type {
+  CodeHighlighter,
+  CodeHighlightSpan,
+} from './codeHighlighter';
+export type { CodeHighlightRole } from './codeHighlightRoles';
+
+/** Rejects in a build that lacks the native module. */
+export function loadCodeHighlighter(): Promise<CodeHighlighter> {
+  return import('./NativeCodeHighlighter').then((module) =>
+    createCodeHighlighter(module.default)
+  );
+}

@@ -13,6 +13,7 @@ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.styles.StyleConfig
 import com.swmansion.enriched.markdown.utils.common.BreakStrategyUtils
 import com.swmansion.enriched.markdown.utils.common.FeatureFlags
+import com.swmansion.enriched.markdown.utils.text.extensions.bindInlineMathErrorReporter
 import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
 import com.swmansion.enriched.markdown.utils.text.view.applySelectionColors
 
@@ -99,6 +100,9 @@ object SegmentViewCreators {
         justificationMode = Layout.JUSTIFICATION_MODE_INTER_WORD
       }
       lastElementMarginBottom = segment.lastElementMarginBottom
+      onLinkPressCallback = config.onLinkPress
+      onLinkLongPressCallback = config.onLinkLongPress
+      segment.styledText.bindInlineMathErrorReporter(config.onLatexError)
       applyStyledText(segment.styledText)
       segment.imageSpans.forEach { it.registerTextView(this) }
 
@@ -135,6 +139,16 @@ object SegmentViewCreators {
     allowFontScaling = config.allowFontScaling
     maxFontSizeMultiplier = config.maxFontSizeMultiplier
     accessibilityLabels = config.accessibilityLabels
+    selectionMenuConfig = config.selectionMenuConfig
+    setIsSelectable(config.selectable)
+    setSelectionColors(config.selectionColor, config.selectionHandleColor)
+    if (config.contextMenuItemTexts.isNotEmpty()) {
+      config.onContextMenuItemPress?.let { onPress ->
+        setContextMenuItems(config.contextMenuItemTexts) { itemText, selectedText, start, end ->
+          onPress(itemText, selectedText, start, end)
+        }
+      }
+    }
     onLinkPress = config.onLinkPress
     onLinkLongPress = config.onLinkLongPress
     applyTableNode(segment.node)
@@ -154,7 +168,7 @@ object SegmentViewCreators {
   private val cachedMathContainerClass: Class<*>? by lazy {
     try {
       Class.forName("com.swmansion.enriched.markdown.segments.MathContainerView")
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
       null
     }
   }
@@ -189,7 +203,7 @@ object SegmentViewCreators {
       }
       resolvedClass.getMethod("applyLatex", String::class.java).invoke(view, segment.latex)
       view
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.e(TAG, "Failed to create math view", e)
       View(config.context)
     }

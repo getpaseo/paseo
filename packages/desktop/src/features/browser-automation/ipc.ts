@@ -1,10 +1,15 @@
-import { ipcMain, nativeImage } from "electron";
+import { nativeImage } from "electron";
 import { BrowserAutomationExecuteRequestSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type {
   BrowserAutomationConsoleLogEntry,
   BrowserAutomationDialogEvent,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
-import type { TabContents, BrowserRegistry, TabImage } from "./service.js";
+import type {
+  AutomationExecutionContext,
+  BrowserRegistry,
+  TabContents,
+  TabImage,
+} from "./service.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 import { CdpSessionQueue } from "./cdp-session-queue.js";
 import {
@@ -23,11 +28,11 @@ import {
 } from "./focus-guard.js";
 import { BrowserSnapshotEngine } from "./snapshot-engine.js";
 import {
-  listRegisteredPaseoBrowserIds,
   listRegisteredPaseoBrowserIdsForWorkspace,
   getPaseoBrowserWebContentsForHostWindow,
   getWorkspaceActivePaseoBrowserIdForHostWindow,
-  getPaseoBrowserWorkspaceId,
+  getPaseoBrowserScope,
+  type BrowserWorkspaceScope,
 } from "../browser-webviews/index.js";
 
 const MAX_CONSOLE_MESSAGES_PER_TAB = 200;
@@ -35,10 +40,6 @@ const consoleMessagesByContentsId = new Map<number, BrowserAutomationConsoleLogE
 const cdpQueuesByContentsId = new Map<number, CdpSessionQueue>();
 const dialogMonitorsByContentsId = new Map<number, DialogMonitor>();
 const observedContentsIds = new Set<number>();
-
-interface IpcHandlerRegistry {
-  handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
-}
 
 interface SnapshotHostWebContents {
   readonly id: number;
@@ -449,7 +450,6 @@ function normalizeConsoleMessage(input: {
 function createRegistry(hostContents: FocusGuardHostWebContents): BrowserRegistry {
   const hostWebContentsId = hostContents.id;
   return {
-    listRegisteredBrowserIds: listRegisteredPaseoBrowserIds,
     listRegisteredBrowserIdsForWorkspace: listRegisteredPaseoBrowserIdsForWorkspace,
     getTabContents(browserId: string): TabContents | null {
       const contents = getPaseoBrowserWebContentsForHostWindow(browserId, hostWebContentsId);
@@ -464,45 +464,81 @@ function createRegistry(hostContents: FocusGuardHostWebContents): BrowserRegistr
           }),
       });
     },
-    getBrowserWorkspaceId: getPaseoBrowserWorkspaceId,
-    getWorkspaceActiveBrowserId(workspaceId: string): string | null {
-      return getWorkspaceActivePaseoBrowserIdForHostWindow(workspaceId, hostWebContentsId);
+    getBrowserScope: getPaseoBrowserScope,
+    getWorkspaceActiveBrowserId(scope: BrowserWorkspaceScope): string | null {
+      return getWorkspaceActivePaseoBrowserIdForHostWindow(scope, hostWebContentsId);
     },
   };
 }
 
-export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistry }): void {
-  const ipc = options?.ipc ?? ipcMain;
+function parseAutomationExecutionContext(rawContext: unknown): AutomationExecutionContext | null {
+  if (typeof rawContext !== "object" || rawContext === null || Array.isArray(rawContext)) {
+    return null;
+  }
+  const record = rawContext as Record<string, unknown>;
+  if (typeof record.serverId !== "string" || record.serverId.trim().length === 0) {
+    return null;
+  }
+  if (
+    record.uploadRoot !== null &&
+    (typeof record.uploadRoot !== "string" || record.uploadRoot.trim().length === 0)
+  ) {
+    return null;
+  }
+  return {
+    serverId: record.serverId.trim(),
+    uploadRoot: typeof record.uploadRoot === "string" ? record.uploadRoot.trim() : null,
+  };
+}
 
-  ipc.handle("paseo:browser:execute-automation-command", async (event, rawRequest: unknown) => {
-    const hostContents = (event as { sender?: FocusGuardHostWebContents }).sender;
-    const hostWebContentsId = hostContents?.id;
-    if (!hostContents || typeof hostWebContentsId !== "number") {
-      return {
-        requestId: readRequestId(rawRequest),
-        ok: false as const,
-        error: {
-          code: "browser_unsupported" as const,
-          message: "Browser automation requires a host window.",
-        },
-      };
-    }
-    const registry = createRegistry(hostContents);
-    const parsed = BrowserAutomationExecuteRequestSchema.safeParse(rawRequest);
-    if (!parsed.success) {
-      return {
-        requestId: readRequestId(rawRequest),
-        ok: false as const,
-        error: {
-          code: "browser_unsupported" as const,
-          message: `Invalid automation request: ${parsed.error.message}`,
-          retryable: false,
-        },
-      };
-    }
-    return executeAutomationCommand(parsed.data, registry, {
-      snapshotEngine: hostSnapshotEngines.get(hostContents),
-    });
+export async function handleBrowserAutomationCommand({
+  event,
+  rawRequest,
+  rawContext,
+}: {
+  event: unknown;
+  rawRequest: unknown;
+  rawContext: unknown;
+}) {
+  const hostContents = (event as { sender?: FocusGuardHostWebContents }).sender;
+  const hostWebContentsId = hostContents?.id;
+  if (!hostContents || typeof hostWebContentsId !== "number") {
+    return {
+      requestId: readRequestId(rawRequest),
+      ok: false as const,
+      error: {
+        code: "browser_unsupported" as const,
+        message: "Browser automation requires a host window.",
+      },
+    };
+  }
+  const parsedContext = parseAutomationExecutionContext(rawContext);
+  if (!parsedContext) {
+    return {
+      requestId: readRequestId(rawRequest),
+      ok: false as const,
+      error: {
+        code: "browser_unsupported" as const,
+        message: "Invalid automation execution context.",
+        retryable: false,
+      },
+    };
+  }
+  const registry = createRegistry(hostContents);
+  const parsed = BrowserAutomationExecuteRequestSchema.safeParse(rawRequest);
+  if (!parsed.success) {
+    return {
+      requestId: readRequestId(rawRequest),
+      ok: false as const,
+      error: {
+        code: "browser_unsupported" as const,
+        message: `Invalid automation request: ${parsed.error.message}`,
+        retryable: false,
+      },
+    };
+  }
+  return executeAutomationCommand(parsed.data, registry, parsedContext, {
+    snapshotEngine: hostSnapshotEngines.get(hostContents),
   });
 }
 

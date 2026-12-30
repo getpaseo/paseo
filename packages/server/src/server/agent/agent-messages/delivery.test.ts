@@ -1,8 +1,13 @@
-import { AgentTurnBusyError, AgentTurnChangedError } from "../agent-prompt.js";
+import { gate as createGate } from "../../test-utils/gate.js";
+import {
+  AgentModeUnavailableError,
+  AgentTurnBusyError,
+  AgentTurnChangedError,
+} from "../agent-prompt.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { writeUploadedImage } from "../../file-upload/index.js";
 import {
   createAgentMessageDelivery,
@@ -10,6 +15,10 @@ import {
   parseAgentMessages,
   type AgentMessageQueueStore,
 } from "./index.js";
+import {
+  createDispatchTracker,
+  waitForDispatchOrEnqueueFailure,
+} from "../../test-utils/agent-messages.js";
 import type { AgentPromptInput } from "../agent-sdk-types.js";
 
 function createClock() {
@@ -41,7 +50,7 @@ test("a queued child report and completion reach the recipient in one prompt aft
     schedule: clock.schedule,
     dispatch: async (batch) => {
       sent.push(batch);
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -99,7 +108,7 @@ test("recipient timers are independent, later messages form another batch, and a
     schedule: clock.schedule,
     dispatch: async (request) => {
       sent.push(`${request.recipientId}:${request.messageIds.join(",")}`);
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -147,7 +156,7 @@ test("explicit interrupt and conflicting session modes retain ordered dispatch b
     schedule: clock.schedule,
     dispatch: async (request) => {
       sent.push(request);
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -204,16 +213,20 @@ test("explicit interrupt and conflicting session modes retain ordered dispatch b
   ]);
 });
 
-test("dispatch failures reject waits before and after flush and do not poison later messages", async () => {
+test("dispatch failures hold queued batches instead of discarding them and recover on reopen", async () => {
   const clock = createClock();
   const failed = new Error("provider rejected");
   const errors: unknown[] = [];
+  let shouldFail = true;
+  const sent: string[][] = [];
+  const store = createMemoryAgentMessageQueueStore();
   const delivery = createAgentMessageDelivery({
-    store: createMemoryAgentMessageQueueStore(),
+    store,
     schedule: clock.schedule,
     dispatch: async (request) => {
-      if (request.messageIds.includes("bad")) throw failed;
-      return "steered";
+      if (shouldFail && request.messageIds.includes("bad")) throw failed;
+      sent.push([...request.messageIds]);
+      return { disposition: "steered" };
     },
     onError: (error) => {
       errors.push(error);
@@ -225,20 +238,27 @@ test("dispatch failures reject waits before and after flush and do not poison la
     text: "report",
   };
   const bad = await delivery.enqueue({ ...message, messageId: "bad" });
-  const before = expect(
-    delivery.waitForDispatch("parent", new AbortController().signal),
-  ).rejects.toBe(failed);
+  const before = delivery.waitForDispatch("parent", new AbortController().signal);
   clock.advance(2000);
-  const after = expect(
-    delivery.waitForDispatch("parent", new AbortController().signal),
-  ).rejects.toBe(failed);
-  await Promise.all([before, after, expect(bad.dispatched).rejects.toBe(failed)]);
+  await before;
+  await delivery.waitForDispatch("parent", new AbortController().signal);
+  // Failed batch stays queued and held rather than being deleted.
+  expect(errors).toEqual([failed]);
+  expect(await delivery.list("parent")).toMatchObject({
+    held: true,
+    items: [{ id: "bad", state: "queued", held: true }],
+  });
+
+  // A new prompt reopens the queue and preserves order: held bad first, then next.
+  shouldFail = false;
   const next = await delivery.enqueue({ ...message, messageId: "next" });
   clock.advance(2000);
-  await next.dispatched;
+  await Promise.all([
+    expect(bad.dispatched).resolves.toBe("steered"),
+    expect(next.dispatched).resolves.toBe("steered"),
+  ]);
+  expect(sent).toEqual([["bad", "next"]]);
   await delivery.close();
-  await expect(next.dispatched).resolves.toBe("steered");
-  expect(errors).toEqual([failed]);
 });
 
 test("canceling a completion wait leaves queued delivery intact", async () => {
@@ -246,7 +266,7 @@ test("canceling a completion wait leaves queued delivery intact", async () => {
   const delivery = createAgentMessageDelivery({
     store: createMemoryAgentMessageQueueStore(),
     schedule: clock.schedule,
-    dispatch: async () => "steered",
+    dispatch: async () => ({ disposition: "steered" }),
     onError: (error) => {
       throw error;
     },
@@ -276,7 +296,7 @@ test("batches retain each sender's attachment context and image order", async ()
     schedule: clock.schedule,
     dispatch: async (request) => {
       prompt = request.prompt;
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -344,7 +364,7 @@ test("runtime safety sees queued messages until provider dispatch settles", asyn
     schedule: clock.schedule,
     dispatch: async () => {
       await dispatched;
-      return "steered";
+      return { disposition: "steered" };
     },
     onError: (error) => {
       throw error;
@@ -375,7 +395,7 @@ test("messages wait across quiet windows and batch after the recipient turn ends
     isRunning: () => running,
     dispatch: async (request) => {
       sent.push(request.messageIds);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -419,7 +439,7 @@ test("a turn starting during dispatch preparation keeps receipts queued and join
     dispatch: async (request) => {
       if (busy) throw new AgentTurnBusyError("concurrent turn");
       sent.push(request.messageIds);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -455,7 +475,7 @@ test("an interrupt takes the messages queued before it along in one replacing di
         behavior: request.activeTurnBehavior,
         idleOnly: request.idleOnly,
       });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -535,7 +555,7 @@ test("conflicting modes dispatch on separate turn ends without changing the acti
       if (busy) throw new AgentTurnBusyError("concurrent turn");
       sent.push({ ids: request.messageIds, mode });
       busy = true;
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -573,7 +593,7 @@ test("each interrupt releases at admission and keeps its own mode choice", async
     isRunning: () => true,
     dispatch: async (request) => {
       sent.push({ ids: request.messageIds, mode: request.sessionMode });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -606,6 +626,49 @@ test("each interrupt releases at admission and keeps its own mode choice", async
   await delivery.close();
 });
 
+test("a queued message whose session mode the agent rejects is dropped alone and later messages still deliver", async () => {
+  const clock = createClock();
+  const store = createMemoryAgentMessageQueueStore();
+  const sent: Array<{ ids: readonly string[]; mode?: string }> = [];
+  const reported: unknown[] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    schedule: clock.schedule,
+    dispatch: async (request) => {
+      if (request.sessionMode === "code") {
+        throw new AgentModeUnavailableError('Invalid Codex mode "code"');
+      }
+      sent.push({ ids: request.messageIds, mode: request.sessionMode });
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      reported.push(error);
+    },
+  });
+  const message = {
+    recipientId: "agent",
+    source: { kind: "agent-message" as const, agentId: "sender" },
+    activeTurnBehavior: "queue" as const,
+  };
+  const bad = await delivery.enqueue({
+    ...message,
+    messageId: "bad",
+    text: "bad",
+    sessionMode: "code",
+  });
+  const rejection = expect(bad.dispatched).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  const good = await delivery.enqueue({ ...message, messageId: "good", text: "good" });
+  clock.advance(2000);
+  await rejection;
+  clock.advance(2000);
+  await good.dispatched;
+
+  await delivery.close();
+  expect(sent).toEqual([{ ids: ["good"], mode: undefined }]);
+  expect(await store.listByRecipient("agent")).toEqual([]);
+  expect(reported).toHaveLength(1);
+});
+
 test("a settled-turn event releases a ready batch without waiting for the next timer sample", async () => {
   const clock = createClock();
   let running = true;
@@ -624,7 +687,7 @@ test("a settled-turn event releases a ready batch without waiting for the next t
     },
     dispatch: async (request) => {
       sent.push(request.recipientId);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -665,7 +728,7 @@ test.each([false, true])(
       },
       dispatch: async () => {
         sent++;
-        return "turn_started";
+        return { disposition: "turn_started", started: Promise.resolve() };
       },
       onError: (error) => {
         throw error;
@@ -711,7 +774,7 @@ test("a busy admission retry stays ready for the next settled-turn event", async
         throw new AgentTurnBusyError("next turn started");
       }
       sent.push(request.recipientId);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -752,13 +815,14 @@ test("out-of-band acceptance owns callbacks and receipts; a failed attempt does 
       const text = parseAgentMessages(String(request.prompt))[0]!.text;
       if (text === "failure") throw failure;
       if (text !== "/handled") return false;
-      onAccepted();
+      const admitted = await onAccepted();
+      if (admitted === false) return false;
       callbacks.push("command ran");
       return true;
     },
     dispatch: async (request) => {
       sent.push(...parseAgentMessages(String(request.prompt)).map((message) => message.text));
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       errors.push(error);
@@ -829,7 +893,7 @@ test("shutdown waits for an in-flight out-of-band attempt and keeps its unhandle
     },
     dispatch: async (request) => {
       dispatched.push(request.idleOnly);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -874,7 +938,7 @@ test("a declined out-of-band message is offered once across running-turn retries
     },
     dispatch: async () => {
       dispatched++;
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -970,7 +1034,7 @@ test.each([false, true])(
           throw new Error("batch was withdrawn");
         }
         starts.push(parseAgentMessages(String(batch.prompt))!.map(({ text }) => text));
-        return "turn_started";
+        return { disposition: "turn_started", started: Promise.resolve() };
       },
       onError(error) {
         throw error;
@@ -1027,7 +1091,7 @@ test("a declined child command offer cannot bring back a withdrawn digest", asyn
     async dispatch(batch) {
       if (!batch.admit()) throw new Error("batch was withdrawn");
       starts.push(parseAgentMessages(String(batch.prompt))!.map(({ text }) => text));
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError(error) {
       throw error;
@@ -1066,6 +1130,7 @@ interface Dispatched {
   ids: readonly string[];
   behavior: string;
   idleOnly: boolean;
+  replaceRunning: boolean;
   mode?: string;
   /** The provider a queued switch moves the recipient to. */
   switchTo?: string;
@@ -1076,14 +1141,24 @@ function createRecipient(
   options: {
     running?: boolean;
     canSteer?: boolean;
+    steerDisposition?: "steered" | "turn_started";
+    refuseSteer?: boolean;
     outOfBand?: (prompt: AgentPromptInput) => boolean;
     store?: AgentMessageQueueStore;
+    onPrompt?: (recipientId: string) => boolean;
+    /** How long the daemon's callers wait for the provider to start a turn. */
+    awaitStart?: (recipientId: string, started: Promise<void>) => Promise<void>;
   } = {},
 ) {
   const clock = createClock();
   const sent: Dispatched[] = [];
   /** Message ids in the order the provider received them, whoever sent the prompt. */
   const received: string[] = [];
+  const dispatchTracker = createDispatchTracker();
+  function recordReceived(ids: readonly string[]): void {
+    received.push(...ids);
+    dispatchTracker.record(ids);
+  }
   const settleListeners = new Set<(recipientId: string) => void>();
   const stopListeners = new Set<(recipientId: string) => void>();
   let running = options.running ?? true;
@@ -1096,6 +1171,8 @@ function createRecipient(
     schedule: clock.schedule,
     isRunning: () => running,
     canSteer: () => options.canSteer ?? true,
+    onPrompt: options.onPrompt,
+    awaitStart: options.awaitStart,
     subscribe: (listener) => {
       settleListeners.add(listener);
       return () => settleListeners.delete(listener);
@@ -1116,18 +1193,36 @@ function createRecipient(
       // The manager admits the prompt, the provider gets it, and the provider answers.
       await managerReady;
       if (!request.admit()) throw new Error("The prompt was not admitted");
-      received.push(...request.messageIds);
+      const wasRunning = running;
+      if (
+        options.refuseSteer &&
+        wasRunning &&
+        request.activeTurnBehavior === "steer" &&
+        !request.replaceRunning
+      ) {
+        throw new AgentTurnBusyError("steer unavailable");
+      }
+      recordReceived(request.messageIds);
       sent.push({
         ids: request.messageIds,
         behavior: request.activeTurnBehavior,
         idleOnly: request.idleOnly,
+        replaceRunning: request.replaceRunning,
         mode: request.sessionMode,
         ...(request.providerSwitch ? { switchTo: request.providerSwitch.provider } : {}),
       });
       // An accepted dispatch leaves the recipient with a running turn.
       running = true;
       await providerAnswer;
-      return "turn_started";
+      if (
+        options.steerDisposition === "steered" &&
+        wasRunning &&
+        request.activeTurnBehavior === "steer" &&
+        !request.replaceRunning
+      ) {
+        return { disposition: "steered" };
+      }
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -1139,6 +1234,7 @@ function createRecipient(
     clock,
     sent,
     received,
+    waitForReceived: (...messageIds: string[]) => dispatchTracker.waitFor(...messageIds),
     delivery,
     settle,
     ids: () => sent.flatMap((dispatch) => dispatch.ids),
@@ -1228,7 +1324,7 @@ function createRecipient(
               typeof joined.prompt === "string"
                 ? parseAgentMessages(joined.prompt)?.map((message) => message.id)
                 : undefined;
-            received.push(...(joinedIds ?? [messageId]));
+            recordReceived(joinedIds ?? [messageId]);
             running = true;
             return {
               disposition: "turn_started" as const,
@@ -1278,7 +1374,13 @@ test.each(["sender", "another-sender"])(
     recipient.send("interrupt", "pause", interrupter);
     await recipient.settle();
     expect(recipient.sent).toEqual([
-      { ids: ["go-ahead", "pause"], behavior: "interrupt", idleOnly: false, mode: undefined },
+      {
+        ids: ["go-ahead", "pause"],
+        behavior: "interrupt",
+        idleOnly: false,
+        replaceRunning: true,
+        mode: undefined,
+      },
     ]);
 
     await recipient.endTurn();
@@ -1313,6 +1415,7 @@ test("a steer enters the running turn at admission and carries the messages queu
       ids: ["report", "course-correction"],
       behavior: "steer",
       idleOnly: false,
+      replaceRunning: false,
       mode: undefined,
     },
   ]);
@@ -1338,7 +1441,7 @@ test("a steer that misses the turn's end goes again with the messages it carries
         throw new AgentTurnChangedError("Active turn changed before steering could be delivered");
       }
       sent.push({ ids: request.messageIds, behavior: request.activeTurnBehavior });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -1398,12 +1501,14 @@ test.each([
     behavior: "queue",
     running: false,
     canSteer: true,
+    expectedStatus: "queued",
     guidance: "Queued. The agent is idle, so your message starts a turn in about 2 seconds.",
   },
   {
     behavior: "queue",
     running: true,
     canSteer: true,
+    expectedStatus: "queued",
     guidance:
       'Queued, not delivered yet. The agent is working and reads your message when its current turn ends. If the message cannot wait, send a short follow-up with activeTurnBehavior "steer" (it joins the running turn) or "interrupt" (it stops the turn and starts a new one). The follow-up carries this message ahead of it, so do not send this message again.',
   },
@@ -1411,53 +1516,74 @@ test.each([
     behavior: "queue",
     running: true,
     canSteer: false,
+    expectedStatus: "queued",
+    expectedBehavior: "queue",
     guidance:
-      'Queued, not delivered yet. The agent is working and reads your message when its current turn ends. If the message cannot wait, send a short follow-up with activeTurnBehavior "interrupt" (it stops the turn and starts a new one). This agent\'s provider cannot steer, so "steer" also stops the turn. The follow-up carries this message ahead of it, so do not send this message again.',
+      'Queued, not delivered yet. The agent is working and reads your message when its current turn ends. If the message cannot wait, send a short follow-up with activeTurnBehavior "interrupt" (it stops the turn and starts a new one). This agent\'s provider cannot steer, so "steer" also waits until the current turn ends. The follow-up carries this message ahead of it, so do not send this message again.',
   },
   {
     behavior: "steer",
     running: true,
     canSteer: true,
+    expectedStatus: "dispatched",
+    expectedDisposition: "steered",
     guidance:
-      "Steering the running turn. The agent reads your message at its next step and keeps working.",
+      "Steered the running turn. The agent reads your message at its next step and keeps working.",
   },
   {
     behavior: "steer",
     running: true,
     canSteer: false,
+    expectedStatus: "queued",
+    expectedBehavior: "queue",
     guidance:
-      "This agent's provider cannot steer, so your message interrupts the running turn. A new turn starts with your message.",
+      'Queued, not delivered yet. The agent is working and reads your message when its current turn ends. If the message cannot wait, send a short follow-up with activeTurnBehavior "interrupt" (it stops the turn and starts a new one). This agent\'s provider cannot steer, so "steer" also waits until the current turn ends. The follow-up carries this message ahead of it, so do not send this message again.',
   },
   {
     behavior: "interrupt",
     running: true,
     canSteer: true,
-    guidance: "Interrupting the running turn. A new turn starts with your message.",
+    expectedStatus: "dispatched",
+    expectedDisposition: "turn_started",
+    guidance: "Interrupted the running turn and started a new turn with your message.",
   },
   {
     behavior: "steer",
     running: false,
     canSteer: true,
-    guidance: "The agent is idle, so your message starts a turn now.",
+    expectedStatus: "dispatched",
+    expectedDisposition: "turn_started",
+    guidance: "Started a new turn with your message.",
   },
   {
     behavior: "interrupt",
     running: false,
     canSteer: false,
-    guidance: "The agent is idle, so your message starts a turn now.",
+    expectedStatus: "dispatched",
+    expectedDisposition: "turn_started",
+    guidance: "Started a new turn with your message.",
   },
 ] as const)(
-  "the receipt for $behavior (running: $running, can steer: $canSteer) tells the sender what happens",
-  async ({ behavior, running, canSteer, guidance }) => {
-    const recipient = createRecipient({ running, canSteer });
+  "the receipt for $behavior (running: $running, can steer: $canSteer) tells the sender what happened",
+  async (scenario) => {
+    const { behavior, running, canSteer, expectedStatus, guidance } = scenario;
+    const expectedBehavior = "expectedBehavior" in scenario ? scenario.expectedBehavior : behavior;
+    const recipient = createRecipient({ running, canSteer, steerDisposition: "steered" });
     const receipt = await recipient.delivery.enqueue({
       recipientId: "recipient",
       source: { kind: "agent-message", agentId: "sender" },
       text: "report",
       activeTurnBehavior: behavior,
     });
-    expect({ behavior: receipt.activeTurnBehavior, guidance: receipt.guidance }).toEqual({
-      behavior,
+    expect({
+      status: receipt.status,
+      ...("disposition" in receipt ? { disposition: receipt.disposition } : {}),
+      behavior: receipt.activeTurnBehavior,
+      guidance: receipt.guidance,
+    }).toEqual({
+      status: expectedStatus,
+      ...("expectedDisposition" in scenario ? { disposition: scenario.expectedDisposition } : {}),
+      behavior: expectedBehavior,
       guidance,
     });
     await recipient.delivery.close();
@@ -1496,12 +1622,13 @@ test("steady arrivals cannot keep an idle recipient's quiet window open past ten
   await recipient.delivery.close();
 });
 
-test("the provider receives every prompt in admission order for every short interleaving", async () => {
+test("the provider receives every queued message in admission order while direct prompts run alone", async () => {
   const actions = ["queue", "steer", "interrupt", "person", "stop", "end-turn", "tick"] as const;
   const length = 5;
   for (let scenario = 0; scenario < actions.length ** length; scenario++) {
     const recipient = createRecipient();
-    const admitted: string[] = [];
+    const queuedAdmitted: string[] = [];
+    const personPrompts: string[] = [];
     const script: string[] = [];
     let rest = scenario;
     for (let step = 0; step < length; step++) {
@@ -1512,19 +1639,29 @@ test("the provider receives every prompt in admission order for every short inte
       else if (action === "tick") await recipient.tick();
       else if (action === "stop") await recipient.stop();
       else if (action === "person") {
-        admitted.push(`person-${step}`);
+        personPrompts.push(`person-${step}`);
         await recipient.person(`person-${step}`, `person-${step}`);
-      } else admitted.push(recipient.send(action));
+      } else queuedAdmitted.push(recipient.send(action));
       await recipient.settle();
     }
-    // Let every remaining message out: windows close, turns end, and a last prompt takes
+    // Let every remaining message out: windows close, turns end, and a last prompt releases
     // whatever a Stop still holds.
     for (let i = 0; i < 4; i++) {
       await recipient.tick();
       await recipient.endTurn();
     }
     await recipient.person("last", "last");
-    expect(recipient.received, script.join(" → ")).toEqual([...admitted, "last"]);
+    await recipient.endTurn();
+    await recipient.tick();
+    const personSet = new Set([...personPrompts, "last"]);
+    expect(
+      recipient.received.filter((id) => !personSet.has(id)),
+      script.join(" → "),
+    ).toEqual(queuedAdmitted);
+    expect(
+      recipient.received.filter((id) => personSet.has(id)),
+      script.join(" → "),
+    ).toEqual([...personPrompts, "last"]);
     expect(recipient.delivery.hasPending("recipient"), script.join(" → ")).toBe(false);
     await recipient.delivery.close();
   }
@@ -1537,7 +1674,8 @@ test("order and Stop hold for every short interleaving while the provider is slo
     // The provider is offered waiting messages as commands, so closed windows line up queue
     // steps behind a dispatch the provider has not answered yet.
     const recipient = createRecipient({ outOfBand: () => false });
-    const admitted: string[] = [];
+    const queuedAdmitted: string[] = [];
+    const personPrompts: string[] = [];
     const admittedAt = new Map<string, number>();
     const script: string[] = [];
     let provider: ReturnType<typeof recipient.holdProviderAnswer> | undefined;
@@ -1551,7 +1689,7 @@ test("order and Stop hold for every short interleaving while the provider is slo
       provider = undefined;
       stoppedWhileHeld = false;
     };
-    /** After a Stop, no queue dispatch carries only messages from before it. */
+    /** After a Stop, no queue dispatch carries only messages from before it unless reopened. */
     const checkStop = () => {
       for (const dispatch of recipient.sent.slice(checked)) {
         const newest = Math.max(...dispatch.ids.map((id) => admittedAt.get(id) ?? -1));
@@ -1574,12 +1712,13 @@ test("order and Stop hold for every short interleaving while the provider is slo
         stoppedWhileHeld = provider !== undefined;
         await recipient.stop();
       } else if (action === "person") {
-        admitted.push(`person-${step}`);
-        admittedAt.set(`person-${step}`, step);
+        personPrompts.push(`person-${step}`);
+        // A direct human prompt reopens a held queue so remaining items may dispatch after it.
+        lastStop = -1;
         void recipient.person(`person-${step}`, `person-${step}`);
       } else {
         const id = recipient.send(action);
-        admitted.push(id);
+        queuedAdmitted.push(id);
         admittedAt.set(id, step);
       }
       await recipient.settle();
@@ -1587,40 +1726,53 @@ test("order and Stop hold for every short interleaving while the provider is slo
     }
     await answer();
     checkStop();
-    // Let every remaining message out: windows close, turns end, and a last prompt takes
+    // Let every remaining message out: windows close, turns end, and a last prompt releases
     // whatever a Stop still holds.
     for (let i = 0; i < 4; i++) {
       await recipient.tick();
       await recipient.endTurn();
     }
     await recipient.person("last", "last");
+    await recipient.endTurn();
+    await recipient.tick();
     // A turn the provider refused is sent again, so each prompt counts where it last arrived.
     const arrived = recipient.received.filter(
       (id, index) => recipient.received.lastIndexOf(id) === index,
     );
-    expect(arrived, script.join(" → ")).toEqual([...admitted, "last"]);
+    const personSet = new Set([...personPrompts, "last"]);
+    expect(
+      arrived.filter((id) => !personSet.has(id)),
+      script.join(" → "),
+    ).toEqual(queuedAdmitted);
+    expect(
+      arrived.filter((id) => personSet.has(id)),
+      script.join(" → "),
+    ).toEqual([...personPrompts, "last"]);
     expect(recipient.delivery.hasPending("recipient"), script.join(" → ")).toBe(false);
     await recipient.delivery.close();
   }
 });
 
-test("a person's prompt carries the queued messages ahead of it in the same prompt", async () => {
+test("a person's prompt runs alone without sweeping the queued messages ahead of it", async () => {
   const recipient = createRecipient();
   recipient.send("queue", "go-ahead");
   await recipient.tick();
 
   const { prompt, result } = await recipient.person("pause it", "person-1");
   expect(result).toMatchObject({ disposition: "turn_started" });
-  expect(typeof prompt === "string" ? parseAgentMessages(prompt) : null).toEqual([
-    { id: "go-ahead", source: { kind: "agent-message", agentId: "sender" }, text: "go-ahead" },
-    { id: "person-1", source: null, text: "pause it" },
-  ]);
-  expect(recipient.delivery.hasPending("recipient")).toBe(false);
+  expect(prompt).toBe("pause it");
+  expect(recipient.delivery.hasPending("recipient")).toBe(true);
 
-  // Nothing is left to start a turn of its own when the person's turn ends.
   await recipient.endTurn();
-  await recipient.tick();
-  expect(recipient.sent).toEqual([]);
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["go-ahead"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
+  ]);
   await recipient.delivery.close();
 });
 
@@ -1650,6 +1802,67 @@ test("queued messages survive a person's prompt that fails to send", async () =>
   await recipient.delivery.close();
 });
 
+test("only a prompt the recipient accepted takes it over", async () => {
+  const announced: string[] = [];
+  const memory = createMemoryAgentMessageQueueStore();
+  let full = true;
+  const recipient = createRecipient({
+    running: false,
+    onPrompt: (recipientId) => {
+      announced.push(recipientId);
+      return false;
+    },
+    store: {
+      ...memory,
+      enqueue: async (input) => (full ? { status: "full", limit: 100 } : memory.enqueue(input)),
+    },
+  });
+
+  await expect(
+    recipient.delivery.enqueue({ recipientId: "recipient", text: "one too many" }),
+  ).rejects.toThrow("already has 100 queued messages");
+  await recipient.person("refused", "person-1", { fail: new Error("provider refused") });
+  expect(announced).toEqual([]);
+
+  full = false;
+  await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    source: { kind: "agent-notification", agentId: "child", event: "finished" },
+    text: "a notice",
+  });
+  expect(announced).toEqual([]);
+  await recipient.endTurn();
+  await recipient.person("hello", "person-2");
+  await recipient.delivery.enqueue({ recipientId: "recipient", text: "and another" });
+
+  expect(announced).toEqual(["recipient", "recipient"]);
+  await recipient.delivery.close();
+});
+
+test("a prompt the provider accepts after the start-wait deadline takes the recipient over", async () => {
+  const announced: string[] = [];
+  let accept!: () => void;
+  const started = new Promise<void>((resolve) => {
+    accept = resolve;
+  });
+  const recipient = createRecipient({
+    running: false,
+    awaitStart: () => Promise.reject(new Error("timed out waiting for the start")),
+    onPrompt: (recipientId) => {
+      announced.push(recipientId);
+      return false;
+    },
+  });
+
+  await recipient.person("hello", "person-1", { started });
+  expect(announced).toEqual([]);
+
+  accept();
+  await recipient.settle();
+  expect(announced).toEqual(["recipient"]);
+  await recipient.delivery.close();
+});
+
 test("Stop holds the messages queued before it until the recipient's next prompt", async () => {
   const recipient = createRecipient();
   recipient.send("queue", "go-ahead");
@@ -1668,22 +1881,35 @@ test("Stop holds the messages queued before it until the recipient's next prompt
   recipient.send("queue", "later");
   await recipient.tick();
   expect(recipient.sent).toEqual([
-    { ids: ["go-ahead", "later"], behavior: "steer", idleOnly: true, mode: undefined },
+    {
+      ids: ["go-ahead", "later"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
 
-test("a person's prompt after Stop carries the held messages", async () => {
+test("a person's prompt after Stop runs alone and reopens the held messages", async () => {
   const recipient = createRecipient();
   recipient.send("queue", "go-ahead");
   await recipient.stop();
 
   const { prompt } = await recipient.person("continue", "person-1");
-  expect(
-    typeof prompt === "string" ? parseAgentMessages(prompt)?.map((message) => message.id) : null,
-  ).toEqual(["go-ahead", "person-1"]);
-  await recipient.endTurn();
+  expect(prompt).toBe("continue");
   expect(recipient.sent).toEqual([]);
+  await recipient.endTurn();
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["go-ahead"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
+  ]);
   await recipient.delivery.close();
 });
 
@@ -1696,26 +1922,26 @@ test("a turn that ends on its own still releases the queue", async () => {
   await recipient.delivery.close();
 });
 
-test("a prompt's place in line is decided when it is sent, not when the provider gets to it", async () => {
+test("a person's direct prompt leaves older queued messages intact while preserving operation serialization", async () => {
   const recipient = createRecipient();
   const provider = recipient.holdProviderAnswer();
   recipient.send("interrupt", "first");
   await recipient.settle();
 
-  // All three arrive while the provider has not answered the first dispatch yet.
+  // older stays queued; the person's direct prompt runs after first starts without sweeping older.
   recipient.send("queue", "older");
   const person = recipient.person("stop and wait", "person-1");
   recipient.send("queue", "newer");
   await provider.accept();
 
-  expect((await person).ids).toEqual(["older", "person-1"]);
+  expect((await person).prompt).toBe("stop and wait");
   await recipient.tick();
   await recipient.endTurn();
-  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["first"], ["newer"]]);
+  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["first"], ["older", "newer"]]);
   await recipient.delivery.close();
 });
 
-test("an interrupt sent after a person's prompt does not take older messages past that prompt", async () => {
+test("an interrupt sent after a person's prompt carries queued messages ahead of it", async () => {
   const recipient = createRecipient();
   const provider = recipient.holdProviderAnswer();
   recipient.send("interrupt", "first");
@@ -1726,14 +1952,14 @@ test("an interrupt sent after a person's prompt does not take older messages pas
   recipient.send("interrupt", "newer");
   await provider.accept();
 
-  expect((await person).ids).toEqual(["older", "person-1"]);
+  expect((await person).prompt).toBe("stop and wait");
   await recipient.settle();
-  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["first"], ["newer"]]);
+  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["first"], ["older", "newer"]]);
   expect(recipient.sent[1]).toMatchObject({ behavior: "interrupt", idleOnly: false });
   await recipient.delivery.close();
 });
 
-test("a queue step already in line does not pick up an interrupt sent after a person's prompt", async () => {
+test("a queue step already in line picks up an interrupt sent after a non-sweeping person's prompt", async () => {
   // The provider is offered waiting messages as commands, so a closed window lines up a
   // queue step behind the dispatch in flight.
   const recipient = createRecipient({ outOfBand: () => false });
@@ -1748,12 +1974,12 @@ test("a queue step already in line does not pick up an interrupt sent after a pe
   recipient.send("queue", "newest");
   await provider.accept();
 
-  expect((await person).ids).toEqual(["older", "person-1"]);
+  expect((await person).prompt).toBe("stop and wait");
   await recipient.settle();
-  expect(recipient.received).toEqual(["first", "older", "person-1", "newer"]);
+  expect(recipient.received).toEqual(["first", "person-1", "older", "newer"]);
   await recipient.tick();
   await recipient.endTurn();
-  expect(recipient.received).toEqual(["first", "older", "person-1", "newer", "newest"]);
+  expect(recipient.received).toEqual(["first", "person-1", "older", "newer", "newest"]);
   await recipient.delivery.close();
 });
 
@@ -1774,12 +2000,17 @@ test("Stop holds an interrupt that was still waiting for the provider", async ()
   expect(recipient.ids()).toEqual(["first"]);
   expect(recipient.delivery.hasPending("recipient")).toBe(false);
 
-  // Neither message is lost: both go with the recipient's next prompt, in order.
-  expect((await recipient.person("continue", "person-1")).ids).toEqual([
-    "first",
-    "second",
-    "person-1",
-  ]);
+  // Neither message is lost: both remain held while the person's direct prompt runs alone, then
+  // both release once that turn ends.
+  expect((await recipient.person("continue", "person-1")).prompt).toBe("continue");
+  await recipient.endTurn();
+  expect(recipient.sent.at(-1)).toEqual({
+    ids: ["first", "second"],
+    behavior: "steer",
+    idleOnly: true,
+    replaceRunning: false,
+    mode: undefined,
+  });
   await recipient.delivery.close();
 });
 
@@ -1800,12 +2031,13 @@ test("a held interrupt waits like any other message once a later message release
     ids: ["first", "second", "later"],
     behavior: "steer",
     idleOnly: true,
+    replaceRunning: false,
     mode: undefined,
   });
   await recipient.delivery.close();
 });
 
-test("queued messages return to the queue when the provider rejects the person's turn", async () => {
+test("queued messages remain queued when the provider rejects a direct prompt and stay held if Stop-held", async () => {
   const recipient = createRecipient();
   const report = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -1813,7 +2045,7 @@ test("queued messages return to the queue when the provider rejects the person's
     messageId: "report",
     text: "report",
   });
-  await recipient.tick();
+  await recipient.stop();
 
   let rejectStart!: (error: Error) => void;
   const started = new Promise<void>((_resolve, reject) => {
@@ -1822,21 +2054,26 @@ test("queued messages return to the queue when the provider rejects the person's
   void started.catch(() => undefined);
   const person = await recipient.person("hello", "person-1", { started });
   expect(person.result).toMatchObject({ disposition: "turn_started" });
-  expect(person.ids).toEqual(["report", "person-1"]);
+  expect(person.prompt).toBe("hello");
 
-  // An interrupt sent while the provider decides must not overtake the older report.
-  recipient.send("interrupt", "pause");
+  // Direct prompt fails to start: Stop-held `report` remains held.
+  rejectStart(new Error("provider rejected the turn"));
   await recipient.settle();
   expect(recipient.sent).toEqual([]);
+  expect(await recipient.delivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "report", state: "queued", held: true }],
+  });
 
-  rejectStart(new Error("provider rejected the turn"));
+  // A subsequent interrupt carries the older `report` ahead of it.
+  recipient.send("interrupt", "pause");
   await recipient.settle();
   expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["report", "pause"]]);
   await expect(report.dispatched).resolves.toBe("turn_started");
   await recipient.delivery.close();
 });
 
-test("a person's prompt that begins with a path is plain text and carries the queue", async () => {
+test("a person's prompt runs alone without sweeping the queue, including path prompts and commands", async () => {
   const recipient = createRecipient();
   recipient.send("queue", "go-ahead");
   await recipient.tick();
@@ -1845,7 +2082,8 @@ test("a person's prompt that begins with a path is plain text and carries the qu
     "/tmp/build.log is stale. Wait for my next prompt.",
     "person-1",
   );
-  expect(path.ids).toEqual(["go-ahead", "person-1"]);
+  expect(path.prompt).toBe("/tmp/build.log is stale. Wait for my next prompt.");
+  expect(recipient.delivery.hasPending("recipient")).toBe(true);
 
   recipient.send("queue", "report");
   await recipient.tick();
@@ -1853,6 +2091,8 @@ test("a person's prompt that begins with a path is plain text and carries the qu
     expect((await recipient.person(command, "person-2")).prompt).toBe(command);
   }
   expect(recipient.delivery.hasPending("recipient")).toBe(true);
+  await recipient.endTurn();
+  expect(recipient.ids()).toEqual(["go-ahead", "report"]);
   await recipient.delivery.close();
 });
 
@@ -1891,6 +2131,20 @@ test("an interrupt the provider runs as a command beside the turn takes no queue
   await recipient.delivery.close();
 });
 
+test("an idle agent receives a queued /compact and the next question in separate turns", async () => {
+  const recipient = createRecipient({ running: false });
+  recipient.send("queue", "/compact");
+  recipient.send("queue", "What changed?");
+
+  await recipient.tick();
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["/compact"]]);
+
+  await recipient.endTurn();
+  await recipient.tick();
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["/compact"], ["What changed?"]]);
+  await recipient.delivery.close();
+});
+
 test("an interrupt keeps its place ahead of a later person's prompt when a queue step is already in line", async () => {
   // The provider is offered waiting messages as commands, so a closed window lines up a
   // queue step behind the dispatch in flight.
@@ -1911,6 +2165,7 @@ test("an interrupt keeps its place ahead of a later person's prompt when a queue
     ids: ["older", "pause"],
     behavior: "interrupt",
     idleOnly: false,
+    replaceRunning: true,
     mode: undefined,
   });
   expect(recipient.received).toEqual(["first", "older", "pause", "person-1"]);
@@ -1932,7 +2187,13 @@ test("an interrupt that was waiting when Stop arrived stays held when a later me
   // The held interrupt goes with the later message, as a steer.
   await recipient.tick();
   expect(recipient.sent).toEqual([
-    { ids: ["pause", "later"], behavior: "steer", idleOnly: true, mode: undefined },
+    {
+      ids: ["pause", "later"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
@@ -2012,7 +2273,13 @@ test("a queue step reserved before Stop releases nothing once the queue reopens"
 
   // One turn after the Stop: the held messages, then the interrupt that follows them.
   expect(recipient.sent.slice(1)).toEqual([
-    { ids: ["first", "older", "newer"], behavior: "interrupt", idleOnly: false, mode: undefined },
+    {
+      ids: ["first", "older", "newer"],
+      behavior: "interrupt",
+      idleOnly: false,
+      replaceRunning: true,
+      mode: undefined,
+    },
   ]);
   await recipient.delivery.close();
 });
@@ -2035,7 +2302,9 @@ test("held messages stay held when the message that reopened the queue is withdr
   expect(recipient.sent).toEqual([]);
   expect(recipient.delivery.hasPending("recipient")).toBe(false);
 
-  expect((await recipient.person("continue", "person-1")).ids).toEqual(["older", "person-1"]);
+  expect((await recipient.person("continue", "person-1")).prompt).toBe("continue");
+  await recipient.endTurn();
+  expect(recipient.sent.at(-1)).toMatchObject({ ids: ["older"] });
   await recipient.delivery.close();
 });
 
@@ -2056,7 +2325,7 @@ test("a non-agent queued message starts immediately on an idle recipient as a ra
         idleOnly: request.idleOnly,
         clearPendingPermissions: request.clearPendingPermissions,
       });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2110,7 +2379,7 @@ test("a non-agent queued message waits behind a running turn and delivers unwrap
         idleOnly: request.idleOnly,
         clearPendingPermissions: request.clearPendingPermissions,
       });
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2159,7 +2428,7 @@ test("multiple queued non-agent and agent messages preserve FIFO order and user 
     },
     dispatch: async (request) => {
       sent.push(request.prompt);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2203,7 +2472,7 @@ test("multiple queued non-agent and agent messages preserve FIFO order and user 
   await delivery.close();
 });
 
-test("a follow-up direct steer or interrupt carries queued non-agent messages in FIFO order without XML leaks", async () => {
+test("a person's direct send does not sweep queued non-agent messages while agent follow-ups stay isolated", async () => {
   const recipient = createRecipient();
   const queued = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -2213,17 +2482,16 @@ test("a follow-up direct steer or interrupt carries queued non-agent messages in
   });
 
   const direct = await recipient.person("Urgent follow-up", "direct-user");
+  expect(direct.prompt).toBe("Urgent follow-up");
+  expect(direct.prompt).toBe("Urgent follow-up");
+
+  await recipient.endTurn();
   await expect(queued.dispatched).resolves.toBe("turn_started");
-  expect(direct.ids).toEqual(["queued-user", "direct-user"]);
-  expect(String(direct.prompt)).not.toContain('kind="agent-message"');
-  expect(parseAgentMessages(String(direct.prompt))).toEqual([
-    { id: "queued-user", source: null, text: "First queued user message" },
-    { id: "direct-user", source: null, text: "Urgent follow-up" },
-  ]);
+  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["queued-user"]]);
   await recipient.delivery.close();
 });
 
-test("Stop holds a queued non-agent message and delivers it ahead of the next prompt", async () => {
+test("Stop holds a queued non-agent message and delivers it after a direct prompt reopens the queue", async () => {
   const recipient = createRecipient();
   const queued = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -2239,8 +2507,10 @@ test("Stop holds a queued non-agent message and delivers it ahead of the next pr
   expect(recipient.delivery.hasPending("recipient")).toBe(false);
 
   const next = await recipient.person("Resume now", "person-after-stop");
+  expect(next.prompt).toBe("Resume now");
+  await recipient.endTurn();
   await expect(queued.dispatched).resolves.toBe("turn_started");
-  expect(next.ids).toEqual(["queued-user", "person-after-stop"]);
+  expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["queued-user"]]);
   await recipient.delivery.close();
 });
 
@@ -2260,7 +2530,7 @@ test("a queued non-agent slash command dispatches raw and alone in FIFO order", 
     dispatch: async (request) => {
       sent.push(request.prompt);
       running = true;
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2313,7 +2583,7 @@ test("a message is saved before admission resolves, and shutdown leaves it queue
     isRunning: () => true,
     dispatch: async (request) => {
       sent.push(...request.messageIds);
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2354,7 +2624,7 @@ test("a queued provider switch travels alone, in its place", async () => {
   await recipient.delivery.close();
 });
 
-test("a person's prompt to the running provider leaves a queued switch for the turn's end", async () => {
+test("a person's prompt to the running provider leaves both report and a queued switch in queue order", async () => {
   const recipient = createRecipient();
   recipient.send("queue", "report");
   await recipient.queueSwitch("switch");
@@ -2363,10 +2633,16 @@ test("a person's prompt to the running provider leaves a queued switch for the t
 
   const now = await recipient.person("also this", "person-1");
 
-  expect(now.ids).toEqual(["report", "person-1"]);
+  expect(now.prompt).toBe("also this");
   expect(recipient.sent).toEqual([]);
   await recipient.endTurn();
-  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["switch"]]);
+  await recipient.endTurn();
+  await recipient.endTurn();
+  expect(recipient.sent.map(({ ids, switchTo }) => ({ ids, switchTo }))).toEqual([
+    { ids: ["report"], switchTo: undefined },
+    { ids: ["switch"], switchTo: "codex" },
+    { ids: ["after"], switchTo: undefined },
+  ]);
   await recipient.delivery.close();
 });
 
@@ -2398,6 +2674,7 @@ test("releasing a queued switch replaces the running turn", async () => {
       ids: ["switch"],
       behavior: "steer",
       idleOnly: false,
+      replaceRunning: true,
       mode: undefined,
       switchTo: "codex",
     },
@@ -2424,10 +2701,22 @@ test("releasing a switch behind another message sends that one first and switche
 });
 
 test("an agent's steer behind a queued switch does not cut the running turn to switch", async () => {
-  const recipient = createRecipient();
+  const recipient = createRecipient({ steerDisposition: "steered" });
   await recipient.queueSwitch("switch");
 
-  recipient.send("steer", "nudge");
+  const behindSwitch = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "nudge",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "nudge",
+    activeTurnBehavior: "steer",
+  });
+  expect(behindSwitch).toMatchObject({
+    status: "queued",
+    activeTurnBehavior: "queue",
+    guidance: expect.stringContaining("waits behind earlier queued work"),
+  });
+  expect(behindSwitch.guidance).not.toContain("Steer");
   await recipient.settle();
   await recipient.tick();
   expect(recipient.sent).toEqual([]);
@@ -2437,7 +2726,7 @@ test("an agent's steer behind a queued switch does not cut the running turn to s
   await recipient.delivery.close();
 });
 
-test("a direct broader-mode send does not coalesce a queued plan-mode message and preserves FIFO mode order", async () => {
+test("a direct broader-mode send runs alone without disturbing a queued plan-mode message", async () => {
   const recipient = createRecipient();
   const planned = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -2451,43 +2740,31 @@ test("a direct broader-mode send does not coalesce a queued plan-mode message an
   const direct = await recipient.person("Edit files now", "direct-1", {
     sessionMode: "bypassPermissions",
   });
-  await expect(planned.dispatched).resolves.toBe("turn_started");
   await recipient.settle();
 
-  // Direct send did NOT coalesce plan-1 into a bypassPermissions prompt.
-  expect(direct.prompt).toBeUndefined();
-  expect(direct.result).toMatchObject({ disposition: "queued" });
-  expect(recipient.sent).toEqual([
-    {
-      ids: ["plan-1"],
-      behavior: "interrupt",
-      idleOnly: false,
-      mode: "plan",
-    },
-  ]);
+  expect(direct.prompt).toBe("Edit files now");
+  expect(direct.sessionMode).toBe("bypassPermissions");
+  expect(direct.result).toMatchObject({ disposition: "turn_started" });
+  expect(recipient.sent).toEqual([]);
 
-  // Once the plan turn finishes, the direct send runs separately in bypassPermissions.
+  // Once the direct turn finishes, the queued plan-mode turn runs next.
   await recipient.endTurn();
+  await expect(planned.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
     {
       ids: ["plan-1"],
-      behavior: "interrupt",
-      idleOnly: false,
-      mode: "plan",
-    },
-    {
-      ids: ["direct-1"],
       behavior: "steer",
       idleOnly: true,
-      mode: "bypassPermissions",
+      replaceRunning: false,
+      mode: "plan",
     },
   ]);
-  expect(recipient.received).toEqual(["plan-1", "direct-1"]);
+  expect(recipient.received).toEqual(["direct-1", "plan-1"]);
   expect(recipient.delivery.hasPending("recipient")).toBe(false);
   await recipient.delivery.close();
 });
 
-test("a direct plan-mode send does not coalesce a queued broader-mode message and preserves FIFO mode order", async () => {
+test("a direct plan-mode send runs alone without disturbing a queued broader-mode message", async () => {
   const recipient = createRecipient();
   const broad = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -2501,36 +2778,25 @@ test("a direct plan-mode send does not coalesce a queued broader-mode message an
   const direct = await recipient.person("Now review read-only", "direct-plan", {
     sessionMode: "plan",
   });
-  await expect(broad.dispatched).resolves.toBe("turn_started");
   await recipient.settle();
 
-  expect(direct.prompt).toBeUndefined();
-  expect(direct.result).toMatchObject({ disposition: "queued" });
-  expect(recipient.sent).toEqual([
-    {
-      ids: ["broad-1"],
-      behavior: "interrupt",
-      idleOnly: false,
-      mode: "bypassPermissions",
-    },
-  ]);
+  expect(direct.prompt).toBe("Now review read-only");
+  expect(direct.sessionMode).toBe("plan");
+  expect(direct.result).toMatchObject({ disposition: "turn_started" });
+  expect(recipient.sent).toEqual([]);
 
   await recipient.endTurn();
+  await expect(broad.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
     {
       ids: ["broad-1"],
-      behavior: "interrupt",
-      idleOnly: false,
-      mode: "bypassPermissions",
-    },
-    {
-      ids: ["direct-plan"],
       behavior: "steer",
       idleOnly: true,
-      mode: "plan",
+      replaceRunning: false,
+      mode: "bypassPermissions",
     },
   ]);
-  expect(recipient.received).toEqual(["broad-1", "direct-plan"]);
+  expect(recipient.received).toEqual(["direct-plan", "broad-1"]);
   await recipient.delivery.close();
 });
 
@@ -2545,10 +2811,10 @@ test.each([
     name: "queued explicit mode with unset direct mode",
     queuedMode: "plan",
     directMode: undefined,
-    expectedMode: "plan",
+    expectedMode: undefined,
   },
 ])(
-  "a direct send still coalesces with a queued message when modes are compatible ($name)",
+  "a direct send does not coalesce with a queued message even when modes match ($name)",
   async ({ queuedMode, directMode, expectedMode }) => {
     const recipient = createRecipient();
     const queued = await recipient.delivery.enqueue({
@@ -2563,17 +2829,28 @@ test.each([
     const direct = await recipient.person("Direct follow-up", "direct-1", {
       sessionMode: directMode,
     });
-    await expect(queued.dispatched).resolves.toBe("turn_started");
     expect(direct.result).toMatchObject({ disposition: "turn_started" });
-    expect(direct.ids).toEqual(["queued-1", "direct-1"]);
+    expect(direct.prompt).toBe("Direct follow-up");
     expect(direct.sessionMode).toBe(expectedMode);
     expect(recipient.sent).toEqual([]);
-    expect(recipient.delivery.hasPending("recipient")).toBe(false);
+    expect(recipient.delivery.hasPending("recipient")).toBe(true);
+
+    await recipient.endTurn();
+    await expect(queued.dispatched).resolves.toBe("turn_started");
+    expect(recipient.sent).toEqual([
+      {
+        ids: ["queued-1"],
+        behavior: "steer",
+        idleOnly: true,
+        replaceRunning: false,
+        mode: queuedMode,
+      },
+    ]);
     await recipient.delivery.close();
   },
 );
 
-test("multiple queued messages across a mode boundary followed by a direct send never merge across modes", async () => {
+test("multiple queued messages across a mode boundary stay separate after a direct send", async () => {
   const recipient = createRecipient();
   const planned = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -2594,41 +2871,31 @@ test("multiple queued messages across a mode boundary followed by a direct send 
   const direct = await recipient.person("Edit third", "direct-broad", {
     sessionMode: "bypassPermissions",
   });
-  await expect(planned.dispatched).resolves.toBe("turn_started");
   await recipient.settle();
 
-  expect(direct.prompt).toBeUndefined();
-  expect(direct.result).toMatchObject({ disposition: "queued" });
-  expect(recipient.sent).toEqual([
-    {
-      ids: ["plan-1"],
-      behavior: "interrupt",
-      idleOnly: false,
-      mode: "plan",
-    },
-  ]);
+  expect(direct.prompt).toBe("Edit third");
+  expect(direct.sessionMode).toBe("bypassPermissions");
+  expect(recipient.sent).toEqual([]);
 
+  await recipient.endTurn();
+  await expect(planned.dispatched).resolves.toBe("turn_started");
   await recipient.endTurn();
   await expect(broad.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
+    { ids: ["plan-1"], behavior: "steer", idleOnly: true, replaceRunning: false, mode: "plan" },
     {
-      ids: ["plan-1"],
-      behavior: "interrupt",
-      idleOnly: false,
-      mode: "plan",
-    },
-    {
-      ids: ["broad-1", "direct-broad"],
+      ids: ["broad-1"],
       behavior: "steer",
       idleOnly: true,
+      replaceRunning: false,
       mode: "bypassPermissions",
     },
   ]);
-  expect(recipient.received).toEqual(["plan-1", "broad-1", "direct-broad"]);
+  expect(recipient.received).toEqual(["direct-broad", "plan-1", "broad-1"]);
   await recipient.delivery.close();
 });
 
-test("a direct send with unset mode still respects an existing mode boundary in the queue", async () => {
+test("a direct send with unset mode preserves existing mode boundaries in the queue", async () => {
   const recipient = createRecipient();
   const planned = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -2637,7 +2904,7 @@ test("a direct send with unset mode still respects an existing mode boundary in 
     sessionMode: "plan",
     activeTurnBehavior: "queue",
   });
-  await recipient.delivery.enqueue({
+  const broad = await recipient.delivery.enqueue({
     recipientId: "recipient",
     messageId: "broad-1",
     text: "Edit second",
@@ -2647,24 +2914,24 @@ test("a direct send with unset mode still respects an existing mode boundary in 
   await recipient.tick();
 
   const direct = await recipient.person("Follow up", "direct-unset");
-  await expect(planned.dispatched).resolves.toBe("turn_started");
   await recipient.settle();
 
-  expect(direct.prompt).toBeUndefined();
-  expect(direct.result).toMatchObject({ disposition: "queued" });
-  expect(recipient.sent.map(({ ids, mode }) => ({ ids, mode }))).toEqual([
-    { ids: ["plan-1"], mode: "plan" },
-  ]);
+  expect(direct.prompt).toBe("Follow up");
+  expect(direct.sessionMode).toBeUndefined();
+  expect(recipient.sent).toEqual([]);
 
   await recipient.endTurn();
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  await recipient.endTurn();
+  await expect(broad.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent.map(({ ids, mode }) => ({ ids, mode }))).toEqual([
     { ids: ["plan-1"], mode: "plan" },
-    { ids: ["broad-1", "direct-unset"], mode: "bypassPermissions" },
+    { ids: ["broad-1"], mode: "bypassPermissions" },
   ]);
   await recipient.delivery.close();
 });
 
-test("a direct send behind a queued non-agent slash command keeps the command raw and alone", async () => {
+test("a direct send behind a queued non-agent slash command runs immediately and leaves the command queued", async () => {
   const recipient = createRecipient();
   const command = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -2675,22 +2942,22 @@ test("a direct send behind a queued non-agent slash command keeps the command ra
   await recipient.tick();
 
   const direct = await recipient.person("Summarize findings", "direct-1");
-  await expect(command.dispatched).resolves.toBe("turn_started");
   await recipient.settle();
 
-  expect(direct.prompt).toBeUndefined();
-  expect(direct.result).toMatchObject({ disposition: "queued" });
-  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["cmd-1"]]);
+  expect(direct.prompt).toBe("Summarize findings");
+  expect(recipient.sent).toEqual([]);
 
   await recipient.endTurn();
-  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["cmd-1"], ["direct-1"]]);
+  await expect(command.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent.map(({ ids }) => ids)).toEqual([["cmd-1"]]);
   await recipient.delivery.close();
 });
 
-test("an urgent interrupt with a conflicting mode does not coalesce a queued plan-mode message", async () => {
+test("an agent urgent interrupt with a conflicting mode does not merge a queued plan-mode agent message", async () => {
   const recipient = createRecipient();
   const planned = await recipient.delivery.enqueue({
     recipientId: "recipient",
+    source: { kind: "agent-message", agentId: "sender" },
     messageId: "plan-1",
     text: "Inspect only",
     sessionMode: "plan",
@@ -2712,6 +2979,7 @@ test("an urgent interrupt with a conflicting mode does not coalesce a queued pla
       ids: ["plan-1"],
       behavior: "interrupt",
       idleOnly: false,
+      replaceRunning: true,
       mode: "plan",
     },
   ]);
@@ -2723,12 +2991,14 @@ test("an urgent interrupt with a conflicting mode does not coalesce a queued pla
       ids: ["plan-1"],
       behavior: "interrupt",
       idleOnly: false,
+      replaceRunning: true,
       mode: "plan",
     },
     {
       ids: ["urgent-broad"],
       behavior: "steer",
       idleOnly: true,
+      replaceRunning: false,
       mode: "bypassPermissions",
     },
   ]);
@@ -2751,33 +3021,21 @@ test("a direct broader-mode send after Stop reopens a held plan-mode message wit
   const direct = await recipient.person("Edit after stop", "direct-after-stop", {
     sessionMode: "bypassPermissions",
   });
-  await expect(planned.dispatched).resolves.toBe("turn_started");
   await recipient.settle();
 
-  expect(direct.prompt).toBeUndefined();
-  expect(direct.result).toMatchObject({ disposition: "queued" });
-  expect(recipient.sent).toEqual([
-    {
-      ids: ["plan-held"],
-      behavior: "interrupt",
-      idleOnly: false,
-      mode: "plan",
-    },
-  ]);
+  expect(direct.prompt).toBe("Edit after stop");
+  expect(direct.sessionMode).toBe("bypassPermissions");
+  expect(recipient.sent).toEqual([]);
 
   await recipient.endTurn();
+  await expect(planned.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
     {
       ids: ["plan-held"],
-      behavior: "interrupt",
-      idleOnly: false,
-      mode: "plan",
-    },
-    {
-      ids: ["direct-after-stop"],
       behavior: "steer",
       idleOnly: true,
-      mode: "bypassPermissions",
+      replaceRunning: false,
+      mode: "plan",
     },
   ]);
   await recipient.delivery.close();
@@ -2794,7 +3052,7 @@ function expectQueuedReceipt(result: {
   return result.receipt;
 }
 
-test("a direct broader-mode send does not coalesce a plan-mode dispatch returned to the queue after busy rejection", async () => {
+test("a direct broader-mode send runs alone without disturbing a plan-mode dispatch returned to the queue after busy rejection", async () => {
   const clock = createClock();
   let busy = true;
   let releaseFirstAttempt!: () => void;
@@ -2827,7 +3085,7 @@ test("a direct broader-mode send does not coalesce a plan-mode dispatch returned
       if (!request.admit()) throw new Error("not admitted");
       dispatched.push({ ids: request.messageIds, mode: request.sessionMode });
       busy = true;
-      return "turn_started";
+      return { disposition: "turn_started", started: Promise.resolve() };
     },
     onError: (error) => {
       throw error;
@@ -2857,7 +3115,7 @@ test("a direct broader-mode send does not coalesce a plan-mode dispatch returned
       return { disposition: "turn_started", started: Promise.resolve() };
     },
   );
-  // A later message admitted while direct-1 waits must stay behind direct-1.
+  // A later message admitted while direct-1 runs waits in the queue.
   const later = await delivery.enqueue({
     recipientId: "recipient",
     messageId: "later-1",
@@ -2866,36 +3124,30 @@ test("a direct broader-mode send does not coalesce a plan-mode dispatch returned
     activeTurnBehavior: "queue",
   });
 
-  // First attempt fails with AgentTurnBusyError and hands plan-1 back to queued before direct runs.
+  // First attempt fails with AgentTurnBusyError and hands plan-1 back; direct-1 runs alone without coalescing.
   busy = true;
   finishFirstAttempt();
   const directResult = await directPromise;
-  await expect(planned.dispatched).resolves.toBe("turn_started");
-
-  expect(directPrompts).toEqual([]);
-  const queuedDirectReceipt = expectQueuedReceipt(directResult);
-  expect(dispatched).toEqual([{ ids: ["plan-1"], mode: "plan" }]);
+  expect(directResult).toMatchObject({ disposition: "turn_started" });
+  expect(directPrompts).toEqual(["Edit now"]);
+  expect(dispatched).toEqual([]);
 
   busy = false;
   wake("recipient");
-  await expect(queuedDirectReceipt.dispatched).resolves.toBe("turn_started");
-  expect(dispatched).toEqual([
-    { ids: ["plan-1"], mode: "plan" },
-    { ids: ["direct-1"], mode: "bypassPermissions" },
-  ]);
+  await expect(planned.dispatched).resolves.toBe("turn_started");
+  expect(dispatched).toEqual([{ ids: ["plan-1"], mode: "plan" }]);
 
   busy = false;
   wake("recipient");
   await expect(later.dispatched).resolves.toBe("turn_started");
   expect(dispatched).toEqual([
     { ids: ["plan-1"], mode: "plan" },
-    { ids: ["direct-1"], mode: "bypassPermissions" },
     { ids: ["later-1"], mode: "default" },
   ]);
   await delivery.close();
 });
 
-test("a direct send with a conflicting mode stays ahead of a queued provider switch on the current provider", async () => {
+test("a direct send runs immediately while keeping queued messages and a queued provider switch in order", async () => {
   const recipient = createRecipient();
   const planned = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -2911,271 +3163,92 @@ test("a direct send with a conflicting mode stays ahead of a queued provider swi
   const direct = await recipient.person("Edit on current provider", "direct-1", {
     sessionMode: "bypassPermissions",
   });
-  await expect(planned.dispatched).resolves.toBe("turn_started");
   await recipient.settle();
 
-  expect(direct.prompt).toBeUndefined();
-  expect(direct.result).toMatchObject({ disposition: "queued" });
-  expect(recipient.sent.map(({ ids, mode, switchTo }) => ({ ids, mode, switchTo }))).toEqual([
-    { ids: ["plan-1"], mode: "plan", switchTo: undefined },
-  ]);
+  expect(direct.prompt).toBe("Edit on current provider");
+  expect(direct.sessionMode).toBe("bypassPermissions");
+  expect(recipient.sent).toEqual([]);
 
   await recipient.endTurn();
+  await expect(planned.dispatched).resolves.toBe("turn_started");
   await recipient.endTurn();
   await recipient.endTurn();
   expect(recipient.sent.map(({ ids, mode, switchTo }) => ({ ids, mode, switchTo }))).toEqual([
     { ids: ["plan-1"], mode: "plan", switchTo: undefined },
-    { ids: ["direct-1"], mode: "bypassPermissions", switchTo: undefined },
     { ids: ["switch"], mode: undefined, switchTo: "codex" },
     { ids: ["after"], mode: undefined, switchTo: undefined },
   ]);
   await recipient.delivery.close();
 });
 
-test("retrying a direct send that is already queued returns its queued receipt without duplicating or interrupting", async () => {
+test("retrying a queued provider switch as a direct send returns its queued receipt", async () => {
   const recipient = createRecipient();
-  const planned = await recipient.delivery.enqueue({
+  const queued = await recipient.delivery.enqueue({
     recipientId: "recipient",
-    messageId: "plan-1",
-    text: "Plan first",
-    sessionMode: "plan",
+    messageId: "switch",
+    text: "Edit later",
+    providerSwitch: { provider: "codex", modeId: "bypassPermissions" },
     activeTurnBehavior: "queue",
+    fingerprint: "fp-1",
   });
-  await recipient.tick();
 
   let directCalls = 0;
-  const first = await recipient.delivery.sendDirect(
-    {
-      recipientId: "recipient",
-      messageId: "direct-retry",
-      prompt: "Edit later",
-      sessionMode: "bypassPermissions",
-      fingerprint: "fp-1",
-    },
-    async () => {
-      directCalls += 1;
-      return { disposition: "turn_started", started: Promise.resolve() };
-    },
-  );
-  await expect(planned.dispatched).resolves.toBe("turn_started");
-  await recipient.settle();
-
-  // plan-1 is now running and direct-retry is waiting in the queue.
-  const firstReceipt = expectQueuedReceipt(first);
-  const retry = await recipient.delivery.sendDirect(
-    {
-      recipientId: "recipient",
-      messageId: "direct-retry",
-      prompt: "Edit later",
-      sessionMode: "bypassPermissions",
-      fingerprint: "fp-1",
-    },
-    async () => {
-      directCalls += 1;
-      return { disposition: "turn_started", started: Promise.resolve() };
-    },
-  );
-  expect(expectQueuedReceipt(retry)).toBe(firstReceipt);
-  expect(directCalls).toBe(0);
-  expect(recipient.sent).toEqual([
-    { ids: ["plan-1"], behavior: "interrupt", idleOnly: false, mode: "plan" },
-  ]);
-
-  await expect(
+  const retry = (fingerprint: string) =>
     recipient.delivery.sendDirect(
-      {
-        recipientId: "recipient",
-        messageId: "direct-retry",
-        prompt: "Different body",
-        sessionMode: "bypassPermissions",
-        fingerprint: "fp-different",
+      { recipientId: "recipient", messageId: "switch", prompt: "Edit later", fingerprint },
+      async () => {
+        directCalls += 1;
+        return { disposition: "turn_started", started: Promise.resolve() };
       },
-      async () => ({ disposition: "turn_started", started: Promise.resolve() }),
-    ),
-  ).rejects.toThrow("agent_request_key_conflict");
+    );
+  expect(expectQueuedReceipt(await retry("fp-1"))).toBe(queued);
+  await expect(retry("fp-different")).rejects.toThrow("agent_request_key_conflict");
 
   await recipient.endTurn();
-  await expect(firstReceipt.dispatched).resolves.toBe("turn_started");
-  expect(recipient.sent).toEqual([
-    { ids: ["plan-1"], behavior: "interrupt", idleOnly: false, mode: "plan" },
-    { ids: ["direct-retry"], behavior: "steer", idleOnly: true, mode: "bypassPermissions" },
+  await expect(queued.dispatched).resolves.toBe("turn_started");
+  expect(directCalls).toBe(0);
+  expect(recipient.sent.map(({ ids, switchTo }) => ({ ids, switchTo }))).toEqual([
+    { ids: ["switch"], switchTo: "codex" },
   ]);
   await recipient.delivery.close();
 });
 
-test("lazy direct-send attachments resolve only when queued and preserve order ahead of concurrent arrivals", async () => {
-  const store = createMemoryAgentMessageQueueStore();
-  const recipient = createRecipient({ store });
-
-  // Direct send on an empty queue runs immediately without invoking resolveAttachments.
-  let emptyResolverCalls = 0;
-  await recipient.delivery.sendDirect(
-    {
-      recipientId: "recipient",
-      messageId: "direct-empty",
-      prompt: "Look",
-      text: "Look",
-      resolveAttachments: async () => {
-        emptyResolverCalls += 1;
-        return [];
-      },
-    },
-    async () => ({ disposition: "turn_started", started: Promise.resolve() }),
-  );
-  expect(emptyResolverCalls).toBe(0);
-
-  const planned = await recipient.delivery.enqueue({
-    recipientId: "recipient",
-    messageId: "plan-1",
-    text: "Plan first",
-    sessionMode: "plan",
-    activeTurnBehavior: "queue",
-  });
-  await recipient.tick();
-
-  let finishAttachments!: () => void;
-  const attachmentGate = new Promise<void>((resolve) => {
-    finishAttachments = resolve;
-  });
-  let queuedResolverCalls = 0;
-  const directPromise = recipient.delivery.sendDirect(
-    {
-      recipientId: "recipient",
-      messageId: "direct-img",
-      prompt: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
-      text: "",
-      sessionMode: "bypassPermissions",
-      resolveAttachments: async () => {
-        queuedResolverCalls += 1;
-        await attachmentGate;
-        return [
-          {
-            type: "github_issue",
-            mimeType: "application/github-issue",
-            number: 7,
-            title: "Attached context",
-            url: "https://example.com/7",
-          },
-        ];
-      },
-    },
-    async () => ({ disposition: "turn_started", started: Promise.resolve() }),
-  );
-
-  // Another message arrives while resolveAttachments is still pending.
-  const later = await recipient.delivery.enqueue({
-    recipientId: "recipient",
-    messageId: "later-1",
-    text: "Later message",
-    sessionMode: "default",
-    activeTurnBehavior: "queue",
-  });
-
-  finishAttachments();
-  const directResult = await directPromise;
-  const directReceipt = expectQueuedReceipt(directResult);
-  await expect(planned.dispatched).resolves.toBe("turn_started");
-  await recipient.settle();
-
-  expect(queuedResolverCalls).toBe(1);
-  // Store order matches admission order: direct-img stays ahead of later-1 with its attachment.
-  expect(await store.listByRecipient("recipient")).toMatchObject([
-    { id: "direct-img", attachments: [{ type: "github_issue", number: 7 }] },
-    { id: "later-1" },
-  ]);
-
-  await recipient.endTurn();
-  await expect(directReceipt.dispatched).resolves.toBe("turn_started");
-  await recipient.endTurn();
-  await expect(later.dispatched).resolves.toBe("turn_started");
-  expect(recipient.sent.map(({ ids, mode }) => ({ ids, mode }))).toEqual([
-    { ids: ["plan-1"], mode: "plan" },
-    { ids: ["direct-img"], mode: "bypassPermissions" },
-    { ids: ["later-1"], mode: "default" },
-  ]);
-  await recipient.delivery.close();
-});
-
-test("a direct provider switch does not coalesce a queued or Stop-held plan-mode message onto the target provider", async () => {
+test("a queued provider switch releases a Stop-held message on the current provider first", async () => {
   const recipient = createRecipient();
   const planned = await recipient.delivery.enqueue({
     recipientId: "recipient",
     messageId: "claude-plan",
-    text: "QUEUED_FOR_CLAUDE_ONLY",
+    text: "Plan on the current provider",
     sessionMode: "plan",
     activeTurnBehavior: "queue",
   });
   await recipient.stop();
   await recipient.tick();
+  expect(recipient.sent).toEqual([]);
 
-  let directSwitchCalls = 0;
-  const result = await recipient.delivery.sendDirect(
-    {
-      recipientId: "recipient",
-      messageId: "switch-codex",
-      prompt: "DIRECT_SWITCH_TO_CODEX",
-      text: "DIRECT_SWITCH_TO_CODEX",
-      sessionMode: "plan",
-      providerSwitch: { provider: "codex", modeId: "plan" },
-    },
-    async () => {
-      directSwitchCalls += 1;
-      return { disposition: "turn_started", started: Promise.resolve() };
-    },
-  );
-  const queuedSwitch = expectQueuedReceipt(result);
+  await recipient.queueSwitch("switch-codex");
   await expect(planned.dispatched).resolves.toBe("turn_started");
-  await recipient.settle();
-
-  expect(directSwitchCalls).toBe(0);
-  expect(recipient.sent.map(({ ids, mode, switchTo }) => ({ ids, mode, switchTo }))).toEqual([
-    { ids: ["claude-plan"], mode: "plan", switchTo: undefined },
-  ]);
-
   await recipient.endTurn();
-  await expect(queuedSwitch.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent.map(({ ids, mode, switchTo }) => ({ ids, mode, switchTo }))).toEqual([
     { ids: ["claude-plan"], mode: "plan", switchTo: undefined },
-    { ids: ["switch-codex"], mode: "plan", switchTo: "codex" },
+    { ids: ["switch-codex"], mode: undefined, switchTo: "codex" },
   ]);
   await recipient.delivery.close();
 });
 
-test("a direct provider switch does not steal an unheld collecting message onto the target provider", async () => {
+test("a queued provider switch leaves a message in its quiet window on the current provider", async () => {
   const recipient = createRecipient({ running: false });
-  const queued = await recipient.delivery.enqueue({
+  const collecting = await recipient.delivery.enqueue({
     recipientId: "recipient",
     messageId: "claude-collecting",
     source: { kind: "agent-message", agentId: "worker" },
-    text: "Collecting for current provider",
+    text: "Collecting for the current provider",
     activeTurnBehavior: "queue",
   });
 
-  let directSwitchCalls = 0;
-  const result = await recipient.delivery.sendDirect(
-    {
-      recipientId: "recipient",
-      messageId: "switch-codex",
-      prompt: "Switch now",
-      text: "Switch now",
-      providerSwitch: { provider: "codex" },
-    },
-    async () => {
-      directSwitchCalls += 1;
-      return { disposition: "turn_started", started: Promise.resolve() };
-    },
-  );
-  const queuedSwitch = expectQueuedReceipt(result);
-  await expect(queued.dispatched).resolves.toBe("turn_started");
-  await recipient.settle();
-
-  expect(directSwitchCalls).toBe(0);
-  expect(recipient.sent.map(({ ids, switchTo }) => ({ ids, switchTo }))).toEqual([
-    { ids: ["claude-collecting"], switchTo: undefined },
-  ]);
-
+  await recipient.queueSwitch("switch-codex");
+  await expect(collecting.dispatched).resolves.toBe("turn_started");
   await recipient.endTurn();
-  await expect(queuedSwitch.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent.map(({ ids, switchTo }) => ({ ids, switchTo }))).toEqual([
     { ids: ["claude-collecting"], switchTo: undefined },
     { ids: ["switch-codex"], switchTo: "codex" },
@@ -3183,7 +3256,50 @@ test("a direct provider switch does not steal an unheld collecting message onto 
   await recipient.delivery.close();
 });
 
-test("an explicit-mode direct or queued send does not retroactively promote an earlier implicit-mode queued message", async () => {
+test("an operation run in order holds the prompts that follow it until it is over", async () => {
+  const recipient = createRecipient({ running: false });
+  const operation = Promise.withResolvers<string>();
+  const result = recipient.delivery.runInOrder("recipient", () => operation.promise);
+  const queued = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "after",
+    text: "After the operation",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.settle();
+  expect(recipient.sent).toEqual([]);
+
+  operation.resolve("moved");
+  await expect(result).resolves.toBe("moved");
+  await expect(queued.dispatched).resolves.toBe("turn_started");
+  await recipient.delivery.close();
+});
+
+test.each([
+  ["rejects", () => Promise.reject(new Error("The target is unavailable"))],
+  [
+    "throws before it returns a promise",
+    (): Promise<void> => {
+      throw new Error("The target is unavailable");
+    },
+  ],
+])("an operation that %s reports its error and lets the queue go on", async (_name, operation) => {
+  const recipient = createRecipient({ running: false });
+  await expect(recipient.delivery.runInOrder("recipient", operation)).rejects.toThrow(
+    "The target is unavailable",
+  );
+
+  const queued = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "after",
+    text: "After the operation",
+    activeTurnBehavior: "queue",
+  });
+  await expect(queued.dispatched).resolves.toBe("turn_started");
+  await recipient.delivery.close();
+});
+
+test("an explicit-mode direct send runs alone while queued implicit-mode items still separate on drain", async () => {
   const recipient = createRecipient();
   const implicit = await recipient.delivery.enqueue({
     recipientId: "recipient",
@@ -3196,33 +3312,21 @@ test("an explicit-mode direct or queued send does not retroactively promote an e
   const direct = await recipient.person("Switch to bypass", "direct-bypass", {
     sessionMode: "bypassPermissions",
   });
-  await expect(implicit.dispatched).resolves.toBe("turn_started");
   await recipient.settle();
 
-  expect(direct.prompt).toBeUndefined();
-  expect(direct.result).toMatchObject({ disposition: "queued" });
-  expect(recipient.sent).toEqual([
-    {
-      ids: ["implicit-1"],
-      behavior: "interrupt",
-      idleOnly: false,
-      mode: undefined,
-    },
-  ]);
+  expect(direct.prompt).toBe("Switch to bypass");
+  expect(direct.sessionMode).toBe("bypassPermissions");
+  expect(recipient.sent).toEqual([]);
 
   await recipient.endTurn();
+  await expect(implicit.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
     {
       ids: ["implicit-1"],
-      behavior: "interrupt",
-      idleOnly: false,
-      mode: undefined,
-    },
-    {
-      ids: ["direct-bypass"],
       behavior: "steer",
       idleOnly: true,
-      mode: "bypassPermissions",
+      replaceRunning: false,
+      mode: undefined,
     },
   ]);
 
@@ -3256,4 +3360,1774 @@ test("an explicit-mode direct or queued send does not retroactively promote an e
     mode: "plan",
   });
   await recipient.delivery.close();
+});
+
+test.each(["steer", "interrupt"] as const)(
+  "a person's direct %s does not sweep queued finish notices or user-queued items and leaves them to dispatch after the turn settles",
+  async (behavior) => {
+    const recipient = createRecipient();
+    const finishNotice = await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "notif-1",
+      source: {
+        kind: "agent-notification",
+        agentId: "child-1",
+        title: "Worker",
+        event: "finished",
+      },
+      text: "Child finished work.",
+      activeTurnBehavior: "queue",
+    });
+    const userQueued = await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "user-q1",
+      text: "User follow-up queued",
+      activeTurnBehavior: "queue",
+    });
+    await recipient.tick();
+
+    const prompts: AgentPromptInput[] = [];
+    const direct = await recipient.delivery.sendDirect(
+      {
+        recipientId: "recipient",
+        prompt: "Focus on auth.ts first",
+        messageId: "direct-1",
+        activeTurnBehavior: behavior,
+      },
+      async (joined) => {
+        prompts.push(joined.prompt);
+        return behavior === "steer"
+          ? { disposition: "steered" as const }
+          : { disposition: "turn_started" as const, started: Promise.resolve() };
+      },
+    );
+
+    expect(direct).toMatchObject({
+      disposition: behavior === "steer" ? "steered" : "turn_started",
+    });
+    expect(prompts).toEqual(["Focus on auth.ts first"]);
+
+    // Both queued items stay intact in the queue and nothing dispatched into the running turn.
+    expect(recipient.sent).toEqual([]);
+    expect(await recipient.delivery.list("recipient")).toMatchObject({
+      held: false,
+      items: [
+        { id: "notif-1", state: "queued" },
+        { id: "user-q1", state: "queued" },
+      ],
+    });
+
+    // After the turn settles, the queued items dispatch normally in FIFO order.
+    await recipient.endTurn();
+    await expect(Promise.all([finishNotice.dispatched, userQueued.dispatched])).resolves.toEqual([
+      "turn_started",
+      "turn_started",
+    ]);
+    expect(recipient.sent).toEqual([
+      {
+        ids: ["notif-1", "user-q1"],
+        behavior: "steer",
+        idleOnly: true,
+        replaceRunning: false,
+        mode: undefined,
+      },
+    ]);
+    expect(await recipient.delivery.list("recipient")).toEqual({ held: false, items: [] });
+    await recipient.delivery.close();
+  },
+);
+
+test("Stop after an unread direct steer preserves queued items because the steer never swept them", async () => {
+  const recipient = createRecipient();
+  const finishNotice = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "notif-stop",
+    source: {
+      kind: "agent-notification",
+      agentId: "child-1",
+      title: "Worker",
+      event: "finished",
+    },
+    text: "Subagent report",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.tick();
+
+  const prompts: AgentPromptInput[] = [];
+  await recipient.delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      prompt: "Unread steer",
+      messageId: "direct-steer",
+      activeTurnBehavior: "steer",
+    },
+    async (joined) => {
+      prompts.push(joined.prompt);
+      return { disposition: "steered" as const };
+    },
+  );
+  expect(prompts).toEqual(["Unread steer"]);
+
+  await recipient.stop();
+  expect(await recipient.delivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "notif-stop", held: true, state: "queued" }],
+  });
+
+  // Explicit promote still delivers the held notice on demand.
+  const promoted = await recipient.delivery.promote("recipient", "notif-stop", "steer");
+  expect(promoted.status).toBe("promoted");
+  if (promoted.status === "promoted") {
+    await expect(promoted.dispatched).resolves.toEqual(["notif-stop"]);
+  }
+  await expect(finishNotice.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent).toMatchObject([{ ids: ["notif-stop"] }]);
+  await recipient.delivery.close();
+});
+
+test("a direct prompt while idle with a Stop-held queue runs alone, unpauses the queue, and lets queued items dispatch after the turn ends", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const recipient = createRecipient({ store });
+  const queued = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "held-notif",
+    source: {
+      kind: "agent-notification",
+      agentId: "child-1",
+      title: "Worker",
+      event: "finished",
+    },
+    text: "Held report",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.stop();
+  expect(await recipient.delivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "held-notif", held: true }],
+  });
+
+  const next = await recipient.person("New direction", "person-after-stop");
+  expect(next.prompt).toBe("New direction");
+  expect(recipient.sent).toEqual([]);
+  expect(await recipient.delivery.list("recipient")).toMatchObject({
+    held: false,
+    items: [{ id: "held-notif", held: false, state: "queued" }],
+  });
+
+  await recipient.endTurn();
+  await expect(queued.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["held-notif"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("parallel finish notifications with activeTurnBehavior steer batch within the 2-second quiet window into one steer", async () => {
+  const recipient = createRecipient();
+  const child1 = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "finish-1",
+    source: { kind: "agent-notification", agentId: "c1", title: "Child 1", event: "finished" },
+    text: "Child 1 finished",
+    activeTurnBehavior: "steer",
+  });
+  await recipient.tick(1000);
+  expect(recipient.sent).toEqual([]);
+
+  const child2 = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "finish-2",
+    source: { kind: "agent-notification", agentId: "c2", title: "Child 2", event: "finished" },
+    text: "Child 2 finished",
+    activeTurnBehavior: "steer",
+  });
+  await recipient.tick(1999);
+  expect(recipient.sent).toEqual([]);
+
+  await recipient.tick(1);
+  await Promise.all([
+    expect(child1.dispatched).resolves.toBe("turn_started"),
+    expect(child2.dispatched).resolves.toBe("turn_started"),
+  ]);
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["finish-1", "finish-2"],
+      behavior: "steer",
+      idleOnly: false,
+      replaceRunning: false,
+      mode: undefined,
+    },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("agent and finish steers never sweep human-queued items ahead of them while still carrying earlier agent-queued items", async () => {
+  const recipient = createRecipient();
+  const humanQueued = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "human-q1",
+    text: "Wait until turn finishes",
+    activeTurnBehavior: "queue",
+  });
+  const agentQueued = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "agent-q1",
+    source: { kind: "agent-message", agentId: "worker" },
+    text: "Prior agent note",
+    activeTurnBehavior: "queue",
+  });
+  const finishSteer = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "finish-1",
+    source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+    text: "Worker finished",
+    activeTurnBehavior: "steer",
+  });
+
+  await recipient.tick(2000);
+  await Promise.all([
+    expect(agentQueued.dispatched).resolves.toBe("turn_started"),
+    expect(finishSteer.dispatched).resolves.toBe("turn_started"),
+  ]);
+  // Human-queued item stayed intact while the agent/finish batch steered.
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["agent-q1", "finish-1"],
+      behavior: "steer",
+      idleOnly: false,
+      replaceRunning: false,
+      mode: undefined,
+    },
+  ]);
+  expect(await recipient.delivery.list("recipient")).toMatchObject({
+    held: false,
+    items: [{ id: "human-q1", state: "queued" }],
+  });
+
+  await recipient.endTurn();
+  await expect(humanQueued.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent[1]).toEqual({
+    ids: ["human-q1"],
+    behavior: "steer",
+    idleOnly: true,
+    replaceRunning: false,
+    mode: undefined,
+  });
+  await recipient.delivery.close();
+});
+
+test("a non-steering provider keeps agent and finish steers queued until turn end instead of interrupting", async () => {
+  const recipient = createRecipient({ running: true, canSteer: false });
+  const finish = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "finish-acp",
+    source: { kind: "agent-notification", agentId: "c1", event: "finished" },
+    text: "Finished",
+    activeTurnBehavior: "steer",
+  });
+  expect(finish.activeTurnBehavior).toBe("queue");
+
+  await recipient.tick(10_000);
+  expect(recipient.sent).toEqual([]);
+
+  await recipient.endTurn();
+  await expect(finish.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["finish-acp"],
+      behavior: "steer",
+      idleOnly: true,
+      replaceRunning: false,
+      mode: undefined,
+    },
+  ]);
+  await recipient.delivery.close();
+});
+
+test("deliver preserves queued batches across AgentTurnBusyError on steer and transient AbortError / RPC errors", async () => {
+  const clock = createClock();
+  let running = true;
+  const listeners = new Set<(id: string) => void>();
+  const errors: unknown[] = [];
+  const store = createMemoryAgentMessageQueueStore();
+  let mode: "busy_steer" | "abort_timeout" | "rpc_error" | "ok" = "busy_steer";
+  const sent: Array<{ ids: readonly string[]; idleOnly: boolean }> = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    schedule: clock.schedule,
+    isRunning: () => running,
+    canSteer: () => true,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      if (mode === "busy_steer") throw new AgentTurnBusyError("Codex compacting");
+      if (mode === "abort_timeout")
+        throw Object.assign(new Error("codex run did not start within 120 seconds"), {
+          name: "AbortError",
+        });
+      if (mode === "rpc_error") throw new Error("turn/steer RPC rejected");
+      if (!request.admit()) throw new Error("not admitted");
+      sent.push({ ids: request.messageIds, idleOnly: request.idleOnly });
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+
+  // 1. AgentTurnBusyError while idleOnly=false downgrades steer to queue cleanly without holding.
+  const first = await delivery.enqueue({
+    recipientId: "agent",
+    messageId: "steer-1",
+    source: { kind: "agent-message", agentId: "worker" },
+    text: "Check this",
+    activeTurnBehavior: "steer",
+  });
+  await vi.waitFor(async () => {
+    expect(await delivery.list("agent")).toMatchObject({
+      held: false,
+      items: [{ id: "steer-1", state: "queued", urgency: null }],
+    });
+  });
+
+  // 2. AbortError (120s timeout) preserves batch and holds rather than discarding.
+  running = false;
+  mode = "abort_timeout";
+  for (const listener of listeners) listener("agent");
+  await delivery.waitForDispatch("agent", new AbortController().signal);
+  expect(await delivery.list("agent")).toMatchObject({
+    held: true,
+    items: [{ id: "steer-1", state: "queued", held: true }],
+  });
+  expect(errors).toHaveLength(1);
+
+  // 3. RPC error on retry also holds instead of discarding.
+  mode = "rpc_error";
+  const second = await delivery.enqueue({
+    recipientId: "agent",
+    messageId: "msg-2",
+    source: { kind: "agent-message", agentId: "worker" },
+    text: "Follow-up",
+    activeTurnBehavior: "steer",
+  });
+  await delivery.waitForDispatch("agent", new AbortController().signal);
+  expect(await delivery.list("agent")).toMatchObject({
+    held: true,
+    items: [
+      { id: "steer-1", state: "queued", held: true },
+      { id: "msg-2", state: "queued", held: true },
+    ],
+  });
+  expect(errors).toHaveLength(2);
+
+  // 4. Reopening delivers all preserved messages cleanly.
+  mode = "ok";
+  await delivery.promote("agent", "msg-2", "steer");
+  await Promise.all([
+    expect(first.dispatched).resolves.toBe("turn_started"),
+    expect(second.dispatched).resolves.toBe("turn_started"),
+  ]);
+  expect(sent).toEqual([{ ids: ["steer-1", "msg-2"], idleOnly: false }]);
+  await delivery.close();
+});
+
+test("promote (Send now) with steer on a non-steering provider still replaces the running turn", async () => {
+  const sent: Array<{ ids: readonly string[]; behavior: string; replaceRunning: boolean }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    canSteer: () => false,
+    dispatch: async (request) => {
+      sent.push({
+        ids: request.messageIds,
+        behavior: request.activeTurnBehavior,
+        replaceRunning: request.replaceRunning,
+      });
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const userQueued = await delivery.enqueue({
+    recipientId: "acp-agent",
+    messageId: "human-q1",
+    text: "User queued prompt",
+    activeTurnBehavior: "queue",
+  });
+  const finishQueued = await delivery.enqueue({
+    recipientId: "acp-agent",
+    messageId: "finish-q1",
+    source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+    text: "Worker finished",
+    activeTurnBehavior: "steer",
+  });
+
+  // Auto finish steer fell back to queue on non-steering ACP; nothing sent yet.
+  expect(sent).toEqual([]);
+
+  // Human clicks "Send now" (promote with composer default "steer") on human-q1 and later finish-q1.
+  await expect(delivery.promote("acp-agent", "human-q1", "steer")).resolves.toMatchObject({
+    status: "promoted",
+  });
+  await expect(userQueued.dispatched).resolves.toBe("turn_started");
+  expect(sent[0]).toEqual({ ids: ["human-q1"], behavior: "steer", replaceRunning: true });
+
+  await expect(delivery.promote("acp-agent", "finish-q1", "steer")).resolves.toMatchObject({
+    status: "promoted",
+  });
+  await expect(finishQueued.dispatched).resolves.toBe("turn_started");
+  expect(sent[1]).toEqual({ ids: ["finish-q1"], behavior: "steer", replaceRunning: true });
+
+  await delivery.close();
+});
+
+test("agent interrupt leaves human-queued messages intact while interrupting the running turn", async () => {
+  const recipient = createRecipient({ running: true });
+  const humanQueued = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "human-q1",
+    text: "Wait for turn end",
+    activeTurnBehavior: "queue",
+  });
+  const agentInterrupt = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "agent-int",
+    source: { kind: "agent-message", agentId: "lead", title: "Lead" },
+    text: "Stop and switch now",
+    activeTurnBehavior: "interrupt",
+  });
+
+  await expect(agentInterrupt.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["agent-int"],
+      behavior: "interrupt",
+      idleOnly: false,
+      replaceRunning: true,
+      mode: undefined,
+    },
+  ]);
+  expect((await recipient.delivery.list("recipient")).items.map((item) => item.id)).toEqual([
+    "human-q1",
+  ]);
+
+  await recipient.endTurn();
+  await expect(humanQueued.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent[1]).toEqual({
+    ids: ["human-q1"],
+    behavior: "steer",
+    idleOnly: true,
+    replaceRunning: false,
+    mode: undefined,
+  });
+  await recipient.delivery.close();
+});
+
+test("finish notice after waiting human message does not demote phase to collecting or overtake human order on idle", async () => {
+  const clock = createClock();
+  let running = true;
+  let notifyTurnEnd: ((recipientId: string) => void) | undefined;
+  const sent: Array<{ ids: readonly string[]; idleOnly: boolean }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => running,
+    canSteer: () => true,
+    subscribe: (listener) => {
+      notifyTurnEnd = listener;
+      return () => {
+        notifyTurnEnd = undefined;
+      };
+    },
+    dispatch: async (request) => {
+      sent.push({ ids: request.messageIds, idleOnly: request.idleOnly });
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const humanQueued = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "human-q1",
+    sessionMode: "plan",
+    text: "Human waits in plan mode",
+    activeTurnBehavior: "queue",
+  });
+  const finishNotice = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "finish-1",
+    source: { kind: "agent-notification", agentId: "worker", event: "finished" },
+    text: "Worker finished",
+    sessionMode: "bypassPermissions",
+    activeTurnBehavior: "steer",
+  });
+
+  // Turn ends 200ms later (well before the 2s quiet window): human-q1 dispatches immediately,
+  // before finish-1, without waiting for the quiet timer or getting overtaken.
+  clock.advance(200);
+  expect(sent).toEqual([]);
+  running = false;
+  notifyTurnEnd?.("parent");
+  await expect(humanQueued.dispatched).resolves.toBe("turn_started");
+  expect(sent[0]).toEqual({ ids: ["human-q1"], idleOnly: true });
+
+  // finish-1 follows after human-q1 settles (not ahead of it).
+  notifyTurnEnd?.("parent");
+  await expect(finishNotice.dispatched).resolves.toBe("turn_started");
+  expect(sent[1]).toEqual({ ids: ["finish-1"], idleOnly: true });
+
+  await delivery.close();
+});
+
+test("unheld sendDirect does not block a rescue interrupt behind a stalled turn start", async () => {
+  let resolveStart!: () => void;
+  const stalledStart = new Promise<void>((resolve) => {
+    resolveStart = resolve;
+  });
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => false,
+    awaitStart: async (_recipientId, started) => await started,
+    dispatch: async () => ({ disposition: "turn_started", started: Promise.resolve() }),
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const first = await delivery.sendDirect(
+    {
+      recipientId: "agent",
+      messageId: "direct-1",
+      prompt: "First turn",
+      text: "First turn",
+      fingerprint: "human:direct-1",
+    },
+    async () => ({ disposition: "turn_started" as const, started: stalledStart }),
+  );
+  expect(first.disposition).toBe("turn_started");
+
+  // Even while the first direct send's `started` promise is still stalled, a rescue interrupt
+  // runs immediately instead of deadlocking behind `awaitStart`.
+  const rescue = await delivery.sendDirect(
+    {
+      recipientId: "agent",
+      messageId: "rescue-2",
+      prompt: "Rescue interrupt",
+      text: "Rescue interrupt",
+      fingerprint: "human:rescue-2",
+      activeTurnBehavior: "interrupt",
+    },
+    async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
+  );
+  expect(rescue.disposition).toBe("turn_started");
+
+  resolveStart();
+  await delivery.close();
+});
+
+test("sendDirect clears lingering held flags even when post-Stop queued activity moved phase out of held", async () => {
+  const recipient = createRecipient({ running: true });
+  const preStop = recipient.send("queue", "pre-stop");
+  await recipient.stop();
+  expect((await recipient.delivery.list("recipient")).held).toBe(true);
+
+  // Post-Stop agent message opens collecting phase while `pre-stop` remains `held: true`.
+  const postStop = recipient.send("queue", "post-stop");
+  await recipient.settle();
+  await recipient.person("direct resume", "direct-1");
+  expect((await recipient.delivery.list("recipient")).held).toBe(false);
+  expect((await recipient.delivery.list("recipient")).items.every((item) => !item.held)).toBe(true);
+
+  await recipient.endTurn();
+  await recipient.tick();
+  expect(recipient.ids()).toEqual([preStop, postStop]);
+  await recipient.delivery.close();
+});
+
+test("finish notices under a waiting human message still honor the 10-second collecting cap", async () => {
+  const clock = createClock();
+  const sent: Array<{ ids: readonly string[]; behavior: string; idleOnly: boolean }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => true,
+    canSteer: () => true,
+    dispatch: async (request) => {
+      sent.push({
+        ids: request.messageIds,
+        behavior: request.activeTurnBehavior,
+        idleOnly: request.idleOnly,
+      });
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "human-q1",
+    text: "Human waits",
+    activeTurnBehavior: "queue",
+  });
+
+  // Enqueue finish notices every 1.5s while the turn stays running: the 2s quiet timer keeps
+  // resetting, so only the 10s collecting cap releases them into the running turn.
+  const finishIds: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    const id = `finish-${i + 1}`;
+    finishIds.push(id);
+    await delivery.enqueue({
+      recipientId: "parent",
+      messageId: id,
+      source: { kind: "agent-notification", agentId: `worker-${i + 1}`, event: "finished" },
+      text: `Worker ${i + 1} finished`,
+      activeTurnBehavior: "steer",
+    });
+    clock.advance(1500);
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  expect(sent).toEqual([
+    {
+      ids: finishIds,
+      behavior: "steer",
+      idleOnly: false,
+    },
+  ]);
+  expect((await delivery.list("parent")).items.map((item) => item.id)).toEqual(["human-q1"]);
+
+  await delivery.close();
+});
+
+test("hasPending excludes agent-notification items only when includeNotifications is false", async () => {
+  const recipient = createRecipient({ running: true });
+  await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "notice-1",
+    source: { kind: "agent-notification", agentId: "child", event: "finished" },
+    text: "Child finished.",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.settle();
+
+  expect(recipient.delivery.hasPending("recipient")).toBe(true);
+  expect(recipient.delivery.hasPending("recipient", { includeNotifications: true })).toBe(true);
+  expect(recipient.delivery.hasPending("recipient", { includeNotifications: false })).toBe(false);
+
+  // Adding a real prompt alongside the notification makes includeNotifications: false true.
+  await recipient.send("queue", "Real work");
+  await recipient.settle();
+  expect(recipient.delivery.hasPending("recipient")).toBe(true);
+  expect(recipient.delivery.hasPending("recipient", { includeNotifications: false })).toBe(true);
+
+  await recipient.delivery.close();
+});
+
+test("offerOutOfBand asks before marking dispatching, awaits markDispatching before running, and aborts on store failure", async () => {
+  const clock = createClock();
+  const baseStore = createMemoryAgentMessageQueueStore();
+  let markDispatchingCalls = 0;
+  let failNextMark = false;
+  let slowMarkGate: Promise<void> | null = null;
+  let releaseSlowMark: (() => void) | null = null;
+  const order: string[] = [];
+  const store = {
+    ...baseStore,
+    markDispatching: async (...args: Parameters<typeof baseStore.markDispatching>) => {
+      markDispatchingCalls += 1;
+      order.push("mark:start");
+      if (failNextMark) {
+        failNextMark = false;
+        throw new Error("disk full");
+      }
+      if (slowMarkGate) {
+        const gate = slowMarkGate;
+        slowMarkGate = null;
+        await gate;
+      }
+      const result = await baseStore.markDispatching(...args);
+      order.push("mark:done");
+      return result;
+    },
+  };
+  const changes: string[] = [];
+  const errors: unknown[] = [];
+  let declinedOfferDone!: () => void;
+  const declinedOfferSeen = new Promise<void>((resolve) => {
+    declinedOfferDone = resolve;
+  });
+  let handlerRunCalls = 0;
+
+  let running = true;
+  const dispatched: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    schedule: clock.schedule,
+    isRunning: () => running,
+    tryRunOutOfBand: async (request, onAccepted) => {
+      const text = String(request.prompt).trim();
+      if (text !== "/handled") {
+        declinedOfferDone();
+        return false;
+      }
+      const admitted = await onAccepted();
+      if (admitted === false) return false;
+      handlerRunCalls += 1;
+      order.push("handler:run");
+      return true;
+    },
+    dispatch: async (request) => {
+      dispatched.push([...request.messageIds]);
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+  delivery.onChange((recipientId) => {
+    changes.push(recipientId);
+  });
+
+  // 1. Declined offer never marks dispatching and emits no extra change event.
+  await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "normal-1",
+    text: "Normal user follow-up",
+    activeTurnBehavior: "queue",
+  });
+  await declinedOfferSeen;
+  expect(markDispatchingCalls).toBe(0);
+  expect(changes).toHaveLength(1);
+  expect((await delivery.list("parent")).items).toMatchObject([
+    { id: "normal-1", state: "queued" },
+  ]);
+
+  // 2. Store failure during markDispatching aborts before handler runs and keeps the item queued,
+  //    so it still dispatches cleanly at the next turn end.
+  failNextMark = true;
+  const failedOobReceipt = await delivery.enqueue({
+    recipientId: "parent-fail",
+    messageId: "oob-fail",
+    text: "/handled",
+    activeTurnBehavior: "queue",
+  });
+  await vi.waitFor(() => expect(errors.length).toBeGreaterThanOrEqual(1));
+  expect(handlerRunCalls).toBe(0);
+  expect((await delivery.list("parent-fail")).items).toMatchObject([
+    { id: "oob-fail", state: "queued" },
+  ]);
+
+  running = false;
+  delivery.notifyTurnEnded("parent-fail");
+  await expect(failedOobReceipt.dispatched).resolves.toBe("turn_started");
+  expect(dispatched).toContainEqual(["oob-fail"]);
+  running = true;
+
+  // 3. Accepted offer strictly finishes awaiting markDispatching BEFORE running the provider handler.
+  order.length = 0;
+  slowMarkGate = new Promise<void>((resolve) => {
+    releaseSlowMark = resolve;
+  });
+  const acceptedReceipt = await delivery.enqueue({
+    recipientId: "parent-ok",
+    messageId: "oob-ok",
+    text: "/handled",
+    activeTurnBehavior: "queue",
+  });
+  await vi.waitFor(() => expect(order).toContain("mark:start"));
+  expect(handlerRunCalls).toBe(0);
+  releaseSlowMark!();
+  await expect(acceptedReceipt.dispatched).resolves.toBe("out_of_band");
+  expect(order).toEqual(["mark:start", "mark:done", "handler:run"]);
+
+  await delivery.close();
+});
+
+test("promote reports only the host-determined dispatched batch when sessionMode splits a promoted prefix", async () => {
+  const recipient = createRecipient({ running: true });
+  const first = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "mode-a",
+    text: "Plan first",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  const second = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "mode-b",
+    text: "Build second",
+    sessionMode: "bypassPermissions",
+    activeTurnBehavior: "queue",
+  });
+
+  const promoted = await recipient.delivery.promote("recipient", "mode-b", "steer");
+  expect(promoted.status).toBe("promoted");
+  if (promoted.status !== "promoted") throw new Error("expected promoted");
+  await expect(promoted.dispatched).resolves.toEqual(["mode-a"]);
+  await expect(first.dispatched).resolves.toBe("turn_started");
+
+  // Row 2 remains queued on the host until Turn 1 finishes.
+  expect((await recipient.delivery.list("recipient")).items).toMatchObject([
+    { id: "mode-b", state: "queued" },
+  ]);
+
+  await recipient.endTurn();
+  await expect(second.dispatched).resolves.toBe("turn_started");
+  await recipient.delivery.close();
+});
+
+test("multi-message batches carry per-message uploadedImagesByMessageId without leaking images across rows", async () => {
+  const clock = createClock();
+  const paseoHome = await mkdtemp(join(tmpdir(), "paseo-delivery-per-row-images-"));
+  onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
+  let running = true;
+  let wake!: (recipientId: string) => void;
+  const requests: Array<{
+    messageIds: readonly string[];
+    uploadedImages: readonly { id: string }[];
+    uploadedImagesByMessageId?: ReadonlyMap<string, readonly { id: string }[]>;
+  }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    paseoHome,
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      wake = listener;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      requests.push(request);
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const uploaded = await writeUploadedImage({
+    paseoHome,
+    data: "Zmlyc3Q=",
+    mimeType: "image/png",
+  });
+  const first = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "with-image",
+    text: "Look at this screenshot",
+    attachments: [uploaded],
+    activeTurnBehavior: "queue",
+  });
+  const second = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "text-only",
+    text: "And also check the logs",
+    activeTurnBehavior: "queue",
+  });
+
+  running = false;
+  wake("parent");
+  await Promise.all([first.dispatched, second.dispatched]);
+
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.messageIds).toEqual(["with-image", "text-only"]);
+  expect(requests[0]?.uploadedImagesByMessageId?.get("with-image")).toMatchObject([
+    { id: uploaded.id },
+  ]);
+  expect(requests[0]?.uploadedImagesByMessageId?.get("text-only")).toEqual([]);
+
+  await delivery.close();
+});
+
+test("hasReadyFollowUp ignores collecting notifications, notifyTurnEnded preserves the 2s quiet window, and onFollowUpCleared fires on withdrawPending and clearRecipient", async () => {
+  const clock = createClock();
+  let running = true;
+  const cleared: string[] = [];
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => running,
+    onFollowUpCleared: (recipientId) => cleared.push(recipientId),
+    dispatch: async (request) => {
+      sent.push([...request.messageIds]);
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  // 1. Collecting agent notification is NOT a ready follow-up and keeps its full 2s quiet window.
+  await delivery.enqueue({
+    recipientId: "collecting-agent",
+    messageId: "notif-1",
+    source: { kind: "agent-notification", agentId: "worker-1", event: "finished" },
+    text: "Worker 1 done",
+    activeTurnBehavior: "queue",
+  });
+  expect(delivery.hasReadyFollowUp("collecting-agent")).toBe(false);
+
+  running = false;
+  delivery.notifyTurnEnded("collecting-agent");
+  clock.advance(1000);
+  expect(sent).toEqual([]);
+
+  // After the full 2s quiet window expires, the notice dispatches.
+  clock.advance(1500);
+  await vi.waitFor(() => expect(sent).toEqual([["notif-1"]]));
+
+  // 2. Human waiting item IS ready; withdrawPending / clearRecipient deterministically fire onFollowUpCleared.
+  running = true;
+  await delivery.enqueue({
+    recipientId: "withdraw-pending-agent",
+    messageId: "agent-msg-1",
+    source: { kind: "agent-message", agentId: "peer-1" },
+    text: "Peer ping",
+    activeTurnBehavior: "queue",
+  });
+  clock.advance(2500);
+  expect(delivery.hasReadyFollowUp("withdraw-pending-agent")).toBe(true);
+  cleared.length = 0;
+  delivery.withdrawPending(
+    "withdraw-pending-agent",
+    (source) => source.kind === "agent-message" && source.agentId === "peer-1",
+  );
+  expect(delivery.hasReadyFollowUp("withdraw-pending-agent")).toBe(false);
+  expect(cleared).toContain("withdraw-pending-agent");
+
+  await delivery.enqueue({
+    recipientId: "clear-agent",
+    messageId: "human-1",
+    text: "Human follow-up",
+    activeTurnBehavior: "queue",
+  });
+  expect(delivery.hasReadyFollowUp("clear-agent")).toBe(true);
+  cleared.length = 0;
+  await delivery.clearRecipient("clear-agent", "archived");
+  expect(delivery.hasReadyFollowUp("clear-agent")).toBe(false);
+  expect(cleared).toContain("clear-agent");
+
+  await delivery.close();
+});
+
+test("out-of-band command stays queued and retryable when store.markDispatching fails", async () => {
+  const baseStore = createMemoryAgentMessageQueueStore();
+  let failNextMark = true;
+  const store: AgentMessageQueueStore = {
+    ...baseStore,
+    async markDispatching(recipientId, messageIds, at) {
+      if (failNextMark) {
+        failNextMark = false;
+        throw new Error("transient store write failure");
+      }
+      return baseStore.markDispatching(recipientId, messageIds, at);
+    },
+  };
+  let running = true;
+  const errors: unknown[] = [];
+  const ran: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    isRunning: () => running,
+    dispatch: async () => ({ disposition: "turn_started", started: Promise.resolve() }),
+    tryRunOutOfBand: async (request, onAccepted) => {
+      const admitted = await onAccepted?.();
+      if (admitted === false) return false;
+      ran.push(String(request.prompt).trim());
+      return true;
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+
+  const receipt = await delivery.enqueue({
+    recipientId: "agent-1",
+    messageId: "oob-retry-1",
+    text: "/status",
+    activeTurnBehavior: "queue",
+  });
+
+  // First out-of-band offer fails at store.markDispatching; command must NOT run or get stuck claimed.
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
+  expect(ran).toEqual([]);
+  expect(await delivery.list("agent-1")).toMatchObject({
+    held: false,
+    items: [{ id: "oob-retry-1", state: "queued" }],
+  });
+
+  // Promoting later succeeds because the in-memory item is still queued and not marked declined.
+  const promoted = await delivery.promote("agent-1", "oob-retry-1", "steer");
+  expect(promoted.status).toBe("promoted");
+  if (promoted.status === "promoted") {
+    await expect(promoted.dispatched).resolves.toEqual(["oob-retry-1"]);
+  }
+  await expect(receipt.dispatched).resolves.toBe("out_of_band");
+  expect(ran).toEqual(["/status"]);
+  expect(await delivery.list("agent-1")).toEqual({ held: false, items: [] });
+
+  running = false;
+  await delivery.close();
+});
+
+test("promote resolves dispatched: [] and holds the row queued when Stop or failed start interrupts before admission", async () => {
+  // 1. Stop arrives before admission while dispatch is starting.
+  const stopListeners = new Set<(recipientId: string) => void>();
+  let running = true;
+  let dispatchEntered!: () => void;
+  const enteredPromise = new Promise<void>((resolve) => {
+    dispatchEntered = resolve;
+  });
+  let releaseDispatch!: () => void;
+  const dispatchGate = new Promise<void>((resolve) => {
+    releaseDispatch = resolve;
+  });
+  const stopDelivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => running,
+    onStop: (listener) => {
+      stopListeners.add(listener);
+      return () => stopListeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      dispatchEntered();
+      await dispatchGate;
+      if (!request.admit()) throw new Error("Stopped before admission");
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: () => undefined,
+  });
+  await stopDelivery.enqueue({
+    recipientId: "recipient",
+    messageId: "stop-before-admit",
+    text: "Paused prompt",
+    activeTurnBehavior: "queue",
+  });
+  running = false;
+  for (const listener of stopListeners) listener("recipient");
+  await vi.waitFor(async () => expect((await stopDelivery.list("recipient")).held).toBe(true));
+
+  const promotedStop = await stopDelivery.promote("recipient", "stop-before-admit", "interrupt");
+  expect(promotedStop.status).toBe("promoted");
+  await enteredPromise;
+  // Stop arrives before request.admit() runs.
+  for (const listener of stopListeners) listener("recipient");
+  releaseDispatch();
+  if (promotedStop.status === "promoted") {
+    await expect(promotedStop.dispatched).resolves.toEqual([]);
+  }
+  expect(await stopDelivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "stop-before-admit", state: "queued" }],
+  });
+  await stopDelivery.close();
+
+  // 2. Provider start fails before admission -> dispatched resolves [] and row stays queued + held.
+  let failStart = true;
+  const errors: unknown[] = [];
+  const failDelivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => false,
+    dispatch: async () => {
+      if (failStart) {
+        failStart = false;
+        throw new Error("provider unavailable");
+      }
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+  await failDelivery.enqueue({
+    recipientId: "recipient",
+    messageId: "fail-before-admit",
+    text: "Will fail start",
+    activeTurnBehavior: "queue",
+  });
+  await vi.waitFor(async () => expect((await failDelivery.list("recipient")).held).toBe(true));
+
+  failStart = true;
+  const promotedFail = await failDelivery.promote("recipient", "fail-before-admit", "interrupt");
+  expect(promotedFail.status).toBe("promoted");
+  if (promotedFail.status === "promoted") {
+    await expect(promotedFail.dispatched).resolves.toEqual([]);
+  }
+  expect(await failDelivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "fail-before-admit", state: "queued" }],
+  });
+  expect(errors.length).toBeGreaterThanOrEqual(1);
+  await failDelivery.close();
+});
+
+test("clearRecipient still announces in-memory removals without stale replay when storage fails, and withdrawPending emits withdrawn", async () => {
+  const baseStore = createMemoryAgentMessageQueueStore();
+  let failClear = false;
+  const store: AgentMessageQueueStore = {
+    ...baseStore,
+    async clearRecipient(recipientId) {
+      if (failClear) throw new Error("SQLITE_BUSY");
+      return baseStore.clearRecipient(recipientId);
+    },
+  };
+  let running = true;
+  const dispatched: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    isRunning: () => running,
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      dispatched.push([...request.messageIds]);
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: () => {},
+  });
+  const events: Array<{ recipientId: string; id: string; reason: string }> = [];
+  delivery.onWithdrawn((event) => {
+    events.push({
+      recipientId: event.recipientId,
+      id: event.id,
+      reason: event.reason,
+    });
+  });
+
+  await delivery.enqueue({
+    recipientId: "agent-a",
+    messageId: "m-pending",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "Pending filter",
+    activeTurnBehavior: "queue",
+  });
+  expect(
+    delivery.withdrawPending(
+      "agent-a",
+      (source) => source.kind === "agent-message" && source.agentId === "sender",
+    ),
+  ).toBe(1);
+
+  const clearedReceipt = await delivery.enqueue({
+    recipientId: "agent-a",
+    messageId: "m-clear-fail",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "Must not replay after failed clear",
+    activeTurnBehavior: "queue",
+  });
+  failClear = true;
+  await expect(delivery.clearRecipient("agent-a", "archived")).rejects.toThrow("SQLITE_BUSY");
+  await expect(clearedReceipt.dispatched).rejects.toMatchObject({ name: "AbortError" });
+  expect(events).toEqual([
+    { recipientId: "agent-a", id: "m-pending", reason: "withdrawn" },
+    { recipientId: "agent-a", id: "m-clear-fail", reason: "archived" },
+  ]);
+
+  // Even after the turn settles, the cleared in-memory message is never replayed.
+  running = false;
+  delivery.notifyTurnEnded("agent-a");
+  expect(delivery.hasPending("agent-a")).toBe(false);
+  expect(dispatched).toEqual([]);
+  await delivery.close();
+});
+
+test("queued synthetic schedule sender preserves account and origin when access lookup returns null, while plugin senders downgrade to system", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const callers: Array<{
+    accountId: string;
+    service: boolean;
+    permissions: readonly string[];
+    origin: Record<string, unknown>;
+  }> = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    isRunning: () => false,
+    resolveSenderAccount: () => null,
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      callers.push({
+        accountId: request.caller.account.id,
+        service: request.caller.account.service,
+        permissions: request.caller.account.permissions,
+        origin: { ...request.caller.origin },
+      });
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: () => {},
+  });
+
+  const scheduleReceipt = await delivery.enqueue({
+    recipientId: "agent-b",
+    messageId: "m-sched",
+    source: { kind: "agent-message", agentId: "parent-sched" },
+    author: {
+      accountId: "schedule",
+      service: true,
+      origin: { scheduleId: "sched-1", agentId: "parent-sched" },
+    },
+    text: "Scheduled delegated prompt",
+    activeTurnBehavior: "queue",
+  });
+  await scheduleReceipt.dispatched;
+
+  const pluginReceipt = await delivery.enqueue({
+    recipientId: "agent-b",
+    messageId: "m-plugin",
+    source: { kind: "agent-message", agentId: "parent-plugin" },
+    author: {
+      accountId: "plugin:missing",
+      service: true,
+      origin: { agentId: "parent-plugin" },
+    },
+    text: "Revoked plugin delegated prompt",
+    activeTurnBehavior: "queue",
+  });
+  await pluginReceipt.dispatched;
+
+  expect(callers).toEqual([
+    {
+      accountId: "schedule",
+      service: true,
+      permissions: [],
+      origin: { scheduleId: "sched-1", agentId: "parent-sched" },
+    },
+    {
+      accountId: "system",
+      service: true,
+      permissions: [],
+      origin: {},
+    },
+  ]);
+  await delivery.close();
+});
+
+test("urgent steer refused with AgentTurnBusyError returns queued receipt with refusal guidance and preserves queue invariants", async () => {
+  const recipient = createRecipient({ running: true, canSteer: true, refuseSteer: true });
+
+  // Human-queued message stays untouched, while earlier agent-queued message travels ahead of steer.
+  const humanQueued = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "human-1",
+    text: "Human follow-up",
+    activeTurnBehavior: "queue",
+  });
+  const earlierAgent = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "agent-1",
+    source: { kind: "agent-message", agentId: "parent" },
+    text: "Earlier note",
+    activeTurnBehavior: "queue",
+  });
+
+  const refused = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "steer-1",
+    source: { kind: "agent-message", agentId: "parent" },
+    text: "Stop pushing",
+    activeTurnBehavior: "steer",
+  });
+
+  expect(refused.status).toBe("queued");
+  expect(refused.activeTurnBehavior).toBe("queue");
+  expect(refused.guidance).toContain("could not be steered mid-turn");
+  expect(refused.guidance).toContain('"interrupt"');
+  expect(refused.guidance).not.toContain("Steering the running turn");
+  expect(recipient.sent).toEqual([]);
+
+  // A follow-up interrupt carries the earlier agent messages ahead of it and leaves human-1 intact.
+  const interrupted = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "interrupt-1",
+    source: { kind: "agent-message", agentId: "parent" },
+    text: "Interrupt now",
+    activeTurnBehavior: "interrupt",
+  });
+  expect(interrupted).toMatchObject({
+    status: "dispatched",
+    disposition: "turn_started",
+    activeTurnBehavior: "interrupt",
+    guidance: "Interrupted the running turn and started a new turn with your message.",
+  });
+  expect(recipient.sent).toEqual([
+    {
+      ids: ["agent-1", "steer-1", "interrupt-1"],
+      behavior: "interrupt",
+      replaceRunning: true,
+      idleOnly: false,
+      mode: undefined,
+    },
+  ]);
+  await expect(earlierAgent.dispatched).resolves.toBe("turn_started");
+  await expect(refused.dispatched).resolves.toBe("turn_started");
+  expect((await recipient.delivery.list("recipient")).items.map((item) => item.id)).toEqual([
+    "human-1",
+  ]);
+
+  await recipient.endTurn();
+  await expect(humanQueued.dispatched).resolves.toBe("turn_started");
+  await recipient.delivery.close();
+});
+
+test("urgent steer blocked by conflicting sessionMode, restoring, or Stop reports honest queued guidance", async () => {
+  // 1. Blocked behind conflicting sessionMode
+  const modeRecipient = createRecipient({ running: true, steerDisposition: "steered" });
+  await modeRecipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "plan-1",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "Plan first",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  const behindMode = await modeRecipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "steer-default",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "Default mode steer",
+    sessionMode: "default",
+    activeTurnBehavior: "steer",
+  });
+  expect(behindMode).toMatchObject({
+    status: "queued",
+    activeTurnBehavior: "queue",
+    guidance: expect.stringContaining("waits behind earlier queued work"),
+  });
+  expect(behindMode.guidance).not.toContain("Steer");
+  await modeRecipient.delivery.close();
+
+  // 2. Blocked behind Stop during dispatch
+  const stopRecipient = createRecipient({ running: true, steerDisposition: "steered" });
+  const provider = stopRecipient.holdProviderAnswer();
+  const stopSteerPromise = stopRecipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "steer-stopped",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "Steer before stop",
+    activeTurnBehavior: "steer",
+  });
+  await waitForDispatchOrEnqueueFailure(stopRecipient.waitForReceived("steer-stopped"), [
+    stopSteerPromise,
+  ]);
+  await stopRecipient.stop();
+  await provider.refuse(new Error("canceled by stop"));
+  const stoppedReceipt = await stopSteerPromise;
+  expect(stoppedReceipt.status).toBe("queued");
+  expect(stoppedReceipt.activeTurnBehavior).toBe("queue");
+  expect(stoppedReceipt.guidance).toContain("Queued and held");
+  expect(stoppedReceipt.guidance).not.toContain("Steer");
+  await stopRecipient.delivery.close();
+
+  // 4. Blocked while inbox is restoring after restart
+  const store = createMemoryAgentMessageQueueStore();
+  await store.enqueue({
+    recipientId: "recipient",
+    id: "restored-1",
+    enqueuedAt: new Date().toISOString(),
+    text: "Saved before restart",
+    attachments: [],
+    source: { kind: "agent-message", agentId: "sender" },
+    unarchive: true,
+    clearPendingPermissions: false,
+    urgency: null,
+    held: false,
+  });
+  const dispatchedAfterRestore: string[][] = [];
+  const restoringDelivery = createAgentMessageDelivery({
+    store,
+    isRunning: () => true,
+    canSteer: () => true,
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      dispatchedAfterRestore.push([...request.messageIds]);
+      return { disposition: "steered" };
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const restoreGate = Promise.withResolvers<void>();
+  await restoringDelivery.start({ waitForResume: () => restoreGate.promise });
+  const duringRestore = await restoringDelivery.enqueue({
+    recipientId: "recipient",
+    messageId: "steer-restoring",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "Steer during restore",
+    activeTurnBehavior: "steer",
+  });
+  expect(duringRestore.status).toBe("queued");
+  expect(duringRestore.activeTurnBehavior).toBe("queue");
+  expect(duringRestore.guidance).toContain("still restoring");
+  expect(dispatchedAfterRestore).toEqual([]);
+  restoreGate.resolve();
+  await expect(duringRestore.dispatched).resolves.toBe("steered");
+  expect(dispatchedAfterRestore).toEqual([["restored-1", "steer-restoring"]]);
+  await restoringDelivery.close();
+});
+
+test("bounded wait uses delivery schedule, stays unsettled before deadline, and reports pending queued receipt even after provider admission", async () => {
+  const clock = createClock();
+  const slowDispatch = Promise.withResolvers<void>();
+  let admitted = false;
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => false,
+    canSteer: () => true,
+    dispatch: async (request) => {
+      // Production agent-prompt calls admit() before awaiting the provider turn start.
+      if (!request.admit()) throw new Error("not admitted");
+      admitted = true;
+      await slowDispatch.promise;
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  let settled = false;
+  const pendingPromise = delivery
+    .enqueue({
+      recipientId: "agent",
+      messageId: "slow-start",
+      source: { kind: "agent-message", agentId: "parent" },
+      text: "Slow cold start",
+      activeTurnBehavior: "steer",
+    })
+    .then((receipt) => {
+      settled = true;
+      return receipt;
+    });
+
+  await vi.waitFor(() => expect(admitted).toBe(true));
+  clock.advance(4_999);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(settled).toBe(false);
+
+  clock.advance(1);
+  const pendingReceipt = await pendingPromise;
+  expect(pendingReceipt.status).toBe("queued");
+  expect(pendingReceipt.guidance).toContain("still in progress");
+  expect(pendingReceipt.guidance).not.toContain("starts a turn now");
+  expect(pendingReceipt.guidance).not.toContain("Started a new turn");
+  expect(pendingReceipt.guidance).not.toContain("Steered");
+
+  slowDispatch.resolve();
+  await expect(pendingReceipt.dispatched).resolves.toBe("turn_started");
+  await delivery.close();
+});
+
+test("retrying a refused steer after Stop reports held guidance instead of turn-end refusal guidance", async () => {
+  const recipient = createRecipient({ running: true, canSteer: true, refuseSteer: true });
+
+  const payload = {
+    recipientId: "recipient",
+    messageId: "refused-then-stopped",
+    fingerprint: "fp-refused-stop",
+    source: { kind: "agent-message" as const, agentId: "parent" },
+    text: "Check status",
+    activeTurnBehavior: "steer" as const,
+  };
+  const refused = await recipient.delivery.enqueue(payload);
+  expect(refused).toMatchObject({
+    status: "queued",
+    activeTurnBehavior: "queue",
+    guidance: expect.stringContaining("could not be steered mid-turn"),
+  });
+
+  await recipient.stop();
+
+  const retriedAfterStop = await recipient.delivery.enqueue(payload);
+  expect(retriedAfterStop).toMatchObject({
+    status: "queued",
+    activeTurnBehavior: "queue",
+    guidance: expect.stringContaining("Queued and held"),
+  });
+  expect(retriedAfterStop.guidance).not.toContain("could not be steered mid-turn");
+  await recipient.delivery.close();
+});
+
+test("concurrent idempotent retry shares the in-flight urgent attempt and post-claim completion without returning stale queued receipt", async () => {
+  const dispatchGate = Promise.withResolvers<void>();
+  const deliveredGate = Promise.withResolvers<void>();
+  let dispatchCalls = 0;
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    canSteer: () => true,
+    onDelivered: async () => {
+      await deliveredGate.promise;
+    },
+    dispatch: async (request) => {
+      dispatchCalls += 1;
+      await dispatchGate.promise;
+      if (!request.admit()) throw new Error("not admitted");
+      return { disposition: "steered" };
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const payload = {
+    recipientId: "agent",
+    messageId: "idem-steer",
+    fingerprint: "fp-1",
+    source: { kind: "agent-message" as const, agentId: "parent" },
+    text: "Idempotent steer",
+    activeTurnBehavior: "steer" as const,
+  };
+  const first = delivery.enqueue(payload);
+  const second = delivery.enqueue(payload);
+  dispatchGate.resolve();
+
+  const [r1, r2] = await Promise.all([first, second]);
+  expect(dispatchCalls).toBe(1);
+  expect(r1).toMatchObject({
+    status: "dispatched",
+    disposition: "steered",
+    activeTurnBehavior: "steer",
+  });
+  expect(r2).toMatchObject({
+    status: "dispatched",
+    disposition: "steered",
+    activeTurnBehavior: "steer",
+  });
+
+  // A retry arriving after claim but before onDelivered finishes also receives the dispatched receipt.
+  const third = await delivery.enqueue(payload);
+  expect(third).toMatchObject({
+    status: "dispatched",
+    disposition: "steered",
+    activeTurnBehavior: "steer",
+  });
+  await expect(delivery.enqueue({ ...payload, fingerprint: "fp-conflict" })).rejects.toThrow(
+    "agent_request_key_conflict",
+  );
+  expect(dispatchCalls).toBe(1);
+
+  deliveredGate.resolve();
+  await delivery.close();
+});
+
+test("sendDirect returns dispatched (not queued) when retrying a message that already dispatched during completion", async () => {
+  const deliveredGate = Promise.withResolvers<void>();
+  let dispatchCalls = 0;
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    canSteer: () => true,
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      dispatchCalls += 1;
+      return { disposition: "steered" };
+    },
+    onDelivered: async () => {
+      await deliveredGate.promise;
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const payload = {
+    recipientId: "recipient",
+    messageId: "direct-retry-dispatched",
+    fingerprint: "fp-direct-retry",
+    source: { kind: "agent-message" as const, agentId: "parent" },
+    text: "Steer once",
+    activeTurnBehavior: "steer" as const,
+  };
+  const first = await delivery.enqueue(payload);
+  expect(first).toMatchObject({ status: "dispatched", disposition: "steered" });
+
+  let directSendCalls = 0;
+  const retry = await delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      prompt: "Steer once",
+      messageId: payload.messageId,
+      fingerprint: payload.fingerprint,
+    },
+    async () => {
+      directSendCalls += 1;
+      return { disposition: "turn_started" as const, started: Promise.resolve() };
+    },
+  );
+  expect(retry).toMatchObject({
+    disposition: "dispatched",
+    receipt: {
+      status: "dispatched",
+      disposition: "steered",
+      messageId: payload.messageId,
+    },
+  });
+  expect(dispatchCalls).toBe(1);
+  expect(directSendCalls).toBe(0);
+
+  deliveredGate.resolve();
+  await delivery.close();
+});
+
+test("sendDirect retry after Stop refreshes held guidance through the shared duplicate path", async () => {
+  const recipient = createRecipient({ running: true, canSteer: true, refuseSteer: true });
+  const payload = {
+    recipientId: "recipient",
+    messageId: "direct-held-retry",
+    fingerprint: "fp-direct-held",
+    source: { kind: "agent-message" as const, agentId: "parent" },
+    text: "Refused then stopped",
+    activeTurnBehavior: "steer" as const,
+  };
+  const first = await recipient.delivery.enqueue(payload);
+  expect(first.status).toBe("queued");
+  expect(first.guidance).toContain("could not be steered mid-turn");
+
+  await recipient.stop();
+  let directCalls = 0;
+  const retry = await recipient.delivery.sendDirect(
+    {
+      recipientId: payload.recipientId,
+      prompt: payload.text,
+      messageId: payload.messageId,
+      fingerprint: payload.fingerprint,
+    },
+    async () => {
+      directCalls += 1;
+      return { disposition: "turn_started" as const, started: Promise.resolve() };
+    },
+  );
+  expect(retry).toMatchObject({
+    disposition: "queued",
+    receipt: {
+      status: "queued",
+      messageId: payload.messageId,
+      activeTurnBehavior: "queue",
+      guidance: expect.stringContaining("Queued and held"),
+    },
+  });
+  expect(directCalls).toBe(0);
+  await recipient.delivery.close();
+});
+
+test("mixed batch carried by an interrupt reports the applied interrupt behavior on the earlier refused steer receipt", async () => {
+  const deliveredGate = Promise.withResolvers<void>();
+  let refuse = true;
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    canSteer: () => true,
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      if (refuse && request.activeTurnBehavior === "steer" && !request.replaceRunning) {
+        throw new AgentTurnBusyError("steer unavailable");
+      }
+      refuse = false;
+      return { disposition: "turn_started", started: Promise.resolve() };
+    },
+    onDelivered: async () => {
+      await deliveredGate.promise;
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const refusedPayload = {
+    recipientId: "recipient",
+    messageId: "steer-carried",
+    fingerprint: "fp-steer-carried",
+    source: { kind: "agent-message" as const, agentId: "parent" },
+    text: "Carried note",
+    activeTurnBehavior: "steer" as const,
+  };
+  const refused = await delivery.enqueue(refusedPayload);
+  expect(refused.status).toBe("queued");
+
+  const interrupted = await delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "interrupt-carrier",
+    fingerprint: "fp-interrupt-carrier",
+    source: { kind: "agent-message" as const, agentId: "parent" },
+    text: "Interrupt now",
+    activeTurnBehavior: "interrupt",
+  });
+  expect(interrupted).toMatchObject({
+    status: "dispatched",
+    disposition: "turn_started",
+    activeTurnBehavior: "interrupt",
+    guidance: "Interrupted the running turn and started a new turn with your message.",
+  });
+
+  const carriedReceipt = await delivery.enqueue(refusedPayload);
+  expect(carriedReceipt).toMatchObject({
+    status: "dispatched",
+    disposition: "turn_started",
+    activeTurnBehavior: "interrupt",
+    guidance: "Interrupted the running turn and started a new turn with your message.",
+  });
+
+  deliveredGate.resolve();
+  await delivery.close();
+});
+
+test("a second send during archive rollback survives the clear and dispatches once", async () => {
+  const archive = createGate();
+  const clock = createClock();
+  const delivered: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    onError(error) {
+      throw error;
+    },
+    dispatch: async (batch) => {
+      if (batch.messageIds.includes("wake")) {
+        if (batch.rearchiveOnLoadFailure?.()) {
+          await archive.pass();
+          await delivery.clearRecipient(batch.recipientId, "archived");
+        }
+        throw new Error("history failed");
+      }
+      delivered.push(...batch.messageIds);
+      return { disposition: "steered" };
+    },
+  });
+  onTestFinished(() => delivery.close());
+  const first = delivery.enqueue({
+    recipientId: "chat",
+    messageId: "wake",
+    text: "Wake up",
+    direct: true,
+    activeTurnBehavior: "steer",
+  });
+  await archive.entered;
+  const second = delivery.enqueue({
+    recipientId: "chat",
+    messageId: "next",
+    text: "Keep me",
+    activeTurnBehavior: "queue",
+  });
+  archive.release();
+  await expect(first).rejects.toThrow("history failed");
+  const receipt = await second;
+  expect((await delivery.list("chat")).items).toMatchObject([{ id: "next" }]);
+  clock.advance(2000);
+  await receipt.dispatched;
+  await expect
+    .poll(async () => (await delivery.list("chat")).items, { timeout: 10_000 })
+    .toEqual([]);
+  expect(delivered).toEqual(["next"]);
 });

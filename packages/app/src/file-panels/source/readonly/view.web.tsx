@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { withUnistyles } from "react-native-unistyles";
 import { FileFind, FileFindModel } from "../find/index.web";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { getLanguageForFile } from "@getpaseo/highlight";
+import type { Theme } from "@/styles/theme";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
-import type { EditorVisualTheme } from "../editor/extensions.web";
+import { editorVisualThemeFrom, type EditorVisualTheme } from "../editor/contract";
 import { editorTheme } from "../editor/extensions.web";
+import { getLanguageForFile } from "../editor/language/index.web";
 import { FilePanelLoading } from "../../loading";
 import type { SourcePresentation } from "./presentation";
 
@@ -15,21 +17,20 @@ interface FileSourceViewProps {
   location: WorkspaceFileLocation;
   navigationRevision: number;
   presentation: Exclude<SourcePresentation, "unsupported">;
-  theme: EditorVisualTheme;
 }
 
 const languageCompartment = new Compartment();
 const themeCompartment = new Compartment();
 
 /** A read-only source view for files Source does not edit. Shows Loading until the editor exists. */
-export function FileSourceView({
+function CodeMirrorSourceView({
   content,
   filename,
   location,
   navigationRevision,
   presentation,
   theme,
-}: FileSourceViewProps) {
+}: FileSourceViewProps & { theme: EditorVisualTheme }) {
   const [find] = useState(() => new FileFindModel());
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -51,9 +52,7 @@ export function FileSourceView({
             "aria-label": `Source for ${values.filename}`,
           }),
           EditorView.editable.of(false),
-          languageCompartment.of(
-            languageFor({ filename: values.filename, presentation: values.presentation }),
-          ),
+          languageCompartment.of(languageFor(values.filename, values.presentation)),
           themeCompartment.of(editorTheme(values.theme)),
         ],
       }),
@@ -75,7 +74,7 @@ export function FileSourceView({
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: [
-        languageCompartment.reconfigure(languageFor({ filename, presentation })),
+        languageCompartment.reconfigure(languageFor(filename, presentation)),
         themeCompartment.reconfigure(editorTheme(theme)),
       ],
     });
@@ -98,13 +97,13 @@ export function FileSourceView({
   );
 }
 
-function languageFor(input: {
-  filename: string;
-  presentation: Exclude<SourcePresentation, "unsupported">;
-}) {
-  return input.presentation === "highlighted"
-    ? (getLanguageForFile(input.filename)?.extension ?? [])
-    : [];
+export const FileSourceView = withUnistyles(CodeMirrorSourceView, (theme: Theme) => ({
+  theme: editorVisualThemeFrom(theme),
+}));
+
+function languageFor(filename: string, presentation: Exclude<SourcePresentation, "unsupported">) {
+  if (presentation !== "highlighted") return [];
+  return getLanguageForFile(filename)?.extension ?? [];
 }
 
 const FRAME_STYLE = {

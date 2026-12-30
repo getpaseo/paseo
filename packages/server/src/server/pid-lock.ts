@@ -12,6 +12,7 @@ export interface PidLockInfo {
   hostname: string;
   uid: number;
   listen: string | null;
+  ownerEndpoint?: string;
   serverId?: string | null;
   desktopManaged?: boolean;
   heartbeat?: true;
@@ -28,18 +29,23 @@ function isOptionalNullableString(value: unknown): value is string | null | unde
 
 function parseOptionalPidLockFields(
   record: Record<string, unknown>,
-): Pick<PidLockInfo, "serverId" | "desktopManaged" | "heartbeat" | "bootId"> | null {
+): Pick<
+  PidLockInfo,
+  "ownerEndpoint" | "serverId" | "desktopManaged" | "heartbeat" | "bootId"
+> | null {
   if (!isOptionalNullableString(record.serverId)) return null;
   if (record.desktopManaged !== undefined && typeof record.desktopManaged !== "boolean") {
     return null;
   }
   if (record.heartbeat !== undefined && record.heartbeat !== true) return null;
+  if (!isOptionalString(record.ownerEndpoint)) return null;
   if (!isOptionalString(record.bootId)) return null;
 
   return {
     ...(record.serverId !== undefined ? { serverId: record.serverId } : {}),
     ...(record.desktopManaged !== undefined ? { desktopManaged: record.desktopManaged } : {}),
     ...(record.heartbeat !== undefined ? { heartbeat: record.heartbeat } : {}),
+    ...(record.ownerEndpoint ? { ownerEndpoint: record.ownerEndpoint } : {}),
     ...(record.bootId !== undefined ? { bootId: record.bootId } : {}),
   };
 }
@@ -146,8 +152,17 @@ export function writtenDuringThisBoot(stamp: {
  * however alive its PID looks.
  */
 export function isPidLockOwnerRunning(lock: PidLockInfo): boolean {
-  if (!writtenDuringThisBoot(lock)) return false;
-  return isPidRunning(lock.pid);
+  return isStampedProcessRunning(lock);
+}
+
+/** Whether the process that stamped a record with its PID during this boot is still running. */
+export function isStampedProcessRunning(stamp: {
+  pid: number;
+  startedAt: string;
+  bootId?: string | null;
+}): boolean {
+  if (!writtenDuringThisBoot(stamp)) return false;
+  return isPidRunning(stamp.pid);
 }
 
 function getPidFilePath(paseoHome: string): string {
@@ -398,7 +413,9 @@ export function startPidLockHeartbeat(
 
 export async function updatePidLock(
   paseoHome: string,
-  patch: { listen: string; serverId: string } | { listen: null; serverId: null },
+  patch:
+    | { listen: string; serverId: string; ownerEndpoint?: string }
+    | { listen: null; serverId: null; ownerEndpoint?: undefined },
   options?: { ownerPid?: number },
 ): Promise<void> {
   const pidPath = getPidFilePath(paseoHome);
@@ -416,9 +433,12 @@ export async function updatePidLock(
       );
     }
 
+    const { ownerEndpoint: _previousOwnerEndpoint, ...baseLock } = existingLock;
     const updatedLock: PidLockInfo = {
-      ...existingLock,
-      ...patch,
+      ...baseLock,
+      listen: patch.listen,
+      serverId: patch.serverId,
+      ...(patch.listen && patch.ownerEndpoint ? { ownerEndpoint: patch.ownerEndpoint } : {}),
     };
     await fd.truncate(0);
     await fd.writeFile(JSON.stringify(updatedLock));
