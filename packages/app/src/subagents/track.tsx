@@ -7,7 +7,7 @@ import {
   WorkspaceMetaLine,
 } from "@/components/sidebar/workspace-meta-row";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
-import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
+import { memo, useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import Archive from "lucide-react-native/icons/archive";
@@ -25,6 +25,7 @@ import {
   type WorkspaceTabPresentation,
 } from "@/screens/workspace/workspace-tab-presentation";
 import type { Theme } from "@/styles/theme";
+import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { AgentFactsCatalog, useAgentFactsLine } from "@/panels/agent-facts-line";
 import { getPanelManifest } from "@/panels/panel-manifest";
 import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
@@ -48,6 +49,7 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 });
 
 export interface SubagentsTrackProps {
+  targetKey?: string;
   serverId: string;
   /** The workspace whose pane lists these subagents; rows from elsewhere say where they run. */
   workspaceId: string;
@@ -82,7 +84,17 @@ function useRowPresentation(row: SubagentRow, serverId: string): WorkspaceTabPre
   };
 }
 
-export function SubagentsTrack({
+export const SubagentsTrack = memo(function SubagentsTrack(
+  props: SubagentsTrackProps,
+): ReactElement | null {
+  if (props.rows.length === 0) {
+    return null;
+  }
+  return <SubagentsTrackContent {...props} />;
+});
+
+function SubagentsTrackContent({
+  targetKey,
   serverId,
   workspaceId,
   rows,
@@ -94,15 +106,11 @@ export function SubagentsTrack({
   onArchiveFinished,
   archiveFinishedStatus = IDLE_ARCHIVE_FINISHED_STATUS,
   onDetachSubagent,
-}: SubagentsTrackProps): ReactElement | null {
+}: SubagentsTrackProps): ReactElement {
   const { t } = useTranslation();
   const sheetPanePage = useSheetPanePage();
   const hostBadges = useHostBadges({ enabled: true });
   const currentProjectId = useWorkspaceFields(serverId, workspaceId, selectProjectId);
-
-  if (rows.length === 0) {
-    return null;
-  }
 
   const pill = buildSubagentPillPresentation(t, rows);
   const finishedCount = countFinishedSubagents(rows);
@@ -114,17 +122,16 @@ export function SubagentsTrack({
 
   return (
     <>
-      {/* The panel mounts its rows on open; their catalogs load while the pill is on screen. */}
+      {/* The panel mounts its rows on open; their catalogs load after the switch settles. */}
       {rows.map((row) =>
         row.kind === "paseo" ? (
-          <AgentFactsCatalog
-            key={`${row.address.serverId}:${row.id}`}
-            serverId={row.address.serverId}
-            agentId={row.id}
-          />
+          <AfterWorkspaceSwitch key={`${row.address.serverId}:${row.id}`}>
+            <AgentFactsCatalog serverId={row.address.serverId} agentId={row.id} />
+          </AfterWorkspaceSwitch>
         ) : null,
       )}
       <ComposerTrackPill
+        targetKey={targetKey}
         pages={pages}
         testID="subagents-track-header"
         segments={pill.segments}

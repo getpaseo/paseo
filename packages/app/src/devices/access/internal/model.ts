@@ -1,10 +1,15 @@
-import type {
-  AccessAccountEntry,
-  AccessCredentialSummary,
-  AccessInvitationSummary,
-  AccessPolicy,
+import {
+  BUILT_IN_OWNER_ACCOUNT_ID,
+  classifyHumanAccountRole,
+  type AccessAccountEntry,
+  type AccessCredentialSummary,
+  type AccessInvitationSummary,
+  type AccessPolicy,
 } from "@getpaseo/protocol/access";
-import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
+import type {
+  DaemonSessionSummary,
+  DaemonSessionTransport,
+} from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { canManageAccess } from "@/devices/can-manage-access";
 import { partitionSessions, sessionsSignedInAs, type LiveClients } from "@/devices/live-clients";
@@ -19,6 +24,7 @@ import {
   type AccessControlEffects,
   type AccessControlHost,
 } from "./access-control-effects";
+import { describeSignOut, type SignOutEffects, type SignOutHost } from "./sign-out-effects";
 
 /**
  * What the Devices screen shows for a host with accounts. Plain data in, plain data out: the host's
@@ -27,9 +33,6 @@ import {
  */
 
 export type AccountRole = "owner" | "collaborator";
-
-/** The built-in owner is the root of trust: only that account may change it. */
-const BUILT_IN_OWNER_ID = "owner";
 
 export interface AccessSnapshot {
   policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">;
@@ -83,7 +86,10 @@ export interface DeviceView {
   lastUsedAt: string;
   isThisDevice: boolean;
   presence: DevicePresence;
-  canRevoke: boolean;
+  /** How it is connected, or was until it dropped a moment ago. Empty when the host does not say. */
+  routes: DaemonSessionTransport[];
+  /** Null when this device is not offered to be signed out. */
+  signOut: SignOutEffects | null;
 }
 
 /** What names an account on screen. */
@@ -99,7 +105,8 @@ export interface AccountView extends AccountIdentity {
   devices: DeviceView[];
   onlineCount: number;
   canAddDevice: boolean;
-  canRevokeAccount: boolean;
+  /** What removing the person does. Null when that is not offered. */
+  removal: SignOutEffects | null;
 }
 
 /** Your own account, with the invites still waiting to add a device to it. */
@@ -146,6 +153,8 @@ export type DevicesScreenModel =
       sharedAccounts: AccountView[];
       /** Pending invites to anyone but you. */
       sharedInvitations: InvitationView[];
+      /** True only while access control is on. */
+      canInvitePeople: boolean;
       turnOn: AccessControlEffects;
       /** Set while the relay lets in a device that brings nothing. */
       requireRelayInvites: AccessControlEffects | null;
@@ -160,6 +169,8 @@ export type DevicesScreenModel =
       yourAccount: YourAccountView;
       sharedAccounts: AccountView[];
       sharedInvitations: InvitationView[];
+      /** True only while access control is on. */
+      canInvitePeople: boolean;
       /** Live sessions no account card stands for: local, hub, password, legacy and service. */
       otherConnections: DaemonSessionSummary[];
     };
@@ -177,7 +188,7 @@ export function describeSignedInAccount(input: {
 }): AccountIdentity | null {
   const { isConnected, currentAccount, serverPermissions } = input;
   if (!isConnected || !currentAccount) return null;
-  const role = roleOfEntry({ id: currentAccount.id, permissions: serverPermissions });
+  const role = classifyHumanAccountRole({ id: currentAccount.id, permissions: serverPermissions });
   return { ...currentAccount, role };
 }
 
@@ -194,7 +205,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
   const account = buildYourAccount(context);
   const sharedAccounts = accounts
     .filter((entry) => entry.id !== currentAccount.id && !entry.service)
-    .map((entry) => buildAccountView(entry, roleOfEntry(entry), context));
+    .map((entry) => buildAccountView(entry, classifyHumanAccountRole(entry), context));
   const invitations = buildPendingInvitations(context, [account, ...sharedAccounts]);
   const yourAccount: YourAccountView = { ...account, pendingInvitations: invitations.yours };
   if (!canManageAccess(input.serverPermissions)) {
@@ -211,21 +222,19 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     accounts: cards,
     connections: input.connections,
   };
+  const hasAnySavedDevice = cards.some((card) => card.devices.length > 0);
   if (policy.mode === "open") {
     return {
       mode: "owner_open",
       hostAccess,
-      otherConnections: cards.some((card) => card.devices.length > 0)
-        ? buildOtherConnections(context, cards)
-        : null,
+      otherConnections: hasAnySavedDevice ? buildOtherConnections(context, cards) : null,
       yourAccount:
-        policy.relayRequiresAuth ||
-        yourAccount.devices.length > 0 ||
-        yourAccount.pendingInvitations.length > 0
+        policy.relayRequiresAuth || hasAnySavedDevice || yourAccount.pendingInvitations.length > 0
           ? yourAccount
           : null,
       sharedAccounts,
       sharedInvitations: invitations.shared,
+      canInvitePeople: hostAccess.accessControl.on,
       turnOn: describeAccessControlChange("turn_on", accessControlHost),
       requireRelayInvites: isRelayOpen(accessControlHost)
         ? describeAccessControlChange("require_relay_invites", accessControlHost)
@@ -242,6 +251,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     yourAccount,
     sharedAccounts,
     sharedInvitations: invitations.shared,
+    canInvitePeople: hostAccess.accessControl.on,
     otherConnections: buildOtherConnections(context, cards),
   };
 }
@@ -273,7 +283,10 @@ function buildAccessControl(host: {
 }
 
 function mayChangeAccount(context: Context, accountId: string): boolean {
-  return accountId !== BUILT_IN_OWNER_ID || context.access.currentAccount.id === BUILT_IN_OWNER_ID;
+  return (
+    accountId !== BUILT_IN_OWNER_ACCOUNT_ID ||
+    context.access.currentAccount.id === BUILT_IN_OWNER_ACCOUNT_ID
+  );
 }
 
 /** The host refuses an invitation that grants more than the inviting session holds. */
@@ -281,15 +294,6 @@ function holdsAllOf(entry: AccessAccountEntry, context: Context): boolean {
   const held = context.serverPermissions;
   if (held === undefined || entry.id === context.access.currentAccount.id) return true;
   return (entry.permissions ?? []).every((permission) => held.includes(permission));
-}
-
-function roleOfEntry(entry: {
-  id: string;
-  permissions?: readonly DaemonPermission[];
-}): AccountRole {
-  return entry.id === BUILT_IN_OWNER_ID || entry.permissions?.includes("access.manage")
-    ? "owner"
-    : "collaborator";
 }
 
 function buildYourAccount(context: Context): AccountView {
@@ -303,7 +307,7 @@ function buildYourAccount(context: Context): AccountView {
     permissions: [...currentAccount.permissions],
     credentials: listed?.credentials,
   };
-  return buildAccountView(entry, roleOfEntry(entry), context);
+  return buildAccountView(entry, classifyHumanAccountRole(entry), context);
 }
 
 function buildAccountView(
@@ -316,6 +320,11 @@ function buildAccountView(
     .filter((credential) => credential.revokedAt === null)
     .map((credential) => buildDeviceView(credential, entry.id, context))
     .sort(compareDevices);
+  // Your own account is neither extended nor removed from here, and nobody removes the built-in owner.
+  const canRemove =
+    !isCurrentAccount &&
+    entry.id !== BUILT_IN_OWNER_ACCOUNT_ID &&
+    mayChangeAccount(context, entry.id);
   return {
     id: entry.id,
     label: entry.label,
@@ -323,11 +332,9 @@ function buildAccountView(
     role,
     devices,
     onlineCount: devices.filter((device) => device.presence === "online").length,
-    // Your own account is neither extended nor revoked from here, and nobody revokes the built-in owner.
     canAddDevice:
       !isCurrentAccount && mayChangeAccount(context, entry.id) && holdsAllOf(entry, context),
-    canRevokeAccount:
-      !isCurrentAccount && entry.id !== BUILT_IN_OWNER_ID && mayChangeAccount(context, entry.id),
+    removal: canRemove ? describeSignOut(devices, signOutHostOf(context)) : null,
   };
 }
 
@@ -349,23 +356,34 @@ function buildDeviceView(
       ? keyMatches || sessions?.some((session) => session.isCurrentSession) === true
       : credential.id === currentCredentialId;
   // A session kept with no sockets is a device that dropped and has not come back yet.
-  const isConnected = sessions?.some((session) => session.socketCount > 0) || isThisDevice;
+  const connected = sessions?.filter((session) => session.socketCount > 0) ?? [];
+  const latest = connected.length > 0 ? connected : (sessions ?? []);
   let presence: DevicePresence = "unknown";
-  if (isConnected) presence = "online";
+  if (connected.length > 0 || isThisDevice) presence = "online";
   else if (sessions !== null) presence = "offline";
-  return {
+  const device = {
     credentialId: credential.id,
     label: credential.label,
     lastUsedAt: credential.lastUsedAt,
-    isThisDevice,
     presence,
-    // Revoking the device in use locks the user out, and so does revoking it before this device
-    // knows which one it is.
-    canRevoke:
-      (currentCredentialId !== undefined || deviceKey.status === "ready") &&
-      !isThisDevice &&
-      mayChangeAccount(context, accountId),
+    routes: latest.map((session) => session.transport),
   };
+  // Signing out the device in use locks the user out, and so does signing it out before this
+  // device knows which one it is.
+  const canSignOut =
+    (currentCredentialId !== undefined || deviceKey.status === "ready") &&
+    !isThisDevice &&
+    mayChangeAccount(context, accountId);
+  return {
+    ...device,
+    isThisDevice,
+    signOut: canSignOut ? describeSignOut([device], signOutHostOf(context)) : null,
+  };
+}
+
+function signOutHostOf(context: Context): SignOutHost {
+  const { access, passwordConfigured, independentHostPassword } = context;
+  return { policy: access.policy, passwordConfigured, independentHostPassword };
 }
 
 function compareDevices(a: DeviceView, b: DeviceView): number {

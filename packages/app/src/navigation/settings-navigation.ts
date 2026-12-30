@@ -1,6 +1,7 @@
 import { router, type Href } from "expo-router";
 import { navigateToLastWorkspace } from "@/stores/navigation-active-workspace-store";
 import {
+  buildAgentProfileSettingsRoute,
   buildClientHostSettingsRoute,
   buildNewWorkspaceRoute,
   buildProjectSettingsRoute,
@@ -68,7 +69,9 @@ export type SettingsView =
   /** Plugins has its own screen outside Settings. */
   | { kind: "host"; serverId: string; section: Exclude<HostSectionSlug, "plugins"> }
   | { kind: "project"; serverId: string; projectId: string }
-  | { kind: "provider"; serverId: string; providerId: string };
+  | { kind: "provider"; serverId: string; providerId: string }
+  /** A null `profileId` is the page for a new profile. */
+  | { kind: "agentProfile"; serverId: string; profileId: string | null };
 
 export function openHostOverview(serverId: string): void {
   router.push(buildSettingsHostSectionRoute(serverId, "daemon"));
@@ -115,6 +118,34 @@ export function openProviderSettings(
   openSettingsItem(buildProviderSettingsRoute(serverId, providerId), { providerId }, options);
 }
 
+export interface OpenAgentProfileOptions {
+  /**
+   * The open profile being replaced beside the list (`null` when replacing the New profile page).
+   * Omit to push onto history.
+   */
+  replacing?: string | null;
+}
+
+/** A null `profileId` opens the page for a new profile. */
+export function openAgentProfileSettings(
+  serverId: string,
+  profileId: string | null,
+  options: OpenAgentProfileOptions = {},
+): void {
+  const route = buildAgentProfileSettingsRoute(serverId, profileId);
+  if (!("replacing" in options)) {
+    router.push(route);
+    return;
+  }
+  // Existing profiles share one route (`agent-profiles/[profileId]`), while New profile is a
+  // sibling route (`new-agent-profile`) and must replace the route instead of updating params.
+  if (profileId !== null && options.replacing !== null) {
+    openSettingsItem(route, { profileId }, { replacesOpenItem: true });
+    return;
+  }
+  router.replace(route);
+}
+
 /** Leaves a settings page about a removed host for the list of hosts. */
 export function leaveRemovedHostSettings({ isCompact }: { isCompact: boolean }): void {
   const target = buildSettingsSectionRoute("hosts");
@@ -153,6 +184,8 @@ function resolveSettingsParentRoute(view: Exclude<SettingsView, { kind: "root" }
       return buildProjectsSettingsRoute(view.serverId);
     case "provider":
       return buildSettingsHostSectionRoute(view.serverId, "providers");
+    case "agentProfile":
+      return buildSettingsHostSectionRoute(view.serverId, "agent-profiles");
     default:
       return buildSettingsRoute();
   }

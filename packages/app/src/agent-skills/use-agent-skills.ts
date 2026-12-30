@@ -7,7 +7,7 @@ import type {
   AgentSkillsStatus,
 } from "@getpaseo/protocol/messages";
 import { useToast } from "@/contexts/toast-context";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -30,13 +30,11 @@ export function useAgentSkills(serverId: string) {
     },
     [serverId, toast],
   );
-  const query = useFetchQuery<AgentSkillsStatus, Error>({
+  const query = useHostQuery<AgentSkillsStatus, Error>({
+    serverId,
     queryKey,
-    queryFn: () => {
-      if (!client) throw new Error(t("settings.host.skills.unavailable"));
-      return client.getAgentSkillsStatus();
-    },
-    enabled: supported && client !== null && connected,
+    read: (hostClient) => hostClient.getAgentSkillsStatus(),
+    enabled: supported,
     retry: false,
     dataShape: "value",
     staleTimeMs: 0,

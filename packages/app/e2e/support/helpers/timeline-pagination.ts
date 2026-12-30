@@ -1,13 +1,13 @@
 import { expect, type Locator, type TestInfo, type Page } from "@playwright/test";
+import { waitForSentRowsToShow } from "./agent-stream";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
-import { readReplicaCache } from "./replica-cache-storage";
+import { waitForDisplayOnlyTimelineCache } from "./replica-cache-storage";
 import {
   delayAgentBootstrapTailResponse,
   delayAgentOlderTimelineResponse,
   holdDaemonHydration,
   holdAgentOlderTimelinePages,
   type AgentTimelineResponseGate,
-  type BootstrapTimelineGate,
   type OlderTimelinePagesGate,
   type OlderTimelinePagesOptions,
 } from "./agent-timeline-gate";
@@ -44,6 +44,16 @@ export interface ItemPagedToolGroupAgent extends MockAgentWorkspace {
   loadedCommands: number;
 }
 
+export interface SplitOversizedTurnAgent extends MockAgentWorkspace {
+  oldestPrompt: string;
+  oversizedTurnPrompt: string;
+  totalCommands: number;
+  /** Commands loaded in the initial cut tail page (39 commands + 1 final reply). */
+  initialLoadedCommands: number;
+  /** Commands loaded after one manual Load earlier page (+40 commands). */
+  afterFirstManualLoadCommands: number;
+}
+
 interface ToolCallGroupPositionSnapshot {
   top: number;
 }
@@ -76,6 +86,7 @@ interface OlderHistoryPages {
   expectRepeatedEntries(): void;
   expectOwnedTextRendered(text: string): Promise<void>;
   releasePage(pageNumber: number): void;
+  failPage(pageNumber: number): void;
   requestCount(): number;
 }
 
@@ -179,6 +190,147 @@ export async function seedItemPagedToolGroupTimeline(): Promise<ItemPagedToolGro
   };
 }
 
+/**
+ * Older short turns followed by one oversized 100-command turn. Under item paging (40 rows/page),
+ * the initial tail ends mid-turn (39 commands + 1 final reply), so auto-load stops immediately on
+ * the cut turn and hands control to "Load earlier".
+ */
+export async function seedSplitOversizedTurnTimeline(): Promise<SplitOversizedTurnAgent> {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "timeline-split-oversized-turn-",
+    title: "Split oversized turn pagination",
+  });
+  const olderTurns = 6;
+  const totalCommands = 100;
+  const olderPrompt = (index: number) =>
+    `split-turn-older-${index}: emit 1 coalesced agent stream updates`;
+  const oversizedTurnPrompt = `emit ${totalCommands} tool agent stream updates`;
+
+  for (let index = 0; index < olderTurns; index += 1) {
+    await agent.client.sendAgentMessage(agent.agentId, olderPrompt(index));
+    await agent.client.waitForFinish(agent.agentId, 15_000);
+  }
+  await agent.client.sendAgentMessage(agent.agentId, oversizedTurnPrompt);
+  await agent.client.waitForFinish(agent.agentId, 30_000);
+
+  return {
+    ...agent,
+    oldestPrompt: olderPrompt(0),
+    oversizedTurnPrompt,
+    totalCommands,
+    initialLoadedCommands: ITEM_PAGE_SIZE - 1,
+    afterFirstManualLoadCommands: ITEM_PAGE_SIZE * 2 - 1,
+  };
+}
+
+function visibleTimeline(page: Page): Locator {
+  return page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+}
+
+async function rememberTimelineElementTop(locator: Locator, description: string): Promise<number> {
+  await expect(locator).toBeVisible();
+  const box = await locator.boundingBox();
+  if (!box) {
+    throw new Error(`Expected a rendered ${description}`);
+  }
+  return box.y;
+}
+
+async function expectTimelineElementTopPreserved(
+  locator: Locator,
+  beforeTop: number,
+  message: string,
+): Promise<void> {
+  await expect(locator).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        const box = await locator.boundingBox();
+        return box ? Math.abs(box.y - beforeTop) : Number.POSITIVE_INFINITY;
+      },
+      { message },
+    )
+    .toBeLessThanOrEqual(2);
+}
+
+export async function expectPartialTurnSummary(page: Page, commandCount: number): Promise<void> {
+  const summary = visibleTimeline(page).getByTestId("turn-summary").first();
+  await expect(summary).toBeVisible({ timeout: 15_000 });
+  await expect(summary).toContainText(`Ran ${commandCount} commands`);
+  await expect(summary).not.toContainText(`${commandCount}+`);
+  await expect(summary.getByTestId("turn-summary-partial")).toHaveText("Partial");
+}
+
+export async function expectCompleteTurnSummary(page: Page, commandCount: number): Promise<void> {
+  const summary = visibleTimeline(page).getByTestId("turn-summary").first();
+  await expect(summary).toBeVisible({ timeout: 15_000 });
+  await expect(summary).toContainText(`Ran ${commandCount} commands`);
+  await expect(summary.getByTestId("turn-summary-partial")).toHaveCount(0);
+}
+
+export async function openTurnSummary(page: Page): Promise<void> {
+  const timeline = visibleTimeline(page);
+  const button = timeline.getByTestId("turn-summary").first().getByRole("button");
+  await expect(button).toBeVisible();
+  await expect(timeline.getByTestId("tool-call-badge")).toHaveCount(0);
+  await button.click();
+  await expect(timeline.getByTestId("tool-call-badge").first()).toBeVisible({ timeout: 10_000 });
+}
+
+export async function expectTurnSummaryExpanded(page: Page): Promise<void> {
+  await expect(visibleTimeline(page).getByTestId("tool-call-badge").first()).toBeVisible({
+    timeout: 10_000,
+  });
+}
+
+export async function rememberTurnSummaryPosition(page: Page): Promise<{ top: number }> {
+  const summary = visibleTimeline(page).getByTestId("turn-summary").first();
+  return { top: await rememberTimelineElementTop(summary, "turn summary row") };
+}
+
+export async function expectTurnSummaryPositionPreserved(
+  page: Page,
+  before: { top: number },
+): Promise<void> {
+  const summary = visibleTimeline(page).getByTestId("turn-summary").first();
+  await expectTimelineElementTopPreserved(
+    summary,
+    before.top,
+    "turn summary keeps its viewport position after prepend",
+  );
+}
+
+export async function expectLoadEarlierVisible(page: Page): Promise<void> {
+  const slot = page.getByTestId("older-history-slot");
+  await expect(slot.getByRole("button", { name: "Load earlier", exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+}
+
+export async function clickLoadEarlierHistory(page: Page): Promise<void> {
+  const slot = page.getByTestId("older-history-slot");
+  const button = slot.getByRole("button", { name: "Load earlier", exact: true });
+  await expect(button).toBeVisible({ timeout: 15_000 });
+  await button.click();
+}
+
+export async function expectRetryOlderHistoryVisible(page: Page): Promise<void> {
+  const slot = page.getByTestId("older-history-slot");
+  await expect(slot.getByRole("button", { name: "Retry", exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+}
+
+export async function clickRetryOlderHistory(page: Page): Promise<void> {
+  // Move the pointer off the failure toast (whose hover pauses auto-dismiss) before clicking Retry.
+  await page.mouse.move(0, 0);
+  await expect(page.getByTestId("agent-load-older-history-toast")).toBeHidden({ timeout: 10_000 });
+  const slot = page.getByTestId("older-history-slot");
+  const button = slot.getByRole("button", { name: "Retry", exact: true });
+  await expect(button).toBeVisible({ timeout: 15_000 });
+  await button.click();
+}
+
 export async function useChatDisplay(
   page: Page,
   chatDisplay: "full" | "collapseToolCalls" | "collapseTurns",
@@ -189,8 +341,7 @@ export async function useChatDisplay(
 }
 
 function toolCallGroup(page: Page, commandCount: number): Locator {
-  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-  return timeline
+  return visibleTimeline(page)
     .getByTestId("tool-call-group")
     .getByRole("button", { name: `Ran ${commandCount} commands`, exact: true });
 }
@@ -199,13 +350,12 @@ export async function rememberToolCallGroupPosition(
   page: Page,
   commandCount: number,
 ): Promise<ToolCallGroupPositionSnapshot> {
-  const group = toolCallGroup(page, commandCount);
-  await expect(group).toBeVisible();
-  const box = await group.boundingBox();
-  if (!box) {
-    throw new Error(`Expected a rendered tool-call group of ${commandCount} commands`);
-  }
-  return { top: box.y };
+  return {
+    top: await rememberTimelineElementTop(
+      toolCallGroup(page, commandCount),
+      `tool-call group of ${commandCount} commands`,
+    ),
+  };
 }
 
 /** The group the reader was on keeps its place on screen, now counting the older page's calls. */
@@ -214,17 +364,11 @@ export async function expectToolCallGroupPositionPreserved(
   commandCount: number,
   before: ToolCallGroupPositionSnapshot,
 ): Promise<void> {
-  const group = toolCallGroup(page, commandCount);
-  await expect(group).toBeVisible();
-  await expect
-    .poll(
-      async () => {
-        const box = await group.boundingBox();
-        return box ? Math.abs(box.y - before.top) : Number.POSITIVE_INFINITY;
-      },
-      { message: `the group of ${commandCount} commands keeps its viewport position` },
-    )
-    .toBeLessThanOrEqual(2);
+  await expectTimelineElementTopPreserved(
+    toolCallGroup(page, commandCount),
+    before.top,
+    `the group of ${commandCount} commands keeps its viewport position`,
+  );
 }
 
 export async function scrollThroughOlderHistoryPages(
@@ -351,6 +495,17 @@ export async function expectTimelinePromptNotMounted(page: Page, prompt: string)
   await expect(timeline.getByText(prompt, { exact: true })).toHaveCount(0);
 }
 
+/** The page received the prompt live, but rows before it are still missing. */
+export async function expectLivePromptWaits(
+  page: Page,
+  hydration: AgentTimelineResponseGate,
+  prompt: string,
+): Promise<void> {
+  await hydration.waitForLivePrompt();
+  await waitForSentRowsToShow(page);
+  await expectTimelinePromptNotMounted(page, prompt);
+}
+
 export async function makeLoadedTimelineFitViewport(page: Page): Promise<void> {
   await page.setViewportSize({ width: 1280, height: 20_000 });
 }
@@ -373,15 +528,10 @@ export async function reloadAgentTimelineFromPersistedReplica(
   page: Page,
   agent: LongTimelineAgent,
 ): Promise<void> {
-  await expect
-    .poll(async () => {
-      const cache = await readReplicaCache(page);
-      const timeline = cache?.hosts
-        ?.flatMap((host) => host.timelines)
-        .find((candidate) => candidate.agentId === agent.agentId);
-      return timeline?.items?.length === 50;
-    })
-    .toBe(true);
+  await waitForDisplayOnlyTimelineCache(page, {
+    agentId: agent.agentId,
+    newestText: agent.newestPrompt,
+  });
 
   await page.reload();
   await expectTimelinePromptVisible(page, agent.newestPrompt);
@@ -450,6 +600,9 @@ export async function holdOlderHistoryPages(
     },
     releasePage(pageNumber) {
       gate.releasePage(pageNumber);
+    },
+    failPage(pageNumber) {
+      gate.failPage(pageNumber);
     },
     requestCount() {
       return gate.getRequestCount();
@@ -538,15 +691,21 @@ export async function expectTimelineViewportAnchoredAfterPrepend(
   expect(Math.abs(contentGrowth - scrollAdjustment)).toBeLessThanOrEqual(2);
 }
 
+export interface PartialLoadedTurn {
+  prompt: string;
+  summaryRowId: string;
+}
+
 /**
  * Item-based pages from older hosts split turns, so the oldest loaded turn starts
- * mid-turn: its prompt is above loaded history. Returns that prompt.
+ * mid-turn: its prompt is above loaded history. Returns that prompt and its leading
+ * summary row's stable `data-history-row-id`.
  */
 export async function expectOldestLoadedTurnPartial(
   page: Page,
   prompts: readonly string[],
-): Promise<string> {
-  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+): Promise<PartialLoadedTurn> {
+  const timeline = visibleTimeline(page);
   const oldestLoadedPrompt = await timeline
     .getByTestId("user-message")
     .first()
@@ -557,32 +716,41 @@ export async function expectOldestLoadedTurnPartial(
   await expect(oldestRow.getByTestId("user-message"), "rows above the oldest prompt").toHaveCount(
     0,
   );
-  const partialPrompt = prompts[loadedIndex - 1]!;
-  await expectTimelinePromptNotMounted(page, partialPrompt);
-  return partialPrompt;
+  await expect(oldestRow.getByTestId("turn-summary")).toBeVisible();
+  const summaryRowId = await oldestRow.getAttribute("data-history-row-id");
+  expect(summaryRowId, "leading partial turn exposes a stable history row id").toBeTruthy();
+  const prompt = prompts[loadedIndex - 1]!;
+  await expectTimelinePromptNotMounted(page, prompt);
+  return { prompt, summaryRowId: summaryRowId! };
 }
 
-/** The reader stays with the turn they were reading once it folds behind its summary. */
-export async function expectFoldedTurnAtReadingPosition(page: Page, prompt: string): Promise<void> {
-  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-  const promptRow = timeline.locator("[data-history-row-id]").filter({ hasText: prompt });
+/** The reader stays with the exact folded summary row once an older page completes it. */
+export async function expectFoldedTurnAtReadingPosition(
+  page: Page,
+  partialTurn: PartialLoadedTurn,
+): Promise<void> {
+  const timeline = visibleTimeline(page);
+  const promptRow = timeline.getByTestId("user-message").filter({ hasText: partialTurn.prompt });
+  const summaryRow = timeline.locator(
+    `[data-history-row-id=${JSON.stringify(partialTurn.summaryRowId)}]`,
+  );
   await expect(promptRow).toBeVisible({ timeout: 15_000 });
-  // The folded turn's summary line is the row under its prompt.
-  const hostId = await promptRow.getAttribute("data-history-row-id");
-  const summaryRow = timeline.locator(`[data-history-row-id="turn-summary:${hostId}"]`);
-  await expect(summaryRow.getByTestId("turn-summary")).toBeVisible();
+  await expect(summaryRow.getByTestId("turn-summary")).toBeVisible({ timeout: 15_000 });
+  await expect(summaryRow.getByTestId("turn-summary-partial")).toHaveCount(0);
   await expect
     .poll(
       async () => {
-        const [timelineBox, promptBox] = await Promise.all([
+        const [timelineBox, summaryBox] = await Promise.all([
           timeline.boundingBox(),
-          promptRow.boundingBox(),
+          summaryRow.boundingBox(),
         ]);
-        if (!timelineBox || !promptBox) return false;
-        const offset = promptBox.y - timelineBox.y;
-        return offset >= 0 && offset <= timelineBox.height / 2;
+        if (!timelineBox || !summaryBox) return false;
+        const summaryOffset = summaryBox.y - timelineBox.y;
+        return summaryOffset >= 0 && summaryOffset <= timelineBox.height / 2;
       },
-      { message: "folded turn sits in the upper half of the viewport" },
+      {
+        message: "completed turn summary keeps its row identity in the upper half of the viewport",
+      },
     )
     .toBe(true);
 }
@@ -596,7 +764,7 @@ export async function expectTimelineAtHistoryStart(page: Page): Promise<void> {
 export async function holdBootstrapTimelinePage(
   page: Page,
   agent: LongTimelineAgent,
-): Promise<BootstrapTimelineGate> {
+): Promise<AgentTimelineResponseGate> {
   return delayAgentBootstrapTailResponse(page, agent.agentId);
 }
 
@@ -690,9 +858,14 @@ export async function scrollTimelineUntilOlderHistoryIsReachable(
     }
     const previousHeight = await readTimelineViewport(page);
     await userScrollsTimelineToHistoryStart(page);
+    // The last page can grow the chat before its oldest row renders, leaving nothing more to load.
     await expect
-      .poll(async () => (await readTimelineViewport(page)).scrollHeight)
-      .toBeGreaterThan(previousHeight.scrollHeight);
+      .poll(
+        async () =>
+          (await prompt.count()) > 0 ||
+          (await readTimelineViewport(page)).scrollHeight > previousHeight.scrollHeight,
+      )
+      .toBe(true);
     await waitForTimelineGeometryToSettle(page);
   }
   await expect(prompt).toBeVisible();

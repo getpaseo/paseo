@@ -4,10 +4,8 @@ protectConsoleStreams();
 process.emitWarning = (() => {}) as typeof process.emitWarning;
 
 import log from "electron-log/main";
-log.transports.console.level = "info";
-log.initialize({ spyRendererConsole: true });
 
-import { inheritLoginShellEnv } from "./login-shell-env.js";
+import { loginShellEnv } from "./login-shell-env.js";
 
 import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.js";
 import path from "node:path";
@@ -23,6 +21,7 @@ import {
   Menu,
   ipcMain,
   nativeImage,
+  nativeTheme,
   net,
   protocol,
   screen,
@@ -35,17 +34,20 @@ import { createDesktopAttachmentManager } from "./features/attachments.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions, registerTransportWindow } from "./daemon/local-transport.js";
 import {
+  createSystemOutputMuteController,
+  registerOutputMuteWindow,
+} from "./features/output-mute/index.js";
+import {
   applyDesktopWindowChromeMode,
   registerWindowManager,
   getMainWindowChromeOptions,
-  getWindowBackgroundColor,
-  resolveSystemWindowTheme,
   resolveWindowBounds,
   setupWindowResizeEvents,
   setupWindowStatePersistence,
   setupDefaultContextMenu,
   buildStandardContextMenuItems,
 } from "./window/window-manager.js";
+import { createStartupChromeStore, getStartupChromePath } from "./window/startup-chrome.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
@@ -111,7 +113,10 @@ import { createOwnedWindowRegistry } from "./window/owned-window-registry.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
+  endDesktopDaemonStarts,
+  isDesktopDaemonStarting,
   isDesktopManagedDaemonRunningSync,
+  prestartManagedDaemon,
   stopDesktopDaemonViaCli,
 } from "./daemon/daemon-manager.js";
 import {
@@ -131,6 +136,20 @@ import {
 import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
 import { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } from "./app-scheme.js";
 
+let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
+  argv: process.argv,
+  isDefaultApp: process.defaultApp,
+});
+let pendingInternalNavigation = parseInternalLinkFromArgv(process.argv);
+const hasPendingGuiLaunchRequest = Boolean(pendingOpenProjectPath || pendingInternalNavigation);
+const passthroughCliArgs = hasPendingGuiLaunchRequest
+  ? null
+  : parsePassthroughCliArgsFromArgv(process.argv);
+
+// Electron console logs can write to stdout, which belongs to the CLI in passthrough mode.
+log.transports.console.level = passthroughCliArgs === null ? "info" : false;
+log.initialize({ spyRendererConsole: true });
+
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const PASEO_DEBUG = process.env.PASEO_DEBUG === "1";
 const DISABLE_SINGLE_INSTANCE_LOCK = process.env.PASEO_DISABLE_SINGLE_INSTANCE_LOCK === "1";
@@ -144,6 +163,11 @@ const UPDATE_QUIT_DEADLINE_MS = 5_000;
 const pendingBrowserWindowOpenRequests = new PendingBrowserWindowOpenRequests();
 const internalNavigationInbox = new InternalNavigationInbox<PaseoInternalLinkTarget>();
 const desktopAttachments = createDesktopAttachmentManager();
+const outputMute = createSystemOutputMuteController({
+  platform: process.platform,
+  info: (message, details) => log.info(message, details),
+  warn: (message, details) => log.warn(message, details),
+});
 
 // A second-instance launch can arrive before the packaged protocol handler,
 // IPC handlers, and first window exist. Wait for full bootstrap, not just
@@ -376,6 +400,7 @@ const APP_TRUSTED_ORIGIN = resolveAppTrustedOrigin({
   appScheme: APP_SCHEME,
   devServerUrl: DEV_SERVER_URL,
 });
+const startupChromeStore = createStartupChromeStore(getStartupChromePath(app.getPath("userData")));
 const externalProtocolPolicy = createExternalProtocolPolicy({
   userDataPath: app.getPath("userData"),
   prompt: showExternalProtocolPrompt,
@@ -384,7 +409,11 @@ const externalProtocolPolicy = createExternalProtocolPolicy({
   },
 });
 const externalUrlOpener = createExternalUrlOpener({
-  openExternal: shell.openExternal,
+  openExternal: async (url: string) => {
+    // Linux finds the browser through xdg-open on PATH.
+    await loginShellEnv.whenReady();
+    await shell.openExternal(url);
+  },
   openInternal: (target, options) =>
     desktopWindowOwner.openOrFocusNavigation(target, {
       preferredWindow: options?.parentWindow ? ownedDesktopWindow(options.parentWindow) : null,
@@ -392,12 +421,6 @@ const externalUrlOpener = createExternalUrlOpener({
   policy: externalProtocolPolicy,
   trustedOrigin: APP_TRUSTED_ORIGIN,
 });
-
-let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
-  argv: process.argv,
-  isDefaultApp: process.defaultApp,
-});
-let pendingInternalNavigation = parseInternalLinkFromArgv(process.argv);
 
 // Each window pulls its own pending open-project path on mount, keyed by
 // webContents id, so deep-linked windows (second-instance launches, the
@@ -841,7 +864,10 @@ async function createWindow(
   } = {},
 ): Promise<BrowserWindow> {
   const iconPath = await getEffectiveAppIconPath();
-  const systemTheme = resolveSystemWindowTheme();
+  const startupChrome = startupChromeStore.load(nativeTheme.shouldUseDarkColors);
+  if (nativeTheme.themeSource !== startupChrome.themeSource) {
+    nativeTheme.themeSource = startupChrome.themeSource;
+  }
 
   // Only the first window of a session restores and persists saved geometry.
   // Additional windows (⌘N, second-instance, "Open in new window") open at the
@@ -862,7 +888,7 @@ async function createWindow(
     title,
     ...resolveWindowBounds(restoredWindowState),
     show: false,
-    backgroundColor: getWindowBackgroundColor(systemTheme),
+    backgroundColor: startupChrome.backgroundColor,
     ...(iconPath ? { icon: iconPath } : {}),
     ...getMainWindowChromeOptions({
       mode: DESKTOP_WINDOW_CHROME_MODE,
@@ -887,6 +913,7 @@ async function createWindow(
   ownedDesktopWindows.add(mainWindow);
   desktopAttachments.registerWindow(webContentsId);
   registerTransportWindow(mainWindow.webContents);
+  registerOutputMuteWindow(mainWindow.webContents, outputMute);
   options.onCreated?.(webContentsId);
   mainWindow.webContents.on("did-start-navigation", (_event, url, isSameDocument, isMainFrame) => {
     if (
@@ -1141,13 +1168,12 @@ function setupSingleInstanceLock(): boolean {
 }
 
 async function runCliPassthroughIfRequested(): Promise<boolean> {
-  const cliArgs = parsePassthroughCliArgsFromArgv(process.argv);
-  if (!cliArgs) {
+  if (!passthroughCliArgs) {
     return false;
   }
 
   try {
-    const exitCode = await runPassthroughCli(cliArgs);
+    const exitCode = await runPassthroughCli(passthroughCliArgs);
     app.exit(exitCode);
   } catch (error) {
     const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
@@ -1159,10 +1185,6 @@ async function runCliPassthroughIfRequested(): Promise<boolean> {
 }
 
 async function bootstrap(): Promise<void> {
-  if (!setupSingleInstanceLock()) {
-    return;
-  }
-
   await app.whenReady();
   installAppSessionPermissions(session.defaultSession, {
     trustedOrigin: APP_TRUSTED_ORIGIN,
@@ -1187,8 +1209,11 @@ async function bootstrap(): Promise<void> {
     },
   });
   ensureNotificationCenterRegistration();
-  registerDaemonManager({ attachments: desktopAttachments });
-  registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
+  registerDaemonManager({ attachments: desktopAttachments, outputMute });
+  registerWindowManager({
+    mode: DESKTOP_WINDOW_CHROME_MODE,
+    startupChromeStore,
+  });
   registerDialogHandlers();
   registerNotificationHandlers();
   ipcMain.handle("paseo:opener:openUrl", async (event, value: unknown) => {
@@ -1267,13 +1292,16 @@ async function bootstrap(): Promise<void> {
 }
 
 void runDesktopStartup({
-  hasPendingGuiLaunchRequest: Boolean(pendingOpenProjectPath || pendingInternalNavigation),
+  hasPendingGuiLaunchRequest,
   runCliPassthroughIfRequested,
-  inheritLoginShellEnv,
+  startLoginShellEnv: loginShellEnv.start,
+  acquireSingleInstance: setupSingleInstanceLock,
+  prestartManagedDaemon,
   bootstrapGui: bootstrap,
 }).catch((error) => {
   const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
   process.stderr.write(`${message}\n`);
+  loginShellEnv.cancel();
   process.exit(1);
 });
 
@@ -1285,15 +1313,19 @@ function showDaemonShutdownDialog(): void {
 
 const quitLifecycle = createQuitLifecycle({
   app,
+  cancelLoginShellEnvRead: loginShellEnv.cancel,
   closeTransportSessions: () => {
     closeAllTransportSessions();
     void browserProxy.dispose().catch((error) => {
       log.warn("[browser-proxy] failed to dispose browser proxies on quit", error);
     });
   },
+  restoreOutputMute: () => outputMute.restoreAll(),
   stopDesktopManagedDaemonIfNeeded: () =>
     stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: getDesktopSettingsStore(),
+      isDaemonStarting: isDesktopDaemonStarting,
+      endDaemonStarts: endDesktopDaemonStarts,
       isDesktopManagedDaemonRunning: isDesktopManagedDaemonRunningSync,
       stopDaemon: () => stopDesktopDaemonViaCli("quit"),
       showShutdownFeedback: showDaemonShutdownDialog,

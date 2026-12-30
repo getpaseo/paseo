@@ -237,19 +237,15 @@ const StickyFileHeaderOverlay = memo(function StickyFileHeaderOverlay({
   bodies: readonly FileBodySource[];
   surface: DiffSurfaceProps;
 }) {
-  const sticky = useSyncExternalStore(store.subscribe, store.getState, store.getState);
-  const body = sticky ? bodies[sticky.fileIndex] : undefined;
-  const offsetY = sticky?.offsetY ?? 0;
-  const containerStyle = useMemo<ViewStyle>(
-    () => ({ ...styles.stickyOverlay, transform: [{ translateY: offsetY }] }),
-    [offsetY],
-  );
-  if (!sticky || !body || body.isCollapsed) return null;
+  const stickyFileIndex = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  const body = stickyFileIndex !== null ? bodies[stickyFileIndex] : undefined;
+  if (stickyFileIndex === null || !body || body.isCollapsed) return null;
+  // Stationary on top at y = 0; incoming inline headers slide underneath and swap in at y = 0.
   return (
-    <View style={containerStyle}>
+    <View style={styles.stickyOverlay}>
       <GpuiFileHeader
         body={body}
-        fileIndex={sticky.fileIndex}
+        fileIndex={stickyFileIndex}
         surface={surface}
         testID="git-diff-sticky-header"
       />

@@ -30,13 +30,13 @@ export const COMPACT_CONTENT_WIDTH = 500;
 
 // Settings navigation can shrink below its preferred width to preserve the detail
 // minimum. Both targets must fit before Settings shares width with app navigation.
-export const SETTINGS_DESKTOP_SIDEBAR_WIDTH = 320;
+export const SETTINGS_DESKTOP_SIDEBAR_WIDTH = 240;
 export const SETTINGS_DESKTOP_DETAIL_MIN_WIDTH = 400;
 export const SETTINGS_DESKTOP_SPLIT_MIN_WIDTH =
   SETTINGS_DESKTOP_SIDEBAR_WIDTH + SETTINGS_DESKTOP_DETAIL_MIN_WIDTH;
 
 // A Settings list stays beside its open item only while the item's page keeps this much room.
-export const SETTINGS_LIST_COLUMN_WIDTH = 320;
+export const SETTINGS_LIST_COLUMN_WIDTH = 360;
 export const SETTINGS_ITEM_COLUMN_MIN_WIDTH = 640;
 export const SETTINGS_LIST_AND_ITEM_MIN_WIDTH =
   SETTINGS_DESKTOP_SIDEBAR_WIDTH + SETTINGS_LIST_COLUMN_WIDTH + SETTINGS_ITEM_COLUMN_MIN_WIDTH;

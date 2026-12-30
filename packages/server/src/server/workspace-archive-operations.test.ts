@@ -1,7 +1,15 @@
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
+import { createTempDir } from "../test-utils/temp-dir.js";
+import { createTestLogger } from "../test-utils/test-logger.js";
+import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
+import { createWorkspaceRecoveryService } from "./session/workspace-recovery/workspace-recovery-service.js";
+import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
+import { createTestWorkspaceRegistry } from "./test-utils/workspace-registry.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import { type ArchiveResult, WorkspaceArchiveCanceledError } from "./workspace-archive-service.js";
+import { FileBackedProjectRegistry } from "./workspace-registry.js";
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -53,7 +61,124 @@ function parkedArchive(agentIds: string[]) {
   };
 }
 
+async function recoveryFixture(
+  unarchiveWorkspaceAgents: Parameters<
+    typeof createWorkspaceProvisioningService
+  >[0]["unarchiveWorkspaceAgents"],
+) {
+  const paseoHome = await createTempDir("overlapping-imports-");
+  const logger = createTestLogger();
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome });
+  const projectRegistry = new FileBackedProjectRegistry(join(paseoHome, "projects.json"), logger);
+  await workspaceRegistry.initialize();
+  await projectRegistry.initialize();
+  const session = () =>
+    createWorkspaceProvisioningService({
+      paseoHome,
+      logger,
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: createNoopWorkspaceGitService(),
+      isDirectory: async () => true,
+      unarchiveWorkspaceAgents,
+    });
+  const first = session();
+  const second = session();
+  const { workspaceId } = await first.createWorkspaceForManagedDirectory();
+  await workspaceRegistry.archive(workspaceId, "2026-01-01T00:00:00.000Z");
+  const record = (await workspaceRegistry.get(workspaceId))!;
+  return { first, second, workspaceRegistry, record, workspaceId, paseoHome };
+}
+
 describe("WorkspaceArchiveOperations", () => {
+  test("overlapping imports publish their own records but recover one archive's agents once", async () => {
+    const entered = deferred();
+    const release = deferred();
+    let calls = 0;
+    const { first, second, workspaceRegistry, record, workspaceId, paseoHome } =
+      await recoveryFixture(async () => {
+        if (++calls > 1) return {};
+        entered.resolve();
+        await release.promise;
+        return { failedAgentCount: 1 };
+      });
+    const observer = createWorkspaceRecoveryService({
+      paseoHome,
+      getWorkspace: (id) => workspaceRegistry.get(id),
+      getProject: async () => null,
+      isDirectory: async () => true,
+      getPendingAgentRecovery: second.getPendingAgentRecovery,
+      waitForDeferredPublication: (id) => workspaceRegistry.waitForDeferredPublication(id),
+      unarchiveWorkspace: async () => {
+        throw new Error("A joining restore must not unarchive twice");
+      },
+    });
+    // Both imports selected the archived record before either commit began.
+    const a = first.unarchiveWorkspaceAndAgents(record);
+    await entered.promise;
+    const b = second.unarchiveWorkspaceAndAgents({ ...record, title: "Second" });
+    let joined;
+    try {
+      await expect
+        .poll(async () => (await workspaceRegistry.get(workspaceId))?.title, { timeout: 5_000 })
+        .toBe("Second");
+      expect(workspaceRegistry.isPublicationDeferred(workspaceId)).toBe(true);
+      joined = observer.restore(workspaceId);
+    } finally {
+      release.resolve();
+    }
+    const results = await Promise.all([a, b]);
+    await expect(joined).resolves.toEqual({
+      workspaceId,
+      action: "unarchive",
+      failedAgentCount: 1,
+    });
+    expect(results.map((result) => result.agentRecovery)).toEqual([
+      { failedAgentCount: 1 },
+      { failedAgentCount: 1 },
+    ]);
+    expect(calls).toBe(1);
+    expect(first.getPendingAgentRecovery(workspaceId)).toBeUndefined();
+    expect(workspaceRegistry.isPublicationDeferred(workspaceId)).toBe(false);
+  });
+
+  test("a different archive stamp or legacy policy runs independently and rejection permits retry", async () => {
+    const entered = deferred();
+    const release = deferred();
+    let attempts = 0;
+    const { first, second, record, workspaceId, workspaceRegistry } = await recoveryFixture(
+      async ({ archivedAt, allowLegacyFallback }) => {
+        if (!allowLegacyFallback) return { failedAgentCount: 2 };
+        if (archivedAt === "2026-01-02T00:00:00.000Z") return { failedAgentCount: 3 };
+        if (++attempts > 1) return {};
+        entered.resolve();
+        await release.promise;
+        return {};
+      },
+    );
+    const running = first.unarchiveWorkspaceAndAgents(record);
+    await entered.promise;
+    try {
+      const active = (await workspaceRegistry.get(workspaceId))!;
+      const undo = await second.unarchiveWorkspaceAndAgents(active, record.archivedAt);
+      expect(undo.agentRecovery).toEqual({ failedAgentCount: 2 });
+      const later = await second.unarchiveWorkspaceAndAgents({
+        ...record,
+        archivedAt: "2026-01-02T00:00:00.000Z",
+      });
+      expect(later.agentRecovery).toEqual({ failedAgentCount: 3 });
+    } finally {
+      release.reject(new Error("agent listing failed"));
+      await expect(running).rejects.toThrow("agent listing failed");
+    }
+    expect(second.getPendingAgentRecovery(workspaceId)).toBeUndefined();
+    expect(workspaceRegistry.isPublicationDeferred(workspaceId)).toBe(false);
+    await expect(second.unarchiveWorkspaceAndAgents(record)).resolves.toMatchObject({
+      agentRecovery: {},
+    });
+    expect(attempts).toBe(2);
+  });
+
   test("an undo during a running archive aborts it and restores the agents it took down", async () => {
     const operations = new WorkspaceArchiveOperations();
     const archive = parkedArchive(["agent-a", "agent-b"]);

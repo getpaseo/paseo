@@ -31,7 +31,9 @@ function recordStatuses(manager: ProviderSnapshotManager, provider: string) {
   const invalidated: string[][] = [];
   manager.on("change", ({ current, invalidatedProviders }) => {
     const entry = current.records.find((record) => record.entry.provider === provider)?.entry;
-    statuses.push(entry ? (entry.signInCommand ?? NO_COMMAND) : NOT_LISTED);
+    const status = entry ? (entry.signInCommand ?? NO_COMMAND) : NOT_LISTED;
+    // The provider's models arrive in their own time, in a status that repeats the command.
+    if (statuses.at(-1) !== status) statuses.push(status);
     if (invalidatedProviders) invalidated.push([...invalidatedProviders]);
   });
   return { statuses, invalidated };
@@ -1111,7 +1113,7 @@ describe("built-in Claude and Codex instances", () => {
     database.close();
   });
 
-  test("the default providers offer their settings and nothing to sign in", async () => {
+  test("the default providers offer their settings and their terminal sign-in command", async () => {
     const { claude, codex } = await entries();
 
     expect(claude.instanceSettings).toMatchObject({
@@ -1134,8 +1136,12 @@ describe("built-in Claude and Codex instances", () => {
       "apiKey",
       "baseUrl",
     ]);
-    expect(claude.signInCommand).toBeUndefined();
-    expect(codex.signInCommand).toBeUndefined();
+    await expect
+      .poll(async () => (await entries()).claude.signInCommand, settles)
+      .toBe("claude auth login");
+    await expect
+      .poll(async () => (await entries()).codex.signInCommand, settles)
+      .toBe("codex login");
   });
 
   test("accounts with their own directories run side by side, each with its own sign-in", async () => {

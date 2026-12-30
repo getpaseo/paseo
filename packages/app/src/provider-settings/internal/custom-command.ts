@@ -11,9 +11,12 @@ export interface NewCustomCommand {
   command: string[];
 }
 
+function readRegistryIds(): string[] {
+  return getAcpProviderCatalog().map((entry) => entry.id);
+}
+
 export function createCustomCommandId(name: string, taken: ReadonlySet<string>): string {
-  const registry = getAcpProviderCatalog().map((entry) => entry.id);
-  const reserved = [CUSTOM_COMMAND_BASE, ...registry];
+  const reserved = [CUSTOM_COMMAND_BASE, ...readRegistryIds()];
   return firstFreeProviderId(slugify(name), new Set([...taken, ...reserved]));
 }
 
@@ -24,4 +27,17 @@ export function newCustomCommandConfig({ name, command }: NewCustomCommand): {
   command: string[];
 } {
   return { extends: CUSTOM_COMMAND_BASE, label: name.trim(), command };
+}
+
+/**
+ * The launch command of a provider made with Custom command, or null for any other provider. A
+ * registry provider's command belongs to the registry.
+ */
+export function readCustomCommand(
+  providerId: string,
+  configured: Record<string, { extends?: string; command?: string[] }> | undefined,
+): string[] | null {
+  const entry = configured?.[providerId];
+  if (entry?.extends !== CUSTOM_COMMAND_BASE || !entry.command) return null;
+  return readRegistryIds().includes(providerId) ? null : entry.command;
 }

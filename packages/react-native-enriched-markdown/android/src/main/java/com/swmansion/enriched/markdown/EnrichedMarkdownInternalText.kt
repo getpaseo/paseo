@@ -2,6 +2,7 @@ package com.swmansion.enriched.markdown
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.Build
 import android.text.Layout
 import android.util.AttributeSet
@@ -15,6 +16,7 @@ import com.swmansion.enriched.markdown.spoiler.SpoilerOverlayDrawer
 import com.swmansion.enriched.markdown.utils.text.interaction.CheckboxTouchHelper
 import com.swmansion.enriched.markdown.utils.text.view.LinkLongPressMovementMethod
 import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
+import com.swmansion.enriched.markdown.utils.text.view.ViewportDrawClipper
 import com.swmansion.enriched.markdown.utils.text.view.applySelectableState
 import com.swmansion.enriched.markdown.utils.text.view.cancelJSTouchForCheckboxTap
 import com.swmansion.enriched.markdown.utils.text.view.cancelJSTouchForLinkTap
@@ -87,7 +89,10 @@ class EnrichedMarkdownInternalText
         )
     }
 
+    internal val viewportDrawClipper = ViewportDrawClipper(this)
+
     fun applyStyledText(styledText: CharSequence) {
+      viewportDrawClipper.reset()
       text = styledText
 
       if (movementMethod !is LinkLongPressMovementMethod) {
@@ -98,12 +103,55 @@ class EnrichedMarkdownInternalText
       accessibilityHelper.invalidateAccessibilityItems()
     }
 
+    override fun onSizeChanged(
+      w: Int,
+      h: Int,
+      oldw: Int,
+      oldh: Int,
+    ) {
+      super.onSizeChanged(w, h, oldw, oldh)
+      if (w != oldw || h != oldh) {
+        viewportDrawClipper.reset()
+      }
+    }
+
+    override fun onSelectionChanged(
+      selStart: Int,
+      selEnd: Int,
+    ) {
+      super.onSelectionChanged(selStart, selEnd)
+      // TextView constructor calls onSelectionChanged before subclass fields initialize.
+      if (selStart != selEnd) {
+        @Suppress("SENSELESS_COMPARISON")
+        if (viewportDrawClipper != null) viewportDrawClipper.unclip()
+      }
+    }
+
+    override fun onFocusChanged(
+      gainFocus: Boolean,
+      direction: Int,
+      previouslyFocusedRect: Rect?,
+    ) {
+      super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+      if (gainFocus) {
+        @Suppress("SENSELESS_COMPARISON")
+        if (viewportDrawClipper != null) viewportDrawClipper.unclip()
+      }
+    }
+
     override fun onDraw(canvas: Canvas) {
-      super.onDraw(canvas)
-      spoilerOverlayDrawer?.draw(canvas)
+      viewportDrawClipper.draw(
+        canvas = canvas,
+        hasSelection = hasSelection(),
+        hasSpoiler = spoilerOverlayDrawer != null,
+      ) { drawCanvas ->
+        super.onDraw(drawCanvas)
+        spoilerOverlayDrawer?.draw(drawCanvas)
+      }
     }
 
     override fun onDetachedFromWindow() {
+      viewportDrawClipper.reset()
       spoilerOverlayDrawer?.stop()
       spoilerOverlayDrawer = null
       super.onDetachedFromWindow()

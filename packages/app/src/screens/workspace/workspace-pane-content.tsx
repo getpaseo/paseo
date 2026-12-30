@@ -25,7 +25,7 @@ import { createPaneCommands } from "@/screens/workspace/pane-commands";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { supportsDesktopPaneSplits } from "@/constants/layout";
 import { useWorkspaceScreenModel } from "@/workspace/context";
-import { PluginCodeBlockSurface } from "@/plugins/code-block-renderers";
+import { PluginMarkdownSurface } from "@/plugins/markdown-surface";
 
 export interface WorkspacePaneContentProps {
   tab: WorkspaceTabDescriptor;
@@ -158,12 +158,12 @@ export function WorkspacePaneContent({
               onError={logPanelRenderError}
               renderError={renderPanelError}
             >
-              <PluginCodeBlockSurface
+              <PluginMarkdownSurface
                 serverId={workspace.serverId}
                 workspaceId={workspace.workspaceId}
               >
                 {panel}
-              </PluginCodeBlockSurface>
+              </PluginMarkdownSurface>
             </RenderErrorBoundary>
           </ComposerEditingScope>
         </PaneFocusProvider>

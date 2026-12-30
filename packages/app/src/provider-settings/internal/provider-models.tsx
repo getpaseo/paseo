@@ -2,13 +2,18 @@ import Plus from "lucide-react-native/icons/plus";
 import Trash2 from "lucide-react-native/icons/trash";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ScrollView, Text, View, type LayoutChangeEvent } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import type { ProviderProfileModel } from "@getpaseo/protocol/provider-config";
 import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { SettingsRow, SettingsSection } from "@/components/settings";
+import {
+  SettingsIconButton,
+  SettingsIconButtons,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { CheckboxRow } from "@/components/ui/checkbox";
 import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
@@ -18,6 +23,7 @@ import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-
 import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useHeightHeldWhileSearching } from "@/hooks/use-height-held-while-searching";
 import { useHostFeature } from "@/runtime/host-features";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { settingsStyles } from "@/styles/settings";
@@ -43,19 +49,6 @@ function rankModels<T>(items: T[], query: string, fields: (item: T) => string[])
     );
   scored.sort((a, b) => compareMatchScores(a.score, b.score));
   return scored.map((entry) => entry.item);
-}
-
-/**
- * Keeps the model list at its browsing height while it is searched. A list that shrinks to its
- * matches can leave the page shorter than its scroll position, which slides the search box out
- * from under the cursor.
- */
-function useHeightHeldWhileSearching(searching: boolean) {
-  const [height, setHeight] = useState(0);
-  const onLayout = useCallback((event: LayoutChangeEvent) => {
-    setHeight(event.nativeEvent.layout.height);
-  }, []);
-  return { style: searching ? { minHeight: height } : null, onLayout };
 }
 
 /**
@@ -147,13 +140,14 @@ export function ProviderModels({
         {additionalModels.length > 0 ? (
           <Text style={settingsStyles.sectionHeaderTitle}>{additionalModels.length}</Text>
         ) : null}
-        <Button
-          variant="ghost"
-          leftIcon={Plus}
-          onPress={handleOpenAddSheet}
-          accessibilityLabel={t("settings.providers.models.addModel")}
-          testID="provider-add-model"
-        />
+        <SettingsIconButtons>
+          <SettingsIconButton
+            icon={Plus}
+            label={t("settings.providers.models.addModel")}
+            onPress={handleOpenAddSheet}
+            testID="provider-add-model"
+          />
+        </SettingsIconButtons>
       </View>
     ),
     [additionalModels.length, handleOpenAddSheet, t],
@@ -245,6 +239,7 @@ export function ProviderModels({
               <ScrollView
                 // Android scrolls a ScrollView nested in the page or the sheet only with this flag.
                 nestedScrollEnabled
+                keyboardShouldPersistTaps="handled"
                 style={[
                   styles.discoveredList,
                   curating && settingsStyles.rowBorder,
@@ -281,7 +276,9 @@ function DiscoveredTrailing({ count, refresh }: { count: number; refresh: Provid
           {facts}
         </Text>
       ) : null}
-      <ProviderRefreshButton refresh={refresh} />
+      <SettingsIconButtons>
+        <ProviderRefreshButton refresh={refresh} />
+      </SettingsIconButtons>
     </View>
   );
 }

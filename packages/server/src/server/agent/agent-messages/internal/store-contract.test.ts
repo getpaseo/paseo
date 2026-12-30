@@ -63,7 +63,6 @@ function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInpu
     urgency: overrides.urgency === undefined ? null : overrides.urgency,
     held: overrides.held ?? false,
     ...(overrides.fingerprint !== undefined ? { fingerprint: overrides.fingerprint } : {}),
-    ...(overrides.insertBeforeId !== undefined ? { insertBeforeId: overrides.insertBeforeId } : {}),
   };
 }
 
@@ -252,23 +251,23 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
 
     expect(inserted.status).toBe("inserted");
 
-    // Idempotency, insertBeforeId, markDispatching, revertDispatching, promote, clearUrgency,
+    // Idempotency, markDispatching, revertDispatching, promote, clearUrgency,
     // withdraw, and remove must all match the exact unmangled id.
     const dup = await store.enqueue(
       makeInput({ id: trickyId, text: "ignored", fingerprint: trickyFingerprint }),
     );
     expect(dup).toMatchObject({ status: "duplicate", record: { id: trickyId } });
 
-    const before = await store.enqueue(
-      makeInput({ id: secondId, text: "ahead", insertBeforeId: trickyId, urgency: "steer" }),
+    const second = await store.enqueue(
+      makeInput({ id: secondId, text: "behind", urgency: "steer" }),
     );
-    expect(before).toMatchObject({ status: "inserted", record: { id: secondId, seq: 1 } });
+    expect(second).toMatchObject({ status: "inserted", record: { id: secondId, seq: 2 } });
 
     await store.clearUrgency("agent-1", [secondId]);
-    const promoted = await store.promote("agent-1", trickyId, "interrupt");
+    const promoted = await store.promote("agent-1", secondId, "interrupt");
     expect(promoted.status).toBe("promoted");
     if (promoted.status === "promoted") {
-      expect(promoted.promoted.map((item) => item.id)).toEqual([secondId, trickyId]);
+      expect(promoted.promoted.map((item) => item.id)).toEqual([trickyId, secondId]);
     }
 
     const marked = await store.markDispatching("agent-1", [trickyId], "2026-11-30T07:05:00.000Z");
@@ -276,16 +275,16 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
     await store.revertDispatching("agent-1", [trickyId]);
 
     const listed = await store.listByRecipient("agent-1");
-    expect(listed.map((item) => item.id)).toEqual([secondId, trickyId]);
-    expect(listed[1]!.text).toBe(trickyText);
-    expect(listed[1]!.sessionMode).toBe(trickyMode);
-    expect(listed[1]!.fingerprint).toBe(trickyFingerprint);
-    expect(listed[1]!.source).toEqual({
+    expect(listed.map((item) => item.id)).toEqual([trickyId, secondId]);
+    expect(listed[0]!.text).toBe(trickyText);
+    expect(listed[0]!.sessionMode).toBe(trickyMode);
+    expect(listed[0]!.fingerprint).toBe(trickyFingerprint);
+    expect(listed[0]!.source).toEqual({
       kind: "agent-message",
       agentId: "sender-1",
       title: "Worker\0\ud800日本語",
     });
-    expect(listed[1]!.attachments).toEqual([
+    expect(listed[0]!.attachments).toEqual([
       {
         type: "text",
         fileName: "big.txt",
@@ -301,49 +300,6 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
     });
     await store.remove("agent-1", [trickyId]);
     expect(await store.listByRecipient("agent-1")).toEqual([]);
-  });
-
-  test("insertBeforeId preserves ordering, shifts contiguous tails, and keeps nextSeq monotonic", async () => {
-    const { store } = await adapter.create();
-
-    await store.enqueue(makeInput({ id: "m1", text: "one" }));
-    await store.enqueue(makeInput({ id: "m2", text: "two" }));
-    await store.enqueue(makeInput({ id: "m3", text: "three" }));
-    await store.enqueue(makeInput({ id: "m4", text: "four" }));
-
-    // Create a gap at seq 3 by withdrawing m3.
-    expect(await store.withdraw("agent-1", "m3")).toMatchObject({ status: "withdrawn" });
-
-    // Insert before m1: m1 (1->2), m2 (2->3), gap at 3 absorbs shift so m4 stays at 4.
-    const beforeFirst = await store.enqueue(
-      makeInput({ id: "m0", text: "zero", insertBeforeId: "m1" }),
-    );
-    expect(beforeFirst).toMatchObject({ status: "inserted", record: { id: "m0", seq: 1 } });
-    expect((await store.listByRecipient("agent-1")).map((item) => [item.id, item.seq])).toEqual([
-      ["m0", 1],
-      ["m1", 2],
-      ["m2", 3],
-      ["m4", 4],
-    ]);
-
-    // Insert before m4: shifts m4 (4->5) and advances nextSeq past both old nextSeq+1 and maxSeq+1.
-    const beforeTail = await store.enqueue(
-      makeInput({ id: "m3b", text: "three-b", insertBeforeId: "m4" }),
-    );
-    expect(beforeTail).toMatchObject({ status: "inserted", record: { id: "m3b", seq: 4 } });
-    expect((await store.listByRecipient("agent-1")).map((item) => [item.id, item.seq])).toEqual([
-      ["m0", 1],
-      ["m1", 2],
-      ["m2", 3],
-      ["m3b", 4],
-      ["m4", 5],
-    ]);
-
-    // Missing insertBeforeId falls back to appending at nextSeq.
-    const fallback = await store.enqueue(
-      makeInput({ id: "m5", text: "five", insertBeforeId: "does-not-exist" }),
-    );
-    expect(fallback).toMatchObject({ status: "inserted", record: { id: "m5", seq: 7 } });
   });
 
   test("clones inputs and returned records so external mutations cannot corrupt store state", async () => {

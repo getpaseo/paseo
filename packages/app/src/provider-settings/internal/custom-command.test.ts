@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getAcpProviderCatalog } from "@/hooks/use-acp-provider-catalog";
-import { createCustomCommandId, newCustomCommandConfig } from "./custom-command";
+import { createCustomCommandId, newCustomCommandConfig, readCustomCommand } from "./custom-command";
 
 const registryId = getAcpProviderCatalog()[0].id;
 const none = new Set<string>();
@@ -34,5 +34,21 @@ describe("custom command providers", () => {
       label: "My agent",
       command: ["my-agent", "--acp"],
     });
+  });
+
+  it("reads back the command the user typed", () => {
+    const configured = { "my-agent": { extends: "acp", command: ["my-agent", "--acp"] } };
+
+    expect(readCustomCommand("my-agent", configured)).toEqual(["my-agent", "--acp"]);
+  });
+
+  it.each([
+    ["a built-in", "claude", { command: ["/opt/claude"] }],
+    ["a duplicate", "claude-work", { extends: "claude" }],
+    ["a registry provider", registryId, { extends: "acp", command: ["registry-agent"] }],
+    ["a plugin provider", "direct-example", {}],
+    ["a provider config does not hold", "mock", undefined],
+  ])("has no command to edit for %s", (_kind, providerId, entry) => {
+    expect(readCustomCommand(providerId, entry ? { [providerId]: entry } : {})).toBeNull();
   });
 });

@@ -54,6 +54,7 @@ interface ListView {
   accounts: Array<{
     id: string;
     label: string;
+    role: "owner" | "collaborator" | "service";
     service: boolean;
     devices: Array<{ id: string; label: string }>;
   }>;
@@ -165,10 +166,11 @@ try {
 
     const human = await owner("ls");
     assert.strictEqual(human.exitCode, 0, human.stderr);
-    assert.match(human.stdout, /ACCOUNT\s+NAME\s+TYPE\s+DEVICES/);
+    assert.match(human.stdout, /ACCOUNT\s+NAME\s+ROLE\s+DEVICES/);
     assert.match(human.stdout, /^owner\s+Owner\s+owner\s/m);
-    assert.match(human.stdout, /^acc_\w+\s+Alex\s+user\s/m);
+    assert.match(human.stdout, /^acc_\w+\s+Alex\s+collaborator\s/m);
     assert.match(human.stdout, /inv_/);
+    assert.strictEqual(alex.role, "collaborator");
 
     const revokedInvite = parseJson<RevokeView>(
       await owner("revoke", pending.invitationId, "--json"),
@@ -416,7 +418,7 @@ try {
         daemon.paseoHome,
       ]);
       assert.strictEqual(removed.exitCode, 0, removed.stderr);
-      assert.match(removed.stdout, /Invite required: only people you invite can connect\./);
+      assert.match(removed.stdout, /Invite required: only invited accounts can connect\./);
     } finally {
       await ownerClient.setDaemonPassword({ password: null });
       assert.strictEqual(parseJson<PolicyView>(await owner("disable", "--json")).mode, "open");

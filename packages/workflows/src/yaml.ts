@@ -14,6 +14,8 @@ import {
 } from "./internal/expression.js";
 import { normalizeJsonSchema } from "./internal/json-schema.js";
 import { untimedStepRefusal } from "./internal/routes.js";
+import { PACE_FORMAT_REFUSAL, parsePace, UNLIMITED_STEP_REFUSAL } from "./internal/step-limits.js";
+import { normalizeStepRetry, UNRETRYABLE_STEP_REFUSAL } from "./internal/step-retry.js";
 import {
   validateWorkflowIR,
   type AgentSpecIR,
@@ -28,6 +30,9 @@ import {
   type OutcomeIR,
   type SleepStepIR,
   type StepIR,
+  type StepLimitsIR,
+  type StepPaceIR,
+  type StepRetryIR,
   type SubjectConflictPolicy,
   type TerminalStatus,
   type TransitionTargetIR,
@@ -54,6 +59,9 @@ const KNOWN_AGENT_STEP_KEYS = new Set([
   "if",
   "max_loops",
   "maxLoops",
+  "concurrency",
+  "pace",
+  "retry",
   "target",
   "agent",
   "continuation",
@@ -81,6 +89,8 @@ const KNOWN_AGENT_STEP_KEYS = new Set([
   "onMaxLoopsExceeded",
   "on_skipped",
   "onSkipped",
+  "on_error",
+  "onError",
 ]);
 
 /**
@@ -279,6 +289,8 @@ function parseAgentStep(
     kind: "agent",
     when: parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`),
     maxLoops: parseOptionalPositiveInt(raw["max_loops"] ?? raw["maxLoops"], `${path}.max_loops`),
+    ...parseStepLimits(raw, path),
+    ...parseStepRetry(stateId, raw, path),
     target: parseOptionalAgentTarget(raw["target"], `${path}.target`),
     agent: parseOptionalAgentSpec(raw["agent"], `${path}.agent`),
     continuation: parseOptionalContinuation(raw["continuation"], `${path}.continuation`),
@@ -354,7 +366,12 @@ function parseIntegrationStep(
   if (maxLoops !== undefined) step.maxLoops = maxLoops;
   if (auth !== undefined) step.auth = auth;
   if (timeoutMs !== undefined) step.timeoutMs = timeoutMs;
-  return canonicalizeStep({ ...step, ...parseTimedEngineRoutes(raw, path) }) as IntegrationStepIR;
+  return canonicalizeStep({
+    ...step,
+    ...parseStepLimits(raw, path),
+    ...parseStepRetry(stateId, raw, path),
+    ...parseTimedEngineRoutes(raw, path),
+  }) as IntegrationStepIR;
 }
 
 function parseWaitWorkflowStep(
@@ -362,6 +379,8 @@ function parseWaitWorkflowStep(
   raw: Record<string, unknown>,
   path: string,
 ): WaitWorkflowStepIR {
+  refuseStepLimits(raw, path);
+  refuseStepRetry(raw, path);
   const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
@@ -417,6 +436,8 @@ function parseWaitWorkflowStep(
 }
 
 function parseGateStep(stateId: string, raw: Record<string, unknown>, path: string): GateStepIR {
+  refuseStepLimits(raw, path);
+  refuseStepRetry(raw, path);
   const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
@@ -474,6 +495,8 @@ function parseGateStep(stateId: string, raw: Record<string, unknown>, path: stri
 
 function parseSleepStep(stateId: string, raw: Record<string, unknown>, path: string): SleepStepIR {
   refuseTimeoutRoute("sleep", raw, path);
+  refuseStepLimits(raw, path);
+  refuseStepRetry(raw, path);
   const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
@@ -503,6 +526,65 @@ function parseSleepStep(stateId: string, raw: Record<string, unknown>, path: str
   if (durationMs !== undefined) step.durationMs = durationMs;
   if (untilRaw !== undefined) step.until = parseTemplateExpression(untilRaw);
   return canonicalizeStep({ ...step, ...parseEngineRoutes(raw, path) }) as SleepStepIR;
+}
+
+function refuseStepLimits(raw: Record<string, unknown>, path: string): void {
+  const field = ["concurrency", "pace"].find((key) => raw[key] !== undefined);
+  if (field !== undefined) {
+    throw new WorkflowYamlError(`${path}.${field}`, UNLIMITED_STEP_REFUSAL);
+  }
+}
+
+function parseStepLimits(raw: Record<string, unknown>, path: string): StepLimitsIR {
+  return {
+    concurrency: parseOptionalPositiveInt(raw["concurrency"], `${path}.concurrency`),
+    pace: parseOptionalPace(raw["pace"], `${path}.pace`),
+  };
+}
+
+function refuseStepRetry(raw: Record<string, unknown>, path: string): void {
+  const field = ["retry", "on_error", "onError"].find((key) => raw[key] !== undefined);
+  if (field !== undefined) {
+    throw new WorkflowYamlError(`${path}.${field}`, UNRETRYABLE_STEP_REFUSAL);
+  }
+}
+
+function parseStepRetry(
+  stateId: string,
+  raw: Record<string, unknown>,
+  path: string,
+): { readonly retry?: StepRetryIR; readonly onError?: TransitionTargetIR } {
+  const onError = parseOptionalRoute(raw["on_error"] ?? raw["onError"], `${path}.on_error`);
+  const retryRaw = raw["retry"];
+  if (retryRaw === undefined) {
+    return { onError };
+  }
+  if (!isPlainObject(retryRaw)) {
+    throw new WorkflowYamlError(`${path}.retry`, "retry must be a mapping");
+  }
+  const parsed = normalizeStepRetry({
+    stepId: stateId,
+    max: retryRaw["max"],
+    backoff: retryRaw["backoff"],
+    strategy: retryRaw["strategy"],
+    maxBackoff: retryRaw["max_backoff"] ?? retryRaw["maxBackoff"],
+    maxBackoffField: "max_backoff",
+  });
+  if (!parsed.ok) {
+    throw new WorkflowYamlError(`${path}.retry.${parsed.field}`, parsed.message);
+  }
+  return { retry: parsed.retry, onError };
+}
+
+function parseOptionalPace(raw: unknown, path: string): StepPaceIR | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const pace = typeof raw === "string" ? parsePace(raw) : undefined;
+  if (pace === undefined) {
+    throw new WorkflowYamlError(path, PACE_FORMAT_REFUSAL);
+  }
+  return pace;
 }
 
 type EngineRoutes = Pick<GateStepIR, "onMaxLoopsExceeded" | "onTimeout" | "onSkipped">;

@@ -127,6 +127,59 @@ describe("AgentBackgroundWorkStore", () => {
 
     expect(store.list("agent-a")).toHaveLength(1);
   });
+
+  test("listRunningAgentIds returns only agents with counted running background work", () => {
+    const store = new AgentBackgroundWorkStore();
+    const stop = async () => {};
+
+    store.apply("agent-provider", [{ id: "bash-1", kind: "shell", description: null }], T0);
+    store.apply("agent-empty", [], T0);
+    store.setDaemonBackgroundWork({
+      agentId: "agent-heartbeat-only",
+      namespace: "heartbeat",
+      id: "hb-1",
+      kind: "heartbeat",
+      description: null,
+      startedAt: T0,
+      countsAsRunning: false,
+      stop,
+    });
+    store.setDaemonBackgroundWork({
+      agentId: "agent-daemon-running",
+      namespace: "change-request-watch",
+      id: "pr-1",
+      kind: "change-request-watch",
+      description: null,
+      startedAt: T0,
+      countsAsRunning: true,
+      stop,
+    });
+    store.apply("agent-both", [{ id: "bash-2", kind: "shell", description: null }], T0);
+    store.setDaemonBackgroundWork({
+      agentId: "agent-both",
+      namespace: "change-request-watch",
+      id: "pr-2",
+      kind: "change-request-watch",
+      description: null,
+      startedAt: T0,
+      countsAsRunning: true,
+      stop,
+    });
+
+    expect(store.listRunningAgentIds().sort()).toEqual([
+      "agent-both",
+      "agent-daemon-running",
+      "agent-provider",
+    ]);
+
+    store.clear("agent-provider");
+    store.removeDaemonBackgroundWork({
+      agentId: "agent-daemon-running",
+      namespace: "change-request-watch",
+      id: "pr-1",
+    });
+    expect(store.listRunningAgentIds()).toEqual(["agent-both"]);
+  });
 });
 
 test("stop tokens follow a live item and change when an id is reused", () => {

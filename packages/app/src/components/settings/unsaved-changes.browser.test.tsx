@@ -21,7 +21,12 @@ import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
 import { installRouteLeavePopStateGuard } from "@/navigation/route-leave-guard";
 import { createRealStack } from "@/navigation/route-location/testing";
-import { SettingsLeaveGuard, useSettingsLeave, useSettingsUnsavedChanges } from "./unsaved-changes";
+import {
+  SettingsLeaveGuard,
+  useLeaveAfterOwnAction,
+  useSettingsLeave,
+  useSettingsUnsavedChanges,
+} from "./unsaved-changes";
 
 // The app installs this before Expo Router listens to browser history.
 installRouteLeavePopStateGuard();
@@ -34,6 +39,10 @@ interface Question {
 }
 
 let questions: Question[] = [];
+/** Answers the Remove each page is waiting on, and resolves once the page has handled it. */
+let removals = new Map<string, () => Promise<void>>();
+/** The pages whose own leave has run. */
+let ownLeaves: string[] = [];
 
 function EditorPage({ name }: { name: string }): ReactElement {
   const [draft, setDraft] = useState(SAVED);
@@ -46,7 +55,8 @@ function EditorPage({ name }: { name: string }): ReactElement {
     message: "Your edits will be lost.",
     confirmLabel: "Discard",
   });
-  const { confirmLeave, confirmAction, leaveWithoutAsking } = useSettingsLeave();
+  const { confirmLeave, confirmAction } = useSettingsLeave();
+  const leaveAfterOwnAction = useLeaveAfterOwnAction();
 
   const type = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     setDraft(event.target.value);
@@ -64,9 +74,20 @@ function EditorPage({ name }: { name: string }): ReactElement {
     );
   }, [confirmLeave]);
   // Projects: after Remove succeeds, the page closes through the screen's own guarded Back.
-  const removed = useCallback(() => {
-    leaveWithoutAsking(() => confirmLeave(() => router.dismiss()));
-  }, [confirmLeave, leaveWithoutAsking]);
+  const closeRemoved = useCallback(() => {
+    ownLeaves.push(name);
+    confirmLeave(() => router.dismiss());
+  }, [confirmLeave, name]);
+  const remove = useCallback(() => {
+    let answerHost = () => {};
+    const handled = new Promise<void>((resolve) => {
+      answerHost = resolve;
+    }).then(() => leaveAfterOwnAction(closeRemoved));
+    removals.set(name, () => {
+      answerHost();
+      return handled;
+    });
+  }, [closeRemoved, leaveAfterOwnAction, name]);
 
   return (
     <div>
@@ -82,8 +103,8 @@ function EditorPage({ name }: { name: string }): ReactElement {
       <button type="button" data-testid={`${name}-open-on-top`} onClick={openOnTop}>
         Open on top
       </button>
-      <button type="button" data-testid={`${name}-removed`} onClick={removed}>
-        Removed
+      <button type="button" data-testid={`${name}-remove`} onClick={remove}>
+        Remove
       </button>
     </div>
   );
@@ -200,11 +221,32 @@ async function expectOpenPages(...names: string[]): Promise<void> {
     .toBe(front ? `/leave-page/${front}` : "/leave-list");
 }
 
+/** When this resolves the page's leave has run, or is waiting. */
+async function finishRemoveOf(name: string): Promise<void> {
+  const finish = removals.get(name);
+  if (!finish) throw new Error(`${name} has no Remove waiting`);
+  await finish();
+}
+
 const EXITS = {
   "a leave started in Settings": () => press("profile-other-section"),
   "the navigator removing the route, as native Back does": async () => navigationRef.goBack(),
   "browser Back": async () => window.history.back(),
 };
+
+/** "profile" over another page, edited, with its Remove answered while its question is open. */
+async function finishRemoveWhileAsking(leave: () => Promise<void>): Promise<void> {
+  // A second departure would take the page underneath with it.
+  await openPage("underneath");
+  await openPage("profile");
+  await edit("profile");
+  await press("profile-remove");
+
+  await leave();
+  await expect.poll(questionCount).toBe(1);
+  await finishRemoveOf("profile");
+  expect(ownLeaves).toEqual([]);
+}
 
 describe("leaving a Settings item page", () => {
   let root: Root;
@@ -216,6 +258,8 @@ describe("leaving a Settings item page", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
     originalUrl = window.location.href;
     questions = [];
+    removals = new Map();
+    ownLeaves = [];
     window.paseoDesktop = {
       dialog: {
         ask: (_message: string, options?: { title?: string }) =>
@@ -267,6 +311,60 @@ describe("leaving a Settings item page", () => {
       await expect.poll(questionCount).toBe(2);
       await answer(false);
       await expectOpenPages("profile");
+    });
+
+    it("leaves once when the question its Remove finished behind is canceled", async () => {
+      await finishRemoveWhileAsking(leave);
+
+      await answer(false);
+
+      await expectOpenPages("underneath");
+      expect(ownLeaves).toEqual(["profile"]);
+      expect(questions).toHaveLength(1);
+      // The next Back press goes on from there.
+      window.history.back();
+      await expectOpenPages();
+    });
+
+    it("goes once where the user was going when they discard after its Remove", async () => {
+      await finishRemoveWhileAsking(leave);
+
+      await answer(true);
+
+      await expectOpenPages("underneath");
+      expect(ownLeaves).toEqual([]);
+      expect(questions).toHaveLength(1);
+    });
+  });
+
+  describe("when a page's Remove finishes late", () => {
+    it("leaves once the user is back from the screen opened over it", async () => {
+      await openPage("underneath");
+      await openPage("profile");
+      await press("profile-remove");
+      await press("profile-open-on-top");
+      await expectOpenPages("underneath", "profile", "details");
+
+      await finishRemoveOf("profile");
+      expect(ownLeaves).toEqual([]);
+      await expectOpenPages("underneath", "profile", "details");
+      window.history.back();
+
+      await expectOpenPages("underneath");
+      expect(ownLeaves).toEqual(["profile"]);
+    });
+
+    it("does nothing once its page is gone", async () => {
+      await openPage("underneath");
+      await openPage("profile");
+      await press("profile-remove");
+      navigationRef.goBack();
+      await expect.element(page.getByTestId("profile-draft")).not.toBeInTheDocument();
+
+      await finishRemoveOf("profile");
+
+      expect(ownLeaves).toEqual([]);
+      await expectOpenPages("underneath");
     });
   });
 
@@ -331,7 +429,8 @@ describe("leaving a Settings item page", () => {
     await openPage("profile");
     await edit("profile");
 
-    await press("profile-removed");
+    await press("profile-remove");
+    await finishRemoveOf("profile");
 
     await expectOpenPages();
     expect(questions).toHaveLength(0);

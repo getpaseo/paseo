@@ -43,7 +43,7 @@ export function pluginRow(page: Page, pluginId: string) {
   return page.getByTestId(`plugin-row-${pluginId}`).filter({ visible: true });
 }
 
-function pluginSwitch(page: Page, name: string, action: "Disable" | "Enable") {
+export function pluginSwitch(page: Page, name: string, action: "Disable" | "Enable") {
   return page.getByRole("switch", { name: `${name}: ${action}`, exact: true }).filter({
     visible: true,
   });
@@ -158,6 +158,20 @@ function galleryMenu(page: Page) {
 async function openGalleryMenu(page: Page): Promise<void> {
   await galleryMenu(page).click();
   await expect(page.getByRole("menuitem").first()).toBeVisible();
+}
+
+/**
+ * Waits for a host to be connected with its plugins listed. The page menu offers to turn a host's
+ * plugins on or off only then, which no other part of Browse shows.
+ */
+export async function waitForHostPlugins(page: Page, host: string): Promise<void> {
+  await openGalleryMenu(page);
+  const item = page.getByRole("menuitem", {
+    name: new RegExp(`^(Disable|Enable) plugins on ${host}$`),
+  });
+  await expect(item).toBeVisible({ timeout: 60_000 });
+  await page.keyboard.press("Escape");
+  await expect(item).toHaveCount(0);
 }
 
 export async function expectGalleryMenuWithoutSourceInstall(page: Page): Promise<void> {

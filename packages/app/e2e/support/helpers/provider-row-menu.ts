@@ -4,7 +4,7 @@ import { openProviderMenu } from "./provider-header";
 /** A provider's row in the Providers list and the ⋮ menu on it. */
 
 // Scoped to the list: a provider's page open beside it has a menu of the same name.
-function providerList(page: Page): Locator {
+export function providerList(page: Page): Locator {
   return page.getByTestId("provider-list").filter({ visible: true });
 }
 
@@ -25,12 +25,17 @@ export function providerRowSwitch(page: Page, name: string): Locator {
   return providerList(page).getByRole("switch", { name: `Enable ${name}`, exact: true });
 }
 
-/** The Enabled switch in the header of the open provider's page. */
-export function providerPageSwitch(page: Page, name: string): Locator {
-  return page
-    .getByTestId("provider-detail-page")
-    .filter({ visible: true })
-    .getByRole("switch", { name: `Enable ${name}`, exact: true });
+/** Records each value a switch is drawn with from now on, including one that lasts a frame. */
+export async function watchSwitch(control: Locator): Promise<() => Promise<(string | null)[]>> {
+  const seen = await control.evaluateHandle((element) => {
+    const values = [element.getAttribute("aria-checked")];
+    new MutationObserver(() => {
+      const value = element.getAttribute("aria-checked");
+      if (value !== values.at(-1)) values.push(value);
+    }).observe(element, { attributes: true, attributeFilter: ["aria-checked"] });
+    return values;
+  });
+  return () => seen.jsonValue();
 }
 
 export async function openRowMenu(page: Page, name: string): Promise<void> {
@@ -63,9 +68,9 @@ export async function readHeaderMenuItems(page: Page): Promise<string[]> {
   return readOpenMenuItems(page);
 }
 
-// The button keeps its place in the row while hidden, so only its opacity says whether it shows.
-function isDrawn(button: Locator): Promise<boolean> {
-  return button.evaluate((element) => element.checkVisibility({ opacityProperty: true }));
+// A row's controls keep their places while hidden, so only opacity says whether one shows.
+export function isDrawn(control: Locator): Promise<boolean> {
+  return control.evaluate((element) => element.checkVisibility({ opacityProperty: true }));
 }
 
 export async function expectRowMenuShown(page: Page, name: string): Promise<void> {

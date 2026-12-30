@@ -19,6 +19,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
+import { workspaceReadsFromListAll } from "../../test-utils/workspace-reads.js";
 import { BrowserToolsBroker, type BrowserHostClient } from "../../browser-tools/broker.js";
 import {
   createPersistedWorkspaceRecord,
@@ -375,7 +376,16 @@ function createConformanceDeps(options?: {
   const agentManager = {
     getAgent: (id) => agents.get(id) ?? null,
     listAgents: () => [...agents.values()],
-    getTimeline: async () => [],
+    describeTimeline: async () => ({
+      epoch: "epoch-conformance",
+      seq: 0,
+      size: 0,
+      retirementCount: 0,
+      activeSegmentStartSeq: 0,
+      rewind: null,
+      providerSwitch: null,
+    }),
+    walkTimelineBack: async function* () {},
     getPluginTools: () => [],
     canSteer: () => true,
     hasInFlightRun: () => false,
@@ -410,11 +420,13 @@ function createConformanceDeps(options?: {
     respondToPermission: async () => {},
     listDraftControls: async () => ({ controls: [], options: {} }),
     listProviderSubagentActivity: async () => [],
+    listBusyAgentIds: () => [],
   } satisfies Pick<
     AgentManager,
     | "getAgent"
     | "listAgents"
-    | "getTimeline"
+    | "describeTimeline"
+    | "walkTimelineBack"
     | "getPluginTools"
     | "canSteer"
     | "hasInFlightRun"
@@ -442,16 +454,28 @@ function createConformanceDeps(options?: {
     | "respondToPermission"
     | "listDraftControls"
     | "listProviderSubagentActivity"
+    | "listBusyAgentIds"
   > as unknown as AgentManager;
 
   const agentStorage = {
     get: async () => null,
+    getMany: async () => new Map(),
+    queryRows: async () => ({ rows: [], endPosition: null }),
+    countByWorkspace: async () => new Map(),
     listActive: async () => [],
     listByWorkspaces: async () => [],
+    archivedAgentUpdates: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map(),
   } satisfies Pick<
     AgentStorage,
-    "get" | "listActive" | "listByWorkspaces" | "lastUserMessageAtByWorkspace"
+    | "get"
+    | "getMany"
+    | "queryRows"
+    | "countByWorkspace"
+    | "listActive"
+    | "listByWorkspaces"
+    | "archivedAgentUpdates"
+    | "lastUserMessageAtByWorkspace"
   > as unknown as AgentStorage;
 
   const providerEntries = [
@@ -492,9 +516,15 @@ function createConformanceDeps(options?: {
     | "resolveCreateConfig"
   > as unknown as ProviderSnapshotManager;
 
+  const workspaceReads = {
+    ...workspaceReadsFromListAll,
+    listAll: async () => [...workspaces.values()],
+  };
   const workspaceRegistry = {
     get: async (id) => workspaces.get(id) ?? null,
     listActive: async () => [...workspaces.values()],
+    listMetadataByIds: (ids) => workspaceReads.listMetadataByIds(ids),
+    listWorkspaceIdsByFilter: (filter) => workspaceReads.listWorkspaceIdsByFilter(filter),
     upsert: async (record) => {
       workspaces.set(record.workspaceId, record);
     },
@@ -507,7 +537,10 @@ function createConformanceDeps(options?: {
       workspaces.set(id, next);
       return next;
     },
-  } satisfies Pick<WorkspaceRegistry, "get" | "listActive" | "upsert" | "update">;
+  } satisfies Pick<
+    WorkspaceRegistry,
+    "get" | "listActive" | "listMetadataByIds" | "listWorkspaceIdsByFilter" | "upsert" | "update"
+  >;
 
   const projectRecord = {
     projectId: PROJECT_ID,

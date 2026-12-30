@@ -1,4 +1,5 @@
 import type {
+  PaseoAgentAttentionEvent,
   PaseoProviderSubagentEvent,
   PaseoTerminalStreamEvent,
   PaseoWorkspaceLabelUpdate,
@@ -114,6 +115,7 @@ async function connectHost(subscriptionId: string, labels: object[] = []) {
       features: {
         ownedSubscriptions: true,
         providerSubagents: true,
+        explicitEventSubscriptions: true,
         workspaceLabels: true,
         workspaceTerminals: true,
       },
@@ -138,6 +140,18 @@ async function connectHost(subscriptionId: string, labels: object[] = []) {
     print(text: string) {
       const frame = { opcode: TerminalStreamOpcode.Output, slot: 1, payload: text };
       receive(encodeTerminalStreamFrame(frame), true);
+    },
+    finishAgent(agentId: string) {
+      emit({
+        type: "agent_attention_required",
+        payload: {
+          subscriptionId,
+          agentId,
+          reason: "finished",
+          timestamp: "2026-05-16T00:00:00.000Z",
+          shouldNotify: false,
+        },
+      });
     },
     exitTerminal() {
       emit({
@@ -220,6 +234,31 @@ it("moves a workspace label subscription to the replacement client", async () =>
     { type: "subscription_restored", labels: [{ name: "Missed", color: "teal" }] },
     { type: "remove", name: "Missed" },
   ]);
+});
+
+it("moves an agent attention subscription to the replacement client", async () => {
+  const c1 = await connectHost("c1");
+  const c2 = await connectHost("c2");
+  const channel = createMutableServerChannel("host-a", c1.client);
+  const lifetime = new AbortController();
+  lifetimes.push(lifetime);
+  const paseo = createServerPaseoApi({ channel, signal: lifetime.signal });
+  const events: string[] = [];
+  const record = (event: PaseoAgentAttentionEvent) =>
+    events.push(event.type === "attention" ? event.agentId : event.error);
+  const subscription = paseo.agents.subscribeAttention(record);
+  await subscription.ready;
+  c1.finishAgent("from-c1");
+
+  channel.setClient(c2.client);
+  await vi.waitFor(() => expect(sentTypes(c1)).toContain("subscription.release.request"));
+  await vi.waitFor(() =>
+    expect(sentTypes(c2)).toContain("session.events.set_subscription.request"),
+  );
+  c1.finishAgent("stale-c1");
+  c2.finishAgent("from-c2");
+
+  expect(events).toEqual(["from-c1", "from-c2"]);
 });
 
 it("moves a timeline subscription to the replacement client", async () => {

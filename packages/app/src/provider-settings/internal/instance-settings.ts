@@ -15,7 +15,7 @@ import {
   providersSnapshotQueryKey,
   replaceProvidersSnapshotFetch,
 } from "@/data/providers-snapshot";
-import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
+import { createProviderEntryWriter, type ProviderWriteHost } from "./provider-entry-write";
 
 export type SettingValue = string | boolean | DirectoryFieldValue;
 
@@ -34,6 +34,19 @@ export interface SettingWrite {
   value: SettingValue | undefined;
 }
 
+/** Applies setting updates onto a baseline object. `undefined` removes the key. */
+export function applySettingWrites<V = unknown>(
+  base: Readonly<Record<string, V>>,
+  updates: readonly SettingWrite[],
+): Record<string, V | SettingValue> {
+  const next: Record<string, V | SettingValue> = { ...base };
+  for (const { key, value } of updates) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  return next;
+}
+
 /** Names the writes to one provider's declared settings. */
 export function settingWritesKey(serverId: string, providerId: string) {
   return ["provider-settings", serverId, providerId] as const;
@@ -48,7 +61,55 @@ export function pendingSettingWrites(
   return queryClient
     .getMutationCache()
     .findAll({ mutationKey: settingWritesKey(serverId, providerId), status: "pending" })
-    .map((mutation) => mutation.state.variables as SettingWrite);
+    .flatMap((mutation) => mutation.state.variables as readonly SettingWrite[]);
+}
+
+/** A secret update submitted to the host's secret store. `null` clears the secret. */
+export interface SecretUpdate {
+  key: string;
+  value: string | null;
+}
+
+/** A secret on its way to the host. Only whether it stores or clears one; never the value. */
+export interface SecretWrite {
+  key: string;
+  stored: boolean;
+}
+
+/** Names the writes to one provider's secrets. */
+export function secretWritesKey(serverId: string, providerId: string) {
+  return ["provider-secrets", serverId, providerId] as const;
+}
+
+/** Which secrets will be stored once the writes still on their way to the host land. */
+export function pendingSecretStatus(
+  queryClient: QueryClient,
+  serverId: string,
+  providerId: string,
+  secretStatus: Record<string, boolean>,
+): Record<string, boolean> {
+  const shown = { ...secretStatus };
+  const mutations = queryClient
+    .getMutationCache()
+    .findAll({ mutationKey: secretWritesKey(serverId, providerId), status: "pending" });
+  for (const mutation of mutations) {
+    for (const { key, stored } of mutation.state.variables as readonly SecretWrite[]) {
+      shown[key] = stored;
+    }
+  }
+  return shown;
+}
+
+/** The provider's settings in the last snapshot the host sent, which a render may still trail. */
+export function cachedInstanceSettings(
+  queryClient: QueryClient,
+  serverId: string,
+  providerId: string,
+): ProviderInstanceSettingsSnapshot | undefined {
+  const snapshot = queryClient.getQueryData<GetProvidersSnapshotResponseMessage["payload"]>(
+    providersSnapshotQueryKey(serverId),
+  );
+  return snapshot?.entries.find((candidate) => candidate.provider === providerId)?.instanceSettings;
 }
 
 /**
@@ -92,25 +153,17 @@ export function readMissingSecret(
 }
 
 export interface ProviderSettingsWriter {
-  /** `undefined` unsets the field, so its default applies again. */
-  saveValue: (key: string, value: SettingValue | undefined) => Promise<void>;
-  /** `null` clears the secret. Secrets go to the host's secret store, never to config.json. */
-  saveSecret: (key: string, value: string | null) => Promise<void>;
-  /** Whether a value for this field is still on its way to the host. */
-  isSaving: (key: string) => boolean;
+  /** Writes non-secret updates in one config patch. `undefined` unsets a field. */
+  saveValues: (updates: readonly SettingWrite[]) => Promise<void>;
+  /** Writes secret updates to the host's secret store, never config.json. `null` clears one. */
+  saveSecrets: (updates: readonly SecretUpdate[]) => Promise<void>;
 }
 
-export interface ProviderSettingsWriterDeps {
-  serverId: string;
-  providerId: string;
-  /** Holds the host's config as last answered. */
-  queryClient: QueryClient;
+export interface ProviderSettingsWriterDeps extends ProviderWriteHost {
   client: Pick<
     DaemonClient,
     "patchDaemonConfig" | "setProviderInstanceSecrets" | "getProvidersSnapshot"
   > | null;
-  /** Said when there is no host to write to, or its config has not loaded. */
-  unavailableMessage: string;
 }
 
 export function createProviderSettingsWriter({
@@ -120,63 +173,52 @@ export function createProviderSettingsWriter({
   client,
   unavailableMessage,
 }: ProviderSettingsWriterDeps): ProviderSettingsWriter {
-  // The host replaces `instanceSettings` whole, so a write sends every stored value. The scope runs
-  // writes for one host and provider one at a time, across every form that makes them, so each
-  // reads what the one before it stored.
-  const scope = { id: `provider-settings:${serverId}:${providerId}` };
-  const isStored = (key: string) => {
-    const snapshot = queryClient.getQueryData<GetProvidersSnapshotResponseMessage["payload"]>(
-      providersSnapshotQueryKey(serverId),
+  // The host replaces `instanceSettings` whole, so a write sends every stored value.
+  const writeValues = createProviderEntryWriter<readonly SettingWrite[]>(
+    { serverId, providerId, queryClient, client, unavailableMessage },
+    {
+      kind: "provider-settings",
+      mutationKey: settingWritesKey(serverId, providerId),
+      buildPatch: (stored, updates) => ({
+        instanceSettings: applySettingWrites(stored?.instanceSettings ?? {}, updates),
+      }),
+    },
+  );
+  const isStored = (key: string) =>
+    cachedInstanceSettings(queryClient, serverId, providerId)?.secretStatus[key] === true;
+  const sendSecrets = async (updates: readonly SecretUpdate[], shouldInvalidate: boolean) => {
+    if (!client) throw new Error(unavailableMessage);
+    const payload = Object.fromEntries(updates.map(({ key, value }) => [key, value]));
+    const { error } = await client.setProviderInstanceSecrets(providerId, payload);
+    if (error) throw new Error(error);
+    // The answer does not update the snapshot, which is the only record of whether a secret is
+    // stored. Resolve once it has been read again, so the field never reads "Not set" meanwhile.
+    // The secret is saved either way: a failed read is repaired by the host's next push.
+    await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd: null }).catch(
+      () => {},
     );
-    const entry = snapshot?.entries.find((candidate) => candidate.provider === providerId);
-    return entry?.instanceSettings?.secretStatus[key] === true;
+    // A replaced or cleared secret leaves the next saved key matching the previous query key,
+    // which holds no secret value. Invalidate before resolving so the next save cannot reuse it.
+    if (shouldInvalidate) {
+      await askProviderInstallationAgain(queryClient, serverId, providerId);
+    }
   };
   return {
-    saveValue(key, value) {
-      const write = new MutationObserver<void, Error, SettingWrite>(queryClient, {
-        mutationKey: settingWritesKey(serverId, providerId),
-        scope,
-        // The host may be on this machine or the local network while the browser reports offline.
-        networkMode: "always",
-        mutationFn: async (next) => {
-          const config = queryClient.getQueryData<MutableDaemonConfig>(
-            daemonConfigQueryKey(serverId),
-          );
-          // Without the stored record, the write would erase every other setting.
-          if (!client || !config) throw new Error(unavailableMessage);
-          const { [key]: _previous, ...others } =
-            config.providers?.[providerId]?.instanceSettings ?? {};
-          const instanceSettings =
-            next.value === undefined ? others : { ...others, [key]: next.value };
-          await patchDaemonConfig({
-            client,
-            queryClient,
-            serverId,
-            patch: { providers: { [providerId]: { instanceSettings } } },
-          });
-        },
-      });
-      return write.mutate({ key, value });
-    },
-    isSaving(key) {
-      return pendingSettingWrites(queryClient, serverId, providerId).some(
-        (write) => write.key === key,
-      );
-    },
-    async saveSecret(key, value) {
-      if (!client) throw new Error(unavailableMessage);
+    saveValues: (updates) => writeValues(updates),
+    saveSecrets(updates) {
       // Read before the write, because the host's push can arrive ahead of its answer.
-      const replaced = value !== null && isStored(key);
-      const { error } = await client.setProviderInstanceSecrets(providerId, { [key]: value });
-      if (error) throw new Error(error);
-      // The answer does not update the snapshot, which is the only record of whether a secret is
-      // stored. Resolve once it has been read again, so the field never reads "Not set" meanwhile.
-      // The secret is saved either way: a failed read is repaired by the host's next push.
-      await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd: null }).catch(
-        () => {},
-      );
-      // A replaced secret publishes the same settings as before, so nothing else would ask again.
-      if (replaced) askProviderInstallationAgain(queryClient, serverId, providerId);
+      const shouldInvalidate = updates.some(({ key, value }) => value === null || isStored(key));
+      const write = new MutationObserver<void, Error, readonly SecretWrite[]>(queryClient, {
+        mutationKey: secretWritesKey(serverId, providerId),
+        // As for the other writes: the host may be reachable while the browser reports offline.
+        networkMode: "always",
+        // The value stays out of the variables, which every reader of the cache can see.
+        mutationFn: () => sendSecrets(updates, shouldInvalidate),
+        gcTime: 0,
+      });
+      // Until the observer lets go, the cache keeps a settled write, and the value with it.
+      const variables = updates.map(({ key, value }) => ({ key, stored: value !== null }));
+      return write.mutate(variables).finally(() => write.reset());
     },
   };
 }

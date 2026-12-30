@@ -27,6 +27,7 @@ import { getServerId } from "../support/helpers/server-id";
 import { expectOpenTabCount } from "../support/helpers/sheet";
 import {
   closeMobileAgentSidebar,
+  countOpeningFramesWithout,
   expectMobileAgentSidebarHidden,
   expectMobileAgentSidebarVisible,
   expectOnlyWorkspaceHoverCardFor,
@@ -1378,15 +1379,16 @@ async function runMobileTransitionsJourney(page: Page, workspace: SeededWorkspac
     await expectMobileAgentSidebarHidden(page);
   });
 
-  await test.step("keeps a pinned workspace rendered while the retained sidebar is closed", async () => {
+  await test.step("shows a pinned workspace from the first frame of reopening", async () => {
     await openMobileAgentSidebar(page);
     await expectMobileAgentSidebarVisible(page);
-    const row = await waitForSidebarWorkspace(page, workspace.workspaceId);
+    await waitForSidebarWorkspace(page, workspace.workspaceId);
     await pinWorkspaceFromSidebar(page, workspace.workspaceId);
     await expect(pinnedSection(page)).toBeVisible();
     await closeMobileAgentSidebar(page);
     await expectMobileAgentSidebarHidden(page);
-    await expect(row).toHaveCount(1);
+    const rowTestID = workspaceRowTestId(workspace.workspaceId);
+    expect(await countOpeningFramesWithout(page, rowTestID)).toBe(0);
   });
 }
 
@@ -1605,7 +1607,7 @@ test.describe("Sidebar workspace selection clicks", () => {
 test.describe("Mobile sidebar panel transitions", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("opens, closes, keeps close button hit-testable beside logo, and retains pinned workspace when closed", async ({
+  test("opens, closes, keeps close button hit-testable beside logo, and shows pinned workspaces as it reopens", async ({
     page,
   }) => {
     await withSeededWorkspace({ repoPrefix: "sidebar-retained-pin-" }, (workspace) =>

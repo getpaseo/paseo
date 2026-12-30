@@ -102,10 +102,18 @@ interface UnarchivedWorkspace {
   agentRecovery: WorkspaceAgentRecoveryResult;
 }
 
+interface PendingAgentRecovery {
+  archivedAt: string;
+  allowLegacyFallback: boolean;
+  result: WorkspaceAgentRecoveryResult;
+  done?: Promise<WorkspaceAgentRecoveryResult | void>;
+  participants: number;
+}
+
 // Sessions have separate provisioning services but share the registry's publication barrier.
 const pendingAgentRecoveries = new WeakMap<
   WorkspaceRegistry,
-  Map<string, WorkspaceAgentRecoveryResult>
+  Map<string, PendingAgentRecovery[]>
 >();
 
 export interface WorkspaceProvisioningService {
@@ -178,8 +186,7 @@ export function createWorkspaceProvisioningService(deps: {
 }): WorkspaceProvisioningService {
   const { serverId, workspaceRegistry, projectRegistry, workspaceGitService, logger } = deps;
   const pending =
-    pendingAgentRecoveries.get(workspaceRegistry) ??
-    new Map<string, WorkspaceAgentRecoveryResult>();
+    pendingAgentRecoveries.get(workspaceRegistry) ?? new Map<string, PendingAgentRecovery[]>();
   pendingAgentRecoveries.set(workspaceRegistry, pending);
 
   /**
@@ -795,12 +802,11 @@ export function createWorkspaceProvisioningService(deps: {
   async function commitUnarchivedWorkspaceAndAgents(input: {
     workspace: PersistedWorkspaceRecord;
     next: PersistedWorkspaceRecord | null;
-    archivedAt: string | null;
-    agentRecovery: WorkspaceAgentRecoveryResult;
+    recovery?: PendingAgentRecovery;
   }): Promise<UnarchivedWorkspace> {
-    const { workspace, next, archivedAt, agentRecovery } = input;
+    const { workspace, next, recovery } = input;
     const deferPublish = Boolean(
-      archivedAt && workspaceRegistry.publishUpsert && (next || workspaceRegistry.deferBroadcast),
+      recovery && workspaceRegistry.publishUpsert && (next || workspaceRegistry.deferBroadcast),
     );
     const deferToken = deferPublish ? Symbol("workspace-unarchive") : undefined;
     if (next) {
@@ -817,21 +823,26 @@ export function createWorkspaceProvisioningService(deps: {
       workspaceRegistry.deferBroadcast?.(workspace.workspaceId, deferToken);
     }
     // A canceled archive supplies a modern stamp before the record itself is archived.
-    if (archivedAt) {
+    if (recovery) {
       try {
-        const result = await deps.unarchiveWorkspaceAgents({
-          workspaceId: workspace.workspaceId,
-          archivedAt,
-          allowLegacyFallback: Boolean(workspace.archivedAt),
-        });
-        if (result?.failedAgentCount) agentRecovery.failedAgentCount = result.failedAgentCount;
+        // Keep each writer's record and publication token. Only the agent pass is shared,
+        // and it cannot start until at least one workspace write has succeeded.
+        recovery.done ??= Promise.resolve().then(() =>
+          deps.unarchiveWorkspaceAgents({
+            workspaceId: workspace.workspaceId,
+            archivedAt: recovery.archivedAt,
+            allowLegacyFallback: recovery.allowLegacyFallback,
+          }),
+        );
+        const result = await recovery.done;
+        if (result?.failedAgentCount) recovery.result.failedAgentCount = result.failedAgentCount;
       } finally {
         if (deferPublish) {
           await workspaceRegistry.publishUpsert?.(next ?? workspace, { deferToken });
         }
       }
     }
-    return { workspace: next ?? workspace, agentRecovery };
+    return { workspace: next ?? workspace, agentRecovery: recovery?.result ?? {} };
   }
 
   async function ensureWorkspaceRecordUnarchived(
@@ -899,18 +910,26 @@ export function createWorkspaceProvisioningService(deps: {
     next: PersistedWorkspaceRecord | null,
     archivedAt: string | null,
   ): Promise<UnarchivedWorkspace> {
-    const agentRecovery: WorkspaceAgentRecoveryResult = {};
-    pending.set(workspace.workspaceId, agentRecovery);
+    if (!archivedAt) return commitUnarchivedWorkspaceAndAgents({ workspace, next });
+    const { workspaceId } = workspace;
+    const allowLegacyFallback = Boolean(workspace.archivedAt);
+    const entries = pending.get(workspaceId) ?? [];
+    let recovery = entries.find(
+      (entry) =>
+        entry.archivedAt === archivedAt && entry.allowLegacyFallback === allowLegacyFallback,
+    );
+    if (!recovery) {
+      recovery = { archivedAt, allowLegacyFallback, result: {}, participants: 0 };
+      entries.push(recovery);
+      pending.set(workspaceId, entries);
+    }
+    recovery.participants += 1;
     try {
-      return await commitUnarchivedWorkspaceAndAgents({
-        workspace,
-        next,
-        archivedAt,
-        agentRecovery,
-      });
+      return await commitUnarchivedWorkspaceAndAgents({ workspace, next, recovery });
     } finally {
-      if (pending.get(workspace.workspaceId) === agentRecovery) {
-        pending.delete(workspace.workspaceId);
+      if (--recovery.participants === 0) {
+        entries.splice(entries.indexOf(recovery), 1);
+        if (entries.length === 0) pending.delete(workspaceId);
       }
     }
   }
@@ -962,7 +981,7 @@ export function createWorkspaceProvisioningService(deps: {
   }
 
   return {
-    getPendingAgentRecovery: (workspaceId) => pending.get(workspaceId),
+    getPendingAgentRecovery: (workspaceId) => pending.get(workspaceId)?.at(-1)?.result,
     runInImportWorkspace,
     findOrCreateWorkspaceForDirectory,
     resolveOrCreateWorkspaceIdForCreateAgent,

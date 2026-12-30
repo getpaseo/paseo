@@ -1,10 +1,15 @@
-import { replayCursorPresentation } from "./test-utils/xterm-receiver.js";
+import {
+  createXtermReceiver,
+  replayCursorPresentation,
+  writeAndWait,
+} from "./test-utils/xterm-receiver.js";
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
-import { createTerminalSerializer } from "./terminal-serializer.js";
+import { createHeadlessTerminalEmulator } from "./headless-terminal.js";
+import { resolveTerminalPalette } from "./terminal-palette.js";
 import { readTerminalState } from "./test-utils/terminal-state.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, afterEach, onTestFinished, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import {
   buildTerminalEnvironment,
@@ -430,6 +435,14 @@ describe("createTerminal", () => {
       expect(JSON.parse(getRowText(state, 0))).toEqual([nastyPrompt]);
     },
   );
+
+  it("names a terminal with a trm_ id when the caller gives none", async () => {
+    const session = trackSession(
+      await createTerminal({ workspaceId: "ws-test", cwd: realpathSync(tmpdir()) }),
+    );
+
+    expect(session.id).toMatch(/^trm_[0-9a-f]{16}$/);
+  });
 
   it("creates a terminal session with an id, name, and cwd", async () => {
     const session = trackSession(
@@ -900,7 +913,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
           APPIMAGE_LIBRARY_PATH: `${appDir}/usr/lib`,
         },
         paseoCliBinDir: null,
-        paseoHookCliPath: null,
       });
 
       expect("APPIMAGE" in env).toBe(false);
@@ -927,7 +939,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       env: {},
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "9;9" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(defaultEnv.COLORFGBG).toBe("15;0");
 
@@ -937,7 +948,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "15;0" },
       defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(lightEnv.COLORFGBG).toBe("0;15");
 
@@ -947,7 +957,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin", COLORFGBG: "0;15" },
       defaultColors: { foreground: "#fafafa", background: "#181b1a" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(darkEnv.COLORFGBG).toBe("15;0");
 
@@ -957,7 +966,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       baseEnv: { PATH: "/usr/bin:/bin" },
       defaultColors: { foreground: "#1a1a1e", background: "#ffffff" },
       paseoCliBinDir: null,
-      paseoHookCliPath: null,
     });
     expect(explicitEnv.COLORFGBG).toBe("7;0");
   });
@@ -1072,8 +1080,6 @@ describe("resize", () => {
         cwd: realpathSync(tmpdir()),
         rows: 4,
         cols: 40,
-        // The Ghostty engine decides whether growing the screen reveals history.
-        baseEnv: { ...process.env, PASEO_TERMINAL_VT_ENGINE: "ghostty" } as Record<string, string>,
         command: process.execPath,
         args: [
           "-e",
@@ -1386,6 +1392,110 @@ describe.runIf(isPlatform("win32"))(".cmd shim argv round-trip on Windows", () =
   });
 });
 
+describe("OSC 7501 program status", () => {
+  function findLine(session: TerminalSession, marker: string): string | undefined {
+    return session.captureLines().lines.find((line) => line.includes(marker));
+  }
+
+  it("answers OSC 7501;? over the real PTY and emits activity transitions", async () => {
+    const dir = createManagedTempDir("paseo-osc-7501-pty-");
+    const helper = join(dir, "osc-7501-probe.js");
+    writeFileSync(
+      helper,
+      `process.stdin.setRawMode(true);
+process.stdin.resume();
+let started = false;
+let done = false;
+let buf = "";
+const timer = setTimeout(() => {
+  process.stdout.write("OSC7501_TIMEOUT:" + JSON.stringify(buf) + "\\n");
+  process.exit(2);
+}, 10000);
+process.stdin.on("data", (chunk) => {
+  const text = chunk.toString("binary");
+  if (!started) {
+    if (!text.includes("G")) return;
+    started = true;
+    process.stdout.write("\\x1b]7501;?\\x1b\\\\");
+    return;
+  }
+  if (done) {
+    if (text.includes("Q")) {
+      clearTimeout(timer);
+      process.exit(0);
+    }
+    return;
+  }
+  buf += text;
+  const expected = "\\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\\x1b\\\\";
+  if (!buf.includes(expected)) return;
+  done = true;
+  process.stdout.write(
+    "OSC7501_QUERY_OK\\n" +
+      "\\x1b]7501;state=working:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=blocked:kind=permission:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=done:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=idle:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=clear\\x1b\\\\"
+  );
+});
+process.stdout.write("OSC7501_READY\\n");
+`,
+    );
+
+    const session = trackSession(
+      await createTerminal({
+        workspaceId: "ws-test",
+        cwd: dir,
+        command: process.execPath,
+        args: [helper],
+      }),
+    );
+
+    const transitions: Array<{ state: string | null; attentionReason: string | null }> = [];
+    session.onActivityChange(({ activity }) => {
+      transitions.push({
+        state: activity?.state ?? null,
+        attentionReason: activity?.attentionReason ?? null,
+      });
+    });
+
+    await expect
+      .poll(() => findLine(session, "OSC7501_READY") !== undefined, {
+        timeout: 10_000,
+        interval: 20,
+      })
+      .toBe(true);
+
+    session.send({ type: "input", data: "G" });
+
+    await expect
+      .poll(
+        () => {
+          const timeoutLine = findLine(session, "OSC7501_TIMEOUT");
+          if (timeoutLine) {
+            throw new Error(`Child did not receive OSC 7501;? reply: ${timeoutLine}`);
+          }
+          return findLine(session, "OSC7501_QUERY_OK") !== undefined;
+        },
+        { timeout: 15_000, interval: 20 },
+      )
+      .toBe(true);
+
+    await expect
+      .poll(() => transitions.length, { timeout: 10_000, interval: 20 })
+      .toBeGreaterThanOrEqual(4);
+    session.send({ type: "input", data: "Q" });
+
+    expect(transitions.slice(0, 4)).toEqual([
+      { state: "working", attentionReason: null },
+      { state: "idle", attentionReason: "needs_input" },
+      { state: "idle", attentionReason: "finished" },
+      { state: null, attentionReason: null },
+    ]);
+  }, 30_000);
+});
+
 it.runIf(isPlatform("linux", "darwin"))(
   "opens a profile command from a PATH entry relative to the terminal cwd",
   async () => {
@@ -1425,74 +1535,79 @@ it.runIf(isPlatform("linux", "darwin"))(
   },
 );
 
+async function createReplaySource(size: { rows: number; cols: number }) {
+  const emulator = await createHeadlessTerminalEmulator({
+    rows: size.rows,
+    cols: size.cols,
+    scrollbackLines: 10_000,
+    palette: resolveTerminalPalette(undefined),
+    callbacks: {
+      onWritePty: () => {},
+      onTitleChange: () => {},
+      onCommandFinished: () => {},
+    },
+  });
+  onTestFinished(() => emulator.dispose());
+  return emulator;
+}
+
+function createTrackedXtermReceiver(size: { rows: number; cols: number }) {
+  const receiver = createXtermReceiver(size);
+  onTestFinished(() => receiver.dispose());
+  return receiver;
+}
+
 it.each([false, true])(
   "serializes styled Unicode, cursor presentation and modes directly (alternate=%s)",
   async (alternate) => {
-    // Exercise the serializer's input model directly. ConPTY renders program
+    // Exercise the emulator's replay serializer directly. ConPTY renders program
     // output: it consumes input modes and need not publish a hidden cursor move.
-    const terminal = new xterm.Terminal({
-      rows: 4,
-      cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
-    });
-    const serialize = createTerminalSerializer(terminal);
-    const inputModes = new TerminalInputModeTracker();
+    const terminal = await createReplaySource({ rows: 4, cols: 16 });
     const content =
       Array.from({ length: 8 }, (_, i) => "normal-" + i + "\r\n").join("") +
       (alternate ? "\x1b[?1049h\x1b[H" : "") +
       "\x1b[38;2;255;128;64;4m界é🙂\x1b[0m\r\nVIEW-READY\x1b[?1h\x1b[?2004h\x1b[>1u\x1b[?9001h\x1b[?7l\x1b[?1000h\x1b[5 q\x1b[?25l";
     const output = content + "\x1b[2;7H";
-    await new Promise<void>((resolve) => terminal.write(output, resolve));
-    inputModes.feed(output);
-    const data = serialize();
+    terminal.write(output);
+    const data = terminal.serializeReplay();
+    const preamble = terminal.getInputModePreamble();
     const ansi = new TextDecoder().decode(data);
-    expect(ansi).toContain("\x1b[?25l\x1b[5 q");
     expect(ansi).not.toContain("NaN");
-    expect(terminal.buffer.normal.baseY).toBeGreaterThan(0);
-    const receiver = new xterm.Terminal({
-      rows: 4,
-      cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
+    expect(await replayCursorPresentation(data)).toEqual({ visible: false, styles: [5] });
+    expect(terminal.getRetainedHistoryLines()).toBeGreaterThan(0);
+    const receiver = createTrackedXtermReceiver({ rows: 4, cols: 16 });
+    await writeAndWait(receiver, data);
+    await writeAndWait(receiver, preamble);
+    expect(receiver.buffer.active.type).toBe(alternate ? "alternate" : "normal");
+    const lines = Array.from({ length: receiver.buffer.active.length }, (_, i) =>
+      receiver.buffer.active.getLine(i)!.translateToString(true),
+    );
+    expect(lines.join("\n")).toContain("界é🙂");
+    expect(lines.join("\n")).toContain("VIEW-READY");
+    const coloredIndex = lines.findIndex((line) => line.includes("界"));
+    const colored = receiver.buffer.active.getLine(coloredIndex)!.getCell(0)!;
+    expect(colored.getChars()).toBe("界");
+    expect(colored.getFgColor()).toBe(0xff8040);
+    expect(colored.isUnderline()).not.toBe(0);
+    expect(receiver.buffer.normal.getLine(0)!.translateToString(true)).toBe("normal-0");
+    expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual({
+      row: 1,
+      col: 6,
     });
-    try {
-      await new Promise<void>((resolve) => receiver.write(data, resolve));
-      await new Promise<void>((resolve) => receiver.write(inputModes.getPreamble(), resolve));
-      expect(receiver.buffer.active.type).toBe(alternate ? "alternate" : "normal");
-      const lines = Array.from({ length: receiver.buffer.active.length }, (_, i) =>
-        receiver.buffer.active.getLine(i)!.translateToString(true),
-      );
-      expect(lines.join("\n")).toContain("界é🙂");
-      expect(lines.join("\n")).toContain("VIEW-READY");
-      const coloredIndex = lines.findIndex((line) => line.includes("界"));
-      const colored = receiver.buffer.active.getLine(coloredIndex)!.getCell(0)!;
-      expect(colored.getChars()).toBe("界");
-      expect(colored.getFgColor()).toBe(0xff8040);
-      expect(colored.isUnderline()).not.toBe(0);
-      expect(receiver.buffer.normal.getLine(0)!.translateToString(true)).toBe("normal-0");
-      expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual({
-        row: 1,
-        col: 6,
-      });
-      expect(receiver.modes).toMatchObject({
-        applicationCursorKeysMode: true,
-        bracketedPasteMode: true,
-        wraparoundMode: false,
-        mouseTrackingMode: "vt200",
-      });
-      const modes = new TerminalInputModeTracker();
-      modes.feed(ansi + inputModes.getPreamble());
-      expect(modes.getState()).toMatchObject({
-        kittyKeyboardFlags: 1,
-        win32InputMode: true,
-        applicationCursorKeys: true,
-        bracketedPaste: true,
-      });
-    } finally {
-      receiver.dispose();
-      terminal.dispose();
-    }
+    expect(receiver.modes).toMatchObject({
+      applicationCursorKeysMode: true,
+      bracketedPasteMode: true,
+      wraparoundMode: false,
+      mouseTrackingMode: "vt200",
+    });
+    const modes = new TerminalInputModeTracker();
+    modes.feed(ansi + preamble);
+    expect(modes.getState()).toMatchObject({
+      kittyKeyboardFlags: 1,
+      win32InputMode: true,
+      applicationCursorKeys: true,
+      bracketedPaste: true,
+    });
   },
 );
 
@@ -1501,9 +1616,8 @@ it.each([
   { name: "SGR pixels", modes: "\x1b[?1016h", wheel: "\x1b[<64;80;90M" },
   { name: "disabled SGR", modes: "\x1b[?1006h\x1b[?1006l", wheel: "\x1b[M`*%" },
 ])("preserves $name wheel reports across repeated terminal replays", async (input) => {
-  const source = new xterm.Terminal({ rows: 10, cols: 80, allowProposedApi: true });
-  const receiver = new xterm.Terminal({ rows: 10, cols: 80, allowProposedApi: true });
-  const serialize = createTerminalSerializer(source);
+  const source = await createReplaySource({ rows: 10, cols: 80 });
+  const receiver = createTrackedXtermReceiver({ rows: 10, cols: 80 });
   const wheel = {
     button: 4,
     action: 0,
@@ -1525,20 +1639,13 @@ it.each([
       };
     }
   )._core.mouseStateService;
-  try {
-    await new Promise<void>((resolve) =>
-      source.write("\x1b[?1049h\x1b[?1002h" + input.modes + "TRANSCRIPT", resolve),
-    );
-    for (let replay = 0; replay < 2; replay++) {
-      receiver.reset();
-      await new Promise<void>((resolve) => receiver.write(serialize(), resolve));
-      expect(receiver.buffer.active.type).toBe("alternate");
-      expect(receiver.modes.mouseTrackingMode).toBe("drag");
-      expect(mouse.encodeMouseEvent(wheel)).toBe(input.wheel);
-    }
-  } finally {
-    receiver.dispose();
-    source.dispose();
+  source.write("\x1b[?1049h\x1b[?1002h" + input.modes + "TRANSCRIPT");
+  for (let replay = 0; replay < 2; replay++) {
+    receiver.reset();
+    await writeAndWait(receiver, source.serializeReplay());
+    expect(receiver.buffer.active.type).toBe("alternate");
+    expect(receiver.modes.mouseTrackingMode).toBe("drag");
+    expect(mouse.encodeMouseEvent(wheel)).toBe(input.wheel);
   }
 });
 
@@ -1640,41 +1747,17 @@ it.each(
 )(
   "replays a full-width row without losing cursor state ($alternate, pendingWrap=$pendingWrap)",
   async (input) => {
-    const source = new xterm.Terminal({
-      rows: 4,
-      cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
-    });
-    const serialize = createTerminalSerializer(source);
-    const receiver = new xterm.Terminal({
-      rows: 4,
-      cols: 16,
-      scrollback: 10000,
-      allowProposedApi: true,
-    });
-    try {
-      await new Promise<void>((resolve) =>
-        source.write(
-          (input.alternate ? "\x1b[?1049h" : "") + "x".repeat(16) + input.position,
-          resolve,
-        ),
-      );
-      expect({ row: source.buffer.active.cursorY, col: source.buffer.active.cursorX }).toEqual(
-        input.cursor,
-      );
-      await new Promise<void>((resolve) => receiver.write(serialize(), resolve));
-      expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
-        input.cursor,
-      );
-      await new Promise<void>((resolve) => receiver.write("Z", resolve));
-      expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
-        input.after,
-      );
-    } finally {
-      receiver.dispose();
-      source.dispose();
-    }
+    const source = await createReplaySource({ rows: 4, cols: 16 });
+    const receiver = createTrackedXtermReceiver({ rows: 4, cols: 16 });
+    source.write((input.alternate ? "\x1b[?1049h" : "") + "x".repeat(16) + input.position);
+    await writeAndWait(receiver, source.serializeReplay());
+    expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
+      input.cursor,
+    );
+    await writeAndWait(receiver, "Z");
+    expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
+      input.after,
+    );
   },
 );
 

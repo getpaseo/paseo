@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 import type { View } from "react-native";
 import type { SettingsDetailRowProps } from "./detail-row";
-import { SettingsRowHeader } from "./row-header";
+import { SettingsRowHeader, type SettingsRowHandle } from "./row-header";
 
 /** Where a list hears which of its rows is selected, to bring it on screen. */
 export const SelectedRowContext = createContext<((row: View | null) => void) | null>(null);
@@ -15,6 +15,8 @@ export function useSelectedRowRef(selected: boolean) {
 export interface SettingsItemRowProps extends SettingsDetailRowProps {
   /** This row's page is the one open beside the list. */
   selected: boolean;
+  /** A grip to drag the row by, in a list the user can reorder. */
+  handle?: SettingsRowHandle;
 }
 
 /**
