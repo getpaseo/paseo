@@ -28,7 +28,7 @@ import { Keyframe, runOnJS } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingScrollView, FloatingSurface } from "@/components/ui/floating";
 import { isWeb } from "@/constants/platform";
-import { usesDesktopPopoverSpacing } from "@/constants/presentation";
+import { keepsPopoverMountedOnPlace } from "@/constants/presentation";
 import type { KeyboardFocusScope } from "@/keyboard";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { resolveContentArea, useViewportSnapshot } from "@/shell-layout";
@@ -61,7 +61,7 @@ const WEB_CONTENT_ENTERING_KEYFRAMES: PropertyIndexedKeyframes = {
 };
 
 /** Desktop surfaces stay mounted across placement; mobile native replays Reanimated entering. */
-const nativeContentEntering = usesDesktopPopoverSpacing ? undefined : contentEntering;
+const nativeContentEntering = keepsPopoverMountedOnPlace ? undefined : contentEntering;
 
 const DEFAULT_OVERLAY_KEYS = ["Escape"] as const;
 
@@ -315,7 +315,7 @@ function buildAnchoredFrameStyle({
 }
 
 function buildSurfaceExiting(placed: boolean, onExited?: () => void) {
-  if (!placed || usesDesktopPopoverSpacing || !onExited) return undefined;
+  if (!placed || keepsPopoverMountedOnPlace || !onExited) return undefined;
   return contentExiting.withCallback((finished) => {
     "worklet";
     if (finished) {
@@ -384,7 +384,7 @@ export function AnchoredSurface({
   // `entering` starts from the final position. Desktop surfaces (web, Electron, GPUI) stay
   // mounted so content mounts once per open without dropping focus, state, or re-running effects.
   const placed = position !== null;
-  const surfaceKey = usesDesktopPopoverSpacing || placed ? "placed" : "measuring";
+  const surfaceKey = keepsPopoverMountedOnPlace || placed ? "placed" : "measuring";
 
   useWebContentEntering({ placed, surfaceNativeID });
   useEffect(() => {

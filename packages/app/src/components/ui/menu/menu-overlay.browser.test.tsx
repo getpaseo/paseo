@@ -999,16 +999,10 @@ function NestedSubmenuHarness({ onSelect }: { onSelect: (id: string) => void }) 
 }
 
 function CustomSubTriggerRow({ id, label }: { id: string; label: string }) {
-  const { anchorRef, anchorProps, subMenu, isOpen, open } = useMenuSubTrigger({ id });
+  const { anchorRef, anchorProps, subMenu } = useMenuSubTrigger({ id });
   return (
     <View ref={anchorRef} collapsable={false} {...anchorProps}>
-      <MenuItem
-        active={isOpen}
-        closeOnSelect={false}
-        onSelect={open}
-        subMenu={subMenu}
-        testID={`custom-sub-${id}`}
-      >
+      <MenuItem subMenu={subMenu} testID={`custom-sub-${id}`}>
         {label}
       </MenuItem>
     </View>
@@ -1308,6 +1302,13 @@ describe("menu keyboard navigation across items, disabled rows, submenus, hover,
     expect((element("menu-field") as HTMLInputElement).value).toBe("hi there");
     expect(onSubmit).not.toHaveBeenCalled();
 
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("menu-field");
+
+    await userEvent.keyboard("{Enter}");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith("hi there");
+
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => document.querySelector('[data-testid="menu"]')).toBeNull();
   });
@@ -1367,5 +1368,27 @@ describe("menu keyboard navigation across items, disabled rows, submenus, hover,
     await userEvent.keyboard("{ArrowLeft}");
     await expect.poll(() => document.querySelector('[data-testid="menu-sources"]')).toBeNull();
     expect(document.activeElement?.getAttribute("data-testid")).toBe("sources-row");
+
+    // Hover host-a to open its flyout, move pointer directly to sibling sources-row, then press
+    // ArrowRight before the old flyout closes: sources opens and receives keyboard focus.
+    hover(element("custom-sub-host-a"));
+    await expect.poll(() => document.querySelector('[data-testid="menu-host-a"]')).not.toBeNull();
+    const sourcesRow = element("sources-row");
+    const sourcesRect = sourcesRow.getBoundingClientRect();
+    act(() => {
+      sourcesRow.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerType: "mouse",
+          clientX: sourcesRect.left + 12,
+          clientY: sourcesRect.top + 8,
+        }),
+      );
+    });
+    await expect
+      .poll(() => document.activeElement?.getAttribute("data-testid"))
+      .toBe("sources-row");
+    await userEvent.keyboard("{ArrowRight}");
+    await waitForMenuPlacedAndFocused("menu-sources", "sources-action");
   });
 });

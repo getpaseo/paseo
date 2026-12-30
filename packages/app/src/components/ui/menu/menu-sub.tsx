@@ -55,7 +55,7 @@ export function MenuSubTrigger({
   disabled?: boolean;
   testID?: string;
 }>): ReactElement {
-  const { anchorRef, isOpen, open, anchorProps, subMenu } = useMenuSubTrigger({ id, disabled });
+  const { anchorRef, anchorProps, subMenu } = useMenuSubTrigger({ id, disabled });
 
   const trailing = useMemo(
     () => <MenuSubTrailing value={value} indicator={indicator} />,
@@ -65,10 +65,7 @@ export function MenuSubTrigger({
   return (
     <View ref={anchorRef} collapsable={false} {...anchorProps}>
       <MenuItem
-        active={isOpen}
-        closeOnSelect={false}
         disabled={disabled}
-        onSelect={open}
         subMenu={subMenu}
         leading={leading}
         trailing={trailing}
@@ -88,7 +85,7 @@ export interface MenuSubTriggerBinding {
     onPointerEnter?: (event: PointerEvent) => void;
     onPointerLeave?: (event: PointerEvent) => void;
   };
-  /** Pass to `MenuItem` (`subMenu`) so keyboard ArrowRight/Enter/ArrowLeft navigate this submenu. */
+  /** Pass to `MenuItem` (`subMenu`) to wire open styling, press-to-open, and keyboard submenu navigation in one binding. */
   subMenu: MenuSubMenuBinding;
   /** The page this trigger leads to is open. */
   isOpen: boolean;
@@ -149,7 +146,7 @@ export function useMenuSubTrigger({
     [tracksHover, handlePointerEnter, handlePointerLeave],
   );
 
-  const subMenu = useMemo<MenuSubMenuBinding>(() => ({ id, open }), [id, open]);
+  const subMenu = useMemo<MenuSubMenuBinding>(() => ({ id, isOpen, open }), [id, isOpen, open]);
 
   return { anchorRef, anchorProps, subMenu, isOpen, open };
 }

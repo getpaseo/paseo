@@ -480,6 +480,31 @@ function useMenuRowKeyboard({
   };
 }
 
+function resolveMenuRowBehavior(input: {
+  disabled: boolean | undefined;
+  loading: boolean | undefined;
+  status: ActionStatus | undefined;
+  active: boolean;
+  closeOnSelect: boolean;
+  onSelect: (() => void) | undefined;
+  subMenu: MenuSubMenuBinding | undefined;
+}) {
+  const isPending = input.status === "pending" || input.loading;
+  const isSuccess = input.status === "success";
+  const isDisabled = Boolean(input.disabled || isPending || isSuccess);
+  const resolvedActive = input.active || Boolean(input.subMenu?.isOpen);
+  const resolvedCloseOnSelect = input.subMenu ? false : input.closeOnSelect;
+  const resolvedOnSelect = input.onSelect ?? input.subMenu?.open;
+  return {
+    isPending,
+    isSuccess,
+    isDisabled,
+    resolvedActive,
+    resolvedCloseOnSelect,
+    resolvedOnSelect,
+  };
+}
+
 function MenuRow({
   children,
   description,
@@ -508,9 +533,22 @@ function MenuRow({
   MenuItemProps & { accessibilityRole: "menuitem" | "checkbox" }
 >): ReactElement {
   const { selectItem, presentation } = useMenuContext("MenuItem");
-  const isPending = status === "pending" || loading;
-  const isSuccess = status === "success";
-  const isDisabled = Boolean(disabled || isPending || isSuccess);
+  const {
+    isPending,
+    isSuccess,
+    isDisabled,
+    resolvedActive,
+    resolvedCloseOnSelect,
+    resolvedOnSelect,
+  } = resolveMenuRowBehavior({
+    disabled,
+    loading,
+    status,
+    active,
+    closeOnSelect,
+    onSelect,
+    subMenu,
+  });
 
   const leadingContent = resolveLeadingContent({
     isPending,
@@ -524,8 +562,8 @@ function MenuRow({
 
   const handleItemPress = useCallback(() => {
     if (isDisabled) return;
-    selectItem(onSelect, closeOnSelect);
-  }, [isDisabled, selectItem, onSelect, closeOnSelect]);
+    selectItem(resolvedOnSelect, resolvedCloseOnSelect);
+  }, [isDisabled, selectItem, resolvedOnSelect, resolvedCloseOnSelect]);
 
   const isSheet = presentation === "sheet";
   const sheetKeyProps = useSheetSpaceKeyProps(isSheet, handleItemPress);
@@ -554,14 +592,14 @@ function MenuRow({
       focused = false,
     }: PressableStateCallbackType & { hovered?: boolean; focused?: boolean }) => [
       styles.item,
-      active ? styles.itemActive : null,
+      resolvedActive ? styles.itemActive : null,
       isDisabled ? styles.itemDisabled : null,
       muted && !isDisabled ? styles.itemMuted : null,
       hovered && !pressed && !isDisabled && !suppressHover ? styles.itemHovered : null,
       (focused || isKeyboardActive) && !isDisabled ? styles.itemHovered : null,
       pressed && !isDisabled ? styles.itemPressed : null,
     ],
-    [active, isDisabled, isKeyboardActive, muted, suppressHover],
+    [resolvedActive, isDisabled, isKeyboardActive, muted, suppressHover],
   );
 
   const itemTextStyle = useMemo(

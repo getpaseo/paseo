@@ -188,7 +188,7 @@ describe("createMenuKeyboardController", () => {
     const unregSubDisabled = controller.registerItem(subDisabled);
     const unregSubFirst = controller.registerItem(subFirst);
     const unregSubSecond = controller.registerItem(subSecond);
-    controller.onPagePlaced(1, true);
+    controller.onPagePlaced(1, true, "sub1");
     expect(controller.getSnapshot().activeDepth).toBe(1);
     expect(controller.getSnapshot().activeItemId).toBe("sub-first");
     expect(subFirst.focusCount).toBe(1);
@@ -202,7 +202,7 @@ describe("createMenuKeyboardController", () => {
     unregSubDisabled();
     unregSubFirst();
     unregSubSecond();
-    controller.onPageUnmounted(1);
+    controller.onPageUnmounted(1, "sub1");
 
     expect(controller.getSnapshot().activeDepth).toBe(0);
     expect(controller.getSnapshot().activeItemId).toBe("sub-trigger");
@@ -361,23 +361,78 @@ describe("createMenuKeyboardController", () => {
     // Open Host via keyboard, then close via ArrowLeft.
     controller.handleKeyDown(keyEvent("ArrowRight"));
     const unregHostChild = controller.registerItem(makeItem({ id: "host-child", depth: 1 }));
-    controller.onPagePlaced(1, true);
+    controller.onPagePlaced(1, true, "host-page");
     controller.handleKeyDown(keyEvent("ArrowLeft"));
     unregHostChild();
-    controller.onPageUnmounted(1);
+    controller.onPageUnmounted(1, "host-page");
     expect(controller.getSnapshot().activeItemId).toBe("host");
 
     // Hover Sources to open it, move pointer onto a child inside Sources, then press ArrowLeft.
     openPath = ["sources-page"];
     const sourcesChild = makeItem({ id: "sources-child", depth: 1 });
     controller.registerItem(sourcesChild);
-    controller.onPagePlaced(1, true);
+    controller.onPagePlaced(1, true, "sources-page");
     controller.onItemPointerMove(1, "sources-child", { x: 250, y: 120 });
     expect(controller.getSnapshot().activeItemId).toBe("sources-child");
 
     expect(controller.handleKeyDown(keyEvent("ArrowLeft"))).toBe(true);
     expect(controller.getSnapshot().activeDepth).toBe(0);
     expect(controller.getSnapshot().activeItemId).toBe("sources");
+  });
+
+  it("preserves pending keyboard focus when switching directly from one sibling flyout to another at the same depth", () => {
+    let openPath: string[] = [];
+    const controller = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => openPath,
+      closeSub: (depth) => {
+        openPath = openPath.slice(0, depth);
+      },
+      cancelHoverTimers: () => {},
+      scheduleMicrotask: (cb) => cb(),
+    });
+
+    const hostTrigger = makeItem({
+      id: "host",
+      depth: 0,
+      subPageId: "host-page",
+      openSub: () => {
+        openPath = ["host-page"];
+      },
+    });
+    const sourcesTrigger = makeItem({
+      id: "sources",
+      depth: 0,
+      subPageId: "sources-page",
+      openSub: () => {
+        openPath = ["sources-page"];
+      },
+    });
+    controller.registerItem(hostTrigger);
+    controller.registerItem(sourcesTrigger);
+    controller.onPagePlaced(0, true);
+
+    // Hover opens Host at depth 1 while focus stays on depth 0.
+    openPath = ["host-page"];
+    const unregHostChild = controller.registerItem(makeItem({ id: "host-child", depth: 1 }));
+    controller.onPagePlaced(1, true, "host-page");
+
+    // Pointer moves onto sibling Sources and user immediately presses ArrowRight.
+    controller.onItemPointerMove(0, "sources", { x: 40, y: 80 });
+    expect(controller.handleKeyDown(keyEvent("ArrowRight"))).toBe(true);
+    expect(openPath).toEqual(["sources-page"]);
+
+    // React swaps flyouts at depth 1: Sources registers items in layout effect, Host unmounts in
+    // passive effect, then Sources finishes placement.
+    unregHostChild();
+    const sourcesChild = makeItem({ id: "sources-child", depth: 1 });
+    controller.registerItem(sourcesChild);
+    controller.onPageUnmounted(1, "host-page");
+    controller.onPagePlaced(1, true, "sources-page");
+
+    expect(controller.getSnapshot().activeDepth).toBe(1);
+    expect(controller.getSnapshot().activeItemId).toBe("sources-child");
+    expect(sourcesChild.focusCount).toBe(1);
   });
 
   it("keeps two menu controller instances completely isolated", () => {

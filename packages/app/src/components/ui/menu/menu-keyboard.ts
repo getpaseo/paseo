@@ -32,6 +32,7 @@ export type MenuInteractionMode = "keyboard" | "pointer";
 
 export interface MenuSubMenuBinding {
   id: string;
+  isOpen: boolean;
   open: () => void;
 }
 
@@ -146,8 +147,8 @@ export interface MenuKeyboardController {
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => MenuKeyboardSnapshot;
   registerItem: (item: MenuItemRegistration) => () => void;
-  onPagePlaced: (depth: number, autoFocusEnabled: boolean) => void;
-  onPageUnmounted: (depth: number) => void;
+  onPagePlaced: (depth: number, autoFocusEnabled: boolean, pageId?: string) => void;
+  onPageUnmounted: (depth: number, pageId?: string) => void;
   onItemFocus: (depth: number, id: string) => void;
   onItemBlur: (depth: number, id: string) => void;
   onItemPointerMove: (depth: number, id: string, point: PointerPoint | null) => void;
@@ -163,7 +164,7 @@ export function createMenuKeyboardController(
 ): MenuKeyboardController {
   const scheduleMicrotask = options.scheduleMicrotask ?? defaultScheduleMicrotask;
   const itemsByDepth = new Map<number, Map<string, StoredMenuItem>>();
-  const placedDepths = new Set<number>();
+  const placedPageByDepth = new Map<number, string>();
   const openerItemIdByDepth = new Map<number, string>();
   const listeners = new Set<() => void>();
 
@@ -174,7 +175,7 @@ export function createMenuKeyboardController(
   let itemFocusOwned = false;
   let pendingFocusItemId: string | null = null;
   let didInitialRootFocus = false;
-  let pendingSubmenuFocusDepth: number | null = null;
+  let pendingSubmenuFocus: { depth: number; pageId: string } | null = null;
   let pendingSubmenuFlushScheduled = false;
   let lastPointerPoint: PointerPoint | null = null;
   let snapshot: MenuKeyboardSnapshot = {
@@ -218,8 +219,8 @@ export function createMenuKeyboardController(
     if (item.depth === 0) {
       didInitialRootFocus = true;
     }
-    if (pendingSubmenuFocusDepth === item.depth) {
-      pendingSubmenuFocusDepth = null;
+    if (pendingSubmenuFocus?.depth === item.depth) {
+      pendingSubmenuFocus = null;
     }
     emitIfChanged();
     item.focus();
@@ -246,10 +247,10 @@ export function createMenuKeyboardController(
     pendingSubmenuFlushScheduled = true;
     scheduleMicrotask(() => {
       pendingSubmenuFlushScheduled = false;
-      if (pendingSubmenuFocusDepth === null) return;
-      if (!placedDepths.has(pendingSubmenuFocusDepth)) return;
-      if (focusFirstEnabledInDepth(pendingSubmenuFocusDepth)) {
-        pendingSubmenuFocusDepth = null;
+      if (pendingSubmenuFocus === null) return;
+      if (placedPageByDepth.get(pendingSubmenuFocus.depth) !== pendingSubmenuFocus.pageId) return;
+      if (focusFirstEnabledInDepth(pendingSubmenuFocus.depth)) {
+        pendingSubmenuFocus = null;
       }
     });
   }
@@ -265,11 +266,11 @@ export function createMenuKeyboardController(
       openPath[item.depth] === item.subPageId &&
       findFirstEnabledItem(getOrderedItems(childDepth)) !== null
     ) {
-      pendingSubmenuFocusDepth = null;
+      pendingSubmenuFocus = null;
       focusFirstEnabledInDepth(childDepth);
       return;
     }
-    pendingSubmenuFocusDepth = childDepth;
+    pendingSubmenuFocus = { depth: childDepth, pageId: item.subPageId };
     emitIfChanged();
     item.openSub();
   }
@@ -315,6 +316,9 @@ export function createMenuKeyboardController(
     interactionMode = "keyboard";
     // Always cancel pending hover timers so a queued hover-open cannot fire after ArrowDown.
     options.cancelHoverTimers();
+    if (pendingSubmenuFocus !== null && pendingSubmenuFocus.depth > activeDepth) {
+      pendingSubmenuFocus = null;
+    }
     if (options.getOpenPath().length > activeDepth && nextItem.id !== activeItemId) {
       options.closeSub(activeDepth);
     }
@@ -338,7 +342,7 @@ export function createMenuKeyboardController(
     options.cancelHoverTimers();
     const parentDepth = activeDepth - 1;
     const closedPageId = options.getOpenPath()[parentDepth] ?? null;
-    pendingSubmenuFocusDepth = null;
+    pendingSubmenuFocus = null;
     options.closeSub(parentDepth);
 
     const parentTrigger = resolveParentTrigger(parentDepth, closedPageId);
@@ -394,8 +398,8 @@ export function createMenuKeyboardController(
 
       if (
         !stored.disabled &&
-        pendingSubmenuFocusDepth === stored.depth &&
-        placedDepths.has(stored.depth)
+        pendingSubmenuFocus?.depth === stored.depth &&
+        placedPageByDepth.get(stored.depth) === pendingSubmenuFocus.pageId
       ) {
         schedulePendingSubmenuFocus();
       }
@@ -416,8 +420,8 @@ export function createMenuKeyboardController(
       };
     },
 
-    onPagePlaced(depth, autoFocusEnabled) {
-      placedDepths.add(depth);
+    onPagePlaced(depth, autoFocusEnabled, pageId = "") {
+      placedPageByDepth.set(depth, pageId);
       if (!autoFocusEnabled) return;
       if (options.hasFocusedTextInput()) return;
 
@@ -429,19 +433,26 @@ export function createMenuKeyboardController(
         return;
       }
 
-      if (pendingSubmenuFocusDepth === depth) {
+      if (pendingSubmenuFocus?.depth === depth && pendingSubmenuFocus.pageId === pageId) {
         if (focusFirstEnabledInDepth(depth)) {
-          pendingSubmenuFocusDepth = null;
+          pendingSubmenuFocus = null;
         }
       }
     },
 
-    onPageUnmounted(depth) {
-      placedDepths.delete(depth);
-      if (pendingSubmenuFocusDepth === depth) {
-        pendingSubmenuFocusDepth = null;
+    onPageUnmounted(depth, pageId = "") {
+      if (placedPageByDepth.get(depth) === pageId) {
+        placedPageByDepth.delete(depth);
       }
-      if (depth > 0 && activeDepth >= depth) {
+      if (pendingSubmenuFocus?.depth === depth && pendingSubmenuFocus.pageId === pageId) {
+        pendingSubmenuFocus = null;
+      }
+      if (
+        depth > 0 &&
+        activeDepth >= depth &&
+        !placedPageByDepth.has(depth) &&
+        pendingSubmenuFocus?.depth !== depth
+      ) {
         activeDepth = depth - 1;
         emitIfChanged();
       }
@@ -459,8 +470,8 @@ export function createMenuKeyboardController(
       if (depth === 0) {
         didInitialRootFocus = true;
       }
-      if (pendingSubmenuFocusDepth === depth) {
-        pendingSubmenuFocusDepth = null;
+      if (pendingSubmenuFocus?.depth === depth) {
+        pendingSubmenuFocus = null;
       }
       emitIfChanged();
     },
@@ -488,22 +499,14 @@ export function createMenuKeyboardController(
       }
       interactionMode = "pointer";
       const changed = activeDepth !== depth || activeItemId !== id;
+      if (changed && !options.hasFocusedTextInput()) {
+        selectAndFocusItem(item, false);
+        return;
+      }
       activeDepth = depth;
       activeItemId = id;
       if (depth === 0) {
         didInitialRootFocus = true;
-      }
-      if (changed && !options.hasFocusedTextInput()) {
-        itemFocusOwned = true;
-        pendingFocusItemId = id;
-        emitIfChanged();
-        item.focus();
-        scheduleMicrotask(() => {
-          if (pendingFocusItemId === id) {
-            pendingFocusItemId = null;
-          }
-        });
-        return;
       }
       emitIfChanged();
     },

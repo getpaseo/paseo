@@ -476,8 +476,8 @@ function MenuFlyout({
     [hoverClose, depth],
   );
   const handlePlaced = useCallback(() => {
-    keyboardController.onPagePlaced(pageDepth, hasHardwareKeyboard);
-  }, [hasHardwareKeyboard, keyboardController, pageDepth]);
+    keyboardController.onPagePlaced(pageDepth, hasHardwareKeyboard, page.id);
+  }, [hasHardwareKeyboard, keyboardController, page.id, pageDepth]);
   const setScrollViewRef = useCallback(
     (node: ScrollView | null) => registerScrollView(pageDepth, node),
     [pageDepth, registerScrollView],
@@ -485,9 +485,9 @@ function MenuFlyout({
 
   useEffect(() => {
     return () => {
-      keyboardController.onPageUnmounted(pageDepth);
+      keyboardController.onPageUnmounted(pageDepth, page.id);
     };
-  }, [keyboardController, pageDepth]);
+  }, [keyboardController, page.id, pageDepth]);
 
   if (!anchorRef) return null;
 
