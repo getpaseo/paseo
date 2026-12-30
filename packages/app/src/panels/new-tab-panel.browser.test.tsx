@@ -4,6 +4,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
@@ -79,6 +80,37 @@ const LAUNCHER_VALUE = {
   showBrowser: true,
   launch: noop,
 };
+
+function NewTabKeyboardHarness({
+  queryClient,
+  onFocusPane,
+  onLaunch,
+}: {
+  queryClient: QueryClient;
+  onFocusPane: () => void;
+  onLaunch: (request: unknown, intent: unknown) => void;
+}) {
+  const paneFocusValue = React.useMemo(
+    () => ({ ...PANE_FOCUS_VALUE, focusPane: onFocusPane }),
+    [onFocusPane],
+  );
+  const launcherValue = React.useMemo(() => ({ ...LAUNCHER_VALUE, launch: onLaunch }), [onLaunch]);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <CoreRegistriesProvider>
+          <PaneFocusProvider value={paneFocusValue}>
+            <PaneProvider {...PANE}>
+              <NewTabLauncherProvider value={launcherValue}>
+                <NewTabPanel />
+              </NewTabLauncherProvider>
+            </PaneProvider>
+          </PaneFocusProvider>
+        </CoreRegistriesProvider>
+      </I18nextProvider>
+    </QueryClientProvider>
+  );
+}
 
 describe("NewTabPanel spacing and plugin panel grouping", () => {
   let root: Root;
@@ -335,5 +367,93 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     expect(document.activeElement).toBe(
       host.querySelector('[data-testid="workspace-new-tab-archived-many-0"]'),
     );
+  });
+
+  it("auto-selects item 0, supports Arrow/Home/End/Enter, coordinates hover without fighting, and respects non-row focus", async () => {
+    const onLaunch = vi.fn();
+    const focusPane = vi.fn();
+    const queryClient = new QueryClient();
+
+    act(() => {
+      root.render(
+        <NewTabKeyboardHarness
+          queryClient={queryClient}
+          onFocusPane={focusPane}
+          onLaunch={onLaunch}
+        />,
+      );
+    });
+
+    const allRows = Array.from(
+      host.querySelectorAll('[data-new-tab-launcher-row="true"]'),
+    ) as HTMLElement[];
+    expect(allRows.length).toBeGreaterThanOrEqual(4);
+    const firstRow = allRows[0]!;
+    const secondRow = allRows[1]!;
+    const thirdRow = allRows[2]!;
+    const lastRow = allRows[allRows.length - 1]!;
+
+    // Auto-selects and focuses item 0 on mount.
+    await expect.poll(() => document.activeElement).toBe(firstRow);
+
+    // ArrowUp wraps to the last row; ArrowDown wraps back to the first row.
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(lastRow);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(firstRow);
+
+    // End jumps to last row; Home jumps back to first row.
+    await userEvent.keyboard("{End}");
+    expect(document.activeElement).toBe(lastRow);
+    await userEvent.keyboard("{Home}");
+    expect(document.activeElement).toBe(firstRow);
+
+    // Pointer hover moves active selection, and ArrowDown continues from the hovered row.
+    const secondRect = secondRow.getBoundingClientRect();
+    act(() => {
+      secondRow.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerType: "mouse",
+          clientX: secondRect.left + 10,
+          clientY: secondRect.top + 10,
+        }),
+      );
+    });
+    await expect.poll(() => document.activeElement).toBe(secondRow);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(thirdRow);
+
+    // Enter launches the active row exactly once.
+    await userEvent.keyboard("{Enter}");
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+    expect(onLaunch.mock.calls[0]?.[1]).toEqual({ kind: "replace", tabId: TAB_ID });
+
+    // Focusing an accessory button lets Enter activate that button instead of launching a row.
+    const editProfiles = host.querySelector(
+      '[data-testid="workspace-new-tab-edit-terminal-profiles"]',
+    ) as HTMLElement | null;
+    expect(editProfiles).not.toBeNull();
+    act(() => {
+      editProfiles!.focus();
+    });
+    await userEvent.keyboard("{Enter}");
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+
+    // Clicking empty panel background calls focusPane and restores focus to row 0.
+    focusPane.mockClear();
+    const panel = host.querySelector('[data-testid="workspace-new-tab-panel"]') as HTMLElement;
+    act(() => {
+      panel.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerType: "mouse",
+          clientX: 4,
+          clientY: 4,
+        }),
+      );
+    });
+    expect(focusPane).toHaveBeenCalledTimes(1);
+    await expect.poll(() => document.activeElement).toBe(firstRow);
   });
 });

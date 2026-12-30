@@ -18,6 +18,7 @@ import {
   useWindowDimensions,
   type LayoutChangeEvent,
   type PointerEvent,
+  type ScrollView,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -53,8 +54,20 @@ import {
 } from "@/components/adaptive-modal-sheet";
 import { SPACING, type Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
+import {
+  hasFocusedTextInput,
+  useHardwareKeyboardPresent,
+  type KeyboardFocusScope,
+} from "@/keyboard";
 import { useMenuContext, MenuContextProvider } from "./menu-context";
 import { MenuPage } from "./menu-item";
+import {
+  createMenuKeyboardController,
+  MENU_OVERLAY_KEYS,
+  MenuKeyboardProvider,
+  type MenuKeyboardController,
+} from "./menu-keyboard";
 import { currentPageId, isSubPageOpen } from "./menu-navigation";
 import { AnchoredSurface, MenuOverlay } from "./menu-overlay";
 import { isHoverPointer } from "./menu-pointer";
@@ -64,7 +77,6 @@ import {
   resolveSheetCanvasStaticContentHeight,
 } from "./menu-sheet-layout";
 import type { Alignment, Placement } from "../anchor";
-import type { KeyboardFocusScope } from "@/keyboard";
 
 const ThemedChevronLeft = withUnistyles(ChevronLeft);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -203,6 +215,7 @@ export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
 function useSubAnchors(): {
   value: MenuSurfaceContextValue;
   getAnchor: (id: string) => React.RefObject<View | null> | null;
+  clearTimers: () => void;
 } {
   const anchors = useRef(new Map<string, React.RefObject<View | null>>());
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -254,7 +267,7 @@ function useSubAnchors(): {
 
   const getAnchor = useCallback((id: string) => anchors.current.get(id) ?? null, []);
 
-  return { value, getAnchor };
+  return { value, getAnchor, clearTimers };
 }
 
 function MenuPopoverSurface({
@@ -274,7 +287,49 @@ function MenuPopoverSurface({
   keyboardFocusScope,
 }: MenuSurfaceProps): ReactElement | null {
   const menu = useMenuContext("MenuSurface");
-  const { value: surfaceValue, getAnchor } = useSubAnchors();
+  const hasHardwareKeyboard = useHardwareKeyboardPresent();
+  const { value: surfaceValue, getAnchor, clearTimers } = useSubAnchors();
+  const pathRef = useRef(menu.path);
+  pathRef.current = menu.path;
+  const closeSubRef = useRef(menu.closeSub);
+  closeSubRef.current = menu.closeSub;
+  const clearTimersRef = useRef(clearTimers);
+  clearTimersRef.current = clearTimers;
+  const scrollViewsByDepthRef = useRef(new Map<number, ScrollView | null>());
+
+  const keyboardController = useMemo<MenuKeyboardController>(
+    () =>
+      createMenuKeyboardController({
+        hasFocusedTextInput,
+        getOpenPath: () => pathRef.current,
+        closeSub: (depth) => closeSubRef.current(depth),
+        cancelHoverTimers: () => clearTimersRef.current(),
+        onActiveItemChanged: (depth, item) => {
+          const scrollView = scrollViewsByDepthRef.current.get(depth);
+          if (scrollView) {
+            scrollActiveOptionIntoView({ current: scrollView }, item.optionId);
+          }
+        },
+      }),
+    [],
+  );
+
+  const registerScrollView = useCallback((depth: number, node: ScrollView | null) => {
+    if (node) {
+      scrollViewsByDepthRef.current.set(depth, node);
+    } else {
+      scrollViewsByDepthRef.current.delete(depth);
+    }
+  }, []);
+
+  const setRootScrollViewRef = useCallback(
+    (node: ScrollView | null) => registerScrollView(0, node),
+    [registerScrollView],
+  );
+
+  const handleRootPlaced = useCallback(() => {
+    keyboardController.onPagePlaced(0, hasHardwareKeyboard);
+  }, [hasHardwareKeyboard, keyboardController]);
 
   const handleClose = useCallback(() => menu.setOpen(false), [menu]);
 
@@ -309,44 +364,57 @@ function MenuPopoverSurface({
 
   return (
     <MenuSurfaceContext.Provider value={hoverValue}>
-      <MenuOverlay visible={menu.open} onClose={handleClose} restoreFocusRef={menu.triggerRef}>
-        <>
-          <AnchoredSurface
-            open={menu.open}
-            onClose={handleClose}
-            anchorRect={menu.anchorRect}
-            anchorRef={menu.triggerRef}
-            side={side}
-            align={align}
-            offset={offset}
-            width={width}
-            minWidth={minWidth}
-            maxWidth={maxWidth}
-            maxHeight={maxHeight}
-            fullWidth={fullWidth}
-            horizontalPadding={horizontalPadding}
-            scrollable={Boolean(scrollable)}
-            testID={testID}
-            keyboardFocusScope={keyboardFocusScope}
-          >
-            <MenuPage depth={0} raw={scrollable === false}>
-              {children}
-            </MenuPage>
-          </AnchoredSurface>
-          {openPages.map(({ page, depth }) => (
-            <MenuFlyout
-              key={page.id}
-              page={page}
-              depth={depth}
-              anchorRef={getAnchor(page.id)}
+      <MenuKeyboardProvider value={keyboardController}>
+        <MenuOverlay
+          visible={menu.open}
+          onClose={handleClose}
+          keys={MENU_OVERLAY_KEYS}
+          onKeyDown={keyboardController.handleKeyDown}
+          restoreFocusRef={menu.triggerRef}
+        >
+          <>
+            <AnchoredSurface
+              open={menu.open}
+              onClose={handleClose}
+              anchorRect={menu.anchorRect}
+              anchorRef={menu.triggerRef}
+              side={side}
+              align={align}
+              offset={offset}
+              width={width}
               minWidth={minWidth}
+              maxWidth={maxWidth}
               maxHeight={maxHeight}
-              scrollable={scrollable}
-              testID={testID ? `${testID}-${page.id}` : undefined}
-            />
-          ))}
-        </>
-      </MenuOverlay>
+              fullWidth={fullWidth}
+              horizontalPadding={horizontalPadding}
+              scrollable={Boolean(scrollable)}
+              onPlaced={handleRootPlaced}
+              scrollViewRef={setRootScrollViewRef}
+              testID={testID}
+              keyboardFocusScope={keyboardFocusScope}
+            >
+              <MenuPage depth={0} raw={scrollable === false}>
+                {children}
+              </MenuPage>
+            </AnchoredSurface>
+            {openPages.map(({ page, depth }) => (
+              <MenuFlyout
+                key={page.id}
+                page={page}
+                depth={depth}
+                anchorRef={getAnchor(page.id)}
+                minWidth={minWidth}
+                maxHeight={maxHeight}
+                scrollable={scrollable}
+                keyboardController={keyboardController}
+                hasHardwareKeyboard={hasHardwareKeyboard}
+                registerScrollView={registerScrollView}
+                testID={testID ? `${testID}-${page.id}` : undefined}
+              />
+            ))}
+          </>
+        </MenuOverlay>
+      </MenuKeyboardProvider>
     </MenuSurfaceContext.Provider>
   );
 }
@@ -363,6 +431,9 @@ function MenuFlyout({
   minWidth,
   maxHeight,
   scrollable,
+  keyboardController,
+  hasHardwareKeyboard,
+  registerScrollView,
   testID,
 }: {
   page: MenuPageDefinition;
@@ -371,10 +442,14 @@ function MenuFlyout({
   minWidth?: number;
   maxHeight?: number;
   scrollable?: boolean;
+  keyboardController: MenuKeyboardController;
+  hasHardwareKeyboard: boolean;
+  registerScrollView: (depth: number, node: ScrollView | null) => void;
   testID?: string;
 }): ReactElement | null {
   const menu = useMenuContext("MenuFlyout");
   const { hoverClose, cancelHoverClose } = useMenuSurface("MenuFlyout");
+  const pageDepth = depth + 1;
   const handleClose = useCallback(() => menu.setOpen(false), [menu]);
   const handleHoverIn = useCallback(
     (event: PointerEvent) => {
@@ -389,6 +464,19 @@ function MenuFlyout({
     },
     [hoverClose, depth],
   );
+  const handlePlaced = useCallback(() => {
+    keyboardController.onPagePlaced(pageDepth, hasHardwareKeyboard);
+  }, [hasHardwareKeyboard, keyboardController, pageDepth]);
+  const setScrollViewRef = useCallback(
+    (node: ScrollView | null) => registerScrollView(pageDepth, node),
+    [pageDepth, registerScrollView],
+  );
+
+  useEffect(() => {
+    return () => {
+      keyboardController.onPageUnmounted(pageDepth);
+    };
+  }, [keyboardController, pageDepth]);
 
   if (!anchorRef) return null;
 
@@ -410,9 +498,11 @@ function MenuFlyout({
       backdrop={false}
       onPointerEnter={handleHoverIn}
       onPointerLeave={handleHoverOut}
+      onPlaced={handlePlaced}
+      scrollViewRef={setScrollViewRef}
       testID={testID}
     >
-      <MenuPage depth={depth + 1} raw={pageScrollable === false}>
+      <MenuPage depth={pageDepth} raw={pageScrollable === false}>
         {page.content}
       </MenuPage>
     </AnchoredSurface>

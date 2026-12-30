@@ -12,6 +12,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import type { Theme } from "@/styles/theme";
 import { useMenuContext, useMenuDepth } from "./menu-context";
+import { MenuSubItemProvider } from "./menu-keyboard";
 import { isSubPageOpen } from "./menu-navigation";
 import { useMenuSurface } from "./menu-surface";
 import { MenuItem } from "./menu-item";
@@ -60,20 +61,23 @@ export function MenuSubTrigger({
     () => <MenuSubTrailing value={value} indicator={indicator} />,
     [value, indicator],
   );
+  const subItemContext = useMemo(() => ({ subPageId: id, openSub: open }), [id, open]);
 
   return (
     <View ref={anchorRef} collapsable={false} {...anchorProps}>
-      <MenuItem
-        active={isOpen}
-        closeOnSelect={false}
-        disabled={disabled}
-        onSelect={open}
-        leading={leading}
-        trailing={trailing}
-        testID={testID}
-      >
-        {children}
-      </MenuItem>
+      <MenuSubItemProvider value={subItemContext}>
+        <MenuItem
+          active={isOpen}
+          closeOnSelect={false}
+          disabled={disabled}
+          onSelect={open}
+          leading={leading}
+          trailing={trailing}
+          testID={testID}
+        >
+          {children}
+        </MenuItem>
+      </MenuSubItemProvider>
     </View>
   );
 }

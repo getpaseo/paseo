@@ -1,0 +1,303 @@
+import { describe, expect, it, vi } from "vitest";
+import type { KeyboardInputEvent } from "@/keyboard";
+import { createMenuKeyboardController, type MenuItemRegistration } from "./menu-keyboard";
+
+function keyEvent(
+  key: string,
+  overrides: Partial<KeyboardInputEvent> = {},
+): KeyboardInputEvent & { prevented: boolean; stopped: boolean } {
+  const event = {
+    key,
+    code: key,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    repeat: false,
+    isComposing: false,
+    prevented: false,
+    stopped: false,
+    preventDefault() {
+      event.prevented = true;
+    },
+    stopPropagation() {
+      event.stopped = true;
+    },
+    ...overrides,
+  };
+  return event;
+}
+
+function makeItem(
+  overrides: Partial<MenuItemRegistration> & { id: string; depth?: number },
+): MenuItemRegistration & { focusCount: number; activateCount: number; openSubCount: number } {
+  const item = {
+    id: overrides.id,
+    optionId: overrides.optionId ?? `opt-${overrides.id}`,
+    depth: overrides.depth ?? 0,
+    disabled: overrides.disabled ?? false,
+    subPageId: overrides.subPageId ?? null,
+    focusCount: 0,
+    activateCount: 0,
+    openSubCount: 0,
+    activate() {
+      item.activateCount += 1;
+      overrides.activate?.();
+    },
+    openSub: overrides.subPageId
+      ? () => {
+          item.openSubCount += 1;
+          overrides.openSub?.();
+        }
+      : overrides.openSub,
+    focus() {
+      item.focusCount += 1;
+      overrides.focus?.();
+    },
+    getNode: overrides.getNode ?? (() => null),
+  };
+  return item;
+}
+
+describe("createMenuKeyboardController", () => {
+  it("auto-selects first enabled item on root place, skips disabled items, wraps, and supports Home/End", () => {
+    let openPath: string[] = [];
+    const controller = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => openPath,
+      closeSub: (depth) => {
+        openPath = openPath.slice(0, depth);
+      },
+      cancelHoverTimers: () => {},
+    });
+
+    const disabled0 = makeItem({ id: "d0", disabled: true });
+    const a = makeItem({ id: "a" });
+    const disabledMid = makeItem({ id: "dm", disabled: true });
+    const b = makeItem({ id: "b" });
+    const c = makeItem({ id: "c" });
+
+    controller.registerItem(disabled0);
+    controller.registerItem(a);
+    controller.registerItem(disabledMid);
+    controller.registerItem(b);
+    controller.registerItem(c);
+
+    controller.onPagePlaced(0, true);
+    expect(controller.getSnapshot().activeItemId).toBe("a");
+    expect(a.focusCount).toBe(1);
+
+    // ArrowDown skips disabledMid -> b -> c -> wraps to a.
+    expect(controller.handleKeyDown(keyEvent("ArrowDown"))).toBe(true);
+    expect(controller.getSnapshot().activeItemId).toBe("b");
+    expect(controller.handleKeyDown(keyEvent("ArrowDown"))).toBe(true);
+    expect(controller.getSnapshot().activeItemId).toBe("c");
+    expect(controller.handleKeyDown(keyEvent("ArrowDown"))).toBe(true);
+    expect(controller.getSnapshot().activeItemId).toBe("a");
+
+    // ArrowUp wraps to c.
+    expect(controller.handleKeyDown(keyEvent("ArrowUp"))).toBe(true);
+    expect(controller.getSnapshot().activeItemId).toBe("c");
+
+    // Home -> a, End -> c.
+    expect(controller.handleKeyDown(keyEvent("Home"))).toBe(true);
+    expect(controller.getSnapshot().activeItemId).toBe("a");
+    expect(controller.handleKeyDown(keyEvent("End"))).toBe(true);
+    expect(controller.getSnapshot().activeItemId).toBe("c");
+
+    // Enter and Space activate active item once and ignore repeat.
+    expect(controller.handleKeyDown(keyEvent("Enter"))).toBe(true);
+    expect(c.activateCount).toBe(1);
+    expect(controller.handleKeyDown(keyEvent(" "))).toBe(true);
+    expect(c.activateCount).toBe(2);
+    expect(controller.handleKeyDown(keyEvent("Enter", { repeat: true }))).toBe(true);
+    expect(c.activateCount).toBe(2);
+  });
+
+  it("orders dynamically inserted items using synchronous measureInWindow coordinates (GPUI path)", () => {
+    const controller = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => [],
+      closeSub: () => {},
+      cancelHoverTimers: () => {},
+    });
+
+    const nodeAt = (y: number) => ({
+      measureInWindow(cb: (x: number, y: number, w: number, h: number) => void) {
+        cb(0, y, 200, 32);
+      },
+    });
+
+    const first = makeItem({ id: "first", getNode: () => nodeAt(100) });
+    const third = makeItem({ id: "third", getNode: () => nodeAt(164) });
+    controller.registerItem(first);
+    controller.registerItem(third);
+    controller.onPagePlaced(0, true);
+    expect(controller.getSnapshot().activeItemId).toBe("first");
+
+    // Mount a middle item later with y between first and third.
+    const second = makeItem({ id: "second", getNode: () => nodeAt(132) });
+    controller.registerItem(second);
+
+    controller.handleKeyDown(keyEvent("ArrowDown"));
+    expect(controller.getSnapshot().activeItemId).toBe("second");
+    controller.handleKeyDown(keyEvent("ArrowDown"));
+    expect(controller.getSnapshot().activeItemId).toBe("third");
+  });
+
+  it("opens submenus on ArrowRight/Enter, focuses first enabled submenu item, and closes on ArrowLeft restoring parent trigger", () => {
+    let openPath: string[] = [];
+    const closeSub = vi.fn((depth: number) => {
+      openPath = openPath.slice(0, depth);
+    });
+    const cancelHoverTimers = vi.fn();
+
+    const controller = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => openPath,
+      closeSub,
+      cancelHoverTimers,
+    });
+
+    const rootItem = makeItem({ id: "root-0", depth: 0 });
+    const subTrigger = makeItem({
+      id: "sub-trigger",
+      depth: 0,
+      subPageId: "sub1",
+      openSub: () => {
+        openPath = ["sub1"];
+      },
+    });
+    const subDisabled = makeItem({ id: "sub-disabled", depth: 1, disabled: true });
+    const subFirst = makeItem({ id: "sub-first", depth: 1 });
+    const subSecond = makeItem({ id: "sub-second", depth: 1 });
+
+    controller.registerItem(rootItem);
+    controller.registerItem(subTrigger);
+    controller.onPagePlaced(0, true);
+
+    controller.handleKeyDown(keyEvent("ArrowDown"));
+    expect(controller.getSnapshot().activeItemId).toBe("sub-trigger");
+
+    // ArrowRight opens submenu and queues initial focus for depth 1.
+    expect(controller.handleKeyDown(keyEvent("ArrowRight"))).toBe(true);
+    expect(subTrigger.openSubCount).toBe(1);
+    expect(openPath).toEqual(["sub1"]);
+
+    // Submenu items mount and surface places -> focuses first enabled submenu item.
+    const unregSubDisabled = controller.registerItem(subDisabled);
+    const unregSubFirst = controller.registerItem(subFirst);
+    const unregSubSecond = controller.registerItem(subSecond);
+    controller.onPagePlaced(1, true);
+    expect(controller.getSnapshot().activeDepth).toBe(1);
+    expect(controller.getSnapshot().activeItemId).toBe("sub-first");
+    expect(subFirst.focusCount).toBe(1);
+
+    controller.handleKeyDown(keyEvent("ArrowDown"));
+    expect(controller.getSnapshot().activeItemId).toBe("sub-second");
+
+    // ArrowLeft closes depth 0 submenu and restores focus to sub-trigger.
+    expect(controller.handleKeyDown(keyEvent("ArrowLeft"))).toBe(true);
+    expect(closeSub).toHaveBeenCalledWith(0);
+    unregSubDisabled();
+    unregSubFirst();
+    unregSubSecond();
+    controller.onPageUnmounted(1);
+
+    expect(controller.getSnapshot().activeDepth).toBe(0);
+    expect(controller.getSnapshot().activeItemId).toBe("sub-trigger");
+    expect(subTrigger.focusCount).toBe(2);
+  });
+
+  it("defers keyboard navigation and initial focus when a text input inside the menu holds focus", () => {
+    let textFocused = true;
+    const controller = createMenuKeyboardController({
+      hasFocusedTextInput: () => textFocused,
+      getOpenPath: () => [],
+      closeSub: () => {},
+      cancelHoverTimers: () => {},
+    });
+
+    const item = makeItem({ id: "submit" });
+    controller.registerItem(item);
+    controller.onPagePlaced(0, true);
+
+    expect(controller.getSnapshot().activeItemId).toBeNull();
+    expect(item.focusCount).toBe(0);
+    expect(controller.handleKeyDown(keyEvent(" "))).toBe(false);
+    expect(controller.handleKeyDown(keyEvent("Enter"))).toBe(false);
+    expect(controller.handleKeyDown(keyEvent("ArrowDown"))).toBe(false);
+
+    // Once text input blurs, keyboard nav works normally.
+    textFocused = false;
+    expect(controller.handleKeyDown(keyEvent("ArrowDown"))).toBe(true);
+    expect(controller.getSnapshot().activeItemId).toBe("submit");
+  });
+
+  it("coordinates pointer hover and keyboard navigation without stale stationary hover fights", () => {
+    let openPath = ["sub1"];
+    const closeSub = vi.fn((depth: number) => {
+      openPath = openPath.slice(0, depth);
+    });
+    const controller = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => openPath,
+      closeSub,
+      cancelHoverTimers: () => {},
+    });
+
+    const a = makeItem({ id: "a", subPageId: "sub1", openSub: () => {} });
+    const b = makeItem({ id: "b" });
+    controller.registerItem(a);
+    controller.registerItem(b);
+    controller.onPagePlaced(0, true);
+
+    // Pointer move to b updates active item and switches to pointer mode.
+    controller.onItemPointerMove(0, "b", { x: 20, y: 40 });
+    expect(controller.getSnapshot()).toEqual({
+      activeItemId: "b",
+      activeDepth: 0,
+      interactionMode: "pointer",
+    });
+
+    // Stationary pointer at exact same coordinates does not overwrite keyboard move.
+    controller.handleKeyDown(keyEvent("ArrowUp"));
+    expect(controller.getSnapshot()).toEqual({
+      activeItemId: "a",
+      activeDepth: 0,
+      interactionMode: "keyboard",
+    });
+    expect(closeSub).toHaveBeenCalledWith(0);
+
+    controller.onItemPointerMove(0, "b", { x: 20, y: 40 });
+    expect(controller.getSnapshot().activeItemId).toBe("a");
+    expect(controller.getSnapshot().interactionMode).toBe("keyboard");
+
+    // Moving pointer to new coordinates re-engages pointer mode.
+    controller.onItemPointerMove(0, "b", { x: 21, y: 40 });
+    expect(controller.getSnapshot().activeItemId).toBe("b");
+    expect(controller.getSnapshot().interactionMode).toBe("pointer");
+  });
+
+  it("keeps two menu controller instances completely isolated", () => {
+    const first = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => [],
+      closeSub: () => {},
+      cancelHoverTimers: () => {},
+    });
+    const second = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => [],
+      closeSub: () => {},
+      cancelHoverTimers: () => {},
+    });
+
+    first.registerItem(makeItem({ id: "same-id" }));
+    second.registerItem(makeItem({ id: "same-id" }));
+    first.onPagePlaced(0, true);
+
+    expect(first.getSnapshot().activeItemId).toBe("same-id");
+    expect(second.getSnapshot().activeItemId).toBeNull();
+  });
+});
