@@ -29,8 +29,13 @@ function location(input: EditorTargetLaunchInput): string {
 
 export const wincTarget: EditorTarget = {
   id: "winc",
-  async describe(runtime) {
-    return { id: this.id, label: "Winc", kind: "editor", icon: await runtime.loadIcon("winc.png") };
+  async describe() {
+    return {
+      id: this.id,
+      label: "Winc",
+      kind: "editor",
+      icon: { kind: "symbol", name: "terminal" },
+    };
   },
   async isInstalled(runtime) {
     return runtime.resolveCommand(commands(runtime)) !== null;
