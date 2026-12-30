@@ -30,7 +30,15 @@ interface ActivityCuratorOptions {
   labelAssistantMessages?: boolean;
   includeKinds?: readonly AgentTimelineItem["type"][];
   includeExternalToolInput?: boolean;
+  /**
+   * Keep agent IDs out of the text. A copied history that names a worker by ID is enough for a
+   * new agent to address that live worker, so history hides the ID and keeps only a readable label.
+   */
+  redactAgentIds?: boolean;
 }
+
+/** Stands in for an agent ID when a reader must not be able to address the agent by it. */
+const REDACTED_AGENT_LABEL = "another agent";
 
 export interface ActivityEntry {
   text: string;
@@ -147,6 +155,8 @@ function formatToolCallEntry(
     error: item.error,
     detail: item.detail,
     metadata: item.metadata,
+    // A blank title keeps a Paseo call from falling back to the target agent's ID.
+    ...(options?.redactAgentIds ? { targetAgentTitle: "" } : {}),
   });
   const displayName = display.displayName;
   const summary = formatToolSummary(display.summary);
@@ -165,6 +175,24 @@ function appendBody(entries: ActivityEntry[], text: string | undefined) {
   if (body) entries.push(activityEntry(body));
 }
 
+/**
+ * Calls the daemon projects from a delivered agent message. Their plain_text label is the
+ * sender's title, or else its ID, and the row no longer says which one it got.
+ */
+const DELIVERED_AGENT_NOTICE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "agent_message",
+  "agent_finished",
+  "agent_errored",
+  "agent_needs_permission",
+  "agent_closed",
+]);
+
+/** Drops the notice's sender label, which may be the sender's ID. */
+function withoutNoticeLabel(item: ToolCallTimelineItem): ToolCallTimelineItem {
+  if (item.detail.type !== "plain_text") return item;
+  return { ...item, detail: { ...item.detail, label: REDACTED_AGENT_LABEL } };
+}
+
 function appendToolCallEntries(
   entries: ActivityEntry[],
   item: ToolCallTimelineItem,
@@ -172,16 +200,21 @@ function appendToolCallEntries(
 ) {
   if (item.agentMessage?.event === "message") {
     const sender = item.agentMessage.sender;
-    entries.push(activityEntry(`[Message received] ${sender.title ?? sender.id}`));
+    const senderName = sender.title ?? (options?.redactAgentIds ? REDACTED_AGENT_LABEL : sender.id);
+    entries.push(activityEntry(`[Message received] ${senderName}`));
     appendBody(entries, item.agentMessage.text);
     return;
   }
   const legacy = item.agentMessage ? legacyAgentNotificationToolCall(item.agentMessage) : null;
   const call = legacy ? { ...item, ...legacy } : item;
-  entries.push(formatToolCallEntry(call, options));
+  const shown =
+    options?.redactAgentIds && DELIVERED_AGENT_NOTICE_TOOL_NAMES.has(call.name)
+      ? withoutNoticeLabel(call)
+      : call;
+  entries.push(formatToolCallEntry(shown, options));
   // A prompt the daemon delivered is read in full, like a person's prompt.
-  if (isTimelineTurnTrigger(call) && call.detail.type === "plain_text")
-    appendBody(entries, call.detail.text);
+  if (isTimelineTurnTrigger(shown) && shown.detail.type === "plain_text")
+    appendBody(entries, shown.detail.text);
 }
 
 export function curateProjectedActivityEntries(
@@ -504,6 +537,8 @@ const FORK_CURATOR_OPTIONS: ActivityCuratorOptions = {
   labelAssistantMessages: true,
   includeKinds: FORK_CONTEXT_KINDS,
   includeExternalToolInput: false,
+  // Copied history must not hand a new agent a live worker's ID to subscribe to.
+  redactAgentIds: true,
 };
 
 class ForkBoundaryState {

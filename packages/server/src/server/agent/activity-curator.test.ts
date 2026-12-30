@@ -552,6 +552,87 @@ second line'`,
     expect(result.attachment.text).not.toContain("Later answer.");
   });
 
+  it("keeps worker IDs out of fork history while keeping titles and completion text", async () => {
+    const delivered = (source: Parameters<typeof formatAgentMessage>[0]["source"], text: string) =>
+      projectAgentMessages({
+        type: "user_message",
+        text: formatAgentMessage({ id: `msg-${text.length}`, source, text }),
+      })[0]!;
+    const subscribeCall = toolCallItem({
+      callId: "subscribe-1",
+      name: "mcp__paseo__subscribe_agent",
+      input: { agentId: "agt_worker_c" },
+    });
+    const titledNotice = delivered(
+      { kind: "agent-notification", agentId: "agt_worker_c", title: "Worker C", event: "finished" },
+      "Audit finished.",
+    );
+    const untitledNotice = delivered(
+      { kind: "agent-notification", agentId: "agt_worker_c", event: "finished" },
+      "Untitled worker finished.",
+    );
+    const titledPeer = delivered(
+      { kind: "agent-message", agentId: "agt_worker_c", title: "Worker C" },
+      "Peer note.",
+    );
+    const untitledPeer = delivered({ kind: "agent-message", agentId: "agt_worker_c" }, "Ping.");
+    const result = await buildAgentForkContextAttachment({
+      agentTitle: "Source Agent",
+      boundaryMessageId: "assistant-1",
+      walkBack: await seededWalker([
+        row(1, subscribeCall),
+        row(2, titledNotice),
+        row(3, untitledNotice),
+        row(4, titledPeer),
+        row(5, untitledPeer),
+        row(6, {
+          type: "assistant_message",
+          text: "Worker C is done.",
+          messageId: "assistant-1",
+        }),
+      ]),
+    });
+
+    const text = result.attachment.text;
+    expect(text).not.toContain("agt_worker_c");
+    expect(text).toContain("[Subscribe to agent]");
+    expect(text).toContain("[Agent finished] another agent");
+    expect(text).not.toContain("[Agent finished] Worker C");
+    expect(text).toContain("Audit finished.");
+    expect(text).toContain("Untitled worker finished.");
+    expect(text).toContain("[Message received] Worker C");
+    expect(text).toContain("Peer note.");
+    expect(text).toContain("[Message received] another agent");
+    expect(text).toContain("Ping.");
+    expect(text).toContain("[Assistant] Worker C is done.");
+  });
+
+  it("leaves worker IDs in live activity so a reader can still address them", () => {
+    const delivered = (source: Parameters<typeof formatAgentMessage>[0]["source"], text: string) =>
+      projectAgentMessages({
+        type: "user_message",
+        text: formatAgentMessage({ id: `msg-${text.length}`, source, text }),
+      })[0]!;
+    const result = curateAgentActivity([
+      toolCallItem({
+        callId: "subscribe-1",
+        name: "mcp__paseo__subscribe_agent",
+        input: { agentId: "agt_worker_c" },
+      }),
+      delivered(
+        { kind: "agent-notification", agentId: "agt_worker_c", event: "finished" },
+        "Untitled worker finished.",
+      ),
+      delivered({ kind: "agent-message", agentId: "agt_worker_c" }, "Peer note."),
+    ]);
+
+    expect(result).toContain("[Subscribe to agent]");
+    expect(result).toContain("agt_worker_c");
+    expect(result).toContain("[Agent finished] agt_worker_c");
+    expect(result).toContain("[Message received] agt_worker_c");
+    expect(result).toContain("Peer note.");
+  });
+
   it("does not cap fork context to the generic recent activity limit", async () => {
     const messageRows = Array.from({ length: 25 }, (_, index) =>
       row(index + 1, {
