@@ -99,6 +99,7 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
       async (shell) => {
         vi.stubEnv("SHELL", shell);
         vi.stubEnv("HOME", tempDir);
+        vi.stubEnv("ZDOTDIR", tempDir);
         writeFileSync(
           join(repoDir, "paseo.json"),
           JSON.stringify({
