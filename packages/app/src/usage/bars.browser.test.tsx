@@ -16,6 +16,7 @@ let root: Root;
 let container: HTMLDivElement;
 beforeEach(async () => {
   vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await i18n.changeLanguage("en");
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -129,8 +130,10 @@ const tightWindow: UsageWindow = { ...onTrackWindow, usedPct: 77 };
 
 it.each([
   ["green", onTrackWindow, "rgb(21, 128, 61)"],
+  ["amber at 70% used", { ...onTrackWindow, usedPct: 70 }, "rgb(217, 119, 6)"],
+  ["source-specified red", { ...onTrackWindow, tone: "danger" }, "rgb(185, 28, 28)"],
   ["amber", tightWindow, "rgb(217, 119, 6)"],
-] as const)("shows only the reset details for an on-track %s bar", (_, usageWindow, color) => {
+] as const)("keeps the bar %s with only reset details", (_, usageWindow, color) => {
   act(() =>
     root.render(
       <UsageWindowBar
@@ -153,7 +156,7 @@ it.each([
   expect(getComputedStyle(track.firstElementChild!).backgroundColor).toBe(color);
 });
 
-it("shows the forecast as one more datapoint after the reset countdown, in the same line", async () => {
+it("keeps a 6% weekly bar green and shows the runout forecast after the reset details", () => {
   act(() =>
     root.render(
       <UsageWindowBar
@@ -169,10 +172,9 @@ it("shows the forecast as one more datapoint after the reset countdown, in the s
     ),
   );
 
-  const line = Array.from(container.querySelectorAll("*")).find((node) =>
-    node.textContent.startsWith("resets in"),
-  );
-  expect(line?.textContent).toMatch(/^resets in [^·]+\s· [^·]+\s· runs out .+$/);
+  const [, track, datapoints] = container.firstElementChild!.children;
+  expect(getComputedStyle(track.firstElementChild!).backgroundColor).toBe("rgb(21, 128, 61)");
+  expect(datapoints.textContent).toMatch(/^resets in [^·]+\s· [^·]+\s· runs out .+$/);
 });
 
 it("wraps the forecast below the countdown in a narrow French card instead of overlapping it", async () => {

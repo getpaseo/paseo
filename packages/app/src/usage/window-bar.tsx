@@ -41,7 +41,7 @@ export function UsageWindowBar({
 
   const value =
     shownPct != null ? formatDisplayPct(shownPct, displayAs, i18n.resolvedLanguage, t) : "—";
-  const datapoints = [countdown, exactTime, forecast?.label ?? null];
+  const datapoints = [countdown, exactTime, forecast];
   return (
     <UsagePinRow pin={pin} value={value} trailing={datapoints.filter(Boolean).join(" · ")}>
       <WindowRowContent
@@ -49,7 +49,7 @@ export function UsageWindowBar({
         value={value}
         datapoints={datapoints}
         percent={shownPct ?? 0}
-        tone={forecast?.tone ?? windowTone(window)}
+        tone={windowTone(window)}
         pinnable={pin.pinnable}
         pinned={pin.pinned}
       />
@@ -91,30 +91,16 @@ function WindowRowContent({
   );
 }
 
-interface PaceDisplay {
-  label: string | null;
-  tone: UsageTone;
-}
-
-function formatPace(
-  pace: ReturnType<typeof usagePace>,
-  now: number,
-  t: TFunction,
-): PaceDisplay | null {
+function formatPace(pace: ReturnType<typeof usagePace>, now: number, t: TFunction): string | null {
   switch (pace.kind) {
     case "reached":
-      return { label: t("providerUsage.timing.limitReached"), tone: "danger" };
-    case "runsOut": {
-      const label =
-        Date.parse(pace.at) <= now
-          ? t("providerUsage.timing.mayHaveRunOut")
-          : formatRunsOutLabel(pace.at, now, t);
-      return label ? { label, tone: "danger" } : null;
-    }
+      return t("providerUsage.timing.limitReached");
+    case "runsOut":
+      return Date.parse(pace.at) <= now
+        ? t("providerUsage.timing.mayHaveRunOut")
+        : formatRunsOutLabel(pace.at, now, t);
     case "tight":
-      return { label: null, tone: "warning" };
     case "onTrack":
-      return { label: null, tone: "default" };
     case "unknown":
       return null;
   }
