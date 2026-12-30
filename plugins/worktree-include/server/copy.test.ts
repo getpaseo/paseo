@@ -298,10 +298,10 @@ describe("copyWorktreeIncludes", () => {
       ".worktreeinclude": "**/.env\n",
       [`${name(folders - 1)}/.env`]: "SECRET=last",
     });
-    for (let i = 0; i < folders - 1; i++) await mkdir(join(source, name(i)));
-    await Promise.all(
-      Array.from({ length: folders - 1 }, (_, i) => writeFile(join(source, name(i), "a"), "")),
-    );
+    for (let i = 0; i < folders - 1; i++) {
+      await mkdir(join(source, name(i)));
+      await writeFile(join(source, name(i), "a"), "");
+    }
 
     expect(await copied()).toEqual([`${name(folders - 1)}/.env`]);
   }, 60_000);
@@ -468,9 +468,9 @@ describe("copyWorktreeIncludes", () => {
     const vendor = join(source, "vendor");
     await mkdir(vendor);
     const prefix = "a".repeat(140);
-    await Promise.all(
-      Array.from({ length: 1800 }, (_, i) => writeFile(join(vendor, `${prefix}${i}`), "")),
-    );
+    for (let i = 0; i < 1800; i++) {
+      await writeFile(join(vendor, `${prefix}${i}`), "");
+    }
     const commit = "1".repeat(40);
     execFileSync("git", ["update-index", "--add", "--cacheinfo", `160000,${commit},vendor`], {
       cwd: worktree,
