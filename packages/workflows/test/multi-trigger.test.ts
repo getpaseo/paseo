@@ -695,4 +695,121 @@ describe("multi-trigger runtime routing", () => {
     expect((await store.loadRun(parentRunId))?.status).toBe("failed");
     expect(await store.listSuspendedWaits()).toHaveLength(0);
   });
+
+  it("settles a failed wait_workflow child dispatch that lands during resume's output lookup", async () => {
+    const child = compileWorkflow(
+      defineWorkflow({
+        id: "manual-child",
+        on: [{ event: "manual.run", next: "work" }],
+        steps: {
+          work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
+        },
+        publish: { key: "child-key", payload: { verdict: "ok" } },
+      }),
+    );
+    const parent = compileWorkflow(
+      defineWorkflow({
+        id: "parent-wf",
+        on: [{ event: "manual.run", next: "wait_child" }],
+        steps: {
+          wait_child: step.waitWorkflow({
+            workflow: "manual-child",
+            outputKey: "child-key",
+            dispatchIfMissing: true,
+            on: { ok: terminal.done() },
+          }),
+        },
+      }),
+    );
+
+    const store = createMemoryWorkflowStore();
+    let paused = false;
+    let parentRunId = "";
+    let markPaused!: () => void;
+    const pausedSignal = new Promise<void>((resolve) => {
+      markPaused = resolve;
+    });
+    let holdNextLookup = false;
+    let markLookupEntered!: () => void;
+    const lookupEntered = new Promise<void>((resolve) => {
+      markLookupEntered = resolve;
+    });
+    let releaseLookup!: () => void;
+    const lookupGate = new Promise<void>((resolve) => {
+      releaseLookup = resolve;
+    });
+    let markDispatchFailed!: () => void;
+    const dispatchFailed = new Promise<void>((resolve) => {
+      markDispatchFailed = resolve;
+    });
+    let releaseFailureWrite!: () => void;
+    const failureWriteGate = new Promise<void>((resolve) => {
+      releaseFailureWrite = resolve;
+    });
+
+    const engine = createWorkflowEngine({
+      store: {
+        ...store,
+        async acceptRun(input) {
+          if (input.workflowId === "manual-child") {
+            throw new Error("child accept failed");
+          }
+          return store.acceptRun(input);
+        },
+        async suspendStepAttempt(...args) {
+          const suspended = await store.suspendStepAttempt(...args);
+          if (suspended !== undefined && !paused) {
+            paused = true;
+            parentRunId = suspended.runId;
+            await engine.pause(suspended.runId);
+            markPaused();
+          }
+          return suspended;
+        },
+        async findWorkflowOutput(...args) {
+          if (holdNextLookup) {
+            holdNextLookup = false;
+            markLookupEntered();
+            await lookupGate;
+          }
+          return store.findWorkflowOutput(...args);
+        },
+        async completeStepAttempt(input) {
+          if (input.status === "failed") {
+            await failureWriteGate;
+            const completed = await store.completeStepAttempt(input);
+            markDispatchFailed();
+            return completed;
+          }
+          return store.completeStepAttempt(input);
+        },
+      },
+      runner: createFakeAgentRunner(),
+      gates: createFakeGateSink(),
+      integrations: [],
+      clock: createFakeClock(),
+      workflows: [child, parent],
+    });
+
+    // Trigger start and let it pause during suspension; hold the failure write until resume is inside findWorkflowOutput.
+    const startPromise = engine.start({ workflowId: "parent-wf" });
+    await pausedSignal;
+    holdNextLookup = true;
+    const resumePromise = engine.resume(parentRunId);
+    await lookupEntered;
+
+    // Failure write lands while resume is parked inside findWorkflowOutput (seeing `paused`).
+    releaseFailureWrite();
+    await dispatchFailed;
+
+    // Release findWorkflowOutput; resume restores `waiting`, sees the failed attempt on `restored`, and settles it.
+    releaseLookup();
+    const resumed = await resumePromise;
+    await startPromise;
+
+    expect(resumed.status).toBe("failed");
+    expect(resumed.terminalReason).toBe("child accept failed");
+    expect((await store.loadRun(parentRunId))?.status).toBe("failed");
+    expect(await store.listSuspendedWaits()).toHaveLength(0);
+  });
 });

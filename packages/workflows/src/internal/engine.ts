@@ -1837,6 +1837,19 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         return advanceRun(restored.id);
       }
 
+      // Reconcile a failure that landed between `resumeWaitAfterPause`'s lookup and `transitionRun`.
+      const lastAttempt = restored.attempts[restored.attempts.length - 1];
+      if (
+        lastAttempt !== undefined &&
+        lastAttempt.stepId === restored.currentState &&
+        lastAttempt.status === "failed"
+      ) {
+        const settled = await resumeWaitAfterPause(workflow, restored);
+        if (settled !== undefined) {
+          return settled;
+        }
+      }
+
       // Re-evaluate any due timers or timeouts that expired while paused.
       await engine.tick();
       return (await store.loadRun(runId)) ?? restored;
