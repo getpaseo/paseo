@@ -393,6 +393,48 @@ describe("terminal emulator runtime in a real browser", () => {
     expect(window.__paseoTerminal?.options.scrollback).toBe(42_000);
   });
 
+  it("keeps the inactive cursor as a bar", async () => {
+    await page.viewport(900, 600);
+    createTerminalHost({ width: 720, height: 360 });
+
+    await waitFor({
+      predicate: () => window.__paseoTerminal !== undefined,
+    });
+
+    expect(window.__paseoTerminal?.options.cursorInactiveStyle).toBe("bar");
+  });
+
+  it("themes the IME composition view with the terminal colors", async () => {
+    await page.viewport(900, 600);
+    const mounted = createTerminalHost({ width: 720, height: 360 });
+
+    await waitFor({ predicate: () => window.__paseoTerminal !== undefined });
+    const view = mounted.host.querySelector<HTMLElement>(".composition-view");
+    expect(view).not.toBeNull();
+    expect(view?.style.backgroundColor).toBe("rgb(11, 11, 11)");
+    expect(view?.style.color).toBe("rgb(230, 230, 230)");
+    expect(view?.style.textDecoration).toBe("underline");
+
+    mounted.runtime.setTheme({
+      theme: { background: "#fafafa", foreground: "#1a1a1e" },
+    });
+
+    expect(view?.style.backgroundColor).toBe("rgb(250, 250, 250)");
+    expect(view?.style.color).toBe("rgb(26, 26, 30)");
+  });
+
+  it("lets the macOS IME commit punctuation through Chromium's insertion path", async () => {
+    await page.viewport(900, 600);
+    const mounted = createTerminalHost({ width: 720, height: 360, isMac: true });
+
+    await waitFor({ predicate: () => window.__paseoTerminal !== undefined });
+
+    expect(dispatchTerminalKey({ host: mounted.host, key: ".", keyCode: 190 })).toBe(true);
+    expect(mounted.inputs).toEqual([]);
+    typeText(mounted, "。");
+    expect(mounted.inputs).toEqual(["。"]);
+  });
+
   it("updates scrollback on the mounted xterm", async () => {
     await page.viewport(900, 600);
     const mounted = createTerminalHost({ width: 720, height: 360, scrollback: 10_000 });
