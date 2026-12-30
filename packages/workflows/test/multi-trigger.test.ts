@@ -578,9 +578,26 @@ describe("multi-trigger runtime routing", () => {
       }),
     );
 
-    const { engine, store } = createTestHost([child, parent]);
+    const baseStore = createMemoryWorkflowStore();
+    let suspendCalls = 0;
+    const store = {
+      ...baseStore,
+      async suspendStepAttempt(...args: Parameters<typeof baseStore.suspendStepAttempt>) {
+        suspendCalls += 1;
+        return baseStore.suspendStepAttempt(...args);
+      },
+    };
+    const engine = createWorkflowEngine({
+      store,
+      runner: createFakeAgentRunner(),
+      gates: createFakeGateSink(),
+      integrations: [],
+      clock: createFakeClock(),
+      workflows: [child, parent],
+    });
 
     const run = await engine.start({ workflowId: "parent-wf" });
+    expect(suspendCalls).toBe(0);
     expect(run.status).toBe("failed");
     expect(run.terminalReason).toBe('workflow "event-only-child" has no trigger for manual.run');
 
@@ -593,11 +610,11 @@ describe("multi-trigger runtime routing", () => {
     expect(await store.listSuspendedWaits()).toHaveLength(0);
   });
 
-  it("preserves failed wait_workflow child dispatch across a concurrent pause and resume", async () => {
+  it("preserves failed wait_workflow child dispatch when resume completes before the failure write", async () => {
     const child = compileWorkflow(
       defineWorkflow({
-        id: "event-only-child",
-        on: [{ event: "acme.ping", next: "work" }],
+        id: "manual-child",
+        on: [{ event: "manual.run", next: "work" }],
         steps: {
           work: step.agent({ prompt: "work", on: { ok: terminal.done() } }),
         },
@@ -610,7 +627,7 @@ describe("multi-trigger runtime routing", () => {
         on: [{ event: "manual.run", next: "wait_child" }],
         steps: {
           wait_child: step.waitWorkflow({
-            workflow: "event-only-child",
+            workflow: "manual-child",
             outputKey: "child-key",
             dispatchIfMissing: true,
             on: { ok: terminal.done() },
@@ -621,16 +638,40 @@ describe("multi-trigger runtime routing", () => {
 
     const store = createMemoryWorkflowStore();
     let paused = false;
+    let parentRunId = "";
+    let markFailureEntered!: () => void;
+    const failureEntered = new Promise<void>((resolve) => {
+      markFailureEntered = resolve;
+    });
+    let releaseFailure!: () => void;
+    const failureGate = new Promise<void>((resolve) => {
+      releaseFailure = resolve;
+    });
+
     const engine = createWorkflowEngine({
       store: {
         ...store,
+        async acceptRun(input) {
+          if (input.workflowId === "manual-child") {
+            throw new Error("child accept failed");
+          }
+          return store.acceptRun(input);
+        },
         async suspendStepAttempt(...args) {
           const suspended = await store.suspendStepAttempt(...args);
           if (suspended !== undefined && !paused) {
             paused = true;
+            parentRunId = suspended.runId;
             await engine.pause(suspended.runId);
           }
           return suspended;
+        },
+        async completeStepAttempt(input) {
+          if (input.status === "failed") {
+            markFailureEntered();
+            await failureGate;
+          }
+          return store.completeStepAttempt(input);
         },
       },
       runner: createFakeAgentRunner(),
@@ -640,18 +681,18 @@ describe("multi-trigger runtime routing", () => {
       workflows: [child, parent],
     });
 
-    const run = await engine.start({ workflowId: "parent-wf" });
-    expect(run.status).toBe("paused");
-    expect(run.attempts[0]?.status).toBe("failed");
-    expect(run.attempts[0]?.error).toBe(
-      'workflow "event-only-child" has no trigger for manual.run',
-    );
-    expect(await store.listSuspendedWaits()).toHaveLength(0);
+    const startPromise = engine.start({ workflowId: "parent-wf" });
+    await failureEntered;
 
-    const resumed = await engine.resume(run.id);
-    expect(resumed.status).toBe("failed");
-    expect(resumed.terminalReason).toBe(
-      'workflow "event-only-child" has no trigger for manual.run',
-    );
+    // Resume runs while the failure write is held, restoring `waiting` before failure lands.
+    const resumed = await engine.resume(parentRunId);
+    expect(resumed.status).toBe("waiting");
+
+    releaseFailure();
+    const finalRun = await startPromise;
+    expect(finalRun.status).toBe("failed");
+    expect(finalRun.terminalReason).toBe("child accept failed");
+    expect((await store.loadRun(parentRunId))?.status).toBe("failed");
+    expect(await store.listSuspendedWaits()).toHaveLength(0);
   });
 });

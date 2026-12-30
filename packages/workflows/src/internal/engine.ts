@@ -898,6 +898,25 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return { done: true };
     }
 
+    if (step.dispatchIfMissing === true) {
+      // Fail before registering a wait when the child cannot be started manually (for example,
+      // event-only or unregistered), so a concurrent pause/resume never sees a stranded wait.
+      try {
+        resolveTriggerForStart(getWorkflowOrThrow(step.workflow), undefined);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await store.completeStepAttempt({
+          runId: run.id,
+          attemptId: attempt.id,
+          status: "failed",
+          error: message,
+          now: clock.now(),
+        });
+        await finalizeRunTerminal(workflow, run.id, "failed", message);
+        return { done: false };
+      }
+    }
+
     // 2. Register suspended wait BEFORE dispatching child workflow so synchronous child
     //    publications atomically resolve this wait with zero race window.
     const now = clock.now();
@@ -929,14 +948,16 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
           currentAttempt?.status === "waiting"
         ) {
           const message = error instanceof Error ? error.message : String(error);
-          await store.completeStepAttempt({
+          const afterFail = await store.completeStepAttempt({
             runId: run.id,
             attemptId: attempt.id,
             status: "failed",
             error: message,
             now: clock.now(),
           });
-          if (current.status === "waiting") {
+          // Check the post-write snapshot, not `current`: a concurrent resume may have
+          // restored `waiting` while `completeStepAttempt` was in flight.
+          if (afterFail.status === "waiting") {
             await finalizeRunTerminal(workflow, run.id, "failed", message);
           }
           return { done: false };
