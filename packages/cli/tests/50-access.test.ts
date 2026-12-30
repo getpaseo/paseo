@@ -12,7 +12,7 @@
 
 import assert from "node:assert";
 import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createMemoryDeviceKeyStore,
@@ -22,7 +22,7 @@ import {
 import { createFileDeviceKeyStore, createLeanHostClient } from "@getpaseo/client/node/lean";
 import { connectToDaemon } from "../src/utils/client.js";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
-import { createTempDirs, startTestDaemon } from "./helpers/test-daemon.ts";
+import { createTempDirs, getRandomPort, startTestDaemon } from "./helpers/test-daemon.ts";
 
 console.log("=== Access Commands ===\n");
 
@@ -313,10 +313,29 @@ try {
       [bob.invitationId],
     );
 
-    restartedDaemon = await startTestDaemon({ ...offlineDirs, probeViaHome: true });
+    // Bind outside loopback only after access control is enabled.
+    const lan = Object.values(networkInterfaces())
+      .flat()
+      .find((entry) => entry?.family === "IPv4" && !entry.internal);
+    const extra = lan && `${lan.address}:${getRandomPort()}`;
+    restartedDaemon = await startTestDaemon({
+      ...offlineDirs,
+      probeViaHome: true,
+      env: extra ? { PASEO_LISTEN: `127.0.0.1:0,${extra}` } : {},
+    });
     const offlineTcp = `tcp://127.0.0.1:${restartedDaemon.port}`;
     const online = (...args: string[]) => runLocalPaseo(["access", ...args, "--home", offlineHome]);
     assert.strictEqual(parseJson<PolicyView>(await online("status", "--json")).mode, "protected");
+
+    if (extra) {
+      const liveInvite = parseJson<InviteView>(
+        await online("invite", "--add-device", "owner", "--json"),
+      );
+      assert.strictEqual(liveInvite.links.direct, `tcp://${extra}?invite=${liveInvite.token}`);
+      console.log("✓ running daemon invite uses the second listener");
+    } else {
+      console.log("Skipping second listener invite without a non-loopback IPv4 interface");
+    }
 
     const bobHome = await mkdtemp(join(tmpdir(), "paseo-access-bob-"));
     const bobPaired = await remote(bobHome, `${offlineTcp}?invite=${bob.token}`, "ls", "--json");

@@ -28,17 +28,26 @@ export interface InviteLinks {
  * Turns an invite token into the links a teammate can use, from whichever addresses the daemon
  * can be reached at. An address the teammate could not reach (this machine's loopback) gets no link.
  */
-export function composeInviteLinks(input: {
-  token: string;
-  /** The relay pairing URL the daemon offers, when relay is enabled. */
-  relayPairingUrl: string | null;
-  /** Where the daemon accepts a direct connection, as the teammate would dial it. */
-  directEndpoint: DirectEndpoint | null;
-}): InviteLinks {
-  return {
-    ...composeRelayLinks(input.token, input.relayPairingUrl),
-    ...composeDirectLink(input.token, input.directEndpoint),
-  };
+export function composeInviteLinks(
+  input: {
+    token: string;
+    /** The relay pairing URL the daemon offers, when relay is enabled. */
+    relayPairingUrl: string | null;
+  } & (
+    | { directEndpoint: DirectEndpoint | null }
+    | {
+        /** In preference order. The first shareable address wins. */
+        directEndpoints: readonly DirectEndpoint[];
+      }
+  ),
+): InviteLinks {
+  const links = composeRelayLinks(input.token, input.relayPairingUrl);
+  const candidates = "directEndpoints" in input ? input.directEndpoints : [input.directEndpoint];
+  for (const endpoint of candidates) {
+    const { direct } = composeDirectLink(input.token, endpoint);
+    if (direct) return { ...links, direct };
+  }
+  return links;
 }
 
 function composeRelayLinks(token: string, pairingUrl: string | null): InviteLinks {

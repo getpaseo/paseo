@@ -33,6 +33,20 @@ describe("composeInviteLinks", () => {
     expect(parseHostTarget(links.direct!)).toMatchObject({ kind: "socket", invite: "tok" });
   });
 
+  it("keeps relay links and selects the first shareable direct address", () => {
+    const links = composeInviteLinks({
+      token: "tok",
+      relayPairingUrl,
+      directEndpoints: [
+        { hostPort: "127.0.0.1:6767", useTls: false },
+        { hostPort: "192.0.2.10:6797", useTls: false },
+        { hostPort: "192.0.2.11:6797", useTls: false },
+      ],
+    });
+    expect(links.direct).toBe("tcp://192.0.2.10:6797?invite=tok");
+    expect(links.relay).toBeDefined();
+  });
+
   it("keeps TLS on the direct link", () => {
     const links = composeInviteLinks({
       token: "tok",
