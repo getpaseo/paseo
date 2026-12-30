@@ -1,6 +1,8 @@
+import { basename } from "node:path";
 import type { Logger } from "pino";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type { TerminalSession } from "../terminal/terminal.js";
+import { resolveDefaultTerminalShell } from "../terminal/default-terminal-shell.js";
 import {
   getScriptConfigs,
   getWorktreeTerminalSpecs,
@@ -464,6 +466,15 @@ async function setupServiceScript(params: {
   return { port, env };
 }
 
+// A shell prompts after each line typed into it, and the first prompt would end a script of several
+// lines. As a group they run as one command, in the same shell, and end with the last one's status.
+function plainScriptInput(command: string): string {
+  const shell = basename(resolveDefaultTerminalShell());
+  return command.includes("\n") && (shell === "bash" || shell === "zsh")
+    ? `{\n${command.trimEnd()}\n}`
+    : command;
+}
+
 async function acquireWorkspaceScriptTerminal(params: {
   serviceScript: boolean;
   existingRuntimeEntry: ReturnType<WorkspaceScriptRuntimeStore["get"]>;
@@ -635,7 +646,8 @@ export async function spawnWorkspaceScript(
     if (!reusableTerminal) {
       await waitForTerminalBootstrapReadiness(terminal);
     }
-    terminal.send({ type: "input", script: !serviceScript, data: `${config.command}\r` });
+    const input = serviceScript ? config.command : plainScriptInput(config.command);
+    terminal.send({ type: "input", data: `${input}\r` });
 
     logger?.info(
       {

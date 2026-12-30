@@ -4,6 +4,12 @@ import { setImmediate } from "node:timers/promises";
 import path from "node:path";
 import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
 
+import {
+  PROVIDER_IMAGE_FILE_NAME,
+  PROVIDER_IMAGES_DIRECTORY,
+  providerImageFileName,
+  providerImagesRoot,
+} from "../../attachment-files.js";
 import { resolvePaseoHome } from "../../paseo-home.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 
@@ -19,7 +25,6 @@ export interface MaterializedProviderImage {
   path: string;
 }
 
-const PROVIDER_IMAGE_ATTACHMENT_DIR = "paseo-attachments";
 const PRIVATE_ATTACHMENT_DIR_MODE = 0o700;
 const MATERIALIZED_IMAGE_FILE_MODE = 0o600;
 
@@ -35,7 +40,7 @@ function getMaterializedImageAttachmentDir(): Promise<string> {
 }
 
 async function createAttachmentDirectory(): Promise<string> {
-  const dir = path.join(resolvePaseoHome(), PROVIDER_IMAGE_ATTACHMENT_DIR);
+  const dir = providerImagesRoot(resolvePaseoHome());
   await fs.mkdir(dir, { recursive: true, mode: PRIVATE_ATTACHMENT_DIR_MODE });
   return dir;
 }
@@ -101,7 +106,7 @@ export async function materializeProviderImage(image: {
   }
   const hash = createHash("sha256");
   for await (const bytes of decodeImage(data)) hash.update(bytes);
-  const filename = `${hash.digest("hex")}.${getImageExtension(mimeType)}`;
+  const filename = providerImageFileName(hash.digest("hex"), getImageExtension(mimeType));
   const directory = getMaterializedImageAttachmentDir();
   const dir = await directory;
   try {
@@ -207,7 +212,7 @@ async function* decodeImage(data: string): AsyncGenerator<Buffer> {
 // keeps user-authored text from being mistaken for a provider image during history replay. The
 // separator still accepts old doubled-backslash Windows history; new Windows output uses file URIs.
 const PROVIDER_IMAGE_MARKDOWN = new RegExp(
-  `^!\\[[^\\]]*\\]\\([^)]*${PROVIDER_IMAGE_ATTACHMENT_DIR}(?:-[^/\\\\)]+)?[/\\\\]+(?:[^/\\\\)]+[/\\\\]+)?[0-9a-f]{64}\\.[a-z0-9]+\\)`,
+  `^!\\[[^\\]]*\\]\\([^)]*${PROVIDER_IMAGES_DIRECTORY}(?:-[^/\\\\)]+)?[/\\\\]+(?:[^/\\\\)]+[/\\\\]+)?${PROVIDER_IMAGE_FILE_NAME}\\)`,
 );
 
 export function isProviderImageMarkdown(text: string): boolean {

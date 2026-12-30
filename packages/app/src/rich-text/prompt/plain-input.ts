@@ -19,7 +19,7 @@ export type PlainKeyPressEvent = NativeSyntheticEvent<
 interface ResetKeyOptions {
   resetKey: string;
   initialText: string;
-  replaceText: (text: string) => void;
+  replaceText: (text: string) => (() => void) | undefined;
 }
 
 /** Reloads `initialText` through `replaceText` each time `resetKey` changes after mount. */
@@ -31,7 +31,7 @@ export function useResetKey({ resetKey, initialText, replaceText }: ResetKeyOpti
   useLayoutEffect(() => {
     if (appliedResetKeyRef.current === resetKey) return;
     appliedResetKeyRef.current = resetKey;
-    replaceText(initialTextRef.current);
+    return replaceText(initialTextRef.current);
   }, [replaceText, resetKey]);
 }
 

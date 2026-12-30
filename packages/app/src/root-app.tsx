@@ -6,20 +6,30 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { queryClient } from "@/data/query-client";
 import { I18nProvider } from "@/i18n/provider";
+import { getInitialSafeAreaMetrics } from "@/navigation/initial-safe-area-metrics";
 import { installRouteLeavePopStateGuard } from "@/navigation/route-leave-guard";
 import { RootErrorBoundary } from "@/components/root-error-boundary";
 import { KeyboardRoot } from "@/keyboard";
 
-// Keep Expo's platform filtering, route root, and lazy import configuration.
-const { ctx: context } = require("expo-router/_ctx") as {
-  ctx: ComponentProps<typeof ExpoRoot>["context"];
-};
+let cachedContext: ComponentProps<typeof ExpoRoot>["context"] | null = null;
+
+function getRootRouteContext(): ComponentProps<typeof ExpoRoot>["context"] {
+  if (!cachedContext) {
+    // Keep Expo's platform filtering, route root, and lazy import configuration.
+    cachedContext = (
+      require("expo-router/_ctx") as {
+        ctx: ComponentProps<typeof ExpoRoot>["context"];
+      }
+    ).ctx;
+  }
+  return cachedContext;
+}
 
 export function RootApp() {
   return (
     <RenderProfile id="App">
       <KeyboardRoot>
-        <RootRouter context={context} />
+        <RootRouter context={getRootRouteContext()} />
       </KeyboardRoot>
     </RenderProfile>
   );
@@ -31,13 +41,14 @@ export function RootRouter({ context: routes }: Pick<ComponentProps<typeof ExpoR
     installRouteLeavePopStateGuard();
     return true;
   });
+  const [initialMetrics] = useState(getInitialSafeAreaMetrics);
   const [generation, setGeneration] = useState(0);
   const reload = useCallback(() => setGeneration((value) => value + 1), []);
 
   return (
     <QueryClientProvider client={queryClient}>
       <I18nProvider>
-        <SafeAreaProvider>
+        <SafeAreaProvider initialMetrics={initialMetrics}>
           <RootErrorBoundary key={generation} onReload={reload}>
             <Head.Provider>
               {/* Recreate the router at a safe destination before a failed route can mount. */}

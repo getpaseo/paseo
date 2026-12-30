@@ -11,7 +11,7 @@ import {
   ChatPromptLanguageProvider,
   useCompiledPromptLanguage,
   usePromptLanguage,
-  useShareDraftPromptLanguage,
+  useShareDraftPrompt,
   type PromptCatalog,
 } from "./prompt-language";
 import {
@@ -28,7 +28,7 @@ export type {
 } from "./use-query";
 export { fetchAgentCommands } from "./use-query";
 export { availableCommandsOf, type AvailableCommand } from "./available-commands";
-export { usePromptLanguage } from "./prompt-language";
+export { useHandOffDraftPrompt, usePromptLanguage } from "./prompt-language";
 
 type CommandQuery = ReturnType<typeof useAgentCommandsQuery>;
 const QueryContext = createContext<CommandQuery | null>(null);
@@ -79,13 +79,13 @@ export function useComposerPluginCommands(input: {
 /**
  * The language for a composer's editor. In a live chat that is the chat's own, so the editor and the
  * sent messages read names alike. A draft, or a composer outside a chat, reads its own `catalog`,
- * and a draft shares the result with the chat around it.
+ * and a draft shares what it reads with the chat around it.
  */
 export function useCatalogPromptLanguage(catalog: PromptCatalog | null): PromptLanguage {
   const isLiveChat = useLiveAgentCommands() !== null;
   const chatLanguage = usePromptLanguage();
   const ownLanguage = useCompiledPromptLanguage(isLiveChat ? null : catalog);
-  useShareDraftPromptLanguage(catalog?.isDraftContext ? ownLanguage : null);
+  useShareDraftPrompt(ownLanguage, catalog?.isDraftContext ? catalog.commands : null);
   return isLiveChat ? chatLanguage : ownLanguage;
 }
 export function useAgentCommandHints() {
@@ -101,6 +101,19 @@ export function matchCommandLink(
     names.has(url.slice(1))
     ? url
     : null;
+}
+
+const commandNamesCache = new WeakMap<readonly AgentSlashCommand[], ReadonlySet<string>>();
+
+function getCommandNames(commands: readonly AgentSlashCommand[]): ReadonlySet<string> {
+  const cached = commandNamesCache.get(commands);
+  if (cached) return cached;
+  const names = new Set<string>();
+  for (const command of commands) {
+    names.add(command.name);
+  }
+  commandNamesCache.set(commands, names);
+  return names;
 }
 
 /** The chat's command scope. Disabled, such as for a draft, its composer lists its own commands. */
@@ -121,13 +134,7 @@ export function AgentCommandsProvider({
 }) {
   const query = useAgentCommandsQuery({ serverId, agentId, enabled });
   const queryClient = useQueryClient();
-  const namesKey = JSON.stringify(
-    [...new Set(query.commands.map((command) => command.name))].sort(),
-  );
-  const names = useMemo<ReadonlySet<string>>(
-    () => new Set(JSON.parse(namesKey) as string[]),
-    [namesKey],
-  );
+  const names = getCommandNames(query.commands);
   const insert = useCallback(
     (token: string) => {
       const commands = queryClient.getQueryData<AgentSlashCommand[]>(
@@ -153,7 +160,13 @@ export function AgentCommandsProvider({
     <QueryContext.Provider value={enabled ? query : null}>
       <PluginCommandsContext.Provider value={enabled ? pluginCommands : null}>
         <HintsContext.Provider value={enabled ? hints : null}>
-          <ChatPromptLanguageProvider catalog={liveCatalog}>{children}</ChatPromptLanguageProvider>
+          <ChatPromptLanguageProvider
+            agentId={agentId}
+            catalog={liveCatalog}
+            awaitsCommands={enabled && (query.isLoading || query.isError)}
+          >
+            {children}
+          </ChatPromptLanguageProvider>
         </HintsContext.Provider>
       </PluginCommandsContext.Provider>
     </QueryContext.Provider>

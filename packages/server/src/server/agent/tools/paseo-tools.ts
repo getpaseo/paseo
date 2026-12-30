@@ -43,12 +43,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import { normalizeDaemonToolGroups, type ResolvedDaemonToolsConfig } from "../../tools-config.js";
-import {
-  BUILTIN_TOOL_METADATA,
-  isBuiltInToolGroup,
-  isToolAllowedInScope,
-  type BuiltInToolName,
-} from "./tool-metadata.js";
+import { BUILTIN_TOOL_METADATA, type BuiltInToolName } from "./tool-metadata.js";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import {
   AgentFeatureSchema,
@@ -66,7 +61,7 @@ import {
   WorkspaceDiscoveryItemSchema,
   WorkspaceInspectPayloadSchema,
 } from "../discovery-projections.js";
-import { summarizeAgentActivity } from "../activity-curator.js";
+import { summarizeRecentAgentActivity } from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
 import { AgentNotFoundError, loadAgentHistory } from "../agent-loading.js";
 import {
@@ -104,6 +99,8 @@ import {
   AgentModelSchema,
   AgentProviderEnum,
   AgentStatusEnum,
+  CreateAgentSettingsInputSchema,
+  normalizeSystemPrompt,
   ProviderModeSchema,
   ProviderSummarySchema,
   parseDurationString,
@@ -158,7 +155,7 @@ import {
   type PaseoToolResult,
 } from "./types.js";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
-import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
+import { offersBuiltinTool } from "../paseo-tool-policy.js";
 import { createAgentCallerPolicy } from "../agent-caller-policy.js";
 
 export interface PaseoToolHostDependencies {
@@ -193,7 +190,10 @@ export interface PaseoToolHostDependencies {
   listActiveWorkspaces?: ArchiveDependencies["listActiveWorkspaces"];
   archiveWorkspaceRecord?: ArchiveDependencies["archiveWorkspaceRecord"];
   emitWorkspaceUpdatesForWorkspaceIds?: ArchiveDependencies["emitWorkspaceUpdatesForWorkspaceIds"];
-  workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "listActive" | "upsert" | "update">;
+  workspaceRegistry?: Pick<
+    WorkspaceRegistry,
+    "get" | "listActive" | "listMetadataByIds" | "listWorkspaceIdsByFilter" | "upsert" | "update"
+  >;
   projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   getArchivingAt?: (workspaceId: string) => string | null;
@@ -941,20 +941,10 @@ function createToolCatalog(
   ) => {
     builtinNames.add(name);
     const metadata = BUILTIN_TOOL_METADATA[name];
-    if (!isToolAllowedInScope(metadata.scope, scope)) {
-      return;
-    }
-    // Voice mode delivers `speak` on its own, whether or not agent tools are enabled.
-    if (scope === "agent" && !toolsConfig.enabled && metadata.group !== "voice") {
-      return;
-    }
-    if (isBuiltInToolGroup(metadata.group) && !toolsConfig.groups[metadata.group]) {
+    if (!offersBuiltinTool(name, { scope, toolsConfig, policy: options.paseoToolPolicy })) {
       return;
     }
     if (options.allowedPermissions && !options.allowedPermissions.has(metadata.permission)) {
-      return;
-    }
-    if (!isPaseoToolEnabled(options.paseoToolPolicy, name)) {
       return;
     }
     const operation = hostTools.get(name as Parameters<typeof hostTools.get>[0]);
@@ -1125,7 +1115,7 @@ function createToolCatalog(
     rawSystemPrompt?: string,
   ): Partial<AgentSessionConfig> | undefined => {
     const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
-    const systemPrompt = rawSystemPrompt?.trim();
+    const systemPrompt = normalizeSystemPrompt(rawSystemPrompt);
     if (!inheritedConfig && !systemPrompt) {
       return undefined;
     }
@@ -1366,20 +1356,6 @@ function createToolCatalog(
       },
       { message: "provider must be a provider ID or use the <provider>/<model> format" },
     );
-  const CreateAgentSettingsInputSchema = z
-    .object({
-      modeId: z.string().optional().describe("Session mode to configure before the first run."),
-      thinkingOptionId: z.string().optional().describe("Thinking option ID."),
-      features: z
-        .record(z.string(), z.unknown())
-        .optional()
-        .describe("Provider-specific feature values, for example { fast_mode: true } for Codex."),
-      systemPrompt: z
-        .string()
-        .optional()
-        .describe("Optional system prompt applied to the new agent."),
-    })
-    .strict();
   const UpdateAgentSettingsInputSchema = z
     .object({
       modeId: z.string().optional().describe("Session mode ID."),
@@ -1913,6 +1889,7 @@ function createToolCatalog(
           includeBackground: true,
           includeAncestors: true,
         }),
+      archivedAgentUpdates: (ids) => agentStorage.archivedAgentUpdates(ids),
       workspaceLastUserMessageTimes: (workspaceIds) =>
         agentDirectory.workspaceLastUserMessageTimes(workspaceIds),
       listProviderSubagentActivity: async () =>
@@ -4173,17 +4150,20 @@ function createToolCatalog(
     "get_agent_activity",
     {
       title: "Get agent activity",
-      description: "Return recent agent timeline entries as a curated summary.",
+      description:
+        "Return recent agent timeline entries as a curated summary. Defaults to the newest 200 entries when limit is omitted.",
       inputSchema: {
         agentId: AGENT_ID_INPUT_SCHEMA,
         limit: z
           .number()
           .optional()
-          .describe("Optional limit for number of activities to include (most recent first)."),
+          .describe(
+            "Maximum number of most recent activities to include. Defaults to 200 when omitted; pass a larger positive number to include more.",
+          ),
       },
       outputSchema: {
         agentId: z.string(),
-        updateCount: z.number(),
+        updateCount: z.number().optional(),
         currentModeId: z.string().nullable(),
         content: z.string(),
       },
@@ -4200,7 +4180,12 @@ function createToolCatalog(
         }
         throw error;
       });
-      const timeline = await agentManager.getTimeline(agentId);
+      const head = await agentManager.describeTimeline(agentId);
+      const activity = await summarizeRecentAgentActivity({
+        head,
+        limit,
+        walkBack: (walkOptions) => agentManager.walkTimelineBack(agentId, walkOptions),
+      });
       const currentModeId =
         source.kind === "live"
           ? (agentManager.getAgent(agentId) ?? source.agent).currentModeId
@@ -4210,7 +4195,7 @@ function createToolCatalog(
         content: [],
         structuredContent: ensureValidJson({
           agentId,
-          ...summarizeAgentActivity(timeline, limit),
+          ...activity,
           currentModeId: currentModeId ?? null,
         }),
       };

@@ -97,7 +97,10 @@ export interface CreateWorktreeWorkspaceInput {
 export interface WorkspaceProvisioningService {
   runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
-    operation: (workspace: PersistedWorkspaceRecord) => Promise<T>,
+    operation: (
+      workspace: PersistedWorkspaceRecord,
+      assertActive: () => Promise<void>,
+    ) => Promise<T>,
     options?: {
       resolveTitle?: (value: T) => Promise<string | null> | string | null;
     },
@@ -143,6 +146,7 @@ export function createWorkspaceProvisioningService(deps: {
   paseoHome?: string;
   unarchiveWorkspaceAgents: (request: WorkspaceArchiveRestoreRequest) => Promise<void>;
   serverId?: string;
+  getArchivingAt?: (id: string) => string | null;
   workspaceRegistry: WorkspaceRegistry;
   projectRegistry: ProjectRegistry;
   workspaceGitService: Pick<WorkspaceGitService, "getCheckout" | "getSnapshot">;
@@ -168,13 +172,33 @@ export function createWorkspaceProvisioningService(deps: {
     return checkout;
   }
 
+  function archiveOwnsWorkspace(workspace: PersistedWorkspaceRecord | null | undefined): boolean {
+    return !workspace || !!workspace.archivedAt || !!deps.getArchivingAt?.(workspace.workspaceId);
+  }
+
   async function runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
-    operation: (workspace: PersistedWorkspaceRecord) => Promise<T>,
+    operation: (
+      workspace: PersistedWorkspaceRecord,
+      assertActive: () => Promise<void>,
+    ) => Promise<T>,
     options?: {
       resolveTitle?: (value: T) => Promise<string | null> | string | null;
     },
   ): Promise<ImportWorkspaceResult<T>> {
+    // Once archive takes ownership, an undo during provider cleanup must survive rollback.
+    let archiveObserved = false;
+    const assertActive = async (id: string) => {
+      const current = await workspaceRegistry.get(id);
+      const project = current?.projectId ? await projectRegistry.get(current.projectId) : null;
+      if (archiveOwnsWorkspace(current)) {
+        archiveObserved = true;
+        throw new Error("Import workspace is no longer active");
+      }
+      if (current?.projectId && (!project || project.archivedAt)) {
+        throw new Error("Import workspace is no longer active");
+      }
+    };
     if (input.requestedWorkspaceId) {
       const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
       if (!workspace || workspace.archivedAt) {
@@ -188,7 +212,7 @@ export function createWorkspaceProvisioningService(deps: {
         throw new Error(`Import cwd does not match workspace: ${workspace.workspaceId}`);
       }
       return {
-        value: await operation(workspace),
+        value: await operation(workspace, () => assertActive(workspace.workspaceId)),
         createdWorkspace: null,
       };
     }
@@ -204,9 +228,9 @@ export function createWorkspaceProvisioningService(deps: {
 
     let value: T;
     try {
-      value = await operation(workspace);
+      value = await operation(workspace, () => assertActive(workspace.workspaceId));
     } catch (error) {
-      if (createdWorkspace) {
+      if (createdWorkspace && !archiveObserved) {
         await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
       }
       throw error;
@@ -261,6 +285,9 @@ export function createWorkspaceProvisioningService(deps: {
     previousProject: PersistedProjectRecord | null,
   ): Promise<void> {
     try {
+      // A concurrent archive owns the workspace and its recovery state.
+      const current = await workspaceRegistry.get(workspace.workspaceId);
+      if (archiveOwnsWorkspace(current)) return;
       await workspaceRegistry.remove(workspace.workspaceId);
       if (!workspace.projectId) {
         return;
@@ -271,7 +298,7 @@ export function createWorkspaceProvisioningService(deps: {
       if (projectHasActiveWorkspace) {
         return;
       }
-      if (previousProject?.archivedAt) {
+      if (previousProject?.archivedAt && (await projectRegistry.get(workspace.projectId))) {
         await projectRegistry.upsert(previousProject);
       } else if (!previousProject) {
         await projectRegistry.remove(workspace.projectId);

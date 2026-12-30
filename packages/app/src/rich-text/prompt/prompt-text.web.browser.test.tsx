@@ -1,17 +1,21 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { TextStyle } from "react-native";
+import { UnistylesRuntime } from "react-native-unistyles";
 import { cdp, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import { seedClipboard } from "@/assistant-selection-copy/clipboard.browser-support";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
-import { lightTheme } from "@/styles/theme";
+import { buildPluginTheme } from "@/plugins/themes/palette";
 import {
   createPromptLanguage,
+  promptMatchRanges,
   PromptText,
   selectedPromptPills,
   type PromptLanguage,
 } from "@/rich-text";
+import { darkPureBlackTheme, darkTheme, lightTheme, type Theme } from "@/styles/theme";
+import { computed, expectedTokenColors } from "../internal/fixtures/prompt-colors";
 import { CORPUS_COMMANDS, PROMPT_CORPUS } from "../internal/fixtures/prompt-corpus";
 import type { PromptToken } from "../internal/grammar";
 import {
@@ -21,6 +25,7 @@ import {
   mountEditor,
   onCleanup,
 } from "./prompt-editor.browser-support";
+import { paintTestColors } from "../../../test-stubs/react-native-unistyles";
 
 // A sent prompt and the prompt being typed are two views of one string. Both are held here to the
 // same hand-written expectations, so neither can drift from the other.
@@ -68,15 +73,6 @@ function pillTitles(element: HTMLElement): string[] {
   return pillsIn(element).map((pill) => pill.title);
 }
 
-/** `color` as the browser reports a computed color. */
-function computed(color: string): string {
-  const probe = document.body.appendChild(document.createElement("span"));
-  probe.style.color = color;
-  const result = getComputedStyle(probe).color;
-  probe.remove();
-  return result;
-}
-
 /** What a user sees and can reach of each pill. */
 function shownPills(element: HTMLElement) {
   return pillsIn(element).map((pill) => {
@@ -102,13 +98,99 @@ function expectedPills(source: string, tokens: readonly PromptToken[]) {
     title: token.title,
     source: source.slice(token.start, token.end),
     icon: token.kind === "file",
-    color: computed(token.kind === "file" ? "#111111" : lightTheme.colors.accentBright),
-    fill: computed("#f4f4f5"),
+    ...expectedTokenColors(token.kind),
     // 1 px of air above and below, inside the line.
     height: expect.closeTo(LINE_HEIGHT - 2, 1),
     outline: "none",
   }));
 }
+
+/** Paints mounted pills in `theme` until the returned function or the test's end. */
+function paintWith(theme: Theme): () => void {
+  let restore = () => {};
+  act(() => {
+    restore = paintTestColors(theme.colors);
+  });
+  const restoreInAct = () => act(restore);
+  onCleanup(restoreInAct);
+  return restoreInAct;
+}
+
+function pluginTheme(appearance: "light" | "dark", accent: string): Theme {
+  const ground = appearance === "light" ? "#ffffff" : "#101010";
+  const ink = appearance === "light" ? "#1a1a1e" : "#fafafa";
+  return buildPluginTheme({
+    id: "test",
+    name: "Test",
+    appearance,
+    colors: {
+      background: ground,
+      foreground: ink,
+      raised: ground,
+      control: ground,
+      border: ink,
+      mutedForeground: ink,
+      ring: ink,
+      accent,
+    },
+  });
+}
+
+const PAINTS = [
+  {
+    name: "Light",
+    theme: lightTheme,
+    accent: ["#20744A", "rgba(32, 116, 74, 0.12)"],
+    file: ["#1a1a1e", "rgba(0, 0, 0, 0.06)"],
+  },
+  {
+    name: "Default Dark",
+    theme: darkTheme,
+    accent: ["#7ccba0", "rgba(124, 203, 160, 0.16)"],
+    file: ["#fafafa", "rgba(255, 255, 255, 0.08)"],
+  },
+  {
+    name: "Pure Black",
+    theme: darkPureBlackTheme,
+    accent: ["#7ccba0", "rgba(124, 203, 160, 0.16)"],
+    file: ["#fafafa", "rgba(255, 255, 255, 0.08)"],
+  },
+  {
+    name: "a dark plugin theme with a short-hex accent",
+    theme: pluginTheme("dark", "#f0a"),
+    accent: ["#ff00aa", "rgba(255, 0, 170, 0.16)"],
+    file: ["#fafafa", "rgba(255, 255, 255, 0.08)"],
+  },
+  {
+    name: "a light plugin theme with an alpha-hex accent",
+    theme: pluginTheme("light", "#8839ef80"),
+    accent: ["#8839ef80", "rgba(136, 57, 239, 0.06)"],
+    file: ["#1a1a1e", "rgba(0, 0, 0, 0.06)"],
+  },
+];
+
+describe("pill colors", () => {
+  it.each(PAINTS)("follow $name, sent and typed alike", async ({ theme, accent, file }) => {
+    const source = '/review @"a.ts"';
+    const editor = mountEditor({ initialText: source, prompt: PROMPT });
+    const text = mountText(source);
+    await expect.poll(() => pillsIn(editor.editor())).toHaveLength(2);
+    const colors = (element: HTMLElement) =>
+      shownPills(element).map(({ color, fill }) => [color, fill]);
+    const registered = UnistylesRuntime.getTheme("light");
+    const resting = colors(text.body());
+
+    const restore = paintWith(theme);
+
+    const expected = [accent.map(computed), file.map(computed)];
+    await expect.poll(() => colors(editor.editor())).toEqual(expected);
+    expect(colors(text.body())).toEqual(expected);
+
+    restore();
+    expect(colors(text.body())).toEqual(resting);
+    expect(UnistylesRuntime.getTheme("light")).toBe(registered);
+  });
+});
 
 /**
  * The source a rendered body stands for, read from its DOM: the text of each text node, and the
@@ -428,6 +510,128 @@ describe("selectedPromptPills", () => {
       '@"a.ts"',
       '@"b.ts"',
     ]);
+  });
+});
+
+/** Each match as the places it starts and ends at. */
+function boundaries(ranges: Range[] | null): Array<[Point, Point]> | null {
+  return (
+    ranges &&
+    ranges.map((range) => [
+      [range.startContainer, range.startOffset],
+      [range.endContainer, range.endOffset],
+    ])
+  );
+}
+
+describe("promptMatchRanges", () => {
+  const SOURCE = 'Read @"docs/release notes.md" then /review it';
+
+  function mounted(source = SOURCE) {
+    const body = mountText(source).body();
+    return { body, at: placesIn(body) };
+  }
+
+  it.each(["docs/release", "release notes", '@"docs/release notes\\.md"'])(
+    "takes in the whole pill for %s",
+    (query) => {
+      const { body, at } = mounted();
+
+      expect(boundaries(promptMatchRanges(body, new RegExp(query, "giu")))).toEqual([
+        [at.before(0), at.after(0)],
+      ]);
+    },
+  );
+
+  it("tells apart files of the same name by their directories", () => {
+    const { body, at } = mounted('@"src/a.ts" @"test/a.ts"');
+
+    expect(boundaries(promptMatchRanges(body, /test\/a\.ts/g))).toEqual([
+      [at.before(1), at.after(1)],
+    ]);
+    expect(promptMatchRanges(body, /a\.ts/g)).toHaveLength(2);
+  });
+
+  it("counts every occurrence inside one pill", () => {
+    const { body, at } = mounted('@"a/a.ts"');
+    const pill: [Point, Point] = [at.before(0), at.after(0)];
+
+    expect(boundaries(promptMatchRanges(body, /a/g))).toEqual([pill, pill]);
+  });
+
+  it("matches a quoted path as it was written, escapes and all", () => {
+    const { body } = mounted(String.raw`@"a\"b\\c.md"`);
+
+    expect(promptMatchRanges(body, /a\\"b\\\\c/g)).toHaveLength(1);
+    expect(promptMatchRanges(body, /a"b/g)).toEqual([]);
+  });
+
+  it("starts and ends in plain text, at the characters matched", () => {
+    const { body, at } = mounted();
+
+    expect(boundaries(promptMatchRanges(body, /ead/g))).toEqual([[at.text(0, 1), at.text(0, 4)]]);
+    expect(boundaries(promptMatchRanges(body, /ead @"docs/g))).toEqual([
+      [at.text(0, 1), at.after(0)],
+    ]);
+    expect(boundaries(promptMatchRanges(body, /md" then/g))).toEqual([
+      [at.before(0), at.text(1, 5)],
+    ]);
+  });
+
+  it("matches across pills, adjacent or apart", () => {
+    const adjacent = mounted('@"a.ts"@"b.ts"');
+    expect(boundaries(promptMatchRanges(adjacent.body, /ts"@"b/g))).toEqual([
+      [adjacent.at.before(0), adjacent.at.after(1)],
+    ]);
+
+    const apart = mounted();
+    expect(boundaries(promptMatchRanges(apart.body, /md" then \/rev/g))).toEqual([
+      [apart.at.before(0), apart.at.after(1)],
+    ]);
+  });
+
+  it("keeps the case and whitespace rules of the pattern, over UTF-16 offsets", () => {
+    const { body, at } = mounted('\u{1F600} Hello\n world @"a.ts"');
+
+    expect(boundaries(promptMatchRanges(body, /hello\s+world/giu))).toEqual([
+      [at.text(0, 3), at.text(0, 15)],
+    ]);
+    expect(promptMatchRanges(body, /hello\s+world/gu)).toEqual([]);
+  });
+
+  it("finds text in a prompt that holds no token", () => {
+    const { body } = mounted("plain words, plain text");
+
+    expect(promptMatchRanges(body, /plain/g)?.map((range) => range.toString())).toEqual([
+      "plain",
+      "plain",
+    ]);
+  });
+
+  it("searches the whole prompt whatever state the pattern is in, and leaves it so", () => {
+    const { body } = mounted();
+    const global = /docs/g;
+    global.lastIndex = 30;
+
+    expect(promptMatchRanges(body, global)).toHaveLength(1);
+    expect(global.lastIndex).toBe(30);
+    expect(promptMatchRanges(body, /e/)).toHaveLength(promptMatchRanges(body, /e/g)!.length);
+  });
+
+  it("makes no range of an empty match", () => {
+    const { body } = mounted();
+
+    expect(promptMatchRanges(body, /(?:)/gu)).toEqual([]);
+    expect(promptMatchRanges(body, /z*/g)).toEqual([]);
+  });
+
+  it("returns null for message text that PromptText did not draw", () => {
+    const element = document.body.appendChild(document.createElement("div"));
+    element.dataset.messageText = "true";
+    element.textContent = SOURCE;
+    onCleanup(() => element.remove());
+
+    expect(promptMatchRanges(element, /docs/g)).toBeNull();
   });
 });
 

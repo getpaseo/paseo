@@ -208,6 +208,7 @@ function makeTestResolver(
 ) {
   return createSessionScopeResolver({
     authorization,
+    isAttachmentFile: () => false,
     listProjects: async () => [],
     listWorkspaces: async () => [],
     peekWorkspacesAtSync: () => [],
@@ -260,6 +261,34 @@ describe("an unavailable ownership lookup", () => {
 
     expect(resolver.allowsLocationSync({ cwd: inside })).toBe(false);
     expect(resolver.allowsLocationSync({ cwd: inside, projectId: "prj" })).toBe(true);
+  });
+});
+
+describe("usage reports for one agent", () => {
+  const root = path.resolve("/srv/usage");
+  const agents = new Map([
+    ["agent-inside", { cwd: path.join(root, "allowed") }],
+    ["agent-outside", { cwd: path.join(root, "other") }],
+  ]);
+
+  test.each([
+    { target: "an agent in scope", agentId: "agent-inside", allowed: true },
+    { target: "an agent out of scope", agentId: "agent-outside", allowed: false },
+    { target: "an unknown agent", agentId: "agent-missing", allowed: false },
+    { target: "no agent", agentId: undefined, allowed: true },
+  ])("a scoped session asking about $target: allowed $allowed", async ({ agentId, allowed }) => {
+    const resolver = makeTestResolver(
+      new SessionAuthorization(["daemon.read"], { pathPrefixes: [path.join(root, "allowed")] }),
+      { getAgent: async (id) => agents.get(id) },
+    );
+    await resolver.refresh();
+
+    const result = await checkInboundScope(
+      { type: "usage.list_reports.request", requestId: "usage", agentId },
+      resolver,
+    );
+
+    expect(result.allowed).toBe(allowed);
   });
 });
 

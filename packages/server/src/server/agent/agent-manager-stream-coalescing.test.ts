@@ -16,7 +16,11 @@ import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
 import { projectTimelineRows } from "./timeline-projection.js";
 import { AgentTimeline } from "./timeline/index.js";
-import { DeferredTimelineBackend } from "./timeline/testing.js";
+import {
+  DeferredTimelineBackend,
+  readAllAgentTimelineItems,
+  readAllAgentTimelineRows,
+} from "./timeline/testing.js";
 import type {
   AgentCapabilityFlags,
   AgentClient,
@@ -668,7 +672,7 @@ describe("target coalesced behavior", () => {
       session.pushEvent(timelineEvent(toolCall({ status: "completed", output })));
       await waitForSessionEventQueue();
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([expectedItem]);
@@ -689,7 +693,7 @@ describe("target coalesced behavior", () => {
 
       await harness.manager.appendTimelineItem(agentId, toolCall({ status: "completed", output }));
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([expectedItem]);
@@ -711,9 +715,7 @@ describe("target coalesced behavior", () => {
         timelineEvent(toolCall({ status: "completed", output })),
       ]);
 
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([
-        expectedItem,
-      ]);
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([expectedItem]);
     } finally {
       harness.cleanup();
     }
@@ -732,7 +734,7 @@ describe("target coalesced behavior", () => {
       );
 
       const events = getTimelineStreamEvents(harness.events, agentId);
-      expect(await harness.manager.getTimelineRows(agentId)).toEqual([]);
+      expect(await readAllAgentTimelineRows(harness.manager, agentId)).toEqual([]);
       expect(
         events.map((event) => (event.type === "agent_stream" ? event.event.item : null)),
       ).toEqual([expectedItem]);
@@ -753,9 +755,7 @@ describe("target coalesced behavior", () => {
       session.pushEvent(timelineEvent(toolCall({ status: "failed", error: { content } })));
       await waitForSessionEventQueue();
 
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([
-        expectedItem,
-      ]);
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([expectedItem]);
     } finally {
       harness.cleanup();
     }
@@ -774,13 +774,13 @@ describe("target coalesced behavior", () => {
 
       // Leading edge: the first chunk is already out, the other 999 are buffered.
       await vi.advanceTimersByTimeAsync(BEFORE_COALESCE_WINDOW_MS);
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([
         { type: "assistant_message", text: "x" },
       ]);
       expect(getTimelineStreamEvents(harness.events, agentId)).toHaveLength(1);
 
       await vi.advanceTimersByTimeAsync(1);
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(rows).toHaveLength(1);
@@ -822,7 +822,7 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
 
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([{ type: "reasoning", text: "r".repeat(100) }]);
@@ -852,13 +852,13 @@ describe("target coalesced behavior", () => {
 
       // Only the leading chunk is out; the running tool call stays buffered with
       // the rest of the text rather than forcing an early flush.
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([
         { type: "assistant_message", text: "a" },
       ]);
       expect(getTimelineStreamEvents(harness.events, agentId)).toHaveLength(1);
 
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([
         { type: "assistant_message", text: "a".repeat(500) },
         runningToolCall,
       ]);
@@ -871,10 +871,10 @@ describe("target coalesced behavior", () => {
       // The "b" burst arrives inside the window that just flushed, so it gets no
       // leading flush of its own and coalesces whole.
       await vi.advanceTimersByTimeAsync(BEFORE_COALESCE_WINDOW_MS);
-      expect(await harness.manager.getTimelineRows(agentId)).toHaveLength(2);
+      expect(await readAllAgentTimelineRows(harness.manager, agentId)).toHaveLength(2);
 
       await vi.advanceTimersByTimeAsync(1);
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([
@@ -909,13 +909,13 @@ describe("target coalesced behavior", () => {
       // the latest one. Both carry the same callId, so the projection folds them
       // into a single tool call row.
       await vi.advanceTimersByTimeAsync(BEFORE_COALESCE_WINDOW_MS);
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([
         toolCall({ output: "chunk-0" }),
       ]);
       expect(getTimelineStreamEvents(harness.events, agentId)).toHaveLength(1);
 
       await vi.advanceTimersByTimeAsync(1);
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([toolCall({ output: "chunk-199" })]);
@@ -941,7 +941,7 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([
@@ -970,14 +970,14 @@ describe("target coalesced behavior", () => {
       session.pushEvent(timelineEvent(toolCall({ output: "running" })));
       await waitForSessionEventQueue();
       // "before" led the burst; the running tool call is still buffered.
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([
         { type: "assistant_message", text: "before" },
       ]);
 
       session.pushEvent(timelineEvent(toolCall({ status: "completed", output: "done" })));
       await waitForSessionEventQueue();
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([
@@ -989,7 +989,7 @@ describe("target coalesced behavior", () => {
       expectContiguousLiveSeqs(events, [1, 2]);
 
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
-      expect(await harness.manager.getTimelineRows(agentId)).toHaveLength(2);
+      expect(await readAllAgentTimelineRows(harness.manager, agentId)).toHaveLength(2);
       expect(getTimelineStreamEvents(harness.events, agentId)).toHaveLength(2);
     } finally {
       harness.cleanup();
@@ -1010,7 +1010,7 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([
@@ -1040,7 +1040,7 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([
@@ -1069,7 +1069,7 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([
@@ -1120,8 +1120,8 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
 
-      const firstRows = await harness.manager.getTimelineRows(first.agentId);
-      const secondRows = await harness.manager.getTimelineRows(second.agentId);
+      const firstRows = await readAllAgentTimelineRows(harness.manager, first.agentId);
+      const secondRows = await readAllAgentTimelineRows(harness.manager, second.agentId);
       const firstEvents = getTimelineStreamEvents(harness.events, first.agentId);
       const secondEvents = getTimelineStreamEvents(harness.events, second.agentId);
 
@@ -1156,7 +1156,7 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([{ type: "assistant_message", text: "codexclaude" }]);
@@ -1186,7 +1186,7 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([
@@ -1227,7 +1227,7 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
 
       // The empty chunk is dropped before the coalescer, so " " leads the burst.
@@ -1257,7 +1257,7 @@ describe("target coalesced behavior", () => {
 
         const streamEvents = getStreamEvents(harness.events, agentId);
         const timelineEvents = getTimelineStreamEvents(harness.events, agentId);
-        const rows = await harness.manager.getTimelineRows(agentId);
+        const rows = await readAllAgentTimelineRows(harness.manager, agentId);
 
         expect(getTimelineItems(rows)[0]).toEqual({
           type: "assistant_message",
@@ -1288,7 +1288,7 @@ describe("target coalesced behavior", () => {
         ).toBe(undefined);
 
         await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
-        expect(await harness.manager.getTimelineRows(agentId)).toHaveLength(
+        expect(await readAllAgentTimelineRows(harness.manager, agentId)).toHaveLength(
           expectedTimelineEventCount,
         );
         expect(getTimelineStreamEvents(harness.events, agentId)).toHaveLength(
@@ -1362,7 +1362,7 @@ describe("target coalesced behavior", () => {
       expect(getTimelineStreamEvents(harness.events, agentId)).toEqual([
         expect.objectContaining({ event: expect.objectContaining({ item: earlier }) }),
       ]);
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([earlier]);
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([earlier]);
       expect(logs).toContainEqual(
         expect.objectContaining({
           msg: "Failed to record timeline item",
@@ -1404,7 +1404,7 @@ describe("target coalesced behavior", () => {
       await reloadHarness.manager.reloadAgentSession(agentId);
       await vi.advanceTimersByTimeAsync(100);
 
-      const rows = await reloadHarness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(reloadHarness.manager, agentId);
       expect(getTimelineItems(rows)).toEqual([{ type: "assistant_message", text: "reload" }]);
       expect(getTimelineStreamEvents(reloadHarness.events, agentId)).toHaveLength(1);
     } finally {
@@ -1437,7 +1437,7 @@ describe("target coalesced behavior", () => {
       await reloadHarness.manager.reloadAgentSession(agentId);
       await vi.advanceTimersByTimeAsync(100);
 
-      expect(getTimelineItems(await reloadHarness.manager.getTimelineRows(agentId))).toEqual([
+      expect(await readAllAgentTimelineItems(reloadHarness.manager, agentId)).toEqual([
         { type: "assistant_message", text: "before-reload" },
       ]);
       expect(getTimelineStreamEvents(reloadHarness.events, agentId)).toHaveLength(1);
@@ -1464,7 +1464,7 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
 
-      expect(getTimelineItems(await reuseHarness.manager.getTimelineRows(second.agentId))).toEqual([
+      expect(await readAllAgentTimelineItems(reuseHarness.manager, second.agentId)).toEqual([
         { type: "assistant_message", text: "new" },
       ]);
       expect(getTimelineStreamEvents(reuseHarness.events, first.agentId)).toHaveLength(2);
@@ -1497,7 +1497,7 @@ describe("target coalesced behavior", () => {
       session.pushEvent(timelineEvent(TOOL_CALL));
       await waitForSessionEventQueue();
 
-      const rows = await idempotencyHarness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(idempotencyHarness.manager, agentId);
       const timelineEvents = getTimelineStreamEvents(idempotencyHarness.events, agentId);
 
       expect(getTimelineItems(rows)).toEqual([
@@ -1541,7 +1541,7 @@ describe("target coalesced behavior", () => {
 
       // "A" flushes on the leading edge; the chunk the subscriber pushes during
       // that flush must land in the next window, not corrupt this one.
-      const rowsAfterFirstFlush = await reentryHarness.manager.getTimelineRows(agentId);
+      const rowsAfterFirstFlush = await readAllAgentTimelineRows(reentryHarness.manager, agentId);
       expect(getTimelineItems(rowsAfterFirstFlush)).toEqual([
         { type: "assistant_message", text: "A" },
       ]);
@@ -1550,7 +1550,7 @@ describe("target coalesced behavior", () => {
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
       await waitForSessionEventQueue();
 
-      const rowsAfterSecondFlush = await reentryHarness.manager.getTimelineRows(agentId);
+      const rowsAfterSecondFlush = await readAllAgentTimelineRows(reentryHarness.manager, agentId);
       const timelineEvents = getTimelineStreamEvents(reentryHarness.events, agentId);
       expect(getTimelineItems(rowsAfterSecondFlush)).toEqual([
         { type: "assistant_message", text: "AB" },
@@ -1575,12 +1575,12 @@ describe("target coalesced behavior", () => {
       await waitForSessionEventQueue();
 
       // "flush" left on the leading edge; "-pending" is what manager.flush() drains.
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([
         { type: "assistant_message", text: "flush" },
       ]);
       await harness.manager.flush();
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const events = getTimelineStreamEvents(harness.events, agentId);
       expect(getTimelineItems(rows)).toEqual([
         { type: "assistant_message", text: "flush-pending" },
@@ -1588,7 +1588,7 @@ describe("target coalesced behavior", () => {
       expect(events).toHaveLength(2);
 
       await vi.advanceTimersByTimeAsync(100);
-      expect(await harness.manager.getTimelineRows(agentId)).toHaveLength(1);
+      expect(await readAllAgentTimelineRows(harness.manager, agentId)).toHaveLength(1);
       expect(getTimelineStreamEvents(harness.events, agentId)).toHaveLength(2);
     } finally {
       harness.cleanup();
@@ -1606,7 +1606,7 @@ describe("target coalesced behavior", () => {
         reasoning("r2"),
       ]);
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       expect(getTimelineItems(rows)).toEqual([
         { type: "assistant_message", text: "a1a2" },
         { type: "reasoning", text: "r1r2" },
@@ -1615,7 +1615,7 @@ describe("target coalesced behavior", () => {
       expect(getTimelineStreamEvents(harness.events, agentId)).toHaveLength(0);
 
       await vi.advanceTimersByTimeAsync(100);
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([
         { type: "assistant_message", text: "a1a2" },
         { type: "reasoning", text: "r1r2" },
       ]);
@@ -1666,7 +1666,7 @@ describe("target coalesced behavior", () => {
       });
       await expect(stream.next()).resolves.toEqual({ done: true, value: undefined });
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       const streamEvents = getStreamEvents(harness.events, agentId);
       expect(getTimelineItems(rows)).toEqual([{ type: "assistant_message", text: "hello world" }]);
       expect(getProjectedTimelineItems(rows)).toEqual([
@@ -1718,7 +1718,7 @@ describe("target coalesced behavior", () => {
       session.pushEvent(terminalEvent("turn_completed", "turn-1"));
       await waitForSessionEventQueue();
 
-      const rows = await harness.manager.getTimelineRows(agentId);
+      const rows = await readAllAgentTimelineRows(harness.manager, agentId);
       expect(getTimelineItems(rows)).toEqual([
         { type: "assistant_message", text: "a1a2" },
         { type: "reasoning", text: "r1r2" },
@@ -1735,7 +1735,7 @@ describe("target coalesced behavior", () => {
       ]);
 
       await vi.advanceTimersByTimeAsync(100);
-      expect(getTimelineItems(await harness.manager.getTimelineRows(agentId))).toEqual([
+      expect(await readAllAgentTimelineItems(harness.manager, agentId)).toEqual([
         { type: "assistant_message", text: "a1a2" },
         { type: "reasoning", text: "r1r2" },
         { type: "assistant_message", text: "b1b2" },

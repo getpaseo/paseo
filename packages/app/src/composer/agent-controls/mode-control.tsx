@@ -87,7 +87,7 @@ export function AgentModeControl({
   const { presentation } = useComposerControlLayout();
   const { t } = useTranslation();
   const { isActiveComposer } = useComposerKeyboardScope();
-  const cycleShortcutKeys = useShortcutKeys("paseo/message-input.mode-cycle");
+  const cycleShortcutKeys = useShortcutKeys("paseo.message-input.mode-cycle");
   const anchorRef = useRef<View>(null);
   const openRef = useRef(false);
   const [open, setOpen] = useState(false);
@@ -222,7 +222,7 @@ export function useAgentModeCycleShortcut(modeControl: AgentModeControlValue | n
   const enabled = modeControl != null && !modeControl.disabled && modeOptions.length > 1;
 
   useComposerKeyboardActions(
-    "paseo/message-input.mode-cycle",
+    "paseo.message-input.mode-cycle",
     () => {
       if (!modeControl) return { handled: false };
       const nextModeId = resolveNextAgentModeId({

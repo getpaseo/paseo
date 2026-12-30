@@ -7,7 +7,6 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { SplitDropZone } from "@/components/split-drop-zone";
 import { shouldFocusPaneFromEventTarget } from "@/components/split-layout-pane-focus";
 import { WorkspacePaneSurface } from "@/components/workspace-pane-surface";
-import { useWorkspaceTabDrag } from "@/components/workspace-tab-drag-context";
 import {
   AdaptiveWorkspaceChrome,
   type WorkspaceCompactHeaderTabs,
@@ -85,7 +84,6 @@ export function SplitPaneHost({
   const isFocused = useWorkspaceLayoutStore(
     (state) => state.layoutByWorkspace[workspace.key]?.focusedPaneId === paneId,
   );
-  const { activeDragTabId, dropPreview, tabDropPreview } = useWorkspaceTabDrag();
   const stableOnFocusPane = useStableEvent(commands.panes.focus);
   const focusPane = useCallback(() => stableOnFocusPane(paneId), [stableOnFocusPane, paneId]);
   const focusProps = useClaimFocusProps(focusPane, shouldFocusPaneFromEventTarget);
@@ -182,11 +180,6 @@ export function SplitPaneHost({
                     isFocused={isFocused && isWorkspaceFocused}
                     tabs={paneTabs}
                     activeTabId={activeTabDescriptor?.tabId ?? null}
-                    externalDndContext
-                    activeDragTabId={activeDragTabId}
-                    tabDropPreviewIndex={
-                      tabDropPreview?.paneId === paneId ? tabDropPreview.indicatorIndex : null
-                    }
                     showPaneSplitActions={!focusModeEnabled}
                     showPaneMaximizeAction={canMaximize}
                     paneMaximized={maximized}
@@ -213,7 +206,7 @@ export function SplitPaneHost({
             onFocusPane={stableOnFocusPane}
             host="main"
           />
-          <SplitDropZone paneId={paneId} active={activeDragTabId !== null} preview={dropPreview} />
+          <SplitDropZone paneId={paneId} />
         </View>
       </WorkspacePaneSurface>
     </RenderProfile>

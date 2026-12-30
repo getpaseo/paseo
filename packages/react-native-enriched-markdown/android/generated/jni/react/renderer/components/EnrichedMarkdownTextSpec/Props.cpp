@@ -22,6 +22,7 @@ EnrichedMarkdownProps::EnrichedMarkdownProps(
     markdown(convertRawProp(context, rawProps, "markdown", sourceProps.markdown, {})),
     markdownStyle(convertRawProp(context, rawProps, "markdownStyle", sourceProps.markdownStyle, {})),
     enableImagePress(convertRawProp(context, rawProps, "enableImagePress", sourceProps.enableImagePress, {false})),
+    enableImageContextMenu(convertRawProp(context, rawProps, "enableImageContextMenu", sourceProps.enableImageContextMenu, {false})),
     enableTaskListItemToggle(convertRawProp(context, rawProps, "enableTaskListItemToggle", sourceProps.enableTaskListItemToggle, {true})),
     enableCodeBlockPress(convertRawProp(context, rawProps, "enableCodeBlockPress", sourceProps.enableCodeBlockPress, {false})),
     enableBlockContextMenu(convertRawProp(context, rawProps, "enableBlockContextMenu", sourceProps.enableBlockContextMenu, {true})),
@@ -76,6 +77,10 @@ folly::dynamic EnrichedMarkdownProps::getDiffProps(
     
   if (enableImagePress != oldProps->enableImagePress) {
     result["enableImagePress"] = enableImagePress;
+  }
+    
+  if (enableImageContextMenu != oldProps->enableImageContextMenu) {
+    result["enableImageContextMenu"] = enableImageContextMenu;
   }
     
   if (enableTaskListItemToggle != oldProps->enableTaskListItemToggle) {
@@ -340,6 +345,7 @@ EnrichedMarkdownTextProps::EnrichedMarkdownTextProps(
     markdown(convertRawProp(context, rawProps, "markdown", sourceProps.markdown, {})),
     markdownStyle(convertRawProp(context, rawProps, "markdownStyle", sourceProps.markdownStyle, {})),
     enableImagePress(convertRawProp(context, rawProps, "enableImagePress", sourceProps.enableImagePress, {false})),
+    enableImageContextMenu(convertRawProp(context, rawProps, "enableImageContextMenu", sourceProps.enableImageContextMenu, {false})),
     enableTaskListItemToggle(convertRawProp(context, rawProps, "enableTaskListItemToggle", sourceProps.enableTaskListItemToggle, {true})),
     enableCodeBlockPress(convertRawProp(context, rawProps, "enableCodeBlockPress", sourceProps.enableCodeBlockPress, {false})),
     enableBlockContextMenu(convertRawProp(context, rawProps, "enableBlockContextMenu", sourceProps.enableBlockContextMenu, {true})),
@@ -394,6 +400,10 @@ folly::dynamic EnrichedMarkdownTextProps::getDiffProps(
     
   if (enableImagePress != oldProps->enableImagePress) {
     result["enableImagePress"] = enableImagePress;
+  }
+    
+  if (enableImageContextMenu != oldProps->enableImageContextMenu) {
+    result["enableImageContextMenu"] = enableImageContextMenu;
   }
     
   if (enableTaskListItemToggle != oldProps->enableTaskListItemToggle) {

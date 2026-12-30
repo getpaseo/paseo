@@ -246,6 +246,9 @@ export interface CheckoutBase {
   baseRef: string | null;
   /** Null for a tag or commit base, and for a tracking ref of a remote that is gone. */
   baseRefBranch: CheckoutBaseBranch | null;
+  configuredRemotes: readonly string[];
+  /** The configured remotes that the default base and `baseRefBranch` come from. */
+  baseRemotes: readonly string[];
   /**
    * Fully qualified branch comparison ref already verified against `refs/heads/` or
    * `refs/remotes/` in the same `for-each-ref` read, or null when absent or non-branch.
@@ -426,10 +429,18 @@ export async function resolveCheckoutBase(
   const currentBranchFullRef = checkout.currentBranch
     ? `refs/heads/${checkout.currentBranch}`
     : null;
+  const baseRefBranch = baseRef ? checkoutBaseBranch(s, baseRef, checkout.currentBranch) : null;
+  const defaultBaseRemote = defaultBaseRef
+    ? branchOfQualifiedRef(s.remotes, defaultBaseRef)?.remote
+    : null;
   return {
     defaultBaseRef,
     baseRef,
-    baseRefBranch: baseRef ? checkoutBaseBranch(s, baseRef, checkout.currentBranch) : null,
+    baseRefBranch,
+    configuredRemotes: s.remotes,
+    baseRemotes: [defaultBaseRemote, baseRefBranch?.remote].filter(
+      (remote): remote is string => !!remote,
+    ),
     comparisonBaseRef: comparison.comparisonBaseRef,
     comparisonBaseOid: comparison.comparisonBaseOid,
     needsCommitBaseVerification: comparison.needsCommitBaseVerification,

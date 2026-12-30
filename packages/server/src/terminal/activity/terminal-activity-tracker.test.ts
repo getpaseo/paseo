@@ -146,3 +146,184 @@ describe("TerminalActivityTracker — dispose", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 });
+
+describe("TerminalActivityTracker — OSC 7501 program status", () => {
+  function record(state: "idle" | "working" | "done" | "blocked" | "error" | "clear", id = "") {
+    return { state, id };
+  }
+
+  function snapshotState(tracker: TerminalActivityTracker) {
+    const { state, attentionReason } = tracker.getSnapshot();
+    return { state, attentionReason };
+  }
+
+  it("maps working, done, error, blocked, and main clear", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("working"));
+    expect(snapshotState(tracker)).toEqual({ state: "working", attentionReason: null });
+
+    tracker.applyProgramStatus(record("done"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "finished" });
+
+    tracker.applyProgramStatus(record("working"));
+    tracker.applyProgramStatus(record("error"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "finished" });
+
+    tracker.applyProgramStatus(record("blocked"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
+
+    tracker.applyProgramStatus(record("clear"));
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+  });
+
+  it("marks working -> idle as finished unless interrupted by Ctrl-C/Esc", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("working"));
+    tracker.applyProgramStatus(record("idle"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "finished" });
+
+    tracker.applyProgramStatus(record("working"));
+    tracker.interrupt();
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    // A child working event while interrupted must not bounce the main program back to working.
+    tracker.applyProgramStatus(record("working", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    tracker.applyProgramStatus(record("idle"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: null });
+  });
+
+  it("preserves unseen finished attention across done -> idle", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("working"));
+    tracker.applyProgramStatus(record("done"));
+    tracker.applyProgramStatus(record("idle"));
+
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "finished" });
+  });
+
+  it("does not re-raise finished on duplicate done or error after clearAttention", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("working"));
+    tracker.applyProgramStatus(record("done"));
+    expect(tracker.clearAttention()).toBe(true);
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: null });
+
+    tracker.applyProgramStatus(record("done"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: null });
+
+    // A child blocked/clear cycle also must not re-raise the dismissed done.
+    tracker.applyProgramStatus(record("blocked", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
+    tracker.applyProgramStatus(record("clear", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: null });
+
+    // A new turn raising done again must notify.
+    tracker.applyProgramStatus(record("working"));
+    tracker.applyProgramStatus(record("done"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "finished" });
+
+    tracker.applyProgramStatus(record("error"));
+    expect(tracker.clearAttention()).toBe(true);
+    tracker.applyProgramStatus(record("error"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: null });
+  });
+
+  it("prioritizes any blocked child record and aggregates subtree clears", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("working", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: "working", attentionReason: null });
+
+    tracker.applyProgramStatus(record("working"));
+    tracker.applyProgramStatus(record("blocked", "agents/1/shell"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
+
+    // Clearing a parent prefix removes descendants under <id>/.
+    tracker.applyProgramStatus(record("clear", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: "working", attentionReason: null });
+
+    // Main clear wipes all child records too.
+    tracker.applyProgramStatus(record("working", "agents/2"));
+    tracker.applyProgramStatus(record("clear"));
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+  });
+
+  it("keeps no status when only non-working, non-blocked child records remain", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("working", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: "working", attentionReason: null });
+
+    tracker.applyProgramStatus(record("done", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+  });
+
+  it("clears an interrupted working state without leaking stale main status", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("working"));
+    tracker.interrupt();
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    tracker.clear();
+
+    // A child update before any new main report must not revive the old main working state.
+    tracker.applyProgramStatus(record("idle", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    // A fresh working -> idle cycle after clear must mark finished again.
+    tracker.applyProgramStatus(record("working"));
+    tracker.applyProgramStatus(record("idle"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "finished" });
+  });
+
+  it("clears blocked children alongside main state on tracker.clear()", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("working"));
+    tracker.applyProgramStatus(record("blocked", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
+
+    tracker.clear();
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    tracker.applyProgramStatus(record("idle", "agents/2"));
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+  });
+
+  it("drops inactive child records without clearing descendants and bounds active children", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("blocked", "agents/1/shell"));
+    tracker.applyProgramStatus(record("working", "agents/1"));
+    tracker.applyProgramStatus(record("done", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
+
+    tracker.applyProgramStatus(record("clear", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    // Cycling through many distinct completed child IDs must leave status clean.
+    for (let i = 0; i < 1000; i += 1) {
+      tracker.applyProgramStatus(record("working", `job/${i}`));
+      tracker.applyProgramStatus(record("done", `job/${i}`));
+    }
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    // More than 256 simultaneously active children remain bounded (evicting oldest active).
+    for (let i = 0; i < 257; i += 1) {
+      tracker.applyProgramStatus(record("blocked", `stuck/${i}`));
+    }
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
+    // Leave stuck/0 uncleared; clearing 1..256 must drop activity to null because stuck/0 was evicted.
+    for (let i = 1; i < 257; i += 1) {
+      tracker.applyProgramStatus(record("clear", `stuck/${i}`));
+    }
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+  });
+});

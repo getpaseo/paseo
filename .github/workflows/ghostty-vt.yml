@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "packages/paseo-ghostty-terminal/**"
+      - "packages/app/gpui/app_shortcut.rs"
       - "packages/app/gpui/package-lock.json"
       - "packages/app/gpui/desktop/Cargo.lock"
       - "scripts/lib/minisign.mjs"

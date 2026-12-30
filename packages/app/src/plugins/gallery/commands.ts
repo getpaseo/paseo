@@ -11,7 +11,7 @@ import { useWhere } from "./host-copy";
 import {
   changePlugin,
   dismissFailedOperation,
-  installPlugins,
+  installPlugin,
   installSource,
   removePlugin,
   updatePlugins,
@@ -29,15 +29,15 @@ const CHANGE_FEEDBACK: Partial<Record<PluginChange, "reload" | "required" | "unr
 };
 
 export interface PluginCommands {
-  /** Installs plugins that have a row, which shows how it goes on the shown hosts. */
-  install(plugins: readonly PluginInstall[], targets: readonly InstallHost[]): Promise<void>;
+  /** Installs a plugin that has a row, which shows how it goes. */
+  install(plugin: PluginInstall, targets: readonly InstallHost[]): Promise<void>;
   /** Installs a typed source, which has no row. Resolves with how it ended on each host. */
   installSource(source: string, targets: readonly InstallHost[]): Promise<HostOutcome[]>;
   /** Says which hosts failed and why, for a failure that shows nowhere else. */
   reportFailures(outcomes: readonly HostOutcome[]): void;
   /** Brings each copy to its newer version. */
   update(copies: readonly HostCopy[]): void;
-  /** Changes one plugin on the hosts these copies are on. */
+  /** Changes one plugin on the hosts these copies are on. Disabling a required one asks first. */
   change(change: PluginChange, copies: readonly HostCopy[]): void;
   /** Asks first. Resolves true once it is gone from every host asked for. */
   remove(copies: readonly HostCopy[]): Promise<boolean>;
@@ -57,12 +57,9 @@ function pluginsOf(outcomes: readonly HostOutcome[]): PluginListItem[] {
 /**
  * What the user can do to plugins, and what the app says afterwards. Installs and updates report a
  * failure on the plugin's row; the other changes have no place of their own, so theirs is a toast.
- * Turning a plugin on or off says nothing when it works: the switch already shows it.
+ * Enabling or disabling a plugin says nothing when it works: its switch or its row shows it.
  */
-export function usePluginCommands(
-  hosts: readonly PluginHost[],
-  shown: readonly PluginHost[],
-): PluginCommands {
+export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands {
   const { t } = useTranslation();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -81,20 +78,13 @@ export function usePluginCommands(
     }
 
     function reportInstalled(outcomes: readonly HostOutcome[]) {
-      const plugins = pluginsOf(outcomes);
-      if (plugins.length === 0) return;
+      const [plugin] = pluginsOf(outcomes);
+      if (!plugin) return;
       const reached = hosts.filter((host) =>
         outcomes.some((outcome) => outcome.status === "done" && outcome.serverId === host.serverId),
       );
-      const name = pluginDisplayName(plugins[0]!);
-      if (plugins.length > 1)
-        done(
-          t("settings.plugins.gallery.hosts.installedMany", {
-            count: plugins.length,
-            where: where(reached),
-          }),
-        );
-      else if (hosts.length > 1)
+      const name = pluginDisplayName(plugin);
+      if (hosts.length > 1)
         done(t("settings.plugins.gallery.hosts.installed", { name, where: where(reached) }));
       else done(t("settings.plugins.feedback.installed", { name }));
     }
@@ -109,7 +99,30 @@ export function usePluginCommands(
         done(t("settings.plugins.gallery.update.updatedMany", { count: plugins.length }));
     }
 
-    function removeMessage(copies: readonly HostCopy[]): string {
+    /** The daemon drops the required mark when it disables a plugin, so the user agrees to that. */
+    async function confirmDisable(copies: readonly HostCopy[]): Promise<boolean> {
+      const required = copies.filter((copy) => copy.plugin.required);
+      const [first] = required;
+      if (!first) return true;
+      // macOS does not draw the title of a desktop dialog, so the message names the plugin too.
+      const name = pluginDisplayName(first.plugin);
+      const message =
+        hosts.length === 1
+          ? t("settings.plugins.disableRequiredMessage", { name })
+          : t("settings.plugins.disableRequiredHostsMessage", {
+              name,
+              hosts: required.map((copy) => copy.host.label).join(", "),
+            });
+      return confirmDialog({
+        title: t("settings.plugins.disableRequiredTitle", { name }),
+        message,
+        confirmLabel: t("settings.plugins.actions.disable"),
+        cancelLabel: t("common.actions.cancel"),
+        destructive: true,
+      });
+    }
+
+    function removedFiles(copies: readonly HostCopy[]): string {
       // A plugin installed from a source has its download deleted; a local folder is kept.
       const local = copies.every((copy) => !copy.plugin.installation);
       if (hosts.length === 1)
@@ -126,13 +139,17 @@ export function usePluginCommands(
       );
     }
 
+    function removeMessage(copies: readonly HostCopy[]): string {
+      const files = removedFiles(copies);
+      const required = copies.find((copy) => copy.plugin.required);
+      if (!required) return files;
+      const name = pluginDisplayName(required.plugin);
+      return `${files}\n\n${t("settings.plugins.removeRequiredNote", { name })}`;
+    }
+
     return {
-      async install(plugins, targets) {
-        const outcomes = await installPlugins(access, { plugins, hosts: targets });
-        reportInstalled(outcomes);
-        reportFailures(
-          outcomes.filter(({ serverId }) => !shown.some((host) => host.serverId === serverId)),
-        );
+      async install(plugin, targets) {
+        reportInstalled(await installPlugin(access, { plugin, hosts: targets }));
       },
       async installSource(source, targets) {
         const outcomes = await installSource(access, { source, hosts: targets });
@@ -155,6 +172,7 @@ export function usePluginCommands(
       async change(change, copies) {
         const plugin = copies[0]?.plugin;
         if (!plugin) return;
+        if (change === "disable" && !(await confirmDisable(copies))) return;
         const serverIds = copies.map((copy) => copy.host.serverId);
         const outcomes = await changePlugin(access, { pluginId: plugin.id, serverIds, change });
         const feedback = CHANGE_FEEDBACK[change];
@@ -170,6 +188,7 @@ export function usePluginCommands(
           title: t("settings.plugins.removeConfirmTitle", { name }),
           message: removeMessage(copies),
           confirmLabel: t("settings.plugins.actions.remove"),
+          cancelLabel: t("common.actions.cancel"),
           destructive: true,
         });
         if (!confirmed) return false;
@@ -188,5 +207,5 @@ export function usePluginCommands(
         return removed.length === copies.length;
       },
     };
-  }, [hosts, queryClient, shown, t, toast, where]);
+  }, [hosts, queryClient, t, toast, where]);
 }

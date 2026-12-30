@@ -1,6 +1,7 @@
+import { openFirstVisitTabs } from "@/workspace-tabs/first-visit";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { usePanelStore } from "@/stores/panel-store";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { startupAsyncStorage } from "@/runtime/startup-storage";
 import { useSyncExternalStore } from "react";
 import {
   createLastWorkspaceSelectionStore,
@@ -20,16 +21,20 @@ import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/ut
 import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
 import { recordWorkspaceVisit } from "@/workspace-switcher/mru";
-import { useActiveWorkspaceRef, useActiveWorkspaceSelection } from "@/navigation/route-location";
+import {
+  useActiveWorkspaceRef,
+  useActiveWorkspaceSelection,
+  useDeferredActiveWorkspaceSelection,
+} from "@/navigation/route-location";
 
-export { useActiveWorkspaceRef, useActiveWorkspaceSelection };
+export { useActiveWorkspaceRef, useActiveWorkspaceSelection, useDeferredActiveWorkspaceSelection };
 export type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 export type { NavigateToWorkspaceInput } from "./navigation";
 
 const lastWorkspaceSelectionStorage: LastWorkspaceSelectionStorage = {
-  read: () => AsyncStorage.getItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY),
-  write: (value) => AsyncStorage.setItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY, value),
-  clear: () => AsyncStorage.removeItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY),
+  read: () => startupAsyncStorage.getItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY),
+  write: (value) => startupAsyncStorage.setItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY, value),
+  clear: () => startupAsyncStorage.removeItem(LAST_WORKSPACE_SELECTION_STORAGE_KEY),
 };
 
 const lastWorkspaceSelectionStore = createLastWorkspaceSelectionStore(
@@ -76,6 +81,7 @@ function navigateDeps(): NavigateToWorkspaceDeps {
       if (surface === "sidebar") panels.showMobileAgentList();
       else panels.showMobileAgent();
     },
+    openFirstVisitTabs,
     getSessionWorkspaces: (serverId) => useSessionStore.getState().sessions[serverId]?.workspaces,
     isWorkspaceLayoutHydrated: () => useWorkspaceLayoutStore.persist.hasHydrated(),
     deferOpenTab: (input) => useWorkspaceLayoutStore.getState().deferOpenTab(input),

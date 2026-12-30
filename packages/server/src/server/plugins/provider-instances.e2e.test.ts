@@ -208,14 +208,14 @@ test("a plugin provider's instance fails closed without its secret, then launche
   const failed = await settledWorkEntry();
   expect(failed).toMatchObject({
     status: "error",
-    error: expect.stringContaining("apiKey"),
+    error:
+      "Instance fixture (Work) is missing its API key and Token. Add them in the provider's settings.",
     instanceSettings: {
       managedDirPath: path.join(daemon.paseoHome, "providers", WORK_PROVIDER),
       values: { region: "us" },
       secretStatus: { apiKey: false, token: false },
     },
   });
-  expect(failed?.error).toContain("token");
   expect(failed?.instanceSettings?.fields.map((field) => field.key)).toEqual([
     "config",
     "cache",

@@ -1,6 +1,7 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 
 export type SubscriptionObservationEvent =
+  | { kind: "out_of_band_completed"; snapshot: AgentSnapshotPayload; commandId: string }
   | {
       kind: "activity";
       snapshot: AgentSnapshotPayload | null;

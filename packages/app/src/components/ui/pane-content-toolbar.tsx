@@ -15,13 +15,18 @@ import { WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
   iconButtonChromeGlyphSize,
-  iconButtonChromeHitSlop,
   iconButtonChromeStyle,
+  useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
   smallIconButtonChromeFrameSize,
   type IconButtonChromeSize,
 } from "@/components/ui/icon-button-chrome";
-import { WORKSPACE_PANE_TRAILING_GLYPH_RAIL } from "@/components/tree-primitives";
+import { TOOLBAR_LABEL_PADDING } from "@/components/ui/control-geometry";
+import { TOOLBAR_LABEL_TRIGGER_END_PADDING } from "@/components/ui/toolbar-label-trigger";
+import {
+  treeRowPaddingLeft,
+  WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
+} from "@/components/tree-primitives";
 
 /** Shared chrome at the boundary between a workspace pane's tabs and content. */
 export function PaneContentToolbar({
@@ -108,7 +113,8 @@ export function ToolbarButton({
     round,
     style,
   });
-  const resolvedHitSlop = hitSlop ?? iconButtonChromeHitSlop(size);
+  const chromeHitSlop = useIconButtonChromeHitSlop(size);
+  const resolvedHitSlop = hitSlop ?? chromeHitSlop;
   const accessibilityState = useMemo(
     () => ({ disabled: Boolean(disabled), selected }),
     [disabled, selected],
@@ -169,11 +175,18 @@ export function paneContentToolbarIconSize(isCompact: boolean): number {
 }
 
 /**
- * What the last control in a toolbar row ends with. A `glyph` control paints an icon
- * inside a larger invisible hitbox; a `framed` control (bordered trigger, split button)
- * paints its own frame, so the frame is the ink.
+ * What a toolbar row pads by before a label trigger, so the label starts on the rail the pane's
+ * tree rows start on and the trigger's highlight grows outward from there.
  */
-export type ToolbarTrailingControl = "glyph" | "framed";
+export const PANE_TOOLBAR_LEADING_PADDING = treeRowPaddingLeft(0) - TOOLBAR_LABEL_PADDING;
+
+/**
+ * What the last control in a toolbar row ends with. A `glyph` control paints an icon
+ * inside a larger invisible hitbox; a `label` control paints text or a chevron inside a label
+ * trigger's highlight; a `framed` control (bordered trigger, split button) paints its own frame,
+ * so the frame is the ink.
+ */
+export type ToolbarTrailingControl = "glyph" | "label" | "framed";
 
 /**
  * Keeps the last control in a toolbar row on the same trailing rail as tree-row glyphs.
@@ -188,10 +201,25 @@ export function paneContentToolbarTrailingPadding(
   if (trailing === "framed") {
     return WORKSPACE_PANE_TRAILING_GLYPH_RAIL;
   }
+  if (trailing === "label") {
+    return WORKSPACE_PANE_TRAILING_GLYPH_RAIL - TOOLBAR_LABEL_TRIGGER_END_PADDING;
+  }
   const buttonSize = smallIconButtonChromeFrameSize(isCompact);
   return (
     WORKSPACE_PANE_TRAILING_GLYPH_RAIL - (buttonSize - paneContentToolbarIconSize(isCompact)) / 2
   );
+}
+
+/**
+ * The row style that puts its last control on the trailing rail. A touch hitbox overhangs by more
+ * than the rail and padding cannot be negative, so there the row itself runs past the edge.
+ */
+export function paneContentToolbarTrailingStyle(
+  isCompact: boolean,
+  trailing: ToolbarTrailingControl,
+): Pick<ViewStyle, "paddingRight" | "marginRight"> {
+  const padding = paneContentToolbarTrailingPadding(isCompact, trailing);
+  return { paddingRight: Math.max(padding, 0), marginRight: Math.min(padding, 0) };
 }
 
 /** @deprecated Use `ToolbarButton`; retained while remaining pane toolbars migrate. */

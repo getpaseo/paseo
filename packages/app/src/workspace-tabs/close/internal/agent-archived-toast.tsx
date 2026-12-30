@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { DismissToast, ToastApi } from "@/components/toast-host";
-import { ActionUndoToast } from "@/components/ui/action-undo-toast";
+import { ActionToast } from "@/components/ui/action-toast";
 import { WORKSPACE_ARCHIVE_UNDO_WINDOW_MS } from "@/workspace/archive-undo";
 
 export function AgentArchivedToast({ count = 1, onUndo }: { count?: number; onUndo: () => void }) {
@@ -11,12 +11,12 @@ export function AgentArchivedToast({ count = 1, onUndo }: { count?: number; onUn
       : t("workspace.tabs.toasts.agentsArchivedCount", { count });
 
   return (
-    <ActionUndoToast
+    <ActionToast
       message={message}
-      undoLabel={t("workspace.tabs.toasts.undoArchive")}
-      shortcutActionId={count === 1 ? "paseo/workspace.tab.reopen-closed" : null}
-      undoTestID="agent-archived-toast-undo"
-      onUndo={onUndo}
+      actionLabel={t("workspace.tabs.toasts.undoArchive")}
+      shortcutActionId={count === 1 ? "paseo.workspace.tab.reopen-closed" : null}
+      actionTestID="agent-archived-toast-undo"
+      onAction={onUndo}
     />
   );
 }
