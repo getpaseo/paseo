@@ -59,6 +59,7 @@ export function matchesInstalledQuery(
     plugin.id,
     plugin.name ?? "",
     plugin.description ?? "",
+    ...(listing ? [listing.name, listing.description] : []),
     ...(localized ? [localized.name, localized.description] : []),
   ]
     .join("\n")

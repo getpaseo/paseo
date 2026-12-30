@@ -105,7 +105,16 @@ export function shortRevision(revision: string | undefined): string | undefined 
 function matches(listing: PluginListing, language: string, query: string): boolean {
   if (!query) return true;
   const { name, description } = listingText(listing, language);
-  const haystack = [name, description, listing.id, listingAuthor(listing)].join("\n").toLowerCase();
+  const haystack = [
+    listing.name,
+    listing.description,
+    name,
+    description,
+    listing.id,
+    listingAuthor(listing),
+  ]
+    .join("\n")
+    .toLowerCase();
   return haystack.includes(query);
 }
 
