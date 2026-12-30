@@ -4,6 +4,7 @@ import { buildLinkVariants } from "./internal/link-variants";
 import type { HostMarkdownMatcher } from "./internal/matcher";
 
 export type { HostMarkdownMatcher } from "./internal/matcher";
+export { inPrecedenceOrder } from "./internal/precedence";
 
 /** The matcher that a match of `matchedText` belongs to, when several could claim it. */
 export function findOwningMatcher<Matcher extends HostMarkdownMatcher>(

@@ -1,0 +1,5 @@
+{
+  "id": "link-hover-card",
+  "name": "Link hover card example",
+  "requirements": { "paseo": ">=0.23.0", "app": ">0.23.2" }
+}

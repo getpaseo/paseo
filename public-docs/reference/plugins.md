@@ -4787,6 +4787,74 @@ Apps released before Markdown matchers have no `addMarkdownMatcher`. Set
 [`requirements.app`](#requirements) to a release that has it, or check
 `client.addMarkdownMatcher` before you call it.
 
+## Link hover cards
+
+Register a link hover card to draw your own card when the pointer rests on a link, in place of the
+tooltip that shows its address. It applies to the links in this host's Markdown, which is the same
+Markdown that [matchers](#markdown-matchers) read: agent messages, plans and questions, Markdown
+file previews, the pull request panel, and your own [`<Markdown>`](#markdown). See the
+[link hover card example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/link-hover-card).
+
+```tsx
+client.addLinkHoverCard({
+  id: "github",
+  pattern: /^https:\/\/github\.com\/[^/]+\/[^/]+\/(?:pull|issues)\/\d+(?:[/?#]|$)/,
+  Card: GitHubCard,
+});
+```
+
+| Field     | Required | Meaning                                                                         |
+| --------- | -------- | ------------------------------------------------------------------------------- |
+| `id`      | Yes      | Unique within the plugin. Lowercase letters, digits, `-`; starts with a letter. |
+| `pattern` | Yes      | A `RegExp` tested against the link's normalised `http:` or `https:` URL.        |
+| `Card`    | Yes      | A React component that receives [the props below](#link-hover-card-props).      |
+
+`addLinkHoverCard` returns a remover. Registration throws if `pattern` is not a `RegExp` or `Card`
+is not a component, or if the `id` is invalid or already used by the plugin.
+
+### Where cards appear
+
+- With a mouse or trackpad on web and desktop. Touch screens and the experimental GPUI desktop app
+  show no card.
+- The card appears after the same short delay as the tooltip. The pointer can move into it, so it
+  can hold buttons. Focusing the link with the keyboard opens it too: ArrowDown moves focus into
+  the card and Escape returns to the link. Pressing the link closes the card and opens the link.
+- `pattern` is tested against the address the link goes to, not its text. That covers Markdown
+  links, bare URLs, and references such as `#12`, which are tested as the issue address they
+  resolve to, such as `https://github.com/owner/repo/issues/12`. Only `http:` and `https:` links
+  are tested.
+- The URL is normalised first, as `new URL(href).href` writes it: the scheme and host are lowercase,
+  a bare origin ends in `/`, and unsafe characters are percent-encoded. Write `pattern` for that
+  form, and anchor it with `^`: `/github\.com/` also matches `https://example.com/?next=github.com`.
+  `g` and `y` flags are ignored.
+- When two cards match, the plugin that sorts first by plugin ID wins, then the card registered
+  first. A link no card matches keeps the tooltip.
+- If `Card` throws while rendering, the popover shows the link's normal tooltip text instead, or
+  nothing if the link has none. It tries the card again when the card or the URL changes.
+
+### Link hover card props
+
+| Prop                      | Meaning                                                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `href`                    | The link's normalised `http:` or `https:` address, after a reference such as `#12` resolves.                            |
+| `theme`, `host`, `layout` | As in [`PluginScreenProps`](#theme-and-layout).                                                                         |
+| `context`                 | `"agent"`, `"workspace"` or `"global"`: where the link is shown.                                                        |
+| `workspaceId`             | The workspace the link is in. Present when `context` is `"workspace"` or `"agent"`.                                     |
+| `agentId`                 | The agent the link is in. Present when `context` is `"agent"`.                                                          |
+| `openScreen(input)`       | Opens one of the plugin's screens: `{ screenId, params? }`. It first closes the popover, modal or sheet the link is in. |
+
+Check `context` before you read `workspaceId` or `agentId`. For live data, use the hooks in the
+card: `useWorkspace`, `useAgent`, [`useWorkspaceLayout`](#workspace-layout), and
+[`useRpc` and `useSubscription`](#subscriptions). To open a URL, call
+[`openExternalUrl`](#external-links-and-workspace-browsers).
+
+Paseo draws the popover around the card, with its own background, border, radius and shadow and
+no padding, at most 520 px wide. The card sets its own padding.
+
+Apps released before link hover cards have no `addLinkHoverCard`. Set
+[`requirements.app`](#requirements) to a release that has it, or check `client.addLinkHoverCard`
+before you call it.
+
 ## Header buttons
 
 Try the [button example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/buttons) for

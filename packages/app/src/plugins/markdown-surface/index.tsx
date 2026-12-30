@@ -17,11 +17,16 @@ import {
   type CodeFenceRegistry,
 } from "@/components/markdown/fence";
 import {
+  HostLinkHoverCardsContext,
+  type HostLinkHoverCardSet,
+} from "@/components/markdown/host-link-hover-cards";
+import {
   HostMarkdownMatchersContext,
   type HostMarkdownMatcherSet,
 } from "@/components/markdown/host-matchers";
 import { usePluginCodeBlockRegistry } from "../code-block-renderers/registry";
 import { pluginThemeMapping } from "../item-host";
+import { usePluginLinkHoverCards } from "../link-hover-cards";
 import { PluginMarkdownMatchers, usePluginMarkdownMatchers } from "../markdown-matchers";
 import { pluginRegistry } from "../registry";
 import { toPluginTheme } from "../theme";
@@ -35,7 +40,7 @@ interface SurfacePlace {
 }
 
 interface ActiveSurfacePlace extends SurfacePlace {
-  /** Whether any installed plugin on `serverId` contributes code blocks or matchers. */
+  /** Whether any installed plugin on `serverId` contributes to Markdown. */
   hasExtensions: boolean;
 }
 
@@ -48,7 +53,9 @@ function hasPluginMarkdownExtensions(serverId: string): boolean {
   for (const plugin of pluginRegistry.getSnapshot()) {
     if (
       plugin.serverId === serverId &&
-      (plugin.codeBlockRenderers.length > 0 || plugin.markdownMatchers.length > 0)
+      (plugin.codeBlockRenderers.length > 0 ||
+        plugin.markdownMatchers.length > 0 ||
+        plugin.linkHoverCards.length > 0)
     ) {
       return true;
     }
@@ -87,6 +94,7 @@ interface SurfaceBodyProps extends SurfacePlace {
   theme: PluginHostProps["theme"] | null;
   fallbackRegistry: CodeFenceRegistry;
   fallbackMatchers: HostMarkdownMatcherSet | null;
+  fallbackCards: HostLinkHoverCardSet | null;
   children: ReactNode;
 }
 
@@ -99,6 +107,7 @@ function SurfaceBody({
   theme,
   fallbackRegistry,
   fallbackMatchers,
+  fallbackCards,
   children,
 }: SurfaceBodyProps) {
   const activeRegistry = usePluginCodeBlockRegistry({
@@ -114,14 +123,24 @@ function SurfaceBody({
     agentId,
     enabled: active,
   });
+  const activeCards = usePluginLinkHoverCards({
+    serverId,
+    workspaceId,
+    agentId,
+    theme,
+    enabled: active,
+  });
   const registry = activeRegistry ?? fallbackRegistry;
   const matchers = active ? activeMatchers : fallbackMatchers;
+  const cards = active ? activeCards : fallbackCards;
 
   return (
     <SurfacePlaceContext.Provider value={place}>
       <CodeFenceRegistryContext.Provider value={registry}>
         <HostMarkdownMatchersContext.Provider value={matchers}>
-          {children}
+          <HostLinkHoverCardsContext.Provider value={cards}>
+            {children}
+          </HostLinkHoverCardsContext.Provider>
         </HostMarkdownMatchersContext.Provider>
       </CodeFenceRegistryContext.Provider>
     </SurfacePlaceContext.Provider>
@@ -138,6 +157,7 @@ function DeferredSurfaceBody({
   place,
   fallbackRegistry,
   fallbackMatchers,
+  fallbackCards,
   children,
 }: Omit<SurfaceBodyProps, "theme">) {
   const [syncedTheme, setSyncedTheme] = useState<PluginHostProps["theme"] | null>(null);
@@ -171,6 +191,7 @@ function DeferredSurfaceBody({
         theme={effectiveTheme}
         fallbackRegistry={fallbackRegistry}
         fallbackMatchers={fallbackMatchers}
+        fallbackCards={fallbackCards}
       >
         {children}
       </SurfaceBody>
@@ -179,8 +200,8 @@ function DeferredSurfaceBody({
 }
 
 /**
- * Lets the host's plugins draw the code blocks and match the text of the Markdown below. Markdown
- * with no surface around it has neither.
+ * Lets the host's plugins draw the code blocks, match the text and draw the link hover cards of
+ * the Markdown below. Markdown with no surface around it has none of them.
  *
  * Keeps `children` under a stable provider tree so installing the first markdown extension or
  * removing the last one never unmounts open panels.
@@ -194,6 +215,7 @@ export function PluginMarkdownSurface({
   const around = useContext(SurfacePlaceContext);
   const inheritedRegistry = useContext(CodeFenceRegistryContext);
   const inheritedMatchers = useContext(HostMarkdownMatchersContext);
+  const inheritedCards = useContext(HostLinkHoverCardsContext);
   const hasExtensions = useHasPluginMarkdownExtensions(serverId);
 
   const reusesOuter =
@@ -212,11 +234,12 @@ export function PluginMarkdownSurface({
     [serverId, workspaceId, agentId, hasExtensions],
   );
   const place = reusesOuter ? around : ownPlace;
-  // An outer surface for another host may carry plugin renderers/matchers; reset to built-in
+  // An outer surface for another host may carry plugin renderers/matchers/cards; reset to built-in
   // defaults whenever this surface does not reuse the outer one.
   const isolatesOuter = !reusesOuter && around?.hasExtensions === true;
   const fallbackRegistry = isolatesOuter ? EMPTY_CODE_FENCE_REGISTRY : inheritedRegistry;
   const fallbackMatchers = isolatesOuter ? null : inheritedMatchers;
+  const fallbackCards = isolatesOuter ? null : inheritedCards;
 
   if (usesDirectThemed) {
     return (
@@ -228,6 +251,7 @@ export function PluginMarkdownSurface({
         place={place}
         fallbackRegistry={fallbackRegistry}
         fallbackMatchers={fallbackMatchers}
+        fallbackCards={fallbackCards}
         uniProps={pluginThemeMapping}
       >
         {children}
@@ -244,6 +268,7 @@ export function PluginMarkdownSurface({
       place={place}
       fallbackRegistry={fallbackRegistry}
       fallbackMatchers={fallbackMatchers}
+      fallbackCards={fallbackCards}
     >
       {children}
     </DeferredSurfaceBody>
@@ -262,9 +287,35 @@ export function PluginMarkdownFallbackSurface({
   return <PluginMarkdownSurface serverId={serverId}>{children}</PluginMarkdownSurface>;
 }
 
+interface WorkspaceLinkHoverCardsProps {
+  serverId: string;
+  workspaceId: string;
+  agentId?: string;
+  theme: PluginHostProps["theme"];
+  children: ReactNode;
+}
+
+function WorkspaceLinkHoverCards({
+  serverId,
+  workspaceId,
+  agentId,
+  theme,
+  children,
+}: WorkspaceLinkHoverCardsProps) {
+  const cards = usePluginLinkHoverCards({ serverId, workspaceId, agentId, theme });
+  return (
+    <HostLinkHoverCardsContext.Provider value={cards}>
+      {children}
+    </HostLinkHoverCardsContext.Provider>
+  );
+}
+
+const ThemedWorkspaceLinkHoverCards = withUnistyles(WorkspaceLinkHoverCards);
+
 /**
- * Matches the Markdown below as part of a named workspace, whatever is around it. An agent around it
- * comes along only on the same host; one of another workspace is dropped when pressed.
+ * Matches the Markdown below as part of a named workspace, whatever is around it, and gives its
+ * links the cards of that workspace. An agent around it comes along only on the same host; one of
+ * another workspace is dropped when a match is pressed, and from the start for a card.
  */
 export function PluginMarkdownWorkspaceMatchers({
   serverId,
@@ -277,9 +328,21 @@ export function PluginMarkdownWorkspaceMatchers({
 }) {
   const around = useContext(SurfacePlaceContext);
   const agentId = around?.serverId === serverId ? around.agentId : undefined;
+  // A card has no way to check its agent, so it takes one only from this workspace.
+  const cardAgentId =
+    around?.serverId === serverId && around.workspaceId === workspaceId
+      ? around.agentId
+      : undefined;
   return (
     <PluginMarkdownMatchers serverId={serverId} workspaceId={workspaceId} agentId={agentId}>
-      {children}
+      <ThemedWorkspaceLinkHoverCards
+        serverId={serverId}
+        workspaceId={workspaceId}
+        agentId={cardAgentId}
+        uniProps={pluginThemeMapping}
+      >
+        {children}
+      </ThemedWorkspaceLinkHoverCards>
     </PluginMarkdownMatchers>
   );
 }
@@ -289,16 +352,19 @@ export function usePluginMarkdownSurfaceBridge() {
   const place = useContext(SurfacePlaceContext);
   const registry = useContext(CodeFenceRegistryContext);
   const matchers = useContext(HostMarkdownMatchersContext);
+  const cards = useContext(HostLinkHoverCardsContext);
   return useCallback(
     (children: ReactNode) => (
       <SurfacePlaceContext.Provider value={place}>
         <CodeFenceRegistryContext.Provider value={registry}>
           <HostMarkdownMatchersContext.Provider value={matchers}>
-            {children}
+            <HostLinkHoverCardsContext.Provider value={cards}>
+              {children}
+            </HostLinkHoverCardsContext.Provider>
           </HostMarkdownMatchersContext.Provider>
         </CodeFenceRegistryContext.Provider>
       </SurfacePlaceContext.Provider>
     ),
-    [place, registry, matchers],
+    [place, registry, matchers, cards],
   );
 }

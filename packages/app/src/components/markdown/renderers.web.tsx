@@ -8,6 +8,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactElement,
 } from "react";
 import {
   registerKaTeXStyleLoader,
@@ -15,6 +16,7 @@ import {
   type LinkRendererProps,
   type MarkdownRenderers,
 } from "react-native-enriched-markdown";
+import { StyleSheet } from "react-native-unistyles";
 import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { parseFileProtocolUrl } from "@/assistant-file-links/parse";
@@ -25,11 +27,20 @@ import {
 } from "@/assistant-selection-copy/markup";
 import { getIsElectron } from "@/constants/platform";
 import { useForgeShorthand } from "@/git/forge-shorthand";
+import { RenderErrorBoundary } from "@/components/render-error-boundary";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { HostLinkHoverCardsContext, type HostLinkHoverCard } from "./host-link-hover-cards";
 import { useOpenLinkMenu } from "./link-menu";
 import { LinkModeContext } from "./link-mode";
-import { hasLinkTooltipContent, LinkTooltipBody, resolveLinkTooltip } from "./link-tooltip";
+import {
+  hasLinkTooltipContent,
+  LinkTooltipBody,
+  resolveLinkTooltip,
+  type LinkTooltipState,
+} from "./link-tooltip";
 import { FencedCodeBlock, useRenderedCodeFence } from "./fence";
 import { isRecognizedLink, markdownLinkSource } from "./source";
 import { WebBlockquote } from "./quote-block.web";
@@ -138,8 +149,103 @@ function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
   return rawHref;
 }
 
+const LINK_HOVER_DELAY_MS = 400;
+
+const styles = StyleSheet.create((theme) => ({
+  // The tooltip's width limit. A plugin's card sets its own padding.
+  linkCard: { maxWidth: 520 },
+  // The tooltip's padding, for the tooltip text that a card which failed gives way to.
+  tooltipCard: {
+    maxWidth: 520,
+    paddingVertical: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+  },
+}));
+
+interface LinkTooltipProps {
+  state: LinkTooltipState;
+  onHoverIn: () => void;
+  children: ReactElement;
+}
+
+/** The anchor, with the tooltip that names where it goes. */
+function LinkTooltip({ state, onHoverIn, children }: LinkTooltipProps) {
+  if (state.skipTooltip) return children;
+  return (
+    <Tooltip delayDuration={LINK_HOVER_DELAY_MS}>
+      <TooltipTrigger asChild onHoverIn={onHoverIn} onFocus={onHoverIn}>
+        <InlineLinkTrigger>{children}</InlineLinkTrigger>
+      </TooltipTrigger>
+      {hasLinkTooltipContent(state) ? (
+        <TooltipContent side="top" align="start" maxWidth={520}>
+          <LinkTooltipBody title={state.title} destination={state.destination} />
+        </TooltipContent>
+      ) : null}
+    </Tooltip>
+  );
+}
+
+function warnCardFailed(error: unknown, componentStack: string | null | undefined): void {
+  console.warn("[Plugins] Link hover card render failed", error, componentStack);
+}
+
+/**
+ * The anchor, with the card a plugin draws in place of the tooltip. If the card throws, the card's
+ * place shows the tooltip's text, and the anchor stays mounted.
+ */
+function LinkWithHoverCard({
+  card,
+  href,
+  tooltipState,
+  children,
+}: {
+  card: HostLinkHoverCard;
+  href: string;
+  tooltipState: LinkTooltipState;
+  children: ReactElement;
+}) {
+  const renderTooltipBody = useCallback(
+    () =>
+      hasLinkTooltipContent(tooltipState) ? (
+        <HoverCardContent
+          placement="top"
+          alignment="start"
+          style={styles.tooltipCard}
+          testID="link-hover-card-tooltip"
+        >
+          <LinkTooltipBody title={tooltipState.title} destination={tooltipState.destination} />
+        </HoverCardContent>
+      ) : null,
+    [tooltipState],
+  );
+  return (
+    <HoverCard openDelay={LINK_HOVER_DELAY_MS}>
+      <HoverCardTrigger asChild closeOnPress focusWithin>
+        <InlineLinkTrigger>{children}</InlineLinkTrigger>
+      </HoverCardTrigger>
+      <RenderErrorBoundary
+        resetKeys={[card, href]}
+        onError={warnCardFailed}
+        renderError={renderTooltipBody}
+      >
+        <HoverCardContent
+          placement="top"
+          alignment="start"
+          style={styles.linkCard}
+          testID="plugin-link-hover-card"
+        >
+          {card.render(href)}
+        </HoverCardContent>
+      </RenderErrorBoundary>
+    </HoverCard>
+  );
+}
+
 function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRendererProps) {
   const forgeShorthand = useForgeShorthand();
+  const hoverCards = useContext(HostLinkHoverCardsContext);
+  // The tooltip stays where no mouse-like pointer hovers, such as iPad Safari.
+  const { finePointer } = usePointerCapabilities();
   // A forge reference like `#12` carries its web URL so hover, copy and new-tab opens work.
   const forgeUrl = link.sourceType === "text" ? forgeShorthand?.resolve(link.url) : null;
   const { tooltipPath, onHoverIn } = useFileLink(
@@ -147,6 +253,15 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
   );
   const rawDestination = forgeUrl ?? anchorProps.href;
   const resolvedHref = resolveWebAnchorHref(rawDestination);
+  const cardHref = useMemo(() => {
+    if (!hoverCards || !finePointer || !rawDestination) return null;
+    const classified = classifyLink(rawDestination);
+    return classified.kind === "web" ? classified.url : null;
+  }, [finePointer, hoverCards, rawDestination]);
+  const hoverCard = useMemo(
+    () => (cardHref ? (hoverCards?.cardFor(cardHref) ?? null) : null),
+    [cardHref, hoverCards],
+  );
   const visibleText = plainText ?? null;
   const tooltipState = useMemo(
     () =>
@@ -194,33 +309,42 @@ function NavigableWebLink({ link, anchorProps, plainText, children }: LinkRender
       {children}
     </a>
   );
-  if (tooltipState.skipTooltip) {
-    return anchor;
+  if (hoverCard && cardHref) {
+    return (
+      <LinkWithHoverCard card={hoverCard} href={cardHref} tooltipState={tooltipState}>
+        {anchor}
+      </LinkWithHoverCard>
+    );
   }
   return (
-    <Tooltip delayDuration={400}>
-      <TooltipTrigger asChild onHoverIn={onHoverIn} onFocus={onHoverIn}>
-        <InlineLinkTrigger>{anchor}</InlineLinkTrigger>
-      </TooltipTrigger>
-      {hasTooltipContent ? (
-        <TooltipContent side="top" align="start" maxWidth={520}>
-          <LinkTooltipBody title={tooltipState.title} destination={tooltipState.destination} />
-        </TooltipContent>
-      ) : null}
-    </Tooltip>
+    <LinkTooltip state={tooltipState} onHoverIn={onHoverIn}>
+      {anchor}
+    </LinkTooltip>
   );
 }
 // TooltipTrigger also supplies native Pressable handlers; forward only DOM events.
 // A View renders a div, which is invalid inside the library's prose paragraphs.
 const InlineLinkTrigger = forwardRef<HTMLSpanElement, ComponentProps<"span">>(
   function InlineLinkTrigger(
-    { children, onPointerEnter, onPointerLeave, onMouseEnter, onMouseLeave, onFocus, onBlur },
+    {
+      children,
+      onPointerEnter,
+      onPointerLeave,
+      onPointerDown,
+      onClick,
+      onMouseEnter,
+      onMouseLeave,
+      onFocus,
+      onBlur,
+    },
     ref,
   ) {
     return (
       <span
         ref={ref}
         onPointerEnter={onPointerEnter}
+        onPointerDown={onPointerDown}
+        onClick={onClick}
         onPointerLeave={onPointerLeave}
         onMouseEnter={onMouseEnter}
         onMouseLeave={onMouseLeave}

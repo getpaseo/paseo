@@ -2568,6 +2568,53 @@ describe("plugin Markdown matcher SDK boundary", () => {
   });
 });
 
+describe("plugin link hover card SDK boundary", () => {
+  it("accepts a card that reads where it is shown and where the link goes", () => {
+    expect(
+      typeErrors(`
+      import type { PluginCleanup } from "@getpaseo/plugin";
+      import type {
+        PluginClientContext,
+        PluginLinkHoverCardContribution,
+        PluginLinkHoverCardProps,
+      } from "@getpaseo/plugin/client";
+      import { Text } from "react-native";
+
+      function Card(props: PluginLinkHoverCardProps) {
+        const href: string = props.href;
+        const look: string = props.theme.colors.foreground + props.host.id + props.layout.platform;
+        props.openScreen({ screenId: "issue", params: { href } });
+        if (props.context === "global") {
+          // @ts-expect-error a global card has no workspace
+          props.workspaceId;
+          return <Text>{look}</Text>;
+        }
+        props.workspaceId.toUpperCase();
+        if (props.context === "agent") props.agentId.toUpperCase();
+        // @ts-expect-error a card gets ids to read live data with hooks, not snapshots
+        props.agent;
+        return <Text>{href}</Text>;
+      }
+      export default function contribute(client: PluginClientContext) {
+        const contribution: PluginLinkHoverCardContribution = {
+          id: "issue",
+          pattern: /^https:\\/\\/tracker\\.example\\/issues\\/\\d+$/,
+          Card,
+        };
+        const remove: PluginCleanup = client.addLinkHoverCard(contribution);
+        // @ts-expect-error a pattern is a RegExp
+        client.addLinkHoverCard({ id: "text", pattern: "tracker", Card });
+        // @ts-expect-error a link hover card draws a Card
+        client.addLinkHoverCard({ id: "empty", pattern: /tracker/ });
+        // @ts-expect-error the card gets the link's props, not a bare string
+        client.addLinkHoverCard({ id: "wrong", pattern: /tracker/, Card: (props: { href: number }) => null });
+        return remove;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("plugin code block renderer SDK boundary", () => {
   it("narrows a renderer's input by where the Markdown is shown", () => {
     expect(

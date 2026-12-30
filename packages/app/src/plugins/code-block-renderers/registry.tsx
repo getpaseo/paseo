@@ -105,7 +105,11 @@ function toCodeFenceRenderer(
   };
 }
 
-function codeBlockContext(workspaceId?: string, agentId?: string): PluginCodeBlockContext {
+/** Where the Markdown is shown, as a code block renderer or link hover card is told. */
+export function markdownPlaceContext(
+  workspaceId?: string,
+  agentId?: string,
+): PluginCodeBlockContext {
   if (!workspaceId) return { context: "global" };
   if (!agentId) return { context: "workspace", workspaceId };
   return { context: "agent", workspaceId, agentId };
@@ -145,7 +149,7 @@ export function usePluginCodeBlockRegistry({
   const hostProps = usePluginHostProps(serverId, theme, enabled);
   return useMemo(() => {
     if (!enabled || !hostProps) return null;
-    const surface = { ...hostProps, ...codeBlockContext(workspaceId, agentId) };
+    const surface = { ...hostProps, ...markdownPlaceContext(workspaceId, agentId) };
     return createSurfaceCodeFenceRegistry(
       targets.map((target) => toCodeFenceRenderer(target, surface)),
     );

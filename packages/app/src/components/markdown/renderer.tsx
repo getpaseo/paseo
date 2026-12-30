@@ -71,6 +71,7 @@ import {
 } from "./images";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
 import { CodeFenceDocument, CodeFenceRegistryContext, useCodeFenceSegments } from "./fence";
+import { HostLinkHoverCardsContext, type HostLinkHoverCardSet } from "./host-link-hover-cards";
 import { HostMarkdownMatchersContext } from "./host-matchers";
 import { LinkModeContext, type LinkMode } from "./link-mode";
 
@@ -167,6 +168,12 @@ function useActiveMatchers(matchers: MarkdownMatchers | undefined, serverId: str
   const surface = useContext(HostMarkdownMatchersContext);
   if (matchers) return matchers;
   return surface && surface.serverId === serverId ? surface.matchers : undefined;
+}
+
+/** The link hover cards the surface registered for this host. */
+function useActiveLinkHoverCards(serverId: string | undefined) {
+  const surface = useContext(HostLinkHoverCardsContext);
+  return surface && surface.serverId === serverId ? surface : null;
 }
 
 /** `style`, with its link variants replaced when a matcher draws its own. */
@@ -400,6 +407,7 @@ interface MarkdownPartBodyProps {
   commandHints: CommandHints | null;
   activeForgeShorthand: ReturnType<typeof useForgeShorthand>;
   activeMatchers: MarkdownMatchers | undefined;
+  activeCards: HostLinkHoverCardSet | null;
   environment: ReturnType<typeof useAssistantFileLinkEnvironment>;
   onImagePress?: (event: { url: string }) => void;
 }
@@ -418,6 +426,7 @@ function MarkdownPartBody({
   commandHints,
   activeForgeShorthand,
   activeMatchers,
+  activeCards,
   environment,
   onImagePress,
 }: MarkdownPartBodyProps) {
@@ -533,41 +542,43 @@ function MarkdownPartBody({
   const segments = useCodeFenceSegments({ markdown, streaming, messagePhase });
   return (
     <LinkModeContext.Provider value={linkMode}>
-      <CodeFenceDocument markdown={markdown} streaming={streaming} messagePhase={messagePhase}>
-        <LinkMenu describeLink={describeLink}>
-          <LinkHover markdown={markdown} describeHover={describeHover}>
-            <MarkdownBlockStack imageSources={imageSources}>
-              {segments.map((segment) =>
-                segment.kind === "fence" ? (
-                  <Fragment key={segment.key}>{segment.element}</Fragment>
-                ) : (
-                  <MarkdownText
-                    key={segment.key}
-                    markdown={segment.source}
-                    uniProps={textStyle}
-                    flavor="github"
-                    selectable={selectable}
-                    md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
-                    linkRecognition={linkRecognition}
-                    enableTaskListItemToggle={false}
-                    enableLinkPreview={false}
-                    enableBlockContextMenu={false}
-                    // JS reveal owns pacing; native fade animation is a separate experiment.
-                    streamingAnimation={false}
-                    onLinkPress={pressLink}
-                    onImagePress={onImagePress}
-                    onImageContextMenu={
-                      supportsImageContextMenu ? handleImageContextMenu : undefined
-                    }
-                    renderers={isWeb ? WEB_RENDERERS : undefined}
-                  />
-                ),
-              )}
-            </MarkdownBlockStack>
-          </LinkHover>
-          {imageMenu.menu}
-        </LinkMenu>
-      </CodeFenceDocument>
+      <HostLinkHoverCardsContext.Provider value={activeCards}>
+        <CodeFenceDocument markdown={markdown} streaming={streaming} messagePhase={messagePhase}>
+          <LinkMenu describeLink={describeLink}>
+            <LinkHover markdown={markdown} describeHover={describeHover}>
+              <MarkdownBlockStack imageSources={imageSources}>
+                {segments.map((segment) =>
+                  segment.kind === "fence" ? (
+                    <Fragment key={segment.key}>{segment.element}</Fragment>
+                  ) : (
+                    <MarkdownText
+                      key={segment.key}
+                      markdown={segment.source}
+                      uniProps={textStyle}
+                      flavor="github"
+                      selectable={selectable}
+                      md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
+                      linkRecognition={linkRecognition}
+                      enableTaskListItemToggle={false}
+                      enableLinkPreview={false}
+                      enableBlockContextMenu={false}
+                      // JS reveal owns pacing; native fade animation is a separate experiment.
+                      streamingAnimation={false}
+                      onLinkPress={pressLink}
+                      onImagePress={onImagePress}
+                      onImageContextMenu={
+                        supportsImageContextMenu ? handleImageContextMenu : undefined
+                      }
+                      renderers={isWeb ? WEB_RENDERERS : undefined}
+                    />
+                  ),
+                )}
+              </MarkdownBlockStack>
+            </LinkHover>
+            {imageMenu.menu}
+          </LinkMenu>
+        </CodeFenceDocument>
+      </HostLinkHoverCardsContext.Provider>
     </LinkModeContext.Provider>
   );
 }
@@ -639,6 +650,7 @@ const MarkdownPart = memo(function MarkdownPart({
   const activeForgeShorthand = forgeShorthand ? workspaceForgeShorthand : null;
   const serverId = imageContext.serverId ?? environment.serverId;
   const activeMatchers = useActiveMatchers(matchers, serverId);
+  const activeCards = useActiveLinkHoverCards(serverId);
   const stabilizerRef = useRef<ReturnType<typeof createStreamingMarkdownStabilizer> | null>(null);
   const stabilizedText = useMemo(() => {
     if (!streaming || preStabilized) return text;
@@ -679,6 +691,7 @@ const MarkdownPart = memo(function MarkdownPart({
         commandHints={commandHints}
         activeForgeShorthand={activeForgeShorthand}
         activeMatchers={activeMatchers}
+        activeCards={activeCards}
         environment={environment}
       />
     );
@@ -702,6 +715,7 @@ const MarkdownPart = memo(function MarkdownPart({
       commandHints={commandHints}
       activeForgeShorthand={activeForgeShorthand}
       activeMatchers={activeMatchers}
+      activeCards={activeCards}
       environment={environment}
     />
   );

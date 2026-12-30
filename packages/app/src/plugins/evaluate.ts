@@ -48,6 +48,7 @@ import type {
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
 import { parsePluginThemeContribution } from "./themes/palette";
+import { parsePluginLinkHoverCard } from "./link-hover-cards/contribution";
 import { parsePluginMarkdownMatcher } from "./markdown-matchers/contribution";
 import { evaluatePluginSource } from "./uncaught-errors";
 import { createPluginShortcutRuntime, requireBareId } from "./shortcuts";
@@ -246,6 +247,7 @@ export function runPluginClientBundle(
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
   const markdownMatcherIds = new Set<string>();
+  const linkHoverCardIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
   let setupComplete = false;
   let stopped = false;
@@ -903,6 +905,21 @@ export function runPluginClientBundle(
         markdownMatcherIds.delete(normalizedId),
       );
     },
+    addLinkHoverCard(contribution) {
+      if (typeof contribution !== "object" || contribution === null) {
+        throw new Error("addLinkHoverCard takes { id, pattern, Card }");
+      }
+      const normalizedId = requireId(contribution.id, "link hover card id");
+      if (linkHoverCardIds.has(normalizedId)) {
+        throw new Error(`Duplicate link hover card: ${normalizedId}`);
+      }
+      if (!isComponentType(contribution.Card)) {
+        throw new Error(`Link hover card "${normalizedId}" has no Card component`);
+      }
+      const card = parsePluginLinkHoverCard(normalizedId, contribution);
+      linkHoverCardIds.add(normalizedId);
+      return register(collector.linkHoverCards, card, () => linkHoverCardIds.delete(normalizedId));
+    },
     addTheme(contribution: PluginThemeContribution) {
       const normalizedId = requireId(contribution.id, "theme id");
       if (themeIds.has(normalizedId)) throw new Error(`Duplicate theme: ${normalizedId}`);
@@ -1099,6 +1116,7 @@ export function runPluginClientBundle(
     chatFooterItems: collector.chatFooterItems,
     codeBlockRenderers: collector.codeBlockRenderers,
     markdownMatchers: collector.markdownMatchers,
+    linkHoverCards: collector.linkHoverCards,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,

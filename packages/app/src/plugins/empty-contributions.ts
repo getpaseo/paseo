@@ -23,6 +23,7 @@ export function emptyPluginContributions(): Omit<EvaluatedPlugin, "id" | "cleanu
     chatFooterItems: [],
     codeBlockRenderers: [],
     markdownMatchers: [],
+    linkHoverCards: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],

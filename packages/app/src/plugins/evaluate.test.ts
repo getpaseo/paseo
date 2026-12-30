@@ -132,6 +132,7 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addSidebarView({ id: "view", title: "View", Component }),
           plugin.sidebarView.subscribe(function handleViewChange() {}),
           plugin.addMarkdownMatcher({ id: "issue", pattern: /\\bENG-\\d+\\b/, onPress() {} }),
+          plugin.addLinkHoverCard({ id: "tracker", pattern: /tracker\\.example/, Card: Component }),
         ];
       `),
       {
@@ -169,6 +170,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.notificationOpenHandlers,
         plugin.sidebarViews,
         plugin.markdownMatchers,
+        plugin.linkHoverCards,
       ].every((items) => items.length === 1),
     ).toBe(true);
     expect(pillCount).toBe(1);
@@ -196,6 +198,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.notificationOpenHandlers,
         plugin.sidebarViews,
         plugin.markdownMatchers,
+        plugin.linkHoverCards,
       ].every((items) => items.length === 0),
     ).toBe(true);
     expect(pillCount).toBe(0);
@@ -266,6 +269,107 @@ describe("evaluatePluginClientBundle", () => {
         `),
       ),
     ).toThrow("Duplicate Markdown matcher: issue");
+  });
+
+  const hoverCard = (fields: string) =>
+    bundle(`function Card() { return null; } plugin.addLinkHoverCard({ ${fields} });`);
+  const validCard = `id: "tracker", pattern: /tracker\\.example\\/issues\\/\\d+/, Card`;
+
+  it("collects link hover cards and removes them on cleanup", async () => {
+    const plugin = evaluatePluginClientBundle("cards", hoverCard(validCard));
+    expect(plugin.linkHoverCards).toHaveLength(1);
+    const [card] = plugin.linkHoverCards;
+    expect(card?.id).toBe("tracker");
+    expect(card?.pattern.test("https://tracker.example/issues/12")).toBe(true);
+    expect(card?.pattern.test("https://other.example/issues/12")).toBe(false);
+    expect(typeof card?.Card).toBe("function");
+    await plugin.cleanup();
+    expect(plugin.linkHoverCards).toEqual([]);
+  });
+
+  it("accepts a memoized Card component", () => {
+    const plugin = evaluatePluginClientBundle(
+      "cards",
+      bundle(`
+        const Card = { $$typeof: Symbol.for("react.memo"), type() { return null; } };
+        plugin.addLinkHoverCard({ id: "tracker", pattern: /tracker/, Card });
+      `),
+    );
+    expect(plugin.linkHoverCards.map(({ id }) => id)).toEqual(["tracker"]);
+  });
+
+  it("frees a link hover card id on cleanup of that card", () => {
+    const plugin = evaluatePluginClientBundle(
+      "cards",
+      bundle(`
+        function Card() { return null; }
+        const remove = plugin.addLinkHoverCard({ id: "tracker", pattern: /a/, Card });
+        remove();
+        remove();
+        plugin.addLinkHoverCard({ id: "tracker", pattern: /b/, Card });
+      `),
+    );
+    expect(plugin.linkHoverCards).toHaveLength(1);
+    expect(plugin.linkHoverCards[0]?.pattern.source).toBe("b");
+  });
+
+  it.each(["g", "y", "gy"])(
+    "stores the pattern without the %s flag so test is stateless",
+    (flag) => {
+      const plugin = evaluatePluginClientBundle(
+        "cards",
+        hoverCard(`id: "tracker", pattern: /tracker/${flag}i, Card`),
+      );
+      const pattern = plugin.linkHoverCards[0]?.pattern;
+      expect(pattern?.flags).toBe("i");
+      expect([1, 2, 3].map(() => pattern?.test("https://TRACKER.example/1"))).toEqual([
+        true,
+        true,
+        true,
+      ]);
+    },
+  );
+
+  it.each(["", "null", `"tracker"`])(
+    "says what addLinkHoverCard takes when it is called with (%s)",
+    (contribution) => {
+      expect(() =>
+        evaluatePluginClientBundle("cards", bundle(`plugin.addLinkHoverCard(${contribution});`)),
+      ).toThrow("addLinkHoverCard takes { id, pattern, Card }");
+    },
+  );
+
+  it.each([
+    [`id: "Tracker", pattern: /tracker/, Card`, "Invalid link hover card id: Tracker"],
+    [`id: "tracker", pattern: /tracker/`, 'Link hover card "tracker" has no Card component'],
+    [
+      `id: "tracker", pattern: /tracker/, Card: "Card"`,
+      'Link hover card "tracker" has no Card component',
+    ],
+    [
+      `id: "tracker", pattern: /tracker/, Card: {}`,
+      'Link hover card "tracker" has no Card component',
+    ],
+    [
+      `id: "tracker", pattern: "tracker", Card`,
+      'Link hover card "tracker": pattern must be a RegExp',
+    ],
+    [`id: "tracker", Card`, 'Link hover card "tracker": pattern must be a RegExp'],
+  ])("rejects the link hover card { %s }", (fields, message) => {
+    expect(() => evaluatePluginClientBundle("cards", hoverCard(fields))).toThrow(message);
+  });
+
+  it("rejects a duplicate link hover card id", () => {
+    expect(() =>
+      evaluatePluginClientBundle(
+        "cards",
+        bundle(`
+          function Card() { return null; }
+          plugin.addLinkHoverCard({ ${validCard} });
+          plugin.addLinkHoverCard({ ${validCard} });
+        `),
+      ),
+    ).toThrow("Duplicate link hover card: tracker");
   });
 
   it.each(["tool_call", "notification", "provider_switch"])(
