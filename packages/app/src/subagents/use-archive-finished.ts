@@ -10,7 +10,7 @@ import {
   type ArchiveFinishedState,
   type ArchiveFinishedSubagents,
 } from "./archive-finished";
-import { selectSubagentWaitingOn, type SubagentRow } from "./select";
+import { hasBusyDescendant, type SubagentRow } from "./select";
 
 export type { ArchiveFinishedStatus } from "./archive-finished";
 
@@ -46,7 +46,7 @@ export function useArchiveFinishedSubagents({
           return {
             ...agent,
             parentAgentId: parent.agentId,
-            waitingOn: selectSubagentWaitingOn(state, agent),
+            hasBusyDescendant: hasBusyDescendant(state, agent),
           };
         },
         archiveManagedSubagentsBatch: (items) => {

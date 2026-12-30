@@ -1,5 +1,5 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
-import { getAgentWaitingOn, isAgentBusy } from "@getpaseo/protocol/agent-state-bucket";
+import { isAgentBusy } from "@getpaseo/protocol/agent-state-bucket";
 import { useEffect, useMemo } from "react";
 import { usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
 import { useRunAfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
@@ -24,6 +24,7 @@ export interface PaseoSubagentRow {
   /** Absent from older daemons. Lets a row find the workspace the agent runs in. */
   workspaceId?: Agent["workspaceId"];
   backgroundWork?: Agent["backgroundWork"];
+  hasBusyDescendant: boolean;
   waitingOn?: Agent["waitingOn"];
   turn: Agent["turn"];
   requiresAttention: Agent["requiresAttention"];
@@ -94,23 +95,15 @@ function selectDescendantBuckets(
   return buckets;
 }
 
-/**
- * What a subagent waits on, counting descendants that are still busy. The daemon counts only agents
- * it subscribed to, but archiving a subagent archives its children whether it subscribed or not.
- */
-export function selectSubagentWaitingOn(
-  state: SessionStoreSnapshot,
-  agent: Agent,
-): number | undefined {
-  let busyDescendants = 0;
+// Recursive archive also reaches descendants the agent never subscribed to.
+export function hasBusyDescendant(state: SessionStoreSnapshot, agent: Agent): boolean {
   const address = { serverId: agent.serverId, agentId: agent.id };
   for (const bucket of selectDescendantBuckets(state, address)) {
     for (const descendant of bucket?.values() ?? []) {
-      if (!descendant.archivedAt && isAgentBusy(descendant)) busyDescendants += 1;
+      if (!descendant.archivedAt && isAgentBusy(descendant)) return true;
     }
   }
-  if (busyDescendants === 0) return agent.waitingOn;
-  return Math.max(getAgentWaitingOn(agent), busyDescendants);
+  return false;
 }
 
 function toSubagentRow(state: SessionStoreSnapshot, agent: Agent): SubagentRow {
@@ -125,7 +118,8 @@ function toSubagentRow(state: SessionStoreSnapshot, agent: Agent): SubagentRow {
     status: agent.status,
     workspaceId: agent.workspaceId,
     backgroundWork: agent.backgroundWork,
-    waitingOn: selectSubagentWaitingOn(state, agent),
+    waitingOn: agent.waitingOn,
+    hasBusyDescendant: hasBusyDescendant(state, agent),
     turn: agent.turn,
     requiresAttention: agent.requiresAttention,
     createdAt: agent.createdAt,

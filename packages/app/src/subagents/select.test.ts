@@ -1,3 +1,4 @@
+import { selectSubagentBucket } from "@/stores/session-agent-index";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -405,7 +406,7 @@ describe("selectSubagentsForParent", () => {
     expect(childRows.map((row) => row.id)).toEqual(["grandchild"]);
   });
 
-  it("counts busy descendants as work an idle child waits on", () => {
+  it("marks only trees with active descendants", () => {
     setAgents([
       makeAgent({ id: "parent" }),
       makeAgent({ id: "busy-tree", parentAgentId: "parent" }),
@@ -427,9 +428,9 @@ describe("selectSubagentsForParent", () => {
       EMPTY_PENDING_ARCHIVE_IDS,
     );
 
-    expect(rows.map((row) => [row.id, row.kind === "paseo" && row.waitingOn])).toEqual([
-      ["busy-tree", 1],
-      ["finished-tree", undefined],
+    expect(rows.map((row) => [row.id, row.kind === "paseo" && row.hasBusyDescendant])).toEqual([
+      ["busy-tree", true],
+      ["finished-tree", false],
     ]);
     expect(rows.filter(isFinishedSubagent).map((row) => row.id)).toEqual(["finished-tree"]);
   });
@@ -522,6 +523,7 @@ describe("selectSubagentsForParent", () => {
         status: "running",
         workspaceId: "workspace-1",
         backgroundWork: { count: 1 },
+        hasBusyDescendant: false,
         turn: { phase: "idle", cancellationRequestId: null },
         requiresAttention: true,
         createdAt,
@@ -532,6 +534,7 @@ describe("selectSubagentsForParent", () => {
       "backgroundWork",
       "createdAt",
       "description",
+      "hasBusyDescendant",
       "id",
       "kind",
       "provider",
@@ -707,21 +710,35 @@ describe("createSubagentsForParentSelector", () => {
     expect(after.map((row) => row.id)).toEqual(["child-a", "child-b"]);
   });
 
-  it("recomputes when a grandchild starts and finishes", () => {
-    const setGrandchild = (status: Agent["status"]) =>
-      setAgents([
-        makeAgent({ id: "parent" }),
-        makeAgent({ id: "child", parentAgentId: "parent" }),
-        makeAgent({ id: "grandchild", parentAgentId: "child", status }),
-      ]);
+  it.each([0, 1])("tracks grandchild activity with %i daemon waits", (waitingOn) => {
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child", parentAgentId: "parent", waitingOn }),
+      makeAgent({ id: "grandchild", parentAgentId: "child" }),
+    ]);
     const select = createSubagentsForParentSelector(params, EMPTY_PENDING_ARCHIVE_IDS);
-
-    setGrandchild("idle");
-    expect(select(useSessionStore.getState()).filter(isFinishedSubagent)).toHaveLength(1);
-    setGrandchild("running");
-    expect(select(useSessionStore.getState()).filter(isFinishedSubagent)).toHaveLength(0);
-    setGrandchild("idle");
-    expect(select(useSessionStore.getState()).filter(isFinishedSubagent)).toHaveLength(1);
+    const directChildren = () =>
+      selectSubagentBucket(useSessionStore.getState().sessions[SERVER_ID]!.agentIndex, {
+        serverId: SERVER_ID,
+        agentId: "parent",
+      });
+    const bucket = directChildren();
+    expect(bucket?.has("child")).toBe(true);
+    const check = (hasBusyDescendant: boolean) => {
+      expect(directChildren()).toBe(bucket);
+      const rows = select(useSessionStore.getState());
+      expect(rows[0]).toMatchObject({ waitingOn, hasBusyDescendant });
+      expect(rows.filter(isFinishedSubagent)).toHaveLength(waitingOn || hasBusyDescendant ? 0 : 1);
+    };
+    check(false);
+    for (const status of ["running", "idle"] as const) {
+      useSessionStore
+        .getState()
+        .setAgents(SERVER_ID, (current) =>
+          new Map(current).set("grandchild", { ...current.get("grandchild")!, status }),
+        );
+      check(status === "running");
+    }
   });
 
   it("keeps the previous rows when a changed agents map yields the same rows", () => {

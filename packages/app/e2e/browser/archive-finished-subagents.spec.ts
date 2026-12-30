@@ -70,6 +70,11 @@ test.describe("Archive finished subagents", () => {
       parentId: agents.parent.id,
       title: "Finished sibling",
     });
+    await openAgentRoute(page, { workspaceId: agents.workspaceId, agentId: agents.parent.id });
+    await expect(page.getByTestId("subagents-track-header")).toHaveAttribute(
+      "aria-label",
+      "2 subagents",
+    );
     const grandchild = await workspace.client.createAgent({
       provider: "mock",
       cwd: workspace.repoPath,
@@ -85,7 +90,6 @@ test.describe("Archive finished subagents", () => {
       (snapshot) => snapshot.status === "running",
     );
 
-    await openAgentRoute(page, { workspaceId: agents.workspaceId, agentId: agents.parent.id });
     await expect(page.getByTestId("subagents-track-header")).toHaveAttribute(
       "aria-label",
       "1 waiting",
