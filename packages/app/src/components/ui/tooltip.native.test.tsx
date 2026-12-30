@@ -3,11 +3,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import { Text } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  PointerCapabilitiesProvider,
-  type PointerCapabilitiesSource,
-} from "@/hooks/pointer-capabilities";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
+import { PointerCapabilitiesProvider } from "@/hooks/pointer-capabilities";
+import { FINE_POINTER_SOURCE } from "@/test/toolbar-chrome";
+import { Tooltip, TooltipTrigger } from "./tooltip";
 
 vi.mock("@/constants/platform", () => ({
   isWeb: false,
@@ -18,36 +16,6 @@ vi.mock("@/constants/layout", () => ({
   useIsCompactFormFactor: () => false,
 }));
 
-vi.mock("@gorhom/portal", () => ({
-  Portal: ({ children }: { children: React.ReactNode }) => children,
-}));
-
-vi.mock("@/components/ui/floating-panel-portal", () => ({
-  useFloatingPanelPortalHostName: () => "test-host",
-  measureFloatingPanelPortalHost: async () => ({ x: 0, y: 0, width: 800, height: 600 }),
-}));
-
-vi.mock("react-native-reanimated", () => ({
-  default: {
-    View: "div",
-  },
-  FadeIn: { duration: () => ({}) },
-  FadeOut: { duration: () => ({}) },
-}));
-
-vi.mock("react-native-unistyles", () => ({
-  StyleSheet: {
-    create: (styles: unknown) => styles,
-  },
-}));
-
-const FINE_POINTER_SNAPSHOT = { finePointer: true, touchScreen: false };
-const FINE_POINTER_SOURCE: PointerCapabilitiesSource = {
-  getSnapshot: () => FINE_POINTER_SNAPSHOT,
-  subscribe: () => () => {},
-  hasTouchPrimaryPointer: () => false,
-};
-
 type PointerHandler = (event: unknown) => void;
 type HoverHandler = (event: unknown) => void;
 
@@ -56,19 +24,9 @@ interface NativeTriggerHandle {
   pointerLeave: () => void;
 }
 
-function attachNativeMeasure(el: HTMLButtonElement | null): void {
-  if (!el) return;
-  Object.assign(el, {
-    measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) => {
-      cb(10, 20, 40, 24);
-    },
-  });
-}
-
-function useNativeRef(ref: React.ForwardedRef<HTMLButtonElement>) {
+function useForwardedRef(ref: React.ForwardedRef<HTMLButtonElement>) {
   return useCallback(
     (node: HTMLButtonElement | null) => {
-      attachNativeMeasure(node);
       if (typeof ref === "function") ref(node);
       else if (ref) ref.current = node;
     },
@@ -91,7 +49,7 @@ function createPointerOnlyTrigger(name: string) {
       onPointerEnter: props.onPointerEnter,
       onPointerLeave: props.onPointerLeave,
     };
-    const setRef = useNativeRef(ref);
+    const setRef = useForwardedRef(ref);
     return (
       <button type="button" data-testid={name} ref={setRef}>
         {props.children}
@@ -138,7 +96,7 @@ function createDesktopPressableTrigger(name: string) {
       onHoverIn: props.onHoverIn,
       onHoverOut: props.onHoverOut,
     };
-    const setRef = useNativeRef(ref);
+    const setRef = useForwardedRef(ref);
     return (
       <button type="button" data-testid={name} ref={setRef}>
         {props.children}
@@ -212,9 +170,6 @@ describe("TooltipTrigger on native desktop (GPUI)", () => {
             <Text>Help</Text>
           </viewLike.Component>
         </TooltipTrigger>
-        <TooltipContent testID="tip">
-          <Text>Help tooltip</Text>
-        </TooltipContent>
       </Tooltip>,
     );
 
@@ -249,9 +204,6 @@ describe("TooltipTrigger on native desktop (GPUI)", () => {
             <Text>Settings</Text>
           </pressable.Component>
         </TooltipTrigger>
-        <TooltipContent testID="tip">
-          <Text>Settings tooltip</Text>
-        </TooltipContent>
       </Tooltip>,
     );
 
