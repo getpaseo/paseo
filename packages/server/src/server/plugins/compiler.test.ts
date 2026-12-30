@@ -7,9 +7,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import * as esbuild from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
+import { createRuntimeBoundaryPlugin } from "./compiler-build.js";
 import {
   PluginCompiler,
   compilePlugin,
@@ -136,6 +138,21 @@ export default function contribute(server) {
     ),
   ]);
   return { directory, client, server };
+}
+
+/** The boundary plugin, noting the folder and specifier of every import it asks esbuild to resolve. */
+function recordResolutions(plugin: esbuild.Plugin, asked: string[]): esbuild.Plugin {
+  return {
+    ...plugin,
+    setup: (build) =>
+      plugin.setup({
+        ...build,
+        resolve: (specifier, options) => {
+          asked.push(`${path.basename(options?.resolveDir ?? "")} ${specifier}`);
+          return build.resolve(specifier, options);
+        },
+      }),
+  };
 }
 
 async function createRootAlias(directory: string): Promise<string> {
@@ -471,6 +488,61 @@ export type Value = string;`,
     await writeFile(
       path.join(entries.directory, "shared/labels.ts"),
       'import type { Value } from "./context"; export const clientLabel: Value = "client"; export const serverLabel: Value = "server";',
+    );
+    await expect(compilePlugin(entries)).rejects.toThrow("server-only module");
+  });
+
+  it("asks esbuild once for an import that several files in a folder share", async () => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      path.join(entries.directory, "server", "other.ts"),
+      `import { serverLabel } from "../shared/labels";
+export const other = serverLabel;`,
+    );
+    await writeFile(
+      entries.server,
+      `import { handler } from "./server/handler";
+import { other } from "./server/other";
+export default () => [handler, other];`,
+    );
+    const directory = realpathSync.native(entries.directory);
+    const asked: string[] = [];
+
+    await esbuild.build({
+      entryPoints: [path.join(directory, "index.server.ts")],
+      bundle: true,
+      write: false,
+      plugins: [recordResolutions(createRuntimeBoundaryPlugin("server", directory), asked)],
+    });
+
+    const root = path.basename(directory);
+    expect(asked.sort()).toEqual([
+      `${root} ./server/handler`,
+      `${root} ./server/other`,
+      "server ../shared/labels",
+    ]);
+  });
+
+  it("allows an aliased server import that esbuild erases from the client bundle", async () => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      path.join(entries.directory, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "@server/*": ["server/*"] } } }),
+    );
+    const surface = path.join(entries.directory, "client", "surface.tsx");
+    // Without `type`, only esbuild knows that nothing of the module is left.
+    await writeFile(
+      surface,
+      `import { handler } from "@server/handler";
+export function Surface(props: { handler: typeof handler }) { return null; }`,
+    );
+    await expect(compilePlugin(entries)).resolves.toMatchObject({
+      clientBundle: expect.any(String),
+    });
+    await writeFile(
+      surface,
+      `import { handler } from "@server/handler";
+export function Surface() { return handler(); }`,
     );
     await expect(compilePlugin(entries)).rejects.toThrow("server-only module");
   });
