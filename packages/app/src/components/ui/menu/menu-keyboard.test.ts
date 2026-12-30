@@ -435,6 +435,46 @@ describe("createMenuKeyboardController", () => {
     expect(sourcesChild.focusCount).toBe(1);
   });
 
+  it("closes an empty submenu on ArrowLeft even when focus stayed on the parent trigger", () => {
+    let openPath: string[] = [];
+    const closeSub = vi.fn((depth: number) => {
+      openPath = openPath.slice(0, depth);
+    });
+    const controller = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => openPath,
+      closeSub,
+      cancelHoverTimers: () => {},
+      scheduleMicrotask: (cb) => cb(),
+    });
+
+    const archivedTrigger = makeItem({
+      id: "archived",
+      depth: 0,
+      subPageId: "archived-page",
+      openSub: () => {
+        openPath = ["archived-page"];
+      },
+    });
+    controller.registerItem(archivedTrigger);
+    controller.onPagePlaced(0, true);
+    expect(controller.getSnapshot().activeItemId).toBe("archived");
+
+    // ArrowRight opens the empty submenu (only a non-focusable hint renders, no registered items).
+    expect(controller.handleKeyDown(keyEvent("ArrowRight"))).toBe(true);
+    expect(openPath).toEqual(["archived-page"]);
+    controller.onPagePlaced(1, true, "archived-page");
+    expect(controller.getSnapshot().activeDepth).toBe(0);
+    expect(controller.getSnapshot().activeItemId).toBe("archived");
+
+    // ArrowLeft closes the open empty submenu and keeps focus on the parent trigger.
+    expect(controller.handleKeyDown(keyEvent("ArrowLeft"))).toBe(true);
+    expect(closeSub).toHaveBeenCalledWith(0);
+    expect(openPath).toEqual([]);
+    expect(controller.getSnapshot().activeDepth).toBe(0);
+    expect(controller.getSnapshot().activeItemId).toBe("archived");
+  });
+
   it("keeps two menu controller instances completely isolated", () => {
     const first = createMenuKeyboardController({
       hasFocusedTextInput: () => false,

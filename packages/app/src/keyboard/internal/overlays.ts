@@ -23,9 +23,40 @@ export function createOverlayRegistry() {
       undefined,
     );
   }
+  /**
+   * Active dispatch chain ordered from highest/newest overlay downward, stopping at the first
+   * focus-managing overlay. Non-focus-managing overlays (such as HoverCard) get first refusal on
+   * keys they handle (like Escape) and let unhandled keys fall through to lower active layers.
+   */
+  function getActiveChain(): OverlayEntry[] {
+    if (entries.length === 0) return [];
+    const ordered = entries
+      .map((entry, index) => ({ entry, layer: entry.getLayer(), index }))
+      .sort((a, b) => b.layer - a.layer || b.index - a.index);
+    const chain: OverlayEntry[] = [];
+    for (const item of ordered) {
+      chain.push(item.entry);
+      if (item.entry.manageFocus) break;
+    }
+    return chain;
+  }
   return {
     getTop,
-    getKeys: () => getTop()?.getKeys() ?? [],
+    getKeys(): readonly string[] {
+      const chain = getActiveChain();
+      if (chain.length === 0) return [];
+      if (chain.length === 1) return chain[0].getKeys();
+      const keys: string[] = [];
+      const seen = new Set<string>();
+      for (const entry of chain) {
+        for (const key of entry.getKeys()) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+          keys.push(key);
+        }
+      }
+      return keys;
+    },
     hasActive: () => entries.length > 0,
     hasFocusManagingOverlay: () => entries.some((entry) => entry.manageFocus),
     subscribe(listener: () => void) {
@@ -35,7 +66,7 @@ export function createOverlayRegistry() {
       };
     },
     notifyKeysChanged(entry: OverlayEntry) {
-      if (getTop() === entry) {
+      if (getActiveChain().includes(entry)) {
         notify();
       }
     },
@@ -51,9 +82,13 @@ export function createOverlayRegistry() {
     },
     dispatch(event: KeyboardInputEvent): boolean {
       if (event.isComposing || event.key === "Process") return false;
-      if (!getTop()?.onKeyDown(event)) return false;
-      event.stopPropagation();
-      return true;
+      for (const entry of getActiveChain()) {
+        if (entry.onKeyDown(event)) {
+          event.stopPropagation();
+          return true;
+        }
+      }
+      return false;
     },
   };
 }

@@ -219,4 +219,58 @@ describe("createNewTabNavigationController", () => {
     expect(controller.getSnapshot().activeRowId).toBe("a");
     expect(controller.getSnapshot().selectionOwned).toBe(true);
   });
+
+  it("keeps keyboard navigation alive when focus fires before the previous row's blur (GPUI focus order)", () => {
+    const controller = createNewTabNavigationController({
+      hasFocusedTextInput: () => false,
+      onFocusPane: () => {},
+      scheduleMicrotask: (cb) => cb(),
+    });
+    let currentFocused: string | null = null;
+    const registerOutOfOrderNode = (id: string) => {
+      controller.registerNode(id, {
+        focus: () => {
+          const prev = currentFocused;
+          currentFocused = id;
+          // GPUI can deliver onFocus(next) before onBlur(prev), clearing pendingFocusRowId first.
+          controller.onRowFocus(id);
+          if (prev !== null && prev !== id) {
+            controller.onRowBlur(prev);
+          }
+        },
+      });
+    };
+
+    registerOutOfOrderNode("agent");
+    registerOutOfOrderNode("terminal");
+    registerOutOfOrderNode("diff");
+    controller.setRows([
+      { id: "agent", disabled: false, activate: () => {} },
+      { id: "terminal", disabled: false, activate: () => {} },
+      { id: "diff", disabled: false, activate: () => {} },
+    ]);
+    controller.setEnvironment({ isInteractive: true, hasHardwareKeyboard: true });
+    expect(controller.getSnapshot().activeRowId).toBe("agent");
+
+    // Revisit Terminal via down -> down -> up, then continue navigating.
+    expect(controller.handleKeyDown(keyEvent("ArrowDown"))).toBe(true);
+    expect(controller.getSnapshot().activeRowId).toBe("terminal");
+    expect(controller.handleKeyDown(keyEvent("ArrowDown"))).toBe(true);
+    expect(controller.getSnapshot().activeRowId).toBe("diff");
+    expect(controller.handleKeyDown(keyEvent("ArrowUp"))).toBe(true);
+    expect(controller.getSnapshot().activeRowId).toBe("terminal");
+    expect(controller.getSnapshot().selectionOwned).toBe(true);
+
+    // Must not freeze on revisited row.
+    expect(controller.handleKeyDown(keyEvent("ArrowDown"))).toBe(true);
+    expect(controller.getSnapshot().activeRowId).toBe("diff");
+
+    // End -> Home -> ArrowDown must also keep ownership intact.
+    expect(controller.handleKeyDown(keyEvent("End"))).toBe(true);
+    expect(controller.getSnapshot().activeRowId).toBe("diff");
+    expect(controller.handleKeyDown(keyEvent("Home"))).toBe(true);
+    expect(controller.getSnapshot().activeRowId).toBe("agent");
+    expect(controller.handleKeyDown(keyEvent("ArrowDown"))).toBe(true);
+    expect(controller.getSnapshot().activeRowId).toBe("terminal");
+  });
 });

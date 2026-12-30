@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
+import { useOverlayRegistration } from "@/keyboard";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
@@ -236,7 +237,30 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     );
   }
 
-  async function renderPanel(queryClient: QueryClient, daemonClient = fakeDaemon) {
+  function PassiveHoverOverlay({ active, onEscape }: { active: boolean; onEscape: () => void }) {
+    useOverlayRegistration({
+      name: "test.hover-card",
+      keys: ["Escape"],
+      active,
+      layer: 1000,
+      manageFocus: false,
+      onKeyDown: (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onEscape();
+          return true;
+        }
+        return false;
+      },
+    });
+    return null;
+  }
+
+  async function renderPanel(
+    queryClient: QueryClient,
+    daemonClient = fakeDaemon,
+    extra: React.ReactNode = null,
+  ) {
     renderIteration += 1;
     const runtimeStore = await connectHostRuntime({ serverId: SERVER_ID, client: daemonClient });
     createdRuntimeStores.push(runtimeStore);
@@ -248,6 +272,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
             <I18nextProvider i18n={i18n}>
               <CoreRegistriesProvider>
                 <PaneProviders>
+                  {extra}
                   <NewTabPanel />
                 </PaneProviders>
               </CoreRegistriesProvider>
@@ -465,5 +490,38 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     });
     expect(focusPane).toHaveBeenCalledTimes(1);
     await expect.poll(() => document.activeElement).toBe(firstRow);
+  });
+
+  it("navigates with arrows while a passive HoverCard overlay is open and still lets Escape dismiss the HoverCard", async () => {
+    const onEscape = vi.fn();
+    const emptyClient = createFakeClient(
+      vi.fn().mockResolvedValue({
+        entries: [],
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+    );
+
+    await renderPanel(
+      new QueryClient(),
+      emptyClient,
+      <PassiveHoverOverlay active onEscape={onEscape} />,
+    );
+
+    const firstRow = host.querySelector('[data-testid="workspace-new-tab-agent"]') as HTMLElement;
+    const secondRow = host.querySelector(
+      '[data-testid="workspace-new-tab-terminal"]',
+    ) as HTMLElement;
+    const thirdRow = host.querySelector('[data-testid="workspace-new-tab-diff"]') as HTMLElement;
+
+    await expect.poll(() => document.activeElement).toBe(firstRow);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(secondRow);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(thirdRow);
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(secondRow);
+
+    await userEvent.keyboard("{Escape}");
+    expect(onEscape).toHaveBeenCalledTimes(1);
   });
 });

@@ -30,6 +30,7 @@ vi.mock("./menu-overlay", async (importOriginal) => {
 
 import {
   MenuCheckboxItem,
+  MenuHint,
   MenuItem,
   MenuRoot,
   MenuSubTrigger,
@@ -1390,5 +1391,40 @@ describe("menu keyboard navigation across items, disabled rows, submenus, hover,
       .toBe("sources-row");
     await userEvent.keyboard("{ArrowRight}");
     await waitForMenuPlacedAndFocused("menu-sources", "sources-action");
+  });
+
+  it("closes an empty submenu (no focusable items) on ArrowLeft while keeping parent trigger focus", async () => {
+    const emptyPages: MenuPageDefinition[] = [
+      {
+        id: "archived",
+        title: "Archived agents",
+        content: <MenuHint testID="empty-hint">No archived agents</MenuHint>,
+      },
+    ];
+    mount(
+      <View style={AWAY_FROM_EDGE}>
+        <MenuRoot>
+          <MenuTrigger testID="trigger" accessibilityRole="button" accessibilityLabel="Open menu">
+            <Text>Open</Text>
+          </MenuTrigger>
+          <MenuSurface pages={emptyPages} testID="menu">
+            <MenuSubTrigger id="archived" testID="archived-row">
+              Archived agents
+            </MenuSubTrigger>
+          </MenuSurface>
+        </MenuRoot>
+      </View>,
+    );
+
+    act(() => element("trigger").click());
+    await waitForMenuPlacedAndFocused("menu", "archived-row");
+
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.poll(() => document.querySelector('[data-testid="menu-archived"]')).not.toBeNull();
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("archived-row");
+
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.poll(() => document.querySelector('[data-testid="menu-archived"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("archived-row");
   });
 });

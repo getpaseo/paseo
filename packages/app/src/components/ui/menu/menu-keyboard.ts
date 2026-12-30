@@ -337,11 +337,14 @@ export function createMenuKeyboardController(
   }
 
   function handleCloseSubmenuKey(event: KeyboardInputEvent): boolean {
-    if (!itemFocusOwned || activeDepth === 0) return false;
+    if (!itemFocusOwned) return false;
+    const openPath = options.getOpenPath();
+    const targetDepth = Math.max(activeDepth, openPath.length);
+    if (targetDepth === 0) return false;
     interactionMode = "keyboard";
     options.cancelHoverTimers();
-    const parentDepth = activeDepth - 1;
-    const closedPageId = options.getOpenPath()[parentDepth] ?? null;
+    const parentDepth = targetDepth - 1;
+    const closedPageId = openPath[parentDepth] ?? null;
     pendingSubmenuFocus = null;
     options.closeSub(parentDepth);
 

@@ -215,6 +215,10 @@ export function createNewTabNavigationController(
       if (pendingFocusRowId !== null && pendingFocusRowId !== rowId) {
         return;
       }
+      // Late blur from a previous row after focus already landed on another row (GPUI focus order).
+      if (activeRowId !== rowId || focusedRowId !== null) {
+        return;
+      }
       selectionOwned = false;
       emitIfChanged();
     },
