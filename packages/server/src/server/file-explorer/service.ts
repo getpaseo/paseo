@@ -118,16 +118,7 @@ const FILE_TYPE_SAMPLE_BYTES = 8192;
 export const FILE_EXPLORER_STREAM_CHUNK_BYTES = 256 * 1024;
 export const MAX_EDITABLE_FILE_BYTES = 1024 * 1024;
 const MAX_CONCURRENT_DIRECTORY_ENTRY_STATS = 16;
-/**
- * Server-side cap for inline file reads (`readExplorerFileBytes` /
- * `readExplorerFile`): the bytes are buffered whole and sent over the JSON
- * channel, so without a cap a huge file could OOM the daemon. Applied inside
- * the read regardless of any client-supplied `maxBytes`; the streaming
- * download path (`streamExplorerFile`) is not subject to it. 10 MiB keeps
- * inline display generous while bounding a single allocation.
- */
-export const MAX_EXPLORER_INLINE_FILE_BYTES = 10 * 1024 * 1024;
-const FILE_TOO_LARGE_TO_DISPLAY_MESSAGE = "File is too large to display";
+const MAX_EXPLORER_INLINE_FILE_BYTES = 10 * 1024 * 1024;
 const READ_FILE_OPEN_FLAGS =
   process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
 const ACCESS_OUTSIDE_WORKSPACE_MESSAGE = "Access outside of workspace is not allowed";
@@ -146,36 +137,25 @@ function matchesExpectedRevision(
     : stats.mtime.toISOString() === expectedModifiedAt;
 }
 
-/**
- * Per-path async mutex serializing the revision re-check + rename inside
- * `writeExplorerFile`, keyed by resolved absolute path: writes to different
- * files never block each other, while two in-process writes to the same file
- * cannot both pass the expected-revision check against the same revision.
- * This only excludes writers in this process; an external writer can still
- * land between the re-check and the rename.
- */
+// Only writers in this daemon participate. External editors can still race the rename.
 const explorerWriteLocks = new Map<string, Promise<void>>();
 
-async function withExplorerWriteLock<T>(resolvedPath: string, run: () => Promise<T>): Promise<T> {
-  const previous = explorerWriteLocks.get(resolvedPath) ?? Promise.resolve();
-  let releaseLock: () => void = () => undefined;
-  const currentLock = new Promise<void>((resolve) => {
-    releaseLock = resolve;
+async function withExplorerWriteLock(
+  resolvedPath: string,
+  run: () => Promise<ExplorerFileWriteResult>,
+): Promise<ExplorerFileWriteResult> {
+  const previous = explorerWriteLocks.get(resolvedPath);
+  let resolve!: () => void;
+  const promise = new Promise<void>((release) => {
+    resolve = release;
   });
-  // A rejected predecessor must neither block this waiter nor reject the
-  // chain: queue behind it either way and swallow its rejection below, so
-  // the lock can never leak and FIFO order is preserved.
-  const chained = previous.then(
-    () => currentLock,
-    () => currentLock,
-  );
-  explorerWriteLocks.set(resolvedPath, chained);
+  explorerWriteLocks.set(resolvedPath, promise);
   try {
-    await previous.catch(() => undefined);
+    await previous;
     return await run();
   } finally {
-    releaseLock();
-    if (explorerWriteLocks.get(resolvedPath) === chained) {
+    resolve();
+    if (explorerWriteLocks.get(resolvedPath) === promise) {
       explorerWriteLocks.delete(resolvedPath);
     }
   }
@@ -324,7 +304,7 @@ export async function readExplorerFileBytes({
       throw new Error("Requested path is not a file");
     }
     if (stats.size > BigInt(MAX_EXPLORER_INLINE_FILE_BYTES)) {
-      throw new Error(FILE_TOO_LARGE_TO_DISPLAY_MESSAGE);
+      throw new Error("File is too large to display");
     }
 
     const ext = path.extname(filePath.resolvedPath).toLowerCase();
@@ -335,10 +315,15 @@ export async function readExplorerFileBytes({
       revision: fileRevision(stats),
     };
 
-    const buffer = await readFileHandleBounded(handle, MAX_EXPLORER_INLINE_FILE_BYTES);
-    if (buffer.byteLength > MAX_EXPLORER_INLINE_FILE_BYTES) {
-      throw new Error(FILE_TOO_LARGE_TO_DISPLAY_MESSAGE);
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of readFileHandleChunks(
+      handle,
+      basePayload.size,
+      basePayload.revision,
+    )) {
+      chunks.push(chunk);
     }
+    const buffer = Buffer.concat(chunks, basePayload.size);
     if (ext in IMAGE_MIME_TYPES) {
       return {
         ...basePayload,
@@ -449,30 +434,6 @@ async function isFileHandleBinary(handle: FileHandle, advertisedSize: number): P
     return true;
   }
   return suspiciousBytes / advertisedSize > 0.3;
-}
-
-/**
- * Reads at most `maxBytes + 1` bytes, so a file that grows past the cap
- * between the stat pre-check and the read is detected (by the caller's
- * length check) without ever buffering the whole grown file.
- */
-async function readFileHandleBounded(handle: FileHandle, maxBytes: number): Promise<Buffer> {
-  const limit = maxBytes + 1;
-  const chunks: Buffer[] = [];
-  let total = 0;
-  let position = 0;
-  while (total < limit) {
-    const toRead = Math.min(FILE_EXPLORER_STREAM_CHUNK_BYTES, limit - total);
-    const chunk = Buffer.allocUnsafe(toRead);
-    const { bytesRead } = await handle.read(chunk, 0, toRead, position);
-    if (bytesRead === 0) {
-      break;
-    }
-    chunks.push(chunk.subarray(0, bytesRead));
-    total += bytesRead;
-    position += bytesRead;
-  }
-  return Buffer.concat(chunks, total);
 }
 
 async function* readFileHandleChunks(
@@ -637,7 +598,7 @@ export async function writeExplorerFile({
             modifiedAt: latestStats.mtime.toISOString(),
             revision: fileRevision(latestStats),
           },
-        } as ExplorerFileWriteResult;
+        };
       }
       await fs.rename(temporaryPath, filePath.resolvedPath);
       const stats = await fs.stat(filePath.resolvedPath, { bigint: true });
@@ -646,7 +607,7 @@ export async function writeExplorerFile({
         modifiedAt: stats.mtime.toISOString(),
         size: Number(stats.size),
         revision: fileRevision(stats),
-      } as ExplorerFileWriteResult;
+      };
     });
   } catch (error) {
     return { status: "error", error: error instanceof Error ? error.message : String(error) };
