@@ -148,7 +148,7 @@ import {
   buildStringCommandShellInvocation,
   createStringCommandShellEnvOverlay,
 } from "../../../utils/string-command-shell.js";
-import { spawnProcess, type SpawnProcessOptions } from "../../../utils/spawn.js";
+import { spawnProcess } from "../../../utils/spawn.js";
 import {
   type DiagnosticEntry,
   toDiagnosticErrorMessage,
@@ -493,11 +493,24 @@ export type ACPCatalogModelResolver = (
   context: ACPCatalogModelResolverContext,
 ) => Promise<AgentModelDefinition[]>;
 
-export type ACPProcessSpawner = (
-  command: string,
-  args: string[],
-  options?: SpawnProcessOptions,
-) => ChildProcess;
+async function checkACPLaunch(
+  runtimeSettings: ProviderRuntimeSettings | undefined,
+  defaultCommand: [string, ...string[]],
+  launchEnv?: Record<string, string>,
+) {
+  const launch = await resolveACPLaunch(runtimeSettings?.command, defaultCommand);
+  const availability = await checkProviderLaunchAvailable({
+    ...launch,
+    env: createProviderEnv({ runtimeSettings, overlays: [launchEnv] }),
+  });
+  return {
+    launch,
+    availability,
+    command: availability.available ? (availability.resolvedPath ?? launch.command) : undefined,
+  };
+}
+
+export type ACPProcessSpawner = typeof spawnProcess;
 
 interface ACPAgentClientOptions {
   provider: string;
@@ -1777,7 +1790,7 @@ export class ACPAgentClient implements AgentClient {
     client: ACPClient = this.buildProbeClient(),
     ownsProcessGroup = false,
   ): Promise<ACPProcessTransport> {
-    const { command, args } = await this.resolveLaunchCommand();
+    const { command, args } = await this.resolveLaunchCommand(launchEnv);
     const detached = ownsProcessGroup && process.platform !== "win32";
     const child = this.spawnChildProcess(command, args, {
       cwd: process.cwd(),
@@ -2052,36 +2065,32 @@ export class ACPAgentClient implements AgentClient {
     }
   }
 
-  protected async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
-    const launch = await resolveACPLaunch(this.runtimeSettings?.command, this.defaultCommand);
-    const availability = await checkProviderLaunchAvailable({
-      ...launch,
-      env: createProviderEnv({ runtimeSettings: this.runtimeSettings }),
-    });
-    if (!availability.available) {
-      const message = `${this.provider} command '${launch.command}' not found`;
-      if (launch.source === "override") {
-        throw new Error(message);
-      }
-      throw await defaultProviderExecutableError(launch.command, message);
+  protected checkLaunch(launchEnv?: Record<string, string>) {
+    return checkACPLaunch(this.runtimeSettings, this.defaultCommand, launchEnv);
+  }
+
+  private async resolveLaunchCommand(launchEnv?: Record<string, string>) {
+    const { launch, command } = await this.checkLaunch(launchEnv);
+    if (!command) {
+      throw await this.missingCommandError(launch);
     }
-    return {
-      command: availability.resolvedPath ?? launch.command,
-      args: launch.args,
-    };
+    return { command, args: launch.args };
+  }
+
+  protected async missingCommandError(launch: ResolvedProviderLaunch): Promise<Error> {
+    const message = `${this.provider} command '${launch.command}' not found`;
+    return launch.source === "override"
+      ? new Error(message)
+      : defaultProviderExecutableError(launch.command, message);
   }
 
   async resolveUsageLaunch(): Promise<ProviderLaunch | undefined> {
-    const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
-      defaultBinary: this.defaultCommand[0],
-    });
-    const args =
-      prefix.source === "override"
-        ? prefix.args
-        : [...prefix.args, ...this.defaultCommand.slice(1)];
+    const { command, args } = await resolveACPLaunch(
+      this.runtimeSettings?.command,
+      this.defaultCommand,
+    );
     return {
-      command: prefix.command,
+      command,
       args,
       env: createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings }),
     };
@@ -3615,19 +3624,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async spawnProcess(): Promise<SpawnedACPProcess> {
-    const launch = await resolveACPLaunch(this.runtimeSettings?.command, this.defaultCommand);
-    const availability = await checkProviderLaunchAvailable({
-      ...launch,
-      env: createProviderEnv({
-        runtimeSettings: this.runtimeSettings,
-        overlays: [this.launchEnv],
-      }),
-    });
-    if (!availability.available) {
+    const { launch, command } = await checkACPLaunch(
+      this.runtimeSettings,
+      this.defaultCommand,
+      this.launchEnv,
+    );
+    if (!command) {
       throw new Error(`${this.provider} command '${launch.command}' not found`);
     }
 
-    const command = availability.resolvedPath ?? launch.command;
     const child = this.spawnChildProcess(command, launch.args, {
       wrap: this.wrap,
       cwd: await this.resolveProcessCwd(),

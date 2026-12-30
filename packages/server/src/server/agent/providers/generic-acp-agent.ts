@@ -1,10 +1,6 @@
 import type { Logger } from "pino";
 
-import {
-  checkProviderLaunchAvailable,
-  createProviderEnv,
-  resolveProviderLaunch,
-} from "../provider-launch-config.js";
+import type { ResolvedProviderLaunch } from "../provider-launch-config.js";
 import {
   ACPAgentClient,
   type ACPCatalogModelResolver,
@@ -40,7 +36,6 @@ interface GenericACPAgentClientOptions {
 }
 
 export class GenericACPAgentClient extends ACPAgentClient {
-  private readonly command: [string, ...string[]];
   private readonly providerId?: string;
   private readonly label?: string;
   private readonly diagnosticPhaseTimeoutMs?: number;
@@ -67,38 +62,25 @@ export class GenericACPAgentClient extends ACPAgentClient {
       now: options.now,
     });
 
-    this.command = options.command;
     this.providerId = options.providerId;
     this.label = options.label;
     this.diagnosticPhaseTimeoutMs = options.diagnosticPhaseTimeoutMs;
   }
 
-  protected override async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
-    const launch = await this.resolveConfiguredLaunch();
-    const availability = await checkProviderLaunchAvailable(launch);
-    if (!availability.available) {
-      throw new Error(`${this.providerId ?? this.provider} command '${launch.command}' not found`);
-    }
-    return { command: availability.resolvedPath ?? launch.command, args: launch.args };
-  }
-
-  override async isAvailable(): Promise<boolean> {
-    const launch = await this.resolveConfiguredLaunch();
-    const availability = await checkProviderLaunchAvailable(launch);
-    return availability.available;
+  protected override async missingCommandError(launch: ResolvedProviderLaunch): Promise<Error> {
+    return new Error(`${this.providerId ?? this.provider} command '${launch.command}' not found`);
   }
 
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     const providerName = formatProviderName(this.label, this.providerId);
     const entries: DiagnosticEntry[] = [
       { label: "Provider ID", value: this.providerId ?? "unknown" },
-      { label: "Configured command", value: this.command.join(" ") },
+      { label: "Configured command", value: this.defaultCommand.join(" ") },
     ];
-    const versionProbe = buildVersionProbeCommand(this.command);
+    const versionProbe = buildVersionProbeCommand(this.defaultCommand);
 
     try {
-      const launch = await this.resolveConfiguredLaunch();
-      const availability = await checkProviderLaunchAvailable(launch);
+      const { launch, availability } = await this.checkLaunch();
       entries.push(
         ...(await buildBinaryDiagnosticRows(launch, availability, {
           binaryLabel: "Launcher binary",
@@ -127,14 +109,6 @@ export class GenericACPAgentClient extends ACPAgentClient {
     return {
       diagnostic: formatProviderDiagnostic(providerName, entries),
     };
-  }
-
-  private async resolveConfiguredLaunch() {
-    const launch = await resolveProviderLaunch({
-      commandConfig: { mode: "replace", argv: this.command },
-      defaultBinary: this.command[0],
-    });
-    return { ...launch, env: createProviderEnv({ runtimeSettings: this.runtimeSettings }) };
   }
 
   private async getACPProbeRowsForDiagnostic() {

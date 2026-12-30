@@ -4,7 +4,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
 
-import type { SpawnProcessOptions } from "../../../utils/spawn.js";
 import type { ACPProcessSpawner } from "./acp-agent.js";
 import { CopilotACPAgentClient } from "./copilot-acp-agent.js";
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
@@ -30,15 +29,14 @@ class RecordingSpawner {
   readonly calls: Array<{
     command: string;
     args: string[];
-    options?: SpawnProcessOptions;
   }> = [];
 
   get launchedArgs(): string[][] {
     return this.calls.map((call) => call.args);
   }
 
-  readonly spawn: ACPProcessSpawner = (command, args, options) => {
-    this.calls.push({ command, args, options });
+  readonly spawn: ACPProcessSpawner = (command, args) => {
+    this.calls.push({ command, args });
     throw new SpawnInterceptedError();
   };
 }
@@ -102,59 +100,60 @@ describe("ACP provider launch resolution", () => {
     expect(spawner.calls).toEqual([]);
   });
 
-  test("resolves a custom ACP command from the provider's PATH", async () => {
-    await withExecutableOnProviderPath("paseo-fixture-acp", async ({ env, executablePath }) => {
+  test("checks the transport executable with its launch environment", async () => {
+    class ProbeClient extends GenericACPAgentClient {
+      probe(env: Record<string, string>) {
+        return this.spawnTransport(env);
+      }
+    }
+    await withExecutableOnProviderPath("paseo-overlay-acp", async ({ env, executablePath }) => {
       const spawner = new RecordingSpawner();
-      const client = new GenericACPAgentClient({
+      const client = new ProbeClient({
         logger: createTestLogger(),
-        providerId: "my-agent",
-        command: ["paseo-fixture-acp", "acp"],
-        env,
+        command: ["paseo-overlay-acp"],
         spawnProcess: spawner.spawn,
       });
-
-      await expect(client.isAvailable()).resolves.toBe(true);
-
-      await expect(client.listImportableSessions()).rejects.toThrow(SpawnInterceptedError);
-      expect(spawner.calls).toHaveLength(1);
+      await expect(client.probe(env)).rejects.toThrow(SpawnInterceptedError);
       expectPathsEqual(spawner.calls[0]?.command, executablePath);
-      expect(spawner.calls[0]?.args).toEqual(["acp"]);
-
-      await expect(client.createSession({ provider: "acp", cwd: process.cwd() })).rejects.toThrow(
-        SpawnInterceptedError,
-      );
-      expect(spawner.calls).toHaveLength(2);
-      expectPathsEqual(spawner.calls[1]?.command, executablePath);
-      expect(spawner.calls[1]?.args).toEqual(["acp"]);
-
-      const { diagnostic } = await client.getDiagnostic();
-      expectDiagnosticResolvedPath(diagnostic, executablePath);
     });
   });
 
-  test("resolves Copilot from the provider's PATH", async () => {
-    await withExecutableOnProviderPath("copilot", async ({ env, executablePath }) => {
+  test.each([
+    {
+      provider: "acp" as const,
+      name: "paseo-fixture-acp",
+      args: ["acp"],
+      create: (env: Record<string, string>, spawnProcess: ACPProcessSpawner) =>
+        new GenericACPAgentClient({
+          logger: createTestLogger(),
+          providerId: "my-agent",
+          command: ["paseo-fixture-acp", "acp"],
+          env,
+          spawnProcess,
+        }),
+    },
+    {
+      provider: "copilot" as const,
+      name: "copilot",
+      args: ["--acp"],
+      create: (env: Record<string, string>, spawnProcess: ACPProcessSpawner) =>
+        new CopilotACPAgentClient({
+          logger: createTestLogger(),
+          runtimeSettings: { env },
+          spawnProcess,
+        }),
+    },
+  ])("resolves $name from the provider's PATH", async ({ provider, name, args, create }) => {
+    await withExecutableOnProviderPath(name, async ({ env, executablePath }) => {
       const spawner = new RecordingSpawner();
-      const client = new CopilotACPAgentClient({
-        logger: createTestLogger(),
-        runtimeSettings: { env },
-        spawnProcess: spawner.spawn,
-      });
-
+      const client = create(env, spawner.spawn);
       await expect(client.isAvailable()).resolves.toBe(true);
-
       await expect(client.listImportableSessions()).rejects.toThrow(SpawnInterceptedError);
-      expect(spawner.calls).toHaveLength(1);
-      expectPathsEqual(spawner.calls[0]?.command, executablePath);
-      expect(spawner.calls[0]?.args).toEqual(["--acp"]);
-
-      await expect(
-        client.createSession({ provider: "copilot", cwd: process.cwd() }),
-      ).rejects.toThrow(SpawnInterceptedError);
-      expect(spawner.calls).toHaveLength(2);
-      expectPathsEqual(spawner.calls[1]?.command, executablePath);
-      expect(spawner.calls[1]?.args).toEqual(["--acp"]);
-
+      await expect(client.createSession({ provider, cwd: process.cwd() })).rejects.toThrow(
+        SpawnInterceptedError,
+      );
+      expect(spawner.launchedArgs).toEqual([args, args]);
+      for (const call of spawner.calls) expectPathsEqual(call.command, executablePath);
       const { diagnostic } = await client.getDiagnostic();
       expectDiagnosticResolvedPath(diagnostic, executablePath);
     });

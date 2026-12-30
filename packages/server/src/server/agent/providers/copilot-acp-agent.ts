@@ -157,11 +157,7 @@ export class CopilotACPAgentClient extends ACPAgentClient {
             knownBinaryNames: ["copilot"],
           })),
           ...(await buildBinaryDiagnosticRows(launch, availability, {
-            versionCommand: {
-              command: availability.resolvedPath ?? launch.command,
-              args: [...launch.args, "--version"],
-              env: this.runtimeSettings?.env,
-            },
+            versionEnv: this.runtimeSettings?.env,
           })),
         ]),
       };
