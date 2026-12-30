@@ -36,12 +36,14 @@ describe("plugin daemon IPC transport", () => {
   });
 
   describe("with a known server_info", () => {
-    const serverInfo: ServerInfoStatusPayload = {
+    const serverInfo: ServerInfoStatusPayload & { futureAccountField: string } = {
       status: "server_info",
       serverId: "daemon",
       hostname: "host",
       version: "1.2.3",
+      features: { creationLifecycle: true },
       permissions: ["access.manage"],
+      futureAccountField: "private",
     };
 
     async function openTransport() {
@@ -73,6 +75,7 @@ describe("plugin daemon IPC transport", () => {
               serverId: "daemon",
               hostname: "host",
               version: "1.2.3",
+              features: { creationLifecycle: true },
             },
           },
         },

@@ -17,14 +17,19 @@ function normalizeFrame(data: string | Uint8Array | ArrayBuffer): string | Uint8
 
 /** What holds for every connection to a daemon: `server_info` without who this one belongs to. */
 function serverInfoFrame(serverInfo: ServerInfoStatusPayload): string {
-  const {
-    sourceId: _sourceId,
-    permissions: _permissions,
-    localCredentialAuth: _localCredentialAuth,
-    currentAccount: _currentAccount,
-    currentCredentialId: _currentCredentialId,
-    ...payload
-  } = serverInfo;
+  const payload: ServerInfoStatusPayload = {
+    status: serverInfo.status,
+    protocolVersion: serverInfo.protocolVersion,
+    serverId: serverInfo.serverId,
+    hostname: serverInfo.hostname,
+    version: serverInfo.version,
+    machineKind: serverInfo.machineKind,
+    desktopManaged: serverInfo.desktopManaged,
+    passwordConfigured: serverInfo.passwordConfigured,
+    passwordManagedByEnv: serverInfo.passwordManagedByEnv,
+    capabilities: serverInfo.capabilities,
+    features: serverInfo.features,
+  };
   return JSON.stringify({ type: "session", message: { type: "status", payload } });
 }
 

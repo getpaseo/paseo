@@ -1746,19 +1746,8 @@ export class VoiceAssistantWebSocketServer {
     caller: PluginScopedSessionIdentity,
     ws: WebSocketLike,
   ): Promise<{ closed: Promise<void> }> {
-    // The handler may first use its connection long after the call began. A caller evicted meanwhile
-    // has no session left, while one that only lost its socket keeps it for longer than a call lasts.
-    const { parentSessionId } = caller;
-    if (
-      parentSessionId !== undefined &&
-      !this.snapshotSessionConnections().some(
-        ({ session }) => session.getSessionId() === parentSessionId,
-      )
-    ) {
-      throw new Error(`The session that called plugin ${pluginId} has ended`);
-    }
+    const liveScope = this.resolveScopedScope(pluginId, caller);
     const livePermissions = this.resolveScopedPermissions(caller);
-    const liveScope = this.resolveScopedScope(caller);
     return this.attachRegisteredPluginSocket(
       ws,
       {
@@ -5224,15 +5213,18 @@ export class VoiceAssistantWebSocketServer {
     }).permissions;
   }
 
-  private resolveScopedScope(caller: PluginScopedSessionIdentity): SessionScope | undefined {
-    if (caller.parentSessionId) {
-      for (const connection of this.snapshotSessionConnections()) {
-        if (connection.session.getSessionId() === caller.parentSessionId) {
-          return connection.session.getScope();
-        }
-      }
-    }
-    return caller.scope;
+  private resolveScopedScope(
+    pluginId: string,
+    caller: PluginScopedSessionIdentity,
+  ): SessionScope | undefined {
+    if (caller.parentSessionId === undefined) return caller.scope;
+
+    // The caller may have been evicted before the handler first used context.paseo.
+    const parent = this.snapshotSessionConnections().find(
+      ({ session }) => session.getSessionId() === caller.parentSessionId,
+    );
+    if (!parent) throw new Error(`The session that called plugin ${pluginId} has ended`);
+    return parent.session.getScope();
   }
 
   private isAnyPluginSocket(ws: WebSocketLike): boolean {
