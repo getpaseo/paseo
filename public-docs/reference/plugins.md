@@ -5533,7 +5533,7 @@ Inside an RPC or subscription handler, `context` carries `{ paseo, account, orig
 - `context.account` is the calling `PluginAccount` (`{ id, service, label, permissions, metadata }`).
 - `context.origin` is the `PluginCallOrigin` (`{ sessionId?, agentId?, scheduleId?, transport? }`).
 
-Use `context.paseo` for caller-triggered work. Reserve `server.paseo` on `PluginServerContext` for background timers, webhooks, or explicitly privileged work: it runs as the plugin's own `plugin:<id>` service account (`service: true`) with Owner permissions and never stamps human chat attribution.
+Use `context.paseo` for caller-triggered work. Reserve `server.paseo` on `PluginServerContext` for background timers, webhooks, or explicitly privileged work: it runs as the plugin's own `plugin:<id>` service account (`service: true`) with Owner permissions. Prompts it sends are attributed to the plugin with its manifest name and a Plugin badge, not as a person.
 
 Backend code can use Node APIs and dependencies installed in the plugin directory. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements.
 
