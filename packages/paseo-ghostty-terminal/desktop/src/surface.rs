@@ -580,6 +580,25 @@ impl Blink {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static LAST_CURSOR_STYLE: Cell<Option<gpui::CursorStyle>> = const { Cell::new(None) };
+}
+
+fn pointer_cursor_style(has_link: bool) -> gpui::CursorStyle {
+    if has_link {
+        gpui::CursorStyle::PointingHand
+    } else {
+        gpui::CursorStyle::IBeam
+    }
+}
+
+fn set_cursor_style(style: gpui::CursorStyle, hitbox: &Hitbox, window: &mut Window) {
+    #[cfg(test)]
+    LAST_CURSOR_STYLE.with(|slot| slot.set(Some(style)));
+    window.set_cursor_style(style, hitbox);
+}
+
 impl Render for TerminalSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.presented {
@@ -629,9 +648,7 @@ impl Render for TerminalSurface {
                     bounds.set(painted);
                     let underlined = link.as_ref().map_or(&[][..], |link| &link.cells);
                     frame.paint(painted, underlined, mark, window, cx);
-                    if link.is_some() {
-                        window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
-                    }
+                    set_cursor_style(pointer_cursor_style(link.is_some()), &hitbox, window);
                     let text = composing.as_deref().unwrap_or_default();
                     let preedit = frame.preedit(text, painted, window);
                     preedit.paint(window, cx);

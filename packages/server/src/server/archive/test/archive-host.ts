@@ -157,9 +157,9 @@ export async function archiveHost(
       subscribeToMutations: state.projects.subscribeToMutations.bind(state.projects),
     },
     agentStorage: {
-      listByWorkspaces: (ids: Iterable<string>, filter?: { includeArchived?: boolean }) => {
+      queryRows: (query: Parameters<AgentStorage["queryRows"]>[0]) => {
         reads += 1;
-        return state.agents.listByWorkspaces(ids, filter);
+        return state.agents.queryRows(query);
       },
       listHeadsByWorkspaces: (ids: Iterable<string>) => {
         reads += 1;

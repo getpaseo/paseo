@@ -63,6 +63,7 @@ const daemonTest = metroTest.extend<
         environment: e2eDaemonEnvironment,
         forkProviders: e2eForkProviders,
         injectPaseoTools: e2eInjectPaseoTools,
+        isolateHome: workerInfo.project.name !== "real-provider",
       });
       try {
         await provide();
@@ -227,6 +228,8 @@ const test = daemonTest.extend<{
   relayConfigOutdatedDaemon: OutdatedDaemon;
   projectPickerFixture: TrackedProjectPickerFixture;
   withWorkspace: WithWorkspace;
+  /** Runs after the test, newest first. Register as each resource is acquired. */
+  onCleanup: (cleanup: () => Promise<unknown>) => void;
 }>({
   e2eOnboardingCompleted: [true, { option: true }],
   e2eSeedDefaultHost: [true, { option: true }],
@@ -292,6 +295,17 @@ const test = daemonTest.extend<{
     const handle = createWithWorkspace(page);
     await provide(handle.withWorkspace);
     await handle.cleanup();
+  },
+  onCleanup: async ({}, provide) => {
+    const cleanups: Array<() => Promise<unknown>> = [];
+    await provide((cleanup) => cleanups.unshift(cleanup));
+    const errors: unknown[] = [];
+    for (const cleanup of cleanups) {
+      await cleanup().catch((error: unknown) => errors.push(error));
+    }
+    if (errors.length > 0) {
+      throw new AggregateError(errors, "Test cleanup failed");
+    }
   },
 });
 
@@ -364,19 +378,25 @@ const devBundleTest = test.extend<object, { devMetroOrigin: string }>({
 const isolatedHostTest = metroTest.extend<{
   e2eOnboardingCompleted: boolean;
   e2eSeedDefaultHost: boolean;
+  e2eIsolatedHostEnvironment: Record<string, string | undefined>;
   isolatedHost: IsolatedHostDaemon;
   paseoE2ESetup: void;
 }>({
   e2eOnboardingCompleted: [true, { option: true }],
   e2eSeedDefaultHost: [true, { option: true }],
-  isolatedHost: async ({}, provide) => {
+  e2eIsolatedHostEnvironment: [{}, { option: true }],
+  isolatedHost: async ({ e2eIsolatedHostEnvironment }, provide) => {
     const previousPort = process.env.E2E_DAEMON_PORT;
     const previousServerId = process.env.E2E_SERVER_ID;
     const previousHome = process.env.E2E_PASEO_HOME;
-    const daemon = await startIsolatedHostDaemon(`srv_isolated_${randomUUID()}`);
+    const previousDaemonHome = process.env.E2E_DAEMON_HOME;
+    const daemon = await startIsolatedHostDaemon(`srv_isolated_${randomUUID()}`, {
+      environment: e2eIsolatedHostEnvironment,
+    });
     process.env.E2E_DAEMON_PORT = String(daemon.port);
     process.env.E2E_SERVER_ID = daemon.serverId;
     process.env.E2E_PASEO_HOME = daemon.paseoHome;
+    process.env.E2E_DAEMON_HOME = daemon.home;
     try {
       await provide(daemon);
     } finally {
@@ -386,6 +406,8 @@ const isolatedHostTest = metroTest.extend<{
       else process.env.E2E_SERVER_ID = previousServerId;
       if (previousHome === undefined) delete process.env.E2E_PASEO_HOME;
       else process.env.E2E_PASEO_HOME = previousHome;
+      if (previousDaemonHome === undefined) delete process.env.E2E_DAEMON_HOME;
+      else process.env.E2E_DAEMON_HOME = previousDaemonHome;
       await daemon.close();
     }
   },

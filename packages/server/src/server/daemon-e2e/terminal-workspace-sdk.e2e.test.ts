@@ -1,8 +1,9 @@
 import { resolveDaemonVersion } from "../daemon-version.js";
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, onTestFinished, test } from "vitest";
-import { createPaseoClient, type PaseoClient } from "@getpaseo/client";
+import { createPaseoClient, type PaseoClient, type PaseoTerminal } from "@getpaseo/client";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -98,6 +99,13 @@ test.each([
   }
 });
 
+// A running process retitles its terminal whenever it likes, so ownership is compared without it.
+function identity(terminal: PaseoTerminal | null) {
+  if (!terminal) return terminal;
+  const { title: _title, ...rest } = terminal;
+  return rest;
+}
+
 test("SDK and workspace handles preserve ownership and actual process directories", async () => {
   const first = await createWorkspace("main");
   const second = await createWorkspace("feature-work");
@@ -110,9 +118,14 @@ test("SDK and workspace handles preserve ownership and actual process directorie
     cwd: daemon.workDir,
     name: "Outside",
   });
-  expect(a.current()).toEqual({ id: a.id, workspaceId: first, cwd, name: "Main" });
-  expect(b.current()).toEqual({ id: b.id, workspaceId: second, cwd: nested, name: "Feature" });
-  expect(c.current()).toEqual({
+  expect(identity(a.current())).toEqual({ id: a.id, workspaceId: first, cwd, name: "Main" });
+  expect(identity(b.current())).toEqual({
+    id: b.id,
+    workspaceId: second,
+    cwd: nested,
+    name: "Feature",
+  });
+  expect(identity(c.current())).toEqual({
     id: c.id,
     workspaceId: second,
     cwd: daemon.workDir,
@@ -120,17 +133,26 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   });
   const result = await sdk.workspaces.ref(second).terminals.list({ requestId: "feature-list" });
   expect(result.requestId).toBe("feature-list");
-  expect(result.entries).toEqual(expect.arrayContaining([b.current(), c.current()]));
+  expect(result.entries.map(identity)).toEqual(
+    expect.arrayContaining([identity(b.current()), identity(c.current())]),
+  );
   expect(result.entries).toHaveLength(2);
   expect((await sdk.terminals.list()).entries).toHaveLength(3);
-  expect((await sdk.terminals.list({ cwd })).entries).toEqual([a.current(), b.current()]);
+  expect((await sdk.terminals.list({ cwd })).entries.map(identity)).toEqual([
+    identity(a.current()),
+    identity(b.current()),
+  ]);
   const ref = sdk.terminals.ref(b.id);
   expect(ref.current()).toBeNull();
-  expect(await ref.refresh()).toEqual(b.current());
+  expect(identity(await ref.refresh())).toEqual(identity(b.current()));
   await ref.kill();
   expect(await ref.refresh()).toBeNull();
-  expect((await sdk.terminals.list({ workspaceId: second })).entries).toEqual([c.current()]);
-  expect((await sdk.terminals.list({ workspaceId: first })).entries).toEqual([a.current()]);
+  expect((await sdk.terminals.list({ workspaceId: second })).entries.map(identity)).toEqual([
+    identity(c.current()),
+  ]);
+  expect((await sdk.terminals.list({ workspaceId: first })).entries.map(identity)).toEqual([
+    identity(a.current()),
+  ]);
 });
 
 test("SDK creates a command terminal and sends literal input and key tokens", async () => {
@@ -537,4 +559,104 @@ test("editing paseo.json refreshes every subscribed client for each workspace sh
   } finally {
     await observer.close();
   }
+});
+
+// A terminal under an id the client chose. Creates without one are what the rest of this file does.
+const echoProgram = {
+  command: process.execPath,
+  args: ["-e", "process.stdin.on('data', (chunk) => process.stdout.write('echo:' + chunk))"],
+};
+
+function createEchoTerminal(input: { workspaceId: string; terminalId: string; name?: string }) {
+  const { workspaceId, terminalId, name } = input;
+  return client.createTerminal(cwd, name, undefined, { ...echoProgram, workspaceId, terminalId });
+}
+
+/** Subscribes, types `input` and waits for the program to answer it. */
+async function expectEcho(terminalId: string, input: string): Promise<void> {
+  let output = "";
+  const unsubscribe = client.onTerminalStreamEvent((event) => {
+    if (event.terminalId === terminalId && event.type === "output") {
+      output += new TextDecoder().decode(event.data);
+    }
+  });
+  try {
+    await client.subscribeTerminal(terminalId);
+    client.sendTerminalInput(terminalId, { type: "input", data: `${input}\r` });
+    await expect.poll(() => output, { timeout: 10_000 }).toContain(`echo:${input}`);
+  } finally {
+    unsubscribe();
+  }
+}
+
+test.each([
+  ["a UUID", randomUUID()],
+  ["an opaque string", "term_custom_1"],
+])(
+  "a terminal created with %s as its id is listed, subscribed to and killed under it",
+  async (_, terminalId) => {
+    expect(client.getLastServerInfoMessage()?.features?.terminalCreateWithId).toBe(true);
+    const workspaceId = await createWorkspace("Client-chosen id");
+
+    const created = await createEchoTerminal({ workspaceId, terminalId });
+
+    expect(created.error).toBeNull();
+    expect(created.terminal?.id).toBe(terminalId);
+    const listed = await client.listTerminals(cwd);
+    expect(listed.terminals.map((terminal) => terminal.id)).toEqual([terminalId]);
+    await expectEcho(terminalId, "ping");
+    expect((await client.killTerminal(terminalId)).success).toBe(true);
+    await expect.poll(async () => (await client.listTerminals(cwd)).terminals).toEqual([]);
+  },
+);
+
+test("a create without a terminal id is given a trm_ id", async () => {
+  const workspaceId = await createWorkspace("Host-chosen id");
+
+  const created = await client.createTerminal(cwd, undefined, undefined, {
+    ...echoProgram,
+    workspaceId,
+  });
+
+  expect(created.terminal?.id).toMatch(/^trm_[0-9a-f]{16}$/);
+});
+
+test("a second create with a taken terminal id is refused and leaves the first running", async () => {
+  const workspaceId = await createWorkspace("Taken id");
+  const terminalId = "my-opaque-id";
+  await createEchoTerminal({ workspaceId, terminalId, name: "First" });
+
+  const second = await createEchoTerminal({ workspaceId, terminalId, name: "Second" });
+
+  expect(second).toMatchObject({ terminal: null, error: "terminal_id_in_use" });
+  const listed = await client.listTerminals(cwd);
+  expect(listed.terminals.map((terminal) => [terminal.id, terminal.name])).toEqual([
+    [terminalId, "First"],
+  ]);
+  await expectEcho(terminalId, "still-here");
+});
+
+test("concurrent creates with one terminal id start exactly one terminal", async () => {
+  const workspaceId = await createWorkspace("Concurrent id");
+  const terminalId = "term_custom_2";
+
+  const results = await Promise.all([
+    createEchoTerminal({ workspaceId, terminalId }),
+    createEchoTerminal({ workspaceId, terminalId }),
+  ]);
+
+  expect(results.map((result) => result.error).sort()).toEqual([null, "terminal_id_in_use"]);
+  const listed = await client.listTerminals(cwd);
+  expect(listed.terminals.map((terminal) => terminal.id)).toEqual([terminalId]);
+  await expectEcho(terminalId, "one");
+});
+
+test("a blank terminal id is refused and starts nothing", async () => {
+  const workspaceId = await createWorkspace("Blank id");
+
+  await expect(createEchoTerminal({ workspaceId, terminalId: "   " })).rejects.toThrow(
+    "terminalId",
+  );
+
+  expect((await client.listTerminals(cwd)).terminals).toEqual([]);
 });

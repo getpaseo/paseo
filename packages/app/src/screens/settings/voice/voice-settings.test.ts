@@ -71,27 +71,192 @@ describe("voice settings", () => {
     });
   });
 
-  it("flags an OpenAI site with no saved key and no env key", () => {
-    const summary = (envOverrides: Record<string, string>) =>
+  it("flags an official OpenAI STT site with no key and accepts keyless custom or env base URLs", () => {
+    const summarizeStt = (
+      site: {
+        provider: "openai";
+        hasApiKey: boolean;
+        baseUrl?: string;
+        hasCustomBaseUrl?: boolean;
+        model?: string;
+      },
+      envOverrides: Record<string, string> = {},
+    ) =>
       summarizeSpeechSite({
-        siteId: "voiceMode.tts",
-        site: { provider: "openai", hasApiKey: false },
+        siteId: "voiceMode.stt",
+        site,
         envOverrides,
         localModels: catalog,
       });
-    expect(summary({})).toEqual({ kind: "openai", model: "tts-1", missingKey: true });
-    expect(summary({ "features.voiceMode.tts.apiKey": "OPENAI_API_KEY" })).toEqual({
+
+    expect(summarizeStt({ provider: "openai", hasApiKey: false })).toEqual({
       kind: "openai",
-      model: "tts-1",
+      model: "gpt-transcribe",
+      missingKey: true,
+      discontinuedTts: false,
+    });
+    expect(
+      summarizeStt(
+        { provider: "openai", hasApiKey: false },
+        { "features.voiceMode.stt.apiKey": "OPENAI_API_KEY" },
+      ),
+    ).toEqual({
+      kind: "openai",
+      model: "gpt-transcribe",
       missingKey: false,
+      discontinuedTts: false,
+    });
+    expect(
+      summarizeStt({
+        provider: "openai",
+        hasApiKey: false,
+        baseUrl: "http://127.0.0.1:8000/v1",
+      }),
+    ).toEqual({
+      kind: "openai",
+      model: "whisper-1",
+      missingKey: false,
+      discontinuedTts: false,
+    });
+    expect(
+      summarizeStt(
+        { provider: "openai", hasApiKey: false, hasCustomBaseUrl: true },
+        { "features.voiceMode.stt.baseUrl": "OPENAI_STT_BASE_URL" },
+      ),
+    ).toEqual({
+      kind: "openai",
+      model: "whisper-1",
+      missingKey: false,
+      discontinuedTts: false,
+    });
+    expect(
+      summarizeStt(
+        { provider: "openai", hasApiKey: false, hasCustomBaseUrl: false },
+        { "features.voiceMode.stt.baseUrl": "OPENAI_STT_BASE_URL" },
+      ),
+    ).toEqual({
+      kind: "openai",
+      model: "gpt-transcribe",
+      missingKey: true,
+      discontinuedTts: false,
+    });
+    // Older daemon fallback: envOverrides without hasCustomBaseUrl
+    expect(
+      summarizeStt(
+        { provider: "openai", hasApiKey: false },
+        { "features.voiceMode.stt.baseUrl": "OPENAI_STT_BASE_URL" },
+      ),
+    ).toEqual({
+      kind: "openai",
+      model: "whisper-1",
+      missingKey: false,
+      discontinuedTts: false,
     });
   });
 
-  it("keeps a custom OpenAI-compatible model id selectable", () => {
-    expect(buildOpenAiModelOptions("stt", "my-whisper").at(-1)).toEqual({
-      value: "my-whisper",
-      label: "my-whisper",
+  it("flags legacy official OpenAI TTS as discontinued and accepts keyless custom or env base URLs", () => {
+    const summarizeTts = (
+      site: {
+        provider: "openai";
+        hasApiKey: boolean;
+        baseUrl?: string;
+        hasCustomBaseUrl?: boolean;
+        model?: string;
+      },
+      envOverrides: Record<string, string> = {},
+    ) =>
+      summarizeSpeechSite({
+        siteId: "voiceMode.tts",
+        site,
+        envOverrides,
+        localModels: catalog,
+      });
+
+    expect(summarizeTts({ provider: "openai", hasApiKey: true })).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: true,
     });
+    expect(
+      summarizeTts({
+        provider: "openai",
+        hasApiKey: true,
+        baseUrl: "https://api.openai.com/v1",
+      }),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: true,
+    });
+    expect(
+      summarizeTts({
+        provider: "openai",
+        hasApiKey: false,
+        baseUrl: "not-a-url",
+      }),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: true,
+    });
+    expect(
+      summarizeTts(
+        { provider: "openai", hasApiKey: false, hasCustomBaseUrl: false },
+        { "features.voiceMode.tts.baseUrl": "OPENAI_TTS_BASE_URL" },
+      ),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: true,
+    });
+    expect(
+      summarizeTts(
+        { provider: "openai", hasApiKey: false, hasCustomBaseUrl: true },
+        { "features.voiceMode.tts.baseUrl": "OPENAI_TTS_BASE_URL" },
+      ),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: false,
+    });
+    expect(
+      summarizeTts({
+        provider: "openai",
+        hasApiKey: false,
+        baseUrl: "http://127.0.0.1:8880/v1",
+      }),
+    ).toEqual({
+      kind: "openai",
+      model: "tts-1",
+      missingKey: false,
+      discontinuedTts: false,
+    });
+  });
+
+  it("offers gpt-transcribe for official OpenAI STT and common presets for custom STT", () => {
+    expect(buildOpenAiModelOptions("stt", "gpt-transcribe")).toEqual([
+      { value: "gpt-transcribe", label: "gpt-transcribe" },
+    ]);
+    expect(buildOpenAiModelOptions("stt", "whisper-1", { isCustomBaseUrl: true })).toEqual([
+      { value: "whisper-1", label: "whisper-1" },
+      { value: "gpt-transcribe", label: "gpt-transcribe" },
+    ]);
+    expect(buildOpenAiModelOptions("stt", "my-whisper")).toEqual([
+      { value: "gpt-transcribe", label: "gpt-transcribe" },
+      { value: "my-whisper", label: "my-whisper" },
+    ]);
+    expect(
+      buildOpenAiModelOptions("stt", "whisper-large-v3-turbo", { isCustomBaseUrl: true }),
+    ).toEqual([
+      { value: "whisper-1", label: "whisper-1" },
+      { value: "gpt-transcribe", label: "gpt-transcribe" },
+      { value: "whisper-large-v3-turbo", label: "whisper-large-v3-turbo" },
+    ]);
   });
 
   it("reports download progress as a percentage", () => {

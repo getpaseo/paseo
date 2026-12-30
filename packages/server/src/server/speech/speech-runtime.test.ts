@@ -17,24 +17,6 @@ vi.mock("./providers/local/runtime.js", () => ({
   initializeLocalSpeechServices: initializeLocalSpeechServicesMock,
 }));
 
-vi.mock("./providers/openai/runtime.js", () => ({
-  getOpenAiSpeechAvailability: () => ({ configured: false }),
-  initializeOpenAiSpeechServices: (args: {
-    existing: {
-      turnDetectionService: TurnDetectionProvider | null;
-      sttService: SpeechToTextProvider | null;
-      ttsService: TextToSpeechProvider | null;
-      dictationSttService: SpeechToTextProvider | null;
-    };
-  }) => ({
-    turnDetectionService: args.existing.turnDetectionService,
-    sttService: args.existing.sttService,
-    ttsService: args.existing.ttsService,
-    dictationSttService: args.existing.dictationSttService,
-  }),
-  validateOpenAiCredentialRequirements: () => {},
-}));
-
 vi.mock("./providers/local/sherpa/model-downloader.js", () => ({
   ensureSherpaOnnxModel: ensureSherpaOnnxModelMock,
   isSherpaOnnxModelInstalled: vi.fn(async () => false),
@@ -100,7 +82,6 @@ describe("createSpeechService readiness", () => {
       sttService: null,
       ttsService: null,
       dictationSttService: dictationStt,
-      localVoiceTtsProvider: null,
       localModelConfig: null,
       availability: {
         configured: false,
@@ -140,7 +121,6 @@ describe("createSpeechService readiness", () => {
       sttService: voiceStt,
       ttsService: voiceTts,
       dictationSttService: null,
-      localVoiceTtsProvider: voiceTts,
       localModelConfig: null,
       availability: {
         configured: false,
@@ -170,6 +150,95 @@ describe("createSpeechService readiness", () => {
     await runtime.stop();
   });
 
+  it("marks realtime voice tts_unavailable with actionable discontinued message for official OpenAI TTS", async () => {
+    const voiceStt = createStubStt("local");
+    const turnDetection = createStubTurnDetection("local");
+
+    initializeLocalSpeechServicesMock.mockResolvedValue({
+      turnDetectionService: turnDetection,
+      sttService: voiceStt,
+      ttsService: null,
+      dictationSttService: null,
+      localModelConfig: null,
+      availability: {
+        configured: false,
+        modelsDir: null,
+      },
+      cleanup: () => {},
+    });
+
+    const runtime = createSpeechService({
+      logger: pino({ level: "silent" }),
+      openaiConfig: {
+        tts: { apiKey: "sk-test", baseUrl: "https://api.openai.com/v1" },
+      },
+      speechConfig: createSpeechConfig({
+        dictationStt: { provider: "local", enabled: false, explicit: true },
+        voiceTurnDetection: { provider: "local", enabled: true, explicit: true },
+        voiceStt: { provider: "local", enabled: true, explicit: true },
+        voiceTts: { provider: "openai", enabled: true, explicit: true },
+      }),
+    });
+    runtime.start();
+    await runtime.ready;
+
+    const readiness = runtime.getReadiness();
+    expect(readiness.realtimeVoice.available).toBe(false);
+    expect(readiness.realtimeVoice.reasonCode).toBe("tts_unavailable");
+    expect(readiness.realtimeVoice.message).toContain("Jan 6, 2027");
+    expect(readiness.realtimeVoice.message).toContain("OpenAI-compatible");
+
+    await runtime.stop();
+  });
+
+  it("uses TextToSpeechProvider.id when logging effective providers", async () => {
+    const voiceStt = createStubStt("local");
+    const voiceTts = createStubTts("custom-plugin-tts");
+    const turnDetection = createStubTurnDetection("local");
+    const logLines: string[] = [];
+
+    initializeLocalSpeechServicesMock.mockResolvedValue({
+      turnDetectionService: turnDetection,
+      sttService: voiceStt,
+      ttsService: voiceTts,
+      dictationSttService: null,
+      localModelConfig: null,
+      availability: {
+        configured: false,
+        modelsDir: null,
+      },
+      cleanup: () => {},
+    });
+
+    const runtime = createSpeechService({
+      logger: pino(
+        { level: "info" },
+        {
+          write(chunk: string) {
+            logLines.push(chunk);
+          },
+        },
+      ),
+      speechConfig: createSpeechConfig({
+        dictationStt: { provider: "local", enabled: false, explicit: true },
+        voiceTurnDetection: { provider: "local", enabled: true, explicit: true },
+        voiceStt: { provider: "local", enabled: true, explicit: true },
+        voiceTts: { provider: "openai", enabled: true, explicit: true },
+      }),
+    });
+    runtime.start();
+    await runtime.ready;
+
+    const completionLine = logLines
+      .map(
+        (line) => JSON.parse(line) as { msg?: string; effectiveProviders?: { voiceTts?: string } },
+      )
+      .find((entry) => entry.msg === "Speech provider reconciliation completed");
+    expect(completionLine?.effectiveProviders?.voiceTts).toBe("custom-plugin-tts");
+
+    await runtime.stop();
+  });
+
   it("aborts and joins an in-flight model download when stopped", async () => {
     let downloadSignal: AbortSignal | undefined;
     ensureSherpaOnnxModelMock.mockImplementation(({ signal }: { signal?: AbortSignal }) => {
@@ -181,7 +250,6 @@ describe("createSpeechService readiness", () => {
       sttService: null,
       ttsService: null,
       dictationSttService: null,
-      localVoiceTtsProvider: null,
       localModelConfig: {
         modelsDir: "/tmp/missing-local-speech-models",
         defaultModelIds: ["parakeet-tdt-0.6b-v2-int8"],
@@ -235,7 +303,6 @@ describe("createSpeechService settings changes", () => {
       sttService: null,
       ttsService: null,
       dictationSttService: input.dictationStt,
-      localVoiceTtsProvider: null,
       localModelConfig: {
         modelsDir: "/tmp/missing-local-speech-models",
         defaultModelIds: input.defaultModelIds,

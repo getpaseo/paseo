@@ -1,4 +1,4 @@
-import { readSettingValues } from "./instance-settings";
+import { useCallback } from "react";
 import { useQuery, QueryClientProvider, skipToken } from "@tanstack/react-query";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { getStringAsync } from "expo-clipboard";
@@ -9,7 +9,12 @@ import type {
   ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
-import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
+import {
+  readSettingValues,
+  type ProviderSettingsWriter,
+  type SecretUpdate,
+  type SettingWrite,
+} from "./instance-settings";
 import { ProviderSettingsForm } from "./provider-settings-form";
 import { recordingToast, renderInHost } from "./render-in-host";
 import { hostWith } from "./settings-host";
@@ -38,20 +43,26 @@ function settingsFor(
 
 /** A writer that records what it is asked to write. */
 function recordingWriter() {
-  const saved: [string, SettingValue | undefined][] = [];
-  const secrets: [string, string | null][] = [];
+  const saved: (readonly SettingWrite[])[] = [];
+  const secrets: (readonly SecretUpdate[])[] = [];
+  const order: ("secrets" | "values")[] = [];
   let refusal: string | null = null;
   const writer: ProviderSettingsWriter = {
-    saveValue: async (key, value) => void saved.push([key, value]),
-    saveSecret: async (key, value) => {
+    saveValues: async (updates) => {
+      order.push("values");
+      saved.push(updates);
+    },
+    saveSecrets: async (updates) => {
+      order.push("secrets");
       if (refusal) throw new Error(refusal);
-      secrets.push([key, value]);
+      secrets.push(updates);
     },
   };
   return {
     writer,
     saved,
     secrets,
+    order,
     refuseSecrets: (message: string) => {
       refusal = message;
     },
@@ -79,24 +90,60 @@ function mount(initial: Partial<ProviderInstanceSettingsSnapshot> = {}) {
 
 const textbox = (name: string) => page.getByRole("textbox", { name, exact: true });
 const button = (name: string) => page.getByRole("button", { name, exact: true });
+const saveButton = () => page.getByTestId("provider-settings-save");
+const secretInput = (name: string) => page.getByLabelText(name, { exact: true });
+const STORED = "••••••••";
+
+async function choose(trigger: string, option: string) {
+  await button(trigger).click();
+  await page.getByText(option, { exact: true }).last().click();
+}
+
+/** A select whose values each bring a secret, followed by a setting that is always there. */
+const CREDENTIAL_FIELDS: ProviderConfigField[] = [
+  {
+    type: "select",
+    key: "source",
+    label: "Credential source",
+    default: "cli",
+    options: [
+      { value: "cli", label: "CLI login" },
+      { value: "key", label: "API key" },
+      { value: "token", label: "OAuth token" },
+    ],
+  },
+  { type: "secret", key: "key", label: "Key", visibleWhen: { key: "source", equals: "key" } },
+  { type: "secret", key: "oauth", label: "Token", visibleWhen: { key: "source", equals: "token" } },
+  { type: "toggle", key: "share", label: "Share skills", default: false },
+];
+
+const rect = (element: Element) => element.getBoundingClientRect();
 
 describe("ProviderSettingsForm", () => {
-  it("saves a picked option", async () => {
+  it("stages select, toggle, and text edits and commits them only on Save", async () => {
     const host = mount();
     await expect.element(page.getByText("Use your subscription")).toBeVisible();
+    await expect.element(saveButton()).toBeDisabled();
 
-    await button("Sign-in: Account").click();
-    await page.getByText("API key", { exact: true }).click();
-
-    await expect.poll(() => host.saved).toEqual([["mode", "key"]]);
-  });
-
-  it("saves a toggle", async () => {
-    const host = mount({ values: { share: true } });
-
+    await choose("Sign-in: Account", "API key");
     await page.getByRole("switch", { name: "Share skills" }).click();
+    await textbox("Base URL").fill("https://new.test");
 
-    await expect.poll(() => host.saved).toEqual([["share", false]]);
+    expect(host.saved).toEqual([]);
+    await expect.element(saveButton()).toBeEnabled();
+
+    await saveButton().click();
+
+    await expect
+      .poll(() => host.saved)
+      .toEqual([
+        [
+          { key: "mode", value: "key" },
+          { key: "url", value: "https://new.test" },
+          { key: "share", value: true },
+        ],
+      ]);
+    await expect.element(saveButton()).toBeDisabled();
   });
 
   it("shows a choice with no stored value or default as not set", async () => {
@@ -131,50 +178,103 @@ describe("ProviderSettingsForm", () => {
 
   it("saves text once it is changed, and follows the host afterwards", async () => {
     const host = mount({ values: { mode: "key", url: "https://old.test" } });
-    await expect.element(button("Save Base URL")).toBeDisabled();
+    await expect.element(saveButton()).toBeDisabled();
 
     await textbox("Base URL").fill("https://new.test");
-    await button("Save Base URL").click();
+    await saveButton().click();
 
-    await expect.poll(() => host.saved).toEqual([["url", "https://new.test"]]);
+    await expect.poll(() => host.saved).toEqual([[{ key: "url", value: "https://new.test" }]]);
     // The host publishes what it stored, and later a change made elsewhere.
     host.render({ values: { mode: "key", url: "https://new.test" } });
     host.render({ values: { mode: "key", url: "https://elsewhere.test" } });
     await expect.element(textbox("Base URL")).toHaveValue("https://elsewhere.test");
   });
 
-  it("sends a secret to the secret store and nowhere else", async () => {
-    const host = mount({ values: { mode: "key" }, secretStatus: { token: false } });
-    await expect.element(page.getByText("Not set", { exact: true })).toBeVisible();
+  it("sends secrets before config on Save and clears the input afterwards", async () => {
+    const host = mount({ secretStatus: { token: false } });
+    await choose("Sign-in: Account", "API key");
+    await expect.element(secretInput("Token")).toHaveAttribute("placeholder", "Not set");
+    await expect.element(textbox("Base URL")).toHaveAttribute("placeholder", "Not set");
     await expect.element(button("Clear Token")).toBeDisabled();
 
-    await page.getByLabelText("Token", { exact: true }).fill("sk-secret");
-    await button("Save Token").click();
+    await secretInput("Token").fill("sk-secret");
+    await saveButton().click();
 
-    await expect.poll(() => host.secrets).toEqual([["token", "sk-secret"]]);
-    await expect.element(page.getByLabelText("Token", { exact: true })).toHaveValue("");
+    await expect.poll(() => host.secrets).toEqual([[{ key: "token", value: "sk-secret" }]]);
+    await expect.poll(() => host.saved).toEqual([[{ key: "mode", value: "key" }]]);
+    expect(host.order).toEqual(["secrets", "values"]);
+    await expect.element(secretInput("Token")).toHaveValue("");
+    await expect.element(secretInput("Token")).toHaveAttribute("placeholder", STORED);
+  });
+
+  it("stages clearing a stored secret with Undo and commits null on Save", async () => {
+    const host = mount({ values: { mode: "key" }, secretStatus: { token: true } });
+    await expect.element(secretInput("Token")).toHaveAttribute("placeholder", STORED);
+    await expect.element(saveButton()).toBeDisabled();
+
+    await button("Clear Token").click();
+    expect(host.secrets).toEqual([]);
+    await expect.element(button("Undo clearing Token")).toBeVisible();
+    await expect.element(secretInput("Token")).toHaveAttribute("placeholder", "Not set");
+    await expect.element(saveButton()).toBeEnabled();
+
+    await button("Undo clearing Token").click();
+    await expect.element(secretInput("Token")).toHaveAttribute("placeholder", STORED);
+    await expect.element(saveButton()).toBeDisabled();
+
+    await button("Clear Token").click();
+    await saveButton().click();
+
+    await expect.poll(() => host.secrets).toEqual([[{ key: "token", value: null }]]);
     expect(host.saved).toEqual([]);
   });
 
-  it("clears a stored secret", async () => {
-    const host = mount({ values: { mode: "key" }, secretStatus: { token: true } });
-    await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+  it("puts the secret a choice asks for between that choice and the settings after it", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS });
+    const order = () =>
+      page
+        .getByTestId("provider-settings-form")
+        .element()
+        .querySelectorAll("[aria-label]:is(button, input, [role=button], [role=switch])");
+    const names = () => Array.from(order(), (control) => control.getAttribute("aria-label"));
+    await expect.poll(names).toEqual(["Credential source: CLI login", "Share skills"]);
 
-    await button("Clear Token").click();
+    for (const [source, label, field] of [
+      ["key", "API key", "Key"],
+      ["token", "OAuth token", "Token"],
+    ]) {
+      host.render({ fields: CREDENTIAL_FIELDS, values: { source } });
+      await expect
+        .poll(names)
+        .toEqual([`Credential source: ${label}`, field, `Clear ${field}`, "Share skills"]);
+    }
+  });
 
-    await expect.poll(() => host.secrets).toEqual([["token", null]]);
-    expect(host.saved).toEqual([]);
+  it("wraps a refusal that has no place to break within the width of the card", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    const refusal = `Refused by https://secrets.example.test/${"a".repeat(300)}`;
+    host.refuseSecrets(refusal);
+    await secretInput("Key").fill("sk-secret");
+    await saveButton().click();
+    const alert = page.getByRole("alert");
+    await expect.element(alert).toHaveTextContent(refusal);
+
+    const card = page.getByTestId("provider-settings-form").element();
+    expect(rect(alert.element()).right).toBeLessThan(rect(card).right);
+    // The box can fit while an unbroken word paints past it.
+    expect(alert.element().scrollWidth).toBeLessThanOrEqual(alert.element().clientWidth);
   });
 
   it("keeps the typed secret and says why when the host refuses it", async () => {
     const host = mount({ values: { mode: "key" } });
     host.refuseSecrets("Secret store is read-only");
 
-    await page.getByLabelText("Token", { exact: true }).fill("sk-secret");
-    await button("Save Token").click();
+    await secretInput("Token").fill("sk-secret");
+    await saveButton().click();
 
     await expect.element(page.getByRole("alert")).toHaveTextContent("Secret store is read-only");
-    await expect.element(page.getByLabelText("Token", { exact: true })).toHaveValue("sk-secret");
+    await expect.element(secretInput("Token")).toHaveValue("sk-secret");
+    await expect.element(saveButton()).toBeEnabled();
   });
 });
 
@@ -182,6 +282,7 @@ const managed = { mode: "managed" };
 const custom = { mode: "custom", path: "/old" };
 function connected(initial: Record<string, unknown> = {}) {
   const host = hostWith(initial);
+  const dirtyHistory: boolean[] = [];
   const settings = settingsFor({
     fields: [
       ...FIELDS,
@@ -208,12 +309,17 @@ function connected(initial: Record<string, unknown> = {}) {
   });
   function Connected({ writer }: { writer: ProviderSettingsWriter }) {
     const { data } = useQuery<MutableDaemonConfig>({ queryKey: host.key, queryFn: skipToken });
+    const recordDirty = useCallback((dirty: boolean) => {
+      dirtyHistory.push(dirty);
+    }, []);
     if (!data) return null;
+    const values = readSettingValues(settings.fields, data, "claude-work");
     return (
       <ProviderSettingsForm
         settings={settings}
-        values={readSettingValues(settings.fields, data, "claude-work")}
+        values={values}
         writer={writer}
+        onDirtyChange={recordDirty}
       />
     );
   }
@@ -230,9 +336,9 @@ function connected(initial: Record<string, unknown> = {}) {
   return {
     ...host,
     copied,
+    dirtyHistory,
     publish: (stored: Record<string, unknown>) =>
       host.queryClient.setQueryData(host.key, host.config(stored)),
-
     async answer(error?: string) {
       await expect.poll(() => host.answers.length).toBe(index + 1);
       host.answers[index++]?.(error);
@@ -241,67 +347,67 @@ function connected(initial: Record<string, unknown> = {}) {
 }
 
 describe("config-backed settings", () => {
-  it("clears an invalid stored directory directly with Default", async () => {
+  it("clears an invalid stored directory with Default and Save", async () => {
     const host = connected({ dir: { mode: "custom", path: "" } });
+    await expect.element(saveButton()).toBeDisabled();
     await button("Default").click();
+    await expect.element(saveButton()).toBeEnabled();
+    await saveButton().click();
     await host.answer();
     await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    await expect.element(saveButton()).toBeDisabled();
     expect(host.sent).toEqual([{}]);
   });
+
   it("previews edits to a saved Custom path before Save", async () => {
     const host = connected({ dir: custom });
     await textbox("Folder").fill("/new");
     await expect.element(textbox("Work only")).toBeVisible();
     expect(host.sent).toEqual([]);
   });
-  it("saves a Custom path only on Save and keeps refused input", async () => {
+
+  it("saves a Custom path only on Save, keeps refused input, and normalizes trimmed text", async () => {
     const host = connected();
     await button("Custom").click();
-    const save = button("Save Folder");
-    await expect.element(save).toBeDisabled();
+    await expect.element(saveButton()).toBeDisabled();
     await textbox("Folder").fill(" /new ");
     await expect.element(textbox("Work only")).toBeVisible();
     expect(host.sent).toEqual([]);
-    await save.click();
-    await expect.element(save).toBeDisabled();
+
+    await saveButton().click();
+    await expect.element(saveButton()).toBeDisabled();
     await expect.element(textbox("Folder")).toHaveAttribute("readonly");
-    await expectLocked();
     await host.answer("invalid path");
+
     await expect.element(page.getByRole("alert")).toHaveTextContent("invalid path");
     await expect.element(textbox("Folder")).toHaveValue(" /new ");
-    await save.click();
+    await expect.element(saveButton()).toBeEnabled();
+
+    await saveButton().click();
     await host.answer();
     await expect.element(textbox("Folder")).toHaveValue("/new");
     await expect.element(textbox("Work only")).toBeVisible();
-    await expect.element(save).toBeDisabled();
+    await expect.element(saveButton()).toBeDisabled();
   });
-  async function expectLocked() {
-    for (const name of ["Default", "Managed", "Custom"])
-      await expect.element(button(name)).toBeDisabled();
-  }
-  it("locks pending changes and previews Custom over Managed without writing", async () => {
+
+  it("keeps isDirty armed while Save is in flight and disarms only after the host accepts", async () => {
     const host = connected();
-    await button("Managed").click();
-    await expectLocked();
-    await host.answer();
-    const dependent = textbox("Managed only");
-    await expect.element(dependent).toBeVisible();
-    await button("Custom").click();
-    await expect.element(dependent).not.toBeInTheDocument();
-    await button("Managed").click();
-    await expect.element(dependent).toBeVisible();
-    expect(host.sent).toEqual([{ dir: managed }]);
-    await button("Default").click();
-    await host.answer("refused");
-    await expect.element(page.getByRole("alert")).toHaveTextContent("refused");
-    await expect.element(page.getByText("/managed")).toBeVisible();
-    await button("Custom").click();
-    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
-    await button("Default").click();
-    await host.answer();
-    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
-    expect(host.sent.at(-1)).toEqual({});
+    await choose("Sign-in: Account", "API key");
+    expect(host.dirtyHistory.at(-1)).toBe(true);
+    await saveButton().click();
+    await expect.poll(() => host.answers.length).toBe(1);
+    expect(host.dirtyHistory.at(-1)).toBe(true);
+    host.answers[0]?.("config is read-only");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("config is read-only");
+    expect(host.dirtyHistory.at(-1)).toBe(true);
+    await saveButton().click();
+    await expect.poll(() => host.answers.length).toBe(2);
+    expect(host.dirtyHistory.at(-1)).toBe(true);
+    host.answers[1]?.();
+    await expect.poll(() => host.dirtyHistory.at(-1)).toBe(false);
+    await expect.element(saveButton()).toBeDisabled();
   });
+
   it("follows external changes until the user edits Custom", async () => {
     const host = connected({ dir: managed });
     host.publish({ dir: custom });
@@ -312,41 +418,46 @@ describe("config-backed settings", () => {
     await expect.element(textbox("Folder")).toHaveValue("/mine");
     await expect.element(textbox("Managed only")).not.toBeInTheDocument();
   });
+
   it("returns to idle once another client saves the draft", async () => {
     const host = connected();
     await button("Custom").click();
     await textbox("Folder").fill("/mine");
     host.publish({ dir: { mode: "custom", path: "/mine" } });
-    await expect.element(button("Save Folder")).toBeDisabled();
+    await expect.element(saveButton()).toBeDisabled();
     host.publish({ dir: managed });
     await expect.element(page.getByText("/managed")).toBeVisible();
   });
+
   it("previews Custom without writing", async () => {
     const host = connected();
     await button("Custom").click();
     await textbox("Folder").fill("/draft");
     await button("Default").click();
     await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    await expect.element(saveButton()).toBeDisabled();
     expect(host.sent).toEqual([]);
   });
+
   it("copies the managed path", async () => {
     const host = connected({ dir: managed });
     await button("Copy Folder").click();
     await expect.poll(() => host.copied).toEqual(["Folder"]);
     expect(await getStringAsync()).toBe("/managed");
   });
+
   it("reflects select, toggle and text saves without a provider refresh", async () => {
     const host = connected();
-    await button("Sign-in: Account").click();
-    await page.getByText("API key", { exact: true }).click();
-    await host.answer();
+    await choose("Sign-in: Account", "API key");
     await textbox("Base URL").fill("https://example.test");
-    await button("Save Base URL").click();
-    await host.answer();
     const toggle = page.getByRole("switch", { name: "Share skills" });
     await toggle.click();
+
+    await saveButton().click();
     await host.answer();
+
     await expect.element(toggle).toBeChecked();
-    await expect.element(button("Save Base URL")).toBeDisabled();
+    await expect.element(textbox("Base URL")).toHaveValue("https://example.test");
+    await expect.element(saveButton()).toBeDisabled();
   });
 });

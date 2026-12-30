@@ -12,6 +12,7 @@ import {
   PLUGIN_NOTIFICATION_DEDUP_WINDOW_MS,
   PLUGIN_NOTIFICATION_REFILL_INTERVAL_MS,
   PluginNotificationDispatcher,
+  type PluginNotificationDelivery,
   type ValidatedPluginNotification,
 } from "./notifications.js";
 
@@ -23,7 +24,7 @@ function createTestDispatcher(initialNowMs = 1_000_000) {
   const dispatcher = new PluginNotificationDispatcher({
     now: () => nowMs,
     createId: () => `notif-${++nextId}`,
-    deliver: (notification) => {
+    deliver: async (notification) => {
       if (notification.open?.type === "agent" && notification.open.agentId === watchedAgentId) {
         return { status: "suppressed", reason: "focused" };
       }
@@ -357,6 +358,40 @@ describe("PluginNotificationDispatcher", () => {
 
     expect(results.map((result) => result.status)).toEqual(["sent", "deduplicated"]);
     expect(delivered).toHaveLength(1);
+  });
+
+  it("a send waits to learn whether an earlier one with its key reached anyone", async () => {
+    const deliveries = [
+      Promise.withResolvers<PluginNotificationDelivery>(),
+      Promise.withResolvers<PluginNotificationDelivery>(),
+    ];
+    const pending = deliveries.map(({ promise }) => promise);
+    const dispatcher = new PluginNotificationDispatcher({ deliver: () => pending.shift()! });
+    const [first, second, third] = [1, 2, 3].map(() =>
+      dispatcher.dispatch("plugin-a", aboutAgent("agent-1")),
+    );
+
+    deliveries[0].resolve({ status: "suppressed", reason: "focused" });
+    await expect(first).resolves.toEqual({ status: "suppressed", reason: "focused" });
+    deliveries[1].resolve({ status: "delivered" });
+    await expect(second).resolves.toMatchObject({ status: "sent" });
+    await expect(third).resolves.toEqual({ status: "deduplicated" });
+  });
+
+  it("a send waiting for another is still a duplicate of it after the plugin is unloaded", async () => {
+    const delivery = Promise.withResolvers<PluginNotificationDelivery>();
+    const dispatcher = new PluginNotificationDispatcher({ deliver: () => delivery.promise });
+    const send = () => dispatcher.dispatch("plugin-a", aboutAgent("agent-1"));
+    const first = send();
+    const waiting = send();
+
+    dispatcher.clearPlugin("plugin-a");
+    delivery.resolve({ status: "delivered" });
+
+    await expect(first).resolves.toMatchObject({ status: "sent" });
+    await expect(waiting).resolves.toEqual({ status: "deduplicated" });
+    // What was sent before the unload does not count against the plugin once it is loaded again.
+    await expect(send()).resolves.toMatchObject({ status: "sent" });
   });
 
   it("keeps a noisy agent from spending another agent's or the plugin's rate limit", async () => {

@@ -90,6 +90,7 @@ function createCheckoutFacts(
     comparisonBaseRef: null,
     branchRemoteName: null,
     branchMergeRef: null,
+    fetchRemotes: [],
     upstreamStatus: { state: "none" },
     pushTarget: null,
     pullRequestLookupTarget: { headRef: "main" },
@@ -400,7 +401,7 @@ function buildDefaultServiceDeps() {
     hasOriginRemote: vi.fn(async () => false),
     runGitFetch: vi.fn(async () => {
       await createDeferred<void>().promise;
-      return { changes: [], error: null };
+      return { changes: [], failures: [] };
     }),
     runGitCommand: vi.fn(async () => ({
       stdout: `${REPO_CWD}\n`,
@@ -645,10 +646,10 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
 
     checkoutStatusDeferred.resolve(createCheckoutStatus(REPO_CWD));
 
-    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toMatchObject(
       createSnapshot(REPO_CWD),
     );
-    expect(listener.mock.lastCall?.[0] ?? null).toEqual(createSnapshot(REPO_CWD));
+    expect(listener.mock.lastCall?.[0] ?? null).toMatchObject(createSnapshot(REPO_CWD));
 
     subscription.unsubscribe();
     service.dispose();

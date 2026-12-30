@@ -1,7 +1,11 @@
 import type { ExplorerDirectory, ExplorerEntry } from "@/stores/session-store";
 import type { SortOption } from "@/stores/panel-store/state";
 import { DIRECTORY_LISTING_INVALIDATED, type DirectoryListingResult } from "./directory-listings";
-import { filterVisibleExplorerEntries, isHiddenExplorerPath } from "./visibility";
+import {
+  filterVisibleExplorerEntries,
+  isHiddenExplorerEntry,
+  isHiddenExplorerPath,
+} from "./visibility";
 import { parentExplorerPath } from "@/utils/explorer-paths";
 
 export const MAX_AUTO_EXPANDED_DIRECTORY_DEPTH = 5;
@@ -98,20 +102,24 @@ export async function restoreExpandedDirectories({
   requestDirectoryListing,
 }: RestoreExpandedDirectoriesInput): Promise<RestoredExpandedPaths> {
   const restoredPaths = ["."];
+  let remaining = persistedExpandedPaths.size - Number(persistedExpandedPaths.has("."));
+  if (remaining === 0) return restoredPaths;
   const restoredPathSet = new Set(restoredPaths);
   let parentDirectories = [rootDirectory];
 
-  for (let depth = 1; depth <= MAX_AUTO_EXPANDED_DIRECTORY_DEPTH; depth += 1) {
+  for (let depth = 1; remaining > 0 && depth <= MAX_AUTO_EXPANDED_DIRECTORY_DEPTH; depth += 1) {
     const pathsToRequest: string[] = [];
-    for (const directory of parentDirectories) {
-      const entries = filterVisibleExplorerEntries(directory.entries, showHiddenFiles);
-      for (const entry of entries) {
+    scanParents: for (const directory of parentDirectories) {
+      for (const entry of directory.entries) {
         const isPersistedExpandedDirectory =
-          entry.kind === "directory" && persistedExpandedPaths.has(entry.path);
-        if (isPersistedExpandedDirectory && !restoredPathSet.has(entry.path)) {
-          pathsToRequest.push(entry.path);
-          restoredPathSet.add(entry.path);
-        }
+          entry.kind === "directory" &&
+          persistedExpandedPaths.has(entry.path) &&
+          (showHiddenFiles || !isHiddenExplorerEntry(entry));
+        if (!isPersistedExpandedDirectory || restoredPathSet.has(entry.path)) continue;
+        pathsToRequest.push(entry.path);
+        restoredPathSet.add(entry.path);
+        remaining -= 1;
+        if (remaining === 0) break scanParents;
       }
     }
     if (pathsToRequest.length === 0) {

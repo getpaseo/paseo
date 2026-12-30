@@ -8,22 +8,22 @@ import {
 describe("terminal palette", () => {
   it("falls back to dark defaults when defaultColors is omitted", () => {
     const palette = resolveTerminalPalette();
-    expect(palette.oscResponses.get(10)).toBe("rgb:e6e6/e6e6/e6e6");
-    expect(palette.oscResponses.get(11)).toBe("rgb:0b0b/0b0b/0b0b");
-    expect(palette.oscResponses.get(12)).toBe("rgb:e6e6/e6e6/e6e6");
+    expect(palette.foreground).toEqual({ red: 0xe6, green: 0xe6, blue: 0xe6 });
+    expect(palette.background).toEqual({ red: 0x0b, green: 0x0b, blue: 0x0b });
+    expect(palette.cursor).toEqual({ red: 0xe6, green: 0xe6, blue: 0xe6 });
     expect(palette.colorScheme).toBe("dark");
     expect(palette.colorFgBg).toBe("15;0");
   });
 
-  it("resolves light theme colors, 16-bit X11 rgb replies, and light COLORFGBG", () => {
+  it("resolves light theme colors and light COLORFGBG", () => {
     const palette = resolveTerminalPalette({
       foreground: "#1a1a1e",
       background: "#ffffff",
       cursor: "#1a1a1e",
     });
-    expect(palette.oscResponses.get(10)).toBe("rgb:1a1a/1a1a/1e1e");
-    expect(palette.oscResponses.get(11)).toBe("rgb:ffff/ffff/ffff");
-    expect(palette.oscResponses.get(12)).toBe("rgb:1a1a/1a1a/1e1e");
+    expect(palette.foreground).toEqual({ red: 0x1a, green: 0x1a, blue: 0x1e });
+    expect(palette.background).toEqual({ red: 0xff, green: 0xff, blue: 0xff });
+    expect(palette.cursor).toEqual({ red: 0x1a, green: 0x1a, blue: 0x1e });
     expect(palette.colorScheme).toBe("light");
     expect(palette.colorFgBg).toBe("0;15");
   });
@@ -33,7 +33,7 @@ describe("terminal palette", () => {
       foreground: "#112233",
       background: "#fafafa",
     });
-    expect(palette.oscResponses.get(12)).toBe("rgb:1111/2222/3333");
+    expect(palette.cursor).toEqual({ red: 0x11, green: 0x22, blue: 0x33 });
     expect(palette.colorScheme).toBe("light");
     expect(palette.colorFgBg).toBe("0;15");
   });
@@ -44,9 +44,9 @@ describe("terminal palette", () => {
       background: "#112233cc",
       cursor: "#abcdef40",
     });
-    expect(palette.oscResponses.get(10)).toBe("rgb:2222/4242/6262");
-    expect(palette.oscResponses.get(11)).toBe("rgb:1010/1d1d/2b2b");
-    expect(palette.oscResponses.get(12)).toBe("rgb:3737/4949/5c5c");
+    expect(palette.foreground).toEqual({ red: 0x22, green: 0x42, blue: 0x62 });
+    expect(palette.background).toEqual({ red: 0x10, green: 0x1d, blue: 0x2b });
+    expect(palette.cursor).toEqual({ red: 0x37, green: 0x49, blue: 0x5c });
     expect(palette.colorScheme).toBe("dark");
     expect(palette.colorFgBg).toBe("15;0");
   });
@@ -57,9 +57,9 @@ describe("terminal palette", () => {
       background: "#fff",
       cursor: "#f008",
     });
-    expect(palette.oscResponses.get(10)).toBe("rgb:1111/2222/3333");
-    expect(palette.oscResponses.get(11)).toBe("rgb:ffff/ffff/ffff");
-    expect(palette.oscResponses.get(12)).toBe("rgb:ffff/7777/7777");
+    expect(palette.foreground).toEqual({ red: 0x11, green: 0x22, blue: 0x33 });
+    expect(palette.background).toEqual({ red: 0xff, green: 0xff, blue: 0xff });
+    expect(palette.cursor).toEqual({ red: 0xff, green: 0x77, blue: 0x77 });
     expect(palette.colorScheme).toBe("light");
   });
 

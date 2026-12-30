@@ -1,7 +1,7 @@
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import {
@@ -9,14 +9,17 @@ import {
   waitForDispatchOrEnqueueFailure,
 } from "../../test-utils/agent-messages.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
-import { AgentTurnStartRejectedError } from "../agent-prompt.js";
+import { AgentTurnStartRejectedError, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
+import { AgentTimeline, createStoredAgentTimeline, type DeliveryKeys } from "../timeline/index.js";
+import { openTestTimelineDatabase, switchProvider } from "../timeline/testing.js";
 import {
   agentMessageQueueSchema,
   createAgentMessageDelivery,
   createSqliteAgentMessageQueueStore,
   MAX_AGENT_QUEUE_DEPTH,
   projectAgentMessages,
+  type AgentPromptSource,
   type AgentMessageDelivery,
   type AgentMessageQueueStore,
 } from "./index.js";
@@ -50,12 +53,36 @@ interface DaemonOptions {
   running?: boolean;
   /** The provider takes the prompt and the daemon dies before hearing back. */
   neverAnswers?: boolean;
+  firstStart?: Promise<void>;
   refuseStart?: () => boolean;
   failClearRecipient?: () => boolean;
-  history?: Record<string, AgentTimelineItem[]>;
+  /** The histories the restarted daemon reads. */
+  timeline?: AgentTimeline;
   status?: Record<string, "active" | "archived" | "deleted">;
   clearedMessageIds?: Record<string, readonly string[]>;
   failRemove?: () => boolean;
+}
+
+function timelineEvidence(timeline: AgentTimeline | undefined) {
+  if (!timeline) return {};
+  return {
+    readDeliveryEvidence: (recipientId: string, keys: DeliveryKeys) =>
+      timeline.findDeliveryEvidence({ agentId: recipientId }, keys),
+  };
+}
+
+/** A stored history holding what the recipient's provider reported. */
+async function recordHistory(
+  recipientId: string,
+  items: readonly AgentTimelineItem[],
+): Promise<AgentTimeline> {
+  const timeline = createStoredAgentTimeline(openTestTimelineDatabase());
+  await timeline.create({ agentId: recipientId });
+  await timeline.append(
+    { agentId: recipientId },
+    items.map((item) => ({ item })),
+  );
+  return timeline;
 }
 
 /** The real store, with a way to wait until every write the delivery asked for has finished. */
@@ -148,7 +175,9 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     onClearedMessageIdsPurged: (recipientId, ids) => {
       purgedClearedIds.push({ recipientId, ids });
     },
-    readHistory: async (recipientId) => options.history?.[recipientId] ?? [],
+    ...timelineEvidence(options.timeline),
+    awaitStart: (id, started) =>
+      waitForAgentRunStartWithTimeout({ getAgent: () => null }, id, started),
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
       if (options.refuseStart?.()) throw new AgentTurnStartRejectedError("no turn");
@@ -159,9 +188,13 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
         authors: request.authorsByMessageId,
       });
       dispatchTracker.record(request.messageIds);
+
       if (options.neverAnswers) await new Promise<never>(() => {});
       running = true;
-      return "turn_started";
+      return {
+        disposition: "turn_started",
+        started: sent.length === 1 && options.firstStart ? options.firstStart : Promise.resolve(),
+      };
     },
     onError: (error) => {
       errors.push(error);
@@ -322,11 +355,12 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   expect(await crashed.saved("lost")).toMatchObject([{ id: "unseen", state: "dispatching" }]);
 
   const received = crashed.sent.find((dispatch) => dispatch.ids[0] === "seen")!;
-  const restarted = openDaemon(home, {
-    history: {
-      received: projectAgentMessages({ type: "user_message", text: String(received.prompt) }),
-    },
-  });
+  const timeline = await recordHistory(
+    "received",
+    projectAgentMessages({ type: "user_message", text: String(received.prompt) }),
+  );
+  await timeline.create({ agentId: "lost" });
+  const restarted = openDaemon(home, { timeline });
   await restarted.delivery.start();
   await restarted.settle();
   await restarted.tick();
@@ -340,20 +374,71 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   await expect(unseenEnqueue).resolves.toMatchObject({ status: "queued" });
 });
 
-test("a person's lone prompt counts as received when the history ends with its exact text", async () => {
+const deliveredSources: Array<[string, AgentPromptSource | undefined]> = [
+  ["a person's prompt", undefined],
+  ["an agent's message", peer],
+  ["an agent's notice", { kind: "agent-notification", agentId: "worker", event: "finished" }],
+  ["a change request update", { kind: "change-request-update", url: "https://example.com/pull/1" }],
+];
+
+test.each(deliveredSources)(
+  "%s delivered before a provider switch is not sent again after a crash",
+  async (_, source) => {
+    const home = await createHome();
+    const crashed = openDaemon(home, { neverAnswers: true });
+    await queue(crashed.delivery, "seen", { source });
+    // A finish notice waits out its quiet window first.
+    await crashed.tick();
+    await crashed.waitForSent("seen");
+    // A person's prompt carries no marker; its provider echoes the id it was submitted under.
+    const echo = {
+      type: "user_message" as const,
+      text: String(crashed.sent[0]!.prompt),
+      ...(source ? {} : { clientMessageId: "seen" }),
+    };
+    const timeline = await recordHistory("parent", projectAgentMessages(echo));
+    await switchProvider(timeline, { agentId: "parent" });
+    await timeline.append({ agentId: "parent" }, [
+      { item: { type: "user_message", text: "Carry on", clientMessageId: "later" } },
+    ]);
+
+    const restarted = openDaemon(home, { timeline });
+    await restarted.delivery.start();
+    await restarted.settle();
+    await restarted.tick();
+
+    expect(restarted.ids()).toEqual([]);
+    expect(await restarted.saved("parent")).toEqual([]);
+    await restarted.delivery.close();
+  },
+);
+
+const lonePromptHistories: Array<[string, string[], string[][]]> = [
+  ["counts as received when the history ends with its exact text", ["Approve D4"], []],
+  [
+    "is sent again when the history has a newer prompt",
+    ["Approve D4", "Something else"],
+    [["decision"]],
+  ],
+];
+
+test.each(lonePromptHistories)("a person's lone prompt %s", async (_, prompts, sentAgain) => {
   const home = await createHome();
   const crashed = openDaemon(home, { neverAnswers: true });
   await queue(crashed.delivery, "decision", { source: undefined, text: "Approve D4" });
   await crashed.settle();
 
   const restarted = openDaemon(home, {
-    history: { parent: [{ type: "user_message", text: "Approve D4" }] },
+    timeline: await recordHistory(
+      "parent",
+      prompts.map((text) => ({ type: "user_message" as const, text })),
+    ),
   });
   await restarted.delivery.start();
   await restarted.settle();
   await restarted.tick();
 
-  expect(restarted.ids()).toEqual([]);
+  expect(restarted.ids()).toEqual(sentAgain);
   expect(await restarted.saved("parent")).toEqual([]);
   await restarted.delivery.close();
 });
@@ -554,6 +639,53 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   await second.delivery.close();
 });
 
+async function timeOutFirstStart() {
+  const start = Promise.withResolvers<void>();
+  const daemon = openDaemon(await createHome(), { firstStart: start.promise });
+  vi.useFakeTimers();
+  const queued = queue(daemon.delivery, "once", { activeTurnBehavior: "steer" });
+  try {
+    await daemon.waitForSent("once");
+    await vi.advanceTimersByTimeAsync(120_000);
+  } finally {
+    vi.useRealTimers();
+  }
+  await daemon.settle();
+  expect(daemon.errors).toMatchObject([{ name: "AbortError" }]);
+  expect(await daemon.saved("parent")).toMatchObject([{ id: "once", state: "dispatching" }]);
+  return { start, daemon, queued };
+}
+
+test("a late refusal returns the batch to the held queue", async () => {
+  const { start, daemon } = await timeOutFirstStart();
+  start.reject(new AgentTurnStartRejectedError("refused"));
+  await daemon.settle();
+  expect(await daemon.saved("parent")).toEqual([{ id: "once", state: "queued", held: true }]);
+  await daemon.delivery.close();
+});
+
+test("a start acknowledged after the queue deadline is not replayed by the next prompt", async () => {
+  const { start, daemon, queued } = await timeOutFirstStart();
+  await daemon.delivery.sendDirect(
+    { recipientId: "parent", prompt: "pending", messageId: "during" },
+    async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
+  );
+  expect(daemon.ids()).toEqual([["once"]]);
+  start.resolve();
+  await daemon.settle();
+  await daemon.endTurn();
+  await daemon.delivery.sendDirect(
+    { recipientId: "parent", prompt: "continue", messageId: "next" },
+    async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
+  );
+  await daemon.settle();
+  await daemon.endTurn();
+  expect(daemon.ids()).toEqual([["once"]]);
+  expect(await daemon.saved("parent")).toEqual([]);
+  await expect((await queued).dispatched).resolves.toBe("turn_started");
+  await daemon.delivery.close();
+});
+
 test("a provider that refuses to start the turn leaves the queue held, not retried", async () => {
   let refuse = true;
   const daemon = openDaemon(await createHome(), { refuseStart: () => refuse });
@@ -588,12 +720,15 @@ test("a message that cannot be read is dropped instead of blocking the ones behi
       },
     ],
   });
-  await queue(daemon.delivery, "fine");
+  const fine = await queue(daemon.delivery, "fine");
 
   await daemon.endTurn();
   await daemon.tick();
 
   await expect(broken.dispatched).rejects.toThrow("Uploaded image");
+  // Reading the attachment is file I/O, which `settle` does not track.
+  await expect(fine.dispatched).resolves.toBe("turn_started");
+  await daemon.settle();
   expect(daemon.ids()).toEqual([["fine"]]);
   expect(await daemon.saved("parent")).toEqual([]);
   await daemon.delivery.close();
@@ -859,7 +994,7 @@ test("archive during store.enqueue continuation gap still captures already-commi
   const delivery = createAgentMessageDelivery({
     store: pausedStore,
     isRunning: () => true,
-    dispatch: async () => "turn_started",
+    dispatch: async () => ({ disposition: "turn_started", started: Promise.resolve() }),
     onError: () => undefined,
   });
 
@@ -893,4 +1028,25 @@ test("archive during store.enqueue continuation gap still captures already-commi
   expect(restarted.ids()).toEqual([]);
   expect(await restarted.saved("gap-target")).toEqual([]);
   await restarted.delivery.close();
+});
+
+test("a cleared start timing out cannot hold new messages for the same recipient", async () => {
+  const start = Promise.withResolvers<void>();
+  const daemon = openDaemon(await createHome(), { firstStart: start.promise });
+  vi.useFakeTimers();
+  try {
+    const old = queue(daemon.delivery, "old", { activeTurnBehavior: "steer" });
+    await waitForDispatchOrEnqueueFailure(daemon.waitForSent("old"), [old]);
+    await daemon.delivery.clearRecipient("parent", "archived");
+    void queue(daemon.delivery, "fresh", { activeTurnBehavior: "steer" });
+    await vi.advanceTimersByTimeAsync(120_000);
+  } finally {
+    vi.useRealTimers();
+  }
+  await daemon.waitForSent("fresh");
+  start.resolve();
+  await daemon.settle();
+  expect(daemon.ids()).toEqual([["old"], ["fresh"]]);
+  expect(await daemon.saved("parent")).toEqual([]);
+  await daemon.delivery.close();
 });

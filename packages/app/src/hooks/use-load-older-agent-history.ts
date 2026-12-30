@@ -82,7 +82,7 @@ export function useLoadOlderAgentHistory({
   const { t } = useTranslation();
   const hasOlder = useSessionStore((state) => {
     const timeline = selectAgentTimelineState(state.sessions[serverId], agentId);
-    return timeline.status === "synced" && timeline.older === "available";
+    return timeline.status !== "cold" && timeline.older === "available";
   });
   const isLoadingOlder =
     useSessionStore((state) =>

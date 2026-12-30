@@ -145,20 +145,26 @@ export function formatSessionTitle(session: DaemonSessionSummary, t: TFunction):
   return formatAppKindLabel(session, t);
 }
 
+/** How a session is connected, after "This device" when its title does not already say so. */
+export function formatSessionConnection(
+  session: DaemonSessionSummary,
+  viaHostName: string | null,
+  t: TFunction,
+): string {
+  const thisDeviceLabel = t("devices.connected.thisDevice");
+  const transport = formatTransportLabel(session.transport, viaHostName, t);
+  return session.isCurrentSession && formatSessionTitle(session, t) !== thisDeviceLabel
+    ? `${thisDeviceLabel} · ${transport}`
+    : transport;
+}
+
 export function formatSessionHint(
   session: DaemonSessionSummary,
   viaHostName: string | null,
   t: TFunction,
 ): string {
   const title = formatSessionTitle(session, t);
-  const thisDeviceLabel = t("devices.connected.thisDevice");
-  const transport = formatTransportLabel(session.transport, viaHostName, t);
-  const parts: string[] = [];
-
-  if (session.isCurrentSession && title !== thisDeviceLabel) {
-    parts.push(thisDeviceLabel);
-  }
-  parts.push(transport);
+  const parts = [formatSessionConnection(session, viaHostName, t)];
 
   if (
     session.remoteIp &&

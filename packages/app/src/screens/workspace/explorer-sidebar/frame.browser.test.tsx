@@ -24,8 +24,6 @@ interface ShownExplorer {
   workspace: string;
   /** Whether this workspace's Explorer is open. */
   open: boolean;
-  /** What the shell solved for, when it trails the workspace by a commit during a switch. */
-  shellOpen?: boolean;
   active?: boolean;
   leadingDocked?: boolean;
 }
@@ -43,7 +41,7 @@ async function showExplorer(root: Root, input: ShownExplorer) {
         <ShellLayoutProvider
           intent={makeShellIntent({
             leadingWantedDocked: input.leadingDocked ?? false,
-            trailingWantedOpen: input.shellOpen ?? input.open,
+            trailingWantedOpen: input.open,
           })}
           reconcileOverlayStore={false}
         >
@@ -170,9 +168,7 @@ it("mounts docked content on first open, per workspace, and keeps it through clo
     await showExplorer(root, { workspace: "first", open: true });
     expect(content()).toBe(opened);
 
-    // The frame is rebound to a closed workspace while the shell still has the last one's dock.
-    await showExplorer(root, { workspace: "second", open: false, shellOpen: true });
-    expect(content()).toBeNull();
+    // The frame is rebound to a closed workspace.
     await showExplorer(root, { workspace: "second", open: false });
     expect(content()).toBeNull();
     await showExplorer(root, { workspace: "first", open: false });

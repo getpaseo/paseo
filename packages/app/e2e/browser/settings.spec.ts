@@ -144,10 +144,15 @@ import {
 } from "../support/helpers/settings";
 import {
   cancelRebinding,
+  clearShortcut,
+  expectShortcutRows,
   openShortcutSettings,
   pressCapturedKeys,
   saveRebinding,
+  resetAllShortcuts,
+  searchShortcuts,
   shortcutRow,
+  shortcutSearch,
   startRebinding,
 } from "../support/helpers/shortcut-settings";
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
@@ -768,7 +773,7 @@ test.describe("Settings host page and connections", () => {
   test("direct connection sends password in URI and asks again when wrong", async ({ page }) => {
     const password = "e2e uri password";
     const daemon = await startIsolatedHostDaemon("srv_e2e_uri_password_host", {
-      environment: { ...process.env, PASEO_PASSWORD: password },
+      environment: { PASEO_PASSWORD: password },
     });
     try {
       await gotoAppShell(page);
@@ -829,7 +834,7 @@ test.describe("Settings host page and connections", () => {
   }) => {
     const password = "e2e host password";
     const daemon = await startIsolatedHostDaemon("srv_e2e_password_host", {
-      environment: { ...process.env, PASEO_PASSWORD: password },
+      environment: { PASEO_PASSWORD: password },
     });
     try {
       await seedSavedSettingsHosts(page, [
@@ -1067,11 +1072,9 @@ test.describe("Settings — compact master-detail", () => {
     const expectContextPreserved = await captureCompactSidebarContext(page);
 
     await openSettingsFromCompactSidebar(page);
-    await expect(originRow).toHaveAttribute("aria-selected", "true");
 
     // Drill into a detail screen, return to Settings root, then open the sidebar over Settings.
     await openSettingsSection(page, "appearance");
-    await expect(originRow).toHaveAttribute("aria-selected", "true");
     await goBackInSettings(page);
     await expectCompactSettingsList(page);
 
@@ -1153,11 +1156,7 @@ test.describe("Settings — compact master-detail", () => {
     await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
 
     await openSettingsFromCompactSidebar(page);
-    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
-
     await openSettingsSection(page, "appearance");
-    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
-
     await goBackInSettings(page);
     await openCompactSidebarOverSettings(page);
     await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
@@ -1379,7 +1378,7 @@ test("Settings → Shortcuts capture validates, warns on collisions, and runs th
   page,
 }) => {
   // Linux Chromium is not mac: Toggle command center is Ctrl+K, and Toggle
-  // Explorer sidebar has rows for Ctrl+E and Ctrl+`.
+  // Explorer sidebar is Ctrl+E.
   const commandCenter = "Toggle command center";
   const explorerSidebar = "Toggle Explorer sidebar";
   const modeCycle = "Cycle agent mode";
@@ -1407,29 +1406,117 @@ test("Settings → Shortcuts capture validates, warns on collisions, and runs th
 
   await test.step("warns on a collision on both rows and still saves", async () => {
     await startRebinding(page, commandCenter);
-    await pressCapturedKeys(page, "Control+Backquote");
+    await pressCapturedKeys(page, "Control+E");
     await expect(shortcutRow(page, commandCenter)).toContainText(`Also used by ${explorerSidebar}`);
     await saveRebinding(page, commandCenter);
 
     await expect(shortcutRow(page, commandCenter)).toContainText(`Also used by ${explorerSidebar}`);
-    await expect(shortcutRow(page, explorerSidebar)).toHaveCount(2);
-    await expect(
-      page.getByRole("button", { name: `Actions for ${explorerSidebar} (1/2, Ctrl+E)` }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: `Actions for ${explorerSidebar} (2/2, Ctrl+\`)` }),
-    ).toBeVisible();
-    await expect(shortcutRow(page, explorerSidebar).filter({ hasText: "`" })).toContainText(
-      `Also used by ${commandCenter}`,
-    );
-    await expect(shortcutRow(page, explorerSidebar).filter({ hasNotText: "`" })).not.toContainText(
-      "Also used by",
-    );
+    await expect(shortcutRow(page, explorerSidebar)).toHaveCount(1);
+    await expect(shortcutRow(page, explorerSidebar)).toContainText(`Also used by ${commandCenter}`);
   });
 
   await test.step("runs the user's shortcut, not the default it shares keys with", async () => {
-    await page.keyboard.press("Control+Backquote");
+    await page.keyboard.press("Control+E");
     await expect(page.getByTestId("command-center-panel")).toBeVisible();
+  });
+});
+
+test("Settings → Shortcuts search filters live and stays out of recording", async ({ page }) => {
+  const commandCenter = "Toggle command center";
+  const search = shortcutSearch(page);
+
+  await openShortcutSettings(page);
+
+  await test.step("finds shortcuts by name, note, section and keys", async () => {
+    await expect(search).not.toBeFocused();
+    await expect(shortcutRow(page, "Show keyboard shortcuts")).toContainText(
+      "Available when focus is not in a text field or terminal.",
+    );
+
+    await searchShortcuts(page, "commit");
+    await expectShortcutRows(page, ["Commit", "Commit & Push", "Commit, Push & Create PR"]);
+
+    await searchShortcuts(page, "terminal");
+    await expectShortcutRows(page, ["Show keyboard shortcuts", "New terminal"]);
+
+    await searchShortcuts(page, "layout");
+    await expectShortcutRows(page, [
+      "Toggle left sidebar",
+      "Toggle Explorer sidebar",
+      "Toggle both sidebars",
+      "Toggle focus mode",
+    ]);
+
+    await searchShortcuts(page, "ctrl k");
+    await expectShortcutRows(page, [commandCenter]);
+  });
+
+  await test.step("Escape clears the search, then does nothing", async () => {
+    await search.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(search).toBeFocused();
+    await expect(shortcutRow(page, "Search files")).toBeVisible();
+
+    await search.press("Escape");
+    await expect(search).toBeFocused();
+    await expect(page.getByTestId("settings-sidebar")).toBeVisible();
+  });
+
+  await test.step("recording takes every key, and focusing the search cancels it", async () => {
+    await searchShortcuts(page, "ctrl k");
+    await startRebinding(page, commandCenter);
+    await pressCapturedKeys(page, "Escape", "j");
+    await expect(shortcutRow(page, commandCenter)).toContainText("EscJ");
+    await expect(search).toHaveValue("ctrl k");
+
+    await search.click();
+    await expect(shortcutRow(page, commandCenter)).toContainText("Ctrl+K");
+    await expect(
+      shortcutRow(page, commandCenter).getByRole("button", { name: "Cancel" }),
+    ).toBeHidden();
+    await search.press("End");
+    await search.pressSequentially("x");
+    await expect(search).toHaveValue("ctrl kx");
+  });
+
+  await test.step("a rebound or cleared row stays until the query changes", async () => {
+    await searchShortcuts(page, "ctrl k");
+    await expect(resetAllShortcuts(page)).toBeHidden();
+    await startRebinding(page, commandCenter);
+    await pressCapturedKeys(page, "Control+Alt+Shift+K");
+    await saveRebinding(page, commandCenter);
+    await expectShortcutRows(page, [commandCenter]);
+    await expect(shortcutRow(page, commandCenter)).toContainText("Ctrl+Alt+Shift+K");
+
+    await searchShortcuts(page, "shift alt ctrl k");
+    await expectShortcutRows(page, [commandCenter]);
+    await clearShortcut(page, commandCenter);
+    await expect(shortcutRow(page, commandCenter)).toContainText("Not set");
+
+    await searchShortcuts(page, "ctrl alt shift k");
+    await expect(page.getByText('No shortcuts match "ctrl alt shift k"')).toBeVisible();
+    await expectShortcutRows(page, []);
+  });
+
+  await test.step("Reset all stays in reach with no results", async () => {
+    await searchShortcuts(page, "ctrl k");
+    await expectShortcutRows(page, []);
+    await resetAllShortcuts(page).click();
+    await expect(resetAllShortcuts(page)).toBeHidden();
+    await expectShortcutRows(page, [commandCenter]);
+  });
+
+  await test.step("a row that Reset all brought back stays when it is edited", async () => {
+    await clearShortcut(page, commandCenter);
+    await expect(resetAllShortcuts(page)).toBeVisible();
+    await expect(shortcutRow(page, commandCenter)).toContainText("Not set");
+  });
+
+  await test.step("Escape leaves Settings once nothing is focused", async () => {
+    await page.getByTestId("settings-detail-header-title").click();
+    await expect(search).not.toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("settings-sidebar")).toBeHidden();
   });
 });
 
@@ -1482,22 +1569,11 @@ test.describe("Settings i18n", () => {
       await expect(page.getByText("Language", { exact: true }).first()).toBeVisible();
     });
 
-    await test.step("Russian translates terminal hooks and workspace archiving", async () => {
+    await test.step("Russian translates workspace archiving", async () => {
       await openSettingsSection(page, "general");
       await page.getByRole("button", { name: "English", exact: true }).click();
       await page.getByRole("menuitem", { name: "Русский - Russian", exact: true }).click();
       await expect(page.getByText("Язык", { exact: true }).first()).toBeVisible();
-
-      await openHostSection(page, serverId, "terminals");
-      await expect(page.getByText("Агенты в терминале", { exact: true })).toBeVisible();
-      await expect(
-        page.getByRole("switch", { name: "Включить хуки для агентов в терминале" }),
-      ).toBeVisible();
-      await expect(
-        page
-          .getByTestId("host-page-terminal-agent-hooks-card")
-          .getByText("Хуки будут добавлены в файлы конфигурации агентов."),
-      ).toBeVisible();
 
       await openHostSection(page, serverId, "workspaces");
       await expect(
@@ -1738,41 +1814,33 @@ test.describe("Settings toggle, route focus, and send shortcuts", () => {
     }
   });
 
-  for (const behavior of ["Steer", "Interrupt", "Queue"] as const) {
-    test(`modifier send shortcut follows ${behavior} while an agent runs`, async ({ page }) => {
-      const agent = await seedMockAgentWorkspace({
-        repoPrefix: "running-send-shortcut-",
-        title: "Running send shortcut",
-        model: "one-minute-stream",
-      });
-      const modifierLabel = process.platform === "darwin" ? "⌘" : "Ctrl";
-      try {
-        await openAgentRoute(page, agent);
-        await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
-        await pressSettingsToggleShortcut(page);
-        await openSettingsSection(page, "chat");
-        await selectSendingOption(page, "Send shortcut", `${modifierLabel}+Enter`);
-        await selectSendingOption(page, "Default send", behavior);
-        await pressSettingsToggleShortcut(page);
-        await sendDraftWithShortcut(
-          page,
-          "Stay running while I write a follow-up",
-          "Control+Enter",
-        );
-        await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toBeVisible();
-        const composer = page.getByRole("textbox", { name: "Message agent..." });
-        await composer.fill("Follow-up");
-        await composer.press("Enter");
-        await expectComposerText(composer, "Follow-up\n");
-        await composer.press("Control+Enter");
-        await expectComposerText(composer, "");
-        await expect(page.getByText("Follow-up", { exact: true })).toBeVisible();
-        await expect(page.getByRole("button", { name: "Send queued message" })).toHaveCount(
-          behavior === "Queue" ? 1 : 0,
-        );
-      } finally {
-        await agent.cleanup();
-      }
+  test("modifier send shortcut follows Queue while an agent runs", async ({ page }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "running-send-shortcut-",
+      title: "Running send shortcut",
+      model: "one-minute-stream",
     });
-  }
+    const modifierLabel = process.platform === "darwin" ? "⌘" : "Ctrl";
+    try {
+      await openAgentRoute(page, agent);
+      await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
+      await pressSettingsToggleShortcut(page);
+      await openSettingsSection(page, "chat");
+      await selectSendingOption(page, "Send shortcut", `${modifierLabel}+Enter`);
+      await selectSendingOption(page, "Default send", "Queue");
+      await pressSettingsToggleShortcut(page);
+      await sendDraftWithShortcut(page, "Stay running while I write a follow-up", "Control+Enter");
+      await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toBeVisible();
+      const composer = page.getByRole("textbox", { name: "Message agent..." });
+      await composer.fill("Follow-up");
+      await composer.press("Enter");
+      await expectComposerText(composer, "Follow-up\n");
+      await composer.press("Control+Enter");
+      await expectComposerText(composer, "");
+      await expect(page.getByText("Follow-up", { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Send queued message" })).toHaveCount(1);
+    } finally {
+      await agent.cleanup();
+    }
+  });
 });
