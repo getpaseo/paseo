@@ -42,6 +42,7 @@ vi.mock("@/app/_layout", () => ({
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRegistryStatus: () => state.hostRegistryStatus,
   useHosts: () => state.hosts,
+  useHostRuntimeSnapshot: () => null,
 }));
 
 vi.mock("@/hooks/use-is-local-daemon", () => ({
