@@ -91,10 +91,27 @@ function RelayServerHarness({
 /** Leaves the sheet's body a few pixels high, between its header and its buttons. */
 const SHORTER_THAN_WARNING = 220;
 
-/** Settles once a scroll that starts after this call has come to rest. */
+/**
+ * Settles once a scrollable container moves past its pre-tap `scrollTop` and
+ * comes to rest, ignoring any lingering `scrollend` queued by `userEvent.fill`.
+ */
 const nextScrollEnd = () =>
-  new Promise((resolve) => {
-    document.addEventListener("scrollend", resolve, { capture: true, once: true });
+  new Promise<void>((resolve) => {
+    const startScrollTop = new Map<Element, number>();
+    for (const element of document.querySelectorAll("*")) {
+      if (element.scrollHeight > element.clientHeight) {
+        startScrollTop.set(element, element.scrollTop);
+      }
+    }
+    const onScrollEnd = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.scrollHeight <= target.clientHeight) return;
+      if (target.scrollTop === startScrollTop.get(target)) return;
+      document.removeEventListener("scrollend", onScrollEnd, true);
+      resolve();
+    };
+    document.addEventListener("scrollend", onScrollEnd, { capture: true });
   });
 
 /** Opens the sheet on a host that applies endpoint changes, unless `answer` stands in for it. */
