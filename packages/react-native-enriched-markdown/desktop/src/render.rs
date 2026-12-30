@@ -5,18 +5,17 @@ use crate::layout::{
 use crate::model::hs_color;
 use crate::selection::{BlockSource, Highlights};
 use gpui::{
-    canvas, div, px, AnyElement, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
-    StatefulInteractiveElement, Style, Styled, StyledImage, Window,
+    canvas, div, px, AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId,
+    GlobalElementId, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, StatefulInteractiveElement, Style,
+    Styled, StyledImage, Window,
 };
 use react_native_gpui::extensions::store_handle;
 use react_native_gpui::host_component::{
     rich_text_element, RichParagraph, RichTextAlign, RichTextRun,
 };
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::ops::Range;
-use std::rc::Rc;
 
 /// The highlight of a selection the app did not give a color for.
 const DEFAULT_SELECTION_COLOR: u32 = 0x663B_82F6;
@@ -463,6 +462,37 @@ pub fn render_document(
     root.into_any_element()
 }
 
+fn emit_link_hover(node_tag: i32, link: Option<&HoveredLink>, window: &mut Window, cx: &mut App) {
+    window.refresh();
+    if let Some(store) = store_handle(cx) {
+        store.dispatch_event(node_tag, "topLinkHover", &link_hover_payload(link), cx);
+    }
+}
+
+fn schedule_link_hover_leave_check(
+    interaction: InteractionState,
+    node_tag: i32,
+    hotspot_id: usize,
+    hitbox_id: gpui::HitboxId,
+    window: &Window,
+    cx: &mut App,
+) {
+    window.defer(cx, move |window, cx| {
+        // Re-check against the latest hit test so a rapid move back onto this link
+        // (or a frame drawn while hover is frozen during scrolling) does not emit a
+        // stale leave event.
+        if !cx.has_active_drag() && hitbox_id.is_hovered(window) {
+            return;
+        }
+        if interaction
+            .clear_hovered_hotspot(node_tag, hotspot_id)
+            .is_some()
+        {
+            emit_link_hover(node_tag, None, window, cx);
+        }
+    });
+}
+
 fn link_hotspot(
     link: &InteractiveLinkRect,
     left: f32,
@@ -472,80 +502,84 @@ fn link_hotspot(
     hotspot_id: usize,
     interaction: &InteractionState,
 ) -> AnyElement {
-    let key = ((node_tag as u64) << 24) | hotspot_id as u64;
     let width = link.width.max(1.0);
     let height = link.height.max(1.0);
-    let tracked_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
-    let hover_bounds = tracked_bounds.clone();
     let interaction = interaction.clone();
     let info = link.info.clone();
 
-    div()
-        .id(("md-link", key))
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .w(px(width))
-        .h(px(height))
-        .cursor(CursorStyle::PointingHand)
-        .on_hover(move |hovered: &bool, window: &mut Window, cx: &mut App| {
-            if *hovered {
-                let (x, y, w, h) = hover_bounds
-                    .get()
-                    .map(|b| {
-                        (
-                            f32::from(b.origin.x),
-                            f32::from(b.origin.y),
-                            f32::from(b.size.width),
-                            f32::from(b.size.height),
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        let pos = window.mouse_position();
-                        (f32::from(pos.x), f32::from(pos.y), 0.0, height)
-                    });
-                let next = HoveredLink {
-                    content_hash,
-                    info: info.clone(),
-                    x,
-                    y,
-                    width: w,
-                    height: h,
-                };
-                if interaction.set_hovered_link(node_tag, hotspot_id, next.clone()) {
-                    window.refresh();
-                    if let Some(store) = store_handle(cx) {
-                        store.dispatch_event(
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, cx| {
+            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+            let hitbox_id = hitbox.id;
+
+            // If this link moved, clipped, or lost hover without a MouseMove (e.g.
+            // scroll, resize, or keyboard input), verify against the newly committed
+            // hit test once the frame finishes.
+            if interaction.is_hovered_hotspot(node_tag, hotspot_id) {
+                schedule_link_hover_leave_check(
+                    interaction.clone(),
+                    node_tag,
+                    hotspot_id,
+                    hitbox_id,
+                    window,
+                    cx,
+                );
+            }
+
+            // Listen in Capture phase so later siblings painted after EnrichedMarkdown
+            // that stop Bubble propagation on MouseMoveEvent (such as rn-gpui's
+            // node_view mouse_move handler) cannot swallow link hover leave events.
+            window.on_mouse_event({
+                let interaction = interaction.clone();
+                let info = info.clone();
+                move |_: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let is_hovered = !cx.has_active_drag() && hitbox_id.is_hovered(window);
+                    if is_hovered {
+                        let next = HoveredLink {
+                            content_hash,
+                            info: info.clone(),
+                            x: f32::from(bounds.origin.x),
+                            y: f32::from(bounds.origin.y),
+                            width: f32::from(bounds.size.width),
+                            height: f32::from(bounds.size.height),
+                        };
+                        if interaction.set_hovered_link(node_tag, hotspot_id, next.clone()) {
+                            emit_link_hover(node_tag, Some(&next), window, cx);
+                        }
+                    } else if interaction.is_hovered_hotspot(node_tag, hotspot_id) {
+                        schedule_link_hover_leave_check(
+                            interaction.clone(),
                             node_tag,
-                            "topLinkHover",
-                            &link_hover_payload(Some(&next)),
+                            hotspot_id,
+                            hitbox_id,
+                            window,
                             cx,
                         );
                     }
                 }
-            } else if interaction
-                .clear_hovered_hotspot(node_tag, hotspot_id)
-                .is_some()
-            {
-                window.refresh();
-                if let Some(store) = store_handle(cx) {
-                    store.dispatch_event(node_tag, "topLinkHover", &link_hover_payload(None), cx);
+            });
+
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && interaction
+                        .clear_hovered_hotspot(node_tag, hotspot_id)
+                        .is_some()
+                {
+                    emit_link_hover(node_tag, None, window, cx);
                 }
-            }
-        })
-        .child(
-            canvas(
-                move |bounds, _, _| {
-                    tracked_bounds.set(Some(bounds));
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-        .into_any_element()
+            });
+        },
+    )
+    .absolute()
+    .left(px(left))
+    .top(px(top))
+    .w(px(width))
+    .h(px(height))
+    .into_any_element()
 }
 
 fn pointer_hotspot(x: f32, y: f32, width: f32, height: f32) -> AnyElement {

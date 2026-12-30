@@ -351,6 +351,14 @@ impl InteractionState {
         true
     }
 
+    pub fn is_hovered_hotspot(&self, tag: i32, hotspot_id: usize) -> bool {
+        self.hovered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tag)
+            .is_some_and(|entry| entry.hotspot_id == hotspot_id)
+    }
+
     /// Clears `tag`'s hover only if `hotspot_id` is still the active hotspot,
     /// so an out-of-order leave from an earlier link never cancels a newer enter.
     pub fn clear_hovered_hotspot(&self, tag: i32, hotspot_id: usize) -> Option<HoveredLink> {
