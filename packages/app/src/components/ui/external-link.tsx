@@ -41,6 +41,7 @@ export function ExternalLink({
       accessibilityRole="link"
       accessibilityLabel={accessibilityLabel ?? label}
       testID={testID}
+      style={styles.pressable}
     >
       {({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => (
         <ExternalLinkLabel hovered={hovered}>{children ?? label}</ExternalLinkLabel>
@@ -86,6 +87,9 @@ const hoveredIconColor = (theme: Theme) => ({ color: theme.colors.foreground });
 const ThemedArrowUpRight = withUnistyles(ArrowUpRight);
 
 const styles = StyleSheet.create((theme) => ({
+  pressable: {
+    cursor: "pointer",
+  },
   trigger: {
     flexDirection: "row",
     alignItems: "center",

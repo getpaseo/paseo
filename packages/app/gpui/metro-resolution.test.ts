@@ -438,6 +438,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/components/image-context-menu/actions.ts"),
     web: path.join(APP_DIR, "src/components/image-context-menu/actions.ts"),
   },
+  {
+    label: "resize drag cursor",
+    origin: path.join(APP_DIR, "src/components/resize-handle/handle.tsx"),
+    specifier: "./drag-cursor",
+    gpui: path.join(APP_DIR, "src/components/resize-handle/drag-cursor.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/resize-handle/drag-cursor.ts"),
+    web: path.join(APP_DIR, "src/components/resize-handle/drag-cursor.web.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
