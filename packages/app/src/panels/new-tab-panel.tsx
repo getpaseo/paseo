@@ -76,11 +76,11 @@ function LauncherShortcut({ actionId }: { actionId: string }): ReactElement | nu
 }
 
 const NEW_TAB_PANEL_ACTIONS = [
-  "paseo/workspace.tab.target.agent",
-  "paseo/workspace.terminal.new",
-  "paseo/workspace.tab.target.browser",
-  "paseo/workspace.tab.target.changes",
-  "paseo/workspace.tab.target.files",
+  "paseo.workspace.tab.target.agent",
+  "paseo.workspace.terminal.new",
+  "paseo.workspace.tab.target.browser",
+  "paseo.workspace.tab.target.changes",
+  "paseo.workspace.tab.target.files",
 ] as const;
 
 function launcherForAction(
@@ -88,15 +88,15 @@ function launcherForAction(
   itemsById: ReadonlyMap<string, WorkspaceTabLaunchItem>,
 ): WorkspaceTabLaunchItem | undefined {
   switch (actionId) {
-    case "paseo/workspace.tab.target.agent":
+    case "paseo.workspace.tab.target.agent":
       return itemsById.get("agent");
-    case "paseo/workspace.terminal.new":
+    case "paseo.workspace.terminal.new":
       return itemsById.get("terminal");
-    case "paseo/workspace.tab.target.browser":
+    case "paseo.workspace.tab.target.browser":
       return itemsById.get("browser");
-    case "paseo/workspace.tab.target.changes":
+    case "paseo.workspace.tab.target.changes":
       return itemsById.get("changes") ?? itemsById.get("diff");
-    case "paseo/workspace.tab.target.files":
+    case "paseo.workspace.tab.target.files":
       return itemsById.get("files");
     default:
       return undefined;
@@ -367,7 +367,7 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
 
   // The panel stands in for the tab it will replace, so its launchers take the
   // new-tab keys ahead of the workspace while it holds the pane's focus.
-  const actionScope = useActionScope("paseo/new-tab", { active: handlesWorkspaceShortcuts });
+  const actionScope = useActionScope("paseo.new-tab", { active: handlesWorkspaceShortcuts });
   useActionHandler(
     NEW_TAB_PANEL_ACTIONS,
     ({ actionId }) => {

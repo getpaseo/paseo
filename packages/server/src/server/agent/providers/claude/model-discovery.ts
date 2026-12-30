@@ -13,7 +13,12 @@ import { raceProviderRefreshAbort } from "../../provider-refresh-deadline.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { type ClaudeEffortLevel, isClaudeEffortLevel } from "./model-manifest.js";
-import { claudeQuery, type ClaudeQueryInput, type ClaudeQueryContext } from "./query.js";
+import {
+  claudeQuery,
+  loadClaudeQuery,
+  type ClaudeQueryInput,
+  type ClaudeQueryContext,
+} from "./query.js";
 
 // Long enough for Bedrock/Vertex initialize handshakes (~2-3s) without slowing fast first-party probes (~80-220ms).
 export const CLAUDE_DISCOVERY_WAIT_MS = 10_000;
@@ -188,6 +193,7 @@ export async function discoverClaudeModels(
     // Run discovery in a private temporary directory so Claude Code's startup
     // environment scrubbing does not create files such as a 0-byte package.json in homedir.
     discoveryCwd = await mkdtemp(path.join(os.tmpdir(), DISCOVERY_CWD_PREFIX));
+    const queryFactory = await loadClaudeQuery();
     signal.throwIfAborted();
     query = openQuery(
       {
@@ -207,6 +213,7 @@ export async function discoverClaudeModels(
         },
       },
       {
+        queryFactory,
         runtimeSettings: options.runtimeSettings,
         // Discovery belongs to no session, so it has no session env or wrap.
         launchEnv: undefined,

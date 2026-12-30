@@ -8,10 +8,16 @@ export async function installLocalDesktopHost(
   directory: string,
   // `fileManager` adds the editor bridge: a file manager of that name, and the default-app opener.
   // `launchFolder` is the folder the desktop app was launched with.
+  // `platform` decides the window controls: "darwin" puts them over the top-left corner.
   {
     fileManager = null,
     launchFolder = null,
-  }: { fileManager?: string | null; launchFolder?: string | null } = {},
+    platform = "linux",
+  }: {
+    fileManager?: string | null;
+    launchFolder?: string | null;
+    platform?: "linux" | "darwin";
+  } = {},
 ): Promise<void> {
   const serverId = process.env.E2E_SERVER_ID;
   if (!serverId) {
@@ -23,6 +29,7 @@ export async function installLocalDesktopHost(
       directory: string;
       fileManager: string | null;
       launchFolder: string | null;
+      platform: string;
     }) => {
       const editor = localHost.fileManager
         ? {
@@ -39,7 +46,7 @@ export async function installLocalDesktopHost(
           }
         : undefined;
       (window as unknown as { paseoDesktop: unknown }).paseoDesktop = {
-        platform: "linux",
+        platform: localHost.platform,
         editor,
         invoke: async (command: string) => {
           if (command === "desktop_daemon_status" || command === "start_desktop_daemon") {
@@ -62,6 +69,6 @@ export async function installLocalDesktopHost(
         webUtils: { getPathForFile: (file: File) => `${localHost.directory}/${file.name}` },
       };
     },
-    { serverId, directory, fileManager, launchFolder },
+    { serverId, directory, fileManager, launchFolder, platform },
   );
 }

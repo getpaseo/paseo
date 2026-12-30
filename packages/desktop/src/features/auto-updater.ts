@@ -5,6 +5,7 @@ import { app, autoUpdater as electronAutoUpdater, BrowserWindow } from "electron
 import { UUID } from "builder-util-runtime";
 import log from "electron-log/main";
 import { autoUpdater } from "electron-updater";
+import { loginShellEnv } from "../login-shell-env.js";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 import {
   createAppUpdateService,
@@ -340,6 +341,8 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
   }
 
   async checkForUpdates(): Promise<RuntimeUpdateCheckResult | null> {
+    // electron-updater reads its cache directory, proxy and install settings from the environment.
+    await loginShellEnv.whenReady();
     try {
       const result = await autoUpdater.checkForUpdates();
       if (!result) return null;

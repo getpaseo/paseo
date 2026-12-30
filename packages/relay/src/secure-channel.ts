@@ -19,7 +19,7 @@
  *
  * A present but invalid `protected` field never falls back to legacy.
  *
- * See docs/relay-endpoint-security.md for the byte-level mapping.
+ * See docs/relay-endpoint-security.md for the handshake mapping; record layout is in protected-records.ts.
  */
 
 import {

@@ -57,8 +57,10 @@ function addClaimedCombo(
  * sees each press first and cannot wait for the pipeline to decide, so it is
  * told these keys up front.
  *
- * `every-shortcut` is for a view that reads all keys, such as a terminal: every
- * shortcut bound in the current focus context.
+ * `every-shortcut` is for a view that reads all keys, such as a terminal or
+ * code editor: every shortcut bound in the current focus context. A code
+ * editor declares the `"editable"` focus surface so `when: { editable: false }`
+ * shortcuts stay excluded from its claims instead of swallowing keys.
  *
  * `typing-keys` is for text controls: without a claim, Shift+Tab cycles the
  * agent mode and the composer also inserts a tab. Cmd and Ctrl combos do not

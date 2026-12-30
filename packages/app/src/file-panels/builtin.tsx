@@ -63,7 +63,7 @@ function ImagePanel({ file }: BuiltinFilePanelProps) {
   const url = useFileUrl(file);
   if (url.status === "loading") return <FilePanelLoading />;
   if (url.status === "error") return <FilePanelError message={url.error.message} />;
-  return <ZoomableImage uri={url.url} testID="image-file-preview" />;
+  return <ZoomableImage uri={url.url} suggestedFileName={file.name} testID="image-file-preview" />;
 }
 
 function FilePanelError({ message }: { message: string }) {

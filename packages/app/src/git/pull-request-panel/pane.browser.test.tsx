@@ -55,6 +55,7 @@ function pullRequest(checks: PrPaneCheck[]): PrPaneData {
     repoName: "widgets",
     title: "Ship the widget",
     state: "open",
+    conflictsWith: null,
     url: "https://example.test/pull/42",
     reviewDecision: "pending",
     awaitingReviewers: [],
@@ -297,6 +298,18 @@ const PR_MARKDOWN_ACTIVITY: PrPaneActivity[] = [
 ];
 
 const PR_MARKDOWN_DATA: PrPaneData = { ...pullRequest([]), activity: PR_MARKDOWN_ACTIVITY };
+
+describe("pull request pane merge conflicts", () => {
+  it("says what a conflicted pull request needs, and nothing once it can merge", () => {
+    const pane = mountPane({ ...pullRequest(successfulChecks(1)), conflictsWith: "main" });
+    expect(within(pane).getByText("Merge conflicts")).toBeTruthy();
+    expect(within(pane).getByText("Update from main and resolve them")).toBeTruthy();
+
+    renderPane(pullRequest(successfulChecks(1)));
+
+    expect(within(pane).queryByText("Merge conflicts")).toBeNull();
+  });
+});
 
 describe("pull request pane Markdown safety and forge shorthand", () => {
   it("never calls client.readFile for local or UNC images across comments, reviews, and threads while keeping #123 and https links", async () => {

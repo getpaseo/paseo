@@ -390,8 +390,10 @@ export interface MarkdownStyle {
   link?: LinkStyle;
   /**
    * Per-URL-pattern link style overrides. Each key is a regex string tested
-   * against the full URL. Patterns are normalized longest-first so more
-   * specific patterns take precedence.
+   * against the full URL. Patterns are tried in the order they are declared and
+   * the first match wins, so declare specific patterns before general ones.
+   * JavaScript lists integer-like keys (`'404'`) before all others; write such a
+   * pattern as `'(?:404)'` to keep its place.
    *
    * `color` and `underline` inherit from the base `link` style when omitted.
    * `backgroundColor` defaults to `transparent`.

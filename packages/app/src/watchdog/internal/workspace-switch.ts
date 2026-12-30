@@ -2,6 +2,7 @@ type Fields = Record<string, string>;
 
 export function createSwitchDiagnostics(
   record: (name: string, fields: Fields, at?: number) => void,
+  build: { reactProfiling: boolean; pressClocks: () => Fields },
 ) {
   function start(id: number) {
     return {
@@ -20,7 +21,7 @@ export function createSwitchDiagnostics(
   const diagnostics = {
     begin(id: number, pressMs?: number) {
       current = start(id);
-      current.mark("press", undefined, pressMs);
+      current.mark("press", build.pressClocks(), pressMs);
     },
     cover(covering: boolean) {
       current?.mark(covering ? "cover_on" : "cover_off");
@@ -49,10 +50,14 @@ export function createSwitchDiagnostics(
 
     finish() {
       if (!current) return;
-      current.mark("finished", {
-        smallCommitCount: String(current.count),
-        smallCommitTotalMs: String(current.totalMs),
-      });
+      // Without the profiling renderer React reports no commits, so a zero would be invented.
+      const commits = build.reactProfiling
+        ? {
+            smallCommitCount: String(current.count),
+            smallCommitTotalMs: String(current.totalMs),
+          }
+        : undefined;
+      current.mark("finished", commits);
       current = undefined;
     },
   };

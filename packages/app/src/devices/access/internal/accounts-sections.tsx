@@ -3,17 +3,19 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import Link from "lucide-react-native/icons/link";
-import Plus from "lucide-react-native/icons/plus";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import { HostAccountAvatar } from "@/accounts";
 import {
+  SettingsAddRow,
   SettingsCard,
   SettingsCollapsibleRow,
   SettingsRow,
   SettingsSection,
 } from "@/components/settings";
+import { useSettingsRowLayout } from "@/components/settings/row-density";
 import { Button } from "@/components/ui/button";
+import { ControlSizeProvider } from "@/components/ui/control-size";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -23,7 +25,7 @@ import {
   formatSessionTitle,
   describeSessionStatus,
 } from "@/devices/device-display";
-import { StatusDot } from "@/devices/status-dot";
+import { StatusDot } from "@/components/ui/status-dot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE } from "@/styles/theme";
@@ -50,8 +52,7 @@ const ThemedLink = withUnistyles(Link);
 const DOT_ONLINE = <StatusDot tone="online" slotWidth={LEADING_SLOT_WIDTH} />;
 const DOT_OFFLINE = <StatusDot tone="offline" slotWidth={LEADING_SLOT_WIDTH} />;
 const DOT_WARNING = <StatusDot tone="warning" slotWidth={LEADING_SLOT_WIDTH} />;
-// Presence is not known, so the slot keeps the row on its rail without drawing a state.
-const DOT_UNKNOWN = <LeadingSlot />;
+const DOT_UNKNOWN = <StatusDot tone="unknown" slotWidth={LEADING_SLOT_WIDTH} />;
 const DEVICE_DOTS: Record<DevicePresence, ReactNode> = {
   online: DOT_ONLINE,
   offline: DOT_OFFLINE,
@@ -130,23 +131,29 @@ function SignedInAccountCard({
   );
 }
 
-export type AccountsSectionActions = Pick<
-  AccessActions,
-  "revokeDevice" | "revokeAccount" | "revokeInvitation"
->;
+export interface AccountsSectionActions extends Pick<AccessActions, "revokeInvitation"> {
+  /** Opens the sheet that confirms it. */
+  requestSignOut(device: DeviceView): void;
+  requestRemoval(account: AccountView): void;
+}
 
 export function YourAccountSection({
   serverId,
   account,
   nowMs,
   actions,
+  disabled,
   onEditProfile,
+  onConnectAnotherDevice,
 }: {
   serverId: string;
   account: YourAccountView;
   nowMs: number;
   actions: AccountsSectionActions;
+  disabled: boolean;
   onEditProfile: () => void;
+  /** Shown for Owners whatever access control and host password are set to. Omitted for Collaborators. */
+  onConnectAnotherDevice?: () => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -157,10 +164,19 @@ export function YourAccountSection({
           account={account}
           nowMs={nowMs}
           actions={actions}
+          disabled={disabled}
           defaultExpanded
           onEditProfile={onEditProfile}
         />
-        {invitationRows(account.pendingInvitations, actions)}
+        {invitationRows(account.pendingInvitations, actions, disabled)}
+        {onConnectAnotherDevice ? (
+          <SettingsAddRow
+            label={t("devices.access.connectAnotherDevice")}
+            onPress={onConnectAnotherDevice}
+            disabled={disabled}
+            testID="devices-connect-another-device"
+          />
+        ) : null}
       </SettingsCard>
     </SettingsSection>
   );
@@ -172,6 +188,8 @@ export function SharedAccessSection({
   invitations,
   nowMs,
   actions,
+  disabled,
+  onInviteSomeone,
   onAddDeviceForAccount,
 }: {
   serverId: string;
@@ -179,11 +197,14 @@ export function SharedAccessSection({
   invitations: readonly InvitationView[];
   nowMs: number;
   actions: AccountsSectionActions;
-  /** Offers `Add device` on each shared account. Without it the button is not drawn. */
+  disabled: boolean;
+  /** Offers `Invite someone` at the bottom of the card when passed (only while access control is on). */
+  onInviteSomeone?: () => void;
+  /** Offers `Connect another device` inside each shared account. Without it the row is not drawn. */
   onAddDeviceForAccount?: (account: InviteTargetAccount) => void;
 }) {
   const { t } = useTranslation();
-  if (accounts.length === 0 && invitations.length === 0) return null;
+  if (accounts.length === 0 && invitations.length === 0 && !onInviteSomeone) return null;
   return (
     <SettingsSection title={t("devices.access.sharedTitle")}>
       <SettingsCard testID="devices-shared-access-card">
@@ -194,10 +215,19 @@ export function SharedAccessSection({
             account={account}
             nowMs={nowMs}
             actions={actions}
+            disabled={disabled}
             onAddDevice={onAddDeviceForAccount}
           />
         ))}
-        {invitationRows(invitations, actions)}
+        {invitationRows(invitations, actions, disabled)}
+        {onInviteSomeone ? (
+          <SettingsAddRow
+            label={t("devices.access.inviteSomeone")}
+            onPress={onInviteSomeone}
+            disabled={disabled}
+            testID="devices-invite-someone"
+          />
+        ) : null}
       </SettingsCard>
     </SettingsSection>
   );
@@ -238,6 +268,7 @@ function AccountRow({
   account,
   nowMs,
   actions,
+  disabled,
   defaultExpanded = false,
   onAddDevice,
   onEditProfile,
@@ -246,6 +277,7 @@ function AccountRow({
   account: AccountView;
   nowMs: number;
   actions: AccountsSectionActions;
+  disabled: boolean;
   defaultExpanded?: boolean;
   onAddDevice?: (account: InviteTargetAccount) => void;
   /** Offers `Edit` on the row. Only your own account has a profile you can change. */
@@ -255,17 +287,24 @@ function AccountRow({
   const isCompact = useIsCompactFormFactor();
   const summary = accountSummary(account, t);
   const showAddDevice = onAddDevice !== undefined && account.canAddDevice;
-  const showRevokeAccount = account.canRevokeAccount;
+  const showRemove = account.removal !== null;
+  const handleAddDevice = useCallback(() => onAddDevice?.(account), [account, onAddDevice]);
   const { avatar, roleBadge } = useAccountRowMarks(serverId, account);
   // `react-perf/jsx-no-jsx-as-prop` wants an element passed as a prop to be stable.
   const editButton = useMemo(
     () =>
       onEditProfile ? (
-        <Button variant="outline" size="sm" onPress={onEditProfile} testID="devices-edit-profile">
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          onPress={onEditProfile}
+          testID="devices-edit-profile"
+        >
           {t("accounts.profile.edit")}
         </Button>
       ) : undefined,
-    [onEditProfile, t],
+    [disabled, onEditProfile, t],
   );
   return (
     <SettingsCollapsibleRow
@@ -283,17 +322,26 @@ function AccountRow({
           key={device.credentialId}
           device={device}
           nowMs={nowMs}
-          onRevoke={actions.revokeDevice}
+          disabled={disabled}
+          onSignOut={actions.requestSignOut}
         />
       ))}
       {account.devices.length === 0 ? (
         <SettingsRow label={t("devices.access.deviceCountNone")} />
       ) : null}
-      {showAddDevice || showRevokeAccount ? (
+      {showAddDevice ? (
+        <SettingsAddRow
+          label={t("devices.access.connectAnotherDevice")}
+          onPress={handleAddDevice}
+          disabled={disabled}
+          testID={`devices-add-device-${account.id}`}
+        />
+      ) : null}
+      {showRemove ? (
         <AccountActionsRow
           account={account}
-          onAddDevice={showAddDevice ? onAddDevice : undefined}
-          onRevokeAccess={showRevokeAccount ? actions.revokeAccount : undefined}
+          disabled={disabled}
+          onRemove={actions.requestRemoval}
         />
       ) : null}
     </SettingsCollapsibleRow>
@@ -303,16 +351,16 @@ function AccountRow({
 function DeviceRow({
   device,
   nowMs,
-  onRevoke,
+  disabled,
+  onSignOut,
 }: {
   device: DeviceView;
   nowMs: number;
-  onRevoke: AccountsSectionActions["revokeDevice"];
+  disabled: boolean;
+  onSignOut: AccountsSectionActions["requestSignOut"];
 }) {
   const { t } = useTranslation();
-  const handleRevoke = useCallback(() => {
-    void onRevoke(device);
-  }, [device, onRevoke]);
+  const handleSignOut = useCallback(() => onSignOut(device), [device, onSignOut]);
 
   let status: string | null;
   if (device.isThisDevice) {
@@ -331,13 +379,14 @@ function DeviceRow({
     >
       <TrailingGroup>
         {status ? <Text style={styles.status}>{status}</Text> : null}
-        {device.canRevoke ? (
+        {device.signOut ? (
           <Button
             variant="outline"
-            onPress={handleRevoke}
-            testID={`devices-revoke-device-${device.credentialId}`}
+            disabled={disabled}
+            onPress={handleSignOut}
+            testID={`devices-sign-out-device-${device.credentialId}`}
           >
-            {t("devices.access.revoke")}
+            {t("devices.access.signOut")}
           </Button>
         ) : null}
       </TrailingGroup>
@@ -345,53 +394,53 @@ function DeviceRow({
   );
 }
 
+/**
+ * A row for the destructive account button with no label, so a long name shortens its button on
+ * the same line instead of wrapping under a label column.
+ */
 function AccountActionsRow({
   account,
-  onAddDevice,
-  onRevokeAccess,
+  disabled,
+  onRemove,
 }: {
   account: AccountView;
-  onAddDevice?: (account: InviteTargetAccount) => void;
-  onRevokeAccess?: AccountsSectionActions["revokeAccount"];
+  disabled: boolean;
+  onRemove: AccountsSectionActions["requestRemoval"];
 }) {
   const { t } = useTranslation();
-  const handleAddDevice = useCallback(() => onAddDevice?.(account), [account, onAddDevice]);
-  const handleRevokeAccess = useCallback(() => {
-    void onRevokeAccess?.(account);
-  }, [account, onRevokeAccess]);
+  const layout = useSettingsRowLayout();
+  const rowStyle = useMemo(() => [layout.row, styles.actionsRow], [layout]);
+  const handleRemove = useCallback(() => onRemove(account), [account, onRemove]);
   return (
-    <SettingsRow testID={`devices-account-actions-${account.id}`}>
-      <TrailingGroup>
-        {onAddDevice ? (
-          <Button
-            variant="outline"
-            leftIcon={Plus}
-            onPress={handleAddDevice}
-            testID={`devices-add-device-${account.id}`}
-          >
-            {t("devices.access.addDevice")}
-          </Button>
-        ) : null}
-        {onRevokeAccess ? (
-          <Button
-            variant="outline"
-            onPress={handleRevokeAccess}
-            testID={`devices-revoke-account-${account.id}`}
-          >
-            {t("devices.access.revokeAccess")}
-          </Button>
-        ) : null}
-      </TrailingGroup>
-    </SettingsRow>
+    <View style={rowStyle} testID={`devices-account-actions-${account.id}`}>
+      <ControlSizeProvider size={layout.controlSize}>
+        <Button
+          variant="outline"
+          numberOfLines={1}
+          style={styles.nameButton}
+          textStyle={styles.nameButtonText}
+          disabled={disabled}
+          onPress={handleRemove}
+          testID={`devices-remove-account-${account.id}`}
+        >
+          {t("devices.access.removeTitle", { name: account.label })}
+        </Button>
+      </ControlSizeProvider>
+    </View>
   );
 }
 
 /** A list rather than a component, so the card around it divides each row from the next. */
-function invitationRows(invitations: readonly InvitationView[], actions: AccountsSectionActions) {
+function invitationRows(
+  invitations: readonly InvitationView[],
+  actions: AccountsSectionActions,
+  disabled: boolean,
+) {
   return invitations.map((invitation) => (
     <InvitationRow
       key={invitation.id}
       invitation={invitation}
+      disabled={disabled}
       onRevoke={actions.revokeInvitation}
     />
   ));
@@ -400,9 +449,11 @@ function invitationRows(invitations: readonly InvitationView[], actions: Account
 /** A pending invite offers Revoke only: the link is shown once, when it is created. */
 function InvitationRow({
   invitation,
+  disabled,
   onRevoke,
 }: {
   invitation: InvitationView;
+  disabled: boolean;
   onRevoke: AccountsSectionActions["revokeInvitation"];
 }) {
   const { t } = useTranslation();
@@ -423,6 +474,7 @@ function InvitationRow({
       {invitation.canRevoke ? (
         <Button
           variant="outline"
+          disabled={disabled}
           onPress={handleRevoke}
           testID={`devices-revoke-invitation-${invitation.id}`}
         >
@@ -447,6 +499,18 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "flex-end",
     gap: theme.spacing[3],
+  },
+  actionsRow: {
+    justifyContent: "flex-end",
+    gap: theme.spacing[3],
+  },
+  nameButton: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  nameButtonText: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   leadingSlot: {
     width: LEADING_SLOT_WIDTH,

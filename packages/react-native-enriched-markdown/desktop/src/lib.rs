@@ -359,6 +359,23 @@ impl ComponentRenderer for MarkdownRenderer {
                 );
                 return Propagation::Stop;
             }
+            ContextMenuAction::Image {
+                url,
+                alt_text,
+                page_x,
+                page_y,
+            } => {
+                cx.dispatch_event(
+                    "topImageContextMenu",
+                    &json!({
+                        "url": url,
+                        "altText": alt_text,
+                        "pageX": page_x,
+                        "pageY": page_y,
+                    }),
+                );
+                return Propagation::Stop;
+            }
             ContextMenuAction::Bubble => return Propagation::Continue,
             ContextMenuAction::Selection => {}
         }

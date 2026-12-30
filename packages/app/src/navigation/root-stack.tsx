@@ -23,9 +23,6 @@ const ROOT_STACK_SCREEN_OWNED_APPEARANCE = ["settings/[section]"] as const;
 
 export const PROTECTED_ROOT_SCREENS = [
   "welcome",
-  "settings/index",
-  "settings/[section]",
-  "settings/hosts/index",
   "new",
   "open-project",
   "sessions",
@@ -38,6 +35,9 @@ export const UNPROTECTED_ROOT_SCREENS = [
   "plugins/hosts/[serverId]/[pluginId]/index",
   "plugins/hosts/[serverId]/[pluginId]/[screenId]",
   "plugins/directory/[owner]/[slug]",
+  "settings/index",
+  "settings/[section]",
+  "settings/hosts/index",
   "settings/device-hosts/[serverId]",
   "settings/hosts/[serverId]/index",
   "settings/hosts/[serverId]/[hostSection]",
@@ -47,6 +47,8 @@ export const UNPROTECTED_ROOT_SCREENS = [
   "settings/hosts/[serverId]/projects/index",
   "settings/hosts/[serverId]/projects/[projectId]",
   "settings/hosts/[serverId]/providers/[providerId]",
+  "settings/hosts/[serverId]/agent-profiles/[profileId]",
+  "settings/hosts/[serverId]/new-agent-profile",
 ] as const;
 
 /** A page opened from a list in Settings or Plugins. */

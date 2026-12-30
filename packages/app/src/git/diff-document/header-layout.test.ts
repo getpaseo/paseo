@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { diffInteractionWindowTop, resolveVisibleFileSections } from "./header-layout";
+import {
+  diffInteractionWindowTop,
+  pinnedHeaderTop,
+  resolveVisibleFileSections,
+} from "./header-layout";
 import type { DiffFileSection } from "./types";
 
 describe("diff header viewport", () => {
@@ -14,8 +18,7 @@ describe("diff header viewport", () => {
     });
 
     expect(window.files.length).toBeLessThanOrEqual(61);
-    expect(window.sticky?.file.fileIndex).toBe(1_000);
-    expect(window.sticky?.y).toBe(0);
+    expect(window.sticky?.fileIndex).toBe(1_000);
   });
 
   it("pins an expanded file whose original header is outside overscan", () => {
@@ -29,20 +32,33 @@ describe("diff header viewport", () => {
     });
 
     expect(window.files.map((file) => file.path)).toEqual(["file-0.ts"]);
-    expect(window.sticky).toEqual({ file: files[0], y: 0 });
+    expect(window.sticky).toBe(files[0]);
   });
 
-  it("pushes the pinned header out one pixel at a time", () => {
+  it("keeps pinnedHeaderTop stationary at scrollTop until the next file reaches it", () => {
+    const file = expandedFile(0, 100);
+    // File spans 0..130 with a 30px header.
+    expect(pinnedHeaderTop(file, -20)).toBe(0);
+    expect(pinnedHeaderTop(file, 0)).toBe(0);
+    expect(pinnedHeaderTop(file, 50)).toBe(50);
+    expect(pinnedHeaderTop(file, 115)).toBe(115);
+    expect(pinnedHeaderTop(file, 129)).toBe(129);
+    expect(pinnedHeaderTop(file, 130)).toBe(130);
+    // Clamps at file.bottom so off-screen press targets do not drift past the file.
+    expect(pinnedHeaderTop(file, 200)).toBe(130);
+  });
+
+  it("keeps the pinned file sticky until the next file swaps in at its boundary", () => {
     const files = [expandedFile(0, 100), collapsedFile(1, 130)];
 
     expect(
-      resolveVisibleFileSections({ files, scrollTop: 129, viewportHeight: 100, overscan: 0 }).sticky
-        ?.y,
-    ).toBe(-29);
+      resolveVisibleFileSections({ files, scrollTop: 129, viewportHeight: 100, overscan: 0 })
+        .sticky,
+    ).toBe(files[0]);
     expect(
-      resolveVisibleFileSections({ files, scrollTop: 130, viewportHeight: 100, overscan: 0 }).sticky
-        ?.y,
-    ).toBe(0);
+      resolveVisibleFileSections({ files, scrollTop: 130, viewportHeight: 100, overscan: 0 })
+        .sticky,
+    ).toBe(files[1]);
   });
 });
 

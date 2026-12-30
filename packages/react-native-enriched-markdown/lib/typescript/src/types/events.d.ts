@@ -18,6 +18,11 @@ export interface ImagePressEvent {
     url: string;
     altText: string;
 }
+export interface ImageContextMenuEvent extends ImagePressEvent {
+    /** The pointer, in window coordinates. */
+    pageX: number;
+    pageY: number;
+}
 export interface TaskListItemPressEvent {
     index: number;
     checked: boolean;

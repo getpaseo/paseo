@@ -38,6 +38,11 @@ function adapterExports(): Set<string> {
 }
 
 async function runAdapterModuleProbe(scriptBody: string) {
+  const genericComponentExports = [...adapterExports()]
+    .filter((name) => name !== "ScrollView" && name !== "Image" && name !== "Animated")
+    .map((name) => `export const ${name} = stubComponent(${JSON.stringify(name)});`)
+    .join("\n          ");
+
   const fakeRnPlugin = {
     name: "fake-react-native",
     setup(pluginBuild: {
@@ -50,6 +55,17 @@ async function runAdapterModuleProbe(scriptBody: string) {
       pluginBuild.onResolve({ filter: /^react-native$/ }, () => ({
         path: "fake-react-native",
         namespace: "fake-rn",
+      }));
+      pluginBuild.onResolve(
+        { filter: /^react-native\/Libraries\/Components\/TextInput\/TextInputState$/ },
+        () => ({
+          path: "fake-text-input-state",
+          namespace: "fake-rn-tis",
+        }),
+      );
+      pluginBuild.onLoad({ filter: /.*/, namespace: "fake-rn-tis" }, () => ({
+        loader: "js",
+        contents: `export default { currentlyFocusedInput: () => null };`,
       }));
       pluginBuild.onLoad({ filter: /.*/, namespace: "fake-rn" }, () => ({
         loader: "js",
@@ -82,6 +98,27 @@ async function runAdapterModuleProbe(scriptBody: string) {
           };
           export const PixelRatio = { get: () => 2, getFontScale: () => 1 };
           export const StyleSheet = { create: (obj) => obj, hairlineWidth: 1 };
+          const stubComponent = (name) => {
+            function Stub() { return null; }
+            Stub.displayName = name;
+            return Stub;
+          };
+          ${genericComponentExports}
+          export const ScrollView = stubComponent("ScrollView");
+          ScrollView.Context = { Provider: stubComponent("ScrollViewContextProvider") };
+          export const Image = stubComponent("Image");
+          Image.getSize = () => {};
+          Image.getSizeWithHeaders = () => {};
+          Image.prefetch = () => {};
+          Image.prefetchWithMetadata = () => {};
+          Image.queryCache = () => {};
+          Image.resolveAssetSource = () => {};
+          export const Animated = {
+            View: stubComponent("AnimatedView"),
+            Text: stubComponent("AnimatedText"),
+            ScrollView: stubComponent("AnimatedScrollView"),
+            Image: stubComponent("AnimatedImage"),
+          };
         `,
       }));
     },
@@ -357,5 +394,138 @@ describe("GPUI Unistyles adapter", () => {
     expect(out.revBumped).toBe(true);
     expect(out.afterManualDarkScheme).toEqual({ backgroundColor: "#ffffff", opacity: 0.9 });
     expect(out.afterReenableAdaptive).toEqual({ backgroundColor: "#111111", opacity: 0.9 });
+  });
+
+  test("notifies StyleSheet.addChangeListener subscribers until they unsubscribe", async () => {
+    const out = await runAdapterModuleProbe(`
+      StyleSheet.configure({
+        themes: { dark: { colors: {} }, light: { colors: {} } },
+        settings: { initialTheme: "dark", adaptiveThemes: false },
+      });
+
+      const seen = [];
+      const unsubscribe = StyleSheet.addChangeListener(() => seen.push(UnistylesRuntime.themeName));
+      UnistylesRuntime.setTheme("light");
+      unsubscribe();
+      UnistylesRuntime.setTheme("dark");
+
+      console.log(JSON.stringify({ seen }));
+    `);
+
+    expect(out.seen).toEqual(["light"]);
+  });
+
+  test("preserves component statics across createUnistylesElement and withUnistyles while skipping React internals", async () => {
+    const out = await runAdapterModuleProbe(`
+      const { createUnistylesElement, withUnistyles } = require("./adapters/unistyles.js");
+      const Components = require("./adapters/unistyles-components.js");
+      const TextInputState = require("react-native/Libraries/Components/TextInput/TextInputState").default;
+
+      // 1. Wrapped RN.Image and RN.ScrollView from unistyles-components.js inherit statics.
+      const imageStatics = {
+        getSize: Components.Image.getSize === Native.Image.getSize,
+        getSizeWithHeaders: Components.Image.getSizeWithHeaders === Native.Image.getSizeWithHeaders,
+        prefetch: Components.Image.prefetch === Native.Image.prefetch,
+        prefetchWithMetadata: Components.Image.prefetchWithMetadata === Native.Image.prefetchWithMetadata,
+        queryCache: Components.Image.queryCache === Native.Image.queryCache,
+        resolveAssetSource: Components.Image.resolveAssetSource === Native.Image.resolveAssetSource,
+        displayName: Components.Image.displayName,
+      };
+      const scrollContextPreserved = Components.ScrollView.Context === Native.ScrollView.Context;
+      const textInputStatePreserved = Components.TextInput.State === TextInputState;
+
+      // 2. Function component statics preserved; propTypes/defaultProps skipped; name/length/prototype intact.
+      function FnComp() { return null; }
+      FnComp.displayName = "FnComp";
+      FnComp.propTypes = { foo: () => {} };
+      FnComp.defaultProps = { foo: 1 };
+      FnComp.custom = () => "ok";
+      const WrappedFn = createUnistylesElement(FnComp);
+
+      // 3. forwardRef-shaped object: custom statics and displayName preserved; $$typeof/render/propTypes/defaultProps skipped.
+      const ForwardComp = {
+        $$typeof: Symbol.for("react.forward_ref"),
+        render: () => null,
+        displayName: "ForwardComp",
+        propTypes: { bar: () => {} },
+        defaultProps: { bar: 2 },
+        Context: { kind: "ctx" },
+      };
+      const WrappedForward = withUnistyles(ForwardComp);
+
+      // 4. Class component: non-enumerable static method and lazy getter preserved; contextType skipped.
+      let getterCalls = 0;
+      class ClassComp {
+        static contextType = { kind: "classCtx" };
+        static displayName = "ClassComp";
+        static helper() { return 7; }
+        static get lazy() {
+          getterCalls += 1;
+          return 42;
+        }
+      }
+      const WrappedClass = withUnistyles(ClassComp);
+      const getterCallsBeforeRead = getterCalls;
+      const lazyValue = WrappedClass.lazy;
+
+      // 5. Primitives/null do not throw.
+      const WrappedString = withUnistyles("View");
+
+      console.log(JSON.stringify({
+        imageStatics,
+        scrollContextPreserved,
+        textInputStatePreserved,
+        fnCustomPreserved: WrappedFn.custom === FnComp.custom,
+        fnDisplayName: WrappedFn.displayName,
+        fnHasPropTypes: "propTypes" in WrappedFn,
+        fnHasDefaultProps: "defaultProps" in WrappedFn,
+        fnNameKeptOwn: WrappedFn.name !== FnComp.name && WrappedFn.name.length > 0,
+        fnIsCallable: typeof WrappedFn === "function",
+        forwardContextPreserved: WrappedForward.Context === ForwardComp.Context,
+        forwardDisplayName: WrappedForward.displayName,
+        forwardHasTypeof: "$$typeof" in WrappedForward,
+        forwardHasRender: "render" in WrappedForward,
+        forwardHasPropTypes: "propTypes" in WrappedForward,
+        forwardHasDefaultProps: "defaultProps" in WrappedForward,
+        classHasContextType: "contextType" in WrappedClass,
+        classDisplayName: WrappedClass.displayName,
+        classHelperPreserved: WrappedClass.helper === ClassComp.helper,
+        getterCallsBeforeRead,
+        lazyValue,
+        getterCallsAfterRead: getterCalls,
+        wrappedStringIsCallable: typeof WrappedString === "function",
+      }));
+    `);
+
+    expect(out.imageStatics).toEqual({
+      getSize: true,
+      getSizeWithHeaders: true,
+      prefetch: true,
+      prefetchWithMetadata: true,
+      queryCache: true,
+      resolveAssetSource: true,
+      displayName: "Image",
+    });
+    expect(out.scrollContextPreserved).toBe(true);
+    expect(out.textInputStatePreserved).toBe(true);
+    expect(out.fnCustomPreserved).toBe(true);
+    expect(out.fnDisplayName).toBe("FnComp");
+    expect(out.fnHasPropTypes).toBe(false);
+    expect(out.fnHasDefaultProps).toBe(false);
+    expect(out.fnNameKeptOwn).toBe(true);
+    expect(out.fnIsCallable).toBe(true);
+    expect(out.forwardContextPreserved).toBe(true);
+    expect(out.forwardDisplayName).toBe("ForwardComp");
+    expect(out.forwardHasTypeof).toBe(false);
+    expect(out.forwardHasRender).toBe(false);
+    expect(out.forwardHasPropTypes).toBe(false);
+    expect(out.forwardHasDefaultProps).toBe(false);
+    expect(out.classHasContextType).toBe(false);
+    expect(out.classDisplayName).toBe("ClassComp");
+    expect(out.classHelperPreserved).toBe(true);
+    expect(out.getterCallsBeforeRead).toBe(0);
+    expect(out.lazyValue).toBe(42);
+    expect(out.getterCallsAfterRead).toBe(1);
+    expect(out.wrappedStringIsCallable).toBe(true);
   });
 });
