@@ -1,4 +1,4 @@
-import { forwardRef, type ReactNode } from "react";
+import { forwardRef, type ReactNode, type RefObject } from "react";
 import {
   Animated,
   Platform,
@@ -7,6 +7,7 @@ import {
   View,
   type ViewStyle,
 } from "react-native";
+import { useCommittedContentSize } from "./use-committed-content-size";
 
 // While the stream follows its end, React Native's native content-position keeping holds a
 // zero-height view at the bottom of the content still. It runs on the UI thread around each mount,
@@ -71,6 +72,11 @@ export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewPro
     { endPinMode, children, maintainVisibleContentPosition, ...rest },
     ref,
   ) {
+    const { scrollRef, contentRef } = useCommittedContentSize(
+      endPinMode === "initial",
+      rest.onContentSizeChange,
+      ref,
+    );
     let anchorNativeId: string | null = null;
     if (endPinMode === "following") {
       anchorNativeId = END_PIN_NATIVE_ID;
@@ -80,7 +86,8 @@ export const EndPinnedScrollView = forwardRef<ScrollView, EndPinnedScrollViewPro
     return (
       <Animated.ScrollView
         {...rest}
-        ref={ref}
+        ref={scrollRef}
+        innerViewRef={contentRef as RefObject<View>}
         maintainVisibleContentPosition={
           endPinMode === "following" ? END_ANCHOR_POSITION : maintainVisibleContentPosition
         }

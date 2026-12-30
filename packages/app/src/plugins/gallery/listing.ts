@@ -1,4 +1,4 @@
-import type { PluginListItem } from "@getpaseo/protocol/messages";
+import type { PluginListItem, PluginUpdatePreview } from "@getpaseo/protocol/messages";
 import {
   pluginFirstMediaImage,
   pluginLocalizedMedia,
@@ -6,9 +6,9 @@ import {
   pluginLocalizedText,
   pluginMediaKind,
   type PluginListingDetail,
-  type PluginListingIndex,
   type PluginListing,
 } from "@getpaseo/protocol/plugin-registry";
+import type { PluginDirectory } from "./directory";
 
 export type DirectorySort = "popular" | "recent" | "name";
 export const ALL_CATEGORIES = "all";
@@ -92,6 +92,12 @@ export function installedVersion(plugin: PluginListItem): string | undefined {
   return shortRevision(plugin.installation?.currentRevision);
 }
 
+/** The version an update brings: the npm version, or the short Git commit. */
+export function updateVersion(update: PluginUpdatePreview | undefined): string | undefined {
+  const target = update?.target;
+  return target?.kind === "npm" ? target.version : shortRevision(target?.commit);
+}
+
 export function shortRevision(revision: string | undefined): string | undefined {
   return revision && /^[0-9a-f]{40,64}$/.test(revision) ? revision.slice(0, 7) : revision;
 }
@@ -111,7 +117,7 @@ const SORTS: Record<DirectorySort, (left: PluginListing, right: PluginListing) =
 
 /** The directory's listings that pass the filter, in the chosen order. */
 export function filterDirectory(
-  index: PluginListingIndex,
+  index: PluginDirectory,
   filter: DirectoryFilter,
   language: string,
 ): PluginListing[] {
@@ -126,11 +132,11 @@ export function filterDirectory(
 }
 
 /** Featured listings that exist, in the maintainer's order. */
-export function featuredListings(index: PluginListingIndex): PluginListing[] {
+export function featuredListings(index: PluginDirectory): PluginListing[] {
   const byId = new Map(index.plugins.map((listing) => [listing.id, listing]));
   return index.featured.flatMap((id) => byId.get(id) ?? []);
 }
 
-export function categoryLabel(index: PluginListingIndex, slug: string): string {
+export function categoryLabel(index: PluginDirectory, slug: string): string {
   return index.categories.find((category) => category.slug === slug)?.label ?? slug;
 }

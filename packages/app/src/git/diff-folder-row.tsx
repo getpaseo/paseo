@@ -1,3 +1,4 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { useCallback, useMemo, useState } from "react";
 import { View, Text, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -38,16 +39,6 @@ interface DiffFolderRowProps {
   testID?: string;
 }
 
-function folderRowPressableStyle(
-  { hovered, pressed }: PressableStateCallbackType & { hovered?: boolean },
-  isSelected: boolean,
-) {
-  return [
-    workspaceTreeRowStyles.row,
-    (Boolean(hovered) || pressed || isSelected) && workspaceTreeRowStyles.active,
-  ];
-}
-
 export function DiffFolderRow({
   dirPath,
   displayName,
@@ -68,6 +59,7 @@ export function DiffFolderRow({
   onRevert,
   testID,
 }: DiffFolderRowProps) {
+  const surfaceStyles = useSidebarSurfaceStyles();
   const handleSelect = useCallback(() => {
     onSelect(dirPath);
   }, [dirPath, onSelect]);
@@ -85,9 +77,11 @@ export function DiffFolderRow({
   }, [dirPath, handleSelect, onToggle]);
 
   const pressableStyle = useCallback(
-    (state: PressableStateCallbackType & { hovered?: boolean }) =>
-      folderRowPressableStyle(state, isSelected),
-    [isSelected],
+    ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+      workspaceTreeRowStyles.row,
+      (Boolean(hovered) || pressed || isSelected) && surfaceStyles.hover,
+    ],
+    [isSelected, surfaceStyles.hover],
   );
 
   const handleLayout = useCallback(

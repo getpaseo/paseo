@@ -145,6 +145,7 @@ export interface TestAgentClientOptions {
   onSession?: (session: { id: string; emit: (event: AgentStreamEvent) => void }) => void;
   beforeCreateSession?: (config: AgentSessionConfig) => Promise<void>;
   beforeResumeSession?: (handle: AgentPersistenceHandle) => Promise<void>;
+  archiveNativeSession?: (handle: AgentPersistenceHandle) => Promise<void>;
   closeSession?: () => Promise<void>;
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
@@ -770,16 +771,19 @@ class FakeAgentSession implements AgentSession {
     };
   }
 
+  private async emitCanceledTurn(reason: string): Promise<void> {
+    const canceled: AgentStreamEvent = {
+      type: "turn_canceled",
+      provider: this.providerName,
+      reason,
+    };
+    await this.appendHistoryEvent(canceled);
+    this.notifySubscribers(canceled);
+  }
+
   private async emitDeniedToolTurn(interrupted: boolean): Promise<void> {
     if (interrupted) {
-      const canceled: AgentStreamEvent = {
-        type: "turn_canceled",
-        provider: this.providerName,
-        reason: "permission denied",
-      };
-      await this.appendHistoryEvent(canceled);
-      this.notifySubscribers(canceled);
-      return;
+      return this.emitCanceledTurn("permission denied");
     }
 
     const deniedCompleted: AgentStreamEvent = {
@@ -915,6 +919,12 @@ class FakeAgentSession implements AgentSession {
 
       if (textPrompt === "Start background work") {
         await this.emitBackgroundWorkTurn();
+        return;
+      }
+
+      if (textPrompt.toLowerCase().includes("wait until interrupted")) {
+        await this.interruptSignal.promise;
+        await this.emitCanceledTurn("interrupted");
         return;
       }
 
@@ -1389,6 +1399,9 @@ class FakeAgentSession implements AgentSession {
 }
 
 class FakeAgentClient implements AgentClient {
+  get archiveNativeSession() {
+    return this.options.archiveNativeSession;
+  }
   readonly capabilities: AgentCapabilityFlags;
   readonly supportsLaunchWrap?: boolean;
 

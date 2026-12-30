@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
+import { codexAccountKey, nonEmptyId } from "./account-key.js";
 import type { CodexUsageResponse } from "./usage.js";
 
 /** How to start Codex. The store points it at the home it reads. */
@@ -43,7 +44,13 @@ export interface CodexKeyringLogins {
 }
 
 /** What `codex app-server` said; it may not name the account when it cannot read its limits. */
-type AppServerReading = { accountId?: string; label?: string } & KeyringUsage;
+type AppServerReading = { userId?: string; accountId?: string; label?: string } & KeyringUsage;
+
+interface KnownAccount extends KeyringAccount {
+  userId?: string;
+}
+
+type ResolvedKeyringReading = KeyringReading & { userId?: string };
 
 const ACCOUNT_TTL_MS = 5 * 60_000;
 // Short, so signing in shows up on the next look.
@@ -54,9 +61,9 @@ const KILL_AFTER_MS = 2_000;
 interface KnownLaunch {
   codexHome: string;
   launch: CodexLaunch;
-  account?: KeyringAccount | null;
+  account?: KnownAccount | null;
   at: number;
-  reading?: Promise<KeyringReading | null>;
+  reading?: Promise<ResolvedKeyringReading | null>;
 }
 
 // The key of an account Codex has not named.
@@ -70,14 +77,43 @@ function launchId(codexHome: string, { command, args }: CodexLaunch): string {
 }
 
 function accountKey(
-  { accountId, label }: AppServerReading,
-  previous: KeyringAccount | null | undefined,
+  { userId, accountId, label }: AppServerReading,
+  previous: KnownAccount | null | undefined,
   codexHome: string,
 ): string {
-  if (accountId) return accountId;
-  // An unnamed account with the same email is the one already known, not another one.
-  if (previous && previous.label === label) return previous.key;
-  return unnamedKey(label, codexHome);
+  if (accountId) return codexAccountKey({ userId, accountId })!;
+  // Without an account ID (e.g. a limits error), keep the last known key for the same user
+  // instead of splitting or downgrading their card.
+  if (previous) {
+    const sameUser =
+      userId !== undefined
+        ? previous.userId === userId
+        : previous.userId === undefined && previous.label === label;
+    if (sameUser) return previous.key;
+  }
+  return codexAccountKey({ userId }) ?? unnamedKey(label, codexHome);
+}
+
+function matchesExpectedAccount(
+  reading: ResolvedKeyringReading,
+  expected: string,
+  codexHome: string,
+): boolean {
+  if (reading.key === expected) return true;
+  // A login first seen without an account ID was listed by its user ID or email; the next list
+  // names it with the full seat key once limits succeed.
+  if (reading.userId !== undefined && codexAccountKey({ userId: reading.userId }) === expected) {
+    return true;
+  }
+  return unnamedKey(reading.label, codexHome) === expected;
+}
+
+function publicAccount(account: KnownAccount): KeyringAccount {
+  return { key: account.key, ...(account.label ? { label: account.label } : {}) };
+}
+
+function publicReading({ userId: _userId, ...reading }: ResolvedKeyringReading): KeyringReading {
+  return reading;
 }
 
 export function createCodexKeyringLogins({
@@ -86,17 +122,21 @@ export function createCodexKeyringLogins({
 }: { now?: () => number; deadline?: () => AbortSignal } = {}): CodexKeyringLogins {
   const launches = new Map<string, KnownLaunch>();
 
-  function read(known: KnownLaunch): Promise<KeyringReading | null> {
+  function read(known: KnownLaunch): Promise<ResolvedKeyringReading | null> {
     known.reading ??= readFromAppServer(known.launch, deadline())
       .then((answer) => {
         if (!answer) {
           known.account = null;
           return null;
         }
-        const { accountId: _accountId, ...reading } = answer;
+        const { accountId: _accountId, userId, ...reading } = answer;
         const key = accountKey(answer, known.account, known.codexHome);
-        known.account = { key, ...(reading.label ? { label: reading.label } : {}) };
-        return { ...reading, key };
+        known.account = {
+          key,
+          ...(userId ? { userId } : {}),
+          ...(reading.label ? { label: reading.label } : {}),
+        };
+        return { ...reading, key, ...(userId ? { userId } : {}) };
       })
       .finally(() => {
         known.at = now();
@@ -112,7 +152,8 @@ export function createCodexKeyringLogins({
       const known: KnownLaunch = launches.get(id) ?? { codexHome, launch, at: 0 };
       known.launch = launch;
       launches.set(id, known);
-      const named = (account: KeyringAccount | null) => account && { ...account, launch: id };
+      const named = (account: KnownAccount | null) =>
+        account && { ...publicAccount(account), launch: id };
       if (offline) return named(known.account ?? null);
       if (known.account !== undefined && !known.reading) {
         const ttl = known.account ? ACCOUNT_TTL_MS : SIGNED_OUT_TTL_MS;
@@ -120,7 +161,7 @@ export function createCodexKeyringLogins({
       }
       try {
         const reading = await read(known);
-        return reading && { ...reading, launch: id };
+        return reading && { ...publicReading(reading), launch: id };
       } catch (error) {
         console.warn("Could not ask Codex for its login:", (error as Error).message);
         // A failed read is not a sign-out: keep the account, and leave its limits to `fetch`.
@@ -134,16 +175,16 @@ export function createCodexKeyringLogins({
       if (!known) throw new Error("Codex launch no longer exists");
       const reading = await read(known);
       if (!reading) throw new Error("Codex is no longer signed in with ChatGPT");
-      // A login first seen unnamed was listed by its email; the next list names it properly.
-      if (reading.key !== expected && unnamedKey(reading.label, known.codexHome) !== expected)
+      if (!matchesExpectedAccount(reading, expected, known.codexHome))
         throw new Error("Codex is signed in to another account");
-      return reading;
+      return publicReading(reading);
     },
   };
 }
 
 const AccountSchema = z.object({
   account: z.object({ type: z.string(), email: z.string().nullish() }).nullish(),
+  userId: z.string().nullish(),
   workspaceRouting: z.object({ chatgptAccountId: z.string().nullish() }).nullish(),
 });
 
@@ -235,20 +276,21 @@ async function readFromAppServer(
   deadline: AbortSignal,
 ): Promise<AppServerReading | null> {
   return withAppServer(launch, deadline, async (request) => {
-    const { account, workspaceRouting } = AccountSchema.parse(
+    const { account, userId, workspaceRouting } = AccountSchema.parse(
       await request("account/read", { refreshToken: false }),
     );
     // An API key or cloud provider has no subscription limits.
     if (account?.type !== "chatgpt") return null;
     const identity = {
-      accountId: workspaceRouting?.chatgptAccountId ?? undefined,
-      label: account.email ?? undefined,
+      userId: nonEmptyId(userId),
+      accountId: nonEmptyId(workspaceRouting?.chatgptAccountId),
+      label: nonEmptyId(account.email),
     };
     try {
       const limits = RateLimitsSchema.parse(await request("account/rateLimits/read"));
       return {
         ...identity,
-        accountId: limits.accountId ?? identity.accountId,
+        accountId: nonEmptyId(limits.accountId) ?? identity.accountId,
         usage: toApiUsage(limits),
       };
     } catch (error) {

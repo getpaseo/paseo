@@ -4,6 +4,7 @@ let ON_MIC_DATA_EVENT_NAME = "onMicrophoneData"
 let ON_INPUT_VOLUME_LEVEL_EVENT_NAME = "onInputVolumeLevelData"
 let ON_OUTPUT_VOLUME_LEVEL_EVENT_NAME = "onOutputVolumeLevelData"
 let ON_RECORDING_CHANGE_EVENT_NAME = "onRecordingChange"
+let ON_RECORDING_DRAIN_COMPLETE_EVENT_NAME = "onRecordingDrainComplete"
 let ON_AUDIO_INTERRUPTION_EVENT_NAME = "onAudioInterruption"
 
 public class ExpoTwoWayAudioModule: Module {
@@ -77,6 +78,16 @@ public class ExpoTwoWayAudioModule: Module {
                     "data": isRecording
                 ])
             return isRecording
+        }
+
+        Function("beginStopRecording") { (requestId: Int) -> Bool in
+            guard let audioEngine = self.audioEngine else {
+                return false
+            }
+            return audioEngine.stopRecording { [weak self] in
+                self?.sendEvent(ON_RECORDING_CHANGE_EVENT_NAME, ["data": false])
+                self?.sendEvent(ON_RECORDING_DRAIN_COMPLETE_EVENT_NAME, ["requestId": requestId])
+            }
         }
 
         Function("getMicrophoneModeIOS") { () -> String in
@@ -172,6 +183,7 @@ public class ExpoTwoWayAudioModule: Module {
             ON_INPUT_VOLUME_LEVEL_EVENT_NAME,
             ON_OUTPUT_VOLUME_LEVEL_EVENT_NAME,
             ON_RECORDING_CHANGE_EVENT_NAME,
+            ON_RECORDING_DRAIN_COMPLETE_EVENT_NAME,
             ON_AUDIO_INTERRUPTION_EVENT_NAME,
         ])
     }

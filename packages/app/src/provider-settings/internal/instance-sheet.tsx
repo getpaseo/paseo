@@ -1,23 +1,15 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { SettingsCard, SettingsInput, SettingsRow } from "@/components/settings";
-import { Button } from "@/components/ui/button";
-import { ComboboxItem } from "@/components/ui/combobox";
-import { SelectField, type SelectFieldRenderOptionInput } from "@/components/ui/select-field";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { readBaseProviderId } from "./instance";
-import { useProviderConfigActions } from "./provider-config";
-import { ProviderGlyph } from "./provider-glyph";
+import { useDuplicateForm } from "./duplicate-form";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
-import { useInstanceForm } from "./use-instance-form";
+import { useSheetCreation, type SheetCreation } from "./use-sheet-creation";
 
 export interface InstanceSheetProps {
   serverId: string;
   visible: boolean;
+  /** How many times the sheet has been opened. */
+  opening: number;
   /** The provider to copy when the sheet opens. The first registered one when absent. */
   initialBaseId?: string;
   onClose: () => void;
@@ -26,50 +18,27 @@ export interface InstanceSheetProps {
   frame?: ProviderSheetFrame;
 }
 
-/** Makes another instance of a registered provider, with its own name, settings and sign-in. */
-export function InstanceSheet({
+/** Duplicates the provider whose menu asked, without first asking what to add. */
+export function InstanceSheet(props: InstanceSheetProps) {
+  const creation = useSheetCreation({
+    serverId: props.serverId,
+    onClose: props.onClose,
+    onCreated: props.onCreated,
+  });
+  if (props.opening === 0) return null;
+  return <Opening key={props.opening} {...props} creation={creation} />;
+}
+
+function Opening({
   serverId,
   visible,
   initialBaseId,
-  onClose,
-  onCreated,
   frame = OVERLAY_SHEET_FRAME,
-}: InstanceSheetProps) {
+  creation,
+}: InstanceSheetProps & { creation: SheetCreation }) {
   const { t } = useTranslation();
-  const { entries } = useProvidersSnapshot(serverId);
-  const { config } = useDaemonConfig(serverId);
-  const { addInstance, addingProviderId } = useProviderConfigActions(serverId);
-  const bases = useMemo(
-    () =>
-      config
-        ? (entries ?? []).filter(
-            (entry) => readBaseProviderId(entry, config.providers) === entry.provider,
-          )
-        : [],
-    [config, entries],
-  );
-  const baseIds = useMemo(() => bases.map((entry) => entry.provider), [bases]);
-  const { opening, form, state, reopen } = useInstanceForm({
-    bases: baseIds,
-    creating: addingProviderId !== null,
-    initialBaseId,
-  });
-  const { baseId, creating, canCreate } = state;
-  const base = bases.find((entry) => entry.provider === baseId);
-
-  const close = useCallback(() => {
-    reopen();
-    onClose();
-  }, [onClose, reopen]);
-  const handleCreate = useCallback(() => {
-    void form.submit(addInstance).then((providerId) => {
-      if (providerId !== null) {
-        reopen();
-        onCreated(providerId);
-      }
-      return providerId;
-    });
-  }, [addInstance, form, onCreated, reopen]);
+  const { close } = creation;
+  const duplicate = useDuplicateForm({ serverId, initialBaseId, creation });
 
   const header = useMemo<SheetHeader>(
     () => ({
@@ -83,55 +52,11 @@ export function InstanceSheet({
     }),
     [frame.returns, close, t],
   );
-  const footer = useMemo(
-    () => (
-      <View style={styles.footer}>
-        <Button style={styles.footerButton} variant="secondary" onPress={close}>
-          {t("common.actions.cancel")}
-        </Button>
-        <Button
-          style={styles.footerButton}
-          variant="default"
-          onPress={handleCreate}
-          disabled={!canCreate}
-          loading={creating}
-          testID="instance-create"
-        >
-          {t("settings.providers.instance.create")}
-        </Button>
-      </View>
-    ),
-    [canCreate, creating, close, handleCreate, t],
-  );
-
-  const options = useMemo(
-    () =>
-      bases.map((entry) => ({
-        id: entry.provider,
-        value: entry.provider,
-        label: entry.label ?? entry.provider,
-      })),
-    [bases],
-  );
-  const selectedDisplay = useMemo(
-    () => (base ? { label: base.label ?? base.provider } : null),
-    [base],
-  );
-  const baseIcon = useMemo(
-    () => (base ? <ProviderGlyph serverId={serverId} provider={base.provider} /> : null),
-    [base, serverId],
-  );
-  const renderOption = useCallback(
-    (input: SelectFieldRenderOptionInput<string>) => (
-      <BaseOption serverId={serverId} input={input} />
-    ),
-    [serverId],
-  );
 
   return (
     <AdaptiveModalSheet
       header={header}
-      footer={footer}
+      footer={duplicate.footer}
       visible={visible}
       onClose={close}
       showCloseButton={!frame.returns}
@@ -140,70 +65,7 @@ export function InstanceSheet({
       snapPoints={frame.snapPoints}
       testID="provider-instance-sheet"
     >
-      <SettingsCard key={opening}>
-        <SettingsRow label={t("settings.providers.instance.base")}>
-          <SelectField
-            field={false}
-            label={t("settings.providers.instance.base")}
-            value={baseId}
-            selectedDisplay={selectedDisplay}
-            options={options}
-            onChange={form.setBase}
-            placeholder={t("settings.providers.loading")}
-            emptyText={t("providerCatalog.noProviders")}
-            triggerLeading={baseIcon}
-            renderOption={renderOption}
-            searchable={false}
-          />
-        </SettingsRow>
-        <SettingsInput
-          label={t("settings.providers.instance.name")}
-          placeholder={
-            selectedDisplay
-              ? t("settings.providers.instance.namePlaceholder", {
-                  baseLabel: selectedDisplay.label,
-                })
-              : undefined
-          }
-          initialValue=""
-          onChangeText={form.setName}
-          onSubmitEditing={handleCreate}
-        />
-      </SettingsCard>
+      {duplicate.body}
     </AdaptiveModalSheet>
   );
 }
-
-function BaseOption({
-  serverId,
-  input,
-}: {
-  serverId: string;
-  input: SelectFieldRenderOptionInput<string>;
-}) {
-  const { option, selected, active, onPress } = input;
-  const icon = useMemo(
-    () => <ProviderGlyph serverId={serverId} provider={option.value} />,
-    [option.value, serverId],
-  );
-  return (
-    <ComboboxItem
-      label={option.label}
-      leadingSlot={icon}
-      selected={selected}
-      active={active}
-      onPress={onPress}
-    />
-  );
-}
-
-const styles = StyleSheet.create((theme) => ({
-  footer: {
-    flex: 1,
-    flexDirection: "row",
-    gap: theme.spacing[3],
-  },
-  footerButton: {
-    flex: 1,
-  },
-}));

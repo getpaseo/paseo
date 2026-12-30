@@ -19,9 +19,11 @@ const declaredInputSchema = rawInputSchema.extend({
 
 const inputsSchema = z.record(z.string(), rawInputSchema).optional();
 
-// Shared by `single_run`, `workflow_v2`, and forward-compatible trigger documents.
+const triggerEntrySchema = z.object({ event: z.string() });
+
+// Supports both list shape (`on: [{ event: "manual.run", ... }]`) and map shape (`on: { "manual.run": ... }`).
 const workflowDocumentSchema = z.object({
-  on: z.record(z.string(), z.unknown()),
+  on: z.union([z.array(triggerEntrySchema), z.record(z.string(), z.unknown())]),
   inputs: inputsSchema,
 });
 
@@ -84,5 +86,8 @@ function readDocument(
     return { manual: on === "manual.run", inputs };
   }
   const { on, inputs } = workflowDocumentSchema.parse(document);
-  return { manual: Object.hasOwn(on, "manual.run"), inputs };
+  const manual = Array.isArray(on)
+    ? on.some((entry) => entry.event === "manual.run")
+    : Object.hasOwn(on, "manual.run");
+  return { manual, inputs };
 }

@@ -1,3 +1,4 @@
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { expect } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { openAgentRoute } from "../support/helpers/mock-agent";
@@ -57,6 +58,59 @@ test.describe("Archive finished subagents", () => {
     await expectManagedSubagentUnarchived(workspace, agents.child.id);
 
     archiveGate.release();
+    await expectManagedSubagentArchived(workspace, agents.child.id);
+  });
+
+  test("keeps an idle child whose own subagent is still running", async ({ page }) => {
+    const agents = await seedParentWithSubagent(workspace, {
+      parentTitle: "Nested parent",
+      childTitle: "Idle child",
+    });
+    const sibling = await seedSubagent(workspace, {
+      parentId: agents.parent.id,
+      title: "Finished sibling",
+    });
+    await openAgentRoute(page, { workspaceId: agents.workspaceId, agentId: agents.parent.id });
+    await expect(page.getByTestId("subagents-track-header")).toHaveAttribute(
+      "aria-label",
+      "2 subagents",
+    );
+    const grandchild = await workspace.client.createAgent({
+      provider: "mock",
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      title: "Running grandchild",
+      modeId: "load-test",
+      model: "five-minute-stream",
+      initialPrompt: "stay running",
+      labels: { [PARENT_AGENT_ID_LABEL]: agents.child.id },
+    });
+    await workspace.client.waitForAgentUpsert(
+      grandchild.id,
+      (snapshot) => snapshot.status === "running",
+    );
+
+    await expect(page.getByTestId("subagents-track-header")).toHaveAttribute(
+      "aria-label",
+      "1 waiting",
+    );
+    await openSubagentsTrack(page);
+    await archiveFinishedSubagents(page);
+    await expectManagedSubagentArchived(workspace, sibling.id);
+    await expectManagedSubagentUnarchived(workspace, agents.child.id);
+    await expectManagedSubagentUnarchived(workspace, grandchild.id);
+
+    await workspace.client.cancelAgent(grandchild.id);
+    await workspace.client.waitForAgentUpsert(
+      grandchild.id,
+      (snapshot) => snapshot.status === "idle",
+    );
+    await expect(page.getByTestId("subagents-track-header")).toHaveAttribute(
+      "aria-label",
+      "1 subagent",
+    );
+    await openSubagentsTrack(page);
+    await archiveFinishedSubagents(page);
     await expectManagedSubagentArchived(workspace, agents.child.id);
   });
 

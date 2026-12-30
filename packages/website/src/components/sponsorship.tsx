@@ -423,13 +423,13 @@ export function SponsorShowcase() {
         </SectionTitle>
         <QuietLink href={localize("/sponsor#spot")}>{t("sponsor.becomeSponsor")}</QuietLink>
       </div>
-      <ul className="mt-7 grid gap-x-10 gap-y-9 sm:grid-cols-2 lg:grid-cols-4">
+      <ul className="mt-7 grid gap-x-10 gap-y-9 sm:grid-cols-2 lg:grid-cols-3">
         {SPONSORS.map((sponsor) => (
           <li key={sponsor.url}>
             <SponsorLink
               sponsor={sponsor}
               surface="home"
-              className={`group block max-w-[20rem] lg:max-w-[16rem] ${LINK_FOCUS_CLASS}`}
+              className={`group block max-w-[20rem] ${LINK_FOCUS_CLASS}`}
             >
               <SponsorLogo sponsor={sponsor} className="h-[30px]" />
               <span className="mt-3.5 block text-sm leading-normal text-pretty text-muted-foreground">
@@ -446,7 +446,7 @@ export function SponsorShowcase() {
   );
 }
 
-/** The band above a page's footer: each sponsor's logo and description, four to a row. */
+/** The band above a page's footer: each sponsor's logo and description, three to a row. */
 export function SponsorsSection({ surface }: { surface: SponsorSurface }) {
   const { t } = useTranslation();
   const localize = useLocalizePath();
@@ -468,7 +468,7 @@ export function SponsorsSection({ surface }: { surface: SponsorSurface }) {
           <QuietLink href={localize("/sponsor#spot")}>{t("sponsor.becomeSponsor")}</QuietLink>
         ) : null}
       </div>
-      <ul className="grid grid-cols-2 items-start gap-x-6 gap-y-[26px] md:grid-cols-4">
+      <ul className="grid grid-cols-2 items-start gap-x-6 gap-y-[26px] md:grid-cols-3">
         {SPONSORS.map((sponsor) => (
           <li key={sponsor.url} className="min-w-0">
             <SponsorLink

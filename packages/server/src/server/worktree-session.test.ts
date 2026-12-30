@@ -244,7 +244,6 @@ function createTerminalManagerStub(options?: {
           return terminal;
         },
       ),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminals: vi.fn(async () => []),
       getTerminal: vi.fn(() => undefined),
       killTerminal: vi.fn(),
@@ -794,9 +793,9 @@ describe("create-agent worktree setup boundary", () => {
   });
 });
 
-function createAgentStorageStub(): Pick<AgentStorage, "listAll"> {
+function createAgentStorageStub(): Pick<AgentStorage, "listByWorkspace"> {
   return {
-    listAll: async (): Promise<StoredAgentRecord[]> => [],
+    listByWorkspace: async (): Promise<StoredAgentRecord[]> => [],
   };
 }
 

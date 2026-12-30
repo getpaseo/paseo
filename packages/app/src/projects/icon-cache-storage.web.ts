@@ -43,4 +43,5 @@ async function setItem(key: string, value: string): Promise<void> {
   });
 }
 
+export const projectIconCacheUsesAsyncStorage = false;
 export const projectIconCacheStorage: ProjectIconCacheStorage = { getItem, setItem };

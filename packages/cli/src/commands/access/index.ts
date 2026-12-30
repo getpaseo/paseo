@@ -13,7 +13,7 @@ import {
 
 export function createAccessCommand(): Command {
   const access = new Command("access").description(
-    "Manage access control, accounts, devices, and invitations",
+    "Manage access control, accounts, devices, and invites",
   );
 
   addJsonAndDaemonHostOptions(
@@ -25,14 +25,16 @@ export function createAccessCommand(): Command {
   addJsonAndDaemonHostOptions(
     access
       .command("enable")
-      .description("Turn access control on: clients must be paired, invited, or know the password"),
+      .description(
+        "Turn access control on: a device needs an invite or the host password to get in",
+      ),
   ).action(withOutput(runEnableCommand));
 
   addJsonAndDaemonHostOptions(
     access
       .command("disable")
       .description(
-        "Turn access control off for direct connections; the relay still requires invites",
+        "Turn access control off. The relay stays invite-only and a host password stays required",
       ),
   ).action(withOutput(runDisableCommand));
 
@@ -45,7 +47,7 @@ export function createAccessCommand(): Command {
   addJsonAndDaemonHostOptions(
     access
       .command("invite")
-      .description("Create a single-use invitation for a teammate or one more of your devices")
+      .description("Create a single-use invite for a teammate or another device")
       .option("--account <name>", "Invite a new person under this name")
       .option("--add-device <accountId>", "Invite one more device onto an existing account")
       .option("--role <role>", "Role for a new account: collaborator (default) or owner")
@@ -56,14 +58,14 @@ export function createAccessCommand(): Command {
   ).action(withOutput(runInviteCommand));
 
   addJsonAndDaemonHostOptions(
-    access.command("ls").description("List accounts, their devices, and pending invitations"),
+    access.command("ls").description("List accounts, their devices, and pending invites"),
   ).action(withOutput(runListCommand));
 
   addJsonAndDaemonHostOptions(
     access
       .command("revoke")
-      .description("Revoke an account (acc_), a device (cred_), or an invitation (inv_)")
-      .argument("<id>", "Account, device, or invitation id from paseo access ls"),
+      .description("Revoke an account (acc_), a device (cred_), or an invite (inv_)")
+      .argument("<id>", "Account, device, or invite id from paseo access ls"),
   ).action(withOutput(runRevokeCommand));
 
   return access;

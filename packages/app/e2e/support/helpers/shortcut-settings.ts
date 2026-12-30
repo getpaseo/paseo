@@ -37,3 +37,27 @@ export async function saveRebinding(page: Page, action: string): Promise<void> {
 export async function cancelRebinding(page: Page, action: string): Promise<void> {
   await shortcutRow(page, action).getByRole("button", { name: "Cancel" }).click();
 }
+
+export async function clearShortcut(page: Page, action: string): Promise<void> {
+  await page.getByRole("button", { name: `Actions for ${action}` }).click();
+  await page.getByRole("menuitem", { name: "Clear" }).click();
+}
+
+export function shortcutSearch(page: Page): Locator {
+  return page.getByRole("textbox", { name: "Search shortcuts" });
+}
+
+export function resetAllShortcuts(page: Page): Locator {
+  return page.getByRole("button", { name: "Reset all" });
+}
+
+export async function searchShortcuts(page: Page, query: string): Promise<void> {
+  await shortcutSearch(page).fill(query);
+}
+
+/** The rows on the page, top to bottom, as `actions` names them. */
+export async function expectShortcutRows(page: Page, actions: string[]): Promise<void> {
+  const rows = page.getByTestId(/^shortcut-row-/);
+  await expect(rows).toHaveCount(actions.length);
+  await expect(rows).toContainText(actions);
+}

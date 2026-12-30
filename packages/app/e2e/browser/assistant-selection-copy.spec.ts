@@ -1,3 +1,4 @@
+import { textDragBounds } from "../support/helpers/text-selection";
 import type { BrowserContext, Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -176,28 +177,14 @@ async function dragFromBelowImageTo(page: Page, text: string): Promise<void> {
   const target = blocks.getByText(text);
   await target.scrollIntoViewIfNeeded();
   const frame = await blocks.locator("img").boundingBox();
-  const end = await target.evaluate((element, selectedText) => {
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      const node = walker.currentNode as Text;
-      const offset = node.textContent?.indexOf(selectedText) ?? -1;
-      if (offset >= 0) {
-        const range = document.createRange();
-        range.setStart(node, offset);
-        range.setEnd(node, offset + selectedText.length);
-        const box = range.getBoundingClientRect();
-        return { x: box.right - 1, y: box.top + box.height / 2, left: box.left };
-      }
-    }
-    throw new Error(`Could not find ${selectedText}`);
-  }, text);
+  const end = await textDragBounds(target, text);
   if (!frame) {
     throw new Error("Expected a rendered image");
   }
   await page.evaluate(() => window.getSelection()?.removeAllRanges());
   await page.mouse.move(end.left + 1, end.y - 14);
   await page.mouse.down();
-  await page.mouse.move(end.x, end.y, { steps: 10 });
+  await page.mouse.move(end.right - 1, end.y, { steps: 10 });
   await page.mouse.up();
 }
 

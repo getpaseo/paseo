@@ -105,7 +105,7 @@ export const OutlineListPopover = memo(function OutlineListPopover({
   );
 
   const overlayHandle = useOverlayRegistration({
-    name: "paseo/chat-outline-list",
+    name: "paseo.chat-outline-list",
     keys: ["Escape"],
     active: true,
     layer: floatingLayer,

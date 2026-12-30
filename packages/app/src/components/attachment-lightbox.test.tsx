@@ -6,27 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { AttachmentPreviewUrl } from "@/attachments/use-attachment-preview-url";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { useOverlayLayer } from "@/lib/overlay-root";
+import { useOverlayRegistration } from "@/keyboard";
 import { AttachmentLightbox, type ImageLightboxSource } from "./attachment-lightbox";
 
-const { theme, imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
-  const hoistedTheme = {
-    spacing: { 1: 4, 2: 8, 3: 12, 4: 16 },
-    iconSize: { sm: 14, md: 18, lg: 22 },
-    borderWidth: { 1: 1 },
-    opacity: { 50: 0.5 },
-    borderRadius: { full: 999, md: 6, lg: 8 },
-    fontSize: { xs: 11, sm: 13, base: 15 },
-    fontWeight: { normal: "400" },
-    colors: {
-      surface1: "#111",
-      surface2: "#222",
-      foreground: "#fff",
-      foregroundMuted: "#aaa",
-      border: "#555",
-      borderAccent: "#444",
-    },
-  };
-
+const { imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
   const hoistedImageMetadata: AttachmentMetadata = {
     id: "img-1",
     mimeType: "image/png",
@@ -38,7 +22,6 @@ const { theme, imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
   };
 
   return {
-    theme: hoistedTheme,
     imageMetadata: hoistedImageMetadata,
     useAttachmentPreviewUrlMock: vi.fn<
       (metadata: AttachmentMetadata | null) => AttachmentPreviewUrl
@@ -50,20 +33,30 @@ const assistantImageSource: ImageLightboxSource = {
   type: "uri",
   uri: "blob:assistant-image",
 };
+const namedUriSource: ImageLightboxSource = {
+  type: "uri",
+  uri: "file:///cache/hash.png",
+  suggestedFileName: "shots/diagram.png",
+};
 
-vi.mock("react-native-unistyles", () => ({
-  StyleSheet: {
-    create: (factory: unknown) => (typeof factory === "function" ? factory(theme) : factory),
-  },
-  useUnistyles: () => ({ theme }),
-}));
+vi.mock("react-native-unistyles", async () => {
+  const { lightTheme } = await vi.importActual<typeof import("@/styles/theme")>("@/styles/theme");
+  return {
+    StyleSheet: {
+      create: (factory: unknown) => (typeof factory === "function" ? factory(lightTheme) : factory),
+    },
+    useUnistyles: () => ({ theme: lightTheme }),
+    withUnistyles: <T,>(Component: T) => Component,
+  };
+});
 
 vi.mock("@/constants/platform", () => ({
   isWeb: true,
   isNative: false,
 }));
 
-vi.mock("react-i18next", () => ({
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-i18next")>()),
   useTranslation: () => ({
     t: (key: string) =>
       ({
@@ -87,35 +80,20 @@ vi.mock("react-native-gesture-handler", () => ({
     React.createElement("div", { "data-testid": "gesture-handler-root" }, children),
 }));
 
+let lightboxChild: React.ReactNode = null;
+
 vi.mock("@/components/zoomable-viewport/image", () => ({
-  ZoomableImage: (props: Record<string, unknown>) => {
-    const actions = props.actions as Array<{
-      label: string;
-      onPress: () => void;
-      testID?: string;
-    }>;
-    return React.createElement(
+  ZoomableImage: (props: Record<string, unknown>) =>
+    React.createElement(
       "div",
       {
         "data-testid": `${String(props.testID)}-image`,
         "data-source": props.uri,
+        "data-suggested-name": props.suggestedFileName ?? "",
         role: "img",
       },
-      actions.map((action) =>
-        React.createElement(
-          "button",
-          {
-            "aria-label": action.label,
-            "data-testid": action.testID,
-            key: action.label,
-            onClick: action.onPress,
-            type: "button",
-          },
-          action.label,
-        ),
-      ),
-    );
-  },
+      lightboxChild,
+    ),
 }));
 
 vi.mock("react-native", async () => {
@@ -159,6 +137,7 @@ afterEach(() => {
   }
   root = null;
   container = null;
+  lightboxChild = null;
   vi.unstubAllGlobals();
 });
 
@@ -251,5 +230,49 @@ describe("AttachmentLightbox", () => {
     });
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards original filenames for attachments and URI sources", () => {
+    render(<AttachmentLightbox source={attachmentSource} onClose={vi.fn()} />);
+    expect(queryByTestId("attachment-lightbox-image")?.getAttribute("data-suggested-name")).toBe(
+      "img-1.png",
+    );
+
+    render(<AttachmentLightbox source={namedUriSource} onClose={vi.fn()} />);
+    expect(queryByTestId("attachment-lightbox-image")?.getAttribute("data-suggested-name")).toBe(
+      "shots/diagram.png",
+    );
+  });
+
+  it("gives a nested floating menu a higher Escape layer than the lightbox", () => {
+    const closeLightbox = vi.fn();
+    const closeMenu = vi.fn();
+
+    function FakeFloatingMenu() {
+      const floatingLayer = useOverlayLayer("floating");
+      useOverlayRegistration({
+        keys: ["Escape"],
+        active: true,
+        layer: floatingLayer,
+        onKeyDown: (event) => {
+          if (event.key !== "Escape") return false;
+          event.preventDefault();
+          event.stopPropagation();
+          closeMenu();
+          return true;
+        },
+      });
+      return null;
+    }
+
+    lightboxChild = <FakeFloatingMenu />;
+    render(<AttachmentLightbox source={attachmentSource} onClose={closeLightbox} />);
+
+    act(() => {
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+    });
+
+    expect(closeMenu).toHaveBeenCalledTimes(1);
+    expect(closeLightbox).not.toHaveBeenCalled();
   });
 });

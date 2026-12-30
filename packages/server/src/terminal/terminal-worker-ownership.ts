@@ -116,6 +116,7 @@ export async function authorizeTerminalWorkerTermination(
     const connection = await connectTerminalWorker({
       socketPath: record.socketPath,
       secret: record.secret,
+      protocolVersion: record.protocolVersion,
       timeoutMs: 1000,
     });
     const matches = connection.workerPid === record.pid;

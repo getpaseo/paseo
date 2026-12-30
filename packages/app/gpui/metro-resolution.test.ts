@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, test } from "vitest";
+import { transformRelayCrypto } from "../bundler/transform-harness";
 
 const require = createRequire(import.meta.url);
 const GPUI_DIR = import.meta.dirname;
@@ -108,6 +109,15 @@ const CASES = [
     web: path.join(APP_DIR, "src/audio/audio-engine.web.ts"),
   },
   {
+    label: "output mute",
+    origin: path.join(APP_DIR, "src/hooks/use-dictation.ts"),
+    specifier: "../audio/output-mute",
+    gpui: path.join(APP_DIR, "src/audio/output-mute.gpui.ts"),
+    native: path.join(APP_DIR, "src/audio/output-mute.ts"),
+    web: path.join(APP_DIR, "src/audio/output-mute.ts"),
+    electron: path.join(APP_DIR, "src/audio/output-mute.electron.ts"),
+  },
+  {
     label: "OS notifications",
     origin: path.join(APP_DIR, "src/contexts/session-context.tsx"),
     specifier: "../utils/os-notifications",
@@ -165,6 +175,14 @@ const CASES = [
     web: path.join(APP_DIR, "modules/paseo-press-feedback/src/ui/feedback.tsx"),
   },
   {
+    label: "switch cover surface",
+    origin: path.join(APP_DIR, "src/mobile-panels/switch-cover.tsx"),
+    specifier: "./switch-cover-surface",
+    gpui: path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.gpui.tsx"),
+    native: path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.native.tsx"),
+    web: path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.tsx"),
+  },
+  {
     label: "pointer capabilities",
     origin: path.join(APP_DIR, "src/components/ui/control-sizing.ts"),
     specifier: "@/hooks/pointer-capabilities",
@@ -203,30 +221,6 @@ const CASES = [
     gpui: path.join(APP_DIR, "src/utils/shortcut-platform.gpui.ts"),
     native: path.join(APP_DIR, "src/utils/shortcut-platform.ts"),
     web: path.join(APP_DIR, "src/utils/shortcut-platform.ts"),
-  },
-  {
-    label: "tab drag scope",
-    origin: path.join(APP_DIR, "src/screens/workspace/shell/workspace-shell.tsx"),
-    specifier: "@/components/workspace-tab-drag-scope",
-    gpui: path.join(APP_DIR, "src/components/workspace-tab-drag-scope.gpui.tsx"),
-    native: path.join(APP_DIR, "src/components/workspace-tab-drag-scope.tsx"),
-    web: path.join(APP_DIR, "src/components/workspace-tab-drag-scope.web.tsx"),
-  },
-  {
-    label: "sortable tab list",
-    origin: path.join(APP_DIR, "src/screens/workspace/tabs/tab-strip.tsx"),
-    specifier: "@/components/sortable-inline-list",
-    gpui: path.join(APP_DIR, "src/components/sortable-inline-list.gpui.tsx"),
-    native: path.join(APP_DIR, "src/components/sortable-inline-list.native.tsx"),
-    web: path.join(APP_DIR, "src/components/sortable-inline-list.web.tsx"),
-  },
-  {
-    label: "split drop zone",
-    origin: path.join(APP_DIR, "src/screens/workspace/pane-host/split-pane-host.tsx"),
-    specifier: "@/components/split-drop-zone",
-    gpui: path.join(APP_DIR, "src/components/split-drop-zone.gpui.tsx"),
-    native: path.join(APP_DIR, "src/components/split-drop-zone.tsx"),
-    web: path.join(APP_DIR, "src/components/split-drop-zone.tsx"),
   },
   {
     label: "resource budget",
@@ -341,12 +335,20 @@ const CASES = [
     web: path.join(APP_DIR, "src/components/terminal-emulator.tsx"),
   },
   {
-    label: "terminal find shortcut",
-    origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
-    specifier: "./terminal-find-shortcut",
-    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.gpui.ts"),
-    native: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
-    web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
+    label: "pane-find shortcut",
+    origin: path.join(APP_DIR, "src/pane-find/index.tsx"),
+    specifier: "./shortcut",
+    gpui: path.join(APP_DIR, "src/pane-find/shortcut.gpui.ts"),
+    native: path.join(APP_DIR, "src/pane-find/shortcut.ts"),
+    web: path.join(APP_DIR, "src/pane-find/shortcut.web.ts"),
+  },
+  {
+    label: "pane-find escape key",
+    origin: path.join(APP_DIR, "src/pane-find/index.tsx"),
+    specifier: "./escape-key",
+    gpui: path.join(APP_DIR, "src/pane-find/escape-key.gpui.ts"),
+    native: path.join(APP_DIR, "src/pane-find/escape-key.ts"),
+    web: path.join(APP_DIR, "src/pane-find/escape-key.web.ts"),
   },
   {
     label: "startup splash logo",
@@ -363,6 +365,182 @@ const CASES = [
     gpui: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
     native: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.native.ts"),
     web: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.web.ts"),
+  },
+  {
+    label: "dnd pointer driver",
+    origin: path.join(APP_DIR, "src/dnd/internal/components.tsx"),
+    specifier: "./driver/pointer-driver",
+    gpui: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.gpui.tsx"),
+    native: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.native.tsx"),
+    web: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.web.tsx"),
+  },
+  {
+    label: "editor capabilities",
+    origin: path.join(APP_DIR, "src/file-panels/source/panel.tsx"),
+    specifier: "./editor/capabilities",
+    gpui: path.join(APP_DIR, "src/file-panels/source/editor/capabilities.gpui.ts"),
+    native: path.join(APP_DIR, "src/file-panels/source/editor/capabilities.ts"),
+    web: path.join(APP_DIR, "src/file-panels/source/editor/capabilities.web.ts"),
+  },
+  {
+    label: "editor view",
+    origin: path.join(APP_DIR, "src/file-panels/source/panel.tsx"),
+    specifier: "./editor/view",
+    gpui: path.join(APP_DIR, "src/file-panels/source/editor/view.gpui.tsx"),
+    native: path.join(APP_DIR, "src/file-panels/source/editor/view.tsx"),
+    web: path.join(APP_DIR, "src/file-panels/source/editor/view.web.tsx"),
+  },
+  {
+    label: "photo capture",
+    origin: path.join(APP_DIR, "src/composer/index.tsx"),
+    specifier: "../photo-capture",
+    gpui: path.join(APP_DIR, "src/photo-capture/index.gpui.ts"),
+    native: path.join(APP_DIR, "src/photo-capture/index.native.ts"),
+    web: path.join(APP_DIR, "src/photo-capture/index.web.ts"),
+  },
+  {
+    label: "viewport window",
+    origin: path.join(APP_DIR, "src/components/sidebar/sidebar-list-scroll.tsx"),
+    specifier: "../viewport-window",
+    gpui: path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/viewport-window/index.tsx"),
+    web: path.join(APP_DIR, "src/components/viewport-window/index.web.tsx"),
+  },
+  {
+    label: "initial theme",
+    origin: path.join(APP_DIR, "src/styles/unistyles.ts"),
+    specifier: "./initial-theme",
+    gpui: path.join(APP_DIR, "src/styles/initial-theme.gpui.ts"),
+    native: path.join(APP_DIR, "src/styles/initial-theme.ts"),
+    web: path.join(APP_DIR, "src/styles/initial-theme.ts"),
+  },
+  {
+    label: "initial settings",
+    origin: path.join(APP_DIR, "src/hooks/use-settings/index.ts"),
+    specifier: "./initial-settings",
+    gpui: path.join(APP_DIR, "src/hooks/use-settings/initial-settings.gpui.ts"),
+    native: path.join(APP_DIR, "src/hooks/use-settings/initial-settings.ts"),
+    web: path.join(APP_DIR, "src/hooks/use-settings/initial-settings.ts"),
+  },
+  {
+    label: "apply root font",
+    origin: path.join(APP_DIR, "src/appearance/apply.ts"),
+    specifier: "./apply-root-font",
+    gpui: path.join(APP_DIR, "src/appearance/apply-root-font.gpui.ts"),
+    native: path.join(APP_DIR, "src/appearance/apply-root-font.ts"),
+    web: path.join(APP_DIR, "src/appearance/apply-root-font.web.ts"),
+  },
+  {
+    label: "image context menu actions",
+    origin: path.join(APP_DIR, "src/components/image-context-menu/index.tsx"),
+    specifier: "./actions",
+    gpui: path.join(APP_DIR, "src/components/image-context-menu/actions.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/image-context-menu/actions.ts"),
+    web: path.join(APP_DIR, "src/components/image-context-menu/actions.ts"),
+  },
+  {
+    label: "resize drag cursor",
+    origin: path.join(APP_DIR, "src/components/resize-handle/handle.tsx"),
+    specifier: "./drag-cursor",
+    gpui: path.join(APP_DIR, "src/components/resize-handle/drag-cursor.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/resize-handle/drag-cursor.ts"),
+    web: path.join(APP_DIR, "src/components/resize-handle/drag-cursor.web.ts"),
+  },
+  {
+    label: "markdown link hover",
+    origin: path.join(APP_DIR, "src/components/markdown/renderer.tsx"),
+    specifier: "./link-hover",
+    gpui: path.join(APP_DIR, "src/components/markdown/link-hover/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/markdown/link-hover/index.tsx"),
+    web: path.join(APP_DIR, "src/components/markdown/link-hover/index.tsx"),
+  },
+  {
+    label: "overlay registration",
+    origin: path.join(APP_DIR, "src/keyboard/internal/overlay.ts"),
+    specifier: "./overlay-registration",
+    gpui: path.join(APP_DIR, "src/keyboard/internal/overlay-registration.gpui.ts"),
+    native: path.join(APP_DIR, "src/keyboard/internal/overlay-registration.ts"),
+    web: path.join(APP_DIR, "src/keyboard/internal/overlay-registration.web.ts"),
+  },
+  {
+    label: "focus origin",
+    origin: path.join(APP_DIR, "src/components/model-browser.tsx"),
+    specifier: "@/components/ui/focus-origin",
+    gpui: path.join(APP_DIR, "src/components/ui/focus-origin.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/ui/focus-origin.ts"),
+    web: path.join(APP_DIR, "src/components/ui/focus-origin.web.ts"),
+  },
+  {
+    label: "scroll active option",
+    origin: path.join(APP_DIR, "src/hosts/host-chooser.tsx"),
+    specifier: "@/components/ui/scroll-active-option",
+    gpui: path.join(APP_DIR, "src/components/ui/scroll-active-option.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/ui/scroll-active-option.ts"),
+    web: path.join(APP_DIR, "src/components/ui/scroll-active-option.web.ts"),
+  },
+  {
+    label: "model browser focus",
+    origin: path.join(APP_DIR, "src/components/model-browser.tsx"),
+    specifier: "@/components/model-browser-focus",
+    gpui: path.join(APP_DIR, "src/components/model-browser-focus.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/model-browser-focus.ts"),
+    web: path.join(APP_DIR, "src/components/model-browser-focus.web.ts"),
+  },
+  {
+    label: "add project flow focused control",
+    origin: path.join(APP_DIR, "src/add-project-flow/index.tsx"),
+    specifier: "./focused-control",
+    gpui: path.join(APP_DIR, "src/add-project-flow/focused-control.gpui.ts"),
+    native: path.join(APP_DIR, "src/add-project-flow/focused-control.ts"),
+    web: path.join(APP_DIR, "src/add-project-flow/focused-control.web.ts"),
+  },
+  {
+    label: "use enter to unarchive",
+    origin: path.join(APP_DIR, "src/screens/workspace/workspace-route-state-views.tsx"),
+    specifier: "@/screens/workspace/use-enter-to-unarchive",
+    gpui: path.join(APP_DIR, "src/screens/workspace/use-enter-to-unarchive.gpui.ts"),
+    native: path.join(APP_DIR, "src/screens/workspace/use-enter-to-unarchive.ts"),
+    web: path.join(APP_DIR, "src/screens/workspace/use-enter-to-unarchive.web.ts"),
+  },
+  {
+    label: "anchor move listener",
+    origin: path.join(APP_DIR, "src/components/ui/hover-card.tsx"),
+    specifier: "./anchor-move-listener",
+    gpui: path.join(APP_DIR, "src/components/ui/anchor-move-listener.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/ui/anchor-move-listener.ts"),
+    web: path.join(APP_DIR, "src/components/ui/anchor-move-listener.web.ts"),
+  },
+  {
+    label: "tooltip focus",
+    origin: path.join(APP_DIR, "src/components/ui/tooltip.tsx"),
+    specifier: "./tooltip-focus",
+    gpui: path.join(APP_DIR, "src/components/ui/tooltip-focus.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/ui/tooltip-focus.ts"),
+    web: path.join(APP_DIR, "src/components/ui/tooltip-focus.web.ts"),
+  },
+  {
+    label: "middle click close",
+    origin: path.join(APP_DIR, "src/screens/workspace/tabs/tab-strip.tsx"),
+    specifier: "./middle-click-close",
+    gpui: path.join(APP_DIR, "src/screens/workspace/tabs/middle-click-close.gpui.ts"),
+    native: path.join(APP_DIR, "src/screens/workspace/tabs/middle-click-close.ts"),
+    web: path.join(APP_DIR, "src/screens/workspace/tabs/middle-click-close.web.ts"),
+  },
+  {
+    label: "hover safe zone",
+    origin: path.join(APP_DIR, "src/components/ui/hover-card.tsx"),
+    specifier: "@/hooks/use-hover-safe-zone",
+    gpui: path.join(APP_DIR, "src/hooks/use-hover-safe-zone.gpui.ts"),
+    native: path.join(APP_DIR, "src/hooks/use-hover-safe-zone.ts"),
+    web: path.join(APP_DIR, "src/hooks/use-hover-safe-zone.web.ts"),
+  },
+  {
+    label: "combobox placement policy",
+    origin: path.join(APP_DIR, "src/components/ui/combobox.tsx"),
+    specifier: "./combobox-placement-policy",
+    gpui: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.ts"),
+    web: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.web.ts"),
   },
 ];
 
@@ -397,6 +575,7 @@ describe("GPUI Metro platform rule", () => {
 
     // GPUI must resolve @/ alias specifiers for window chrome modules to .gpui.*.
     for (const [alias, expected] of [
+      ["@/audio/output-mute", path.join(APP_DIR, "src/audio/output-mute.gpui.ts")],
       [
         "@/desktop/window-chrome-host",
         path.join(APP_DIR, "src/desktop/window-chrome-host.gpui.ts"),
@@ -416,6 +595,10 @@ describe("GPUI Metro platform rule", () => {
       [
         "@/screens/workspace/workspace-tabs-scroll",
         path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
+      ],
+      [
+        "@/components/viewport-window",
+        path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
       ],
     ] as const) {
       const ctx = createResolutionContext(
@@ -490,6 +673,7 @@ describe("GPUI Metro platform rule", () => {
     const resolve = createDesktopResolver();
     const sourceRoots = [
       path.join(APP_DIR, "src") + path.sep,
+      path.join(APP_DIR, "../paseo-code-editor/src") + path.sep,
       path.join(APP_DIR, "../paseo-ghostty-terminal/src") + path.sep,
     ];
     const visited = new Set<string>();
@@ -551,22 +735,165 @@ describe("GPUI Metro platform rule", () => {
     ).toEqual([]);
   });
 
-  // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
-  test("React Native codegen accepts the terminal package's bindings", () => {
-    const { transformSync } = require("@babel/core") as typeof import("@babel/core");
-    const sources = path.join(APP_DIR, "../paseo-ghostty-terminal/src");
+  test("the GPUI dnd pointer driver never pulls in native pan, haptics, worklets, or content-drag", () => {
+    const { visited, specifiers } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.gpui.tsx"),
+    );
 
-    for (const name of ["index.ts", "GhosttyTerminalViewNativeComponent.ts"]) {
-      const file = path.join(sources, name);
-      expect(() =>
-        transformSync(readFileSync(file, "utf8"), {
-          filename: file,
-          babelrc: false,
-          configFile: false,
-          parserOpts: { plugins: ["typescript"] },
-          plugins: [require.resolve("@react-native/babel-plugin-codegen")],
-        }),
-      ).not.toThrow();
+    expect(
+      [...visited].filter((file) => /use-native-pan|native-drag-group|content-drag/.test(file)),
+    ).toEqual([]);
+    expect(
+      [...specifiers].filter(
+        (name) =>
+          name === "expo-haptics" ||
+          name === "react-native-worklets" ||
+          name.includes("content-drag"),
+      ),
+    ).toEqual([]);
+  });
+
+  function getRuntimeImportSpecifiers(filePath: string): string[] {
+    const source = readFileSync(filePath, "utf8");
+    const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+    const specifiers: string[] = [];
+
+    for (const statement of sourceFile.statements) {
+      if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+        const clause = statement.importClause;
+        if (clause?.isTypeOnly) continue;
+        if (
+          clause &&
+          !clause.name &&
+          clause.namedBindings &&
+          ts.isNamedImports(clause.namedBindings) &&
+          clause.namedBindings.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue;
+        }
+        specifiers.push(statement.moduleSpecifier.text);
+        continue;
+      }
+      if (
+        ts.isExportDeclaration(statement) &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        if (statement.isTypeOnly) continue;
+        if (
+          statement.exportClause &&
+          ts.isNamedExports(statement.exportClause) &&
+          statement.exportClause.elements.every((el) => el.isTypeOnly)
+        ) {
+          continue;
+        }
+        specifiers.push(statement.moduleSpecifier.text);
+      }
+    }
+
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isCallExpression(node) &&
+        node.arguments.length === 1 &&
+        ts.isStringLiteral(node.arguments[0]!)
+      ) {
+        const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+        const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+        if (isRequire || isDynamicImport) {
+          specifiers.push(node.arguments[0].text);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+
+    return specifiers;
+  }
+
+  test("the GPUI native end pin resolves without self-cycling", () => {
+    const entry = path.join(APP_DIR, "src/agent-stream/native-end-pin.gpui.tsx");
+    const resolve = createDesktopResolver();
+    const runtimeSpecifiers = getRuntimeImportSpecifiers(entry).filter(
+      (specifier) => specifier.startsWith(".") || specifier.startsWith("@/"),
+    );
+    const runtimeResolved = runtimeSpecifiers.map((specifier) => resolve(entry, specifier));
+
+    expect(runtimeResolved).not.toContain(entry);
+    expect(runtimeResolved.filter((file) => file?.endsWith("native-end-pin.tsx"))).toEqual([]);
+    expect(runtimeResolved).toContain(
+      path.join(APP_DIR, "src/agent-stream/use-committed-content-size.ts"),
+    );
+
+    const { visited } = walkGpuiImportGraph(entry);
+    expect([...visited].filter((file) => file.endsWith("native-end-pin.tsx"))).toEqual([]);
+  });
+
+  test("the GPUI viewport window never pulls in react-dom or the web host", () => {
+    const { visited, bareImports } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/components/viewport-window/index.gpui.tsx"),
+    );
+
+    expect(visited.size).toBeGreaterThan(1);
+    expect(
+      [...visited].filter((file) => /index\.web\.tsx$|viewport-window-model\.ts$/.test(file)),
+    ).toEqual([]);
+    expect(
+      bareImports.map((entry) => entry.specifier).filter((name) => name === "react-dom"),
+    ).toEqual([]);
+  });
+
+  test("the GPUI switch cover surface resolves to the Reanimated implementation without self-cycling or pulling native", () => {
+    const { visited } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.gpui.tsx"),
+    );
+
+    expect(visited).toContain(path.join(APP_DIR, "src/mobile-panels/switch-cover-reanimated.tsx"));
+    expect([...visited].filter((file) => file.endsWith("switch-cover-surface.native.tsx"))).toEqual(
+      [],
+    );
+  });
+
+  test("the GPUI code editor's import graph reaches paseo-code-editor and never reaches CodeMirror or Lezer", () => {
+    const { visited, specifiers } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/file-panels/source/editor/view.gpui.tsx"),
+    );
+
+    expect(visited).toContain(path.join(APP_DIR, "../paseo-code-editor/src/index.ts"));
+    expect(visited).toContain(path.join(APP_DIR, "src/file-panels/source/find/index.gpui.tsx"));
+    expect(
+      [...specifiers].filter(
+        (name) => name.startsWith("@codemirror/") || name.startsWith("@lezer/"),
+      ),
+    ).toEqual([]);
+  });
+
+  // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
+  test("React Native codegen accepts the native GPUI packages' bindings", () => {
+    const { transformSync } = require("@babel/core") as typeof import("@babel/core");
+    const packages = [
+      {
+        sources: path.join(APP_DIR, "../paseo-ghostty-terminal/src"),
+        files: ["index.ts", "GhosttyTerminalViewNativeComponent.ts"],
+      },
+      {
+        sources: path.join(APP_DIR, "../paseo-code-editor/src"),
+        files: ["index.ts", "CodeEditorViewNativeComponent.ts"],
+      },
+    ];
+
+    for (const pkg of packages) {
+      for (const name of pkg.files) {
+        const file = path.join(pkg.sources, name);
+        expect(() =>
+          transformSync(readFileSync(file, "utf8"), {
+            filename: file,
+            babelrc: false,
+            configFile: false,
+            parserOpts: { plugins: ["typescript"] },
+            plugins: [require.resolve("@react-native/babel-plugin-codegen")],
+          }),
+        ).not.toThrow();
+      }
     }
   });
 
@@ -616,5 +943,92 @@ describe("GPUI Metro platform rule", () => {
         "@mattermost/react-native-paste-input",
       ),
     ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
+    expect(resolve(path.join(APP_DIR, "src/utils/app-version.ts"), "expo-constants")).toBe(
+      path.join(GPUI_DIR, "adapters/expo-constants.js"),
+    );
+    expect(
+      resolve(
+        path.join(APP_DIR, "../../node_modules/expo-linking/build/Linking.js"),
+        "./ExpoLinking",
+      ),
+    ).toBe(path.join(GPUI_DIR, "adapters/expo-linking.js"));
   });
+
+  test("editor capabilities enable editing and Vim on GPUI and web/Electron, and disable them on mobile", async () => {
+    const origin = path.join(APP_DIR, "src/file-panels/source/panel.tsx");
+    const specifier = "./editor/capabilities";
+    const baseFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.ts");
+    const gpuiFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.gpui.ts");
+    const webFile = path.join(APP_DIR, "src/file-panels/source/editor/capabilities.web.ts");
+
+    const desktopResolve = createDesktopResolver();
+    expect(desktopResolve(origin, specifier)).toBe(gpuiFile);
+
+    const standard = loadAppMetroConfig();
+    const electron = loadAppMetroConfig("electron");
+    for (const target of [
+      { ...standard, platform: "ios", preferNative: true, expected: baseFile },
+      { ...standard, platform: "android", preferNative: true, expected: baseFile },
+      { ...standard, platform: "web", preferNative: false, expected: webFile },
+      { ...electron, platform: "web", preferNative: false, expected: webFile },
+    ]) {
+      const ctx = createResolutionContext(
+        origin,
+        target.config.resolver.sourceExts,
+        target.preferNative,
+        target.resolver,
+      );
+      expect(
+        target.config.resolver.resolveRequest(ctx, specifier, target.platform).filePath,
+        target.platform,
+      ).toBe(target.expected);
+    }
+
+    const baseCaps = await import("../src/file-panels/source/editor/capabilities.ts");
+    const gpuiCaps = await import("../src/file-panels/source/editor/capabilities.gpui.ts");
+    const webCaps = await import("../src/file-panels/source/editor/capabilities.web.ts");
+    expect(baseCaps).toMatchObject({
+      supportsSourceEditing: false,
+      supportsVimKeybindings: false,
+    });
+    expect(gpuiCaps).toMatchObject({
+      supportsSourceEditing: true,
+      supportsVimKeybindings: true,
+    });
+    expect(webCaps).toMatchObject({
+      supportsSourceEditing: true,
+      supportsVimKeybindings: true,
+    });
+  });
+
+  test.each([
+    path.join(APP_DIR, "src/file-pane/pane.tsx"),
+    path.join(APP_DIR, "src/screens/settings-screen.tsx"),
+  ])(
+    "the GPUI import graph for %s never pulls in CodeMirror or Lezer",
+    (entry) => {
+      const { visited, specifiers } = walkGpuiImportGraph(entry);
+      expect(visited.size, entry).toBeGreaterThan(1);
+      expect(
+        [...specifiers].filter(
+          (name) => name.startsWith("@codemirror/") || name.startsWith("@lezer/"),
+        ),
+        entry,
+      ).toEqual([]);
+    },
+    30_000,
+  );
+});
+
+describe("GPUI Metro inline requires", () => {
+  test("binds @noble imports once per module and still inlines requires elsewhere", async () => {
+    const crypto = await transformRelayCrypto({
+      configPath: path.join(GPUI_DIR, "desktop/metro.config.js"),
+      platform: "desktop",
+    });
+
+    expect(crypto.nobleModules).toContain("ciphers/chacha.js");
+    expect(crypto.noblePerCallRequires).toEqual({});
+    expect(crypto.controlPerCallRequires).not.toEqual([]);
+  }, 120_000);
 });

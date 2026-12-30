@@ -1,9 +1,11 @@
-interface WakeAdapter {
+export interface WakeAdapter {
   activate(tag: string): Promise<void>;
   deactivate(tag: string): Promise<void>;
 }
 
-export function createRecordingWake(wake: WakeAdapter) {
+export type AcquireRecordingWake = () => () => Promise<void>;
+
+export function createRecordingWake(wake: WakeAdapter): AcquireRecordingWake {
   let sequence = 0;
   return function acquire() {
     sequence += 1;

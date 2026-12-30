@@ -166,7 +166,7 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
 
     // Update the stored row out-of-band so the next sync read must re-query SQLite.
     const connection = await driver.open();
-    const updatedPayload = JSON.stringify(timeline("agent-1", "updated"));
+    const updatedPayload = JSON.stringify({ version: 1, ...timeline("agent-1", "updated") });
     await connection.run(
       "UPDATE rows SET payload = ? WHERE server_id = ? AND kind = 'timeline' AND id = ?",
       [updatedPayload, SERVER_ID, "agent-1"],
@@ -477,6 +477,7 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     {
       label: "mismatched agentId",
       payload: JSON.stringify({
+        version: 1,
         agentId: "other-agent",
         items: [],
         range: null,
@@ -487,6 +488,7 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
     {
       label: "unanchored legacy row",
       payload: JSON.stringify({
+        version: 1,
         agentId: "agent-1",
         items: [
           {

@@ -5,7 +5,7 @@ import {
   type SkFont,
   type SkParagraph,
 } from "@shopify/react-native-skia";
-import { fragmentTextForRange, visibleRowRange } from "./model";
+import { fragmentTextForRange } from "./model";
 import { codeTextColor } from "./palette";
 import {
   createCachedAsciiTextMetrics,
@@ -14,14 +14,11 @@ import {
   requiresShaping,
   type CachedAsciiTextMetrics,
 } from "./text-measurement";
-import type { DiffCell, DiffDocumentModel, DiffFragment, DiffPalette, TextMeasurer } from "./types";
+import type { DiffCell, DiffFragment, DiffPalette, TextMeasurer } from "./types";
 
 const PARAGRAPH_WIDTH = 100_000;
 
-export interface NativeTextLayout {
-  font: SkFont;
-  paragraphs: Array<Array<Array<SkParagraph | null>>>;
-}
+type TextStyles = Map<string, ReturnType<typeof textStyle>>;
 
 export interface NativeHeaderTextLayout {
   families: string[] | undefined;
@@ -83,112 +80,43 @@ export function shapeNativeHeaderText(input: {
   };
 }
 
-export interface NativeTextLayoutStore {
+/** Lays out code that the primary font cannot draw glyph by glyph. */
+export interface NativeCodeText {
   font: SkFont;
-  asciiMetrics: CachedAsciiTextMetrics;
-  paragraphsByCell: Map<DiffCell, Array<SkParagraph | null>>;
-  textStyles: Map<string, ReturnType<typeof textStyle>>;
-  ownedParagraphs: Set<SkParagraph>;
-  families: string[];
-  fontSize: number;
-  lineHeight: number;
-  palette: DiffPalette;
+  /** The shaped line, for the caller to paint and dispose of. Null when `font` can draw it. */
+  shape(cell: DiffCell, fragment: DiffFragment): SkParagraph | null;
+  dispose(): void;
 }
 
-export function disposeNativeTextLayout(layout: NativeTextLayoutStore): void {
-  for (const paragraph of layout.ownedParagraphs) paragraph.dispose();
-  layout.ownedParagraphs.clear();
-  layout.paragraphsByCell.clear();
-  layout.textStyles.clear();
-  layout.font.dispose();
-}
-
-export function createNativeTextLayoutStore(input: {
+export function createNativeCodeText(input: {
   configuredFamily: string;
   fontSize: number;
   lineHeight: number;
   palette: DiffPalette;
-}): NativeTextLayoutStore {
+}): NativeCodeText {
   const families = nativeFontFamilies(input.configuredFamily);
   const font = primaryFont(families, input.fontSize);
+  const asciiMetrics = createCachedAsciiTextMetrics({
+    glyphIds: (text) => font.getGlyphIDs(text),
+    measure: (text) => font.getTextWidth(text),
+  });
+  const textStyles: TextStyles = new Map();
   return {
     font,
-    asciiMetrics: createCachedAsciiTextMetrics({
-      glyphIds: (text) => font.getGlyphIDs(text),
-      measure: (text) => font.getTextWidth(text),
-    }),
-    paragraphsByCell: new Map(),
-    textStyles: new Map(),
-    ownedParagraphs: new Set(),
-    families,
-    fontSize: input.fontSize,
-    lineHeight: input.lineHeight,
-    palette: input.palette,
+    shape(cell, fragment) {
+      if (!needsParagraph(fragment.text, asciiMetrics)) return null;
+      return createFragmentParagraph({
+        cell,
+        fragment,
+        families,
+        fontSize: input.fontSize,
+        lineHeight: input.lineHeight,
+        palette: input.palette,
+        textStyles,
+      });
+    },
+    dispose: () => font.dispose(),
   };
-}
-
-export function prepareNativeTextLayout(
-  store: NativeTextLayoutStore,
-  model: DiffDocumentModel,
-  window?: { top: number; height: number },
-): NativeTextLayout {
-  const range = window
-    ? visibleRowRange(model.rows, window.top, window.height)
-    : { start: 0, end: model.rows.length };
-  const retainedCells = new Set<DiffCell>();
-  const retainedParagraphs = new Set<SkParagraph>();
-  const paragraphs: NativeTextLayout["paragraphs"] = [];
-  paragraphs.length = model.rows.length;
-  for (let index = range.start; index < range.end; index++) {
-    const row = model.rows[index]!;
-    if (row.kind !== "line") continue;
-    paragraphs[index] = row.cells.map((cell) => {
-      if (!cell) return [];
-      retainedCells.add(cell);
-      const cached = store.paragraphsByCell.get(cell);
-      const start = window ? Math.max(0, Math.floor((window.top - row.top) / model.lineHeight)) : 0;
-      const end = window
-        ? Math.min(
-            cell.fragments.length,
-            Math.ceil((window.top + window.height - row.top) / model.lineHeight),
-          )
-        : cell.fragments.length;
-      const cellParagraphs: Array<SkParagraph | null> = [];
-      cellParagraphs.length = cell.fragments.length;
-      for (let fragmentIndex = start; fragmentIndex < end; fragmentIndex++) {
-        const fragment = cell.fragments[fragmentIndex]!;
-        if (!requiresRetainedParagraph(fragment.text, store.asciiMetrics)) {
-          cellParagraphs[fragmentIndex] = null;
-          continue;
-        }
-        const paragraph =
-          cached?.[fragmentIndex] ??
-          createFragmentParagraph({
-            cell,
-            fragment,
-            families: store.families,
-            fontSize: store.fontSize,
-            lineHeight: store.lineHeight,
-            palette: store.palette,
-            textStyles: store.textStyles,
-          });
-        store.ownedParagraphs.add(paragraph);
-        retainedParagraphs.add(paragraph);
-        cellParagraphs[fragmentIndex] = paragraph;
-      }
-      store.paragraphsByCell.set(cell, cellParagraphs);
-      return cellParagraphs;
-    });
-  }
-  for (const paragraph of store.ownedParagraphs) {
-    if (retainedParagraphs.has(paragraph)) continue;
-    paragraph.dispose();
-    store.ownedParagraphs.delete(paragraph);
-  }
-  for (const cell of store.paragraphsByCell.keys()) {
-    if (!retainedCells.has(cell)) store.paragraphsByCell.delete(cell);
-  }
-  return { font: store.font, paragraphs };
 }
 
 export function createNativeTextMeasurer(input: {
@@ -213,7 +141,7 @@ export function createNativeTextMeasurer(input: {
     });
   return {
     measure(text) {
-      if (!requiresRetainedParagraph(text, asciiMetrics)) return asciiMetrics.measure(text);
+      if (!needsParagraph(text, asciiMetrics)) return asciiMetrics.measure(text);
       const paragraph = shapeParagraph(text);
       const width = paragraph.getLongestLine();
       paragraph.dispose();
@@ -221,15 +149,14 @@ export function createNativeTextMeasurer(input: {
     },
     measureWidth: createChunkedWidthMeasurer((graphemes) => {
       const text = graphemes.join("");
-      if (!requiresRetainedParagraph(text, asciiMetrics))
-        return asciiMetrics.measureWidth(graphemes);
+      if (!needsParagraph(text, asciiMetrics)) return asciiMetrics.measureWidth(graphemes);
       const paragraph = shapeParagraph(text);
       const width = paragraphAdvance(paragraph, text.length);
       paragraph.dispose();
       return width;
     }),
     measureAdvances: createChunkedAdvanceMeasurer({
-      requiresShaping: (text) => requiresRetainedParagraph(text, asciiMetrics),
+      requiresShaping: (text) => needsParagraph(text, asciiMetrics),
       measureAdditive: (graphemes) => asciiMetrics.measureAdvances(graphemes),
       measureShaped(graphemes) {
         const paragraph = shapeParagraph(graphemes.join(""));
@@ -251,7 +178,7 @@ function paragraphAdvance(paragraph: SkParagraph, end: number): number {
     .reduce((right, rectangle) => Math.max(right, rectangle.x + rectangle.width), 0);
 }
 
-function requiresRetainedParagraph(text: string, asciiMetrics: CachedAsciiTextMetrics): boolean {
+function needsParagraph(text: string, asciiMetrics: CachedAsciiTextMetrics): boolean {
   return requiresShaping(text) || !asciiMetrics.hasEveryGlyph(text);
 }
 
@@ -262,7 +189,7 @@ function createFragmentParagraph(input: {
   fontSize: number;
   lineHeight: number;
   palette: DiffPalette;
-  textStyles: NativeTextLayoutStore["textStyles"];
+  textStyles: TextStyles;
 }): SkParagraph {
   const builder = Skia.ParagraphBuilder.Make(
     paragraphStyle(input.families, input.fontSize, input.lineHeight),
@@ -323,7 +250,7 @@ function paragraphStyle(families: string[], fontSize: number, lineHeight: number
 }
 
 function retainedTextStyle(
-  input: { families: string[]; fontSize: number; textStyles: NativeTextLayoutStore["textStyles"] },
+  input: { families: string[]; fontSize: number; textStyles: TextStyles },
   color: string,
 ) {
   let style = input.textStyles.get(color);

@@ -18,52 +18,49 @@ import {
 const WAITING_WORKFLOWS = {
   sleep: defineWorkflow({
     id: "wait-sleep",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: { work: step.sleep({ duration: "1m", on: { done: terminal.done("woke") } }) },
   }),
   gate: defineWorkflow({
     id: "wait-gate",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: {
       work: step.gate({
         title: "Go?",
         choices: [{ id: "go", label: "Go" }],
         timeout: "1m",
-        on: { go: terminal.done(), timeout: terminal.done("woke") },
+        on: { go: terminal.done() },
+        onTimeout: terminal.done("woke"),
       }),
     },
   }),
   integration: defineWorkflow({
     id: "wait-integration",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: {
       work: step.integration("host.wait", {
         timeout: "1m",
-        on: { timeout: terminal.done("woke") },
+        on: { ok: terminal.done() },
+        onTimeout: terminal.done("woke"),
       }),
     },
   }),
   wait_workflow: defineWorkflow({
     id: "wait-workflow",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: {
       work: step.waitWorkflow({
         workflow: "wait-sleep",
         outputKey: "key",
         dispatchIfMissing: true,
         timeout: "1m",
-        on: { timeout: terminal.done("woke") },
+        onTimeout: terminal.done("woke"),
       }),
     },
   }),
   pending: defineWorkflow({
     id: "wait-pending",
-    on: { "manual.run": {} },
-    initial: "work",
+    on: [{ event: "manual.run", next: "work" }],
     steps: { work: step.agent({ prompt: "work", on: { ok: terminal.done("woke") } }) },
   }),
 } satisfies Record<string, WorkflowIR>;
@@ -75,7 +72,7 @@ const SUSPENDING_INTEGRATION: WorkflowIntegration = {
   steps: {
     wait: {
       inputSchema: z.object({}),
-      outcomes: ["timeout"],
+      outcomes: ["ok"],
       async execute() {
         return { status: "suspended", waitKey: "key" };
       },

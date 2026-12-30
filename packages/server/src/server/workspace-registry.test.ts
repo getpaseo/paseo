@@ -954,6 +954,18 @@ function ids(records: readonly { workspaceId: string }[]): string[] {
   return records.map((record) => record.workspaceId);
 }
 
+const NULL_OPTIONAL_WORKSPACE_FIELDS = {
+  parentWorkspaceId: null,
+  head: null,
+  worktreeManagerPluginId: null,
+  labels: null,
+  untrustedSource: null,
+  isPaseoOwnedWorktree: null,
+  isPaseoOwnedDirectory: null,
+  metadata: null,
+  background: null,
+} as const;
+
 describe("workspace registry in paseo.db", () => {
   let home: string;
   let database: DaemonDatabase;
@@ -1377,6 +1389,24 @@ describe("workspace registry in paseo.db", () => {
     expect(registry.peekSync("wks_a")).toBeUndefined();
     expect(registry.peekNearDirectories(["/repo/wks_a"])).toBeUndefined();
   });
+
+  test("reads a stored SQLite row whose record_json has null optional fields", async () => {
+    const base = workspace("wks_null_row");
+    const seeded = open();
+    await seeded.upsert(base);
+    database.write((sql) => {
+      sql.run(
+        "UPDATE workspaces SET record_json = ? WHERE workspace_id = ?",
+        JSON.stringify({ ...base, ...NULL_OPTIONAL_WORKSPACE_FIELDS }),
+        base.workspaceId,
+      );
+    });
+
+    const restarted = open();
+    await restarted.initialize();
+
+    expect(await restarted.listAll()).toEqual([base]);
+  });
 });
 
 describe("workspace registry import from JSON", () => {
@@ -1384,11 +1414,13 @@ describe("workspace registry import from JSON", () => {
   let home: string;
   let v1Path: string;
   let v2Path: string;
+  let markerPath: string;
   let database: DaemonDatabase;
 
   beforeEach(() => {
     home = mkdtempSync(path.join(os.tmpdir(), "workspace-registry-import-"));
     ({ filePath: v2Path, legacyFilePath: v1Path } = workspaceRegistryFiles(home));
+    markerPath = `${v2Path}.sqlite-migrated`;
     database = openTestWorkspaceDatabase();
   });
 
@@ -1413,7 +1445,8 @@ describe("workspace registry import from JSON", () => {
   }
 
   function expectTombstone(backupFile: string | null): void {
-    expect(JSON.parse(read(v2Path))).toMatchObject({
+    expect(existsSync(v2Path)).toBe(false);
+    expect(JSON.parse(read(markerPath))).toMatchObject({
       migratedToSqlite: true,
       database: "paseo.db",
       backupFile,
@@ -1436,19 +1469,77 @@ describe("workspace registry import from JSON", () => {
 
     expect(await registry.listAll()).toEqual([]);
     expectTombstone(null);
-    expect(readdirSync(path.dirname(v2Path))).toEqual(["workspaces.v2.json"]);
+    expect(readdirSync(path.dirname(v2Path))).toEqual(["workspaces.v2.json.sqlite-migrated"]);
     await expect(
       loadWorkspaceRecords({ filePath: v2Path, legacyFilePath: v1Path, schema }),
-    ).rejects.toMatchObject({ problem: "unreadable" });
+    ).resolves.toEqual({ found: false });
   });
 
   test("a home that once started stays known after its workspaces are gone", async () => {
     await open().initialize();
     // The database alone has to know: without the tombstone no file says so.
-    rmSync(v2Path);
+    rmSync(markerPath);
     expect([v2Path, v1Path].filter((filePath) => existsSync(filePath))).toEqual([]);
 
     expect(await open().hasPersistedState()).toBe(true);
+  });
+
+  test("imports null optional and defaulted fields as absent or default and keeps valid values", async () => {
+    const minimal = workspace("wks_null_optionals");
+    // Set the populated optional fields on a plain object after construction so the test input
+    // and expectation do not pass those fields through the schema under test.
+    const populated = {
+      ...workspace("wks_populated"),
+      parentWorkspaceId: minimal.workspaceId,
+      head: "abc123",
+      worktreeManagerPluginId: "plugin.worktree",
+      labels: ["Billing"],
+      untrustedSource: {
+        kind: "change_request" as const,
+        forge: "github",
+        number: 42,
+        headRepository: "fork/repo",
+      },
+      isPaseoOwnedWorktree: true,
+      isPaseoOwnedDirectory: false,
+      metadata: { note: "keep" },
+      background: true,
+    };
+    writeLegacy(v2Path, [{ ...minimal, ...NULL_OPTIONAL_WORKSPACE_FIELDS }, populated]);
+
+    await open().initialize();
+
+    expect(await open().listAll()).toEqual([minimal, populated]);
+    const stored = JSON.parse(
+      database.read(
+        (sql) =>
+          sql.get<{ record_json: string }>(
+            "SELECT record_json FROM workspaces WHERE workspace_id = ?",
+            minimal.workspaceId,
+          )?.record_json ?? "null",
+      ),
+    ) as Record<string, unknown>;
+    expect(stored).toMatchObject({
+      workspaceId: minimal.workspaceId,
+      isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: false,
+      metadata: {},
+      background: false,
+    });
+    expect(stored).not.toHaveProperty("parentWorkspaceId");
+    expect(stored).not.toHaveProperty("head");
+    expect(stored).not.toHaveProperty("worktreeManagerPluginId");
+    expect(stored).not.toHaveProperty("labels");
+    expect(stored).not.toHaveProperty("untrustedSource");
+  });
+
+  test("imports the v1 file when optional fields are null", async () => {
+    const minimal = workspace("wks_v1_null_parent");
+    writeLegacy(v1Path, [{ ...minimal, parentWorkspaceId: null }]);
+
+    await open().initialize();
+
+    expect(await open().listAll()).toEqual([minimal]);
   });
 
   test("imports the v2 file once, backs up both files and leaves a tombstone", async () => {
@@ -1505,6 +1596,16 @@ describe("workspace registry import from JSON", () => {
     ["is not JSON", "{not json"],
     ["is not a list", JSON.stringify({ workspaceId: "wks_1" })],
     ["has a record that fails validation", JSON.stringify([{ workspaceId: "wks_1" }])],
+    ["has a non-string parentWorkspaceId", JSON.stringify([{ ...active, parentWorkspaceId: 123 }])],
+    [
+      "has an empty worktreeManagerPluginId",
+      JSON.stringify([{ ...active, worktreeManagerPluginId: "" }]),
+    ],
+    [
+      "has a malformed untrustedSource",
+      JSON.stringify([{ ...active, untrustedSource: { kind: "other" } }]),
+    ],
+    ["has a non-object metadata", JSON.stringify([{ ...active, metadata: "bad" }])],
   ])("an invalid v2 file that %s fails loudly and is left alone", async (_name, content) => {
     writeLegacy(v2Path, content);
     const v1 = writeLegacy(v1Path, [active]);
@@ -1609,27 +1710,64 @@ describe("workspace registry import from JSON", () => {
       }),
     ).initialize();
     expect(marked).toBe(true);
-    const tombstone = read(v2Path);
+    const tombstone = read(markerPath);
 
     await open().initialize();
 
     expect(read(`${v2Path}.migrated`)).toBe(v2);
-    expect(read(v2Path)).toBe(tombstone);
+    expect(read(markerPath)).toBe(tombstone);
   });
 
-  test("a daemon from before the move refuses the tombstone", async () => {
+  test("a daemon from before the move finds neither registry after import", async () => {
     writeLegacy(v2Path, [active]);
     await open().initialize();
 
     await expect(
       loadWorkspaceRecords({ filePath: v2Path, legacyFilePath: v1Path, schema }),
-    ).rejects.toMatchObject({ name: "WorkspaceRegistryStorageError", problem: "unreadable" });
+    ).resolves.toEqual({ found: false });
+  });
+
+  test.each([
+    { migratedToSqlite: true },
+    {
+      migratedToSqlite: true,
+      database: "paseo.db",
+      backupFile: "workspaces.v2.json.migrated",
+      migratedAt: "2026-12-22T16:31:50.503Z",
+      message: "An older version starts only after the backup is copied over this file.",
+    },
+  ])("moves a Nightly tombstone after retirement: %j", async (marker) => {
+    await open().upsert(active);
+    rmSync(markerPath);
+    writeLegacy(v2Path, marker);
+
+    expect(await open().listAll()).toEqual([active]);
+    expect(existsSync(v2Path)).toBe(false);
+    expect(JSON.parse(read(markerPath))).toEqual({ ...marker, message: undefined });
+  });
+
+  test.each([
+    [[active]],
+    ["{bad"],
+    [{ migratedToSqlite: true, backupFile: null, records: [active] }],
+  ])("leaves other v2 contents alone after retirement: %j", async (content) => {
+    await open().initialize();
+    rmSync(markerPath);
+    const raw = writeLegacy(v2Path, content);
+    await open().initialize();
+    expect(read(v2Path)).toBe(raw);
+  });
+
+  test("an unhealed Nightly tombstone also guards a missing database", async () => {
+    const raw = writeLegacy(v2Path, { migratedToSqlite: true });
+    await expect(open().initialize()).rejects.toMatchObject({ problem: "already_migrated" });
+    expect(read(v2Path)).toBe(raw);
   });
 
   test("a moved home without its paseo.db fails closed and points at the backup", async () => {
     writeLegacy(v2Path, [active]);
     await open().initialize();
-    const tombstone = read(v2Path);
+    const tombstone = read(markerPath);
     const emptyDatabase = openTestWorkspaceDatabase();
 
     await expect(open(emptyDatabase).initialize()).rejects.toMatchObject({
@@ -1637,7 +1775,7 @@ describe("workspace registry import from JSON", () => {
       message: expect.stringContaining("workspaces.v2.json.migrated"),
     });
 
-    expect(read(v2Path)).toBe(tombstone);
+    expect(read(markerPath)).toBe(tombstone);
     emptyDatabase.close();
   });
 
@@ -1656,7 +1794,9 @@ describe("workspace registry import from JSON", () => {
     await open().initialize();
     const lost = await startWithoutDatabase();
 
+    expect(lost.message).toContain(markerPath);
     copyFileSync(`${v2Path}.migrated`, v2Path);
+    rmSync(markerPath);
     const recovered = open(lost.database);
 
     expect(await recovered.listAll()).toEqual([active]);
@@ -1697,5 +1837,134 @@ describe("workspace registry import from JSON", () => {
     const seeded = createTestWorkspaceRegistry({ paseoHome: target, database });
     expect(ids(await seeded.listAll())).toEqual(["wks_active", "wks_archived", "wks_new"]);
     source.close();
+  });
+
+  test("listMetadataByIds and listWorkspaceIdsByFilter read only SQLite columns without touching record_json", async () => {
+    const queries: RecordedQuery[] = [];
+    const observedDb = interceptDatabase(database, { onQuery: (query) => queries.push(query) });
+    const registry = createTestWorkspaceRegistry({ paseoHome: home, database: observedDb });
+    await registry.initialize();
+
+    const base = {
+      cwd: path.join(home, "repo"),
+      kind: "local_checkout" as const,
+      displayName: "main",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+    };
+
+    await registry.upsert(
+      createPersistedWorkspaceRecord({
+        ...base,
+        workspaceId: "wks_p1_active",
+        projectId: "proj-1",
+        background: false,
+      }),
+    );
+    await registry.upsert(
+      createPersistedWorkspaceRecord({
+        ...base,
+        workspaceId: "wks_p1_bg_archived",
+        projectId: "proj-1",
+        background: true,
+        archivedAt: "2026-03-02T00:00:00.000Z",
+      }),
+    );
+    await registry.upsert(
+      createPersistedWorkspaceRecord({
+        ...base,
+        workspaceId: "wks_p2_archived",
+        projectId: "proj-2",
+        background: false,
+        archivedAt: "2026-03-03T00:00:00.000Z",
+      }),
+    );
+    await registry.upsert(
+      createPersistedWorkspaceRecord({
+        ...base,
+        workspaceId: "wks_projectless_bg",
+        projectId: null,
+        background: true,
+      }),
+    );
+
+    // listMetadataByIds: empty input issues zero SQL
+    queries.length = 0;
+    expect(await registry.listMetadataByIds([])).toEqual(new Map());
+    expect(queries).toHaveLength(0);
+
+    // listMetadataByIds: active + archived + missing + duplicate IDs, zero record_json reads
+    queries.length = 0;
+    const metadata = await registry.listMetadataByIds([
+      "wks_p1_active",
+      "wks_p1_bg_archived",
+      "wks_p2_archived",
+      "wks_p1_bg_archived",
+      "wks_missing",
+    ]);
+    expect(metadata).toEqual(
+      new Map([
+        [
+          "wks_p1_active",
+          {
+            workspaceId: "wks_p1_active",
+            projectId: "proj-1",
+            background: false,
+            archivedAt: null,
+          },
+        ],
+        [
+          "wks_p1_bg_archived",
+          {
+            workspaceId: "wks_p1_bg_archived",
+            projectId: "proj-1",
+            background: true,
+            archivedAt: "2026-03-02T00:00:00.000Z",
+          },
+        ],
+        [
+          "wks_p2_archived",
+          {
+            workspaceId: "wks_p2_archived",
+            projectId: "proj-2",
+            background: false,
+            archivedAt: "2026-03-03T00:00:00.000Z",
+          },
+        ],
+      ]),
+    );
+    expect(queries).toHaveLength(1);
+    expect(queries.map((q) => q.sql).join("\n")).not.toContain("record_json");
+
+    // listWorkspaceIdsByFilter: projectIds, backgroundOnly, projectlessOnly, combinations, zero record_json reads
+    queries.length = 0;
+    expect((await registry.listWorkspaceIdsByFilter({ projectIds: ["proj-1"] })).sort()).toEqual([
+      "wks_p1_active",
+      "wks_p1_bg_archived",
+    ]);
+    expect(
+      (
+        await registry.listWorkspaceIdsByFilter({ projectIds: ["proj-1"], backgroundOnly: true })
+      ).sort(),
+    ).toEqual(["wks_p1_bg_archived"]);
+    expect((await registry.listWorkspaceIdsByFilter({ backgroundOnly: true })).sort()).toEqual([
+      "wks_p1_bg_archived",
+      "wks_projectless_bg",
+    ]);
+    expect((await registry.listWorkspaceIdsByFilter({ projectlessOnly: true })).sort()).toEqual([
+      "wks_projectless_bg",
+    ]);
+    expect(await registry.listWorkspaceIdsByFilter({ projectIds: [] })).toEqual([]);
+    expect(
+      await registry.listWorkspaceIdsByFilter({ projectIds: ["proj-1"], projectlessOnly: true }),
+    ).toEqual([]);
+    expect((await registry.listWorkspaceIdsByFilter({})).sort()).toEqual([
+      "wks_p1_active",
+      "wks_p1_bg_archived",
+      "wks_p2_archived",
+      "wks_projectless_bg",
+    ]);
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.map((q) => q.sql).join("\n")).not.toContain("record_json");
   });
 });

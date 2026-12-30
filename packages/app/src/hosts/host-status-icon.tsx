@@ -1,14 +1,11 @@
-import { useMemo, type ReactElement } from "react";
+import type { ReactElement } from "react";
 import { View, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { defaultHostAppearance, resolveHostIcon } from "@/hosts/appearance";
-import { HostIconGlyph } from "@/hosts/host-icon-glyph";
+import { HostGlyph } from "@/hosts/host-glyph";
 import {
   useHostRuntimeConnectionStatus,
-  useHosts,
   type HostRuntimeConnectionStatus,
 } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
 import { densityIconBox } from "@/styles/density";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { ICON_SIZE } from "@/styles/theme";
@@ -45,24 +42,12 @@ export function HostStatusIcon({
   testID = "host-status-icon",
   statusTestID = "host-status-icon-dot",
 }: HostStatusIconProps): ReactElement {
-  const hosts = useHosts();
   const status = useHostRuntimeConnectionStatus(serverId);
-  const detectedMachineKind = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.machineKind ?? null,
-  );
-  const appearance = useMemo(
-    () =>
-      hosts.find((candidate) => candidate.serverId === serverId)?.appearance ??
-      defaultHostAppearance(),
-    [hosts, serverId],
-  );
-  const resolvedIcon = resolveHostIcon({ appearance, detectedMachineKind });
 
   return (
     <View style={[styles.container, containerSizeStyle(size, density)]} testID={testID}>
-      <HostIconGlyph
-        icon={resolvedIcon}
-        color={appearance.color}
+      <HostGlyph
+        serverId={serverId}
         size={size === "md" ? ICON_SIZE.md : ICON_SIZE.sm}
         densitySize={density ? size : undefined}
         strokeWidth={strokeWidth}

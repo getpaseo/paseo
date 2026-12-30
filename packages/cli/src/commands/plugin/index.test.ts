@@ -238,6 +238,24 @@ describe("plugin management commands", () => {
     },
   );
 
+  it.each([undefined, false])(
+    "rejects --require before installing when required plugin support=%s",
+    async (requiredSupport) => {
+      features.pluginSourceInstallation = true;
+      features.pluginRequired = requiredSupport;
+
+      await expect(
+        runPluginInstallCommand("owner/review", { daemonTarget, require: true }, {} as never),
+      ).rejects.toMatchObject({
+        code: "DAEMON_UPDATE_REQUIRED",
+        message: "Update the host to configure required plugins.",
+      });
+      expect(installPluginSource).not.toHaveBeenCalled();
+      expect(setPluginRequired).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([undefined, false, true])(
     "reviews updates with source install support=%s",
     async (sourceSupport) => {

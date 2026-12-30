@@ -2,6 +2,8 @@ import React, { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resizeTo } from "@/test/resize";
+import { isShown } from "@/test/visibility";
 import { TailEllipsisText } from "./index";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
@@ -39,50 +41,43 @@ function renderLabel(text: string, width: number): void {
 function shownLabel(): { text: string; visible: boolean } {
   const label = host.querySelector<HTMLElement>('[data-testid="label"]');
   if (!label) throw new Error("label did not render");
-  return { text: label.textContent ?? "", visible: getComputedStyle(label).opacity !== "0" };
+  return { text: label.textContent ?? "", visible: isShown(label) };
 }
 
-it("shows a replacement label that shares its shortened prefixes with the previous one", async () => {
-  // Wide enough for "Ten second…" in monospace, too narrow for either full label.
-  const width = 12 * 10;
-  renderLabel("Ten second stream", width);
-  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Ten second…", visible: true }));
+const WIDE = 400;
+// Wide enough for "Ten second…" in monospace, too narrow for the full labels below.
+const NARROW = 12 * 10;
 
-  renderLabel("Ten second thread", width);
-  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Ten second…", visible: true }));
-});
-
-it("shows a replacement label as wide as the previous one", async () => {
-  renderLabel("Opus 4.7", 400);
-  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Opus 4.7", visible: true }));
-
-  renderLabel("Opus 4.8", 400);
-  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Opus 4.8", visible: true }));
-});
-
-it("draws a text it has measured before on the first frame", async () => {
-  const width = 12 * 10;
-  renderLabel("Ten second replay", width);
-  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Ten second…", visible: true }));
+// Nothing waits here, so these see what is drawn before any layout event is delivered.
+it("draws a text in full, or shortened at a word, before any layout event", () => {
+  renderLabel("Ten second stream", WIDE);
+  expect(shownLabel()).toEqual({ text: "Ten second stream", visible: true });
 
   act(() => root.unmount());
   root = createRoot(host);
-  renderLabel("Ten second replay", width);
-
+  renderLabel("Ten second stream", NARROW);
   expect(shownLabel()).toEqual({ text: "Ten second…", visible: true });
 });
 
-// A model control swaps the raw model ID for the model's name once the models load.
-it("does not shorten a text it has measured before to fit the narrower one it replaces", async () => {
-  renderLabel("Claude Opus 4.6", 400);
-  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Claude Opus 4.6", visible: true }));
-  act(() => root.unmount());
-  root = createRoot(host);
-  renderLabel("opus-4-6", 400);
-  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "opus-4-6", visible: true }));
+it("fits a replacement text before any layout event", () => {
+  renderLabel("opus-4-6", WIDE);
+  renderLabel("Claude Opus 4.6", WIDE);
+  expect(shownLabel()).toEqual({ text: "Claude Opus 4.6", visible: true });
 
-  renderLabel("Claude Opus 4.6", 400);
+  // The next text shares its shortened prefixes with the previous one.
+  renderLabel("Ten second stream", NARROW);
+  expect(shownLabel()).toEqual({ text: "Ten second…", visible: true });
+  renderLabel("Ten second thread", NARROW);
+  expect(shownLabel()).toEqual({ text: "Ten second…", visible: true });
+});
 
-  expect(shownLabel()).toEqual({ text: "Claude Opus 4.6", visible: false });
-  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Claude Opus 4.6", visible: true }));
+it("fits the text again when only its box is resized", async () => {
+  renderLabel("Ten second stream", WIDE);
+  const row = host.firstElementChild;
+  if (!(row instanceof HTMLElement)) throw new Error("row did not render");
+
+  await act(() => resizeTo(row, NARROW));
+  expect(shownLabel()).toEqual({ text: "Ten second…", visible: true });
+  await act(() => resizeTo(row, WIDE));
+  expect(shownLabel()).toEqual({ text: "Ten second stream", visible: true });
 });

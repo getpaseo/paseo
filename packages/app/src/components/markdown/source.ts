@@ -1,6 +1,7 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
+import { combineMarkdownPatterns, type MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { LRUCache } from "@/utils/lru-cache";
 import {
   CELL_LINE_BREAK,
@@ -136,21 +137,41 @@ function httpsTextPattern(forgeReferencePattern?: string): RegExp {
 
 export type MarkdownDestinations = "host" | "https";
 
-function linkMetadata(inlineCodePaths: ReadonlySet<string>, forgeReferencePattern?: string) {
+// Keyed by the combined source; reuse keeps the engine's regex identity stable.
+const textPatternsWithMatchers = new LRUCache<string, RegExp>(32);
+/** Paseo's own pattern is tried first, so matchers only get the prose it leaves. */
+function withMatcherPatterns(
+  own: RegExp,
+  matcherPatterns: readonly MarkdownMatcherPattern[] = [],
+): RegExp {
+  if (matcherPatterns.length === 0) return own;
+  const source = combineMarkdownPatterns(own.source, matcherPatterns);
+  let pattern = textPatternsWithMatchers.get(source);
+  if (!pattern) {
+    pattern = new RegExp(source, "g");
+    textPatternsWithMatchers.set(source, pattern);
+  }
+  return pattern;
+}
+
+/**
+ * Whether `builtInLinkPattern` covers all of a text. Built out here so a cached result does not
+ * keep the parsed tree alive.
+ */
+function createBuiltInLinkCheck(builtInLinkPattern: string) {
+  const pattern = new RegExp(builtInLinkPattern);
+  return (text: string): boolean => pattern.test(text);
+}
+
+function inlineCodePattern(inlineCodePaths: ReadonlySet<string>): RegExp {
   // The engine accepts regexes on both platforms. Classify complete code spans
   // first, then pass literal matches rather than maintaining a second path grammar.
   const alternatives = [...inlineCodePaths].map((path) =>
     path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   );
-  return {
-    linkRecognition: {
-      text: textPattern(forgeReferencePattern),
-      inlineCode: new RegExp(
-        String.raw`^(?:https?://[^\s<>]+${alternatives.length ? `|${alternatives.join("|")}` : ""})$`,
-      ),
-    },
-    linkSource: markdownLinkSource,
-  };
+  return new RegExp(
+    String.raw`^(?:https?://[^\s<>]+${alternatives.length ? `|${alternatives.join("|")}` : ""})$`,
+  );
 }
 
 function collectInlineCodePaths(
@@ -254,14 +275,81 @@ interface MarkdownSourceOptions {
    *   nothing is recognized as a local file path.
    */
   destinations?: MarkdownDestinations;
+  /** Extra links to recognize in prose, after Paseo's own. Code spans are not matched. */
+  matcherPatterns?: readonly MarkdownMatcherPattern[];
 }
 
 /** Read-only because every mount that asks for the same source gets the same object. */
 export interface PreparedMarkdownSource {
   readonly images: readonly MarkdownImage[];
-  readonly linkRecognition: Readonly<ReturnType<typeof linkMetadata>["linkRecognition"]>;
+  readonly linkRecognition: Readonly<{ text: RegExp; inlineCode: RegExp }>;
   readonly linkSource: typeof markdownLinkSource;
+  /** Whether a text match is one of Paseo's own links and not a matcher's. */
+  readonly isBuiltInLink: (text: string) => boolean;
+  /**
+   * `^(?:…)$` over Paseo's own links. The engine reports only the matched text, so this is how a
+   * press or a style tells those links from a matcher's.
+   */
+  readonly builtInLinkPattern: string;
   readonly render: ReturnType<typeof createRender>;
+}
+
+interface PreparedSourceCacheEntry {
+  readonly source: string;
+  readonly optionsKey: string;
+  readonly value: PreparedMarkdownSource;
+}
+
+const commandNamesKeyCache = new WeakMap<ReadonlySet<string>, string>();
+const matcherPatternsKeyCache = new WeakMap<readonly MarkdownMatcherPattern[], string>();
+
+function encodeOptionalString(value: string | undefined): string {
+  return value !== undefined ? `${value.length}:${value}` : "-";
+}
+
+function encodeLengthPrefixedList(items: readonly string[]): string {
+  let encoded = "";
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    encoded += `${item.length}:${item}|`;
+  }
+  return `${encoded.length}:${encoded}`;
+}
+
+function getCommandNamesCacheKey(commandNames: ReadonlySet<string> | undefined): string {
+  if (!commandNames || commandNames.size === 0) return "-";
+  const cached = commandNamesKeyCache.get(commandNames);
+  if (cached !== undefined) return cached;
+  // Sort so equivalent command sets share one entry regardless of insertion order.
+  const key = encodeLengthPrefixedList([...commandNames].sort());
+  commandNamesKeyCache.set(commandNames, key);
+  return key;
+}
+
+function getMatcherPatternsCacheKey(
+  matcherPatterns: readonly MarkdownMatcherPattern[] | undefined,
+): string {
+  if (!matcherPatterns || matcherPatterns.length === 0) return "-";
+  const cached = matcherPatternsKeyCache.get(matcherPatterns);
+  if (cached !== undefined) return cached;
+  // Preserve order: matcher precedence depends on array position.
+  const key = encodeLengthPrefixedList(matcherPatterns.map((pattern) => pattern.source));
+  matcherPatternsKeyCache.set(matcherPatterns, key);
+  return key;
+}
+
+function buildOptionsCacheKey(
+  workspaceRoot: string | undefined,
+  options: MarkdownSourceOptions,
+): string {
+  return (
+    `${encodeOptionalString(workspaceRoot)}|` +
+    `${options.supportsSvg === false ? "0" : "1"}|` +
+    `${options.destinations === "https" ? "h" : "d"}|` +
+    `${encodeOptionalString(options.forgeReferencePattern)}|` +
+    `${getCommandNamesCacheKey(options.commandNames)}|` +
+    `${getMatcherPatternsCacheKey(options.matcherPatterns)}`
+  );
 }
 
 /** A preparer with its own bounded cache of the sources it has already adapted. */
@@ -269,7 +357,10 @@ export function createMarkdownSourcePreparer({
   parse = fromMarkdown,
   cacheSize = 128,
 }: { parse?: ParseMarkdown; cacheSize?: number } = {}) {
-  const preparedSources = new LRUCache<string, PreparedMarkdownSource>(cacheSize);
+  // Two-level lookup keyed directly by raw `source` string avoids copying or escaping multi-KB
+  // markdown through JSON.stringify on cache lookups while `lru` preserves exact bounded eviction.
+  const bySource = new Map<string, Map<string, PreparedSourceCacheEntry>>();
+  const lru = new Set<PreparedSourceCacheEntry>();
 
   /** Preserve source spelling; adapt workspace images, spoiler delimiters, and entity text. */
   return function prepare(
@@ -283,16 +374,39 @@ export function createMarkdownSourcePreparer({
       cache?: boolean;
     } = {},
   ): PreparedMarkdownSource {
-    if (!cache) return adaptMarkdownSource(source, workspaceRoot, options, parse);
-    // Every input of the result. Sets go in by content: command names are rebuilt on each mount.
-    const key = JSON.stringify([source, workspaceRoot, options], (_, value) =>
-      value instanceof Set ? [...value] : value,
-    );
-    let prepared = preparedSources.get(key);
-    if (!prepared) {
-      prepared = adaptMarkdownSource(source, workspaceRoot, options, parse);
-      preparedSources.set(key, prepared);
+    if (!cache || cacheSize <= 0) {
+      return adaptMarkdownSource(source, workspaceRoot, options, parse);
     }
+    const optionsKey = buildOptionsCacheKey(workspaceRoot, options);
+    const existing = bySource.get(source)?.get(optionsKey);
+    if (existing) {
+      lru.delete(existing);
+      lru.add(existing);
+      return existing.value;
+    }
+
+    const prepared = adaptMarkdownSource(source, workspaceRoot, options, parse);
+    if (lru.size >= cacheSize) {
+      const oldest = lru.values().next().value;
+      if (oldest) {
+        lru.delete(oldest);
+        const oldestBucket = bySource.get(oldest.source);
+        if (oldestBucket) {
+          oldestBucket.delete(oldest.optionsKey);
+          if (oldestBucket.size === 0) {
+            bySource.delete(oldest.source);
+          }
+        }
+      }
+    }
+    let bucket = bySource.get(source);
+    if (!bucket) {
+      bucket = new Map();
+      bySource.set(source, bucket);
+    }
+    const entry: PreparedSourceCacheEntry = { source, optionsKey, value: prepared };
+    bucket.set(optionsKey, entry);
+    lru.add(entry);
     return prepared;
   };
 }
@@ -317,18 +431,21 @@ function adaptMarkdownSource(
       mdastExtensions: [gfmTableFromMarkdown()],
     }));
   const httpsOnly = options.destinations === "https";
-  const metadata = httpsOnly
-    ? {
-        linkRecognition: {
-          text: httpsTextPattern(options.forgeReferencePattern),
-          inlineCode: HTTPS_INLINE_CODE_PATTERN,
-        },
-        linkSource: markdownLinkSource,
-      }
-    : linkMetadata(
-        collectInlineCodePaths(source, workspaceRoot, options.commandNames),
-        options.forgeReferencePattern,
-      );
+  const ownTextPattern = httpsOnly
+    ? httpsTextPattern(options.forgeReferencePattern)
+    : textPattern(options.forgeReferencePattern);
+  const builtInLinkPattern = `^(?:${ownTextPattern.source})$`;
+  const metadata = {
+    linkRecognition: {
+      text: withMatcherPatterns(ownTextPattern, options.matcherPatterns),
+      inlineCode: httpsOnly
+        ? HTTPS_INLINE_CODE_PATTERN
+        : inlineCodePattern(collectInlineCodePaths(source, workspaceRoot, options.commandNames)),
+    },
+    linkSource: markdownLinkSource,
+    isBuiltInLink: createBuiltInLinkCheck(builtInLinkPattern),
+    builtInLinkPattern,
+  };
   const edits: SourceEdit[] = [];
   if (
     !source.includes("![") &&
