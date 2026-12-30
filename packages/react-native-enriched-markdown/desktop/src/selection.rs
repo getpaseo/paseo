@@ -1210,6 +1210,7 @@ mod tests {
                 }],
                 ..Default::default()
             },
+            links: Vec::new(),
             text_width: 100.0,
             text_height: LINE_H,
         };

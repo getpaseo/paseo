@@ -1,15 +1,15 @@
 use crate::layout::{
     InteractiveCopyRect, InteractiveImageRect, InteractiveLinkRect, InteractiveTaskRect,
-    LaidOutDocument, LaidOutItem,
+    LaidOutDocument, LaidOutItem, LinkInfo,
 };
 use gpui::{Pixels, Point, ScrollHandle};
 use react_native_gpui::extensions::input::{
     ButtonSet, CursorStyle, InputContext, InputSpec, MouseEvent, Propagation,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 struct ScrollEntry {
     handle: ScrollHandle,
@@ -88,9 +88,59 @@ pub enum ContextMenuAction {
     Bubble,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoveredLink {
+    pub content_hash: u64,
+    pub info: Arc<LinkInfo>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug)]
+struct HoveredEntry {
+    hotspot_id: usize,
+    link: HoveredLink,
+}
+
+pub fn link_hover_payload(link: Option<&HoveredLink>) -> Value {
+    match link {
+        Some(link) => json!({
+            "hovered": true,
+            "url": link.info.url,
+            "sourceType": link.info.source_type,
+            "title": link.info.title.as_deref().unwrap_or(""),
+            "text": link.info.text,
+            "x": link.x,
+            "y": link.y,
+            "width": link.width,
+            "height": link.height,
+        }),
+        None => json!({
+            "hovered": false,
+            "url": "",
+            "sourceType": "markdown",
+            "title": "",
+            "text": "",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 0.0,
+            "height": 0.0,
+        }),
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct HoveredState {
+    entries: HashMap<i32, HoveredEntry>,
+    changes: u64,
+}
+
+#[derive(Clone, Default)]
 pub struct InteractionState {
-    pending: Mutex<HashMap<i32, PendingPress>>,
+    pending: Arc<Mutex<HashMap<i32, PendingPress>>>,
+    hovered: Arc<Mutex<HoveredState>>,
 }
 
 fn contains(rx: f32, ry: f32, rw: f32, rh: f32, x: f32, y: f32) -> bool {
@@ -183,8 +233,8 @@ where
 {
     if let Some(link) = hit_test_link_with_scroll(doc, x, y, table_scroll_x) {
         return Some(PressTarget::Link {
-            url: link.url.clone(),
-            source_type: link.source_type.clone(),
+            url: link.info.url.clone(),
+            source_type: link.info.source_type.clone(),
         });
     }
     if let Some(task) = hit_test_task(doc, x, y) {
@@ -228,6 +278,7 @@ impl InteractionState {
         let selectable = doc.is_some_and(|doc| doc.selectable);
         InputSpec {
             mouse_buttons: ButtonSet::all(),
+            hover: doc.is_some_and(has_links),
             drag: selectable,
             context_menu: selectable
                 || doc.is_some_and(has_links)
@@ -252,8 +303,8 @@ impl InteractionState {
             self.scroll_x(tag, item)
         }) {
             return ContextMenuAction::Link {
-                url: link.url.clone(),
-                source_type: link.source_type.clone(),
+                url: link.info.url.clone(),
+                source_type: link.info.source_type.clone(),
                 page_x: f32::from(position.x),
                 page_y: f32::from(position.y),
             };
@@ -282,6 +333,80 @@ impl InteractionState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&tag);
+    }
+
+    pub fn hovered_link_id(&self, tag: i32, content_hash: u64) -> Option<usize> {
+        self.hovered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .get(&tag)
+            .filter(|entry| entry.link.content_hash == content_hash)
+            .map(|entry| entry.link.info.id)
+    }
+
+    /// Number of times active hover state changed (enter, switch, or leave).
+    pub fn hover_changes(&self) -> u64 {
+        self.hovered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .changes
+    }
+
+    /// Records the hovered hotspot for `tag`, returning `true` when the active
+    /// hover state changed.
+    pub fn set_hovered_link(&self, tag: i32, hotspot_id: usize, link: HoveredLink) -> bool {
+        let mut hovered = self.hovered.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = hovered.entries.get(&tag) {
+            if existing.hotspot_id == hotspot_id && existing.link == link {
+                return false;
+            }
+        }
+        hovered.entries.insert(tag, HoveredEntry { hotspot_id, link });
+        hovered.changes += 1;
+        true
+    }
+
+    pub fn is_hovered_hotspot(&self, tag: i32, hotspot_id: usize) -> bool {
+        self.hovered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .get(&tag)
+            .is_some_and(|entry| entry.hotspot_id == hotspot_id)
+    }
+
+    /// Clears `tag`'s hover only if `hotspot_id` is still the active hotspot,
+    /// so an out-of-order leave from an earlier link never cancels a newer enter.
+    pub fn clear_hovered_hotspot(&self, tag: i32, hotspot_id: usize) -> Option<HoveredLink> {
+        let mut hovered = self.hovered.lock().unwrap_or_else(|e| e.into_inner());
+        if hovered
+            .entries
+            .get(&tag)
+            .is_some_and(|entry| entry.hotspot_id == hotspot_id)
+        {
+            hovered.changes += 1;
+            return hovered.entries.remove(&tag).map(|entry| entry.link);
+        }
+        None
+    }
+
+    /// Clears `tag`'s hover unconditionally (used when the pointer leaves the view).
+    pub fn clear_hovered_tag(&self, tag: i32) -> Option<HoveredLink> {
+        let mut hovered = self.hovered.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = hovered.entries.remove(&tag).map(|entry| entry.link);
+        if removed.is_some() {
+            hovered.changes += 1;
+        }
+        removed
+    }
+
+    pub fn prune_hovered(&self, mut is_alive: impl FnMut(i32) -> bool) {
+        self.hovered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .retain(|&tag, _| is_alive(tag));
     }
 
     pub fn acquire_scroll(&self, tag: i32, item_idx: usize) -> (ScrollHandle, u64) {
@@ -421,8 +546,13 @@ mod tests {
                 y: 12.0,
                 width: 80.0,
                 height: 20.0,
-                url: "https://example.com".to_string(),
-                source_type: "markdown".to_string(),
+                info: Arc::new(LinkInfo {
+                    id: 1,
+                    url: "https://example.com".to_string(),
+                    source_type: "markdown".to_string(),
+                    title: None,
+                    text: "example".to_string(),
+                }),
             }],
             ..Default::default()
         };
@@ -482,8 +612,13 @@ mod tests {
             y,
             width: 80.0,
             height: 20.0,
-            url: url.to_string(),
-            source_type: "markdown".to_string(),
+            info: Arc::new(LinkInfo {
+                id: 1,
+                url: url.to_string(),
+                source_type: "markdown".to_string(),
+                title: None,
+                text: url.to_string(),
+            }),
         }
     }
 
@@ -680,8 +815,13 @@ mod tests {
             y: 0.0,
             width: 320.0,
             height: 180.0,
-            url: "https://example.com/full".to_string(),
-            source_type: "markdown".to_string(),
+            info: Arc::new(LinkInfo {
+                id: 2,
+                url: "https://example.com/full".to_string(),
+                source_type: "markdown".to_string(),
+                title: None,
+                text: "full".to_string(),
+            }),
         });
 
         assert_eq!(
@@ -738,5 +878,72 @@ mod tests {
                 alt_text: "Quarterly chart".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn views_with_links_request_hover_events_even_when_not_selectable() {
+        let asks = |doc: &LaidOutDocument| InteractionState::input_spec(Some(doc)).hover;
+
+        assert!(asks(&linked_document(false)));
+        assert!(asks(&table_document("src/app.ts")));
+        assert!(!asks(&LaidOutDocument {
+            links: Vec::new(),
+            ..linked_document(false)
+        }));
+    }
+
+    #[test]
+    fn hover_state_handles_out_of_order_leaves_stale_hashes_and_unmounts() {
+        let state = InteractionState::default();
+        let make_link = |id: usize, url: &str, title: Option<&str>, text: &str, x: f32, y: f32| {
+            HoveredLink {
+                content_hash: 10,
+                info: Arc::new(LinkInfo {
+                    id,
+                    url: url.to_string(),
+                    source_type: "markdown".to_string(),
+                    title: title.map(str::to_string),
+                    text: text.to_string(),
+                }),
+                x,
+                y,
+                width: 40.0,
+                height: 16.0,
+            }
+        };
+        let link_a = make_link(1, "https://a.example", Some("A"), "Link A", 10.0, 20.0);
+        let link_b = make_link(2, "https://b.example", None, "Link B", 60.0, 20.0);
+
+        assert!(state.set_hovered_link(5, 0, link_a.clone()));
+        assert!(!state.set_hovered_link(5, 0, link_a));
+        assert_eq!(state.hovered_link_id(5, 10), Some(1));
+        assert_eq!(state.hovered_link_id(5, 99), None);
+
+        // Pointer enters hotspot 1 before hotspot 0 finishes leaving.
+        assert!(state.set_hovered_link(5, 1, link_b.clone()));
+        assert_eq!(state.clear_hovered_hotspot(5, 0), None);
+        assert_eq!(state.hovered_link_id(5, 10), Some(2));
+
+        // Leaving the active hotspot clears cleanly.
+        assert_eq!(state.clear_hovered_hotspot(5, 1), Some(link_b));
+        assert_eq!(state.hovered_link_id(5, 10), None);
+
+        // Leaving the view clears even when hotspot leave did not fire first.
+        state.set_hovered_link(
+            5,
+            2,
+            make_link(3, "https://c.example", None, "c.example", 10.0, 40.0),
+        );
+        assert!(state.clear_hovered_tag(5).is_some());
+        assert_eq!(state.hovered_link_id(5, 10), None);
+
+        // Unmounted tags are pruned cleanly.
+        state.set_hovered_link(
+            8,
+            0,
+            make_link(4, "https://d.example", None, "D", 0.0, 0.0),
+        );
+        state.prune_hovered(|tag| tag != 8);
+        assert_eq!(state.hovered_link_id(8, 10), None);
     }
 }

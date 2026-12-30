@@ -298,6 +298,18 @@ export interface LinkContextMenuEvent {
   pageY: CodegenTypes.Double;
 }
 
+export interface LinkHoverEvent {
+  hovered: boolean;
+  url: string;
+  sourceType: string;
+  title: string;
+  text: string;
+  x: CodegenTypes.Double;
+  y: CodegenTypes.Double;
+  width: CodegenTypes.Double;
+  height: CodegenTypes.Double;
+}
+
 export interface ImagePressEvent {
   url: string;
   altText: string;
@@ -507,6 +519,11 @@ export interface NativeProps extends ViewProps {
    * Only the GPUI desktop renderer emits it.
    */
   onLinkContextMenu?: CodegenTypes.BubblingEventHandler<LinkContextMenuEvent>;
+  /**
+   * Fired when the pointer enters or leaves a link, with its metadata and
+   * window-coordinate bounds. Only the GPUI desktop renderer emits it.
+   */
+  onLinkHover?: CodegenTypes.BubblingEventHandler<LinkHoverEvent>;
   /**
    * Callback fired when a rendered image is tapped.
    * Receives the image URL and its alt text (empty string when the image has

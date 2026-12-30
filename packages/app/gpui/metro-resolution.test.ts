@@ -446,6 +446,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/components/resize-handle/drag-cursor.ts"),
     web: path.join(APP_DIR, "src/components/resize-handle/drag-cursor.web.ts"),
   },
+  {
+    label: "markdown link hover",
+    origin: path.join(APP_DIR, "src/components/markdown/renderer.tsx"),
+    specifier: "./link-hover",
+    gpui: path.join(APP_DIR, "src/components/markdown/link-hover/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/markdown/link-hover/index.tsx"),
+    web: path.join(APP_DIR, "src/components/markdown/link-hover/index.tsx"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's

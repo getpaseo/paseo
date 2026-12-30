@@ -57,6 +57,7 @@ interface TooltipContextValue {
   setOpen: (open: boolean) => void;
   triggerRef: React.RefObject<TooltipTriggerElement | null>;
   triggerRect: Rect | null;
+  anchorRect: Rect | null;
   measureTrigger: () => void;
   enabled: boolean;
   openOnPress: boolean;
@@ -256,6 +257,8 @@ export type TooltipProps = PropsWithChildren<{
   delayDuration?: number;
   enabledOnDesktop?: boolean;
   enabledOnMobile?: boolean;
+  /** Explicit window-coordinate anchor rect for surfaces without a React trigger element. */
+  anchorRect?: Rect | null;
 }>;
 
 type TooltipTriggerProps = PressableProps & {
@@ -414,6 +417,7 @@ const DISABLED_TOOLTIP_CONTEXT: TooltipContextValue = {
   setOpen: NOOP,
   triggerRef: { current: null },
   triggerRect: null,
+  anchorRect: null,
   measureTrigger: NOOP,
   enabled: false,
   openOnPress: true,
@@ -494,6 +498,7 @@ function EnabledTooltip({
   delayDuration = 0,
   enabledOnDesktop = true,
   enabledOnMobile = false,
+  anchorRect = null,
   opensOnPress,
   opensOnHover,
   children,
@@ -509,7 +514,9 @@ function EnabledTooltip({
     onOpenChange,
   });
 
-  const enabledForInput = opensOnPress ? enabledOnMobile : enabledOnDesktop;
+  // External anchor rects come from native pointer hover (e.g. Markdown links) and stay
+  // enabled even when a desktop window is narrowed into compact layout.
+  const enabledForInput = opensOnPress && anchorRect === null ? enabledOnMobile : enabledOnDesktop;
   const panelActive = useRetainedPanelActive({ subscribe: enabledForInput });
   const enabled = enabledForInput && panelActive;
 
@@ -557,6 +564,7 @@ function EnabledTooltip({
       setOpen: setIsOpen,
       triggerRef,
       triggerRect,
+      anchorRect,
       measureTrigger,
       enabled,
       openOnPress: opensOnPress,
@@ -567,6 +575,7 @@ function EnabledTooltip({
       isOpen,
       setIsOpen,
       triggerRect,
+      anchorRect,
       measureTrigger,
       enabled,
       opensOnPress,
@@ -731,17 +740,22 @@ export function TooltipContent({
   // A hover tooltip off the web sits in the floating panel portal, which does not steal the
   // pointer the way a Modal's backdrop would. A press-opened tooltip keeps the Modal, whose
   // backdrop dismisses it.
-  const rendersInPortal = !isWeb && !ctx.openOnPress;
+  const externalAnchorRect = ctx.anchorRect;
+  const rendersInPortal = !isWeb && (!ctx.openOnPress || externalAnchorRect !== null);
   const [webTriggerVisible, setWebTriggerVisible] = useState(false);
   const [nativeTriggerRect, setNativeTriggerRect] = useState<Rect | null>(null);
   // Window position of the layer the tooltip is placed in.
   const [layerOrigin, setLayerOrigin] = useState({ x: 0, y: 0 });
-  const triggerRect = isWeb ? ctx.triggerRect : nativeTriggerRect;
+  const triggerRect = externalAnchorRect ?? (isWeb ? ctx.triggerRect : nativeTriggerRect);
   const [contentSize, setContentSize] = useState<{ width: number; height: number } | null>(null);
   const [position, setPosition] = useState<SurfacePosition | null>(null);
 
   useEffect(() => {
     if (!isWeb) return;
+    if (externalAnchorRect !== null) {
+      setWebTriggerVisible(ctx.open && ctx.enabled);
+      return;
+    }
     const trigger = ctx.triggerRef.current;
     if (!ctx.open || !ctx.enabled || !(trigger instanceof HTMLElement)) {
       setWebTriggerVisible(false);
@@ -757,10 +771,10 @@ export function TooltipContent({
     });
     observer.observe(trigger);
     return () => observer.disconnect();
-  }, [ctx.enabled, ctx.open, ctx.triggerRef, measureTrigger]);
+  }, [ctx.enabled, ctx.open, ctx.triggerRef, externalAnchorRect, measureTrigger]);
 
   useEffect(() => {
-    if (!ctx.open || !ctx.enabled || !ctx.triggerRef.current) {
+    if (!ctx.open || !ctx.enabled || (externalAnchorRect === null && !ctx.triggerRef.current)) {
       setNativeTriggerRect(null);
       setContentSize(null);
       setPosition(null);
@@ -771,8 +785,12 @@ export function TooltipContent({
 
     let cancelled = false;
 
+    const triggerPromise =
+      externalAnchorRect !== null
+        ? Promise.resolve(externalAnchorRect)
+        : measureNativeTrigger(ctx.triggerRef.current!);
     void Promise.all([
-      measureNativeTrigger(ctx.triggerRef.current),
+      triggerPromise,
       rendersInPortal ? measureFloatingPanelPortalHost(portalHostName) : null,
     ]).then(([rect, layer]) => {
       if (cancelled) return undefined;
@@ -784,7 +802,7 @@ export function TooltipContent({
     return () => {
       cancelled = true;
     };
-  }, [ctx.enabled, ctx.open, ctx.triggerRef, portalHostName, rendersInPortal]);
+  }, [ctx.enabled, ctx.open, ctx.triggerRef, externalAnchorRect, portalHostName, rendersInPortal]);
 
   useEffect(() => {
     if (!triggerRect || !contentSize) return;

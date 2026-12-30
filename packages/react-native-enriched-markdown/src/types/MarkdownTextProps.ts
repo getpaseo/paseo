@@ -6,6 +6,7 @@ import type {
   LinkPressEvent,
   LinkLongPressEvent,
   LinkContextMenuEvent,
+  LinkHoverEvent,
   ImagePressEvent,
   ImageContextMenuEvent,
   TaskListItemPressEvent,
@@ -198,6 +199,13 @@ export interface EnrichedMarkdownTextProps extends Omit<ViewProps, 'style'> {
    * @platform gpui
    */
   onLinkContextMenu?: (event: LinkContextMenuEvent) => void;
+  /**
+   * Callback fired when the pointer enters or leaves a link, with its metadata
+   * and window-coordinate bounds for anchoring a tooltip. Only the GPUI desktop
+   * renderer fires it.
+   * @platform gpui
+   */
+  onLinkHover?: (event: LinkHoverEvent) => void;
   /**
    * Callback fired when a rendered image is tapped or clicked.
    *
