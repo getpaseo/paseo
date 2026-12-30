@@ -306,6 +306,7 @@ function InteractiveComposerTrackRow({
   const { selectItem, openSub } = useMenuContext("ComposerTrackRow");
   const depth = useMenuDepth();
   const [hovered, setHovered] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
   const handlePointerEnter = useCallback(() => setHovered(true), []);
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   const handleSelect = useCallback(() => {
@@ -320,6 +321,12 @@ function InteractiveComposerTrackRow({
     disabled,
     onPress: handleSelect,
   });
+  const handleFocusWithin = useCallback(() => setFocusWithin(true), []);
+  const handleBlurWithin = useCallback(() => setFocusWithin(false), []);
+  const focusWithinProps = useMemo(
+    () => ({ onFocus: handleFocusWithin, onBlur: handleBlurWithin }),
+    [handleBlurWithin, handleFocusWithin],
+  );
 
   const renderRow = useCallback(
     (active: boolean) => (
@@ -331,12 +338,18 @@ function InteractiveComposerTrackRow({
   );
   const renderPressed = useCallback(
     ({ pressed, focused = false }: PressableStateCallbackType & { focused?: boolean }) =>
-      renderRow((hovered && !suppressHover) || pressed || focused || isKeyboardActive),
-    [hovered, isKeyboardActive, renderRow, suppressHover],
+      renderRow(
+        (hovered && !suppressHover) || pressed || focused || isKeyboardActive || focusWithin,
+      ),
+    [focusWithin, hovered, isKeyboardActive, renderRow, suppressHover],
   );
 
   return (
-    <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+    <View
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+      {...focusWithinProps}
+    >
       <Pressable
         {...pressableProps}
         accessibilityRole="menuitem"

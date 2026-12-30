@@ -14,6 +14,8 @@ import {
 } from "./tracks";
 
 const SUBAGENT_SEGMENTS: ComposerTrackPillSegment[] = [{ bucket: null, text: "3 subagents" }];
+const ACTION_VISIBLE = { opacity: 1 } as const;
+const ACTION_HIDDEN = { opacity: 0 } as const;
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -199,16 +201,28 @@ describe("composer track panel", () => {
     expect(isPanelOpen()).toBe(false);
   });
 
-  it("lets Enter activate a focused nested action button instead of the parent track row", async () => {
+  it("keeps hover-revealed row actions visible on Tab and lets Enter activate the focused action button instead of the parent track row", async () => {
     const onRowPress = vi.fn();
     const onAction = vi.fn();
     mount(
       <ComposerTrackPill testID="pill" segments={SUBAGENT_SEGMENTS} panelTitle="Subagents">
         <ComposerTrackRow accessibilityLabel="Subagent one" testID="row" onPress={onRowPress}>
-          <Text>Subagent one</Text>
-          <Pressable accessibilityRole="button" testID="row-archive" onPress={onAction}>
-            <Text>Archive</Text>
-          </Pressable>
+          {({ active }) => (
+            <>
+              <Text>Subagent one</Text>
+              <Pressable
+                accessibilityRole="button"
+                testID="row-archive"
+                onPress={onAction}
+                style={active ? ACTION_VISIBLE : ACTION_HIDDEN}
+              >
+                <Text>Archive</Text>
+              </Pressable>
+            </>
+          )}
+        </ComposerTrackRow>
+        <ComposerTrackRow accessibilityLabel="Subagent two" testID="row-two" onPress={vi.fn()}>
+          <Text>Subagent two</Text>
         </ComposerTrackRow>
       </ComposerTrackPill>,
     );
@@ -218,10 +232,19 @@ describe("composer track panel", () => {
     const actionButton = row("row-archive") as HTMLElement;
     await userEvent.keyboard("{Tab}");
     expect(document.activeElement).toBe(actionButton);
+    expect(getComputedStyle(actionButton).opacity).toBe("1");
     await userEvent.keyboard("{Enter}");
     expect(onAction).toHaveBeenCalledTimes(1);
     expect(onRowPress).not.toHaveBeenCalled();
     expect(isPanelOpen()).toBe(true);
+
+    // ArrowDown re-enters the item list at row, then advances to row-two, hiding row's action.
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("row");
+    expect(getComputedStyle(actionButton).opacity).toBe("1");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("row-two");
+    expect(getComputedStyle(actionButton).opacity).toBe("0");
   });
 
   it("closes an open panel on targetKey switch while keeping the pill trigger mounted", () => {
