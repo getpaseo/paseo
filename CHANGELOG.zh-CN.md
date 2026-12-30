@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.23.2 - 2026-12-30
+
+### 修复
+
+- 修复在全新 `pnpm` 安装后 daemon 无法启动的问题，现已在 `@getpaseo/server` 中直接声明 `@noble/curves` 依赖 ([#15563](https://github.com/getpaseo/paseo/pull/15563)，贡献者：[@nathanmcnulty](https://github.com/nathanmcnulty))
+
+> **体验原生桌面端应用 (GPUI)**
+>
+> 基于 GPUI（而非 Electron）构建的实验性原生 Paseo 桌面端现已推出，支持 macOS (Apple Silicon) 与 Linux。[下载最新 Nightly](https://paseo.sh/download#native)，并在 [Discord](https://discord.gg/jz8T2uahpH) 或 [GitHub](https://github.com/getpaseo/paseo/issues) 提交反馈。
+>
+> 标准 Electron 桌面端将继续照常运行。
+
 ## 0.23.1 - 2026-12-29
 
 ### 修复
