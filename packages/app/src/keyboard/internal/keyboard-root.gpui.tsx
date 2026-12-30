@@ -3,8 +3,10 @@ import { View, type ViewProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   forwardGpuiKeyEvent,
+  subscribeHardwareKeyboardKeyActivationSuppression,
   subscribeHardwareKeyboardTabSuppression,
   type GpuiKeyEvent,
+  type KeyActivationSuppression,
   type TabNavigationSuppression,
 } from "./sources/hardware.gpui";
 
@@ -12,6 +14,7 @@ type GpuiKeyHandler = (event: { nativeEvent: GpuiKeyEvent }) => void;
 
 export interface GpuiDesktopWindowHandle {
   suppressTabNavigation(options: TabNavigationSuppression): { remove(): void };
+  suppressKeyActivation(options: KeyActivationSuppression): { remove(): void };
   setFocusRingColor(color: string | null): Promise<void>;
 }
 
@@ -38,6 +41,26 @@ function loadGpuiDesktopModule(): GpuiDesktopModule | null {
 
 const gpuiDesktop = loadGpuiDesktopModule();
 
+function bindRefCountedSuppression<T>(
+  subscribe: (listener: (next: T) => void) => () => void,
+  isActive: (next: T) => boolean,
+  acquire: (next: T) => { remove(): void },
+): () => void {
+  let active: { remove(): void } | null = null;
+
+  const unsubscribe = subscribe((next) => {
+    const previous = active;
+    active = isActive(next) ? acquire(next) : null;
+    previous?.remove();
+  });
+
+  return () => {
+    unsubscribe();
+    active?.remove();
+    active = null;
+  };
+}
+
 /**
  * Mirrors Tab / Shift+Tab suppression changes onto one window's ref-counted
  * native suppression API. Acquires the replacement subscription before removing
@@ -47,19 +70,27 @@ export function bindTabNavigationSuppression(
   window: Pick<GpuiDesktopWindowHandle, "suppressTabNavigation">,
   subscribe: (listener: (next: TabNavigationSuppression) => void) => () => void,
 ): () => void {
-  let active: { remove(): void } | null = null;
+  return bindRefCountedSuppression(
+    subscribe,
+    (next) => next.tab || next.shiftTab,
+    (next) => window.suppressTabNavigation(next),
+  );
+}
 
-  const unsubscribe = subscribe((next) => {
-    const previous = active;
-    active = next.tab || next.shiftTab ? window.suppressTabNavigation(next) : null;
-    previous?.remove();
-  });
-
-  return () => {
-    unsubscribe();
-    active?.remove();
-    active = null;
-  };
+/**
+ * Mirrors Enter / Space activation suppression changes onto one window's
+ * ref-counted native suppression API. Acquires the replacement subscription
+ * before removing the previous one so an active overlay never drops to zero.
+ */
+export function bindKeyActivationSuppression(
+  window: Pick<GpuiDesktopWindowHandle, "suppressKeyActivation">,
+  subscribe: (listener: (next: KeyActivationSuppression) => void) => () => void,
+): () => void {
+  return bindRefCountedSuppression(
+    subscribe,
+    (next) => next.enter || next.space,
+    (next) => window.suppressKeyActivation(next),
+  );
 }
 
 /** Forwards the active theme's focus ring color to one GPUI window. */
@@ -93,6 +124,11 @@ function GpuiWindowSync({ desktop }: { desktop: GpuiDesktopModule }): ReactNode 
   const windowHandle = useMemo(() => new desktop.DesktopWindow(windowId), [desktop, windowId]);
   useEffect(
     () => bindTabNavigationSuppression(windowHandle, subscribeHardwareKeyboardTabSuppression),
+    [windowHandle],
+  );
+  useEffect(
+    () =>
+      bindKeyActivationSuppression(windowHandle, subscribeHardwareKeyboardKeyActivationSuppression),
     [windowHandle],
   );
   return <GpuiWindowFocusRingSync windowHandle={windowHandle} />;
