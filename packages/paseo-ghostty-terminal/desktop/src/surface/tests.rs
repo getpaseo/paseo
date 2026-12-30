@@ -474,6 +474,20 @@ fn matches_are_outlined_in_the_colors_of_each_theme(cx: &mut TestAppContext) {
     assert_eq!(outlines(&surface, LIGHT.1, cx), []);
 }
 
+fn last_cursor_style() -> Option<gpui::CursorStyle> {
+    LAST_CURSOR_STYLE.with(Cell::get)
+}
+
+fn repaint_cursor(
+    surface: &Entity<TerminalSurface>,
+    cx: &mut VisualTestContext,
+) -> Option<gpui::CursorStyle> {
+    LAST_CURSOR_STYLE.with(|slot| slot.set(None));
+    surface.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    last_cursor_style()
+}
+
 #[gpui::test]
 fn pointer_cursor_is_ibeam_over_grid_and_pointing_hand_over_link(cx: &mut TestAppContext) {
     let (registry, surface, _repaints, cx) = mounted(cx);
@@ -506,10 +520,7 @@ fn pointer_cursor_is_ibeam_over_grid_and_pointing_hand_over_link(cx: &mut TestAp
     surface.update(cx, |surface, cx| {
         surface.point_at(Some(point_at_cell(0.0, 0.0)), cx);
     });
-    assert_eq!(
-        surface.read_with(cx, |surface, _| surface.pointer_cursor()),
-        gpui::CursorStyle::IBeam
-    );
+    assert_eq!(repaint_cursor(&surface, cx), Some(gpui::CursorStyle::IBeam));
 
     surface.update(cx, |surface, cx| {
         surface.point_at(Some(point_at_cell(6.0, 0.0)), cx);
@@ -519,23 +530,17 @@ fn pointer_cursor_is_ibeam_over_grid_and_pointing_hand_over_link(cx: &mut TestAp
         surface.set_links(line_id, &[6, 22], cx);
     });
     assert_eq!(
-        surface.read_with(cx, |surface, _| surface.pointer_cursor()),
-        gpui::CursorStyle::PointingHand
+        repaint_cursor(&surface, cx),
+        Some(gpui::CursorStyle::PointingHand)
     );
 
     surface.update(cx, |surface, cx| {
         surface.point_at(Some(point_at_cell(0.0, 0.0)), cx);
     });
-    assert_eq!(
-        surface.read_with(cx, |surface, _| surface.pointer_cursor()),
-        gpui::CursorStyle::IBeam
-    );
+    assert_eq!(repaint_cursor(&surface, cx), Some(gpui::CursorStyle::IBeam));
 
     surface.update(cx, |surface, cx| {
         surface.point_at(None, cx);
     });
-    assert_eq!(
-        surface.read_with(cx, |surface, _| surface.pointer_cursor()),
-        gpui::CursorStyle::IBeam
-    );
+    assert_eq!(repaint_cursor(&surface, cx), Some(gpui::CursorStyle::IBeam));
 }

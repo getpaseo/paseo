@@ -3,38 +3,35 @@ import { cleanup, render } from "@testing-library/react";
 import { View } from "react-native";
 import { afterEach, describe, expect, it } from "vitest";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
-import { DragCursor } from "./drag-cursor.gpui";
+import { DragCursor, type ResizeDragCursor } from "./drag-cursor.gpui";
 
 afterEach(cleanup);
 
-function renderDragCursor(dragging: boolean, cursor: "col-resize" | "row-resize") {
-  return render(
+interface SceneProps {
+  showHandle: boolean;
+  dragging: boolean;
+  cursor: ResizeDragCursor;
+}
+
+function Scene({ showHandle, dragging, cursor }: SceneProps) {
+  return (
     <PortalProvider shouldAddRootHost={false}>
       <View testID="pane">
-        <DragCursor dragging={dragging} cursor={cursor} />
+        {showHandle ? <DragCursor dragging={dragging} cursor={cursor} /> : null}
       </View>
       <View testID="portal-layer">
         <FloatingPanelPortalHost />
       </View>
-    </PortalProvider>,
+    </PortalProvider>
   );
 }
 
 describe("DragCursor (GPUI)", () => {
   it("mounts a full-window cursor overlay in the root portal host only while dragging", () => {
-    const view = renderDragCursor(false, "col-resize");
+    const view = render(<Scene showHandle dragging={false} cursor="col-resize" />);
     expect(view.queryByTestId("resize-drag-cursor")).toBeNull();
 
-    view.rerender(
-      <PortalProvider shouldAddRootHost={false}>
-        <View testID="pane">
-          <DragCursor dragging cursor="col-resize" />
-        </View>
-        <View testID="portal-layer">
-          <FloatingPanelPortalHost />
-        </View>
-      </PortalProvider>,
-    );
+    view.rerender(<Scene showHandle dragging cursor="col-resize" />);
 
     const overlay = view.getByTestId("resize-drag-cursor");
     expect(view.getByTestId("portal-layer").contains(overlay)).toBe(true);
@@ -46,37 +43,22 @@ describe("DragCursor (GPUI)", () => {
     expect(getComputedStyle(overlay).bottom).toBe("0px");
     expect(getComputedStyle(overlay).left).toBe("0px");
 
-    view.rerender(
-      <PortalProvider shouldAddRootHost={false}>
-        <View testID="pane">
-          <DragCursor dragging cursor="row-resize" />
-        </View>
-        <View testID="portal-layer">
-          <FloatingPanelPortalHost />
-        </View>
-      </PortalProvider>,
-    );
+    view.rerender(<Scene showHandle dragging cursor="row-resize" />);
     expect(getComputedStyle(view.getByTestId("resize-drag-cursor")).cursor).toBe("row-resize");
 
-    view.rerender(
-      <PortalProvider shouldAddRootHost={false}>
-        <View testID="pane">
-          <DragCursor dragging={false} cursor="row-resize" />
-        </View>
-        <View testID="portal-layer">
-          <FloatingPanelPortalHost />
-        </View>
-      </PortalProvider>,
-    );
+    view.rerender(<Scene showHandle dragging={false} cursor="row-resize" />);
     expect(view.queryByTestId("resize-drag-cursor")).toBeNull();
   });
 
-  it("removes the overlay when unmounted mid-drag", () => {
-    const view = renderDragCursor(true, "col-resize");
-    expect(view.getByTestId("resize-drag-cursor")).toBeTruthy();
+  it("removes the overlay when the handle unmounts mid-drag while the portal host stays mounted", () => {
+    const view = render(<Scene showHandle dragging cursor="col-resize" />);
+    expect(view.getByTestId("portal-layer").contains(view.getByTestId("resize-drag-cursor"))).toBe(
+      true,
+    );
 
-    view.unmount();
+    view.rerender(<Scene showHandle={false} dragging cursor="col-resize" />);
 
-    expect(document.querySelector('[data-testid="resize-drag-cursor"]')).toBeNull();
+    expect(view.getByTestId("portal-layer")).toBeTruthy();
+    expect(view.queryByTestId("resize-drag-cursor")).toBeNull();
   });
 });
