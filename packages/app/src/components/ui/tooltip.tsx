@@ -272,18 +272,22 @@ interface TooltipTriggerEventProps {
 }
 
 function buildTooltipTriggerEventProps(events: TooltipTriggerEventProps): Record<string, unknown> {
+  const { onHoverIn, onHoverOut, ...rest } = events;
   const result: Record<string, unknown> = {};
-  for (const [key, handler] of Object.entries(events)) {
+  for (const [key, handler] of Object.entries(rest)) {
     if (handler) result[key] = handler;
   }
-  if (isWeb && events.onHoverIn) {
-    // RN Web's hover handling can vary across environments; pointer events are the most reliable.
-    result.onPointerEnter = events.onHoverIn;
-    result.onMouseEnter = events.onHoverIn;
+  // View and Text ignore Pressable's onHoverIn/onHoverOut, and desktop Pressable
+  // fires both onPointerEnter/Leave and onHoverIn/Out for the same hover.
+  const webNeedsMouseFallback =
+    isWeb && typeof window !== "undefined" && !("PointerEvent" in window);
+  if (onHoverIn) {
+    result.onPointerEnter = onHoverIn;
+    if (webNeedsMouseFallback) result.onMouseEnter = onHoverIn;
   }
-  if (isWeb && events.onHoverOut) {
-    result.onPointerLeave = events.onHoverOut;
-    result.onMouseLeave = events.onHoverOut;
+  if (onHoverOut) {
+    result.onPointerLeave = onHoverOut;
+    if (webNeedsMouseFallback) result.onMouseLeave = onHoverOut;
   }
   return result;
 }
