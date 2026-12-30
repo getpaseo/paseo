@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 import {
+  createProjectPlacementKey,
   buildWorkspaceStructure,
   createProjectViewKey,
   type WorkspaceSort,
@@ -104,6 +105,55 @@ describe("buildWorkspaceStructureProjects", () => {
     expect(result.map((item) => item.workspaceKeys[0]).sort()).toEqual([
       "host-a:ws-one",
       "host-a:ws-two",
+    ]);
+  });
+
+  test("hides only the selected host's project and its workspaces", () => {
+    const key = "remote:github.com/acme/app";
+    const structure = buildWorkspaceStructure({
+      sessions: [
+        {
+          serverId: "host-a",
+          projects: [project({ id: "prj_same", key, root: "/a/app", name: "Hidden" })],
+          workspaces: [
+            workspace("ws-a", "prj_same", "/a/app"),
+            workspace("scratch", null, "/a/scratch"),
+          ],
+        },
+        {
+          serverId: "host-b",
+          projects: [project({ id: "prj_same", key, root: "/b/app", name: "Visible" })],
+          workspaces: [workspace("ws-b", "prj_same", "/b/app")],
+        },
+      ],
+      hiddenProjectKeys: new Set([createProjectPlacementKey("host-a", "prj_same")]),
+    });
+
+    expect(structure.hiddenProjectServerIds).toEqual(["host-a"]);
+    expect(structure.projects).toHaveLength(1);
+    expect(structure.projects[0]).toMatchObject({
+      viewKey: key,
+      projectName: "Visible",
+      iconWorkingDir: "/b/app",
+      hosts: [{ serverId: "host-b", projectId: "prj_same" }],
+      workspaceKeys: ["host-b:ws-b"],
+    });
+    expect(structure.unownedWorkspaceKeys).toEqual(["host-a:scratch"]);
+  });
+
+  test("hiding one of two clones keeps the other clone's view key", () => {
+    const key = "remote:github.com/acme/app";
+    const projects = [
+      project({ id: "prj_one", key, root: "/repos/one" }),
+      project({ id: "prj_two", key, root: "/repos/two" }),
+    ];
+    const structure = buildWorkspaceStructure({
+      sessions: [{ serverId: "host-a", projects, workspaces: [] }],
+      hiddenProjectKeys: new Set([createProjectPlacementKey("host-a", "prj_one")]),
+    });
+
+    expect(structure.projects.map(({ viewKey }) => viewKey)).toEqual([
+      createProjectPlacementKey("host-a", "prj_two"),
     ]);
   });
 

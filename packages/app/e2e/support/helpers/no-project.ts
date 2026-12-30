@@ -193,7 +193,7 @@ export async function startWorkspaceFromNoProjectGroup(page: Page): Promise<void
 }
 
 export async function startWorkspaceWithShortcut(page: Page): Promise<void> {
-  await page.keyboard.press("Control+N");
+  await page.keyboard.press("ControlOrMeta+n");
   await expect(page).toHaveURL(/\/new(?:\?.*)?$/, { timeout: 30_000 });
 }
 

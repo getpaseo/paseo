@@ -67,8 +67,13 @@ export type SettingsView =
   | { kind: "section"; section: SettingsSectionSlug }
   | { kind: "clientHost"; serverId: string }
   /** Plugins has its own screen outside Settings. */
-  | { kind: "host"; serverId: string; section: Exclude<HostSectionSlug, "plugins"> }
-  | { kind: "project"; serverId: string; projectId: string }
+  | {
+      kind: "host";
+      serverId: string;
+      section: Exclude<HostSectionSlug, "plugins">;
+      returnToDraft?: boolean;
+    }
+  | { kind: "project"; serverId: string; projectId: string; returnToDraft?: boolean }
   | { kind: "provider"; serverId: string; providerId: string }
   /** A null `profileId` is the page for a new profile. */
   | { kind: "agentProfile"; serverId: string; profileId: string | null };
@@ -105,9 +110,13 @@ function openSettingsItem(
 export function openProjectSettings(
   serverId: string,
   projectId: string,
-  options: SettingsItemOptions = {},
+  options: SettingsItemOptions & { returnToDraft?: boolean } = {},
 ): void {
-  openSettingsItem(buildProjectSettingsRoute(serverId, projectId), { projectId }, options);
+  openSettingsItem(
+    buildProjectSettingsRoute(serverId, projectId, options.returnToDraft),
+    { projectId },
+    options,
+  );
 }
 
 export function openProviderSettings(
@@ -181,7 +190,7 @@ function resolveSettingsParentRoute(view: Exclude<SettingsView, { kind: "root" }
     case "clientHost":
       return buildSettingsSectionRoute("hosts");
     case "project":
-      return buildProjectsSettingsRoute(view.serverId);
+      return buildProjectsSettingsRoute(view.serverId, view.returnToDraft);
     case "provider":
       return buildSettingsHostSectionRoute(view.serverId, "providers");
     case "agentProfile":
@@ -209,6 +218,16 @@ export function returnFromSettings(
       if (resolved.canDismiss()) resolved.dismissAll();
       resolved.replace(buildNewWorkspaceRoute());
     }
+    return;
+  }
+
+  if (
+    view.kind === "host" &&
+    view.section === "projects" &&
+    view.returnToDraft &&
+    router.canGoBack()
+  ) {
+    router.back();
     return;
   }
 

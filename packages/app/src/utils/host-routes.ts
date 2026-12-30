@@ -428,6 +428,8 @@ export interface NewWorkspaceRouteOptions {
   draftId?: string;
   /** Starts the workspace with no project. */
   noProject?: boolean;
+  /** The originating workspace suggests a project, which the user may have hidden since. */
+  projectAsDefault?: boolean;
   /** What the composer starts on, written by `formatLaunchTarget`. Omit to use the saved choice. */
   launch?: string;
 }
@@ -446,6 +448,7 @@ function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
   }
   if (options.projectId) {
     params.set("projectId", options.projectId);
+    if (options.projectAsDefault) params.set("projectAsDefault", "1");
   }
   if (options.draftId) {
     params.set("draftId", options.draftId);
@@ -597,19 +600,25 @@ export function buildSettingsHostSectionRoute(serverId: string, section: HostSec
   return `/settings/hosts/${encodeSegment(normalized)}/${section}` as const;
 }
 
-export function buildProjectsSettingsRoute(serverId: string) {
+export function buildProjectsSettingsRoute(serverId: string, returnToDraft = false) {
   const normalized = trimNonEmpty(serverId);
   if (!normalized) {
     throw new Error("buildProjectsSettingsRoute requires a non-empty serverId");
   }
-  return `/settings/hosts/${encodeSegment(normalized)}/projects` as const;
+  const query = returnToDraft ? "?returnToDraft=1" : "";
+  return `/settings/hosts/${encodeSegment(normalized)}/projects${query}` as const;
 }
 
-export function buildProjectSettingsRoute(serverId: string, projectId: string) {
+export function buildProjectSettingsRoute(
+  serverId: string,
+  projectId: string,
+  returnToDraft = false,
+) {
   if (!serverId.trim() || !projectId.trim()) {
     throw new Error("buildProjectSettingsRoute requires a serverId and projectId");
   }
-  return `/settings/hosts/${encodeSegment(serverId)}/projects/${encodeSegment(projectId)}` as const;
+  const query = returnToDraft ? "?returnToDraft=1" : "";
+  return `/settings/hosts/${encodeSegment(serverId)}/projects/${encodeSegment(projectId)}${query}` as const;
 }
 
 export function buildProviderSettingsRoute(serverId: string, providerId: string) {

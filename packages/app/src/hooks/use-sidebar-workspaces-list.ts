@@ -7,6 +7,7 @@ import {
 } from "@/stores/session-store-hooks";
 import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { resolveProjectSort } from "@/components/sidebar/sidebar-sort";
+import { useProjectVisibilityStore } from "@/stores/project-visibility-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import {
@@ -56,6 +57,8 @@ export interface SidebarWorkspacesListResult {
   /** Workspaces that belong to no project, across every host, in the active sort. */
   unownedWorkspaces: SidebarWorkspacePlacement[];
   projectNamesByViewKey: Map<string, string>;
+  /** Where to manage hidden projects when the list would otherwise be empty. */
+  hiddenProjectServerId: string | null;
   isLoading: boolean;
   isInitialLoad: boolean;
   isRevalidating: boolean;
@@ -121,10 +124,12 @@ export function useSidebarWorkspacesList(options?: {
     groupMode === "project" && (projectSort === "manual" || workspaceSortSupported)
       ? projectSort
       : undefined;
-  const { projects: hostProjects, unownedWorkspaceKeys } = useWorkspaceStructure(
-    directoryServerIds,
-    sort,
-  );
+  const hiddenProjectKeys = useProjectVisibilityStore((state) => state.hiddenProjectKeys);
+  const {
+    projects: hostProjects,
+    unownedWorkspaceKeys,
+    hiddenProjectServerIds,
+  } = useWorkspaceStructure(directoryServerIds, sort, hiddenProjectKeys);
 
   const selectPlacements = useMemo(createSidebarWorkspacePlacementSelector, []);
   const sidebarModel = useMemo(
@@ -146,6 +151,8 @@ export function useSidebarWorkspacesList(options?: {
     sidebarModel.projectNamesByViewKey.size > 0
       ? sidebarModel.projectNamesByViewKey
       : EMPTY_PROJECT_NAMES;
+  const visibleItemCount = projects.length + unownedWorkspaces.length;
+  const hiddenProjectServerId = visibleItemCount > 0 ? null : (hiddenProjectServerIds[0] ?? null);
 
   useEffect(() => {
     const orderStore = useSidebarOrderStore.getState();
@@ -177,6 +184,7 @@ export function useSidebarWorkspacesList(options?: {
 
   const registeredHostIdsKey = formatRegisteredHostIdsKey(allHosts);
   const allCachedDirectoriesSettled =
+    hiddenProjectKeys !== null &&
     (hostRegistryLoaded || serverIds.length > 0) &&
     settledCacheServerIds.length === serverIds.length;
 
@@ -184,8 +192,8 @@ export function useSidebarWorkspacesList(options?: {
     isActive,
     hostRegistryLoaded,
     serverIds,
-    hydratedServerIds: directoryServerIds,
-    hasProjects: projects.length > 0 || unownedWorkspaces.length > 0,
+    hydratedServerIds: hiddenProjectKeys === null ? [] : directoryServerIds,
+    hasProjects: visibleItemCount + hiddenProjectServerIds.length > 0,
   });
 
   // The sidebar model spreads this into the value every sidebar surface reads, so it changes only
@@ -197,6 +205,7 @@ export function useSidebarWorkspacesList(options?: {
       projects,
       unownedWorkspaces,
       projectNamesByViewKey,
+      hiddenProjectServerId,
       isLoading,
       isInitialLoad,
       isRevalidating,
@@ -210,6 +219,7 @@ export function useSidebarWorkspacesList(options?: {
       projects,
       unownedWorkspaces,
       projectNamesByViewKey,
+      hiddenProjectServerId,
       isLoading,
       isInitialLoad,
       isRevalidating,

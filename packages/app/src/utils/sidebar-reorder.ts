@@ -3,8 +3,12 @@ export function mergeWithRemainder(input: {
   reorderedVisibleKeys: string[];
 }): string[] {
   const reorderedSet = new Set(input.reorderedVisibleKeys);
-  const remainder = input.currentOrder.filter((key) => !reorderedSet.has(key));
-  return [...input.reorderedVisibleKeys, ...remainder];
+  // Only the slots of items the user can drag are reordered. Anything hidden stays in its slot.
+  let nextVisibleIndex = 0;
+  const order = input.currentOrder.map((key) =>
+    reorderedSet.has(key) ? input.reorderedVisibleKeys[nextVisibleIndex++] : key,
+  );
+  return order.concat(input.reorderedVisibleKeys.slice(nextVisibleIndex));
 }
 
 export function hasVisibleOrderChanged(input: {

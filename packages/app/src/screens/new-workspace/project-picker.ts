@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ComboboxOption as ComboboxOptionType } from "@/components/ui/combobox";
 import { isWorkspaceArchivePending } from "@/contexts/session-workspace-upserts";
 import {
+  canCreateWorkspaceForHostProject,
   filterWorkspaceProjectsForHost,
+  getHostProjectId,
   getHostProjectSourceDirectory,
   resolveInitialWorkspaceProject,
   type HostProjectListItem,
 } from "@/projects/host-projects";
+import { createProjectPlacementKey } from "@/projects/workspace-structure";
 import {
   createManualProjectSelectionContextKey,
   createProjectSelectionContextKey,
@@ -44,6 +47,7 @@ interface NewWorkspaceProjectPickerInput {
   routeProject: HostProjectListItem | null;
   routeProjectContextViewKey: string | null;
   lastActiveProject: HostProjectListItem | null;
+  hiddenProjectKeys?: ReadonlySet<string> | null;
   allowAllProjects: boolean;
   noProject: NoProjectInput;
 }
@@ -75,19 +79,6 @@ function computeProjectOptionData(
   });
   const options = noProjectOption ? [noProjectOption, ...projectOptions] : projectOptions;
   return { options, projectByOptionId };
-}
-
-/**
- * Before the user picks, a workspace starts with no project when the route asks for it or the host
- * has no project to offer. Otherwise the project default stands.
- */
-function startsWithNoProject(input: {
-  noProject: NoProjectInput;
-  selectableProjectCount: number;
-}): boolean {
-  const { noProject } = input;
-  if (noProject.requested) return true;
-  return noProject.projectsLoaded && input.selectableProjectCount === 0;
 }
 
 function resolveWorkspaceIdFromProjectWorkspaceKey(input: {
@@ -124,6 +115,7 @@ export function useNewWorkspaceProjectPicker({
   routeProject,
   routeProjectContextViewKey,
   lastActiveProject,
+  hiddenProjectKeys,
   allowAllProjects,
   noProject,
 }: NewWorkspaceProjectPickerInput): NewWorkspaceProjectPickerState {
@@ -132,16 +124,36 @@ export function useNewWorkspaceProjectPicker({
       filterWorkspaceProjectsForHost({ projects, serverId: selectedServerId, allowAllProjects }),
     [allowAllProjects, projects, selectedServerId],
   );
+  const selectionProjects = useMemo(() => {
+    if (
+      !routeProject ||
+      !canCreateWorkspaceForHostProject({
+        project: routeProject,
+        serverId: selectedServerId,
+        allowAllProjects,
+      })
+    )
+      return selectableProjects;
+    const routeProjectId = getHostProjectId(routeProject, selectedServerId);
+    // Keep the exact route target when it is hidden or the directory hasn't loaded yet, without
+    // offering it as a picker option or falling back to a different clone of the project.
+    return selectableProjects.some(
+      (project) => getHostProjectId(project, selectedServerId) === routeProjectId,
+    )
+      ? selectableProjects
+      : [routeProject, ...selectableProjects];
+  }, [allowAllProjects, routeProject, selectableProjects, selectedServerId]);
+
   const initialProject = useMemo(
     () =>
       resolveInitialWorkspaceProject({
         routeProject,
         lastActiveProject,
-        projects: selectableProjects,
+        projects: selectionProjects,
         serverId: selectedServerId,
         allowAllProjects,
       }),
-    [allowAllProjects, lastActiveProject, routeProject, selectableProjects, selectedServerId],
+    [allowAllProjects, lastActiveProject, routeProject, selectionProjects, selectedServerId],
   );
 
   const selectionContextKey = createProjectSelectionContextKey({
@@ -153,12 +165,20 @@ export function useNewWorkspaceProjectPicker({
     routeProjectViewKey: routeProjectContextViewKey,
   });
   const shouldPreserveMissingProject = useCallback(
-    (project: HostProjectListItem) =>
-      hasPendingArchiveForProject({
+    (project: HostProjectListItem) => {
+      const projectId = getHostProjectId(project, selectedServerId);
+      if (
+        projectId &&
+        hiddenProjectKeys?.has(createProjectPlacementKey(selectedServerId, projectId))
+      ) {
+        return false;
+      }
+      return hasPendingArchiveForProject({
         selectedServerId,
         project,
-      }),
-    [selectedServerId],
+      });
+    },
+    [hiddenProjectKeys, selectedServerId],
   );
   const selectionContext = useMemo<ProjectSelectionContext>(
     () => ({
@@ -171,7 +191,7 @@ export function useNewWorkspaceProjectPicker({
         routeProject,
         lastActiveProject,
       }),
-      projects: selectableProjects,
+      projects: selectionProjects,
       routeProject,
       lastActiveProject,
       shouldPreserveMissingProject,
@@ -181,7 +201,7 @@ export function useNewWorkspaceProjectPicker({
       lastActiveProject,
       manualSelectionContextKey,
       routeProject,
-      selectableProjects,
+      selectionProjects,
       selectedServerId,
       selectionContextKey,
       shouldPreserveMissingProject,
@@ -204,7 +224,8 @@ export function useNewWorkspaceProjectPicker({
     noProject.supported &&
     (pickedNoProject ||
       (activeSelection.source !== "manual" &&
-        startsWithNoProject({ noProject, selectableProjectCount: selectableProjects.length })));
+        (noProject.requested ||
+          (noProject.projectsLoaded && selectableProjects.length === 0 && !resolvedProject))));
   const choice = useMemo<NewWorkspaceProjectChoice>(() => {
     if (isNoProject) return { kind: "no-project" };
     if (resolvedProject) return { kind: "project", project: resolvedProject };

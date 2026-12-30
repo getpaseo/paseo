@@ -150,6 +150,7 @@ function baseInput(overrides: Partial<ProjectionInput> = {}): ProjectionInput {
     hasActiveFilter: false,
     sidebarFilterEmpty: false,
     isInitialLoad: false,
+    hiddenProjectServerId: null,
     ...overrides,
   };
 }

@@ -1,13 +1,16 @@
+import Eye from "lucide-react-native/icons/eye";
+import EyeOff from "lucide-react-native/icons/eye-off";
 import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
-import { SettingsCard, SettingsItemRow } from "@/components/settings";
+import { SettingsCard, SettingsIconButton, SettingsItemRow } from "@/components/settings";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useProjects, type ProjectHostError } from "@/hooks/use-projects";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
+import { useProjectVisibility } from "@/projects/use-project-visibility";
 import type { ProjectHostEntry, ProjectSummary } from "@/utils/projects";
 
 interface ProjectsScreenProps {
@@ -116,10 +119,12 @@ interface ProjectRowProps {
 function ProjectRow({ project, host, iconDataUri, selected, onOpenProject }: ProjectRowProps) {
   const { t } = useTranslation();
   const { viewKey } = project;
-  const { projectName } = host;
+  const { projectName, projectId, serverId } = host;
+  const { hidden, isSaving, saveFailed, setHidden } = useProjectVisibility(serverId, projectId);
   const handleNavigate = useCallback(() => {
-    onOpenProject(host.projectId);
-  }, [host.projectId, onOpenProject]);
+    onOpenProject(projectId);
+  }, [projectId, onOpenProject]);
+  const toggleHidden = useCallback(() => setHidden(!hidden), [hidden, setHidden]);
 
   const leading = useMemo(
     () => (
@@ -133,11 +138,31 @@ function ProjectRow({ project, host, iconDataUri, selected, onOpenProject }: Pro
     ),
     [iconDataUri, projectName, viewKey],
   );
+  const visibilityControl = useMemo(
+    () => (
+      <SettingsIconButton
+        icon={hidden ? EyeOff : Eye}
+        label={t(hidden ? "settings.project.visibility.show" : "settings.project.visibility.hide", {
+          projectName,
+        })}
+        placement="beforeControl"
+        onPress={toggleHidden}
+        busy={isSaving}
+        disabled={hidden === null}
+        testID={`project-visibility-${projectId}`}
+      />
+    ),
+    [hidden, isSaving, projectId, projectName, t, toggleHidden],
+  );
 
   return (
     <SettingsItemRow
       leading={leading}
       label={projectName}
+      summary={hidden ? t("settings.project.visibility.hidden") : undefined}
+      hint={saveFailed ? t("settings.project.visibility.saveFailed") : undefined}
+      hintStatus={saveFailed ? "error" : undefined}
+      control={visibilityControl}
       onPress={handleNavigate}
       selected={selected}
       accessibilityLabel={t("settings.projectList.editProject", { projectName })}

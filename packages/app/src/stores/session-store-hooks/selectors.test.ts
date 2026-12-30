@@ -647,7 +647,7 @@ it("applies manual order only when requested without mutating the automatic base
     workspaceKeys: ["h:new", "h:b", "h:a"],
   };
   const input = {
-    structure: { projects: [project], unownedWorkspaceKeys: [] },
+    structure: { projects: [project], unownedWorkspaceKeys: [], hiddenProjectServerIds: [] },
     projectOrder: ["p"],
   };
   expect(
@@ -675,7 +675,7 @@ it("applies stored project order while keeping workspace order automatic", () =>
     workspaceKeys: [`${key}:new`, `${key}:old`],
   }));
   const [a, b] = projects;
-  const structure = { projects, unownedWorkspaceKeys: ["h:scratch"] };
+  const structure = { projects, unownedWorkspaceKeys: ["h:scratch"], hiddenProjectServerIds: [] };
 
   const result = composeWorkspaceStructure({ structure, projectOrder: ["b", "a"] });
 

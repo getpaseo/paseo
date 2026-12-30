@@ -18,15 +18,15 @@ export function Checkbox({ checked }: { checked: boolean }) {
   );
 }
 
-/** React Native Web checkboxes need an explicit Space handler when built on Pressable. */
+/** React Native Web needs an explicit Space handler for Pressables with non-button roles. */
 export function useCheckboxSpaceKey(onToggle: () => void, disabled: boolean) {
   return useMemo(() => {
     if (!isWeb || disabled) return {};
     return {
-      onKeyDown: (event: { key?: string; preventDefault?: () => void }) => {
+      onKeyDown: (event: { key?: string; repeat?: boolean; preventDefault?: () => void }) => {
         if (event.key === " " || event.key === "Spacebar") {
           event.preventDefault?.();
-          onToggle();
+          if (!event.repeat) onToggle();
         }
       },
     };

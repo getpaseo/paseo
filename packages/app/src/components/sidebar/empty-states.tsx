@@ -4,6 +4,7 @@ import {
   SIDEBAR_ITEM_HIT_SLOP,
 } from "@/components/sidebar/sidebar-metrics";
 import { type ComponentType, useCallback } from "react";
+import EyeOff from "lucide-react-native/icons/eye-off";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import FunnelX from "lucide-react-native/icons/funnel-x";
 import Import from "lucide-react-native/icons/import";
@@ -15,7 +16,12 @@ import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
+import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
+import { getSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { densityIconBox } from "@/styles/density";
+import { buildProjectsSettingsRoute } from "@/utils/host-routes";
 
 function SidebarEmptyActionRow({
   icon,
@@ -70,9 +76,7 @@ function SidebarEmptyActionRow({
 }
 
 /**
- * The two things the sidebar's workspace list says when it has no rows.
- *
- * Both are bodies, not screens: a list mode renders one where its groups would go, inside its own
+ * Empty states are bodies, not screens: a list mode renders one where its groups would go, inside its own
  * scroll and below the section header it already owns. The header carries the display menu's
  * trigger, and an empty state that replaces the list rather than its body takes the header with
  * it — which is how filtering the last row away used to close the menu you were filtering from.
@@ -126,6 +130,33 @@ export function SidebarProjectEmptyState({
         description={t("sidebar.project.empty.importSessionDescription")}
         onPress={onImportSession}
         testID="sidebar-empty-import-session"
+      />
+    </View>
+  );
+}
+
+export function SidebarHiddenProjectsEmptyState({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
+  const getRouteLocation = useGetCurrentRouteLocation();
+  const openProjects = useCallback(() => {
+    const { activeWorkspace, isSettingsRoute, pathname } = getRouteLocation();
+    openSettingsFromSidebar({
+      workspace: activeWorkspace ?? getSettingsSidebarWorkspace({ isSettingsRoute, isCompact }),
+      isCompact,
+      currentPathname: pathname,
+      route: buildProjectsSettingsRoute(serverId),
+    });
+  }, [getRouteLocation, isCompact, serverId]);
+
+  return (
+    <View style={styles.list}>
+      <SidebarEmptyActionRow
+        icon={EyeOff}
+        title={t("settings.project.visibility.manage")}
+        description={t("settings.project.visibility.empty")}
+        onPress={openProjects}
+        testID="sidebar-empty-manage-projects"
       />
     </View>
   );

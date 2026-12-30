@@ -5,11 +5,12 @@ import { LazySettingsScreen } from "@/screens/lazy-settings-screen";
 import { normalizeProjectSettingsRouteId } from "@/utils/host-routes";
 
 export default function SettingsHostProjectsRoute() {
-  const params = useLocalSearchParams<{ serverId?: string | string[] }>();
+  const params = useLocalSearchParams<{ serverId?: string | string[]; returnToDraft?: string }>();
   const serverId = normalizeProjectSettingsRouteId(params.serverId);
+  const returnToDraft = params.returnToDraft === "1";
   const view = useMemo(
-    () => ({ kind: "host" as const, serverId, section: "projects" as const }),
-    [serverId],
+    () => ({ kind: "host" as const, serverId, section: "projects" as const, returnToDraft }),
+    [serverId, returnToDraft],
   );
 
   return (

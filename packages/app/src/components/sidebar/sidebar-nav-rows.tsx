@@ -7,6 +7,8 @@ import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import { selectHostFeature } from "@/runtime/host-features";
 import { shownSidebarItems, useSidebarArrangement } from "@/sidebar-nav";
 import { useSessionStore } from "@/stores/session-store";
+import { useProjectVisibilityStore } from "@/stores/project-visibility-store";
+import { createProjectPlacementKey } from "@/projects/workspace-structure";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 
@@ -55,6 +57,7 @@ export function resolveOpenNewWorkspaceRoute(
   sessionState: ReturnType<typeof useSessionStore.getState>,
   serverId: string | null,
   workspaceId: string | null,
+  hiddenProjectKeys?: ReadonlySet<string> | null,
 ) {
   if (!serverId) {
     return buildNewWorkspaceRoute();
@@ -67,6 +70,12 @@ export function resolveOpenNewWorkspaceRoute(
     return buildNewWorkspaceRoute({ serverId, noProject });
   }
   if (!activeWorkspace?.projectId || !activeWorkspace.projectRootPath) {
+    return buildNewWorkspaceRoute({ serverId });
+  }
+  if (
+    hiddenProjectKeys === null ||
+    hiddenProjectKeys?.has(createProjectPlacementKey(serverId, activeWorkspace.projectId))
+  ) {
     return buildNewWorkspaceRoute({ serverId });
   }
   const supportsWorkspaceMultiplicity = selectHostFeature(
@@ -84,6 +93,7 @@ export function resolveOpenNewWorkspaceRoute(
     serverId,
     sourceDirectory: activeWorkspace.projectRootPath,
     projectId: activeWorkspace.projectId,
+    projectAsDefault: true,
   });
 }
 
@@ -102,6 +112,7 @@ export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
         useSessionStore.getState(),
         activeWorkspaceSelection?.serverId ?? null,
         activeWorkspaceSelection?.workspaceId ?? null,
+        useProjectVisibilityStore.getState().hiddenProjectKeys,
       ),
     );
   }, [getRouteLocation, onBeforeNavigate]);

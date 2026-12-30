@@ -1762,7 +1762,10 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     (projectId: string) => {
       // The open project's own row replaces nothing, so it must not ask about its unsaved edits.
       if (view.kind === "project" && view.projectId === projectId) return;
-      openListItem((serverId, options) => openProjectSettings(serverId, projectId, options));
+      const returnToDraft = (view.kind === "host" || view.kind === "project") && view.returnToDraft;
+      openListItem((serverId, options) =>
+        openProjectSettings(serverId, projectId, { ...options, returnToDraft }),
+      );
     },
     [openListItem, view],
   );
@@ -1789,8 +1792,12 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
 
   const handleBackToWorkspace = useCallback(() => {
     const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
-    confirmLeave(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
-  }, [confirmLeave, isCompactLayout, sortedHosts.length]);
+    const manageProjectsFromDraft =
+      view.kind === "host" && view.section === "projects" && view.returnToDraft;
+    confirmLeave(() =>
+      returnFromSettings(manageProjectsFromDraft ? view : { kind: "root" }, { canOpenSidebar }),
+    );
+  }, [confirmLeave, isCompactLayout, sortedHosts.length, view]);
 
   const detailTitle = ((): string | undefined => {
     if (view.kind === "host") {

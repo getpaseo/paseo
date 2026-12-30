@@ -11,7 +11,12 @@ import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { CheckoutWorktree, TerminalProfile } from "@getpaseo/protocol/messages";
-import { Combobox, type ComboboxOption, type ComboboxProps } from "@/components/ui/combobox";
+import {
+  Combobox,
+  ComboboxItem,
+  type ComboboxOption,
+  type ComboboxProps,
+} from "@/components/ui/combobox";
 import { HostPicker } from "@/components/hosts/host-picker";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { LaunchTarget } from "@/new-workspace-launch/target";
@@ -87,6 +92,7 @@ export interface NewWorkspaceFormProps {
     supportsWorkspaceMultiplicity: boolean;
     onSelect: (id: string) => void;
     onAddProject: () => void;
+    onManageProjects?: () => void;
   };
   host: PickerControl & {
     allHosts: HostProfile[];
@@ -154,7 +160,8 @@ function useProjectPicker(
   isPending: boolean,
 ): { renderOption: RenderOption; footer: ReactNode } {
   const { projectByOptionId, iconDataByProjectViewKey, selectedServerId } = project;
-  const { supportsWorkspaceMultiplicity, onAddProject } = project;
+  const { t } = useTranslation();
+  const { supportsWorkspaceMultiplicity, onAddProject, onManageProjects } = project;
   const renderOption = useCallback<RenderOption>(
     (row) => {
       if (row.option.id === NO_PROJECT_OPTION_ID) {
@@ -179,7 +186,22 @@ function useProjectPicker(
       supportsWorkspaceMultiplicity,
     ],
   );
-  const footer = useMemo(() => <AddProjectOption onPress={onAddProject} />, [onAddProject]);
+  const footer = useMemo(
+    () => (
+      <>
+        {onManageProjects ? (
+          <ComboboxItem
+            testID="new-workspace-project-picker-manage-projects"
+            label={t("settings.project.visibility.manage")}
+            description={t("settings.project.visibility.empty")}
+            onPress={onManageProjects}
+          />
+        ) : null}
+        <AddProjectOption onPress={onAddProject} />
+      </>
+    ),
+    [onAddProject, onManageProjects, t],
+  );
   return { renderOption, footer };
 }
 

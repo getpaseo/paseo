@@ -106,10 +106,12 @@ export function useWorkspaceDirectory(
 export function useWorkspaceStructure(
   serverIds: string[],
   workspaceSort?: WorkspaceSort,
+  // Discovery screens pass null until preferences load. Callers that need all projects omit it.
+  hiddenProjectKeys?: ReadonlySet<string> | null,
 ): WorkspaceStructure {
   const selectStructure = useMemo(
-    () => createWorkspaceStructureSelector(serverIds, workspaceSort),
-    [serverIds, workspaceSort],
+    () => createWorkspaceStructureSelector(serverIds, workspaceSort, hiddenProjectKeys),
+    [serverIds, workspaceSort, hiddenProjectKeys],
   );
   const structure = useStoreWithEqualityFn(
     useSessionStore,
