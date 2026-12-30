@@ -289,15 +289,21 @@ describe("collapseTurns", () => {
     const result = collapse(items);
     expect(ids(result.tail)).toEqual([
       "u1",
-      "turn-summary:turn:same-run",
+      "turn-summary:turn:same-run:finished",
       "finished",
       "compaction",
+      "turn-summary:turn:same-run",
       "done",
     ]);
+    expect(result.summaryRowsByHostId.get("turn:same-run:finished")?.tools).toMatchObject({
+      commandCount: 0,
+      otherToolCount: 0,
+      paseoActions: { "Created agent": 1 },
+    });
     expect(result.summaryRowsByHostId.get("turn:same-run")?.tools).toMatchObject({
       commandCount: 1,
       otherToolCount: 0,
-      paseoActions: { "Created agent": 1 },
+      paseoActions: {},
     });
   });
 
@@ -707,6 +713,7 @@ describe("collapseTurns", () => {
       "hb-177",
       "turn-summary:turn:acp:run-1",
       "af-195",
+      "r-197",
       "step-64",
       "step-66",
     ]);
@@ -729,7 +736,7 @@ describe("collapseTurns", () => {
       "step-64",
       "step-66",
     ]);
-    expect([...expanded.nestedItemIds]).toEqual(["t-178", "t-179", "r-180", "t-181", "r-197"]);
+    expect([...expanded.nestedItemIds]).toEqual(["t-178", "t-179", "r-180", "t-181"]);
   });
 
   it("ignores whitespace-only and synthetic tool-image assistant messages as reply anchors (Rule 1)", () => {

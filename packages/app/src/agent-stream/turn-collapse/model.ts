@@ -80,12 +80,19 @@ interface ReplySpan {
   length: number;
 }
 
+interface AnchorBoundary {
+  start: number;
+  end: number;
+  boundaryId: string;
+  turnId: string | undefined;
+}
+
 interface PreparedStretch {
   stretchStart: number;
   leadingVisible: StreamItem[];
   folded: StreamItem[];
   tools: OverviewSummary;
-  replySpan: ReplySpan;
+  anchorBoundary: AnchorBoundary;
   canFold: boolean;
 }
 
@@ -446,24 +453,41 @@ function visibleFoldedRows(
   return expanded ? [...revealed] : folded.filter((item) => staysVisibleWhenCollapsed(item));
 }
 
-function advancePastZeroToolTriggers(input: {
-  tail: readonly StreamItem[];
-  start: number;
-  end: number;
-  getGroupedCalls: CollapseTurnsInput["getGroupedCalls"];
-}): number {
-  const { tail, end, getGroupedCalls } = input;
-  let foldStart = input.start;
-  while (foldStart < end) {
-    const triggerIndex = findNextSteeredTriggerIndex(tail, foldStart, end);
-    if (triggerIndex === undefined) break;
-    if (hasToolWorkInSlice(tail, foldStart, triggerIndex, getGroupedCalls)) break;
-    foldStart = triggerIndex + 1;
+function collectAnchorBoundaries(
+  tail: readonly StreamItem[],
+  runStart: number,
+  keptSpans: readonly ReplySpan[],
+): AnchorBoundary[] {
+  const anchors: AnchorBoundary[] = [];
+  let cursor = runStart;
+  for (const replySpan of keptSpans) {
+    for (let index = cursor; index < replySpan.start; ) {
+      const item = tail[index]!;
+      if (!isTurnTrigger(item)) {
+        index += 1;
+        continue;
+      }
+      const triggerStart = index;
+      index += 1;
+      while (index < replySpan.start && continuesProjectedTrigger(tail[index - 1]!, tail[index]!)) {
+        index += 1;
+      }
+      anchors.push({
+        start: triggerStart,
+        end: index,
+        boundaryId: getStreamItemMessageId(item),
+        turnId: item.turnId,
+      });
+    }
+    anchors.push({
+      start: replySpan.start,
+      end: replySpan.end,
+      boundaryId: replySpan.messageId,
+      turnId: tail[replySpan.start]!.turnId,
+    });
+    cursor = replySpan.end;
   }
-  while (foldStart < end && staysVisibleWhenCollapsed(tail[foldStart]!)) {
-    foldStart += 1;
-  }
-  return foldStart;
+  return anchors;
 }
 
 function prepareStretches(input: {
@@ -474,23 +498,22 @@ function prepareStretches(input: {
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"];
 }): { stretches: PreparedStretch[]; lastFoldableIndex: number } {
   const { tail, runStart, keptSpans, unfoldedCallIds, getGroupedCalls } = input;
+  const anchors = collectAnchorBoundaries(tail, runStart, keptSpans);
   let stretchStart = runStart;
   const stretches: PreparedStretch[] = [];
   let lastFoldableIndex = -1;
-  for (const replySpan of keptSpans) {
-    const foldStart = advancePastZeroToolTriggers({
-      tail,
-      start: stretchStart,
-      end: replySpan.start,
-      getGroupedCalls,
-    });
+  for (const anchorBoundary of anchors) {
+    let foldStart = stretchStart;
+    while (foldStart < anchorBoundary.start && staysVisibleWhenCollapsed(tail[foldStart]!)) {
+      foldStart += 1;
+    }
     const leadingVisible = tail.slice(stretchStart, foldStart);
-    const folded = tail.slice(foldStart, replySpan.start);
+    const folded = tail.slice(foldStart, anchorBoundary.start);
     const tools = summarizeTurn(folded, getGroupedCalls);
     const canFold = hasWork(tools) && !isTurnUnfolded(unfoldedCallIds, folded, getGroupedCalls);
     if (canFold) lastFoldableIndex = stretches.length;
-    stretches.push({ stretchStart, leadingVisible, folded, tools, replySpan, canFold });
-    stretchStart = replySpan.end;
+    stretches.push({ stretchStart, leadingVisible, folded, tools, anchorBoundary, canFold });
+    stretchStart = anchorBoundary.end;
   }
   return { stretches, lastFoldableIndex };
 }
@@ -533,17 +556,17 @@ function emitPreparedStretch(input: {
     replacementRowIdByHiddenRowId,
     output,
   } = input;
-  const { stretchStart, leadingVisible, folded, tools, replySpan, canFold } = stretch;
-  const replyItems = tail.slice(replySpan.start, replySpan.end);
+  const { stretchStart, leadingVisible, folded, tools, anchorBoundary, canFold } = stretch;
+  const boundaryItems = tail.slice(anchorBoundary.start, anchorBoundary.end);
   if (!canFold) {
-    output.push(...leadingVisible, ...folded, ...replyItems);
+    output.push(...leadingVisible, ...folded, ...boundaryItems);
     return;
   }
   const isAttachedToHost = stretchStart === runStart && leadingVisible.length === 0;
-  const turnId = tail[replySpan.start]!.turnId ?? fallbackTurnId;
+  const turnId = anchorBoundary.turnId ?? fallbackTurnId;
   const turnKey = resolveTurnKey({
     turnId,
-    replyId: replySpan.messageId,
+    replyId: anchorBoundary.boundaryId,
     isLastSummaryInTurn: stretchIndex === lastFoldableIndex,
     nextItem: tail[runEnd],
   });
@@ -572,7 +595,7 @@ function emitPreparedStretch(input: {
     ...leadingVisible,
     summary,
     ...visibleFoldedRows(folded, revealed, expanded),
-    ...replyItems,
+    ...boundaryItems,
   );
 }
 
