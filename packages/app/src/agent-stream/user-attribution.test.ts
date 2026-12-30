@@ -293,3 +293,97 @@ describe("an agent's message on a host with one account", () => {
     });
   });
 });
+
+describe("a plugin prompt on a host with one person", () => {
+  const PLUGIN = {
+    accountId: "plugin:paseo-duplex-voice",
+    label: "Duplex Voice",
+    avatarRevision: null as string | null,
+    kind: "plugin" as const,
+    pluginId: "paseo-duplex-voice",
+  };
+
+  it("draws the plugin author while the human prompt stays unlabeled", () => {
+    const messages = [prompt(MO), prompt(PLUGIN), prompt(MO)];
+    const attribution = attribute({
+      messages,
+      accounts: [
+        account("owner", "Mo"),
+        { ...account("plugin:paseo-duplex-voice", "Duplex Voice"), service: true },
+      ],
+      self: MO,
+    });
+
+    expect(lines(attribution, messages).map((line) => line.author)).toEqual([null, PLUGIN, null]);
+  });
+
+  it("groups consecutive prompts from one plugin as one run", () => {
+    const messages = [prompt(PLUGIN), prompt(PLUGIN), prompt(MO)];
+    const attribution = attribute({
+      messages,
+      accounts: [
+        account("owner", "Mo"),
+        { ...account("plugin:paseo-duplex-voice", "Duplex Voice"), service: true },
+      ],
+      self: MO,
+    });
+
+    expect(
+      lines(attribution, messages).map((line) => [
+        line.author?.label ?? null,
+        line.startsRun,
+        line.endsRun,
+      ]),
+    ).toEqual([
+      ["Duplex Voice", false, false],
+      [null, false, true],
+      [null, true, false],
+    ]);
+  });
+
+  it("draws the plugin author even while the host accounts are not known yet", () => {
+    const messages = [prompt(PLUGIN)];
+    const attribution = attribute({ messages, accounts: null, self: MO });
+
+    expect(lines(attribution, messages)[0].author).toEqual(PLUGIN);
+  });
+
+  it("keeps the plugin kind when the live account list renames the plugin", () => {
+    const messages = [prompt(PLUGIN)];
+    const attribution = attribute({
+      messages,
+      accounts: [
+        account("owner", "Mo"),
+        { ...account("plugin:paseo-duplex-voice", "Voice Duplex"), service: true },
+      ],
+      self: MO,
+    });
+
+    expect(lines(attribution, messages)[0].author).toEqual({
+      accountId: "plugin:paseo-duplex-voice",
+      label: "Voice Duplex",
+      avatarRevision: null,
+      kind: "plugin",
+      pluginId: "paseo-duplex-voice",
+    });
+  });
+
+  it("names both authors once a second person also writes", () => {
+    const messages = [prompt(MO), prompt(PLUGIN), prompt(ALEX)];
+    const attribution = attribute({
+      messages,
+      accounts: [
+        account("owner", "Mo"),
+        account("alex", "Alex"),
+        { ...account("plugin:paseo-duplex-voice", "Duplex Voice"), service: true },
+      ],
+      self: MO,
+    });
+
+    expect(lines(attribution, messages).map((line) => line.author?.label)).toEqual([
+      "Mo",
+      "Duplex Voice",
+      "Alex",
+    ]);
+  });
+});

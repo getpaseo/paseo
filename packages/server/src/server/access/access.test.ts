@@ -2655,7 +2655,7 @@ describe("AccessService", () => {
     expect(revoked?.permissions).toEqual([]);
   });
 
-  test("AccessSession.promptAuthor skips service accounts", async () => {
+  test("AccessSession.promptAuthor stamps plugin service accounts and skips other service accounts", async () => {
     const { service } = await createHarness();
     const { AccessSession } = await import("./session.js");
     const { SessionDelivery } = await import("../session/owned-subscriptions/index.js");
@@ -2666,7 +2666,7 @@ describe("AccessService", () => {
       permissions: OWNER_PERMISSIONS,
       metadata: { pluginId: "helper" },
     });
-    // Even after creating an invitation, a service account is not a human chat author.
+    // Even after creating an invitation, a plugin service account stamps as a plugin author.
     service.createInvitation(
       { accountId: "plugin:helper", permissions: OWNER_PERMISSIONS, transport: "local_ipc" },
       {
@@ -2684,7 +2684,48 @@ describe("AccessService", () => {
       caller: () => ({ accountId: "plugin:helper", permissions: OWNER_PERMISSIONS }),
       logger: pino({ level: "silent" }),
     });
-    expect(serviceSession.promptAuthor()).toBeUndefined();
+    expect(serviceSession.promptAuthor()).toEqual({
+      accountId: "plugin:helper",
+      label: "helper",
+      avatarRevision: null,
+      kind: "plugin",
+      pluginId: "helper",
+    });
+
+    service.ensureServiceAccount({
+      id: "schedule",
+      label: "schedule",
+      permissions: OWNER_PERMISSIONS,
+      metadata: {},
+    });
+    const scheduleSession = new AccessSession({
+      accessService: service,
+      delivery,
+      emit: () => {},
+      caller: () => ({ accountId: "schedule", permissions: OWNER_PERMISSIONS }),
+      logger: pino({ level: "silent" }),
+    });
+    expect(scheduleSession.promptAuthor()).toBeUndefined();
+
+    // A display name upgrades a row still carrying the raw plugin id, but never a renamed row.
+    expect(
+      service.ensureServiceAccount({
+        id: "plugin:helper",
+        label: "Helper",
+        permissions: OWNER_PERMISSIONS,
+        metadata: { pluginId: "helper" },
+        legacyLabel: "helper",
+      }).label,
+    ).toBe("Helper");
+    expect(
+      service.ensureServiceAccount({
+        id: "plugin:helper",
+        label: "Other",
+        permissions: OWNER_PERMISSIONS,
+        metadata: { pluginId: "helper" },
+        legacyLabel: "helper",
+      }).label,
+    ).toBe("Helper");
 
     const ownerSession = new AccessSession({
       accessService: service,

@@ -963,6 +963,10 @@ export const UserMessageAuthorSchema = z.object({
   accountId: z.string(),
   label: z.string(),
   avatarRevision: z.string().nullable().optional(),
+  /** Derived daemon-side from the account id; absent on stamps from older daemons. */
+  kind: z.enum(["human", "plugin", "service"]).optional(),
+  /** The plugin behind a `kind: "plugin"` author, without the `plugin:` prefix. */
+  pluginId: z.string().optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting

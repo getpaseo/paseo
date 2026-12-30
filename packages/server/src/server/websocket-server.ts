@@ -1715,13 +1715,16 @@ export class VoiceAssistantWebSocketServer {
   public async attachPluginSocket(
     pluginId: string,
     ws: WebSocketLike,
+    label?: string,
   ): Promise<{ closed: Promise<void> }> {
     const accountId = createPluginClientId(pluginId);
+    const displayLabel = label?.trim() ? label : pluginId;
     const storedAccount = this.accessService.ensureServiceAccount({
       id: accountId,
-      label: pluginId,
+      label: displayLabel,
       permissions: OWNER_PERMISSIONS,
       metadata: { pluginId },
+      ...(displayLabel !== pluginId ? { legacyLabel: pluginId } : {}),
     });
     if (storedAccount.revokedAt !== null) {
       throw new Error(`Plugin service account is revoked: ${accountId}`);
@@ -1733,7 +1736,7 @@ export class VoiceAssistantWebSocketServer {
       {
         principalId: accountId,
         accountId,
-        accountLabel: pluginId,
+        accountLabel: storedAccount.label,
         credentialId: null,
         permissions,
         authMethod: "plugin",

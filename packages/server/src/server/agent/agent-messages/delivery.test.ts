@@ -13,6 +13,8 @@ import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
   parseAgentMessages,
+  toQueuedSender,
+  toUserMessageAuthor,
   type AgentMessageQueueStore,
 } from "./index.js";
 import {
@@ -5130,4 +5132,97 @@ test("a second send during archive rollback survives the clear and dispatches on
     .poll(async () => (await delivery.list("chat")).items, { timeout: 10_000 })
     .toEqual([]);
   expect(delivered).toEqual(["next"]);
+});
+
+test("toUserMessageAuthor stamps plugin service senders and skips other service accounts", () => {
+  expect(
+    toUserMessageAuthor({
+      accountId: "plugin:paseo-duplex-voice",
+      label: "Duplex Voice",
+      avatarRevision: null,
+      service: true,
+      kind: "plugin",
+      pluginId: "paseo-duplex-voice",
+    }),
+  ).toEqual({
+    accountId: "plugin:paseo-duplex-voice",
+    label: "Duplex Voice",
+    avatarRevision: null,
+    kind: "plugin",
+    pluginId: "paseo-duplex-voice",
+  });
+  // Legacy persisted rows carry no kind/pluginId; the `plugin:` id still stamps.
+  expect(
+    toUserMessageAuthor({ accountId: "plugin:helper", label: "helper", service: true }),
+  ).toEqual({
+    accountId: "plugin:helper",
+    label: "helper",
+    kind: "plugin",
+    pluginId: "helper",
+  });
+  expect(
+    toUserMessageAuthor({ accountId: "schedule", label: "schedule", service: true }),
+  ).toBeUndefined();
+  expect(
+    toUserMessageAuthor({ accountId: "system", label: "system", service: true }),
+  ).toBeUndefined();
+  expect(toUserMessageAuthor({ accountId: "plugin:helper", service: true })).toBeUndefined();
+  expect(toUserMessageAuthor({ accountId: "owner", label: "Owner", avatarRevision: null })).toEqual(
+    {
+      accountId: "owner",
+      label: "Owner",
+      avatarRevision: null,
+    },
+  );
+});
+
+test("toQueuedSender preserves a plugin caller stamp and drops other service callers", () => {
+  const pluginSender = toQueuedSender(
+    {
+      account: {
+        id: "plugin:paseo-duplex-voice",
+        service: true,
+        label: "Duplex Voice",
+        permissions: [],
+        metadata: { pluginId: "paseo-duplex-voice" },
+      },
+      origin: {},
+    },
+    {
+      author: {
+        accountId: "plugin:paseo-duplex-voice",
+        label: "Duplex Voice",
+        avatarRevision: null,
+        kind: "plugin",
+        pluginId: "paseo-duplex-voice",
+      },
+    },
+  );
+  expect(toUserMessageAuthor(pluginSender)).toEqual({
+    accountId: "plugin:paseo-duplex-voice",
+    label: "Duplex Voice",
+    avatarRevision: null,
+    kind: "plugin",
+    pluginId: "paseo-duplex-voice",
+  });
+  // Without a live author, the account label still stamps.
+  const derived = toQueuedSender({
+    account: { id: "plugin:helper", service: true, label: "helper", permissions: [], metadata: {} },
+    origin: {},
+  });
+  expect(toUserMessageAuthor(derived)).toMatchObject({ kind: "plugin", pluginId: "helper" });
+  expect(
+    toUserMessageAuthor(
+      toQueuedSender({
+        account: {
+          id: "schedule",
+          service: true,
+          label: "schedule",
+          permissions: [],
+          metadata: {},
+        },
+        origin: {},
+      }),
+    ),
+  ).toBeUndefined();
 });

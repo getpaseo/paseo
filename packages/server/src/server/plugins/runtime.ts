@@ -437,6 +437,7 @@ export interface PluginPaseoSessionHost {
   attachPluginSocket(
     pluginId: string,
     socket: PluginSessionSocket,
+    label?: string,
   ): Promise<{ closed: Promise<void> }>;
   attachPluginScopedSocket?(
     pluginId: string,
@@ -1862,7 +1863,7 @@ export class PluginRuntime {
     };
     const pending = new Map<string, PendingInvocation>();
     const sessionAttachment = await sessionHost
-      .attachPluginSocket(pluginId, session.socket)
+      .attachPluginSocket(pluginId, session.socket, input.name)
       .catch((error) => {
         terminatePluginChild(child);
         throw error;
@@ -2081,7 +2082,11 @@ export class PluginRuntime {
     const { session, pluginId, sessionHost, child, frame, isBinary } = input;
     const replacement = new PluginSessionSocket(child);
     try {
-      const attachment = await sessionHost.attachPluginSocket(pluginId, replacement);
+      const attachment = await sessionHost.attachPluginSocket(
+        pluginId,
+        replacement,
+        this.plugins.get(pluginId)?.name,
+      );
       if (!this.canReattachPluginSession(input)) {
         replacement.close();
         return;

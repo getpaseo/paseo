@@ -187,6 +187,49 @@ describe("daemon accounts & device auth protocol schemas", () => {
     expect(validateWSOutboundMessage(envelope).success).toBe(true);
   });
 
+  it("accepts a plugin author stamp and still accepts stamps without kind", () => {
+    const makeEnvelope = (author: Record<string, unknown>) => ({
+      type: "session",
+      message: {
+        type: "agent_stream",
+        payload: {
+          agentId: "agent-1",
+          timestamp: "2026-12-18T00:00:00.000Z",
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "user_message", text: "Hello", author },
+          },
+        },
+      },
+    });
+    const plugin = WSOutboundMessageSchema.parse(
+      makeEnvelope({
+        accountId: "plugin:paseo-duplex-voice",
+        label: "Duplex Voice",
+        avatarRevision: null,
+        kind: "plugin",
+        pluginId: "paseo-duplex-voice",
+      }),
+    );
+    expect(plugin).toMatchObject({
+      message: {
+        payload: {
+          event: {
+            item: {
+              author: { kind: "plugin", pluginId: "paseo-duplex-voice" },
+            },
+          },
+        },
+      },
+    });
+    expect(
+      WSOutboundMessageSchema.parse(
+        makeEnvelope({ accountId: "owner", label: "Owner", avatarRevision: null }),
+      ),
+    ).toBeTruthy();
+  });
+
   it("validates all access.* request, response, and event schemas", () => {
     const inboundRequests = [
       { type: "access.status.get.request", requestId: "r1" },

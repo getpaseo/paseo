@@ -175,6 +175,9 @@ export interface ResolvedAuthor {
   accountId: string;
   label: string;
   avatarRevision: string | null;
+  /** Absent for stamps from older daemons; `plugin` authors draw a Plugin badge. */
+  kind?: UserMessageAuthor["kind"];
+  pluginId?: string;
 }
 
 export interface UserMessageItem {

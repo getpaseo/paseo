@@ -2,6 +2,7 @@ import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { PluginAccount, PluginCallOrigin } from "@getpaseo/plugin/server";
+import { parsePluginClientId } from "../../plugins/plugin-session-identity.js";
 import type { AgentPromptSource } from "./envelope.js";
 
 /** Maximum number of persisted queued/dispatching messages allowed per recipient. */
@@ -21,6 +22,10 @@ export interface QueuedMessageSender {
   avatarRevision?: string | null;
   /** True for service accounts (`plugin:<id>`, `"schedule"`, `"system"`, etc.). */
   service?: boolean;
+  /** Author kind persisted for plugin service accounts so queued prompts keep their stamp. */
+  kind?: UserMessageAuthor["kind"];
+  /** Plugin behind a `kind: "plugin"` sender, without the `plugin:` prefix. */
+  pluginId?: string;
   /** Call origin captured at enqueue for `PluginHookContext.origin` at dispatch. */
   origin?: PluginCallOrigin;
   /** Session permission ceiling captured at enqueue so live resolution can never widen. */
@@ -51,11 +56,26 @@ export function toQueuedSender(
     permissionCeiling?: readonly DaemonPermission[];
   },
 ): QueuedMessageSender {
-  const author = caller.account.service ? undefined : options?.author;
+  // Plugin service accounts keep their display stamp; other service accounts stay unstamped.
+  const pluginId = caller.account.service ? parsePluginClientId(caller.account.id) : null;
+  let author: UserMessageAuthor | undefined;
+  if (pluginId) {
+    author =
+      options?.author ??
+      ({
+        accountId: caller.account.id,
+        label: caller.account.label,
+        kind: "plugin",
+        pluginId,
+      } as UserMessageAuthor);
+  } else if (!caller.account.service) {
+    author = options?.author;
+  }
   return {
     accountId: caller.account.id,
     ...(caller.account.service ? { service: true } : {}),
     ...(author ? { label: author.label, avatarRevision: author.avatarRevision } : {}),
+    ...(pluginId ? { kind: "plugin" as const, pluginId } : {}),
     ...(Object.keys(caller.origin).length > 0 ? { origin: caller.origin } : {}),
     ...(options?.permissionCeiling !== undefined
       ? { permissionCeiling: [...options.permissionCeiling] }
@@ -76,17 +96,35 @@ export function toQueuedSenderFromIdentity(
     : identity.author;
 }
 
-/** Extracts human chat attribution from a queued sender, skipping service accounts. */
+/** Extracts chat attribution from a queued sender: humans and plugin service accounts only. */
 export function toUserMessageAuthor(
   sender: QueuedMessageSender | undefined,
 ): UserMessageAuthor | undefined {
-  if (!sender || sender.service === true || !sender.label) {
+  if (!sender || !sender.label) {
     return undefined;
   }
+  if (sender.service === true) {
+    const pluginId = sender.pluginId ?? parsePluginClientId(sender.accountId);
+    if (!pluginId) {
+      return undefined;
+    }
+    return {
+      accountId: sender.accountId,
+      label: sender.label,
+      ...(sender.avatarRevision !== undefined ? { avatarRevision: sender.avatarRevision } : {}),
+      kind: "plugin",
+      pluginId,
+    };
+  }
+  const pluginId =
+    sender.kind === "plugin"
+      ? (sender.pluginId ?? parsePluginClientId(sender.accountId) ?? undefined)
+      : undefined;
   return {
     accountId: sender.accountId,
     label: sender.label,
     ...(sender.avatarRevision !== undefined ? { avatarRevision: sender.avatarRevision } : {}),
+    ...(pluginId ? { kind: "plugin" as const, pluginId } : {}),
   };
 }
 

@@ -458,12 +458,14 @@ export class AccessService {
     label: string;
     permissions: readonly DaemonPermission[];
     metadata?: Record<string, JsonValue>;
+    legacyLabel?: string;
   }): ResolvedAccountRecord {
     return this.store.ensureServiceAccount({
       id: input.id,
       label: input.label,
       permissions: input.permissions,
       metadata: input.metadata ?? {},
+      ...(input.legacyLabel ? { legacyLabel: input.legacyLabel } : {}),
     });
   }
 

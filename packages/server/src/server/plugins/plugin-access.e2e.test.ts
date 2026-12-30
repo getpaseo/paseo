@@ -406,7 +406,13 @@ export default function contribute(server: PluginServerContext) {
           },
           {
             text: "Hello from plugin service",
-            author: undefined,
+            author: {
+              accountId: "plugin:access-guard",
+              label: "access-guard",
+              avatarRevision: null,
+              kind: "plugin",
+              pluginId: "access-guard",
+            },
           },
         ]),
       );

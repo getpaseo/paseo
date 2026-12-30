@@ -54,11 +54,18 @@ export function createThreadAttribution(): ThreadAttribution {
   let shared: {
     listed: ListedAccounts;
     self: ResolvedAuthor | null;
+    drawHumanAuthors: boolean;
     attribution: UserAttribution;
   } | null = null;
 
   function interned(author: ResolvedAuthor): ResolvedAuthor {
-    const key = JSON.stringify([author.accountId, author.label, author.avatarRevision]);
+    const key = JSON.stringify([
+      author.accountId,
+      author.label,
+      author.avatarRevision,
+      author.kind ?? null,
+      author.pluginId ?? null,
+    ]);
     const known = authors.get(key);
     if (known) return known;
     authors.set(key, author);
@@ -68,10 +75,21 @@ export function createThreadAttribution(): ThreadAttribution {
   return {
     read({ messages, accounts, self: signedIn }) {
       if (listed.accounts !== accounts) listed = indexAccounts(accounts);
-      if (!isSharedThread(messages, listed, signedIn)) return SOLO_THREAD;
+      const classification = classifyThread(messages, listed, signedIn);
+      if (!classification.shared) return SOLO_THREAD;
       const self = signedIn && interned(signedIn);
-      if (!shared || shared.listed !== listed || shared.self !== self) {
-        shared = { listed, self, attribution: attribute(listed, self, interned) };
+      if (
+        !shared ||
+        shared.listed !== listed ||
+        shared.self !== self ||
+        shared.drawHumanAuthors !== classification.drawHumanAuthors
+      ) {
+        shared = {
+          listed,
+          self,
+          drawHumanAuthors: classification.drawHumanAuthors,
+          attribution: attribute(listed, self, interned, classification.drawHumanAuthors),
+        };
       }
       return shared.attribution;
     },
@@ -100,30 +118,59 @@ function stampedAuthor(
 ): ResolvedAuthor | null {
   if (message.sender) return null;
   if (message.author) {
-    return { ...message.author, avatarRevision: message.author.avatarRevision ?? null };
+    return {
+      accountId: message.author.accountId,
+      label: message.author.label,
+      avatarRevision: message.author.avatarRevision ?? null,
+      ...(message.author.kind ? { kind: message.author.kind } : {}),
+      ...(message.author.pluginId ? { pluginId: message.author.pluginId } : {}),
+    };
   }
   return isUnreconciledLocalUserMessage(message) ? self : null;
+}
+
+function isPluginAuthor(author: ResolvedAuthor): boolean {
+  return (
+    author.kind === "plugin" ||
+    author.pluginId !== undefined ||
+    author.accountId.startsWith("plugin:")
+  );
+}
+
+function pluginIdOf(accountId: string): string | undefined {
+  return accountId.startsWith("plugin:") ? accountId.slice("plugin:".length) : undefined;
 }
 
 /**
  * A thread of one person, on a host with one person's account, draws no author and keeps the
  * spacing it always had. While the host's accounts are not known, only the thread can tell.
+ * A plugin author is always drawn, even on such a thread; human authors keep the old rules.
  */
-function isSharedThread(
+function classifyThread(
   messages: readonly UserMessageItem[],
   listed: ListedAccounts,
   self: ResolvedAuthor | null,
-): boolean {
-  const authorIds = new Set<string>();
+): { shared: boolean; drawHumanAuthors: boolean } {
+  const humanAuthorIds = new Set<string>();
+  let hasPluginAuthor = false;
   for (const message of messages) {
     const author = stampedAuthor(message, self);
-    if (author) authorIds.add(author.accountId);
+    if (!author) continue;
+    if (isPluginAuthor(author)) {
+      hasPluginAuthor = true;
+    } else {
+      humanAuthorIds.add(author.accountId);
+    }
   }
-  if (authorIds.size > 1) return true;
-  if (listed.accounts === null) return false;
-  // A service account that writes in a thread is an author.
-  const everyAuthorListed = [...authorIds].every((accountId) => listed.byId.has(accountId));
-  return listed.people > 1 || !everyAuthorListed;
+  let drawHumanAuthors = false;
+  if (humanAuthorIds.size > 1) {
+    drawHumanAuthors = true;
+  } else if (listed.accounts !== null) {
+    // An unlisted human author names the thread; a plugin author never does on its own.
+    const everyHumanListed = [...humanAuthorIds].every((accountId) => listed.byId.has(accountId));
+    drawHumanAuthors = listed.people > 1 || !everyHumanListed;
+  }
+  return { shared: hasPluginAuthor || drawHumanAuthors, drawHumanAuthors };
 }
 
 /**
@@ -135,16 +182,31 @@ function attribute(
   listed: ListedAccounts,
   self: ResolvedAuthor | null,
   interned: (author: ResolvedAuthor) => ResolvedAuthor,
+  drawHumanAuthors: boolean,
 ): UserAttribution {
   function resolve(message: UserMessageItem): ResolvedAuthor | null {
     const stamped = stampedAuthor(message, self);
     if (!stamped) return null;
     const current = listed.byId.get(stamped.accountId);
-    return interned(
-      current
-        ? { accountId: current.id, label: current.label, avatarRevision: current.avatarRevision }
-        : stamped,
-    );
+    if (!current) return interned(stamped);
+    // The live account list carries no kind, so a plugin stamp keeps its kind from the stamp,
+    // or derives it from the `plugin:` account id.
+    const pluginId = stamped.pluginId ?? pluginIdOf(current.id);
+    let kindFields:
+      | { kind: ResolvedAuthor["kind"] }
+      | { kind: "plugin"; pluginId: string }
+      | Record<string, never> = {};
+    if (pluginId) {
+      kindFields = { kind: "plugin", pluginId };
+    } else if (stamped.kind) {
+      kindFields = { kind: stamped.kind };
+    }
+    return interned({
+      accountId: current.id,
+      label: current.label,
+      avatarRevision: current.avatarRevision,
+      ...kindFields,
+    });
   }
 
   /** Prompts from one author, or from one agent, read as one run. */
@@ -158,7 +220,11 @@ function attribute(
       const startsRun = above !== null && runOf(above) !== runOf(message);
       const endsRun = below !== null && runOf(below) !== runOf(message);
       // The first prompt of a thread has nothing above it, and draws its author like any run's start.
-      const drawsAuthor = above === null || startsRun;
+      // In a thread shared only by a plugin, human prompts keep drawing no author.
+      const stamped = stampedAuthor(message, self);
+      const drawsAuthor =
+        (above === null || startsRun) &&
+        (drawHumanAuthors || (stamped ? isPluginAuthor(stamped) : false));
       return { author: drawsAuthor ? resolve(message) : null, startsRun, endsRun };
     },
   };

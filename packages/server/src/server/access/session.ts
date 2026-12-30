@@ -16,6 +16,7 @@ import {
   type AccessSessionEvictTarget,
 } from "./index.js";
 import { AccessError, type AccessDenialRequirement } from "./internal/errors.js";
+import { parsePluginClientId } from "../plugins/plugin-session-identity.js";
 
 type AccessInboundMessage = Extract<SessionInboundMessage, { type: `access.${string}` }>;
 type AccessRequest<T extends AccessInboundMessage["type"]> = Extract<
@@ -101,9 +102,9 @@ export class AccessSession {
   }
 
   /**
-   * The human account behind this connection as the author of a prompt it sends, read live so a
-   * renamed account or new avatar shows on its next prompt. Undefined for service accounts or
-   * accounts the daemon no longer knows.
+   * The account behind this connection as the author of a prompt it sends, read live so a renamed
+   * account or new avatar shows on its next prompt. Plugin service accounts are stamped as
+   * `kind: "plugin"`; other service accounts and unknown accounts stay unstamped.
    */
   promptAuthor(): UserMessageAuthor | undefined {
     const { accountId } = this.caller();
@@ -111,8 +112,21 @@ export class AccessSession {
       return undefined;
     }
     const summary = this.accessService.getAccountSummary(accountId);
-    if (!summary || summary.service) {
+    if (!summary) {
       return undefined;
+    }
+    if (summary.service) {
+      const pluginId = parsePluginClientId(summary.id);
+      if (!pluginId) {
+        return undefined;
+      }
+      return {
+        accountId: summary.id,
+        label: summary.label,
+        avatarRevision: summary.avatarRevision,
+        kind: "plugin",
+        pluginId,
+      };
     }
     return { accountId: summary.id, label: summary.label, avatarRevision: summary.avatarRevision };
   }

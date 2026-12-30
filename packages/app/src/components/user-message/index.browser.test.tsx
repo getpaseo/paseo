@@ -3,7 +3,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { within } from "@testing-library/dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n as testI18n } from "@/i18n/i18next";
-import { MessagePreview } from "./index";
+import { MessageAuthor, MessagePreview } from "./index";
+
+// The avatar fetches through host query state; the badge under test does not depend on it.
+vi.mock("@/accounts", () => ({
+  HostAccountAvatar: ({ label }: { label: string }) => <span>{label.slice(0, 1)}</span>,
+}));
 import { createUserMessageExpansion, type UserMessageExpansion } from "./expansion";
 import { UserMessageExpansionContext } from "./expansion-context";
 
@@ -126,4 +131,30 @@ it("tracks wrapping and replacement without reserving control space for short te
   await waitForLayout();
   expect(view().queryByRole("button")).toBeNull();
   expect(container.clientHeight).toBe(view().getByText("short").offsetHeight);
+});
+
+describe("MessageAuthor plugin badge", () => {
+  function renderAuthor(author: Parameters<typeof MessageAuthor>[0]["author"]) {
+    act(() => root.render(<MessageAuthor serverId="srv-1" author={author} />));
+  }
+
+  it("draws a Plugin badge for a plugin author", () => {
+    renderAuthor({
+      accountId: "plugin:paseo-duplex-voice",
+      label: "Duplex Voice",
+      avatarRevision: null,
+      kind: "plugin",
+      pluginId: "paseo-duplex-voice",
+    });
+
+    expect(view().getByTestId("user-message-author-plugin-badge").textContent).toBe("Plugin");
+    expect(view().getByText("Duplex Voice")).toBeTruthy();
+  });
+
+  it("draws no badge for a human author", () => {
+    renderAuthor({ accountId: "owner", label: "Mo", avatarRevision: null });
+
+    expect(view().queryByTestId("user-message-author-plugin-badge")).toBeNull();
+    expect(view().getByText("Mo")).toBeTruthy();
+  });
 });

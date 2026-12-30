@@ -412,6 +412,8 @@ export class AccessStore {
     label: string;
     permissions: readonly DaemonPermission[];
     metadata: Record<string, JsonValue>;
+    /** Previous default label; an existing row still carrying it is relabeled to `label`. */
+    legacyLabel?: string;
   }): ResolvedAccountRecord {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
@@ -424,6 +426,16 @@ export class AccessStore {
         JSON.stringify(input.metadata),
         nowIso,
       );
+      // INSERT OR IGNORE never relabels an existing row, so upgrade only a row that still
+      // carries the old default; a label a person set stays untouched.
+      if (input.legacyLabel && input.legacyLabel !== input.label) {
+        sql.run(
+          "UPDATE accounts SET label = ? WHERE id = ? AND label = ?",
+          input.label,
+          input.id,
+          input.legacyLabel,
+        );
+      }
       const row = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, input.id);
       if (!row) {
         throw new Error(`Failed to ensure service account: ${input.id}`);

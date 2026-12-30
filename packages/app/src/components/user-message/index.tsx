@@ -213,6 +213,7 @@ export function MessageAuthor({
   if (!serverId || !author) {
     return null;
   }
+  const isPlugin = author.kind === "plugin" || author.pluginId !== undefined;
   return (
     <View style={styles.author} testID="user-message-author">
       <HostAccountAvatar
@@ -225,6 +226,11 @@ export function MessageAuthor({
       <Text style={styles.authorName} numberOfLines={1}>
         {author.label}
       </Text>
+      {isPlugin ? (
+        <View style={styles.pluginBadge} testID="user-message-author-plugin-badge">
+          <Text style={styles.pluginBadgeText}>Plugin</Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -242,6 +248,17 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  pluginBadge: {
+    flexShrink: 0,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[0.5],
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface2,
+  },
+  pluginBadgeText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.code,
   },
   sender: { paddingRight: 0, borderRightWidth: 0, maxWidth: "100%" },
   senderText: { flexShrink: 1 },
