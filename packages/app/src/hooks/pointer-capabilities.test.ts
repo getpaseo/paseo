@@ -58,6 +58,12 @@ function createFakeDisplay(initial: {
 }
 
 describe("pointer capabilities", () => {
+  it("keeps desktop controls when a computer starts before its mouse connects", () => {
+    const display = createFakeDisplay({ finePointer: false, touchScreen: false });
+    const source = createPointerCapabilitiesSource(display.matchMedia);
+    expect(source.getSnapshot()).toEqual({ finePointer: true, touchScreen: false });
+  });
+
   it("keeps touch controls when a tablet's secondary mouse connects and disconnects", () => {
     const display = createFakeDisplay({
       finePointer: false,
@@ -65,17 +71,12 @@ describe("pointer capabilities", () => {
       touchPrimaryPointer: true,
     });
     const source = createPointerCapabilitiesSource(display.matchMedia);
-    const seen = [source.getSnapshot()];
-    const unsubscribe = source.subscribe(() => seen.push(source.getSnapshot()));
+    const touchControls = { finePointer: false, touchScreen: true };
+    expect(source.getSnapshot()).toEqual(touchControls);
     display.queries.secondaryMouse.setMatches(true);
+    expect(source.getSnapshot()).toEqual(touchControls);
     display.queries.secondaryMouse.setMatches(false);
-    unsubscribe();
-
-    expect(seen).toEqual([
-      { finePointer: false, touchScreen: true },
-      { finePointer: true, touchScreen: true },
-      { finePointer: false, touchScreen: true },
-    ]);
+    expect(source.getSnapshot()).toEqual(touchControls);
     expect(source.hasTouchPrimaryPointer()).toBe(true);
   });
 

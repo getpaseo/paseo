@@ -3,7 +3,7 @@ import { View, type PointerEvent as RNPointerEvent } from "react-native";
 import { GestureDetector, type GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
-import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { usePrefersFinePointer } from "@/hooks/pointer-capabilities";
 import { DragCursor } from "./drag-cursor";
 import {
   resolvePointerHandleGeometry,
@@ -36,7 +36,12 @@ const HIGHLIGHT_DELAY_MS = 100;
  * changes opacity, so hovering never creates or removes a view.
  */
 export function ResizeHandle(props: ResizeHandleProps) {
-  const { finePointer } = usePointerCapabilities();
+  const preferredFinePointer = usePrefersFinePointer();
+  // Swapping the element or its GestureDetector would detach the gesture in progress.
+  const [finePointer, setFinePointer] = useState(preferredFinePointer);
+  if (!props.pressed && finePointer !== preferredFinePointer) {
+    setFinePointer(preferredFinePointer);
+  }
   return finePointer ? <PointerHandle {...props} /> : <TouchHandle {...props} />;
 }
 

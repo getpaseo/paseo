@@ -76,9 +76,10 @@ class FakeMediaQueryList {
 
 function createControllablePointerSource() {
   const fine = new FakeMediaQueryList("(hover: hover) and (pointer: fine)", true);
+  const anyFine = new FakeMediaQueryList("(any-hover: hover) and (any-pointer: fine)", true);
   const anyCoarse = new FakeMediaQueryList("(any-pointer: coarse)", false);
   const primaryCoarse = new FakeMediaQueryList("(pointer: coarse)", false);
-  const queries = [fine, anyCoarse, primaryCoarse];
+  const queries = [fine, anyFine, anyCoarse, primaryCoarse];
   const source = createPointerCapabilitiesSource(
     (query) => queries.find((entry) => entry.media === query) as unknown as MediaQueryList,
   );
@@ -87,6 +88,7 @@ function createControllablePointerSource() {
     setPointerMode(mode: "pointer" | "touch") {
       const isTouch = mode === "touch";
       fine.setMatches(!isTouch);
+      anyFine.setMatches(!isTouch);
       anyCoarse.setMatches(isTouch);
       primaryCoarse.setMatches(isTouch);
     },

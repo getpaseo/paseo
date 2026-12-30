@@ -7,7 +7,7 @@ const TOUCH_SCREEN_QUERY = "(any-pointer: coarse)";
 const TOUCH_PRIMARY_POINTER_QUERY = "(pointer: coarse)";
 
 export interface PointerCapabilities {
-  /** A mouse-like pointer drives the UI. */
+  /** Controls can rely on hovering, even if a desktop's mouse has yet to connect. */
   finePointer: boolean;
   /** A touch screen is available, possibly next to a mouse on hybrid devices. */
   touchScreen: boolean;
@@ -18,6 +18,7 @@ type PointerInput = "fine" | "touch";
 
 export interface PointerCapabilitiesSource {
   getSnapshot: () => PointerCapabilities;
+  prefersFinePointer?: () => boolean;
   subscribe: (onChange: () => void) => () => void;
   hasTouchPrimaryPointer: () => boolean;
 }
@@ -51,6 +52,7 @@ export function createPointerCapabilitiesSource(
   let snapshot: PointerCapabilities = { finePointer: false, touchScreen: false };
   let lastInput: PointerInput | undefined;
   let observedTouch = false;
+  let observedFine = false;
   let stopWatching: (() => void) | undefined;
 
   function notify() {
@@ -59,30 +61,37 @@ export function createPointerCapabilitiesSource(
 
   function onDevicesChanged() {
     lastInput = undefined;
-    observedTouch = false;
+    if (touchScreenQuery.matches) observedTouch = false;
+    if (anyFinePointerQuery.matches) observedFine = false;
     notify();
   }
 
   function onInput(input: PointerInput) {
     if (input === lastInput) return;
     lastInput = input;
-    if (input === "touch") observedTouch = true;
+    if (input === "touch") observedTouch = !touchScreenQuery.matches;
+    else observedFine = !anyFinePointerQuery.matches;
     notify();
+  }
+
+  function getSnapshot() {
+    const touchScreen =
+      observedTouch || touchScreenQuery.matches || (browser?.navigator.maxTouchPoints ?? 0) > 0;
+    // Chromium can keep reporting no pointer after a desktop starts without its mouse.
+    const finePointer =
+      !touchPrimaryPointerQuery.matches &&
+      (observedFine || finePointerQuery.matches || anyFinePointerQuery.matches || !touchScreen);
+    if (snapshot.finePointer !== finePointer || snapshot.touchScreen !== touchScreen) {
+      snapshot = { finePointer, touchScreen };
+    }
+    return snapshot;
   }
 
   return {
     hasTouchPrimaryPointer: () => touchPrimaryPointerQuery.matches,
-    getSnapshot() {
-      const touchScreen =
-        observedTouch || touchScreenQuery.matches || (browser?.navigator.maxTouchPoints ?? 0) > 0;
-      // Chromium can keep reporting no pointer after a desktop starts without its mouse.
-      const finePointer = lastInput
-        ? lastInput === "fine"
-        : finePointerQuery.matches || anyFinePointerQuery.matches || !touchScreen;
-      if (snapshot.finePointer !== finePointer || snapshot.touchScreen !== touchScreen) {
-        snapshot = { finePointer, touchScreen };
-      }
-      return snapshot;
+    getSnapshot,
+    prefersFinePointer() {
+      return lastInput ? lastInput === "fine" : getSnapshot().finePointer;
     },
     subscribe(onChange) {
       listeners.add(onChange);
@@ -95,56 +104,29 @@ export function createPointerCapabilitiesSource(
         if (listeners.size !== 0) return;
         for (const query of queries) query.removeEventListener("change", onDevicesChanged);
         stopWatching?.();
-        onDevicesChanged();
+        stopWatching = undefined;
       };
     },
   };
 }
 
 function watchPointerInput(browser: Window, onInput: (input: PointerInput) => void) {
-  const pressed = new Set<number>();
-  let pending: number | undefined;
-  function cancel() {
-    if (pending === undefined) return;
-    browser.clearTimeout(pending);
-    pending = undefined;
-  }
-  function onPress(event: PointerEvent) {
-    cancel();
-    pressed.add(event.pointerId);
-  }
-  function onHover(event: PointerEvent) {
-    if (event.buttons !== 0 || (event.pointerType !== "mouse" && event.pointerType !== "pen"))
-      return;
-    if (pressed.size) {
-      pressed.delete(event.pointerId);
-      if (pressed.size) return;
+  function onPointer(event: PointerEvent) {
+    if (event.type === "pointermove") {
+      if (event.buttons === 0 && (event.pointerType === "mouse" || event.pointerType === "pen")) {
+        onInput("fine");
+      }
+    } else if (event.pointerType === "touch") {
+      onInput("touch");
+    } else if (event.pointerType === "mouse") {
+      onInput("fine");
     }
-    cancel();
-    onInput("fine");
   }
-  function onRelease(event: PointerEvent) {
-    pressed.delete(event.pointerId);
-    if (pressed.size) return;
-    const { pointerType } = event;
-    if (pointerType !== "mouse" && pointerType !== "touch") return;
-    // Switching handles replaces the gesture target. Let the drag and its click finish first.
-    cancel();
-    pending = browser.setTimeout(() => {
-      pending = undefined;
-      onInput(pointerType === "mouse" ? "fine" : "touch");
-    }, 0);
-  }
-  const controller = new AbortController();
-  const options = { capture: true, signal: controller.signal };
-  browser.addEventListener("pointerdown", onPress, options);
-  browser.addEventListener("pointermove", onHover, options);
-  browser.addEventListener("pointerup", onRelease, options);
-  browser.addEventListener("pointercancel", onRelease, options);
-  browser.addEventListener("blur", () => pressed.clear(), { signal: controller.signal });
+  browser.addEventListener("pointermove", onPointer, true);
+  browser.addEventListener("pointerup", onPointer, true);
   return () => {
-    cancel();
-    controller.abort();
+    browser.removeEventListener("pointermove", onPointer, true);
+    browser.removeEventListener("pointerup", onPointer, true);
   };
 }
 
@@ -170,6 +152,16 @@ function getServerSnapshot(): PointerCapabilities {
 export function usePointerCapabilities(): PointerCapabilities {
   const activeSource = useContext(PointerCapabilitiesContext);
   return useSyncExternalStore(activeSource.subscribe, activeSource.getSnapshot, getServerSnapshot);
+}
+
+/** A mouse can grab a tablet's resize handles without making other controls require hover. */
+export function usePrefersFinePointer(): boolean {
+  const source = useContext(PointerCapabilitiesContext);
+  return useSyncExternalStore(
+    source.subscribe,
+    source.prefersFinePointer ?? (() => source.getSnapshot().finePointer),
+    () => false,
+  );
 }
 
 /** True when a mouse-like pointer drives the UI, read at call time. */

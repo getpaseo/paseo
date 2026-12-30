@@ -300,33 +300,42 @@ describe.each([
 });
 
 it.each([
-  { startup: "no pointer", touch: false },
-  { startup: "only a touchscreen", touch: true },
-])("lets a mouse resize Explorer after starting with $startup", async ({ touch }) => {
-  const source = createPointerCapabilitiesSource(
-    (query) => window.matchMedia(touch && query.includes("coarse") ? "all" : "not all"),
-    window,
-  );
-  await mount(<PointerCapabilitiesProvider value={source}>{EXPLORER}</PointerCapabilitiesProvider>);
+  { startup: "no pointer", touch: false, secondaryMouse: false },
+  { startup: "only a touchscreen", touch: true, secondaryMouse: false },
+  { startup: "a tablet with a mouse", touch: true, secondaryMouse: true },
+])(
+  "lets a mouse resize Explorer after starting with $startup",
+  async ({ touch, secondaryMouse }) => {
+    const source = createPointerCapabilitiesSource((query) => {
+      const matches =
+        (touch && query.includes("coarse")) ||
+        (secondaryMouse && query.includes("any-pointer: fine"));
+      return window.matchMedia(matches ? "all" : "not all");
+    }, window);
+    await mount(
+      <PointerCapabilitiesProvider value={source}>{EXPLORER}</PointerCapabilitiesProvider>,
+    );
 
-  const panel = find("panel-content");
-  const { left, top, width } = panel.getBoundingClientRect();
-  const x = left + 3;
-  const y = top + 40;
-  const cursor = () => surfaceAt(x, y, "workspace-explorer-sidebar-resize-handle").cursor;
-  expect(cursor() === "col-resize").toBe(!touch);
-  await act(() => userEvent.hover(panel));
-  await mouse("mouseMoved", x, y, 0);
-  await expect.poll(cursor).toBe("col-resize");
-  await mouse("mousePressed", x, y);
-  try {
-    await mouse("mouseMoved", x - 15, y);
-    await mouse("mouseMoved", x - 80, y);
-    await expect.poll(() => panel.getBoundingClientRect().width).toBe(width + 80);
-  } finally {
-    await mouse("mouseReleased", x - 80, y);
-  }
-});
+    const panel = find("panel-content");
+    const { left, top, width } = panel.getBoundingClientRect();
+    const x = left + 3;
+    const y = top + 40;
+    const cursor = () => surfaceAt(x, y, "workspace-explorer-sidebar-resize-handle").cursor;
+    expect(cursor() === "col-resize").toBe(!touch);
+    await act(() => userEvent.hover(panel));
+    if (touch) expect(source.getSnapshot().finePointer).toBe(false);
+    await mouse("mouseMoved", x, y, 0);
+    await expect.poll(cursor).toBe("col-resize");
+    await mouse("mousePressed", x, y);
+    try {
+      await mouse("mouseMoved", x - 15, y);
+      await mouse("mouseMoved", x - 80, y);
+      await expect.poll(() => panel.getBoundingClientRect().width).toBe(width + 80);
+    } finally {
+      await mouse("mouseReleased", x - 80, y);
+    }
+  },
+);
 
 describe("split divider", () => {
   it("is a 1px line in the border colour at rest", async () => {
