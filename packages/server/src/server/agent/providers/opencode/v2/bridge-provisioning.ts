@@ -58,6 +58,11 @@ export async function hasManagedBridge(configDirectory: string): Promise<boolean
   return isManagedPackage(manifest) && Boolean(artifact?.length);
 }
 
+function normalizeLineEndings(content: Buffer): string {
+  // Latin-1 maps each byte to a distinct character, preserving all other differences.
+  return content.toString("latin1").replaceAll("\r\n", "\n");
+}
+
 export async function provisionLocalBridge(
   input: {
     configDirectory: string;
@@ -94,7 +99,7 @@ export async function provisionLocalBridge(
       const existingState = await readOptionalBinaryFile(stateTarget, runtime);
       if (!existingState) {
         await runtime.writeFileAtomic(stateTarget, state);
-      } else if (!existingState.equals(state)) {
+      } else if (normalizeLineEndings(existingState) !== normalizeLineEndings(state)) {
         throw new Error(`Cannot update OpenCode bridge state module at ${stateTarget}`);
       }
       const target = path.join(directory, "server.js");

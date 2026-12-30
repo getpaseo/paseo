@@ -394,6 +394,28 @@ test.each(["EPERM", "EACCES", "EBUSY"] as const)(
   30_000,
 );
 
+test("reuses bridge state across LF and CRLF builds", async () => {
+  const root = await createTempDir("paseo-opencode-state-eol-");
+  const { source, state } = await createBridgeFixtures(root);
+  const bundled = await readFile(new URL("./state.mjs", import.meta.url), "utf8");
+  const lf = bundled.replaceAll("\r\n", "\n");
+  const crlf = lf.replaceAll("\n", "\r\n");
+  const input = { configDirectory: root, artifact: source };
+  await writeFile(state, lf);
+  await provisionLocalBridge(input);
+
+  for (const [installed, incoming] of [
+    [lf, crlf],
+    [crlf, lf],
+  ] as const) {
+    const target = path.join(root, "plugins", "paseo-managed-bridge", "state.mjs");
+    await writeFile(target, installed);
+    await writeFile(state, incoming);
+    await provisionLocalBridge(input);
+    expect(await readFile(target, "utf8")).toBe(installed);
+  }
+});
+
 test("rejects when existing state.mjs differs from the incoming bridge state", async () => {
   const root = await createTempDir("paseo-opencode-state-mismatch-");
   const { source } = await createBridgeFixtures(root);
