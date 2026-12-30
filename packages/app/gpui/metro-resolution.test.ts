@@ -502,6 +502,46 @@ const CASES = [
     native: path.join(APP_DIR, "src/screens/workspace/use-enter-to-unarchive.ts"),
     web: path.join(APP_DIR, "src/screens/workspace/use-enter-to-unarchive.web.ts"),
   },
+  {
+    label: "anchor move listener",
+    origin: path.join(APP_DIR, "src/components/ui/hover-card.tsx"),
+    specifier: "./anchor-move-listener",
+    gpui: path.join(APP_DIR, "src/components/ui/anchor-move-listener.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/ui/anchor-move-listener.ts"),
+    web: path.join(APP_DIR, "src/components/ui/anchor-move-listener.web.ts"),
+  },
+  {
+    label: "tooltip focus",
+    origin: path.join(APP_DIR, "src/components/ui/tooltip.tsx"),
+    specifier: "./tooltip-focus",
+    gpui: path.join(APP_DIR, "src/components/ui/tooltip-focus.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/ui/tooltip-focus.ts"),
+    web: path.join(APP_DIR, "src/components/ui/tooltip-focus.web.ts"),
+  },
+  {
+    label: "middle click close",
+    origin: path.join(APP_DIR, "src/screens/workspace/tabs/tab-strip.tsx"),
+    specifier: "./middle-click-close",
+    gpui: path.join(APP_DIR, "src/screens/workspace/tabs/middle-click-close.gpui.ts"),
+    native: path.join(APP_DIR, "src/screens/workspace/tabs/middle-click-close.ts"),
+    web: path.join(APP_DIR, "src/screens/workspace/tabs/middle-click-close.web.ts"),
+  },
+  {
+    label: "hover safe zone",
+    origin: path.join(APP_DIR, "src/components/ui/hover-card.tsx"),
+    specifier: "@/hooks/use-hover-safe-zone",
+    gpui: path.join(APP_DIR, "src/hooks/use-hover-safe-zone.gpui.ts"),
+    native: path.join(APP_DIR, "src/hooks/use-hover-safe-zone.ts"),
+    web: path.join(APP_DIR, "src/hooks/use-hover-safe-zone.web.ts"),
+  },
+  {
+    label: "combobox placement policy",
+    origin: path.join(APP_DIR, "src/components/ui/combobox.tsx"),
+    specifier: "./combobox-placement-policy",
+    gpui: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.gpui.ts"),
+    native: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.ts"),
+    web: path.join(APP_DIR, "src/components/ui/combobox-placement-policy.web.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
