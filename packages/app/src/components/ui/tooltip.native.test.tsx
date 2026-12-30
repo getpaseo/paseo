@@ -292,10 +292,12 @@ describe("TooltipTrigger on native desktop (GPUI)", () => {
         </Tooltip>,
       );
 
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await expect
+        .poll(() => {
+          const surface = container?.querySelector('[data-testid="anchored-tooltip"]');
+          return (surface?.parentElement as HTMLElement | null)?.style.height;
+        })
+        .toBe("214px");
 
       expect(container?.querySelector('[data-testid="unexpected-modal"]')).toBeNull();
       expect(container?.querySelector('[data-testid="tooltip-portal"]')).not.toBeNull();
@@ -306,8 +308,6 @@ describe("TooltipTrigger on native desktop (GPUI)", () => {
       // bottomEdge = (240 - 6) - 20 = 214px.
       expect(surface?.getAttribute("data-left")).toBe("110");
       expect(surface?.getAttribute("data-bottom")).toBe("0");
-      const holderStyle = (surface?.parentElement as HTMLElement | null)?.style;
-      expect(holderStyle?.height).toBe("214px");
 
       renderTooltip(
         <Tooltip open={false} anchorRect={ANCHOR_RECT}>
