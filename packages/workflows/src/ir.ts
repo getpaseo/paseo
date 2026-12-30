@@ -24,7 +24,7 @@ import {
   validateOutcomeRoutes,
   type IntegrationLookup,
 } from "./internal/outcomes.js";
-import { routesOf } from "./internal/routes.js";
+import { hasTriggerConditions, routesOf } from "./internal/routes.js";
 import type { IntegrationRegistry, WorkflowIntegration } from "./index.js";
 
 export type {
@@ -59,10 +59,12 @@ export interface TriggerRecurrenceIR {
   readonly timezone?: string;
 }
 
-export interface TriggerBindingIR {
+export interface TriggerIR {
+  readonly event: string;
   readonly connection?: string;
   readonly filters?: JsonObject;
   readonly recurrence?: TriggerRecurrenceIR;
+  readonly next: string;
 }
 
 export interface InputSpecIR {
@@ -239,13 +241,12 @@ export interface WorkflowIR {
   readonly version: 1;
   readonly id: string;
   readonly enabled: boolean;
-  readonly on: Readonly<Record<string, TriggerBindingIR>>;
+  readonly on: readonly TriggerIR[];
   readonly intake?: JsonObject;
   readonly inputs?: Readonly<Record<string, InputSpecIR>>;
   readonly values?: Readonly<Record<string, ExprNode>>;
   readonly subject?: WorkflowSubjectIR;
   readonly maxRuntimeMs?: number;
-  readonly initial: string;
   readonly states: Readonly<Record<string, StepIR>>;
   readonly publish?: WorkflowPublishIR;
 }
@@ -350,11 +351,13 @@ const TriggerRecurrenceSchema = z
   })
   .strict();
 
-const TriggerBindingSchema: z.ZodType<TriggerBindingIR> = z
+const TriggerIRSchema: z.ZodType<TriggerIR> = z
   .object({
+    event: z.string().min(1),
     connection: z.string().min(1).optional(),
     filters: JsonObjectSchema.optional(),
     recurrence: TriggerRecurrenceSchema.optional(),
+    next: z.string().min(1),
   })
   .strict();
 
@@ -546,7 +549,7 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
     version: z.literal(1),
     id: z.string().min(1),
     enabled: z.boolean(),
-    on: z.record(z.string().min(1), TriggerBindingSchema),
+    on: z.array(TriggerIRSchema).min(1),
     intake: JsonObjectSchema.optional(),
     inputs: z.record(z.string().min(1), InputSpecSchema).optional(),
     values: z.record(z.string().min(1), ExprNodeSchema).optional(),
@@ -558,7 +561,6 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
       .strict()
       .optional(),
     maxRuntimeMs: z.number().int().positive().optional(),
-    initial: z.string().min(1),
     states: z.record(z.string().min(1), StepIRSchema),
     publish: z
       .object({
@@ -574,7 +576,8 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
 /**
  * Validate a `WorkflowIR` structurally and statically:
  * - Schema shape (pure JSON, zero closures)
- * - Initial state and all transition targets exist (or valid terminals)
+ * - Non-empty `on` trigger list with existing `next` states and no shadowed triggers
+ * - All transition targets exist (or valid terminals)
  * - `on` routes only outcomes the step can report, and every one of them has a route
  * - `maxLoops` comes with `onMaxLoopsExceeded`, and every cycle contains such a state
  * - All `steps.<id>.*` expression references point to existing states
@@ -680,12 +683,7 @@ export function validateWorkflowIR(
   if (stateIds.size === 0) {
     issues.push({ path: "states", message: "workflow must declare at least one state" });
   }
-  if (!stateIds.has(ir.initial)) {
-    issues.push({
-      path: "initial",
-      message: `initial state "${ir.initial}" does not exist in states`,
-    });
-  }
+  validateTriggers(ir.on, stateIds, issues);
 
   const integrations = toIntegrationLookup(options.integrations);
   for (const [key, step] of Object.entries(ir.states)) {
@@ -711,6 +709,31 @@ export function validateWorkflowIR(
   }
 
   return ir;
+}
+
+function validateTriggers(
+  triggers: readonly TriggerIR[],
+  stateIds: ReadonlySet<string>,
+  issues: WorkflowValidationIssue[],
+): void {
+  const unconditionedEvents = new Set<string>();
+  for (let i = 0; i < triggers.length; i += 1) {
+    const trigger = triggers[i]!;
+    if (!stateIds.has(trigger.next)) {
+      issues.push({
+        path: `on.${i}.next`,
+        message: `step "${trigger.next}" does not exist in states`,
+      });
+    }
+    if (unconditionedEvents.has(trigger.event)) {
+      issues.push({
+        path: `on.${i}`,
+        message: `never runs: an earlier "${trigger.event}" trigger always matches first`,
+      });
+    } else if (!hasTriggerConditions(trigger)) {
+      unconditionedEvents.add(trigger.event);
+    }
+  }
 }
 
 function validateStepExpressionReferences(

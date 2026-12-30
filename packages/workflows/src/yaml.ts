@@ -36,7 +36,7 @@ import {
   type SubjectConflictPolicy,
   type TerminalStatus,
   type TransitionTargetIR,
-  type TriggerBindingIR,
+  type TriggerIR,
   type WaitWorkflowStepIR,
   type WorkflowIR,
   type WorktreeTargetIR,
@@ -95,8 +95,8 @@ const KNOWN_AGENT_STEP_KEYS = new Set([
 
 /**
  * Compile a YAML workflow document into pure validated JSON `WorkflowIR`.
- * Supports both multi-state workflows (`initial` + `states`/`steps`) and existing
- * 1-state Hub trigger shorthand (`name` + `on` + `run`).
+ * Supports multi-state workflows (`on` list with `next` + `states`/`steps`) and
+ * 1-state shorthand (`name` + `on` list + `run`).
  */
 export function compileWorkflowYaml(source: string): WorkflowIR {
   let raw: unknown;
@@ -120,7 +120,6 @@ export function compileWorkflowObject(raw: unknown): WorkflowIR {
   }
 
   const enabled = readOptionalBoolean(raw, "enabled", "$") ?? true;
-  const on = parseOnRecord(raw["on"], "on");
   const intake = parseOptionalJsonObject(raw["intake"], "intake");
   const inputs = parseOptionalInputs(raw["inputs"], "inputs");
   const values = parseOptionalExprRecord(raw["values"], "values");
@@ -134,14 +133,14 @@ export function compileWorkflowObject(raw: unknown): WorkflowIR {
     throw new WorkflowYamlError("$", 'workflow cannot declare both "run" and "states"/"steps"');
   }
 
-  let initial: string;
+  const on = parseOnList(raw["on"], "on", hasRun ? "run" : undefined);
+
   let states: Record<string, StepIR>;
 
   if (hasRun) {
     if (!isPlainObject(raw["run"])) {
       throw new WorkflowYamlError("run", '"run" must be a mapping');
     }
-    initial = "run";
     states = {
       run: parseAgentStep("run", raw["run"], "run", true),
     };
@@ -150,11 +149,6 @@ export function compileWorkflowObject(raw: unknown): WorkflowIR {
     if (!isPlainObject(rawStates)) {
       throw new WorkflowYamlError("$", 'workflow must declare "states" (or 1-state "run")');
     }
-    const rawInitial = readOptionalString(raw, "initial", "$");
-    if (rawInitial === undefined) {
-      throw new WorkflowYamlError("$", 'multi-state workflow requires "initial"');
-    }
-    initial = rawInitial;
     states = {};
     for (const [stateId, stateBody] of Object.entries(rawStates)) {
       states[stateId] = parseStep(stateId, stateBody, `states.${stateId}`);
@@ -173,7 +167,6 @@ export function compileWorkflowObject(raw: unknown): WorkflowIR {
     values,
     subject,
     maxRuntimeMs,
-    initial,
     states,
     publish,
   });
@@ -181,48 +174,50 @@ export function compileWorkflowObject(raw: unknown): WorkflowIR {
   return validateWorkflowIR(ir);
 }
 
-function parseOnRecord(value: unknown, path: string): Readonly<Record<string, TriggerBindingIR>> {
-  if (!isPlainObject(value)) {
-    throw new WorkflowYamlError(path, '"on" must be a mapping of event names to trigger bindings');
+function parseOnList(value: unknown, path: string, shorthandNext?: string): readonly TriggerIR[] {
+  if (!Array.isArray(value)) {
+    throw new WorkflowYamlError(path, '"on" must be a list of triggers, each with an "event"');
   }
-  const out: Record<string, TriggerBindingIR> = {};
-  for (const [eventName, rawBinding] of Object.entries(value)) {
-    if (rawBinding === null || rawBinding === undefined) {
-      out[eventName] = {};
-      continue;
+  return value.map((rawTrigger, index) => {
+    const itemPath = `${path}.${index}`;
+    if (!isPlainObject(rawTrigger)) {
+      throw new WorkflowYamlError(itemPath, "trigger must be a mapping");
     }
-    if (!isPlainObject(rawBinding)) {
-      throw new WorkflowYamlError(`${path}.${eventName}`, "trigger binding must be a mapping");
+    const event = readRequiredString(rawTrigger, "event", itemPath);
+    if (shorthandNext !== undefined && rawTrigger["next"] !== undefined) {
+      throw new WorkflowYamlError(
+        `${itemPath}.next`,
+        'single-state "run" triggers do not take "next"',
+      );
     }
-    const binding: {
+    const next = shorthandNext ?? readRequiredString(rawTrigger, "next", itemPath);
+    const trigger: {
+      event: string;
       connection?: string;
       filters?: JsonObject;
-      recurrence?: TriggerBindingIR["recurrence"];
-    } = {};
-    const connection = readOptionalString(rawBinding, "connection", `${path}.${eventName}`);
+      recurrence?: TriggerIR["recurrence"];
+      next: string;
+    } = { event, next };
+    const connection = readOptionalString(rawTrigger, "connection", itemPath);
     if (connection !== undefined) {
-      binding.connection = connection;
+      trigger.connection = connection;
     }
-    const filters = parseOptionalJsonObject(rawBinding["filters"], `${path}.${eventName}.filters`);
+    const filters = parseOptionalJsonObject(rawTrigger["filters"], `${itemPath}.filters`);
     if (filters !== undefined) {
-      binding.filters = filters;
+      trigger.filters = filters;
     }
-    if (rawBinding["recurrence"] !== undefined) {
-      const rec = rawBinding["recurrence"];
+    if (rawTrigger["recurrence"] !== undefined) {
+      const rec = rawTrigger["recurrence"];
       if (!isPlainObject(rec)) {
-        throw new WorkflowYamlError(
-          `${path}.${eventName}.recurrence`,
-          "recurrence must be a mapping",
-        );
+        throw new WorkflowYamlError(`${itemPath}.recurrence`, "recurrence must be a mapping");
       }
-      const start = readRequiredString(rec, "start", `${path}.${eventName}.recurrence`);
-      const rule = readRequiredString(rec, "rule", `${path}.${eventName}.recurrence`);
-      const timezone = readOptionalString(rec, "timezone", `${path}.${eventName}.recurrence`);
-      binding.recurrence = timezone === undefined ? { start, rule } : { start, rule, timezone };
+      const start = readRequiredString(rec, "start", `${itemPath}.recurrence`);
+      const rule = readRequiredString(rec, "rule", `${itemPath}.recurrence`);
+      const timezone = readOptionalString(rec, "timezone", `${itemPath}.recurrence`);
+      trigger.recurrence = timezone === undefined ? { start, rule } : { start, rule, timezone };
     }
-    out[eventName] = binding;
-  }
-  return out;
+    return trigger;
+  });
 }
 
 function parseStep(stateId: string, raw: unknown, path: string): StepIR {

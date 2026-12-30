@@ -1,4 +1,16 @@
-import type { StepIR, TransitionTargetIR } from "../ir.js";
+import type { JsonObject, StepIR, TransitionTargetIR, TriggerIR } from "../ir.js";
+
+/** True when a trigger declares at least one filter entry. */
+export function hasTriggerFilters(
+  trigger: TriggerIR,
+): trigger is TriggerIR & { readonly filters: JsonObject } {
+  return trigger.filters !== undefined && Object.keys(trigger.filters).length > 0;
+}
+
+/** True when a trigger constrains which events of its `event` type it matches. */
+export function hasTriggerConditions(trigger: TriggerIR): boolean {
+  return trigger.connection !== undefined || hasTriggerFilters(trigger);
+}
 
 /** The route `on` gives an outcome: its own, else the catch-all. */
 export function outcomeRoute(on: StepIR["on"], outcome: string): TransitionTargetIR | undefined {
