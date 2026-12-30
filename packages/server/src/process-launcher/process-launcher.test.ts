@@ -837,6 +837,25 @@ describe.runIf(isLinux)("ProcessLauncher Linux proxy-specific guarantees", () =>
     expect(helperFd2).toBe("/dev/null");
   });
 
+  test("keeps the worker source out of the helper's command line", async () => {
+    const launcher = createProcessLauncher({ mode: "proxy" });
+    launchers.push(launcher);
+    await launcher.start();
+
+    const { stdout } = await launcher.execFile("ps", [
+      "-ww",
+      "-o",
+      "args=",
+      "-p",
+      String(launcher.helperPid),
+    ]);
+
+    // `pkill -f` matches the full command line, so source text here lets an agent's
+    // unrelated pattern kill the helper every agent shares.
+    expect(stdout).toContain("process-launcher-worker.cjs");
+    expect(stdout).not.toContain("req.shell");
+  });
+
   test("supports multiple independent instances concurrently without interference", async () => {
     const baseA = fs.mkdtempSync(path.join(os.tmpdir(), "pl-a-"));
     const baseB = fs.mkdtempSync(path.join(os.tmpdir(), "pl-b-"));
