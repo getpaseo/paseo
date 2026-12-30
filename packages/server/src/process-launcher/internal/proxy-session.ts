@@ -92,10 +92,16 @@ function buildHelperEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+async function prepareDefaultHelper(socketDir: string): Promise<HelperCommandSpec> {
+  // Inline source would let an unrelated pkill -f pattern match the shared helper.
+  const workerPath = path.join(socketDir, WORKER_FILE_NAME);
+  await writeFile(workerPath, WORKER_SOURCE, { mode: 0o600 });
+  return { executable: process.execPath, args: [workerPath] };
+}
+
 async function createPrivateSocketDirectory(preferredBaseDir?: string): Promise<{
   readonly socketDir: string;
   readonly socketPath: string;
-  readonly workerPath: string;
 }> {
   const candidates: string[] = [];
   if (preferredBaseDir) {
@@ -117,11 +123,7 @@ async function createPrivateSocketDirectory(preferredBaseDir?: string): Promise<
       await chmod(socketDir, 0o700);
       const socketPath = path.join(socketDir, "s");
       if (Buffer.byteLength(socketPath, "utf8") <= MAX_SUN_PATH_BYTES) {
-        // The worker runs from this file because `node -e` would put its whole source in the
-        // helper's command line, where an unrelated `pkill -f` pattern can match it.
-        const workerPath = path.join(socketDir, WORKER_FILE_NAME);
-        await writeFile(workerPath, WORKER_SOURCE, { mode: 0o600 });
-        return { socketDir, socketPath, workerPath };
+        return { socketDir, socketPath };
       }
       await rm(socketDir, { recursive: true, force: true });
     } catch {
@@ -266,16 +268,17 @@ export class ProxySession {
 
   private async boot(): Promise<void> {
     try {
-      const { socketDir, socketPath, workerPath } = await createPrivateSocketDirectory(
+      const { socketDir, socketPath } = await createPrivateSocketDirectory(
         this.options.socketBaseDir,
       );
       this.socketDir = socketDir;
+      const command = this.options.helperCommand ?? (await prepareDefaultHelper(socketDir));
       if (this.status === "closing" || this.status === "closed") {
         await this.cleanupSocketDir();
         return;
       }
       await this.listenUnixSocket(socketPath);
-      await this.spawnHelperAndWaitReady(socketPath, workerPath);
+      await this.spawnHelperAndWaitReady(socketPath, command);
     } catch (error) {
       this.handleUnexpectedDeath(error instanceof Error ? error : new Error(String(error)), true);
       throw error;
@@ -306,14 +309,11 @@ export class ProxySession {
     });
   }
 
-  private spawnHelperAndWaitReady(socketPath: string, workerPath: string): Promise<void> {
+  private spawnHelperAndWaitReady(socketPath: string, command: HelperCommandSpec): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const command = this.options.helperCommand?.executable ?? process.execPath;
-      const args = this.options.helperCommand ? [...this.options.helperCommand.args] : [workerPath];
-
       let helper: ChildProcess;
       try {
-        helper = nodeSpawn(command, args, {
+        helper = nodeSpawn(command.executable, command.args, {
           env: buildHelperEnv(),
           stdio: ["ignore", "ignore", "ignore", "ipc"],
         });
