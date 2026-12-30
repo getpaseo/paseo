@@ -459,4 +459,24 @@ describe("copyWorktreeIncludes", () => {
     });
     expect(await readFile(join(worktree, "shared.json"), "utf8")).toBe('{"shared":true}');
   });
+
+  it("reports the Git error when Git stops before reading every path", async () => {
+    // Git exits at the first path inside a submodule. The paths need more room than a pipe
+    // holds, so the rest of the write fails after Git has gone.
+    const folder = `vendor/${"a".repeat(200)}/${"b".repeat(200)}/${"c".repeat(200)}`;
+    const names = Array.from({ length: 300 }, (_, i) => `${folder}/${i}`);
+    await writeSource({
+      ".gitignore": "vendor/\n",
+      ".worktreeinclude": "vendor/\n",
+      ...Object.fromEntries(names.map((name) => [name, ""])),
+    });
+    const commit = "1".repeat(40);
+    execFileSync("git", ["update-index", "--add", "--cacheinfo", `160000,${commit},vendor`], {
+      cwd: worktree,
+    });
+
+    await expect(copyWorktreeIncludes(worktree, source)).rejects.toThrow(
+      "is in submodule 'vendor'",
+    );
+  });
 });
