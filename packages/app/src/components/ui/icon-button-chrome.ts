@@ -115,7 +115,8 @@ export function iconButtonChromeStyle({
   round = false,
   style,
 }: IconButtonChromeOptions): StyleProp<ViewStyle> {
-  const highlighted = state?.active || state?.hovered || state?.pressed || state?.open;
+  const highlighted =
+    state?.active || (!disabled && Boolean(state?.hovered || state?.pressed || state?.open));
   return [
     resolveIconButtonFrame(size, compact),
     round ? styles.round : null,

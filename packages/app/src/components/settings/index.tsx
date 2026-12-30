@@ -293,7 +293,12 @@ export function SettingsSelect<Value extends string>({
   );
   const renderTrigger = useCallback(
     (triggerProps: SelectFieldTriggerProps) => (
-      <DropdownTriggerView disabled={triggerProps.disabled} pressed={triggerProps.active}>
+      <DropdownTriggerView
+        disabled={triggerProps.disabled}
+        hovered={triggerProps.hovered}
+        open={triggerProps.open}
+        pressed={triggerProps.pressed}
+      >
         {triggerProps.display?.label ?? triggerProps.placeholder}
       </DropdownTriggerView>
     ),
