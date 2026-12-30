@@ -244,6 +244,8 @@ function serveWebUiFile(options: ServeWebUiFileOptions): void {
   }
 
   const stream = createReadStream(finalFile);
+  // pipe() leaves the file open when the client disconnects before the end.
+  res.once("close", () => stream.destroy());
   stream.on("error", () => {
     if (!res.headersSent) {
       res.status(500).end();

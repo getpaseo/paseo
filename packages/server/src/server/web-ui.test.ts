@@ -1,3 +1,4 @@
+import { readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -67,6 +68,30 @@ async function request(
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+}
+
+// Linux exposes the real open descriptors without replacing file or HTTP methods.
+function openDescriptors(filePath: string): string[] {
+  const realFilePath = realpathSync(filePath);
+  return readdirSync("/proc/self/fd").filter((fd) => {
+    try {
+      return readlinkSync(`/proc/self/fd/${fd}`) === realFilePath;
+    } catch (error) {
+      // A descriptor can close between listing it and reading its link.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  });
+}
+
+async function cancelAfterFirstChunk(port: number, requestPath: string): Promise<void> {
+  const req = http.get({ hostname: "127.0.0.1", port, path: requestPath, agent: false });
+  const [res] = (await once(req, "response")) as [http.IncomingMessage];
+  expect(res.statusCode).toBe(200);
+  await once(res, "data");
+  const closed = once(res, "close");
+  res.destroy();
+  await closed;
 }
 
 function createApp(options: { enabled: boolean; distDir: string | null }): express.Application {
@@ -343,6 +368,29 @@ describe("daemon web UI route module", () => {
 
     expect(res.headers["cache-control"]).toBe("no-cache");
   });
+
+  test.skipIf(process.platform !== "linux")(
+    "closes the asset file when the client disconnects mid-transfer",
+    async () => {
+      const assetPath = path.join(distDir, "_expo", "large.js");
+      await mkdir(path.dirname(assetPath), { recursive: true });
+      // Larger than the socket buffers, so the transfer cannot finish on its own.
+      await writeFile(assetPath, Buffer.alloc(32 * 1024 * 1024));
+      const server = http.createServer(createApp({ enabled: true, distDir }));
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const { port } = server.address() as { port: number };
+
+      try {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await cancelAfterFirstChunk(port, "/_expo/large.js");
+        }
+        await expect.poll(() => openDescriptors(assetPath), { timeout: 10_000 }).toEqual([]);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+  );
 
   test("only handles GET and HEAD requests", async () => {
     const app = createApp({ enabled: true, distDir });
