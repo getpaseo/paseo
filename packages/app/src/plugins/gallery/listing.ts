@@ -105,11 +105,11 @@ export function shortRevision(revision: string | undefined): string | undefined 
 export function matchesListingText(
   listing: PluginListing,
   language: string,
-  query: string,
+  normalizedQuery: string,
 ): boolean {
   const localized = listingText(listing, language);
   return [listing.name, listing.description, localized.name, localized.description].some((field) =>
-    field.toLowerCase().includes(query),
+    field.toLowerCase().includes(normalizedQuery),
   );
 }
 
