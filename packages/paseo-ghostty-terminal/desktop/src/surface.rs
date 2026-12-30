@@ -306,6 +306,11 @@ impl TerminalSurface {
         self.links.active(self.frame.as_ref()?.lines())
     }
 
+    #[cfg(test)]
+    fn pointer_cursor(&self) -> gpui::CursorStyle {
+        pointer_cursor_style(self.active_link().is_some())
+    }
+
     /// Looks for a link where the pointer is, after it or the screen changed.
     fn follow_link(&mut self, cx: &mut Context<Self>) {
         let cell = self.pointer.and_then(|position| self.cell_at(position));
@@ -580,6 +585,14 @@ impl Blink {
     }
 }
 
+fn pointer_cursor_style(has_link: bool) -> gpui::CursorStyle {
+    if has_link {
+        gpui::CursorStyle::PointingHand
+    } else {
+        gpui::CursorStyle::IBeam
+    }
+}
+
 impl Render for TerminalSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.presented {
@@ -629,9 +642,7 @@ impl Render for TerminalSurface {
                     bounds.set(painted);
                     let underlined = link.as_ref().map_or(&[][..], |link| &link.cells);
                     frame.paint(painted, underlined, mark, window, cx);
-                    if link.is_some() {
-                        window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
-                    }
+                    window.set_cursor_style(pointer_cursor_style(link.is_some()), &hitbox);
                     let text = composing.as_deref().unwrap_or_default();
                     let preedit = frame.preedit(text, painted, window);
                     preedit.paint(window, cx);
