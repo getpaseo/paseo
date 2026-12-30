@@ -892,12 +892,14 @@ describe("file explorer service", () => {
     try {
       const filePath = path.join(root, "exact.txt");
       await writeFile(filePath, "");
-      await truncate(filePath, inlineLimit);
+      await truncate(filePath, inlineLimit - 1);
+      await appendFile(filePath, Buffer.from([0x7f]));
 
       const result = await readExplorerFileBytes({ root, relativePath: "exact.txt" });
 
       expect(result.size).toBe(inlineLimit);
       expect(result.bytes.byteLength).toBe(inlineLimit);
+      expect(result.bytes[inlineLimit - 1]).toBe(0x7f);
       // Sparse zeros classify as binary, as before the cap existed.
       expect(result.kind).toBe("binary");
     } finally {

@@ -3,6 +3,7 @@ import type { FileHandle } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
 import pLimit from "p-limit";
+import { createKeyedSerializer } from "../keyed-serializer.js";
 import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
 
@@ -138,28 +139,7 @@ function matchesExpectedRevision(
 }
 
 // Only writers in this daemon participate. External editors can still race the rename.
-const explorerWriteLocks = new Map<string, Promise<void>>();
-
-async function withExplorerWriteLock(
-  resolvedPath: string,
-  run: () => Promise<ExplorerFileWriteResult>,
-): Promise<ExplorerFileWriteResult> {
-  const previous = explorerWriteLocks.get(resolvedPath);
-  let resolve!: () => void;
-  const promise = new Promise<void>((release) => {
-    resolve = release;
-  });
-  explorerWriteLocks.set(resolvedPath, promise);
-  try {
-    await previous;
-    return await run();
-  } finally {
-    resolve();
-    if (explorerWriteLocks.get(resolvedPath) === promise) {
-      explorerWriteLocks.delete(resolvedPath);
-    }
-  }
-}
+const explorerWrites = createKeyedSerializer();
 
 const IMAGE_MIME_TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -585,7 +565,7 @@ export async function writeExplorerFile({
     // in-process writes to this path: without the lock, two concurrent
     // writers with the same expected revision could both pass the re-check
     // and the later rename would silently overwrite the earlier write.
-    return await withExplorerWriteLock(filePath.resolvedPath, async () => {
+    return await explorerWrites.run<ExplorerFileWriteResult>(filePath.resolvedPath, async () => {
       const latestStats = await fs.stat(filePath.resolvedPath, { bigint: true });
       if (!matchesExpectedRevision(latestStats, expectedModifiedAt, expectedRevision)) {
         return {
