@@ -117,6 +117,9 @@
     "zod": "4.6.7"
   },
   "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
     "react-native": {
       "optional": true
     }

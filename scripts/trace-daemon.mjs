@@ -165,10 +165,13 @@ async function main() {
   // paths. Analyze them at their real importer so nft retains the package exports,
   // manifests and workspace symlinks used by Node's resolution.
   const runtimeDependencies = new Map([
-    ["packages/cli/dist/index.js", ["@getpaseo/server"]],
-    [terminalModule, ["@getpaseo/cli/bin/paseo", "node-pty/package.json"]],
+    ["packages/cli/dist/index.js", ["@getpaseo/server", "@getpaseo/cli/bin/paseo"]],
+    [terminalModule, ["node-pty/package.json"]],
     [sherpaModule, ["sherpa-onnx-node"]],
-    [sherpaEnvModule, [`${sherpaPlatformPackageName()}/package.json`]],
+    [
+      sherpaEnvModule,
+      ["sherpa-onnx-node/package.json", `${sherpaPlatformPackageName()}/package.json`],
+    ],
     ...(traceDesktop
       ? [
           ["packages/desktop/dist/daemon/runtime-paths.js", ["@getpaseo/server"]],
