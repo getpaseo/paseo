@@ -1345,11 +1345,16 @@ export class ACPAgentClient implements AgentClient {
         transformed.models,
         transformed.configOptions,
       );
-      const models = this.catalogModelResolver
+      const resolver =
+        this.catalogModelResolver ??
+        (options.providerOptions?.perModelThinkingOptions === true
+          ? resolvePerModelThinkingOptions
+          : undefined);
+      const models = resolver
         ? await runProviderRefreshActivity(context, "catalog.resolve", () =>
             raceProviderRefreshAbort(
               context?.signal,
-              this.catalogModelResolver?.({
+              resolver({
                 connection: initializedProbe.connection,
                 sessionId: response.sessionId,
                 models: derivedModels,
@@ -1361,7 +1366,7 @@ export class ACPAgentClient implements AgentClient {
                     : configOptions,
                 logger: this.logger,
                 provider: this.provider,
-              }) ?? Promise.resolve(derivedModels),
+              }),
             ),
           )
         : derivedModels;
@@ -4481,6 +4486,66 @@ function normalizeConfigFeatureValue(value: unknown): string {
     return "";
   }
   throw new Error(`ACP feature value must be a string`);
+}
+
+export async function resolvePerModelThinkingOptions({
+  connection,
+  sessionId,
+  models,
+  configOptions,
+  runRequest,
+  transformConfigOptions,
+  logger,
+  provider,
+}: ACPCatalogModelResolverContext): Promise<AgentModelDefinition[]> {
+  if (models.length <= 1) {
+    return models;
+  }
+  const modelOption = findSelectConfigOption({ configOptions, category: "model" });
+  if (!modelOption) {
+    return models;
+  }
+
+  const resolved: AgentModelDefinition[] = [];
+  for (const model of models) {
+    try {
+      const response = await runRequest(() =>
+        connection.setSessionConfigOption({
+          sessionId,
+          configId: modelOption.id,
+          value: model.id,
+        }),
+      );
+      const modelConfigOptions = transformConfigOptions(response.configOptions ?? []);
+      const thinkingOptions = deriveSelectorOptions(modelConfigOptions, "thought_level");
+      resolved.push({
+        ...model,
+        thinkingOptions: thinkingOptions.length > 0 ? thinkingOptions : undefined,
+        defaultThinkingOptionId:
+          thinkingOptions.find((option) => option.isDefault)?.id ?? undefined,
+      });
+    } catch (error) {
+      const errorMessage = toDiagnosticErrorMessage(error);
+      if (model.isDefault) {
+        logger.warn(
+          { modelId: model.id, error: errorMessage },
+          `${provider} catalog probe could not refresh thinking options for current model "${model.id}"; keeping session options`,
+        );
+        resolved.push(model);
+        continue;
+      }
+      logger.warn(
+        { modelId: model.id, error: errorMessage },
+        `${provider} catalog probe could not resolve thinking options for model "${model.id}"; omitting thinking options`,
+      );
+      resolved.push({
+        ...model,
+        thinkingOptions: undefined,
+        defaultThinkingOptionId: undefined,
+      });
+    }
+  }
+  return resolved;
 }
 
 export function deriveSelectorOptions(

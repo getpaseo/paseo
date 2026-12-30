@@ -2758,7 +2758,51 @@ describe("ACPAgentClient catalog discovery without a model resolver", () => {
     },
   );
 
-  test("never switches models during catalog discovery even with multiple models and a thinking picker", async () => {
+  test("discovers thinking options for each model when the ACP provider opts in", async () => {
+    const configOptions = (model: string) => [
+      selectConfigOption("model", ["full", "lite"], model),
+      selectConfigOption(
+        "thought_level",
+        model === "full" ? ["low", "high", "max"] : ["low", "high"],
+        "high",
+      ),
+    ];
+    class TestClient extends GenericACPAgentClient {
+      protected override async spawnProcess(): Promise<SpawnedACPProcess> {
+        return {
+          child: createProbeChildStub(),
+          connection: {
+            newSession: async () => ({ sessionId: "probe", configOptions: configOptions("full") }),
+            setSessionConfigOption: async ({ value }: { value: string }) => ({
+              configOptions: configOptions(value),
+            }),
+          },
+          initialize: { agentCapabilities: {} },
+        } as unknown as SpawnedACPProcess;
+      }
+
+      protected override async closeProbe(): Promise<void> {}
+    }
+
+    const client = new TestClient({ logger: createTestLogger(), command: ["agent", "acp"] });
+    const catalog = await client.fetchCatalog({
+      scope: "workspace",
+      cwd: "/tmp/acp-catalog",
+      force: false,
+      providerOptions: { perModelThinkingOptions: true },
+    });
+
+    expect(catalog.models).toMatchObject([
+      { id: "full", thinkingOptions: [{ id: "low" }, { id: "high" }, { id: "max" }] },
+      {
+        id: "lite",
+        thinkingOptions: [{ id: "low" }, { id: "high" }],
+        defaultThinkingOptionId: "high",
+      },
+    ]);
+  });
+
+  test("does not switch models during catalog discovery by default", async () => {
     // Model discovery extensions live on providers that opt in. The base
     // client ships no catalog model resolver, so a slow or nonconforming ACP can't
     // stall its catalog probe on extra setSessionConfigOption round trips.

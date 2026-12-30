@@ -56,8 +56,9 @@ In the app, choose **Add provider**, then **Custom command**. The host runs the 
 
 The command field splits on spaces. Single quotes keep text as written. Inside double quotes, backslashes pair up only in front of a double quote. Outside quotes, a backslash keeps a following space or quote.
 
-Two `options` keys apply to ACP providers:
+These `options` keys apply to ACP providers:
 
+- `"perModelThinkingOptions": true` for an agent that reports `thought_level` choices only for the selected model, such as `doubao acp serve`. During catalog discovery, Paseo selects each model in a temporary session to read its choices. This adds one request per model and can slow down refreshes. It is off by default for generic ACP providers.
 - `"supportsMcpServers": false` for an adapter that cannot create a session with MCP servers.
 - `"clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false }` to choose what Paseo runs on the host. Disable `terminal` for an agent in a container.
 
