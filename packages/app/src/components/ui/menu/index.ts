@@ -27,6 +27,7 @@ export {
   type MenuSurfaceProps,
 } from "./menu-surface";
 export { MenuSubTrigger, useMenuSubTrigger, type MenuSubTriggerBinding } from "./menu-sub";
+export type { MenuSubMenuBinding } from "./menu-keyboard";
 export {
   MenuCheckboxItem,
   MenuHint,

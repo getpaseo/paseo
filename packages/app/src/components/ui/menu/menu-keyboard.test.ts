@@ -258,6 +258,7 @@ describe("createMenuKeyboardController", () => {
       activeItemId: "b",
       activeDepth: 0,
       interactionMode: "pointer",
+      itemFocusOwned: true,
     });
 
     // Stationary pointer at exact same coordinates does not overwrite keyboard move.
@@ -266,6 +267,7 @@ describe("createMenuKeyboardController", () => {
       activeItemId: "a",
       activeDepth: 0,
       interactionMode: "keyboard",
+      itemFocusOwned: true,
     });
     expect(closeSub).toHaveBeenCalledWith(0);
 
@@ -277,6 +279,105 @@ describe("createMenuKeyboardController", () => {
     controller.onItemPointerMove(0, "b", { x: 21, y: 40 });
     expect(controller.getSnapshot().activeItemId).toBe("b");
     expect(controller.getSnapshot().interactionMode).toBe("pointer");
+  });
+
+  it("cancels pending hover timers on ArrowDown even when no submenu is open yet", () => {
+    const cancelHoverTimers = vi.fn();
+    const controller = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => [],
+      closeSub: () => {},
+      cancelHoverTimers,
+      scheduleMicrotask: (cb) => cb(),
+    });
+
+    controller.registerItem(makeItem({ id: "sub", subPageId: "sub1", openSub: () => {} }));
+    controller.registerItem(makeItem({ id: "next" }));
+    controller.onPagePlaced(0, true);
+    cancelHoverTimers.mockClear();
+
+    expect(controller.handleKeyDown(keyEvent("ArrowDown"))).toBe(true);
+    expect(cancelHoverTimers).toHaveBeenCalledTimes(1);
+    expect(controller.getSnapshot().activeItemId).toBe("next");
+  });
+
+  it("releases item focus ownership when focus blurs to a non-item control so Enter does not activate a menu item", () => {
+    const controller = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => [],
+      closeSub: () => {},
+      cancelHoverTimers: () => {},
+      scheduleMicrotask: (cb) => cb(),
+    });
+
+    const subTrigger = makeItem({ id: "sources", subPageId: "sources-page", openSub: () => {} });
+    controller.registerItem(subTrigger);
+    controller.onPagePlaced(0, true);
+    expect(controller.getSnapshot().itemFocusOwned).toBe(true);
+
+    // User Tabs away from the menu item onto an embedded control (e.g. a segmented button).
+    controller.onItemBlur(0, "sources");
+    expect(controller.getSnapshot().itemFocusOwned).toBe(false);
+    expect(controller.getSnapshot().activeItemId).toBeNull();
+    expect(controller.handleKeyDown(keyEvent("Enter"))).toBe(false);
+    expect(controller.handleKeyDown(keyEvent(" "))).toBe(false);
+    expect(controller.handleKeyDown(keyEvent("ArrowRight"))).toBe(false);
+    expect(subTrigger.openSubCount).toBe(0);
+    expect(subTrigger.activateCount).toBe(0);
+  });
+
+  it("ArrowLeft restores focus to the hovered sibling trigger rather than an earlier keyboard-opened sibling", () => {
+    let openPath: string[] = [];
+    const controller = createMenuKeyboardController({
+      hasFocusedTextInput: () => false,
+      getOpenPath: () => openPath,
+      closeSub: (depth) => {
+        openPath = openPath.slice(0, depth);
+      },
+      cancelHoverTimers: () => {},
+      scheduleMicrotask: (cb) => cb(),
+    });
+
+    const hostTrigger = makeItem({
+      id: "host",
+      depth: 0,
+      subPageId: "host-page",
+      openSub: () => {
+        openPath = ["host-page"];
+      },
+    });
+    const sourcesTrigger = makeItem({
+      id: "sources",
+      depth: 0,
+      subPageId: "sources-page",
+      openSub: () => {
+        openPath = ["sources-page"];
+      },
+    });
+    controller.registerItem(hostTrigger);
+    controller.registerItem(sourcesTrigger);
+    controller.onPagePlaced(0, true);
+
+    // Open Host via keyboard, then close via ArrowLeft.
+    controller.handleKeyDown(keyEvent("ArrowRight"));
+    const unregHostChild = controller.registerItem(makeItem({ id: "host-child", depth: 1 }));
+    controller.onPagePlaced(1, true);
+    controller.handleKeyDown(keyEvent("ArrowLeft"));
+    unregHostChild();
+    controller.onPageUnmounted(1);
+    expect(controller.getSnapshot().activeItemId).toBe("host");
+
+    // Hover Sources to open it, move pointer onto a child inside Sources, then press ArrowLeft.
+    openPath = ["sources-page"];
+    const sourcesChild = makeItem({ id: "sources-child", depth: 1 });
+    controller.registerItem(sourcesChild);
+    controller.onPagePlaced(1, true);
+    controller.onItemPointerMove(1, "sources-child", { x: 250, y: 120 });
+    expect(controller.getSnapshot().activeItemId).toBe("sources-child");
+
+    expect(controller.handleKeyDown(keyEvent("ArrowLeft"))).toBe(true);
+    expect(controller.getSnapshot().activeDepth).toBe(0);
+    expect(controller.getSnapshot().activeItemId).toBe("sources");
   });
 
   it("keeps two menu controller instances completely isolated", () => {

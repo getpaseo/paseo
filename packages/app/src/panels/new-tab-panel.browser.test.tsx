@@ -25,8 +25,10 @@ import { testPane } from "@/test/pane";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
 import { catalogFixture } from "@/plugins/catalog-fixture";
 
+const routerPushSpy = vi.hoisted(() => vi.fn());
+
 vi.mock("expo-router", () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: routerPushSpy }),
 }));
 
 ensurePanelsRegistered();
@@ -118,6 +120,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
   const createdRuntimeStores: HostRuntimeStore[] = [];
 
   beforeEach(() => {
+    routerPushSpy.mockClear();
     vi.stubGlobal("React", React);
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     host = document.createElement("div");
@@ -424,21 +427,28 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     await userEvent.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(thirdRow);
 
-    // Enter launches the active row exactly once.
+    // Enter launches the active third row ("Diff") exactly once with replace intent.
     await userEvent.keyboard("{Enter}");
     expect(onLaunch).toHaveBeenCalledTimes(1);
+    expect(onLaunch.mock.calls[0]?.[0]).toMatchObject({
+      kind: "target",
+      target: { kind: "working_diff" },
+    });
     expect(onLaunch.mock.calls[0]?.[1]).toEqual({ kind: "replace", tabId: TAB_ID });
 
-    // Focusing an accessory button lets Enter activate that button instead of launching a row.
+    // Focusing an accessory button lets Enter activate Edit Profiles instead of launching a row.
     const editProfiles = host.querySelector(
       '[data-testid="workspace-new-tab-edit-terminal-profiles"]',
     ) as HTMLElement | null;
     expect(editProfiles).not.toBeNull();
+    routerPushSpy.mockClear();
     act(() => {
       editProfiles!.focus();
     });
     await userEvent.keyboard("{Enter}");
     expect(onLaunch).toHaveBeenCalledTimes(1);
+    expect(routerPushSpy).toHaveBeenCalledTimes(1);
+    expect(routerPushSpy).toHaveBeenCalledWith(expect.stringContaining("/settings/hosts/"));
 
     // Clicking empty panel background calls focusPane and restores focus to row 0.
     focusPane.mockClear();

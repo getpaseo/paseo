@@ -1,7 +1,14 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type { KeyboardInputEvent } from "@/keyboard";
+import {
+  findFirstEnabledItem,
+  hasPointerMoved,
+  resolveVerticalNavigationTarget,
+  type PointerPoint,
+  type VerticalNavigationKey,
+} from "../list-navigation";
 
-export const MENU_OVERLAY_KEYS = [
+export const MENU_OVERLAY_ITEM_KEYS = [
   "Escape",
   "ArrowDown",
   "ArrowUp",
@@ -14,11 +21,18 @@ export const MENU_OVERLAY_KEYS = [
   " ",
 ] as const;
 
+/**
+ * Keys owned by the menu overlay while focus sits on an embedded non-item control (such as a
+ * segmented control, switch, or text field inside a menu). Leaving Enter, Space, Left, Right,
+ * Home, and End unclaimed lets that focused control handle activation and editing natively.
+ */
+export const MENU_OVERLAY_NON_ITEM_KEYS = ["Escape", "ArrowDown", "ArrowUp"] as const;
+
 export type MenuInteractionMode = "keyboard" | "pointer";
 
-export interface MenuPointerPoint {
-  x: number;
-  y: number;
+export interface MenuSubMenuBinding {
+  id: string;
+  open: () => void;
 }
 
 export interface MenuItemRegistration {
@@ -37,6 +51,7 @@ export interface MenuKeyboardSnapshot {
   activeItemId: string | null;
   activeDepth: number;
   interactionMode: MenuInteractionMode;
+  itemFocusOwned: boolean;
 }
 
 export interface MenuKeyboardControllerOptions {
@@ -45,6 +60,7 @@ export interface MenuKeyboardControllerOptions {
   closeSub: (depth: number) => void;
   cancelHoverTimers: () => void;
   onActiveItemChanged?: (depth: number, item: MenuItemRegistration) => void;
+  scheduleMicrotask?: (callback: () => void) => void;
 }
 
 interface StoredMenuItem extends MenuItemRegistration {
@@ -133,13 +149,19 @@ export interface MenuKeyboardController {
   onPagePlaced: (depth: number, autoFocusEnabled: boolean) => void;
   onPageUnmounted: (depth: number) => void;
   onItemFocus: (depth: number, id: string) => void;
-  onItemPointerMove: (depth: number, id: string, point: MenuPointerPoint | null) => void;
+  onItemBlur: (depth: number, id: string) => void;
+  onItemPointerMove: (depth: number, id: string, point: PointerPoint | null) => void;
   handleKeyDown: (event: KeyboardInputEvent) => boolean;
+}
+
+function defaultScheduleMicrotask(callback: () => void): void {
+  queueMicrotask(callback);
 }
 
 export function createMenuKeyboardController(
   options: MenuKeyboardControllerOptions,
 ): MenuKeyboardController {
+  const scheduleMicrotask = options.scheduleMicrotask ?? defaultScheduleMicrotask;
   const itemsByDepth = new Map<number, Map<string, StoredMenuItem>>();
   const placedDepths = new Set<number>();
   const openerItemIdByDepth = new Map<number, string>();
@@ -149,39 +171,38 @@ export function createMenuKeyboardController(
   let activeItemId: string | null = null;
   let activeDepth = 0;
   let interactionMode: MenuInteractionMode = "keyboard";
+  let itemFocusOwned = false;
+  let pendingFocusItemId: string | null = null;
   let didInitialRootFocus = false;
   let pendingSubmenuFocusDepth: number | null = null;
   let pendingSubmenuFlushScheduled = false;
-  let lastPointerPoint: MenuPointerPoint | null = null;
+  let lastPointerPoint: PointerPoint | null = null;
   let snapshot: MenuKeyboardSnapshot = {
     activeItemId,
     activeDepth,
     interactionMode,
+    itemFocusOwned,
   };
 
   function emitIfChanged(): void {
     if (
       snapshot.activeItemId === activeItemId &&
       snapshot.activeDepth === activeDepth &&
-      snapshot.interactionMode === interactionMode
+      snapshot.interactionMode === interactionMode &&
+      snapshot.itemFocusOwned === itemFocusOwned
     ) {
       return;
     }
-    snapshot = { activeItemId, activeDepth, interactionMode };
+    snapshot = { activeItemId, activeDepth, interactionMode, itemFocusOwned };
     for (const listener of listeners) {
       listener();
     }
   }
 
-  function getEnabledItems(depth: number): StoredMenuItem[] {
+  function getOrderedItems(depth: number): StoredMenuItem[] {
     const pageItems = itemsByDepth.get(depth);
     if (!pageItems || pageItems.size === 0) return [];
-    const enabled: StoredMenuItem[] = [];
-    for (const item of pageItems.values()) {
-      if (!item.disabled) enabled.push(item);
-    }
-    enabled.sort(compareMenuItems);
-    return enabled;
+    return [...pageItems.values()].sort(compareMenuItems);
   }
 
   function getItem(depth: number, id: string | null): StoredMenuItem | null {
@@ -192,6 +213,8 @@ export function createMenuKeyboardController(
   function selectAndFocusItem(item: StoredMenuItem, notifyScroll: boolean): void {
     activeDepth = item.depth;
     activeItemId = item.id;
+    itemFocusOwned = true;
+    pendingFocusItemId = item.id;
     if (item.depth === 0) {
       didInitialRootFocus = true;
     }
@@ -203,11 +226,16 @@ export function createMenuKeyboardController(
     if (notifyScroll) {
       options.onActiveItemChanged?.(item.depth, item);
     }
+    scheduleMicrotask(() => {
+      if (pendingFocusItemId === item.id) {
+        pendingFocusItemId = null;
+      }
+    });
   }
 
   function focusFirstEnabledInDepth(depth: number): boolean {
     if (options.hasFocusedTextInput()) return false;
-    const first = getEnabledItems(depth)[0];
+    const first = findFirstEnabledItem(getOrderedItems(depth));
     if (!first) return false;
     selectAndFocusItem(first, false);
     return true;
@@ -216,7 +244,7 @@ export function createMenuKeyboardController(
   function schedulePendingSubmenuFocus(): void {
     if (pendingSubmenuFlushScheduled) return;
     pendingSubmenuFlushScheduled = true;
-    queueMicrotask(() => {
+    scheduleMicrotask(() => {
       pendingSubmenuFlushScheduled = false;
       if (pendingSubmenuFocusDepth === null) return;
       if (!placedDepths.has(pendingSubmenuFocusDepth)) return;
@@ -233,7 +261,10 @@ export function createMenuKeyboardController(
     openerItemIdByDepth.set(item.depth, item.id);
     const childDepth = item.depth + 1;
     const openPath = options.getOpenPath();
-    if (openPath[item.depth] === item.subPageId && getEnabledItems(childDepth).length > 0) {
+    if (
+      openPath[item.depth] === item.subPageId &&
+      findFirstEnabledItem(getOrderedItems(childDepth)) !== null
+    ) {
       pendingSubmenuFocusDepth = null;
       focusFirstEnabledInDepth(childDepth);
       return;
@@ -247,16 +278,19 @@ export function createMenuKeyboardController(
     parentDepth: number,
     closedPageId: string | null,
   ): StoredMenuItem | null {
+    const ordered = getOrderedItems(parentDepth);
+    // Match the page actually being closed first so a stale remembered opener from an earlier
+    // sibling cannot override a submenu opened via hover or click.
+    if (closedPageId !== null) {
+      const bySubPage = ordered.find((item) => !item.disabled && item.subPageId === closedPageId);
+      if (bySubPage) return bySubPage;
+    }
+
     const rememberedId = openerItemIdByDepth.get(parentDepth) ?? null;
     const remembered = getItem(parentDepth, rememberedId);
     if (remembered && !remembered.disabled) return remembered;
 
-    const enabled = getEnabledItems(parentDepth);
-    if (closedPageId !== null) {
-      const bySubPage = enabled.find((item) => item.subPageId === closedPageId);
-      if (bySubPage) return bySubPage;
-    }
-    return enabled[0] ?? null;
+    return findFirstEnabledItem(ordered);
   }
 
   function consumeEvent(event: KeyboardInputEvent): true {
@@ -265,36 +299,23 @@ export function createMenuKeyboardController(
     return true;
   }
 
-  function resolveVerticalTarget(
-    enabled: readonly StoredMenuItem[],
-    key: "ArrowDown" | "ArrowUp" | "Home" | "End",
-  ): StoredMenuItem | null {
-    if (enabled.length === 0) return null;
-    if (key === "Home") return enabled[0] ?? null;
-    if (key === "End") return enabled[enabled.length - 1] ?? null;
-    const currentIndex =
-      activeItemId === null ? -1 : enabled.findIndex((item) => item.id === activeItemId);
-    let nextIndex: number;
-    if (key === "ArrowDown") {
-      nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % enabled.length;
-    } else {
-      nextIndex =
-        currentIndex < 0
-          ? enabled.length - 1
-          : (currentIndex - 1 + enabled.length) % enabled.length;
-    }
-    return enabled[nextIndex] ?? null;
-  }
-
   function handleVerticalNavigation(
     event: KeyboardInputEvent,
-    key: "ArrowDown" | "ArrowUp" | "Home" | "End",
+    key: VerticalNavigationKey,
   ): boolean {
-    const nextItem = resolveVerticalTarget(getEnabledItems(activeDepth), key);
+    if (!itemFocusOwned && (key === "Home" || key === "End")) {
+      return false;
+    }
+    const nextItem = resolveVerticalNavigationTarget(
+      getOrderedItems(activeDepth),
+      itemFocusOwned ? activeItemId : null,
+      key,
+    );
     if (!nextItem) return false;
     interactionMode = "keyboard";
+    // Always cancel pending hover timers so a queued hover-open cannot fire after ArrowDown.
+    options.cancelHoverTimers();
     if (options.getOpenPath().length > activeDepth && nextItem.id !== activeItemId) {
-      options.cancelHoverTimers();
       options.closeSub(activeDepth);
     }
     selectAndFocusItem(nextItem, true);
@@ -302,6 +323,7 @@ export function createMenuKeyboardController(
   }
 
   function handleOpenSubmenuKey(event: KeyboardInputEvent): boolean {
+    if (!itemFocusOwned) return false;
     const current = getItem(activeDepth, activeItemId);
     if (!current || current.disabled || !current.subPageId || !current.openSub) {
       return false;
@@ -311,7 +333,7 @@ export function createMenuKeyboardController(
   }
 
   function handleCloseSubmenuKey(event: KeyboardInputEvent): boolean {
-    if (activeDepth === 0) return false;
+    if (!itemFocusOwned || activeDepth === 0) return false;
     interactionMode = "keyboard";
     options.cancelHoverTimers();
     const parentDepth = activeDepth - 1;
@@ -320,17 +342,20 @@ export function createMenuKeyboardController(
     options.closeSub(parentDepth);
 
     const parentTrigger = resolveParentTrigger(parentDepth, closedPageId);
+    openerItemIdByDepth.delete(parentDepth);
     if (parentTrigger) {
       selectAndFocusItem(parentTrigger, true);
     } else {
       activeDepth = parentDepth;
       activeItemId = null;
+      itemFocusOwned = false;
       emitIfChanged();
     }
     return consumeEvent(event);
   }
 
   function handleActivateKey(event: KeyboardInputEvent): boolean {
+    if (!itemFocusOwned) return false;
     if (event.repeat) return consumeEvent(event);
     const current = getItem(activeDepth, activeItemId);
     if (!current || current.disabled) return false;
@@ -385,6 +410,7 @@ export function createMenuKeyboardController(
         }
         if (activeItemId === input.id) {
           activeItemId = null;
+          itemFocusOwned = false;
           emitIfChanged();
         }
       };
@@ -426,6 +452,10 @@ export function createMenuKeyboardController(
       if (!item || item.disabled) return;
       activeDepth = depth;
       activeItemId = id;
+      itemFocusOwned = true;
+      if (pendingFocusItemId === id) {
+        pendingFocusItemId = null;
+      }
       if (depth === 0) {
         didInitialRootFocus = true;
       }
@@ -435,15 +465,22 @@ export function createMenuKeyboardController(
       emitIfChanged();
     },
 
+    onItemBlur(_depth, id) {
+      // Programmatic focus move to another registered item: keep ownership intact.
+      if (pendingFocusItemId !== null && pendingFocusItemId !== id) {
+        return;
+      }
+      if (activeItemId === id) {
+        activeItemId = null;
+        itemFocusOwned = false;
+        emitIfChanged();
+      }
+    },
+
     onItemPointerMove(depth, id, point) {
       const item = getItem(depth, id);
       if (!item || item.disabled) return;
-      if (
-        point !== null &&
-        lastPointerPoint !== null &&
-        point.x === lastPointerPoint.x &&
-        point.y === lastPointerPoint.y
-      ) {
+      if (point !== null && !hasPointerMoved(lastPointerPoint, point)) {
         return;
       }
       if (point !== null) {
@@ -456,10 +493,19 @@ export function createMenuKeyboardController(
       if (depth === 0) {
         didInitialRootFocus = true;
       }
-      emitIfChanged();
       if (changed && !options.hasFocusedTextInput()) {
+        itemFocusOwned = true;
+        pendingFocusItemId = id;
+        emitIfChanged();
         item.focus();
+        scheduleMicrotask(() => {
+          if (pendingFocusItemId === id) {
+            pendingFocusItemId = null;
+          }
+        });
+        return;
       }
+      emitIfChanged();
     },
 
     handleKeyDown(event) {
@@ -508,7 +554,7 @@ export function useMenuItemKeyboardState(
   );
   if (!snapshot) return IDLE_ITEM_STATE;
   return {
-    isActive: snapshot.activeItemId === itemId,
+    isActive: snapshot.itemFocusOwned && snapshot.activeItemId === itemId,
     suppressHover: snapshot.interactionMode === "keyboard",
   };
 }
@@ -519,17 +565,4 @@ function subscribeNoop(): () => void {
 
 function getNullSnapshot(): MenuKeyboardSnapshot | null {
   return null;
-}
-
-export interface MenuSubItemContextValue {
-  subPageId: string;
-  openSub: () => void;
-}
-
-const MenuSubItemContext = createContext<MenuSubItemContextValue | null>(null);
-
-export const MenuSubItemProvider = MenuSubItemContext.Provider;
-
-export function useOptionalMenuSubItem(): MenuSubItemContextValue | null {
-  return useContext(MenuSubItemContext);
 }

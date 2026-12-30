@@ -29,13 +29,13 @@ import { registerActiveOptionNode } from "@/components/ui/scroll-active-option";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
+import { focusElementNode, readPointerPoint } from "../list-navigation";
 import { MenuDepthProvider, useMenuContext, useMenuDepth } from "./menu-context";
 import { MENU_ITEM_HEIGHT } from "./menu-geometry";
 import {
   useMenuItemKeyboardState,
   useOptionalMenuKeyboard,
-  useOptionalMenuSubItem,
-  type MenuPointerPoint,
+  type MenuSubMenuBinding,
 } from "./menu-keyboard";
 import { isHoverPointer } from "./menu-pointer";
 
@@ -346,6 +346,8 @@ export interface MenuItemProps {
   /** Label to show on success (e.g. "Pushed") */
   successLabel?: string;
   closeOnSelect?: boolean;
+  /** Binds this row to a submenu page when rendered via `useMenuSubTrigger`. */
+  subMenu?: MenuSubMenuBinding;
   testID?: string;
   tooltip?: string;
   accessibilityLabel?: string;
@@ -399,42 +401,26 @@ function MenuRowDescription({
   );
 }
 
-interface FocusableMenuItemNode {
-  focus?: (options?: { preventScroll?: boolean }) => void;
-}
-
-function readMenuPointerPoint(event: PointerEvent): MenuPointerPoint | null {
-  const native = event.nativeEvent as Partial<{
-    clientX: number;
-    clientY: number;
-    pageX: number;
-    pageY: number;
-  }>;
-  const x = native.clientX ?? native.pageX;
-  const y = native.clientY ?? native.pageY;
-  if (typeof x !== "number" || typeof y !== "number") return null;
-  return { x, y };
-}
-
 function useMenuRowKeyboard({
   isSheet,
   isDisabled,
   onPress,
+  subMenu,
 }: {
   isSheet: boolean;
   isDisabled: boolean;
   onPress: () => void;
+  subMenu?: MenuSubMenuBinding;
 }) {
   const depth = useMenuDepth();
   const keyboard = useOptionalMenuKeyboard();
-  const subItem = useOptionalMenuSubItem();
   const itemId = useId();
   const optionId = `menu-item-${itemId}`;
   const pressableRef = useRef<View | null>(null);
   const onPressRef = useRef(onPress);
   onPressRef.current = onPress;
-  const openSubRef = useRef(subItem?.openSub);
-  openSubRef.current = subItem?.openSub;
+  const openSubRef = useRef(subMenu?.open);
+  openSubRef.current = subMenu?.open;
 
   const { isActive: isKeyboardActive, suppressHover } = useMenuItemKeyboardState(
     isSheet ? null : keyboard,
@@ -449,7 +435,7 @@ function useMenuRowKeyboard({
     [optionId],
   );
 
-  const subPageId = subItem?.subPageId ?? null;
+  const subPageId = subMenu?.id ?? null;
   useLayoutEffect(() => {
     if (!keyboard || isSheet) return undefined;
     return keyboard.registerItem({
@@ -460,11 +446,7 @@ function useMenuRowKeyboard({
       subPageId,
       activate: () => onPressRef.current(),
       openSub: subPageId ? () => openSubRef.current?.() : undefined,
-      focus: () => {
-        (pressableRef.current as FocusableMenuItemNode | null)?.focus?.({
-          preventScroll: true,
-        });
-      },
+      focus: () => focusElementNode(pressableRef.current, { preventScroll: true }),
       getNode: () => pressableRef.current,
     });
   }, [depth, isDisabled, isSheet, itemId, keyboard, optionId, subPageId]);
@@ -474,10 +456,15 @@ function useMenuRowKeyboard({
     keyboard.onItemFocus(depth, itemId);
   }, [depth, isSheet, itemId, keyboard]);
 
+  const handleBlur = useCallback(() => {
+    if (!keyboard || isSheet) return;
+    keyboard.onItemBlur(depth, itemId);
+  }, [depth, isSheet, itemId, keyboard]);
+
   const handlePointerMove = useCallback(
     (event: PointerEvent) => {
       if (!keyboard || isSheet || isDisabled || !isHoverPointer(event)) return;
-      keyboard.onItemPointerMove(depth, itemId, readMenuPointerPoint(event));
+      keyboard.onItemPointerMove(depth, itemId, readPointerPoint(event));
     },
     [depth, isDisabled, isSheet, itemId, keyboard],
   );
@@ -488,6 +475,7 @@ function useMenuRowKeyboard({
     suppressHover,
     setItemRef,
     handleFocus,
+    handleBlur,
     handlePointerMove,
   };
 }
@@ -510,6 +498,7 @@ function MenuRow({
   pendingLabel,
   successLabel,
   closeOnSelect = true,
+  subMenu,
   testID,
   tooltip,
   accessibilityLabel,
@@ -540,8 +529,15 @@ function MenuRow({
 
   const isSheet = presentation === "sheet";
   const sheetKeyProps = useSheetSpaceKeyProps(isSheet, handleItemPress);
-  const { optionId, isKeyboardActive, suppressHover, setItemRef, handleFocus, handlePointerMove } =
-    useMenuRowKeyboard({ isSheet, isDisabled, onPress: handleItemPress });
+  const {
+    optionId,
+    isKeyboardActive,
+    suppressHover,
+    setItemRef,
+    handleFocus,
+    handleBlur,
+    handlePointerMove,
+  } = useMenuRowKeyboard({ isSheet, isDisabled, onPress: handleItemPress, subMenu });
 
   // A row that draws a check has to say so as well: a multi-select page is a list of things that
   // are on or off, and the check is the only thing telling a sighted user which. Rows that answer
@@ -598,6 +594,7 @@ function MenuRow({
       dataSet={itemDataSet}
       disabled={isDisabled}
       onFocus={handleFocus}
+      onBlur={handleBlur}
       onPointerMove={handlePointerMove}
       onPress={handleItemPress}
       style={itemPressableStyle}

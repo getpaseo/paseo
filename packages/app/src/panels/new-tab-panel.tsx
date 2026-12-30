@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentType,
   type ReactElement,
   type ReactNode,
@@ -32,6 +33,7 @@ import {
 import { getCommandCenterIcon } from "@/command-center/icon";
 import { useProviderIcon } from "@/components/provider-icons";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
+import { isHoverPointerEvent, readPointerPoint } from "@/components/ui/list-navigation";
 import {
   registerActiveOptionNode,
   scrollActiveOptionIntoView,
@@ -42,7 +44,6 @@ import {
   useHardwareKeyboardPresent,
   useOverlayKeyHandler,
   useShortcutKeys,
-  type KeyboardInputEvent,
 } from "@/keyboard";
 import { useActionHandler, useActionScope } from "@/actions";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
@@ -54,12 +55,9 @@ import {
   type WorkspaceTabLaunchItem,
 } from "@/workspace-tabs/launcher";
 import {
-  findFirstEnabledRowId,
-  findLastEnabledRowId,
-  hasPointerMoved,
-  stepEnabledRowId,
+  createNewTabNavigationController,
   type NewTabNavigableRow,
-  type NewTabPointerPoint,
+  type NewTabNavigationController,
 } from "./new-tab-navigation";
 
 const ThemedPlus = withUnistyles(Plus);
@@ -78,62 +76,26 @@ const ROW_DATA_SET = { newTabLauncherRow: "true" };
 const NEW_TAB_ACTIVE_KEYS = ["ArrowDown", "ArrowUp", "Home", "End", "Enter"] as const;
 const NEW_TAB_IDLE_KEYS = [] as const;
 
-interface FocusableRowNode {
-  focus?: (options?: { preventScroll?: boolean }) => void;
-}
-
-interface NewTabExecutableRow extends NewTabNavigableRow {
-  activate: () => void;
-}
-
 interface NewTabRowBinding {
   activeRowId: string | null;
   selectionOwned: boolean;
   suppressHover: boolean;
   optionIdFor: (rowId: string) => string;
   registerRowNode: (rowId: string, node: View | null) => void;
-  onRowFocus: (rowId: string) => void;
-  onRowBlur: (rowId: string) => void;
-  onRowPointerMove: (rowId: string, disabled: boolean, event: PointerEvent) => void;
-  onControlPointerDown: () => void;
+  controller: NewTabNavigationController;
 }
 
-function buildNavigableRows({
-  groups,
-  archivedAgents,
-  showArchivedGroup,
-  tabId,
-}: {
-  groups: ReadonlyArray<{ items: readonly WorkspaceTabLaunchItem[] }>;
-  archivedAgents: readonly ArchivedAgent[];
-  showArchivedGroup: boolean;
-  tabId: string;
-}): NewTabExecutableRow[] {
-  const rows: NewTabExecutableRow[] = [];
-  for (const group of groups) {
-    for (const item of group.items) {
-      rows.push({
-        id: launcherRowId(item.id),
-        disabled: Boolean(item.disabled),
-        activate: () => item.launch({ kind: "replace", tabId }),
-      });
-    }
-  }
-  if (!showArchivedGroup) return rows;
-  for (const agent of archivedAgents) {
-    rows.push({
-      id: archivedRowId(agent.id),
-      disabled: false,
-      activate: () =>
-        openArchivedAgentInTab({
-          serverId: agent.serverId,
-          workspaceId: agent.workspaceId,
-          agentId: agent.id,
-          replaceTabId: tabId,
-        }),
-    });
-  }
-  return rows;
+interface LauncherGroupView {
+  id: string;
+  label?: string | null;
+  accessory?: { label: string; run: () => void };
+  entries: Array<{ rowId: string; item: WorkspaceTabLaunchItem; activate: () => void }>;
+}
+
+interface ArchivedAgentEntry {
+  rowId: string;
+  agent: ArchivedAgent;
+  activate: () => void;
 }
 
 function launcherRowId(itemId: string): string {
@@ -144,21 +106,62 @@ function archivedRowId(agentId: string): string {
   return `archived:${agentId}`;
 }
 
-function readPointerPoint(event: PointerEvent): NewTabPointerPoint | null {
-  const native = event.nativeEvent as Partial<{
-    clientX: number;
-    clientY: number;
-    pageX: number;
-    pageY: number;
+function buildNewTabRowModels({
+  groups,
+  archivedAgents,
+  showArchivedGroup,
+  tabId,
+}: {
+  groups: ReadonlyArray<{
+    id: string;
+    label?: string | null;
+    accessory?: { label: string; run: () => void };
+    items: readonly WorkspaceTabLaunchItem[];
   }>;
-  const x = native.clientX ?? native.pageX;
-  const y = native.clientY ?? native.pageY;
-  if (typeof x !== "number" || typeof y !== "number") return null;
-  return { x, y };
-}
+  archivedAgents: readonly ArchivedAgent[];
+  showArchivedGroup: boolean;
+  tabId: string;
+}): {
+  launcherGroups: LauncherGroupView[];
+  archivedEntries: ArchivedAgentEntry[];
+  navigableRows: NewTabNavigableRow[];
+} {
+  const navigableRows: NewTabNavigableRow[] = [];
+  const launcherGroups: LauncherGroupView[] = [];
 
-function isMouseOrPenPointer(event: PointerEvent): boolean {
-  return event.nativeEvent.pointerType !== "touch";
+  for (const group of groups) {
+    const entries: LauncherGroupView["entries"] = [];
+    for (const item of group.items) {
+      const rowId = launcherRowId(item.id);
+      const activate = () => item.launch({ kind: "replace", tabId });
+      entries.push({ rowId, item, activate });
+      navigableRows.push({ id: rowId, disabled: Boolean(item.disabled), activate });
+    }
+    launcherGroups.push({
+      id: group.id,
+      label: group.label,
+      accessory: group.accessory,
+      entries,
+    });
+  }
+
+  const archivedEntries: ArchivedAgentEntry[] = [];
+  if (showArchivedGroup) {
+    for (const agent of archivedAgents) {
+      const rowId = archivedRowId(agent.id);
+      const activate = () =>
+        openArchivedAgentInTab({
+          serverId: agent.serverId,
+          workspaceId: agent.workspaceId,
+          agentId: agent.id,
+          replaceTabId: tabId,
+        });
+      archivedEntries.push({ rowId, agent, activate });
+      navigableRows.push({ id: rowId, disabled: false, activate });
+    }
+  }
+
+  return { launcherGroups, archivedEntries, navigableRows };
 }
 
 function LauncherIcon({
@@ -285,24 +288,27 @@ function NewTabRow({
   binding: NewTabRowBinding;
   testID: string;
 }) {
-  const isActive = binding.selectionOwned && binding.activeRowId === rowId;
+  const { controller, registerRowNode, optionIdFor, activeRowId, selectionOwned, suppressHover } =
+    binding;
+  const isActive = selectionOwned && activeRowId === rowId;
   const setRef = useCallback(
     (node: View | null) => {
-      binding.registerRowNode(rowId, node);
+      registerRowNode(rowId, node);
     },
-    [binding, rowId],
+    [registerRowNode, rowId],
   );
   const handleFocus = useCallback(() => {
-    binding.onRowFocus(rowId);
-  }, [binding, rowId]);
+    controller.onRowFocus(rowId);
+  }, [controller, rowId]);
   const handleBlur = useCallback(() => {
-    binding.onRowBlur(rowId);
-  }, [binding, rowId]);
+    controller.onRowBlur(rowId);
+  }, [controller, rowId]);
   const handlePointerMove = useCallback(
     (event: PointerEvent) => {
-      binding.onRowPointerMove(rowId, disabled, event);
+      if (!isHoverPointerEvent(event)) return;
+      controller.onRowPointerMove(rowId, disabled, readPointerPoint(event));
     },
-    [binding, disabled, rowId],
+    [controller, disabled, rowId],
   );
   const style = useCallback(
     ({
@@ -311,7 +317,7 @@ function NewTabRow({
       focused = false,
     }: PressableStateCallbackType & { hovered?: boolean; focused?: boolean }) => {
       const showFocused = !disabled && (focused || isActive);
-      const showHovered = !disabled && !binding.suppressHover && hovered;
+      const showHovered = !disabled && !suppressHover && hovered;
       return [
         styles.row,
         (showHovered || showFocused) && styles.rowHovered,
@@ -320,20 +326,20 @@ function NewTabRow({
         disabled && styles.rowDisabled,
       ];
     },
-    [binding.suppressHover, disabled, isActive],
+    [disabled, isActive, suppressHover],
   );
 
   return (
     <Pressable
       ref={setRef}
-      nativeID={binding.optionIdFor(rowId)}
+      nativeID={optionIdFor(rowId)}
       accessibilityRole="button"
       accessibilityLabel={label}
       dataSet={ROW_DATA_SET}
       disabled={disabled}
       onFocus={handleFocus}
       onBlur={handleBlur}
-      onPointerDown={binding.onControlPointerDown}
+      onPointerDown={controller.onControlPointerDown}
       onPointerMove={handlePointerMove}
       onPress={onPress}
       style={style}
@@ -350,17 +356,16 @@ function NewTabRow({
 }
 
 function LauncherRow({
+  rowId,
   item,
+  onPress,
   binding,
 }: {
+  rowId: string;
   item: WorkspaceTabLaunchItem;
+  onPress: () => void;
   binding: NewTabRowBinding;
 }) {
-  const { tabId } = usePaneContext();
-  const handlePress = useCallback(() => {
-    item.launch({ kind: "replace", tabId });
-  }, [item, tabId]);
-
   const leading = (
     <>
       {item.Icon ? <ThemedLauncherIcon Icon={item.Icon} uniProps={mutedColorMapping} /> : null}
@@ -377,12 +382,12 @@ function LauncherRow({
 
   return (
     <NewTabRow
-      rowId={launcherRowId(item.id)}
+      rowId={rowId}
       label={item.label}
       leading={leading}
       trailing={trailing}
       disabled={item.disabled}
-      onPress={handlePress}
+      onPress={onPress}
       binding={binding}
       testID={`workspace-new-tab-${item.id}`}
     />
@@ -390,25 +395,19 @@ function LauncherRow({
 }
 
 function ArchivedAgentRow({
+  rowId,
   agent,
-  replaceTabId,
+  onPress,
   binding,
 }: {
+  rowId: string;
   agent: ArchivedAgent;
-  replaceTabId: string;
+  onPress: () => void;
   binding: NewTabRowBinding;
 }) {
   const { t } = useTranslation();
   const title = agent.title || t("agentList.fallbackTitle");
   const Icon = getCommandCenterIcon(useProviderIcon(agent.provider, agent.serverId));
-  const handlePress = useCallback(() => {
-    openArchivedAgentInTab({
-      serverId: agent.serverId,
-      workspaceId: agent.workspaceId,
-      agentId: agent.id,
-      replaceTabId,
-    });
-  }, [agent.id, agent.serverId, agent.workspaceId, replaceTabId]);
   const leading = useMemo(() => <Icon size={LAUNCHER_ICON_SIZE} />, [Icon]);
   const trailing = useMemo(
     () => (
@@ -421,11 +420,11 @@ function ArchivedAgentRow({
 
   return (
     <NewTabRow
-      rowId={archivedRowId(agent.id)}
+      rowId={rowId}
       label={title}
       leading={leading}
       trailing={trailing}
-      onPress={handlePress}
+      onPress={onPress}
       binding={binding}
       testID={`workspace-new-tab-archived-${agent.id}`}
     />
@@ -453,18 +452,8 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
   const hasHardwareKeyboard = useHardwareKeyboardPresent();
   const panelInstanceId = useId();
   const scrollViewRef = useRef<ScrollView | null>(null);
-  const rowNodesRef = useRef(new Map<string, FocusableRowNode>());
-  const activeRowIdRef = useRef<string | null>(null);
-  const focusedRowIdRef = useRef<string | null>(null);
-  const selectionOwnedRef = useRef(false);
-  const pendingFocusRowIdRef = useRef<string | null>(null);
-  const pointerDownInsideControlRef = useRef(false);
-  const lastPointerRef = useRef<NewTabPointerPoint | null>(null);
-  const bgFocusFrameRef = useRef<number | null>(null);
-  const didInitialAutoFocusRef = useRef(false);
-  const [activeRowId, setActiveRowId] = useState<string | null>(null);
-  const [selectionOwned, setSelectionOwned] = useState(false);
-  const [keyboardNavLock, setKeyboardNavLock] = useState(false);
+  const focusPaneRef = useRef(focusPane);
+  focusPaneRef.current = focusPane;
   const [scrollViewportHeight, setScrollViewportHeight] = useState<number | null>(null);
   const [launchersHeight, setLaunchersHeight] = useState<number | null>(null);
   const groups = useWorkspaceTabLaunchCatalog({
@@ -480,9 +469,9 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
     () => new Map(groups.flatMap((group) => group.items).map((item) => [item.id, item])),
     [groups],
   );
-  const navigableRows = useMemo<readonly NewTabExecutableRow[]>(
+  const { launcherGroups, archivedEntries, navigableRows } = useMemo(
     () =>
-      buildNavigableRows({
+      buildNewTabRowModels({
         groups,
         archivedAgents: archived.agents,
         showArchivedGroup,
@@ -490,8 +479,6 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
       }),
     [archived.agents, groups, showArchivedGroup, tabId],
   );
-  const rowsRef = useRef(navigableRows);
-  rowsRef.current = navigableRows;
   const handlesWorkspaceShortcuts = isInteractive && host === "main";
 
   const optionIdFor = useCallback(
@@ -499,222 +486,65 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
     [panelInstanceId],
   );
 
+  const controller = useMemo(
+    () =>
+      createNewTabNavigationController({
+        hasFocusedTextInput,
+        onFocusPane: () => focusPaneRef.current(),
+        onScrollRowIntoView: (rowId) => {
+          scrollActiveOptionIntoView(scrollViewRef, optionIdFor(rowId));
+        },
+      }),
+    [optionIdFor],
+  );
+
+  const navState = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+    controller.getSnapshot,
+  );
+
+  useEffect(() => {
+    controller.setRows(navigableRows);
+  }, [controller, navigableRows]);
+
+  useEffect(() => {
+    controller.setEnvironment({ isInteractive, hasHardwareKeyboard });
+  }, [controller, hasHardwareKeyboard, isInteractive]);
+
+  useEffect(() => () => controller.dispose(), [controller]);
+
   const registerRowNode = useCallback(
     (rowId: string, node: View | null) => {
-      const optionId = optionIdFor(rowId);
-      registerActiveOptionNode(optionId, node);
-      if (node) {
-        rowNodesRef.current.set(rowId, node as unknown as FocusableRowNode);
-      } else {
-        rowNodesRef.current.delete(rowId);
-      }
+      registerActiveOptionNode(optionIdFor(rowId), node);
+      controller.registerNode(rowId, node);
     },
-    [optionIdFor],
-  );
-
-  const focusRow = useCallback(
-    (rowId: string, options?: { scroll?: boolean }) => {
-      activeRowIdRef.current = rowId;
-      setActiveRowId(rowId);
-      selectionOwnedRef.current = true;
-      setSelectionOwned(true);
-      pendingFocusRowIdRef.current = rowId;
-      const node = rowNodesRef.current.get(rowId);
-      node?.focus?.({ preventScroll: !options?.scroll });
-      if (options?.scroll) {
-        scrollActiveOptionIntoView(scrollViewRef, optionIdFor(rowId));
-      }
-      queueMicrotask(() => {
-        if (pendingFocusRowIdRef.current === rowId) {
-          pendingFocusRowIdRef.current = null;
-        }
-      });
-    },
-    [optionIdFor],
-  );
-
-  const focusFirstEnabledRow = useCallback(() => {
-    const firstId = findFirstEnabledRowId(rowsRef.current);
-    if (firstId) {
-      focusRow(firstId, { scroll: false });
-    }
-  }, [focusRow]);
-
-  useEffect(() => {
-    if (!isInteractive) {
-      didInitialAutoFocusRef.current = false;
-      selectionOwnedRef.current = false;
-      setSelectionOwned(false);
-      return;
-    }
-    if (!hasHardwareKeyboard || didInitialAutoFocusRef.current) return;
-    const firstId = findFirstEnabledRowId(navigableRows);
-    if (!firstId) return;
-    didInitialAutoFocusRef.current = true;
-    focusRow(firstId, { scroll: false });
-  }, [focusRow, hasHardwareKeyboard, isInteractive, navigableRows]);
-
-  // If the active row disappears or becomes disabled while this panel owns selection, keep the
-  // selection on the first remaining enabled row instead of pointing at a missing/disabled item.
-  useEffect(() => {
-    if (!selectionOwned) return;
-    const currentId = activeRowIdRef.current;
-    const stillEnabled =
-      currentId !== null && navigableRows.some((row) => row.id === currentId && !row.disabled);
-    if (stillEnabled) return;
-    const fallbackId = findFirstEnabledRowId(navigableRows);
-    if (fallbackId) {
-      focusRow(fallbackId, { scroll: false });
-    } else {
-      activeRowIdRef.current = null;
-      setActiveRowId(null);
-      selectionOwnedRef.current = false;
-      setSelectionOwned(false);
-    }
-  }, [focusRow, navigableRows, selectionOwned]);
-
-  useEffect(() => {
-    return () => {
-      if (bgFocusFrameRef.current !== null && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(bgFocusFrameRef.current);
-        bgFocusFrameRef.current = null;
-      }
-    };
-  }, []);
-
-  const handleRowFocus = useCallback((rowId: string) => {
-    focusedRowIdRef.current = rowId;
-    activeRowIdRef.current = rowId;
-    setActiveRowId(rowId);
-    selectionOwnedRef.current = true;
-    setSelectionOwned(true);
-    if (pendingFocusRowIdRef.current === rowId) {
-      pendingFocusRowIdRef.current = null;
-    }
-  }, []);
-
-  const handleRowBlur = useCallback((rowId: string) => {
-    if (focusedRowIdRef.current === rowId) {
-      focusedRowIdRef.current = null;
-    }
-    // Focus is moving programmatically to another launcher row; keep ownership intact.
-    if (pendingFocusRowIdRef.current !== null && pendingFocusRowIdRef.current !== rowId) {
-      return;
-    }
-    selectionOwnedRef.current = false;
-    setSelectionOwned(false);
-  }, []);
-
-  const handleRowPointerMove = useCallback(
-    (rowId: string, disabled: boolean, event: PointerEvent) => {
-      if (disabled || !isMouseOrPenPointer(event)) return;
-      const point = readPointerPoint(event);
-      if (point && !hasPointerMoved(lastPointerRef.current, point)) return;
-      if (point) lastPointerRef.current = point;
-      setKeyboardNavLock(false);
-      if (activeRowIdRef.current === rowId) return;
-      if (selectionOwnedRef.current || focusedRowIdRef.current !== null) {
-        focusRow(rowId, { scroll: false });
-      } else {
-        activeRowIdRef.current = rowId;
-        setActiveRowId(rowId);
-      }
-    },
-    [focusRow],
-  );
-
-  const handleControlPointerDown = useCallback(() => {
-    pointerDownInsideControlRef.current = true;
-  }, []);
-
-  const handleContainerPointerDown = useCallback(() => {
-    focusPane();
-    const insideControl = pointerDownInsideControlRef.current;
-    pointerDownInsideControlRef.current = false;
-    if (insideControl) return;
-    if (bgFocusFrameRef.current !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(bgFocusFrameRef.current);
-    }
-    if (typeof requestAnimationFrame === "function") {
-      bgFocusFrameRef.current = requestAnimationFrame(() => {
-        bgFocusFrameRef.current = null;
-        focusFirstEnabledRow();
-      });
-    } else {
-      focusFirstEnabledRow();
-    }
-  }, [focusFirstEnabledRow, focusPane]);
-
-  const handleOverlayKeyDown = useCallback(
-    (event: KeyboardInputEvent): boolean => {
-      if (!selectionOwnedRef.current || hasFocusedTextInput()) return false;
-      if (event.metaKey || event.ctrlKey || event.altKey) return false;
-
-      const rows = rowsRef.current;
-      let nextRowId: string | null = null;
-      if (event.key === "ArrowDown") {
-        nextRowId = stepEnabledRowId(rows, activeRowIdRef.current, 1);
-      } else if (event.key === "ArrowUp") {
-        nextRowId = stepEnabledRowId(rows, activeRowIdRef.current, -1);
-      } else if (event.key === "Home") {
-        nextRowId = findFirstEnabledRowId(rows);
-      } else if (event.key === "End") {
-        nextRowId = findLastEnabledRowId(rows);
-      }
-
-      if (nextRowId !== null) {
-        setKeyboardNavLock(true);
-        focusRow(nextRowId, { scroll: true });
-        event.preventDefault();
-        event.stopPropagation();
-        return true;
-      }
-
-      if (event.key === "Enter" && !event.shiftKey && !event.repeat) {
-        const activeId = activeRowIdRef.current;
-        const activeRow =
-          activeId === null ? null : rows.find((row) => row.id === activeId && !row.disabled);
-        if (!activeRow) return false;
-        event.preventDefault();
-        event.stopPropagation();
-        activeRow.activate();
-        return true;
-      }
-
-      return false;
-    },
-    [focusRow],
+    [controller, optionIdFor],
   );
 
   useOverlayKeyHandler({
     active: isInteractive,
     layer: 0,
-    keys: selectionOwned ? NEW_TAB_ACTIVE_KEYS : NEW_TAB_IDLE_KEYS,
-    onKeyDown: handleOverlayKeyDown,
+    keys: navState.selectionOwned ? NEW_TAB_ACTIVE_KEYS : NEW_TAB_IDLE_KEYS,
+    onKeyDown: controller.handleKeyDown,
   });
 
   const rowBinding = useMemo<NewTabRowBinding>(
     () => ({
-      activeRowId,
-      selectionOwned,
-      suppressHover: keyboardNavLock,
+      activeRowId: navState.activeRowId,
+      selectionOwned: navState.selectionOwned,
+      suppressHover: navState.suppressHover,
       optionIdFor,
       registerRowNode,
-      onRowFocus: handleRowFocus,
-      onRowBlur: handleRowBlur,
-      onRowPointerMove: handleRowPointerMove,
-      onControlPointerDown: handleControlPointerDown,
+      controller,
     }),
     [
-      activeRowId,
-      selectionOwned,
-      keyboardNavLock,
+      navState.activeRowId,
+      navState.selectionOwned,
+      navState.suppressHover,
       optionIdFor,
       registerRowNode,
-      handleRowFocus,
-      handleRowBlur,
-      handleRowPointerMove,
-      handleControlPointerDown,
+      controller,
     ],
   );
 
@@ -753,7 +583,7 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
 
   return (
     <View
-      onPointerDown={handleContainerPointerDown}
+      onPointerDown={controller.onContainerPointerDown}
       style={styles.container}
       testID="workspace-new-tab-panel"
     >
@@ -776,7 +606,7 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
           onLayout={handleLaunchersLayout}
           testID="workspace-new-tab-launchers"
         >
-          {groups.map((group) => (
+          {launcherGroups.map((group) => (
             <View key={group.id} style={styles.group}>
               {group.label ? (
                 <View style={styles.groupHeader}>
@@ -785,13 +615,19 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
                     <EditProfilesButton
                       label={group.accessory.label}
                       onPress={group.accessory.run}
-                      onPointerDown={handleControlPointerDown}
+                      onPointerDown={controller.onControlPointerDown}
                     />
                   ) : null}
                 </View>
               ) : null}
-              {group.items.map((item) => (
-                <LauncherRow key={item.id} item={item} binding={rowBinding} />
+              {group.entries.map((entry) => (
+                <LauncherRow
+                  key={entry.item.id}
+                  rowId={entry.rowId}
+                  item={entry.item}
+                  onPress={entry.activate}
+                  binding={rowBinding}
+                />
               ))}
             </View>
           ))}
@@ -816,15 +652,16 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
                   <ShowAllArchivedButton
                     label={t("archivedAgents.showAll")}
                     onPress={showAllArchivedAgents}
-                    onPointerDown={handleControlPointerDown}
+                    onPointerDown={controller.onControlPointerDown}
                   />
                 ) : null}
               </View>
-              {archived.agents.map((agent) => (
+              {archivedEntries.map((entry) => (
                 <ArchivedAgentRow
-                  key={agent.id}
-                  agent={agent}
-                  replaceTabId={tabId}
+                  key={entry.agent.id}
+                  rowId={entry.rowId}
+                  agent={entry.agent}
+                  onPress={entry.activate}
                   binding={rowBinding}
                 />
               ))}

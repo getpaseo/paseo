@@ -1,6 +1,6 @@
 import React, { act, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ScrollView, Text, View, type ViewStyle } from "react-native";
+import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
@@ -36,6 +36,7 @@ import {
   MenuSurface,
   MenuTextField,
   MenuTrigger,
+  useMenuSubTrigger,
   type MenuPageDefinition,
   type Size,
 } from "./index";
@@ -997,6 +998,103 @@ function NestedSubmenuHarness({ onSelect }: { onSelect: (id: string) => void }) 
   );
 }
 
+function CustomSubTriggerRow({ id, label }: { id: string; label: string }) {
+  const { anchorRef, anchorProps, subMenu, isOpen, open } = useMenuSubTrigger({ id });
+  return (
+    <View ref={anchorRef} collapsable={false} {...anchorProps}>
+      <MenuItem
+        active={isOpen}
+        closeOnSelect={false}
+        onSelect={open}
+        subMenu={subMenu}
+        testID={`custom-sub-${id}`}
+      >
+        {label}
+      </MenuItem>
+    </View>
+  );
+}
+
+function EmbeddedControlMenuHarness({ onSegmentPress }: { onSegmentPress: () => void }) {
+  const pages = React.useMemo<MenuPageDefinition[]>(
+    () => [
+      {
+        id: "sources",
+        title: "Sources",
+        content: <MenuItem testID="sources-item">Claude</MenuItem>,
+      },
+    ],
+    [],
+  );
+
+  return (
+    <View style={AWAY_FROM_EDGE}>
+      <MenuRoot>
+        <MenuTrigger testID="trigger" accessibilityRole="button" accessibilityLabel="Open menu">
+          <Text>Open</Text>
+        </MenuTrigger>
+        <MenuSurface pages={pages} testID="menu">
+          <MenuSubTrigger id="sources" testID="sources-trigger">
+            Sources
+          </MenuSubTrigger>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Display percentage"
+            onPress={onSegmentPress}
+            testID="embedded-segment"
+          >
+            <Text>Percentage</Text>
+          </Pressable>
+        </MenuSurface>
+      </MenuRoot>
+    </View>
+  );
+}
+
+function CustomSubTriggerAndSiblingMenuHarness({ onSelect }: { onSelect: (id: string) => void }) {
+  const selectHostAction = useCallback(() => onSelect("host-action"), [onSelect]);
+  const selectSourceAction = useCallback(() => onSelect("source-action"), [onSelect]);
+  const pages = React.useMemo<MenuPageDefinition[]>(
+    () => [
+      {
+        id: "host-a",
+        title: "Host A",
+        content: (
+          <MenuItem testID="host-a-action" onSelect={selectHostAction}>
+            Install
+          </MenuItem>
+        ),
+      },
+      {
+        id: "sources",
+        title: "Sources",
+        content: (
+          <MenuItem testID="sources-action" onSelect={selectSourceAction}>
+            All sources
+          </MenuItem>
+        ),
+      },
+    ],
+    [selectHostAction, selectSourceAction],
+  );
+
+  return (
+    <View style={AWAY_FROM_EDGE}>
+      <MenuRoot>
+        <MenuTrigger testID="trigger" accessibilityRole="button" accessibilityLabel="Open menu">
+          <Text>Open</Text>
+        </MenuTrigger>
+        <MenuSurface pages={pages} testID="menu">
+          <CustomSubTriggerRow id="host-a" label="Host A" />
+          <MenuSubTrigger id="sources" testID="sources-row">
+            Sources
+          </MenuSubTrigger>
+        </MenuSurface>
+      </MenuRoot>
+    </View>
+  );
+}
+
 function TextFieldMenuHarness({ onSubmit }: { onSubmit: (value: string) => void }) {
   const [value, setValue] = useState("");
   const handleSubmit = useCallback(() => onSubmit(value), [onSubmit, value]);
@@ -1212,5 +1310,62 @@ describe("menu keyboard navigation across items, disabled rows, submenus, hover,
 
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => document.querySelector('[data-testid="menu"]')).toBeNull();
+  });
+
+  it("lets Enter activate an embedded non-item control after Tab instead of opening the previous submenu", async () => {
+    const onSegmentPress = vi.fn();
+
+    mount(<EmbeddedControlMenuHarness onSegmentPress={onSegmentPress} />);
+    act(() => element("trigger").click());
+    await waitForMenuPlacedAndFocused("menu", "sources-trigger");
+
+    // Tab moves focus off the MenuSubTrigger onto the embedded Pressable button.
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("embedded-segment");
+
+    // Enter activates the embedded button and does not open the Sources submenu.
+    await userEvent.keyboard("{Enter}");
+    expect(onSegmentPress).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-testid="menu-sources"]')).toBeNull();
+  });
+
+  it("supports custom useMenuSubTrigger rows with ArrowRight/Enter and restores ArrowLeft focus to hovered sibling", async () => {
+    const onSelect = vi.fn();
+
+    mount(<CustomSubTriggerAndSiblingMenuHarness onSelect={onSelect} />);
+    act(() => element("trigger").click());
+    await waitForMenuPlacedAndFocused("menu", "custom-sub-host-a");
+
+    // ArrowRight on a custom useMenuSubTrigger row opens its submenu and focuses its first item.
+    await userEvent.keyboard("{ArrowRight}");
+    await waitForMenuPlacedAndFocused("menu-host-a", "host-a-action");
+
+    // ArrowLeft closes host-a and returns focus to custom-sub-host-a.
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.poll(() => document.querySelector('[data-testid="menu-host-a"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("custom-sub-host-a");
+
+    // Hover sibling "sources", move pointer into its child item, then press ArrowLeft -> focuses sources-row.
+    hover(element("sources-row"));
+    await expect.poll(() => document.querySelector('[data-testid="menu-sources"]')).not.toBeNull();
+    const sourcesAction = element("sources-action");
+    const rect = sourcesAction.getBoundingClientRect();
+    act(() => {
+      sourcesAction.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerType: "mouse",
+          clientX: rect.left + 10,
+          clientY: rect.top + 8,
+        }),
+      );
+    });
+    await expect
+      .poll(() => document.activeElement?.getAttribute("data-testid"))
+      .toBe("sources-action");
+
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.poll(() => document.querySelector('[data-testid="menu-sources"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("sources-row");
   });
 });

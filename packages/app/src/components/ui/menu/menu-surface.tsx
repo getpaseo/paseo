@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -64,7 +65,8 @@ import { useMenuContext, MenuContextProvider } from "./menu-context";
 import { MenuPage } from "./menu-item";
 import {
   createMenuKeyboardController,
-  MENU_OVERLAY_KEYS,
+  MENU_OVERLAY_ITEM_KEYS,
+  MENU_OVERLAY_NON_ITEM_KEYS,
   MenuKeyboardProvider,
   type MenuKeyboardController,
 } from "./menu-keyboard";
@@ -314,6 +316,15 @@ function MenuPopoverSurface({
     [],
   );
 
+  const keyboardSnapshot = useSyncExternalStore(
+    keyboardController.subscribe,
+    keyboardController.getSnapshot,
+    keyboardController.getSnapshot,
+  );
+  const overlayKeys = keyboardSnapshot.itemFocusOwned
+    ? MENU_OVERLAY_ITEM_KEYS
+    : MENU_OVERLAY_NON_ITEM_KEYS;
+
   const registerScrollView = useCallback((depth: number, node: ScrollView | null) => {
     if (node) {
       scrollViewsByDepthRef.current.set(depth, node);
@@ -368,7 +379,7 @@ function MenuPopoverSurface({
         <MenuOverlay
           visible={menu.open}
           onClose={handleClose}
-          keys={MENU_OVERLAY_KEYS}
+          keys={overlayKeys}
           onKeyDown={keyboardController.handleKeyDown}
           restoreFocusRef={menu.triggerRef}
         >
