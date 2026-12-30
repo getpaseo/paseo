@@ -1,6 +1,10 @@
 import { useMemo, useCallback, useRef, useEffect } from 'react';
 import EnrichedMarkdownTextNativeComponent from '../EnrichedMarkdownTextNativeComponent';
-import type { MarkdownStyleInternal } from '../EnrichedMarkdownTextNativeComponent';
+import type {
+  ImageContextMenuEvent as NativeImageContextMenuEvent,
+  LinkContextMenuEvent as NativeLinkContextMenuEvent,
+  MarkdownStyleInternal,
+} from '../EnrichedMarkdownTextNativeComponent';
 import EnrichedMarkdownNativeComponent from '../EnrichedMarkdownNativeComponent';
 import {
   isLinkRecognitionEqual,
@@ -35,7 +39,9 @@ import type {
 import type {
   LinkPressEvent,
   LinkLongPressEvent,
+  LinkContextMenuEvent,
   ImagePressEvent,
+  ImageContextMenuEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
   LatexErrorEvent,
@@ -55,7 +61,9 @@ export type {
 export type {
   LinkPressEvent,
   LinkLongPressEvent,
+  LinkContextMenuEvent,
   ImagePressEvent,
+  ImageContextMenuEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
   LatexErrorEvent,
@@ -140,7 +148,9 @@ export const EnrichedMarkdownText = ({
   containerStyle,
   onLinkPress,
   onLinkLongPress,
+  onLinkContextMenu,
   onImagePress,
+  onImageContextMenu,
   onTaskListItemPress,
   enableTaskListItemToggle = true,
   onCopyPress,
@@ -317,12 +327,33 @@ export const EnrichedMarkdownText = ({
     [onLinkLongPress]
   );
 
+  const handleLinkContextMenu = useCallback(
+    (e: NativeSyntheticEvent<NativeLinkContextMenuEvent>) => {
+      const { url, sourceType, pageX, pageY } = e.nativeEvent;
+      onLinkContextMenu?.({
+        url,
+        sourceType: sourceType as LinkContextMenuEvent['sourceType'],
+        pageX,
+        pageY,
+      });
+    },
+    [onLinkContextMenu]
+  );
+
   const handleImagePress = useCallback(
     (e: NativeSyntheticEvent<ImagePressEvent>) => {
       const { url, altText } = e.nativeEvent;
       onImagePress?.({ url, altText });
     },
     [onImagePress]
+  );
+
+  const handleImageContextMenu = useCallback(
+    (e: NativeSyntheticEvent<NativeImageContextMenuEvent>) => {
+      const { url, altText, pageX, pageY } = e.nativeEvent;
+      onImageContextMenu?.({ url, altText, pageX, pageY });
+    },
+    [onImageContextMenu]
   );
 
   const handleTaskListItemPress = useCallback(
@@ -421,8 +452,11 @@ export const EnrichedMarkdownText = ({
     markdownStyle: normalizedStyle,
     onLinkPress: handleLinkPress,
     onLinkLongPress: handleLinkLongPress,
+    onLinkContextMenu: handleLinkContextMenu,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
+    onImageContextMenu: handleImageContextMenu,
+    enableImageContextMenu: onImageContextMenu != null,
     onTaskListItemPress: handleTaskListItemPress,
     enableTaskListItemToggle,
     onCopyPress: handleCopyPress,

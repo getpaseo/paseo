@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -6,7 +6,13 @@ import Copy from "lucide-react-native/icons/copy";
 import { openRecoveryStore } from "./recovery";
 import { openAuthenticationUrl, copyAuthenticationValue } from "./actions";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { AuthAttempt, AuthStep, AuthSource } from "@getpaseo/protocol/authentication";
+import {
+  parseAuthAttemptState,
+  readAuthStep,
+  type AuthAction,
+  type AuthAttempt,
+  type AuthSource,
+} from "@getpaseo/protocol/authentication";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
@@ -15,8 +21,9 @@ import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { SelectField } from "@/components/ui/select-field";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
-import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useHostFeatureAvailability } from "@/runtime/host-features";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -44,17 +51,24 @@ export function ProviderAuthentication({
   serverId: string;
   entry: ProviderSnapshotEntry;
 }) {
-  const supported = useHostFeature(serverId, "pluginAuthentication");
+  const availability = useHostFeatureAvailability(serverId, "pluginAuthentication");
   const client = useHostRuntimeClient(serverId);
-  const runtime = useHostRuntimeSnapshot(serverId);
+  const accountScope = useSessionStore((state) => {
+    const info = state.sessions[serverId]?.serverInfo;
+    const accountId = info?.currentAccount?.id ?? null;
+    const credentialId = info?.currentCredentialId ?? null;
+    return accountId || credentialId ? JSON.stringify([accountId, credentialId]) : "";
+  });
   if (!entry.authentication) return null;
-  if (!client) return <Alert description="Host offline. Reconnect to manage this account." />;
-  if (!supported) return <Alert description="Update the host to manage this provider's account" />;
+  if (availability === false) {
+    return <Alert description="Update the host to manage this provider's account" />;
+  }
   return (
     <Account
-      key={`${serverId}:${runtime?.clientGeneration}:${entry.authentication.sourceId}:${entry.authentication.credentialType ?? ""}`}
+      key={`${serverId}:${accountScope}:${entry.authentication.sourceId}:${entry.authentication.credentialType ?? ""}`}
       client={client}
       serverId={serverId}
+      accountScope={accountScope}
       entry={entry}
       link={entry.authentication}
     />
@@ -63,21 +77,30 @@ export function ProviderAuthentication({
 function Account({
   client,
   serverId,
+  accountScope,
   entry,
   link,
 }: {
-  client: DaemonClient;
+  client: DaemonClient | null;
   serverId: string;
+  accountScope: string;
   entry: ProviderSnapshotEntry;
   link: NonNullable<ProviderSnapshotEntry["authentication"]>;
 }) {
   const [model, setModel] = useState<AuthenticationModel | null>(null);
+  const clientRef = useRef(client);
+  clientRef.current = client;
   useEffect(() => {
     const key = getOrCreateClientId().then(
-      (id) => `@paseo:authentication-attempt:${JSON.stringify([serverId, id, link.sourceId])}`,
+      (id) =>
+        `@paseo:authentication-attempt:${JSON.stringify(
+          accountScope
+            ? [serverId, id, link.sourceId, accountScope]
+            : [serverId, id, link.sourceId],
+        )}`,
     );
     const opened = openAuthentication(link.sourceId, link.credentialType, {
-      client,
+      client: clientRef.current,
       attempts: openRecoveryStore(AsyncStorage, key),
       confirmMutation: (operation) =>
         confirmDialog({
@@ -94,7 +117,10 @@ function Account({
     });
     setModel(opened);
     return () => opened.close();
-  }, [client, serverId, link.sourceId, link.credentialType]);
+  }, [serverId, accountScope, link.sourceId, link.credentialType]);
+  useEffect(() => {
+    model?.attachClient(client);
+  }, [model, client]);
   return model ? (
     <AccountView model={model} entry={entry} />
   ) : (
@@ -156,6 +182,9 @@ function AccountStatus({
   state: AuthenticationState;
   providerReady: boolean;
 }) {
+  if (!state.online && !state.sourcesLoaded && !state.attempt) {
+    return <Alert description="Host offline. Reconnect to manage this account." />;
+  }
   const source = state.source;
   const envOverride = isEnvOverrideStatus(source?.status);
   const envKey = source?.status.status === "connected" ? source.status.envKey : undefined;
@@ -237,7 +266,7 @@ function SourceControls({
     </>
   );
 }
-function actionValue(action: AuthStep["actions"][number]): string {
+function actionValue(action: AuthAction): string {
   switch (action.type) {
     case "open_url":
       return action.url;
@@ -250,7 +279,7 @@ function actionValue(action: AuthStep["actions"][number]): string {
   }
 }
 
-function actionKey(action: AuthStep["actions"][number], index: number): string {
+function actionKey(action: AuthAction, index: number): string {
   switch (action.type) {
     case "open_url":
       return `open_url:${action.url}:${index}`;
@@ -263,12 +292,7 @@ function actionKey(action: AuthStep["actions"][number], index: number): string {
   }
 }
 
-function StepAction({
-  model,
-  action,
-  disabled,
-  size,
-}: ViewProps & { action: AuthStep["actions"][number] }) {
+function StepAction({ model, action, disabled, size }: ViewProps & { action: AuthAction }) {
   const value = actionValue(action);
   const open = useCallback(() => {
     void model.openUrl(value);
@@ -329,6 +353,24 @@ function StepAction({
       return null;
   }
 }
+function Step({ model, attempt, size, disabled }: ViewProps & { attempt: AuthAttempt }) {
+  const { actions, needsUpdate } = readAuthStep(attempt);
+  return (
+    <>
+      <Text style={styles.text}>{attempt.step?.message}</Text>
+      {needsUpdate ? <Text style={styles.muted}>Update Paseo to continue this sign-in</Text> : null}
+      {actions.map((action, index) => (
+        <StepAction
+          key={actionKey(action, index)}
+          model={model}
+          action={action}
+          size={size}
+          disabled={disabled}
+        />
+      ))}
+    </>
+  );
+}
 function AttemptView({
   model,
   state,
@@ -340,22 +382,11 @@ function AttemptView({
   return (
     <View style={styles.content}>
       <Text style={styles.text} accessibilityLiveRegion="polite">
-        {attemptLabels[attempt.state]}
+        {attemptLabels[parseAuthAttemptState(attempt.state)]}
       </Text>
       {attempt.error ? <Alert variant="error" description={attempt.error} /> : null}
       {active && attempt.step ? (
-        <>
-          <Text style={styles.text}>{attempt.step.message}</Text>
-          {attempt.step.actions.map((action, index) => (
-            <StepAction
-              key={actionKey(action, index)}
-              model={model}
-              action={action}
-              size={size}
-              disabled={disabled}
-            />
-          ))}
-        </>
+        <Step model={model} attempt={attempt} size={size} disabled={disabled} />
       ) : null}
       {active && attempt.prompt ? (
         <Answer

@@ -10,6 +10,7 @@ import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/messages";
 import { hashDaemonPasswordAsync } from "../auth.js";
 import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { OWNER_PERMISSIONS, type DaemonPermission } from "../authorization/index.js";
+import { gate } from "../test-utils/gate.js";
 import {
   DatabaseSchemaTooNewError,
   openDaemonDatabase,
@@ -19,6 +20,8 @@ import {
 import {
   AccessService,
   type AccessChangeEvent,
+  type AccessDeviceProof,
+  type ProvenDeviceIdentity,
   accessSchema,
   buildDeviceAuthTranscript,
   isValidEd25519PublicKeyB64,
@@ -53,6 +56,11 @@ function makeDeviceKeyPair() {
     secretKey,
     publicKeyB64: Buffer.from(publicKey).toString("base64"),
   };
+}
+
+/** A proof for a challenge issued before any password change. */
+function proofOf(device: ProvenDeviceIdentity): AccessDeviceProof {
+  return { device };
 }
 
 function signChallenge(input: {
@@ -95,6 +103,7 @@ describe("AccessService", () => {
     daemonPublicKeyB64?: string;
     password?: string;
     passwordFromEnv?: boolean;
+    passwordStore?: DaemonPasswordStore;
     now?: () => Date;
   }) {
     const dir = await createTempDir("paseo-access-test-", { cleanup: "manual" });
@@ -115,10 +124,14 @@ describe("AccessService", () => {
       },
       close: () => realDatabase.close(),
     };
-    const passwordStore = new DaemonPasswordStore({
-      initialHash: options?.password ? await hashDaemonPasswordAsync(options.password) : undefined,
-      managedByEnv: options?.passwordFromEnv,
-    });
+    const passwordStore =
+      options?.passwordStore ??
+      new DaemonPasswordStore({
+        initialHash: options?.password
+          ? await hashDaemonPasswordAsync(options.password)
+          : undefined,
+        managedByEnv: options?.passwordFromEnv,
+      });
     const serverId = options?.serverId ?? `srv_${randomBytes(6).toString("hex")}`;
     const daemonPublicKeyB64 = options?.daemonPublicKeyB64 ?? makeDeviceKeyPair().publicKeyB64;
     const service = new AccessService({
@@ -134,6 +147,35 @@ describe("AccessService", () => {
       await removeTempDir(dir);
     });
     return { dir, database, writes, passwordStore, serverId, daemonPublicKeyB64, service };
+  }
+
+  /** Holds each password check until the test lets it through. */
+  class HeldPasswordStore extends DaemonPasswordStore {
+    readonly check = gate();
+
+    override async verify(candidate: string) {
+      await this.check.pass();
+      return super.verify(candidate);
+    }
+  }
+
+  function sayHello(
+    service: AccessService,
+    device: ProvenDeviceIdentity,
+    extra?: { invite?: string; password?: string },
+  ) {
+    return service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-device",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        ...(extra?.invite ? { invite: extra.invite } : {}),
+        ...(extra?.password ? { auth: { kind: "password", password: extra.password } } : {}),
+      },
+      proof: proofOf(device),
+    });
   }
 
   async function admitNewAccount(
@@ -152,17 +194,7 @@ describe("AccessService", () => {
       label,
       clientType: "browser",
     };
-    const resolution = await service.resolveHello({
-      hello: {
-        type: "hello",
-        protocolVersion: 1,
-        clientId: `cid-${label}`,
-        clientType: "browser",
-        capabilities: { device_auth: true },
-        invite: token,
-      },
-      provenDevice,
-    });
+    const resolution = await sayHello(service, provenDevice, { invite: token });
     if (resolution.kind !== "admitted") {
       throw new Error(`expected ${label} to be admitted, got ${resolution.kind}`);
     }
@@ -181,6 +213,33 @@ describe("AccessService", () => {
 
   async function listAvatarFiles(dir: string): Promise<string[]> {
     return readdir(path.join(dir, "accounts", "avatars")).catch(() => []);
+  }
+
+  const NOW = "2027-01-01T00:00:00.000Z";
+  const EARLIER = "2026-12-31T23:59:59.999Z";
+  const LATER = "2027-01-01T00:00:00.001Z";
+
+  /** A protected host at a fixed time, so a device without a saved sign-in is turned away. */
+  async function createExpiryHarness(options?: { password?: string }) {
+    const harness = await createHarness({ ...options, now: () => new Date(NOW) });
+    harness.service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+    return harness;
+  }
+
+  // Nothing writes an expiry yet, so tests plant one in the column a later daemon fills.
+  function setExpiry(database: DaemonDatabase, credentialId: string, expiresAt: string | null) {
+    database.write((sql) =>
+      sql.run("UPDATE device_credentials SET expires_at = ? WHERE id = ?", expiresAt, credentialId),
+    );
+  }
+
+  function storedCredential(database: DaemonDatabase, publicKeyB64: string) {
+    return database.read((sql) =>
+      sql.get<{ expires_at: string | null; last_used_at: string }>(
+        "SELECT expires_at, last_used_at FROM device_credentials WHERE public_key_b64 = ?",
+        publicKeyB64,
+      ),
+    );
   }
 
   test("runs two independent AccessService instances side-by-side without shared state", async () => {
@@ -211,12 +270,12 @@ describe("AccessService", () => {
         invite: token,
         device: { alg: "ed25519", publicKeyB64: alice.publicKeyB64, label: "Alice Phone" },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: alice.publicKeyB64,
         label: "Alice Phone",
         clientType: "mobile",
-      },
+      }),
     });
     expect(redeemedA.kind).toBe("admitted");
 
@@ -234,17 +293,18 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: token,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: alice.publicKeyB64,
         label: "Alice Phone",
         clientType: "mobile",
-      },
+      }),
     });
     expect(rejectedB).toEqual({
       kind: "rejected",
       reason: "invalid_invite",
       message: expect.any(String),
+      authMethod: "invite",
     });
   });
 
@@ -386,12 +446,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: token,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: bob1.publicKeyB64,
         label: "Bob Laptop",
         clientType: "browser",
-      },
+      }),
     });
     expect(first.kind).toBe("admitted");
     if (first.kind !== "admitted") throw new Error("expected Bob to be admitted");
@@ -410,14 +470,14 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: token,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: bob2.publicKeyB64,
         label: "Replay",
         clientType: "browser",
-      },
+      }),
     });
-    expect(replay).toMatchObject({ kind: "rejected", reason: "invalid_invite" });
+    expect(replay).toMatchObject({ kind: "rejected", reason: "invite_used" });
 
     // Expired invite fails cleanly
     const { token: expToken } = service.createInvitation(ownerCaller, {
@@ -436,12 +496,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: expToken,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: bob2.publicKeyB64,
         label: "Too Late",
         clientType: "browser",
-      },
+      }),
     });
     expect(expiredResult).toMatchObject({ kind: "rejected", reason: "invite_expired" });
 
@@ -461,12 +521,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: aliceInviteToken,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: bob1.publicKeyB64,
         label: "Duplicate Key",
         clientType: "browser",
-      },
+      }),
     });
     expect(conflictResult).toMatchObject({ kind: "rejected", reason: "invalid_credential" });
     // Invite remained unconsumed after rollback and still works for bob2
@@ -480,12 +540,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: aliceInviteToken,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: bob2.publicKeyB64,
         label: "Alice Phone",
         clientType: "browser",
-      },
+      }),
     });
     expect(afterRollback.kind).toBe("admitted");
   });
@@ -511,7 +571,7 @@ describe("AccessService", () => {
         clientType: "browser",
         capabilities: { device_auth: true },
       },
-      provenDevice: openProven,
+      proof: proofOf(openProven),
     });
     expect(openRes.kind).toBe("admitted");
     if (openRes.kind !== "admitted")
@@ -541,7 +601,7 @@ describe("AccessService", () => {
         clientType: "browser",
         capabilities: { device_auth: true },
       },
-      provenDevice: openProven,
+      proof: proofOf(openProven),
     });
     expect(repeatOwner).toMatchObject({
       kind: "admitted",
@@ -562,12 +622,12 @@ describe("AccessService", () => {
         clientType: "mobile",
         capabilities: { device_auth: true },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: stranger.publicKeyB64,
         label: "Stranger",
         clientType: "mobile",
-      },
+      }),
     });
     expect(strangerRejected).toMatchObject({ kind: "rejected", reason: "auth_required" });
 
@@ -586,12 +646,12 @@ describe("AccessService", () => {
         clientType: "mobile",
         capabilities: { device_auth: true },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: pwDevice.publicKeyB64,
         label: "Owner iPhone",
         clientType: "mobile",
-      },
+      }),
     });
     expect(needPw).toMatchObject({ kind: "rejected", reason: "password_required" });
 
@@ -604,12 +664,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         auth: { kind: "password", password: "secret-pass" },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: pwDevice.publicKeyB64,
         label: "Owner iPhone",
         clientType: "mobile",
-      },
+      }),
     });
     expect(pwLogin.kind).toBe("admitted");
     if (pwLogin.kind !== "admitted") throw new Error("expected the password login to be admitted");
@@ -625,16 +685,70 @@ describe("AccessService", () => {
         clientType: "mobile",
         capabilities: { device_auth: true },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: pwDevice.publicKeyB64,
         label: "Owner iPhone",
         clientType: "mobile",
-      },
+      }),
     });
     expect(followup).toMatchObject({
       kind: "admitted",
       admission: { accountId: "owner", authMethod: "device_key" },
+    });
+  });
+
+  test("reports the credential that a password sign-in replaces, so its sessions close", async () => {
+    const passwordStore = new HeldPasswordStore({
+      initialHash: await hashDaemonPasswordAsync("secret-pass"),
+    });
+    const { service } = await createHarness({ passwordStore });
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const { token } = service.createInvitation(ownerCaller, {
+      targetKind: "new_account",
+      targetLabel: "demo",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+    });
+    const provenDevice = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Browser",
+      clientType: "browser",
+    };
+    const events: unknown[] = [];
+    service.subscribe((event) => events.push(event));
+    const hello = {
+      type: "hello" as const,
+      protocolVersion: 1,
+      clientType: "browser" as const,
+      capabilities: { device_auth: true },
+    };
+
+    // The same key redeems an invitation while its password is still being checked.
+    const passwordSignIn = service.resolveHello({
+      hello: {
+        ...hello,
+        clientId: "cid-password",
+        auth: { kind: "password", password: "secret-pass" },
+      },
+      proof: proofOf(provenDevice),
+    });
+    await passwordStore.check.entered;
+    const invited = await service.resolveHello({
+      hello: { ...hello, clientId: "cid-invite", invite: token },
+      proof: proofOf(provenDevice),
+    });
+    passwordStore.check.release();
+    const signedIn = await passwordSignIn;
+
+    if (invited.kind !== "admitted" || signedIn.kind !== "admitted") {
+      throw new Error("expected both sign-ins to be admitted");
+    }
+    expect(signedIn.admission.accountId).toBe("owner");
+    expect(events).toContainEqual({
+      kind: "credential_revoked",
+      credentialId: invited.admission.credentialId,
+      accountId: invited.admission.accountId,
     });
   });
 
@@ -656,12 +770,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: token,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: aliceKey.publicKeyB64,
         label: "Alice",
         clientType: "browser",
-      },
+      }),
     });
     if (admitted.kind !== "admitted") throw new Error("expected admitted");
     const aliceId = admitted.admission.accountId!;
@@ -734,7 +848,7 @@ describe("AccessService", () => {
     expect(reset.avatarRevision).toBeNull();
     expect(await listAvatarFiles(dir)).toEqual([]);
 
-    // Upload again, then revoke account removes avatar file and blocks auth
+    // Upload again, then revoke account removes avatar file and ends the device's sign-in
     await service.setAccountAvatar(aliceCaller, {
       source: { type: "upload", data: PNG_1X1.toString("base64") },
     });
@@ -751,14 +865,18 @@ describe("AccessService", () => {
         clientType: "browser",
         capabilities: { device_auth: true },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: aliceKey.publicKeyB64,
         label: "Alice",
         clientType: "browser",
-      },
+      }),
     });
-    expect(afterRevoke).toMatchObject({ kind: "rejected", reason: "account_revoked" });
+    // The host asks nothing of a new device, so this one is let in as one.
+    expect(afterRevoke).toMatchObject({
+      kind: "admitted",
+      admission: { accountId: "owner", credentialId: null, authMethod: "unprotected" },
+    });
   });
   test("emits account_revoked as soon as the revocation commits, before avatar cleanup, and survives cleanup failure", async () => {
     const { dir, service } = await createHarness();
@@ -807,7 +925,7 @@ describe("AccessService", () => {
       name: "AccessError",
       code: "permission_denied",
     });
-    expect(open.service.isProtected()).toBe(false);
+    expect(open.service.isInviteMandatoryOn("direct")).toBe(false);
 
     // A proven device is enrolled atomically, so the caller can reconnect.
     const device = {
@@ -817,18 +935,18 @@ describe("AccessService", () => {
       clientType: "browser",
     };
     open.service.setPolicy({ ...remoteOwner, provenDevice: device }, { mode: "protected" });
-    expect(open.service.isProtected()).toBe(true);
+    expect(open.service.isInviteMandatoryOn("direct")).toBe(true);
 
     const local = await createHarness();
     local.service.setPolicy(
       { ...remoteOwner, transport: "local_ipc" as const },
       { mode: "protected" },
     );
-    expect(local.service.isProtected()).toBe(true);
+    expect(local.service.isInviteMandatoryOn("direct")).toBe(true);
 
     const withPassword = await createHarness({ password: "secret-pass" });
     withPassword.service.setPolicy(remoteOwner, { mode: "protected" });
-    expect(withPassword.service.isProtected()).toBe(true);
+    expect(withPassword.service.isInviteMandatoryOn("direct")).toBe(true);
   });
 
   test("a passwordless remote caller that requires invites over the relay keeps a way back in", async () => {
@@ -867,7 +985,7 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
       },
       transport: "relay",
-      provenDevice: device,
+      proof: proofOf(device),
     });
     expect(reconnect.kind).toBe("admitted");
 
@@ -966,12 +1084,12 @@ describe("AccessService", () => {
           capabilities: { device_auth: true },
           invite: token,
         },
-        provenDevice: {
+        proof: proofOf({
           alg: "ed25519",
           publicKeyB64: makeDeviceKeyPair().publicKeyB64,
           label,
           clientType: "browser",
-        },
+        }),
       });
 
     const revokedIssuer = await admitNewAccount(service, "Revoked Issuer", [
@@ -987,7 +1105,7 @@ describe("AccessService", () => {
     expect(service.listInvitations(ownerCaller)).toEqual([]);
     expect(await redeem(fromRevoked.token, "guest-a")).toMatchObject({
       kind: "rejected",
-      reason: "invalid_invite",
+      reason: "invite_used",
     });
 
     const downgraded = await admitNewAccount(service, "Downgraded Issuer", [
@@ -1059,7 +1177,7 @@ describe("AccessService", () => {
         clientType: "browser",
         capabilities: { device_auth: true },
       },
-      provenDevice: ownerDevice,
+      proof: proofOf(ownerDevice),
     });
     expect(stillEnrolled).toMatchObject({ kind: "admitted", admission: { accountId: "owner" } });
 
@@ -1163,109 +1281,453 @@ describe("AccessService", () => {
     ).toMatchObject(latched);
   });
 
-  test("a password set before the daemon started turns access control on and keeps it on", async () => {
-    const harness = await createHarness({ password: "secret-pass" });
+  test.each([
+    ["config.json", false],
+    ["PASEO_PASSWORD", true],
+  ])("a password from %s leaves access control as stored, on or off", async (_, fromEnv) => {
+    const harness = await createHarness({ password: "secret-pass", passwordFromEnv: fromEnv });
+    const off = { mode: "open", relayRequiresAuth: false };
 
-    expect(harness.service.getPolicy()).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
-    });
-    expect(thrown(() => harness.service.setPolicy(LOCAL_OWNER, { mode: "open" }))).toMatchObject({
-      name: "AccessError",
-      code: "invalid_input",
-      message: "Remove the daemon password before disabling access control",
-    });
-
-    await harness.passwordStore.setPassword({ password: null, isLocalCredential: true });
-    expect(harness.service.getPolicy()).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
-    });
+    expect(harness.service.getStatus("owner").policy).toMatchObject(off);
+    harness.service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+    expect(harness.service.getPolicy()).toMatchObject({ mode: "protected" });
     harness.service.setPolicy(LOCAL_OWNER, { mode: "open" });
-    expect(harness.service.getPolicy().mode).toBe("open");
+    expect(harness.service.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: true });
   });
 
-  test("setting a password turns access control on and enrolls the caller's device", async () => {
+  test.each([
+    ["a device key", true],
+    ["no device key", false],
+  ])(
+    "removing the password signs nobody in where no invite is mandatory: %s",
+    async (_, hasKey) => {
+      const harness = await createHarness();
+      // Setting it on the store alone leaves access control off and the relay open.
+      await harness.passwordStore.setPassword({
+        password: "secret-pass",
+        isLocalCredential: false,
+      });
+      const provenDevice = {
+        alg: "ed25519" as const,
+        publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+        label: "Phone",
+        clientType: "mobile",
+      };
+
+      const removal = harness.service.prepareForPasswordRemoval({
+        accountId: "owner",
+        transport: "relay",
+        ...(hasKey ? { provenDevice } : {}),
+      });
+
+      expect(removal).toEqual({ kind: "no_sign_in_needed" });
+    },
+  );
+
+  test("removing the password signs the device in where only the relay requires an invite", async () => {
     const harness = await createHarness();
-    const device = {
+    harness.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
+    await harness.passwordStore.setPassword({ password: "secret-pass", isLocalCredential: false });
+    const provenDevice = {
       alg: "ed25519" as const,
       publicKeyB64: makeDeviceKeyPair().publicKeyB64,
       label: "Phone",
       clientType: "mobile",
     };
-    await harness.passwordStore.setPassword({ password: "secret-pass", isLocalCredential: false });
 
-    const change = harness.service.recordPasswordLogin({
+    // The route in use needs no invite; the relay still does.
+    const removal = harness.service.prepareForPasswordRemoval({
       accountId: "owner",
-      provenDevice: device,
-      transport: "relay",
+      transport: "direct",
+      provenDevice,
     });
 
-    const credentialId = change?.enrolledCredential?.id;
-    expect(credentialId).toEqual(expect.any(String));
-    await harness.passwordStore.setPassword({ password: null, isLocalCredential: true });
-    const reconnect = await harness.service.resolveHello({
-      hello: {
-        type: "hello",
-        protocolVersion: 1,
-        clientId: "cid-phone",
-        clientType: "mobile",
-        capabilities: { device_auth: true },
-      },
-      transport: "relay",
-      provenDevice: device,
+    expect(removal).toMatchObject({ kind: "signed_in", stored: true });
+  });
+
+  test("answers isInviteMandatoryOn and isInviteMandatoryOnAnyRoute consistently across routes and policies", async () => {
+    const { service } = await createHarness();
+
+    expect({
+      local: service.isInviteMandatoryOn("local"),
+      direct: service.isInviteMandatoryOn("direct"),
+      relay: service.isInviteMandatoryOn("relay"),
+      any: service.isInviteMandatoryOnAnyRoute(),
+    }).toEqual({ local: false, direct: false, relay: false, any: false });
+
+    service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
+    expect({
+      local: service.isInviteMandatoryOn("local"),
+      direct: service.isInviteMandatoryOn("direct"),
+      relay: service.isInviteMandatoryOn("relay"),
+      any: service.isInviteMandatoryOnAnyRoute(),
+    }).toEqual({ local: false, direct: false, relay: true, any: true });
+    expect(await service.admitHttpRequest({ localIpc: false, bearerToken: null })).toEqual({
+      ok: true,
+      accountId: "owner",
+      authMethod: "unprotected",
     });
-    expect(reconnect).toMatchObject({
-      kind: "admitted",
-      admission: { authMethod: "device_key", credentialId },
+
+    service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+    expect({
+      local: service.isInviteMandatoryOn("local"),
+      direct: service.isInviteMandatoryOn("direct"),
+      relay: service.isInviteMandatoryOn("relay"),
+      any: service.isInviteMandatoryOnAnyRoute(),
+    }).toEqual({ local: false, direct: true, relay: true, any: true });
+    expect(await service.admitHttpRequest({ localIpc: false, bearerToken: null })).toEqual({
+      ok: false,
+      status: 401,
+      throttled: false,
     });
   });
 
-  test("a hello with the password and a device key outranks a bearer upgrade, and only that", async () => {
+  test("refuses acting-device enrollment when the caller's key belongs to another account across all three actions", async () => {
+    const createConflictingSetup = async () => {
+      const harness = await createHarness({ password: "secret-pass" });
+      const { service } = harness;
+      const collaborator = await admitNewAccount(
+        service,
+        "Collaborator",
+        ACCESS_PERMISSION_PRESETS.collaborator,
+      );
+      const collaboratorDevice = {
+        alg: "ed25519" as const,
+        publicKeyB64: collaborator.provenDevice.publicKeyB64,
+        label: "Shared Laptop",
+        clientType: "browser",
+      };
+      const ownerCaller = {
+        accountId: "owner",
+        permissions: OWNER_PERMISSIONS,
+        transport: "direct" as const,
+        provenDevice: collaboratorDevice,
+      };
+      return { service, collaborator, ownerCaller };
+    };
+
+    // 1. Turning on access control refuses and leaves policy open.
+    const onTurnOn = await createConflictingSetup();
+    expect(
+      thrown(() => onTurnOn.service.setPolicy(onTurnOn.ownerCaller, { mode: "protected" })),
+    ).toMatchObject({ name: "AccessError", code: "device_key_conflict" });
+    expect(onTurnOn.service.getPolicy()).toMatchObject({
+      mode: "open",
+      relayRequiresAuth: false,
+    });
+
+    // 2. Requiring invites over relay refuses and leaves policy open.
+    const onRelay = await createConflictingSetup();
+    expect(
+      thrown(() => onRelay.service.setPolicy(onRelay.ownerCaller, { relayRequiresAuth: true })),
+    ).toMatchObject({ name: "AccessError", code: "device_key_conflict" });
+    expect(onRelay.service.getPolicy()).toMatchObject({
+      mode: "open",
+      relayRequiresAuth: false,
+    });
+
+    // 3. Removing the host password where any route requires invites refuses as locked_out.
+    const onRemove = await createConflictingSetup();
+    onRemove.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
+    expect(onRemove.service.prepareForPasswordRemoval(onRemove.ownerCaller)).toEqual({
+      kind: "locked_out",
+    });
+    // Collaborator's saved sign-in remains untouched under its own account.
+    const accounts = onRemove.service.listAccounts(LOCAL_OWNER).accounts;
+    const ownerAccount = accounts.find((account) => account.id === "owner");
+    const collabAccount = accounts.find(
+      (account) => account.id === onRemove.collaborator.accountId,
+    );
+    expect(ownerAccount?.credentials).toEqual([]);
+    expect(collabAccount?.credentials?.map((c) => c.publicKeyB64)).toContain(
+      onRemove.collaborator.provenDevice.publicKeyB64,
+    );
+  });
+
+  test("never enrolls a local IPC caller during policy changes or password removal", async () => {
+    const harness = await createHarness({ password: "secret-pass" });
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Local Desktop",
+      clientType: "browser",
+    };
+    const localCaller = {
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+      transport: "local_ipc" as const,
+      provenDevice: device,
+    };
+
+    const policyChange = harness.service.setPolicy(localCaller, { mode: "protected" });
+    expect(policyChange.enrolledCredential).toBeNull();
+    expect(harness.service.prepareForPasswordRemoval(localCaller)).toEqual({
+      kind: "no_sign_in_needed",
+    });
+    expect(harness.service.listAccounts(LOCAL_OWNER).accounts[0]?.credentials).toEqual([]);
+  });
+
+  test("admits a stale localCredential when passwordless and rejects a replayed localCredential when a password is set", async () => {
+    const open = await createHarness();
+    const withPassword = await createHarness({ password: "secret-pass" });
+    const hello = {
+      type: "hello" as const,
+      protocolVersion: 1,
+      clientId: "cid-local-replay",
+      clientType: "browser" as const,
+      auth: { kind: "localCredential" as const, token: "stale" },
+    };
+
+    expect(await open.service.resolveHello({ hello })).toMatchObject({
+      kind: "admitted",
+      admission: { principalId: "owner", authMethod: "unprotected" },
+    });
+    expect(await withPassword.service.resolveHello({ hello })).toMatchObject({
+      kind: "rejected",
+      reason: "incorrect_password",
+    });
+  });
+
+  test("a socket admitted on open is answered at once, whatever its hello brings", async () => {
     const { service } = await createHarness({ password: "secret-pass" });
+    const local = { authMethod: "local_credential" as const };
+
+    expect(
+      service.resolveHello({
+        hello: {
+          type: "hello",
+          protocolVersion: 1,
+          clientId: "cid-desktop",
+          clientType: "browser",
+          capabilities: { device_auth: true },
+          auth: { kind: "password", password: "wrong-pass" },
+          device: { alg: "ed25519", publicKeyB64: makeDeviceKeyPair().publicKeyB64 },
+        },
+        passwordOnOpen: "wrong-pass",
+        admittedOnOpen: local,
+      }),
+    ).toEqual({ kind: "admitted", admission: local });
+  });
+
+  test("the host password that counts is the one set when the device has signed its challenge", async () => {
+    const passwordStore = new DaemonPasswordStore({
+      initialHash: await hashDaemonPasswordAsync("old-pass"),
+    });
+    const { service } = await createHarness({ passwordStore });
+    let asked = 0;
+    const evidenceWith = (password: string) => ({
+      hello: {
+        type: "hello" as const,
+        protocolVersion: 1,
+        clientId: "cid-browser",
+        clientType: "browser" as const,
+        capabilities: { device_auth: true },
+        auth: { kind: "password" as const, password },
+        device: { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 },
+      },
+      signInPlugins: {
+        areInstalled: async () => true,
+        authenticate: async () => {
+          asked += 1;
+          return { kind: "abstain" as const };
+        },
+      },
+    });
+    const sendsOld = evidenceWith("old-pass");
+    const sendsNew = evidenceWith("new-pass");
+    const oldChallenge = await service.resolveHello(sendsOld);
+    const newChallenge = await service.resolveHello(sendsNew);
+    if (oldChallenge.kind !== "challenge") throw new Error("expected a challenge");
+    if (newChallenge.kind !== "challenge") throw new Error("expected a challenge");
+    asked = 0;
+
+    passwordStore.reloadFromPersisted(await hashDaemonPasswordAsync("new-pass"));
+
+    expect(await service.resolveHello({ ...sendsNew, proof: newChallenge.proof })).toMatchObject({
+      kind: "admitted",
+      admission: { authMethod: "password" },
+    });
+    expect(asked).toBe(0);
+    expect(await service.resolveHello({ ...sendsOld, proof: oldChallenge.proof })).toMatchObject({
+      kind: "rejected",
+      reason: "incorrect_password",
+    });
+    expect(asked).toBe(1);
+  });
+
+  test("a malformed device key is refused before a plugin is asked", async () => {
+    const { service } = await createHarness();
+    let asked = 0;
+
+    expect(
+      await service.resolveHello({
+        hello: {
+          type: "hello",
+          protocolVersion: 1,
+          clientId: "cid-browser",
+          clientType: "browser",
+          capabilities: { device_auth: true },
+          device: { alg: "ed25519", publicKeyB64: "not-a-key" },
+        },
+        signInPlugins: {
+          areInstalled: async () => true,
+          authenticate: async () => {
+            asked += 1;
+            return { kind: "abstain" };
+          },
+        },
+      }),
+    ).toMatchObject({ kind: "rejected", reason: "invalid_credential" });
+    expect(asked).toBe(0);
+  });
+
+  test.each([
+    { host: "no sign-in required", sends: undefined },
+    { host: "an invite required", sends: undefined, invitesRequired: true },
+    { host: "a password and none sent", password: "host-pass", sends: undefined },
+    { host: "a password and a wrong one sent", password: "host-pass", sends: "wrong-pass" },
+    { host: "a password and the right one sent", password: "host-pass", sends: "host-pass" },
+  ])(
+    "on a host with $host, a removed saved sign-in is answered, and asks the plugins, as a new key does",
+    async ({ password, sends, invitesRequired }) => {
+      const { service } = await createHarness({ password });
+      if (invitesRequired) service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+      const signedOut = await admitNewAccount(service, "Alice", [...OWNER_PERMISSIONS]);
+      service.revokeCredential(LOCAL_OWNER, signedOut.credentialId);
+      const removed = await admitNewAccount(service, "Bob", [...OWNER_PERMISSIONS]);
+      await service.revokeAccount(LOCAL_OWNER, removed.accountId);
+
+      const connect = async (device: ProvenDeviceIdentity) => {
+        const asked: unknown[] = [];
+        const answer = await service.resolveHello({
+          hello: {
+            type: "hello",
+            protocolVersion: 1,
+            clientId: "cid-browser",
+            clientType: "browser",
+            capabilities: { device_auth: true },
+            ...(sends ? { auth: { kind: "password", password: sends } } : {}),
+          },
+          proof: proofOf(device),
+          signInPlugins: {
+            areInstalled: async () => true,
+            authenticate: async (options) => {
+              asked.push(options);
+              return { kind: "abstain" };
+            },
+          },
+        });
+        const got =
+          answer.kind === "admitted"
+            ? {
+                accountId: answer.admission.accountId,
+                authMethod: answer.admission.authMethod,
+                savedSignIn: Boolean(answer.admission.credentialId),
+              }
+            : answer;
+        return { got, asked };
+      };
+
+      const newKey = await connect({
+        ...signedOut.provenDevice,
+        publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      });
+
+      expect(await connect(signedOut.provenDevice)).toEqual(newKey);
+      expect(await connect(removed.provenDevice)).toEqual(newKey);
+    },
+  );
+
+  test.each([
+    {
+      answers: "refuses",
+      answer: { kind: "rejected" as const, reason: "sso_denied" },
+      outcome: { kind: "rejected", reason: "sso_denied" },
+    },
+    {
+      answers: "names another account",
+      answer: { kind: "admitted" as const, admission: { accountId: "bob" } },
+      outcome: { kind: "admitted", admission: { accountId: "bob" } },
+    },
+    {
+      answers: "abstains",
+      answer: { kind: "abstain" as const },
+      outcome: { kind: "rejected", reason: "auth_required" },
+    },
+  ])(
+    "a plugin that $answers is asked once when the password is removed while a wrong one is compared",
+    async ({ answer, outcome }) => {
+      const comparison = gate();
+      const passwordStore = new DaemonPasswordStore({
+        initialHash: await hashDaemonPasswordAsync("host-pass"),
+        comparePassword: async () => {
+          await comparison.pass();
+          return false;
+        },
+      });
+      const { service } = await createHarness({ passwordStore });
+      service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+      let asked = 0;
+      const evidence = {
+        hello: {
+          type: "hello" as const,
+          protocolVersion: 1,
+          clientId: "cid-browser",
+          clientType: "browser" as const,
+          capabilities: { device_auth: true },
+          auth: { kind: "password" as const, password: "wrong-in-hello" },
+          device: { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 },
+        },
+        // A second wrong password, judged once the host has none left to compare it to.
+        passwordOnOpen: "wrong-on-open",
+        signInPlugins: {
+          areInstalled: async () => true,
+          authenticate: async () => {
+            asked += 1;
+            return answer;
+          },
+        },
+      };
+      const signIn = async () => {
+        const first = await service.resolveHello(evidence);
+        if (first.kind !== "challenge") return first;
+        return service.resolveHello({ ...evidence, proof: first.proof });
+      };
+      const resolving = signIn();
+      await comparison.enteredDuring(resolving);
+
+      passwordStore.reloadFromPersisted(undefined);
+      comparison.release();
+
+      expect(await resolving).toMatchObject(outcome);
+      expect(asked).toBe(1);
+    },
+  );
+
+  test("a plugin that does not recognize a device ends only an attempt made with plugin credentials", async () => {
+    const { service } = await createHarness();
     const hello = {
       type: "hello" as const,
       protocolVersion: 1,
       clientId: "cid-browser",
       clientType: "browser" as const,
     };
-    const auth = { kind: "password" as const, password: "secret-pass" };
-    const device = { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 };
-    const bearer = { authMethod: "header_bearer" as const };
+    const signInPlugins = {
+      areInstalled: async () => true,
+      authenticate: async ({ requireMatch }: { requireMatch: boolean }) =>
+        requireMatch
+          ? { kind: "rejected" as const, reason: "auth_required" }
+          : { kind: "abstain" as const },
+    };
+    const auth = { kind: "plugin" as const, pluginId: "sso" };
 
-    expect(service.helloSupersedesUpgrade(bearer, { ...hello, auth, device })).toBe(true);
-    expect(service.helloSupersedesUpgrade(bearer, { ...hello, auth })).toBe(false);
-    expect(service.helloSupersedesUpgrade(bearer, { ...hello, device })).toBe(false);
-    expect(
-      service.helloSupersedesUpgrade(
-        { authMethod: "local_credential" },
-        { ...hello, auth, device },
-      ),
-    ).toBe(false);
-  });
-
-  test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {
-    const harness = await createHarness({ password: "secret-pass", passwordFromEnv: true });
-
-    expect(harness.service.getStatus("owner").policy).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
+    expect(await service.resolveHello({ hello: { ...hello, auth }, signInPlugins })).toMatchObject({
+      kind: "rejected",
+      reason: "auth_required",
     });
-    expect(harness.service.recordPasswordLogin(LOCAL_OWNER)).toBeNull();
-    expect(thrown(() => harness.service.setPolicy(LOCAL_OWNER, { mode: "open" }))).toMatchObject({
-      name: "AccessError",
-      code: "invalid_input",
-      message: "Access control cannot be disabled while PASEO_PASSWORD is set",
+    expect(await service.resolveHello({ hello, signInPlugins })).toMatchObject({
+      kind: "admitted",
     });
-
-    // The next start without the environment variable finds the database untouched.
-    const withoutEnv = new AccessService({
-      database: harness.database,
-      paseoHome: harness.dir,
-      serverId: harness.serverId,
-      daemonPublicKeyB64: harness.daemonPublicKeyB64,
-    });
-    expect(withoutEnv.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: false });
   });
 
   test("an avatar download that overlaps an upload returns the image with its own revision", async () => {
@@ -1390,12 +1852,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: inviteToken,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: makeDeviceKeyPair().publicKeyB64,
         label: "CI runner",
         clientType: "cli",
-      },
+      }),
     });
     expect(redeemed).toMatchObject({ kind: "admitted", admission: { accountId: "acc_svc" } });
 
@@ -1443,6 +1905,12 @@ describe("AccessService", () => {
         accountId: alice.accountId,
         labelChanged: false,
         permissionsChanged: false,
+        actor: {
+          accountId: ownerCaller.accountId,
+          provenDevice: undefined,
+          transport: ownerCaller.transport,
+          sessionId: undefined,
+        },
       },
       { kind: "accounts_changed" },
     ]);
@@ -1477,7 +1945,7 @@ describe("AccessService", () => {
     service.subscribe((event) => seen.push(event.kind));
 
     expect(() => service.setPolicy(LOCAL_OWNER, { mode: "protected" })).not.toThrow();
-    expect(service.isProtected()).toBe(true);
+    expect(service.isInviteMandatoryOn("direct")).toBe(true);
     expect(seen).toContain("policy_changed");
 
     const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
@@ -1548,5 +2016,683 @@ describe("AccessService", () => {
       });
     }
     await expect(upload(valid)).resolves.toMatchObject({ accountId: alice.accountId });
+  });
+
+  test("migrates v2 access tables to v3 preserving accounts, credentials, and invitations and enforcing unique external subjects", async () => {
+    const dir = await createTempDir("paseo-access-v3-mig-");
+    try {
+      const dbPath = path.join(dir, "state.db");
+      const logger = pino({ level: "silent" });
+      const v2Schema = {
+        name: accessSchema.name,
+        migrations: accessSchema.migrations.slice(0, 2),
+      };
+      const v2Db = openDaemonDatabase({ path: dbPath, modules: [v2Schema], logger });
+      const legacyPubKey = Buffer.from(ed25519.keygen().publicKey).toString("base64");
+      try {
+        v2Db.write((sql) => {
+          sql.run(
+            "INSERT INTO accounts (id, service, label, permissions_json, avatar_revision, metadata_json, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "acc_legacy",
+            0,
+            "Legacy User",
+            JSON.stringify(["workspace.read"]),
+            null,
+            JSON.stringify({ team: "core" }),
+            "2026-01-01T00:00:00.000Z",
+            null,
+          );
+          sql.run(
+            "INSERT INTO device_credentials (id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "cred_legacy",
+            "acc_legacy",
+            "ed25519",
+            legacyPubKey,
+            "Legacy Laptop",
+            "cli",
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01T00:00:00.000Z",
+            null,
+          );
+          sql.run(
+            "INSERT INTO pairing_invitations (id, token_hash, target_kind, target_account_id, target_label, target_permissions_json, expires_at, created_by_account_id, created_at, consumed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "inv_legacy",
+            "hash_legacy_123",
+            "existing_account",
+            "acc_legacy",
+            "Legacy User",
+            null,
+            "2099-01-01T00:00:00.000Z",
+            "owner",
+            "2026-01-01T00:00:00.000Z",
+            null,
+          );
+        });
+      } finally {
+        v2Db.close();
+      }
+
+      const v3Schema = {
+        name: accessSchema.name,
+        migrations: accessSchema.migrations.slice(0, 3),
+      };
+      const v3Db = openDaemonDatabase({ path: dbPath, modules: [v3Schema], logger });
+      try {
+        const versionRow = v3Db.read((sql) =>
+          sql.get<{ version: number }>(
+            "SELECT version FROM schema_versions WHERE module = ?",
+            accessSchema.name,
+          ),
+        );
+        expect(versionRow?.version).toBe(3);
+
+        const legacyAccount = v3Db.read((sql) =>
+          sql.get<{
+            label: string;
+            metadata_json: string;
+            external_provider: string | null;
+            external_subject: string | null;
+          }>(
+            "SELECT label, metadata_json, external_provider, external_subject FROM accounts WHERE id = ?",
+            "acc_legacy",
+          ),
+        );
+        expect(legacyAccount).toEqual({
+          label: "Legacy User",
+          metadata_json: JSON.stringify({ team: "core" }),
+          external_provider: null,
+          external_subject: null,
+        });
+
+        const legacyCred = v3Db.read((sql) =>
+          sql.get<{ account_id: string; public_key_b64: string }>(
+            "SELECT account_id, public_key_b64 FROM device_credentials WHERE id = ?",
+            "cred_legacy",
+          ),
+        );
+        expect(legacyCred).toEqual({ account_id: "acc_legacy", public_key_b64: legacyPubKey });
+
+        const legacyInvite = v3Db.read((sql) =>
+          sql.get<{ target_account_id: string; created_by_account_id: string }>(
+            "SELECT target_account_id, created_by_account_id FROM pairing_invitations WHERE id = ?",
+            "inv_legacy",
+          ),
+        );
+        expect(legacyInvite).toEqual({
+          target_account_id: "acc_legacy",
+          created_by_account_id: "owner",
+        });
+
+        // Partial index allows multiple local accounts with NULL external columns
+        v3Db.write((sql) => {
+          sql.run(
+            "INSERT INTO accounts (id, service, label, permissions_json, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "acc_local_2",
+            0,
+            "Local 2",
+            JSON.stringify(["workspace.read"]),
+            "{}",
+            "2026-01-01T00:00:00.000Z",
+          );
+          sql.run(
+            "INSERT INTO accounts (id, service, label, permissions_json, metadata_json, created_at, external_provider, external_subject) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "acc_ext_1",
+            0,
+            "Ext 1",
+            JSON.stringify(["workspace.read"]),
+            "{}",
+            "2026-01-02T00:00:00.000Z",
+            "okta",
+            "sub-1",
+          );
+        });
+
+        const insertDuplicateExternal = () =>
+          v3Db.write((sql) => {
+            sql.run(
+              "INSERT INTO accounts (id, service, label, permissions_json, metadata_json, created_at, external_provider, external_subject) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+              "acc_ext_2",
+              0,
+              "Duplicate Ext",
+              JSON.stringify(["workspace.read"]),
+              "{}",
+              "2026-01-03T00:00:00.000Z",
+              "okta",
+              "sub-1",
+            );
+          });
+        expect(insertDuplicateExternal).toThrow(
+          /UNIQUE constraint failed: accounts\.external_provider, accounts\.external_subject/,
+        );
+      } finally {
+        v3Db.close();
+      }
+    } finally {
+      await removeTempDir(dir);
+    }
+  });
+
+  test.each([
+    { expiry: "no expiry", expiresAt: null, works: true },
+    { expiry: "an expiry still ahead", expiresAt: LATER, works: true },
+    { expiry: "an expiry of this instant", expiresAt: NOW, works: false },
+    { expiry: "a past expiry", expiresAt: EARLIER, works: false },
+    { expiry: "an unreadable expiry", expiresAt: "not-a-date", works: false },
+  ])("a saved sign-in with $expiry works: $works", async ({ expiresAt, works }) => {
+    const { service, database } = await createExpiryHarness();
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    const key = alice.provenDevice.publicKeyB64;
+    const lastUsedAt = "2026-01-01T00:00:00.000Z";
+    database.write((sql) => sql.run("UPDATE device_credentials SET last_used_at = ?", lastUsedAt));
+    setExpiry(database, alice.credentialId, expiresAt);
+    const listed = works ? [expect.objectContaining({ id: alice.credentialId })] : [];
+    const aliceIn = (caller: typeof LOCAL_OWNER | typeof alice.caller) =>
+      service.listAccounts(caller).accounts.find((entry) => entry.id === alice.accountId);
+
+    expect(aliceIn(LOCAL_OWNER)?.credentials).toEqual(listed);
+    expect(aliceIn(alice.caller)?.credentials).toEqual(listed);
+    expect(service.updateAccount(alice.caller, { label: "Al" }).account.credentials).toEqual(
+      listed,
+    );
+    expect(
+      service.refreshAdmission({ credentialId: alice.credentialId, authMethod: "device_key" }),
+    ).toMatchObject(works ? { kind: "admitted" } : { reason: "credential_revoked" });
+    expect(await sayHello(service, alice.provenDevice)).toMatchObject(
+      works ? { kind: "admitted" } : { kind: "rejected", reason: "auth_required" },
+    );
+    expect(storedCredential(database, key)?.last_used_at).toBe(works ? NOW : lastUsedAt);
+  });
+
+  test.each([
+    { expiry: "an expiry still ahead", expiresAt: LATER },
+    { expiry: "a past expiry", expiresAt: EARLIER },
+  ])("an invite signs in a key with $expiry for good", async ({ expiresAt }) => {
+    const { service, database } = await createExpiryHarness();
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    setExpiry(database, alice.credentialId, expiresAt);
+    const { token } = service.createInvitation(LOCAL_OWNER, {
+      targetKind: "existing_account",
+      targetAccountId: alice.accountId,
+    });
+
+    // The id stays, so signing the device out also ends what it opened before the expiry.
+    expect(await sayHello(service, alice.provenDevice, { invite: token })).toMatchObject({
+      kind: "admitted",
+      admission: { accountId: alice.accountId, credentialId: alice.credentialId },
+    });
+    expect(storedCredential(database, alice.provenDevice.publicKeyB64)?.expires_at).toBeNull();
+  });
+
+  test("the host password signs an expired key in for good", async () => {
+    const { service, database } = await createExpiryHarness({ password: "secret-pass" });
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Phone",
+      clientType: "browser",
+    };
+    const first = await sayHello(service, device, { password: "secret-pass" });
+    if (first.kind !== "admitted") throw new Error(`expected admission, got ${first.kind}`);
+    setExpiry(database, first.admission.credentialId!, EARLIER);
+
+    expect(await sayHello(service, device, { password: "secret-pass" })).toMatchObject({
+      kind: "admitted",
+      admission: { authMethod: "password" },
+    });
+    expect(storedCredential(database, device.publicKeyB64)?.expires_at).toBeNull();
+  });
+
+  test.each([
+    {
+      action: "a policy change",
+      keepSignedIn: (service: AccessService, device: ProvenDeviceIdentity) => {
+        const caller = { ...LOCAL_OWNER, transport: "direct" as const, provenDevice: device };
+        service.setPolicy(caller, { mode: "protected" });
+      },
+    },
+    {
+      action: "password removal",
+      keepSignedIn: (service: AccessService, device: ProvenDeviceIdentity) => {
+        service.prepareForPasswordRemoval({
+          accountId: "owner",
+          transport: "direct",
+          provenDevice: device,
+        });
+      },
+    },
+  ])("$action keeping the caller signed in leaves its expiry alone", async ({ keepSignedIn }) => {
+    const { service, database } = await createExpiryHarness({ password: "secret-pass" });
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Laptop",
+      clientType: "browser",
+    };
+    const { token } = service.createInvitation(LOCAL_OWNER, {
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+    const signIn = await sayHello(service, device, { invite: token });
+    if (signIn.kind !== "admitted") throw new Error(`expected admission, got ${signIn.kind}`);
+    setExpiry(database, signIn.admission.credentialId!, LATER);
+
+    keepSignedIn(service, { ...device, label: "Work laptop" });
+
+    expect(storedCredential(database, device.publicKeyB64)?.expires_at).toBe(LATER);
+    expect(service.listAccounts(LOCAL_OWNER).accounts[0]?.credentials).toEqual([
+      expect.objectContaining({ id: signIn.admission.credentialId, label: "Work laptop" }),
+    ]);
+  });
+
+  test("a caller on a saved sign-in cannot renew it by keeping itself signed in", async () => {
+    const { service, database } = await createExpiryHarness();
+    const { token } = service.createInvitation(LOCAL_OWNER, {
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Laptop",
+      clientType: "browser",
+    };
+    const signIn = await sayHello(service, device, { invite: token });
+    if (signIn.kind !== "admitted") throw new Error(`expected admission, got ${signIn.kind}`);
+    const { credentialId } = signIn.admission;
+    // The connection outlives its sign-in: nothing closes it when the expiry passes.
+    setExpiry(database, credentialId!, EARLIER);
+    database.write((sql) =>
+      sql.run(
+        "UPDATE device_credentials SET last_used_at = ? WHERE id = ?",
+        EARLIER,
+        credentialId!,
+      ),
+    );
+
+    service.setPolicy(
+      { ...LOCAL_OWNER, transport: "direct", provenDevice: device, credentialId },
+      { mode: "protected" },
+    );
+
+    expect(storedCredential(database, device.publicKeyB64)).toEqual({
+      expires_at: EARLIER,
+      last_used_at: EARLIER,
+    });
+  });
+
+  test("an expired sign-in does not hold its key against another account", async () => {
+    const { service, database } = await createExpiryHarness();
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    setExpiry(database, alice.credentialId, EARLIER);
+    const { token } = service.createInvitation(LOCAL_OWNER, {
+      targetKind: "new_account",
+      targetLabel: "Bob",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+    });
+
+    expect(await sayHello(service, alice.provenDevice, { invite: token })).toMatchObject({
+      kind: "admitted",
+      admission: { accountLabel: "Bob" },
+    });
+  });
+
+  test.each([
+    {
+      takeover: "an invite",
+      enroll: async (service: AccessService, device: ProvenDeviceIdentity) => {
+        const { token } = service.createInvitation(LOCAL_OWNER, {
+          targetKind: "new_account",
+          targetLabel: "Bob",
+          targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+        });
+        await sayHello(service, device, { invite: token });
+      },
+    },
+    {
+      takeover: "the host password",
+      enroll: async (service: AccessService, device: ProvenDeviceIdentity) => {
+        await sayHello(service, device, { password: "secret-pass" });
+      },
+    },
+    {
+      takeover: "a policy change",
+      enroll: async (service: AccessService, device: ProvenDeviceIdentity) => {
+        const caller = { ...LOCAL_OWNER, transport: "direct" as const, provenDevice: device };
+        service.setPolicy(caller, { mode: "protected" });
+      },
+    },
+    {
+      takeover: "password removal",
+      enroll: async (service: AccessService, device: ProvenDeviceIdentity) => {
+        service.prepareForPasswordRemoval({
+          accountId: "owner",
+          transport: "direct",
+          provenDevice: device,
+        });
+      },
+    },
+  ])("$takeover taking over an expired key ends the old connections", async ({ enroll }) => {
+    const { service, database } = await createExpiryHarness({ password: "secret-pass" });
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    setExpiry(database, alice.credentialId, EARLIER);
+    const events: AccessChangeEvent[] = [];
+    service.subscribe((event) => events.push(event));
+
+    await enroll(service, alice.provenDevice);
+
+    expect(events).toContainEqual({
+      kind: "credential_revoked",
+      credentialId: alice.credentialId,
+      accountId: alice.accountId,
+    });
+  });
+
+  test("removing the password stores a new sign-in over an expired one", async () => {
+    const harness = await createExpiryHarness({ password: "secret-pass" });
+    const { service, database } = harness;
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Phone",
+      clientType: "browser",
+    };
+    const caller = { accountId: "owner", transport: "direct" as const, provenDevice: device };
+    const saved = service.prepareForPasswordRemoval(caller);
+    if (saved.kind !== "signed_in") throw new Error(`expected a sign-in, got ${saved.kind}`);
+    setExpiry(database, saved.credentialId, EARLIER);
+
+    // `stored` tells the host to take the sign-in back if the password removal fails.
+    expect(service.prepareForPasswordRemoval(caller)).toMatchObject({
+      kind: "signed_in",
+      stored: true,
+    });
+    expect(storedCredential(database, device.publicKeyB64)?.expires_at).toBeNull();
+  });
+
+  test("migrates v3 access tables to v4, keeping sign-ins without an expiry and older daemons working", async () => {
+    const dir = await createTempDir("paseo-access-v4-mig-", { cleanup: "manual" });
+    cleanups.push(() => removeTempDir(dir));
+    const file = path.join(dir, "paseo.db");
+    const logger = pino({ level: "silent" });
+    const v3Schema = { name: accessSchema.name, migrations: accessSchema.migrations.slice(0, 3) };
+    const before = openDaemonDatabase({ path: file, modules: [v3Schema], logger });
+    cleanups.push(() => before.close());
+    before.write((sql) => {
+      sql.run(
+        "INSERT INTO device_credentials (id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at) VALUES ('cred_v3', 'owner', 'ed25519', 'key', 'Laptop', 'cli', ?, ?, NULL)",
+        NOW,
+        NOW,
+      );
+    });
+    before.close();
+
+    const upgraded = openDaemonDatabase({ path: file, modules: [accessSchema], logger });
+    cleanups.push(() => upgraded.close());
+    expect(storedCredential(upgraded, "key")).toEqual({ expires_at: null, last_used_at: NOW });
+    upgraded.close();
+
+    const downgraded = openDaemonDatabase({ path: file, modules: [v3Schema], logger });
+    cleanups.push(() => downgraded.close());
+    expect(storedCredential(downgraded, "key")).toEqual({ expires_at: null, last_used_at: NOW });
+  });
+
+  test("upserts external accounts atomically with ceiling, owner, revocation, and session eviction guards", async () => {
+    const { service } = await createHarness({ password: "secret" });
+    const events: AccessChangeEvent[] = [];
+    service.subscribe((event) => events.push(event));
+
+    const created = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada",
+      permissions: ["workspace.read"],
+      metadata: { team: "core" },
+    });
+    expect(created.created).toBe(true);
+    expect(created.account.metadata).toEqual({ team: "core" });
+    expect(events).toEqual([
+      {
+        kind: "account_created",
+        accountId: created.account.id,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
+      },
+      { kind: "accounts_changed" },
+    ]);
+    events.length = 0;
+
+    const updated = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Lovelace",
+      permissions: ["workspace.read", "workspace.write"],
+      metadata: { team: "platform" },
+    });
+    expect(updated.created).toBe(false);
+    expect(updated.permissionsChanged).toBe(true);
+    expect(updated.account.id).toBe(created.account.id);
+    expect(updated.account.label).toBe("Ada Lovelace");
+    expect(updated.account.metadata).toEqual({ team: "platform" });
+    expect(events).toEqual([
+      {
+        kind: "account_updated",
+        accountId: created.account.id,
+        labelChanged: true,
+        permissionsChanged: true,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
+      },
+      { kind: "accounts_changed" },
+    ]);
+    events.length = 0;
+
+    // Reordering identical permissions and repeating the existing label agree across both writers
+    const reorderedUpdate = service.updateAccount(LOCAL_OWNER, {
+      accountId: created.account.id,
+      label: "Ada Lovelace",
+      permissions: ["workspace.write", "workspace.read"],
+    });
+    expect(reorderedUpdate.permissionsChanged).toBe(false);
+    const reorderedUpsert = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Lovelace",
+      permissions: ["workspace.read", "workspace.write"],
+    });
+    expect(reorderedUpsert.permissionsChanged).toBe(false);
+    expect(events).toEqual([
+      {
+        kind: "account_updated",
+        accountId: created.account.id,
+        labelChanged: false,
+        permissionsChanged: false,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
+      },
+      { kind: "accounts_changed" },
+      {
+        kind: "account_updated",
+        accountId: created.account.id,
+        labelChanged: false,
+        permissionsChanged: false,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
+      },
+      { kind: "accounts_changed" },
+    ]);
+    events.length = 0;
+
+    // Non-manager cannot upsert or evict
+    const readerCaller = {
+      accountId: created.account.id,
+      permissions: ["workspace.read"] as const,
+      transport: "direct" as const,
+    };
+    expect(() =>
+      service.upsertExternalAccount(readerCaller, {
+        provider: "github",
+        subject: "99",
+        label: "Other",
+        permissions: ["workspace.read"],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "permission_denied" }));
+    expect(() => service.authorizeSessionEvict(readerCaller, [created.account.id])).toThrowError(
+      expect.objectContaining({ code: "permission_denied" }),
+    );
+
+    // Manager ceiling, target parsing, and owner guard
+    const manager = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "mgr",
+      label: "Manager",
+      permissions: ["access.manage", "workspace.read"],
+    });
+    const managerCaller = {
+      accountId: manager.account.id,
+      permissions: ["access.manage", "workspace.read"] as const,
+      transport: "direct" as const,
+    };
+    expect(() =>
+      service.upsertExternalAccount(managerCaller, {
+        provider: "github",
+        subject: "escalate",
+        label: "Escalate",
+        permissions: ["daemon.manage"],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "permission_denied" }));
+    expect(() => service.parseSessionEvictTarget({})).toThrowError(
+      expect.objectContaining({ code: "invalid_input" }),
+    );
+    expect(() =>
+      service.parseSessionEvictTarget({ sessionId: "s1", accountId: "acc_1" }),
+    ).toThrowError(expect.objectContaining({ code: "invalid_input" }));
+    expect(service.parseSessionEvictTarget({ accountId: "acc_1" })).toEqual({
+      kind: "account",
+      accountId: "acc_1",
+    });
+    expect(service.parseSessionEvictTarget({ sessionId: "s1" })).toEqual({
+      kind: "session",
+      sessionId: "s1",
+    });
+    expect(() => service.authorizeSessionEvict(managerCaller, ["owner"])).toThrowError(
+      expect.objectContaining({ code: "permission_denied" }),
+    );
+    expect(() => service.authorizeSessionEvict(managerCaller, [created.account.id])).not.toThrow();
+
+    // Revoked external account cannot silently reactivate unless allowReactivate is true
+    await service.revokeAccount(LOCAL_OWNER, created.account.id);
+    expect(() =>
+      service.upsertExternalAccount(LOCAL_OWNER, {
+        provider: "github",
+        subject: "42",
+        label: "Ada",
+        permissions: ["workspace.read"],
+      }),
+    ).toThrowError(expect.objectContaining({ code: "account_revoked" }));
+
+    const reactivated = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "42",
+      label: "Ada Back",
+      permissions: ["workspace.read"],
+      allowReactivate: true,
+    });
+    expect(reactivated.account.id).toBe(created.account.id);
+    expect(reactivated.account.label).toBe("Ada Back");
+    expect(service.getAccountPermissions(created.account.id)).toEqual(["workspace.read"]);
+  });
+
+  test("resolveAccount strictly intersects live DB permissions with the session ceiling and respects revocation", async () => {
+    const { service } = await createHarness();
+    expect(service.resolveAccount("missing")).toBeNull();
+
+    const { account } = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "ceiling-user",
+      label: "Alice",
+      permissions: ["workspace.read", "workspace.write"],
+      metadata: { team: "ops" },
+    });
+
+    // Ceiling narrows permissions without widening them.
+    expect(service.resolveAccount(account.id, ["workspace.read", "daemon.manage"])).toMatchObject({
+      id: account.id,
+      service: false,
+      label: "Alice",
+      permissions: ["workspace.read"],
+      metadata: { team: "ops" },
+    });
+
+    // Live narrowing takes effect even when ceiling still contains the removed permission.
+    service.updateAccount(LOCAL_OWNER, {
+      accountId: account.id,
+      permissions: ["workspace.read"],
+    });
+    expect(
+      service.resolveAccount(account.id, ["workspace.read", "workspace.write"])?.permissions,
+    ).toEqual(["workspace.read"]);
+
+    // Revocation clears effective permissions even when a ceiling is supplied.
+    await service.revokeAccount(LOCAL_OWNER, account.id);
+    const revoked = service.resolveAccount(account.id, ["workspace.read", "workspace.write"]);
+    expect(revoked?.revokedAt).not.toBeNull();
+    expect(revoked?.permissions).toEqual([]);
+  });
+
+  test("AccessSession.promptAuthor skips service accounts", async () => {
+    const { service } = await createHarness();
+    const { AccessSession } = await import("./session.js");
+    const { SessionDelivery } = await import("../session/owned-subscriptions/index.js");
+
+    service.ensureServiceAccount({
+      id: "plugin:helper",
+      label: "helper",
+      permissions: OWNER_PERMISSIONS,
+      metadata: { pluginId: "helper" },
+    });
+    // Even after creating an invitation, a service account is not a human chat author.
+    service.createInvitation(
+      { accountId: "plugin:helper", permissions: OWNER_PERMISSIONS, transport: "local_ipc" },
+      {
+        targetKind: "new_account",
+        targetLabel: "Guest",
+        targetPermissions: ["workspace.read"],
+      },
+    );
+
+    const delivery = new SessionDelivery(() => {});
+    const serviceSession = new AccessSession({
+      accessService: service,
+      delivery,
+      emit: () => {},
+      caller: () => ({ accountId: "plugin:helper", permissions: OWNER_PERMISSIONS }),
+      logger: pino({ level: "silent" }),
+    });
+    expect(serviceSession.promptAuthor()).toBeUndefined();
+
+    const ownerSession = new AccessSession({
+      accessService: service,
+      delivery,
+      emit: () => {},
+      caller: () => ({ accountId: "owner", permissions: OWNER_PERMISSIONS }),
+      logger: pino({ level: "silent" }),
+    });
+    expect(ownerSession.promptAuthor()).toMatchObject({ accountId: "owner", label: "Owner" });
   });
 });

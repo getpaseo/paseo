@@ -2,7 +2,7 @@ use crate::layout::{
     InteractiveCopyRect, InteractiveImageRect, InteractiveLinkRect, InteractiveTaskRect,
     LaidOutDocument, LaidOutItem,
 };
-use gpui::ScrollHandle;
+use gpui::{Pixels, Point, ScrollHandle};
 use react_native_gpui::extensions::input::{
     ButtonSet, CursorStyle, InputContext, InputSpec, MouseEvent, Propagation,
 };
@@ -64,6 +64,28 @@ struct PendingPress {
     start_x: f32,
     start_y: f32,
     target: PressTarget,
+}
+
+/// What a right click on a Markdown view asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContextMenuAction {
+    /// JavaScript opens the link's menu at these window coordinates.
+    Link {
+        url: String,
+        source_type: String,
+        page_x: f32,
+        page_y: f32,
+    },
+    /// JavaScript opens the image's menu at these window coordinates.
+    Image {
+        url: String,
+        alt_text: String,
+        page_x: f32,
+        page_y: f32,
+    },
+    /// The native Copy and Select All menu.
+    Selection,
+    Bubble,
 }
 
 #[derive(Default)]
@@ -172,11 +194,13 @@ where
             text: task.text.clone(),
         });
     }
-    if let Some(img) = hit_test_image(doc, x, y) {
-        return Some(PressTarget::Image {
-            url: img.url.clone(),
-            alt_text: img.alt_text.clone(),
-        });
+    if doc.image_press_enabled {
+        if let Some(img) = hit_test_image(doc, x, y) {
+            return Some(PressTarget::Image {
+                url: img.url.clone(),
+                alt_text: img.alt_text.clone(),
+            });
+        }
     }
     if let Some(cb) = hit_test_copy(doc, x, y) {
         return Some(PressTarget::Copy {
@@ -187,14 +211,67 @@ where
     None
 }
 
+fn has_links(doc: &LaidOutDocument) -> bool {
+    !doc.links.is_empty()
+        || doc
+            .items
+            .iter()
+            .any(|item| matches!(item, LaidOutItem::Table(table) if !table.links.is_empty()))
+}
+
+fn has_context_menu_images(doc: &LaidOutDocument) -> bool {
+    doc.image_context_menu_enabled && !doc.images.is_empty()
+}
+
 impl InteractionState {
-    pub fn input_spec(selectable: bool) -> InputSpec {
+    pub fn input_spec(doc: Option<&LaidOutDocument>) -> InputSpec {
+        let selectable = doc.is_some_and(|doc| doc.selectable);
         InputSpec {
             mouse_buttons: ButtonSet::all(),
             drag: selectable,
-            context_menu: selectable,
+            context_menu: selectable
+                || doc.is_some_and(has_links)
+                || doc.is_some_and(has_context_menu_images),
             cursor: selectable.then_some(CursorStyle::Text),
             ..Default::default()
+        }
+    }
+
+    /// `local` is the pointer in the view's own box, which the links are laid out
+    /// in; `position` is the same pointer in the window, where a menu opens.
+    pub fn context_menu_action(
+        &self,
+        tag: i32,
+        doc: &LaidOutDocument,
+        local: Point<Pixels>,
+        position: Point<Pixels>,
+    ) -> ContextMenuAction {
+        let local_x = f32::from(local.x);
+        let local_y = f32::from(local.y);
+        if let Some(link) = hit_test_link_with_scroll(doc, local_x, local_y, |item| {
+            self.scroll_x(tag, item)
+        }) {
+            return ContextMenuAction::Link {
+                url: link.url.clone(),
+                source_type: link.source_type.clone(),
+                page_x: f32::from(position.x),
+                page_y: f32::from(position.y),
+            };
+        }
+        if doc.image_context_menu_enabled {
+            if let Some(image) = hit_test_image(doc, local_x, local_y) {
+                return ContextMenuAction::Image {
+                    url: image.url.clone(),
+                    alt_text: image.alt_text.clone(),
+                    page_x: f32::from(position.x),
+                    page_y: f32::from(position.y),
+                };
+            }
+        }
+        if doc.selectable {
+            ContextMenuAction::Selection
+        } else {
+            ContextMenuAction::Bubble
         }
     }
 
@@ -251,7 +328,8 @@ impl InteractionState {
         }
         let x = f32::from(event.local.x);
         let y = f32::from(event.local.y);
-        let Some(target) = hit_test_target_with_scroll(doc, x, y, |idx| self.scroll_x(tag, idx)) else {
+        let Some(target) = hit_test_target_with_scroll(doc, x, y, |idx| self.scroll_x(tag, idx))
+        else {
             return Propagation::Continue;
         };
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -330,6 +408,8 @@ impl InteractionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::LaidOutTable;
+    use gpui::{point, px};
 
     #[test]
     fn hit_test_matches_link_only_inside_bounds() {
@@ -342,7 +422,7 @@ mod tests {
                 width: 80.0,
                 height: 20.0,
                 url: "https://example.com".to_string(),
-                source_type: "link".to_string(),
+                source_type: "markdown".to_string(),
             }],
             ..Default::default()
         };
@@ -351,7 +431,7 @@ mod tests {
             hit_test_target(&doc, 60.0, 20.0),
             Some(PressTarget::Link {
                 url: "https://example.com".to_string(),
-                source_type: "link".to_string(),
+                source_type: "markdown".to_string(),
             })
         );
         assert_eq!(hit_test_target(&doc, 10.0, 20.0), None);
@@ -360,9 +440,100 @@ mod tests {
 
     #[test]
     fn hit_test_applies_table_scroll_and_clips_to_visible_bounds() {
-        use crate::layout::LaidOutTable;
+        let doc = table_document("https://example.com/cell");
 
-        let doc = LaidOutDocument {
+        // Clipped off the right edge before horizontal scroll (even clicking raw link x is ignored).
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 150.0, 30.0, |_| 0.0),
+            None
+        );
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 240.0, 30.0, |_| 0.0),
+            None
+        );
+
+        // Once scrolled right by 100px, raw x=220..280 appears inside visible viewport x=120..180.
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 150.0, 30.0, |idx| if idx == 0 {
+                100.0
+            } else {
+                0.0
+            }),
+            Some(PressTarget::Link {
+                url: "https://example.com/cell".to_string(),
+                source_type: "markdown".to_string(),
+            })
+        );
+
+        // Even when scrolled, clicks outside the table's visible box do not match.
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 190.0, 30.0, |idx| if idx == 0 {
+                100.0
+            } else {
+                0.0
+            }),
+            None
+        );
+    }
+
+    fn link(x: f32, y: f32, url: &str) -> InteractiveLinkRect {
+        InteractiveLinkRect {
+            x,
+            y,
+            width: 80.0,
+            height: 20.0,
+            url: url.to_string(),
+            source_type: "markdown".to_string(),
+        }
+    }
+
+    fn linked_document(selectable: bool) -> LaidOutDocument {
+        LaidOutDocument {
+            width: 300.0,
+            height: 100.0,
+            selectable,
+            links: vec![link(40.0, 12.0, "https://example.com")],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn right_click_on_a_link_asks_javascript_for_its_menu() {
+        let state = InteractionState::default();
+        // The view is nested and scrolled, so the two points are unrelated.
+        let local = point(px(60.0), px(20.0));
+        let position = point(px(400.0), px(101.0));
+
+        for selectable in [true, false] {
+            assert_eq!(
+                state.context_menu_action(1, &linked_document(selectable), local, position),
+                ContextMenuAction::Link {
+                    url: "https://example.com".to_string(),
+                    source_type: "markdown".to_string(),
+                    page_x: 400.0,
+                    page_y: 101.0,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn right_click_off_a_link_selects_or_bubbles_to_an_ancestor() {
+        let state = InteractionState::default();
+        let local = point(px(10.0), px(60.0));
+        // Over the link in window coordinates, which must not count.
+        let position = point(px(60.0), px(20.0));
+        let action = |selectable| {
+            state.context_menu_action(2, &linked_document(selectable), local, position)
+        };
+
+        assert_eq!(action(true), ContextMenuAction::Selection);
+        assert_eq!(action(false), ContextMenuAction::Bubble);
+    }
+
+    /// A table 160 wide whose only link starts off its right edge.
+    fn table_document(url: &str) -> LaidOutDocument {
+        LaidOutDocument {
             width: 300.0,
             height: 120.0,
             items: vec![LaidOutItem::Table(LaidOutTable {
@@ -375,36 +546,45 @@ mod tests {
                 border_width: 1.0,
                 border_radius: 6.0,
                 cells: Vec::new(),
-                links: vec![InteractiveLinkRect {
-                    x: 220.0,
-                    y: 25.0,
-                    width: 60.0,
-                    height: 18.0,
-                    url: "https://example.com/cell".to_string(),
-                    source_type: "link".to_string(),
-                }],
+                links: vec![link(220.0, 25.0, url)],
             })],
             ..Default::default()
-        };
+        }
+    }
 
-        // Clipped off the right edge before horizontal scroll (even clicking raw link x is ignored).
-        assert_eq!(hit_test_target_with_scroll(&doc, 150.0, 30.0, |_| 0.0), None);
-        assert_eq!(hit_test_target_with_scroll(&doc, 240.0, 30.0, |_| 0.0), None);
+    #[test]
+    fn right_click_finds_a_link_scrolled_into_view_in_a_table() {
+        let state = InteractionState::default();
+        let (scroll, generation) = state.acquire_scroll(4, 0);
+        scroll.set_offset(point(px(-100.0), px(0.0)));
 
-        // Once scrolled right by 100px, raw x=220..280 appears inside visible viewport x=120..180.
         assert_eq!(
-            hit_test_target_with_scroll(&doc, 150.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
-            Some(PressTarget::Link {
-                url: "https://example.com/cell".to_string(),
-                source_type: "link".to_string(),
-            })
+            state.context_menu_action(
+                4,
+                &table_document("src/app.ts"),
+                point(px(150.0), px(30.0)),
+                point(px(490.0), px(530.0))
+            ),
+            ContextMenuAction::Link {
+                url: "src/app.ts".to_string(),
+                source_type: "markdown".to_string(),
+                page_x: 490.0,
+                page_y: 530.0,
+            }
         );
+        release_scroll(4, 0, generation);
+    }
 
-        // Even when scrolled, clicks outside the table's visible box do not match.
-        assert_eq!(
-            hit_test_target_with_scroll(&doc, 190.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
-            None
-        );
+    #[test]
+    fn views_with_links_ask_for_context_menus_even_when_not_selectable() {
+        let asks = |doc: &LaidOutDocument| InteractionState::input_spec(Some(doc)).context_menu;
+
+        assert!(asks(&linked_document(false)));
+        assert!(asks(&table_document("src/app.ts")));
+        assert!(!asks(&LaidOutDocument {
+            links: Vec::new(),
+            ..linked_document(false)
+        }));
     }
 
     #[test]
@@ -419,5 +599,144 @@ mod tests {
 
         release_scroll(77, 0, gen1);
         assert!(!SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
+    }
+
+    fn image_rect(x: f32, y: f32, width: f32, height: f32, url: &str, alt: &str) -> InteractiveImageRect {
+        InteractiveImageRect {
+            x,
+            y,
+            width,
+            height,
+            url: url.to_string(),
+            alt_text: alt.to_string(),
+        }
+    }
+
+    fn image_document(selectable: bool, press_enabled: bool, menu_enabled: bool) -> LaidOutDocument {
+        LaidOutDocument {
+            width: 320.0,
+            height: 240.0,
+            selectable,
+            image_press_enabled: press_enabled,
+            image_context_menu_enabled: menu_enabled,
+            images: vec![
+                // Block image
+                image_rect(0.0, 0.0, 320.0, 180.0, "file:///tmp/chart.png", "Quarterly chart"),
+                // Inline image inside a paragraph
+                image_rect(40.0, 190.0, 21.0, 21.0, "https://example.com/badge.png", "Badge"),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn right_click_on_block_image_asks_javascript_for_image_menu() {
+        let state = InteractionState::default();
+        let doc = image_document(true, false, true);
+
+        assert_eq!(
+            state.context_menu_action(
+                10,
+                &doc,
+                point(px(120.0), px(80.0)),
+                point(px(500.0), px(280.0)),
+            ),
+            ContextMenuAction::Image {
+                url: "file:///tmp/chart.png".to_string(),
+                alt_text: "Quarterly chart".to_string(),
+                page_x: 500.0,
+                page_y: 280.0,
+            }
+        );
+    }
+
+    #[test]
+    fn right_click_on_inline_image_asks_javascript_for_image_menu() {
+        let state = InteractionState::default();
+        let doc = image_document(false, false, true);
+
+        assert_eq!(
+            state.context_menu_action(
+                11,
+                &doc,
+                point(px(50.0), px(200.0)),
+                point(px(410.0), px(620.0)),
+            ),
+            ContextMenuAction::Image {
+                url: "https://example.com/badge.png".to_string(),
+                alt_text: "Badge".to_string(),
+                page_x: 410.0,
+                page_y: 620.0,
+            }
+        );
+    }
+
+    #[test]
+    fn right_click_on_linked_image_prefers_link_menu() {
+        let state = InteractionState::default();
+        let mut doc = image_document(true, true, true);
+        doc.links.push(InteractiveLinkRect {
+            x: 0.0,
+            y: 0.0,
+            width: 320.0,
+            height: 180.0,
+            url: "https://example.com/full".to_string(),
+            source_type: "markdown".to_string(),
+        });
+
+        assert_eq!(
+            state.context_menu_action(
+                12,
+                &doc,
+                point(px(120.0), px(80.0)),
+                point(px(500.0), px(280.0)),
+            ),
+            ContextMenuAction::Link {
+                url: "https://example.com/full".to_string(),
+                source_type: "markdown".to_string(),
+                page_x: 500.0,
+                page_y: 280.0,
+            }
+        );
+    }
+
+    #[test]
+    fn right_click_outside_images_preserves_selection_or_bubble() {
+        let state = InteractionState::default();
+        let local = point(px(10.0), px(225.0));
+        let position = point(px(200.0), px(500.0));
+
+        assert_eq!(
+            state.context_menu_action(13, &image_document(true, true, true), local, position),
+            ContextMenuAction::Selection
+        );
+        assert_eq!(
+            state.context_menu_action(13, &image_document(false, true, true), local, position),
+            ContextMenuAction::Bubble
+        );
+    }
+
+    #[test]
+    fn views_with_context_menu_images_request_context_menus_even_when_not_selectable() {
+        let doc = image_document(false, false, true);
+        assert!(InteractionState::input_spec(Some(&doc)).context_menu);
+
+        let press_only_doc = image_document(false, true, false);
+        assert!(!InteractionState::input_spec(Some(&press_only_doc)).context_menu);
+    }
+
+    #[test]
+    fn left_click_ignores_image_when_only_context_menu_is_enabled() {
+        let doc = image_document(true, false, true);
+        assert_eq!(hit_test_target(&doc, 120.0, 80.0), None);
+
+        let press_doc = image_document(true, true, true);
+        assert_eq!(
+            hit_test_target(&press_doc, 120.0, 80.0),
+            Some(PressTarget::Image {
+                url: "file:///tmp/chart.png".to_string(),
+                alt_text: "Quarterly chart".to_string(),
+            })
+        );
     }
 }

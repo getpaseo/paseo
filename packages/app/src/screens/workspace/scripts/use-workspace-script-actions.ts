@@ -3,7 +3,7 @@ import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-api-context";
@@ -72,23 +72,22 @@ export function useWorkspaceScriptActions({
   const supportsTunnels = useSessionStore((store) =>
     supportsWorkspaceScriptTunnels(store.sessions[serverId]),
   );
-  const [tunnelProvidersRequested, setTunnelProvidersRequested] = useState(false);
+  // The header that owns this can be rebound to a workspace on another host, so the request
+  // records which host it was for.
+  const [requestedServerId, setRequestedServerId] = useState<string | null>(null);
+  const tunnelProvidersRequested = requestedServerId === serverId;
 
-  const tunnelProvidersQuery = useFetchQuery({
+  const tunnelProvidersQuery = useHostQuery({
+    serverId,
+    // The key differs only by host, so a "list" shape would show another host's providers.
     queryKey: ["tunnel-providers", serverId],
-    dataShape: "list",
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      const response = await client.listTunnelProviders();
-      return response.providers;
-    },
+    dataShape: "value",
+    read: async (hostClient) => (await hostClient.listTunnelProviders()).providers,
     enabled: supportsTunnels && client !== null && tunnelProvidersRequested,
     staleTimeMs: TUNNEL_PROVIDERS_STALE_MS,
   });
 
-  const tunnelProvidersRequestedRef = useRef(false);
+  const tunnelProvidersRequestedRef = useRef<string | null>(null);
   const tunnelProvidersFetchingRef = useRef(false);
   tunnelProvidersFetchingRef.current = tunnelProvidersQuery.isFetching;
   const tunnelProvidersNeedsRefreshRef = useRef(false);
@@ -100,17 +99,17 @@ export function useWorkspaceScriptActions({
     const load = resolveTunnelProvidersLoad({
       supportsTunnels,
       hasClient: client !== null,
-      requested: tunnelProvidersRequestedRef.current,
+      requested: tunnelProvidersRequestedRef.current === serverId,
       isFetching: tunnelProvidersFetchingRef.current,
       needsRefresh: tunnelProvidersNeedsRefreshRef.current,
     });
     if (load === "request") {
-      tunnelProvidersRequestedRef.current = true;
-      setTunnelProvidersRequested(true);
+      tunnelProvidersRequestedRef.current = serverId;
+      setRequestedServerId(serverId);
     } else if (load === "refetch") {
       void refetchTunnelProviders();
     }
-  }, [client, refetchTunnelProviders, supportsTunnels]);
+  }, [client, refetchTunnelProviders, serverId, supportsTunnels]);
 
   const copyUrl = useCallback(
     (target: WorkspaceScriptLinkTarget) => {

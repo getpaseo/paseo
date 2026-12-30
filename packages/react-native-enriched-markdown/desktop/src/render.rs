@@ -145,6 +145,7 @@ pub fn render_document(
                         let header_para = RichParagraph {
                             runs: vec![RichTextRun {
                                 text: cb.display_language.clone(),
+                                family: cb.header_font_family.clone(),
                                 size: cb.header_font_size,
                                 weight: 500,
                                 color: cb.header_text_color,
@@ -268,6 +269,7 @@ pub fn render_document(
                 height,
                 alt_text,
                 border_radius,
+                object_fit,
                 source,
                 ..
             } => {
@@ -277,10 +279,9 @@ pub fn render_document(
                     .top(px(*y))
                     .w(px(width.max(0.0)))
                     .h(px(height.max(0.0)))
-                    .overflow_hidden()
-                    .bg(hs_color(0xFFF1_F5F9));
+                    .overflow_hidden();
                 if *border_radius > 0.0 {
-                    frame = frame.rounded(px(*border_radius));
+                    frame = frame.rounded(px(*border_radius)).overflow_clips_corners();
                 }
                 match source {
                     Some(source) => {
@@ -288,7 +289,7 @@ pub fn render_document(
                         let (w, h) = (width.max(0.0), height.max(0.0));
                         frame = frame.child(
                             source
-                                .picture()
+                                .picture_with_fit(*object_fit)
                                 .w(px(w))
                                 .h(px(h))
                                 .with_fallback(move || alt_label(&alt, w)),
@@ -326,20 +327,29 @@ pub fn render_document(
         root = root.child(element);
     }
 
-    // Add invisible cursor hotspots over link rects so hovering a link shows a pointer cursor.
+    // Add invisible cursor hotspots over link and interactive image rects so
+    // hovering shows a pointer cursor instead of the selectable I-beam.
     for link in &doc.links {
-        root = root.child(
-            div()
-                .absolute()
-                .left(px(link.x))
-                .top(px(link.y))
-                .w(px(link.width.max(1.0)))
-                .h(px(link.height.max(1.0)))
-                .cursor(CursorStyle::PointingHand),
-        );
+        root = root.child(pointer_hotspot(link.x, link.y, link.width, link.height));
+    }
+    if doc.image_press_enabled {
+        for image in &doc.images {
+            root = root.child(pointer_hotspot(image.x, image.y, image.width, image.height));
+        }
     }
 
     root.into_any_element()
+}
+
+fn pointer_hotspot(x: f32, y: f32, width: f32, height: f32) -> AnyElement {
+    div()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(width.max(1.0)))
+        .h(px(height.max(1.0)))
+        .cursor(CursorStyle::PointingHand)
+        .into_any_element()
 }
 
 /// `content` in a sideways scroller whose offset hit testing reads. The guard

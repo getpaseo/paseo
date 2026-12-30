@@ -2,6 +2,7 @@ import type {
   AccessAccountEntry,
   AccessAccountSummary,
   AccessAccountUpdateRequest,
+  AccessAccountUpsertExternalInput,
   AccessCredentialSummary,
   AccessInvitationSummary,
   AccessInvitationTargetKind,
@@ -44,6 +45,7 @@ interface CredentialRow {
   created_at: string;
   last_used_at: string;
   revoked_at: string | null;
+  expires_at: string | null;
 }
 
 interface InvitationRow {
@@ -59,14 +61,21 @@ interface InvitationRow {
   consumed_at: string | null;
 }
 
+/** A home that has never stored access control. */
+export const UNSTORED_POLICY = { mode: "open", relayRequiresAuth: false } as const;
+
 const SELECT_ACCOUNTS =
   "SELECT id, service, label, avatar_revision, permissions_json, metadata_json, created_at, revoked_at FROM accounts";
+
+const SELECT_CREDENTIALS =
+  "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at, expires_at FROM device_credentials";
 
 /** The editable fields of an account, as the protocol defines them. */
 export type AccountPatch = Omit<AccessAccountUpdateRequest, "type" | "requestId" | "accountId">;
 
 export interface ResolvedAccountRecord extends AccessAccountSummary {
   permissions: DaemonPermission[];
+  metadata: Record<string, JsonValue>;
   createdAt: string;
   revokedAt: string | null;
 }
@@ -76,11 +85,47 @@ export interface ResolvedDeviceCredential {
   account: ResolvedAccountRecord;
 }
 
+/**
+ * A sign-in, not signed out, that another account's enrollment took the key from. Its connections
+ * may still be open, expired or not.
+ */
+export interface ReplacedCredential {
+  credentialId: string;
+  accountId: string;
+}
+
+/** The input needed to sign in the acting device when a host change requires one. */
+export interface EnrollCallerDeviceInput {
+  accountId: string;
+  alg: "ed25519";
+  publicKeyB64: string;
+  label: string;
+  clientType: string;
+  /** The caller's connection already stands on a saved sign-in, which this must not renew. */
+  onSavedSignIn: boolean;
+}
+
+/**
+ * What enrolling a key does to the expiry its sign-in already has. A device asking to sign in
+ * clears it. Keeping a caller signed in asks for no such thing: it keeps an expiry still ahead, and
+ * keeps a passed one too for a caller on a saved sign-in, whose connection outlives the expiry.
+ */
+type ExpiryOnEnroll = "clear" | "keep_live" | "keep";
+
+interface UpsertedCredential {
+  credential: AccessCredentialSummary;
+  created: boolean;
+  replaced: ReplacedCredential | null;
+}
+
 export type InviteRedemptionResult =
   | {
       kind: "redeemed";
+      invitationId: string;
+      createdAccount: boolean;
       account: ResolvedAccountRecord;
       credential: AccessCredentialSummary;
+      replaced: ReplacedCredential | null;
     }
   | {
       kind: "rejected";
@@ -121,10 +166,18 @@ function resolveAccountPermissions(row: AccountRow): DaemonPermission[] {
   return parsePermissionsJson(row.permissions_json);
 }
 
+function haveSamePermissions(
+  a: readonly DaemonPermission[],
+  b: readonly DaemonPermission[],
+): boolean {
+  return a.length === b.length && a.every((perm) => b.includes(perm));
+}
+
 function toResolvedAccount(row: AccountRow): ResolvedAccountRecord {
   return {
     ...toAccountSummary(row),
     permissions: resolveAccountPermissions(row),
+    metadata: parseMetadataJson(row.metadata_json),
     createdAt: row.created_at,
     revokedAt: row.revoked_at,
   };
@@ -185,6 +238,28 @@ function toCredentialSummary(row: CredentialRow): AccessCredentialSummary {
   };
 }
 
+/** A time that cannot be read counts as passed, so access fails closed. */
+function hasExpired(expiresAt: string, nowMs: number): boolean {
+  const expiresAtMs = Date.parse(expiresAt);
+  return Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs;
+}
+
+/** Whether a credential still signs its device in: neither signed out nor expired. */
+function isLiveCredential(
+  row: Pick<CredentialRow, "revoked_at" | "expires_at">,
+  nowMs: number,
+): boolean {
+  if (row.revoked_at !== null) return false;
+  return row.expires_at === null || !hasExpired(row.expires_at, nowMs);
+}
+
+function toLiveCredentialSummaries(
+  rows: readonly CredentialRow[],
+  nowMs: number,
+): AccessCredentialSummary[] {
+  return rows.filter((row) => isLiveCredential(row, nowMs)).map(toCredentialSummary);
+}
+
 function toInvitationSummary(row: InvitationRow): AccessInvitationSummary {
   return {
     id: row.id,
@@ -221,7 +296,7 @@ function requireIssuerMayGrant(
   ) {
     throw new InviteRollbackError(
       "invalid_invite",
-      "Invitation issuer is no longer authorized to grant this access",
+      "Invite issuer is no longer authorized to grant this access",
     );
   }
 }
@@ -233,6 +308,40 @@ class InviteRollbackError extends Error {
   ) {
     super(message);
   }
+}
+
+export function resolveNextAccessPolicy(
+  previousPolicy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">,
+  input: { mode?: AccessMode; relayRequiresAuth?: boolean },
+): { mode: AccessMode; relayRequiresAuth: boolean } {
+  const mode = input.mode ?? previousPolicy.mode;
+  // A one-way latch: once relay clients need an invitation, nothing written here lifts that.
+  const relayRequiresAuth =
+    previousPolicy.relayRequiresAuth || mode === "protected" || input.relayRequiresAuth === true;
+  return { mode, relayRequiresAuth };
+}
+
+/** Redeeming and cancelling an invitation both consume it. */
+const SPENT_INVITE = {
+  ok: false,
+  reason: "invite_used",
+  message: "Invite was already used or cancelled",
+} as const;
+
+function checkInvitationEligibility<Row extends { consumed_at: string | null; expires_at: string }>(
+  row: Row | undefined,
+  nowMs: number,
+):
+  | { ok: true; row: Row }
+  | { ok: false; reason: "invalid_invite" | "invite_expired" | "invite_used"; message: string } {
+  if (!row) {
+    return { ok: false, reason: "invalid_invite", message: "Invite is invalid" };
+  }
+  if (row.consumed_at !== null) return SPENT_INVITE;
+  if (hasExpired(row.expires_at, nowMs)) {
+    return { ok: false, reason: "invite_expired", message: "Invite has expired" };
+  }
+  return { ok: true, row };
 }
 
 export class AccessStore {
@@ -265,7 +374,7 @@ export class AccessStore {
         "SELECT mode, relay_requires_auth, updated_at FROM access_policy WHERE id = 1",
       );
       if (!row) {
-        return { mode: "open", relayRequiresAuth: false, updatedAt: this.now().toISOString() };
+        return { ...UNSTORED_POLICY, updatedAt: this.now().toISOString() };
       }
       return toPolicy(row);
     });
@@ -278,6 +387,16 @@ export class AccessStore {
     });
   }
 
+  /** Whether anyone but the Owner has had an account here, including one since revoked. */
+  hasEverHadCollaborator(): boolean {
+    return this.database.read(
+      (sql) =>
+        sql.get<{ id: string }>(
+          "SELECT id FROM accounts WHERE service = 0 AND id <> 'owner' LIMIT 1",
+        ) !== undefined,
+    );
+  }
+
   getActiveAccountSummary(accountId: string): AccessAccountSummary | null {
     return this.database.read((sql) => {
       const row = sql.get<AccountRow>(
@@ -288,19 +407,39 @@ export class AccessStore {
     });
   }
 
+  ensureServiceAccount(input: {
+    id: string;
+    label: string;
+    permissions: readonly DaemonPermission[];
+    metadata: Record<string, JsonValue>;
+  }): ResolvedAccountRecord {
+    const nowIso = this.now().toISOString();
+    return this.database.write((sql) => {
+      sql.run(
+        "INSERT OR IGNORE INTO accounts (id, service, label, avatar_revision, permissions_json, metadata_json, created_at, revoked_at) " +
+          "VALUES (?, 1, ?, NULL, ?, ?, ?, NULL)",
+        input.id,
+        input.label,
+        JSON.stringify([...new Set(input.permissions)]),
+        JSON.stringify(input.metadata),
+        nowIso,
+      );
+      const row = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, input.id);
+      if (!row) {
+        throw new Error(`Failed to ensure service account: ${input.id}`);
+      }
+      return toResolvedAccount(row);
+    });
+  }
+
   setPolicy(input: {
     mode?: AccessMode;
     relayRequiresAuth?: boolean;
-    enrollCallerDevice?: {
-      accountId: string;
-      alg: "ed25519";
-      publicKeyB64: string;
-      label: string;
-      clientType: string;
-    };
+    enrollCallerDevice?: EnrollCallerDeviceInput;
   }): {
     policy: AccessPolicy;
     enrolledCredential: AccessCredentialSummary | null;
+    replaced: ReplacedCredential | null;
   } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
@@ -310,12 +449,10 @@ export class AccessStore {
       const previousPolicy = currentRow
         ? toPolicy(currentRow)
         : { mode: "open" as const, relayRequiresAuth: false, updatedAt: nowIso };
-      const nextMode = input.mode ?? previousPolicy.mode;
-      // A one-way latch: once relay clients need an invitation, nothing written here lifts that.
-      const nextRelayRequiresAuth =
-        previousPolicy.relayRequiresAuth ||
-        nextMode === "protected" ||
-        input.relayRequiresAuth === true;
+      const { mode: nextMode, relayRequiresAuth: nextRelayRequiresAuth } = resolveNextAccessPolicy(
+        previousPolicy,
+        input,
+      );
 
       sql.run(
         "INSERT INTO access_policy (id, mode, relay_requires_auth, updated_at) VALUES (1, ?, ?, ?) " +
@@ -325,25 +462,9 @@ export class AccessStore {
         nowIso,
       );
 
-      let enrolledCredential: AccessCredentialSummary | null = null;
-      if (input.enrollCallerDevice) {
-        const account = sql.get<AccountRow>(
-          `${SELECT_ACCOUNTS} WHERE id = ? AND revoked_at IS NULL`,
-          input.enrollCallerDevice.accountId,
-        );
-        if (!account) {
-          throw new AccessError("account_revoked", "Account is revoked or missing");
-        }
-        enrolledCredential = this.upsertDeviceCredentialInTx(sql, {
-          accountId: account.id,
-          alg: input.enrollCallerDevice.alg,
-          publicKeyB64: input.enrollCallerDevice.publicKeyB64,
-          label: input.enrollCallerDevice.label,
-          clientType: input.enrollCallerDevice.clientType,
-          nowIso,
-          allowReassignAccount: false,
-        });
-      }
+      const enrolled = input.enrollCallerDevice
+        ? this.enrollCallerDeviceInTx(sql, input.enrollCallerDevice, nowIso)
+        : null;
 
       return {
         policy: {
@@ -351,8 +472,38 @@ export class AccessStore {
           relayRequiresAuth: nextRelayRequiresAuth,
           updatedAt: nowIso,
         },
-        enrolledCredential,
+        enrolledCredential: enrolled?.credential ?? null,
+        replaced: enrolled?.replaced ?? null,
       };
+    });
+  }
+
+  enrollCallerDevice(input: EnrollCallerDeviceInput): UpsertedCredential {
+    const nowIso = this.now().toISOString();
+    return this.database.write((sql) => this.enrollCallerDeviceInTx(sql, input, nowIso));
+  }
+
+  private enrollCallerDeviceInTx(
+    sql: WriteSql,
+    input: EnrollCallerDeviceInput,
+    nowIso: string,
+  ): UpsertedCredential {
+    const account = sql.get<AccountRow>(
+      `${SELECT_ACCOUNTS} WHERE id = ? AND revoked_at IS NULL`,
+      input.accountId,
+    );
+    if (!account) {
+      throw new AccessError("account_revoked", "Account is revoked or missing");
+    }
+    return this.upsertDeviceCredentialInTx(sql, {
+      accountId: account.id,
+      alg: input.alg,
+      publicKeyB64: input.publicKeyB64,
+      label: input.label,
+      clientType: input.clientType,
+      nowIso,
+      allowReassignAccount: false,
+      expiry: input.onSavedSignIn ? "keep" : "keep_live",
     });
   }
 
@@ -360,21 +511,21 @@ export class AccessStore {
     accounts: AccessAccountEntry[];
     invitations?: AccessInvitationSummary[];
   } {
-    const nowIso = this.now().toISOString();
+    const now = this.now();
+    const nowIso = now.toISOString();
     return this.database.read((sql) => {
       const accountRows = sql.all<AccountRow>(
         `${SELECT_ACCOUNTS} WHERE revoked_at IS NULL ORDER BY CASE WHEN id = 'owner' THEN 0 ELSE 1 END, created_at ASC`,
       );
 
       const credentialRows = sql.all<CredentialRow>(
-        "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
-          "FROM device_credentials WHERE revoked_at IS NULL ORDER BY created_at ASC",
+        `${SELECT_CREDENTIALS} WHERE revoked_at IS NULL ORDER BY created_at ASC`,
       );
       const credentialsByAccount = new Map<string, AccessCredentialSummary[]>();
-      for (const row of credentialRows) {
-        const list = credentialsByAccount.get(row.account_id) ?? [];
-        list.push(toCredentialSummary(row));
-        credentialsByAccount.set(row.account_id, list);
+      for (const credential of toLiveCredentialSummaries(credentialRows, now.getTime())) {
+        const list = credentialsByAccount.get(credential.accountId) ?? [];
+        list.push(credential);
+        credentialsByAccount.set(credential.accountId, list);
       }
 
       if (!options.includeSensitive) {
@@ -404,7 +555,7 @@ export class AccessStore {
   updateAccount(
     targetAccountId: string,
     patch: AccountPatch,
-  ): { account: AccessAccountEntry; permissionsChanged: boolean } {
+  ): { account: AccessAccountEntry; labelChanged: boolean; permissionsChanged: boolean } {
     return this.database.write((sql) => {
       const existing = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, targetAccountId);
       if (!existing) {
@@ -433,41 +584,63 @@ export class AccessStore {
         nextPermissions = resolveAccountPermissions(existing);
       }
 
-      const previousPermissions = resolveAccountPermissions(existing);
-      const permissionsChanged =
-        patch.permissions !== undefined &&
-        (previousPermissions.length !== nextPermissions.length ||
-          previousPermissions.some((perm, idx) => perm !== nextPermissions[idx]));
-
-      const nextMetadata = applyRecordPatch<JsonValue>(
-        parseMetadataJson(existing.metadata_json),
-        patch.metadata ?? {},
-      );
-
-      sql.run(
-        "UPDATE accounts SET label = ?, permissions_json = ?, metadata_json = ? WHERE id = ?",
-        nextLabel,
-        JSON.stringify(nextPermissions),
-        JSON.stringify(nextMetadata),
-        existing.id,
-      );
-
-      const credentials = sql
-        .all<CredentialRow>(
-          "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
-            "FROM device_credentials WHERE account_id = ? AND revoked_at IS NULL ORDER BY created_at ASC",
-          existing.id,
-        )
-        .map(toCredentialSummary);
-
-      return {
-        account: toManagerEntry(
-          { ...existing, label: nextLabel },
-          { permissions: nextPermissions, metadata: nextMetadata, credentials },
-        ),
-        permissionsChanged,
-      };
+      return this.applyAccountRowUpdateInTx(sql, existing, {
+        label: nextLabel,
+        service: existing.service,
+        permissions: nextPermissions,
+        metadataPatch: patch.metadata,
+        reactivate: false,
+      });
     });
+  }
+
+  private applyAccountRowUpdateInTx(
+    sql: WriteSql,
+    existing: AccountRow,
+    next: {
+      label: string;
+      service: number;
+      permissions: DaemonPermission[];
+      metadataPatch: Record<string, JsonValue> | undefined;
+      reactivate: boolean;
+    },
+  ): { account: AccessAccountEntry; labelChanged: boolean; permissionsChanged: boolean } {
+    const wasRevoked = existing.revoked_at !== null;
+    const previousPermissions = resolveAccountPermissions(existing);
+    const permissionsChanged =
+      (wasRevoked && next.reactivate) ||
+      !haveSamePermissions(previousPermissions, next.permissions);
+    const labelChanged = existing.label !== next.label;
+    const nextMetadata = applyRecordPatch<JsonValue>(
+      parseMetadataJson(existing.metadata_json),
+      next.metadataPatch ?? {},
+    );
+
+    sql.run(
+      next.reactivate
+        ? "UPDATE accounts SET label = ?, service = ?, permissions_json = ?, metadata_json = ?, revoked_at = NULL WHERE id = ?"
+        : "UPDATE accounts SET label = ?, service = ?, permissions_json = ?, metadata_json = ? WHERE id = ?",
+      next.label,
+      next.service,
+      JSON.stringify(next.permissions),
+      JSON.stringify(nextMetadata),
+      existing.id,
+    );
+
+    const credentialRows = sql.all<CredentialRow>(
+      `${SELECT_CREDENTIALS} WHERE account_id = ? AND revoked_at IS NULL ORDER BY created_at ASC`,
+      existing.id,
+    );
+    const credentials = toLiveCredentialSummaries(credentialRows, this.now().getTime());
+
+    return {
+      account: toManagerEntry(
+        { ...existing, label: next.label, service: next.service },
+        { permissions: next.permissions, metadata: nextMetadata, credentials },
+      ),
+      labelChanged,
+      permissionsChanged,
+    };
   }
 
   setAvatarRevision(accountId: string, avatarRevision: string | null): void {
@@ -569,7 +742,7 @@ export class AccessStore {
         if (!input.targetAccountId) {
           throw new AccessError(
             "invalid_input",
-            "targetAccountId is required for existing_account invitations",
+            "targetAccountId is required for existing_account invites",
           );
         }
         const targetAccount = sql.get<AccountRow>(
@@ -587,16 +760,13 @@ export class AccessStore {
       } else {
         const trimmedLabel = input.targetLabel?.trim() ?? "";
         if (!trimmedLabel) {
-          throw new AccessError(
-            "invalid_input",
-            "targetLabel is required for new_account invitations",
-          );
+          throw new AccessError("invalid_input", "targetLabel is required for new_account invites");
         }
         const permissions = input.targetPermissions ? [...new Set(input.targetPermissions)] : [];
         if (permissions.length === 0) {
           throw new AccessError(
             "invalid_input",
-            "targetPermissions is required for new_account invitations",
+            "targetPermissions is required for new_account invites",
           );
         }
         targetLabel = trimmedLabel;
@@ -623,7 +793,7 @@ export class AccessStore {
         id,
       );
       if (!created) {
-        throw new Error("Failed to read inserted invitation");
+        throw new Error("Failed to read inserted invite");
       }
       return {
         invitation: toInvitationSummary(created),
@@ -645,7 +815,7 @@ export class AccessStore {
   revokeInvitation(
     invitationId: string,
     authorizeExistingAccountTarget: (accountId: string) => void,
-  ): boolean {
+  ): { revoked: boolean; targetAccountId: string | null } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
       const row = sql.get<{
@@ -656,11 +826,11 @@ export class AccessStore {
         invitationId,
       );
       if (!row) {
-        return false;
+        return { revoked: false, targetAccountId: null };
       }
       if (row.target_kind === "existing_account") {
         if (!row.target_account_id) {
-          throw new Error(`Invitation ${invitationId} targets an existing account but names none`);
+          throw new Error(`Invite ${invitationId} targets an existing account but names none`);
         }
         authorizeExistingAccountTarget(row.target_account_id);
       }
@@ -669,25 +839,129 @@ export class AccessStore {
         nowIso,
         invitationId,
       );
-      return result.changes > 0;
+      return {
+        revoked: result.changes > 0,
+        targetAccountId: result.changes > 0 ? row.target_account_id : null,
+      };
     });
   }
 
-  resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
+  upsertExternalAccount(input: AccessAccountUpsertExternalInput): {
+    account: AccessAccountEntry;
+    created: boolean;
+    labelChanged: boolean;
+    permissionsChanged: boolean;
+  } {
+    const provider = input.provider.trim();
+    const subject = input.subject.trim();
+    const label = input.label.trim();
+    const permissions = [...new Set(input.permissions)];
+    if (!provider || !subject || !label || permissions.length === 0) {
+      throw new AccessError(
+        "invalid_input",
+        "provider, subject, label, and at least one permission are required",
+      );
+    }
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
+      const existing = sql.get<AccountRow>(
+        `${SELECT_ACCOUNTS} WHERE external_provider = ? AND external_subject = ?`,
+        provider,
+        subject,
+      );
+
+      if (existing) {
+        if (existing.id === "owner") {
+          throw new AccessError(
+            "invalid_input",
+            "Built-in owner account cannot be linked as an external account",
+          );
+        }
+        const wasRevoked = existing.revoked_at !== null;
+        if (wasRevoked && input.allowReactivate !== true) {
+          throw new AccessError("account_revoked", "Account is revoked");
+        }
+        const updated = this.applyAccountRowUpdateInTx(sql, existing, {
+          label,
+          service: input.service === undefined ? existing.service : Number(input.service),
+          permissions,
+          metadataPatch: input.metadata,
+          reactivate: wasRevoked,
+        });
+        return {
+          ...updated,
+          created: false,
+        };
+      }
+
+      const metadata = applyRecordPatch<JsonValue>({}, input.metadata ?? {});
+      const inserted = this.insertAccountInTx(sql, {
+        service: input.service === true,
+        label,
+        permissions,
+        metadata,
+        externalProvider: provider,
+        externalSubject: subject,
+        nowIso,
+      });
+      return {
+        account: toManagerEntry(inserted, { permissions, metadata, credentials: [] }),
+        created: true,
+        labelChanged: false,
+        permissionsChanged: false,
+      };
+    });
+  }
+
+  private insertAccountInTx(
+    sql: WriteSql,
+    input: {
+      service: boolean;
+      label: string;
+      permissions: readonly DaemonPermission[];
+      metadata: Record<string, JsonValue>;
+      externalProvider?: string;
+      externalSubject?: string;
+      nowIso: string;
+    },
+  ): AccountRow {
+    const newAccountId = `acc_${this.randomBytes(8).toString("hex")}`;
+    sql.run(
+      "INSERT INTO accounts (id, service, label, avatar_revision, permissions_json, metadata_json, external_provider, external_subject, created_at, revoked_at) " +
+        "VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL)",
+      newAccountId,
+      input.service ? 1 : 0,
+      input.label,
+      JSON.stringify(input.permissions),
+      JSON.stringify(input.metadata),
+      input.externalProvider ?? null,
+      input.externalSubject ?? null,
+      input.nowIso,
+    );
+    const inserted = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, newAccountId);
+    if (!inserted) {
+      throw new Error("Failed to read inserted account");
+    }
+    return inserted;
+  }
+
+  /**
+   * The saved sign-in a device key holds. A removed one, signed out, expired or gone with its
+   * account, is none: the device gets the answer a device without one gets.
+   */
+  resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
+    const now = this.now();
+    const nowIso = now.toISOString();
+    return this.database.write((sql) => {
       const credRow = sql.get<CredentialRow>(
-        "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
-          "FROM device_credentials WHERE public_key_b64 = ?",
+        `${SELECT_CREDENTIALS} WHERE public_key_b64 = ?`,
         publicKeyB64,
       );
-      if (!credRow) return null;
+      if (!credRow || !isLiveCredential(credRow, now.getTime())) return null;
       const accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, credRow.account_id);
-      if (!accountRow) return null;
-      if (credRow.revoked_at === null && accountRow.revoked_at === null) {
-        sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
-        credRow.last_used_at = nowIso;
-      }
+      if (!accountRow || accountRow.revoked_at !== null) return null;
+      sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
+      credRow.last_used_at = nowIso;
       return {
         credential: toCredentialSummary(credRow),
         account: toResolvedAccount(accountRow),
@@ -700,14 +974,14 @@ export class AccessStore {
     publicKeyB64: string;
     label: string;
     clientType: string;
-  }): { account: ResolvedAccountRecord; credential: AccessCredentialSummary } {
+  }): UpsertedCredential & { account: ResolvedAccountRecord } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
       const ownerRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = 'owner'`);
       if (!ownerRow || ownerRow.revoked_at !== null) {
         throw new AccessError("account_revoked", "Owner account is unavailable");
       }
-      const credential = this.upsertDeviceCredentialInTx(sql, {
+      const { credential, created, replaced } = this.upsertDeviceCredentialInTx(sql, {
         accountId: "owner",
         alg: input.alg,
         publicKeyB64: input.publicKeyB64,
@@ -715,12 +989,53 @@ export class AccessStore {
         clientType: input.clientType,
         nowIso,
         allowReassignAccount: true,
+        expiry: "clear",
       });
-      return {
-        account: toResolvedAccount(ownerRow),
-        credential,
-      };
+      return { account: toResolvedAccount(ownerRow), credential, created, replaced };
     });
+  }
+
+  getAccountByExternalIdentity(provider: string, subject: string): ResolvedAccountRecord | null {
+    const row = this.database.read((sql) =>
+      sql.get<AccountRow>(
+        `${SELECT_ACCOUNTS} WHERE external_provider = ? AND external_subject = ?`,
+        provider.trim(),
+        subject.trim(),
+      ),
+    );
+    return row ? toResolvedAccount(row) : null;
+  }
+
+  isCredentialActive(credentialId: string): boolean {
+    const row = this.database.read((sql) =>
+      sql.get<CredentialRow>(`${SELECT_CREDENTIALS} WHERE id = ?`, credentialId),
+    );
+    return row !== undefined && isLiveCredential(row, this.now().getTime());
+  }
+
+  peekInvitationByToken(token: string): {
+    targetKind: AccessInvitationTargetKind;
+    targetAccountId: string | null;
+  } | null {
+    const tokenHash = sha256Hex(token);
+    const nowMs = this.now().getTime();
+    const row = this.database.read((sql) =>
+      sql.get<{
+        target_kind: AccessInvitationTargetKind;
+        target_account_id: string | null;
+        consumed_at: string | null;
+        expires_at: string;
+      }>(
+        "SELECT target_kind, target_account_id, consumed_at, expires_at FROM pairing_invitations WHERE token_hash = ?",
+        tokenHash,
+      ),
+    );
+    const eligibility = checkInvitationEligibility(row, nowMs);
+    if (!eligibility.ok) return null;
+    return {
+      targetKind: eligibility.row.target_kind,
+      targetAccountId: eligibility.row.target_account_id,
+    };
   }
 
   redeemInvitation(input: {
@@ -737,18 +1052,16 @@ export class AccessStore {
 
     try {
       return this.database.write((sql) => {
-        const invitation = sql.get<InvitationRow>(
+        const invitationRow = sql.get<InvitationRow>(
           "SELECT id, token_hash, target_kind, target_account_id, target_label, target_permissions_json, expires_at, created_by_account_id, created_at, consumed_at " +
             "FROM pairing_invitations WHERE token_hash = ?",
           tokenHash,
         );
-        if (!invitation || invitation.consumed_at !== null) {
-          throw new InviteRollbackError("invalid_invite", "Invitation is invalid or already used");
+        const eligibility = checkInvitationEligibility(invitationRow, nowMs);
+        if (!eligibility.ok) {
+          throw new InviteRollbackError(eligibility.reason, eligibility.message);
         }
-        const expiresAtMs = Date.parse(invitation.expires_at);
-        if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) {
-          throw new InviteRollbackError("invite_expired", "Invitation has expired");
-        }
+        const invitation = eligibility.row;
 
         const consumed = sql.run(
           "UPDATE pairing_invitations SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL AND expires_at > ?",
@@ -757,7 +1070,7 @@ export class AccessStore {
           nowIso,
         );
         if (consumed.changes !== 1) {
-          throw new InviteRollbackError("invalid_invite", "Invitation is invalid or already used");
+          throw new InviteRollbackError(SPENT_INVITE.reason, SPENT_INVITE.message);
         }
 
         const issuer = sql.get<AccountRow>(
@@ -766,9 +1079,10 @@ export class AccessStore {
         );
 
         let accountRow: AccountRow | undefined;
+        let createdAccount = false;
         if (invitation.target_kind === "existing_account") {
           if (!invitation.target_account_id) {
-            throw new InviteRollbackError("invalid_invite", "Invitation target account is missing");
+            throw new InviteRollbackError("invalid_invite", "Invite target account is missing");
           }
           accountRow = sql.get<AccountRow>(
             `${SELECT_ACCOUNTS} WHERE id = ?`,
@@ -782,27 +1096,23 @@ export class AccessStore {
           }
           requireIssuerMayGrant(issuer, resolveAccountPermissions(accountRow));
         } else {
-          const newAccountId = `acc_${this.randomBytes(8).toString("hex")}`;
           const label = invitation.target_label?.trim() || "Collaborator";
           const permissions = parsePermissionsJson(invitation.target_permissions_json);
           if (permissions.length === 0) {
-            throw new InviteRollbackError("invalid_invite", "Invitation has no valid permissions");
+            throw new InviteRollbackError("invalid_invite", "Invite has no valid permissions");
           }
           requireIssuerMayGrant(issuer, permissions);
-          sql.run(
-            "INSERT INTO accounts (id, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES (?, ?, NULL, ?, ?, NULL)",
-            newAccountId,
+          accountRow = this.insertAccountInTx(sql, {
+            service: false,
             label,
-            JSON.stringify(permissions),
+            permissions,
+            metadata: {},
             nowIso,
-          );
-          accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, newAccountId);
-          if (!accountRow) {
-            throw new Error("Failed to read created account");
-          }
+          });
+          createdAccount = true;
         }
 
-        const credential = this.upsertDeviceCredentialInTx(sql, {
+        const { credential, replaced } = this.upsertDeviceCredentialInTx(sql, {
           accountId: accountRow.id,
           alg: input.alg,
           publicKeyB64: input.publicKeyB64,
@@ -810,12 +1120,16 @@ export class AccessStore {
           clientType: input.clientType,
           nowIso,
           allowReassignAccount: false,
+          expiry: "clear",
         });
 
         return {
           kind: "redeemed",
+          invitationId: invitation.id,
+          createdAccount,
           account: toResolvedAccount(accountRow),
           credential,
+          replaced,
         };
       });
     } catch (error) {
@@ -853,41 +1167,55 @@ export class AccessStore {
       clientType: string;
       nowIso: string;
       allowReassignAccount: boolean;
+      expiry: ExpiryOnEnroll;
     },
-  ): AccessCredentialSummary {
+  ): UpsertedCredential {
     const existing = sql.get<CredentialRow>(
-      "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
-        "FROM device_credentials WHERE public_key_b64 = ?",
+      `${SELECT_CREDENTIALS} WHERE public_key_b64 = ?`,
       input.publicKeyB64,
     );
 
+    let replaced: ReplacedCredential | null = null;
     if (existing) {
+      const isLive = isLiveCredential(existing, Date.parse(input.nowIso));
+      // An expired sign-in keeps its row: signing the device out has to reach the connections
+      // it already opened under this id.
       if (existing.revoked_at === null && existing.account_id === input.accountId) {
+        // Staying expired means the row records no new use either.
+        if (!isLive && input.expiry === "keep") {
+          return { credential: toCredentialSummary(existing), created: false, replaced: null };
+        }
+        const keepsExpiry = isLive && input.expiry !== "clear";
         sql.run(
-          "UPDATE device_credentials SET label = ?, client_type = ?, last_used_at = ? WHERE id = ?",
+          "UPDATE device_credentials SET label = ?, client_type = ?, last_used_at = ?, expires_at = ? WHERE id = ?",
           input.label,
           input.clientType,
           input.nowIso,
+          keepsExpiry ? existing.expires_at : null,
           existing.id,
         );
         return {
-          ...toCredentialSummary(existing),
-          label: input.label,
-          clientType: input.clientType,
-          lastUsedAt: input.nowIso,
+          credential: {
+            ...toCredentialSummary(existing),
+            label: input.label,
+            clientType: input.clientType,
+            lastUsedAt: input.nowIso,
+          },
+          // Renewing an expired sign-in stores one that works where none did.
+          created: !isLive,
+          replaced: null,
         };
       }
-      if (
-        existing.revoked_at === null &&
-        existing.account_id !== input.accountId &&
-        !input.allowReassignAccount
-      ) {
+      if (isLive && !input.allowReassignAccount) {
         throw new AccessError(
           "device_key_conflict",
-          "Device key is already registered to another account",
+          "This device is already signed in to another account",
         );
       }
-      // Replace revoked or reassigned credential row cleanly under UNIQUE(public_key_b64).
+      // Replace a revoked or reassigned row cleanly under UNIQUE(public_key_b64).
+      if (existing.revoked_at === null) {
+        replaced = { credentialId: existing.id, accountId: existing.account_id };
+      }
       sql.run("DELETE FROM device_credentials WHERE id = ?", existing.id);
     }
 
@@ -906,15 +1234,19 @@ export class AccessStore {
     );
 
     return {
-      id,
-      accountId: input.accountId,
-      alg: input.alg,
-      publicKeyB64: input.publicKeyB64,
-      label: input.label,
-      clientType: input.clientType,
-      createdAt: input.nowIso,
-      lastUsedAt: input.nowIso,
-      revokedAt: null,
+      credential: {
+        id,
+        accountId: input.accountId,
+        alg: input.alg,
+        publicKeyB64: input.publicKeyB64,
+        label: input.label,
+        clientType: input.clientType,
+        createdAt: input.nowIso,
+        lastUsedAt: input.nowIso,
+        revokedAt: null,
+      },
+      created: true,
+      replaced,
     };
   }
 }

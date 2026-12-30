@@ -8,6 +8,7 @@ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getOverlayRoot } from "@/lib/overlay-root";
 import type { ElementBounds } from "@/lib/use-element-bounds";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
+import { DragCursor } from "./drag-cursor";
 import {
   resolvePointerHandleGeometry,
   resolveTouchHandleGeometry,
@@ -67,18 +68,6 @@ function useDelayedHover() {
   return { hovered, onPointerEnter, onPointerLeave };
 }
 
-/** The page keeps the resize cursor for the whole drag, however far the pointer outruns the handle. */
-function useDragCursor(dragging: boolean, cursor: string) {
-  useEffect(() => {
-    if (!isWeb || !dragging) return;
-    const previous = document.body.style.cursor;
-    document.body.style.cursor = cursor;
-    return () => {
-      document.body.style.cursor = previous;
-    };
-  }, [cursor, dragging]);
-}
-
 /**
  * A browser page paints above the app root and takes the presses over it, so on web the hit
  * area moves to the overlay plane: above browser surfaces, below menus. It keeps the size it
@@ -132,7 +121,6 @@ function PointerHandle({
   const { offset, thickness } = geometry;
   const axis = placement === "row-divider" ? "vertical" : "horizontal";
   const cursor = resolveResizeHandleCursor(axis);
-  useDragCursor(pressed, cursor);
   // A browser page paints above the app root and takes the presses over it, so on web the hit
   // area moves to the overlay plane: above browser surfaces, below menus.
   const trackOverlayHitArea = isWeb;
@@ -250,7 +238,12 @@ function PointerHandle({
     strip
   );
 
-  return overlayStyle ? createPortal(handle, getOverlayRoot()) : handle;
+  return (
+    <>
+      {overlayStyle ? createPortal(handle, getOverlayRoot()) : handle}
+      <DragCursor dragging={pressed} cursor={cursor} />
+    </>
+  );
 }
 
 function TouchHandle({ placement, pressed, testID, drag }: ResizeHandleProps) {

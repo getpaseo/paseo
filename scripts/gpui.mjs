@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -35,17 +36,38 @@ export const LINUX_HICOLOR_ICONS = [
   { source: "icon.png", size: "512x512" },
 ];
 
-export function renderLinuxDesktopEntry() {
+export function readConfiguredUrlSchemes(repoRoot = root) {
+  const desktopJsonPath = path.join(repoRoot, "packages/app/gpui/desktop/desktop.json");
+  const desktopJson = JSON.parse(readFileSync(desktopJsonPath, "utf8"));
+  if (!Array.isArray(desktopJson.urlSchemes)) {
+    return [];
+  }
+  return desktopJson.urlSchemes
+    .filter((scheme) => typeof scheme === "string")
+    .map((scheme) => scheme.trim())
+    .filter((scheme) => scheme.length > 0);
+}
+
+function formatLinuxMimeTypeLine(urlSchemes) {
+  if (urlSchemes.length === 0) {
+    return null;
+  }
+  return `MimeType=${urlSchemes.map((scheme) => `x-scheme-handler/${scheme};`).join("")}`;
+}
+
+export function renderLinuxDesktopEntry(urlSchemes = readConfiguredUrlSchemes()) {
+  const mimeTypeLine = formatLinuxMimeTypeLine(urlSchemes);
   return `${[
     "[Desktop Entry]",
     "Type=Application",
     "Name=Paseo GPUI",
     "GenericName=AI Coding Agents",
     "Comment=Self-hosted daemon for AI coding agents",
-    "Exec=paseo-gpui",
+    mimeTypeLine ? "Exec=paseo-gpui %u" : "Exec=paseo-gpui",
     `Icon=${LINUX_APP_ID}`,
     "Terminal=false",
     "Categories=Development;",
+    ...(mimeTypeLine ? [mimeTypeLine] : []),
     `StartupWMClass=${LINUX_APP_ID}`,
   ].join("\n")}\n`;
 }
@@ -80,7 +102,32 @@ export function stageLinuxDesktopAssets(pkgDir, resourceDir, repoRoot = root) {
 
   const desktopEntryPath = path.join(pkgDir, "share/applications", LINUX_DESKTOP_ENTRY_NAME);
   mkdirSync(path.dirname(desktopEntryPath), { recursive: true });
-  writeFileSync(desktopEntryPath, renderLinuxDesktopEntry());
+  writeFileSync(desktopEntryPath, renderLinuxDesktopEntry(readConfiguredUrlSchemes(repoRoot)));
+}
+
+/**
+ * V8 can zero-copy mmap a JS bundle as an external one-byte string only when
+ * every byte is 7-bit ASCII. Any byte >= 0x80 forces a two-byte copy into V8
+ * old space (~2x bundle size in dirty heap).
+ */
+export function verifyAsciiBundle(bundlePath) {
+  assert.ok(existsSync(bundlePath), `Missing GPUI JS bundle: ${bundlePath}`);
+  const buffer = readFileSync(bundlePath);
+  for (let offset = 0; offset < buffer.length; offset++) {
+    const byte = buffer[offset];
+    if (byte >= 0x80) {
+      const start = Math.max(0, offset - 32);
+      const end = Math.min(buffer.length, offset + 32);
+      const snippet = buffer
+        .subarray(start, end)
+        .toString("utf8")
+        .replace(/[\r\n\t]/g, " ");
+      assert.fail(
+        `GPUI JS bundle must be pure ASCII for zero-copy V8 mmap; found byte 0x${byte.toString(16).toUpperCase()} at offset ${offset} in ${bundlePath}: ${JSON.stringify(snippet)}`,
+      );
+    }
+  }
+  return buffer.length;
 }
 
 export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = root) {
@@ -90,9 +137,11 @@ export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = ro
     throw new Error(`Extracted Linux package missing desktop entry: ${desktopEntryPath}`);
   }
   const desktopEntry = readFileSync(desktopEntryPath, "utf8");
+  const mimeTypeLine = formatLinuxMimeTypeLine(readConfiguredUrlSchemes(repoRoot));
   for (const expectedLine of [
     "Name=Paseo GPUI",
-    "Exec=paseo-gpui",
+    mimeTypeLine ? "Exec=paseo-gpui %u" : "Exec=paseo-gpui",
+    ...(mimeTypeLine ? [mimeTypeLine] : []),
     `Icon=${LINUX_APP_ID}`,
     `StartupWMClass=${LINUX_APP_ID}`,
   ]) {
@@ -165,12 +214,32 @@ function adhocResignMacosApp(resolvedApp) {
   );
 }
 
+const GPUI_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+export function validateGpuiAppVersion(value, label = "GPUI app version") {
+  const version = typeof value === "string" ? value.trim() : "";
+  if (!GPUI_VERSION_PATTERN.test(version)) {
+    throw new Error(`Invalid ${label}: ${JSON.stringify(value)}`);
+  }
+  if (version === "0.0.0") {
+    throw new Error(`${label} must not be 0.0.0`);
+  }
+  return version;
+}
+
+export function resolveGpuiAppVersion({ env = process.env, repoRoot = root } = {}) {
+  const override = typeof env.PASEO_GPUI_VERSION === "string" ? env.PASEO_GPUI_VERSION.trim() : "";
+  const version =
+    override || JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).version;
+  return validateGpuiAppVersion(version);
+}
+
 // The CLI parses `bundle.macos.infoPlist` from desktop.json but does not forward it to the
-// packager (@react-native-gpui/cli 0.87.0-alpha.5), so the keys never reach the bundle. Merge them
-// here, before the app is signed. Delete this once the CLI applies `infoPlist` itself.
+// packager (@react-native-gpui/cli 0.87.0-alpha.5), and Nightly builds stamp their version via
+// PASEO_GPUI_VERSION rather than mutating tracked manifests. Apply both before signing.
 export async function applyMacosInfoPlist(
   appPath,
-  { adhocResign = false, projectRoot = project } = {},
+  { adhocResign = false, projectRoot = project, repoRoot = root, env = process.env } = {},
 ) {
   if (process.platform !== "darwin") {
     throw new Error("gpui apply-macos-info-plist only runs on macOS");
@@ -187,6 +256,14 @@ export async function applyMacosInfoPlist(
     }
     execFileSync("plutil", ["-replace", key, "-string", value, plistPath], { stdio: "inherit" });
   }
+  const appVersion = resolveGpuiAppVersion({ env, repoRoot });
+  execFileSync(
+    "plutil",
+    ["-replace", "CFBundleShortVersionString", "-string", appVersion, plistPath],
+    {
+      stdio: "inherit",
+    },
+  );
   if (adhocResign) {
     adhocResignMacosApp(resolvedApp);
   }
@@ -600,6 +677,9 @@ function bundleApp(artifacts, sourceBundle, extra) {
     if (!sources.some((source) => source.endsWith(route)))
       throw new Error(`GPUI bundle is missing Paseo route: ${route}`);
   }
+  if (isProductionBundle(extra)) {
+    verifyAsciiBundle(sourceBundle);
+  }
   compileBundle(artifacts, sourceBundle, extra);
 }
 
@@ -649,6 +729,7 @@ function verifyExtractedLinuxArchive(archivePath, verifyRoot, packageName, binar
       throw new Error(`Extracted Linux package missing required file: ${required}`);
     }
   }
+  verifyAsciiBundle(path.join(extracted, "lib", binaryName, "index.bundle"));
   verifyLinuxDesktopAssets(extracted, binaryName);
 
   // Verify symlinked PATH invocation (e.g. ~/.local/bin/paseo-gpui -> <extracted>/paseo-gpui).

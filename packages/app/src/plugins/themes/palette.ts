@@ -102,6 +102,14 @@ export const pluginThemeSnapshotSchema = z
  */
 export type PluginThemeSnapshot = z.infer<typeof pluginThemeSnapshotSchema>;
 
+/** Whether a cached plugin theme snapshot matches the currently selected plugin theme id. */
+export function isStoredPluginThemeMatch(
+  stored: PluginThemeSnapshot | null,
+  pluginThemeId: string | null,
+): stored is PluginThemeSnapshot {
+  return stored !== null && stored.id === pluginThemeId;
+}
+
 function buildDarkPluginTheme(contribution: PluginThemeContribution): Theme {
   const colors = contribution.colors;
   const accent = colors.accent ?? colors.foreground;

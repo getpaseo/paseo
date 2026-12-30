@@ -159,3 +159,9 @@ export async function switchThemeViaCommandCenter(
 export function commandCenterSection(panel: Locator, title: string): Locator {
   return panel.getByTestId("command-center-results").getByText(title, { exact: true });
 }
+
+export function commandCenterWorkspaceRows(panel: Locator): Locator {
+  return panel.locator(
+    '[data-testid^="command-center-workspace-"]:not([data-testid="command-center-workspace-subtitle"]):not([data-testid="command-center-workspace-agent"])',
+  );
+}

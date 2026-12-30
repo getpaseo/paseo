@@ -1,7 +1,8 @@
+import type { DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 export async function getWorkspaceTabTestIds(page: Page): Promise<string[]> {
-  const tabs = page.locator('[data-testid^="workspace-tab-"]');
+  const tabs = page.locator('[data-testid^="workspace-tab-"]').filter({ visible: true });
   const count = await tabs.count();
   const ids: string[] = [];
   for (let index = 0; index < count; index += 1) {
@@ -175,16 +176,7 @@ export async function createAgentTabFromMenu(page: Page): Promise<void> {
 }
 
 export async function getVisibleWorkspaceAgentTabIds(page: Page): Promise<string[]> {
-  const tabs = page.locator('[data-testid^="workspace-tab-agent_"]').filter({ visible: true });
-  const count = await tabs.count();
-  const ids: string[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const testId = await tabs.nth(index).getAttribute("data-testid");
-    if (testId && !ids.includes(testId)) {
-      ids.push(testId);
-    }
-  }
-  return ids;
+  return (await getWorkspaceTabTestIds(page)).filter((id) => id.startsWith("workspace-tab-agent_"));
 }
 
 export async function expectOnlyWorkspaceAgentTabsVisible(
@@ -311,4 +303,37 @@ export async function expectTerminalCloseControl(
       message: `terminal close control should be ${state}`,
     })
     .toBe(state === "shown");
+}
+
+export async function dragChipTo(
+  page: Page,
+  chip: Locator,
+  target: { x: number; y: number },
+): Promise<void> {
+  const chipBox = await chip.boundingBox();
+  expect(chipBox).not.toBeNull();
+  if (!chipBox) throw new Error("Dragged chip has no bounding box");
+
+  await page.mouse.move(chipBox.x + chipBox.width / 2, chipBox.y + chipBox.height / 2);
+  await page.mouse.down();
+  // Exceed the 8px PointerSensor activation distance before heading to the target.
+  await page.mouse.move(chipBox.x + chipBox.width / 2 + 12, chipBox.y + chipBox.height / 2 + 4);
+  await page.mouse.move(target.x, target.y, { steps: 20 });
+  await page.mouse.up();
+}
+
+export async function reloadAgentFromTabMenu(page: Page, agentId: string): Promise<void> {
+  const tabId = `workspace-tab-agent_${agentId}`;
+  await page.getByTestId(tabId).filter({ visible: true }).first().click({ button: "right" });
+  await page.getByTestId(`workspace-tab-context-agent_${agentId}-reload-agent`).click();
+}
+
+export function refuseNextReload(gate: DaemonWebSocketGate, error: string): void {
+  gate.replyToNextClientRequest(
+    (request) => request.type === "refresh_agent_request",
+    (request) => ({
+      type: "rpc_error",
+      payload: { requestType: request.type, error, code: "agent_refresh_failed" },
+    }),
+  );
 }

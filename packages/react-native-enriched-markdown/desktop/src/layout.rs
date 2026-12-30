@@ -1,4 +1,4 @@
-use crate::image_source::{resolve_image_source, ImageSource};
+use crate::image_source::{resolve_image_source, ImageFit, ImageSource};
 use crate::model::{
     argb_or, normalize_font_family, parse_font_weight, text_align_of, AstNode, BlockStyle,
     LinkVariantStyle, MarkdownSnapshot, MarkdownStyle,
@@ -115,6 +115,7 @@ pub struct LaidOutCodeBlock {
     pub inset: f32,
     pub header_height: f32,
     pub header_font_size: f32,
+    pub header_font_family: String,
     pub language: String,
     pub display_language: String,
     pub code: String,
@@ -231,6 +232,7 @@ pub enum LaidOutItem {
         url: String,
         alt_text: String,
         border_radius: f32,
+        object_fit: ImageFit,
         source: Option<ImageSource>,
     },
     InlineImage {
@@ -257,6 +259,8 @@ pub struct LaidOutDocument {
     pub task_toggles: Vec<InteractiveTaskRect>,
     pub code_copies: Vec<InteractiveCopyRect>,
     pub images: Vec<InteractiveImageRect>,
+    pub image_press_enabled: bool,
+    pub image_context_menu_enabled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -738,8 +742,8 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
-    /// Makes a painted image pressable when the snapshot asks for image presses.
-    fn register_image_press(
+    /// Makes a painted image interactive when the snapshot asks for image presses or context menus.
+    fn register_image_rect(
         &mut self,
         x: f32,
         y: f32,
@@ -748,7 +752,9 @@ impl<'a> LayoutEngine<'a> {
         url: &str,
         alt_text: &str,
     ) {
-        if !self.snapshot.enable_image_press || url.is_empty() {
+        if (!self.snapshot.enable_image_press && !self.snapshot.enable_image_context_menu)
+            || url.is_empty()
+        {
             return;
         }
         self.doc.images.push(InteractiveImageRect {
@@ -849,7 +855,7 @@ impl<'a> LayoutEngine<'a> {
             let height = image.height.min(rh);
             let rect_x = x + rx;
             let rect_y = y + ry + (rh - height) * 0.5;
-            self.register_image_press(rect_x, rect_y, width, height, &image.url, &image.alt_text);
+            self.register_image_rect(rect_x, rect_y, width, height, &image.url, &image.alt_text);
             self.doc.items.push(LaidOutItem::InlineImage {
                 x: rect_x,
                 y: rect_y,
@@ -1373,10 +1379,12 @@ impl<'a> LayoutEngine<'a> {
                 let pad = if cb.padding > 0.0 { cb.padding } else { 12.0 };
                 let inset = pad + border_width;
                 let header_font_size = font_size * 0.85;
+                let header_font_family = normalize_font_family(&self.style().paragraph.font_family);
                 let header_h = if self.snapshot.is_gfm {
                     let label_h = measure_text(
                         "Ag",
                         &TextStyle {
+                            family: header_font_family.clone(),
                             size: header_font_size,
                             weight: 500,
                             ..Default::default()
@@ -1491,6 +1499,7 @@ impl<'a> LayoutEngine<'a> {
                         inset,
                         header_height: header_h,
                         header_font_size,
+                        header_font_family,
                         language,
                         display_language,
                         code,
@@ -1788,23 +1797,28 @@ impl<'a> LayoutEngine<'a> {
             "Image" => {
                 let im = &self.style().image;
                 if !is_first {
-                    y += im.margin_top.max(4.0);
+                    y += im.margin_top.max(0.0);
                 }
                 let url = node.attr("url").unwrap_or("").to_string();
                 let source = resolve_image_source(&url);
                 let alt_text = image_alt_text(node);
-                let w = avail_width.unwrap_or(240.0).min(360.0);
-                let mut h = if im.height > 0.0 {
-                    im.height
-                } else if im.aspect_ratio > 0.0 {
+                let w = avail_width.unwrap_or(240.0);
+                // Sizing precedence matches web/native: aspectRatio > maxHeight > height.
+                // aspectRatio ignores maxHeight (matching MarkdownStyle.ts and web styles).
+                let h = if im.aspect_ratio > 0.0 {
                     w / im.aspect_ratio
+                } else if im.max_height > 0.0 {
+                    im.max_height
+                } else if im.height > 0.0 {
+                    im.height
                 } else {
                     180.0
                 };
-                if im.max_height > 0.0 {
-                    h = h.min(im.max_height);
-                }
-                self.register_image_press(x, y, w, h, &url, &alt_text);
+                let object_fit = ImageFit::from_resize_mode(
+                    &im.resize_mode,
+                    im.aspect_ratio > 0.0 || im.max_height > 0.0,
+                );
+                self.register_image_rect(x, y, w, h, &url, &alt_text);
                 self.doc.items.push(LaidOutItem::Image {
                     x,
                     y,
@@ -1813,11 +1827,12 @@ impl<'a> LayoutEngine<'a> {
                     url,
                     alt_text,
                     border_radius: im.border_radius,
+                    object_fit,
                     source,
                 });
                 y += h;
                 if keep_bottom_margin {
-                    y += im.margin_bottom.max(4.0);
+                    y += im.margin_bottom.max(0.0);
                 }
                 (w, y)
             }
@@ -1856,6 +1871,8 @@ impl<'a> LayoutEngine<'a> {
         self.doc.content_hash = self.snapshot.content_hash;
         self.doc.selectable = self.snapshot.selectable;
         self.doc.selection_color = self.snapshot.selection_color;
+        self.doc.image_press_enabled = self.snapshot.enable_image_press;
+        self.doc.image_context_menu_enabled = self.snapshot.enable_image_context_menu;
         let children = self.snapshot.ast.children_slice();
         let (content_w, total_h) = self.layout_children(
             children,
@@ -2067,19 +2084,78 @@ mod tests {
     }
 
     #[test]
-    fn normalize_font_family_matches_text_renderer() {
+    fn normalize_font_family_preserves_css_stacks_and_explicit_families() {
         assert_eq!(normalize_font_family(""), "");
-        assert_eq!(normalize_font_family("normal"), "");
-        assert_eq!(normalize_font_family("System"), "");
-        assert_eq!(normalize_font_family("sans-serif"), "");
+        assert_eq!(normalize_font_family("   "), "");
+        assert_eq!(normalize_font_family("normal"), "normal");
+        assert_eq!(normalize_font_family("System"), "System");
+        assert_eq!(normalize_font_family("sans-serif"), "sans-serif");
         assert_eq!(
             normalize_font_family("system-ui, -apple-system, sans-serif"),
-            ""
+            "system-ui, -apple-system, sans-serif"
         );
         assert_eq!(normalize_font_family("monospace"), "monospace");
-        assert_eq!(normalize_font_family("ui-monospace"), "monospace");
-        assert_eq!(normalize_font_family("Menlo, Monaco"), "monospace");
+        assert_eq!(normalize_font_family("ui-monospace"), "ui-monospace");
+        assert_eq!(normalize_font_family("Monaco"), "Monaco");
+        assert_eq!(normalize_font_family("Courier New"), "Courier New");
+        assert_eq!(normalize_font_family("Roboto"), "Roboto");
+        assert_eq!(
+            normalize_font_family("  'Fira Code', Menlo, monospace  "),
+            "'Fira Code', Menlo, monospace"
+        );
         assert_eq!(normalize_font_family("CustomFont"), "CustomFont");
+    }
+
+    #[test]
+    fn code_and_prose_runs_preserve_font_stacks_and_code_block_header_inherits_ui_font() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "ast": {
+                "type": "Document",
+                "children": [
+                    {
+                        "type": "Paragraph",
+                        "children": [
+                            { "type": "Text", "content": "hello " },
+                            { "type": "Code", "content": "x" }
+                        ]
+                    },
+                    {
+                        "type": "CodeBlock",
+                        "content": "let a = 1;",
+                        "attributes": { "language": "rust" }
+                    }
+                ]
+            },
+            "isGFM": true,
+            "style": {
+                "paragraph": { "fontFamily": "Roboto", "fontSize": 15 },
+                "code": { "fontFamily": "'Fira Code', Menlo, monospace" },
+                "codeBlock": { "fontFamily": "Monaco", "fontSize": 13 }
+            }
+        }))
+        .unwrap();
+        let doc = layout_document(&snap, Some(500.0));
+        let para = doc
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LaidOutItem::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .expect("paragraph");
+        assert_eq!(para.paragraph.runs[0].family, "Roboto");
+        assert_eq!(para.paragraph.runs[1].family, "'Fira Code', Menlo, monospace");
+
+        let cb = doc
+            .items
+            .iter()
+            .find_map(|item| match item {
+                LaidOutItem::CodeBlock(cb) => Some(cb),
+                _ => None,
+            })
+            .expect("code block");
+        assert_eq!(cb.paragraph.runs[0].family, "Monaco");
+        assert_eq!(cb.header_font_family, "Roboto");
     }
 
     #[test]
@@ -2503,5 +2579,143 @@ mod tests {
             cell_text.iter().any(|text| text == "badge"),
             "{cell_text:?}"
         );
+    }
+
+    #[test]
+    fn block_image_fills_available_width_and_honors_aspect_ratio_and_margins() {
+        let wide_snapshot: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 21,
+            "isGFM": true,
+            "enableImagePress": true,
+            "allowTrailingMargin": false,
+            "style": {
+                "image": {
+                    "height": 320,
+                    "borderRadius": 8,
+                    "marginTop": 0,
+                    "marginBottom": 12,
+                    "resizeMode": "contain"
+                }
+            },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "Wide" } }
+                ]
+            }
+        }))
+        .expect("wide snapshot");
+        let doc = layout_document(&wide_snapshot, Some(680.0));
+        let LaidOutItem::Image {
+            width,
+            height,
+            y,
+            border_radius,
+            ..
+        } = doc
+            .items
+            .iter()
+            .find(|item| matches!(item, LaidOutItem::Image { .. }))
+            .expect("image item")
+        else {
+            unreachable!()
+        };
+        assert_eq!(*width, 680.0, "block image must span the full column width");
+        assert_eq!(*height, 320.0);
+        assert_eq!(*y, 0.0);
+        assert_eq!(*border_radius, 8.0);
+        assert_eq!(doc.images[0].width, 680.0);
+
+        let aspect_snapshot: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 22,
+            "isGFM": true,
+            "enableImagePress": true,
+            "style": {
+                "paragraph": { "fontSize": 15, "lineHeight": 20, "marginTop": 0, "marginBottom": 0 },
+                "image": {
+                    "height": 320,
+                    "maxHeight": 100,
+                    "aspectRatio": 2.0,
+                    "marginTop": 0,
+                    "marginBottom": 0
+                }
+            },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    { "type": "Paragraph", "children": [{ "type": "Text", "content": "Above" }] },
+                    { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "Aspect" } },
+                    { "type": "Paragraph", "children": [{ "type": "Text", "content": "Below" }] }
+                ]
+            }
+        }))
+        .expect("aspect snapshot");
+        let aspect_doc = layout_document(&aspect_snapshot, Some(500.0));
+        let paragraphs: Vec<_> = aspect_doc
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                LaidOutItem::Paragraph(para) => Some(para),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paragraphs.len(), 2);
+        let LaidOutItem::Image {
+            y: image_y,
+            width,
+            height,
+            ..
+        } = aspect_doc
+            .items
+            .iter()
+            .find(|item| matches!(item, LaidOutItem::Image { .. }))
+            .expect("aspect image item")
+        else {
+            unreachable!()
+        };
+        assert_eq!(*width, 500.0);
+        assert_eq!(
+            *height, 250.0,
+            "aspectRatio must take precedence over height and ignore maxHeight"
+        );
+        assert_eq!(
+            *image_y,
+            paragraphs[0].y + paragraphs[0].height,
+            "zero marginTop must not inject extra spacing above the image"
+        );
+        assert_eq!(
+            paragraphs[1].y,
+            *image_y + *height,
+            "zero marginBottom must not inject extra spacing below the image"
+        );
+    }
+
+    #[test]
+    fn image_context_menu_records_image_rects_without_enabling_press() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 30,
+            "enableImagePress": false,
+            "enableImageContextMenu": true,
+            "style": {
+                "image": { "height": 180 }
+            },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    {
+                        "type": "Image",
+                        "attributes": { "url": "file:///tmp/diagram.png", "alt": "Diagram" }
+                    }
+                ]
+            }
+        }))
+        .expect("snapshot");
+
+        let doc = layout_document(&snap, Some(320.0));
+        assert!(!doc.image_press_enabled);
+        assert!(doc.image_context_menu_enabled);
+        assert_eq!(doc.images.len(), 1);
+        assert_eq!(doc.images[0].url, "file:///tmp/diagram.png");
+        assert_eq!(doc.images[0].alt_text, "Diagram");
     }
 }

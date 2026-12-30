@@ -18,7 +18,7 @@ import {
   FLOATING_CONTROL_SIZE,
   floatingChrome,
 } from "@/components/ui/floating-control";
-import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
 
 const ThemedSearch = withUnistyles(Search);
 const ThemedX = withUnistyles(X);
@@ -53,6 +53,7 @@ export interface SearchFieldProps {
   /** Escape empties the field. Off where Escape already closes the surface around it. */
   clearOnEscape?: boolean;
   autoFocus?: boolean;
+  onFocus?: () => void;
   onSubmitEditing?: () => void;
   /** After the text and the clear button, such as a loading indicator. */
   trailing?: ReactNode;
@@ -81,6 +82,7 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       variant = "default",
       clearOnEscape = false,
       autoFocus,
+      onFocus,
       onSubmitEditing,
       trailing,
       role,
@@ -111,9 +113,12 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       },
       [handleClear],
     );
-    // The input owns its text, so an owner emptying `value` has to empty it too.
+    // The input owns its text while focused. When the owner clears `value` — or updates it while
+    // unfocused, such as a retained route syncing a shared search — keep the input in sync.
     useEffect(() => {
-      if (value === "" && inputRef.current?.getText()) inputRef.current.replaceText("");
+      const input = inputRef.current;
+      if (!input || input.getText() === value) return;
+      if (value === "" || !input.isFocused()) input.replaceText(value);
     }, [value]);
 
     const isCompact = useIsCompactFormFactor();
@@ -122,16 +127,13 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       if (variant === "floating") {
         return (
           <View style={styles.floatingLeadingSlot}>
-            <ThemedSearch
-              size={iconButtonChromeGlyphSize("floating", isCompact)}
-              uniProps={mutedColorMapping}
-            />
+            <Icon name="search" size="lg" tone="muted" />
           </View>
         );
       }
       const icon = <ThemedSearch size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
       return variant === "card" ? <View style={styles.leadingSlot}>{icon}</View> : icon;
-    }, [isCompact, variant]);
+    }, [variant]);
     const trailingContent = useMemo(() => {
       if (variant !== "floating") return trailing;
       return (
@@ -170,6 +172,7 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
         autoCorrect={false}
         returnKeyType="search"
         autoFocus={autoFocus}
+        onFocus={onFocus}
         onSubmitEditing={onSubmitEditing}
         trailing={trailingContent}
         onKeyPress={clearOnEscape ? handleKeyPress : undefined}

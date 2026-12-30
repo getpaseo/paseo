@@ -42,27 +42,23 @@ test.use({
   },
 });
 
-// Reports each activity state when the test drops the matching trigger file.
+// Emits each OSC 7501 status sequence when the test drops the matching trigger file.
 const ACTIVITY_REPORTER_SCRIPT = `
 const fs = require("node:fs");
 const path = require("node:path");
 const triggerDir = process.argv[1];
+const sequences = [
+  ["working", "\\x1b]7501;state=working\\x1b\\\\"],
+  ["done", "\\x1b]7501;state=done\\x1b\\\\"],
+  ["blocked", "\\x1b]7501;state=blocked\\x1b\\\\"],
+];
 
 async function main() {
-  for (const state of ["running", "idle", "needs-input"]) {
-    while (!fs.existsSync(path.join(triggerDir, state))) {
+  for (const [name, sequence] of sequences) {
+    while (!fs.existsSync(path.join(triggerDir, name))) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    const response = await fetch(process.env.PASEO_TERMINAL_ACTIVITY_URL, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        terminalId: process.env.PASEO_TERMINAL_ID,
-        token: process.env.PASEO_ACTIVITY_TOKEN,
-        state,
-      }),
-    });
-    if (!response.ok) throw new Error("Activity report failed: " + response.status);
+    process.stdout.write(sequence);
   }
 }
 
@@ -71,10 +67,10 @@ setInterval(() => {}, 1000);
 `;
 
 const ACTIVITY_STEPS = [
-  { report: "running", daemonState: "working", attention: null, tabStatus: "running" },
-  { report: "idle", daemonState: "idle", attention: "finished", tabStatus: "attention" },
+  { report: "working", daemonState: "working", attention: null, tabStatus: "running" },
+  { report: "done", daemonState: "idle", attention: "finished", tabStatus: "attention" },
   {
-    report: "needs-input",
+    report: "blocked",
     daemonState: "idle",
     attention: "needs_input",
     tabStatus: "needs_input",

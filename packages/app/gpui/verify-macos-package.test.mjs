@@ -16,9 +16,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   applyMacosInfoPlist,
+  renderLinuxDesktopEntry,
   renderLinuxLauncher,
   resolveConfiguredAppIcon,
+  resolveGpuiAppVersion,
   stageLinuxDesktopAssets,
+  verifyAsciiBundle,
   verifyLinuxDesktopAssets,
 } from "../../../scripts/gpui.mjs";
 import {
@@ -26,7 +29,9 @@ import {
   DEFAULT_CLI_ICON_PNG_PATH,
   readBundleInfoPlist,
   verifyMacosAppIcon,
+  verifyMacosAppVersion,
   verifyMacosMicrophoneAccess,
+  verifyMacosUrlSchemes,
 } from "./verify-macos-package.mjs";
 
 const gpuiDir = fileURLToPath(new URL(".", import.meta.url));
@@ -213,11 +218,14 @@ test(
       const app = createFakeMacosApp(tempDir);
       assert.equal(readBundleInfoPlist(app.appPath).NSMicrophoneUsageDescription, undefined);
 
-      await applyMacosInfoPlist(app.appPath);
+      await applyMacosInfoPlist(app.appPath, {
+        env: { PASEO_GPUI_VERSION: "0.23.2-nightly.20261229.2" },
+      });
 
       const info = readBundleInfoPlist(app.appPath);
       const configured = (await loadGpuiDesktopConfig("darwin")).bundle.macos.infoPlist;
       assert.equal(info.NSMicrophoneUsageDescription, configured.NSMicrophoneUsageDescription);
+      assert.equal(info.CFBundleShortVersionString, "0.23.2-nightly.20261229.2");
       assert.equal(info.CFBundleIdentifier, "sh.paseo.gpui");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
@@ -395,6 +403,101 @@ test("stageLinuxDesktopAssets, verifyLinuxDesktopAssets, and symlinked Linux lau
       Buffer.from("corrupted"),
     );
     assert.throws(() => verifyLinuxDesktopAssets(pkgDir, binaryName, repoRoot), /does not match/);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("GPUI desktop config registers paseo URL scheme and enables single-instance", async () => {
+  const macConfig = await loadGpuiDesktopConfig("darwin");
+  const linuxConfig = await loadGpuiDesktopConfig("linux");
+  assert.deepEqual(macConfig.urlSchemes, ["paseo"]);
+  assert.deepEqual(linuxConfig.urlSchemes, ["paseo"]);
+  assert.equal(macConfig.singleInstance, true);
+  assert.equal(linuxConfig.singleInstance, true);
+});
+
+test("Linux desktop entry registers paseo URL handler and passes %u", () => {
+  const entry = renderLinuxDesktopEntry();
+  const lines = entry.split("\n");
+  assert.ok(lines.includes("Exec=paseo-gpui %u"), `Expected Exec=paseo-gpui %u in:\n${entry}`);
+  assert.ok(
+    lines.includes("MimeType=x-scheme-handler/paseo;"),
+    `Expected MimeType=x-scheme-handler/paseo; in:\n${entry}`,
+  );
+});
+
+test("resolveGpuiAppVersion reads real Paseo version and overrides for nightly/release builds", () => {
+  const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+  assert.equal(resolveGpuiAppVersion({ env: {}, repoRoot }), rootPkg.version);
+  assert.equal(
+    resolveGpuiAppVersion({
+      env: { PASEO_GPUI_VERSION: "0.23.2-nightly.20261229.2" },
+      repoRoot,
+    }),
+    "0.23.2-nightly.20261229.2",
+  );
+  assert.throws(
+    () => resolveGpuiAppVersion({ env: { PASEO_GPUI_VERSION: "0.0.0" }, repoRoot }),
+    /0\.0\.0/,
+  );
+  assert.throws(
+    () => resolveGpuiAppVersion({ env: { PASEO_GPUI_VERSION: "not-a-version" }, repoRoot }),
+    /Invalid GPUI app version/,
+  );
+});
+
+test("verifyMacosUrlSchemes and verifyMacosAppVersion validate CFBundleURLTypes and version", () => {
+  verifyMacosUrlSchemes({
+    CFBundleURLTypes: [
+      {
+        CFBundleURLName: "sh.paseo.gpui paseo",
+        CFBundleTypeRole: "Editor",
+        CFBundleURLSchemes: ["paseo"],
+      },
+    ],
+  });
+  assert.throws(() => verifyMacosUrlSchemes({}), /CFBundleURLTypes/);
+  assert.throws(
+    () => verifyMacosUrlSchemes({ CFBundleURLTypes: [{ CFBundleURLSchemes: ["other"] }] }),
+    /paseo/,
+  );
+
+  verifyMacosAppVersion({ CFBundleShortVersionString: "0.23.1" });
+  verifyMacosAppVersion({ CFBundleShortVersionString: "0.23.2-nightly.20261229.2" });
+  assert.throws(() => verifyMacosAppVersion({}), /CFBundleShortVersionString/);
+  assert.throws(() => verifyMacosAppVersion({ CFBundleShortVersionString: "0.0.0" }), /0\.0\.0/);
+  assert.throws(
+    () => verifyMacosAppVersion({ CFBundleShortVersionString: "dev" }),
+    /CFBundleShortVersionString/,
+  );
+});
+
+test("verifyAsciiBundle accepts pure-ASCII bundles and rejects non-ASCII bytes with offset and snippet", () => {
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-ascii-bundle-"));
+  try {
+    const asciiBundle = path.join(tempDir, "ascii.bundle");
+    writeFileSync(asciiBundle, "const re = /(?:\\uC785\\uB2C8\\uB2E4|\\uC774\\uB2E4)/;\n");
+    verifyAsciiBundle(asciiBundle);
+
+    const utf8Bundle = path.join(tempDir, "utf8.bundle");
+    writeFileSync(utf8Bundle, "const re = /(?:입니다|이다)/;\n");
+    const expectedOffset = Buffer.from("const re = /(?:").length;
+    assert.throws(
+      () => verifyAsciiBundle(utf8Bundle),
+      (error) => {
+        assert.match(error.message, /pure ASCII/);
+        assert.match(error.message, new RegExp(`offset ${expectedOffset}\\b`));
+        assert.match(error.message, /0xEC/);
+        assert.match(error.message, /입니다/);
+        return true;
+      },
+    );
+
+    assert.throws(
+      () => verifyAsciiBundle(path.join(tempDir, "missing.bundle")),
+      /Missing GPUI JS bundle/,
+    );
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

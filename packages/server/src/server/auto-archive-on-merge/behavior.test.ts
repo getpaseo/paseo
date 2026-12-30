@@ -178,7 +178,9 @@ async function createUnobservedWorkspace(journeyOptions?: {
     runner: async () => ({ stdout: "", stderr: "" }),
   });
   let observation: PullRequestObservation | null = null;
-  let remoteHeadSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+  const checkoutHeadSha = () =>
+    execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+  let remoteHeadSha = checkoutHeadSha();
   const reads: Array<string | undefined> = [];
   const archives: string[] = [];
   let archiveDecisions = 0;
@@ -266,6 +268,9 @@ async function createUnobservedWorkspace(journeyOptions?: {
     isActive: () => active,
     advanceRemoteHead: () => {
       remoteHeadSha = "a".repeat(40);
+    },
+    matchPullRequestHeadToCheckout: () => {
+      remoteHeadSha = checkoutHeadSha();
     },
     makeDirty: () => writeFileSync(path.join(cwd, "README.md"), "uncommitted work\n"),
     commitUnpushed: () => {
@@ -377,6 +382,7 @@ describe("workspace auto-archive behavior", () => {
     workspace.makeDirty();
     const merged = await workspace.observe("merged");
 
+    await vi.waitFor(() => expect(workspace.archiveDecisions()).toBe(1));
     expect(merged.git.isDirty).toBe(true);
     expect(workspace.archives).toEqual([]);
   });
@@ -385,8 +391,12 @@ describe("workspace auto-archive behavior", () => {
     const workspace = await createUnobservedWorkspace();
     await workspace.observe("open");
     workspace.commitUnpushed();
+    // A differing PR head would block the archive before the unpushed-commits check.
+    workspace.matchPullRequestHeadToCheckout();
     const merged = await workspace.observe("merged");
 
+    await vi.waitFor(() => expect(workspace.archiveDecisions()).toBe(1));
+    expect(merged.forge.pullRequest?.headSha).toBe(merged.git.headSha);
     expect(merged.git).toMatchObject({ isDirty: false, aheadOfOrigin: 1 });
     expect(workspace.archives).toEqual([]);
   });
