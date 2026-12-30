@@ -33,43 +33,12 @@ const INDEPENDENT_VERSION_WORKSPACES = new Set(["@getpaseo/workflows"]);
 // Standalone apps outside npm workspaces whose version should track root package.json.
 const STANDALONE_VERSION_PACKAGES = ["packages/app/gpui"];
 
-const touched = [];
-
-for (const packageDir of STANDALONE_VERSION_PACKAGES) {
-  const packagePath = path.join(rootDir, packageDir, "package.json");
-  if (!existsSync(packagePath)) {
-    continue;
-  }
-  const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
-  if (pkg.version !== rootVersion) {
-    pkg.version = rootVersion;
-    writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
-    touched.push(path.relative(rootDir, packagePath));
-  }
-}
-
-for (const workspacePath of workspacePaths) {
-  const packagePath = path.join(rootDir, workspacePath, "package.json");
-  if (!existsSync(packagePath)) {
-    continue;
-  }
-
-  const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
-  if (INDEPENDENT_VERSION_WORKSPACES.has(pkg.name)) {
-    continue;
-  }
+function syncWorkspaceDetails(pkg) {
   let changed = false;
-
-  if (pkg.version !== rootVersion) {
-    pkg.version = rootVersion;
-    changed = true;
-  }
 
   if (pkg.name === "@getpaseo/desktop") {
     for (const [field, value] of Object.entries(sharedMetadata)) {
-      const currentValue = JSON.stringify(pkg[field]);
-      const nextValue = JSON.stringify(value);
-      if (currentValue !== nextValue) {
+      if (JSON.stringify(pkg[field]) !== JSON.stringify(value)) {
         pkg[field] = value;
         changed = true;
       }
@@ -88,10 +57,7 @@ for (const workspacePath of workspacePaths) {
     }
 
     for (const name of Object.keys(deps)) {
-      if (!name.startsWith("@getpaseo/")) {
-        continue;
-      }
-      if (name === pkg.name) {
+      if (!name.startsWith("@getpaseo/") || name === pkg.name) {
         continue;
       }
       if (deps[name] !== internalDepRange) {
@@ -99,6 +65,35 @@ for (const workspacePath of workspacePaths) {
         changed = true;
       }
     }
+  }
+
+  return changed;
+}
+
+const touched = [];
+const versionTargets = [
+  ...workspacePaths.map((relativeDir) => ({ relativeDir, isWorkspace: true })),
+  ...STANDALONE_VERSION_PACKAGES.map((relativeDir) => ({ relativeDir, isWorkspace: false })),
+];
+
+for (const { relativeDir, isWorkspace } of versionTargets) {
+  const packagePath = path.join(rootDir, relativeDir, "package.json");
+  if (!existsSync(packagePath)) {
+    continue;
+  }
+
+  const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+  if (isWorkspace && INDEPENDENT_VERSION_WORKSPACES.has(pkg.name)) {
+    continue;
+  }
+
+  let changed = false;
+  if (pkg.version !== rootVersion) {
+    pkg.version = rootVersion;
+    changed = true;
+  }
+  if (isWorkspace && syncWorkspaceDetails(pkg)) {
+    changed = true;
   }
 
   if (changed) {

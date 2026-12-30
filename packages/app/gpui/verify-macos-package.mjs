@@ -4,7 +4,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { verifyAsciiBundle } from "../../../scripts/gpui.mjs";
+import {
+  readConfiguredUrlSchemes,
+  validateGpuiAppVersion,
+  verifyAsciiBundle,
+} from "../../../scripts/gpui.mjs";
 
 const gpuiDir = fileURLToPath(new URL(".", import.meta.url));
 export const DEFAULT_CANONICAL_ICNS_PATH = path.resolve(gpuiDir, "../../desktop/assets/icon.icns");
@@ -138,9 +142,7 @@ function readExecutableEntitlements(executable) {
   );
 }
 
-const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-
-export function verifyMacosUrlSchemes(info, expectedSchemes = ["paseo"]) {
+export function verifyMacosUrlSchemes(info, expectedSchemes = readConfiguredUrlSchemes()) {
   assert.ok(
     Array.isArray(info.CFBundleURLTypes) && info.CFBundleURLTypes.length > 0,
     "Info.plist must declare CFBundleURLTypes for deep-link handling",
@@ -159,16 +161,7 @@ export function verifyMacosUrlSchemes(info, expectedSchemes = ["paseo"]) {
 }
 
 export function verifyMacosAppVersion(info) {
-  assert.ok(
-    typeof info.CFBundleShortVersionString === "string" &&
-      SEMVER_PATTERN.test(info.CFBundleShortVersionString.trim()),
-    `Info.plist must declare a valid semver CFBundleShortVersionString (got: ${JSON.stringify(info.CFBundleShortVersionString)})`,
-  );
-  assert.notEqual(
-    info.CFBundleShortVersionString.trim(),
-    "0.0.0",
-    "Info.plist CFBundleShortVersionString must not be 0.0.0",
-  );
+  validateGpuiAppVersion(info.CFBundleShortVersionString, "Info.plist CFBundleShortVersionString");
 }
 
 /**

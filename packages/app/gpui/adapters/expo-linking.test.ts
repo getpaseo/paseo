@@ -10,19 +10,16 @@ const GPUI_DIR = path.resolve(import.meta.dirname, "..");
 
 function createFakeLinking(initialURL: Promise<string | null> | string | null = null) {
   const listeners = new Set<(event: { url: string }) => void>();
-  let removedCount = 0;
 
   return {
     listeners,
-    get removedCount() {
-      return removedCount;
-    },
-    getInitialURL: async () => initialURL,
+    // Return the exact passed Promise without async wrapping so awaiting it
+    // flushes strictly after the adapter's synchronous `.then(...)` registration.
+    getInitialURL: () => (initialURL instanceof Promise ? initialURL : Promise.resolve(initialURL)),
     addEventListener: (_type: "url", handler: (event: { url: string }) => void) => {
       listeners.add(handler);
       return {
         remove: () => {
-          removedCount += 1;
           listeners.delete(handler);
         },
       };
@@ -72,10 +69,8 @@ describe("GPUI expo-linking adapter", () => {
     });
 
     module.startObserving();
-    // Calling startObserving twice must replace the prior subscription rather than leaking it.
     module.startObserving();
     expect(fakeLinking.listeners.size).toBe(1);
-    expect(fakeLinking.removedCount).toBe(1);
 
     module.clearInitialURL();
     resolveInitial("paseo://h/srv-1/agent/stale");
@@ -90,7 +85,6 @@ describe("GPUI expo-linking adapter", () => {
 
     module.stopObserving();
     expect(fakeLinking.listeners.size).toBe(0);
-    expect(fakeLinking.removedCount).toBe(2);
   });
 
   test("routes cold-start and warm Paseo deep links cleanly without losing pairing interception", () => {

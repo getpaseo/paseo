@@ -13,13 +13,14 @@ fn main() {
     if std::env::var_os("RN_GPUI_BUNDLE").is_none() {
         std::env::set_var("RN_GPUI_BUNDLE", env!("RN_GPUI_DEFAULT_BUNDLE"));
     }
+    let url_schemes = parse_url_schemes(env!("RN_GPUI_URL_SCHEMES"));
     let single_instance =
         should_enable_single_instance(std::env::var_os("RN_GPUI_TEST_DRIVER").as_deref());
     let config = react_native_gpui::DesktopAppConfig::from_env_with_defaults(
         env!("RN_GPUI_APP_NAME"),
         env!("RN_GPUI_APP_ID"),
     )
-    .url_schemes(&["paseo"])
+    .url_schemes(&url_schemes)
     .single_instance(single_instance)
     .js_engine("v8")
     // On macOS, disable GPUI canvas glyph dilation (matching Electron's
@@ -46,6 +47,13 @@ fn main() {
     react_native_gpui::run_with(config);
 }
 
+fn parse_url_schemes(raw: &str) -> Vec<&str> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|scheme| !scheme.is_empty())
+        .collect()
+}
+
 // Test-driver runs must not forward args into a live instance or collide on the
 // single-instance socket/pipe, which rn-gpui keys by app_id in XDG_RUNTIME_DIR/TMPDIR.
 fn should_enable_single_instance(test_driver_env: Option<&std::ffi::OsStr>) -> bool {
@@ -61,8 +69,15 @@ fn linux_window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
 
 #[cfg(test)]
 mod tests {
-    use super::should_enable_single_instance;
+    use super::{parse_url_schemes, should_enable_single_instance};
     use std::ffi::OsStr;
+
+    #[test]
+    fn url_schemes_are_parsed_from_desktop_json_env() {
+        assert_eq!(parse_url_schemes(""), Vec::<&str>::new());
+        assert_eq!(parse_url_schemes("paseo"), vec!["paseo"]);
+        assert_eq!(parse_url_schemes(" paseo , , custom "), vec!["paseo", "custom"]);
+    }
 
     #[test]
     fn single_instance_is_disabled_only_when_test_driver_is_enabled() {

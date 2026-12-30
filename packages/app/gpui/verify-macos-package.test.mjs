@@ -218,11 +218,14 @@ test(
       const app = createFakeMacosApp(tempDir);
       assert.equal(readBundleInfoPlist(app.appPath).NSMicrophoneUsageDescription, undefined);
 
-      await applyMacosInfoPlist(app.appPath);
+      await applyMacosInfoPlist(app.appPath, {
+        env: { PASEO_GPUI_VERSION: "0.23.2-nightly.20261229.2" },
+      });
 
       const info = readBundleInfoPlist(app.appPath);
       const configured = (await loadGpuiDesktopConfig("darwin")).bundle.macos.infoPlist;
       assert.equal(info.NSMicrophoneUsageDescription, configured.NSMicrophoneUsageDescription);
+      assert.equal(info.CFBundleShortVersionString, "0.23.2-nightly.20261229.2");
       assert.equal(info.CFBundleIdentifier, "sh.paseo.gpui");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });

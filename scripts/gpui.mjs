@@ -36,18 +36,38 @@ export const LINUX_HICOLOR_ICONS = [
   { source: "icon.png", size: "512x512" },
 ];
 
-export function renderLinuxDesktopEntry() {
+export function readConfiguredUrlSchemes(repoRoot = root) {
+  const desktopJsonPath = path.join(repoRoot, "packages/app/gpui/desktop/desktop.json");
+  const desktopJson = JSON.parse(readFileSync(desktopJsonPath, "utf8"));
+  if (!Array.isArray(desktopJson.urlSchemes)) {
+    return [];
+  }
+  return desktopJson.urlSchemes
+    .filter((scheme) => typeof scheme === "string")
+    .map((scheme) => scheme.trim())
+    .filter((scheme) => scheme.length > 0);
+}
+
+function formatLinuxMimeTypeLine(urlSchemes) {
+  if (urlSchemes.length === 0) {
+    return null;
+  }
+  return `MimeType=${urlSchemes.map((scheme) => `x-scheme-handler/${scheme};`).join("")}`;
+}
+
+export function renderLinuxDesktopEntry(urlSchemes = readConfiguredUrlSchemes()) {
+  const mimeTypeLine = formatLinuxMimeTypeLine(urlSchemes);
   return `${[
     "[Desktop Entry]",
     "Type=Application",
     "Name=Paseo GPUI",
     "GenericName=AI Coding Agents",
     "Comment=Self-hosted daemon for AI coding agents",
-    "Exec=paseo-gpui %u",
+    mimeTypeLine ? "Exec=paseo-gpui %u" : "Exec=paseo-gpui",
     `Icon=${LINUX_APP_ID}`,
     "Terminal=false",
     "Categories=Development;",
-    "MimeType=x-scheme-handler/paseo;",
+    ...(mimeTypeLine ? [mimeTypeLine] : []),
     `StartupWMClass=${LINUX_APP_ID}`,
   ].join("\n")}\n`;
 }
@@ -82,7 +102,7 @@ export function stageLinuxDesktopAssets(pkgDir, resourceDir, repoRoot = root) {
 
   const desktopEntryPath = path.join(pkgDir, "share/applications", LINUX_DESKTOP_ENTRY_NAME);
   mkdirSync(path.dirname(desktopEntryPath), { recursive: true });
-  writeFileSync(desktopEntryPath, renderLinuxDesktopEntry());
+  writeFileSync(desktopEntryPath, renderLinuxDesktopEntry(readConfiguredUrlSchemes(repoRoot)));
 }
 
 /**
@@ -117,10 +137,11 @@ export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = ro
     throw new Error(`Extracted Linux package missing desktop entry: ${desktopEntryPath}`);
   }
   const desktopEntry = readFileSync(desktopEntryPath, "utf8");
+  const mimeTypeLine = formatLinuxMimeTypeLine(readConfiguredUrlSchemes(repoRoot));
   for (const expectedLine of [
     "Name=Paseo GPUI",
-    "Exec=paseo-gpui %u",
-    "MimeType=x-scheme-handler/paseo;",
+    mimeTypeLine ? "Exec=paseo-gpui %u" : "Exec=paseo-gpui",
+    ...(mimeTypeLine ? [mimeTypeLine] : []),
     `Icon=${LINUX_APP_ID}`,
     `StartupWMClass=${LINUX_APP_ID}`,
   ]) {
@@ -195,20 +216,22 @@ function adhocResignMacosApp(resolvedApp) {
 
 const GPUI_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
+export function validateGpuiAppVersion(value, label = "GPUI app version") {
+  const version = typeof value === "string" ? value.trim() : "";
+  if (!GPUI_VERSION_PATTERN.test(version)) {
+    throw new Error(`Invalid ${label}: ${JSON.stringify(value)}`);
+  }
+  if (version === "0.0.0") {
+    throw new Error(`${label} must not be 0.0.0`);
+  }
+  return version;
+}
+
 export function resolveGpuiAppVersion({ env = process.env, repoRoot = root } = {}) {
   const override = typeof env.PASEO_GPUI_VERSION === "string" ? env.PASEO_GPUI_VERSION.trim() : "";
   const version =
-    override ||
-    String(
-      JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).version ?? "",
-    ).trim();
-  if (!GPUI_VERSION_PATTERN.test(version)) {
-    throw new Error(`Invalid GPUI app version: ${JSON.stringify(version)}`);
-  }
-  if (version === "0.0.0") {
-    throw new Error("GPUI app version must not be 0.0.0");
-  }
-  return version;
+    override || JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).version;
+  return validateGpuiAppVersion(version);
 }
 
 // The CLI parses `bundle.macos.infoPlist` from desktop.json but does not forward it to the
