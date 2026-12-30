@@ -41,6 +41,7 @@ import {
 import { Shortcut } from "@/components/ui/shortcut";
 import {
   hasFocusedTextInput,
+  hasFocusManagingOverlay,
   useHardwareKeyboardPresent,
   useOverlayKeyHandler,
   useShortcutKeys,
@@ -490,6 +491,7 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
     () =>
       createNewTabNavigationController({
         hasFocusedTextInput,
+        hasActiveOverlay: hasFocusManagingOverlay,
         onFocusPane: () => focusPaneRef.current(),
         onScrollRowIntoView: (rowId) => {
           scrollActiveOptionIntoView(scrollViewRef, optionIdFor(rowId));

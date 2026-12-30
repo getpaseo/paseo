@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { Pressable, Text, View } from "react-native";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import {
@@ -196,6 +197,31 @@ describe("composer track panel", () => {
     });
     expect(select).toHaveBeenCalledTimes(1);
     expect(isPanelOpen()).toBe(false);
+  });
+
+  it("lets Enter activate a focused nested action button instead of the parent track row", async () => {
+    const onRowPress = vi.fn();
+    const onAction = vi.fn();
+    mount(
+      <ComposerTrackPill testID="pill" segments={SUBAGENT_SEGMENTS} panelTitle="Subagents">
+        <ComposerTrackRow accessibilityLabel="Subagent one" testID="row" onPress={onRowPress}>
+          <Text>Subagent one</Text>
+          <Pressable accessibilityRole="button" testID="row-archive" onPress={onAction}>
+            <Text>Archive</Text>
+          </Pressable>
+        </ComposerTrackRow>
+      </ComposerTrackPill>,
+    );
+
+    openPanel();
+    await expect.poll(() => document.activeElement?.getAttribute("data-testid")).toBe("row");
+    const actionButton = row("row-archive") as HTMLElement;
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(actionButton);
+    await userEvent.keyboard("{Enter}");
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(onRowPress).not.toHaveBeenCalled();
+    expect(isPanelOpen()).toBe(true);
   });
 
   it("closes an open panel on targetKey switch while keeping the pill trigger mounted", () => {

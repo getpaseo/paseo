@@ -21,6 +21,7 @@ export interface NewTabNavigationSnapshot {
 
 export interface NewTabNavigationControllerOptions {
   hasFocusedTextInput: () => boolean;
+  hasActiveOverlay?: () => boolean;
   onFocusPane: () => void;
   onScrollRowIntoView?: (rowId: string) => void;
   scheduleFrame?: (callback: () => void) => () => void;
@@ -132,6 +133,7 @@ export function createNewTabNavigationController(
     }
 
     if (hasHardwareKeyboard && !didInitialAutoFocus) {
+      if (options.hasActiveOverlay?.()) return;
       const first = findFirstEnabledItem(rows);
       if (first) {
         didInitialAutoFocus = true;

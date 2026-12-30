@@ -37,8 +37,10 @@ export {
   MenuTextField,
   menuRowBlockInset,
   menuRowContentInset,
+  useMenuItemBinding,
   type ActionStatus,
   type MenuCheckboxItemProps,
+  type MenuItemBinding,
   type MenuItemProps,
 } from "./menu-item";
 export { MENU_ITEM_HEIGHT } from "./menu-geometry";

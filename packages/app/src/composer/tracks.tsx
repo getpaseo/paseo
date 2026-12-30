@@ -6,7 +6,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import Animated from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
@@ -18,6 +18,7 @@ import {
   MenuTrigger,
   useMenuContext,
   useMenuDepth,
+  useMenuItemBinding,
   type MenuPageDefinition,
   type MenuTriggerState,
 } from "@/components/ui/menu";
@@ -293,7 +294,7 @@ export interface ComposerTrackRowProps {
  * and on iOS the wait for UIKit to finish tearing the sheet down before the action runs — belongs
  * to the engine that opened it. The row only decides whether choosing it ends the panel.
  */
-export function ComposerTrackRow({
+function InteractiveComposerTrackRow({
   children,
   onPress,
   closeOnSelect = true,
@@ -315,10 +316,10 @@ export function ComposerTrackRow({
     selectItem(onPress, closeOnSelect);
   }, [closeOnSelect, depth, onPress, openSub, opensPage, selectItem]);
 
-  const itemDataSet = useMemo(
-    () => ({ menuItem: "true", menuDisabled: disabled ? "true" : "false" }),
-    [disabled],
-  );
+  const { isKeyboardActive, suppressHover, pressableProps } = useMenuItemBinding({
+    disabled,
+    onPress: handleSelect,
+  });
 
   const renderRow = useCallback(
     (active: boolean) => (
@@ -329,19 +330,16 @@ export function ComposerTrackRow({
     [children],
   );
   const renderPressed = useCallback(
-    ({ pressed }: { pressed: boolean }) => renderRow(hovered || pressed),
-    [hovered, renderRow],
+    ({ pressed, focused = false }: PressableStateCallbackType & { focused?: boolean }) =>
+      renderRow((hovered && !suppressHover) || pressed || focused || isKeyboardActive),
+    [hovered, isKeyboardActive, renderRow, suppressHover],
   );
-
-  if (!onPress && !opensPage) {
-    return <View accessibilityLabel={accessibilityLabel}>{renderRow(false)}</View>;
-  }
 
   return (
     <View onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
       <Pressable
+        {...pressableProps}
         accessibilityRole="menuitem"
-        dataSet={itemDataSet}
         accessibilityLabel={accessibilityLabel}
         testID={testID}
         disabled={disabled}
@@ -351,6 +349,21 @@ export function ComposerTrackRow({
       </Pressable>
     </View>
   );
+}
+
+export function ComposerTrackRow(props: ComposerTrackRowProps): ReactElement {
+  if (!props.onPress && !props.opensPage) {
+    return (
+      <View accessibilityLabel={props.accessibilityLabel}>
+        <View style={styles.row}>
+          {typeof props.children === "function"
+            ? props.children({ active: false })
+            : props.children}
+        </View>
+      </View>
+    );
+  }
+  return <InteractiveComposerTrackRow {...props} />;
 }
 
 /**

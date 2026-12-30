@@ -196,4 +196,27 @@ describe("createNewTabNavigationController", () => {
     expect(controller.getSnapshot().activeRowId).toBe("b");
     expect(controller.getSnapshot().suppressHover).toBe(false);
   });
+
+  it("does not steal focus on initial mount while a focus-managing overlay is open", () => {
+    const focusA = vi.fn();
+    let overlayOpen = true;
+    const controller = createNewTabNavigationController({
+      hasFocusedTextInput: () => false,
+      hasActiveOverlay: () => overlayOpen,
+      onFocusPane: () => {},
+      scheduleMicrotask: (cb) => cb(),
+    });
+    controller.registerNode("a", { focus: focusA });
+    controller.setRows([{ id: "a", disabled: false, activate: () => {} }]);
+    controller.setEnvironment({ isInteractive: true, hasHardwareKeyboard: true });
+
+    expect(focusA).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().selectionOwned).toBe(false);
+
+    overlayOpen = false;
+    controller.setEnvironment({ isInteractive: true, hasHardwareKeyboard: true });
+    expect(focusA).toHaveBeenCalledTimes(1);
+    expect(controller.getSnapshot().activeRowId).toBe("a");
+    expect(controller.getSnapshot().selectionOwned).toBe(true);
+  });
 });

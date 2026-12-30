@@ -401,17 +401,43 @@ function MenuRowDescription({
   );
 }
 
-function useMenuRowKeyboard({
-  isSheet,
-  isDisabled,
+interface FocusLikeEvent {
+  target?: unknown;
+  currentTarget?: unknown;
+}
+
+export interface MenuItemBinding {
+  optionId: string;
+  isKeyboardActive: boolean;
+  suppressHover: boolean;
+  pressableProps: {
+    ref: (node: View | null) => void;
+    nativeID: string;
+    tabIndex: 0 | -1;
+    dataSet: { menuItem: "true"; menuDisabled: "true" | "false" };
+    onFocus: (event?: FocusLikeEvent) => void;
+    onBlur: (event?: FocusLikeEvent) => void;
+    onPointerMove: (event: PointerEvent) => void;
+    onKeyDown?: (event: { key?: string; preventDefault?: () => void }) => void;
+  };
+}
+
+/**
+ * Wires any custom row rendered inside `<MenuSurface>` (including `MenuItem` and
+ * `ComposerTrackRow`) into the menu's keyboard navigation, active-option scroll tracking,
+ * hover coordination, and compact-sheet Space activation.
+ */
+export function useMenuItemBinding({
+  disabled = false,
   onPress,
   subMenu,
 }: {
-  isSheet: boolean;
-  isDisabled: boolean;
+  disabled?: boolean;
   onPress: () => void;
   subMenu?: MenuSubMenuBinding;
-}) {
+}): MenuItemBinding {
+  const { presentation } = useMenuContext("MenuItem");
+  const isSheet = presentation === "sheet";
   const depth = useMenuDepth();
   const keyboard = useOptionalMenuKeyboard();
   const itemId = useId();
@@ -426,6 +452,7 @@ function useMenuRowKeyboard({
     isSheet ? null : keyboard,
     itemId,
   );
+  const sheetKeyProps = useSheetSpaceKeyProps(isSheet, onPress);
 
   const setItemRef = useCallback(
     (node: View | null) => {
@@ -442,41 +469,90 @@ function useMenuRowKeyboard({
       id: itemId,
       optionId,
       depth,
-      disabled: isDisabled,
+      disabled,
       subPageId,
       activate: () => onPressRef.current(),
       openSub: subPageId ? () => openSubRef.current?.() : undefined,
       focus: () => focusElementNode(pressableRef.current, { preventScroll: true }),
       getNode: () => pressableRef.current,
     });
-  }, [depth, isDisabled, isSheet, itemId, keyboard, optionId, subPageId]);
+  }, [depth, disabled, isSheet, itemId, keyboard, optionId, subPageId]);
 
-  const handleFocus = useCallback(() => {
-    if (!keyboard || isSheet) return;
-    keyboard.onItemFocus(depth, itemId);
-  }, [depth, isSheet, itemId, keyboard]);
+  const handleFocus = useCallback(
+    (event?: FocusLikeEvent) => {
+      if (!keyboard || isSheet) return;
+      if (
+        event?.target !== undefined &&
+        event?.currentTarget !== undefined &&
+        event.target !== event.currentTarget
+      ) {
+        return;
+      }
+      keyboard.onItemFocus(depth, itemId);
+    },
+    [depth, isSheet, itemId, keyboard],
+  );
 
-  const handleBlur = useCallback(() => {
-    if (!keyboard || isSheet) return;
-    keyboard.onItemBlur(depth, itemId);
-  }, [depth, isSheet, itemId, keyboard]);
+  const handleBlur = useCallback(
+    (event?: FocusLikeEvent) => {
+      if (!keyboard || isSheet) return;
+      if (
+        event?.target !== undefined &&
+        event?.currentTarget !== undefined &&
+        event.target !== event.currentTarget
+      ) {
+        return;
+      }
+      keyboard.onItemBlur(depth, itemId);
+    },
+    [depth, isSheet, itemId, keyboard],
+  );
 
   const handlePointerMove = useCallback(
     (event: PointerEvent) => {
-      if (!keyboard || isSheet || isDisabled || !isHoverPointer(event)) return;
+      if (!keyboard || isSheet || disabled || !isHoverPointer(event)) return;
       keyboard.onItemPointerMove(depth, itemId, readPointerPoint(event));
     },
-    [depth, isDisabled, isSheet, itemId, keyboard],
+    [depth, disabled, isSheet, itemId, keyboard],
+  );
+
+  const dataSet = useMemo(
+    () => ({
+      menuItem: "true" as const,
+      menuDisabled: disabled ? ("true" as const) : ("false" as const),
+    }),
+    [disabled],
+  );
+
+  const pressableProps = useMemo(
+    () => ({
+      ...sheetKeyProps,
+      ref: setItemRef,
+      nativeID: optionId,
+      // Popovers manage focus via arrow keys; compact sheets rely on the browser's Tab order.
+      tabIndex: isSheet ? (0 as const) : (-1 as const),
+      dataSet,
+      onFocus: handleFocus,
+      onBlur: handleBlur,
+      onPointerMove: handlePointerMove,
+    }),
+    [
+      dataSet,
+      handleBlur,
+      handleFocus,
+      handlePointerMove,
+      isSheet,
+      optionId,
+      setItemRef,
+      sheetKeyProps,
+    ],
   );
 
   return {
     optionId,
     isKeyboardActive,
     suppressHover,
-    setItemRef,
-    handleFocus,
-    handleBlur,
-    handlePointerMove,
+    pressableProps,
   };
 }
 
@@ -532,7 +608,7 @@ function MenuRow({
 }: PropsWithChildren<
   MenuItemProps & { accessibilityRole: "menuitem" | "checkbox" }
 >): ReactElement {
-  const { selectItem, presentation } = useMenuContext("MenuItem");
+  const { selectItem } = useMenuContext("MenuItem");
   const {
     isPending,
     isSuccess,
@@ -565,17 +641,11 @@ function MenuRow({
     selectItem(resolvedOnSelect, resolvedCloseOnSelect);
   }, [isDisabled, selectItem, resolvedOnSelect, resolvedCloseOnSelect]);
 
-  const isSheet = presentation === "sheet";
-  const sheetKeyProps = useSheetSpaceKeyProps(isSheet, handleItemPress);
-  const {
-    optionId,
-    isKeyboardActive,
-    suppressHover,
-    setItemRef,
-    handleFocus,
-    handleBlur,
-    handlePointerMove,
-  } = useMenuRowKeyboard({ isSheet, isDisabled, onPress: handleItemPress, subMenu });
+  const { isKeyboardActive, suppressHover, pressableProps } = useMenuItemBinding({
+    disabled: isDisabled,
+    onPress: handleItemPress,
+    subMenu,
+  });
 
   // A row that draws a check has to say so as well: a multi-select page is a list of things that
   // are on or off, and the check is the only thing telling a sighted user which. Rows that answer
@@ -611,29 +681,16 @@ function MenuRow({
     ],
     [destructive, isSuccess, muted, isDisabled],
   );
-  const itemDataSet = useMemo(
-    () => ({ menuItem: "true", menuDisabled: isDisabled ? "true" : "false" }),
-    [isDisabled],
-  );
-
   const content = (
     <Pressable
-      {...sheetKeyProps}
-      ref={setItemRef}
-      nativeID={optionId}
+      {...pressableProps}
       testID={testID}
       accessibilityRole={accessibilityRole}
       accessibilityLabel={accessibilityLabel}
       aria-busy={ariaBusy}
       accessibilityState={accessibilityState}
       aria-checked={selected}
-      // Popovers manage focus via arrow keys; compact sheets rely on the browser's Tab order.
-      tabIndex={isSheet ? 0 : -1}
-      dataSet={itemDataSet}
       disabled={isDisabled}
-      onFocus={handleFocus}
-      onBlur={handleBlur}
-      onPointerMove={handlePointerMove}
       onPress={handleItemPress}
       style={itemPressableStyle}
     >
