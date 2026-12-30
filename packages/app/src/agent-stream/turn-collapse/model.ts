@@ -1,3 +1,4 @@
+import { isProviderImageMessageId } from "@getpaseo/protocol/timeline-turn";
 import {
   continuesProjectedTrigger,
   isTurnBoundary,
@@ -60,7 +61,6 @@ const EMPTY_IDS: ReadonlySet<string> = new Set();
 const EMPTY_ROWS: ReadonlyMap<string, TurnSummaryItem> = new Map();
 const EMPTY_HOSTS: ReadonlyMap<string, string> = new Map();
 
-const TOOL_IMAGE_MESSAGE_PREFIX = "tool-image:";
 const SUBSTANTIVE_LENGTH = 400;
 const SUBSTANTIVE_MULTIPARA_LENGTH = 250;
 const PRE_TRIGGER_KEEP_LENGTH = 200;
@@ -75,6 +75,7 @@ interface ReplySpan {
   start: number;
   end: number;
   messageId: string;
+  replyMessageId: string | undefined;
   text: string;
   length: number;
 }
@@ -188,10 +189,7 @@ function getRealAssistantReply(item: StreamItem): AssistantMessageItem | null {
   const reply = getAssistantReply(item);
   if (!reply) return null;
   if (reply.text.trim().length === 0) return null;
-  if (
-    reply.messageId?.startsWith(TOOL_IMAGE_MESSAGE_PREFIX) ||
-    reply.id.startsWith(TOOL_IMAGE_MESSAGE_PREFIX)
-  ) {
+  if (isProviderImageMessageId(reply.messageId) || isProviderImageMessageId(reply.id)) {
     return null;
   }
   return reply;
@@ -219,6 +217,7 @@ function collectReplySpans(tail: readonly StreamItem[], start: number, end: numb
       start: spanStart,
       end: index,
       messageId,
+      replyMessageId: reply.messageId,
       text: trimmed,
       length: trimmed.length,
     });
@@ -281,27 +280,32 @@ function hasToolWorkInSlice(
 
 function selectKeptReplySpans(input: {
   tail: readonly StreamItem[];
-  runEnd: number;
   spans: readonly ReplySpan[];
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"];
 }): ReplySpan[] {
-  const { tail, runEnd, spans, getGroupedCalls } = input;
+  const { tail, spans, getGroupedCalls } = input;
   if (spans.length <= 1) return [...spans];
-  const kept: ReplySpan[] = [];
-  for (let index = 0; index < spans.length - 1; index += 1) {
+  const lastSpan = spans[spans.length - 1]!;
+  const keptReversed: ReplySpan[] = [lastSpan];
+  const keptReplyMessageIds = new Set<string>();
+  if (lastSpan.replyMessageId !== undefined) {
+    keptReplyMessageIds.add(lastSpan.replyMessageId);
+  }
+  let sameEventLaterMax = lastSpan.length;
+
+  for (let index = spans.length - 2; index >= 0; index -= 1) {
     const span = spans[index]!;
     const nextSpan = spans[index + 1]!;
-    const triggerIndex = findNextSteeredTriggerIndex(tail, span.end, runEnd);
-    const scopeEnd = triggerIndex ?? runEnd;
-    let sameEventLaterMax = 0;
-    for (let later = index + 1; later < spans.length; later += 1) {
-      if (spans[later]!.start >= scopeEnd) break;
-      sameEventLaterMax = Math.max(sameEventLaterMax, spans[later]!.length);
+    const triggerIndex = findNextSteeredTriggerIndex(tail, span.end, nextSpan.start);
+    if (triggerIndex !== undefined) {
+      sameEventLaterMax = 0;
     }
+    const isContinuedKeptMessage =
+      span.replyMessageId !== undefined && keptReplyMessageIds.has(span.replyMessageId);
     const hasToolsBeforeNext = hasToolWorkInSlice(
       tail,
       span.end,
-      Math.min(nextSpan.start, scopeEnd),
+      triggerIndex ?? nextSpan.start,
       getGroupedCalls,
     );
     const keepAsSubstantive =
@@ -311,12 +315,15 @@ function selectKeptReplySpans(input: {
       (sameEventLaterMax === 0
         ? span.length >= PRE_TRIGGER_KEEP_LENGTH
         : span.length >= sameEventLaterMax);
-    if (keepAsSubstantive || keepUninterrupted) {
-      kept.push(span);
+    if (isContinuedKeptMessage || keepAsSubstantive || keepUninterrupted) {
+      keptReversed.push(span);
+      if (span.replyMessageId !== undefined) {
+        keptReplyMessageIds.add(span.replyMessageId);
+      }
     }
+    sameEventLaterMax = Math.max(sameEventLaterMax, span.length);
   }
-  kept.push(spans[spans.length - 1]!);
-  return kept;
+  return keptReversed.toReversed();
 }
 
 function collectCallIds(
@@ -439,6 +446,26 @@ function visibleFoldedRows(
   return expanded ? [...revealed] : folded.filter((item) => staysVisibleWhenCollapsed(item));
 }
 
+function advancePastZeroToolTriggers(input: {
+  tail: readonly StreamItem[];
+  start: number;
+  end: number;
+  getGroupedCalls: CollapseTurnsInput["getGroupedCalls"];
+}): number {
+  const { tail, end, getGroupedCalls } = input;
+  let foldStart = input.start;
+  while (foldStart < end) {
+    const triggerIndex = findNextSteeredTriggerIndex(tail, foldStart, end);
+    if (triggerIndex === undefined) break;
+    if (hasToolWorkInSlice(tail, foldStart, triggerIndex, getGroupedCalls)) break;
+    foldStart = triggerIndex + 1;
+  }
+  while (foldStart < end && staysVisibleWhenCollapsed(tail[foldStart]!)) {
+    foldStart += 1;
+  }
+  return foldStart;
+}
+
 function prepareStretches(input: {
   tail: readonly StreamItem[];
   runStart: number;
@@ -451,10 +478,12 @@ function prepareStretches(input: {
   const stretches: PreparedStretch[] = [];
   let lastFoldableIndex = -1;
   for (const replySpan of keptSpans) {
-    let foldStart = stretchStart;
-    while (foldStart < replySpan.start && staysVisibleWhenCollapsed(tail[foldStart]!)) {
-      foldStart += 1;
-    }
+    const foldStart = advancePastZeroToolTriggers({
+      tail,
+      start: stretchStart,
+      end: replySpan.start,
+      getGroupedCalls,
+    });
     const leadingVisible = tail.slice(stretchStart, foldStart);
     const folded = tail.slice(foldStart, replySpan.start);
     const tools = summarizeTurn(folded, getGroupedCalls);
@@ -585,7 +614,6 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
     }
     const keptSpans = selectKeptReplySpans({
       tail,
-      runEnd,
       spans: replySpans,
       getGroupedCalls: input.getGroupedCalls,
     });

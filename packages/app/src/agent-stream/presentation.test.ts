@@ -1306,4 +1306,48 @@ it("keeps one visual-turn footer and copies all kept visible replies in collapse
     layout.auxiliaryTurnFooter!.startIndex,
   );
   expect(copied).toBe(`${report}\n\n${addendum}`);
+
+  // When an interleaved agent_finished splits one assistant messageId, both fragments stay
+  // visible and Copy preserves the full message instead of starting at the trailing fragment.
+  const splitTail: StreamItem[] = [
+    { kind: "user_message", id: "u-split", text: "Run audit", timestamp: atSec(0) },
+    toolCall("split-shell", "Bash"),
+    {
+      kind: "assistant_message",
+      id: "m1",
+      messageId: "m1",
+      text: "The audit chec",
+      timestamp: atSec(2),
+    },
+    toolCall("split-af", "agent_finished"),
+    {
+      kind: "assistant_message",
+      id: "m1:segment:2",
+      messageId: "m1",
+      text: "ks passed.",
+      timestamp: atSec(3),
+    },
+  ];
+  for (const item of splitTail) item.turnId = "acp:split-1";
+
+  const presentedSplit = present({
+    ...presentationOptions,
+    transform: undefined,
+    tail: splitTail,
+    head: [],
+    display: "collapseTurns",
+    isTurnActive: false,
+  });
+  expect(presentedSplit.tail.map((item) => item.id)).toEqual([
+    "u-split",
+    "turn-summary:turn:acp:split-1",
+    "m1",
+    "tool-split-af",
+    "m1:segment:2",
+  ]);
+  const splitCopied = strategy.collectAssistantResponseContent(
+    presentedSplit.tail,
+    presentedSplit.tail.length - 1,
+  );
+  expect(splitCopied).toBe("The audit chec\n\nks passed.");
 });

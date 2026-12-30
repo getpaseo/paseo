@@ -191,26 +191,34 @@ function respond(method, params) {
       return { turn: { id: turnId } };
     }
     case "turn/steer": {
-      const turnId = params.expectedTurnId ?? heldTurns.get(params.threadId) ?? randomUUID();
+      const heldTurnId = heldTurns.get(params.threadId);
+      if (!heldTurnId) {
+        throw new Error(`No held turn to steer for thread ${params.threadId}`);
+      }
+      if (params.expectedTurnId !== undefined && params.expectedTurnId !== heldTurnId) {
+        throw new Error(
+          `Expected turn ${params.expectedTurnId} does not match held turn ${heldTurnId}`,
+        );
+      }
       heldTurns.delete(params.threadId);
       setTimeout(() => {
         emitAgentMessage(
           params.threadId,
-          turnId,
+          heldTurnId,
           "## Workflow Audit\n\n" +
             "Verified every workflow template and runtime blocker across the hub. ".repeat(8),
         );
         emitAgentMessage(
           params.threadId,
-          turnId,
+          heldTurnId,
           "*(Settlement notification arrived — matches the summary reported above; waiting on your call.)*",
         );
         send({
           method: "turn/completed",
-          params: { threadId: params.threadId, turn: { id: turnId, status: "completed" } },
+          params: { threadId: params.threadId, turn: { id: heldTurnId, status: "completed" } },
         });
       }, 30);
-      return { turn: { id: turnId } };
+      return { turn: { id: heldTurnId } };
     }
     default:
       throw new Error(`Unsupported Codex fixture request: ${method}`);

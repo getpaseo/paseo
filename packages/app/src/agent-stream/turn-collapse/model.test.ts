@@ -1,3 +1,4 @@
+import { createProviderImageMessageId } from "@getpaseo/protocol/timeline-turn";
 import { describe, expect, it } from "vitest";
 import type {
   PluginTimelineStreamItem,
@@ -732,12 +733,13 @@ describe("collapseTurns", () => {
   });
 
   it("ignores whitespace-only and synthetic tool-image assistant messages as reply anchors (Rule 1)", () => {
+    const toolImageId = createProviderImageMessageId("read-img", 0)!;
     const withToolImage = [
       user("u1"),
       shell("c1"),
       reply("real-reply", repeatSentence("Found the root cause in the layout pass.", 440)),
       shell("read-img"),
-      reply("tool-image:read-img:0", "![Image](file:///tmp/shot.png)", "tool-image:read-img:0"),
+      reply(toolImageId, "![Image](file:///tmp/shot.png)", toolImageId),
     ];
     const imageResult = collapse(withToolImage);
     expect(ids(imageResult.tail)).toEqual([
@@ -745,7 +747,7 @@ describe("collapseTurns", () => {
       "turn-summary:real-reply",
       "real-reply",
       "read-img",
-      "tool-image:read-img:0",
+      toolImageId,
     ]);
 
     const withBlankTrailing = [
@@ -1159,5 +1161,60 @@ describe("collapseTurns", () => {
     const boundedResult = collapse(boundedSecond, { hasOlderHistory: true });
     expect(ids(boundedResult.tail)).toEqual(["r1", "turn-summary:turn:t1", "r2"]);
     expect(boundedResult.tail[1]).not.toHaveProperty("isPartial");
+  });
+
+  it("preserves the first fragment when an interleaved steered trigger splits one assistant messageId", () => {
+    const items = withTurnId("t-split", [
+      user("u1"),
+      shell("c1"),
+      reply("m1", "The audit chec", "m1"),
+      turnTrigger("af-1", "agent_finished"),
+      reply("m1:segment:2", "ks passed.", "m1"),
+    ]);
+
+    const result = collapse(items);
+    expect(ids(result.tail)).toEqual([
+      "u1",
+      "turn-summary:turn:t-split",
+      "m1",
+      "af-1",
+      "m1:segment:2",
+    ]);
+    expect(result.disclosureKeyByFoldedMessageId.has("m1")).toBe(false);
+    expect(result.disclosureKeyByFoldedMessageId.has("m1:segment:2")).toBe(false);
+  });
+
+  it("keeps a thought-only prefix before a steered trigger flat so post-trigger tools do not jump above it", () => {
+    const items = withTurnId("t-thought-trigger", [
+      user("u1"),
+      thought("t1"),
+      turnTrigger("af-1", "agent_finished"),
+      shell("c1"),
+      reply("final", "Done."),
+    ]);
+
+    const collapsed = collapse(items);
+    expect(ids(collapsed.tail)).toEqual([
+      "u1",
+      "t1",
+      "af-1",
+      "turn-summary:turn:t-thought-trigger",
+      "final",
+    ]);
+    expect(collapsed.summaryRowsByHostId.get("turn:t-thought-trigger")?.tools).toMatchObject({
+      commandCount: 1,
+      thoughtCount: 0,
+    });
+
+    const expanded = collapse(items, { expandedHostIds: new Set(["turn:t-thought-trigger"]) });
+    expect(ids(expanded.tail)).toEqual([
+      "u1",
+      "t1",
+      "af-1",
+      "turn-summary:turn:t-thought-trigger",
+      "c1",
+      "final",
+    ]);
+    expect([...expanded.nestedItemIds]).toEqual(["c1"]);
   });
 });
