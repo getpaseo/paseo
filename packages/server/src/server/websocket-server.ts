@@ -1746,6 +1746,17 @@ export class VoiceAssistantWebSocketServer {
     caller: PluginScopedSessionIdentity,
     ws: WebSocketLike,
   ): Promise<{ closed: Promise<void> }> {
+    // The handler may first use its connection long after the call began. A caller evicted meanwhile
+    // has no session left, while one that only lost its socket keeps it for longer than a call lasts.
+    const { parentSessionId } = caller;
+    if (
+      parentSessionId !== undefined &&
+      !this.snapshotSessionConnections().some(
+        ({ session }) => session.getSessionId() === parentSessionId,
+      )
+    ) {
+      throw new Error(`The session that called plugin ${pluginId} has ended`);
+    }
     const livePermissions = this.resolveScopedPermissions(caller);
     const liveScope = this.resolveScopedScope(caller);
     return this.attachRegisteredPluginSocket(
