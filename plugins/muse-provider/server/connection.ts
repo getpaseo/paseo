@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { MuseError, classifyExit } from "./errors.js";
-import { frameSchema, initializedSchema, fingerprint } from "./wire.js";
+import { frameSchema, initializedSchema, compatibilityEpoch } from "./wire.js";
 
 export function commandId(): string {
   const bytes = randomBytes(16);
@@ -99,9 +99,18 @@ export class MspConnection {
       initializedSchema,
       this.options.startupTimeoutMs ?? 30000,
     );
-    if (response.schema.fingerprint !== fingerprint) {
+    // A fingerprint difference alone is additive and expected across Muse
+    // releases; warn only on a new envelope version or a declared epoch
+    // advance. Hosts that predate the epoch member omit it (unknown).
+    const { version, fingerprint, compatibilityEpoch: epoch } = response.schema;
+    if (
+      (version !== undefined && version !== 1) ||
+      (epoch !== undefined && epoch !== compatibilityEpoch)
+    ) {
       process.stderr.write(
-        `Muse MSP fingerprint mismatch: expected ${fingerprint}, received ${response.schema.fingerprint}\n`,
+        `Muse MSP schema mismatch: expected v1 epoch ${compatibilityEpoch}, ` +
+          `received v${version ?? "unknown"} epoch ${epoch ?? "unknown"} ` +
+          `(fingerprint ${fingerprint ?? "unknown"})\n`,
       );
     }
     this.write({ jsonrpc: "2.0", method: "initialized", params: {} });
