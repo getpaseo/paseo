@@ -14,7 +14,7 @@ use crate::core::{
 };
 use crate::prompt_text::{
     GpuiTextSystemMeasurer, PromptTextElement, PromptTextRegistry, PromptTextRenderer,
-    PromptTextStyle,
+    PromptTextStyle, build_pill_content,
 };
 use crate::text_core::{
     HighlightSpan, LaidOutRun, PromptSegment, RunHighlight, SelectionState, TextMeasurer,
@@ -526,7 +526,7 @@ fn pill_max_width_clamps_consistently_below_48px() {
 // ---------- Headless #[gpui::test] integration tests ----------
 
 #[gpui::test]
-fn live_prompt_text_element_matches_non_default_font_pill_geometry_and_selection(
+fn live_prompt_text_element_paints_non_default_font_pill_and_selection_overlay(
     cx: &mut TestAppContext,
 ) {
     let style = PromptTextStyle {
@@ -579,27 +579,143 @@ fn live_prompt_text_element_matches_non_default_font_pill_geometry_and_selection
     assert_eq!(laid.height, lh);
     assert_eq!(crate::pills::pill_height(px(lh)), px(lh - 2.0));
 
-    let rendered = registry.rendered_pills_of(42);
-    assert_eq!(rendered.len(), 2, "live element must lay out and paint both pills");
-    for (token_idx, pill_info) in rendered.iter().enumerate() {
-        let (expected_x, _, expected_w, _) = pill_bounds(&laid, token_idx);
-        assert!(
-            (pill_info.x - expected_x).abs() < 0.01,
-            "pill {token_idx} x mismatch: rendered {} vs laid {}",
-            pill_info.x,
-            expected_x
-        );
-        assert!(
-            (pill_info.width - expected_w).abs() < 2.0,
-            "pill {token_idx} rendered width {} diverged from measured width {} at 24px font",
-            pill_info.width,
-            expected_w
-        );
-        assert_eq!(pill_info.height, lh - 2.0);
-        assert_eq!(pill_info.highlight, RunHighlight::None);
-    }
+    let (pill0_x, _, pill0_w, _) = pill_bounds(&laid, 0);
+    let (pill1_x, _, pill1_w, _) = pill_bounds(&laid, 1);
+    let expected_pill_h = lh - 2.0;
+    let expected_pill_y = (lh - expected_pill_h) * 0.5;
 
-    // Select all and re-render: live production pills must receive RunHighlight::Selected.
+    // Helper: inspect the real GPUI painted quads from the rendered frame.
+    let inspect_quads = |handle: gpui::WindowHandle<NarrowPromptHost>, app: &mut TestAppContext| {
+        handle
+            .update(app, |_, window, _| {
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .map(|q| {
+                        (
+                            q.bounds.origin.x.0 / scale,
+                            q.bounds.origin.y.0 / scale,
+                            q.bounds.size.width.0 / scale,
+                            q.bounds.size.height.0 / scale,
+                            q.background,
+                            q.border_color,
+                            q.border_widths.top.0 / scale,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+
+    // Unselected frame: verify painted pill background quads sit at exact geometry and no
+    // selection overlay fill or outline quad is painted. (`Style::paint` emits fill and border
+    // as separate quads.)
+    type PaintedQuadTuple = (f32, f32, f32, f32, gpui::Background, gpui::Hsla, f32);
+    let unselected_quads = inspect_quads(window_handle, cx);
+    let has_fill_quad = |quads: &[PaintedQuadTuple],
+                         ex: f32,
+                         ey: f32,
+                         ew: f32,
+                         eh: f32,
+                         bg: gpui::Hsla| {
+        quads.iter().any(|(x, y, w, h, qbg, _, bw)| {
+            (x - ex).abs() < 0.5
+                && (y - ey).abs() < 0.5
+                && (w - ew).abs() < 0.5
+                && (h - eh).abs() < 0.5
+                && *qbg == gpui::Background::from(bg)
+                && *bw < 0.1
+        })
+    };
+    let has_border_quad = |quads: &[PaintedQuadTuple],
+                           ex: f32,
+                           ey: f32,
+                           ew: f32,
+                           eh: f32,
+                           color: gpui::Hsla,
+                           border_w: f32| {
+        quads.iter().any(|(x, y, w, h, _, bc, bw)| {
+            (x - ex).abs() < 0.5
+                && (y - ey).abs() < 0.5
+                && (w - ew).abs() < 0.5
+                && (h - eh).abs() < 0.5
+                && *bc == color
+                && (bw - border_w).abs() < 0.1
+        })
+    };
+
+    assert!(
+        has_fill_quad(
+            &unselected_quads,
+            pill0_x,
+            expected_pill_y,
+            pill0_w,
+            expected_pill_h,
+            style.pill_theme.accent_bg,
+        ),
+        "expected command pill background quad at ({pill0_x}, {expected_pill_y}, {pill0_w}, {expected_pill_h})"
+    );
+    assert!(
+        has_fill_quad(
+            &unselected_quads,
+            pill1_x,
+            expected_pill_y,
+            pill1_w,
+            expected_pill_h,
+            style.pill_theme.file_bg,
+        ),
+        "expected file pill background quad at ({pill1_x}, {expected_pill_y}, {pill1_w}, {expected_pill_h})"
+    );
+    assert!(
+        !has_fill_quad(
+            &unselected_quads,
+            pill0_x,
+            expected_pill_y,
+            pill0_w,
+            expected_pill_h,
+            style.pill_theme.selection_bg,
+        ),
+        "unselected command pill must not paint selection_bg fill quad"
+    );
+    assert!(
+        !has_border_quad(
+            &unselected_quads,
+            pill0_x,
+            expected_pill_y,
+            pill0_w,
+            expected_pill_h,
+            style.pill_theme.outline,
+            1.0,
+        ),
+        "unselected command pill must not paint 1px selection outline quad"
+    );
+    assert!(
+        !has_fill_quad(
+            &unselected_quads,
+            pill1_x,
+            expected_pill_y,
+            pill1_w,
+            expected_pill_h,
+            style.pill_theme.selection_bg,
+        ),
+        "unselected file pill must not paint selection_bg fill quad"
+    );
+    assert!(
+        !has_border_quad(
+            &unselected_quads,
+            pill1_x,
+            expected_pill_y,
+            pill1_w,
+            expected_pill_h,
+            style.pill_theme.outline,
+            1.0,
+        ),
+        "unselected file pill must not paint 1px selection outline quad"
+    );
+
+    // Select all and re-render: real painted scene must now contain both the selection_bg fill
+    // quad and the 1px outline border quad over both pills.
     registry.selection().select_all(42, &laid);
     window_handle
         .update(cx, |_, window, cx| {
@@ -609,10 +725,168 @@ fn live_prompt_text_element_matches_non_default_font_pill_geometry_and_selection
         .unwrap();
     visual.run_until_parked();
 
-    let selected_pills = registry.rendered_pills_of(42);
-    assert_eq!(selected_pills.len(), 2);
-    assert_eq!(selected_pills[0].highlight, RunHighlight::Selected);
-    assert_eq!(selected_pills[1].highlight, RunHighlight::Selected);
+    let selected_quads = inspect_quads(window_handle, cx);
+    assert!(
+        has_fill_quad(
+            &selected_quads,
+            pill0_x,
+            expected_pill_y,
+            pill0_w,
+            expected_pill_h,
+            style.pill_theme.selection_bg,
+        ),
+        "selected command pill must paint selection_bg fill quad in scene (quads: {selected_quads:?})"
+    );
+    assert!(
+        has_border_quad(
+            &selected_quads,
+            pill0_x,
+            expected_pill_y,
+            pill0_w,
+            expected_pill_h,
+            style.pill_theme.outline,
+            1.0,
+        ),
+        "selected command pill must paint 1px outline border quad in scene (quads: {selected_quads:?})"
+    );
+    assert!(
+        has_fill_quad(
+            &selected_quads,
+            pill1_x,
+            expected_pill_y,
+            pill1_w,
+            expected_pill_h,
+            style.pill_theme.selection_bg,
+        ),
+        "selected file pill must paint selection_bg fill quad in scene (quads: {selected_quads:?})"
+    );
+    assert!(
+        has_border_quad(
+            &selected_quads,
+            pill1_x,
+            expected_pill_y,
+            pill1_w,
+            expected_pill_h,
+            style.pill_theme.outline,
+            1.0,
+        ),
+        "selected file pill must paint 1px outline border quad in scene (quads: {selected_quads:?})"
+    );
+
+    // Measure the pill content's *natural* width (no outer fixed width) inside a 14px inherited
+    // text style during a real `request_layout` pass. If `.text_size(px(24.0))` were dropped from
+    // `build_pill_content`, this shrinks to the 14px width and fails immediately.
+    struct NaturalPillProbe {
+        laid: Arc<crate::text_core::LaidOutPrompt>,
+        style: PromptTextStyle,
+        out_width: Rc<RefCell<Option<f32>>>,
+    }
+    impl IntoElement for NaturalPillProbe {
+        type Element = Self;
+        fn into_element(self) -> Self {
+            self
+        }
+    }
+    impl gpui::Element for NaturalPillProbe {
+        type RequestLayoutState = ();
+        type PrepaintState = ();
+        fn id(&self) -> Option<gpui::ElementId> {
+            None
+        }
+        fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+            None
+        }
+        fn request_layout(
+            &mut self,
+            _: Option<&gpui::GlobalElementId>,
+            _: Option<&gpui::InspectorElementId>,
+            window: &mut Window,
+            cx: &mut gpui::App,
+        ) -> (gpui::LayoutId, ()) {
+            let parent_14 = gpui::TextStyleRefinement {
+                font_size: Some(px(14.0).into()),
+                ..Default::default()
+            };
+            let min_space = gpui::size(
+                gpui::AvailableSpace::MinContent,
+                gpui::AvailableSpace::Definite(px(self.style.effective_line_height() - 2.0)),
+            );
+            let sel = SelectionState::default();
+            let width = window.with_text_style(Some(parent_14), |window| {
+                let mut el = build_pill_content(42, &self.laid, &self.style, &sel, 0, 220.0)
+                    .expect("pill content");
+                f32::from(el.layout_as_root(min_space, window, cx).width)
+            });
+            self.out_width.replace(Some(width));
+            (window.request_layout(gpui::Style::default(), [], cx), ())
+        }
+        fn prepaint(
+            &mut self,
+            _: Option<&gpui::GlobalElementId>,
+            _: Option<&gpui::InspectorElementId>,
+            _: gpui::Bounds<gpui::Pixels>,
+            _: &mut (),
+            _: &mut Window,
+            _: &mut gpui::App,
+        ) {
+        }
+        fn paint(
+            &mut self,
+            _: Option<&gpui::GlobalElementId>,
+            _: Option<&gpui::InspectorElementId>,
+            _: gpui::Bounds<gpui::Pixels>,
+            _: &mut (),
+            _: &mut (),
+            _: &mut Window,
+            _: &mut gpui::App,
+        ) {
+        }
+    }
+    struct ProbeView {
+        laid: Arc<crate::text_core::LaidOutPrompt>,
+        style: PromptTextStyle,
+        out_width: Rc<RefCell<Option<f32>>>,
+    }
+    impl Render for ProbeView {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            NaturalPillProbe {
+                laid: self.laid.clone(),
+                style: self.style.clone(),
+                out_width: self.out_width.clone(),
+            }
+        }
+    }
+    let measure_natural_width = |probe_style: PromptTextStyle, app: &mut TestAppContext| {
+        let out = Rc::new(RefCell::new(None));
+        let out_clone = out.clone();
+        let laid_clone = laid.clone();
+        let wh = app.add_window(move |_, _| ProbeView {
+            laid: laid_clone,
+            style: probe_style,
+            out_width: out_clone,
+        });
+        let pv = VisualTestContext::from_window(wh.into(), app);
+        pv.run_until_parked();
+        let width = out.borrow().expect("probe measured natural pill width");
+        width
+    };
+    let natural_24_w = measure_natural_width(style.clone(), cx);
+    let natural_14_w = measure_natural_width(
+        PromptTextStyle {
+            font_size: 14.0,
+            line_height: 32.0,
+            ..style.clone()
+        },
+        cx,
+    );
+    assert!(
+        natural_24_w > natural_14_w + 5.0,
+        "24px pill natural width ({natural_24_w}) must exceed 14px inherited width ({natural_14_w})"
+    );
+    assert!(
+        (natural_24_w - pill0_w).abs() < 2.0,
+        "24px pill natural width ({natural_24_w}) must match laid-out pill width ({pill0_w})"
+    );
 }
 
 #[gpui::test]

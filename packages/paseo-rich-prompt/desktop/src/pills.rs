@@ -177,10 +177,10 @@ pub fn render_paseo_pill_with_highlight(
         )),
     };
 
-    // Keep layout bounds identical regardless of `highlight` by painting overlays as absolute
-    // `inset_0` children.
-    div()
-        .relative()
+    // Paint the fill/outline overlay as an absolute sibling outside the inner `overflow_hidden`
+    // pill body so `gpui-fast`'s rounded clip never culls the overlay quad while keeping layout
+    // bounds identical regardless of `highlight`.
+    let body = div()
         .flex()
         .flex_row()
         .items_center()
@@ -201,7 +201,13 @@ pub fn render_paseo_pill_with_highlight(
                     .flex_shrink_0(),
             )
         })
-        .child(label_el)
+        .child(label_el);
+
+    div()
+        .relative()
+        .h(height)
+        .max_w(max_pill_w)
+        .child(body)
         .when_some(overlay, |this, (fill, border)| {
             this.child(
                 div()

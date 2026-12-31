@@ -288,18 +288,6 @@ impl TextMeasurer for HostTextMeasurer {
 pub struct PromptTextRegistry {
     selection: Arc<SelectionState>,
     mounted: Mutex<HashMap<i32, MountedPrompt>>,
-    #[cfg(test)]
-    rendered_pills: Mutex<HashMap<i32, Vec<RenderedPillInfo>>>,
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct RenderedPillInfo {
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-    pub(crate) width: f32,
-    pub(crate) height: f32,
-    pub(crate) highlight: RunHighlight,
 }
 
 struct MountedPrompt {
@@ -313,8 +301,6 @@ impl Default for PromptTextRegistry {
         Self {
             selection: Arc::new(SelectionState::default()),
             mounted: Mutex::default(),
-            #[cfg(test)]
-            rendered_pills: Mutex::default(),
         }
     }
 }
@@ -336,11 +322,6 @@ impl PromptTextRegistry {
 
     pub fn remove(&self, tag: i32) {
         self.mounted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&tag);
-        #[cfg(test)]
-        self.rendered_pills
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&tag);
@@ -366,24 +347,6 @@ impl PromptTextRegistry {
             .unwrap_or_else(|e| e.into_inner())
             .get(&tag)
             .map(|entry| entry.layout.clone())
-    }
-
-    #[cfg(test)]
-    fn store_rendered_pills(&self, tag: i32, pills: Vec<RenderedPillInfo>) {
-        self.rendered_pills
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(tag, pills);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rendered_pills_of(&self, tag: i32) -> Vec<RenderedPillInfo> {
-        self.rendered_pills
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&tag)
-            .cloned()
-            .unwrap_or_default()
     }
 }
 
@@ -414,24 +377,21 @@ impl Render for PillTooltip {
     }
 }
 
-/// Renders one positioned pill wrapper with matching typography, highlight overlay, and optional
-/// full-path tooltip.
-fn build_pill_wrapper(
+/// Builds the styled pill content with prompt typography, highlight overlay, and optional
+/// full-path tooltip, using its natural shaped width (no outer fixed width).
+pub(crate) fn build_pill_content(
     tag: i32,
     doc: &LaidOutPrompt,
     style: &PromptTextStyle,
     selection: &SelectionState,
     token_index: usize,
-    pill_width: f32,
     max_width: f32,
-) -> Option<(AnyElement, RunHighlight)> {
+) -> Option<AnyElement> {
     let tok = doc.tokens.get(token_index)?;
     let lh = style.effective_line_height();
     let font_size = style.effective_font_size();
     let clamped_max_w = clamp_pill_max_width(max_width);
-    let clamped_w = pill_width.max(0.0).min(clamped_max_w);
-    let run_highlight = selection.pill_highlight(tag, doc, token_index);
-    let highlight = match run_highlight {
+    let highlight = match selection.pill_highlight(tag, doc, token_index) {
         RunHighlight::None => PillHighlight::None,
         RunHighlight::Match => PillHighlight::Match,
         RunHighlight::ActiveMatch => PillHighlight::ActiveMatch,
@@ -451,27 +411,43 @@ fn build_pill_wrapper(
     let tooltip_fg = style.tooltip_fg;
     let tooltip_border = style.tooltip_border;
     let id = ElementId::Name(SharedString::from(format!("paseo-pill-{tag}-{token_index}")));
-    let wrapper = div()
-        .id(id)
-        .w(px(clamped_w))
-        .h(pill_height(px(lh)))
-        .font_family(style.font_family.clone())
-        .text_size(px(font_size))
-        .line_height(px(lh))
-        .child(pill_el)
-        .when(show_tooltip, |this| {
-            this.tooltip(move |_window, cx| {
-                cx.new(|_| PillTooltip {
-                    text: title.clone(),
-                    bg: tooltip_bg,
-                    fg: tooltip_fg,
-                    border: tooltip_border,
+    Some(
+        div()
+            .id(id)
+            .h(pill_height(px(lh)))
+            .font_family(style.font_family.clone())
+            .text_size(px(font_size))
+            .line_height(px(lh))
+            .child(pill_el)
+            .when(show_tooltip, |this| {
+                this.tooltip(move |_window, cx| {
+                    cx.new(|_| PillTooltip {
+                        text: title.clone(),
+                        bg: tooltip_bg,
+                        fg: tooltip_fg,
+                        border: tooltip_border,
+                    })
+                    .into()
                 })
-                .into()
             })
-        })
-        .into_any_element();
-    Some((wrapper, run_highlight))
+            .into_any_element(),
+    )
+}
+
+/// Wraps [`build_pill_content`] to the exact width computed by `layout_prompt_text` so
+/// hit targets and tooltips stay flush with adjacent text runs.
+fn build_pill_wrapper(
+    tag: i32,
+    doc: &LaidOutPrompt,
+    style: &PromptTextStyle,
+    selection: &SelectionState,
+    token_index: usize,
+    pill_width: f32,
+    max_width: f32,
+) -> Option<AnyElement> {
+    let clamped_w = pill_width.max(0.0).min(clamp_pill_max_width(max_width));
+    let content = build_pill_content(tag, doc, style, selection, token_index, max_width)?;
+    Some(div().w(px(clamped_w)).child(content).into_any_element())
 }
 
 /// Paints all highlight backgrounds and shaped text runs of `doc` inside `bounds`.
@@ -841,8 +817,6 @@ impl Element for PromptTextElement {
         let pill_h = pill_height(px(lh));
         let pill_offset_y = ((lh - f32::from(pill_h)) * 0.5).max(0.0);
         let mut pills = Vec::new();
-        #[cfg(test)]
-        let mut rendered_info = Vec::new();
         for line in &doc.lines {
             for run in &line.runs {
                 let LaidOutRun::Pill {
@@ -855,7 +829,7 @@ impl Element for PromptTextElement {
                 else {
                     continue;
                 };
-                let Some((mut wrapper, highlight)) = build_pill_wrapper(
+                let Some(mut wrapper) = build_pill_wrapper(
                     self.tag,
                     &doc,
                     &self.style,
@@ -870,26 +844,15 @@ impl Element for PromptTextElement {
                     AvailableSpace::Definite(px((*width).min(*max_width))),
                     AvailableSpace::Definite(pill_h),
                 );
-                let measured_pill = wrapper.layout_as_root(available, window, cx);
+                let _ = wrapper.layout_as_root(available, window, cx);
                 let origin = point(
                     bounds.origin.x + px(*x),
                     bounds.origin.y + px(line.y + pill_offset_y),
                 );
                 wrapper.prepaint_at(origin, window, cx);
-                #[cfg(test)]
-                rendered_info.push(RenderedPillInfo {
-                    x: *x,
-                    y: line.y + pill_offset_y,
-                    width: f32::from(measured_pill.width),
-                    height: f32::from(measured_pill.height),
-                    highlight,
-                });
-                let _ = (measured_pill, highlight);
                 pills.push(wrapper);
             }
         }
-        #[cfg(test)]
-        self.registry.store_rendered_pills(self.tag, rendered_info);
         PromptTextPrepaintState { doc, pills }
     }
 
