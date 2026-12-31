@@ -436,6 +436,16 @@ pub struct HighlightStyle {
     pub background_color: u32,
 }
 
+/// The colors of the active find match, `0` where the app did not choose one.
+#[derive(Clone, Copy, Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FindMatchStyle {
+    #[serde(default)]
+    pub color: u32,
+    #[serde(default)]
+    pub background_color: u32,
+}
+
 #[derive(Clone, Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageStyle {
@@ -522,6 +532,8 @@ pub struct MarkdownStyle {
     pub task_list: TaskListStyle,
     #[serde(default)]
     pub highlight: HighlightStyle,
+    #[serde(default)]
+    pub find_match: FindMatchStyle,
     #[serde(default)]
     pub image: ImageStyle,
     #[serde(default)]

@@ -42,6 +42,8 @@ const DARK = {
   },
 };
 
+const THEMED = { ...LIGHT, findMatch: { color: "#ffffff", backgroundColor: "#7c3aed" } };
+
 const COMMENT = "```ts\n// muted needle comment\n```";
 
 const COLUMNS = Array.from({ length: 14 }, (_, index) => index);
@@ -53,7 +55,16 @@ const WIDE_TABLE = [
 
 const WIDE_CODE = `\`\`\`\nshort\n${"wide ".repeat(40)}needle ${"tail ".repeat(10)}\n\`\`\``;
 
-function FindCase({ id, markdown, query, dark = false, initialActive = 0 }) {
+const WRAPPED_CODE = `\`\`\`\n${"wide ".repeat(40)}needle\nsecond line\n\`\`\``;
+
+function FindCase({
+  id,
+  markdown,
+  query,
+  dark = false,
+  markdownStyle = dark ? DARK : LIGHT,
+  initialActive = 0,
+}) {
   const [active, setActive] = useState(initialActive);
   const [searching, setSearching] = useState(true);
   const [report, setReport] = useState({ events: 0 });
@@ -63,7 +74,7 @@ function FindCase({ id, markdown, query, dark = false, initialActive = 0 }) {
         testID={`${id}-md`}
         flavor="github"
         markdown={markdown}
-        markdownStyle={dark ? DARK : LIGHT}
+        markdownStyle={markdownStyle}
         allowTrailingMargin={false}
         findQuery={searching ? query : ""}
         findActiveIndex={active}
@@ -104,6 +115,8 @@ function MarkdownFindRegression() {
           query="needle second"
         />
         <FindCase id="unset" markdown="needle and needle" query="needle" initialActive={-1} />
+        <FindCase id="themed" markdown="a themed needle" query="needle" markdownStyle={THEMED} />
+        <FindCase id="wrapped-code" markdown={WRAPPED_CODE} query="needle second" />
       </View>
       <View style={{ gap: 8 }}>
         <FindCase id="comment-light" markdown={COMMENT} query="needle comment" />

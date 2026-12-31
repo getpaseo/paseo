@@ -251,6 +251,11 @@ interface HighlightStyleInternal {
   backgroundColor: ColorValue;
 }
 
+interface FindMatchStyleInternal {
+  color: ColorValue;
+  backgroundColor: ColorValue;
+}
+
 export interface MarkdownStyleInternal {
   paragraph: ParagraphStyleInternal;
   h1: HeadingStyleInternal;
@@ -281,6 +286,7 @@ export interface MarkdownStyleInternal {
   superscript: SuperscriptStyleInternal;
   subscript: SubscriptStyleInternal;
   highlight: HighlightStyleInternal;
+  findMatch: FindMatchStyleInternal;
 }
 
 export interface LinkPressEvent {
@@ -313,6 +319,8 @@ export interface LinkHoverEvent {
 
 export interface FindResultEvent {
   count: CodegenTypes.Int32;
+  query: string;
+  activeIndex?: CodegenTypes.Int32;
   activeRect?: {
     top: CodegenTypes.Double;
     left: CodegenTypes.Double;

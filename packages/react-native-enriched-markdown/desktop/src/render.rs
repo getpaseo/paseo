@@ -2,7 +2,7 @@ use crate::interaction::{link_hover_payload, release_scroll, HoveredLink, Intera
 use crate::layout::{
     BulletKind, ImageAtom, InteractiveLinkRect, LaidOutDocument, LaidOutItem, LinkSpan,
 };
-use crate::model::hs_color;
+use crate::model::{argb_or, hs_color, FindMatchStyle};
 use crate::selection::{BlockSource, Highlights};
 use gpui::{
     canvas, div, px, AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId,
@@ -20,8 +20,9 @@ use std::ops::Range;
 /// The highlight of a selection the app did not give a color for.
 const DEFAULT_SELECTION_COLOR: u32 = 0x663B_82F6;
 
-/// The active find match: web's warning highlight from the dark theme. It sets
-/// both colors, so it reads the same on a light or a dark message.
+/// The active find match where the app did not give colors: web's warning
+/// highlight from the dark theme. A match always sets both colors, so it reads
+/// the same on a light or a dark message.
 const FIND_MATCH_BACKGROUND: u32 = 0xFFC0_9664;
 const FIND_MATCH_TEXT: u32 = 0xFF18_1B1A;
 
@@ -78,10 +79,13 @@ fn restyled<'a>(
 fn paint_match<'a>(
     paragraph: Cow<'a, RichParagraph>,
     ranges: &[Range<usize>],
+    style: FindMatchStyle,
 ) -> Cow<'a, RichParagraph> {
+    let background = argb_or(style.background_color, FIND_MATCH_BACKGROUND);
+    let color = argb_or(style.color, FIND_MATCH_TEXT);
     restyled(paragraph, ranges, |run| {
-        run.background_color = FIND_MATCH_BACKGROUND;
-        run.color = FIND_MATCH_TEXT;
+        run.background_color = background;
+        run.color = color;
     })
 }
 
@@ -187,6 +191,7 @@ pub fn render_document(
                         hovered_link_id,
                     ),
                     &highlights.match_ranges(BlockSource::Paragraph(idx)),
+                    doc.find_match,
                 );
                 div()
                     .absolute()
@@ -301,6 +306,7 @@ pub fn render_document(
                 let code = paint_match(
                     Cow::Borrowed(&cb.paragraph),
                     &highlights.match_ranges(BlockSource::Code(idx)),
+                    doc.find_match,
                 );
                 let code_canvas = selectable_text(
                     &code,
@@ -355,6 +361,7 @@ pub fn render_document(
                     let paragraph = paint_match(
                         apply_hover_underline(&cell.paragraph, &cell.links, &[], hovered_link_id),
                         &highlights.match_ranges(source),
+                        doc.find_match,
                     );
                     cell_div = cell_div.child(selectable_text(
                         &paragraph,
@@ -942,17 +949,24 @@ mod find_match_tests {
     use crate::layout::layout_document;
     use crate::model::MarkdownSnapshot;
     use crate::selection::tests::text;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     /// `say `, a chip reading `needle here`, and ` after`, with `range` found.
     fn painted(range: Range<usize>) -> (RichParagraph, RichParagraph) {
+        painted_with(range, json!({}))
+    }
+
+    fn painted_with(range: Range<usize>, find_match: Value) -> (RichParagraph, RichParagraph) {
         let snapshot: MarkdownSnapshot = serde_json::from_value(json!({
             "ast": { "type": "Document", "children": [{ "type": "Paragraph", "children": [
                 text("say "),
                 { "type": "Code", "content": "needle here" },
                 text(" after"),
             ] }] },
-            "style": { "code": { "backgroundColor": 0xFF22_2222u32 } },
+            "style": {
+                "code": { "backgroundColor": 0xFF22_2222u32 },
+                "findMatch": find_match,
+            },
         }))
         .expect("snapshot");
         let doc = layout_document(&snapshot, Some(600.0));
@@ -964,6 +978,7 @@ mod find_match_tests {
         let painted = paint_match(
             Cow::Borrowed(&laid_out.paragraph),
             &highlights.match_ranges(source),
+            doc.find_match,
         );
         (laid_out.paragraph.clone(), painted.into_owned())
     }
@@ -992,6 +1007,22 @@ mod find_match_tests {
             .iter()
             .filter(|run| run.background_color == FIND_MATCH_BACKGROUND)
             .all(|run| run.color == FIND_MATCH_TEXT));
+    }
+
+    #[test]
+    fn the_app_can_choose_the_match_colors() {
+        let (background, color) = (0xFF7C_3AEDu32, 0xFFFF_FFFFu32);
+        let (_, painted) = painted_with(
+            0..10,
+            json!({ "backgroundColor": background, "color": color }),
+        );
+
+        assert_eq!(text_where(&painted, background), "say needle");
+        assert!(painted
+            .runs
+            .iter()
+            .filter(|run| run.background_color == background)
+            .all(|run| run.color == color));
     }
 
     #[test]

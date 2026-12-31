@@ -95,7 +95,6 @@ impl TextGeometry for ShapedText {
     }
 }
 
-/// The highlights of one selection, by the block they belong to.
 /// What is marked on a view's text: the selection, and the active find match.
 #[derive(Default)]
 pub struct Highlights {

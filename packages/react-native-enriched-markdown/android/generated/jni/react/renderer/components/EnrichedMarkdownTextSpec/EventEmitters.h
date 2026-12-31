@@ -55,6 +55,8 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
 
   struct OnFindResult {
       int count;
+    std::string query;
+    int activeIndex;
     OnFindResultActiveRect activeRect;
     };
 
@@ -382,6 +384,8 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
 
   struct OnFindResult {
       int count;
+    std::string query;
+    int activeIndex;
     OnFindResultActiveRect activeRect;
     };
 

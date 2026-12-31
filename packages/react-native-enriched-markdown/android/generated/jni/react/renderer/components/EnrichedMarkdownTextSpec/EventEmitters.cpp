@@ -65,6 +65,8 @@ void EnrichedMarkdownEventEmitter::onFindResult(OnFindResult event) const {
   dispatchEvent("findResult", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
     payload.setProperty(runtime, "count", event.count);
+payload.setProperty(runtime, "query", event.query);
+payload.setProperty(runtime, "activeIndex", event.activeIndex);
 {
   auto activeRect = jsi::Object(runtime);
   activeRect.setProperty(runtime, "top", event.activeRect.top);
@@ -470,6 +472,8 @@ void EnrichedMarkdownTextEventEmitter::onFindResult(OnFindResult event) const {
   dispatchEvent("findResult", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
     payload.setProperty(runtime, "count", event.count);
+payload.setProperty(runtime, "query", event.query);
+payload.setProperty(runtime, "activeIndex", event.activeIndex);
 {
   auto activeRect = jsi::Object(runtime);
   activeRect.setProperty(runtime, "top", event.activeRect.top);

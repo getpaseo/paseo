@@ -468,6 +468,10 @@ folly::dynamic styleToDynamic(const PropsT& props) {
       "color", static_cast<int64_t>(colorInt(st.highlight.color)))(
       "backgroundColor", static_cast<int64_t>(colorInt(st.highlight.backgroundColor)));
 
+  out["findMatch"] = folly::dynamic::object(
+      "color", static_cast<int64_t>(colorInt(st.findMatch.color)))(
+      "backgroundColor", static_cast<int64_t>(colorInt(st.findMatch.backgroundColor)));
+
   if (!st.linkVariants.empty()) {
     folly::dynamic variants = folly::dynamic::array();
     for (const auto& entry : st.linkVariants) {

@@ -37,6 +37,8 @@ interface ActiveRect {
 interface Report {
   events: number;
   count?: number;
+  query?: string;
+  activeIndex?: number;
   activeRect?: ActiveRect;
 }
 
@@ -70,8 +72,10 @@ function isMatchText(r: number, g: number, b: number) {
   return r < 0x50 && g < 0x50 && b < 0x50;
 }
 
+type Fill = (r: number, g: number, b: number) => boolean;
+
 /** The message's pixels, with the match fill's bounds in view coordinates. */
-async function capture(id: string) {
+async function capture(id: string, isFill: Fill = isMatch) {
   const node = await driver.nodeWithId(`${id}-md`, true);
   const image: ElementCapture = await driver.captureElement(node.tag);
   await sharp(image.data, {
@@ -81,7 +85,7 @@ async function capture(id: string) {
     .toFile(path.join(artifacts, `${id}.png`));
   const [match] = await driver.query("testID", `${id}-md`);
   const scale = image.width / match!.frame.width;
-  const fill = scanPixels(image, isMatch);
+  const fill = scanPixels(image, isFill);
   const bounds = fill.bounds && {
     left: fill.bounds.minX / scale,
     top: fill.bounds.minY / scale,
@@ -92,10 +96,10 @@ async function capture(id: string) {
 }
 
 /** The capture once the match fill is inside `rect`. */
-async function painted(id: string, rect: ActiveRect) {
+async function painted(id: string, rect: ActiveRect, isFill: Fill = isMatch) {
   await expect
     .poll(async () => {
-      const { bounds } = await capture(id);
+      const { bounds } = await capture(id, isFill);
       return (
         bounds !== null &&
         bounds.left >= rect.left - 1.5 &&
@@ -105,7 +109,7 @@ async function painted(id: string, rect: ActiveRect) {
       );
     })
     .toBe(true);
-  return capture(id);
+  return capture(id, isFill);
 }
 
 const native = test.skipIf(!endpoint || !findFixture);
@@ -117,6 +121,7 @@ native("reports the count and paints only the active match where it says", async
     rect = await activeRect("words", rect);
     await painted("words", rect);
     expect(rect.inScroller).toBe(false);
+    expect(await report("words")).toMatchObject({ query: "hello", activeIndex: active });
   }
 });
 
@@ -142,12 +147,15 @@ native("stops at the end of a hard-broken line", async () => {
 native("has no rectangle without an active index", async () => {
   await expect.poll(async () => (await report("unset")).count).toBe(2);
   expect((await report("unset")).activeRect).toBeUndefined();
+  expect(await report("unset")).toMatchObject({ query: "needle" });
+  expect((await report("unset")).activeIndex).toBeUndefined();
   expect((await capture("unset")).bounds).toBeNull();
   await press("unset-next");
   await activeRect("unset");
   await press("unset-next");
   await press("unset-next");
-  await expect.poll(async () => (await report("unset")).activeRect).toBeUndefined();
+  await expect.poll(async () => (await report("unset")).activeIndex).toBe(2);
+  expect((await report("unset")).activeRect).toBeUndefined();
 });
 
 native.each(["comment-light", "comment-dark"])("keeps a muted comment readable: %s", async (id) => {
@@ -181,6 +189,42 @@ native.each(["wide-code", "wide-table"])("scrolls sideways to the match: %s", as
       );
     })
     .toBe(true);
+});
+
+native("scrolls to where a match wrapping onto the next code line starts", async () => {
+  const rect = await activeRect("wrapped-code");
+  // The first line of the match, at the far end of the code, not the second at its start.
+  await expect
+    .poll(async () => {
+      const { bounds, width } = await capture("wrapped-code");
+      return (
+        bounds !== null &&
+        bounds.top < rect.top + rect.height / 2 - 2 &&
+        bounds.right < width - 1 &&
+        bounds.right - bounds.left > 30
+      );
+    })
+    .toBe(true);
+});
+
+native("paints the match in the colors the app chose", async () => {
+  const chosen: Fill = (r, g, b) =>
+    Math.abs(r - 0x7c) < 8 && Math.abs(g - 0x3a) < 8 && Math.abs(b - 0xed) < 8;
+  const rect = await activeRect("themed");
+  const { image, width } = await painted("themed", rect, chosen);
+  const scale = image.width / width;
+  const text = scanPixels(
+    image,
+    (r, g, b, x, y) =>
+      x >= (rect.left + 1) * scale &&
+      x < (rect.left + rect.width - 1) * scale &&
+      y >= (rect.top + 1) * scale &&
+      y < (rect.top + rect.height - 1) * scale &&
+      r > 0xe0 &&
+      g > 0xe0 &&
+      b > 0xe0,
+  );
+  expect(text.count).toBeGreaterThan(20);
 });
 
 native("answers for a message scrolled out of sight", async () => {

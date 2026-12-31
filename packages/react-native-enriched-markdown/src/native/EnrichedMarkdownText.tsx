@@ -369,8 +369,8 @@ export const EnrichedMarkdownText = ({
 
   const handleFindResult = useCallback(
     (e: NativeSyntheticEvent<NativeFindResultEvent>) => {
-      const { count, activeRect } = e.nativeEvent;
-      onFindResult?.({ count, activeRect });
+      const { count, query, activeIndex, activeRect } = e.nativeEvent;
+      onFindResult?.({ count, query, activeIndex, activeRect });
     },
     [onFindResult]
   );

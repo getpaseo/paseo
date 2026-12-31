@@ -100,7 +100,8 @@ pub(crate) struct MatchRect {
     pub(crate) in_scroller: bool,
 }
 
-/// Where the active match is inside the table or code block that scrolls it.
+/// Where the active match starts inside the table or code block that scrolls it:
+/// the box of its first line, which is what a reader has to see.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Reveal {
     pub(crate) scroller: TextScroller,
@@ -138,20 +139,23 @@ pub(crate) struct FindResult {
 }
 
 impl FindResult {
-    fn payload(&self) -> Value {
-        match &self.active {
-            Some(ActiveMatch { rect, .. }) => json!({
-                "count": self.count,
-                "activeRect": {
-                    "top": rect.top,
-                    "left": rect.left,
-                    "width": rect.width,
-                    "height": rect.height,
-                    "inScroller": rect.in_scroller,
-                },
-            }),
-            None => json!({ "count": self.count }),
+    /// The `onFindResult` payload, naming the request it answers: a caller that
+    /// has since asked for something else can tell this answer is stale.
+    fn payload(&self, query: &str, active: Option<usize>) -> Value {
+        let mut payload = json!({ "count": self.count, "query": query });
+        if let Some(index) = active {
+            payload["activeIndex"] = index.into();
         }
+        if let Some(ActiveMatch { rect, .. }) = &self.active {
+            payload["activeRect"] = json!({
+                "top": rect.top,
+                "left": rect.left,
+                "width": rect.width,
+                "height": rect.height,
+                "inScroller": rect.in_scroller,
+            });
+        }
+        payload
     }
 }
 
@@ -186,9 +190,11 @@ fn place(
     // One hard line at a time: the shaper stretches a line that ends in a break
     // to the edge of the paragraph.
     let mut at = range.start;
+    let mut first = None;
     for line in text.get(range.clone())?.split('\n') {
         if !line.is_empty() {
             for rect in geometry.range_rects(block.paragraph, block.width, at..at + line.len()) {
+                first.get_or_insert(rect);
                 left = left.min(rect.x);
                 top = top.min(rect.y);
                 right = right.max(rect.x + rect.width);
@@ -197,9 +203,7 @@ fn place(
         }
         at += line.len() + 1;
     }
-    if right < left {
-        return None;
-    }
+    let first = first?;
     let left_in_view = block.origin.0 + left;
     Some(ActiveMatch {
         found: FindMatch {
@@ -215,8 +219,8 @@ fn place(
         },
         reveal: block.scroller.map(|scroller| Reveal {
             scroller,
-            left: left_in_view - scroller.left,
-            width: right - left,
+            left: block.origin.0 + first.x - scroller.left,
+            width: first.width,
         }),
     })
 }
@@ -239,8 +243,6 @@ pub(crate) fn is_searching(props: &Value) -> bool {
 #[derive(PartialEq)]
 struct Reported {
     content_hash: u64,
-    query: String,
-    active: Option<usize>,
     payload: Value,
 }
 
@@ -318,17 +320,16 @@ impl FindState {
         let result = self.result(tag, props, doc, geometry)?;
         let mut views = self.views();
         let view = views.get_mut(&tag)?;
+        let payload = result.payload(&view.query, view.active);
         let report = Some(Reported {
             content_hash: doc.content_hash,
-            query: view.query.clone(),
-            active: view.active,
-            payload: result.payload(),
+            payload: payload.clone(),
         });
         if view.reported == report {
             return None;
         }
         view.reported = report;
-        Some(result.payload())
+        Some(payload)
     }
 
     /// Whether the active match still has to be scrolled into view in the
@@ -616,6 +617,32 @@ mod tests {
     }
 
     #[test]
+    fn a_match_wrapping_onto_the_next_code_line_is_scrolled_to_where_it_starts() {
+        let mut doc = doc_of(json!([code_block(&format!(
+            "{} needle\nsecond",
+            "x".repeat(200)
+        ))]));
+        let LaidOutItem::CodeBlock(code) = &mut doc.items[0] else {
+            panic!("a code block");
+        };
+        code.content_width = 2070.0;
+        let doc = Arc::new(doc);
+        let props = json!({ "findQuery": "needle second", "findActiveIndex": 0 });
+
+        let result = FindState::default().result(TAG, &props, &doc, &Unwrapped);
+        let found = result
+            .expect("a search")
+            .active
+            .clone()
+            .expect("an active match");
+        let reveal = found.reveal.expect("the block scrolls");
+
+        // `needle`, the first line, though `second` below it starts further left.
+        assert_eq!((reveal.left, reveal.width), (2010.0, 60.0));
+        assert_eq!((found.rect.width, found.rect.height), (2070.0, 40.0));
+    }
+
+    #[test]
     fn a_wide_table_scrolls_by_where_the_cell_is_in_the_table() {
         // Columns too many to squeeze in keep their natural width.
         let cells: Vec<&str> = std::iter::repeat_n("xxxxxxxxxx", 13)
@@ -656,20 +683,32 @@ mod tests {
             state.report(TAG, &props, &doc, &Grid)
         };
 
-        assert_eq!(report("needle", -1), Some(json!({ "count": 2 })));
+        let unset = json!({ "count": 2, "query": "needle" });
+        assert_eq!(report("needle", -1), Some(unset));
         assert_eq!(report("needle", -1), None, "nothing changed");
         let second = report("needle", 1).expect("a new index");
         assert_eq!(second["count"], 2);
         assert_eq!(second["activeRect"]["width"], 60.0);
         assert_eq!(second["activeRect"]["inScroller"], false);
         assert_eq!(report("needl", 1).expect("a new query")["count"], 2);
-        assert_eq!(report("absent", 0), Some(json!({ "count": 0 })));
+        let absent = json!({ "count": 0, "query": "absent", "activeIndex": 0 });
+        assert_eq!(report("absent", 0), Some(absent.clone()));
         assert_eq!(report("", -1), None, "nothing is asked");
-        assert_eq!(
-            report("absent", 0),
-            Some(json!({ "count": 0 })),
-            "asked again"
-        );
+        assert_eq!(report("absent", 0), Some(absent), "asked again");
+    }
+
+    #[test]
+    fn every_request_is_answered_by_name_even_when_the_result_is_the_same() {
+        let state = FindState::default();
+        let doc = Arc::new(doc_of(json!([paragraph("needle needle")])));
+        // Past the last match, so only the request tells these answers apart.
+        for (query, index) in [("needle", 5), ("needle", 6), ("needle ", 6)] {
+            let props = json!({ "findQuery": query, "findActiveIndex": index });
+            assert_eq!(
+                state.report(TAG, &props, &doc, &Grid),
+                Some(json!({ "count": 2, "query": query, "activeIndex": index })),
+            );
+        }
     }
 
     #[test]
@@ -687,8 +726,9 @@ mod tests {
             state.report(TAG, &props, &doc, &Grid)
         };
 
-        assert_eq!(report("one needle", 1), Some(json!({ "count": 1 })));
-        assert_eq!(report("two needle", 2), Some(json!({ "count": 1 })));
+        let found = json!({ "count": 1, "query": "needle" });
+        assert_eq!(report("one needle", 1), Some(found.clone()));
+        assert_eq!(report("two needle", 2), Some(found));
     }
 
     #[test]
