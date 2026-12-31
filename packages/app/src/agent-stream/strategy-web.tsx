@@ -951,6 +951,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     }
     onReadingPositionChange(readingAnchor.getReadingRowId(scrollContainer.scrollTop));
   });
+  // A bar floating over the content comes and goes without a scroll to report the new reading line.
+  useEffect(() => {
+    reportReadingPosition();
+  }, [topClearance, reportReadingPosition]);
 
   const updateScrollMetrics = useCallback(() => {
     if (!isActiveRef.current) {

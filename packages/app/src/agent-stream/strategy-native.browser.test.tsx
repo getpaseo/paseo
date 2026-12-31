@@ -430,6 +430,7 @@ describe("NativeStreamViewport", () => {
     let isNearBottom = true;
     let rows = makeRows(ROW_COUNT);
     let findSelectedMessageId: string | null = null;
+    let topCoverHeight = options.topCoverHeight;
     const render = (nextRows: StreamItem[] = rows) => {
       rows = nextRows;
       return renderMountedHistory({
@@ -440,7 +441,7 @@ describe("NativeStreamViewport", () => {
         rows,
         rowStyle: ESTIMATED_ROW_STYLE,
         topOverlayInset: options.topOverlayInset,
-        topCoverHeight: options.topCoverHeight,
+        topCoverHeight,
         onNearBottomChange: (value) => {
           isNearBottom = value;
         },
@@ -459,8 +460,13 @@ describe("NativeStreamViewport", () => {
       findSelectedMessageId = messageId;
       return render();
     };
+    const coverTop = (height: number) => {
+      topCoverHeight = height;
+      return render();
+    };
     return {
       render,
+      coverTop,
       selectInFind,
       scroller,
       handle,
@@ -672,6 +678,18 @@ describe("NativeStreamViewport", () => {
       timeline.scroller.scrollTop = rowBottom(5) - 8;
     });
     await expect.poll(timeline.readingRowId).toBe("msg-6");
+  });
+
+  it("moves the reading row when a bar opens or closes over a list at rest", async () => {
+    const timeline = await renderTimeline({ agentId: "agent-reading-cover" });
+    const uncovered = timeline.readingRowId();
+
+    await timeline.coverTop(2 * ESTIMATED_ROW_HEIGHT);
+    const index = Number(uncovered?.replace("msg-", ""));
+    await expect.poll(timeline.readingRowId).toBe(`msg-${index + 2}`);
+
+    await timeline.coverTop(0);
+    await expect.poll(timeline.readingRowId).toBe(uncovered);
   });
 
   async function placeListWithHeldFrame() {

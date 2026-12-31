@@ -14,6 +14,18 @@ export async function openChatFind(page: Page) {
   await expect(chatFindQuery(page)).toBeFocused();
 }
 
+export async function closeChatFind(page: Page) {
+  await chatFindQuery(page).press("Escape");
+  await expect(chatFindQuery(page)).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Array.from(CSS.highlights.keys()).filter((key) => key.startsWith("paseo-chat-find-")),
+      ),
+    )
+    .toEqual([]);
+}
+
 /** The one match Chat Find marks, inside the visible part of the chat. */
 export async function expectChatFindHighlight(page: Page, text: string) {
   await expect

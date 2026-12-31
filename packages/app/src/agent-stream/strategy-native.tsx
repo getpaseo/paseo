@@ -735,9 +735,10 @@ function NativeStreamViewport(
       readNativeReadingRowId({ list, rows, geometry: getPositionGeometry() }),
     );
   });
+  // A bar floating over the content comes and goes without a scroll to report the new reading line.
   useEffect(() => {
     publishReadingPosition();
-  }, [isActive, rows, publishReadingPosition]);
+  }, [isActive, rows, topClearance, publishReadingPosition]);
 
   // Following starts and stops without a scroll, for example when a disclosure hold begins short of
   // the end, and the button follows it.

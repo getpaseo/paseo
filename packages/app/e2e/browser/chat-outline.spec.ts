@@ -1,6 +1,10 @@
 import { expect, test } from "../support/fixtures";
 import { trackPromptJumpRequests } from "../support/helpers/agent-timeline-gate";
-import { expectPromptLandedBelowFindBar, openChatFind } from "../support/helpers/chat-find";
+import {
+  closeChatFind,
+  expectPromptLandedBelowFindBar,
+  openChatFind,
+} from "../support/helpers/chat-find";
 import {
   chatOutlineList,
   clickChatOutlineListPrompt,
@@ -264,6 +268,10 @@ test.describe("desktop chat outline", () => {
       await expectPromptLandedBelowFindBar(page, agent.prompts[7]);
 
       await expectActiveChatOutlinePrompt(page, 8);
+
+      // Closing the bar uncovers that reply without scrolling.
+      await closeChatFind(page);
+      await expectActiveChatOutlinePrompt(page, 7);
     });
 
     test("clamps the newest prompt at maximum scroll while keeping it visible", async ({
