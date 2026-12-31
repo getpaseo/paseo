@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   advanceTextReveal,
@@ -398,5 +398,41 @@ describe("a closing fence still being typed", () => {
     const state = beginTextReveal(`${code}\``);
     expect(visibleRevealedText(state, { streaming: true })).toBe(code);
     expect(visibleRevealedText(state, { streaming: false })).toBe(`${code}\``);
+  });
+
+  it("does not instantiate LinkifyIt or MarkdownIt at module load or while withholding a fence", async () => {
+    let markdownItInstances = 0;
+    let linkifyItInstances = 0;
+    vi.resetModules();
+    vi.doMock("markdown-it", () => ({
+      default: class FakeMarkdownIt {
+        constructor() {
+          markdownItInstances += 1;
+        }
+        disable() {
+          return this;
+        }
+        parse() {
+          return [];
+        }
+      },
+    }));
+    vi.doMock("linkify-it", () => ({
+      default: function FakeLinkifyIt() {
+        linkifyItInstances += 1;
+      },
+    }));
+    try {
+      const fresh = await import("./text-reveal");
+      expect(markdownItInstances).toBe(0);
+      expect(linkifyItInstances).toBe(0);
+      expect(fresh.withholdPartialClosingFence(`${code}\``)).toBe(code);
+      expect(markdownItInstances).toBe(0);
+      expect(linkifyItInstances).toBe(0);
+    } finally {
+      vi.doUnmock("markdown-it");
+      vi.doUnmock("linkify-it");
+      vi.resetModules();
+    }
   });
 });
