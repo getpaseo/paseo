@@ -1630,6 +1630,7 @@ export class AgentManager {
     RetiredInternalAgent & { expiresAt: number }
   >();
   private readonly sessionStoreProviders = new Map<AgentProvider, readonly AgentProvider[]>();
+  private readonly nativeStoreKeys = new Map<AgentProvider, string>();
   private readonly clients = new Map<AgentProvider, AgentClient>();
   private readonly providerAvailabilityCache = new Map<
     AgentProvider,
@@ -1695,6 +1696,7 @@ export class AgentManager {
   /** Agents whose session a switch is replacing. No turn, rewind or cancel may start on them. */
   private readonly providerSwitchReservations = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
+  private readonly nativeArchiveTails = new Map<string, Promise<void>>();
   private readonly pendingAgentInitializations = new Map<string, Promise<ManagedAgent>>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly activeStopCancellations = new Map<string, ActiveStopCancellation>();
@@ -1835,6 +1837,7 @@ export class AgentManager {
 
     this.clients.clear();
     this.sessionStoreProviders.clear();
+    this.nativeStoreKeys.clear();
     for (const [provider, client] of Object.entries(input.clients)) {
       if (client) this.clients.set(provider, client);
     }
@@ -1845,6 +1848,7 @@ export class AgentManager {
         this.clients.get(provider)?.nativeSessionStoreKey?.() ??
         this.providerDefinitions.get(provider)?.nativeSessionStoreKey?.();
       if (!key) continue;
+      this.nativeStoreKeys.set(provider, key);
       const group = stores.get(key) ?? [];
       group.push(provider);
       stores.set(key, group);
@@ -4739,7 +4743,9 @@ export class AgentManager {
     const { archivedAt } = archivedRecord;
     agent.updatedAt = new Date(archivedRecord.updatedAt);
     await this.closeAgentRuntime(agentId, undefined, { caller: options?.caller });
-    await this.syncNativeArchiveState(stored, "archive");
+    await this.withNativeArchiveLocks(stored, (unchanged) =>
+      this.syncNativeArchiveState(stored, "archive", unchanged),
+    );
     // The history and provider children stay: an archived chat reads them without its provider.
     this.paseoToolPolicies.delete(agentId);
 
@@ -5631,7 +5637,9 @@ export class AgentManager {
       caller: options?.caller,
     });
 
-    await this.syncNativeArchiveState(record, "archive");
+    await this.withNativeArchiveLocks(record, (unchanged) =>
+      this.syncNativeArchiveState(record, "archive", unchanged),
+    );
 
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
@@ -5678,16 +5686,21 @@ export class AgentManager {
 
     let nextRecord: StoredAgentRecord;
     try {
-      await this.syncNativeArchiveState(record, "restore");
-
-      nextRecord = {
-        ...record,
-        ...(updates?.workspaceId ? { workspaceId: updates.workspaceId } : {}),
-        ...(updates?.labels ? { labels: applyRecordPatch(record.labels, updates.labels) } : {}),
-        archivedAt: null,
-        updatedAt: new Date().toISOString(),
-      };
-      await registry.upsert(nextRecord);
+      nextRecord = await this.withNativeArchiveLocks(record, async (unchanged) => {
+        await this.syncNativeArchiveState(record, "restore", unchanged);
+        if (!unchanged()) {
+          throw new Error("Native session store changed during restore. Retry the operation.");
+        }
+        const restored = {
+          ...record,
+          ...(updates?.workspaceId ? { workspaceId: updates.workspaceId } : {}),
+          ...(updates?.labels ? { labels: applyRecordPatch(record.labels, updates.labels) } : {}),
+          archivedAt: null,
+          updatedAt: new Date().toISOString(),
+        };
+        await registry.upsert(restored);
+        return restored;
+      });
     } catch (error) {
       if (closedAgent) {
         this.emitState(closedAgent, { persist: "changes" });
@@ -6826,21 +6839,21 @@ export class AgentManager {
 
   private async runQueuedMutation<T>(
     tails: Map<string, Promise<void>>,
-    agentId: string,
+    key: string,
     operation: () => Promise<T>,
   ): Promise<T> {
-    const previous = tails.get(agentId) ?? Promise.resolve();
+    const previous = tails.get(key) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(operation);
     const tail = run.then(
       () => undefined,
       () => undefined,
     );
-    tails.set(agentId, tail);
+    tails.set(key, tail);
     try {
       return await run;
     } finally {
-      if (tails.get(agentId) === tail) {
-        tails.delete(agentId);
+      if (tails.get(key) === tail) {
+        tails.delete(key);
       }
     }
   }
@@ -10775,17 +10788,50 @@ export class AgentManager {
     return client;
   }
 
+  private withNativeArchiveLocks<T>(
+    record: StoredAgentRecord,
+    operation: (unchanged: () => boolean) => Promise<T>,
+  ): Promise<T> {
+    // Different agents can own one native thread. Keep the archive owner check and RPC
+    // mutually exclusive with restoring that thread and publishing its active owner.
+    const keys = new Set<string>();
+    const checks: Array<() => boolean> = [];
+    const add = (provider: AgentProvider, handle: AgentPersistenceHandle) => {
+      const store = this.nativeStoreKeys.get(provider);
+      const enabled = this.clients.has(provider);
+      checks.push(
+        () =>
+          this.nativeStoreKeys.get(provider) === store && this.clients.has(provider) === enabled,
+      );
+      if (store) {
+        keys.add(JSON.stringify([store, handle.nativeHandle ?? handle.sessionId]));
+      }
+    };
+    if (record.persistence) add(record.provider, record.persistence);
+    for (const previous of record.previousSessions ?? []) add(previous.provider, previous);
+
+    // Provider switches can leave the same threads in opposite orders or repeat one.
+    const unchanged = () => checks.every((check) => check());
+    let run = () => operation(unchanged);
+    for (const key of [...keys].sort()) {
+      const inner = run;
+      run = () => this.runQueuedMutation(this.nativeArchiveTails, key, inner);
+    }
+    return run();
+  }
+
   /** Archives or restores every native session the chat used, including those from before provider switches. */
   private async syncNativeArchiveState(
     record: Pick<StoredAgentRecord, "provider" | "persistence" | "previousSessions">,
     state: "archive" | "restore",
+    unchanged: () => boolean,
   ): Promise<void> {
-    await this.syncNativeSessionArchiveState(record.provider, record.persistence, state);
+    await this.syncNativeSessionArchiveState(record.provider, record.persistence, state, unchanged);
     for (const previous of record.previousSessions ?? []) {
       // The current session decides whether the chat restores. An old session whose
       // native files are gone must not keep the whole chat archived.
       try {
-        await this.syncNativeSessionArchiveState(previous.provider, previous, state);
+        await this.syncNativeSessionArchiveState(previous.provider, previous, state, unchanged);
       } catch (error) {
         this.logger.warn(
           { error, provider: previous.provider, sessionId: previous.sessionId },
@@ -10799,8 +10845,9 @@ export class AgentManager {
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
     state: "archive" | "restore",
+    unchanged: () => boolean,
   ): Promise<void> {
-    if (!persistence) return;
+    if (!persistence || !unchanged()) return;
     const client = this.clients.get(provider);
     const sync =
       state === "archive" ? client?.archiveNativeSession : client?.unarchiveNativeSession;
@@ -10813,14 +10860,15 @@ export class AgentManager {
       // Both archive paths have already marked this owner archived. Older imports
       // may still reference the same native thread through another profile.
       const providers = this.getSessionStoreProviders(provider);
-      if (providers.length > 1 && this.registry) {
+      if (this.nativeStoreKeys.has(provider) && this.registry) {
         const owners = await this.registry.listByProviderSession(
           providers,
           persistence.nativeHandle ?? persistence.sessionId,
+          { includePreviousSessions: true },
         );
         if (owners.some((owner) => !owner.archivedAt)) return;
       }
-      await sync.call(client, persistence);
+      if (unchanged()) await sync.call(client, persistence);
     } catch (error) {
       this.logger.warn(
         { error, provider, sessionId: persistence.sessionId },
