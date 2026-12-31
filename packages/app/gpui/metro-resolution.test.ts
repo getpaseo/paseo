@@ -574,6 +574,38 @@ const CASES = [
     native: path.join(APP_DIR, "src/chat-rail/index.native.tsx"),
     web: path.join(APP_DIR, "src/chat-rail/index.web.tsx"),
   },
+  {
+    label: "chat outline rail",
+    origin: path.join(APP_DIR, "src/agent-stream/view.tsx"),
+    specifier: "./chat-outline/rail",
+    gpui: path.join(APP_DIR, "src/agent-stream/chat-outline/rail.gpui.tsx"),
+    native: path.join(APP_DIR, "src/agent-stream/chat-outline/rail.tsx"),
+    web: path.join(APP_DIR, "src/agent-stream/chat-outline/rail.web.tsx"),
+  },
+  {
+    label: "chat outline rail wheel",
+    origin: path.join(APP_DIR, "src/agent-stream/chat-outline/outline-rail/index.tsx"),
+    specifier: "./use-rail-wheel",
+    gpui: path.join(APP_DIR, "src/agent-stream/chat-outline/outline-rail/use-rail-wheel.gpui.ts"),
+    native: path.join(APP_DIR, "src/agent-stream/chat-outline/outline-rail/use-rail-wheel.ts"),
+    web: path.join(APP_DIR, "src/agent-stream/chat-outline/outline-rail/use-rail-wheel.web.ts"),
+  },
+  {
+    label: "chat outline outside press",
+    origin: path.join(APP_DIR, "src/agent-stream/chat-outline/outline-rail/index.tsx"),
+    specifier: "./use-outside-press",
+    gpui: path.join(APP_DIR, "src/agent-stream/chat-outline/outline-rail/use-outside-press.ts"),
+    native: path.join(APP_DIR, "src/agent-stream/chat-outline/outline-rail/use-outside-press.ts"),
+    web: path.join(APP_DIR, "src/agent-stream/chat-outline/outline-rail/use-outside-press.web.ts"),
+  },
+  {
+    label: "window exit",
+    origin: path.join(APP_DIR, "src/agent-stream/chat-outline/outline-rail/index.tsx"),
+    specifier: "@/hooks/use-window-exit",
+    gpui: path.join(APP_DIR, "src/hooks/use-window-exit.ts"),
+    native: path.join(APP_DIR, "src/hooks/use-window-exit.ts"),
+    web: path.join(APP_DIR, "src/hooks/use-window-exit.web.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
