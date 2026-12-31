@@ -20,6 +20,7 @@ import {
   ROWS_BEFORE_UNBOUNDED_SQL,
   SqliteTimelineBackend,
 } from "./internal/sqlite-backend.js";
+import { interceptDatabase, queryPlan, type RecordedQuery } from "../../test-utils/database.js";
 import { nextTestDatabasePath } from "../../test-utils/test-database-path.js";
 import {
   DeferredTimelineBackend,
@@ -260,6 +261,11 @@ function expectSameHistory(
   expect(sqlite.promptRows(target)).toEqual(memory.promptRows(target));
   expect(sqlite.lastItem(target)).toEqual(memory.lastItem(target));
   expect(sqlite.lastAssistantMessage(target)).toEqual(memory.lastAssistantMessage(target));
+  for (const turnId of new Set(readAllBackendRows(memory, target).map((row) => row.turnId))) {
+    expect(sqlite.lastAssistantMessage(target, turnId)).toEqual(
+      memory.lastAssistantMessage(target, turnId),
+    );
+  }
   const maxSeq = memory.head(target)!.seq;
   for (const cursorSeq of [undefined, Math.floor(maxSeq / 2)]) {
     expect(sqlite.rowsBefore(target, { beforeSeq: cursorSeq, limit: 5 })).toEqual(
@@ -598,6 +604,59 @@ describe("SQLite timeline reads", () => {
     // The search itself has to be narrowed by row type; naming an index does not show that it is.
     const searches = plan.map((row) => row.detail).filter((step) => /\btimeline_rows\b/.test(step));
     expect(searches).toEqual([expect.stringContaining("(scope_id=? AND item_type=?")]);
+    database.close();
+  });
+
+  it("looks for a turn's reply only between that turn's own rows", () => {
+    const database = openTestTimelineDatabase();
+    const queries: RecordedQuery[] = [];
+    const backend = new SqliteTimelineBackend(
+      interceptDatabase(database, { onQuery: (query) => queries.push(query) }),
+    );
+    backend.create(scope, { epoch: "e" });
+    backend.append(scope, [
+      entry({ type: "assistant_message", text: "Earlier reply" }, { turnId: "earlier" }),
+      entry(tool("call", "completed"), { turnId: "silent" }),
+    ]);
+    queries.length = 0;
+
+    expect(backend.lastAssistantMessage(scope, "silent")).toBeNull();
+
+    // Without the lower bound, a turn that has no reply visits every reply in the chat.
+    const plan = queries
+      .filter(({ params }) => params.includes("silent"))
+      .flatMap((query) => queryPlan(database, query))
+      .filter((step) => /\btimeline_rows\b/.test(step));
+    expect(plan).toEqual([
+      expect.stringContaining("(scope_id=? AND item_type=? AND seq_start>? AND seq_start<?)"),
+      expect.stringContaining("(scope_id=? AND turn_id=?)"),
+      expect.stringContaining("(scope_id=? AND turn_id=?)"),
+    ]);
+    database.close();
+  });
+
+  it("finds a turn's newest active reply among overlapping and retired turns", () => {
+    const database = openTestTimelineDatabase();
+    const memory = new MemoryTimelineBackend();
+    const sqlite = new SqliteTimelineBackend(database);
+    for (const backend of [memory, sqlite]) {
+      backend.create(scope, { epoch: "e" });
+      backend.append(scope, [
+        entry({ type: "assistant_message", text: "a1" }, { turnId: "a" }),
+        entry(tool("b1", "completed"), { turnId: "b" }),
+        entry({ type: "assistant_message", text: "a2" }, { turnId: "a" }),
+        entry(tool("a3", "completed"), { turnId: "a" }),
+        entry({ type: "assistant_message", text: "c1" }, { turnId: "c" }),
+        entry(tool("b2", "completed"), { turnId: "b" }),
+        entry({ type: "user_message", text: "again", messageId: "m" }, { turnId: "d" }),
+        entry({ type: "assistant_message", text: "d1" }, { turnId: "d" }),
+      ]);
+      const replies = () =>
+        ["a", "b", "c", "d", "absent"].map((turn) => backend.lastAssistantMessage(scope, turn));
+      expect(replies()).toEqual(["a2", null, "c1", "d1", null]);
+      backend.retire(scope, { retireFromSeq: 7, selectChildren: () => [] });
+      expect(replies()).toEqual(["a2", null, "c1", null, null]);
+    }
     database.close();
   });
 
