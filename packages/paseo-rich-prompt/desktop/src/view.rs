@@ -153,6 +153,7 @@ impl PromptEditorView {
                     props.pill_outline_color(),
                     default_pills.outline,
                 ),
+                ..default_pills
             },
             reserve_enter: props.reserve_enter(),
             reserved_keys: parse_reserved_keys(&reserved_keys),

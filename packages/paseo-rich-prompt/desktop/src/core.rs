@@ -72,6 +72,8 @@ pub struct PromptTokenSpec {
     pub kind: String,
     pub label: String,
     pub text: String,
+    #[serde(default)]
+    pub title: Option<String>,
     pub start_utf16: usize,
     pub end_utf16: usize,
 }
@@ -84,6 +86,38 @@ pub struct ResolvedToken {
     pub kind: PillKind,
     pub label: String,
     pub text: String,
+    pub title: Option<String>,
+}
+
+impl ResolvedToken {
+    /// Full path / tooltip label for this token.
+    ///
+    /// Uses the explicit `title` when provided. Otherwise unwraps file mentions
+    /// (`@"dir/file.ts"` -> `dir/file.ts`) and falls back to `label`.
+    pub fn display_title(&self) -> &str {
+        if let Some(title) = self.title.as_deref() {
+            if !title.is_empty() {
+                return title;
+            }
+        }
+        if self.kind == PillKind::File {
+            if let Some(unquoted) = self
+                .text
+                .strip_prefix("@\"")
+                .and_then(|rest| rest.strip_suffix('"'))
+            {
+                if !unquoted.is_empty() {
+                    return unquoted;
+                }
+            }
+            if let Some(unprefixed) = self.text.strip_prefix('@') {
+                if !unprefixed.is_empty() {
+                    return unprefixed;
+                }
+            }
+        }
+        &self.label
+    }
 }
 
 /// Converts a UTF-16 code-unit offset to a UTF-8 byte boundary clamped to `text.len()`.
@@ -143,6 +177,7 @@ pub fn resolve_tokens_json(text: &str, tokens_json: &str) -> Vec<ResolvedToken> 
             kind,
             label: spec.label,
             text: spec.text,
+            title: spec.title,
         });
     }
     resolved.sort_by_key(|token| (token.range.start, token.range.end));
@@ -284,6 +319,7 @@ pub fn detect_single_token_splice(
                 kind: old_tok.kind,
                 label: old_tok.label.clone(),
                 text: old_tok.text.clone(),
+                title: old_tok.title.clone(),
             });
         }
     }

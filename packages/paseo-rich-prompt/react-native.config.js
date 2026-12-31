@@ -3,7 +3,10 @@ module.exports = {
     platforms: {
       desktop: {
         crate: "rn-gpui-rich-prompt",
-        hostComponents: [{ name: "PaseoPromptEditorView", measured: true }],
+        hostComponents: [
+          { name: "PaseoPromptEditorView", measured: true },
+          { name: "PaseoPromptTextView", measured: true },
+        ],
       },
     },
   },

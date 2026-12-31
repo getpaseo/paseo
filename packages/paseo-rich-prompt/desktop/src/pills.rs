@@ -19,7 +19,21 @@ use crate::core::{
 };
 use crate::file_icons::file_icon_svg;
 
-/// Theme colors for inline pills (`file`, `command`, `skill`) and the selected focus ring.
+/// Visual highlight state painted over a pill without changing its layout bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PillHighlight {
+    None,
+    /// 1px inner focus ring only (used by the editable composer on selected pills).
+    Outlined,
+    /// Selection tint + 1px inner focus ring (used by read-only prompt text).
+    Selected,
+    /// Inactive Chat Find match highlight.
+    Match,
+    /// Active Chat Find match highlight.
+    ActiveMatch,
+}
+
+/// Theme colors for inline pills (`file`, `command`, `skill`), selection, and search highlights.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PillTheme {
     pub file_bg: Hsla,
@@ -27,6 +41,10 @@ pub struct PillTheme {
     pub accent_bg: Hsla,
     pub accent_fg: Hsla,
     pub outline: Hsla,
+    pub selection_bg: Hsla,
+    pub match_bg: Hsla,
+    pub active_match_bg: Hsla,
+    pub active_match_outline: Hsla,
 }
 
 impl Default for PillTheme {
@@ -37,6 +55,10 @@ impl Default for PillTheme {
             accent_bg: rgba(0x4ade8029).into(),
             accent_fg: rgba(0x4ade80ff).into(),
             outline: rgba(0x4ade80ff).into(),
+            selection_bg: rgba(0x4ade8044).into(),
+            match_bg: rgba(0xfacc1544).into(),
+            active_match_bg: rgba(0xf9731666).into(),
+            active_match_outline: rgba(0xf97316ff).into(),
         }
     }
 }
@@ -89,6 +111,7 @@ pub fn resolved_tokens_from_spans(spans: &[InlineTokenSpan]) -> Vec<ResolvedToke
                 encoded_id: id,
                 label: span.token().label().as_ref().to_string(),
                 text: span.token().text().as_ref().to_string(),
+                title: None,
             }
         })
         .collect()
@@ -109,6 +132,24 @@ pub fn render_paseo_pill(
     max_width: Pixels,
     theme: &PillTheme,
 ) -> AnyElement {
+    let highlight = if selected {
+        PillHighlight::Outlined
+    } else {
+        PillHighlight::None
+    };
+    render_paseo_pill_with_highlight(kind, label, highlight, line_height, max_width, theme)
+}
+
+/// Renders one Paseo pill with an explicit visual highlight overlay (`Selected`, `Match`,
+/// `ActiveMatch`, or `Outlined`) without changing layout bounds.
+pub fn render_paseo_pill_with_highlight(
+    kind: PillKind,
+    label: &str,
+    highlight: PillHighlight,
+    line_height: Pixels,
+    max_width: Pixels,
+    theme: &PillTheme,
+) -> AnyElement {
     let height = pill_height(line_height);
     let (bg, fg) = match kind {
         PillKind::File => (theme.file_bg, theme.file_fg),
@@ -125,8 +166,19 @@ pub fn render_paseo_pill(
         .line_height(height)
         .child(label.to_string());
 
-    // Keep layout bounds identical regardless of `selected` by painting the 1px focus ring
-    // as an absolute `inset_0` child overlay.
+    let overlay = match highlight {
+        PillHighlight::None => None,
+        PillHighlight::Outlined => Some((None, Some(theme.outline))),
+        PillHighlight::Selected => Some((Some(theme.selection_bg), Some(theme.outline))),
+        PillHighlight::Match => Some((Some(theme.match_bg), None)),
+        PillHighlight::ActiveMatch => Some((
+            Some(theme.active_match_bg),
+            Some(theme.active_match_outline),
+        )),
+    };
+
+    // Keep layout bounds identical regardless of `highlight` by painting overlays as absolute
+    // `inset_0` children.
     div()
         .relative()
         .flex()
@@ -150,14 +202,14 @@ pub fn render_paseo_pill(
             )
         })
         .child(label_el)
-        .when(selected, |this| {
+        .when_some(overlay, |this, (fill, border)| {
             this.child(
                 div()
                     .absolute()
                     .inset_0()
                     .rounded(px(PILL_RADIUS))
-                    .border_1()
-                    .border_color(theme.outline),
+                    .when_some(fill, |el, color| el.bg(color))
+                    .when_some(border, |el, color| el.border_1().border_color(color)),
             )
         })
         .into_any_element()

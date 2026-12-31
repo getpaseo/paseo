@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-const SPECS: [&str; 1] = ["PromptEditorViewNativeComponent.ts"];
+const SPECS: [&str; 2] = [
+    "PromptEditorViewNativeComponent.ts",
+    "PromptTextViewNativeComponent.ts",
+];
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
