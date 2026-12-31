@@ -55,6 +55,7 @@ export const NATIVE_ONLY_PROP_NAMES: Record<NativeOnlyPropName, true> = {
   findQuery: true,
   findActiveIndex: true,
   onFindResult: true,
+  onImageContextMenu: true,
 };
 
 const NATIVE_ONLY_PROPS = new Set<string>(Object.keys(NATIVE_ONLY_PROP_NAMES));
