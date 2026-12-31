@@ -13,6 +13,9 @@ import {
 } from "./usage.js";
 import type { UsageReport } from "@getpaseo/plugin/server/usage";
 
+const usageUrl = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
+const planUrl = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo";
+
 // Discovery reads the macOS Keychain on darwin; tests pass this fake unless testing Keychain.
 const noKeychain: CursorKeychainReader = async () => null;
 
@@ -149,7 +152,7 @@ describe("cursor usage source", () => {
     fetchApi = mockFetch(
       new Map([
         [
-          "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+          usageUrl,
           () =>
             jsonResponse({
               planUsage: {
@@ -179,6 +182,102 @@ describe("cursor usage source", () => {
           resetsAt: null,
         }),
       ],
+    });
+  });
+
+  const reset = "2027-01-02T18:03:47.000Z";
+
+  function usageWithPlan(plan: () => Response, apiPercentUsed = 0) {
+    const usage = () =>
+      jsonResponse({
+        billingCycleEnd: reset,
+        planUsage: { totalPercentUsed: 51, autoPercentUsed: 100, apiPercentUsed },
+      });
+    return mockFetch(
+      new Map([
+        [usageUrl, usage],
+        [planUrl, plan],
+      ]),
+    );
+  }
+
+  it.each([
+    ["Free", "Free", 0],
+    [" hObBy ", "Hobby", 12.5],
+  ] as const)(
+    "keeps reported third-party usage separate from access on %s",
+    async (planName, label, raw) => {
+      process.env["CURSOR_ACCESS_TOKEN"] = "fixture-token";
+      const api = usageWithPlan(() => jsonResponse({ planInfo: { planName } }), raw);
+      const report = await fetchFirst(api);
+
+      expect(report).toMatchObject({
+        status: "available",
+        planLabel: label,
+        windows: [
+          {
+            id: "plan_usage",
+            label: expect.stringMatching(/aggregate/i),
+            usedPct: 51,
+            summary: true,
+          },
+          { id: "cursor_usage", usedPct: 100, resetsAt: reset },
+          {
+            id: "third_party_usage",
+            label: expect.stringMatching(/Third Party.*unavailable/i),
+            usedPct: null,
+            remainingPct: null,
+            resetsAt: null,
+          },
+        ],
+        details: [
+          expect.objectContaining({
+            label: expect.stringMatching(/Third Party/i),
+            value: `${raw}%`,
+          }),
+        ],
+      });
+      expect(api).toHaveBeenCalledWith(
+        planUrl,
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({ Authorization: "Bearer fixture-token" }),
+          body: "{}",
+          redirect: "error",
+          signal: expect.any(AbortSignal),
+        }),
+      );
+    },
+  );
+
+  it.each([
+    ["paid", () => jsonResponse({ planInfo: { planName: "Pro" } })],
+    ["unknown", () => jsonResponse({ planInfo: { planName: "Free trial" } })],
+    ["missing", () => jsonResponse({})],
+    ["malformed", () => jsonResponse({ planInfo: { planName: 3 } })],
+    ["rejected", () => jsonResponse({ planInfo: { planName: "Free" } }, 403)],
+    [
+      "offline",
+      () => {
+        throw new TypeError("offline");
+      },
+    ],
+  ] as const)("keeps the reported pools when the plan is %s", async (_scenario, plan) => {
+    process.env["CURSOR_ACCESS_TOKEN"] = "fixture-token";
+    expect(await fetchFirst(usageWithPlan(plan))).toMatchObject({
+      status: "available",
+      windows: [
+        { id: "plan_usage", label: "Total", usedPct: 51, summary: true },
+        { id: "cursor_usage", usedPct: 100 },
+        {
+          id: "third_party_usage",
+          label: "Third Party",
+          usedPct: 0,
+          remainingPct: 100,
+          resetsAt: reset,
+        },
+      ],
+      details: [],
     });
   });
 
@@ -540,15 +639,24 @@ describe("cross-platform credential discovery and encrypted token handling", () 
   const encryptedV99 = `cursor-safe-storage:v99:${Buffer.from("ciphertext").toString("base64")}`;
   let homeDir: string;
   let originalEnv: Record<string, string | undefined>;
-  let authorizations: Array<string | null>;
-  const recordingFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
-    authorizations.push(new Headers(init?.headers).get("Authorization"));
+  let requests: Request[];
+  const recordingFetch: typeof fetch = async (url, init) => {
+    const request = new Request(url, init);
+    requests.push(request);
+    if (request.url === planUrl) return jsonResponse({ planInfo: { planName: "Pro" } });
     return jsonResponse({
       planUsage: { totalPercentUsed: 20, autoPercentUsed: 19, apiPercentUsed: 42 },
       billingCycleStart: null,
       billingCycleEnd: null,
     });
-  }) as unknown as typeof fetch;
+  };
+
+  function expectDashboardRequests(token: string) {
+    expect(requests.map((request) => request.url).sort()).toEqual([usageUrl, planUrl]);
+    for (const request of requests) {
+      expect(request.headers.get("Authorization")).toBe(`Bearer ${token}`);
+    }
+  }
 
   beforeEach(() => {
     homeDir = mkdtempSync(join(tmpdir(), "usage-xplat-home-"));
@@ -558,7 +666,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
     for (const key of ["APPDATA", "XDG_CONFIG_HOME", "CURSOR_ACCESS_TOKEN", "CURSOR_TOKEN"]) {
       delete process.env[key];
     }
-    authorizations = [];
+    requests = [];
   });
 
   afterEach(() => {
@@ -611,7 +719,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       await expect(fetchUsage(input, recordingFetch, { platform, readKeychain })).rejects.toThrow(
         "Cursor login store no longer exists",
       );
-      expect(authorizations).toEqual([]);
+      expect(requests).toEqual([]);
     });
   });
 
@@ -631,7 +739,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       accounts[0]!.input as Parameters<typeof fetchUsage>[0],
       recordingFetch,
     );
-    expect(authorizations).toEqual(["Bearer cursor_cli_jwt"]);
+    expectDashboardRequests("cursor_cli_jwt");
     expect(report.status).toBe("available");
   });
 
@@ -671,7 +779,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       recordingFetch,
       { platform: "darwin", readKeychain },
     );
-    expect(authorizations).toEqual([`Bearer ${jwtFor("user-mac", "keychain")}`]);
+    expectDashboardRequests(jwtFor("user-mac", "keychain"));
     expect(report).toMatchObject({
       status: "available",
       windows: [
@@ -707,7 +815,7 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       recordingFetch,
       { platform: "darwin", readKeychain },
     );
-    expect(authorizations).toEqual(["Bearer cursor_keychain_jwt"]);
+    expectDashboardRequests("cursor_keychain_jwt");
     expect(report.status).toBe("available");
   });
 

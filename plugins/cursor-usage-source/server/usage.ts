@@ -15,6 +15,7 @@ import {
   type UsageAccount,
   type UsageReport,
   type UsageBalance,
+  type UsageDetail,
   type UsageScope,
   type UsageWindow,
 } from "@getpaseo/plugin/server/usage";
@@ -102,6 +103,11 @@ const CursorBillingCycleTimestampSchema = z.preprocess(
   (value) => (typeof value === "string" || typeof value === "number" ? value : null),
   z.union([z.string(), z.number()]).nullable(),
 );
+
+const dashboard = "https://api2.cursor.sh/aiserver.v1.DashboardService";
+const CursorPlanResponseSchema = z.object({
+  planInfo: z.object({ planName: z.string().max(80).trim().toLowerCase() }),
+});
 
 const CursorUsageResponseSchema = z.object({
   planUsage: z
@@ -204,6 +210,19 @@ async function readCursorTokenFromAuthJson(path: string): Promise<string | null>
   }
 }
 
+async function readFreePlan(fetchApi: typeof fetch, request: RequestInit) {
+  const response = await fetchApi(`${dashboard}/GetPlanInfo`, {
+    ...request,
+    redirect: "error",
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (response.status !== 200) return undefined;
+  const { planInfo } = CursorPlanResponseSchema.parse(await response.json());
+  if (planInfo.planName === "free") return "Free";
+  if (planInfo.planName === "hobby") return "Hobby";
+  return undefined;
+}
+
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
@@ -212,40 +231,63 @@ export async function fetchUsage(
   const token = await readToken(input, lookup);
   if (!token) throw new Error("Cursor login store no longer exists");
 
-  const res = await fetchApi(
-    "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
-    {
-      signal: AbortSignal.timeout(15_000),
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        "Connect-Protocol-Version": "1",
-      },
-      body: JSON.stringify({}),
+  const request = {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "Connect-Protocol-Version": "1",
     },
-  );
+    body: "{}",
+  };
+  // A missing or unreadable plan must not suppress the account's usage report.
+  const freePlan = readFreePlan(fetchApi, request).catch(() => undefined);
+  const res = await fetchApi(`${dashboard}/GetCurrentPeriodUsage`, {
+    ...request,
+    signal: AbortSignal.timeout(15_000),
+  });
 
   if (res.status === 401 || res.status === 403)
     return unavailable({ kind: "rejected", status: res.status });
   if (!res.ok) throw new Error(`Cursor usage API returned ${res.status}`);
 
   const resp = CursorUsageResponseSchema.parse(await res.json());
+  const planLabel = await freePlan;
   const billingCycleEnd = parseCursorBillingCycleTimestamp(resp.billingCycleEnd);
   const windows: UsageWindow[] = [];
   const balances: UsageBalance[] = [];
+  const details: UsageDetail[] = [];
   if (resp.planUsage) {
+    const totalLabel = planLabel ? "Total (reported aggregate)" : "Total";
     // Total spend includes bonus credits; returned percentages measure quota usage.
     for (const [id, label, usedPct] of [
-      ["plan_usage", "Total", resp.planUsage.totalPercentUsed],
+      ["plan_usage", totalLabel, resp.planUsage.totalPercentUsed],
       ["cursor_usage", "Cursor", resp.planUsage.autoPercentUsed],
       ["third_party_usage", "Third Party", resp.planUsage.apiPercentUsed],
     ] as const) {
       if (usedPct === null) continue;
+      if (planLabel && id === "third_party_usage") {
+        windows.push(
+          windowFromUsedPct({
+            id,
+            label: "Third Party (unavailable)",
+            utilizationPct: null,
+            tone: "warning",
+          }),
+        );
+        details.push({
+          id: "third-party-reported",
+          label: "Third Party (reported)",
+          value: `${usedPct}%`,
+        });
+        continue;
+      }
+      const shortLabel = planLabel && id === "plan_usage" ? "Total" : undefined;
       windows.push(
         windowFromUsedPct({
           id,
           label,
+          shortLabel,
           utilizationPct: usedPct,
           resetsAt: billingCycleEnd,
           summary: id === "plan_usage",
@@ -274,10 +316,10 @@ export async function fetchUsage(
 
   return {
     status: "available",
-    planLabel: undefined,
+    planLabel,
     windows,
     balances,
-    details: [],
+    details,
   };
 }
 
