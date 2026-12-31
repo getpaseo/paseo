@@ -124,6 +124,7 @@ import { startAgentRun } from "./agent-prompt.js";
 import {
   appendUniquePreviousSession,
   clearPersistedSessionTruth,
+  nextAgentUpdatedAt,
   type SerializableAgentConfig,
   type StoredAgentRecord,
   type AgentStorage,
@@ -2161,19 +2162,12 @@ export class AgentManager {
   }
 
   private touchUpdatedAt(agent: ManagedAgent): Date {
-    const nowMs = Date.now();
-    const previousMs = agent.updatedAt.getTime();
-    const nextMs = nowMs > previousMs ? nowMs : previousMs + 1;
-    const next = new Date(nextMs);
-    agent.updatedAt = next;
-    return next;
+    agent.updatedAt = nextAgentUpdatedAt(agent.updatedAt.getTime());
+    return agent.updatedAt;
   }
 
   private nextStoredUpdatedAt(record: StoredAgentRecord): string {
-    const previousMs = Date.parse(record.updatedAt);
-    const nowMs = Date.now();
-    const nextMs = nowMs > previousMs ? nowMs : previousMs + 1;
-    return new Date(nextMs).toISOString();
+    return nextAgentUpdatedAt(Date.parse(record.updatedAt)).toISOString();
   }
 
   hasPendingPermissions(agentId: string): boolean {
@@ -5347,9 +5341,9 @@ export class AgentManager {
     return this.runLifecycleMutation(agentId, async () => {
       const liveAgent = this.agents.get(agentId);
       if (liveAgent) {
-        liveAgent.metadata = applyRecordPatch<JsonValue>(liveAgent.metadata, patch);
-        this.touchUpdatedAt(liveAgent);
-        await this.persistAndEmitState(liveAgent);
+        await this.persistAndEmitState(liveAgent, {
+          pendingFields: { metadata: applyRecordPatch<JsonValue>(liveAgent.metadata, patch) },
+        });
         return liveAgent.metadata;
       }
       const record = await this.writeStoredMetadata(agentId, { metadata: patch });
@@ -5361,9 +5355,9 @@ export class AgentManager {
   private async writeLabels(agentId: string, patch: AgentLabelPatch): Promise<WriteLabelsResult> {
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
-      liveAgent.labels = applyRecordPatch(liveAgent.labels, patch);
-      this.touchUpdatedAt(liveAgent);
-      await this.persistAndEmitState(liveAgent);
+      await this.persistAndEmitState(liveAgent, {
+        pendingFields: { labels: applyRecordPatch(liveAgent.labels, patch) },
+      });
       const record = this.registry ? await this.registry.get(agentId) : null;
       return { record, live: true };
     }
@@ -8717,11 +8711,11 @@ export class AgentManager {
 
   /** Stores the agent as it is. `persistSnapshot` reads the session's controls first. */
   private async writeSnapshot(agent: ManagedAgent, options?: SnapshotOverrides): Promise<void> {
-    if (!this.registry) {
-      return;
-    }
-    // Don't persist internal agents - they're ephemeral system tasks
-    if (agent.internal) {
+    if (!this.registry || agent.internal) {
+      if (options?.pendingFields) {
+        Object.assign(agent, options.pendingFields);
+        this.touchUpdatedAt(agent);
+      }
       return;
     }
     await this.registry.applySnapshot(agent, options);
