@@ -412,7 +412,12 @@ describe("Changes in the phone Explorer sidebar", () => {
       container?.querySelector<HTMLDivElement>('[data-testid="git-diff-scroll"]') ?? null;
     await act(async () => root?.render(<Phone queryClient={queryClient} />));
     await openSidebar();
-    await expect.poll(() => scroller() !== null).toBe(true);
+    await expect
+      .poll(() => {
+        const element = scroller();
+        return element ? element.scrollHeight - element.clientHeight : 0;
+      })
+      .toBeGreaterThanOrEqual(120);
     act(() => {
       scroller()!.scrollTop = 120;
       scroller()!.dispatchEvent(new Event("scroll"));
