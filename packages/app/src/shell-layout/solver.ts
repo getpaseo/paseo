@@ -8,6 +8,7 @@ import { controlSizingForLayout, resolveControlSizing } from "@/components/ui/co
 import {
   resolveToolbarStyle,
   resolveWideTopRowClearance,
+  type ToolbarStyle,
 } from "@/components/ui/toolbar-chrome-model";
 import {
   BAR_HEIGHT,
@@ -248,14 +249,21 @@ function resolveChromeCorners(input: {
 
 /**
  * Shared titlebar-height rule used by both `solveShellLayout` and `CompactHeader` so reserved
- * header height and rendered header height never diverge across bar poses.
+ * header height and rendered header height stay in sync across wide touch and bar poses.
  */
 export function usesCompactHeaderTitlebarHeight(input: {
   inTopBand: boolean;
   inDesktopTitlebar: boolean;
   barUse: VerticalBarUse;
+  canDockSidebars: boolean;
+  toolbarStyle: ToolbarStyle;
 }): boolean {
-  return input.inTopBand || input.inDesktopTitlebar || input.barUse !== "nothing";
+  return (
+    input.inTopBand ||
+    input.inDesktopTitlebar ||
+    input.barUse !== "nothing" ||
+    (input.canDockSidebars && input.toolbarStyle === "pill")
+  );
 }
 
 function resolveCenterChrome(input: {
@@ -285,6 +293,8 @@ function resolveCenterChrome(input: {
     inDesktopTitlebar:
       input.canDockSidebars && input.intent.hasTopLeftWindowControls && !input.intent.focusMode,
     barUse,
+    canDockSidebars: input.canDockSidebars,
+    toolbarStyle: wideToolbarStyle,
   });
 
   let headerHeight = input.canDockSidebars

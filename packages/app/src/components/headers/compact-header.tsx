@@ -213,6 +213,7 @@ export function CompactHeader({
   const insets = useSafeAreaInsets();
   const { fontScale } = useViewportSnapshot();
   const isCompactFormFactor = useIsCompactFormFactor();
+  const canDockSidebars = !isCompactFormFactor;
   const inTopBand = useTopBand() !== null;
   const topBandTrailingObstructionWidth = useOwnedTopBandTrailingObstructionWidth();
   const hasTopLeftObstruction = useHasOwnedWindowChromeObstruction("top-left");
@@ -225,10 +226,11 @@ export function CompactHeader({
     inTopBand,
     inDesktopTitlebar,
     barUse,
+    canDockSidebars,
+    toolbarStyle,
   });
   const usesPillRail = toolbarStyle === "pill" || actionsInBar;
-  const usesWideTouchClearance =
-    !isCompactFormFactor && toolbarStyle === "pill" && usesTitlebarHeight;
+  const usesWideTouchClearance = canDockSidebars && toolbarStyle === "pill";
   const titlebarHeight = toolbarStyle === "pill" ? BAR_HEIGHT.touch : BAR_HEIGHT.pointer;
   const rootStyle = useMemo(() => {
     const padding = usesWideTouchClearance
