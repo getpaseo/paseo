@@ -196,6 +196,15 @@ fn worker_panic_error(payload: Box<dyn std::any::Any + Send>) -> ModuleError {
     ModuleError::new(format!("compression worker panicked: {message}"))
 }
 
+#[cfg(test)]
+type WorkerThreadRecorder = Arc<Mutex<Vec<(&'static str, std::thread::ThreadId)>>>;
+
+#[cfg(test)]
+thread_local! {
+    static WORKER_THREAD_RECORDER: std::cell::RefCell<Option<WorkerThreadRecorder>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Runs blocking work off both the GPUI main thread and `PaseoDesktop`'s serial
 /// `LocalPool` module queue so concurrent compression calls never serialize.
 fn run_on_worker<T, F>(name: &'static str, work: F) -> WorkerFuture<T>
@@ -208,9 +217,18 @@ where
         waker: None,
     }));
     let worker_state = Arc::clone(&state);
+    #[cfg(test)]
+    let recorder = WORKER_THREAD_RECORDER.with(|cell| cell.borrow().clone());
     let spawn = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
+            #[cfg(test)]
+            if let Some(recorder) = recorder {
+                recorder
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((name, std::thread::current().id()));
+            }
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
                 .unwrap_or_else(|payload| Err(worker_panic_error(payload)));
             let waker = {
@@ -318,17 +336,15 @@ mod tests {
         }
     }
 
-    fn poll_with_timeout<F: std::future::Future>(future: F) -> (F::Output, bool) {
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
         let mut future = Box::pin(future);
         let waker = thread_waker(std::thread::current());
         let mut cx = Context::from_waker(&waker);
         let deadline = Instant::now() + TEST_TIMEOUT;
-        let mut saw_pending = false;
         loop {
             match future.as_mut().poll(&mut cx) {
-                Poll::Ready(value) => return (value, saw_pending),
+                Poll::Ready(value) => return value,
                 Poll::Pending => {
-                    saw_pending = true;
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     assert!(!remaining.is_zero(), "timed out waiting for worker future");
                     std::thread::park_timeout(remaining);
@@ -337,8 +353,28 @@ mod tests {
         }
     }
 
-    fn block_on<F: std::future::Future>(future: F) -> F::Output {
-        poll_with_timeout(future).0
+    struct RecorderGuard(WorkerThreadRecorder);
+
+    impl RecorderGuard {
+        fn install() -> Self {
+            let recorder = Arc::new(Mutex::new(Vec::new()));
+            WORKER_THREAD_RECORDER.with(|cell| {
+                *cell.borrow_mut() = Some(Arc::clone(&recorder));
+            });
+            Self(recorder)
+        }
+
+        fn entries(&self) -> Vec<(&'static str, std::thread::ThreadId)> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for RecorderGuard {
+        fn drop(&mut self) {
+            WORKER_THREAD_RECORDER.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+        }
     }
 
     /// Bounded two-party rendezvous so a serialization regression fails instead of hanging.
@@ -375,18 +411,6 @@ mod tests {
             }
             Ok(())
         }
-    }
-
-    fn pseudo_random_bytes(len: usize) -> Vec<u8> {
-        let mut state: u32 = 0x1234_5678;
-        (0..len)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                (state & 0xff) as u8
-            })
-            .collect()
     }
 
     #[test]
@@ -455,29 +479,27 @@ mod tests {
     }
 
     #[test]
-    fn codec_methods_yield_pending_and_workers_run_concurrently_off_polling_thread() {
+    fn codec_methods_execute_on_worker_threads_without_serializing() {
         let service = service();
-        // Verify both service methods genuinely return Poll::Pending rather than running
-        // compression synchronously on the module's serial LocalPool thread.
-        let payload = pseudo_random_bytes(4 * 1024 * 1024);
-        let (compressed, deflate_was_async) =
-            poll_with_timeout(service.deflate_raw(ArrayBuffer(payload.clone())));
-        let compressed = compressed.unwrap();
-        assert!(
-            deflate_was_async,
-            "deflate_raw must execute asynchronously off the polling thread"
-        );
+        let caller_thread = std::thread::current().id();
+        let payload = b"paseo-worker-thread-verification".repeat(32);
 
-        let (inflated, inflate_was_async) =
-            poll_with_timeout(service.inflate_raw(compressed, payload.len() as f64));
-        assert!(
-            inflate_was_async,
-            "inflate_raw must execute asynchronously off the polling thread"
-        );
-        assert_eq!(inflated.unwrap().as_slice(), payload.as_slice());
+        // Record actual worker thread IDs deterministically inside both service methods,
+        // independent of whether a worker completes before the first poll().
+        let recorder = RecorderGuard::install();
+        let compressed = block_on(service.deflate_raw(ArrayBuffer(payload.clone()))).unwrap();
+        let inflated = block_on(service.inflate_raw(compressed, payload.len() as f64)).unwrap();
+        assert_eq!(inflated.as_slice(), payload.as_slice());
+
+        let recorded = recorder.entries();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].0, "paseo-deflate-raw");
+        assert_ne!(recorded[0].1, caller_thread);
+        assert_eq!(recorded[1].0, "paseo-inflate-raw");
+        assert_ne!(recorded[1].1, caller_thread);
+        drop(recorder);
 
         // Verify two worker jobs overlap concurrently on distinct threads with bounded timeout.
-        let caller_thread = std::thread::current().id();
         let barrier = Arc::new(BoundedBarrier::new(2));
         let seen_threads = Arc::new(Mutex::new(Vec::new()));
 
