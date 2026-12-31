@@ -1,5 +1,6 @@
 import { promptMatchRanges } from "@/rich-text";
 import { textRunMatches, type TextRun } from "@/utils/text-run-ranges.web";
+import { findPattern } from "./pattern";
 
 const BLOCKS = [
   ...["p", "pre", "li", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6"].flatMap((tag) => [
@@ -77,13 +78,8 @@ function renderedTextGroups(content: HTMLElement, pluginRow: boolean): TextRun[]
 
 /** Local offsets belong to the DOM that supplied the text, never to a host parser. */
 export function findRenderedMatches(row: HTMLElement, query: string): Range[] {
-  if (!query.trim()) return [];
-  const source = query
-    .trim()
-    .split(/\s+/)
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("\\s+");
-  const pattern = new RegExp(source, "giu");
+  const pattern = findPattern(query);
+  if (!pattern) return [];
   const pluginRow = row.dataset.pluginRow === "true";
   return Array.from(searchedElements(row)).flatMap(
     (content) =>

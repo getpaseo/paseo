@@ -3608,6 +3608,8 @@ class EnrichedMarkdownProps final : public ViewProps {
 
   std::string markdown{};
   EnrichedMarkdownMarkdownStyleStruct markdownStyle{};
+  std::string findQuery{};
+  int findActiveIndex{-1};
   bool enableImagePress{false};
   bool enableImageContextMenu{false};
   bool enableTaskListItemToggle{true};
@@ -8209,6 +8211,8 @@ class EnrichedMarkdownTextProps final : public ViewProps {
 
   std::string markdown{};
   EnrichedMarkdownTextMarkdownStyleStruct markdownStyle{};
+  std::string findQuery{};
+  int findActiveIndex{-1};
   bool enableImagePress{false};
   bool enableImageContextMenu{false};
   bool enableTaskListItemToggle{true};

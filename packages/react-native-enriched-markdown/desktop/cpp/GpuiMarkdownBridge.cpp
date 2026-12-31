@@ -705,6 +705,19 @@ SharedSnapshot snapshotFor(const std::shared_ptr<const PropsT>& props) {
   return snapshot;
 }
 
+/// Find state rides beside the cached snapshot and outside its content hash, so a new query
+/// repaints the message without parsing or laying it out again.
+template <typename PropsT>
+std::string propsJson(const std::shared_ptr<const PropsT>& props) {
+  std::string json = snapshotFor(props)->json;
+  if (!props->findQuery.empty()) {
+    json.pop_back();
+    json += ",\"findQuery\":" + folly::toJson(folly::dynamic(props->findQuery));
+    json += ",\"findActiveIndex\":" + std::to_string(props->findActiveIndex) + '}';
+  }
+  return json;
+}
+
 template <typename PropsT>
 facebook::react::Size measureMarkdownImpl(
     const std::shared_ptr<const PropsT>& props,
@@ -812,12 +825,12 @@ namespace rngpui::markdown {
 
 std::string serializePropsJson(
     const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props) {
-  return snapshotFor(props)->json;
+  return propsJson(props);
 }
 
 std::string serializePropsJson(
     const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props) {
-  return snapshotFor(props)->json;
+  return propsJson(props);
 }
 
 facebook::react::Size measureMarkdown(
