@@ -40,10 +40,20 @@ function fakeGitHub() {
 }
 
 function websiteCache() {
-  return { cache: memoryKv(), waitUntil: () => undefined };
+  const background: Promise<unknown>[] = [];
+  return {
+    cache: memoryKv(),
+    background,
+    waitUntil: (promise: Promise<unknown>) => {
+      background.push(promise);
+    },
+  };
 }
 
+const originalFetch = globalThis.fetch;
+
 afterEach(() => {
+  globalThis.fetch = originalFetch;
   vi.useRealTimers();
 });
 
@@ -68,9 +78,14 @@ describe("a cold cache while GitHub is unavailable", () => {
     await expect(loadStarCount(websiteCache(), fakeGitHub().fetch)).resolves.toBeNull();
   });
 
-  it("serves contributors solely from KV without contacting GitHub", async () => {
+  it("serves contributors solely from KV without contacting GitHub or scheduling background refreshes", async () => {
+    const github = fakeGitHub();
+    globalThis.fetch = github.fetch;
+
     const context = websiteCache();
     await expect(loadContributors(context)).resolves.toBeNull();
+    expect(context.background).toHaveLength(0);
+    expect(github.requests).toHaveLength(0);
 
     const snapshot = {
       total: 612,
@@ -87,6 +102,8 @@ describe("a cold cache while GitHub is unavailable", () => {
       JSON.stringify({ fetchedAt: 0, value: snapshot }),
     );
     await expect(loadContributors(context)).resolves.toEqual(snapshot);
+    expect(context.background).toHaveLength(0);
+    expect(github.requests).toHaveLength(0);
   });
 
   it("asks again only after a cooldown, then recovers", async () => {

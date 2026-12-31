@@ -1,4 +1,4 @@
-import type { WebsiteCacheContext } from "./github-cache";
+import { readCachedValue, type WebsiteCacheContext } from "./github-cache.ts";
 
 export const CONTRIBUTORS_URL = "https://github.com/getpaseo/paseo/graphs/contributors";
 export const CONTRIBUTORS_CACHE_KEY = "github-contributors:v1";
@@ -18,11 +18,6 @@ export interface Contributors {
   total: number;
   /** The first `SHOWN_CONTRIBUTOR_LIMIT` of them, most contributions first. */
   shown: Contributor[];
-}
-
-export interface CachedContributors {
-  fetchedAt: number;
-  value: Contributors;
 }
 
 export function sizedAvatarUrl(avatarUrl: string): string {
@@ -51,19 +46,12 @@ export function isContributors(value: unknown): value is Contributors {
   );
 }
 
-function isCachedContributors(value: unknown): value is CachedContributors {
-  if (typeof value !== "object" || value === null) return false;
-  const record = value as Record<string, unknown>;
-  return typeof record.fetchedAt === "number" && isContributors(record.value);
-}
-
 /**
  * Serves the pre-computed contributor snapshot from KV without calling GitHub on page views.
  * The scheduled sync workflow refreshes `CONTRIBUTORS_CACHE_KEY` from GitHub GraphQL commit
  * history so co-authored commits are counted accurately.
  */
 export async function loadContributors(context: WebsiteCacheContext): Promise<Contributors | null> {
-  if (!context.cache) return null;
-  const cached = await context.cache.get(CONTRIBUTORS_CACHE_KEY, { cacheTtl: 60, type: "json" });
-  return isCachedContributors(cached) ? cached.value : null;
+  const cached = await readCachedValue(context.cache, CONTRIBUTORS_CACHE_KEY, isContributors);
+  return cached?.value ?? null;
 }

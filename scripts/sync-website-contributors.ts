@@ -6,46 +6,33 @@ import {
   syncContributors,
 } from "../packages/website/src/contributors-sync.ts";
 
-const DEFAULT_OWNER = "getpaseo";
-const DEFAULT_REPO = "paseo";
+const OWNER = "getpaseo";
+const REPO = "paseo";
 const WEBSITE_WRANGLER_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../packages/website/wrangler.toml",
 );
 
 interface CliArgs {
-  owner: string;
-  repo: string;
   forceFull: boolean;
   dryRun: boolean;
 }
 
 function parseArgs(argv: ReadonlyArray<string>): CliArgs {
-  let owner = DEFAULT_OWNER;
-  let repo = DEFAULT_REPO;
   let forceFull = false;
   let dryRun = false;
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
+  for (const arg of argv) {
     if (arg === "--full") {
       forceFull = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
-    } else if (arg === "--owner") {
-      owner = argv[++i] ?? "";
-    } else if (arg === "--repo") {
-      repo = argv[++i] ?? "";
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
 
-  if (!owner || !repo) {
-    throw new Error("Both --owner and --repo must be non-empty");
-  }
-
-  return { owner, repo, forceFull, dryRun };
+  return { forceFull, dryRun };
 }
 
 function parseWranglerKvIds(toml: string): { accountId: string; namespaceId: string } {
@@ -97,8 +84,8 @@ async function main(): Promise<void> {
     : null;
 
   const result = await syncContributors({
-    owner: args.owner,
-    repo: args.repo,
+    owner: OWNER,
+    repo: REPO,
     githubToken,
     store,
     forceFull: args.forceFull,
@@ -112,7 +99,7 @@ async function main(): Promise<void> {
 
   console.log(
     [
-      `Synced ${args.owner}/${args.repo} contributors:`,
+      `Synced ${OWNER}/${REPO} contributors:`,
       `mode=${result.mode}`,
       `head=${result.headOid.slice(0, 12)}`,
       `pages=${result.pagesFetched}`,

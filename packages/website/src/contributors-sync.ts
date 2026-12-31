@@ -2,9 +2,9 @@ import {
   CONTRIBUTORS_CACHE_KEY,
   SHOWN_CONTRIBUTOR_LIMIT,
   sizedAvatarUrl,
-  type CachedContributors,
   type Contributors,
 } from "./contributors.ts";
+import type { CachedValue } from "./github-cache.ts";
 
 export const CONTRIBUTORS_SYNC_STATE_KEY = "github-contributors-sync:v1";
 const DEFAULT_FULL_SYNC_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -21,26 +21,21 @@ const MAINTAINER_LOGIN = "boudra";
 
 /**
  * Verified non-`[bot]` bot and AI accounts in `getpaseo/paseo` commit history.
- * Matched by exact databaseId or exact lowercase login — never substring match,
- * so real human logins like `claudesortwell` (id 41422239) are never excluded.
+ * Derived into exact databaseId and exact lowercase login sets from one table —
+ * never substring match, so real human logins like `claudesortwell` (id 41422239)
+ * are never excluded.
  */
-const EXCLUDED_BOT_ACCOUNT_IDS = new Set<number>([
-  81847, // claude
-  302489098, // paseo-bot
-  267193182, // codex
-  199161495, // cursoragent
-  291667613, // antfubot
-  223556219, // Copilot
-]);
+const EXCLUDED_BOT_ACCOUNTS: ReadonlyArray<{ id: number; login: string }> = [
+  { id: 81847, login: "claude" },
+  { id: 302489098, login: "paseo-bot" },
+  { id: 267193182, login: "codex" },
+  { id: 199161495, login: "cursoragent" },
+  { id: 291667613, login: "antfubot" },
+  { id: 223556219, login: "copilot" },
+];
 
-const EXCLUDED_BOT_LOGINS = new Set<string>([
-  "claude",
-  "paseo-bot",
-  "codex",
-  "cursoragent",
-  "antfubot",
-  "copilot",
-]);
+const EXCLUDED_BOT_ACCOUNT_IDS = new Set<number>(EXCLUDED_BOT_ACCOUNTS.map((entry) => entry.id));
+const EXCLUDED_BOT_LOGINS = new Set<string>(EXCLUDED_BOT_ACCOUNTS.map((entry) => entry.login));
 
 export interface GitHubActorUser {
   databaseId: number;
@@ -203,15 +198,18 @@ function isContributorsSyncState(value: unknown): value is ContributorsSyncState
 
 /**
  * Merges newly scanned commits (ordered newest-first) onto an existing ledger.
- * Skips merge commits (`parentCount > 1`), deduplicates authors per commit by
- * account ID, and preserves the newest observed login/avatar/URL for each user.
+ * Establishes eligibility and canonical ranking once: skips merge commits
+ * (`parentCount > 1`), deduplicates authors per commit by account ID, keeps raw
+ * avatar URLs (display sizing happens when projecting the wall), and preserves
+ * the newest observed login/avatar/URL for each user.
  */
-export function applyCommitsToLedger(
+function applyCommitsToLedger(
   base: ReadonlyArray<ContributorLedgerEntry>,
   commits: ReadonlyArray<CommitRecord>,
 ): ContributorLedgerEntry[] {
   const byId = new Map<number, ContributorLedgerEntry>();
   for (const entry of base) {
+    if (entry.commits <= 0) continue;
     if (!isIncludedContributor({ databaseId: entry.id, login: entry.login })) continue;
     byId.set(entry.id, { ...entry });
   }
@@ -232,7 +230,7 @@ export function applyCommitsToLedger(
         byId.set(author.databaseId, {
           id: author.databaseId,
           login: author.login,
-          avatarUrl: sizedAvatarUrl(author.avatarUrl),
+          avatarUrl: author.avatarUrl,
           htmlUrl: author.url,
           commits: 1,
         });
@@ -243,7 +241,7 @@ export function applyCommitsToLedger(
       existing.commits += 1;
       if (!seenProfileInNewCommits.has(author.databaseId)) {
         existing.login = author.login;
-        existing.avatarUrl = sizedAvatarUrl(author.avatarUrl);
+        existing.avatarUrl = author.avatarUrl;
         existing.htmlUrl = author.url;
         seenProfileInNewCommits.add(author.databaseId);
       }
@@ -260,17 +258,11 @@ function compareLedgerEntries(a: ContributorLedgerEntry, b: ContributorLedgerEnt
   return a.id - b.id;
 }
 
-export function summarizeLedger(entries: ReadonlyArray<ContributorLedgerEntry>): Contributors {
-  const humans = entries
-    .filter(
-      (entry) =>
-        entry.commits > 0 && isIncludedContributor({ databaseId: entry.id, login: entry.login }),
-    )
-    .sort(compareLedgerEntries);
-
+/** Projects an already-filtered, canonically sorted ledger into the website wall snapshot. */
+function projectContributors(entries: ReadonlyArray<ContributorLedgerEntry>): Contributors {
   return {
-    total: humans.length,
-    shown: humans.slice(0, SHOWN_CONTRIBUTOR_LIMIT).map((entry) => ({
+    total: entries.length,
+    shown: entries.slice(0, SHOWN_CONTRIBUTOR_LIMIT).map((entry) => ({
       login: entry.login,
       avatarUrl: sizedAvatarUrl(entry.avatarUrl),
       htmlUrl: entry.htmlUrl,
@@ -666,7 +658,7 @@ export async function syncContributors(
 
   const baseEntries = scan.mode === "incremental" && checkpoint ? checkpoint.entries : [];
   const entries = applyCommitsToLedger(baseEntries, scan.commits);
-  const contributors = summarizeLedger(entries);
+  const contributors = projectContributors(entries);
 
   if (contributors.total === 0) {
     throw new Error(
@@ -682,7 +674,7 @@ export async function syncContributors(
     entries,
   };
 
-  const cachedSnapshot: CachedContributors = {
+  const cachedSnapshot: CachedValue<Contributors> = {
     fetchedAt: now,
     value: contributors,
   };

@@ -1,17 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { CONTRIBUTORS_CACHE_KEY, SHOWN_CONTRIBUTOR_LIMIT } from "./contributors";
+import { CONTRIBUTORS_CACHE_KEY, SHOWN_CONTRIBUTOR_LIMIT, loadContributors } from "./contributors";
 import {
   CONTRIBUTORS_SYNC_STATE_KEY,
-  applyCommitsToLedger,
   createCloudflareKvStore,
   isIncludedContributor,
-  summarizeLedger,
   syncContributors,
   type CommitRecord,
   type ContributorStore,
   type ContributorsSyncState,
   type GitHubActorUser,
 } from "./contributors-sync";
+import { memoryKv } from "./memory-kv.fixture";
 
 function actor(databaseId: number, login: string, avatarVersion = 4): GitHubActorUser {
   return {
@@ -51,40 +50,22 @@ function memoryStore(): ContributorStore & { values: Map<string, string>; puts: 
   };
 }
 
-/** Fake GitHub GraphQL endpoint backed by an ordered commit list (newest first). */
-function fakeGraphQL(
+function serializeGraphQLTarget(
   commits: ReadonlyArray<CommitRecord>,
-  options: {
-    pageSize?: number;
-    onRequest?: (
-      attempt: number,
-      body: { query: string; variables: Record<string, unknown> },
-    ) => Response | null;
-  } = {},
+  cursor: string | null,
+  pageSize: number,
 ) {
-  let requests = 0;
-  const queries: Array<{ query: string; variables: Record<string, unknown> }> = [];
   const headOid = commits[0]?.oid ?? "empty";
+  if (cursor && !cursor.startsWith(`${headOid} `)) {
+    return { error: `Cursor ${cursor} does not match target commit ${headOid}` };
+  }
+  const offset = cursor ? Number(cursor.split(" ")[1]) + 1 : 0;
+  const slice = commits.slice(offset, offset + pageSize);
+  const hasNextPage = offset + slice.length < commits.length;
+  const endCursor = slice.length > 0 ? `${headOid} ${offset + slice.length - 1}` : null;
 
-  const fetchFn = (async (_url: string | URL | Request, init?: RequestInit) => {
-    requests += 1;
-    const body = JSON.parse(String(init?.body ?? "{}")) as {
-      query: string;
-      variables: Record<string, unknown>;
-    };
-    queries.push(body);
-
-    const custom = options.onRequest?.(requests, body);
-    if (custom) return custom;
-
-    const cursor = typeof body.variables.cursor === "string" ? body.variables.cursor : null;
-    const pageSize = Number(body.variables.pageSize ?? options.pageSize ?? 100);
-    const offset = cursor ? Number(cursor.split(" ")[1]) + 1 : 0;
-    const slice = commits.slice(offset, offset + pageSize);
-    const hasNextPage = offset + slice.length < commits.length;
-    const endCursor = slice.length > 0 ? `${headOid} ${offset + slice.length - 1}` : null;
-
-    const target = {
+  return {
+    target: {
       oid: headOid,
       history: {
         pageInfo: { hasNextPage, endCursor },
@@ -99,12 +80,70 @@ function fakeGraphQL(
           },
         })),
       },
-    };
+    },
+  };
+}
 
-    const isPinned = typeof body.variables.oid === "string";
+/**
+ * Fake GitHub GraphQL endpoint backed by an ordered commit list (newest first).
+ * Selects `object` vs `defaultBranchRef` strictly from the GraphQL query text and supports
+ * advancing `defaultBranchRef` mid-scan to prove multi-page walks stay pinned to page 1's OID.
+ */
+function fakeGraphQL(
+  initialCommits: ReadonlyArray<CommitRecord>,
+  options: {
+    pageSize?: number;
+    advanceBranchAfterFirstPage?: CommitRecord[];
+    onRequest?: (
+      attempt: number,
+      body: { query: string; variables: Record<string, unknown> },
+    ) => Response | null;
+  } = {},
+) {
+  let requests = 0;
+  let branchCommits = [...initialCommits];
+  const commitsByHead = new Map<string, CommitRecord[]>();
+  if (initialCommits[0]) commitsByHead.set(initialCommits[0].oid, [...initialCommits]);
+
+  const queries: Array<{ query: string; variables: Record<string, unknown> }> = [];
+
+  const fetchFn = (async (_url: string | URL | Request, init?: RequestInit) => {
+    requests += 1;
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      query: string;
+      variables: Record<string, unknown>;
+    };
+    queries.push(body);
+
+    const custom = options.onRequest?.(requests, body);
+    if (custom) return custom;
+
+    const asksObject = body.query.includes("object(oid:");
+    const asksDefaultBranch = body.query.includes("defaultBranchRef");
+    if (asksObject === asksDefaultBranch) {
+      throw new Error("Expected query to request either defaultBranchRef or object(oid:)");
+    }
+
+    const activeCommits = asksObject
+      ? (commitsByHead.get(String(body.variables.oid ?? "")) ?? [])
+      : branchCommits;
+    const cursor = typeof body.variables.cursor === "string" ? body.variables.cursor : null;
+    const pageSize = Number(body.variables.pageSize ?? options.pageSize ?? 100);
+    const serialized = serializeGraphQLTarget(activeCommits, cursor, pageSize);
+    if ("error" in serialized) {
+      return Response.json({ errors: [{ message: serialized.error }] });
+    }
+
+    if (requests === 1 && options.advanceBranchAfterFirstPage) {
+      branchCommits = [...options.advanceBranchAfterFirstPage, ...branchCommits];
+      commitsByHead.set(branchCommits[0].oid, [...branchCommits]);
+    }
+
     return Response.json({
       data: {
-        repository: isPinned ? { object: target } : { defaultBranchRef: { target } },
+        repository: asksObject
+          ? { object: serialized.target }
+          : { defaultBranchRef: { target: serialized.target } },
       },
     });
   }) as typeof fetch;
@@ -121,17 +160,23 @@ function fakeGraphQL(
 const instantSleep = async () => undefined;
 
 describe("isIncludedContributor", () => {
-  it("excludes the maintainer, [bot] accounts, and verified non-[bot] AI/bot accounts", () => {
+  it("excludes the maintainer and [bot] suffix accounts", () => {
     expect(isIncludedContributor({ databaseId: 711886, login: "boudra" })).toBe(false);
     expect(isIncludedContributor({ databaseId: 1, login: "paseo-bot[bot]" })).toBe(false);
     expect(isIncludedContributor({ databaseId: 2, login: "github-actions[bot]" })).toBe(false);
     expect(isIncludedContributor({ databaseId: 3, login: "factory-droid[bot]" })).toBe(false);
-    expect(isIncludedContributor({ databaseId: 81847, login: "claude" })).toBe(false);
-    expect(isIncludedContributor({ databaseId: 302489098, login: "paseo-bot" })).toBe(false);
-    expect(isIncludedContributor({ databaseId: 267193182, login: "codex" })).toBe(false);
-    expect(isIncludedContributor({ databaseId: 199161495, login: "cursoragent" })).toBe(false);
-    expect(isIncludedContributor({ databaseId: 291667613, login: "antfubot" })).toBe(false);
-    expect(isIncludedContributor({ databaseId: 223556219, login: "Copilot" })).toBe(false);
+  });
+
+  it("excludes known non-[bot] AI/bot accounts by databaseId alone even if renamed", () => {
+    for (const id of [81847, 302489098, 267193182, 199161495, 291667613, 223556219]) {
+      expect(isIncludedContributor({ databaseId: id, login: "renamed-account" })).toBe(false);
+    }
+  });
+
+  it("excludes known non-[bot] AI/bot accounts by exact lowercase login alone", () => {
+    for (const login of ["claude", "paseo-bot", "codex", "cursoragent", "antfubot", "Copilot"]) {
+      expect(isIncludedContributor({ databaseId: 999_999_999, login })).toBe(false);
+    }
   });
 
   it("never substring-excludes real human logins such as claudesortwell", () => {
@@ -141,36 +186,76 @@ describe("isIncludedContributor", () => {
   });
 });
 
-describe("applyCommitsToLedger and summarizeLedger", () => {
-  it("counts co-authors, skips merge commits, deduplicates per commit, and ranks by commits", () => {
+describe("syncContributors", () => {
+  it("counts co-authors, skips merges, deduplicates per commit, pins multi-page scans, and produces a snapshot loadContributors reads", async () => {
     const luoph = actor(1001, "luoph");
     const rrd = actor(1002, "RRD-dev");
     const boudra = actor(711886, "boudra");
     const claude = actor(81847, "claude");
     const humanClaude = actor(41422239, "claudesortwell");
 
-    const entries = applyCommitsToLedger(
-      [],
-      [
-        // Co-authored follow-up PR merged by maintainer: counts luoph once even if listed twice.
-        commit("c4", [boudra, luoph, luoph, claude], { firstParentOid: "c3" }),
-        // Merge commit: skipped completely.
-        commit("c3", [rrd], { parentCount: 2, firstParentOid: "c2" }),
-        // Co-authored by two humans.
-        commit("c2", [boudra, luoph, rrd], { firstParentOid: "c1" }),
-        // Real human whose login contains "claude".
-        commit("c1", [humanClaude], { parentCount: 0, firstParentOid: null }),
-      ],
-    );
+    const history = [
+      // Co-authored follow-up PR merged by maintainer: counts luoph once even if listed twice.
+      commit("c4", [boudra, luoph, luoph, claude], { firstParentOid: "c3" }),
+      // Merge commit: skipped completely.
+      commit("c3", [rrd], { parentCount: 2, firstParentOid: "c2" }),
+      // Co-authored by two humans.
+      commit("c2", [boudra, luoph, rrd], { firstParentOid: "c1" }),
+      // Real human whose login contains "claude".
+      commit("c1", [humanClaude], { parentCount: 0, firstParentOid: null }),
+    ];
 
-    expect(entries.map((entry) => [entry.login, entry.commits])).toEqual([
+    const kv = memoryKv();
+    const puts: string[] = [];
+    const store: ContributorStore = {
+      async get(key) {
+        return kv.values.get(key) ?? null;
+      },
+      async put(key, value) {
+        puts.push(key);
+        await kv.put(key, value);
+      },
+    };
+    const graphql = fakeGraphQL(history, {
+      advanceBranchAfterFirstPage: [
+        commit("c5", [actor(1004, "mid-scan-committer")], { firstParentOid: "c4" }),
+      ],
+    });
+
+    const result = await syncContributors({
+      owner: "getpaseo",
+      repo: "paseo",
+      githubToken: "token",
+      store,
+      pageSize: 2,
+      now: () => 1_700_000_000_000,
+      fetchFn: graphql.fetchFn,
+      sleepFn: instantSleep,
+    });
+
+    expect(result.mode).toBe("full");
+    expect(result.pagesFetched).toBe(2);
+    expect(result.commitsScanned).toBe(4);
+    expect(result.headOid).toBe("c4");
+    expect(result.wroteKv).toBe(true);
+    expect(result.entries.map((entry) => [entry.login, entry.commits])).toEqual([
       ["luoph", 2],
       ["claudesortwell", 1],
       ["RRD-dev", 1],
     ]);
 
-    const summary = summarizeLedger(entries);
-    expect(summary).toEqual({
+    // Checkpoint stores raw avatar URLs without baking in display sizing.
+    expect(result.entries[0].avatarUrl).toBe("https://avatars.githubusercontent.com/u/1001?v=4");
+
+    // Page 2 pinned to c4 via object(oid:) even though defaultBranchRef moved to c5 after page 1.
+    expect(graphql.queries[0].query).toContain("defaultBranchRef");
+    expect(graphql.queries[1].query).toContain("object(oid:");
+    expect(graphql.queries[1].variables.oid).toBe("c4");
+
+    // Display snapshot is written before sync state and read directly by loadContributors.
+    expect(puts).toEqual([CONTRIBUTORS_CACHE_KEY, CONTRIBUTORS_SYNC_STATE_KEY]);
+    const loaded = await loadContributors({ cache: kv, waitUntil: () => undefined });
+    expect(loaded).toEqual({
       total: 3,
       shown: [
         {
@@ -192,63 +277,27 @@ describe("applyCommitsToLedger and summarizeLedger", () => {
     });
   });
 
-  it("caps shown at SHOWN_CONTRIBUTOR_LIMIT while preserving the full total", () => {
-    const entries = Array.from({ length: 120 }, (_, index) => ({
-      id: index + 1,
-      login: `person-${String(index).padStart(3, "0")}`,
-      avatarUrl: `https://avatars.githubusercontent.com/u/${index + 1}?v=4`,
-      htmlUrl: `https://github.com/person-${index}`,
-      commits: 200 - index,
-    }));
-
-    const summary = summarizeLedger(entries);
-    expect(summary.total).toBe(120);
-    expect(summary.shown).toHaveLength(SHOWN_CONTRIBUTOR_LIMIT);
-    expect(summary.shown[0].login).toBe("person-000");
-  });
-});
-
-describe("syncContributors", () => {
-  it("performs a multi-page full scan pinned to page-1 headOid and writes display snapshot before state", async () => {
-    const luoph = actor(1001, "luoph");
-    const rrd = actor(1002, "RRD-dev");
-    const history = [
-      commit("c3", [luoph], { firstParentOid: "c2" }),
-      commit("c2", [luoph, rrd], { firstParentOid: "c1" }),
-      commit("c1", [rrd], { parentCount: 0, firstParentOid: null }),
+  it("caps shown at SHOWN_CONTRIBUTOR_LIMIT while preserving the full total", async () => {
+    const authors = Array.from({ length: 120 }, (_, index) =>
+      actor(index + 1, `person-${String(index).padStart(3, "0")}`),
+    );
+    const commits = [
+      commit("c2", [authors[0]], { firstParentOid: "c1" }),
+      commit("c1", authors, { parentCount: 0, firstParentOid: null }),
     ];
-    const store = memoryStore();
-    const graphql = fakeGraphQL(history);
 
     const result = await syncContributors({
       owner: "getpaseo",
       repo: "paseo",
       githubToken: "token",
-      store,
-      pageSize: 2,
-      now: () => 1_700_000_000_000,
-      fetchFn: graphql.fetchFn,
+      dryRun: true,
+      fetchFn: fakeGraphQL(commits).fetchFn,
       sleepFn: instantSleep,
     });
 
-    expect(result.mode).toBe("full");
-    expect(result.pagesFetched).toBe(2);
-    expect(result.commitsScanned).toBe(3);
-    expect(result.headOid).toBe("c3");
-    expect(result.wroteKv).toBe(true);
-    expect(result.contributors.total).toBe(2);
-    expect(result.contributors.shown.map((item) => item.login)).toEqual(["luoph", "RRD-dev"]);
-
-    // Page 2 pins to the immutable page-1 headOid via object(oid: $oid).
-    expect(graphql.queries[0].variables.oid).toBeUndefined();
-    expect(graphql.queries[1].variables.oid).toBe("c3");
-
-    // Display snapshot is written before sync state.
-    expect(store.puts).toEqual([CONTRIBUTORS_CACHE_KEY, CONTRIBUTORS_SYNC_STATE_KEY]);
-    expect(JSON.parse(store.values.get(CONTRIBUTORS_CACHE_KEY)!)).toEqual({
-      fetchedAt: 1_700_000_000_000,
-      value: result.contributors,
-    });
+    expect(result.contributors.total).toBe(120);
+    expect(result.contributors.shown).toHaveLength(SHOWN_CONTRIBUTOR_LIMIT);
+    expect(result.contributors.shown[0].login).toBe("person-000");
   });
 
   it("performs a fast incremental update from checkpoint and updates renamed handles", async () => {
@@ -266,7 +315,7 @@ describe("syncContributors", () => {
         {
           id: 1001,
           login: luophOld.login,
-          avatarUrl: "https://avatars.githubusercontent.com/u/1001?v=3&s=96",
+          avatarUrl: luophOld.avatarUrl,
           htmlUrl: luophOld.url,
           commits: 2,
         },
@@ -303,18 +352,21 @@ describe("syncContributors", () => {
       {
         id: 1001,
         login: "luoph",
-        avatarUrl: "https://avatars.githubusercontent.com/u/1001?v=5&s=96",
+        avatarUrl: "https://avatars.githubusercontent.com/u/1001?v=5",
         htmlUrl: "https://github.com/luoph",
         commits: 3,
       },
       {
         id: 1003,
         login: "happy-otter",
-        avatarUrl: "https://avatars.githubusercontent.com/u/1003?v=4&s=96",
+        avatarUrl: "https://avatars.githubusercontent.com/u/1003?v=4",
         htmlUrl: "https://github.com/happy-otter",
         commits: 1,
       },
     ]);
+    expect(result.contributors.shown[0].avatarUrl).toBe(
+      "https://avatars.githubusercontent.com/u/1001?v=5&s=96",
+    );
     const savedState = JSON.parse(
       store.values.get(CONTRIBUTORS_SYNC_STATE_KEY)!,
     ) as ContributorsSyncState;
@@ -334,7 +386,7 @@ describe("syncContributors", () => {
         {
           id: 9999,
           login: "ghost-from-old-history",
-          avatarUrl: "https://avatars.githubusercontent.com/u/9999?v=4&s=96",
+          avatarUrl: "https://avatars.githubusercontent.com/u/9999?v=4",
           htmlUrl: "https://github.com/ghost-from-old-history",
           commits: 50,
         },
