@@ -26,11 +26,12 @@ export interface BuildMetadataPromptOptions {
   trailing?: string;
   hostInstructions?: string;
   workspaceGitService?: RepoRootResolver;
+  metadataOverrides?: PaseoMetadataGeneration;
   projectConfigStore: Pick<ProjectConfigStore, "read">;
 }
 
 export async function buildMetadataPrompt(options: BuildMetadataPromptOptions): Promise<string> {
-  const overrides = await readProjectMetadataOverrides(options);
+  const overrides = options.metadataOverrides ?? (await readProjectMetadataOverrides(options));
   let hasProjectOverride = false;
   const styleBlocks = options.styles.map((section) => {
     const override = overrides?.[section.configKey]?.instructions;
@@ -80,6 +81,20 @@ async function readProjectMetadataOverrides(
   } catch {
     return undefined;
   }
+}
+
+export async function readProjectMetadataInstructions(
+  cwd: string,
+  workspaceGitService: RepoRootResolver,
+  projectConfigStore: Pick<ProjectConfigStore, "read">,
+  configKey: MetadataConfigKey,
+): Promise<string | undefined> {
+  const repoRoot = await workspaceGitService.resolveRepoRoot(cwd);
+  const result = await projectConfigStore.read(repoRoot);
+  if (!result.ok) throw new Error("Unable to read project PR instructions");
+  const overrides = result.config?.metadataGeneration;
+  const instructions = overrides?.[configKey]?.instructions;
+  return isNonEmptyString(instructions) ? instructions.trim() : undefined;
 }
 
 function isNonEmptyString(value: unknown): value is string {

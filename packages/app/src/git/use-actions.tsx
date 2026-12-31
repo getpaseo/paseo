@@ -9,6 +9,7 @@ import { getForgePresentation, type Forge } from "@/git/forge";
 import { ForgeBrandIcon, getForgeBrandColorMapping } from "@/git/forge-icon";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { type CheckoutGitAsyncActionId, useCheckoutGitActionsStore } from "@/git/actions-store";
+import { confirmDialog } from "@/utils/confirm-dialog";
 import { useGitErrorToast } from "@/git/error-log";
 import { type CheckoutStatusPayload, useCheckoutStatusQuery } from "@/git/use-status-query";
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
@@ -238,6 +239,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
   const statuses = useCheckoutGitActionsStore((s) => s.getStatuses({ serverId, cwd }));
   const isBusy = useCheckoutGitActionsStore((s) => s.isBusy({ serverId, cwd }));
   // COMPAT(checkoutRemoteOps): added in v0.23.0, remove gate after 2027-06-28.
+  const prPreviewSupported = useHostFeature(serverId, "checkoutPrPreview");
   const supportsRemoteOps = useHostFeature(serverId, "checkoutRemoteOps");
   const githubAutoMergeActionsEnabled = useSessionStore(
     (s) =>
@@ -268,6 +270,64 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
       };
     }
 
+    async function createPr(commitFirst: boolean) {
+      const release = store.acquirePrWorkflow(target);
+      if (!release) return;
+      void persistShipDefault("pr");
+      const messages = commitFirst
+        ? toasts("commitPushAndCreatePr.success", "failedCommitPushAndCreatePr")
+        : toasts("createPr.success", "failedCreatePr");
+      try {
+        // COMPAT(checkoutPrPreview): added in v0.16.0, remove after 2027-05-13.
+        if (!prPreviewSupported) {
+          await (commitFirst ? store.commitPushAndCreatePr(target) : store.createPr(target));
+          toast.show(messages.success, { variant: "success" });
+          return;
+        }
+        const proposal = await store.preparePr({ ...target, commitFirst });
+        const issueLinks: Array<{ number: number; relation: "reference" | "close" }> = [];
+        for (const issue of proposal.issues) {
+          const link = await confirmDialog({
+            title: t("workspace.git.actions.createPr.relatedIssueTitle", {
+              number: issue.number,
+            }),
+            message: `${issue.title}\n${issue.url}`,
+            confirmLabel: t("workspace.git.actions.createPr.linkIssue"),
+            cancelLabel: t("workspace.git.actions.createPr.skipIssue"),
+          });
+          if (!link) continue;
+          const close = await confirmDialog({
+            title: t("workspace.git.actions.createPr.closeIssueTitle", {
+              number: issue.number,
+            }),
+            message: t("workspace.git.actions.createPr.closeIssueMessage"),
+            confirmLabel: t("workspace.git.actions.createPr.closeIssue"),
+            cancelLabel: t("workspace.git.actions.createPr.referenceOnly"),
+          });
+          issueLinks.push({ number: issue.number, relation: close ? "close" : "reference" });
+        }
+        const issueUrls = new Map(proposal.issues.map((issue) => [issue.number, issue.url]));
+        const issueSummary = issueLinks
+          .map(
+            (issue) =>
+              `${issue.relation === "close" ? "Closes" : "Related to"} ${issueUrls.get(issue.number)}`,
+          )
+          .join("\n");
+        const approved = await confirmDialog({
+          title: t("workspace.git.actions.createPr.previewTitle"),
+          message: `${proposal.title}\n\n${proposal.draft ? t("workspace.git.actions.createPr.draftState") : t("workspace.git.actions.createPr.readyState")}\n\n${proposal.body}${issueSummary ? `\n\n${issueSummary}` : ""}`,
+          confirmLabel: t("workspace.git.actions.createPr.confirmCreate"),
+        });
+        if (!approved) return;
+        await store.createPr({ ...target, proposalId: proposal.id, issueLinks });
+        toast.show(messages.success, { variant: "success" });
+      } catch (error) {
+        reportError(error, messages.failure);
+      } finally {
+        release();
+      }
+    }
+
     function mergePr(method: CheckoutPrMergeMethod) {
       void persistShipDefault("pr");
       report(store.mergePr({ ...target, method }), toasts("mergePr.success", "failedMergePr"));
@@ -293,13 +353,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
       commit: () => report(store.commit(target), toasts("commit.success", "failedCommit")),
       commitAndPush: () =>
         report(store.commitAndPush(target), toasts("commitAndPush.success", "failedCommitAndPush")),
-      commitPushAndCreatePr: () => {
-        void persistShipDefault("pr");
-        report(
-          store.commitPushAndCreatePr(target),
-          toasts("commitPushAndCreatePr.success", "failedCommitPushAndCreatePr"),
-        );
-      },
+      commitPushAndCreatePr: () => void createPr(true),
       fetch: () => report(store.fetch(target), toasts("fetch.success", "failedFetch")),
       pull: () => report(store.pull(target), toasts("pull.success", "failedPull")),
       pullRebase: () =>
@@ -308,10 +362,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
       forcePush: () =>
         report(store.forcePush(target), toasts("forcePush.success", "failedForcePush")),
       sync: () => report(store.sync(target), toasts("sync.success", "failedSync")),
-      createPr: () => {
-        void persistShipDefault("pr");
-        report(store.createPr(target), toasts("createPr.success", "failedCreatePr"));
-      },
+      createPr: () => void createPr(false),
       viewPr: () => {
         if (prStatus?.url) {
           openURLInNewTab(prStatus.url);
@@ -347,6 +398,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
     persistShipDefault,
     prStatus?.url,
     pushSuccessKey,
+    prPreviewSupported,
     reportError,
     serverId,
     t,

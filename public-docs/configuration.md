@@ -145,7 +145,7 @@ In **Automatic** mode, Paseo tries candidates in order until one succeeds:
 
 Unmatched defaults are skipped and duplicates are removed before trying the list top to bottom.
 
-In **Manual** mode, Paseo tries only the models listed in `agents.metadataGeneration.providers` in order and never adds built-in defaults or the selected model. If every configured model fails, workspace titles and branch names are skipped and commits and pull requests receive placeholder text. Failures are logged to `$PASEO_HOME/daemon.log` with the provider, model, and error.
+In **Manual** mode, Paseo tries only the models listed in `agents.metadataGeneration.providers` in order and never adds built-in defaults or the selected model. If every configured model fails, workspace titles and branch names are skipped and commits receive placeholder text. Pull requests use placeholder text only if the project has no PR instructions. Failures are logged to `$PASEO_HOME/daemon.log` with the provider, model, and error.
 
 ```json
 {
@@ -200,3 +200,5 @@ Customize wording per repository by adding `metadataGeneration.<key>.instruction
 ```
 
 Each key is optional. Setting a key replaces Paseo's default style for that metadata type instead of appending to it, while functional output requirements still apply.
+
+Pull request instructions can choose draft or ready status and ask Paseo to find related open issues. Review the generated title, body and readiness before Paseo pushes the branch. Choose whether to reference each issue or close it on merge. If the model cannot process your instructions, creation stops. Update older hosts to enable preview and issue discovery.
