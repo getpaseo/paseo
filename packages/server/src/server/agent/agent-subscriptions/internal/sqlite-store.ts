@@ -6,6 +6,8 @@ import { z } from "zod";
 import type { DaemonDatabase, SchemaModule } from "../../../database/index.js";
 import {
   RECIPIENT_CLOSURE_REASONS,
+  enqueueInTransaction,
+  type EnqueueStoreInput,
   type RecipientClosureReason,
 } from "../../agent-messages/index.js";
 import type {
@@ -39,7 +41,15 @@ CREATE INDEX agent_subscriptions_subscriber_idx
 /** The durable agent subscriptions schema in the daemon database. */
 export const agentSubscriptionsSchema: SchemaModule = {
   name: "agent_subscriptions",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
+  migrations: [
+    { up: (sql) => sql.exec(SCHEMA_V1) },
+    {
+      up: (sql) =>
+        sql.exec(
+          "ALTER TABLE agent_subscriptions ADD COLUMN managed_completion INTEGER NOT NULL DEFAULT 0 CHECK (managed_completion IN (0, 1))",
+        ),
+    },
+  ],
 };
 
 interface SubscriptionRow {
@@ -48,6 +58,7 @@ interface SubscriptionRow {
   target_agent_id: string;
   target_server_id: string | null;
   bound_to_parent: number;
+  managed_completion: number;
   last_notified_turn_id: string | null;
   created_at: string;
   updated_at: string;
@@ -55,7 +66,7 @@ interface SubscriptionRow {
 
 const COLUMNS =
   "id, subscriber_agent_id, target_agent_id, target_server_id, bound_to_parent, " +
-  "last_notified_turn_id, created_at, updated_at";
+  "managed_completion, last_notified_turn_id, created_at, updated_at";
 
 function deserializeRow(row: SubscriptionRow): AgentSubscription {
   return {
@@ -64,10 +75,60 @@ function deserializeRow(row: SubscriptionRow): AgentSubscription {
     targetAgentId: row.target_agent_id,
     targetServerId: row.target_server_id,
     boundToParent: row.bound_to_parent === 1,
+    ...(row.managed_completion === 1 && { managedCompletion: true }),
     lastNotifiedTurnId: row.last_notified_turn_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+/** The queue owns this outcome only after both writes commit. No async store calls here. */
+export function commitManagedCompletion(
+  database: DaemonDatabase,
+  record: AgentSubscription,
+  token: string,
+  message: EnqueueStoreInput,
+): "inserted" | "duplicate" | "full" {
+  return database.write((sql) => {
+    const edge = sql.get<{ last_notified_turn_id: string | null }>(
+      "SELECT last_notified_turn_id FROM agent_subscriptions WHERE id = ? AND subscriber_agent_id = ? " +
+        "AND target_agent_id = ? AND target_server_id IS NULL AND managed_completion = 1",
+      record.id,
+      record.subscriberAgentId,
+      record.targetAgentId,
+    );
+    if (!edge) throw new Error("Managed subscription no longer exists");
+    if (edge.last_notified_turn_id === token) return "duplicate";
+    if (edge.last_notified_turn_id !== record.lastNotifiedTurnId) {
+      throw new Error("Stale managed subscription cursor");
+    }
+    const result = enqueueInTransaction({ sql, message });
+    if (result.status === "full") return "full";
+    // The key contains the edge, reason and token, but an unrelated sender can reuse it.
+    if (
+      result.status === "conflict" ||
+      (result.status === "duplicate" &&
+        (result.record.source?.kind !== "agent-notification" ||
+          !result.record.source.managedCompletion ||
+          result.record.source.agentId !== record.targetAgentId ||
+          message.source?.kind !== "agent-notification" ||
+          result.record.source.serverId !== message.source.serverId ||
+          result.record.source.event !== message.source.event ||
+          result.record.text !== message.text))
+    ) {
+      throw new Error("agent_request_key_conflict");
+    }
+    const updated = sql.run(
+      "UPDATE agent_subscriptions SET last_notified_turn_id = ?, updated_at = ? " +
+        "WHERE id = ? AND last_notified_turn_id IS ?",
+      token,
+      new Date().toISOString(),
+      record.id,
+      record.lastNotifiedTurnId,
+    );
+    if (updated.changes !== 1) throw new Error("Managed subscription cursor update failed");
+    return result.status;
+  });
 }
 
 function normalizeServerKey(serverId: string | null): string {
@@ -176,17 +237,19 @@ export function createSqliteAgentSubscriptionStore(
           targetAgentId: input.targetAgentId,
           targetServerId: input.targetServerId,
           boundToParent: input.boundToParent,
+          ...(input.managedCompletion && { managedCompletion: true }),
           lastNotifiedTurnId: input.lastNotifiedTurnId ?? null,
           createdAt: now,
           updatedAt: now,
         };
         sql.run(
-          `INSERT INTO agent_subscriptions (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO agent_subscriptions (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           record.id,
           record.subscriberAgentId,
           record.targetAgentId,
           record.targetServerId,
           record.boundToParent ? 1 : 0,
+          record.managedCompletion ? 1 : 0,
           record.lastNotifiedTurnId,
           record.createdAt,
           record.updatedAt,

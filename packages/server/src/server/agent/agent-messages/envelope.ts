@@ -26,6 +26,7 @@ const agentNotificationSourceSchema = z.object({
   serverId: z.string().min(1).optional(),
   title: z.string().min(1).optional(),
   event: z.enum(["finished", "errored", "permission-required", "closed"]),
+  managedCompletion: z.literal(true).optional(),
 });
 /** Senders a delivery names. A schedule fire is marked by the schedule module alone. */
 export const agentPromptSourceSchema = z.discriminatedUnion("kind", [

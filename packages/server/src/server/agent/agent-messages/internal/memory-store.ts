@@ -66,8 +66,8 @@ export function createMemoryAgentMessageQueueStore(): AgentMessageQueueStore {
     clearHeld: (recipientId) => mutate(recipientId, (current) => clearHeldInQueue(current)),
     clearUrgency: (recipientId, ids) =>
       mutate(recipientId, (current) => clearUrgencyInQueue(current, ids)),
-    promote: (recipientId, targetId, urgency) =>
-      mutate(recipientId, (current) => promoteInQueue(current, targetId, urgency)),
+    promote: (recipientId, targetId, urgency, protectManaged) =>
+      mutate(recipientId, (current) => promoteInQueue(current, targetId, urgency, protectManaged)),
     withdraw: (recipientId, id) => mutate(recipientId, (current) => withdrawFromQueue(current, id)),
     remove: (recipientId, ids) => mutate(recipientId, (current) => removeFromQueue(current, ids)),
     clearRecipient: (recipientId) => mutate(recipientId, (current) => clearQueue(current)),

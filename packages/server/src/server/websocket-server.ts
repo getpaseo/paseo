@@ -1223,6 +1223,7 @@ export class VoiceAssistantWebSocketServer {
         ),
       isRunning: (agentId) => agentManager.hasInFlightRun(agentId),
       canSteer: (agentId) => agentManager.canSteer(agentId),
+      managedCompletionsRequireNewTurn: (id) => agentManager.managedCompletionsRequireNewTurn(id),
       hasPendingPermission: (agentId) => agentManager.hasPendingPermissions(agentId),
       subscribe: (notify) =>
         agentManager.subscribe(

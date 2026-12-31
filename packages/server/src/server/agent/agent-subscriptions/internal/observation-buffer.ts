@@ -13,6 +13,7 @@ export type SubscriptionObservationEvent =
   | {
       kind: "permission";
       snapshot: AgentSnapshotPayload;
+      ordinal?: number;
     }
   | {
       kind: "outcome";
@@ -23,6 +24,16 @@ export type SubscriptionObservationEvent =
       turnId?: string;
       fromInitial?: true;
     };
+
+export interface FrozenCompletion {
+  kind: "completion";
+  ordinal: number;
+  token: string;
+  turnId?: string;
+  reason: "finished" | "was canceled" | "errored" | "suppressed" | "command";
+}
+
+export type BufferedObservation = SubscriptionObservationEvent | FrozenCompletion;
 
 /** How long a target's permission request is held back while a plugin may answer it. */
 export const PERMISSION_NOTICE_GRACE_MS = 20_000;
@@ -35,6 +46,11 @@ export const PERMISSION_NOTICE_GRACE_MS = 20_000;
 export function createObservationBuffer(
   signal: AbortSignal,
   holdPermissionNotices?: () => boolean,
+  capture?: (
+    event?: SubscriptionObservationEvent,
+    turnId?: string,
+  ) => BufferedObservation | undefined,
+  onCaptured?: () => void,
 ) {
   const holdUntil = new Map<string, number>();
   const deliveredPermissions = new Set<string>();
@@ -42,7 +58,7 @@ export function createObservationBuffer(
     string,
     Extract<SubscriptionObservationEvent, { kind: "permission" }>
   >();
-  const queue: SubscriptionObservationEvent[] = [];
+  const queue: BufferedObservation[] = [];
   let failure: unknown;
   let wake: (() => void) | undefined;
 
@@ -52,7 +68,7 @@ export function createObservationBuffer(
   };
   signal.addEventListener("abort", abort, { once: true });
 
-  function enqueueEvent(event: SubscriptionObservationEvent): void {
+  function enqueueEvent(event: BufferedObservation): void {
     if (event.kind === "permission") {
       for (const request of event.snapshot.pendingPermissions) {
         if (deliveredPermissions.has(request.id)) continue;
@@ -71,12 +87,30 @@ export function createObservationBuffer(
     } else {
       queue.push(event);
     }
+    if (event.kind === "completion") onCaptured?.();
     wake?.();
   }
 
   return {
-    push(event: SubscriptionObservationEvent) {
-      enqueueEvent(event);
+    push(event: SubscriptionObservationEvent, turnId?: string) {
+      const observed = capture ? capture(event, turnId) : event;
+      if (observed) enqueueEvent(observed);
+    },
+
+    recheck() {
+      const observed = capture?.();
+      if (observed) enqueueEvent(observed);
+    },
+
+    // A qualified outcome stays at the head, including during admission and retry. Sibling
+    // watches can therefore compare their next ordinals without a second queue.
+    head() {
+      const first = queue[0];
+      return first?.kind === "completion" ? first : undefined;
+    },
+
+    transferred() {
+      queue.shift();
     },
 
     resolved(requestId: string) {
@@ -91,9 +125,10 @@ export function createObservationBuffer(
       wake?.();
     },
 
-    async next(): Promise<SubscriptionObservationEvent> {
+    async next(): Promise<BufferedObservation> {
       while (true) {
         signal.throwIfAborted();
+        if (queue[0]?.kind === "completion") return queue[0];
         const firstPermission = permissions.entries().next().value;
         if (firstPermission && holdPermissionNotices?.()) {
           const remaining = (holdUntil.get(firstPermission[0]) ?? 0) - Date.now();

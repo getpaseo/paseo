@@ -7,6 +7,7 @@ type AgentStatus = AgentSnapshotPayload["status"];
 import type {
   AgentMessageDelivery,
   AgentPromptSource,
+  EnqueueStoreInput,
   RecipientClosureReason,
 } from "../agent-messages/index.js";
 import {
@@ -22,7 +23,12 @@ import {
   subscriptionNotificationEvents,
   type SubscriptionNotificationReason,
 } from "./internal/notification.js";
-import type { SubscriptionObservationEvent } from "./internal/observation-buffer.js";
+import {
+  createObservationBuffer,
+  type BufferedObservation,
+  type FrozenCompletion,
+  type SubscriptionObservationEvent,
+} from "./internal/observation-buffer.js";
 import { createReportTracker, type ReportTracker } from "./internal/report-tracker.js";
 import { migrateLegacyFinishSubscriptions } from "./internal/sqlite-store.js";
 import type { AgentSubscription, AgentSubscriptionStore } from "./store.js";
@@ -34,6 +40,7 @@ export type {
 } from "./store.js";
 export {
   agentSubscriptionsSchema,
+  commitManagedCompletion,
   createSqliteAgentSubscriptionStore,
   migrateLegacyFinishSubscriptions,
 } from "./internal/sqlite-store.js";
@@ -42,14 +49,14 @@ export { createSubscriptionObservation } from "./internal/observation.js";
 export { PERMISSION_NOTICE_GRACE_MS } from "./internal/observation-buffer.js";
 
 export interface SubscriptionObservationSession extends Pick<AgentObservation, "readTurnReply"> {
-  next(): Promise<SubscriptionObservationEvent>;
+  next(): Promise<BufferedObservation>;
   close(): Promise<void>;
 }
 
 /** What agent subscriptions need from message delivery. */
 export type SubscriptionMessages = Pick<
   AgentMessageDelivery,
-  "enqueue" | "hasPending" | "onEnqueued" | "onChange"
+  "enqueue" | "enqueueManagedCompletion" | "hasPending" | "onEnqueued" | "onChange"
 >;
 
 export type SubscriptionReportTracker = Pick<ReportTracker, "onActivity">;
@@ -63,10 +70,12 @@ export interface LocalTargetInfo {
 }
 
 export interface SubscriptionObservation {
+  holdPermissionNotices?: () => boolean;
   open(
     subscription: AgentSubscription,
     signal: AbortSignal,
     reportTracker?: SubscriptionReportTracker,
+    buffer?: ReturnType<typeof createObservationBuffer>,
   ): Promise<SubscriptionObservationSession>;
   /**
    * True when the local agent has real root work of its own (active turn not triggered solely by
@@ -75,6 +84,9 @@ export interface SubscriptionObservation {
    * `excludedNotificationFrom`).
    */
   hasLocalRootWork(agentId: string, excludedNotificationFrom?: ReadonlySet<string>): boolean;
+  /** A continuation has reserved the next turn but has not started it yet. */
+  hasPendingTurnClaim?(agentId: string): boolean;
+  retainManagedFinalizedTurns?(agentId: string, signal: AbortSignal): Set<string>;
   /** True when the completed turn on `targetAgentId` was triggered solely by agent-notifications from `subscriberAgentId`. */
   wasTurnTriggeredOnlyByNotificationFrom(
     targetAgentId: string,
@@ -102,6 +114,7 @@ export interface SubscribeAgentInput {
   targetAgentId: string;
   targetServerId?: string | null;
   boundToParent?: boolean;
+  managedCompletion?: true;
   initialState: InitialTargetState;
 }
 
@@ -141,6 +154,11 @@ export interface QueuedMessageDroppedInput {
 
 export interface AgentSubscriptionsDependencies extends SubscriptionObservation {
   store: AgentSubscriptionStore;
+  commitManagedCompletion?(
+    record: AgentSubscription,
+    token: string,
+    message: EnqueueStoreInput,
+  ): "inserted" | "duplicate" | "full";
   messages(): SubscriptionMessages;
   callerIsActive(agentId: string): Promise<boolean>;
   serverId: string;
@@ -169,6 +187,8 @@ export interface AgentSubscriptions {
   awaitedCount(agentId: string): number;
   /** Number of distinct local active subscribed targets awaited by `agentId` (excludes remote hops). */
   localAwaitedCount(agentId: string): number;
+  /** The manager's existing replay filter, retained only for a managed watch's lifetime. */
+  managedFinalizedTurnIds(targetAgentId: string): Set<string> | undefined;
   /** Subscriber agent IDs currently awaiting at least one active target (`awaitedCount > 0`). */
   listAwaitedAgentIds(): string[];
   /** Called with `subscriberAgentId` whenever its `awaitedCount` changes. */
@@ -201,6 +221,11 @@ interface Watch {
   latestSnapshot: AgentSnapshotPayload | null;
   latestTurnId: string | undefined;
   pendingCommandId?: string;
+  managed?: ReturnType<typeof createObservationBuffer>;
+  finalizedTurnIds?: Set<string>;
+  wakeForOrder?: () => void;
+  pendingPermissionOrdinal?: number;
+  capacityWait?: AbortController;
   /** Count of in-flight notification deliveries for this watch. */
   activeDeliveries: number;
   /** True while a local target's settlement event is in flight to this watch for handoff to subscriber. */
@@ -239,6 +264,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   const archivingTargets = new Map<string, number>();
 
   let closed = false;
+  let ordinal = 0;
   let recovering = true;
   let mutations = Promise.resolve();
   let unsubscribeEnqueued: (() => void) | undefined;
@@ -294,7 +320,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     }
     if (watch.awaitingInitialRun) return true;
     if (visited.has(targetAgentId)) return false;
-    if (watch.pendingHandoff || watch.activeDeliveries > 0) return true;
+    if (watch.pendingHandoff || watch.managed?.head() || watch.activeDeliveries > 0) return true;
     if (deps.hasLocalRootWork(targetAgentId, visited)) return true;
     const nextVisited = new Set(visited);
     nextVisited.add(targetAgentId);
@@ -360,6 +386,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   }
 
   function triggerRecheck(watch: Watch): void {
+    if (watch.managed) {
+      watch.managed.recheck();
+      return;
+    }
     watch.recheckPending = true;
     watch.wakeRecheck?.();
   }
@@ -413,6 +443,19 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     }
   }
 
+  function oldestPending(subscriberId: string): Watch | undefined {
+    let oldest: Watch | undefined;
+    let first = Infinity;
+    for (const watch of outgoingWatches(subscriberId)) {
+      const next = watch.pendingPermissionOrdinal ?? watch.managed?.head()?.ordinal;
+      if (next !== undefined && next < first) {
+        first = next;
+        oldest = watch;
+      }
+    }
+    return oldest;
+  }
+
   function ensureEventHooks(): void {
     if (closed) return;
     if (!unsubscribeEnqueued) {
@@ -421,7 +464,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           const watch = watches.get(
             edgeKey(recipientId, source.agentId, normalizeServerId(source.serverId)),
           );
-          if (watch) watch.reportTracker.markReported();
+          if (watch && !watch.managed) watch.reportTracker.markReported();
         }
         // Any queued message for a local watched target makes it active for non-sender observers.
         const watchers = incomingLocalWatches(recipientId);
@@ -439,11 +482,12 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       });
     }
     if (!unsubscribeQueueChange) {
-      unsubscribeQueueChange = deps.messages().onChange((recipientId) => {
-        refreshAwaitedCounts([recipientId]);
+      unsubscribeQueueChange = deps.messages().onChange((recipientId, hasCapacity) => {
+        if (hasCapacity) oldestPending(recipientId)?.capacityWait?.abort();
         for (const watcher of incomingLocalWatches(recipientId)) {
           triggerRecheck(watcher);
         }
+        refreshAwaitedCounts([recipientId]);
       });
     }
     if (!unsubscribeLocalActivity && deps.subscribeLocalActivity) {
@@ -454,20 +498,18 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           if (hasRootWork) {
             for (const watcher of watchers) {
               // Only mark active when the target's work is not solely a notification from this subscriber.
-              if (deps.hasLocalRootWork(agentId, new Set([watcher.record.subscriberAgentId]))) {
-                watcher.wasActive = true;
-                watcher.awaitingInitialRun = false;
-                watcher.pendingHandoff = false;
-              }
+              if (!deps.hasLocalRootWork(agentId, new Set([watcher.record.subscriberAgentId])))
+                continue;
+              watcher.wasActive = true;
+              watcher.awaitingInitialRun = false;
+              if (!watcher.managed) watcher.pendingHandoff = false;
             }
-          } else if (kind === "settled") {
-            // Keep subscribers awaiting this target until its in-flight settlement event has been
-            // processed and handed off to each subscriber's message queue (preventing premature
-            // grandparent settlement in multi-level trees).
+          } else {
+            // Capture cleared dependencies before a count drop can settle an ancestor.
+            // Legacy watches instead hold the handoff until they process the event.
             for (const watcher of watchers) {
-              if (watcher.wasActive) {
-                watcher.pendingHandoff = true;
-              }
+              if (watcher.managed) watcher.managed.recheck();
+              else if (kind === "settled" && watcher.wasActive) watcher.pendingHandoff = true;
             }
           }
         }
@@ -487,6 +529,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     }
     watch.controller.abort();
     watch.wakeRecheck?.();
+    watch.wakeForOrder?.();
+    if (watch.managed) oldestPending(watch.record.subscriberAgentId)?.wakeForOrder?.();
     refreshAwaitedCounts([watch.record.subscriberAgentId]);
   }
 
@@ -584,12 +628,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         activeTurnBehavior: "steer",
         unarchive: false,
       });
+      if (input.awaitDispatch === false) return;
       const acknowledged = receipt.dispatched.catch((error) => {
         if (!(error instanceof DOMException) || error.name !== "AbortError") throw error;
       });
-      if (input.awaitDispatch === false) {
-        return;
-      }
       if (input.signal) {
         await abortable(acknowledged, input.signal);
       } else {
@@ -600,13 +642,100 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     }
   }
 
-  function attachWatch(
+  /** Only a candidate still waiting for child work may be superseded by a newer turn.
+   * Once qualified, the buffer owns the immutable reference until publication. */
+  function managedBuffer(watch: Watch) {
+    const { subscriberAgentId, targetAgentId } = watch.record;
+    let candidate: Omit<FrozenCompletion, "kind" | "ordinal"> | undefined;
+    let activeTurnId: string | undefined;
+
+    function observeOutcome(
+      event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
+      turnId?: string,
+    ) {
+      if (event.fromInitial && watch.awaitingInitialRun) return;
+      const settled = event.final?.lastSettledTurnId;
+      const token = event.turnId ?? settled;
+      if (!token || (settled && token !== settled)) return;
+      if (token === watch.latestTurnId || token === watch.record.lastNotifiedTurnId) return;
+      watch.awaitingInitialRun = false;
+      candidate = {
+        token,
+        turnId: turnId ?? (activeTurnId === token ? activeTurnId : undefined),
+        reason: event.reason ?? (event.status === "error" ? "errored" : "finished"),
+      };
+      activeTurnId = undefined;
+    }
+
+    function observeActivity(snapshot: AgentSnapshotPayload | null, turnId?: string) {
+      if (!snapshot || snapshot.activeTurn) candidate = undefined;
+      if (!snapshot) {
+        activeTurnId = turnId;
+        // The manager emits idle state before the terminal frame. Keep ancestors waiting
+        // across that gap, but not across work triggered only by the subscriber.
+        watch.pendingHandoff = deps.hasLocalRootWork(targetAgentId, new Set([subscriberAgentId]));
+      }
+      watch.awaitingInitialRun = false;
+    }
+
+    function capture(
+      event?: SubscriptionObservationEvent,
+      turnId?: string,
+    ): BufferedObservation | undefined {
+      if (watch.controller.signal.aborted || archivingTargets.has(targetAgentId)) return;
+      const snapshot = event?.kind === "outcome" ? event.final : event?.snapshot;
+      if (snapshot?.archivedAt) return;
+      if (isDetachedFromParent(watch.record, snapshot)) {
+        return { kind: "state_change", snapshot: snapshot ?? null };
+      }
+      switch (event?.kind) {
+        case "permission":
+          return { ...event, ordinal: ++ordinal };
+        case "activity":
+          observeActivity(event.snapshot, turnId);
+          return;
+        case "out_of_band_completed":
+          candidate = { reason: "command", token: event.commandId };
+          break;
+        case "outcome":
+          observeOutcome(event, turnId);
+          break;
+      }
+      return qualifyCandidate();
+    }
+
+    function qualifyCandidate(): FrozenCompletion | undefined {
+      if (!candidate || deps.hasPendingTurnClaim?.(targetAgentId)) return;
+      if (candidate.reason !== "command") watch.pendingHandoff = false;
+      if (!isTargetSettledForWatch(watch)) return;
+      const outcome = candidate;
+      candidate = undefined;
+      if (outcome.reason !== "command") watch.latestTurnId = outcome.token;
+      if (
+        outcome.reason === "finished" &&
+        deps.wasTurnTriggeredOnlyByNotificationFrom(targetAgentId, outcome.token, subscriberAgentId)
+      ) {
+        outcome.reason = "suppressed";
+      }
+      watch.wasActive = false;
+      return { kind: "completion", ordinal: ++ordinal, ...outcome };
+    }
+    return createObservationBuffer(
+      watch.controller.signal,
+      deps.holdPermissionNotices,
+      capture,
+      () => refreshAwaitedCounts([subscriberAgentId]),
+    );
+  }
+
+  async function attachWatch(
     record: AgentSubscription,
-    options: { initiallyActive: boolean; awaitingInitialRun: boolean },
-  ): Watch {
+    options: { initiallyActive: boolean; awaitingInitialRun: boolean; restoring?: boolean },
+  ): Promise<Watch> {
     const key = edgeKey(record.subscriberAgentId, record.targetAgentId, record.targetServerId);
     const existing = watches.get(key);
     if (existing) {
+      if (existing.managed) return existing;
       existing.record = { ...record };
       if (options.initiallyActive) existing.wasActive = true;
       if (options.awaitingInitialRun) existing.awaitingInitialRun = true;
@@ -629,10 +758,26 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       pendingHandoff: false,
       recheckPending: false,
     };
+    if (record.managedCompletion) {
+      watch.managed = managedBuffer(watch);
+      watch.finalizedTurnIds = deps.retainManagedFinalizedTurns?.(
+        record.targetAgentId,
+        watch.controller.signal,
+      );
+    }
     watches.set(key, watch);
     refreshAwaitedCounts([record.subscriberAgentId]);
 
-    watch.task = runWatch(watch).catch((error) => {
+    let opened: SubscriptionObservationSession | undefined;
+    if (watch.managed && !options.restoring) {
+      try {
+        opened = await deps.open(watch.record, watch.controller.signal, undefined, watch.managed);
+      } catch (error) {
+        stopWatch(watch);
+        throw error;
+      }
+    }
+    watch.task = runWatch(watch, opened).catch((error) => {
       deps.logger.error(
         { err: error, subscriptionId: watch.record.id },
         "Agent subscription failed",
@@ -649,15 +794,17 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   }
 
   async function persistLastNotified(watch: Watch, token: string): Promise<void> {
-    watch.record.lastNotifiedTurnId = token;
     await deps.store.updateLastNotifiedTurnId(watch.record.id, token);
+    watch.record.lastNotifiedTurnId = token;
   }
 
-  async function runWatch(watch: Watch): Promise<void> {
+  async function runWatch(
+    watch: Watch,
+    observation?: SubscriptionObservationSession,
+  ): Promise<void> {
     const signal = watch.controller.signal;
     const deliveredPermissions = new Set<string>();
-    let observation: SubscriptionObservationSession | undefined;
-    let pendingNext: Promise<SubscriptionObservationEvent> | undefined;
+    let pendingNext: Promise<BufferedObservation> | undefined;
     let retries = 0;
     let warned = false;
 
@@ -696,12 +843,19 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         lastAssistantMessage: reply ? abortable(readTurnReply(reply.turnId), signal) : null,
         messageId: `${watch.record.id}:${messageId}`,
         signal,
+        awaitDispatch: !watch.managed,
       });
     }
 
-    async function nextEvent(): Promise<SubscriptionObservationEvent | "recheck" | undefined> {
+    async function nextEvent(): Promise<BufferedObservation | "recheck" | undefined> {
       try {
-        observation ??= await deps.open(watch.record, signal, watch.reportTracker);
+        observation ??= await deps.open(
+          watch.record,
+          signal,
+          watch.managed ? undefined : watch.reportTracker,
+          watch.managed,
+        );
+        if (watch.managed) return await observation.next();
         if (watch.recheckPending) {
           watch.recheckPending = false;
           return "recheck";
@@ -1122,17 +1276,97 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       return false;
     }
 
+    async function waitForOrder(): Promise<void> {
+      while (!signal.aborted && oldestPending(watch.record.subscriberAgentId) !== watch) {
+        await new Promise<void>((resolve) => {
+          watch.wakeForOrder = resolve;
+        });
+        watch.wakeForOrder = undefined;
+      }
+      signal.throwIfAborted();
+    }
+
+    async function transfer(event: FrozenCompletion): Promise<boolean> {
+      const record = watch.record;
+      const { subscriberAgentId, targetAgentId } = record;
+      await waitForOrder();
+      if (!(await deps.callerIsActive(subscriberAgentId))) {
+        await removeSubscriptionAndStop(watch);
+        return true;
+      }
+      signal.throwIfAborted();
+      const { reason, token, turnId } = event;
+      if (reason === "suppressed") {
+        await persistLastNotified(watch, token);
+      } else if (reason === "command") {
+        await deliverFinished(await watchTitle(undefined), undefined, token);
+      } else {
+        const title = await watchTitle(undefined);
+        signal.throwIfAborted();
+        const result = deps.messages().enqueueManagedCompletion(
+          {
+            recipientId: subscriberAgentId,
+            messageId: `${record.id}:${reason === "finished" ? "idle" : reason}:${token}`,
+            text: formatSubscriptionNotificationBody({
+              targetAgentId,
+              serverId: deps.serverId,
+              title,
+              reason,
+              lastAssistantMessage: null,
+              managedCompletion: { turnId },
+            }),
+            source: {
+              kind: "agent-notification",
+              agentId: targetAgentId,
+              serverId: deps.serverId,
+              title,
+              event: subscriptionNotificationEvents[reason],
+              managedCompletion: true,
+            },
+          },
+          (message) => {
+            const status = deps.commitManagedCompletion!(record, token, message);
+            if (status !== "full") record.lastNotifiedTurnId = token;
+            return status;
+          },
+        );
+        if (result === "full") {
+          const wait = new AbortController();
+          watch.capacityWait = wait;
+          await delay(AbortSignal.any([signal, wait.signal]), retries++);
+          watch.capacityWait = undefined;
+          return false;
+        }
+      }
+      watch.managed!.transferred();
+      retries = 0;
+      warned = false;
+      oldestPending(subscriberAgentId)?.wakeForOrder?.();
+      refreshAwaitedCounts([subscriberAgentId]);
+      return false;
+    }
+
     let retryEvent: SubscriptionObservationEvent | "recheck" | undefined;
 
     async function runStep(): Promise<boolean> {
       const event = retryEvent ?? (await nextEvent());
-      if (!event) return false;
+      if (!event || signal.aborted) return false;
+      if (event !== "recheck" && event.kind === "completion") return transfer(event);
       retryEvent = event;
+      if (event !== "recheck" && event.kind === "permission" && event.ordinal !== undefined) {
+        watch.pendingPermissionOrdinal = event.ordinal;
+        await waitForOrder();
+      }
       const hadPendingHandoff =
         watch.pendingHandoff &&
         (event === "recheck" || event.kind === "outcome" || event.kind === "state_change");
       try {
         const done = await processEvent(event);
+        if (watch.pendingPermissionOrdinal !== undefined) {
+          watch.pendingPermissionOrdinal = undefined;
+          oldestPending(watch.record.subscriberAgentId)?.wakeForOrder?.();
+          refreshAwaitedCounts([watch.record.subscriberAgentId]);
+        }
         retryEvent = undefined;
         retries = 0;
         warned = false;
@@ -1176,7 +1410,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       return;
     }
     if (record.targetServerId !== null) {
-      attachWatch(record, {
+      await attachWatch(record, {
         initiallyActive: record.lastNotifiedTurnId === null,
         awaitingInitialRun: false,
       });
@@ -1205,9 +1439,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       deps.hasLocalRootWork(record.targetAgentId, new Set([record.subscriberAgentId])) ||
       (info.lastSettledTurnId !== null && info.lastSettledTurnId !== record.lastNotifiedTurnId) ||
       (record.lastNotifiedTurnId === null && info.status === "error");
-    attachWatch(record, {
+    await attachWatch(record, {
       initiallyActive: active,
       awaitingInitialRun: false,
+      restoring: true,
     });
   }
 
@@ -1258,24 +1493,44 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         ensureEventHooks();
         const targetServerId = normalizeServerId(input.targetServerId);
         const { initialState } = input;
-        const existing =
-          input.boundToParent === undefined
-            ? await deps.store.get(input.subscriberAgentId, input.targetAgentId, targetServerId)
-            : null;
+        if (
+          input.managedCompletion &&
+          (targetServerId || !input.boundToParent || !deps.commitManagedCompletion)
+        ) {
+          throw new Error("Managed completions require a local parent and durable publication");
+        }
+        const existing = await deps.store.get(
+          input.subscriberAgentId,
+          input.targetAgentId,
+          targetServerId,
+        );
+        if (input.managedCompletion && existing && !existing.managedCompletion) {
+          throw new Error("Existing subscription is not a managed completion watch");
+        }
+        if (existing?.managedCompletion) {
+          await attachWatch(existing, { initiallyActive: false, awaitingInitialRun: false });
+          return existing;
+        }
         const boundToParent = input.boundToParent ?? existing?.boundToParent ?? false;
         const record = await deps.store.upsert({
           subscriberAgentId: input.subscriberAgentId,
           targetAgentId: input.targetAgentId,
           targetServerId,
           boundToParent,
+          managedCompletion: input.managedCompletion,
           ...(initialState.kind === "idle"
             ? { lastNotifiedTurnId: remoteSettledToken(initialState.settled) ?? NO_SETTLED_TURN }
             : {}),
         });
-        attachWatch(record, {
-          initiallyActive: initialState.kind === "active" || initialState.kind === "starting",
-          awaitingInitialRun: initialState.kind === "starting",
-        });
+        try {
+          await attachWatch(record, {
+            initiallyActive: initialState.kind === "active" || initialState.kind === "starting",
+            awaitingInitialRun: initialState.kind === "starting",
+          });
+        } catch (error) {
+          if (!existing) await deps.store.remove(record.id);
+          throw error;
+        }
         return record;
       }).finally(() => {
         const remaining = (registering.get(input.subscriberAgentId) ?? 1) - 1;
@@ -1343,6 +1598,13 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
 
     awaitedCount,
     localAwaitedCount,
+    managedFinalizedTurnIds(targetAgentId) {
+      for (const watch of watches.values()) {
+        if (watch.finalizedTurnIds && watch.record.targetAgentId === targetAgentId) {
+          return watch.finalizedTurnIds;
+        }
+      }
+    },
     listAwaitedAgentIds,
 
     onAwaitedChange(listener) {
@@ -1486,6 +1748,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       for (const watch of watches.values()) {
         watch.controller.abort();
         watch.wakeRecheck?.();
+        watch.wakeForOrder?.();
       }
       await mutations;
       await Promise.all(tasks);

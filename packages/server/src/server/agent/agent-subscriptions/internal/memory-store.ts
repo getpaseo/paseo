@@ -71,6 +71,7 @@ export function createMemoryAgentSubscriptionStore(): AgentSubscriptionStore {
         targetAgentId: input.targetAgentId,
         targetServerId: input.targetServerId,
         boundToParent: input.boundToParent,
+        ...(input.managedCompletion && { managedCompletion: true }),
         lastNotifiedTurnId: input.lastNotifiedTurnId ?? null,
         createdAt: now,
         updatedAt: now,

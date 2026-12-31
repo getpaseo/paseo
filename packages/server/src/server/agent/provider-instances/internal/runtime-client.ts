@@ -79,6 +79,7 @@ const MEMBER_PHASE: { [K in keyof AgentClient]-?: MemberPhase<K> } = {
   retire: "static",
   provider: "static",
   capabilities: "negotiated",
+  managedCompletionsRequireNewTurn: "static",
   catalogRefresh: "static",
   supportsLaunchWrap: "static",
   installation: "static",

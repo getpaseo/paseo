@@ -2780,6 +2780,7 @@ function isRemovedRecordedModelError(error: unknown): boolean {
 
 export class OmpAgentClient implements AgentClient {
   readonly provider: AgentProvider = OMP_PROVIDER;
+  readonly managedCompletionsRequireNewTurn = true;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
   readonly installation: AgentClientInstallation;
 

@@ -43,4 +43,5 @@ export { createMemoryAgentMessageQueueStore } from "./internal/memory-store.js";
 export {
   agentMessageQueueSchema,
   createSqliteAgentMessageQueueStore,
+  enqueueInTransaction,
 } from "./internal/sqlite-store.js";

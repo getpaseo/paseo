@@ -4,8 +4,10 @@ export interface AgentSubscription {
   targetAgentId: string;
   /** Null when the target lives on the local daemon. */
   targetServerId: string | null;
-  /** True only when auto-created by attached `create_agent`; cleared eagerly on human detach. */
+  /** Cleared eagerly on human detach. */
   boundToParent: boolean;
+  /** Opted in at creation, never inferred from parentage. */
+  managedCompletion?: true;
   /** Last settled turn or outcome token delivered (or intentionally suppressed) to this subscriber. */
   lastNotifiedTurnId: string | null;
   createdAt: string;
@@ -17,6 +19,7 @@ export interface AgentSubscriptionUpsertInput {
   targetAgentId: string;
   targetServerId: string | null;
   boundToParent: boolean;
+  managedCompletion?: true;
   /** When provided, sets or updates `lastNotifiedTurnId`; when undefined, preserves existing value on update (or null on insert). */
   lastNotifiedTurnId?: string | null;
 }

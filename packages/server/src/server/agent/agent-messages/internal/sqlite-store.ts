@@ -190,7 +190,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
   );
 }
 
-function enqueueInTransaction(input: {
+export function enqueueInTransaction(input: {
   sql: WriteSql;
   message: EnqueueStoreInput;
 }): EnqueueStoreResult {
@@ -381,11 +381,15 @@ export function createSqliteAgentMessageQueueStore(
       recipientId: string,
       targetId: string,
       urgency: QueuedMessageUrgency,
+      protectManaged = false,
     ): Promise<PromoteStoreResult> {
       assertValidRecipientId(recipientId);
       return database.write((sql) => {
-        const target = sql.get<{ seq: number; state: QueuedMessageState }>(
-          "SELECT seq, state FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?",
+        const protectedRow = protectManaged
+          ? "json_extract(source_json, '$.managedCompletion') = 1"
+          : "0";
+        const target = sql.get<{ seq: number; state: QueuedMessageState; protected: number }>(
+          `SELECT seq, state, ${protectedRow} AS protected FROM agent_message_queue_items WHERE recipient_id = ? AND id_json = ?`,
           recipientId,
           encodeText(targetId),
         );
@@ -395,11 +399,12 @@ export function createSqliteAgentMessageQueueStore(
         if (target.state === "dispatching") {
           return { status: "already_dispatching" };
         }
+        if (target.protected) throw new Error("Managed completions require a new turn");
         // Prefix 0..target advances in FIFO admission order; items already
         // dispatching stay in flight untouched while queued items are released.
         sql.run(
           "UPDATE agent_message_queue_items " +
-            "SET held = 0, urgency = ? " +
+            `SET held = 0, urgency = CASE WHEN ${protectedRow} THEN NULL ELSE ? END ` +
             "WHERE recipient_id = ? AND seq <= ? AND state = 'queued'",
           urgency,
           recipientId,
@@ -412,7 +417,9 @@ export function createSqliteAgentMessageQueueStore(
           )
           .map(deserializeRow);
         const promoted = items
-          .filter((item) => item.seq <= target.seq && item.state === "queued")
+          .filter(
+            (item) => item.seq <= target.seq && item.state === "queued" && item.urgency !== null,
+          )
           .map(cloneQueuedMessage);
         return { status: "promoted", promoted, items };
       });

@@ -6,6 +6,7 @@ import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import { afterEach, describe, expect, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { openDaemonDatabase } from "../../database/index.js";
+import { gate } from "../../test-utils/gate.js";
 import { AgentManager } from "../agent-manager.js";
 import { AgentProjector } from "../agent-projections.js";
 import {
@@ -29,6 +30,7 @@ import { createAgentSubscriptions } from "./index.js";
 import { createSubscriptionObservation } from "./internal/observation.js";
 import {
   agentSubscriptionsSchema,
+  commitManagedCompletion,
   createSqliteAgentSubscriptionStore,
 } from "./internal/sqlite-store.js";
 
@@ -209,6 +211,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     home: string,
     options: {
       canSteer?: boolean;
+      managedCompletionsRequireNewTurn?: true;
       manualTimers?: boolean;
       onCommandProcessed?: () => void;
       waitForResume?: (agentId: string) => Promise<void>;
@@ -243,6 +246,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
 
     const client: AgentClient = {
       provider: "codex",
+      managedCompletionsRequireNewTurn: options.managedCompletionsRequireNewTurn,
       capabilities: {
         supportsStreaming: true,
         supportsSessionPersistence: true,
@@ -288,6 +292,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       schedule,
       isRunning: (agentId) => manager.hasInFlightRun(agentId),
       canSteer: (agentId) => manager.canSteer(agentId),
+      managedCompletionsRequireNewTurn: (id) => manager.managedCompletionsRequireNewTurn(id),
       hasPendingPermission: (agentId) => manager.hasPendingPermissions(agentId),
       subscribe: (notify) =>
         manager.subscribe(
@@ -297,6 +302,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
           { replayState: false },
         ),
       onStop: (notify) => manager.onStop(notify),
+      onFollowUpCleared: (agentId) => manager.releasePendingTurnClaim(agentId),
       awaitStart: (id, started) => waitForAgentRunStartWithTimeout(manager, id, started),
       dispatch: async (request) => {
         const result = await sendPreparedPromptToAgent({
@@ -343,6 +349,8 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     });
     const subscriptions = createAgentSubscriptions({
       store,
+      commitManagedCompletion: (record, token, message) =>
+        commitManagedCompletion(database, record, token, message),
       messages: () => delivery,
       callerIsActive: async (agentId) => !(await storage.get(agentId))?.archivedAt,
       serverId: "origin",
@@ -371,17 +379,30 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     );
     await subscriptions.start();
 
-    async function createAgent(title: string, workspaceId?: string) {
+    async function createAgent(title: string, workspaceId?: string, parentId?: string) {
       lastCreatedSession = null;
       const created = await manager.createAgent(
         { provider: "codex", cwd: home, title },
         undefined,
-        { workspaceId },
+        { workspaceId, labels: parentId ? { "paseo.parent-agent-id": parentId } : undefined },
       );
       const session = lastCreatedSession!;
       session.onTurnStart = (turn) => options.onTurnStart?.(created.id, turn, session) ?? null;
       sessions.set(created.id, session);
       return { id: created.id, session };
+    }
+
+    async function managedChild(parentId: string, title: string) {
+      const child = await createAgent(title, `workspace-${title}`, parentId);
+      const input = {
+        subscriberAgentId: parentId,
+        targetAgentId: child.id,
+        initialState: { kind: "starting" },
+        boundToParent: true,
+        managedCompletion: true,
+      } as const;
+      const edge = await subscriptions.subscribe(input);
+      return { ...child, edge, input };
     }
 
     async function startWorker(callerAgentId: string, title: string, subscribe: boolean) {
@@ -495,6 +516,8 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       subscriptions,
       sessions,
       createAgent,
+      managedChild,
+      database,
       startWorker,
       stateBucket,
       sendHumanPrompt,
@@ -504,6 +527,257 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       close,
     };
   }
+
+  test("a retired autonomous terminal replay cannot rewind settlement beyond the ordinary 50-turn filter", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-autonomous-replay-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { manualTimers: true });
+    try {
+      const { delivery, manager, store } = daemon;
+      const parent = await daemon.createAgent("Parent");
+      const a = await daemon.managedChild(parent.id, "A");
+      const b = await daemon.managedChild(parent.id, "B");
+      const notices: string[] = [];
+      delivery.onEnqueued(({ id }) => notices.push(id));
+      const expected: string[] = [];
+      for (let index = 1; index <= 52; index++) {
+        const published = deferred<string>();
+        const off = delivery.onEnqueued(({ id }) => published.resolve(id));
+        const turnId = a.session.startAutonomousTurn("finished");
+        const id = `${a.edge.id}:idle:${turnId}`;
+        expected.push(id);
+        expect(await published.promise).toBe(id);
+        off();
+        expect((await delivery.withdraw(parent.id, id)).status).toBe("withdrawn");
+      }
+      // Fence the replay on A's own session event queue before letting B settle.
+      const processed = gate();
+      const unsubscribe = manager.subscribe(
+        (event) => {
+          if (
+            event.type === "agent_stream" &&
+            event.event.type === "timeline" &&
+            event.event.item.type === "tool_call" &&
+            event.event.item.callId === "fence"
+          ) {
+            processed.enter();
+          }
+        },
+        { agentId: a.id, replayState: false },
+      );
+      a.session.push({ type: "turn_completed", provider: "codex", turnId: "auto-1" });
+      a.session.push({
+        type: "timeline",
+        provider: "codex",
+        item: {
+          type: "tool_call",
+          callId: "fence",
+          name: "Bash",
+          status: "completed",
+          error: null,
+        },
+      });
+      await processed.entered;
+      unsubscribe();
+      b.session.startAutonomousTurn("finished");
+      const b1 = `${b.edge.id}:idle:auto-1`;
+      await until(() => notices.includes(b1));
+      expect(notices).toEqual([...expected, b1]);
+      expect((await delivery.list(parent.id)).items.map(({ id }) => id)).toEqual([b1]);
+      expect(manager.getAgent(a.id)?.lastSettledTurnId).toBe("auto-52");
+      expect((await store.get(parent.id, a.id, null))?.lastNotifiedTurnId).toBe("auto-52");
+
+      // A genuinely new terminal is valid even if the provider omitted turn_started.
+      a.session.push({ type: "turn_completed", provider: "codex", turnId: "unpaired" });
+      const unpaired = `${a.edge.id}:idle:unpaired`;
+      await until(() => notices.includes(unpaired));
+      expect(notices).toEqual([...expected, b1, unpaired]);
+      expect(manager.getAgent(a.id)?.lastSettledTurnId).toBe("unpaired");
+      expect((await store.get(parent.id, a.id, null))?.lastNotifiedTurnId).toBe("unpaired");
+      await daemon.subscriptions.unsubscribe(a.input);
+      expect(manager.getAgent(a.id)?.finalizedForegroundTurnIds.size).toBe(50);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test.each(["withdraw", "start"] as const)(
+    "managed foreground settlement waits for a claimed follow-up to %s",
+    async (action) => {
+      const home = await mkdtemp(join(tmpdir(), "subs-queued-claim-"));
+      homes.push(home);
+      const daemon = await openIntegratedDaemon(home, { manualTimers: true });
+      const lane = gate();
+      try {
+        const { delivery, manager, subscriptions, store } = daemon;
+        manager.setQueuedFollowUpHook({
+          hasReadyFollowUp: (id) => delivery.hasReadyFollowUp(id),
+          onForegroundTurnFinalized: (id) => delivery.notifyTurnEnded(id),
+        });
+        const parent = await daemon.createAgent("Parent");
+        const child = await daemon.managedChild(parent.id, "Child");
+        await (
+          await daemon.sendHumanPrompt(child.id, "first")
+        ).dispatched;
+        const next = await daemon.sendHumanPrompt(child.id, "follow-up");
+        const held = delivery.runInOrder(child.id, () => lane.pass());
+        await lane.entered;
+        const claimed = gate();
+        const unsubscribe = manager.subscribe(
+          (event) => {
+            if (
+              event.type === "agent_stream" &&
+              event.event.type === "turn_completed" &&
+              event.event.nextTurnPending
+            )
+              claimed.enter();
+          },
+          { agentId: child.id, replayState: false },
+        );
+        child.session.completeTurn("first result");
+        await claimed.entered;
+        unsubscribe();
+        expect(manager.getAgent(child.id)?.pendingTurnClaim).toBe("queued_follow_up");
+        expect(subscriptions.awaitedCount(parent.id)).toBe(1);
+        expect(delivery.pendingMessageIds(parent.id)).toEqual([]);
+        if (action === "withdraw") {
+          expect((await delivery.withdraw(child.id, next.messageId)).status).toBe("withdrawn");
+        }
+        lane.release();
+        await held;
+        if (action === "start") {
+          await next.dispatched;
+          expect(delivery.pendingMessageIds(parent.id)).toEqual([]);
+          child.session.completeTurn("second result");
+        }
+        const expectedTurn = action === "start" ? "turn-2" : "turn-1";
+        await until(
+          () =>
+            !manager.hasInFlightRun(child.id) &&
+            !delivery.hasPending(child.id) &&
+            manager.getAgent(child.id)?.pendingTurnClaim === null &&
+            !subscriptions.awaitedCount(parent.id),
+        );
+        expect(child.session.turns).toHaveLength(action === "start" ? 2 : 1);
+        const { items } = await delivery.list(parent.id);
+        expect(items.map(({ id }) => id)).toEqual([`${child.edge.id}:idle:${expectedTurn}`]);
+        expect(items[0]!.text).toContain(`--turn-id ${expectedTurn} --json`);
+        expect((await store.get(parent.id, child.id, null))?.lastNotifiedTurnId).toBe(expectedTurn);
+      } finally {
+        lane.release();
+        await daemon.close();
+      }
+    },
+  );
+
+  test("managed A1 B1 A2 survive duplicates and tool return, then enter the next turn once each", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-managed-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, {
+      manualTimers: true,
+      managedCompletionsRequireNewTurn: true,
+    });
+    try {
+      const { delivery, subscriptions, manager } = daemon;
+      const parent = await daemon.createAgent("Parent");
+      const a = await daemon.managedChild(parent.id, "A");
+      const b = await daemon.managedChild(parent.id, "B");
+      expect((await subscriptions.subscribe(a.input)).id).toBe(a.edge.id);
+      expect(delivery.pendingMessageIds(parent.id)).toEqual([]);
+      await (
+        await daemon.sendHumanPrompt(parent.id, "build")
+      ).dispatched;
+      const ids = [
+        `${a.edge.id}:idle:auto-1`,
+        `${b.edge.id}:idle:auto-1`,
+        `${a.edge.id}:idle:auto-2`,
+      ];
+      for (const [index, child] of [a, b, a].entries()) {
+        const turnId = child.session.startAutonomousTurn("private child output");
+        await until(() => manager.getAgent(child.id)?.lastSettledTurnId === turnId);
+        child.session.push({ type: "turn_completed", provider: "codex", turnId });
+        child.session.push({ type: "background_work", provider: "codex", items: [] });
+        await until(() => delivery.pendingMessageIds(parent.id).length === index + 1);
+      }
+      await daemon.tickTimers();
+      const returned = deferred<void>();
+      const unsubscribe = manager.subscribe(
+        (event) => {
+          if (
+            event.type === "agent_stream" &&
+            event.event.type === "timeline" &&
+            event.event.item.type === "tool_call" &&
+            event.event.item.callId === "build"
+          ) {
+            returned.resolve();
+          }
+        },
+        { agentId: parent.id, replayState: false },
+      );
+      parent.session.push({
+        type: "timeline",
+        provider: "codex",
+        item: {
+          type: "tool_call",
+          callId: "build",
+          name: "Bash",
+          status: "completed",
+          error: null,
+        },
+      });
+      await returned.promise;
+      unsubscribe();
+      await delivery.runInOrder(parent.id, async () => {});
+      expect(parent.session.steers).toEqual([]);
+      expect(parent.session.turns).toHaveLength(1);
+      const queued = (await delivery.list(parent.id)).items;
+      expect(queued.map((item) => item.id)).toEqual(ids);
+      expect(queued.map((item) => item.urgency)).toEqual([null, null, null]);
+      expect(queued[0]).toMatchObject({
+        unarchive: false,
+        source: { kind: "agent-notification", agentId: a.id, managedCompletion: true },
+      });
+      expect(queued[0]!.text).toContain(`paseo logs ${a.id} --turn-id auto-1 --json`);
+      expect(queued[0]!.text).not.toContain("private child output");
+      expect((await subscriptions.subscribe(a.input)).lastNotifiedTurnId).toBe("auto-2");
+      parent.session.completeTurn("build done");
+      await until(() => parent.session.turns.length === 2);
+      expect(parseAgentMessages(parent.session.turns[1]!.prompt)?.map((item) => item.id)).toEqual(
+        ids,
+      );
+      await delivery.runInOrder(parent.id, async () => {});
+      expect((await delivery.list(parent.id)).items).toEqual([]);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("a real notification-only child turn advances the managed cursor without a reciprocal notice", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-managed-reciprocal-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { manualTimers: true });
+    try {
+      const parent = await daemon.createAgent("Parent");
+      const a = await daemon.managedChild(parent.id, "A");
+      const received = await daemon.delivery.enqueue({
+        recipientId: a.id,
+        text: "Agent parent finished.",
+        source: { kind: "agent-notification", agentId: parent.id, event: "finished" },
+      });
+      await daemon.tickTimers();
+      await received.dispatched;
+      a.session.completeTurn("ack");
+      await expect
+        .poll(async () => (await daemon.store.get(parent.id, a.id, null))?.lastNotifiedTurnId, {
+          timeout: 3000,
+        })
+        .toBe("turn-1");
+      expect((await daemon.delivery.list(parent.id)).items).toEqual([]);
+      expect(daemon.subscriptions.awaitedCount(parent.id)).toBe(0);
+    } finally {
+      await daemon.close();
+    }
+  });
 
   test("suppresses human finish alert while awaiting a child (#13128) but NOT for provider background work or PR watches", async () => {
     const home = await mkdtemp(join(tmpdir(), "subs-alert-suppression-"));

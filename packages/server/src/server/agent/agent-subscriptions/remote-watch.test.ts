@@ -33,6 +33,9 @@ async function watchRemote(
   let opened = 0;
   let announce: Parameters<SubscriptionMessages["onEnqueued"]>[0] = () => {};
   const messages: SubscriptionMessages = {
+    enqueueManagedCompletion() {
+      throw new Error("Remote subscriptions must not publish managed completions");
+    },
     async enqueue(message) {
       notices.push(message.text);
       const messageId = message.messageId ?? "notice";

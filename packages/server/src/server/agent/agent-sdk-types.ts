@@ -784,6 +784,8 @@ export interface NativeSessionStoreInstance {
 }
 
 export interface AgentClient {
+  /** Never sweep managed child completions into a running turn. */
+  readonly managedCompletionsRequireNewTurn?: true;
   /**
    * Internal identity of a native session store shared across provider profiles. Pass `instance`
    * for one with its own directory: its launch is not resolved yet, so the settings do not show it.

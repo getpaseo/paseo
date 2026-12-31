@@ -47,16 +47,19 @@ function initialEvent(current: ObservedAgent | null): SubscriptionObservationEve
 function turnEndEvent(
   { snapshot }: ObservedAgent,
   event: TurnTerminalEvent,
+  managedCompletion: boolean,
 ): SubscriptionObservationEvent {
   const settled = settledOutcome(snapshot);
   const outcome = { ...settled, turnId: getAgentStreamEventTurnId(event) ?? settled.turnId };
   if (event.type === "turn_failed") {
     return { ...outcome, status: "error", error: event.error.trim() || outcome.error };
   }
+  // A claimed follow-up projects as running before admission. Managed watches need the
+  // terminal identity in case that claim is released without another turn starting.
+  const claimed = managedCompletion && event.nextTurnPending && snapshot.nextTurnPending;
   if (
-    event.nextTurnPending ||
-    snapshot.status === "running" ||
-    snapshot.status === "initializing"
+    !claimed &&
+    (event.nextTurnPending || snapshot.status === "running" || snapshot.status === "initializing")
   ) {
     return { kind: "activity", snapshot };
   }
@@ -74,6 +77,7 @@ function observeFrame(
   buffer: ReturnType<typeof createObservationBuffer>,
   reportTracker: ObservationReportTracker | undefined,
   frame: AgentFrame,
+  managedCompletion: boolean,
 ): void {
   switch (frame.kind) {
     case "state": {
@@ -92,7 +96,7 @@ function observeFrame(
       return;
     case "turn_started":
       reportTracker?.onActivity({ type: "turn_started", turnId: frame.turnId });
-      buffer.push({ kind: "activity", snapshot: null });
+      buffer.push({ kind: "activity", snapshot: null }, frame.turnId);
       return;
     case "tool_call": {
       const { callId, name, status } = frame.item;
@@ -108,11 +112,11 @@ function observeFrame(
       buffer.resolved(frame.requestId);
       return;
     case "turn_ended": {
-      const event = turnEndEvent(frame.agent, frame.event);
+      const event = turnEndEvent(frame.agent, frame.event, managedCompletion);
       const turnId =
         event.kind === "outcome" ? event.turnId : getAgentStreamEventTurnId(frame.event);
       reportTracker?.onActivity({ type: "turn_ended", turnId });
-      buffer.push(event);
+      buffer.push(event, getAgentStreamEventTurnId(frame.event));
     }
   }
 }
@@ -124,12 +128,13 @@ export async function openSubscriptionObservation(input: {
   signal: AbortSignal;
   reportTracker?: ObservationReportTracker;
   holdPermissionNotices?: () => boolean;
+  buffer?: ReturnType<typeof createObservationBuffer>;
 }): Promise<SubscriptionObservationSession> {
   const { resolver, record, signal, reportTracker, holdPermissionNotices } = input;
   signal.throwIfAborted();
   const controller = new AbortController();
   const lifetime = AbortSignal.any([signal, controller.signal]);
-  const buffer = createObservationBuffer(lifetime, holdPermissionNotices);
+  const buffer = input.buffer ?? createObservationBuffer(lifetime, holdPermissionNotices);
 
   let resolveOpened: (observed: AgentObservation) => void = () => {};
   let rejectOpened: (error: unknown) => void = () => {};
@@ -144,11 +149,13 @@ export async function openSubscriptionObservation(input: {
       async (host) => {
         // Frames that arrive while the agent is read are newer than what the read returns.
         let newerFrames: AgentFrame[] | null = [];
+        const observe = (frame: AgentFrame) =>
+          observeFrame(buffer, reportTracker, frame, record.managedCompletion === true);
         const observed = await host.observe(
           record.targetAgentId,
           (frame) => {
             if (newerFrames) newerFrames.push(frame);
-            else observeFrame(buffer, reportTracker, frame);
+            else observe(frame);
           },
           lifetime,
           (error) => buffer.fail(error),
@@ -163,7 +170,7 @@ export async function openSubscriptionObservation(input: {
         buffer.push(initial);
         const replayed = newerFrames;
         newerFrames = null;
-        for (const frame of replayed) observeFrame(buffer, reportTracker, frame);
+        for (const frame of replayed) observe(frame);
         resolveOpened(observed);
 
         try {

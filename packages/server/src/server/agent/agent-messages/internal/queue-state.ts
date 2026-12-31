@@ -303,6 +303,7 @@ export function promoteInQueue(
   current: RecipientQueueState,
   targetId: string,
   urgency: QueuedMessageUrgency,
+  protectManaged = false,
 ): TransitionOutcome<PromoteStoreResult> {
   const targetIndex = current.items.findIndex((item) => item.id === targetId);
   if (targetIndex === -1) {
@@ -320,12 +321,19 @@ export function promoteInQueue(
     // Prefix 0..targetIndex advances in FIFO admission order; items already
     // dispatching stay in flight untouched while queued items are released.
     if (index <= targetIndex && copy.state === "queued") {
-      if (copy.held || copy.urgency !== urgency) {
+      const protectedRow =
+        protectManaged &&
+        copy.source?.kind === "agent-notification" &&
+        copy.source.managedCompletion;
+      if (protectedRow && index === targetIndex)
+        throw new Error("Managed completions require a new turn");
+      const nextUrgency = protectedRow ? null : urgency;
+      if (copy.held || copy.urgency !== nextUrgency) {
         copy.held = false;
-        copy.urgency = urgency;
+        copy.urgency = nextUrgency;
         changed = true;
       }
-      promoted.push(cloneQueuedMessage(copy));
+      if (!protectedRow) promoted.push(cloneQueuedMessage(copy));
     }
     return copy;
   });

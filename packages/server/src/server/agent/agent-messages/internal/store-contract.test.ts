@@ -561,6 +561,36 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
     ]);
   });
 
+  test("protected promotion releases the entire held prefix but only makes ordinary rows urgent", async () => {
+    const { store } = await adapter.create();
+    await store.enqueue(makeInput({ id: "peer", held: true }));
+    await store.enqueue(
+      makeInput({
+        id: "finish",
+        held: true,
+        source: {
+          kind: "agent-notification",
+          event: "finished",
+          agentId: "child",
+          managedCompletion: true,
+        },
+      }),
+    );
+    await store.enqueue(makeInput({ id: "urgent", held: true }));
+    await expect(store.promote("agent-1", "finish", "steer", true)).rejects.toThrow("new turn");
+    expect((await store.listAll()).map((row) => row.held)).toEqual([true, true, true]);
+    const result = await store.promote("agent-1", "urgent", "interrupt", true);
+    expect(result).toMatchObject({
+      status: "promoted",
+      promoted: [{ id: "peer" }, { id: "urgent" }],
+    });
+    expect((await store.listAll()).map(({ held, urgency }) => [held, urgency])).toEqual([
+      [false, "interrupt"],
+      [false, null],
+      [false, "interrupt"],
+    ]);
+  });
+
   test("promote promotes FIFO prefix 0..k, clears held, and reports not_found / already_dispatching", async () => {
     const { store } = await adapter.create();
 

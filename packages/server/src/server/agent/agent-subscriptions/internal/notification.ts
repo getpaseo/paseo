@@ -30,6 +30,7 @@ interface SubscriptionNotificationBodyInput {
   title: string;
   reason: SubscriptionNotificationReason;
   lastAssistantMessage: string | null;
+  managedCompletion?: { turnId?: string };
   error?: string | null;
   permissionRequest?: AgentPermissionRequest;
   /** Set when a queued prompt was dropped before delivery because the target was archived or deleted. */
@@ -53,9 +54,20 @@ function formatUndeliveredNotificationBody(
   return sections.join("\n\n");
 }
 
+function turnReference(agentId: string, turnId?: string): string {
+  return turnId
+    ? `Read this turn: paseo logs ${agentId} --turn-id ${turnId} --json`
+    : "Turn reference unavailable.";
+}
+
 export function formatSubscriptionNotificationBody(
   params: SubscriptionNotificationBodyInput,
 ): string {
+  if (params.managedCompletion) {
+    const { turnId } = params.managedCompletion;
+    const status = `Agent ${params.targetAgentId} ${params.reason}.\nServer: ${params.serverId}`;
+    return `${status}\n${turnReference(params.targetAgentId, turnId)}`;
+  }
   if (
     params.undeliveredMessageId &&
     (params.reason === "was archived" || params.reason === "was deleted")

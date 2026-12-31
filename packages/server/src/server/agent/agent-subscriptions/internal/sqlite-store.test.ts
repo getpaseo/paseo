@@ -5,7 +5,13 @@ import { afterEach, describe, expect, test } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../../database/index.js";
 import {
+  agentMessageQueueSchema,
+  createSqliteAgentMessageQueueStore,
+  type EnqueueStoreInput,
+} from "../../agent-messages/index.js";
+import {
   agentSubscriptionsSchema,
+  commitManagedCompletion,
   createSqliteAgentSubscriptionStore,
   migrateLegacyFinishSubscriptions,
   type LegacyUndeliveredNotice,
@@ -20,13 +26,13 @@ describe("SQLite agent subscription store", () => {
     }
   });
 
-  async function openStore() {
+  async function openStore(schema = agentSubscriptionsSchema) {
     const dir = await mkdtemp(join(tmpdir(), "agent-subscriptions-sqlite-"));
     const dbPath = join(dir, "paseo.db");
     const logger = createTestLogger();
     const db: DaemonDatabase = openDaemonDatabase({
       path: dbPath,
-      modules: [agentSubscriptionsSchema],
+      modules: [schema, agentMessageQueueSchema],
       logger,
     });
     // Register dir removal before db.close() so toReversed() closes SQLite before unlinking on Windows.
@@ -40,6 +46,81 @@ describe("SQLite agent subscription store", () => {
     });
     return { dir, dbPath, db, store: createSqliteAgentSubscriptionStore(db), logger };
   }
+
+  const edge = {
+    subscriberAgentId: "parent",
+    targetAgentId: "child",
+    targetServerId: null,
+    boundToParent: true,
+  };
+
+  test("migration and duplicate registrations do not opt an attached MCP edge in", async () => {
+    const { db, dbPath, logger } = await openStore({
+      ...agentSubscriptionsSchema,
+      migrations: agentSubscriptionsSchema.migrations.slice(0, 1),
+    });
+    db.write((sql) =>
+      sql.exec(
+        "INSERT INTO agent_subscriptions VALUES ('id','parent','child',NULL,1,'t0','a','b')",
+      ),
+    );
+    db.close();
+    const reopened = openDaemonDatabase({
+      path: dbPath,
+      modules: [agentSubscriptionsSchema],
+      logger,
+    });
+    cleanups.push(() => reopened.close());
+    const store = createSqliteAgentSubscriptionStore(reopened);
+    const record = await store.upsert({ ...edge, managedCompletion: true });
+    expect([record.id, record.managedCompletion, record.lastNotifiedTurnId]).toEqual([
+      "id",
+      undefined,
+      "t0",
+    ]);
+  });
+
+  test("managed publication verifies pending identity and rejects stale or replaced edges", async () => {
+    const { db, store } = await openStore();
+    const queue = createSqliteAgentMessageQueueStore(db);
+    const record = await store.upsert({ ...edge, managedCompletion: true });
+    const notice: EnqueueStoreInput = {
+      recipientId: "parent",
+      id: `${record.id}:idle:t1`,
+      text: "Agent child finished.",
+      source: {
+        kind: "agent-notification",
+        agentId: "child",
+        serverId: "local",
+        event: "finished",
+        managedCompletion: true,
+      },
+      attachments: [],
+      held: false,
+      urgency: null,
+      unarchive: false,
+      clearPendingPermissions: false,
+      enqueuedAt: "2026-12-31",
+    };
+    await queue.enqueue({ ...notice, source: { kind: "agent-message", agentId: "child" } });
+    expect(() => commitManagedCompletion(db, record, "t1", notice)).toThrow(
+      "agent_request_key_conflict",
+    );
+    expect((await store.list())[0]?.lastNotifiedTurnId).toBeNull();
+    await queue.withdraw("parent", notice.id);
+    await queue.enqueue(notice);
+    expect(commitManagedCompletion(db, record, "t1", notice)).toBe("duplicate");
+    expect((await store.list())[0]?.lastNotifiedTurnId).toBe("t1");
+    await queue.withdraw("parent", notice.id);
+    expect(commitManagedCompletion(db, record, "t1", notice)).toBe("duplicate");
+    const next = { ...notice, id: `${record.id}:idle:t2` };
+    expect(() => commitManagedCompletion(db, record, "t2", next)).toThrow("cursor");
+    await store.remove(record.id);
+    await store.upsert({ ...edge, managedCompletion: true });
+    expect(() => commitManagedCompletion(db, record, "t2", next)).toThrow("subscription");
+    expect(await queue.listAll()).toEqual([]);
+    expect((await store.list())[0]?.lastNotifiedTurnId).toBeNull();
+  });
 
   test("upserts uniquely by (subscriber, target, server), updates fields, and persists across reopen", async () => {
     const { dbPath, db, store, logger } = await openStore();

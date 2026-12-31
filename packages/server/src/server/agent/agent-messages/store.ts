@@ -161,6 +161,7 @@ export interface AgentMessageQueueStore {
     recipientId: string,
     targetId: string,
     urgency: QueuedMessageUrgency,
+    protectManaged?: boolean,
   ): Promise<PromoteStoreResult>;
   withdraw(recipientId: string, id: string): Promise<WithdrawStoreResult>;
   remove(recipientId: string, ids: readonly string[]): Promise<void>;

@@ -58,6 +58,7 @@ export interface ForegroundRunAgentState {
   finalizedForegroundTurnIds: Set<string>;
 }
 
+const MAX_RETAINED_FINALIZED_TURN_IDS = 50;
 const MAX_RETAINED_NOTIFICATION_TURN_IDS = 50;
 const MAX_RETAINED_NOTIFICATION_AGENTS = 200;
 
@@ -365,13 +366,14 @@ export class AgentRunState {
 
   rememberFinalizedTurn(agent: ForegroundRunAgentState, turnId: string): void {
     agent.finalizedForegroundTurnIds.add(turnId);
-    if (agent.finalizedForegroundTurnIds.size <= 50) {
-      return;
-    }
+    this.trimFinalizedTurns(agent.finalizedForegroundTurnIds);
+  }
 
-    const oldest = agent.finalizedForegroundTurnIds.values().next().value;
-    if (oldest) {
-      agent.finalizedForegroundTurnIds.delete(oldest);
+  trimFinalizedTurns(ids: Set<string>): void {
+    if (ids.size <= MAX_RETAINED_FINALIZED_TURN_IDS) return;
+    for (const oldest of ids) {
+      ids.delete(oldest);
+      if (ids.size <= MAX_RETAINED_FINALIZED_TURN_IDS) break;
     }
   }
 

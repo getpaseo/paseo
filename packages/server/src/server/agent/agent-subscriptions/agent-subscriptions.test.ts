@@ -154,6 +154,9 @@ function createHarness(options?: {
   const localActivityListeners = new Set<(agentId: string) => void>();
 
   const messages: SubscriptionMessages = {
+    enqueueManagedCompletion() {
+      throw new Error("Legacy subscriptions must not publish managed completions");
+    },
     async enqueue(message) {
       options?.beforeEnqueue?.();
       const id = message.messageId ?? `msg-${delivered.length + 1}`;

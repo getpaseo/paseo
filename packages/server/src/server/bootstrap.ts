@@ -6,6 +6,7 @@ import { createChangeRequestWatches } from "./agent/change-request-watches/index
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
   agentSubscriptionsSchema,
+  commitManagedCompletion,
   createAgentSubscriptions,
   createSqliteAgentSubscriptionStore,
   createSubscriptionObservation,
@@ -1825,6 +1826,8 @@ async function assemblePaseoDaemon({
 
   const agentSubscriptions = createAgentSubscriptions({
     store: createSqliteAgentSubscriptionStore(database),
+    commitManagedCompletion: (record, token, message) =>
+      commitManagedCompletion(database, record, token, message),
     serverId,
     paseoHome: config.paseoHome,
     logger,

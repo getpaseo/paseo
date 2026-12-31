@@ -100,14 +100,20 @@ export function createSubscriptionObservation(input: {
   });
 
   return {
-    open: (record, signal, reportTracker) =>
+    holdPermissionNotices: input.holdPermissionNotices,
+    open: (record, signal, reportTracker, buffer) =>
       openSubscriptionObservation({
         resolver,
+        buffer,
         record,
         signal,
         reportTracker,
         holdPermissionNotices: input.holdPermissionNotices,
       }),
+
+    hasPendingTurnClaim: (agentId) => Boolean(agentManager.getAgent(agentId)?.pendingTurnClaim),
+    retainManagedFinalizedTurns: (agentId, signal) =>
+      agentManager.retainManagedFinalizedTurns(agentId, signal),
 
     hasLocalRootWork(agentId, excludedNotificationFrom) {
       if (agentManager.hasInFlightRun(agentId)) {

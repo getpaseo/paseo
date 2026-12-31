@@ -700,6 +700,7 @@ export type AgentAttentionCallback = (event: AgentAttentionEvent) => void;
 export interface AwaitedAgents {
   awaitedCount(agentId: string): number;
   localAwaitedCount?(agentId: string): number;
+  managedFinalizedTurnIds?(targetAgentId: string): Set<string> | undefined;
   listAwaitedAgentIds(): string[];
   onAwaitedChange(listener: (agentId: string) => void): () => void;
   beginAgentArchive?(agentId: string): () => void;
@@ -2188,6 +2189,12 @@ export class AgentManager {
     return Boolean(this.agents.get(agentId)?.session?.steerActiveTurn);
   }
 
+  async managedCompletionsRequireNewTurn(agentId: string): Promise<boolean> {
+    const provider =
+      this.agents.get(agentId)?.provider ?? (await this.registry?.get(agentId))?.provider;
+    return Boolean(provider && this.clients.get(provider)?.managedCompletionsRequireNewTurn);
+  }
+
   private hasActiveProviderSwitch(agentId: string): boolean {
     return (this.activeProviderSwitches.get(agentId)?.size ?? 0) > 0;
   }
@@ -2941,6 +2948,16 @@ export class AgentManager {
       ids.add(agentId);
     }
     return Array.from(ids);
+  }
+
+  /**
+   * Keep the manager's one replay filter alive across runtime eviction for a managed watch.
+   * Neither a withdrawn queue row nor an empty turn leaves reliable historical evidence.
+   */
+  retainManagedFinalizedTurns(agentId: string, signal: AbortSignal): Set<string> {
+    const ids = this.agents.get(agentId)?.finalizedForegroundTurnIds ?? new Set<string>();
+    signal.addEventListener("abort", () => this.runs.trimFinalizedTurns(ids), { once: true });
+    return ids;
   }
 
   /** Counts the agents each agent awaits, and announces a change in that count. */
@@ -6489,13 +6506,24 @@ export class AgentManager {
     return promptReady;
   }
 
+  private recordSettlement(agent: ActiveManagedAgent, turnId: string, foreground: boolean): void {
+    const managed = this.awaitedAgents?.managedFinalizedTurnIds?.(agent.id);
+    if (managed) {
+      // Retire autonomous IDs on advancement, not arrival: an unpaired terminal can
+      // still refine the current result. Foreground IDs are final immediately.
+      const previous = agent.lastSettledTurnId;
+      if (previous && previous !== turnId) managed.add(previous);
+      if (foreground) managed.add(turnId);
+    } else if (foreground) {
+      this.runs.rememberFinalizedTurn(agent, turnId);
+    }
+    agent.lastSettledTurnId = turnId;
+  }
+
   /** Returns true when a ready queued follow-up should be woken after `turn_completed` broadcasts. */
   private finalizeForegroundTurn(agent: ActiveManagedAgent, outcome: TurnOutcome): boolean {
     const { turnId } = outcome;
     const mutableAgent = agent;
-    if (turnId) {
-      this.runs.rememberFinalizedTurn(mutableAgent, turnId);
-    }
     mutableAgent.activeForegroundTurnId = null;
     this.applyActiveTurnTerminal(mutableAgent, turnId);
     const terminalError = mutableAgent.lastError;
@@ -8331,7 +8359,8 @@ export class AgentManager {
       turnCallers: new Map<string, DaemonCaller>(),
       permissionCallers: new Map<string, DaemonCaller>(),
       foregroundTurnWaiters: new Set<ForegroundTurnWaiter>(),
-      finalizedForegroundTurnIds: new Set<string>(),
+      finalizedForegroundTurnIds:
+        this.awaitedAgents?.managedFinalizedTurnIds?.(resolvedAgentId) ?? new Set<string>(),
       unsubscribeSession: null,
       persistence: normalizePersistenceForConfig(
         options.persistence ?? session.describePersistence(),
@@ -8991,7 +9020,7 @@ export class AgentManager {
     const settledTurnId =
       terminalDisposition !== "stale" ? (eventTurnId ?? randomUUID()) : undefined;
     if (settledTurnId) {
-      agent.lastSettledTurnId = settledTurnId;
+      this.recordSettlement(agent, settledTurnId, isForegroundEvent);
     }
     this.runs.settleTerminalRun(agent.id, eventTurnId, settledTurnId);
     const outcome = { type: event.type, turnId: eventTurnId };
