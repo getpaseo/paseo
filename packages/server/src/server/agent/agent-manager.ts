@@ -5593,11 +5593,15 @@ export class AgentManager {
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {
-    const agent = this.requireAgent(agentId);
-    const normalizedTitle = title.trim();
-    if (!normalizedTitle) {
-      return;
-    }
+    await this.writeLiveTitle(this.requireAgent(agentId), title.trim());
+  }
+
+  private async writeLiveTitle(
+    agent: ManagedAgent,
+    title: string,
+    labels?: Record<string, string>,
+  ): Promise<void> {
+    if (!title) return;
     if (
       this.agentsAwaitingInitialSnapshotPersist.has(agent.id) &&
       this.registry &&
@@ -5605,8 +5609,16 @@ export class AgentManager {
     ) {
       return;
     }
+    if (labels) {
+      const merged = applyRecordPatch(agent.labels, labels);
+      if (this.registry && !agent.internal) {
+        await this.persistAndEmitState(agent, { title, pendingFields: { labels: merged } });
+        return;
+      }
+      agent.labels = merged;
+    }
     this.touchUpdatedAt(agent);
-    await this.persistAndEmitState(agent, { title: normalizedTitle });
+    await this.persistAndEmitState(agent, { title });
   }
 
   async setLabels(agentId: string, labels: Record<string, string>): Promise<void> {
@@ -6003,12 +6015,12 @@ export class AgentManager {
       labels?: Record<string, string>;
     },
   ): Promise<void> {
-    const liveAgent = this.getAgent(agentId);
+    const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
-      if (updates.title) {
-        await this.setTitle(agentId, updates.title);
-      }
-      if (updates.labels) {
+      const title = updates.title?.trim();
+      if (title) {
+        await this.writeLiveTitle(liveAgent, title, updates.labels);
+      } else if (updates.labels) {
         await this.writeLabels(agentId, updates.labels);
       }
       return;
